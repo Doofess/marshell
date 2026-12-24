@@ -290,6 +290,20 @@ impl Refusal {
     }
 }
 
+/// bash's `no-readline`, under a name of its own: its script says it where line editing is off, PowerShell's where
+/// something replaced the line editor.
+const NO_EDITING: &str = "no-editing";
+
+/// `refusal` as the shell `program` meant it (`NO_EDITING`).
+fn meant_by(program: &str, refusal: Refusal) -> Refusal {
+    match refusal {
+        Refusal::NoInput(Some(reason)) if program == "bash" && reason == "no-readline" => {
+            Refusal::NoInput(Some(NO_EDITING.into()))
+        }
+        other => other,
+    }
+}
+
 /// `Refusal::lasts` for a reason the shell gave (`reason_text`): one about the shell itself or its settings comes back at
 /// every prompt, so trying again never types. None for one about the line, the prompt or Marshell's file, and for one
 /// Marshell doesn't know.
@@ -301,6 +315,7 @@ fn reason_lasts(reason: &str) -> Option<&'static str> {
         "no-language" => "PowerShell runs in Constrained Language mode",
         "no-psreadline" => "PSReadLine isn't loaded in this PowerShell",
         "no-readline" => "Something replaced the shell's line editor",
+        NO_EDITING => "Line editing is off in this bash",
         "no-bind" => "Marshell's keys couldn't be bound in this shell",
         "no-taken" => "Your shell binds one of the keys Marshell types with",
         "no-promptvars" => "This bash has promptvars off",
@@ -324,6 +339,7 @@ fn reason_text(reason: &str) -> String {
         "no-language" => "PowerShell runs in Constrained Language mode.".into(),
         "no-psreadline" => "PSReadLine isn't loaded in this PowerShell.".into(),
         "no-readline" => "Something replaced the shell's line editor.".into(),
+        NO_EDITING => "Line editing is off in this bash.".into(),
         "no-bind" => "Marshell's keys couldn't be bound in this shell.".into(),
         "no-bash3" => "This bash is older than 4.0, which has no way to take Marshell's line.".into(),
         "no-oldbash" => "This bash is older than 5.1, the oldest bash Marshell types into.".into(),
@@ -491,6 +507,15 @@ fn check_shell(
     if !shells.contains(&tree.root_program.as_str()) {
         return Err(Refusal::NoInput(None));
     }
+    check_programs(tree, &|p| is_own_start(p, tree, reading.own_start), interactive_ssh)
+}
+
+/// Refuses while anything but the shell's own start (`own`) runs in `tree`.
+fn check_programs(
+    tree: &Tree,
+    own: &dyn Fn(&Process) -> bool,
+    interactive_ssh: &dyn Fn(&Process) -> Option<bool>,
+) -> Result<(), Refusal> {
     // A process on the shell's console that the tree lost (its parent exited) reads the same input, and what it is
     // and when it started can't be placed: any refuses, and so does a console that can't be told.
     if tree.others_on_console != Some(0) {
@@ -502,10 +527,72 @@ fn check_shell(
     }
     // The owner's ruling 16 (2026-12-09): any program the shell started that still runs refuses, however long before the
     // prompt it started, but the shell's own start.
-    if tree.processes.iter().any(|p| !is_own_start(p, tree, reading.own_start)) {
+    if tree.processes.iter().any(|p| !own(p)) {
         return Err(Refusal::Started);
     }
     Ok(())
+}
+
+/// Refuses the Restart a lasting refusal offers while Marshell can see anything run in front of the tab's shell (#540),
+/// which that Restart would kill: the person can end it, so it wins over what lasts. `reading` and `attests` are the
+/// shell's own marks; `runs` is what the row shows, for a shell that attests none. Command Prompt and a shell without
+/// Marshell's script are told by `tree` alone. It is `check_shell` without what it needs only to type.
+fn check_restart(
+    reading: &PromptReading,
+    attests: bool,
+    runs: bool,
+    tree: Option<&Tree>,
+    interactive_ssh: &dyn Fn(&Process) -> Option<bool>,
+) -> Result<(), Refusal> {
+    if reading.exited {
+        return Err(Refusal::Ended);
+    }
+    if reading.frozen {
+        return Err(Refusal::Paused);
+    }
+    let away = if attests { !reading.at_prompt } else { runs };
+    if away {
+        return Err(Refusal::NotAtPrompt);
+    }
+    let Some(tree) = tree else {
+        return Err(Refusal::Unreadable);
+    };
+    // Windows sees none of the distro's programs, and WSL's own processes there aren't the person's: `wsl.exe` may start
+    // another `wsl.exe` and a `wslhost.exe`. Counted, they would leave a WSL tab with neither a line nor a Restart.
+    if reading.wsl {
+        let theirs = |p: &Process| !matches!(p.program.as_str(), "wsl" | "wslhost" | "wslrelay");
+        return if tree.processes.iter().any(theirs) {
+            Err(Refusal::Started)
+        } else {
+            Ok(())
+        };
+    }
+    let own = |p: &Process| is_own_start(p, tree, reading.own_start) || (!attests && is_bash_start(p, tree));
+    check_programs(tree, &own, interactive_ssh)
+}
+
+/// Whether `process` is one of the shells Git Bash's launcher runs below itself, in a tab whose shell attests nothing, so
+/// none was pinned (`OwnStart`): `bash` under `bash`, each the only child of the one before, no deeper than a launched
+/// harness's line leaves them (`OwnStart::leftover`).
+fn is_bash_start(process: &Process, tree: &Tree) -> bool {
+    if tree.root_program != "bash" {
+        return false;
+    }
+    let mut parent = tree.root;
+    for _ in 0..3 {
+        let mut children = tree.processes.iter().filter(|p| p.parent == parent);
+        let (Some(child), None) = (children.next(), children.next()) else {
+            return false;
+        };
+        if child.program != "bash" {
+            return false;
+        }
+        if child.pid == process.pid {
+            return true;
+        }
+        parent = child.pid;
+    }
+    false
 }
 
 /// Whether `process` is an `ssh` (`is_ssh` names its program), or a `wsl.exe` that runs one, that opens a remote shell
@@ -599,6 +686,26 @@ fn checked_write(st: &AppState, tab: &str, feature: InputFeature, line: &str) ->
     write(st, &session, line)
 }
 
+/// The session's shell and what runs below it, or `None` when that can't be read whole. Blocking.
+fn tree_of(session: &Session) -> Option<Tree> {
+    let program = crate::profiles::detect::program_name;
+    session.pid().zip(session.shell_tree()).map(|(root, tree)| Tree {
+        root,
+        root_program: program(&tree.root_exe),
+        processes: tree
+            .processes
+            .into_iter()
+            .map(|p| Process {
+                pid: p.pid,
+                parent: p.parent,
+                program: program(&p.exe),
+                started: p.started,
+            })
+            .collect(),
+        others_on_console: tree.others_on_console,
+    })
+}
+
 /// The shell's checks and the write, through the shell's input keys (`Session::type_at_prompt`).
 fn write(st: &AppState, session: &Session, line: &str) -> Result<(), Refusal> {
     let ssh_program = st.0.ssh_program.clone();
@@ -606,32 +713,46 @@ fn write(st: &AppState, session: &Session, line: &str) -> Result<(), Refusal> {
     // A test's stand-in shell joins the list by its own name, never a real shell's (`AppState::with_test_shell`).
     let mut shells = INTEGRATED_SHELLS.to_vec();
     shells.extend(st.0.test_shell.as_deref());
-    session.type_at_prompt(
-        |reading| {
-            let program = crate::profiles::detect::program_name;
-            let tree = session.pid().zip(session.shell_tree()).map(|(root, tree)| Tree {
-                root,
-                root_program: program(&tree.root_exe),
-                processes: tree
-                    .processes
-                    .into_iter()
-                    .map(|p| Process {
-                        pid: p.pid,
-                        parent: p.parent,
-                        program: program(&p.exe),
-                        started: p.started,
-                    })
-                    .collect(),
-                others_on_console: tree.others_on_console,
-            });
-            check_shell(reading, &shells, tree.as_ref(), &|p| {
-                interactive_ssh(p, &is_ssh, &crate::pty::process_argv)
-            })
-        },
-        Refusal::from_input,
-        line,
-        st.0.answer_timeout,
-    )
+    let shell = std::cell::OnceCell::new();
+    session
+        .type_at_prompt(
+            |reading| {
+                let tree = tree_of(session);
+                if let Some(tree) = &tree {
+                    let _ = shell.set(tree.root_program.clone());
+                }
+                check_shell(reading, &shells, tree.as_ref(), &|p| {
+                    interactive_ssh(p, &is_ssh, &crate::pty::process_argv)
+                })
+            },
+            Refusal::from_input,
+            line,
+            st.0.answer_timeout,
+        )
+        .map_err(|refusal| meant_by(shell.get().map_or("", String::as_str), refusal))
+}
+
+/// Whether nothing Marshell can see runs in front of the shell of the live tab `info`, and nothing in it waits on the
+/// person, so a Restart kills nothing of theirs (`check_tab`, `check_restart`). Blocking: it reads the process list.
+fn nothing_in_front(st: &AppState, info: &SessionInfo) -> Result<(), Refusal> {
+    let registry = st.registry();
+    let row = registry.row(&info.tab_id);
+    check_tab(
+        false,
+        row.as_ref(),
+        registry.harness_running(&info.tab_id) == Some(true),
+        held(st, &info.tab_id, row.as_ref()),
+    )?;
+    // No process of the tab's is there to kill.
+    let Some(session) = st.session(&info.tab_id) else {
+        return Ok(());
+    };
+    let runs = row.is_some_and(|row| row.command == marshell_protocol::api::CommandState::Running);
+    let is_ssh = |name: &str| name == st.0.ssh_program;
+    let (attests, reading) = (session.shell_state().is_some(), session.prompt_reading());
+    check_restart(&reading, attests, runs, tree_of(&session).as_ref(), &|p| {
+        interactive_ssh(p, &is_ssh, &crate::pty::process_argv)
+    })
 }
 
 /// What a Resume click keeps of `refusal` for the tab's next bar (#540), with `program` the shell's own program file.
@@ -698,6 +819,8 @@ impl Typist {
         }
         // Unchanged until the claim above goes: no other process starts in the tab meanwhile.
         let generation = st.registry().generation(tab);
+        // Read before the shell is asked: a prompt it comes to meanwhile is asked again.
+        let epoch = st.session(tab).map(|session| session.command_epoch());
         let tab = tab.to_string();
         let typing = tokio::task::spawn_blocking(move || {
             let answer = type_line(&st, &tab, InputFeature::ResumeHarness, &line);
@@ -707,9 +830,9 @@ impl Typist {
                 Some(crate::profiles::detect::program_name(&tree.root_exe))
             };
             if let Err(refusal) = &answer
-                && let (Some(why), Some(generation)) = (kept(refusal, program), generation)
+                && let (Some(why), Some(generation), Some(epoch)) = (kept(refusal, program), generation, epoch)
             {
-                st.registry().keep_line_refused(&tab, generation, why);
+                st.registry().keep_line_refused(&tab, generation, epoch, why);
             }
             answer
         });
@@ -738,8 +861,9 @@ fn joined(result: Result<Result<(), Refusal>, tokio::task::JoinError>) -> Result
 /// The plan the Resume bar shows for the live tab `info` (`resume_plan::resume_plan`, #410): while the tab's launched
 /// harness has returned to its shell, the line Resume (b) types, with "Allow Marshell to Input" on, or with it off the
 /// Restart the window makes instead (the owner's ruling 36). Where Marshell can't type the line and trying again won't
-/// change that, it is the Restart too, with why (#540); else why Resume has nothing to start. The line is built as
-/// `resume_live` builds it, so the bar shows what is typed, but it never reads a WSL distro's share (ruling 38).
+/// change that, it is the Restart too, with why (#540), unless something runs in front of the shell
+/// (`nothing_in_front`); else why Resume has nothing to start. The line is built as `resume_live` builds it, so the bar
+/// shows what is typed, but it never reads a WSL distro's share (ruling 38).
 #[cfg(test)]
 pub(super) async fn typed_plan(st: &AppState, info: &SessionInfo) -> Result<ResumePlan, String> {
     typed_plan_as(st, info, Ask::IfRunning).await
@@ -755,10 +879,10 @@ pub(super) async fn typed_plan_as(st: &AppState, info: &SessionInfo, ask: Ask) -
     // Marshell never types into an administrator tab (`check_tab`), so its Resume is the Restart whatever the toggle
     // says (the owner's ruling 42).
     if info.elevated {
-        return restart_plan(st, info, ask, RESTARTS_ELEVATED.into()).await;
+        return restart_plan(st, info, ask, RESTARTS_ELEVATED.into(), Program::AtTheClick).await;
     }
     if !crate::settings::allows_input(&st.0.settings.lock().unwrap()) {
-        return restart_plan(st, info, ask, RESTARTS.into()).await;
+        return restart_plan(st, info, ask, RESTARTS.into(), Program::AtTheClick).await;
     }
     // The shell comes first: where Marshell can't type into it, no folder is read and no distro asked for a line that is
     // never typed.
@@ -770,23 +894,38 @@ pub(super) async fn typed_plan_as(st: &AppState, info: &SessionInfo, ask: Ask) -
             Err(untyped) => return Err(untyped.refusal.text()),
         },
     };
-    restart_plan(st, info, ask, restarts_since(&why)).await
+    let restart = restart_plan(st, info, ask, restarts_since(&why), Program::Checked).await;
+    // A program in front is the person's to end, so it wins over what lasts, and this Restart never kills it. Read last:
+    // the click asks for this plan again right before it stops the shell (`sessions::restart_as`).
+    let (st, info) = (st.clone(), info.clone());
+    tokio::task::spawn_blocking(move || nothing_in_front(&st, &info))
+        .await
+        .unwrap_or(Err(Refusal::Unreadable))
+        .map_err(|refusal| refusal.text())?;
+    restart
 }
 
 /// Why the shell of the live tab `info` never takes Marshell's line (`Refusal::lasts`), as far as the core knows without
-/// asking it: its profile's shell, what its process started with, and what it told a Resume click. None where it may
-/// take one.
+/// asking it: its profile's shell, what its process started with, what its prompt says now, and what it told a Resume
+/// click at this prompt. None where it may take one.
 fn shell_refuses(st: &AppState, info: &SessionInfo) -> Option<String> {
     use crate::registry::LineFile;
-    if let Err(refusal) = line_shell_of(st, info) {
-        return refusal.lasts();
-    }
+    let shell = match line_shell_of(st, info) {
+        Ok(shell) => shell,
+        Err(refusal) => return refusal.lasts(),
+    };
     match st.registry().line_file(&info.tab_id) {
-        Some(LineFile::SwitchOff) => Refusal::StartedOff.lasts(),
-        Some(LineFile::NoScript) => Refusal::NoInput(None).lasts(),
-        // None: a start that didn't say. The click asks the shell.
-        Some(LineFile::Handed) | None => st.registry().line_refused(&info.tab_id),
+        Some(LineFile::SwitchOff) => return Refusal::StartedOff.lasts(),
+        Some(LineFile::NoScript) => return Refusal::NoInput(None).lasts(),
+        // None: a start that didn't say. The shell does.
+        Some(LineFile::Handed) | None => {}
     }
+    let session = st.session(&info.tab_id)?;
+    let program = if shell == LineShell::Bash { "bash" } else { "" };
+    let said = session
+        .input_refused()
+        .and_then(|reason| meant_by(program, Refusal::NoInput(Some(reason))).lasts());
+    said.or_else(|| st.registry().line_refused(&info.tab_id, session.command_epoch()))
 }
 
 /// Why Resume has no line to type for a tab.
@@ -871,8 +1010,14 @@ async fn line_to_type(st: &AppState, info: &SessionInfo, ask: Ask) -> Result<Str
 /// of the tab's profile and launch directory (`sessions::restart_as`) are the bar's too, so it never shows a Restart the
 /// click refuses; a launch directory the bar doesn't read (on a share, or a WSL tab's: `resume_plan::quiet`) is taken
 /// as there unless a click found it gone (ruling 33). A "Check again" (`Ask::Distro`, ruling 46) reads it as the click
-/// does, and keeps what it finds.
-async fn restart_plan(st: &AppState, info: &SessionInfo, ask: Ask, note: String) -> Result<ResumePlan, String> {
+/// does, and keeps what it finds. `program` says whether a supported harness that isn't installed refuses here too.
+async fn restart_plan(
+    st: &AppState,
+    info: &SessionInfo,
+    ask: Ask,
+    note: String,
+    program: Program,
+) -> Result<ResumePlan, String> {
     use super::sessions::{folder_gone, profile_removed, resolve_with, resume_restart_mode, resume_session_blocking};
     let Some(agent) = info.agent.clone() else {
         return Err("It is already running.".into());
@@ -906,7 +1051,19 @@ async fn restart_plan(st: &AppState, info: &SessionInfo, ask: Ask, note: String)
     )
     .await
     .map_err(|(_, message)| message)?;
+    if program == Program::Checked {
+        super::sessions::check_agent_installed(st, &run, Some(&agent)).map_err(|(_, message)| message)?;
+    }
     super::resume_plan::restarted(info, &agent, &session, mode, &run, Some(note))
+}
+
+/// Where a Restart whose harness isn't installed is refused.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Program {
+    /// On the bar already, for a Restart that a lasting refusal offers (#540).
+    Checked,
+    /// By the click alone, as ever with "Allow Marshell to Input" off and in an administrator tab.
+    AtTheClick,
 }
 
 /// The plan of Resume (b) typing `line` into the live tab `info`: what the bar shows (`typed_plan`), and what a click's
@@ -2153,6 +2310,7 @@ mod tests {
             (shell("no-language"), "PowerShell runs in Constrained Language mode"),
             (shell("no-psreadline"), "PSReadLine isn't loaded in this PowerShell"),
             (shell("no-readline"), "Something replaced the shell's line editor"),
+            (shell(NO_EDITING), "Line editing is off in this bash"),
             (shell("no-bind"), "Marshell's keys couldn't be bound in this shell"),
             (
                 shell("no-taken"),
@@ -2309,21 +2467,180 @@ mod tests {
         assert_eq!(kept(&Refusal::NotAtPrompt, || Some("pwsh-preview".into())), None);
     }
 
-    /// #540: only the shell itself can say it is a Git Bash too old for the line. Once it told a click, the bar offers
-    /// the Restart; a tab whose process was handed no file to type from offers it from the first bar.
+    /// What `check_restart` reads of a shell that attests its marks, and of one that attests none.
+    const ATTESTS: bool = true;
+    const PLAIN: bool = false;
+
+    /// #540, review round 1: a Restart a lasting refusal offers waits for whatever Marshell can see in front of the
+    /// shell. A shell that attests its marks is told by them; Command Prompt, a WSL tab and a shell without Marshell's
+    /// script by what the row shows and the process list.
+    #[test]
+    fn a_restart_waits_for_whatever_runs_in_front_of_the_shell() {
+        let of = |root: &str, processes: &[Process]| Tree {
+            root_program: root.into(),
+            ..shell_of(processes)
+        };
+        let below = |pid: u32, parent: u32, program: &str| Process {
+            pid,
+            parent,
+            program: program.into(),
+            started: Some(SystemTime::UNIX_EPOCH),
+        };
+        let wsl = |at_prompt: bool| PromptReading {
+            wsl: true,
+            ..reading(at_prompt)
+        };
+        let node = below(20, ROOT, "node");
+        for (reading, attests, runs, tree, want) in [
+            // At its prompt, or never saying where it is, with nothing running.
+            (reading(true), ATTESTS, false, of("pwsh", &[]), Ok(())),
+            (reading(false), PLAIN, false, of("cmd", &[]), Ok(())),
+            (reading(false), PLAIN, false, of("nu", &[]), Ok(())),
+            // Its marks say something runs, with no process to see.
+            (
+                reading(false),
+                ATTESTS,
+                false,
+                of("pwsh", &[]),
+                Err(Refusal::NotAtPrompt),
+            ),
+            (reading(false), PLAIN, true, of("pwsh", &[]), Err(Refusal::NotAtPrompt)),
+            // The process list says it.
+            (
+                reading(true),
+                ATTESTS,
+                false,
+                of("pwsh", std::slice::from_ref(&node)),
+                Err(Refusal::Started),
+            ),
+            (
+                reading(false),
+                PLAIN,
+                false,
+                of("cmd", std::slice::from_ref(&node)),
+                Err(Refusal::Started),
+            ),
+            // WSL's own processes aren't the person's; a Windows program the distro started is.
+            (wsl(true), ATTESTS, false, of("wsl", &[]), Ok(())),
+            (
+                wsl(true),
+                ATTESTS,
+                false,
+                of("wsl", &[below(20, ROOT, "wsl"), below(21, 20, "wslhost")]),
+                Ok(()),
+            ),
+            (wsl(false), ATTESTS, false, of("wsl", &[]), Err(Refusal::NotAtPrompt)),
+            (
+                wsl(true),
+                ATTESTS,
+                false,
+                of("wsl", &[below(20, ROOT, "wsl"), below(21, 20, "notepad")]),
+                Err(Refusal::Started),
+            ),
+            // Git Bash's own shells, where none was pinned, and what runs under them.
+            (
+                reading(false),
+                PLAIN,
+                false,
+                of("bash", &[below(20, ROOT, "bash"), below(21, 20, "bash")]),
+                Ok(()),
+            ),
+            (
+                reading(false),
+                PLAIN,
+                false,
+                of("bash", &[below(20, ROOT, "bash"), below(21, 20, "node")]),
+                Err(Refusal::Started),
+            ),
+            // A `cmd` typed into Command Prompt is the person's.
+            (
+                reading(false),
+                PLAIN,
+                false,
+                of("cmd", &[below(20, ROOT, "cmd")]),
+                Err(Refusal::Started),
+            ),
+        ] {
+            let case = format!(
+                "{} attests {attests} runs {runs} wsl {} {:?}",
+                tree.root_program,
+                reading.wsl,
+                tree.processes.iter().map(|p| p.program.clone()).collect::<Vec<_>>()
+            );
+            assert_eq!(
+                check_restart(&reading, attests, runs, Some(&tree), &no_ssh),
+                want,
+                "{case}"
+            );
+        }
+        assert_eq!(
+            check_restart(&reading(true), ATTESTS, false, None, &no_ssh),
+            Err(Refusal::Unreadable)
+        );
+        let lost = Tree {
+            others_on_console: Some(1),
+            ..shell_of(&[])
+        };
+        assert_eq!(
+            check_restart(&reading(true), ATTESTS, false, Some(&lost), &no_ssh),
+            Err(Refusal::Unreadable)
+        );
+        let ssh = shell_of(&[below(20, ROOT, "ssh")]);
+        assert_eq!(
+            check_restart(&reading(true), ATTESTS, false, Some(&ssh), &|_| Some(true)),
+            Err(Refusal::Ssh)
+        );
+    }
+
+    /// #540, review round 1: `no-readline` is bash's word for line editing turned off and PowerShell's for a line editor
+    /// something replaced, so each says its own.
+    #[test]
+    fn a_shell_without_a_line_editor_says_what_its_own_reason_means() {
+        let said = |program: &str| meant_by(program, Refusal::NoInput(Some("no-readline".into())));
+        assert_eq!(said("bash").text(), "Line editing is off in this bash.");
+        assert_eq!(
+            said("bash").lasts().as_deref(),
+            Some("Line editing is off in this bash")
+        );
+        assert_eq!(said("pwsh").text(), "Something replaced the shell's line editor.");
+        assert_eq!(meant_by("bash", Refusal::Typed), Refusal::Typed);
+    }
+
+    /// #540, review round 1: a Restart whose harness isn't installed is refused by every click, so a lasting refusal
+    /// offers none: the bar says the click's own refusal. With the switch off the bar is as it was.
     #[tokio::test]
-    async fn a_git_bash_too_old_for_the_line_offers_a_restart_that_says_so() {
+    async fn a_harness_that_isnt_installed_is_the_bars_refusal_and_no_restart() {
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let dir = work.path().to_string_lossy().into_owned();
+        let mode = marshell_protocol::api::SessionMode::Manual;
+        let st = codex_tab(home.path(), &dir, ShellFamily::Cmd, false, mode).with_agent_check(|_| false);
+        st.0.settings.lock().unwrap().allow_input = Some(true);
+        st.registry().set_state("t1", SessionState::Running);
+        let report = crate::registry::HarnessReport::Running {
+            agent: "codex",
+            session_id: None,
+            dir: Some(&dir),
+        };
+        st.registry().report_harness("t1", report);
+        let info = live(&st);
+        assert_eq!(
+            typed_plan(&st, &info).await,
+            Err("Codex isn't installed or isn't on PATH.".into())
+        );
+        st.0.settings.lock().unwrap().allow_input = None;
+        assert!(typed_plan(&st, &info).await.is_ok());
+    }
+
+    /// #540: a tab whose process was handed no file to type from offers the Restart from its first bar. What the shell
+    /// says itself needs a real one (`tests/launched_harness.rs`).
+    #[tokio::test]
+    async fn a_tab_handed_no_file_offers_a_restart_that_says_so() {
         let home = tempfile::tempdir().unwrap();
         let work = tempfile::tempdir().unwrap();
         let dir = work.path().to_string_lossy().into_owned();
         let (st, info) = own_tab(home.path(), work.path(), ShellFamily::PowerShell, Some(&dir), |_| {});
         let generation = st.registry().generation("t1").unwrap();
-        let refusal = Refusal::from_input(InputRefusal::NotOffered(Some("no-oldbash".into())));
-        st.registry()
-            .keep_line_refused("t1", generation, refusal.lasts().unwrap());
-        let old = "This bash is older than 5.1, the oldest bash Marshell types into";
-        assert_restarts(&st, &info, old).await;
-        // What its start was handed comes first: the shell can't have been asked.
         use crate::registry::LineFile;
         for (file, why) in [
             (
@@ -2334,11 +2651,13 @@ mod tests {
                 LineFile::NoScript,
                 "This shell doesn't offer Marshell a way to type its line",
             ),
-            (LineFile::Handed, old),
         ] {
             st.registry().set_line_file("t1", generation, file);
             assert_restarts(&st, &info, why).await;
         }
+        st.registry().set_line_file("t1", generation, LineFile::Handed);
+        let plan = typed_plan(&st, &info).await.unwrap();
+        assert!(matches!(plan.start, ResumeStart::Types { .. }), "{plan:?}");
     }
 
     /// #540: a shell Marshell can't type into never becomes one, so Resume restarts the tab, whatever its folder.
@@ -2874,7 +3193,7 @@ mod tests {
         std::fs::remove_dir(&launch).unwrap();
         let info = st.registry().row("t1").unwrap();
         let note = super::super::resume_plan::RESTARTS;
-        let before = restart_plan(&st, &info, Ask::IfRunning, note.into()).await;
+        let before = restart_plan(&st, &info, Ask::IfRunning, note.into(), Program::AtTheClick).await;
         let req = marshell_protocol::api::RestartRequest {
             mode: Some(marshell_protocol::api::SessionMode::Manual),
             cols: 80,
@@ -2885,7 +3204,7 @@ mod tests {
             .await
             .map(|_| ())
             .map_err(super::super::sessions::Refusal::into_text);
-        let after = restart_plan(&st, &info, Ask::IfRunning, note.into()).await;
+        let after = restart_plan(&st, &info, Ask::IfRunning, note.into(), Program::AtTheClick).await;
         let gone = format!("Its folder no longer exists: {launch_text}");
         assert!(before.is_ok(), "the bar reads no WSL tab's directory: {before:?}");
         assert_eq!(click, Err(gone.clone()));

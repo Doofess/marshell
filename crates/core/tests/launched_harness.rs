@@ -878,8 +878,24 @@ async fn a_command_prompt_tabs_resume_with_input_on_is_a_restart_whose_click_wor
 /// `input`: its harness, the stand-in, ran for `LIFE` seconds, reported the work folder and returned to the shell. Its
 /// resume words run the stand-in as long again.
 async fn powershell_after_its_harness(integration: bool, input: bool) -> (Fixture, String) {
-    let (f, _) = leftover_fixture(|home| {
-        let mut profile = windows_powershell();
+    shell_after_its_harness("powershell", integration, input).await
+}
+
+/// Whether Git Bash is installed: a test that needs it says it skipped where it isn't.
+fn has_git_bash() -> bool {
+    let found = integrated_shells(&std::env::temp_dir())
+        .iter()
+        .any(|p| p.id == "git-bash");
+    if !found {
+        eprintln!("skipped Git Bash: not installed");
+    }
+    found
+}
+
+/// `powershell_after_its_harness` for the shell `id` of `integrated_shells`.
+async fn shell_after_its_harness(id: &str, integration: bool, input: bool) -> (Fixture, String) {
+    let (f, profiles) = leftover_fixture(|home| {
+        let mut profile = integrated_shells(home).into_iter().find(|p| p.id == id).unwrap();
         profile.shell_integration = integration;
         // PSReadLine's history goes to the temp folder, never the developer's own.
         let roaming = home.join("AppData").join("Roaming");
@@ -896,12 +912,217 @@ async fn powershell_after_its_harness(integration: bool, input: bool) -> (Fixtur
     doc["agents"][0]["continue"] = serde_json::json!(["sleep-then-exit", LIFE]);
     std::fs::write(&agents, doc.to_string()).unwrap();
     f.state.typist_for_tests().set_allow_input(input).unwrap();
-    let tab = create(&f, "powershell", "plan", serde_json::json!({})).await;
+    let tab = create(&f, id, "plan", serde_json::json!({})).await;
     harness_returns(&f, &tab).await;
     if integration {
-        assert!(leftover_prompt(&f, &windows_powershell(), &tab).await, "no prompt");
+        assert!(leftover_prompt(&f, &profiles[0], &tab).await, "no prompt");
     }
     (f, tab)
+}
+
+/// Asks for the tab's plan until `ok` holds of it, for up to 20 s, and gives the last answer.
+async fn bar_until(f: &Fixture, tab: &str, ok: impl Fn(&serde_json::Value) -> bool) -> serde_json::Value {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let (_, bar) = bar_plan(f, tab).await;
+        if ok(&bar) || Instant::now() > deadline {
+            return bar;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// Runs `line` at the tab's prompt and waits for the prompt after it.
+async fn run_line(f: &Fixture, tab: &str, line: &str) {
+    let since = epoch(&f.state, tab);
+    let session = f.state.session(tab).unwrap();
+    session.write_input(format!("{line}\r").into_bytes());
+    // The line's C and D, then the A.
+    assert!(
+        fresh_prompt(&f.state, tab, since + 2).await,
+        "no prompt after {line}: {}",
+        screen(&f.state, tab)
+    );
+}
+
+/// The body of Resume's Restart click on a bar that showed `shown`.
+fn restart_click(shown: &serde_json::Value) -> serde_json::Value {
+    serde_json::json!({ "mode": "plan", "cols": 80, "rows": 24, "shown": shown })
+}
+
+/// #540, review round 1: a program in front is the person's to end, so it wins over whatever makes Resume a Restart.
+/// While one runs the bar refuses, "Check again" too, and a click on the Restart the bar showed before it started is
+/// refused with the program still running. In a tab started before the switch was on, in Command Prompt, and in shells
+/// with no script of Marshell's, where only the process list tells.
+#[tokio::test]
+async fn a_program_in_front_is_never_killed_by_the_restart_a_lasting_refusal_offers() {
+    let mut cases = vec![
+        ("powershell", true, false, true),
+        ("powershell", true, false, false),
+        ("cmd", true, true, false),
+        ("powershell", false, true, false),
+    ];
+    if has_git_bash() {
+        cases.extend([("git-bash", true, false, true), ("git-bash", false, true, false)]);
+    }
+    for (id, integration, input, builtin) in cases {
+        let case = format!("{id}, integration {integration}, input {input}, builtin {builtin}");
+        let (f, tab) = shell_after_its_harness(id, integration, input).await;
+        f.state.typist_for_tests().set_allow_input(true).unwrap();
+        let bar = bar_until(&f, &tab, |bar| bar["start"]["kind"] == "harness").await;
+        assert_eq!(bar["start"]["kind"], "harness", "{case}: {bar}");
+        let line = match (id, builtin) {
+            // No process of its own: only the shell's marks tell.
+            ("powershell", true) => "Start-Sleep 60",
+            ("git-bash", true) => "read -t 60 waits",
+            // A program that isn't the tab's harness, whose own refusal comes first.
+            _ => "ping -n 60 127.0.0.1",
+        };
+        let session = f.state.session(&tab).unwrap();
+        session.write_input(format!("{line}\r").into_bytes());
+        let busy = bar_until(&f, &tab, |bar| bar["reason"].is_string()).await;
+        let recheck = f
+            .app
+            .clone()
+            .oneshot(api("POST", &format!("/v1/sessions/{tab}/resume-plan/recheck"), None))
+            .await
+            .unwrap();
+        let recheck = (recheck.status(), json_of(recheck).await);
+        let before = f.state.registry().generation(&tab);
+        let (clicked, answer) = restart_with(&f, &tab, restart_click(&bar)).await;
+        let after = f.state.registry().generation(&tab);
+        let alive = !session.has_exited();
+        // Ended by the person, the same Restart is offered again.
+        session.write_input(b"\x03".to_vec());
+        let idle = bar_until(&f, &tab, |now| now == &bar).await;
+        let text = screen(&f.state, &tab);
+        stop(&f.state, &tab);
+        let said = if integration && id != "cmd" {
+            "The shell isn't at its prompt."
+        } else {
+            "A program runs in the terminal."
+        };
+        assert_eq!(busy["reason"], said, "{case}: {busy} {text}");
+        assert_eq!(recheck, (StatusCode::CONFLICT, busy.clone()), "{case}");
+        assert_eq!(clicked, StatusCode::CONFLICT, "{case}: {answer}");
+        assert_eq!(answer["reason"], said, "{case}: {answer}");
+        assert_eq!(after, before, "{case}: nothing restarted");
+        assert!(alive, "{case}: the shell still runs");
+        assert_eq!(idle, bar, "{case}: {text}");
+    }
+}
+
+/// #540, review round 1: what a click learned of the shell's settings holds only until its next prompt, since the person
+/// may have changed them there. Once they have, the bar shows the typed line again, and a click on the Restart it showed
+/// before is refused, nothing restarted.
+#[tokio::test]
+async fn a_setting_the_person_cleared_since_the_click_brings_the_typed_line_back() {
+    if !has_git_bash() {
+        return;
+    }
+    let (f, tab) = shell_after_its_harness("git-bash", true, true).await;
+    let typist = f.state.typist_for_tests();
+    run_line(&f, &tab, "shopt -s cdspell").await;
+    let (_, first) = bar_plan(&f, &tab).await;
+    let refused = typist.resume_live(&tab, None).await;
+    let (_, bar) = bar_plan(&f, &tab).await;
+    run_line(&f, &tab, "shopt -u cdspell").await;
+    let (_, cleared) = bar_plan(&f, &tab).await;
+    let before = f.state.registry().generation(&tab);
+    let (clicked, answer) = restart_with(&f, &tab, restart_click(&bar)).await;
+    let after = f.state.registry().generation(&tab);
+    let text = screen(&f.state, &tab);
+    stop(&f.state, &tab);
+    assert_eq!(first["start"]["kind"], "types", "{first}");
+    assert_eq!(
+        refused,
+        Err(marshell_core::server::TypingRefusal::NotReady("no-cdspell".into())),
+        "{text}"
+    );
+    assert_eq!(
+        bar["note"], "Your bash has cdspell on, so Resume restarts the tab with this command.",
+        "{bar}"
+    );
+    assert_eq!(cleared, first);
+    assert_eq!(clicked, StatusCode::CONFLICT, "{answer}");
+    assert_eq!(
+        answer["reason"],
+        "The Resume command changed. Check the bar and try again."
+    );
+    assert_eq!(after, before, "nothing restarted");
+}
+
+/// #540, review round 1: a Git Bash too old for the line says so at its prompt, so its first bar is the Restart, with no
+/// click before it. No old bash is at hand, so this one's own version check is made to fail: the report still comes from
+/// Marshell's script at a real prompt, with the tab's nonce. The same for line editing turned off, which bash alone says
+/// that way.
+#[tokio::test]
+async fn the_first_bar_says_why_a_shell_that_told_its_prompt_takes_no_line() {
+    if !has_git_bash() {
+        return;
+    }
+    for (line, why) in [
+        (
+            "__marshell_input_new_enough() { return 1; }",
+            "This bash is older than 5.1, the oldest bash Marshell types into",
+        ),
+        ("set +o emacs +o vi", "Line editing is off in this bash"),
+    ] {
+        let (f, tab) = shell_after_its_harness("git-bash", true, true).await;
+        run_line(&f, &tab, line).await;
+        let (status, bar) = bar_plan(&f, &tab).await;
+        let click = f.state.typist_for_tests().resume_live(&tab, None).await;
+        let text = screen(&f.state, &tab);
+        stop(&f.state, &tab);
+        assert_eq!(status, StatusCode::OK, "{line}: {bar} {text}");
+        assert_eq!(bar["start"]["kind"], "harness", "{line}: {bar} {text}");
+        assert_eq!(
+            bar["note"],
+            format!("{why}, so Resume restarts the tab with this command."),
+            "{line}: {bar}"
+        );
+        if why.starts_with("Line editing") {
+            assert_eq!(click.unwrap_err().typed().message, "Line editing is off in this bash.");
+        }
+    }
+}
+
+/// #540, review round 1: a Restart is sent with why its bar said it restarts, the note included: a plan without one is a
+/// stopped tab's, and one with another reason is another bar's.
+#[tokio::test]
+async fn a_restart_click_without_the_note_its_bar_showed_is_refused() {
+    let (f, tab) = shell_after_its_harness("cmd", true, true).await;
+    let bar = bar_until(&f, &tab, |bar| bar["start"]["kind"] == "harness").await;
+    let before = f.state.registry().generation(&tab);
+    let mut stripped = bar.clone();
+    stripped.as_object_mut().unwrap().remove("note");
+    let mut other = bar.clone();
+    other["note"] = serde_json::json!("Allow Marshell to Input is off, so Resume restarts the tab with this command.");
+    let mut answers = Vec::new();
+    for shown in [&stripped, &other] {
+        answers.push(restart_with(&f, &tab, restart_click(shown)).await);
+    }
+    // With the switch off the same two are refused: no note, and the reason of a bar shown while it was on.
+    f.state.typist_for_tests().set_allow_input(false).unwrap();
+    let (_, off) = bar_plan(&f, &tab).await;
+    for shown in [&stripped, &bar] {
+        answers.push(restart_with(&f, &tab, restart_click(shown)).await);
+    }
+    let after = f.state.registry().generation(&tab);
+    stop(&f.state, &tab);
+    assert!(bar["note"].is_string(), "{bar}");
+    assert_eq!(
+        off["note"], other["note"],
+        "the switch-off bar, whose click the cases above stand in for"
+    );
+    for (status, answer) in answers {
+        assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+        assert_eq!(
+            answer["reason"],
+            "The Resume command changed. Check the bar and try again."
+        );
+    }
+    assert_eq!(after, before, "nothing restarted");
 }
 
 /// The tab's running harness reports the work folder, and then returns to its shell.
@@ -959,7 +1180,8 @@ async fn a_tab_whose_shell_has_no_script_offers_a_restart_that_says_so() {
 
 /// #540: what only the shell can say, a click learns. A half-typed line is the person's to clear, so the bar keeps the
 /// typed line. A shell whose PSReadLine is gone takes no line at any prompt, so the tab's next bar offers the Restart
-/// with the shell's reason, and nothing was typed. "Check again" asks the shell afresh, at the next click.
+/// with the shell's reason, and nothing was typed. "Check again" forgets what the click learned, and the shell's own
+/// prompt still says it.
 #[tokio::test]
 async fn the_bar_after_a_click_the_shell_refused_for_good_offers_a_restart() {
     let (f, tab) = powershell_after_its_harness(true, true).await;
@@ -1014,7 +1236,7 @@ async fn the_bar_after_a_click_the_shell_refused_for_good_offers_a_restart() {
         "{bar}"
     );
     assert!(notices.try_recv().is_err(), "nothing was typed: {text}");
-    assert_eq!(rechecked, first);
+    assert_eq!(rechecked, bar);
 }
 
 /// #410, ruling 36 for a tab launched with no mode: the bar's plan carries the mode its Restart is sent with, none

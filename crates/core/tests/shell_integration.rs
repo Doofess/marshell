@@ -1582,7 +1582,8 @@ fn bash_offers_its_keys_past_an_echo_function() {
 }
 
 /// The note's section 6, case 8 in bash: once line editing is off (`set +o emacs`), the next prompt says Marshell's
-/// keys are gone, and Marshell sends no key.
+/// keys are gone, and Marshell sends no key. The script's `no-readline` is said as bash means it (#540): PowerShell's
+/// means that something replaced its line editor.
 #[cfg(windows)]
 #[test]
 fn bash_without_line_editing_gets_no_key() {
@@ -1603,11 +1604,16 @@ fn bash_without_line_editing_gets_no_key() {
             .count()
     };
     let before = replies(&sh);
+    let refused = resume_types(&st, &bash_marker("lost").0);
     assert_eq!(
-        resume_types(&st, &bash_marker("lost").0),
-        Err(TypingRefusal::NoInput(Some("no-readline".into()))),
+        refused,
+        Err(TypingRefusal::NoInput(Some("no-editing".into()))),
         "{}",
         sh.text()
+    );
+    assert_eq!(
+        refused.unwrap_err().typed().message,
+        "Line editing is off in this bash."
     );
     sh.settle();
     assert_eq!(replies(&sh), before, "no key went");

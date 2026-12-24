@@ -2183,10 +2183,16 @@ pub(super) async fn restart_as(
         info.elevated,
     )
     .await?;
-    // Resume's Restart starts only what its bar showed (the owner's rulings 17 and 36). The note is taken from what the
-    // bar showed: it says why the tab restarts, never what starts, so a reason that changed since refuses no click (#540).
+    // Resume's Restart starts only what its bar showed (the owner's rulings 17 and 36). With Allow Marshell to Input on,
+    // why the tab restarts is asked again below (#540), so only what starts is compared here.
+    let on = !info.elevated && crate::settings::allows_input(&st.0.settings.lock().unwrap());
+    let note = |shown: &marshell_protocol::api::ResumePlan| match (on, info.elevated) {
+        (true, _) => shown.note.clone(),
+        (_, true) => Some(super::resume_plan::RESTARTS_ELEVATED.into()),
+        _ => Some(super::resume_plan::RESTARTS.into()),
+    };
     if let (Some(shown), Some(agent)) = (&req.shown, info.agent.as_deref())
-        && super::resume_plan::restarted(&info, agent, &session, mode, &run, shown.note.clone()).as_ref() != Ok(shown)
+        && super::resume_plan::restarted(&info, agent, &session, mode, &run, note(shown)).as_ref() != Ok(shown)
     {
         return Err(Refusal::reason(PLAN_CHANGED));
     }
@@ -2194,6 +2200,16 @@ pub(super) async fn restart_as(
     let folder = start_folder(&run, Some(info.cwd.clone()), None);
     if super::outside::in_console(st, info.agent.as_deref(), &session, &folder) {
         return Err(Refusal::reason(super::outside::OPEN_IN_TERMINAL));
+    }
+    // The Restart a lasting refusal offered (#540) goes ahead only while the bar would still offer it, for the same
+    // reason: a program the person started since, or a line the shell takes again, refuses it, and nothing is stopped.
+    if let Some(shown) = req.shown.as_ref().filter(|_| on) {
+        let now = super::typing::typed_plan_as(st, &info, Ask::IfRunning)
+            .await
+            .map_err(Refusal::reason)?;
+        if now != *shown {
+            return Err(Refusal::reason(PLAN_CHANGED));
+        }
     }
     // From here the restart goes ahead. The row takes the new mode and a new generation first, so the
     // old process's exit (which the kill below causes) no longer touches it.

@@ -407,8 +407,9 @@ pub struct Entry {
     /// for one whose start didn't say. Not serialized.
     line_file: Option<(u64, LineFile)>,
     /// Why this process's shell takes no line of Marshell's, as it told a Resume click, up to "so Resume restarts the
-    /// tab" (#540, `typing::Refusal::lasts`). Dropped where `click_found` is. Not serialized.
-    line_refused: Option<String>,
+    /// tab" (#540, `typing::Refusal::lasts`), with the shell's epoch then (`Session::command_epoch`): the person may have
+    /// changed the shell's settings by its next prompt. Dropped where `click_found` is. Not serialized.
+    line_refused: Option<(u64, String)>,
 }
 
 /// Whether a tab's process was handed the one-shot file Marshell's typed line comes in (#450), and why not.
@@ -1632,23 +1633,24 @@ impl Registry {
     }
 
     /// Keeps why the shell of the open tab's process `generation` takes no line of Marshell's, as it told a Resume click
-    /// (#540). A process the tab no longer runs says nothing of the one it does.
-    pub(crate) fn keep_line_refused(&self, tab_id: &str, generation: u64, why: String) {
+    /// at `epoch` (#540). A process the tab no longer runs says nothing of the one it does.
+    pub(crate) fn keep_line_refused(&self, tab_id: &str, generation: u64, epoch: u64, why: String) {
         let mut state = self.state.lock().unwrap();
         if let Some(entry) = state
             .open
             .iter_mut()
             .find(|e| e.info.tab_id == tab_id && e.generation == generation)
         {
-            entry.line_refused = Some(why);
+            entry.line_refused = Some((epoch, why));
         }
     }
 
-    /// What `keep_line_refused` kept for the open tab, or None.
-    pub(crate) fn line_refused(&self, tab_id: &str) -> Option<String> {
+    /// What `keep_line_refused` kept for the open tab, or None once its shell's `epoch` has moved on.
+    pub(crate) fn line_refused(&self, tab_id: &str, epoch: u64) -> Option<String> {
         let state = self.state.lock().unwrap();
         let entry = state.open.iter().find(|e| e.info.tab_id == tab_id)?;
-        entry.line_refused.clone()
+        let (at, why) = entry.line_refused.as_ref()?;
+        (*at == epoch).then(|| why.clone())
     }
 
     /// The tab's current directory: its row's, or the shell panel's entry's while `tab_id` is the panel's shell.
@@ -3991,36 +3993,38 @@ mod tests {
     }
 
     /// #540: whether a process was handed the line's file is that process's alone, and what its shell told a click goes
-    /// with it, with "Check again" and with the tab.
+    /// with it, with its next prompt (a later epoch), with "Check again" and with the tab.
     #[test]
     fn what_a_tabs_shell_says_of_a_typed_line_holds_for_its_process_alone() {
+        const AT: u64 = 7;
         let reg = Registry::new();
         let first = reg.reserve("a", relaunch("A"));
         assert_eq!(reg.line_file("a"), None);
         reg.set_line_file("a", first, LineFile::SwitchOff);
         assert_eq!(reg.line_file("a"), Some(LineFile::SwitchOff));
-        reg.keep_line_refused("a", first + 1, "Another process's reason".into());
-        assert_eq!(reg.line_refused("a"), None);
-        reg.keep_line_refused("a", first, "PSReadLine isn't loaded".into());
-        assert_eq!(reg.line_refused("a").as_deref(), Some("PSReadLine isn't loaded"));
+        reg.keep_line_refused("a", first + 1, AT, "Another process's reason".into());
+        assert_eq!(reg.line_refused("a", AT), None);
+        reg.keep_line_refused("a", first, AT, "PSReadLine isn't loaded".into());
+        assert_eq!(reg.line_refused("a", AT).as_deref(), Some("PSReadLine isn't loaded"));
+        assert_eq!(reg.line_refused("a", AT + 1), None, "the shell has moved on");
         // "Check again" reads the shell anew, and what its start was handed stays true.
         reg.forget_click_found("a");
-        assert_eq!(reg.line_refused("a"), None);
+        assert_eq!(reg.line_refused("a", AT), None);
         assert_eq!(reg.line_file("a"), Some(LineFile::SwitchOff));
 
-        reg.keep_line_refused("a", first, "PSReadLine isn't loaded".into());
+        reg.keep_line_refused("a", first, AT, "PSReadLine isn't loaded".into());
         reg.mark_exited("a", first, 0);
         let (_, _, second) = reg.begin_resume("a").unwrap();
         assert_eq!(reg.line_file("a"), None, "the start of the new process hasn't said yet");
         reg.set_line_file("a", second, LineFile::Handed);
         reg.process_started_in("a", second, None);
         assert_eq!(reg.line_file("a"), Some(LineFile::Handed));
-        assert_eq!(reg.line_refused("a"), None);
+        assert_eq!(reg.line_refused("a", AT), None);
         // A click on the process before this one, answered late.
-        reg.keep_line_refused("a", first, "PSReadLine isn't loaded".into());
-        assert_eq!(reg.line_refused("a"), None);
+        reg.keep_line_refused("a", first, AT, "PSReadLine isn't loaded".into());
+        assert_eq!(reg.line_refused("a", AT), None);
 
-        reg.keep_line_refused("a", second, "PSReadLine isn't loaded".into());
+        reg.keep_line_refused("a", second, AT, "PSReadLine isn't loaded".into());
         reg.close("a");
         assert_eq!(reg.state.lock().unwrap().closed[0].line_refused, None);
     }
