@@ -453,7 +453,7 @@ describe("Resume sends what the bar showed", () => {
   const live = { ...info("a"), agent: "claude", mode: "plan", state: { kind: "running" } } as SessionInfo;
 
   // Antigravity's settings read as "no skip"; `detected: []` leaves them unread, so it may skip every prompt.
-  function planSetup(row: SessionInfo, plan: ResumePlan = harnessPlan, detected = [{ cli: "antigravity", installed: false, configPath: "settings.json", configState: "missing" }] as const, selectedId = "a", historyUp = false) {
+  function planSetup(row: SessionInfo, plan: ResumePlan = harnessPlan, detected = [{ cli: "antigravity", installed: false, configPath: "settings.json", configState: "missing" }] as const, selectedId = "a", terminalsHidden = false) {
     const resume = vi.fn().mockResolvedValue({ ok: true });
     const restart = vi.fn().mockResolvedValue({ ok: true });
     const resumePlan = vi.fn().mockResolvedValue({ ok: true, plan });
@@ -462,7 +462,7 @@ describe("Resume sends what the bar showed", () => {
     const select = vi.fn();
     const actions = new SessionActions({
       api: { close: vi.fn(), reopen: vi.fn(), rename: vi.fn(), reorder: vi.fn(), resume, restart, pause: vi.fn(), cont: vi.fn(), resumePlan, recheckPlan },
-      context: () => ({ endpoint, infos: [row], selectedId, historyUp, detections: [...detected] }),
+      context: () => ({ endpoint, infos: [row], selectedId, terminalsHidden, detections: [...detected] }),
       select,
       ask,
     });
@@ -693,6 +693,42 @@ describe("Resume sends what the bar showed", () => {
     finish({ ok: true, plan: harnessPlan });
     await loading;
     expect(actions.getState().resumePlans).toEqual({});
+  });
+
+  it.each([["types", typesPlan], ["restarts", harnessPlan]] as const)("types and restarts nothing on the live tab in focus while History is over its bar (a plan that %s)", async (_, plan) => {
+    const { actions, restart, ask, select } = planSetup(live, plan, undefined, "a", true);
+    await actions.loadResumePlan("a");
+    await actions.resume("a");
+    expect(select).toHaveBeenCalledWith("a");
+    expect(ask).not.toHaveBeenCalled();
+    expect(restart).not.toHaveBeenCalled();
+    expect(actions.getState().resuming).toEqual([]);
+  });
+
+  it("shows a live tab's bar where it holds a refusal History is over, and starts nothing", async () => {
+    const { actions, restart, resumePlan, recheckPlan, ask, select } = planSetup(live, harnessPlan, undefined, "a", true);
+    resumePlan.mockResolvedValue({ ok: false, reason: "Its directory no longer exists: C:\\gone" });
+    await actions.loadResumePlan("a");
+    await actions.resume("a");
+    expect(select).toHaveBeenCalledWith("a");
+    expect(recheckPlan).toHaveBeenCalledTimes(1);
+    expect(ask).not.toHaveBeenCalled();
+    expect(restart).not.toHaveBeenCalled();
+  });
+
+  it("brings the bar into view by the window's own way where it has one, which can uncover what a bare selection leaves", async () => {
+    const select = vi.fn();
+    const reveal = vi.fn();
+    const ask = vi.fn();
+    const actions = new SessionActions({
+      api: { close: vi.fn(), reopen: vi.fn(), rename: vi.fn(), reorder: vi.fn(), resume: vi.fn(), restart: vi.fn(), pause: vi.fn(), cont: vi.fn(), resumePlan: vi.fn(), recheckPlan: vi.fn() },
+      context: () => ({ endpoint, infos: [{ ...stopped, elevated: true } as SessionInfo], selectedId: "a", terminalsHidden: true }),
+      select, reveal, ask,
+    });
+    await actions.resume("a");
+    expect(reveal).toHaveBeenCalledExactlyOnceWith("a");
+    expect(select).not.toHaveBeenCalled();
+    expect(ask).not.toHaveBeenCalled();
   });
 
   describe("a stopped administrator tab shows its bar before it starts (#541)", () => {

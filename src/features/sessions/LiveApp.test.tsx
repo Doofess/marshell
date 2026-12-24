@@ -1047,9 +1047,27 @@ describe("LiveApp: Resume that only shows a tab's bar (#541)", () => {
     expect(hold).toBeGreaterThan(press);
     expect(body.slice(press, hold)).toContain("actions.getState().resuming.includes(row.id)");
   });
-  it("tells the actions when History is over the terminals", () => {
-    expect(source).toContain('const historyUp = mainView === "history";');
-    expect(source).toMatch(/context\.current = \{[^}]*\bhistoryUp\b[^}]*\};/);
+  // No dead end after a press that only shows the bar: the bar that comes up, or stayed up hidden, asks for its own plan.
+  it("draws a Resume bar wherever a tab has one, and it asks for its plan on coming up and when the tab stops", () => {
+    const bar = source.slice(source.indexOf("function SessionResumeBar("));
+    expect(bar.slice(0, bar.indexOf("\n}"))).toMatch(/useEffect\(\(\) => \{\s*if \(!held\) void actions\.loadResumePlan\(info\.tab_id\);\s*\}, \[[^\]]*info\.state\.kind[^\]]*\]\);/);
+    const draw = source.slice(source.indexOf("  const renderTerminal = "));
+    expect(draw.slice(0, draw.indexOf("\n  );"))).toMatch(/\{bar && info && \(\s*<SessionResumeBar/);
+  });
+  it("brings a bar into view by selecting the tab and, once drawn, leaving a pane that covers the terminals", () => {
+    const at = source.indexOf("const actions = useMemo(");
+    const made = source.slice(at, source.indexOf("\n", at));
+    expect(made).toContain("reveal: (id) => revealRef.current(id)");
+    const start = source.indexOf("  revealRef.current = ");
+    expect(start).toBeGreaterThan(-1);
+    const body = source.slice(start, source.indexOf("\n  };", start));
+    expect(body).toContain("pickRef.current(id);");
+    expect(body).toMatch(/setTimeout\(\(\) => \{\s*if \(document\.querySelector\('\[data-pane="cover"\]'\) !== null\) toTerminalFromPaneRef\.current\(\);/);
+    expect(source).toContain("toTerminalFromPaneRef.current = toTerminalFromPane;");
+  });
+  it("tells the actions whether anything hides the terminals, by the rule the view report uses", () => {
+    expect(source).toContain("terminalsHiddenRef.current = mainAreaHidden(viewFacts);");
+    expect(source).toContain("context: () => ({ ...context.current, terminalsHidden: terminalsHiddenRef.current })");
   });
 });
 

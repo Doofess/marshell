@@ -40,6 +40,11 @@ export type OnScreenFacts = {
   windowFocused: boolean;
 };
 
+/** Whether something hides the whole main area: a full-window sheet, History, or a side pane covering it. */
+export function mainAreaHidden(f: Pick<OnScreenFacts, "mainView" | "layers" | "paneMode">): boolean {
+  return f.layers.some((l) => HIDING.has(l)) || f.mainView !== "sessions" || f.paneMode === "cover";
+}
+
 /**
  * What the window tells the core it shows. `visible_tabs` are the terminals drawn at their last line with nothing hiding them: the
  * main area's and the shell panel's, whatever the window's focus (the core counts them only while it has focus). `main_tab` is the
@@ -48,8 +53,7 @@ export type OnScreenFacts = {
  */
 export function onScreenReport(f: OnScreenFacts): ViewReport {
   const windowHidden = f.layers.some((l) => HIDING.has(l));
-  const mainHidden = windowHidden || f.mainView !== "sessions" || f.paneMode === "cover";
-  const main = mainHidden ? null : f.selected;
+  const main = mainAreaHidden(f) ? null : f.selected;
   const visible: string[] = [];
   if (main !== null && f.selectedAtLastLine === true) visible.push(main);
   if (!windowHidden && f.panel !== null && f.panelAtLastLine === true) visible.push(f.panel);
