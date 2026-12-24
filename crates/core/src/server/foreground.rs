@@ -549,6 +549,8 @@ fn read(agents: &Agents, session: &Session, is_ssh: &dyn Fn(&str) -> bool, at_pr
         Some(None) if chain.is_some() => Some(Watch::default()),
         _ => watch_of_reading(argv.as_deref(), chain.as_deref()),
     };
+    // From the whole chain, the shell's own start included, on purpose: which hooks may name the row's harness is judged
+    // by it (`Started`), and a WSL shell's `wsl` is what lets a hook name one there.
     let started = started_of(chain.as_deref());
     Read {
         reading,
