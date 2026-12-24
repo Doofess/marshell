@@ -1479,8 +1479,8 @@ async fn a_wsl_profile_with_no_distro_copies_no_line_for_a_share() {
             );
         }
     }
-    // Every distro names a Windows drive's folder the same way. A Linux path stays as it is when the hook came while WSL
-    // didn't say which distro is the default one, so none was recorded.
+    // Every distro names a Windows drive's folder the same way, and a Linux path stays as it is. A real hook's Linux path
+    // is recorded on its distro's share instead (the next test).
     for (dir, linux) in [(r"C:\a b", "/mnt/c/a b"), ("/home/u", "/home/u")] {
         let (status, body) = copied_from(&bare_wsl(), dir).await;
         assert_eq!(status, StatusCode::OK, "{dir}: {body}");
