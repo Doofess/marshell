@@ -149,8 +149,9 @@ pub struct Osc133Scanner {
     attests: bool,
     /// What the attested marks say the shell is doing.
     state: ShellState,
-    /// The shell has sent an attested C: only then is its attested prompt to be trusted, since a shell that never sends
-    /// one (pwsh without PSReadLine, bash whose DEBUG trap is someone else's) would stay at it while a program runs.
+    /// The shell has sent an attested C: its attested prompt is to be trusted then, or when it came with `marks_runs`,
+    /// since a shell that never sends one (pwsh without PSReadLine, bash whose DEBUG trap is someone else's) would stay at
+    /// it while a program runs.
     ran: bool,
     /// The `MarshellRuns` property read since the last attested A, which the next attested A takes (#538).
     runs_next: bool,
@@ -195,7 +196,7 @@ impl Osc133Scanner {
         self.state
     }
 
-    /// Whether the shell has sent an attested C: its attested prompt is trusted only then.
+    /// Whether the shell has sent an attested C: its attested prompt is trusted then, or by `marks_runs`.
     pub fn ran(&self) -> bool {
         self.ran
     }
