@@ -155,6 +155,27 @@
   white-space: normal;
   text-wrap: pretty;
 }
+/* An own agent's row: its mark and name lead the meta line. A long name is cut before it takes the line from the meta. */
+.history__row-line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-inline-size: 0;
+}
+.history__agent {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+  max-inline-size: 50%;
+  font-size: var(--text-12);
+}
+.history__agent-name {
+  min-inline-size: 0;
+  overflow: clip;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 /* Archived and tags: chips under the row's meta line. */
 .history__chips {
   display: flex;

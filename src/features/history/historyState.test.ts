@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { HistoryEntry } from "../../generated/HistoryEntry";
-import { bookmarkQuery, clientMark, historyAgentLabel, importEndLine, importLine, escapeAction, filterOptions, groupByProject, listQuery, moveSelection, resumeWarning, rowMeta, sinceFor } from "./historyState";
+import { bookmarkQuery, clientMark, historyAgentLabel, importEndLine, importLine, escapeAction, filterOptions, groupByProject, listQuery, moveSelection, resumeWarning, rowAgent, rowMeta, sinceFor } from "./historyState";
 
 const entry = (over: Partial<HistoryEntry>): HistoryEntry => ({
   agent: "claude",
@@ -68,6 +68,34 @@ describe("rowMeta", () => {
     expect(rowMeta(entry({ turns: 3, updated_ms: now - 5 * 60_000 }), now)).toBe("demo · 5 min ago · 3 turns");
     expect(rowMeta(entry({ turns: 0, updated_ms: now - 10_000 }), now)).toBe("demo · just now · 0 turns");
     expect(rowMeta(entry({ turns: 2, updated_ms: now - 3 * 86_400_000 }), now)).toBe("demo · 3 d ago · 2 turns");
+  });
+});
+
+describe("rowAgent", () => {
+  const agent = (id: string, name: string, own: boolean, mark = "generic") => ({ id, name, own, mark });
+  const HARNESSES = [agent("claude", "Claude Code", false, "claude"), agent("codex", "Codex", false, "codex"), agent("antigravity", "Antigravity", false, "antigravity")];
+  const ran = (harness: string) => entry({ agent: harness, own_agent: { id: "mine", name: "Old name" } });
+
+  for (const harness of ["claude", "codex", "antigravity"]) {
+    it(`shows an own agent of ${harness} by its current name and its own mark`, () => {
+      expect(rowAgent(ran(harness), [...HARNESSES, agent("mine", "New name", true)])).toEqual({ mark: "generic", name: "New name" });
+    });
+    it(`shows a deleted own agent of ${harness} by the name History recorded, with the harness's mark`, () => {
+      expect(rowAgent(ran(harness), HARNESSES)).toEqual({ mark: harness, name: "Old name" });
+    });
+  }
+
+  it("shows the mark agents.json gives the own agent", () => {
+    expect(rowAgent(ran("claude"), [agent("mine", "Mine", true, "deepseek")])).toEqual({ mark: "deepseek", name: "Mine" });
+  });
+  it("says nothing of a deletion while the agents list isn't read: the recorded name, with an own agent's mark", () => {
+    expect(rowAgent(ran("claude"), undefined)).toEqual({ mark: "generic", name: "Old name" });
+  });
+  it("never takes a harness for the own agent, whatever id was recorded", () => {
+    expect(rowAgent(entry({ agent: "claude", own_agent: { id: "codex", name: "Old name" } }), HARNESSES)).toEqual({ mark: "claude", name: "Old name" });
+  });
+  it("adds nothing to a conversation that ran as its harness", () => {
+    expect(rowAgent(entry({ agent: "claude" }), HARNESSES)).toBeNull();
   });
 });
 

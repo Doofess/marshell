@@ -6,7 +6,8 @@ import { SCENARIO_ROWS } from "../window/scenario";
 import { ApiError } from "../../lib/api/client";
 import { NO_ARCHIVE_COPY } from "./ConversationView";
 import { EMPTY_LIST_COPY } from "./HistoryView";
-import { NO_FILTER_MATCH_COPY, conversationFailure, failureText, listEmptyText, liveTabFor, playableTurns } from "./LiveHistory";
+import { failureText } from "./historyActions";
+import { NO_FILTER_MATCH_COPY, conversationFailure, listEmptyText, liveTabFor, playableTurns } from "./LiveHistory";
 
 const entry = (tab_id: string): HistoryEntry => ({
   agent: "claude",
@@ -81,6 +82,21 @@ describe("LiveHistory: search effect", () => {
     const effect = /SEARCH_DELAY_MS\);\s*return \(\) => \{[^}]*\};\s*\}, \[([^\]]*)\]\);/.exec(src);
     expect(effect).not.toBeNull();
     expect(effect![1]!.split(",").map((d) => d.trim())).toContain("reload");
+  });
+});
+
+describe("LiveHistory: the core's note is seen, not only heard", () => {
+  const src = readFileSync(new URL("./LiveHistory.tsx", import.meta.url), "utf8");
+  it("gives all four actions the window's receipt", () => {
+    expect(src).toMatch(/await run\(endpoint, target, size\(\), \{\s*onResumed,\s*onNote,/);
+    expect(src).toMatch(/copyResumeCommand\(.*, announce, onNote\);/);
+    expect(src).toMatch(/openInSystemTerminal\(.*, announce, onNote\);/);
+  });
+  it("which the window shows as a toast, so it outlives History", () => {
+    const app = readFileSync(new URL("../sessions/LiveApp.tsx", import.meta.url), "utf8");
+    const mount = app.slice(app.indexOf("<LiveHistory"), app.indexOf("/>", app.indexOf("<LiveHistory")));
+    expect(mount).toContain("onNote={(text) => actions.notify(text)}");
+    expect(mount).toContain("agents={catalog?.agents}");
   });
 });
 

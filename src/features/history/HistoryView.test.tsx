@@ -84,6 +84,24 @@ describe("HistoryView list", () => {
     expect(out).toContain("airport · 2 h ago · 1 turn<");
   });
 
+  it("shows an own agent's row under its name and mark, and a deleted one's with its harness's mark, which is read out", () => {
+    const agents = [{ id: "mine", name: "My Claude", mark: "generic", own: true }];
+    const own = (id: string, name: string) => entry({ session_id: id, own_agent: { id, name } });
+    const row = (out: string, name: string) => new RegExp(`<span class="history__agent">(<svg.*?</svg>|<span aria-hidden="true">.*?</span>)<span class="history__agent-name" dir="auto">${name}</span></span>`).exec(out)?.[1] ?? "";
+    const live = row(html({ entries: [own("mine", "Old name")], agents }), "My Claude");
+    expect(live).toContain('data-agent="generic"');
+    // The mark would only repeat the name beside it.
+    expect(live).toContain('aria-hidden="true"');
+    const deleted = row(html({ entries: [own("gone", "Old name")], agents }), "Old name");
+    expect(deleted).toContain('data-agent="claude"');
+    expect(deleted).toContain('aria-label="Claude"');
+    expect(deleted).not.toContain("aria-hidden");
+  });
+
+  it("shows no agent on the row of a conversation that ran as its harness", () => {
+    expect(html({ entries: two, agents: [] })).not.toContain("history__agent");
+  });
+
   it("points aria-activedescendant at the selected option", () => {
     const out = html({ entries: two, selectedId: "c" });
     const listbox = /<[^>]*role="listbox"[^>]*>/.exec(out)?.[0] ?? "";

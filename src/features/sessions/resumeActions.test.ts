@@ -30,6 +30,15 @@ describe("openInSystemTerminal", () => {
     await openInSystemTerminal(() => Promise.resolve({ ok: true }), announce);
     expect(announce).toHaveBeenCalledWith("Opened in a system terminal.");
   });
+
+  it("shows the core's note with the confirmation, as one receipt on screen", async () => {
+    const announce = vi.fn();
+    const show = vi.fn();
+    const note = "My Codex no longer exists, so Open in system terminal opens this conversation in Codex.";
+    await openInSystemTerminal(() => Promise.resolve({ ok: true, note }), announce, show);
+    expect(show.mock.calls).toEqual([["Opened in a system terminal. My Codex no longer exists, so Open in system terminal opens this conversation in Codex."]]);
+    expect(announce).not.toHaveBeenCalled();
+  });
 });
 
 describe("copyResumeCommand", () => {
@@ -37,5 +46,18 @@ describe("copyResumeCommand", () => {
     const announce = vi.fn();
     await copyResumeCommand(() => Promise.reject(new ApiError(500, "disk on fire")), vi.fn(), announce);
     expect(announce).toHaveBeenCalledWith("Couldn't copy the resume command: disk on fire");
+  });
+
+  it("shows the core's note once the line is copied, and not when the copy failed", async () => {
+    const announce = vi.fn();
+    const show = vi.fn();
+    const command = { ok: true, command: "claude --resume a", form: "by_id", note: "My Claude no longer exists, so the copied command opens this conversation in Claude Code." } as const;
+    await copyResumeCommand(() => Promise.resolve(command), () => Promise.resolve(), announce, show);
+    expect(show.mock.calls).toEqual([["Copied the resume command. My Claude no longer exists, so the copied command opens this conversation in Claude Code."]]);
+    expect(announce).not.toHaveBeenCalled();
+    show.mockClear();
+    await copyResumeCommand(() => Promise.resolve(command), () => Promise.reject(new Error("denied")), announce, show);
+    expect(show).not.toHaveBeenCalled();
+    expect(announce).toHaveBeenCalledWith("Couldn't copy the resume command: denied");
   });
 });

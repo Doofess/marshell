@@ -1,3 +1,5 @@
+import { isAgentId, type AgentId } from "../../components/AgentMark/agents";
+import type { CatalogAgent } from "../../generated/CatalogAgent";
 import type { Client } from "../../generated/Client";
 import type { ImportStatus } from "../../generated/ImportStatus";
 import type { HistoryEntry } from "../../generated/HistoryEntry";
@@ -72,6 +74,25 @@ export function rowMeta(e: HistoryEntry, now: number): string {
   ]
     .filter(Boolean)
     .join(" · ");
+}
+
+/** What a row needs of the agents the core lists (`CatalogAgent`). */
+export type KnownAgent = Pick<CatalogAgent, "id" | "name" | "mark" | "own">;
+
+const markFor = (id: string): AgentId => (isAgentId(id) ? id : "generic");
+
+/**
+ * The own agent a conversation ran as, for its row: its current name and mark, looked up by id among the person's own agents. One
+ * that no longer exists has the name History recorded and its harness's mark. Null for a conversation that ran as its harness.
+ * `agents` is undefined until the list is read: the row then claims no deletion.
+ */
+export function rowAgent(e: Pick<HistoryEntry, "agent" | "own_agent">, agents: KnownAgent[] | undefined): { mark: AgentId; name: string } | null {
+  const ran = e.own_agent;
+  if (ran === undefined) return null;
+  if (agents === undefined) return { mark: "generic", name: ran.name };
+  // Only an own agent counts, as in the core: a recorded id that names a harness is no own agent.
+  const now = agents.find((a) => a.own && a.id === ran.id);
+  return now ? { mark: markFor(now.mark), name: now.name } : { mark: markFor(e.agent), name: ran.name };
 }
 
 /** What the list asks the core for. `bookmarked` is left out: the Bookmarked filter shows the bookmarks route's rows instead of the list. */

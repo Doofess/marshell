@@ -3,10 +3,11 @@ import type { Conversation } from "../../generated/Conversation";
 import type { HistoryEntry } from "../../generated/HistoryEntry";
 import type { Place } from "../../generated/Place";
 import type { SearchHit } from "../../generated/SearchHit";
+import { AgentMark } from "../../components/AgentMark/AgentMark";
 import { Chip } from "../../components/Chip/Chip";
 import { commandById, shortcutLabel, type Os } from "../../lib/keymap";
 import { ConversationView, type ConversationViewProps } from "./ConversationView";
-import { PINNED_GROUP, clientMark, filterOptions, historyAgentLabel, groupByProject, moveSelection, rowMeta } from "./historyState";
+import { PINNED_GROUP, clientMark, filterOptions, historyAgentLabel, groupByProject, moveSelection, rowAgent, rowMeta, type KnownAgent } from "./historyState";
 import { splitSnippet } from "./snippet";
 import "./History.css";
 
@@ -34,6 +35,8 @@ export type OpenTarget = { agent: string; session_id: string; turn?: number };
 
 export type HistoryViewProps = {
   entries: HistoryEntry[];
+  /** The agents the core knows; undefined until they are read. An own agent's row takes its name and mark from here (`rowAgent`). */
+  agents?: KnownAgent[];
   filters: HistoryFilters;
   query: string;
   /** The search results, or with the Bookmarked filter on and no query the bookmarks, one hit per bookmark; null when the list is showing instead. */
@@ -325,9 +328,7 @@ export function HistoryView(p: HistoryViewProps) {
                           <span className="history__row-title" dir="auto">
                             {entry.title || UNTITLED}
                           </span>
-                          <span className="history__meta" dir="auto">
-                            {rowMeta(entry, p.now)}
-                          </span>
+                          <EntryMeta entry={entry} agents={p.agents} now={p.now} />
                           {(entry.archived || entry.tags.length > 0 || clientMark(entry.client)) && (
                             <span className="history__chips">
                               {clientMark(entry.client) && <Chip>{clientMark(entry.client)}</Chip>}
@@ -394,6 +395,30 @@ export function HistoryView(p: HistoryViewProps) {
         </div>
       </div>
     </section>
+  );
+}
+
+/** A row's meta line, led by the own agent the conversation ran as, if it ran as one. */
+function EntryMeta({ entry, agents, now }: { entry: HistoryEntry; agents: KnownAgent[] | undefined; now: number }) {
+  const agent = rowAgent(entry, agents);
+  const meta = (
+    <span className="history__meta" dir="auto">
+      {rowMeta(entry, now)}
+    </span>
+  );
+  if (agent === null) return meta;
+  const mark = <AgentMark agent={agent.mark} size={12} />;
+  return (
+    <span className="history__row-line">
+      <span className="history__agent">
+        {/* An own agent's generic mark says nothing the name doesn't; a vendor's mark (the harness of a deleted one) is read out. */}
+        {agent.mark === "generic" ? <span aria-hidden="true">{mark}</span> : mark}
+        <span className="history__agent-name" dir="auto">
+          {agent.name}
+        </span>
+      </span>{" "}
+      {meta}
+    </span>
   );
 }
 
