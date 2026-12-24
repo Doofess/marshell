@@ -1,5 +1,9 @@
 use std::sync::Once;
 
+#[cfg(windows)]
+#[allow(dead_code)]
+pub mod stand_in;
+
 /// Keep test children in a kill-on-close job, including when a test panics.
 /// On other platforms the app's job helper does nothing.
 pub fn tie_children_to_test() {
