@@ -659,9 +659,10 @@ describe("the close prompt reads the harness running now (#413)", () => {
     expect(needsCloseConfirm(tab({ harness: "claude", state: { kind: "ended" } }))).toBe(false);
     expect(needsCloseConfirm(tab({ harness: "claude", state: { kind: "exited", code: 0 } }))).toBe(false);
   });
-  it("a recognised harness typed into a shell gets its mark, colour and name only: closing the tab asks nothing", () => {
-    expect(needsCloseConfirm(tab({ harness: "aider" }))).toBe(false);
-    expect(needsCloseConfirm(tab({ agent: "claude", harness: "grok" }))).toBe(false);
+  it("asks for a recognised harness typed into a shell too, as for a launched one, and names it (ruling 52)", () => {
+    expect(needsCloseConfirm(tab({ harness: "aider" }))).toBe(true);
+    expect(needsCloseConfirm(tab({ agent: "claude", harness: "grok" }))).toBe(true);
+    expect(closeBarText(tab({ harness: "aider" }))).toBe("Aider may be mid-task in x.");
   });
   it("still asks for a launched harness that runs, and a recognised one", () => {
     expect(needsCloseConfirm(tab({ agent: "claude", harness: "claude" }))).toBe(true);
