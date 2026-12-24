@@ -555,9 +555,11 @@ struct Asks<'a> {
 }
 
 /// Refuses the Restart a lasting refusal offers while Marshell can see anything run in front of the tab's shell (#540),
-/// which that Restart would kill: the person can end it, so it wins over what lasts. It is `check_shell` and the
-/// session's own checks (`Session::type_at_prompt`) without what they need only to type, so it is never weaker than
-/// they are. Command Prompt and a shell without Marshell's script are told by the row and `tree`.
+/// which that Restart would kill: the person can end it, so it wins over what lasts. It refuses on every sign that the
+/// person can clear which `check_shell` and the session's own checks (`Session::type_at_prompt`) read before they send a
+/// key, but WSL's own start. Command Prompt and a shell without Marshell's script are told by the row and `tree`.
+/// Not `trusted_prompt`: the shells it distrusts mark no command start, ever, so their Restart would never come back;
+/// the typing since the prompt tells there. Known limit: a line typed ahead before such a prompt shows in neither.
 fn check_restart(marks: &Marks, tree: Option<&Tree>, asks: &Asks) -> Result<(), Refusal> {
     let reading = &marks.reading;
     if reading.exited {
@@ -573,7 +575,8 @@ fn check_restart(marks: &Marks, tree: Option<&Tree>, asks: &Asks) -> Result<(), 
     let Some(tree) = tree else {
         return Err(Refusal::Unreadable);
     };
-    if reading.wsl {
+    // Without Marshell's script nothing marks the session as a WSL one, but its program is `wsl.exe` all the same.
+    if reading.wsl || tree.root_program == "wsl" {
         // Windows sees none of the distro's programs, but those the distro started here (`interop`). WSL's own start is
         // let pass: counted, it would leave an idle WSL tab with neither a line nor a Restart.
         check_programs(tree, &|p| is_wsl_start(p, tree, asks.image), &|_| Some(false))?;
@@ -630,7 +633,9 @@ fn is_wsl_start(process: &Process, tree: &Tree, image: &dyn Fn(u32) -> Option<Pa
 fn is_left_by_line(process: &Process, tree: &Tree, own: Option<OwnStart>, asks: &Asks) -> bool {
     let file = |pid: u32| file_of(pid, asks.image);
     let line = own.map_or(tree.root, |own| own.pid);
-    if tree.root_program != "bash" || !(asks.argv)(line).is_some_and(|argv| runs_a_line(&argv)) {
+    // After the profile's own words, whatever they are. A shell without one is at the prompt, so what is below is not its.
+    let runs_a_line = || (asks.argv)(line).is_some_and(|argv| argv.iter().skip(1).any(|word| word == "-c"));
+    if tree.root_program != "bash" || !runs_a_line() {
         return false;
     }
     let only_child = |parent: u32| {
@@ -649,15 +654,6 @@ fn is_left_by_line(process: &Process, tree: &Tree, own: Option<OwnStart>, asks: 
     left == root
         && (process.pid == first.pid
             || only_child(first.pid).is_some_and(|p| p.pid == process.pid && file(p.pid) == Some(shell)))
-}
-
-/// Whether bash's words `argv` run a `-c` line after only its login and interactive flags, as a launched harness's do.
-fn runs_a_line(argv: &[String]) -> bool {
-    let mut flags = argv
-        .iter()
-        .skip(1)
-        .skip_while(|word| matches!(word.as_str(), "-l" | "--login" | "-i"));
-    flags.next().is_some_and(|word| word == "-c")
 }
 
 /// Whether `process` is an `ssh` (`is_ssh` names its program), or a `wsl.exe` that runs one, that opens a remote shell
@@ -1139,7 +1135,8 @@ async fn restart_plan(
 enum Program {
     /// On the bar already, for a Restart that a lasting refusal offers (#540).
     Checked,
-    /// By the click alone, as ever with "Allow Marshell to Input" off and in an administrator tab.
+    /// By the click alone, as ever with "Allow Marshell to Input" off and in an administrator tab. In Command Prompt the
+    /// bar refuses all the same: its command names the harness's file (#543).
     AtTheClick,
 }
 
@@ -2668,8 +2665,9 @@ mod tests {
         };
         let image = |pid: u32| files.iter().find(|f| f.0 == pid).map(|f| PathBuf::from(f.2));
         let argv = |pid: u32| {
+            // The line goes after the profile's own words (`detect::line_argv`).
             let words: &[&str] = if pid == line {
-                &["bash", "-l", "-c", "x"]
+                &["bash", "--noprofile", "-l", "-c", "x"]
             } else {
                 &["bash", "-l"]
             };
@@ -2745,7 +2743,12 @@ mod tests {
             ),
         ] {
             assert_eq!(restart_of(wsl(true), ATTESTS, 0, 0, &files), want, "{files:?}");
+            // Without Marshell's script nothing marks the session as a WSL one: its program does.
+            assert_eq!(restart_of(reading(false), PLAIN, 0, 0, &files), want, "{files:?}");
         }
+        // A distro's own launcher shows no program where nothing is below it.
+        let launcher = [(ROOT, 0, r"C:\Users\x\AppData\Local\Microsoft\WindowsApps\ubuntu.exe")];
+        assert_eq!(restart_of(wsl(true), ATTESTS, 0, 0, &launcher), Ok(()));
         // An interop program whose parent has ended is still on the tab's console.
         assert_eq!(restart_of(wsl(true), ATTESTS, 0, 1, &idle), Err(Refusal::Unreadable));
         assert_eq!(restart_of(wsl(false), ATTESTS, 0, 0, &idle), Err(Refusal::NotAtPrompt));

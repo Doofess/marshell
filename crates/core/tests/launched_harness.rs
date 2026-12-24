@@ -798,7 +798,9 @@ async fn shell_after_its_harness(id: &str, integration: bool, input: bool) -> (F
         let mut profile = integrated_shells(home).into_iter().find(|p| p.id == stock).unwrap();
         if id == "own-bash" {
             profile.id = id.into();
-            profile.command[0] = r"C:\Program Files\Git\usr\bin\bash.exe".into();
+            // From the launcher's `<Git>\bin\bash.exe`.
+            let git = Path::new(&profile.command[0]).parent().and_then(Path::parent).unwrap();
+            profile.command[0] = git.join(r"usr\bin\bash.exe").to_string_lossy().into_owned();
         }
         profile.shell_integration = integration;
         // PSReadLine's history goes to the temp folder, never the developer's own.
