@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { RECOGNISED_IDS } from "./recognised";
-import { resumeCommand, sessionResumeCommand } from "./resumeCommand";
+import { resumeCommand } from "./resumeCommand";
 
 describe("resumeCommand", () => {
   it("is the CLI's own continue command for each agent", () => {
@@ -35,31 +35,9 @@ describe("resumeCommand for a recognised harness or an own agent", () => {
     for (const id of RECOGNISED_IDS) {
       expect(resumeCommand(id, "PowerShell"), id).toBe(id);
       expect(resumeCommand(id, "pwsh", "bypass"), id).toBe(id);
-      expect(sessionResumeCommand({ agent: id, mode: "plan" }, "pwsh"), id).toBe(id);
     }
   });
   it("shows only the name for an agent it has no command for, such as one of the person's own", () => {
     expect(resumeCommand("my-agent", "pwsh", "plan")).toBe("my-agent");
-  });
-});
-
-describe("sessionResumeCommand", () => {
-  // The core resumes with the saved mode, so an Ended Bypass tab's bar must say so.
-  it("shows the mode the session was last started in", () => {
-    expect(sessionResumeCommand({ agent: "claude", mode: "bypass" }, "pwsh")).toBe("claude --continue --permission-mode bypassPermissions");
-  });
-  it("shows no flags for a session without a mode", () => {
-    expect(sessionResumeCommand({ agent: "codex", mode: null }, "pwsh")).toBe("codex resume --last");
-  });
-  // Resume of an administrator agent uses Manual flags (slice 6j2 decision 10); its own setting may still make it Bypass.
-  it("shows Manual for an administrator agent, whatever mode it was last in", () => {
-    const manual = resumeCommand("claude", "pwsh", "manual");
-    expect(manual).not.toContain("bypassPermissions");
-    expect(sessionResumeCommand({ agent: "claude", mode: "bypass", elevated: true }, "pwsh")).toBe(manual);
-    expect(sessionResumeCommand({ agent: "claude", mode: "plan", elevated: true }, "pwsh")).toBe(manual);
-    expect(sessionResumeCommand({ agent: "claude", mode: "bypass", elevated: false }, "pwsh")).toBe("claude --continue --permission-mode bypassPermissions");
-  });
-  it("leaves an administrator shell as its profile", () => {
-    expect(sessionResumeCommand({ agent: null, mode: null, elevated: true }, "pwsh")).toBe("pwsh");
   });
 });

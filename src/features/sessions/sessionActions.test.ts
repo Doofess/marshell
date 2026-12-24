@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Endpoint } from "../../generated/Endpoint";
+import type { ResumePlan } from "../../generated/ResumePlan";
 import type { SessionInfo } from "../../generated/SessionInfo";
 import { ApiError } from "../../lib/api/client";
-import { fetchSessionCommand, sessionResumeCommand } from "./resumeCommand";
+import { fetchSessionCommand } from "./resumeCommand";
 import { BYPASS_ACK_TEXT, PAUSE_UNAVAILABLE, SessionActions, closeBarText, needsBypassAck, closeBarStale, needsCloseConfirm, pauseBarStale, pauseBarText, reopenBarText, restartBarStale, restartBarText } from "./sessionActions";
 
 const endpoint = { port: 1, token: "t", platform: "windows" } as Endpoint;
@@ -23,23 +24,14 @@ describe("the core's session command", () => {
     expect(resumeCommand).toHaveBeenCalledWith(endpoint, "a", { for: "restart", mode: "plan" });
     expect(restartBarText(row, "plan", false, false, actions.getState().restarting?.command)).toBe("Restart x · a in Plan? It ends and runs claude --resume chat-123 --permission-mode plan.");
   });
-  it("the resume bar shows the command it was given", async () => {
-    const request = vi.fn().mockResolvedValue({ ok: true, command: "claude --resume chat-123 --permission-mode manual", form: "by_id" });
-    const command = await fetchSessionCommand(endpoint, "a", { for: "resume" }, request);
-    expect(request).toHaveBeenCalledWith(endpoint, "a", { for: "resume" });
-    expect(sessionResumeCommand(row, "PowerShell", command)).toBe("claude --resume chat-123 --permission-mode manual");
-  });
   it("falls back to the local text", async () => {
     const request = vi.fn().mockRejectedValue(new Error("offline"));
-    const command = await fetchSessionCommand(endpoint, "a", { for: "resume" }, request);
-    expect(sessionResumeCommand(row, "PowerShell", command)).toBe("claude --continue --permission-mode manual");
+    const command = await fetchSessionCommand(endpoint, "a", { for: "restart", mode: "plan" }, request);
     expect(restartBarText(row, "plan", false, false, command)).toBe("Restart x · a in Plan? It ends and runs claude --continue --permission-mode plan.");
   });
   it("falls back to the local text when the core does not answer in time", async () => {
     const request = vi.fn().mockReturnValue(new Promise(() => {}));
-    const command = await fetchSessionCommand(endpoint, "a", { for: "resume" }, request, 20);
-    expect(command).toBeUndefined();
-    expect(sessionResumeCommand(row, "PowerShell", command)).toBe("claude --continue --permission-mode manual");
+    expect(await fetchSessionCommand(endpoint, "a", { for: "restart", mode: "plan" }, request, 20)).toBeUndefined();
   });
   it("an unanswered fetch still opens the restart bar after two seconds", async () => {
     vi.useFakeTimers();
@@ -374,6 +366,7 @@ describe("pause and continue", () => {
 });
 
 describe("a session running as administrator", () => {
+  const resumed: ResumePlan = { start: { kind: "harness", harness: "claude", command: "claude --resume a1", form: "by_id" } };
   const admin = { ...info("a"), number: 3, name: "infra", agent: "claude", mode: "manual", elevated: true } as SessionInfo;
   const plain = { ...admin, tab_id: "p", elevated: false } as SessionInfo;
   function adminSetup(infos: SessionInfo[] = [admin, plain]) {
@@ -383,7 +376,7 @@ describe("a session running as administrator", () => {
     const reopen = vi.fn().mockResolvedValue({ tab_id: "n", number: 9 });
     const ask = vi.fn().mockResolvedValue({ tab_id: "n", number: 9 });
     const actions = new SessionActions({
-      api: { close: vi.fn(), reopen, rename: vi.fn(), reorder: vi.fn(), resume, restart, pause, cont: vi.fn() },
+      api: { close: vi.fn(), reopen, rename: vi.fn(), reorder: vi.fn(), resume, restart, pause, cont: vi.fn(), resumePlan: vi.fn().mockResolvedValue({ ok: true, plan: resumed }), recheckPlan: vi.fn() },
       context: () => ({ endpoint, infos, selectedId: "a", detections: [{ cli: "antigravity", installed: false, configPath: "settings.json", configState: "missing" }] }),
       select: vi.fn(),
       settings: { pauseWarned: true, markPauseWarned: vi.fn() },
@@ -414,10 +407,10 @@ describe("a session running as administrator", () => {
   it("starting_an_elevated_row_goes_through_the_window: resume and restart use the Tauri commands, a plain row the API", async () => {
     const { actions, resume, restart, ask } = adminSetup([{ ...admin, state: { kind: "ended" } } as SessionInfo, { ...plain, state: { kind: "ended" } } as SessionInfo]);
     await actions.resume("a");
-    expect(ask).toHaveBeenCalledWith("elevated_resume", { tabId: "a", cols: 120, rows: 30 });
+    expect(ask).toHaveBeenCalledWith("elevated_resume", { tabId: "a", cols: 120, rows: 30, shown: resumed });
     expect(resume).not.toHaveBeenCalled();
     await actions.resume("p");
-    expect(resume).toHaveBeenCalledWith(endpoint, "p", { cols: 120, rows: 30 });
+    expect(resume).toHaveBeenCalledWith(endpoint, "p", { cols: 120, rows: 30 }, resumed);
     expect(ask).toHaveBeenCalledTimes(1);
     actions.askRestart("p", "plan");
     await actions.confirmRestart();
@@ -449,14 +442,267 @@ describe("a session running as administrator", () => {
   });
 });
 
+describe("Resume sends what the bar showed", () => {
+  const harnessPlan: ResumePlan = { start: { kind: "harness", harness: "claude", command: "claude --resume a1", form: "by_id", mode: "plan" }, directory: "C:\\dev\\billing" };
+  const shellPlan: ResumePlan = { start: { kind: "shell", profile: "PowerShell 7" }, directory: "C:\\dev\\billing" };
+  const typesPlan: ResumePlan = { start: { kind: "types", harness: "claude", line: "claude --resume a1" } };
+  const stopped = { ...info("a"), agent: "claude", harness: "claude", mode: "plan", state: { kind: "ended" } } as SessionInfo;
+  // The launched harness has returned to its shell, which stays.
+  const live = { ...info("a"), agent: "claude", mode: "plan", state: { kind: "running" } } as SessionInfo;
+
+  // Antigravity's settings read as "no skip"; `detected: []` leaves them unread, so it may skip every prompt.
+  function planSetup(row: SessionInfo, plan: ResumePlan = harnessPlan, detected = [{ cli: "antigravity", installed: false, configPath: "settings.json", configState: "missing" }] as const, selectedId = "a") {
+    const resume = vi.fn().mockResolvedValue({ ok: true });
+    const restart = vi.fn().mockResolvedValue({ ok: true });
+    const resumePlan = vi.fn().mockResolvedValue({ ok: true, plan });
+    const recheckPlan = vi.fn().mockResolvedValue({ ok: true, plan });
+    const ask = vi.fn().mockResolvedValue(undefined);
+    const select = vi.fn();
+    const actions = new SessionActions({
+      api: { close: vi.fn(), reopen: vi.fn(), rename: vi.fn(), reorder: vi.fn(), resume, restart, pause: vi.fn(), cont: vi.fn(), resumePlan, recheckPlan },
+      context: () => ({ endpoint, infos: [row], selectedId, detections: [...detected] }),
+      select,
+      ask,
+    });
+    return { actions, resume, restart, resumePlan, recheckPlan, ask, select };
+  }
+
+  it("asks the core for the plan of a tab, a shell tab's included, and keeps it as it came", async () => {
+    const { actions, resumePlan } = planSetup({ ...stopped, agent: null, harness: undefined }, shellPlan);
+    await actions.loadResumePlan("a");
+    expect(resumePlan).toHaveBeenCalledWith(endpoint, "a");
+    expect(actions.getState().resumePlans).toEqual({ a: { ok: true, plan: shellPlan } });
+  });
+
+  it("sends the shown plan, the very object the route answered, with a stopped tab's Resume", async () => {
+    const { actions, resume, resumePlan } = planSetup(stopped);
+    await actions.loadResumePlan("a");
+    await actions.resume("a");
+    expect(resume).toHaveBeenCalledWith(endpoint, "a", { cols: 120, rows: 30 }, harnessPlan);
+    expect(resume.mock.lastCall![3]).toBe(harnessPlan);
+    expect(resumePlan).toHaveBeenCalledTimes(1);
+    expect(actions.getState().resumed).toEqual({ a: 1 });
+  });
+
+  it("asks first where no bar holds a plan (the menu, the palette), and sends that answer", async () => {
+    const { actions, resume, resumePlan } = planSetup(stopped);
+    await actions.resume("a");
+    expect(resumePlan).toHaveBeenCalledTimes(1);
+    expect(resume).toHaveBeenCalledWith(endpoint, "a", { cols: 120, rows: 30 }, harnessPlan);
+  });
+
+  it("sends an administrator tab's shown plan through the window", async () => {
+    const { actions, resume, ask } = planSetup({ ...stopped, elevated: true });
+    await actions.loadResumePlan("a");
+    await actions.resume("a");
+    expect(ask).toHaveBeenCalledWith("elevated_resume", { tabId: "a", cols: 120, rows: 30, shown: harnessPlan });
+    expect(resume).not.toHaveBeenCalled();
+  });
+
+  it("starts nothing where the core has no plan, and says its reason", async () => {
+    const { actions, resume, resumePlan } = planSetup(stopped);
+    resumePlan.mockResolvedValue({ ok: false, reason: "Its shell profile was removed." });
+    await actions.resume("a");
+    expect(resume).not.toHaveBeenCalled();
+    expect(actions.getState().toast?.text).toBe("Its shell profile was removed.");
+    expect(actions.getState().resuming).toEqual([]);
+  });
+
+  it("checks again when the bar shows a refusal, the keyboard's way to it, and starts nothing unseen", async () => {
+    const { actions, resume, restart, resumePlan, recheckPlan, ask } = planSetup(live);
+    resumePlan.mockResolvedValue({ ok: false, reason: "Its directory no longer exists: C:\\gone" });
+    await actions.loadResumePlan("a");
+    await actions.resume("a");
+    expect(recheckPlan).toHaveBeenCalledWith(endpoint, "a");
+    expect(actions.getState().resumePlans.a).toEqual({ ok: true, plan: harnessPlan });
+    expect(actions.getState().toast?.text).toBe("Press Resume to run what the bar shows.");
+    expect(resume).not.toHaveBeenCalled();
+    expect(restart).not.toHaveBeenCalled();
+    expect(ask).not.toHaveBeenCalled();
+  });
+
+  it("keeps the core's sentence for a refused click, and asks for the plan again", async () => {
+    const { actions, resume, resumePlan } = planSetup(stopped);
+    const changed = "The Resume command changed. Check the bar and try again.";
+    await actions.loadResumePlan("a");
+    resume.mockResolvedValue({ ok: false, reason: changed });
+    const fresh = { ...harnessPlan, directory: "C:\\dev\\other" };
+    resumePlan.mockResolvedValue({ ok: true, plan: fresh });
+    await actions.resume("a");
+    expect(actions.getState().toast?.text).toBe(changed);
+    expect(actions.getState().resumeRefusals).toEqual({ a: changed });
+    await vi.waitFor(() => expect(actions.getState().resumePlans.a).toEqual({ ok: true, plan: fresh }));
+  });
+
+  it("types a live tab's line through the window's command, keeping its terminal", async () => {
+    const { actions, resume, restart, ask } = planSetup(live, typesPlan);
+    await actions.loadResumePlan("a");
+    const focus = actions.getState().focusToken;
+    await actions.resume("a");
+    expect(ask).toHaveBeenCalledWith("type_resume", { tabId: "a", shown: typesPlan });
+    expect(resume).not.toHaveBeenCalled();
+    expect(restart).not.toHaveBeenCalled();
+    expect(actions.getState().resumed).toEqual({});
+    expect(actions.getState().focusToken).toBe(focus + 1);
+    expect(actions.getState().toast?.text).toBe("Resumed");
+    expect(actions.getState().resuming).toEqual([]);
+  });
+
+  it("restarts a live tab whose plan is a harness, with its mode and the plan", async () => {
+    const { actions, resume, restart } = planSetup(live);
+    await actions.loadResumePlan("a");
+    await actions.resume("a");
+    expect(restart).toHaveBeenCalledWith(endpoint, "a", "plan", { cols: 120, rows: 30 }, harnessPlan);
+    expect(resume).not.toHaveBeenCalled();
+    expect(actions.getState().resumed).toEqual({ a: 1 });
+  });
+
+  it("restarts with no mode where the plan has none, and through the window for an administrator tab", async () => {
+    const noMode: ResumePlan = { start: { kind: "harness", harness: "claude", command: "claude --continue", form: "continue_last" } };
+    const plain = planSetup(live, noMode);
+    await plain.actions.loadResumePlan("a");
+    await plain.actions.resume("a");
+    expect(plain.restart).toHaveBeenCalledWith(endpoint, "a", undefined, { cols: 120, rows: 30 }, noMode);
+    const admin = planSetup({ ...live, elevated: true }, noMode);
+    await admin.actions.loadResumePlan("a");
+    await admin.actions.resume("a", true);
+    expect(admin.ask).toHaveBeenCalledWith("elevated_restart", { tabId: "a", req: { cols: 120, rows: 30, shown: noMode } });
+  });
+
+  it("brings a live tab into view, sending nothing, when no plan of it is on screen", async () => {
+    const { actions, restart, ask, select } = planSetup(live);
+    await actions.resume("a");
+    expect(select).toHaveBeenCalledWith("a");
+    expect(restart).not.toHaveBeenCalled();
+    expect(ask).not.toHaveBeenCalled();
+    expect(actions.getState().resuming).toEqual([]);
+  });
+
+  it("never acts on a live tab out of view from a menu, though its hidden bar holds a plan; its own bar's button does", async () => {
+    const { actions, restart, select } = planSetup(live, harnessPlan, undefined, "other");
+    await actions.loadResumePlan("a");
+    await actions.resume("a");
+    expect(select).toHaveBeenCalledWith("a");
+    expect(restart).not.toHaveBeenCalled();
+    // A pane beside the focused one shows its bar: that button is a press on what is on screen.
+    await actions.resume("a", false, true);
+    expect(restart).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks again, and sends nothing, when the plan on a live tab is the shell it had while stopped", async () => {
+    const { actions, restart, resume, resumePlan, ask } = planSetup(live, shellPlan);
+    await actions.loadResumePlan("a");
+    resumePlan.mockResolvedValue({ ok: true, plan: typesPlan });
+    await actions.resume("a");
+    expect(restart).not.toHaveBeenCalled();
+    expect(resume).not.toHaveBeenCalled();
+    expect(ask).not.toHaveBeenCalled();
+    expect(actions.getState().resumePlans.a).toEqual({ ok: true, plan: typesPlan });
+    expect(actions.getState().resuming).toEqual([]);
+  });
+
+  it("holds the tab while a menu's Resume checks again, and frees it after", async () => {
+    const { actions, resumePlan, recheckPlan } = planSetup(stopped);
+    resumePlan.mockResolvedValue({ ok: false, reason: "Its directory no longer exists: C:\\gone" });
+    let finish!: (answer: unknown) => void;
+    recheckPlan.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+    await actions.loadResumePlan("a");
+    const pending = actions.resume("a");
+    expect(actions.getState().resuming).toEqual(["a"]);
+    await actions.resume("a");
+    expect(recheckPlan).toHaveBeenCalledTimes(1);
+    finish({ ok: true, plan: harnessPlan });
+    await pending;
+    expect(actions.getState().resuming).toEqual([]);
+    expect(actions.getState().resumed).toEqual({});
+  });
+
+  it.each([
+    ["off", "Allow Marshell to Input is off."],
+    ["elevated", "Marshell doesn't type into an administrator terminal."],
+  ])("restarts the tab when the typed Resume refuses with %s, with the plan the core now shows", async (kind, message) => {
+    const { actions, restart, resumePlan, ask } = planSetup(live, typesPlan);
+    await actions.loadResumePlan("a");
+    ask.mockRejectedValue({ kind, message });
+    resumePlan.mockResolvedValue({ ok: true, plan: harnessPlan });
+    await actions.resume("a");
+    expect(restart).toHaveBeenCalledWith(endpoint, "a", "plan", { cols: 120, rows: 30 }, harnessPlan);
+  });
+
+  it.each([
+    ["failed", "Marshell failed before it typed anything, so nothing was typed."],
+    ["not_yet", "Marshell can't type into zsh, fish or a WSL tab yet, only into PowerShell and bash."],
+    ["may_have_run", "The shell didn't answer; the line may have run."],
+  ])("shows the core's sentence for a %s refusal and does nothing else", async (kind, message) => {
+    const { actions, restart, ask } = planSetup(live, typesPlan);
+    await actions.loadResumePlan("a");
+    ask.mockRejectedValue({ kind, message });
+    await actions.resume("a");
+    expect(restart).not.toHaveBeenCalled();
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(actions.getState().toast?.text).toBe(message);
+    expect(actions.getState().resumeRefusals).toEqual({ a: message });
+  });
+
+  it("asks for the administrator confirmation by the harness the plan starts, not the one launched", async () => {
+    const shellTab = { ...info("a"), agent: null, elevated: true, state: { kind: "ended" } } as SessionInfo;
+    const antigravity: ResumePlan = { start: { kind: "harness", harness: "antigravity", command: "agy --conversation a1", form: "by_id" } };
+    const { actions, ask, select } = planSetup(shellTab, antigravity, [] as never);
+    await actions.loadResumePlan("a");
+    expect(actions.resumeNeedsAck("a")).toBe(true);
+    await actions.resume("a");
+    expect(ask).not.toHaveBeenCalled();
+    expect(select).toHaveBeenCalledWith("a");
+    // A shell starts no harness, so there is nothing to confirm.
+    const shellOnly = planSetup({ ...shellTab, agent: "antigravity" }, shellPlan, [] as never);
+    await shellOnly.actions.loadResumePlan("a");
+    expect(shellOnly.actions.resumeNeedsAck("a")).toBe(false);
+  });
+
+  it("checks again through the API, or through the window for an administrator tab, and says a reason that stays", async () => {
+    const { actions, recheckPlan, ask } = planSetup(stopped);
+    recheckPlan.mockResolvedValue({ ok: false, reason: "Its directory no longer exists: C:\\gone" });
+    await actions.recheckResumePlan("a");
+    expect(recheckPlan).toHaveBeenCalledWith(endpoint, "a");
+    expect(actions.getState().resumePlans.a).toEqual({ ok: false, reason: "Its directory no longer exists: C:\\gone" });
+    expect(actions.getState().toast?.text).toBe("Its directory no longer exists: C:\\gone");
+    expect(ask).not.toHaveBeenCalled();
+    const admin = planSetup({ ...stopped, elevated: true });
+    admin.ask.mockResolvedValue(harnessPlan);
+    await admin.actions.recheckResumePlan("a");
+    expect(admin.ask).toHaveBeenCalledWith("elevated_recheck", { tabId: "a" });
+    expect(admin.recheckPlan).not.toHaveBeenCalled();
+    expect(admin.actions.getState().resumePlans.a).toEqual({ ok: true, plan: harnessPlan });
+  });
+
+  it("says so when the plan can't be fetched at all", async () => {
+    const { actions, resumePlan } = planSetup(stopped);
+    resumePlan.mockRejectedValue(new Error("offline"));
+    await actions.loadResumePlan("a");
+    expect(actions.getState().resumePlans.a).toEqual({ ok: false, reason: "Couldn't resume the session: Error: offline" });
+  });
+
+  it("forgets a tab's plan when its bar goes, and an answer that comes after is dropped", async () => {
+    const { actions, resumePlan } = planSetup(stopped);
+    let finish!: (answer: unknown) => void;
+    resumePlan.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+    const loading = actions.loadResumePlan("a");
+    actions.forgetResumePlan("a");
+    finish({ ok: true, plan: harnessPlan });
+    await loading;
+    expect(actions.getState().resumePlans).toEqual({});
+  });
+});
+
 describe("resuming an administrator Antigravity session", () => {
+  const agy: ResumePlan = { start: { kind: "harness", harness: "antigravity", command: "agy --conversation a1", form: "by_id" } };
   function resumeSetup({ failed = false, pending = false, elevated = true, wsl = false, exited = false } = {}) {
     const ask = vi.fn().mockResolvedValue({ ok: true });
     const resume = vi.fn().mockResolvedValue({ ok: true });
     const select = vi.fn();
     const ended = { ...info("a"), agent: "antigravity", elevated, mode: "plan", state: exited ? { kind: "exited", code: 0 } : { kind: "ended" } } as SessionInfo;
     const actions = new SessionActions({
-      api: { close: vi.fn(), reopen: vi.fn(), rename: vi.fn(), reorder: vi.fn(), resume, restart: vi.fn(), pause: vi.fn(), cont: vi.fn() },
+      api: { close: vi.fn(), reopen: vi.fn(), rename: vi.fn(), reorder: vi.fn(), resume, restart: vi.fn(), pause: vi.fn(), cont: vi.fn(), resumePlan: vi.fn().mockResolvedValue({ ok: true, plan: agy }), recheckPlan: vi.fn() },
       context: () => ({ endpoint, infos: [ended], selectedId: "other", profiles: [{ id: "pwsh", family: wsl ? "wsl" : "power_shell" }], detectionFailed: new Set(failed ? ["antigravity"] : []), detections: failed || pending ? [] : [{ cli: "antigravity", installed: true, configPath: "settings.json", configState: "ok", skipsAll: { setting: "dangerouslySkipPermissions" } }] }),
       select, ask,
     });
@@ -471,7 +717,7 @@ describe("resuming an administrator Antigravity session", () => {
     expect(actions.getState().resuming).toEqual([]);
     expect(select).toHaveBeenCalledWith("a");
     await actions.resume("a", true);
-    expect(ask).toHaveBeenCalledWith("elevated_resume", { tabId: "a", cols: 120, rows: 30 });
+    expect(ask).toHaveBeenCalledWith("elevated_resume", { tabId: "a", cols: 120, rows: 30, shown: agy });
     expect(resume).not.toHaveBeenCalled();
   });
   it("also holds an exited row", async () => {
@@ -491,7 +737,7 @@ describe("resuming an administrator Antigravity session", () => {
     const { actions, resume } = resumeSetup({ elevated: false, failed: true });
     expect(actions.resumeNeedsAck("a")).toBe(false);
     await actions.resume("a");
-    expect(resume).toHaveBeenCalledWith(endpoint, "a", { cols: 120, rows: 30 });
+    expect(resume).toHaveBeenCalledWith(endpoint, "a", { cols: 120, rows: 30 }, agy);
   });
   it("does not apply Windows settings to a WSL row", async () => {
     const { actions, ask } = resumeSetup({ wsl: true, failed: true });

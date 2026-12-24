@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Endpoint } from "../../generated/Endpoint";
+import type { ResumePlan } from "../../generated/ResumePlan";
 import { ApiError } from "./client";
 import { profiles } from "./profiles";
 import { projects } from "./projects";
@@ -111,6 +112,37 @@ describe("sessions.resume", () => {
     });
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("No such session.", { status: 404 })));
     await expect(sessions.resume(endpoint, "t1", { cols: 80, rows: 24 })).rejects.toBeInstanceOf(ApiError);
+  });
+});
+
+describe("the Resume plan", () => {
+  const plan: ResumePlan = { start: { kind: "harness", harness: "claude", command: "claude --resume a1", form: "by_id" }, directory: "C:\\dev\\billing" };
+
+  it("asks what Resume runs, and checks again, with the core's plan or its reason coming back", async () => {
+    const ok = respond(plan);
+    vi.stubGlobal("fetch", ok);
+    await expect(sessions.resumePlan(endpoint, "t 1")).resolves.toEqual({ ok: true, plan });
+    expect(call(ok)).toMatchObject({ url: "http://127.0.0.1:9/v1/sessions/t%201/resume-plan", method: "GET" });
+    const again = respond(plan);
+    vi.stubGlobal("fetch", again);
+    await expect(sessions.recheckPlan(endpoint, "t 1")).resolves.toEqual({ ok: true, plan });
+    expect(call(again)).toMatchObject({ url: "http://127.0.0.1:9/v1/sessions/t%201/resume-plan/recheck", method: "POST" });
+    vi.stubGlobal("fetch", respond({ reason: "Its shell profile was removed." }, 409));
+    await expect(sessions.resumePlan(endpoint, "t1")).resolves.toEqual({ ok: false, reason: "Its shell profile was removed." });
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("No such session.", { status: 404 })));
+    await expect(sessions.resumePlan(endpoint, "t1")).rejects.toBeInstanceOf(ApiError);
+  });
+
+  it("sends what the bar showed with Resume and with Resume's Restart, and no mode where the plan has none", async () => {
+    const resume = respond({ tab_id: "t1" });
+    vi.stubGlobal("fetch", resume);
+    await sessions.resume(endpoint, "t1", { cols: 90, rows: 30 }, plan);
+    expect(call(resume).body).toEqual({ cols: 90, rows: 30, shown: plan });
+    const restart = respond({ tab_id: "t1" });
+    vi.stubGlobal("fetch", restart);
+    await sessions.restart(endpoint, "t1", undefined, { cols: 90, rows: 30 }, plan);
+    expect(call(restart).body).toEqual({ cols: 90, rows: 30, shown: plan });
+    expect("mode" in call(restart).body).toBe(false);
   });
 });
 

@@ -20,6 +20,11 @@ describe("menuFacts", () => {
   it("a running session is not resumable", () => {
     expect(menuFacts("x", ctx()).resumable).toBe(false);
   });
+  it("a running one whose harness exited into its shell is, unless the harness is a recognised one", () => {
+    const shell = (agent: string) => menuFacts("x", ctx({ infos: [{ ...info("x", true), agent, harness: undefined }] })).resumable;
+    expect(shell("claude")).toBe(true);
+    expect(shell("aider")).toBe(false);
+  });
   it("an exited one is", () => {
     expect(menuFacts("x", ctx({ infos: [info("x", false)] })).resumable).toBe(true);
   });

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Endpoint } from "../../generated/Endpoint";
 import type { SessionInfo } from "../../generated/SessionInfo";
 import type { PaneView } from "../../generated/PaneView";
+import type { ResumePlan } from "../../generated/ResumePlan";
 import type { Task } from "../../generated/Task";
 import { EmptyBrowser } from "../pane/EmptyBrowser";
 import { EmptyFiles } from "../pane/EmptyFiles";
@@ -48,6 +49,9 @@ const info = (n: number, patch: Partial<SessionInfo> = {}): SessionInfo => ({
 });
 const claude = (n: number, patch: Partial<SessionInfo> = {}) => info(n, { name: "Claude Code", agent: "claude", harness: "claude", ...patch });
 
+const plan: ResumePlan = { start: { kind: "harness", harness: "claude", command: "claude --continue", form: "continue_last" } };
+const plans = () => ({ resumePlan: vi.fn(async () => ({ ok: true as const, plan })), recheckPlan: vi.fn() });
+
 function setup(infos: SessionInfo[], selectedId: string | undefined = infos[0]?.tab_id) {
   const api = {
     close: vi.fn(async () => {}),
@@ -58,6 +62,7 @@ function setup(infos: SessionInfo[], selectedId: string | undefined = infos[0]?.
     restart: vi.fn(async (): Promise<{ ok: true }> => ({ ok: true })),
     pause: vi.fn(async (): Promise<{ ok: true }> => ({ ok: true })),
     cont: vi.fn(async (): Promise<{ ok: true }> => ({ ok: true })),
+    ...plans(),
   };
   const select = vi.fn();
   const actions = new SessionActions({ api, context: () => ({ endpoint: ep, infos, selectedId }), select });
@@ -338,7 +343,7 @@ describe("LiveApp: fix round 1", () => {
 
   it("F2 does nothing when the sidebar is not expanded, so no rename box is left pending", () => {
     const infos = [info(1)];
-    const api = { close: vi.fn(async () => {}), reopen: vi.fn(), rename: vi.fn(), reorder: vi.fn(), resume: vi.fn(), restart: vi.fn(), pause: vi.fn(), cont: vi.fn() };
+    const api = { close: vi.fn(async () => {}), reopen: vi.fn(), rename: vi.fn(), reorder: vi.fn(), resume: vi.fn(), restart: vi.fn(), pause: vi.fn(), cont: vi.fn(), ...plans() };
     const actions = new SessionActions({ api, context: () => ({ endpoint: ep, infos, selectedId: "t1", sidebarExpanded: false }), select: vi.fn() });
     actions.startRename();
     expect(actions.getState().renaming).toBeNull();
@@ -355,10 +360,10 @@ describe("LiveApp: resume", () => {
 
   it("sends the last measured size and says Resumed", async () => {
     const infos = [ended(1)];
-    const api = { close: vi.fn(), reopen: vi.fn(), rename: vi.fn(), reorder: vi.fn(), resume: vi.fn(async (): Promise<{ ok: true }> => ({ ok: true })), restart: vi.fn(), pause: vi.fn(), cont: vi.fn() };
+    const api = { close: vi.fn(), reopen: vi.fn(), rename: vi.fn(), reorder: vi.fn(), resume: vi.fn(async (): Promise<{ ok: true }> => ({ ok: true })), restart: vi.fn(), pause: vi.fn(), cont: vi.fn(), ...plans() };
     const actions = new SessionActions({ api, context: () => ({ endpoint: ep, infos, selectedId: "t1" }), select: vi.fn(), size: () => ({ cols: 90, rows: 24 }) });
     await actions.resume("t1");
-    expect(api.resume).toHaveBeenCalledWith(ep, "t1", { cols: 90, rows: 24 });
+    expect(api.resume).toHaveBeenCalledWith(ep, "t1", { cols: 90, rows: 24 }, plan);
     expect(actions.getState().toast).toMatchObject({ text: "Resumed" });
     expect(actions.getState().toast?.reopenId).toBeUndefined();
   });
@@ -386,6 +391,8 @@ describe("LiveApp: resume", () => {
     const { api, actions } = setup([ended(1)]);
     const slow = deferred<{ ok: true }>();
     api.resume.mockReturnValueOnce(slow.promise);
+    // As from the bar, whose plan is already in: the request goes out on the first press.
+    await actions.loadResumePlan("t1");
     const first = actions.resume("t1");
     await actions.resume("t1");
     expect(api.resume).toHaveBeenCalledTimes(1);

@@ -1,6 +1,8 @@
 import type { Profile } from "../../generated/Profile";
+import type { ResumePlan } from "../../generated/ResumePlan";
 import type { SessionInfo } from "../../generated/SessionInfo";
 import type { RowModel } from "../sidebar/types";
+import { isRecognised } from "./recognised";
 
 /**
  * Whether the tab counts as running for "End the session first.": its process runs and, on an agent row, the agent has not ended.
@@ -8,8 +10,38 @@ import type { RowModel } from "../sidebar/types";
  */
 export const sessionRunning = (info: SessionInfo): boolean => info.state.kind === "running" && !(info.agent !== null && info.live?.state === "ended");
 
-/** An agent that ended inside a shell that still runs can't be resumed until the shell exits. */
+/** A tab that stopped. One whose shell still runs is `offersLiveResume`'s. */
 export const offersResume = (row: RowModel, info: SessionInfo | undefined): boolean => row.status === "ended" && info?.state.kind !== "running";
+
+/**
+ * Whether the tab's launched harness has returned to its shell while the shell stays: the core clears `harness` there, and
+ * Resume types the command into that shell or restarts the tab, as its plan says. A recognised harness gets no resume offer.
+ */
+export const offersLiveResume = (info: SessionInfo | undefined): boolean =>
+  info !== undefined && info.state.kind === "running" && info.agent != null && info.harness == null && !isRecognised(info.agent);
+
+/**
+ * The row a tab's Resume bar is drawn from, if it has one: the `held` one while Resume is out, else a stopped tab's row, or
+ * the row of a `live` one whose harness exited.
+ */
+export function resumeBarFor(row: RowModel, info: SessionInfo | undefined, held: RowModel | undefined): { bar: RowModel; live: boolean } | undefined {
+  if (held) return { bar: held, live: false };
+  const live = offersLiveResume(info);
+  return live || offersResume(row, info) ? { bar: row, live } : undefined;
+}
+
+/** The harness `plan` starts or types, or none for a shell. */
+export const planHarness = (plan: ResumePlan): string | null => (plan.start.kind === "shell" ? null : plan.start.harness);
+
+/**
+ * What the click on `plan` does: a stopped tab starts again; a live one has its line typed, or restarts (the core's plan says
+ * which). A live tab has no shell plan, so there is nothing to do with one.
+ */
+export function resumeStepOf(info: SessionInfo, plan: ResumePlan): "resume" | "type" | "restart" | undefined {
+  if (info.state.kind !== "running") return "resume";
+  if (plan.start.kind === "types") return "type";
+  return plan.start.kind === "harness" ? "restart" : undefined;
+}
 
 /**
  * Restarting an agent that is not running in its tab would replace the shell the person is still using: one whose agent ended
