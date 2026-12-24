@@ -15,7 +15,17 @@ const PROFILES: Profile[] = [
   profile("zsh", "posix"),
   profile("wsl-ubuntu", "wsl"),
 ];
-const info = (patch: Partial<SessionInfo> = {}): SessionInfo => ({
+/**
+ * A session as the core lists it. The core names `harness`, what runs in the tab now: the harness a tab was launched as
+ * (`agent`) while it runs, else the one in front of its shell (`foreground.agent`). A test says `harness` itself to say
+ * otherwise (a launched tab whose harness has gone has none).
+ */
+const info = (patch: Partial<SessionInfo> = {}): SessionInfo => {
+  const session = listed(patch);
+  const named = session.agent ?? session.foreground?.agent ?? undefined;
+  return "harness" in patch || named === undefined ? session : { ...session, harness: named };
+};
+const listed = (patch: Partial<SessionInfo>): SessionInfo => ({
   tab_id: "t1",
   name: "Shell",
   agent: null,
@@ -126,9 +136,9 @@ describe("toRow", () => {
     expect(toRow(info({ attention, state: { kind: "exited", code: 3 } }), PROFILES)).toMatchObject({ status: "ended", phrase: "Exited with Code 3" });
   });
 
-  it("names the project after the repository, not the sub folder", () => {
+  it("labels the tab by the folder it is in, and keys its group by the repository", () => {
     const row = toRow(info({ cwd: "C:\\w\\app\\src", project: "C:\\w\\app" }), PROFILES);
-    expect(row.project).toBe("app");
+    expect(row.project).toBe("src");
     expect(row.projectKey).toBe("C:\\w\\app");
   });
 
@@ -192,7 +202,7 @@ describe("toRow", () => {
     const row = toRow(info({ tab_id: "abc", name: "api", cwd: "C:\\dev\\my-app\\" }), PROFILES);
     expect(row).toMatchObject({ id: "abc", name: "api", project: "my-app" });
     expect(row).not.toHaveProperty("number");
-    expect(toRow(info({ project: "/home/me/proj" }), PROFILES).project).toBe("proj");
+    expect(toRow(info({ cwd: "/home/me/proj", project: "/home/me/proj" }), PROFILES).project).toBe("proj");
   });
 
   it("carries the mode the session started in, and none when the core has none", () => {
@@ -646,4 +656,98 @@ describe("an agent's own skip-every-prompt setting", () => {
 it("does not apply the Windows skip-every-prompt setting to a WSL session", () => {
   const row = toRow(info({ agent: "antigravity", mode: "manual", profile_id: "wsl-ubuntu" }), PROFILES, undefined, 0, [{ cli: "antigravity", installed: true, configPath: "settings.json", configState: "ok", skipsAll: { setting: "dangerouslySkipPermissions" } }]);
   expect(row.mode).toBe("manual");
+});
+
+describe("toRow: the tab's current harness and directory (#413)", () => {
+  const launch = "C:\\Users\\Home Office\\Marshell";
+
+  it("the owner's dogfood case: a shell tab launched in Marshell's folder runs Claude Code in claude-setup, and the row says both", () => {
+    const row = toRow(info({ name: "Claude Code", harness: "claude", cwd: launch, project: launch, current_dir: "C:\\dev\\claude-setup" }), PROFILES);
+    expect(row).toMatchObject({ agent: "claude", name: "Claude Code", project: "claude-setup", projectKey: launch });
+    expect(rowLabel(row)).toContain("Claude Code, claude-setup");
+  });
+
+  it("the mark and colour follow the harness with no foreground read: a hook-named shell tab is a Claude row", () => {
+    expect(toRow(info({ harness: "claude", foreground: null }), PROFILES).agent).toBe("claude");
+    expect(toRow(info({ harness: "codex", foreground: null, profile_id: "wsl-ubuntu" }), PROFILES).agent).toBe("codex");
+  });
+
+  it("a tab launched as a harness is a shell row once the harness has gone and its shell stays", () => {
+    const row = toRow(info({ agent: "claude", harness: undefined, name: "PowerShell 7", mode: "bypass", command: { kind: "prompt", last_exit: 0 } }), PROFILES);
+    expect(row).toMatchObject({ agent: "powershell", name: "PowerShell 7", status: "idle", phrase: "" });
+    expect(row).not.toHaveProperty("mode");
+    expect(row).not.toHaveProperty("setupLink");
+  });
+
+  it("a shell tab's mark goes back to its shell when the harness exits", () => {
+    expect(toRow(info({ harness: "claude" }), PROFILES).agent).toBe("claude");
+    expect(toRow(info({}), PROFILES).agent).toBe("powershell");
+  });
+
+  it("the row shows the name the core gives, whoever chose it: a typed name stays through a harness coming and going", () => {
+    for (const harness of [undefined, "claude", "grok"]) {
+      const patch: Partial<SessionInfo> = harness === undefined ? {} : { harness };
+      expect(toRow(info({ name: "my build box", ...patch }), PROFILES).name, String(harness)).toBe("my build box");
+    }
+  });
+
+  it("a harness that took a launched tab's place is the row, and the launched one's mode is not", () => {
+    const row = toRow(info({ agent: "claude", harness: "codex", mode: "plan" }), PROFILES);
+    expect(row.agent).toBe("codex");
+    expect(row).not.toHaveProperty("mode");
+  });
+
+  it("an ended tab keeps the mark of the harness that ran when it stopped", () => {
+    expect(toRow(info({ harness: "codex", state: { kind: "ended" } }), PROFILES)).toMatchObject({ agent: "codex", status: "ended" });
+  });
+
+  describe("the directory", () => {
+    it("the label is the current directory's last folder, and the repository stays the group's key", () => {
+      const row = toRow(info({ cwd: "C:\\w\\app", project: "C:\\w\\app", current_dir: "C:\\w\\app\\src\\api" }), PROFILES);
+      expect(row).toMatchObject({ project: "api", projectKey: "C:\\w\\app" });
+    });
+    it("a path is read as it was reported, never translated: a WSL tab's /mnt path stays a Linux one", () => {
+      expect(toRow(info({ profile_id: "wsl-ubuntu", cwd: "C:\\dev", project: "C:\\dev", current_dir: "/mnt/c/dev/app/" }), PROFILES).project).toBe("app");
+      expect(toRow(info({ profile_id: "wsl-ubuntu", current_dir: "/home/me/proj" }), PROFILES).project).toBe("proj");
+    });
+    it("the launch directory stands in while nothing has reported one", () => {
+      expect(toRow(info({ cwd: "C:\\dev\\launch" }), PROFILES).project).toBe("launch");
+      expect(toRow(info({ cwd: "C:\\dev\\launch", current_dir: "" }), PROFILES).project).toBe("launch");
+    });
+    it("a directory with a space, Unicode or a percent sign reads exactly", () => {
+      expect(toRow(info({ current_dir: "C:\\dev\\100% café (new)" }), PROFILES).project).toBe("100% café (new)");
+    });
+  });
+
+  describe("the SSH line", () => {
+    const ssh = (extra: Partial<NonNullable<SessionInfo["ssh"]>> = {}) => ({ target: { user: "me", host: "box" }, ...extra });
+    it("reads SSH : user@host → path while the remote shell has said where it is", () => {
+      const row = toRow(info({ ssh: ssh({ directory: "/srv/app" }) }), PROFILES);
+      expect(row).toMatchObject({ status: "working", phrase: "SSH : me@box → /srv/app", agent: "ssh" });
+    });
+    it("reads SSH : user@host alone when it has said nothing, and never guesses a path", () => {
+      const row = toRow(info({ ssh: ssh() }), PROFILES);
+      expect(row.phrase).toBe("SSH : me@box");
+      expect(row.phrase).not.toContain("→");
+    });
+    it("names the host alone when the command line has no user, and says another machine when it names none", () => {
+      expect(toRow(info({ ssh: { target: { host: "prod" } } }), PROFILES).phrase).toBe("SSH : prod");
+      expect(toRow(info({ ssh: {} }), PROFILES).phrase).toBe("SSH : another machine");
+    });
+    it("holds while the foreground flickers: a remote prompt that clears it changes nothing", () => {
+      const a = toRow(info({ ssh: ssh({ directory: "/srv" }), foreground: { program: "ssh", command_line: "ssh me@box", agent: null } }), PROFILES);
+      const b = toRow(info({ ssh: ssh({ directory: "/srv" }), foreground: null, command: { kind: "prompt", last_exit: 0 } }), PROFILES);
+      expect(b).toEqual(a);
+    });
+    it("clears when ssh exits: the row is the shell's again", () => {
+      const row = toRow(info({ command: { kind: "prompt", last_exit: 0 } }), PROFILES);
+      expect(row).toMatchObject({ agent: "powershell", status: "idle", phrase: "" });
+    });
+    it("shows the path exactly as reported, with no translation of a remote POSIX path or a space", () => {
+      expect(toRow(info({ ssh: ssh({ directory: "/home/me/my project" }) }), PROFILES).phrase).toBe("SSH : me@box → /home/me/my project");
+    });
+    it("an ended or exited ssh tab says so, not the line", () => {
+      expect(toRow(info({ ssh: ssh(), state: { kind: "ended" } }), PROFILES).phrase).toBe("Ended Last Time");
+    });
+  });
 });

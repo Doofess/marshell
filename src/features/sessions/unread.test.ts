@@ -50,7 +50,7 @@ describe("Mark unread on the rows the row mapper really builds", () => {
   const profile = { id: "pwsh", name: "pwsh", command: ["pwsh"], family: "power_shell", cwd: null, env: [], shell_integration: true, detected: true } as Profile;
   const liveStatus = { state: "done", phrase: "Done", since_ms: 0, recap: null, model: null, effort: null, context_pct: null, five_hour_pct: null, five_hour_resets_at: null, seven_day_pct: null, subagents: 0 } as LiveStatus;
   const agent = (patch: Partial<SessionInfo>): SessionInfo =>
-    ({ tab_id: "t1", name: "claude", agent: "claude", profile_id: "pwsh", cwd: "C:\\a", project: "C:\\a", subfolder: "", mode: null, state: { kind: "running" }, command: { kind: "unknown" }, paused: false, elevated: false, foreground: null, live: null, activity: null, status_note: null, muted: false, attention: null, stuck: null, turns: turns(2, null), ...patch }) as SessionInfo;
+    ({ tab_id: "t1", name: "claude", agent: "claude", harness: "claude", profile_id: "pwsh", cwd: "C:\\a", project: "C:\\a", subfolder: "", mode: null, state: { kind: "running" }, command: { kind: "unknown" }, paused: false, elevated: false, foreground: null, live: null, activity: null, status_note: null, muted: false, attention: null, stuck: null, turns: turns(2, null), ...patch }) as SessionInfo;
   const offered = (patch: Partial<SessionInfo>, setup?: Parameters<typeof toRow>[2]) => {
     const i = agent(patch);
     return canMarkUnread(i, toRow(i, [profile], setup));

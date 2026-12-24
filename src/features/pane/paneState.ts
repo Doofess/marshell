@@ -158,11 +158,15 @@ export function tabTitles(tabs: readonly PaneTab[]): Map<string, string> {
   return out;
 }
 
-/** The project's recent paths, newest first, without those open in the session and without any web address: at most 10. */
+/**
+ * The project's recent paths, newest first, without those open in the session and without any web address: at most 10. None for
+ * a project that isn't known ("").
+ */
 export function recentFor(s: PaneView, project: string, session: string): string[] {
+  if (project === "") return [];
   const openPaths = tabsOf(s, session).tabs.filter((t) => !isBrowserTab(t)).map((t) => currentEntry(t).path);
   return s.recent
-    .filter((r) => r.project === project && !isPageUrl(r.path) && !openPaths.some((p) => samePath(p, r.path)))
+    .filter((r) => samePath(r.project, project) && !isPageUrl(r.path) && !openPaths.some((p) => samePath(p, r.path)))
     .slice(0, PANE_LIMITS.shownRecent)
     .map((r) => r.path);
 }
@@ -199,11 +203,12 @@ export function drawnTabs(tabs: readonly PaneTab[], kept: readonly string[], act
   return drawn;
 }
 
-/** The recent list with this file first; the same array when it is already first. */
+/** The recent list with this file first; the same array when it is already first, or when its project isn't known (""). */
 function recentAfter(list: readonly RecentFile[], project: string, path: string): readonly RecentFile[] {
+  if (project === "") return list;
   const first = list[0];
   if (first && first.project === project && first.path === path) return list;
-  const rest = list.filter((r) => !(r.project === project && samePath(r.path, path)));
+  const rest = list.filter((r) => !(samePath(r.project, project) && samePath(r.path, path)));
   return [{ project, path }, ...rest].slice(0, PANE_LIMITS.recent);
 }
 

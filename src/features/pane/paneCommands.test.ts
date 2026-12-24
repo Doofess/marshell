@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { PaneView } from "../../generated/PaneView";
-import { besideAgainText, handsToSession, keyboardLost, releaseOutcome, closeAsk, closeNothingText, closeTabOutcome, commandPanel, firstWith, hideFocus, noTabsText, openedByText, panelButtonsFor, panelHiddenText, panelOrder, panelToggleOutcome, leavePaneOutcome, closedText, coverText, movedText, openCheck, openedText, pageOpenCheck, pageOpenedText, paneBody, paneHiddenText, paneTabFocus, receiptWithPaneHidden, paneTabOutcome, projectKeyOf, shouldPin, noTabText, paneToggleOutcome, PAGE_REFUSED, TAB_LIMIT, SHELL_TAB_LIMIT, tabLimitText } from "./paneCommands";
+import type { SessionInfo } from "../../generated/SessionInfo";
+import { besideAgainText, handsToSession, keyboardLost, releaseOutcome, closeAsk, closeNothingText, closeTabOutcome, commandPanel, firstWith, hideFocus, noTabsText, openedByText, panelButtonsFor, panelHiddenText, panelOrder, panelToggleOutcome, leavePaneOutcome, closedText, coverText, movedText, openCheck, openedText, pageOpenCheck, pageOpenedText, paneBody, paneHiddenText, paneTabFocus, receiptWithPaneHidden, paneTabOutcome, recentProjectOf, shouldPin, noTabText, paneToggleOutcome, PAGE_REFUSED, TAB_LIMIT, SHELL_TAB_LIMIT, tabLimitText } from "./paneCommands";
 import { paneReducer, recentFor } from "./paneState";
 import type { PanelId } from "./panels";
 import { landingPanel, unseenPanels } from "./paneCommands";
@@ -203,21 +204,28 @@ describe("paneTabFocus", () => {
   });
 });
 
-describe("projectKeyOf", () => {
-  const rows = [
-    { id: "s1", project: "api", projectKey: "C:\\work\\api" },
-    { id: "s2", project: "api", projectKey: "D:\\client\\api" },
-  ];
-  it("is the session's repository, so two projects whose folders share a name keep their own recent files", () => {
-    expect(projectKeyOf(rows, "s1")).toBe("C:\\work\\api");
-    expect(projectKeyOf(rows, "s2")).toBe("D:\\client\\api");
-    const s = paneReducer(EMPTY, { type: "open", session: "s1", project: projectKeyOf(rows, "s1"), target: { path: "C:\\work\\api\\a.md" } });
-    expect(recentFor(s, projectKeyOf(rows, "s2"), "s2")).toEqual([]);
-    expect(recentFor(s, projectKeyOf(rows, "s1"), "other")).toEqual(["C:\\work\\api\\a.md"]);
+describe("recentProjectOf", () => {
+  const tab = (tab_id: string, cwd: string, patch: Partial<SessionInfo> = {}) => ({ tab_id, cwd, project: cwd, ...patch }) as SessionInfo;
+  const infos = [tab("s1", "C:\\work\\api", { current_project: "C:\\work\\api" }), tab("s2", "D:\\client\\api", { current_project: "D:\\client\\api" })];
+  it("is the session's project, so two projects whose folders share a name keep their own recent files", () => {
+    expect(recentProjectOf(infos, "s1")).toBe("C:\\work\\api");
+    expect(recentProjectOf(infos, "s2")).toBe("D:\\client\\api");
+    const s = paneReducer(EMPTY, { type: "open", session: "s1", project: recentProjectOf(infos, "s1"), target: { path: "C:\\work\\api\\a.md" } });
+    expect(recentFor(s, recentProjectOf(infos, "s2"), "s2")).toEqual([]);
+    expect(recentFor(s, recentProjectOf(infos, "s1"), "other")).toEqual(["C:\\work\\api\\a.md"]);
+  });
+  it("follows the current directory: after a cd into another repository it is that repository's, not the launch one's (#413)", () => {
+    const moved = tab("s1", "C:\\Users\\me\\Marshell", { current_dir: "C:\\dev\\claude-setup\\docs", current_project: "C:\\dev\\claude-setup" });
+    expect(recentProjectOf([moved], "s1")).toBe("C:\\dev\\claude-setup");
+  });
+  it("is the launch folder's only while the tab is still there with no ssh and the core has named none", () => {
+    expect(recentProjectOf([tab("s1", "C:\\work\\api\\src", { project: "C:\\work\\api" })], "s1")).toBe("C:\\work\\api");
+    expect(recentProjectOf([tab("s1", "C:\\work\\api", { current_dir: "\\\\server\\share" })], "s1")).toBe("");
+    expect(recentProjectOf([tab("s1", "C:\\work\\api", { ssh: { target: { host: "box" } } })], "s1")).toBe("");
   });
   it("is empty with no session on screen", () => {
-    expect(projectKeyOf(rows, undefined)).toBe("");
-    expect(projectKeyOf(rows, "gone")).toBe("");
+    expect(recentProjectOf(infos, undefined)).toBe("");
+    expect(recentProjectOf(infos, "gone")).toBe("");
   });
 });
 

@@ -11,6 +11,18 @@ export function currentDirOf(info: SessionInfo): string {
   return info.current_dir === undefined || info.current_dir === "" ? info.cwd : info.current_dir;
 }
 
+/**
+ * The directory the repo scripts are read from, and none with no tab: the project the core found for the tab's current
+ * directory (`current_project`). Never the reported directory itself: the scripts route reads what it is given, and a report
+ * can name a network path, which must never be opened (ADR 0008). The core names no project for one. While it names none,
+ * a tab still in its launch directory reads that one, which the person chose, and a tab that has moved reads nothing.
+ */
+export function scriptsDirOf(info: SessionInfo | undefined): string | undefined {
+  if (info === undefined) return undefined;
+  if (info.current_project !== undefined) return info.current_project;
+  return currentDirOf(info) === info.cwd ? info.cwd : undefined;
+}
+
 /** The machine an `ssh` tab is on, as the core's sentences say it: `user@host`, the host alone, or "another machine". */
 export function sshNameOf(ssh: SshInfo): string {
   const target = ssh.target;
