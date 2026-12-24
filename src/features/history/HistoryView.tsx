@@ -35,7 +35,7 @@ export type OpenTarget = { agent: string; session_id: string; turn?: number };
 
 export type HistoryViewProps = {
   entries: HistoryEntry[];
-  /** The agents the core knows; undefined until they are read. An own agent's row takes its name and mark from here (`rowAgent`). */
+  /** The agents the core knows; undefined until they are read. An own agent's row, a hit's too, takes its name and mark from here (`rowAgent`). */
   agents?: KnownAgent[];
   filters: HistoryFilters;
   query: string;
@@ -300,6 +300,7 @@ export function HistoryView(p: HistoryViewProps) {
                         key={r.key}
                         id={domId(r.key)}
                         hit={r.hit}
+                        agents={p.agents}
                         selected={r.key === p.selectedId}
                         onPick={() => {
                           p.onSelect(r.key);
@@ -328,7 +329,7 @@ export function HistoryView(p: HistoryViewProps) {
                           <span className="history__row-title" dir="auto">
                             {entry.title || UNTITLED}
                           </span>
-                          <EntryMeta entry={entry} agents={p.agents} now={p.now} />
+                          <RowMeta of={entry} agents={p.agents} text={rowMeta(entry, p.now)} />
                           {(entry.archived || entry.tags.length > 0 || clientMark(entry.client)) && (
                             <span className="history__chips">
                               {clientMark(entry.client) && <Chip>{clientMark(entry.client)}</Chip>}
@@ -398,12 +399,12 @@ export function HistoryView(p: HistoryViewProps) {
   );
 }
 
-/** A row's meta line, led by the own agent the conversation ran as, if it ran as one. */
-function EntryMeta({ entry, agents, now }: { entry: HistoryEntry; agents: KnownAgent[] | undefined; now: number }) {
-  const agent = rowAgent(entry, agents);
+/** A row's meta line, a conversation's or a hit's, led by the own agent the conversation ran as, if it ran as one. */
+function RowMeta({ of, agents, text }: { of: HistoryEntry | SearchHit; agents: KnownAgent[] | undefined; text: string }) {
+  const agent = rowAgent(of, agents);
   const meta = (
     <span className="history__meta" dir="auto">
-      {rowMeta(entry, now)}
+      {text}
     </span>
   );
   if (agent === null) return meta;
@@ -422,14 +423,14 @@ function EntryMeta({ entry, agents, now }: { entry: HistoryEntry; agents: KnownA
   );
 }
 
-function HitRow({ id, hit, selected, onPick }: { id: string; hit: SearchHit; selected: boolean; onPick: () => void }) {
+function HitRow({ id, hit, agents, selected, onPick }: { id: string; hit: SearchHit; agents: KnownAgent[] | undefined; selected: boolean; onPick: () => void }) {
   return (
     <div id={id} role="option" aria-selected={selected} className="history__row" onClick={onPick}>
       <span className="history__row-title" dir="auto">
         {hit.title || UNTITLED}
       </span>
       <Snippet text={hit.snippet} />
-      <span className="history__meta" dir="auto">{`${folderName(hit.cwd)} · turn ${hit.turn + 1}`}</span>
+      <RowMeta of={hit} agents={agents} text={`${folderName(hit.cwd)} · turn ${hit.turn + 1}`} />
     </div>
   );
 }

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { HistoryEntry } from "../../generated/HistoryEntry";
+import type { SearchHit } from "../../generated/SearchHit";
 import { bookmarkQuery, clientMark, historyAgentLabel, importEndLine, importLine, escapeAction, filterOptions, groupByProject, listQuery, moveSelection, resumeWarning, rowAgent, rowMeta, sinceFor } from "./historyState";
 
 const entry = (over: Partial<HistoryEntry>): HistoryEntry => ({
@@ -96,6 +97,13 @@ describe("rowAgent", () => {
   });
   it("adds nothing to a conversation that ran as its harness", () => {
     expect(rowAgent(entry({ agent: "claude" }), HARNESSES)).toBeNull();
+  });
+  it("names a search hit's own agent by the same rule, and adds nothing to a plain harness's hit", () => {
+    const hit: SearchHit = { agent: "codex", session_id: "s", title: "T", cwd: "C:\\dev\\demo", turn: 0, at_ms: 0, snippet: "x" };
+    const ownHit: SearchHit = { ...hit, own_agent: { id: "mine", name: "Old name" } };
+    expect(rowAgent(ownHit, [...HARNESSES, agent("mine", "New name", true)])).toEqual({ mark: "generic", name: "New name" });
+    expect(rowAgent(ownHit, HARNESSES)).toEqual({ mark: "codex", name: "Old name" });
+    expect(rowAgent(hit, HARNESSES)).toBeNull();
   });
 });
 
