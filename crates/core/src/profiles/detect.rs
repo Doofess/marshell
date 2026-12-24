@@ -1668,10 +1668,11 @@ fn cmd_nested(line: &str) -> String {
 /// changes nothing else on a line.
 const CMD_KEEPS: &str = "@";
 
-/// `line` as the arguments of `cmd /k`. A line with no quote is one. The quotes `cmd_program` put round a path can't be
+/// A harness's `line` as the arguments of `cmd /k`: only `cmd_program` puts quotes in one, round the whole path, and no
+/// other word holds a space. A line with no quote is one argument. The quotes `cmd_program` put round a path can't be
 /// inside an argument, since they would reach cmd as `\"`, so there each word is an argument of its own, and the path one
 /// with its space: what starts the shell (the pty, the console opened outside) puts it in quotes again.
-fn cmd_words(line: &str) -> Vec<String> {
+pub(crate) fn cmd_words(line: &str) -> Vec<String> {
     if !line.contains('"') {
         return vec![line.to_string()];
     }
@@ -1732,7 +1733,7 @@ fn build_argv(
     let Some((agent, program)) = agent else {
         return Ok(profile.command.clone());
     };
-    Ok(line_argv(
+    Ok(harness_argv(
         profile,
         build_line(profile, agents, agent, program, prompt, extra, mode, no_daemon)?,
     ))
@@ -1888,16 +1889,24 @@ pub fn resume_words(
     Ok(words)
 }
 
+/// `line_argv` for a harness's line, one `build_line` wrote: Command Prompt's goes as `cmd_words`.
+pub(crate) fn harness_argv(profile: &Profile, line: String) -> Vec<String> {
+    if profile.family != ShellFamily::Cmd {
+        return line_argv(profile, line);
+    }
+    let mut argv = profile.command.clone();
+    argv.push("/k".into());
+    argv.extend(cmd_words(&line));
+    argv
+}
+
 /// The argv that runs `line` in `profile`'s shell, the way an agent session does: PowerShell stays open after it,
 /// `cmd /k` stays open, and a POSIX shell runs it and then replaces itself with a login shell. No integration.
 pub(crate) fn line_argv(profile: &Profile, mut line: String) -> Vec<String> {
     let mut argv = profile.command.clone();
     match profile.family {
         ShellFamily::PowerShell => argv.extend(["-NoExit".into(), "-Command".into(), line]),
-        ShellFamily::Cmd => {
-            argv.push("/k".into());
-            argv.extend(cmd_words(&line));
-        }
+        ShellFamily::Cmd => argv.extend(["/k".into(), line]),
         ShellFamily::Wsl => {
             line.push_str("; exec bash -l");
             // --exec starts bash directly; plain `--` would run the line through the
@@ -1924,11 +1933,11 @@ pub(crate) fn line_argv(profile: &Profile, mut line: String) -> Vec<String> {
 /// OSC the terminal ignores, so nothing shows. `secret` is hex, so no shell needs it quoted. Each shell makes the escape
 /// itself at run time, so the argv holds no control byte: a program that prints its shell's command line (a process
 /// listing) prints no working mark.
-/// A launch whose shell has integration runs `shell::integrate_after` instead; one without runs this, as `line_argv`
+/// A launch whose shell has integration runs `shell::integrate_after` instead; one without runs this, as `harness_argv`
 /// of `line_with_end`.
 #[cfg(test)]
 pub(crate) fn line_argv_with_end(profile: &Profile, line: String, secret: &str) -> Vec<String> {
-    line_argv(profile, line_with_end(profile, line, secret))
+    harness_argv(profile, line_with_end(profile, line, secret))
 }
 
 /// `line`, then the end mark with `secret`, as one line of `profile`'s shell: what `line_argv_with_end` runs, and what a
@@ -2434,7 +2443,7 @@ mod tests {
         let cmd = profile("cmd", &["cmd.exe"], ShellFamily::Cmd);
         let line = r#""C:\A (B) & c\claude.exe" --resume abc-1"#;
         assert_eq!(
-            line_argv(&cmd, line.into()),
+            harness_argv(&cmd, line.into()),
             ["cmd.exe", "/k", "@", r"C:\A (B) & c\claude.exe", "--resume", "abc-1"]
         );
         let inner = r"%SystemRoot%\System32\cmd.exe";
@@ -2812,7 +2821,7 @@ mod tests {
             )
             .unwrap();
             // The shell's own wrapper is all the argv adds to the line.
-            assert_eq!(argv, line_argv(&p, line.clone()));
+            assert_eq!(argv, harness_argv(&p, line.clone()));
             assert!(line.contains("--resume abc-1 --permission-mode plan"), "{line}");
             if family == ShellFamily::Cmd {
                 assert!(line.starts_with(r#""C:\Program Files\claude.exe" --resume"#), "{line}");
@@ -4285,6 +4294,11 @@ mod tests {
         assert_eq!(line(&pwsh), ["pwsh.exe", "-NoLogo", "-NoExit", "-Command", "tool go"]);
         let cmd = profile("cmd", &["cmd.exe"], ShellFamily::Cmd);
         assert_eq!(line(&cmd), ["cmd.exe", "/k", "tool go"]);
+        // Only a harness's line is split into words (`harness_argv`): any other goes as it was written.
+        assert_eq!(
+            line_argv(&cmd, r#"tool x="a b""#.into()),
+            ["cmd.exe", "/k", r#"tool x="a b""#]
+        );
         let sh = profile("bash", &["bash", "-l"], ShellFamily::Posix);
         assert_eq!(line(&sh), ["bash", "-l", "-c", "tool go; exec \"$SHELL\" -l"]);
         let wsl = profile("wsl", &["wsl.exe"], ShellFamily::Wsl);

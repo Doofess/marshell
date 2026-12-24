@@ -7,7 +7,8 @@ use crate::agents::manifest::mode_label;
 use crate::agents::presets::{self, PresetLaunch};
 use crate::auth;
 use crate::profiles::detect::{
-    Program, ResumeTarget, agent_command, build_line, default_shell, line_argv, line_with_end, mode_args, resume_args,
+    Program, ResumeTarget, agent_command, build_line, default_shell, harness_argv, line_with_end, mode_args,
+    resume_args,
 };
 use crate::pty::{FreezeError, Session, SpawnSpec};
 use crate::registry::{MarkRefusal, Naming, OwnHooks, Relaunch, ResumeRefusal};
@@ -389,7 +390,7 @@ pub(super) async fn resolve_with(
                 .map_err(|msg| (StatusCode::BAD_REQUEST, msg))?;
             let mut argv = command
                 .as_ref()
-                .map_or_else(|| p.command.clone(), |line| line_argv(&p, line.clone()));
+                .map_or_else(|| p.command.clone(), |line| harness_argv(&p, line.clone()));
             // A new secret for each start, so a mark a program prints, or one from an earlier process, can't pass.
             // Where the shell has integration, the shell the harness leaves behind has it too (#423), with a new nonce.
             let end = command.as_ref().map(|line| {
@@ -408,7 +409,7 @@ pub(super) async fn resolve_with(
                         leftover: true,
                     },
                     None => EndMarked {
-                        argv: line_argv(&p, marked),
+                        argv: harness_argv(&p, marked),
                         secret,
                         env: Vec::new(),
                         nonce: None,

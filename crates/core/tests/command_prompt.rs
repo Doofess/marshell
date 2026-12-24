@@ -50,7 +50,13 @@ const CONSOLE_OUT: &str = "console.txt";
 const INSTALLED: &str = "installed";
 const BESIDE: &str = "beside";
 
+/// The arguments of the Command Prompt profile. With none, as detected, it has shell integration; with any it has none,
+/// and a launch is written another way.
+const PROFILE_ARGS: [&[&str]; 2] = [&[], &["/d"]];
+
 struct Rig {
+    /// The profile's arguments, one of `PROFILE_ARGS`.
+    args: &'static [&'static str],
     home: tempfile::TempDir,
     /// The terminals' folder. It holds a script of each harness's name too.
     work: PathBuf,
@@ -82,6 +88,7 @@ impl Rig {
         let log = base.path().join("log.txt");
         let (work, installed) = (base.path().join("work"), base.path().join(folder));
         let rig = Self {
+            args: PROFILE_ARGS[0],
             home: tempfile::tempdir().unwrap(),
             path: format!("{};{SYSTEM32}", installed.display()),
             work,
@@ -139,8 +146,12 @@ impl Rig {
     }
 
     fn state(&self) -> AppState {
-        let mut profile: Profile = common::family_profile("cmd", vec!["cmd.exe".into(), "/d".into()], ShellFamily::Cmd);
+        let command = std::iter::once(&"cmd.exe").chain(self.args).map(|s| s.to_string());
+        let mut profile: Profile = common::family_profile("cmd", command.collect(), ShellFamily::Cmd);
+        profile.shell_integration = true;
         profile.env = vec![("PATH".into(), self.path.clone()), ("PATHEXT".into(), PATHEXT.into())];
+        let integrated = marshell_core::shell::describe(&profile, Some(self.home.path()), &|_| None).applies;
+        assert_eq!(integrated, self.args.is_empty(), "both ways of a launch are tested");
         AppState::new(
             TOKEN.into(),
             PORT,
@@ -303,8 +314,9 @@ async fn harness_returns(st: &AppState, tab: &str) {
 
 #[tokio::test]
 async fn a_launch_and_a_restart_in_command_prompt_run_the_installed_harness() {
-    for folder in FOLDERS {
-        let rig = Rig::new(folder);
+    for (folder, args) in FOLDERS.into_iter().flat_map(|f| PROFILE_ARGS.map(|args| (f, args))) {
+        let mut rig = Rig::new(folder);
+        rig.args = args;
         for (agent, _) in [SUPPORTED, RECOGNISED, OWN] {
             let st = rig.state();
             let (tab, launched) = rig.launch(&st, agent).await;
@@ -323,7 +335,7 @@ async fn a_launch_and_a_restart_in_command_prompt_run_the_installed_harness() {
             assert_eq!(
                 [launched, restarted],
                 [[INSTALLED], [INSTALLED]],
-                "{agent} in {folder}, launched and then restarted: {screen:?}"
+                "{agent} in {folder} with {args:?}, launched and then restarted: {screen:?}"
             );
         }
     }
@@ -364,8 +376,10 @@ async fn a_command_prompt_opened_outside_runs_the_installed_harness() {
 #[tokio::test]
 async fn a_program_in_any_folder_gets_its_own_arguments() {
     const HEARD: &str = "heard-its-arguments";
-    for folder in ["plain", "a&b,c=(d)^e", "A B", FOLDERS[1]] {
-        let rig = Rig::new(folder);
+    let folders = ["plain", "a&b,c=(d)^e", "A B", FOLDERS[1]];
+    for (folder, args) in folders.into_iter().flat_map(|f| PROFILE_ARGS.map(|args| (f, args))) {
+        let mut rig = Rig::new(folder);
+        rig.args = args;
         std::fs::copy(&rig.exe, rig.installed.join(format!("{}.exe", OWN.1))).unwrap();
         let own = json!({
             "id": OWN.0, "name": "Mine", "cli": "Mine", "mark": "generic", "commands": [OWN.1],
@@ -385,7 +399,7 @@ async fn a_program_in_any_folder_gets_its_own_arguments() {
         harness_returns(&st, &tab).await;
         let screen = st.session(&tab).map(|s| s.peek(24).join("\n")).unwrap_or_default();
         stop(&st, &tab);
-        assert!(screen.contains(HEARD), "launched in {folder}: {screen}");
+        assert!(screen.contains(HEARD), "launched in {folder} with {args:?}: {screen}");
 
         let app = router(rig.state_with_a_stopped_tab(OWN.0));
         let (status, body) = send(&app, "GET", "/v1/sessions/t1/resume-command", None).await;
