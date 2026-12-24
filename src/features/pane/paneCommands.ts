@@ -1,10 +1,12 @@
 import type { PaneTab } from "../../generated/PaneTab";
 import type { PaneView } from "../../generated/PaneView";
+import type { SessionInfo } from "../../generated/SessionInfo";
 import type { Os } from "../../lib/keymap";
 import { isPageUrl, pageTitle, shellRefuses } from "../browser/address";
 import { isUnsaved } from "../editor/drafts";
 import { SHELL_OWNER } from "./paneOwner";
 import { panelHasNews } from "./paneNews";
+import { currentDirOf } from "./place";
 import { PANE_LIMITS, activeTab, openRefused, tabsOf } from "./paneState";
 import { PANELS, PANEL_LABEL, onScreen, panelOfPath, panelTabs, stackOf, type PanelId } from "./panels";
 import type { TabKind } from "./tabType";
@@ -190,11 +192,16 @@ export const closeNothingText = (pane: PaneView, session: string | undefined, pa
   !replaced && !pane.open && tabsOf(pane, session).tabs.length > 0 ? paneHiddenText(keys) : noTabText(panel, replaced);
 
 /**
- * What the recent files of the session on screen are kept under: its repository's root (the row's `projectKey`), not the row's
- * label, so two projects whose folders share a name keep their own lists. Empty with no session on screen.
+ * What the recent files of the session on screen are kept under: the project its current directory is in, as the core found it
+ * (`current_project`, a full path, so two projects whose folders share a name keep their own lists). While the core names none,
+ * a tab still in its launch directory with no `ssh` keeps the launch folder's. Empty, which lists and records nothing, with no
+ * session on screen, and for a tab that has moved or is on another machine.
  */
-export function projectKeyOf(rows: ReadonlyArray<{ id: string; projectKey: string }>, session: string | null | undefined): string {
-  return rows.find((r) => r.id === session)?.projectKey ?? "";
+export function recentProjectOf(infos: ReadonlyArray<SessionInfo>, session: string | null | undefined): string {
+  const info = infos.find((i) => i.tab_id === session);
+  if (info === undefined) return "";
+  if (info.current_project !== undefined) return info.current_project;
+  return currentDirOf(info) === info.cwd && info.ssh === undefined ? info.project : "";
 }
 
 /** The tab "Close tab" closes: the selected one of the panel the command acts on. */

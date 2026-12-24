@@ -296,6 +296,20 @@ describe("paneReducer", () => {
     expect(r[0]).toBe("/f12");
   });
 
+  it("a tab whose project isn't known yet neither records a recent file nor lists one, so such tabs never share a list", () => {
+    const s = run(EMPTY, open("/a"), open("/b", { project: "", session: "other" }));
+    expect(s.recent).toEqual([{ project: "p", path: "/a" }]);
+    const nav = run(s, { type: "navigate", session: "other", paneTab: "t1", project: "", target: { path: "/n" } });
+    expect(nav.recent).toEqual([{ project: "p", path: "/a" }]);
+    expect(recentFor({ ...s, recent: [{ project: "", path: "/c" }] }, "", "s")).toEqual([]);
+  });
+
+  it("one Windows project spelled two ways is one list: the launch folder's spelling and the core's", () => {
+    const s = run(EMPTY, open("C:\\dev\\x\\a.md", { project: "c:/dev/x" }), open("C:\\dev\\x\\a.md", { project: "C:\\dev\\x" }));
+    expect(s.recent).toEqual([{ project: "C:\\dev\\x", path: "C:\\dev\\x\\a.md" }]);
+    expect(recentFor(run(EMPTY, open("C:\\dev\\x\\a.md", { project: "c:/dev/x" })), "C:\\dev\\x", "other")).toEqual(["C:\\dev\\x\\a.md"]);
+  });
+
   it("tabTitles adds the folder only to tabs that share a name", () => {
     const s = run(EMPTY, open("docs/README.md"), open("api\\README.md"), open("/src/a.ts"));
     const titles = tabTitles(tabsOf(s, "s").tabs);

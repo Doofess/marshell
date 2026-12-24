@@ -105,7 +105,7 @@ import { browser, pageKey } from "../browser/browserApi";
 import type { UrlBarHandle } from "../browser/UrlBar";
 import { useBrowserPages } from "../browser/useBrowserPages";
 import { askedFrom, focusPane, panelOfElement } from "../pane/focusPane";
-import { closeAsk as tabCloseAsk, tabLimitText, FOLDER_REFUSED, NO_SESSION_TO_OPEN, PANE_NOT_WITH_HISTORY, closeNothingText, noTabText, PAGE_REFUSED, paneToggleOutcome, closeTabOutcome, commandPanel, firstWith, hideFocus, landingPanel, panelButtonsFor, panelOrder, unseenPanels, panelHiddenText, panelToggleOutcome, shouldPin, closedText, coverText, movedText, openCheck, openedText, pageOpenCheck, pageOpenedText, leavePaneOutcome, besideAgainText, handsToSession, keyboardLost, releaseOutcome, receiptWithPaneHidden, paneHiddenText, paneTabFocus, paneTabOutcome, projectKeyOf } from "../pane/paneCommands";
+import { closeAsk as tabCloseAsk, tabLimitText, FOLDER_REFUSED, NO_SESSION_TO_OPEN, PANE_NOT_WITH_HISTORY, closeNothingText, noTabText, PAGE_REFUSED, paneToggleOutcome, closeTabOutcome, commandPanel, firstWith, hideFocus, landingPanel, panelButtonsFor, panelOrder, unseenPanels, panelHiddenText, panelToggleOutcome, shouldPin, closedText, coverText, movedText, openCheck, openedText, pageOpenCheck, pageOpenedText, leavePaneOutcome, besideAgainText, handsToSession, keyboardLost, releaseOutcome, receiptWithPaneHidden, paneHiddenText, paneTabFocus, paneTabOutcome, recentProjectOf } from "../pane/paneCommands";
 import { isPanelId, onScreen, PANEL_COMMAND, PANEL_LABEL, panelOf, panelOfPath, panelTabs, activeIn, stackOf, stackPanels, type PanelId } from "../pane/panels";
 import { viewportOf, viewportRows, viewportChoice, viewportSaid, type ViewportId } from "../browser/viewport";
 import { activeTab, currentEntry, isBrowserTab, paneReducer, previewTab, recentFor, tabTitles, tabsOf, type OpenTarget, type PaneAction } from "../pane/paneState";
@@ -973,8 +973,8 @@ export function LiveApp() {
   // The side pane. Its state is `view.pane`, changed with `paneDispatch`; the tabs shown and changed are the focused session's, and an
   // ended session keeps its own. A session switch only swaps which tabs are drawn, so nothing here moves focus except the one that opens.
   const paneDispatch = useCallback((action: PaneAction) => dispatch({ type: "pane", action }), [dispatch]);
-  // What the recent files are kept under: the shell panel's folder, or the repository's root of the session in focus.
-  const paneProject = () => (ownerRef.current.shell ? panelTab?.cwd ?? "" : projectKeyOf(stateRef.current.rows, ownerRef.current.key));
+  // What the recent files are kept under: the shell panel's folder, or the project the focused session is in now.
+  const paneProject = () => (ownerRef.current.shell ? panelTab?.cwd ?? "" : recentProjectOf(stateRef.current.infos, ownerRef.current.key));
   // The files with unsaved edits, by path: read from the core's drafts once the layout is known (a draft no tab shows, and over 30 days
   // old, is dropped first), then kept by each text tab's `onDirty`. A tab whose file is in it shows a dot. A tab that closes or goes to
   // another file leaves its path in, because its draft is kept; only a save or "Don't save" takes it out.
@@ -1075,7 +1075,7 @@ export function LiveApp() {
       owner: (id) => {
         if (id === panelIdRef.current) return { key: SHELL_OWNER, project: panelTab?.cwd ?? "" };
         const r = rows.find((x) => x.id === id);
-        return r ? { key: id, project: r.projectKey } : null;
+        return r ? { key: id, project: recentProjectOf(infos, id) } : null;
       },
       shown: owner.key,
       onScreen: panelsOn,
@@ -2605,7 +2605,7 @@ export function LiveApp() {
   // The side pane, drawn in the focused session's window: its tab strip, then the kept tabs or the empty state. Each tab's viewer follows
   // the theme of the terminal beside it. A link inside a tab moves that tab; everything else that opens a file goes through `openInPane`.
   const paneTabs = tabsOf(view.pane, owner.key);
-  const paneProjectNow = owner.shell ? panelTab?.cwd ?? "" : focusedRow?.projectKey ?? "";
+  const paneProjectNow = owner.shell ? panelTab?.cwd ?? "" : recentProjectOf(infos, owner.key);
   // Where a region marked in the pane goes: the shell panel (through the clipboard) or the focused session.
   const regionTarget = owner.shell ? SHELL_DELIVERY : deliveryFor(focusedRow ?? null, copiesOnlyOf(focusedInfo));
   // What the side pane reads again on: where the core says the pane's tab is now. The shell panel's terminal is not in the list, so it has none.
