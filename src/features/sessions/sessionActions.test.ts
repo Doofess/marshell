@@ -451,7 +451,7 @@ describe("Resume sends what the bar showed", () => {
   const live = { ...info("a"), agent: "claude", mode: "plan", state: { kind: "running" } } as SessionInfo;
 
   // Antigravity's settings read as "no skip"; `detected: []` leaves them unread, so it may skip every prompt.
-  function planSetup(row: SessionInfo, plan: ResumePlan = harnessPlan, detected = [{ cli: "antigravity", installed: false, configPath: "settings.json", configState: "missing" }] as const) {
+  function planSetup(row: SessionInfo, plan: ResumePlan = harnessPlan, detected = [{ cli: "antigravity", installed: false, configPath: "settings.json", configState: "missing" }] as const, selectedId = "a") {
     const resume = vi.fn().mockResolvedValue({ ok: true });
     const restart = vi.fn().mockResolvedValue({ ok: true });
     const resumePlan = vi.fn().mockResolvedValue({ ok: true, plan });
@@ -460,7 +460,7 @@ describe("Resume sends what the bar showed", () => {
     const select = vi.fn();
     const actions = new SessionActions({
       api: { close: vi.fn(), reopen: vi.fn(), rename: vi.fn(), reorder: vi.fn(), resume, restart, pause: vi.fn(), cont: vi.fn(), resumePlan, recheckPlan },
-      context: () => ({ endpoint, infos: [row], selectedId: "a", detections: [...detected] }),
+      context: () => ({ endpoint, infos: [row], selectedId, detections: [...detected] }),
       select,
       ask,
     });
@@ -576,6 +576,45 @@ describe("Resume sends what the bar showed", () => {
     expect(restart).not.toHaveBeenCalled();
     expect(ask).not.toHaveBeenCalled();
     expect(actions.getState().resuming).toEqual([]);
+  });
+
+  it("never acts on a live tab out of view from a menu, though its hidden bar holds a plan; its own bar's button does", async () => {
+    const { actions, restart, select } = planSetup(live, harnessPlan, undefined, "other");
+    await actions.loadResumePlan("a");
+    await actions.resume("a");
+    expect(select).toHaveBeenCalledWith("a");
+    expect(restart).not.toHaveBeenCalled();
+    // A pane beside the focused one shows its bar: that button is a press on what is on screen.
+    await actions.resume("a", false, true);
+    expect(restart).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks again, and sends nothing, when the plan on a live tab is the shell it had while stopped", async () => {
+    const { actions, restart, resume, resumePlan, ask } = planSetup(live, shellPlan);
+    await actions.loadResumePlan("a");
+    resumePlan.mockResolvedValue({ ok: true, plan: typesPlan });
+    await actions.resume("a");
+    expect(restart).not.toHaveBeenCalled();
+    expect(resume).not.toHaveBeenCalled();
+    expect(ask).not.toHaveBeenCalled();
+    expect(actions.getState().resumePlans.a).toEqual({ ok: true, plan: typesPlan });
+    expect(actions.getState().resuming).toEqual([]);
+  });
+
+  it("holds the tab while a menu's Resume checks again, and frees it after", async () => {
+    const { actions, resumePlan, recheckPlan } = planSetup(stopped);
+    resumePlan.mockResolvedValue({ ok: false, reason: "Its directory no longer exists: C:\\gone" });
+    let finish!: (answer: unknown) => void;
+    recheckPlan.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+    await actions.loadResumePlan("a");
+    const pending = actions.resume("a");
+    expect(actions.getState().resuming).toEqual(["a"]);
+    await actions.resume("a");
+    expect(recheckPlan).toHaveBeenCalledTimes(1);
+    finish({ ok: true, plan: harnessPlan });
+    await pending;
+    expect(actions.getState().resuming).toEqual([]);
+    expect(actions.getState().resumed).toEqual({});
   });
 
   it.each([

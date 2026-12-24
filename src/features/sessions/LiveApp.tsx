@@ -212,7 +212,7 @@ function SessionResumeBar({ actions, endpoint, info, held, ...props }: Omit<Comp
   const { resumePlans, resumeRefusals } = useSyncExternalStore(actions.subscribe, actions.getState);
   useEffect(() => {
     if (!held) void actions.loadResumePlan(info.tab_id);
-  }, [endpoint, info.tab_id, info.state.kind, info.harness]);
+  }, [endpoint, info.tab_id, info.state.kind, info.harness, held]);
   useEffect(() => () => actions.forgetResumePlan(info.tab_id), [actions, info.tab_id]);
   return <ResumeBar {...props} answer={resumePlans[info.tab_id]} refusal={resumeRefusals[info.tab_id]} needsAck={actions.resumeNeedsAck(info.tab_id)} onCheckAgain={() => void actions.recheckResumePlan(info.tab_id)} />;
 }
@@ -586,7 +586,7 @@ export function LiveApp() {
   // until a snapshot shows the tab has really moved on (holdsResume), so it is drawn from this. Presence of an entry means "held".
   const resumeRows = useRef(new Map<string, { row: RowModel; resumed: number }>());
   const startResume = useCallback(
-    (row: RowModel, acknowledged = false) => {
+    (row: RowModel, acknowledged = false, fromBar = false) => {
       // One press at a time: while a tab is held its request is out, or answered and not yet seen as Running.
       if (resumeRows.current.has(row.id)) return;
       if (actions.resumeNeedsAck(row.id) && !acknowledged) {
@@ -595,7 +595,7 @@ export function LiveApp() {
         return;
       }
       if (row.status === "ended") resumeRows.current.set(row.id, { row, resumed: actions.getState().resumed[row.id] ?? 0 });
-      void actions.resume(row.id, acknowledged);
+      void actions.resume(row.id, acknowledged, fromBar);
     },
     [actions],
   );
@@ -2583,7 +2583,7 @@ export function LiveApp() {
               exited={live && info.agent !== null ? agentLabel(info.agent) : undefined}
               disabledReason={profileGone}
               keyboard={hasTerminal ? undefined : { selected: focus.autoFocus, blocked: focus.focusBlocked, visible: shown, token: focusToken }}
-              onResume={(acknowledged) => startResume(bar, acknowledged)}
+              onResume={(acknowledged) => startResume(bar, acknowledged, true)}
             />
           )}
         </div>

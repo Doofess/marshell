@@ -426,20 +426,23 @@ export class SessionActions {
    * a time: a second press while one is out does nothing. A refusal is announced in the core's own words; the button keeps its
    * focus. Only a response that says ok frees the tab's terminal to attach (see `resuming`).
    */
-  async resume(tabId: string, acknowledged = false): Promise<void> {
-    const { endpoint, infos } = this.deps.context();
+  async resume(tabId: string, acknowledged = false, fromBar = false): Promise<void> {
+    const { endpoint, infos, selectedId } = this.deps.context();
     const info = infos.find((i) => i.tab_id === tabId);
     // Gone, or a harness still running: there is nothing to start.
     if (!endpoint || !info || (info.state.kind === "running" && !offersLiveResume(info)) || this.state.resuming.includes(tabId)) return;
     const shown = this.state.resumePlans[tabId];
     // The bar shows a refusal: Resume from the palette or a menu is the keyboard's "Check again", and starts nothing unseen.
     if (shown?.ok === false) {
+      // Held meanwhile, so a second press waits and the window's hold on the row ends with it.
+      this.set({ resuming: [...this.state.resuming, tabId] });
       await this.recheckResumePlan(tabId);
-      if (this.state.resumePlans[tabId]?.ok) this.showToast("Press Resume to run what the bar shows.");
-      return;
+      return this.endResume(tabId, this.state.resumePlans[tabId]?.ok ? { toast: "Press Resume to run what the bar shows." } : {});
     }
-    // A live tab is typed into or restarted only once its bar has shown what that does.
-    if ((this.resumeNeedsAck(tabId) && !acknowledged) || (info.state.kind === "running" && !shown)) {
+    // A live tab is typed into or restarted only once its bar has shown what that does: from a menu, only the tab in
+    // focus, since a kept terminal's bar holds a plan nobody sees.
+    const unseen = info.state.kind === "running" && (!shown || (!fromBar && selectedId !== tabId));
+    if ((this.resumeNeedsAck(tabId) && !acknowledged) || unseen) {
       this.deps.select(tabId);
       return;
     }
@@ -466,7 +469,11 @@ export class SessionActions {
         if (!fresh?.ok || step !== "restart" || (this.resumeNeedsAck(tabId) && !acknowledged)) return this.endResume(tabId, { toast: typed.reason });
         plan = fresh.plan;
       }
-      if (step === undefined) return this.endResume(tabId, {});
+      // A shell plan on a live tab is the one shown while it was stopped: the bar asks for what it offers now.
+      if (step === undefined) {
+        await this.loadResumePlan(tabId);
+        return this.endResume(tabId, {});
+      }
       const elevated = info.elevated === true;
       const mode = plan.start.kind === "harness" ? plan.start.mode : undefined;
       // An administrator row starts only through the window: the API refuses it.
