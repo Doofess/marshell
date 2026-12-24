@@ -1004,6 +1004,80 @@ async fn an_own_agents_conversation_is_copied_and_opened_as_the_own_agent() {
     assert!(argv.contains(&format!("codex resume -C '{dir}' cdx-o")), "{argv}");
 }
 
+/// Review round 2 on #526: the conversation of an own agent that ran in a WSL distro is copied and opened in that distro's
+/// profile, where History's Resume starts it, so an own agent installed only in the distro is not "not installed". The
+/// copied line goes to the folder as the distro names it.
+#[cfg(windows)]
+#[tokio::test]
+async fn an_own_agents_wsl_conversation_is_copied_and_opened_in_its_distros_profile() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    // `-d` makes it Ubuntu's profile; the program is the fake agent, and the console only records what it would run.
+    let mut wsl = sleeper();
+    wsl.id = "wsl-ubuntu".into();
+    wsl.name = "Ubuntu".into();
+    wsl.command.extend(["-d".to_string(), "Ubuntu".to_string()]);
+    wsl.family = ShellFamily::Wsl;
+    let st = state_with(home.path(), vec![sleeper(), wsl])
+        .with_agent_path(|command| (command != "codex-own").then(|| PathBuf::from(command)));
+    let app = router(st.clone());
+
+    // A conversation of the own agent `own` that ran in Ubuntu: its distro is in its sidecar.
+    let record = |id: &str, own: &str, name: &str| {
+        let rollout = work.path().join(format!("rollout-2026-01-01T00-00-00-{id}.jsonl"));
+        std::fs::write(&rollout, "{}\n").unwrap();
+        let body = json!({
+            "hook_event_name": "SessionStart",
+            "session_id": id,
+            "transcript_path": rollout.to_string_lossy(),
+            "cwd": work.path().to_string_lossy(),
+        });
+        let own = marshell_protocol::history::OwnAgentRef {
+            id: own.into(),
+            name: name.into(),
+        };
+        st.history()
+            .note_event_as("codex", id, None, &body, 1, None, Some(&own));
+        let mut meta = st.history().latest_for_tab(id).unwrap();
+        meta.distro = Some("Ubuntu".into());
+        marshell_core::history::archive::write_meta(home.path(), &meta).unwrap();
+    };
+    record("cdx-w", "my-codex", "My Codex");
+
+    let (status, copied) = get(&app, "/v1/history/codex/cdx-w/resume-command").await;
+    assert_eq!(status, StatusCode::OK, "{copied}");
+    let command = copied["command"].as_str().unwrap_or_default();
+    // `C:\a\b` is `/mnt/c/a/b` in the distro.
+    let windows = work.path().display().to_string();
+    let (drive, rest) = windows.split_once(':').unwrap();
+    let linux = format!("/mnt/{}{}", drive.to_lowercase(), rest.replace('\\', "/"));
+    assert!(
+        command.starts_with(&format!("cd '{linux}' && codex-own resume -C ")),
+        "{command}"
+    );
+    assert_eq!(command.matches(&linux).count(), 2, "{command}");
+    assert!(command.ends_with(" cdx-w"), "{command}");
+    assert!(copied.get("note").is_none(), "{copied}");
+
+    let (status, body) = post(&app, "/v1/history/codex/cdx-w/open-outside").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let argv = std::fs::read_to_string(work.path().join("opened.txt")).unwrap();
+    assert!(argv.contains("-d\nUbuntu\n"), "{argv}");
+    assert!(argv.contains("codex-own resume -C "), "{argv}");
+    assert!(argv.contains(&linux), "{argv}");
+
+    // An own agent that no longer exists starts as its harness, in the default profile as any conversation of it does.
+    record("cdx-g", "gone", "Gone");
+    let (status, copied) = get(&app, "/v1/history/codex/cdx-g/resume-command").await;
+    assert_eq!(status, StatusCode::OK, "{copied}");
+    let command = copied["command"].as_str().unwrap_or_default();
+    assert!(command.contains(&windows) && !command.contains(&linux), "{command}");
+    assert_eq!(
+        copied["note"],
+        "Gone no longer exists, so the copied command opens this conversation in Codex."
+    );
+}
+
 /// A reported folder is untrusted (ADR 0008): opening a conversation outside never stats a network share, a look-alike
 /// of a WSL one or a relative folder a hook reported, says why, and opens no console. The relative case comes first:
 /// before the fix it resolves against the test's own folder, where `../../target` (the build folder) exists, so the test

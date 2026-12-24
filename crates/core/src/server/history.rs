@@ -730,7 +730,7 @@ fn folder_row(profile_id: &str, folder: &str) -> marshell_protocol::api::Session
 }
 
 /// The id of the WSL profile that starts `distro` (its `-d` names it, whatever the case), if there is one.
-fn wsl_profile_of(st: &AppState, distro: &str) -> Option<String> {
+pub(super) fn wsl_profile_of(st: &AppState, distro: &str) -> Option<String> {
     st.profiles_snapshot()
         .profiles
         .into_iter()

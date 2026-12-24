@@ -3,7 +3,7 @@
 //! request carries a command line, and an id reaches one only after `sidecar_allowed` (`resume_session`, `look_up`).
 
 use super::AppState;
-use super::history::{Found, folder_refusal, gone, look_up, starting_agent};
+use super::history::{Found, folder_refusal, gone, look_up, starting_agent, wsl_profile_of};
 use super::sessions::{
     Ask, Resume, cannot_resume, check_agent_installed, profile_removed, resolve_with, resume_args_of, resume_session,
     resume_session_blocking, start_folder,
@@ -58,6 +58,9 @@ pub(super) fn in_console(st: &AppState, agent: Option<&str>, resume: &Resume, fo
 struct Plan {
     agent: String,
     cwd: String,
+    /// `cwd` as the copied line's `cd` names it, where that shell names it another way (an own agent's conversation in a
+    /// WSL distro); None names `cwd` itself.
+    cd: Option<String>,
     mode: Option<SessionMode>,
     /// None: the default profile.
     profile_id: Option<String>,
@@ -135,6 +138,7 @@ fn tab_plan(st: &AppState, info: &SessionInfo, purpose: Purpose, ask: Ask) -> Re
         held_as: agent.clone(),
         agent,
         cwd,
+        cd: None,
         mode: info.mode,
         profile_id: Some(info.profile_id.clone()),
         resume,
@@ -177,6 +181,7 @@ fn open_plan(st: &AppState, info: &SessionInfo, ask: Ask) -> Result<Plan, String
             .dir
             .map(|(dir, _)| dir.to_string_lossy().into_owned())
             .unwrap_or_default(),
+        cd: None,
         mode: info.mode.filter(|_| launched),
         profile_id: Some(info.profile_id.clone()),
         held_as: agent.clone(),
@@ -222,10 +227,17 @@ async fn history_plan(st: &AppState, agent: &str, session_id: &str, purpose: Pur
     if let Some(preset) = preset {
         return Err(Box::new(cannot_resume(preset_refusal(&preset, purpose))));
     }
+    // An own agent's conversation that ran in a WSL distro starts in that distro's profile, as Resume starts it: the own
+    // agent may be installed only there.
+    let distro_profile = meta
+        .distro
+        .as_deref()
+        .filter(|_| meta.own_agent.is_some())
+        .and_then(|distro| wsl_profile_of(st, distro));
     // The folder came from a hook: it goes through the side pane's guard before anything touches it. A copied command
     // only names it.
     if purpose == Purpose::Open
-        && let Some(reason) = folder_refusal(st, None, &meta.cwd, "Open in system terminal").await
+        && let Some(reason) = folder_refusal(st, distro_profile.as_deref(), &meta.cwd, "Open in system terminal").await
     {
         return Err(Box::new(cannot_resume(reason)));
     }
@@ -235,18 +247,25 @@ async fn history_plan(st: &AppState, agent: &str, session_id: &str, purpose: Pur
         Purpose::Copy => "the copied command opens this conversation",
         Purpose::Open => "Open in system terminal opens this conversation",
     };
-    let starting = starting_agent(st, None, agent, meta.own_agent.as_ref(), what)
+    let starting = starting_agent(st, distro_profile.as_deref(), agent, meta.own_agent.as_ref(), what)
         .await
         .map_err(|(status, message)| match purpose {
             // A copy is refused with its reason, as its other refusals are; an open answers as its start would.
             Purpose::Copy => Box::new(cannot_resume(message)),
             Purpose::Open => Box::new((status, message).into_response()),
         })?;
+    // Only the own agent starts there. Its harness, in its place or not, starts in the default profile, as before #526.
+    let profile_id = distro_profile.filter(|_| starting.program.is_some());
+    let cd = profile_id.as_ref().and_then(|_| {
+        let dir = std::path::Path::new(&meta.cwd);
+        crate::wsl::share_to_linux(dir).or_else(|| crate::wsl::to_linux("", dir))
+    });
     Ok(Plan {
         agent: starting.agent,
         cwd: meta.cwd,
+        cd,
         mode: None,
-        profile_id: None,
+        profile_id,
         // `look_up` found it only after `sidecar_allowed`, so the id is safe in a command line.
         resume: Resume::Session(meta.session_id),
         held_as: agent.to_string(),
@@ -294,7 +313,7 @@ fn command_of(st: &AppState, plan: &Plan) -> Result<ResumeCommand, String> {
         plan.mode,
         false,
     )?;
-    let command = one_line(profile.family, &plan.cwd, &line)?;
+    let command = one_line(profile.family, plan.cd.as_deref().unwrap_or(&plan.cwd), &line)?;
     let form = match plan.resume {
         Resume::Session(_) => ResumeForm::ById,
         Resume::Last => ResumeForm::ContinueLast,
