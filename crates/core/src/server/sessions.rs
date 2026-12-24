@@ -1622,14 +1622,19 @@ pub struct ResumeRequest {
     pub(super) cols: u16,
     pub(super) rows: u16,
     /// What the tab's Resume bar showed (`GET .../resume-plan`), exactly as the route answered it. The click works the
-    /// plan out again and refuses when it differs (the owner's ruling 17). A click without it starts the plan as it is
-    /// now, as before #415. History's Resume ignores it.
+    /// plan out again and refuses when it differs (the owner's ruling 17). The token's route takes a request without it
+    /// and starts the plan as it is now; the window's door refuses one (`NO_PLAN`). History's Resume ignores it.
     #[serde(default)]
     pub(super) shown: Option<marshell_protocol::api::ResumePlan>,
 }
 
 /// The refusal when the plan a Resume click works out differs from what the bar showed (the owner's ruling 17).
 pub(super) const PLAN_CHANGED: &str = "The Resume command changed. Check the bar and try again.";
+
+/// The refusal at the window's doors (`Trusted`) when a click from Resume doesn't send what its bar showed (the owner's
+/// rulings 37 and 45 on #410): without it the click could start something the person never saw.
+pub(super) const NO_PLAN: &str =
+    "Marshell's window didn't say what the Resume bar showed, so nothing was started. Check the bar and try again.";
 
 /// A 409 whose body tells the user why Resume cannot start the tab.
 pub(super) fn cannot_resume(reason: impl Into<String>) -> Response {
