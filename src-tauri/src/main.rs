@@ -77,7 +77,8 @@ async fn elevated_restart(
     elevated_restart_with(&core.0, &tab_id, req).await
 }
 
-/// The core refuses a Restart from Resume without the plan its bar showed; the mode bar's sends none (`Trusted::restart`).
+/// The core refuses a Restart with neither a mode nor a plan (`shown`). One that names a mode without `shown` is taken as
+/// the mode bar's (the owner's ruling 45 on #410), even if it came from Resume, whose plan here names Manual.
 async fn elevated_restart_with(
     core: &Supervisor,
     tab_id: &str,
