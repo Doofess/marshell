@@ -720,40 +720,60 @@ pub async fn recheck(
     axum::extract::State(st): axum::extract::State<AppState>,
     axum::extract::Path(tab): axum::extract::Path<String>,
 ) -> axum::response::Response {
-    if let Some(info) = st.registry().row(&tab)
-        && let Err(refusal) = super::sessions::start_door(&info, false)
-    {
-        return super::sessions::cannot_resume(refusal.into_text());
+    use axum::response::IntoResponse;
+    match recheck_as(&st, &tab, false).await {
+        Ok(plan) => axum::Json(plan).into_response(),
+        Err(refusal) => refusal.into_response(),
     }
-    st.registry().forget_click_found(&tab);
-    answer_plan(&st, &tab, Ask::Distro).await
+}
+
+/// "Check again" for the tab `tab`: `window` is the trusted door (`Trusted::recheck`, #443), which the window uses for an
+/// administrator tab, and the route's `false` refuses one, each by `sessions::start_door` before it reads or drops
+/// anything. Nothing else differs between the two.
+pub(super) async fn recheck_as(
+    st: &AppState,
+    tab: &str,
+    window: bool,
+) -> Result<marshell_protocol::api::ResumePlan, super::sessions::Refusal> {
+    if let Some(info) = st.registry().row(tab) {
+        super::sessions::start_door(&info, window)?;
+    }
+    st.registry().forget_click_found(tab);
+    plan_of(st, tab, Ask::Distro).await
 }
 
 /// The plan for Resume on the tab `tab`, checked as `ask` may, as the route answers it.
 async fn answer_plan(st: &AppState, tab: &str, ask: Ask) -> axum::response::Response {
     use axum::response::IntoResponse;
+    match plan_of(st, tab, ask).await {
+        Ok(plan) => axum::Json(plan).into_response(),
+        Err(refusal) => refusal.into_response(),
+    }
+}
+
+/// The plan for Resume on the tab `tab`, checked as `ask` may, or why there is none (a 404 for no tab, else the reason).
+async fn plan_of(
+    st: &AppState,
+    tab: &str,
+    ask: Ask,
+) -> Result<marshell_protocol::api::ResumePlan, super::sessions::Refusal> {
+    use super::sessions::Refusal;
     use marshell_protocol::api::SessionState;
     let st = st.clone();
     let Some(info) = st.registry().row(tab) else {
-        return (axum::http::StatusCode::NOT_FOUND, "No such terminal.").into_response();
+        return Err(Refusal::not_found());
     };
     if info.state == SessionState::Running {
-        return match super::typing::typed_plan_as(&st, &info, ask).await {
-            Ok(plan) => axum::Json(plan).into_response(),
-            Err(reason) => super::sessions::cannot_resume(reason),
-        };
+        return super::typing::typed_plan_as(&st, &info, ask)
+            .await
+            .map_err(Refusal::reason);
     }
     if let Some(reason) = super::sessions::profile_removed(&st, &info) {
-        return super::sessions::cannot_resume(reason);
+        return Err(Refusal::reason(reason));
     }
-    let plan = match plan_blocking(&st, &info, ask).await {
-        Ok(plan) => plan,
-        Err(reason) => return super::sessions::cannot_resume(reason),
-    };
-    match resolve_plan(&st, &info, &plan).await {
-        Ok(run) => axum::Json(shown(&info, &plan, &run)).into_response(),
-        Err(err) => err.into_response(),
-    }
+    let plan = plan_blocking(&st, &info, ask).await.map_err(Refusal::reason)?;
+    let run = resolve_plan(&st, &info, &plan).await.map_err(Refusal::from)?;
+    Ok(shown(&info, &plan, &run))
 }
 
 /// `plan` on a blocking thread.

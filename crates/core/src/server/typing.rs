@@ -35,7 +35,8 @@ use super::AppState;
 use super::sessions::Ask;
 use crate::pty::{InputRefusal, OwnStart, PromptReading, Session, Spent};
 use marshell_protocol::api::{
-    InputFeature, LiveState, ResumePlan, SessionInfo, SessionState, ShellFamily, TypedNotice,
+    InputFeature, LiveState, ResumePlan, SessionInfo, SessionState, ShellFamily, TypedNotice, TypedRefusal,
+    TypedRefusalKind,
 };
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -121,6 +122,9 @@ pub enum Refusal {
     Folder(String),
     /// The line worked out at the click differs from the plan the Resume bar showed (#410, the owner's ruling 22).
     PlanChanged,
+    /// Marshell's own write failed (a panic) before any key went to the shell, so nothing was typed (#443, review round
+    /// 2). Never noticed: no line went in.
+    Failed,
 }
 
 impl Refusal {
@@ -173,6 +177,52 @@ impl Refusal {
             Refusal::NotLive => "Its harness still runs, or its shell has ended.".into(),
             Refusal::NoCommand(reason) | Refusal::Folder(reason) => reason.clone(),
             Refusal::PlanChanged => super::sessions::PLAN_CHANGED.into(),
+            Refusal::Failed => "Marshell failed before it typed anything, so nothing was typed.".into(),
+        }
+    }
+
+    /// The refusal as the window's command hands it over: its kind, which the window branches on, and `text()` as it is.
+    pub fn typed(&self) -> TypedRefusal {
+        use TypedRefusalKind as K;
+        // No wildcard: a new refusal must get its own kind before this compiles.
+        let kind = match self {
+            Refusal::Off => K::Off,
+            Refusal::NotListed => K::NotListed,
+            Refusal::Text => K::Text,
+            Refusal::NoTerminal => K::NoTerminal,
+            Refusal::Elevated => K::Elevated,
+            Refusal::Paused => K::Paused,
+            Refusal::Ended => K::Ended,
+            Refusal::Held => K::Held,
+            Refusal::Harness => K::Harness,
+            Refusal::NotAtPrompt => K::NotAtPrompt,
+            Refusal::NoInput(_) => K::NoInput,
+            Refusal::CommandPrompt => K::CommandPrompt,
+            Refusal::NotYet => K::NotYet,
+            Refusal::StartedOff => K::StartedOff,
+            Refusal::Typed => K::Typed,
+            Refusal::TypedSince => K::TypedSince,
+            Refusal::Pending => K::Pending,
+            Refusal::Unanswered => K::Unanswered,
+            Refusal::NotRun => K::NotRun,
+            Refusal::NotReady(_) => K::NotReady,
+            Refusal::NoAnswer => K::NoAnswer,
+            Refusal::MayHaveRun => K::MayHaveRun,
+            Refusal::PromptMoved => K::PromptMoved,
+            Refusal::File => K::File,
+            Refusal::Unreadable => K::Unreadable,
+            Refusal::Started => K::Started,
+            Refusal::Ssh => K::Ssh,
+            Refusal::Starting => K::Starting,
+            Refusal::NotLive => K::NotLive,
+            Refusal::NoCommand(_) => K::NoCommand,
+            Refusal::Folder(_) => K::Folder,
+            Refusal::PlanChanged => K::Changed,
+            Refusal::Failed => K::Failed,
+        };
+        TypedRefusal {
+            kind,
+            message: self.text(),
         }
     }
 
@@ -187,7 +237,7 @@ impl Refusal {
             InputRefusal::Answer(state) if state == "no-buffer" => Refusal::Typed,
             InputRefusal::Answer(state) => Refusal::NotReady(state),
             InputRefusal::Timeout => Refusal::NoAnswer,
-            InputRefusal::AcceptUnanswered => Refusal::MayHaveRun,
+            InputRefusal::AcceptUnanswered | InputRefusal::Interrupted => Refusal::MayHaveRun,
             InputRefusal::AcceptMoved(_) => Refusal::PromptMoved,
             InputRefusal::Moved => Refusal::NotAtPrompt,
             InputRefusal::Write(_) => Refusal::File,
@@ -418,18 +468,28 @@ fn interactive_ssh(
 /// process list and command lines, and waits for the shell's answers. Resume (b) comes here (`Typist::resume_live`); the
 /// window reaches it only through `Typist`.
 pub(crate) fn type_line(st: &AppState, tab: &str, feature: InputFeature, line: &str) -> Result<(), Refusal> {
-    let on = crate::settings::allows_input(&st.0.settings.lock().unwrap());
-    check_request(on, feature, line)?;
-    let session = st.session(tab).ok_or(Refusal::NoTerminal)?;
-    let registry = st.registry();
-    let row = registry.row(tab);
-    check_tab(
-        session.is_elevated(),
-        row.as_ref(),
-        registry.harness_running(tab) == Some(true),
-        held(st, tab, row.as_ref()),
-    )?;
-    let result = write(st, &session, line);
+    // A panic that reaches here came before any key went (#443, review round 2): from the query key on,
+    // `Session::type_at_prompt` catches its own and answers that the line may have run. So nothing was typed, and the
+    // tab gets no notice.
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| checked_write(st, tab, feature, line)))
+        .unwrap_or_else(|_| {
+            tracing::error!(
+                tab,
+                ?feature,
+                "Marshell's write failed before any key went, so nothing was typed (Allow Marshell to Input)"
+            );
+            Err(Refusal::Failed)
+        });
+    if !matches!(result, Ok(()) | Err(Refusal::MayHaveRun | Refusal::PromptMoved)) {
+        return result;
+    }
+    // The notice before the log line, so nothing after the write can leave a line that ran unnoticed (ADR 0007, "Always
+    // visible"). No window listening is no error: the write is done and logged.
+    let _ = st.0.typed.send(TypedNotice {
+        tab_id: tab.to_string(),
+        feature,
+        line: line.to_string(),
+    });
     match &result {
         Ok(()) => tracing::info!(
             tab,
@@ -451,15 +511,26 @@ pub(crate) fn type_line(st: &AppState, tab: &str, feature: InputFeature, line: &
             "Marshell typed a line; the shell's prompt changed before it answered its accept key, so the line may have \
              run (Allow Marshell to Input)"
         ),
-        Err(_) => return result,
+        Err(_) => {}
     }
-    // No window listening is no error: the write is done and logged.
-    let _ = st.0.typed.send(TypedNotice {
-        tab_id: tab.to_string(),
-        feature,
-        line: line.to_string(),
-    });
     result
+}
+
+/// `type_line`'s checks and its write: the toggle, the allow list and the text, then the tab, then the shell's own
+/// (`write`).
+fn checked_write(st: &AppState, tab: &str, feature: InputFeature, line: &str) -> Result<(), Refusal> {
+    let on = crate::settings::allows_input(&st.0.settings.lock().unwrap());
+    check_request(on, feature, line)?;
+    let session = st.session(tab).ok_or(Refusal::NoTerminal)?;
+    let registry = st.registry();
+    let row = registry.row(tab);
+    check_tab(
+        session.is_elevated(),
+        row.as_ref(),
+        registry.harness_running(tab) == Some(true),
+        held(st, tab, row.as_ref()),
+    )?;
+    write(st, &session, line)
 }
 
 /// The shell's checks and the write, through the shell's input keys (`Session::type_at_prompt`).
@@ -546,9 +617,25 @@ impl Typist {
             return Err(Refusal::PlanChanged);
         }
         let tab = tab.to_string();
-        tokio::task::spawn_blocking(move || type_line(&st, &tab, InputFeature::ResumeHarness, &line))
-            .await
-            .map_err(|e| Refusal::NoCommand(e.to_string()))?
+        joined(tokio::task::spawn_blocking(move || type_line(&st, &tab, InputFeature::ResumeHarness, &line)).await)
+    }
+
+    /// `resume_live` for the window (#443): `shown` is required, so a caller can't leave out the plan check.
+    pub async fn resume_live_shown(&self, tab: &str, shown: ResumePlan) -> Result<(), Refusal> {
+        self.resume_live(tab, Some(shown)).await
+    }
+}
+
+/// What `type_line` answered on its blocking thread. `type_line` answers every panic of its checks and its write itself
+/// (#443, review round 2), so a thread that ended without answering panicked in what follows the write, its log lines,
+/// once a line that may have run was noticed: the answer is `MayHaveRun` with its own sentence, never the panic's text.
+fn joined(result: Result<Result<(), Refusal>, tokio::task::JoinError>) -> Result<(), Refusal> {
+    match result {
+        Ok(answer) => answer,
+        Err(e) => {
+            tracing::error!("the typing thread ended without an answer (Allow Marshell to Input): {e}");
+            Err(Refusal::MayHaveRun)
+        }
     }
 }
 
@@ -1470,6 +1557,8 @@ mod tests {
             (InputRefusal::NoFile, Refusal::StartedOff),
             (InputRefusal::Write("x".into()), Refusal::File),
             (InputRefusal::TypedSince, Refusal::TypedSince),
+            // #443, review round 2: a write that panicked after its first key may have run the line.
+            (InputRefusal::Interrupted, Refusal::MayHaveRun),
         ];
         // The owner's ruling 2 of 2026-12-12, word for word.
         assert_eq!(
@@ -1541,11 +1630,23 @@ mod tests {
         elevated: bool,
         mode: marshell_protocol::api::SessionMode,
     ) -> AppState {
+        agent_tab(home, "codex", cwd, family, elevated, mode)
+    }
+
+    /// `codex_tab` for the agent `agent`, which may be an own one (`agents.json` in `home`).
+    fn agent_tab(
+        home: &Path,
+        agent: &str,
+        cwd: &str,
+        family: marshell_protocol::api::ShellFamily,
+        elevated: bool,
+        mode: marshell_protocol::api::SessionMode,
+    ) -> AppState {
         use marshell_protocol::api::{LayoutDoc, Profile, SavedTab};
         let tab = SavedTab {
             tab_id: "t1".into(),
             name: "Codex".into(),
-            agent: Some("codex".into()),
+            agent: Some(agent.into()),
             profile_id: "wsl".into(),
             cwd: cwd.into(),
             current_dir: None,
@@ -1553,7 +1654,7 @@ mod tests {
             muted: false,
             elevated,
             preset: None,
-            harness: Some(Some("codex".into())),
+            harness: Some(Some(agent.into())),
             named: None,
         };
         let layout = LayoutDoc {
@@ -1687,6 +1788,224 @@ mod tests {
         let (status, body) = recheck_of(&st).await;
         assert_eq!(status, axum::http::StatusCode::CONFLICT, "{body}");
         assert_eq!(body["reason"], crate::pty::elevated::API_START_COPY, "{body}");
+    }
+
+    /// #443 (the coordinator's change before review): the window branches on a refusal's kind, never on its sentence, so
+    /// each `Refusal` has a kind of its own, written out here by name (`TypedRefusalKind`), and its sentence goes with
+    /// it as `text()` makes it. A reason a refusal carries changes its sentence, never its kind.
+    #[test]
+    fn each_refusal_is_handed_to_the_window_as_its_own_kind_with_its_sentence() {
+        use TypedRefusalKind as K;
+        let all = [
+            (Refusal::Off, K::Off),
+            (Refusal::NotListed, K::NotListed),
+            (Refusal::Text, K::Text),
+            (Refusal::NoTerminal, K::NoTerminal),
+            (Refusal::Elevated, K::Elevated),
+            (Refusal::Paused, K::Paused),
+            (Refusal::Ended, K::Ended),
+            (Refusal::Held, K::Held),
+            (Refusal::Harness, K::Harness),
+            (Refusal::NotAtPrompt, K::NotAtPrompt),
+            (Refusal::NoInput(None), K::NoInput),
+            (Refusal::NoInput(Some("no-psreadline".into())), K::NoInput),
+            (Refusal::CommandPrompt, K::CommandPrompt),
+            (Refusal::NotYet, K::NotYet),
+            (Refusal::StartedOff, K::StartedOff),
+            (Refusal::Typed, K::Typed),
+            (Refusal::TypedSince, K::TypedSince),
+            (Refusal::Pending, K::Pending),
+            (Refusal::Unanswered, K::Unanswered),
+            (Refusal::NotRun, K::NotRun),
+            (Refusal::NotReady("no-vicmd".into()), K::NotReady),
+            (Refusal::NoAnswer, K::NoAnswer),
+            (Refusal::MayHaveRun, K::MayHaveRun),
+            (Refusal::PromptMoved, K::PromptMoved),
+            (Refusal::File, K::File),
+            (Refusal::Unreadable, K::Unreadable),
+            (Refusal::Started, K::Started),
+            (Refusal::Ssh, K::Ssh),
+            (Refusal::Starting, K::Starting),
+            (Refusal::NotLive, K::NotLive),
+            (Refusal::NoCommand("codex isn't on PATH.".into()), K::NoCommand),
+            (Refusal::Folder("Its folder no longer exists: C:/x".into()), K::Folder),
+            (Refusal::PlanChanged, K::Changed),
+            (Refusal::Failed, K::Failed),
+        ];
+        for (refusal, kind) in all {
+            let typed = refusal.typed();
+            assert_eq!(typed.kind, kind, "{refusal:?}");
+            assert_eq!(typed.message, refusal.text(), "{refusal:?}");
+        }
+        // The window branches on these three: spelled out beside the sentences the old string errors carried.
+        assert_eq!(
+            Refusal::Off.typed().message,
+            "Allow Marshell to Input is off.".to_string()
+        );
+        let json = serde_json::to_value(Refusal::Elevated.typed()).unwrap();
+        assert_eq!(json["kind"], "elevated");
+        assert_eq!(
+            serde_json::to_value(Refusal::PlanChanged.typed()).unwrap()["kind"],
+            "changed"
+        );
+    }
+
+    /// #443 (review of `9bbfc012`): the window's typed Resume always holds the click to the plan its bar showed
+    /// (`Typist::resume_live_shown` takes the plan, never an `Option`). A live tab of an own agent, whose program is a
+    /// file by its absolute path, with Input on: the plan the bar shows now passes the comparison and goes on to the
+    /// write (this test's tab has no terminal, so that is `NoTerminal`), and a plan that is stale is `PlanChanged`, which
+    /// the window gets as the kind `changed`, nothing typed.
+    #[tokio::test]
+    async fn the_windows_typed_resume_refuses_a_plan_the_bar_didnt_show() {
+        use marshell_protocol::api::{SessionMode, ShellFamily};
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let project = work.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        let program = work.path().join("my-codex-443.exe");
+        std::fs::write(&program, "").unwrap();
+        let own = serde_json::json!({
+            "id": "my-codex", "name": "My Codex", "cli": "My Codex", "mark": "generic",
+            "commands": [program.to_string_lossy()], "prompt": {"style": "none"}, "continue": ["resume", "--last"],
+            "modes": {"manual": []},
+        });
+        std::fs::write(
+            home.path().join("agents.json"),
+            serde_json::json!({"version": 1, "agents": [own]}).to_string(),
+        )
+        .unwrap();
+        let cwd = work.path().to_string_lossy().into_owned();
+        let st = agent_tab(
+            home.path(),
+            "my-codex",
+            &cwd,
+            ShellFamily::PowerShell,
+            false,
+            SessionMode::Manual,
+        );
+        st.0.settings.lock().unwrap().allow_input = Some(true);
+        st.registry().set_state("t1", SessionState::Running);
+        let dir = project.to_string_lossy().into_owned();
+        let report = crate::registry::HarnessReport::Running {
+            agent: "my-codex",
+            session_id: None,
+            dir: Some(&dir),
+        };
+        st.registry().report_harness("t1", report);
+        let info = live(&st);
+        let line = resume_line(&st, &info, Ask::Distro).await.expect("the line");
+        let typist = st.typist_for_tests();
+        let stale = typed(&info, format!("{line} --old"));
+        let refused = typist.resume_live_shown("t1", stale).await;
+        assert_eq!(refused, Err(Refusal::PlanChanged));
+        assert_eq!(refused.unwrap_err().typed().kind, TypedRefusalKind::Changed);
+        let shown = typed(&info, line);
+        assert_eq!(typist.resume_live_shown("t1", shown).await, Err(Refusal::NoTerminal));
+    }
+
+    /// #443 (review of `9bbfc012`, and review round 2): a typing thread that ended without an answer panicked after
+    /// `type_line` had answered and noticed a line that may have run (its checks' and its write's panics it answers
+    /// itself), so the window gets that refusal and its sentence, never the panic's text.
+    #[tokio::test]
+    async fn a_typing_thread_that_panicked_may_have_run_the_line() {
+        let ended = tokio::task::spawn_blocking(|| -> Result<(), Refusal> { panic!("boom in type_line") }).await;
+        let answer = joined(ended);
+        assert_eq!(answer, Err(Refusal::MayHaveRun));
+        assert_eq!(
+            answer.unwrap_err().typed().message,
+            "The shell didn't answer; the line may have run."
+        );
+        let said = joined(Ok(Err(Refusal::Typed)));
+        assert_eq!(said, Err(Refusal::Typed), "an answer goes through as it is");
+        assert_eq!(joined(Ok(Ok(()))), Ok(()));
+    }
+
+    /// #443: the window's "Check again" on an administrator tab (`Trusted::recheck`), which the token's route refuses
+    /// above. It refuses nothing the plan itself doesn't: here the launch directory is gone, and the answer is the
+    /// plan's own sentence, not the token door's.
+    #[tokio::test]
+    async fn the_windows_recheck_of_an_administrator_tab_answers_the_plans_own_refusal() {
+        use marshell_protocol::api::{SessionMode, ShellFamily};
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let launch = work.path().join("launch");
+        std::fs::create_dir(&launch).unwrap();
+        let cwd = launch.to_string_lossy().into_owned();
+        let st = codex_tab(home.path(), &cwd, ShellFamily::PowerShell, true, SessionMode::Manual);
+        std::fs::remove_dir(&launch).unwrap();
+        live(&st);
+        let answer = st.trusted_for_tests().recheck("t1").await;
+        assert_eq!(answer, Err(format!("Its folder no longer exists: {cwd}")));
+    }
+
+    /// #443: with its launch directory there, an administrator tab's recheck answers the plan the bar shows: its
+    /// Restart, in Manual (PLAN 6j2 decision 10).
+    #[tokio::test]
+    async fn the_windows_recheck_of_an_administrator_tab_answers_the_bars_plan() {
+        use marshell_protocol::api::{SessionMode, ShellFamily};
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let cwd = work.path().to_string_lossy().into_owned();
+        let st = codex_tab(home.path(), &cwd, ShellFamily::PowerShell, true, SessionMode::Bypass);
+        let info = live(&st);
+        let bar = typed_plan(&st, &info).await.unwrap();
+        let answer = st.trusted_for_tests().recheck("t1").await.unwrap();
+        assert_eq!(answer, bar);
+        assert_eq!(mode_in(&answer), Some(SessionMode::Manual), "{answer:?}");
+    }
+
+    /// #443: the window's door starts and rechecks administrator tabs alone, as `Trusted`'s other calls do: an ordinary
+    /// tab keeps its one path, the token's route, and a tab that isn't there is the route's "No such terminal."
+    #[tokio::test]
+    async fn the_windows_recheck_leaves_an_ordinary_tab_and_a_missing_one_to_the_routes_answers() {
+        use marshell_protocol::api::{SessionMode, ShellFamily};
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let cwd = work.path().to_string_lossy().into_owned();
+        let st = codex_tab(home.path(), &cwd, ShellFamily::PowerShell, false, SessionMode::Manual);
+        live(&st);
+        let trusted = st.trusted_for_tests();
+        assert_eq!(
+            trusted.recheck("t1").await,
+            Err(crate::pty::elevated::NOT_ELEVATED_COPY.to_string())
+        );
+        assert_eq!(trusted.recheck("nope").await, Err("No such terminal.".to_string()));
+    }
+
+    /// #443: like the token's recheck, the window's drops every finding the tab's clicks kept (ruling 46), not only the
+    /// ones its own check reads again: here a finding about a conversation file, which an administrator tab's Restart
+    /// check never reads, and one about its launch directory, which it reads again and finds there.
+    #[tokio::test]
+    async fn the_windows_recheck_drops_every_finding_of_an_administrator_tab() {
+        use crate::registry::ClickFound;
+        use marshell_protocol::api::{SessionMode, ShellFamily};
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let cwd = work.path().to_string_lossy().into_owned();
+        let st = codex_tab(home.path(), &cwd, ShellFamily::Wsl, true, SessionMode::Manual);
+        let info = live(&st);
+        let before = typed_plan(&st, &info).await;
+        assert!(before.is_ok(), "{before:?}");
+        let file = "/mnt/c/work/rollout-410.jsonl";
+        st.registry().keep_click_found("t1", file, Some(ClickFound::Missing));
+        st.registry().keep_click_found("t1", &cwd, Some(ClickFound::Gone));
+        assert_eq!(
+            typed_plan(&st, &info).await,
+            Err(format!("Its folder no longer exists: {cwd}")),
+            "the click's finding shows on the bar"
+        );
+        let answer = st.trusted_for_tests().recheck("t1").await;
+        assert_eq!(answer, before);
+        assert_eq!(
+            st.registry().click_found("t1", file),
+            None,
+            "the file's finding is dropped"
+        );
+        assert_eq!(
+            st.registry().click_found("t1", &cwd),
+            None,
+            "the directory's finding is dropped"
+        );
     }
 
     /// marshell-reviewer's Important 2 on `b97c8398` (#410, the owner's ruling 46): the recheck drops every finding the

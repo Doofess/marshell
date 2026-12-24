@@ -14,7 +14,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 /// Runs once with the exit code when the process ends.
@@ -424,6 +424,8 @@ pub struct Session {
     typed_tail: Mutex<Typing>,
     /// One guarded write at a time.
     typing: Mutex<()>,
+    /// Where a test makes the next guarded write panic (`fail_typing_for_tests`). `None` outside a test.
+    fault: Mutex<Option<input::TypingFault>>,
     /// The shell's answers to the input keys since the running write sent its first (`Mark::InputReply`), `None` while no
     /// write runs, and the condition the write waits on for the next. Taken after `command`, never before.
     answers: Mutex<Option<Vec<InputAnswer>>>,
@@ -557,6 +559,7 @@ impl Session {
             typed_since_prompt: AtomicBool::new(false),
             typed_tail: Mutex::new(Typing::default()),
             typing: Mutex::new(()),
+            fault: Mutex::new(None),
             answers: Mutex::new(None),
             answered: Condvar::new(),
             late_accept: Mutex::new(None),
@@ -820,9 +823,10 @@ impl Session {
                 // accept key whose write gave up waiting (the owner's ruling 5) is logged, so the log tells whether the
                 // line ran. It is logged once every lock is dropped: the log's writer does file I/O.
                 Mark::InputReply { seq, state } => {
-                    // The answers' lock first, then the late one's, as `answer` takes them.
-                    let mut answers = self.answers.lock().unwrap();
-                    let mut late = self.late_accept.lock().unwrap();
+                    // The answers' lock first, then the late one's, as `answer` takes them. A write that panicked holding
+                    // either (#443) leaves no reason to end the tab's reader: both are taken all the same.
+                    let mut answers = self.answers.lock().unwrap_or_else(PoisonError::into_inner);
+                    let mut late = self.late_accept.lock().unwrap_or_else(PoisonError::into_inner);
                     if *late == Some(*seq) {
                         *late = None;
                         late_answers.push(state.clone());
@@ -1032,6 +1036,22 @@ impl Session {
         let _ = self.input.send(bytes);
     }
 
+    /// Makes the next guarded write (`type_at_prompt`) panic at `at`, once, so a test can show how the tab recovers. No
+    /// caller but a test's: nothing in Marshell sets it.
+    #[doc(hidden)]
+    pub fn fail_typing_for_tests(&self, at: input::TypingFault) {
+        *self.fault.lock().unwrap_or_else(PoisonError::into_inner) = Some(at);
+    }
+
+    /// Panics if a test asked the write to fail at `at` (`fail_typing_for_tests`), with the fault's own lock let go.
+    fn fault_at(&self, at: input::TypingFault) {
+        let hit = {
+            let mut fault = self.fault.lock().unwrap_or_else(PoisonError::into_inner);
+            fault.take_if(|fault| *fault == at).is_some()
+        };
+        assert!(!hit, "a test's fault in the guarded write: {at:?}");
+    }
+
     /// Types `line` at the shell's prompt and runs it, only if `check` passes on the shell's prompt as read now and the
     /// shell itself says its line is ready (#450, ADR 0007). Blocking: it waits for the shell's answers.
     ///
@@ -1060,7 +1080,10 @@ impl Session {
         line: &str,
         timeout: Duration,
     ) -> Result<(), E> {
-        let _one = self.typing.lock().unwrap();
+        // A write that panicked before its first key (#443) left this lock poisoned, and guards nothing but one write at a
+        // time: the next write takes it all the same. The panic itself reached that write's caller, nothing typed.
+        let _one = self.typing.lock().unwrap_or_else(PoisonError::into_inner);
+        self.fault_at(input::TypingFault::BeforeKeys);
         let track = self.command.lock().unwrap();
         // The output lock after the command lock: nothing takes them the other way round (`ingest` drops the output
         // lock before it folds the marks).
@@ -1096,21 +1119,48 @@ impl Session {
         }
         *held = Some(Vec::new());
         drop(held);
-        *self.answers.lock().unwrap() = Some(Vec::new());
+        *self.answers.lock().unwrap_or_else(PoisonError::into_inner) = Some(Vec::new());
         let _ = self.input.send(input::KEY_QUERY.to_vec());
         drop(track);
-        let (result, spent) = self.transact(seq, epoch, &file, line, timeout);
-        *self.answers.lock().unwrap() = None;
+        // From the query key on, a panic is caught here rather than left to the caller (#443, review round 2): Marshell's
+        // keys may have reached the shell, so the line may have run, and what follows must still run, or the person's
+        // keys stay held for good.
+        let (result, spent) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.transact(seq, epoch, &file, line, timeout)
+        }))
+        .unwrap_or_else(|_| self.interrupted(&file));
+        *self.answers.lock().unwrap_or_else(PoisonError::into_inner) = None;
         if let Some(spent) = spent {
-            self.command.lock().unwrap().input_spent = Some(spent);
+            self.command.lock().unwrap_or_else(PoisonError::into_inner).input_spent = Some(spent);
         }
         // The person's input, in order, under the lock every write is sent under.
-        let mut held = self.held.lock().unwrap();
+        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
         for bytes in held.take().unwrap_or_default() {
             let _ = self.input.send(bytes);
         }
         drop(held);
         result.map_err(refuse)
+    }
+
+    /// What `type_at_prompt` answers when its steps after the query key panicked (#443): the line may have run, and the
+    /// offer is spent as by a line that ran (`Spent::Used`), at the epoch there is now, so no second write joins it before
+    /// the shell's next attested prompt. No key of Marshell's follows: an abort could reach whatever the line started.
+    /// The one-shot file is removed, and the locks those steps take are freed of the panic's poison, so the reader
+    /// thread, which takes them for every answer and mark, and the tab's next write go on as before.
+    fn interrupted(&self, file: &Path) -> (Result<(), InputRefusal>, Option<(u64, Spent)>) {
+        self.answers.clear_poison();
+        self.late_accept.clear_poison();
+        self.command.clear_poison();
+        input::remove_one_shot(file);
+        tracing::error!(
+            "session {}: Marshell's write panicked after its first key, so its line may have run (Allow Marshell to \
+             Input)",
+            self.id
+        );
+        (
+            Err(InputRefusal::Interrupted),
+            Some((self.command_epoch(), Spent::Used)),
+        )
     }
 
     /// Steps 2 to 4 of `type_at_prompt`, once the query key went with the shell's last seq `seq` at `epoch`. With it, why
@@ -1186,6 +1236,7 @@ impl Session {
         // Review Minor 4 of stage 2: the shell's `rm` should have deleted it, but its answer can't say so.
         input::remove_one_shot(file);
         let _ = self.input.send(input::KEY_ACCEPT.to_vec());
+        self.fault_at(input::TypingFault::AfterAccept);
         let Some(answer) = self.wait_answer(seq + 3, timeout, true) else {
             // The same: the accept key may still wait in the queue at a prompt drawn again since. Its answer comes ahead
             // of anything the line it runs prints, so no prompt that line leads to is folded yet.
@@ -1982,6 +2033,7 @@ mod tests {
             typed_since_prompt: AtomicBool::new(false),
             typed_tail: Mutex::new(Typing::default()),
             typing: Mutex::new(()),
+            fault: Mutex::new(None),
             answers: Mutex::new(None),
             answered: Condvar::new(),
             late_accept: Mutex::new(None),
@@ -2467,6 +2519,57 @@ mod tests {
         // Not held any more.
         sh.session.write_input(b"c".to_vec());
         assert_eq!(sh.log(log.len() + 1).last().unwrap(), b"c");
+    }
+
+    /// #443, review round 2, Important: a write that panics once its keys went (here just after the accept key) says
+    /// the line may have run, never leaves the tab's lock poisoned or the person's keys held, and spends the prompt's
+    /// offer as a line that ran does, so a second write at that prompt doesn't join it. The next prompt takes a line.
+    #[test]
+    fn a_write_that_panics_after_its_keys_went_may_have_run_and_leaves_the_tab_working() {
+        let sh = Shell::start(Some(4), with(input::KEY_ACCEPT, Answer::Silent));
+        sh.session.fail_typing_for_tests(input::TypingFault::AfterAccept);
+        let session = sh.session.clone();
+        let writer = std::thread::spawn(move || {
+            session.type_at_prompt(|_: &PromptReading| Ok(()), |r| r, "cd x", Duration::from_secs(1))
+        });
+        // A key the person types while the write runs waits for it.
+        assert_eq!(sh.log(1)[0], input::KEY_QUERY.to_vec());
+        sh.session.write_input(b"a".to_vec());
+        assert_eq!(writer.join().unwrap(), Err(InputRefusal::Interrupted));
+        let keys = keys_sent(&sh, 3);
+        assert_eq!(keys.last().unwrap().as_slice(), input::KEY_ACCEPT, "no abort: {keys:?}");
+        assert!(!sh.file_left());
+        // The held key went after Marshell's, and the person's next key goes at once.
+        let sent = sh.log(0);
+        assert_eq!(sent.last().unwrap(), b"a", "{sent:?}");
+        sh.session.write_input(b"b".to_vec());
+        assert_eq!(sh.log(sent.len() + 1).last().unwrap(), b"b");
+        assert_eq!(sh.write("cd y"), Err(InputRefusal::Spent(Spent::Used)));
+        sh.session.ingest(offering(9).as_bytes());
+        assert!(
+            !matches!(sh.write("cd y"), Err(InputRefusal::Spent(_))),
+            "a new prompt offers again"
+        );
+    }
+
+    /// #443, review round 2, Important: a write that panics before any key went sends none, and the tab recovers: the
+    /// one-write lock it held isn't left poisoned, so the next write runs, and the person's keys were never held.
+    #[test]
+    fn a_write_that_panics_before_any_key_sends_none_and_the_next_write_runs() {
+        let sh = Shell::start(Some(4), usual());
+        sh.session.fail_typing_for_tests(input::TypingFault::BeforeKeys);
+        let session = sh.session.clone();
+        let panicked = std::thread::spawn(move || {
+            session.type_at_prompt(|_: &PromptReading| Ok(()), |r| r, "cd x", Duration::from_secs(1))
+        })
+        .join();
+        assert!(
+            panicked.is_err(),
+            "the panic reaches the caller, which says nothing was typed"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(sh.log(0).is_empty(), "no key went: {:?}", sh.log(0));
+        assert_eq!(sh.write("cd x"), Ok(()));
     }
 
     /// The tree is read for the shell's own start once, at its first attested mark: a later reading can't pin a

@@ -12,7 +12,7 @@ mod common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use marshell_core::pty::{Pull, Session, ShellState, SpawnNonce, SpawnSpec};
+use marshell_core::pty::{Pull, Session, ShellState, SpawnNonce, SpawnSpec, TypingFault};
 use marshell_core::registry::Relaunch;
 use marshell_core::server::{AppState, TypingRefusal, router};
 use marshell_protocol::api::{InputFeature, LiveState, LiveStatus, Profile, ShellFamily, TypedNotice};
@@ -344,6 +344,50 @@ fn an_unanswered_accept_may_have_run_and_is_still_logged_and_noticed() {
     assert!(text.contains("may have run") && text.contains("t1"), "{text}");
     // The stand-in logs `abort` for an abort key: none came.
     assert_eq!(tab.typed_after(Duration::from_millis(500)), ran());
+}
+
+/// #443, review round 2, Important: a write that panics once its keys went (here just after the accept key, by a test's
+/// fault) may have run the line, so the window gets `MayHaveRun` and the tab its notice, once, as ruling 5's unanswered
+/// accept does (ADR 0007, "Always visible"). The tab recovers: the person's next key reaches the shell, and the next
+/// write at that prompt is refused with its sentence, since Marshell's line may still be running.
+#[test]
+fn a_write_that_panics_after_its_keys_went_may_have_run_and_is_noticed_once() {
+    let tab = tab_with(|_| vec!["no-run".to_string()], false);
+    let mut notices = tab.st.typed_notices();
+    tab.session.fail_typing_for_tests(TypingFault::AfterAccept);
+    assert_eq!(
+        tab.st.type_line_for_tests("t1", InputFeature::ResumeHarness, LINE),
+        Err(TypingRefusal::MayHaveRun)
+    );
+    assert_eq!(notices.try_recv().unwrap().line, LINE);
+    assert!(notices.try_recv().is_err(), "one notice");
+    assert_eq!(tab.typed(ran().len()), ran());
+    tab.session.write_input(b"x".to_vec());
+    let want = [ran(), b"x".to_vec()].concat();
+    assert_eq!(tab.typed(want.len()), want);
+    assert_eq!(
+        tab.st.type_line_for_tests("t1", InputFeature::ResumeHarness, LINE),
+        Err(TypingRefusal::Pending)
+    );
+}
+
+/// #443, review round 2, Important: a write that panics before any key went (a poisoned lock, a failed step) typed
+/// nothing, so the window gets a plain refusal and the tab no notice. The tab recovers: the next write goes in.
+#[test]
+fn a_write_that_panics_before_any_key_types_nothing_and_is_not_noticed() {
+    let tab = tab();
+    let mut notices = tab.st.typed_notices();
+    tab.session.fail_typing_for_tests(TypingFault::BeforeKeys);
+    let refused = tab.st.type_line_for_tests("t1", InputFeature::ResumeHarness, LINE);
+    assert_eq!(refused, Err(TypingRefusal::Failed));
+    assert!(notices.try_recv().is_err(), "no notice");
+    assert_eq!(tab.typed_after(Duration::from_millis(300)), b"");
+    assert_eq!(
+        tab.st.type_line_for_tests("t1", InputFeature::ResumeHarness, LINE),
+        Ok(())
+    );
+    assert_eq!(tab.typed(ran().len()), ran());
+    assert_eq!(notices.try_recv().unwrap().line, LINE);
 }
 
 /// Review round 3, Minor 1: the shell draws its prompt again between Marshell's insert and its accept (a clock prompt's

@@ -2376,6 +2376,75 @@ pub enum InputFeature {
     ResumeHarness,
 }
 
+/// Why Marshell didn't type a line the window asked for (#443): the gate's refusal, by the name the window branches on.
+/// One per refusal of the core's `typing::Refusal`, which `type_resume` hands the window as a `TypedRefusal`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum TypedRefusalKind {
+    /// "Allow Marshell to Input" is off: the window restarts the tab instead, as its bar shows.
+    Off,
+    NotListed,
+    /// The line is empty, holds a control character or is too long.
+    Text,
+    NoTerminal,
+    /// An administrator tab, which Marshell never types into: the window restarts it instead.
+    Elevated,
+    Paused,
+    Ended,
+    /// A permission request, a question or a harness's own prompt waits on the person.
+    Held,
+    /// A harness runs in the tab.
+    Harness,
+    NotAtPrompt,
+    /// The shell offers Marshell no way to type its line.
+    NoInput,
+    CommandPrompt,
+    NotYet,
+    StartedOff,
+    /// Text is on the shell's line.
+    Typed,
+    /// The person typed into the tab since its shell's last prompt.
+    TypedSince,
+    Pending,
+    Unanswered,
+    NotRun,
+    NotReady,
+    NoAnswer,
+    /// The shell didn't answer Marshell's accept key: the line may have run.
+    MayHaveRun,
+    /// The shell's prompt changed before it answered: the line may have run.
+    PromptMoved,
+    File,
+    Unreadable,
+    /// A program the shell started still runs.
+    Started,
+    Ssh,
+    /// The tab is starting again.
+    Starting,
+    /// Its harness still runs, or its shell has ended.
+    NotLive,
+    /// Resume has no command for the tab.
+    NoCommand,
+    /// Resume has no folder to type its line for.
+    Folder,
+    /// The plan the Resume bar showed is not the line the click worked out: the bar is stale.
+    Changed,
+    /// Marshell failed before any key went, so nothing was typed.
+    Failed,
+    /// Marshell's core isn't running.
+    CoreDown,
+}
+
+/// A refusal to type, as the window's command answers it (#443): the kind to branch on, and the core's own sentence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct TypedRefusal {
+    pub kind: TypedRefusalKind,
+    /// The sentence the window shows, as the core wrote it.
+    pub message: String,
+}
+
 /// `{"type":"typed","data":TypedNotice}` on `/v1/events`: Marshell typed a line into a tab and pressed Enter, for the
 /// tab's notice.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
