@@ -168,7 +168,10 @@ fn state_on(
                 home: wsl_home,
                 bridge: linux_path_of(&bridge),
             }))
-            .with_running_distros(running),
+            .with_running_distros(running)
+            // No answer, as on a PC without WSL. Unpinned, the check asks the PC's real Ubuntu which CLIs it has, which
+            // starts it (#550).
+            .with_distro_which(|_, _| None),
         None => st,
     }
 }
