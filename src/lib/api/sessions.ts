@@ -9,6 +9,7 @@ import type { ReorderRequest } from "../../generated/ReorderRequest";
 import type { RestartRequest } from "../../generated/RestartRequest";
 import type { ResumeCommand } from "../../generated/ResumeCommand";
 import type { ResumeError } from "../../generated/ResumeError";
+import type { ResumePlan } from "../../generated/ResumePlan";
 import type { SessionMode } from "../../generated/SessionMode";
 import type { SessionsSnapshot } from "../../generated/SessionsSnapshot";
 import type { ShellPanelRequest } from "../../generated/ShellPanelRequest";
@@ -35,6 +36,19 @@ export async function refusable(request: () => Promise<unknown>): Promise<Starte
   try {
     await request();
     return { ok: true };
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 409) return { ok: false, reason: reasonOf(e) };
+    throw e;
+  }
+}
+
+/** What asking the core for a tab's Resume plan comes to: the plan, as it came, or its reason why there is none. */
+export type ResumePlanAnswer = { ok: true; plan: ResumePlan } | { ok: false; reason: string };
+
+/** Runs a resume-plan request: a 409 becomes `{ ok: false, reason }` in the core's words, anything else rejects. */
+async function planOf(request: () => Promise<ResumePlan>): Promise<ResumePlanAnswer> {
+  try {
+    return { ok: true, plan: await request() };
   } catch (e) {
     if (e instanceof ApiError && e.status === 409) return { ok: false, reason: reasonOf(e) };
     throw e;
@@ -111,8 +125,12 @@ export const sessions = {
    * Starts an Ended or Exited tab again in place. A 409 comes back as `{ ok: false, reason }`
    * with the core's own words; any other failure rejects with an ApiError.
    */
-  resume: (ep: Endpoint, tabId: string, size: { cols: number; rows: number }): Promise<Started> =>
-    refusable(() => api<CreateSessionResponse>(ep, "POST", `${tab(tabId)}/resume`, size)),
+  resume: (ep: Endpoint, tabId: string, size: { cols: number; rows: number }, shown?: ResumePlan): Promise<Started> =>
+    refusable(() => api<CreateSessionResponse>(ep, "POST", `${tab(tabId)}/resume`, { ...size, shown })),
+  /** What Resume on the tab will run, exactly, for the bar to show before the click. A 409 comes back as `{ ok: false, reason }`. */
+  resumePlan: (ep: Endpoint, tabId: string): Promise<ResumePlanAnswer> => planOf(() => api<ResumePlan>(ep, "GET", `${tab(tabId)}/resume-plan`)),
+  /** "Check again": drops what earlier clicks found for the tab, checks the plan as a click does, and answers it like `resumePlan`. */
+  recheckPlan: (ep: Endpoint, tabId: string): Promise<ResumePlanAnswer> => planOf(() => api<ResumePlan>(ep, "POST", `${tab(tabId)}/resume-plan/recheck`)),
   /** The line that starts the session's CLI again, to paste into a terminal. A 409 comes back as `{ ok: false, reason }`; an unknown tab rejects with a 404 ApiError. */
   resumeCommand: (ep: Endpoint, tabId: string, purpose?: SessionCommandPurpose): Promise<ResumeCommandResult> => {
     const query = purpose ? `?for=${purpose.for}${purpose.mode ? `&mode=${purpose.mode}` : ""}` : "";
@@ -132,7 +150,7 @@ export const sessions = {
   markRead: (ep: Endpoint, tabId: string): Promise<Started> => refusable(() => api<void>(ep, "POST", `${tab(tabId)}/read`)),
   /** Mark all terminals read: every open terminal's turns, the shell panel's and the muted ones included. */
   markAllRead: (ep: Endpoint): Promise<void> => api<void>(ep, "POST", "/v1/sessions/read"),
-  /** Ends an agent tab's process and starts it again in `mode`, in the same row. Answers like `resume`. */
-  restart: (ep: Endpoint, tabId: string, mode: SessionMode, size: { cols: number; rows: number }): Promise<Started> =>
-    refusable(() => api<CreateSessionResponse>(ep, "POST", `${tab(tabId)}/restart`, { mode, ...size } satisfies RestartRequest)),
+  /** Ends an agent tab's process and starts it again in `mode`, in the same row. `shown` marks the Restart that Resume makes. Answers like `resume`. */
+  restart: (ep: Endpoint, tabId: string, mode: SessionMode | undefined, size: { cols: number; rows: number }, shown?: ResumePlan): Promise<Started> =>
+    refusable(() => api<CreateSessionResponse>(ep, "POST", `${tab(tabId)}/restart`, { mode, ...size, shown } satisfies RestartRequest)),
 };
