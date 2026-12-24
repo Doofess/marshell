@@ -1058,7 +1058,8 @@ describe("LiveApp: Resume that only shows a tab's bar (#541)", () => {
   it("shows the actions the shell's command state as it changes, and the bar coming on or off screen", () => {
     const bar = source.slice(source.indexOf("function SessionResumeBar("));
     const body = bar.slice(0, bar.indexOf("\n}"));
-    expect(body).toMatch(/useEffect\(\(\) => actions\.seeResumeBar\(info\.tab_id, info\.command\), \[[^\]]*info\.command\.kind[^\]]*lastExit[^\]]*onScreen[^\]]*held\]\);/);
+    // With its own word on being drawn, which leaving a covering pane brings before the actions' count does (reduced motion).
+    expect(body).toMatch(/useEffect\(\(\) => actions\.seeResumeBar\(info\.tab_id, info\.command, onScreen\), \[[^\]]*info\.command\.kind[^\]]*lastExit[^\]]*onScreen[^\]]*held\]\);/);
     // After the effect that loads, so the bar is up when the first look comes.
     expect(body.indexOf("actions.seeResumeBar(")).toBeGreaterThan(body.indexOf("actions.loadResumePlan("));
     const draw = source.slice(source.indexOf("  const renderTerminal = "));

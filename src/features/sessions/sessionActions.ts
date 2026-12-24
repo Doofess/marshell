@@ -522,9 +522,8 @@ export class SessionActions {
         this.showPlan(tabId, answer, why);
         const again = answered && !answer.ok && this.retryLater(tabId, bar);
         // The first answer to land is what the bar showed from the start, whichever ask it was: nothing has changed yet.
-        // A retry only replaces what the bar shows: it says nothing, and a refusal it brought is not remembered as said.
-        if (why === "load" || bar.told === undefined || (why === "retry" && answer.ok)) bar.told = answer;
-        else if (why !== "retry" && !again) this.settle(tabId, bar, answer);
+        if (why === "load" || bar.told === undefined) bar.told = answer;
+        else if (!again) this.settle(tabId, bar, answer);
       },
     );
   }
@@ -545,19 +544,30 @@ export class SessionActions {
   }
 
   /**
-   * The bar isn't a live region, so a sentence that a prompt's ask, or the one on coming back, changed is said, once, and
-   * only when no further try follows: a prompt still running its programs refuses in passing.
+   * The bar isn't a live region, so a sentence its own asking changed is said, once, and only when no further try follows:
+   * a prompt still running its programs refuses in passing.
    */
   private settle(tabId: string, bar: Bar, answer: ResumePlanAnswer): void {
     const sentence = barSentence(answer);
-    const say = sentence !== undefined && sentence !== barSentence(bar.told) && this.onScreen(tabId);
+    const changed = sentence !== barSentence(bar.told);
+    // Nobody was there to hear it: it is still new when the tab comes back, so the bar asks again then.
+    if (!this.onScreen(tabId)) {
+      bar.missed ||= changed;
+      return;
+    }
+    const say = sentence !== undefined && changed;
     // A refusal nobody was told doesn't stand in for what was last said, or a plan's note would be said again after it.
     if (answer.ok || say) bar.told = answer;
     if (say) this.showToast(sentence);
   }
 
-  /** The tab's terminal, and its Resume bar, are drawn: it is the selected one and nothing hides the terminals. */
+  /** The tab's terminal, and its Resume bar, are drawn: as the window counts it now, and as the bar last saw itself. */
   private onScreen(tabId: string): boolean {
+    return this.inFront(tabId) && this.bars.get(tabId)?.onScreen !== false;
+  }
+
+  /** The window's own count: the tab is the selected one and nothing hides the terminals. */
+  private inFront(tabId: string): boolean {
     const { selectedId, terminalsHidden } = this.deps.context();
     return selectedId === tabId && terminalsHidden !== true;
   }
@@ -587,14 +597,15 @@ export class SessionActions {
    * prompt may have a new plan for Resume (the core reads it then), and a refused bar that comes back on screen may be
    * stale, so the bar asks again. It only replaces what the bar shows, and starts nothing.
    */
-  seeResumeBar(tabId: string, command: CommandState): void {
+  seeResumeBar(tabId: string, command: CommandState, drawn: boolean): void {
     const bar = this.bars.get(tabId);
     if (!bar) return;
     const seen = promptOf(command);
     const reached = bar.seen !== undefined && bar.seen !== seen && command.kind === "prompt";
     const wasOff = bar.onScreen === false;
     bar.seen = seen;
-    bar.onScreen = this.onScreen(tabId);
+    // Both: with reduced motion a covering pane reaches the bar (`drawn`) before the window's count, and the other way too.
+    bar.onScreen = drawn && this.inFront(tabId);
     const back = wasOff && bar.onScreen;
     if (!bar.onScreen || command.kind === "running") clearTimeout(bar.retry);
     // While Resume is out what the bar shows stays. A menu's Resume of a refused bar is a "Check again", though, which
