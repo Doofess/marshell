@@ -140,6 +140,11 @@ describe("the row and the header follow the tab's harness and directory (#413)",
     expect(renderToStaticMarkup(<SessionRow row={toRow(tab({}), [profile])} density="comfortable" />)).not.toContain("SSH");
     expect(renderToStaticMarkup(<SessionRow row={toRow(tab({ ssh: { target: { user: "me", host: "box" } } }), [profile])} density="comfortable" />)).toMatch(/SSH : me@box</);
   });
+  it("shows no mode chip on a launched tab whose harness has gone while its shell stays (ruling 51)", () => {
+    const header = (patch: Partial<SessionInfo>) => renderToStaticMarkup(<SessionHeader row={toRow(tab({ agent: "claude", mode: "plan", ...patch }), [profile])} onMode={() => {}} />);
+    expect(header({ harness: "claude" })).toContain(">Plan<");
+    expect(header({})).not.toContain(">Plan<");
+  });
   it("a name the person typed stays on both the row and the header while a harness runs", () => {
     const m = toRow(tab({ name: "api work", harness: "codex" }), [profile]);
     expect(renderToStaticMarkup(<SessionHeader row={m} />)).toContain(">api work<");
