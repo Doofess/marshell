@@ -22,6 +22,7 @@ import { recognisedEntry } from "./recognised";
 import { fetchSessionCommand, resumeCommand } from "./resumeCommand";
 import { terminalLabel } from "../sidebar/labels";
 import { lastSegment } from "./toRow";
+import type { TypedMark } from "./useSessions";
 
 export { BYPASS_ACK_TEXT, PAUSE_UNAVAILABLE };
 
@@ -160,8 +161,11 @@ type Deps = {
   select: (tabId: string) => void;
   /** The last measured terminal size, which a resumed session starts at. Left out means the default. */
   size?: () => { cols: number; rows: number };
-  /** The settings writer's view of the first-Pause warning. Left out means it was never shown and nothing is saved. */
-  settings?: { readonly pauseWarned: boolean; markPauseWarned(): Promise<void> };
+  /**
+   * The settings writer's view of the first-Pause warning (left out means it was never shown and nothing is saved) and of
+   * "Allow Marshell to Input", which the Resume bars follow (`followAllowInput`).
+   */
+  settings?: { readonly pauseWarned: boolean; markPauseWarned(): Promise<void>; readonly allowInput?: boolean | null; subscribe?(listener: () => void): () => void };
   /** Tauri's `invoke`, for starting an administrator session through the window (decision 10). Left out means the real one. */
   ask?: Invoke;
 };
@@ -182,6 +186,8 @@ export class SessionActions {
   private state: ActionsState = { toast: null, reopening: null, closing: null, restarting: null, restartLoading: null, pauseBar: null, renaming: null, focusToken: 0, resuming: [], resumed: {}, resumePlans: {}, resumeRefusals: {} };
   /** Per tab, the number of its latest plan request. */
   private planRequests = new Map<string, number>();
+  /** The tabs whose Resume bar is up. */
+  private bars = new Set<string>();
   private listeners = new Set<() => void>();
   private timer: ReturnType<typeof setTimeout> | undefined;
   private toastId = 0;
@@ -219,6 +225,24 @@ export class SessionActions {
   /** Shows a receipt as a toast (and the window's announcer says it): a merge or a removal that finished in the Review sheet. */
   notify(text: string): void {
     this.showToast(text);
+  }
+
+  /** The number of the last typing said (`sayTypings`). */
+  private typingsSaid = 0;
+
+  /**
+   * Says each line Marshell typed since the last one said, oldest first, naming its tab. A toast rather than the window's
+   * own announcement, which a showing toast ("Resumed") would cover.
+   */
+  sayTypings(typed: Record<string, TypedMark>): void {
+    const fresh = Object.values(typed)
+      .filter((m) => m.seq > this.typingsSaid)
+      .sort((a, b) => a.seq - b.seq);
+    for (const mark of fresh) {
+      this.typingsSaid = mark.seq;
+      const info = this.deps.context().infos.find((i) => i.tab_id === mark.tab_id);
+      if (info) this.notify(`Marshell typed a command into ${terminalName(info)}.`);
+    }
   }
 
   /** Stops the toast timer. Call when the window goes away. */
@@ -400,7 +424,31 @@ export class SessionActions {
 
   /** Asks the core what Resume on the tab will run, for its bar to show. */
   async loadResumePlan(tabId: string): Promise<void> {
+    this.bars.add(tabId);
     await this.keepPlan(tabId, (endpoint) => this.fetchPlan(endpoint, tabId));
+  }
+
+  /**
+   * A live tab's plan depends on "Allow Marshell to Input" (typed, or a restart), so every bar asks again when it changes,
+   * and what was refused under the old setting goes. A tab with Resume out is left alone: its bar asks when the hold ends.
+   * The first read is no change. Returns the function that stops following.
+   */
+  followAllowInput(): () => void {
+    const settings = this.deps.settings;
+    if (!settings?.subscribe) return () => {};
+    let last = settings.allowInput ?? null;
+    return settings.subscribe(() => {
+      const next = settings.allowInput ?? null;
+      if (next === null || next === last) return;
+      const changed = last !== null;
+      last = next;
+      if (!changed) return;
+      for (const tabId of this.bars) {
+        if (this.state.resuming.includes(tabId)) continue;
+        this.set({ resumeRefusals: without(this.state.resumeRefusals, tabId) });
+        void this.loadResumePlan(tabId);
+      }
+    });
   }
 
   /**
@@ -416,6 +464,7 @@ export class SessionActions {
 
   /** The tab's bar went: its plan is no longer on screen, so no click may send it. */
   forgetResumePlan(tabId: string): void {
+    this.bars.delete(tabId);
     this.planRequests.set(tabId, (this.planRequests.get(tabId) ?? 0) + 1);
     this.set({ resumePlans: without(this.state.resumePlans, tabId), resumeRefusals: without(this.state.resumeRefusals, tabId) });
   }

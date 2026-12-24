@@ -1,0 +1,51 @@
+/*
+ * The notice that Marshell typed into this tab: a strip under the terminal like the Resume one, in the raised surface with a
+ * hairline above it, never a box.
+ */
+.typed-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  min-inline-size: 0;
+  padding: var(--space-2) var(--space-4);
+  background: var(--bg-raised);
+  color: var(--text-1);
+  font-size: var(--text-13);
+  box-shadow: inset 0 1px 0 var(--hairline);
+}
+.typed-bar p {
+  margin: 0;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+.typed-bar__code {
+  font-family: var(--font-mono);
+}
+.typed-bar__btn {
+  flex: none;
+  padding: var(--space-1) var(--space-4);
+  border-radius: var(--radius);
+  background: var(--fill-strong);
+  color: var(--text-1);
+  font-size: var(--text-13);
+  font-weight: 600;
+}
+.typed-bar__btn:focus-visible {
+  outline: 2px solid var(--focus, var(--accent));
+  outline-offset: 2px;
+}
+.typed-bar__btn:active {
+  background: var(--selected, var(--fill-strong));
+}
+@media (hover: hover) and (pointer: fine) {
+  .typed-bar__btn:hover {
+    background: var(--selected, var(--fill-strong));
+  }
+}
+@media (forced-colors: active) {
+  .typed-bar__btn {
+    outline: 1px solid CanvasText;
+  }
+}
