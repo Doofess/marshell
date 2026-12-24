@@ -390,7 +390,15 @@ async fn a_harness_command_prompt_cant_find_gets_a_sentence_and_no_line() {
             assert_eq!(status, StatusCode::CONFLICT, "{body}");
             assert_eq!(body["reason"], format!("{sentence}, so there is no command to copy."));
             let (status, body) = send(&app, "POST", "/v1/sessions/t1/open-outside", None).await;
-            assert!(status.is_client_error(), "{agent}: {status} {body}");
+            // Either answer's sentence reaches the person: a supported harness's as the refusal's reason, an own agent's as
+            // the start's own error, as in every shell.
+            let said = format!("{sentence}.");
+            let expected = if agent == OWN.0 {
+                (StatusCode::BAD_REQUEST, json!(said))
+            } else {
+                (StatusCode::CONFLICT, json!({ "reason": said }))
+            };
+            assert_eq!((status, body), expected, "{agent}");
         }
         if agent == SUPPORTED.0 {
             let (status, body) = send(&app, "GET", "/v1/history/claude/sess-1/resume-command", None).await;
