@@ -7,7 +7,7 @@ use super::recordings::CastCache;
 use super::{RecordingLink, SessionMeta, archive, cast, sidecar_allowed_in, transcript_allowed};
 use crate::registry::Registry;
 use marshell_protocol::api::SessionState;
-use marshell_protocol::history::{ConversationMarks, HistoryEntry, HistoryPatch, HistoryQuery, SearchHit};
+use marshell_protocol::history::{Bookmarked, ConversationMarks, HistoryEntry, HistoryPatch, HistoryQuery, SearchHit};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -733,7 +733,7 @@ impl History {
         Ok(self.save_marks(index, agent, session_id, &marks)?)
     }
 
-    pub fn bookmark_now(&self, tab_id: &str, at_ms: u64) -> Result<String, BookmarkRefusal> {
+    pub fn bookmark_now(&self, tab_id: &str, at_ms: u64) -> Result<Bookmarked, BookmarkRefusal> {
         let state = self.marks.lock().unwrap();
         if let Some(registry) = &self.registry {
             let tab = registry
@@ -764,7 +764,10 @@ impl History {
         let mut marks = marks::read(&self.home, AGENT, &meta.session_id);
         marks::add_bookmark(&mut marks, at_ms);
         self.save_marks(index, AGENT, &meta.session_id, &marks)?;
-        Ok(entry.title)
+        Ok(Bookmarked {
+            title: entry.title,
+            own_agent: entry.own_agent,
+        })
     }
 
     pub fn marks(&self, agent: &str, session_id: &str) -> ConversationMarks {

@@ -343,7 +343,7 @@ impl Index {
         };
         let mut stmt = self.conn.prepare(&format!(
             "SELECT turns_fts.agent, turns_fts.session_id, COALESCE(sessions.name, sessions.title), sessions.cwd, turns_fts.turn,
-                    turns_fts.at_ms, snippet(turns_fts, -1, char(2), char(3), '…', 12)
+                    turns_fts.at_ms, snippet(turns_fts, -1, char(2), char(3), '…', 12), sessions.own_id, sessions.own_name
              FROM turns_fts JOIN sessions
                ON sessions.agent = turns_fts.agent AND sessions.session_id = turns_fts.session_id
              WHERE turns_fts MATCH ?1 AND (?3 OR sessions.archived = 0) AND {} AND {}
@@ -360,6 +360,7 @@ impl Index {
                 turn: row.get::<_, i64>(4)? as u32,
                 at_ms: row.get::<_, i64>(5)? as u64,
                 snippet: row.get(6)?,
+                own_agent: own_agent_at(row, 7)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -370,7 +371,7 @@ impl Index {
         let filters = filters();
         let mut stmt = self.conn.prepare(&format!(
             "SELECT sessions.agent, sessions.session_id, COALESCE(sessions.name, sessions.title),
-                    sessions.cwd, bookmarks.at_ms, sessions.rowid
+                    sessions.cwd, bookmarks.at_ms, sessions.rowid, sessions.own_id, sessions.own_name
              FROM bookmarks JOIN sessions
                ON sessions.agent = bookmarks.agent AND sessions.session_id = bookmarks.session_id
              WHERE {filters}
@@ -399,6 +400,7 @@ impl Index {
                         turn: 0,
                         at_ms: row.get::<_, i64>(4)? as u64,
                         snippet: String::new(),
+                        own_agent: own_agent_at(row, 6)?,
                     },
                     row.get::<_, i64>(5)?,
                 ))

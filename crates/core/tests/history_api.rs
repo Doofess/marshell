@@ -2451,6 +2451,91 @@ async fn an_own_agents_conversation_carries_its_id_and_name() {
     );
 }
 
+/// The conversation `PLAIN_ID` ran as Claude Code itself, beside the own agent's `ID`.
+const PLAIN_ID: &str = "00000000-0000-4000-8000-000000000002";
+
+/// Records `ID` as "my-claude" ran it in tab "t1" and `PLAIN_ID` as Claude Code ran it in tab "t2", both copied and
+/// indexed, so search and bookmarks find their turns.
+async fn index_own_and_plain(env: &Env) {
+    reserve_own_tab(env, "t1");
+    reserve_tab(env, "t2", Some("claude"));
+    for (tab, id) in [("t1", ID), ("t2", PLAIN_ID)] {
+        claude_hook(env, tab, "SessionStart", id).await;
+        let meta = env.state.history().latest_for_tab(tab).unwrap();
+        copy_transcript(env.home.path(), &meta).unwrap();
+        env.state.history().reindex(&meta);
+    }
+}
+
+/// The rows at `uri` for the own agent's conversation carry its id and name beside the harness it ran on, and the plain
+/// one's have no `own_agent` at all.
+async fn assert_only_the_own_agents_rows_carry_it(env: &Env, uri: &str) {
+    let (status, rows) = get_json(&env.app, uri).await;
+    assert_eq!(status, StatusCode::OK, "{rows}");
+    let of = |id: &str| -> Vec<&Value> {
+        let rows: Vec<&Value> = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["session_id"] == id)
+            .collect();
+        assert!(!rows.is_empty(), "no {id} at {uri}");
+        rows
+    };
+    for own in of(ID) {
+        assert_eq!(
+            own["own_agent"],
+            json!({"id": "my-claude", "name": "My Claude"}),
+            "{own}"
+        );
+        assert_eq!(own["agent"], "claude", "{own}");
+    }
+    for plain in of(PLAIN_ID) {
+        assert!(plain.get("own_agent").is_none(), "{plain}");
+    }
+}
+
+/// #531 (the owner's ruling of 2026-12-11 on #440): a search hit in an own agent's conversation carries that own agent.
+#[tokio::test]
+async fn a_search_hit_carries_its_conversations_own_agent() {
+    let env = own_env();
+    index_own_and_plain(&env).await;
+    assert_only_the_own_agents_rows_carry_it(&env, "/v1/history/search?q=retry").await;
+}
+
+/// #531: a bookmark in an own agent's conversation carries that own agent, as its search hits do.
+#[tokio::test]
+async fn a_bookmark_carries_its_conversations_own_agent() {
+    let env = own_env();
+    index_own_and_plain(&env).await;
+    for id in [ID, PLAIN_ID] {
+        let turn = format!("/v1/history/claude/{id}/bookmarks/0");
+        let (status, text) = call(&env.app, req("PUT", &turn, None)).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{text}");
+    }
+    assert_only_the_own_agents_rows_carry_it(&env, "/v1/history/bookmarks").await;
+}
+
+/// #531: the answer to "bookmark this point" names the own agent the conversation ran as. The route takes only a tab
+/// launched as Claude Code, so this is an own agent's conversation that goes on in one, which keeps its own agent
+/// (#526). A plain conversation's answer has the title alone (`bookmark_now_marks_the_tabs_conversation`).
+#[tokio::test]
+async fn bookmarking_this_point_answers_with_the_conversations_own_agent() {
+    let env = own_env();
+    own_conversation(&env).await;
+    reserve_tab(&env, "t2", Some("claude"));
+    claude_hook(&env, "t2", "SessionStart", ID).await;
+    claude_hook(&env, "t2", "UserPromptSubmit", ID).await;
+    let (status, text) = call(&env.app, req("POST", "/v1/sessions/t2/bookmark", None)).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let bookmarked: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        bookmarked["own_agent"],
+        json!({"id": "my-claude", "name": "My Claude"}),
+        "{bookmarked}"
+    );
+}
+
 /// Review round 2 on #526: an own agent whose program is Antigravity's records its conversation as that own agent, as
 /// Claude Code's and Codex's do. History opens no Antigravity conversation, whoever ran it, so this one is neither
 /// listed nor resumed there.
