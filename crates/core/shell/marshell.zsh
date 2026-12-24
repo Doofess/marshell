@@ -42,16 +42,20 @@ __marshell_save_status() {
 # Last in precmd: report how the last command ended, the folder, and mark the prompt start. With a nonce the attested
 # marks go first (D, the folder, A), so the plain folder report after them comes at the attested prompt, where Marshell
 # drops it (before the first command, it knows it by the folder it names). The attested A is printed here, never put in
-# PS1: a PS1 your rc exported reaches a nested zsh. Before it, MarshellRuns=1 (#538): preexec marks every command, so what
-# runs until that mark is the prompt's own.
+# PS1: a PS1 your rc exported reaches a nested zsh. Before it, MarshellRuns=1 (#538) says that preexec will mark the next
+# command, so what runs until that mark is the prompt's own. Only while our preexec is still there.
 __marshell_precmd() {
-    local code=
+    local code= runs=
     [[ -n $__marshell_ran ]] && code=$__marshell_status
     __marshell_ran=
     __marshell_urlencode "$PWD"
     if [[ -n ${__marshell_nonce-} ]]; then
-        printf '\e]633;D;%s;%s\e\\\e]633;P;Cwd=%s;%s\e\\\e]633;P;MarshellRuns=1;%s\e\\\e]633;A;%s\e\\' \
-            "$code" "$__marshell_nonce" "$__marshell_url" "$__marshell_nonce" "$__marshell_nonce" "$__marshell_nonce"
+        if [[ " ${preexec_functions[*]-} " == *" __marshell_preexec "* ]] \
+            && typeset -f __marshell_preexec >/dev/null; then
+            runs=$'\e]633;P;MarshellRuns=1;'"$__marshell_nonce"$'\e\\'
+        fi
+        printf '\e]633;D;%s;%s\e\\\e]633;P;Cwd=%s;%s\e\\%s\e]633;A;%s\e\\' \
+            "$code" "$__marshell_nonce" "$__marshell_url" "$__marshell_nonce" "$runs" "$__marshell_nonce"
     fi
     if [[ -n $code ]]; then
         printf '\e]133;D;%s\e\\' "$code"

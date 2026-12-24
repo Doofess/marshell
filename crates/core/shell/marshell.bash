@@ -103,10 +103,11 @@ __marshell_prompt_end() {
         # #450: what this prompt says of Marshell's input keys goes before its A, so it is this prompt's.
         __marshell_input_prompt
         # #538: whether PS0 will mark the next command, before the A as well. Then Marshell knows that what runs until that
-        # mark is the prompt's own (your PS1's git). With the DEBUG trap it says nothing: the trap may be replaced, and
+        # mark is the prompt's own (your PS1's git). It says so only while PS0 holds our mark (yours may be readonly) and
+        # bash's stderr, where PS0 goes, is the terminal. With the DEBUG trap it says nothing: the trap may be replaced, and
         # Marshell trusts it once it has marked a command.
         local runs=
-        if [ -n "$__marshell_use_ps0" ] && shopt -q promptvars; then
+        if [[ -n $__marshell_use_ps0 && ${PS0-} == *"$__marshell_ps0"* && -t 2 ]] && shopt -q promptvars; then
             printf -v runs '\033]633;P;MarshellRuns=1;%s\033\\' "$__marshell_nonce"
         fi
         printf '\033]633;D;%s;%s\033\\\033]633;P;Cwd=%s;%s\033\\%s%s\033]633;A;%s\033\\' \
