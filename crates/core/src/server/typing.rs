@@ -236,16 +236,17 @@ impl Refusal {
             Refusal::NotYet => Some("Marshell can't type into zsh, fish or a WSL tab yet".into()),
             // A line Resume built is never empty.
             Refusal::Text => Some("The line is too long for Marshell to type, or holds a control character".into()),
-            Refusal::NoInput(_)
-            | Refusal::StartedOff
-            | Refusal::NotReady(_)
-            | Refusal::NoCommand(_)
-            | Refusal::Folder(_)
-            | Refusal::Off
-            | Refusal::Elevated
+            Refusal::StartedOff => Some("This tab started before Allow Marshell to Input was on".into()),
+            Refusal::NoInput(None) => Some("This shell doesn't offer Marshell a way to type its line".into()),
+            Refusal::NoInput(Some(reason)) | Refusal::NotReady(reason) => reason_lasts(reason).map(Into::into),
+            // These two carry a sentence alone: what refused says whether it lasts (`Untyped`).
+            Refusal::NoCommand(_) | Refusal::Folder(_) => None,
+            // Both have a Restart of their own (`typed_plan_as`).
+            Refusal::Off | Refusal::Elevated => None,
+            // The line, the prompt, the tab or a program in it, or the write itself: each can pass.
+            Refusal::Paused
             | Refusal::NotListed
             | Refusal::NoTerminal
-            | Refusal::Paused
             | Refusal::Ended
             | Refusal::Held
             | Refusal::Harness
@@ -287,6 +288,28 @@ impl Refusal {
             InputRefusal::TypedSince => Refusal::TypedSince,
         }
     }
+}
+
+/// `Refusal::lasts` for a reason the shell gave (`reason_text`): one about the shell itself or its settings comes back at
+/// every prompt, so trying again never types. None for one about the line, the prompt or Marshell's file, and for one
+/// Marshell doesn't know.
+fn reason_lasts(reason: &str) -> Option<&'static str> {
+    Some(match reason {
+        "no-oldbash" => "This bash is older than 5.1, the oldest bash Marshell types into",
+        "no-bash3" => "This bash is older than 4.0, which has no way to take Marshell's line",
+        "no-zle" => "This zsh has no line editor running",
+        "no-language" => "PowerShell runs in Constrained Language mode",
+        "no-psreadline" => "PSReadLine isn't loaded in this PowerShell",
+        "no-readline" => "Something replaced the shell's line editor",
+        "no-bind" => "Marshell's keys couldn't be bound in this shell",
+        "no-taken" => "Your shell binds one of the keys Marshell types with",
+        "no-promptvars" => "This bash has promptvars off",
+        "no-shadow" => "Your shell defines a function named builtin or cd",
+        "no-cdspell" => "Your bash has cdspell on",
+        "no-histchars" => "Your bash changed its history characters",
+        "no-defaults" => "Your PowerShell sets default parameters for Set-Location",
+        _ => return None,
+    })
 }
 
 /// The sentence for a reason the shell gave, in its property (`MarshellInputWhy`) or its answer (`no-<reason>`).
@@ -639,6 +662,8 @@ impl Typist {
     /// (`typed_plan`'s Restart, sent to `POST .../restart` with that plan as `shown`). `shown` is
     /// what the tab's Resume bar showed (`GET .../resume-plan`): the line is worked out again, and a plan that differs
     /// is refused, nothing typed (#410, the owner's rulings 17 and 22). Without it the line is typed as it is now.
+    /// A refusal that lasts (`Refusal::lasts`) is kept, so the tab's next bar shows the Restart (#540); this click
+    /// restarts nothing, since its bar showed a line.
     pub async fn resume_live(&self, tab: &str, shown: Option<ResumePlan>) -> Result<(), Refusal> {
         let st = self.0.clone();
         if !crate::settings::allows_input(&st.0.settings.lock().unwrap()) {
@@ -659,8 +684,19 @@ impl Typist {
         if shown.is_some_and(|shown| shown != typed(&info, line.clone())) {
             return Err(Refusal::PlanChanged);
         }
-        let tab = tab.to_string();
-        joined(tokio::task::spawn_blocking(move || type_line(&st, &tab, InputFeature::ResumeHarness, &line)).await)
+        // Unchanged until the claim above goes: no other process starts in the tab meanwhile.
+        let generation = st.registry().generation(tab);
+        let answer = {
+            let (st, tab) = (st.clone(), tab.to_string());
+            joined(tokio::task::spawn_blocking(move || type_line(&st, &tab, InputFeature::ResumeHarness, &line)).await)
+        };
+        // What only the shell could say, kept for the tab's next bar, which then offers the Restart (#540).
+        if let Err(refusal) = &answer
+            && let (Some(why), Some(generation)) = (refusal.lasts(), generation)
+        {
+            st.registry().keep_line_refused(tab, generation, why);
+        }
+        answer
     }
 
     /// `resume_live` for the window (#443): `shown` is required, so a caller can't leave out the plan check.
@@ -684,7 +720,8 @@ fn joined(result: Result<Result<(), Refusal>, tokio::task::JoinError>) -> Result
 
 /// The plan the Resume bar shows for the live tab `info` (`resume_plan::resume_plan`, #410): while the tab's launched
 /// harness has returned to its shell, the line Resume (b) types, with "Allow Marshell to Input" on, or with it off the
-/// Restart the window makes instead (the owner's ruling 36); else why Resume has nothing to start. The line is built as
+/// Restart the window makes instead (the owner's ruling 36). Where Marshell can't type the line and trying again won't
+/// change that, it is the Restart too, with why (#540); else why Resume has nothing to start. The line is built as
 /// `resume_live` builds it, so the bar shows what is typed, but it never reads a WSL distro's share (ruling 38).
 #[cfg(test)]
 pub(super) async fn typed_plan(st: &AppState, info: &SessionInfo) -> Result<ResumePlan, String> {
@@ -706,13 +743,32 @@ pub(super) async fn typed_plan_as(st: &AppState, info: &SessionInfo, ask: Ask) -
     if !crate::settings::allows_input(&st.0.settings.lock().unwrap()) {
         return restart_plan(st, info, ask, RESTARTS.into()).await;
     }
-    let untyped = match line_to_type(st, info, ask).await {
-        Ok(line) => return Ok(typed(info, line)),
-        Err(untyped) => untyped,
+    // The shell comes first: where Marshell can't type into it, no folder is read and no distro asked for a line that is
+    // never typed.
+    let why = match shell_refuses(st, info) {
+        Some(why) => why,
+        None => match line_to_type(st, info, ask).await {
+            Ok(line) => return Ok(typed(info, line)),
+            Err(Untyped { lasts: Some(why), .. }) => why,
+            Err(untyped) => return Err(untyped.refusal.text()),
+        },
     };
-    match untyped.lasts {
-        Some(why) => restart_plan(st, info, ask, restarts_since(&why)).await,
-        None => Err(untyped.refusal.text()),
+    restart_plan(st, info, ask, restarts_since(&why)).await
+}
+
+/// Why the shell of the live tab `info` never takes Marshell's line (`Refusal::lasts`), as far as the core knows without
+/// asking it: its profile's shell, what its process started with, and what it told a Resume click. None where it may
+/// take one.
+fn shell_refuses(st: &AppState, info: &SessionInfo) -> Option<String> {
+    use crate::registry::LineFile;
+    if let Err(refusal) = line_shell_of(st, info) {
+        return refusal.lasts();
+    }
+    match st.registry().line_file(&info.tab_id) {
+        Some(LineFile::SwitchOff) => Refusal::StartedOff.lasts(),
+        Some(LineFile::NoScript) => Refusal::NoInput(None).lasts(),
+        // None: a start that didn't say. The click asks the shell.
+        Some(LineFile::Handed) | None => st.registry().line_refused(&info.tab_id),
     }
 }
 
@@ -783,11 +839,8 @@ fn restarts_since(why: &str) -> String {
     format!("{why}, so Resume restarts the tab with this command.")
 }
 
-/// The line Resume (b) types for the plan of the live tab `info`, or the first refusal the click would meet that the
-/// plan can tell. The shell comes first: where Marshell can't type into it, no folder is read and no distro asked for a
-/// line that is never typed.
+/// The line Resume (b) types for the plan of the live tab `info`: `resume_line`'s, where `type_line` would type it.
 async fn line_to_type(st: &AppState, info: &SessionInfo, ask: Ask) -> Result<String, Untyped> {
-    line_shell_of(st, info)?;
     let line = line_of(st, info, ask).await?;
     check_request(true, InputFeature::ResumeHarness, &line)?;
     Ok(line)
@@ -1612,34 +1665,35 @@ mod tests {
         );
     }
 
+    /// Every `no-<code>` word of a shell's script: PowerShell quotes each, bash mostly doesn't, so a code is read up to the
+    /// first byte that can't be in one. Comments name codes too, which only adds codes to check.
+    fn reason_codes(script: &str) -> Vec<&str> {
+        let mut codes: Vec<&str> = script
+            .match_indices("no-")
+            .filter(|(at, _)| !script[..*at].ends_with(|c: char| c.is_ascii_alphanumeric() || c == '-'))
+            .filter_map(|(at, _)| {
+                let word = &script[at..];
+                let end = word[3..]
+                    .find(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'))
+                    .map_or(word.len(), |n| n + 3);
+                let word = word[..end].trim_end_matches('-');
+                (word.len() > 3).then_some(word)
+            })
+            .collect();
+        codes.sort();
+        codes.dedup();
+        codes
+    }
+
     /// Review Minor 7: every answer and reason Marshell's PowerShell and bash scripts can give has a sentence of its own,
     /// so no raw `no-<code>` reaches the window (#415, #416).
     #[test]
     fn every_reason_marshells_powershell_and_bash_scripts_give_has_its_own_sentence() {
-        // Every `no-<code>` word: PowerShell quotes each, bash mostly doesn't, so a code is read up to the first byte that
-        // can't be in one. Comments name codes too, which only adds codes to check.
-        fn codes(script: &str) -> Vec<&str> {
-            let mut codes: Vec<&str> = script
-                .match_indices("no-")
-                .filter(|(at, _)| !script[..*at].ends_with(|c: char| c.is_ascii_alphanumeric() || c == '-'))
-                .filter_map(|(at, _)| {
-                    let word = &script[at..];
-                    let end = word[3..]
-                        .find(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'))
-                        .map_or(word.len(), |n| n + 3);
-                    let word = word[..end].trim_end_matches('-');
-                    (word.len() > 3).then_some(word)
-                })
-                .collect();
-            codes.sort();
-            codes.dedup();
-            codes
-        }
-        let ps1 = codes(include_str!("../../shell/marshell.ps1"));
+        let ps1 = reason_codes(include_str!("../../shell/marshell.ps1"));
         for code in ["no-buffer", "no-file", "no-armed", "no-changed", "no-text", "no-taken"] {
             assert!(ps1.contains(&code), "{code} in {ps1:?}");
         }
-        let bash = codes(include_str!("../../shell/marshell.bash"));
+        let bash = reason_codes(include_str!("../../shell/marshell.bash"));
         for code in [
             "no-buffer",
             "no-cont",
@@ -2050,6 +2104,115 @@ mod tests {
         assert_eq!(typist.resume_live_shown("t1", shown).await, Err(Refusal::NoTerminal));
     }
 
+    /// #540, the owner's ruling of 2026-12-24: which refusals restart the tab, with what the bar says of each, and which
+    /// keep "Check again", because time or what the person does in the tab clears them. `Folder` and `NoCommand` are told
+    /// apart where they are made (the tests below). Every reason a shell's script gives is on one side by name.
+    #[test]
+    fn each_refusal_restarts_the_tab_or_keeps_check_again() {
+        let shell = |reason: &str| Refusal::NoInput(Some(reason.into()));
+        let answer = |reason: &str| Refusal::NotReady(reason.into());
+        let restarts = [
+            (
+                Refusal::CommandPrompt,
+                "Command Prompt has no safe way to take Marshell's line",
+            ),
+            (Refusal::NotYet, "Marshell can't type into zsh, fish or a WSL tab yet"),
+            (
+                Refusal::StartedOff,
+                "This tab started before Allow Marshell to Input was on",
+            ),
+            (
+                Refusal::NoInput(None),
+                "This shell doesn't offer Marshell a way to type its line",
+            ),
+            (
+                Refusal::Text,
+                "The line is too long for Marshell to type, or holds a control character",
+            ),
+            (
+                shell("no-oldbash"),
+                "This bash is older than 5.1, the oldest bash Marshell types into",
+            ),
+            (shell("no-language"), "PowerShell runs in Constrained Language mode"),
+            (shell("no-psreadline"), "PSReadLine isn't loaded in this PowerShell"),
+            (shell("no-readline"), "Something replaced the shell's line editor"),
+            (shell("no-bind"), "Marshell's keys couldn't be bound in this shell"),
+            (
+                shell("no-taken"),
+                "Your shell binds one of the keys Marshell types with",
+            ),
+            (shell("no-promptvars"), "This bash has promptvars off"),
+            (answer("no-shadow"), "Your shell defines a function named builtin or cd"),
+            (answer("no-cdspell"), "Your bash has cdspell on"),
+            (answer("no-histchars"), "Your bash changed its history characters"),
+            (
+                answer("no-defaults"),
+                "Your PowerShell sets default parameters for Set-Location",
+            ),
+        ];
+        for (refusal, why) in &restarts {
+            assert_eq!(refusal.lasts().as_deref(), Some(*why), "{refusal:?}");
+        }
+        let clears = [
+            Refusal::Paused,
+            Refusal::Ended,
+            Refusal::Held,
+            Refusal::Harness,
+            Refusal::NotAtPrompt,
+            Refusal::Typed,
+            Refusal::TypedSince,
+            Refusal::Pending,
+            Refusal::Unanswered,
+            Refusal::NotRun,
+            Refusal::NoAnswer,
+            Refusal::MayHaveRun,
+            Refusal::PromptMoved,
+            Refusal::File,
+            Refusal::Unreadable,
+            Refusal::Started,
+            Refusal::Ssh,
+            Refusal::Starting,
+            Refusal::NotLive,
+            Refusal::PlanChanged,
+            Refusal::Failed,
+            Refusal::NoTerminal,
+            Refusal::NotListed,
+            shell("no-pushed"),
+            answer("no-pushed"),
+            answer("no-nested"),
+            answer("no-vicmd"),
+            answer("no-cont"),
+            answer("no-buffer"),
+            answer("no-pending"),
+            answer("no-error"),
+            answer("no-file"),
+            answer("no-text"),
+            answer("no-armed"),
+            answer("no-changed"),
+        ];
+        for refusal in &clears {
+            assert_eq!(refusal.lasts(), None, "{refusal:?}");
+        }
+        // Every reason the scripts name is above.
+        let listed: Vec<&str> = restarts
+            .iter()
+            .map(|(refusal, _)| refusal)
+            .chain(&clears)
+            .filter_map(|refusal| match refusal {
+                Refusal::NoInput(Some(reason)) | Refusal::NotReady(reason) => Some(reason.as_str()),
+                _ => None,
+            })
+            .collect();
+        for script in [
+            include_str!("../../shell/marshell.ps1"),
+            include_str!("../../shell/marshell.bash"),
+        ] {
+            for code in reason_codes(script) {
+                assert!(listed.contains(&code), "{code} takes no side");
+            }
+        }
+    }
+
     /// A live tab `t1` of an own agent, whose program is a file by its absolute path, in a profile of `family`, its
     /// harness returned to its shell, Allow Marshell to Input on. The harness reported `dir`, if any; `change` changes
     /// the agent before it is saved.
@@ -2112,6 +2275,38 @@ mod tests {
         let plan = typed_plan(&st, &info).await.unwrap();
         assert!(matches!(plan.start, ResumeStart::Types { .. }), "{plan:?}");
         assert_eq!(plan.note, None);
+    }
+
+    /// #540: only the shell itself can say it is a Git Bash too old for the line. Once it told a click, the bar offers
+    /// the Restart; a tab whose process was handed no file to type from offers it from the first bar.
+    #[tokio::test]
+    async fn a_git_bash_too_old_for_the_line_offers_a_restart_that_says_so() {
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let dir = work.path().to_string_lossy().into_owned();
+        let (st, info) = own_tab(home.path(), work.path(), ShellFamily::PowerShell, Some(&dir), |_| {});
+        let generation = st.registry().generation("t1").unwrap();
+        let refusal = Refusal::from_input(InputRefusal::NotOffered(Some("no-oldbash".into())));
+        st.registry()
+            .keep_line_refused("t1", generation, refusal.lasts().unwrap());
+        let old = "This bash is older than 5.1, the oldest bash Marshell types into";
+        assert_restarts(&st, &info, old).await;
+        // What its start was handed comes first: the shell can't have been asked.
+        use crate::registry::LineFile;
+        for (file, why) in [
+            (
+                LineFile::SwitchOff,
+                "This tab started before Allow Marshell to Input was on",
+            ),
+            (
+                LineFile::NoScript,
+                "This shell doesn't offer Marshell a way to type its line",
+            ),
+            (LineFile::Handed, old),
+        ] {
+            st.registry().set_line_file("t1", generation, file);
+            assert_restarts(&st, &info, why).await;
+        }
     }
 
     /// #540: a shell Marshell can't type into never becomes one, so Resume restarts the tab, whatever its folder.

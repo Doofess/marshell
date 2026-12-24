@@ -403,6 +403,22 @@ pub struct Entry {
     /// each one's path as recorded (#410, the owner's rulings 33 and 41). A directory the tab reports again drops its
     /// own; a new process and a close drop them all. Not serialized.
     click_found: std::collections::HashMap<String, ClickFound>,
+    /// Whether the process of this generation was handed the file Marshell's typed line comes in (`set_line_file`). None
+    /// for one whose start didn't say. Not serialized.
+    line_file: Option<(u64, LineFile)>,
+    /// Why this process's shell takes no line of Marshell's, as it told a Resume click, up to "so Resume restarts the
+    /// tab" (#540, `typing::Refusal::lasts`). Dropped where `click_found` is. Not serialized.
+    line_refused: Option<String>,
+}
+
+/// Whether a tab's process was handed the one-shot file Marshell's typed line comes in (#450), and why not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LineFile {
+    Handed,
+    /// "Allow Marshell to Input" was off as it started.
+    SwitchOff,
+    /// Its shell runs no script of Marshell's that takes the line.
+    NoScript,
 }
 
 /// What a Resume click found of a directory or a conversation file of a tab that the Resume bar can't read (a WSL
@@ -542,6 +558,8 @@ impl Entry {
             displacing_session: None,
             ssh: Default::default(),
             click_found: Default::default(),
+            line_file: None,
+            line_refused: None,
         };
         entry.follow_shell(&current);
         entry.follow_harness();
@@ -1584,12 +1602,53 @@ impl Registry {
         };
     }
 
-    /// Drops everything a Resume click found for the open tab `tab_id` (the owner's ruling 46 on #410: "Check again").
+    /// Drops everything a Resume click found for the open tab `tab_id`, its shell's refusal too (the owner's ruling 46 on
+    /// #410: "Check again").
     pub(crate) fn forget_click_found(&self, tab_id: &str) {
         let mut state = self.state.lock().unwrap();
         if let Some(entry) = state.open.iter_mut().find(|e| e.info.tab_id == tab_id) {
             entry.click_found.clear();
+            entry.line_refused = None;
         }
+    }
+
+    /// Keeps whether the open tab's process `generation` is handed the file Marshell's typed line comes in, as its start
+    /// decides it (#540).
+    pub(crate) fn set_line_file(&self, tab_id: &str, generation: u64, file: LineFile) {
+        let mut state = self.state.lock().unwrap();
+        if let Some(entry) = state.open.iter_mut().find(|e| e.info.tab_id == tab_id) {
+            entry.line_file = Some((generation, file));
+        }
+    }
+
+    /// What `set_line_file` kept for the process the open tab runs now, or None.
+    pub(crate) fn line_file(&self, tab_id: &str) -> Option<LineFile> {
+        let state = self.state.lock().unwrap();
+        let entry = state.open.iter().find(|e| e.info.tab_id == tab_id)?;
+        entry
+            .line_file
+            .filter(|(generation, _)| *generation == entry.generation)
+            .map(|(_, file)| file)
+    }
+
+    /// Keeps why the shell of the open tab's process `generation` takes no line of Marshell's, as it told a Resume click
+    /// (#540). A process the tab no longer runs says nothing of the one it does.
+    pub(crate) fn keep_line_refused(&self, tab_id: &str, generation: u64, why: String) {
+        let mut state = self.state.lock().unwrap();
+        if let Some(entry) = state
+            .open
+            .iter_mut()
+            .find(|e| e.info.tab_id == tab_id && e.generation == generation)
+        {
+            entry.line_refused = Some(why);
+        }
+    }
+
+    /// What `keep_line_refused` kept for the open tab, or None.
+    pub(crate) fn line_refused(&self, tab_id: &str) -> Option<String> {
+        let state = self.state.lock().unwrap();
+        let entry = state.open.iter().find(|e| e.info.tab_id == tab_id)?;
+        entry.line_refused.clone()
     }
 
     /// The tab's current directory: its row's, or the shell panel's entry's while `tab_id` is the panel's shell.
@@ -1643,6 +1702,7 @@ impl Registry {
         entry.displacing_session = None;
         // Nor does what a Resume click found before it started still hold (#410).
         entry.click_found.clear();
+        entry.line_refused = None;
         // Even when the process has exited already: its exit can come before this call, and the row (and layout.json)
         // must not keep the old process's harness, which the next Resume would bring back (#410, marshell-reviewer's
         // Minor on `ab98c3ff`).
@@ -1820,6 +1880,8 @@ impl Registry {
                 displacing_session: None,
                 ssh: Default::default(),
                 click_found: Default::default(),
+                line_file: None,
+                line_refused: None,
             };
             // The tab comes back where it was, not where it started.
             entry.follow_shell(tab.current_dir.as_deref().unwrap_or(&tab.cwd));
@@ -3145,6 +3207,7 @@ impl Registry {
         entry.clear_live();
         // A reopened tab is a new process: nothing a Resume click found is kept for it (#410).
         entry.click_found.clear();
+        entry.line_refused = None;
         let spec = entry.spec.clone();
         state.closed.push_front(entry);
         state.closed.truncate(MAX_CLOSED);
@@ -3925,6 +3988,41 @@ mod tests {
         reg.keep_click_found("a", "C:/work/far", Some(ClickFound::NoForm));
         reg.close("a");
         assert!(reg.state.lock().unwrap().closed[0].click_found.is_empty());
+    }
+
+    /// #540: whether a process was handed the line's file is that process's alone, and what its shell told a click goes
+    /// with it, with "Check again" and with the tab.
+    #[test]
+    fn what_a_tabs_shell_says_of_a_typed_line_holds_for_its_process_alone() {
+        let reg = Registry::new();
+        let first = reg.reserve("a", relaunch("A"));
+        assert_eq!(reg.line_file("a"), None);
+        reg.set_line_file("a", first, LineFile::SwitchOff);
+        assert_eq!(reg.line_file("a"), Some(LineFile::SwitchOff));
+        reg.keep_line_refused("a", first + 1, "Another process's reason".into());
+        assert_eq!(reg.line_refused("a"), None);
+        reg.keep_line_refused("a", first, "PSReadLine isn't loaded".into());
+        assert_eq!(reg.line_refused("a").as_deref(), Some("PSReadLine isn't loaded"));
+        // "Check again" reads the shell anew, and what its start was handed stays true.
+        reg.forget_click_found("a");
+        assert_eq!(reg.line_refused("a"), None);
+        assert_eq!(reg.line_file("a"), Some(LineFile::SwitchOff));
+
+        reg.keep_line_refused("a", first, "PSReadLine isn't loaded".into());
+        reg.mark_exited("a", first, 0);
+        let (_, _, second) = reg.begin_resume("a").unwrap();
+        assert_eq!(reg.line_file("a"), None, "the start of the new process hasn't said yet");
+        reg.set_line_file("a", second, LineFile::Handed);
+        reg.process_started_in("a", second, None);
+        assert_eq!(reg.line_file("a"), Some(LineFile::Handed));
+        assert_eq!(reg.line_refused("a"), None);
+        // A click on the process before this one, answered late.
+        reg.keep_line_refused("a", first, "PSReadLine isn't loaded".into());
+        assert_eq!(reg.line_refused("a"), None);
+
+        reg.keep_line_refused("a", second, "PSReadLine isn't loaded".into());
+        reg.close("a");
+        assert_eq!(reg.state.lock().unwrap().closed[0].line_refused, None);
     }
 
     fn dir(reg: &Registry) -> String {

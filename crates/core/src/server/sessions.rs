@@ -987,6 +987,7 @@ pub(super) async fn spawn_into_map(
     // Last, so nothing replaces it: the shell's script reads it before anything else runs and clears it (#434). Only a
     // start that runs the script gets it.
     // A WSL tab's entry for `WSLENV` goes on at the spawn, after the person's own value (`SpawnNonce::wslenv`).
+    let mut line_file = crate::registry::LineFile::NoScript;
     let nonce = match run.nonce.filter(|_| run.marks).or(end_nonce) {
         Some(crate::shell::Nonce {
             value,
@@ -1000,6 +1001,9 @@ pub(super) async fn spawn_into_map(
                 .then(|| crate::paths::input_file(&st.0.home, &auth::random_hex(16)));
             if let Some(file) = &input_file {
                 hand_input_file(file, wslenv.is_some(), &mut argv, &mut env);
+                line_file = crate::registry::LineFile::Handed;
+            } else if input && !allows {
+                line_file = crate::registry::LineFile::SwitchOff;
             }
             Some(crate::pty::SpawnNonce {
                 value,
@@ -1009,6 +1013,8 @@ pub(super) async fn spawn_into_map(
         }
         None => None,
     };
+    // For the tab's Resume bar, which offers a Restart where this process never takes a typed line (#540).
+    st.0.registry.set_line_file(tab_id, generation, line_file);
     let attests = nonce.is_some();
     let registry = st.0.registry.clone();
     let exited_tab = tab_id.to_string();

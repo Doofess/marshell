@@ -874,6 +874,149 @@ async fn a_command_prompt_tabs_resume_with_input_on_is_a_restart_whose_click_wor
     assert_ne!(after, before, "the click started a new process");
 }
 
+/// A Windows PowerShell tab with Marshell's script where `integration` says so, started with Allow Marshell to Input
+/// `input`: its harness, the stand-in, ran for `LIFE` seconds, reported the work folder and returned to the shell. Its
+/// resume words run the stand-in as long again.
+async fn powershell_after_its_harness(integration: bool, input: bool) -> (Fixture, String) {
+    let (f, _) = leftover_fixture(|home| {
+        let mut profile = windows_powershell();
+        profile.shell_integration = integration;
+        // PSReadLine's history goes to the temp folder, never the developer's own.
+        let roaming = home.join("AppData").join("Roaming");
+        profile
+            .env
+            .push(("APPDATA".into(), roaming.to_string_lossy().into_owned()));
+        profile
+            .env
+            .push(("USERPROFILE".into(), home.to_string_lossy().into_owned()));
+        vec![profile]
+    });
+    let agents = f._home.path().join("agents.json");
+    let mut doc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&agents).unwrap()).unwrap();
+    doc["agents"][0]["continue"] = serde_json::json!(["sleep-then-exit", LIFE]);
+    std::fs::write(&agents, doc.to_string()).unwrap();
+    f.state.typist_for_tests().set_allow_input(input).unwrap();
+    let tab = create(&f, "powershell", "plan", serde_json::json!({})).await;
+    harness_returns(&f, &tab).await;
+    if integration {
+        assert!(leftover_prompt(&f, &windows_powershell(), &tab).await, "no prompt");
+    }
+    (f, tab)
+}
+
+/// The tab's running harness reports the work folder, and then returns to its shell.
+async fn harness_returns(f: &Fixture, tab: &str) {
+    f.state.registry().report_harness(
+        tab,
+        marshell_core::registry::HarnessReport::Running {
+            agent: "stand-in",
+            session_id: None,
+            dir: Some(&f.work.path().to_string_lossy()),
+        },
+    );
+    let (_, exited) = follow(&f.state, tab, Duration::from_secs(20)).await;
+    assert!(exited, "the harness never read as exited");
+}
+
+/// #540: a tab started while Allow Marshell to Input was off has no file for Marshell's line, so every click on a typed
+/// Resume would refuse. Once the switch is on, its bar offers a Restart that says so, before any click. The process that
+/// Restart starts gets the file, so the tab's next bar shows the typed line.
+#[tokio::test]
+async fn a_tab_started_before_input_was_on_restarts_and_then_takes_the_line() {
+    let (f, tab) = powershell_after_its_harness(true, false).await;
+    f.state.typist_for_tests().set_allow_input(true).unwrap();
+    let (status, bar) = bar_plan(&f, &tab).await;
+    let send = serde_json::json!({ "mode": "plan", "cols": 80, "rows": 24, "shown": bar });
+    let (clicked, started) = restart_with(&f, &tab, send).await;
+    harness_returns(&f, &tab).await;
+    let (_, after) = bar_plan(&f, &tab).await;
+    stop(&f.state, &tab);
+    assert_eq!(status, StatusCode::OK, "{bar}");
+    assert_eq!(bar["start"]["kind"], "harness", "{bar}");
+    assert_eq!(
+        bar["note"],
+        "This tab started before Allow Marshell to Input was on, so Resume restarts the tab with this command.",
+        "{bar}"
+    );
+    assert_eq!(clicked, StatusCode::OK, "{started}");
+    assert_eq!(after["start"]["kind"], "types", "{after}");
+}
+
+/// #540: a shell started without Marshell's script never offers its input keys, so the bar offers a Restart that says so.
+#[tokio::test]
+async fn a_tab_whose_shell_has_no_script_offers_a_restart_that_says_so() {
+    let (f, tab) = powershell_after_its_harness(false, true).await;
+    let (status, bar) = bar_plan(&f, &tab).await;
+    stop(&f.state, &tab);
+    assert_eq!(status, StatusCode::OK, "{bar}");
+    assert_eq!(bar["start"]["kind"], "harness", "{bar}");
+    assert_eq!(
+        bar["note"],
+        "This shell doesn't offer Marshell a way to type its line, so Resume restarts the tab with this command.",
+        "{bar}"
+    );
+}
+
+/// #540: what only the shell can say, a click learns. A half-typed line is the person's to clear, so the bar keeps the
+/// typed line. A shell whose PSReadLine is gone takes no line at any prompt, so the tab's next bar offers the Restart
+/// with the shell's reason, and nothing was typed. "Check again" asks the shell afresh, at the next click.
+#[tokio::test]
+async fn the_bar_after_a_click_the_shell_refused_for_good_offers_a_restart() {
+    let (f, tab) = powershell_after_its_harness(true, true).await;
+    let typist = f.state.typist_for_tests();
+    let mut notices = f.state.typed_notices();
+    let session = f.state.session(&tab).unwrap();
+    let (_, first) = bar_plan(&f, &tab).await;
+    session.write_input(b"$half".to_vec());
+    let half = typist.resume_live(&tab, None).await;
+    let (_, after_half) = bar_plan(&f, &tab).await;
+    session.write_input(b" = 1; Remove-Module PSReadLine -Force; 'gone-540'.ToUpper()\r".to_vec());
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let gone = loop {
+        let answer = typist.resume_live(&tab, None).await;
+        if answer
+            == Err(marshell_core::server::TypingRefusal::NoInput(Some(
+                "no-psreadline".into(),
+            )))
+            || Instant::now() > deadline
+        {
+            break answer;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let (status, bar) = bar_plan(&f, &tab).await;
+    let recheck = f
+        .app
+        .clone()
+        .oneshot(api("POST", &format!("/v1/sessions/{tab}/resume-plan/recheck"), None))
+        .await
+        .unwrap();
+    let rechecked = json_of(recheck).await;
+    let text = screen(&f.state, &tab);
+    stop(&f.state, &tab);
+    assert_eq!(first["start"]["kind"], "types", "{first}");
+    assert!(half.is_err(), "{half:?}");
+    assert_eq!(
+        after_half, first,
+        "a refusal the person can clear changes no plan: {half:?}"
+    );
+    assert_eq!(
+        gone,
+        Err(marshell_core::server::TypingRefusal::NoInput(Some(
+            "no-psreadline".into()
+        ))),
+        "{text}"
+    );
+    assert_eq!(status, StatusCode::OK, "{bar}");
+    assert_eq!(bar["start"]["kind"], "harness", "{bar}");
+    assert_eq!(
+        bar["note"], "PSReadLine isn't loaded in this PowerShell, so Resume restarts the tab with this command.",
+        "{bar}"
+    );
+    assert!(notices.try_recv().is_err(), "nothing was typed: {text}");
+    assert_eq!(rechecked, first);
+}
+
 /// #410, ruling 36 for a tab launched with no mode: the bar's plan carries the mode its Restart is sent with, none
 /// here, so the click restarts the command the bar showed, with no mode's flags added. (Before, the Restart needed a
 /// mode, and any mode sent changed the command.) A tab launched in a mode carries that mode.
