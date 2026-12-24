@@ -1848,8 +1848,40 @@ fn find_key_reader(command: &str) -> Option<PathBuf> {
     }
 }
 
-/// How long the key-reading stand-in (`fake-agent read-keys`) runs, in seconds: long enough to read an Esc under load.
+/// How long the key-reading stand-in (`fake-agent read-keys`) runs on once it read the Esc, in seconds, before it exits
+/// on its own. Until the Esc it waits, however long the test takes to send it.
 const READS_FOR: &str = "6";
+
+/// #535: the key-reading stand-in says it read the Esc while it still runs, not as it exits: its reader once waited for
+/// a stdout its main thread held for all its life, so whether the line came at all was a race with the process's end.
+#[test]
+fn the_key_reading_stand_in_says_it_read_an_esc_while_it_still_runs() {
+    use std::io::{BufRead, Write};
+    common::tie_children_to_test();
+    let mut stand_in = std::process::Command::new(env!("CARGO_BIN_EXE_fake-agent"))
+        .args(["read-keys", "60"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut keys = stand_in.stdin.take().unwrap();
+    let out = std::io::BufReader::new(stand_in.stdout.take().unwrap());
+    let (said, lines) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in out.lines().map_while(Result::ok) {
+            let _ = said.send(line);
+        }
+    });
+    let ready = lines.recv_timeout(Duration::from_secs(20));
+    keys.write_all(b"\x1b").unwrap();
+    let read = lines.recv_timeout(Duration::from_secs(20));
+    let runs = stand_in.try_wait().unwrap().is_none();
+    stand_in.kill().unwrap();
+    stand_in.wait().unwrap();
+    assert_eq!(ready.as_deref(), Ok("keys-ready"));
+    assert_eq!(read.as_deref(), Ok("read:1"), "it never said it read the Esc");
+    assert!(runs, "it had exited by the time it said so");
+}
 
 /// A copy of the stand-in that the watcher reads as Codex (the `codex-` prefix), under a name no real program uses.
 /// Never `codex.exe`: the person's own Codex runs on this machine.
