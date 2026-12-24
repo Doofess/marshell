@@ -2821,29 +2821,37 @@ mod tests {
     }
 
     /// #540, review round 1: a Restart whose harness isn't installed is refused by every click, so a lasting refusal
-    /// offers none: the bar says the click's own refusal. With the switch off the bar is as it was.
+    /// offers none: the bar says the click's own refusal. With the switch off the bar is as it was: only Command Prompt,
+    /// whose line names the harness's file (#543), refuses there too.
     #[tokio::test]
     async fn a_harness_that_isnt_installed_is_the_bars_refusal_and_no_restart() {
-        let home = tempfile::tempdir().unwrap();
-        let work = tempfile::tempdir().unwrap();
-        let dir = work.path().to_string_lossy().into_owned();
-        let mode = marshell_protocol::api::SessionMode::Manual;
-        let st = codex_tab(home.path(), &dir, ShellFamily::Cmd, false, mode).with_agent_check(|_| false);
-        st.0.settings.lock().unwrap().allow_input = Some(true);
-        st.registry().set_state("t1", SessionState::Running);
-        let report = crate::registry::HarnessReport::Running {
-            agent: "codex",
-            session_id: None,
-            dir: Some(&dir),
-        };
-        st.registry().report_harness("t1", report);
-        let info = live(&st);
-        assert_eq!(
-            typed_plan(&st, &info).await,
-            Err("Codex isn't installed or isn't on PATH.".into())
-        );
-        st.0.settings.lock().unwrap().allow_input = None;
-        assert!(typed_plan(&st, &info).await.is_ok());
+        for family in [ShellFamily::Cmd, ShellFamily::Posix] {
+            let home = tempfile::tempdir().unwrap();
+            let work = tempfile::tempdir().unwrap();
+            let dir = work.path().to_string_lossy().into_owned();
+            let mode = marshell_protocol::api::SessionMode::Manual;
+            let st = codex_tab(home.path(), &dir, family, false, mode)
+                .with_agent_check(|_| false)
+                .with_agent_path(|_| None);
+            st.0.settings.lock().unwrap().allow_input = Some(true);
+            st.registry().set_state("t1", SessionState::Running);
+            let report = crate::registry::HarnessReport::Running {
+                agent: "codex",
+                session_id: None,
+                dir: Some(&dir),
+            };
+            st.registry().report_harness("t1", report);
+            let info = live(&st);
+            let missing = Err("Codex isn't installed or isn't on PATH.".to_string());
+            assert_eq!(typed_plan(&st, &info).await, missing, "{family:?}");
+            st.0.settings.lock().unwrap().allow_input = None;
+            let off = typed_plan(&st, &info).await;
+            if family == ShellFamily::Cmd {
+                assert_eq!(off, missing);
+            } else {
+                assert!(off.is_ok(), "{off:?}");
+            }
+        }
     }
 
     /// #540: a tab whose process was handed no file to type from offers the Restart from its first bar. What the shell
@@ -2894,7 +2902,9 @@ mod tests {
                 let work = tempfile::tempdir().unwrap();
                 let dir = work.path().to_string_lossy().into_owned();
                 let mode = marshell_protocol::api::SessionMode::Manual;
-                let st = codex_tab(home.path(), &dir, family, false, mode);
+                // Command Prompt's Restart names Codex's file, so one is found whatever this PC has on its PATH.
+                let st = codex_tab(home.path(), &dir, family, false, mode)
+                    .with_agent_path(|command| Some(PathBuf::from(format!(r"C:\tools\{command}.exe"))));
                 st.0.settings.lock().unwrap().allow_input = Some(true);
                 st.registry().set_state("t1", SessionState::Running);
                 let report = crate::registry::HarnessReport::Running {
