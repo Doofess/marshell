@@ -396,9 +396,14 @@ fn runs_a_wrapper(st: &AppState, profile: &Profile) -> bool {
 /// in a spelling Marshell doesn't know, but a console has no `cd`, so `wsl.exe` would start in the wrong distro there.
 fn distro_share_of(dir: &str) -> Option<&str> {
     let rest = after_two_separators(dir).or_else(|| dir.strip_prefix(r"\??\"))?;
-    let mut parts = rest.split(['\\', '/']).filter(|part| !part.is_empty());
-    parts.find(|part| part.eq_ignore_ascii_case("wsl.localhost") || part.eq_ignore_ascii_case("wsl$"))?;
-    parts.next()
+    // What stands before the server in those spellings; the server is the next part, never a folder further on.
+    let before_server = |part: &&str| matches!(*part, "" | "?" | ".") || part.eq_ignore_ascii_case("UNC");
+    let mut parts = rest.split(['\\', '/']).skip_while(before_server);
+    let server = parts.next()?;
+    if !(server.eq_ignore_ascii_case("wsl.localhost") || server.eq_ignore_ascii_case("wsl$")) {
+        return None;
+    }
+    parts.find(|part| !part.is_empty())
 }
 
 /// Why "Open in system terminal" opens nothing in `dir` for the profile `profile_id` (None: the default one): the
@@ -429,8 +434,10 @@ async fn opens_elsewhere(st: &AppState, profile_id: Option<&str>, dir: &str) -> 
 
 /// `open_in_another_distro` for the harness Resume brings back in the stopped tab `info`, in the directory it was
 /// recorded in (`resume_plan::harness_starts_in`), before `resume_plan::pick` reads that directory: reading another
-/// distro's share starts that distro. None where Resume may bring back no harness, so `pick` says why, and for a directory
-/// recorded as the distro names it, which `open` judges once it is mapped. Blocking: it reads the History index.
+/// distro's share starts that distro. So it comes before what `pick` says of the conversation's file (gone, or one
+/// Marshell won't open), which can be on that share too. None for a tab with no harness to bring back, which keeps its own
+/// sentence, and for a directory recorded as the distro names it, which `open` judges once it is mapped. Blocking: it
+/// reads the History index.
 fn unread_in_another_distro(st: &AppState, info: &SessionInfo) -> Option<String> {
     if copy_profile(st, Some(&info.profile_id)).ok()?.family != ShellFamily::Wsl {
         return None;
@@ -951,6 +958,9 @@ mod tests {
         for (command, cwd, default_now) in [
             (&["wsl.exe"][..], share, default as fn() -> Option<String>),
             (&["wsl.exe"], r"C:\", || None),
+            // A folder of that name on another server, or on a drive, is no distro's share.
+            (&["wsl.exe"], r"\\nohost.invalid\share\wsl$\proj", || None),
+            (&["wsl.exe"], r"\\?\C:\wsl.localhost\proj", || None),
             (&["wsl.exe", "-d", "NoSuchDistro6k"], share, || None),
             (&["wsl.exe", "-d", "NoSuchDistro7k"], share, || None),
         ] {
@@ -964,8 +974,8 @@ mod tests {
     }
 
     /// #546: the check made before a stopped tab's directory is read speaks only for a harness Resume would start in another
-    /// distro. A tab in the default distro goes on to the checks it had, and one whose Resume starts its shell keeps the
-    /// sentence that says so. `(launched as, harness that ran, default distro, refused)`; no conversation is recorded.
+    /// distro. A tab in the default distro goes on to the checks it had, and one with no harness to bring back (its shell
+    /// ran one that recorded no conversation, none runs, or a recognised one) keeps its sentence. `(launched as, harness that ran, default distro, refused)`; no conversation is recorded.
     #[test]
     fn the_check_before_the_directory_is_read_speaks_only_for_a_harness_in_another_distro() {
         use marshell_protocol::api::{LayoutDoc, SavedTab};

@@ -1862,7 +1862,8 @@ async fn a_wsl_word_that_runs_a_wrapper_is_not_taken_for_the_default_distro() {
     let dir = r"\\wsl.localhost\NoSuchDistro6k\home\u";
     let default = || Some("NoSuchDistro6k".to_string());
     let folder = wrapper_folder();
-    let system32 = std::ffi::OsString::from(r"C:\Windows\System32");
+    // The wrapper is on this PATH too, but Windows' own `wsl.exe`, which every Windows has there, comes first.
+    let system32_first = std::env::join_paths([Path::new(r"C:\Windows\System32"), &folder]).unwrap();
     let wrapper_first = || {
         let system32 = PathBuf::from(r"C:\Windows\System32");
         Some(std::env::join_paths([wrapper_folder(), system32]).unwrap())
@@ -1906,8 +1907,8 @@ async fn a_wsl_word_that_runs_a_wrapper_is_not_taken_for_the_default_distro() {
 
     // With Windows' own `wsl.exe` first, by either word, or by its full path, the line is given as before.
     for profile in [
-        wsl_on("wsl.exe", Some(&system32)),
-        wsl_on("wsl", Some(&system32)),
+        wsl_on("wsl.exe", Some(&system32_first)),
+        wsl_on("wsl", Some(&system32_first)),
         wsl_on(r"C:\Windows\System32\wsl.exe", None),
     ] {
         let (status, body) = copied_on(&profile, dir, None, default, wrapper_first).await;
