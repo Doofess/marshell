@@ -48,6 +48,18 @@ const listed = (patch: Partial<SessionInfo>): SessionInfo => ({
   ...patch,
 });
 
+describe("which rows are a plain shell at its prompt, so their name says no Idle (#539)", () => {
+  const atPrompt = { command: { kind: "prompt", last_exit: 0 } } satisfies Partial<SessionInfo>;
+  it.each(["pwsh", "cmd", "git-bash", "zsh", "wsl-ubuntu", "a-profile-that-is-gone"])("%s", (profile_id) => {
+    expect(rowLabel(toRow(info({ ...atPrompt, profile_id }), PROFILES))).not.toContain("Idle");
+  });
+  it("keeps Idle on a harness of the person's own typed into a shell, which wears a tool's mark", () => {
+    const row = toRow(info({ foreground: { program: "node", command_line: "node agent.js", agent: "my-agent" }, activity: "idle" }), PROFILES);
+    expect(row).toMatchObject({ agent: "node", status: "idle" });
+    expect(rowLabel(row)).toContain("Node.js, Idle.");
+  });
+});
+
 describe("toRow", () => {
   it("attention on a plain shell is needs-question with its message", () => {
     for (const patch of [{}, { command: { kind: "running" } }, { command: { kind: "prompt", last_exit: 2 } }, { foreground: { program: "docker", command_line: "docker build .", agent: null } }] satisfies Partial<SessionInfo>[]) {

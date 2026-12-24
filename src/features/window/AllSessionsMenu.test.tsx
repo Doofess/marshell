@@ -102,3 +102,17 @@ describe("AllSessionsMenu: an idle tab draws no status glyph (#495)", () => {
     expect(h).toContain("Claude, Idle.");
   });
 });
+
+describe("AllSessionsMenu: a plain shell's row says nothing about idleness (#539)", () => {
+  const shell = { id: "p", name: "pwsh", project: "my-app", projectKey: "my-app", agent: "powershell", status: "idle", phrase: "" } as const;
+  it("names a shell at its prompt with no status word", () => {
+    const h = renderToStaticMarkup(<AllSessionsMenu rows={[shell]} />);
+    expect(h).toContain('. PowerShell."');
+    expect(h).not.toContain("Idle");
+  });
+  it("keeps the second line after a failed command, with no Idle", () => {
+    const h = renderToStaticMarkup(<AllSessionsMenu rows={[{ ...shell, phrase: "Last Command Failed (Exit 2)" }]} />);
+    expect(h).toContain('Last command failed (exit 2). PowerShell."');
+    expect(h).not.toContain("Idle");
+  });
+});

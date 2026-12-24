@@ -157,6 +157,18 @@ describe("Palette: open terminals, found by their text", () => {
   });
 });
 
+describe("Palette: a plain shell's option says nothing about idleness (#539)", () => {
+  const shell = { id: "p", name: "pwsh", project: "my-app", kind: "powershell", status: "idle" } as const;
+  const label = (s: Parameters<typeof Palette>[0]["sessions"]) => /aria-label="Go to ([^"]*)"/.exec(renderToStaticMarkup(<Palette view={{ query: "", activeIndex: 0 }} sessions={s} os="windows" />))![1];
+  it("names a shell at its prompt with no status word", () => {
+    expect(label([shell])).not.toContain("Idle");
+  });
+  it("still says Idle for an agent, and for a harness that carries a note under a tool's mark", () => {
+    expect(label([{ ...shell, kind: "claude" }])).toMatch(/, Idle$/);
+    expect(label([{ ...shell, kind: "node", note: "Status Limited" }])).toMatch(/, Idle$/);
+  });
+});
+
 describe("Palette: a number is only text", () => {
   it("no option's label starts with Go to session 6 for the query 6", () => {
     const h = withSessions("6");

@@ -172,6 +172,21 @@ describe("manual CLIs", () => {
   });
 });
 
+describe("rowLabel and a plain shell (#539)", () => {
+  const shell: RowModel = { id: "p", name: "pwsh", project: "my-app", projectKey: "my-app", agent: "powershell", status: "idle", phrase: "" };
+  it("says nothing about idleness at its prompt: its name, its folder and its mark", () => {
+    expect(rowLabel(shell)).toBe("pwsh, my-app. PowerShell.");
+  });
+  it("keeps its second line after a failed command, with no Idle", () => {
+    expect(rowLabel({ ...shell, phrase: "Last Command Failed (Exit 2)" })).toBe("pwsh, my-app Last Command Failed (Exit 2). PowerShell.");
+  });
+  it("says any other status word", () => {
+    expect(rowLabel({ ...shell, status: "working", phrase: "Running node" })).toContain("PowerShell, Working.");
+    expect(rowLabel({ ...shell, status: "ended", phrase: "Exited with Code 1" })).toContain("PowerShell, Ended.");
+    expect(rowLabel({ ...shell, status: "needs-question", phrase: "Build done" })).toContain("PowerShell, Needs you: question.");
+  });
+});
+
 describe("withTwins and spokenLabel: a repeated name is heard with its place", () => {
   const t = (id: string, name: string, projectKey: string, status: RowModel["status"] = "idle"): RowModel => ({ ...base, id, name, project: projectKey.split("/").pop()!, projectKey, status, waitingMs: undefined, phrase: "At the prompt" });
   it("gives two of the same name in one project 1 of 2 and 2 of 2, in list order", () => {

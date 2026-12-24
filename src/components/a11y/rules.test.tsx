@@ -3,6 +3,7 @@ import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { isTool } from "../AgentMark/kinds";
 import { GLYPHS, type DrawnKind } from "../StatusGlyph/glyphs";
 import { StatusGlyph } from "../StatusGlyph/StatusGlyph";
 import { FIXTURES } from "../../features/sidebar/fixtures";
@@ -56,11 +57,13 @@ describe("every status is readable without colour", () => {
       }
     }
   });
-  it("an idle row has no glyph (#495) and says Idle in words: in its name, and on its second line when it is an agent's", () => {
+  it("an idle row has no glyph (#495); an agent's says Idle in its name, a plain shell's says nothing about it (#539)", () => {
     const rows = FIXTURES.filter((f) => f.status === "idle");
-    expect(rows.length).toBeGreaterThan(0);
+    expect(rows.some((r) => isTool(r.agent))).toBe(true);
+    expect(rows.some((r) => !isTool(r.agent))).toBe(true);
     for (const row of rows) {
-      expect(rowLabel(row), row.id).toContain("Idle");
+      if (isTool(row.agent)) expect(rowLabel(row), row.id).not.toContain("Idle");
+      else expect(rowLabel(row), row.id).toContain("Idle");
       expect(renderToStaticMarkup(<SessionRow row={row} density="comfortable" />), row.id).not.toContain("status-glyph");
     }
   });
