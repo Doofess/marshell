@@ -152,13 +152,15 @@ fn tab_plan(st: &AppState, info: &SessionInfo, purpose: Purpose, ask: Ask) -> Re
     let resume = resume_session(st, ask, &info.tab_id, Some(&agent))?;
     // The copied line goes to the conversation's own directory, as the history recorder keeps it (#410, the owner's
     // ruling 48), else the launch one.
-    let recorded = super::resume_plan::conversation(st, info, &agent);
+    let recorded = super::resume_plan::conversation(st, info, &agent).map(|conversation| folder_of(st, &conversation));
+    let launch_dir = recorded.is_none();
+    let (cwd, guessed) = recorded.unwrap_or_else(|| (info.cwd.clone(), false));
     Ok(Plan {
         held_as: agent.clone(),
         agent,
-        launch_dir: recorded.is_none(),
-        guessed: recorded.as_ref().is_some_and(|conversation| guessed(st, conversation)),
-        cwd: recorded.map_or_else(|| info.cwd.clone(), |conversation| conversation.cwd),
+        launch_dir,
+        guessed,
+        cwd,
         mode: info.mode,
         profile_id: Some(info.profile_id.clone()),
         resume,
@@ -261,7 +263,18 @@ async fn history_plan(st: &AppState, agent: &str, session_id: &str, purpose: Pur
         ),
         None => None,
     };
-    let guessed = guessed(st, &meta);
+    let (meta, guessed) = {
+        let asker = st.clone();
+        tokio::task::spawn_blocking(move || {
+            let (dir, guessed) = folder_of(&asker, &meta);
+            // Refused, so the sentence needs its share. Any other keeps the directory as recorded: its profile names the
+            // distro it is in.
+            let cwd = if guessed { dir } else { meta.cwd.clone() };
+            (crate::history::SessionMeta { cwd, ..meta }, guessed)
+        })
+        .await
+        .map_err(|err| Box::new((StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response()))?
+    };
     // Before the folder is read, which would start the other distro (`unread_in_another_distro`).
     if purpose == Purpose::Open
         && let Some(reason) = opens_elsewhere(st, profile_id.as_deref(), &meta.cwd, guessed).await
@@ -373,12 +386,36 @@ fn may_start_another_distro(st: &AppState, profile: &Profile, share: &str) -> bo
         && starts_in(st, &profile.command, &profile.env).is_none_or(|now| !share.eq_ignore_ascii_case(&now))
 }
 
-/// Whether the directory of `conversation` is on the share of a distro it was recorded under by a guess (#547,
-/// `TabDistros::guessed`), so it may be another distro's, whichever tab holds the conversation now and whatever that one's
+/// The directory of `conversation` for the checks of the distro it is in, and whether that distro is a guess (#547,
+/// `TabDistros::guessed`): it may then be another one's, whichever tab holds the conversation now and whatever that one's
 /// profile starts.
-fn guessed(st: &AppState, conversation: &crate::history::SessionMeta) -> bool {
+///
+/// History's import records a directory as the distro names it (`/home/u`) when no hook had said it yet, and a hook's
+/// report can keep that one (`History::note_event_as`). Such a one is put on the share of the distro the conversation was
+/// reported from: the guessed one, if any report of it was a guess, else the one its record keeps. It stays as it is on a
+/// drive, which every distro has, and when no tab reported the conversation. Blocking: it may read the record.
+fn folder_of(st: &AppState, conversation: &crate::history::SessionMeta) -> (String, bool) {
     let key = ConversationKey::by_id(&conversation.agent, &conversation.session_id);
-    distro_share_of(&conversation.cwd).is_some_and(|share| st.tab_distros().guessed(&key, share))
+    let dir = &conversation.cwd;
+    // A path `to_windows` won't translate (a `..` in it) is still that distro's, and no shell finds it.
+    let on_share = |distro: &str| match crate::wsl::to_windows(distro, dir) {
+        Some(path) => path.to_string_lossy().into_owned(),
+        None => format!(r"\\wsl.localhost\{distro}{}", dir.replace('/', r"\")),
+    };
+    if !is_linux(dir) {
+        let guessed = distro_share_of(dir).is_some_and(|share| st.tab_distros().guessed(&key, share));
+        return (dir.clone(), guessed);
+    }
+    let guess = st.tab_distros().guess_of(&key);
+    let recorded = || {
+        let record = crate::history::archive::read_meta(st.home(), &conversation.agent, &conversation.session_id);
+        record.ok().flatten()?.distro
+    };
+    let guessed = guess.is_some();
+    match guess.or_else(recorded).map(|distro| on_share(&distro)) {
+        Some(share) if distro_share_of(&share).is_some() => (share, guessed),
+        _ => (dir.clone(), false),
+    }
 }
 
 /// The distro `command`, a WSL profile's or the one a tab of it runs, starts at this moment with the variables `env`: the
@@ -516,11 +553,14 @@ fn unread_in_another_distro(st: &AppState, info: &SessionInfo) -> Option<String>
     if !(supported || own()) || no_resume(st, agent).is_some() {
         return None;
     }
-    let dir = super::resume_plan::conversation_folder(st, info, agent).or_else(|| {
-        let current = info.current_dir.clone().filter(|dir| !dir.is_empty());
-        launched.then(|| current.unwrap_or_else(|| info.cwd.clone()))
-    })?;
-    let guessed = guessed_folder(st, info, agent);
+    let (dir, guessed) = match super::resume_plan::conversation(st, info, agent) {
+        Some(conversation) => folder_of(st, &conversation),
+        None => {
+            let current = info.current_dir.clone().filter(|dir| !dir.is_empty());
+            let dir = launched.then(|| current.unwrap_or_else(|| info.cwd.clone()))?;
+            (dir, guessed_folder(st, info, agent))
+        }
+    };
     // The profile's shell may be another since the directory was recorded under a guess; only a WSL one starts a distro.
     if !guessed && copy_profile(st, Some(&info.profile_id)).ok()?.family != ShellFamily::Wsl {
         return None;
@@ -540,7 +580,7 @@ fn unread_in_another_distro(st: &AppState, info: &SessionInfo) -> Option<String>
 /// nothing guessed. Blocking: it reads the History index.
 fn guessed_folder(st: &AppState, info: &SessionInfo, agent: &str) -> bool {
     if let Some(conversation) = super::resume_plan::conversation(st, info, agent) {
-        return guessed(st, &conversation);
+        return folder_of(st, &conversation).1;
     }
     let dir = info.current_dir.as_deref().filter(|dir| !dir.is_empty());
     guessed_start(st, info).is_some()

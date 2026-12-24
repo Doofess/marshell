@@ -569,10 +569,12 @@ fn distro_of_call(
     let conversation = session
         .filter(|id| crate::history::valid_session_id(id))
         .map(|id| crate::outside::ConversationKey::by_id(agent, id));
-    // Antigravity reports no directory, so its conversation gets the tab's (`History::note_event_as`), which may be one a
-    // Resume started it in by a guess.
+    // Antigravity reports no directory, so a conversation with none recorded gets the tab's (`History::note_event_as`),
+    // which may be one a Resume started it in by a guess.
+    let recorded = |id: &str| matches!(st.history().get(agent, id), Ok(Some(meta)) if !meta.cwd.is_empty());
     if agent == "antigravity"
         && let Some(conversation) = &conversation
+        && !session.is_some_and(recorded)
         && let Some(row) = st.registry().row(tab)
         && let Some(share) = super::outside::guessed_start(st, &row)
     {
@@ -3930,6 +3932,152 @@ mod tests {
         assert_no_line(&refused, A);
     }
 
+    /// Imports Claude Code's session `id` from its transcript in `work`, as the History importer does: it names the
+    /// directory as the distro does, `/home/u`, and no distro.
+    #[cfg(windows)]
+    async fn imports(st: &AppState, work: &std::path::Path, id: &str) {
+        let source = work.join(format!("{id}.jsonl"));
+        std::fs::write(&source, "{}\n").unwrap();
+        let meta = crate::history::SessionMeta {
+            agent: "claude".into(),
+            session_id: id.into(),
+            tab_id: String::new(),
+            cwd: "/home/u".into(),
+            transcript_path: source.to_string_lossy().into_owned(),
+            started_ms: 1,
+            updated_ms: 2,
+            previous_in_tab: None,
+            recordings: Vec::new(),
+            client: marshell_protocol::history::Client::Terminal,
+            preset: None,
+            distro: None,
+            own_agent: None,
+        };
+        let history = st.history().clone();
+        let copied = tokio::task::spawn_blocking(move || history.import(&meta, &source)).await;
+        assert!(copied.unwrap().unwrap());
+    }
+
+    /// Adds a profile "wsl-a" that names the distro A.
+    #[cfg(windows)]
+    fn add_named(st: &AppState) {
+        let mut doc = st.0.profiles.lock().unwrap();
+        let mut named = doc.profiles[0].clone();
+        named.id = "wsl-a".into();
+        named.command = ["wsl.exe", "-d", A].map(String::from).to_vec();
+        doc.profiles.push(named);
+    }
+
+    /// #547: History's import of a conversation whose directory is a guess, before the tab reports it or after, takes no
+    /// refusal away: not the tab's copied line's or console's, nor History's.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn an_import_leaves_a_guess_a_guess() {
+        for import_first in [false, true] {
+            static NOW: std::sync::Mutex<Option<&str>> = std::sync::Mutex::new(None);
+            *NOW.lock().unwrap() = None;
+            let (home, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let st = bare_wsl(home.path(), || Some(A.into()), || NOW.lock().unwrap().map(String::from));
+            add_named(&st);
+            let tab = start_claude(&st, "wsl", work.path()).await;
+            if import_first {
+                imports(&st, work.path(), "s1").await;
+            }
+            reports(&st, &tab, None, work.path(), "s1", "/home/u").await;
+            if !import_first {
+                imports(&st, work.path(), "s1").await;
+            }
+            *NOW.lock().unwrap() = Some(A);
+            let copy = copied(&st, &tab).await;
+            stop(&st, &tab);
+            let open = call(&st, "POST", &format!("/v1/sessions/{tab}/open-outside")).await;
+            let in_history = "/v1/history/claude/s1";
+            let history_copy = call(&st, "GET", &format!("{in_history}/resume-command")).await;
+            let history_open = call(&st, "POST", &format!("{in_history}/open-outside")).await;
+
+            assert_no_line(&copy, A);
+            assert_not_opened(&open, A);
+            assert_no_line(&history_copy, A);
+            assert_not_opened(&history_open, A);
+        }
+    }
+
+    /// #544's rule stays through an import: a tab whose profile names no distro and starts B now gets no line and no
+    /// console for a conversation recorded in A. One imported before any tab held it is where the tab that reported it
+    /// ran: in A here, so its line comes once A is the default.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn an_import_leaves_a_known_directory_in_its_distro() {
+        for import_first in [false, true] {
+            static NOW: std::sync::Mutex<&str> = std::sync::Mutex::new(A);
+            *NOW.lock().unwrap() = A;
+            let (home, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let st = bare_wsl(home.path(), || Some(B.into()), || Some(NOW.lock().unwrap().to_string()));
+            let mut tab = start_claude(&st, "wsl", work.path()).await;
+            if import_first {
+                imports(&st, work.path(), "s1").await;
+            }
+            reports(&st, &tab, None, work.path(), "s1", "/home/u").await;
+            *NOW.lock().unwrap() = B;
+            if !import_first {
+                // A tab in B takes the conversation over, and its directory stays in A.
+                stop(&st, &tab);
+                tab = start_claude(&st, "wsl", work.path()).await;
+                reports(&st, &tab, None, work.path(), "s1", "/home/u").await;
+                imports(&st, work.path(), "s1").await;
+            }
+            let refused = copied(&st, &tab).await;
+            *NOW.lock().unwrap() = A;
+            let line = copied(&st, &tab).await;
+            *NOW.lock().unwrap() = B;
+            stop(&st, &tab);
+            let open = call(&st, "POST", &format!("/v1/sessions/{tab}/open-outside")).await;
+
+            assert_no_line(&refused, A);
+            assert_eq!(line.0, StatusCode::OK, "{}", line.1);
+            assert!(line.1.contains("cd '/home/u'"), "{}", line.1);
+            assert_not_opened(&open, A);
+        }
+    }
+
+    /// #547: Antigravity reports no directory, so a conversation it brings back keeps the one recorded for it. One recorded
+    /// in a known distro is no guess, though the tab stands on that distro's share and another conversation's directory is
+    /// a guess there.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_known_antigravity_conversation_is_no_guess_for_another_ones() {
+        const ID: &str = "0a1b2c3d-0000-4000-8000-000000000548";
+        let (home, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let st = bare_wsl(home.path(), || Some(A.into()), || Some(A.into()));
+        let logs = work
+            .path()
+            .join(format!("antigravity-cli/brain/{ID}/.system_generated/logs"));
+        std::fs::create_dir_all(&logs).unwrap();
+        let transcript = logs.join("transcript_full.jsonl");
+        std::fs::write(&transcript, "{}\n").unwrap();
+        let body = json!({
+            "hook_event_name": "PreInvocation", "conversationId": ID,
+            "transcriptPath": transcript.to_string_lossy(),
+        });
+        let mut answers = Vec::new();
+        for dir in ["/home/u".to_string(), home_in(A)] {
+            let tab = start_harness(&st, "antigravity", "wsl", work.path()).await;
+            let generation = st.registry().generation(&tab).unwrap();
+            st.registry().report_dir(&tab, generation, &dir);
+            record_history_of(&st, "antigravity", &tab, &body, 1, None).await;
+            let row = st.history().latest_for_tab(&tab).expect("the conversation is recorded");
+            assert_eq!((row.session_id.as_str(), row.cwd), (ID, home_in(A)));
+            answers.push(copied(&st, &tab).await);
+            stop(&st, &tab);
+            st.tab_distros()
+                .guess(&crate::outside::ConversationKey::by_id("claude", "other"), A);
+        }
+
+        for answer in answers {
+            assert_eq!(answer.0, StatusCode::OK, "{}", answer.1);
+        }
+    }
+
     /// #547: a Resume starts a tab in its conversation's directory, a guess here, which stays the tab's current one when
     /// another tab takes the conversation over. "Open in system terminal" opens nothing there, and a new conversation of
     /// Antigravity, which reports no directory and gets the tab's, is on a guess too, though its process's distro is known.
@@ -4003,13 +4151,7 @@ mod tests {
         static NOW: std::sync::Mutex<Option<&str>> = std::sync::Mutex::new(None);
         let (home, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let st = bare_wsl(home.path(), || Some(A.into()), || NOW.lock().unwrap().map(String::from));
-        {
-            let mut doc = st.0.profiles.lock().unwrap();
-            let mut named = doc.profiles[0].clone();
-            named.id = "wsl-a".into();
-            named.command = ["wsl.exe", "-d", A].map(String::from).to_vec();
-            doc.profiles.push(named);
-        }
+        add_named(&st);
         let tab = start_claude(&st, "wsl", work.path()).await;
         reports(&st, &tab, None, work.path(), "s1", "/home/u").await;
         stop(&st, &tab);

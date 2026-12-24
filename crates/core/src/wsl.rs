@@ -275,11 +275,16 @@ impl TabDistros {
     /// Whether any conversation's directory is recorded under `distro` by a guess, for a `tab` that Marshell started a WSL
     /// process in; false for any other tab.
     pub(crate) fn any_guess(&self, tab: &str, distro: &str) -> bool {
-        self.started.contains_key(tab)
-            && self
-                .guesses
-                .keys()
-                .any(|conversation| self.guessed(conversation, distro))
+        let starting = self.starts.iter().filter(|start| !start.reported.is_empty());
+        let mut guesses = (self.guesses.values().flatten()).chain(starting.map(|start| &start.distro));
+        self.started.contains_key(tab) && guesses.any(|guess| guess.eq_ignore_ascii_case(distro))
+    }
+
+    /// A distro that a report of `conversation` was recorded under by a guess: the first by name of several.
+    pub(crate) fn guess_of(&self, conversation: &ConversationKey) -> Option<String> {
+        let starting = (self.starts.iter()).filter(|start| start.reported.contains(conversation));
+        let guesses = self.guesses.get(conversation).into_iter().flatten();
+        guesses.chain(starting.map(|start| &start.distro)).min().cloned()
     }
 
     /// Whether the directory of `conversation`, on the share of `distro`, may be recorded there by a guess.

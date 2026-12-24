@@ -894,8 +894,13 @@ impl History {
             let Some(index) = guard.as_ref() else {
                 return Ok(false);
             };
-            let existed = index.get(&meta.agent, &meta.session_id)?.is_some();
-            index.upsert(meta)?;
+            let stored = index.get(&meta.agent, &meta.session_id)?;
+            let existed = stored.is_some();
+            let mut row = meta.clone();
+            if let Some(stored) = stored {
+                row.cwd = super::import::kept_folder(&stored.cwd, meta).to_string();
+            }
+            index.upsert(&row)?;
             copying.insert(meta.session_id.clone(), None);
             existed
         };

@@ -851,6 +851,18 @@ fn prepare(kind: Kind, path: &Path, text: &str, md: &std::fs::Metadata) -> Prepa
     }
 }
 
+/// The folder a record of the conversation keeps when `meta` is written over it: the `stored` one, when that is on a WSL
+/// distro's share and `meta` has none, or one as a distro names it (#547). That one comes from an import, or from a copy
+/// a hook asked for after it: the transcript doesn't say which distro it is in, and the hooks that recorded the share did.
+pub(super) fn kept_folder<'a>(stored: &'a str, meta: &'a SessionMeta) -> &'a str {
+    let names_no_distro = meta.cwd.is_empty() || (meta.cwd.starts_with('/') && !meta.cwd.starts_with("//"));
+    if names_no_distro && crate::wsl::share_distro(stored).is_some() {
+        stored
+    } else {
+        &meta.cwd
+    }
+}
+
 fn claude_client(entrypoint: &str) -> Client {
     match entrypoint {
         "claude-vscode" => Client::Vscode,
@@ -1383,6 +1395,45 @@ mod tests {
             rig.archived("claude", CLAUDE_A) == Some(text.clone())
         });
         assert!(rig.history.get("claude", CLAUDE_A).unwrap().is_some());
+    }
+
+    /// #547: the transcript of a WSL conversation names its folder as its distro does, and not the distro. The folder its
+    /// hooks recorded on the distro's share stays, in the index and in the sidecar the index is rebuilt from. A folder that
+    /// says where it is on its own still replaces it.
+    #[test]
+    fn an_import_keeps_the_folder_a_hook_recorded_on_a_distros_share() {
+        let rig = rig();
+        let path = write_codex(&rig, CODEX_A, "user", "2026-10-21T09:00:00.000Z", false);
+        let hook = json!({
+            "hook_event_name": "SessionStart", "session_id": CODEX_A, "cwd": "/work/demo",
+            "transcript_path": path.to_string_lossy(),
+        });
+        rig.history
+            .note_event("codex", "t1", None, &hook, 1000, Some("NoSuchDistro547a"));
+        let folders = || {
+            let row = rig.history.get("codex", CODEX_A).unwrap().unwrap();
+            (row.cwd, rig.sidecar("codex", CODEX_A).unwrap().cwd)
+        };
+        let both = |folder: &str| (folder.to_string(), folder.to_string());
+        let share = r"\\wsl.localhost\NoSuchDistro547a\work\demo";
+        assert_eq!(folders(), both(share));
+
+        let importer = rig.start(true, FAST);
+        wait_for("the import", || rig.archived("codex", CODEX_A).is_some());
+        wait_idle(&importer, 1);
+        assert_eq!(folders(), both(share));
+        importer.stop();
+
+        let text = std::fs::read_to_string(&path).unwrap();
+        let md = std::fs::metadata(&path).unwrap();
+        let Prepared::Copy(mut meta) = prepare(Kind::Codex, &path, &text, &md) else {
+            panic!("the file should be copyable");
+        };
+        for (imported, kept) in [("", share), (r"C:\work", r"C:\work")] {
+            meta.cwd = imported.into();
+            assert!(rig.history.import(&meta, &path).unwrap());
+            assert_eq!(folders(), both(kept), "{imported:?}");
+        }
     }
 
     /// Copies the Claude file the way a hook would, with the importer never having seen it.
