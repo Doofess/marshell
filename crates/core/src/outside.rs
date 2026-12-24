@@ -56,7 +56,7 @@ fn marshell_markers() -> [String; 5] {
 }
 
 /// Whether two environment names are the same: Windows ignores case.
-fn same_name(a: &str, b: &str) -> bool {
+pub(crate) fn same_name(a: &str, b: &str) -> bool {
     if cfg!(windows) {
         a.eq_ignore_ascii_case(b)
     } else {
