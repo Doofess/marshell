@@ -48,6 +48,9 @@ const base: HistoryViewProps = {
   onEscape: noop,
 };
 const html = (over: Partial<HistoryViewProps> = {}) => renderToStaticMarkup(<HistoryView {...base} {...over} />);
+/** The mark beside the own agent `name` on a row, as markup; "" when no row shows that name. */
+const agentMarkOf = (out: string, name: string) =>
+  new RegExp(`<span class="history__agent">(<svg.*?</svg>|<span aria-hidden="true">.*?</span>)<span class="history__agent-name" dir="auto">${name}</span></span>`).exec(out)?.[1] ?? "";
 
 const two = [
   entry({ session_id: "a", title: "Fix the invoice rounding", updated_ms: NOW - 60_000 }),
@@ -87,12 +90,11 @@ describe("HistoryView list", () => {
   it("shows an own agent's row under its name and mark, and a deleted one's with its harness's mark, which is read out", () => {
     const agents = [{ id: "mine", name: "My Claude", mark: "generic", own: true }];
     const own = (id: string, name: string) => entry({ session_id: id, own_agent: { id, name } });
-    const row = (out: string, name: string) => new RegExp(`<span class="history__agent">(<svg.*?</svg>|<span aria-hidden="true">.*?</span>)<span class="history__agent-name" dir="auto">${name}</span></span>`).exec(out)?.[1] ?? "";
-    const live = row(html({ entries: [own("mine", "Old name")], agents }), "My Claude");
+    const live = agentMarkOf(html({ entries: [own("mine", "Old name")], agents }), "My Claude");
     expect(live).toContain('data-agent="generic"');
     // The mark would only repeat the name beside it.
     expect(live).toContain('aria-hidden="true"');
-    const deleted = row(html({ entries: [own("gone", "Old name")], agents }), "Old name");
+    const deleted = agentMarkOf(html({ entries: [own("gone", "Old name")], agents }), "Old name");
     expect(deleted).toContain('data-agent="claude"');
     expect(deleted).toContain('aria-label="Claude"');
     expect(deleted).not.toContain("aria-hidden");
@@ -168,6 +170,32 @@ describe("HistoryView search hits", () => {
     expect(out).not.toContain("No conversations yet");
     expect(out).not.toContain("Nothing matches");
   });
+
+  // The Bookmarked filter's rows are hits too, one per bookmark.
+  const bookmarked = { ...base.filters, bookmarked: true };
+  for (const [what, over] of [["a search result", { query: "total" }], ["a bookmark", { filters: bookmarked }]] as const) {
+    it(`shows ${what} of an own agent's conversation under its name and mark, and a deleted one's with its harness's mark, which is read out`, () => {
+      const agents = [{ id: "mine", name: "My Codex", mark: "generic", own: true }];
+      const own = (id: string): SearchHit => ({ ...hit, agent: "codex", own_agent: { id, name: "Old name" } });
+      const live = agentMarkOf(html({ ...over, hits: [own("mine")], agents }), "My Codex");
+      expect(live).toContain('data-agent="generic"');
+      expect(live).toContain('aria-hidden="true"');
+      const out = html({ ...over, hits: [own("gone")], agents });
+      const deleted = agentMarkOf(out, "Old name");
+      expect(deleted).toContain('data-agent="codex"');
+      expect(deleted).toContain('aria-label="OpenAI Codex"');
+      expect(deleted).not.toContain("aria-hidden");
+      // The rest of the row stays, the match first.
+      expect(out.indexOf("<mark>total</mark>")).toBeLessThan(out.indexOf("Old name"));
+      expect(out.indexOf("Old name")).toBeLessThan(out.indexOf("billing · turn 3"));
+    });
+
+    it(`shows no agent on ${what} of a conversation that ran as its harness`, () => {
+      const out = html({ ...over, hits: [hit], agents: [] });
+      expect(out).toContain("billing · turn 3");
+      expect(out).not.toContain("history__agent");
+    });
+  }
 });
 
 describe("HistoryView conversation pane", () => {
