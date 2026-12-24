@@ -480,8 +480,9 @@ export function LiveApp() {
   const paletteLabels = useMemo(() => ({ sidebar: sidebarPref === "expanded" ? "Collapse sidebar to the rail" : "Expand the sidebar", "group-by-project": view.grouped ? "Stop grouping by project" : "Group terminals by project" }), [sidebarPref, view.grouped]);
   // Grouping shows in the expanded sidebar only; the rail and focus layouts keep the core's order, and so do their moves.
   const groupedRows = view.grouped && sidebarExpanded ? rows : undefined;
-  const context = useRef({ endpoint, infos, closed, selectedId: focusedId, sidebarExpanded, groupedRows, detections, detectionFailed, profiles });
-  context.current = { endpoint, infos, closed, selectedId: focusedId, sidebarExpanded, groupedRows, detections, detectionFailed, profiles };
+  const historyUp = mainView === "history";
+  const context = useRef({ endpoint, infos, closed, selectedId: focusedId, historyUp, sidebarExpanded, groupedRows, detections, detectionFailed, profiles });
+  context.current = { endpoint, infos, closed, selectedId: focusedId, historyUp, sidebarExpanded, groupedRows, detections, detectionFailed, profiles };
   const pickRef = useRef(pick);
   pickRef.current = pick;
   // A clicked banner brings the window forward (the shell does that) and names the session; no tab means there is nothing to go to.
@@ -597,8 +598,10 @@ export function LiveApp() {
         void actions.resume(row.id);
         return;
       }
-      if (row.status === "ended") resumeRows.current.set(row.id, { row, resumed: actions.getState().resumed[row.id] ?? 0 });
       void actions.resume(row.id, acknowledged, fromBar);
+      // Held only once a request is out: a press that only brought the bar into view (#541) has nothing to wait for, and the
+      // bar's own press must get through.
+      if (row.status === "ended" && actions.getState().resuming.includes(row.id)) resumeRows.current.set(row.id, { row, resumed: actions.getState().resumed[row.id] ?? 0 });
     },
     [actions],
   );

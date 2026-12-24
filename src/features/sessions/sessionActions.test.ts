@@ -406,6 +406,8 @@ describe("a session running as administrator", () => {
   });
   it("starting_an_elevated_row_goes_through_the_window: resume and restart use the Tauri commands, a plain row the API", async () => {
     const { actions, resume, restart, ask } = adminSetup([{ ...admin, state: { kind: "ended" } } as SessionInfo, { ...plain, state: { kind: "ended" } } as SessionInfo]);
+    // An administrator row starts only on the plan its bar shows (#541).
+    await actions.loadResumePlan("a");
     await actions.resume("a");
     expect(ask).toHaveBeenCalledWith("elevated_resume", { tabId: "a", cols: 120, rows: 30, shown: resumed });
     expect(resume).not.toHaveBeenCalled();
@@ -451,7 +453,7 @@ describe("Resume sends what the bar showed", () => {
   const live = { ...info("a"), agent: "claude", mode: "plan", state: { kind: "running" } } as SessionInfo;
 
   // Antigravity's settings read as "no skip"; `detected: []` leaves them unread, so it may skip every prompt.
-  function planSetup(row: SessionInfo, plan: ResumePlan = harnessPlan, detected = [{ cli: "antigravity", installed: false, configPath: "settings.json", configState: "missing" }] as const, selectedId = "a") {
+  function planSetup(row: SessionInfo, plan: ResumePlan = harnessPlan, detected = [{ cli: "antigravity", installed: false, configPath: "settings.json", configState: "missing" }] as const, selectedId = "a", historyUp = false) {
     const resume = vi.fn().mockResolvedValue({ ok: true });
     const restart = vi.fn().mockResolvedValue({ ok: true });
     const resumePlan = vi.fn().mockResolvedValue({ ok: true, plan });
@@ -460,7 +462,7 @@ describe("Resume sends what the bar showed", () => {
     const select = vi.fn();
     const actions = new SessionActions({
       api: { close: vi.fn(), reopen: vi.fn(), rename: vi.fn(), reorder: vi.fn(), resume, restart, pause: vi.fn(), cont: vi.fn(), resumePlan, recheckPlan },
-      context: () => ({ endpoint, infos: [row], selectedId, detections: [...detected] }),
+      context: () => ({ endpoint, infos: [row], selectedId, historyUp, detections: [...detected] }),
       select,
       ask,
     });
@@ -692,6 +694,53 @@ describe("Resume sends what the bar showed", () => {
     await loading;
     expect(actions.getState().resumePlans).toEqual({});
   });
+
+  describe("a stopped administrator tab shows its bar before it starts (#541)", () => {
+    const admin = { ...stopped, elevated: true } as SessionInfo;
+
+    it("brings the tab into view from its row's menu, and starts nothing", async () => {
+      const { actions, resume, resumePlan, ask, select } = planSetup(admin, harnessPlan, undefined, "other");
+      await actions.resume("a");
+      expect(select).toHaveBeenCalledWith("a");
+      expect(resumePlan).not.toHaveBeenCalled();
+      expect(ask).not.toHaveBeenCalled();
+      expect(resume).not.toHaveBeenCalled();
+      expect(actions.getState().resuming).toEqual([]);
+    });
+
+    it("starts on the bar's press, with the very plan the bar showed", async () => {
+      // The palette, on the tab in focus, before any bar has a plan.
+      const { actions, ask, select } = planSetup(admin);
+      await actions.resume("a");
+      expect(select).toHaveBeenCalledWith("a");
+      expect(ask).not.toHaveBeenCalled();
+      await actions.loadResumePlan("a");
+      await actions.resume("a", false, true);
+      expect(ask.mock.calls).toEqual([["elevated_resume", { tabId: "a", cols: 120, rows: 30, shown: harnessPlan }]]);
+      expect(ask.mock.lastCall![1].shown).toBe(harnessPlan);
+    });
+
+    it("shows the bar from the palette while History is over the terminals, though the bar there holds a plan", async () => {
+      // The palette resumes the tab in focus. History keeps every terminal and its bar mounted, with none on screen.
+      const { actions, ask, select } = planSetup(admin, harnessPlan, undefined, "a", true);
+      await actions.loadResumePlan("a");
+      await actions.resume("a");
+      expect(select).toHaveBeenCalledWith("a");
+      expect(ask).not.toHaveBeenCalled();
+      expect(actions.getState().resuming).toEqual([]);
+    });
+
+    it("brings the tab into view where its bar out of view shows a refusal, checks again and starts nothing", async () => {
+      const { actions, resumePlan, ask, select } = planSetup(admin, harnessPlan, undefined, "other");
+      resumePlan.mockResolvedValue({ ok: false, reason: "Its directory no longer exists: C:\\gone" });
+      await actions.loadResumePlan("a");
+      ask.mockResolvedValue(harnessPlan);
+      await actions.resume("a");
+      expect(select).toHaveBeenCalledWith("a");
+      expect(ask.mock.calls).toEqual([["elevated_recheck", { tabId: "a" }]]);
+      expect(actions.getState().toast?.text).toBe("Press Resume to run what the bar shows.");
+    });
+  });
 });
 
 describe("the Resume bars follow Allow Marshell to Input (#416)", () => {
@@ -835,7 +884,9 @@ describe("resuming an administrator Antigravity session", () => {
     expect(resume).not.toHaveBeenCalled();
     expect(actions.getState().resuming).toEqual([]);
     expect(select).toHaveBeenCalledWith("a");
-    await actions.resume("a", true);
+    // The box is on the bar, so the ticked press is the bar's own.
+    await actions.loadResumePlan("a");
+    await actions.resume("a", true, true);
     expect(ask).toHaveBeenCalledWith("elevated_resume", { tabId: "a", cols: 120, rows: 30, shown: agy });
     expect(resume).not.toHaveBeenCalled();
   });
@@ -843,7 +894,8 @@ describe("resuming an administrator Antigravity session", () => {
     const { actions, ask } = resumeSetup({ exited: true });
     await actions.resume("a");
     expect(ask).not.toHaveBeenCalled();
-    await actions.resume("a", true);
+    await actions.loadResumePlan("a");
+    await actions.resume("a", true, true);
     expect(ask).toHaveBeenCalledTimes(1);
   });
   it("holds an administrator Resume before settings detection arrives", async () => {
@@ -861,7 +913,8 @@ describe("resuming an administrator Antigravity session", () => {
   it("does not apply Windows settings to a WSL row", async () => {
     const { actions, ask } = resumeSetup({ wsl: true, failed: true });
     expect(actions.resumeNeedsAck("a")).toBe(false);
-    await actions.resume("a");
+    await actions.loadResumePlan("a");
+    await actions.resume("a", false, true);
     expect(ask).toHaveBeenCalledTimes(1);
   });
   it("holds a restart when the settings read failed", async () => {

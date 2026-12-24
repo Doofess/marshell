@@ -1035,6 +1035,24 @@ describe("LiveApp: slice 6y's small faults", () => {
   });
 });
 
+describe("LiveApp: Resume that only shows a tab's bar (#541)", () => {
+  const source = readFileSync(join(__dirname, "LiveApp.tsx"), "utf8");
+  it("holds the row only once a request is out, so the bar's own press gets through", () => {
+    const start = source.indexOf("  const startResume = ");
+    expect(start).toBeGreaterThan(-1);
+    const body = source.slice(start, source.indexOf("\n  );", start));
+    const press = body.indexOf("void actions.resume(row.id, acknowledged, fromBar);");
+    const hold = body.indexOf("resumeRows.current.set(");
+    expect(press).toBeGreaterThan(-1);
+    expect(hold).toBeGreaterThan(press);
+    expect(body.slice(press, hold)).toContain("actions.getState().resuming.includes(row.id)");
+  });
+  it("tells the actions when History is over the terminals", () => {
+    expect(source).toContain('const historyUp = mainView === "history";');
+    expect(source).toMatch(/context\.current = \{[^}]*\bhistoryUp\b[^}]*\};/);
+  });
+});
+
 describe("LiveApp: Ask <agent> to fix them", () => {
   const source = readFileSync(join(__dirname, "LiveApp.tsx"), "utf8");
   it("types through askAgentText with the tab's own row, so an administrator tab running a recognised harness is refused, and never through typeText", () => {
