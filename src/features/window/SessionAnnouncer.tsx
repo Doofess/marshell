@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import { Announcer, useAnnouncer } from "../../components/a11y/Announcer";
-import { ANNOUNCE_INTERVAL_MS, type AnnounceMode } from "../../components/a11y/announce-policy";
+import { ANNOUNCE_INTERVAL_MS, type AnnounceMode, type Announcer as Voice } from "../../components/a11y/announce-policy";
 import type { RowModel } from "../sidebar/types";
 import { announcementStep, coveredByNotice, laneAnnouncement, statusSentence, type Announced, type Notice, type SayInTurn } from "./announce";
 
@@ -13,6 +13,12 @@ import { announcementStep, coveredByNotice, laneAnnouncement, statusSentence, ty
  */
 export function SessionAnnouncer({ row, mode = "needs-you", statusRequest = 0, needsYou, notice, sayRef }: { row: RowModel | null; mode?: AnnounceMode; statusRequest?: number; needsYou?: number; notice?: Notice | null; sayRef?: { current: SayInTurn | null } }) {
   const { announcer, message } = useAnnouncer();
+  /** What the announcer was last given and is holding until its interval ends: it can't be asked for it. */
+  const held = useRef<Parameters<Voice["say"]> | null>(null);
+  const say: Voice["say"] = (text, opts) => {
+    announcer.say(text, opts);
+    held.current = announcer.pendingDelay() === null ? null : [text, opts];
+  };
   useEffect(() => {
     if (!sayRef) return;
     const waiting = new Map<string, { text: string; turn: () => boolean }>();
@@ -34,12 +40,22 @@ export function SessionAnnouncer({ row, mode = "needs-you", statusRequest = 0, n
       const [key, { text, turn }] = first;
       waiting.delete(key);
       // Words just said aren't said again: the announcer drops them.
-      if (turn()) announcer.say(text);
+      if (turn()) say(text);
       next();
     };
+    /** For a press that asked for it: assertive, so it starts now, and said though it was just said. */
+    const atOnce = (text: string) => {
+      const other = announcer.pendingDelay() === null ? null : held.current;
+      say(text, { priority: "assertive", repeat: true });
+      // Guard: an assertive message makes the announcer drop what it holds, so it is given that again (#548).
+      if (other) say(...other);
+    };
     const off = announcer.subscribe(() => (started = Date.now()));
-    sayRef.current = (key, text, turn) => {
-      waiting.set(key, { text, turn });
+    sayRef.current = (key, text, turn, now) => {
+      if (now) {
+        waiting.delete(key);
+        if (turn()) atOnce(text);
+      } else waiting.set(key, { text, turn });
       next();
     };
     return () => {
@@ -53,7 +69,7 @@ export function SessionAnnouncer({ row, mode = "needs-you", statusRequest = 0, n
   useEffect(() => {
     const step = announcementStep(said.current, row, mode);
     said.current = step.said;
-    if (step.text && !coveredByNotice(notice, heardNotice.current)) announcer.say(step.text);
+    if (step.text && !coveredByNotice(notice, heardNotice.current)) say(step.text);
   }, [row?.id, row?.status, row?.name, mode]); // eslint-disable-line react-hooks/exhaustive-deps -- the row's other fields never change what is said
   // A request arriving in a session that is not focused still needs you: say how many now do.
   const lane = useRef<number | null>(null);
@@ -61,18 +77,18 @@ export function SessionAnnouncer({ row, mode = "needs-you", statusRequest = 0, n
     if (needsYou === undefined) return;
     const text = laneAnnouncement(lane.current, needsYou);
     lane.current = needsYou;
-    if (text && mode !== "on-request") announcer.say(text);
+    if (text && mode !== "on-request") say(text);
   }, [needsYou]); // eslint-disable-line react-hooks/exhaustive-deps
   const lastRequest = useRef(statusRequest);
   useEffect(() => {
     if (statusRequest === lastRequest.current) return;
     lastRequest.current = statusRequest;
-    announcer.say(statusSentence(row), { repeat: true });
+    say(statusSentence(row), { repeat: true });
   }, [statusRequest]); // eslint-disable-line react-hooks/exhaustive-deps
   // A receipt shown on screen ("Closed Shell 1.") is also said here, so it needs no live region of its own.
   useEffect(() => {
     heardNotice.current = notice?.id;
-    if (notice) announcer.say(notice.text, { repeat: true });
+    if (notice) say(notice.text, { repeat: true });
   }, [notice?.id]); // eslint-disable-line react-hooks/exhaustive-deps -- a new id is a new notice
   return <Announcer message={message} className="window__announcer" data-session-announcer />;
 }

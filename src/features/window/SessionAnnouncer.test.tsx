@@ -22,6 +22,7 @@ function mount(first: { row?: RowModel | null; notice?: Notice | null; needsYou?
   const read = () => (h.flush() as { props: { message: { text: string; seq: number } } }).props.message;
   return {
     say: (text: string, key = "a", turn = () => true) => sayRef.current?.(key, text, turn),
+    sayAtOnce: (text: string, key = "a") => sayRef.current?.(key, text, () => true, true),
     sayRef,
     show(next: { row?: RowModel | null; notice?: Notice | null; needsYou?: number }) {
       props = { ...props, ...next };
@@ -115,6 +116,57 @@ describe("a sentence said past the toast and the notice (#548)", () => {
     w.say(NOTE);
     vi.advanceTimersByTime(ANNOUNCE_INTERVAL_MS);
     expect(w.heard()).toBe(NOTE);
+  });
+
+  describe("at once, for a press that asked for it", () => {
+    it("starts inside the interval, ahead of what waits", () => {
+      const w = mount({ notice: closed });
+      w.say("Of b.", "b");
+      w.sayAtOnce(NOTE);
+      expect(w.heard()).toBe(NOTE);
+      vi.advanceTimersByTime(ANNOUNCE_INTERVAL_MS);
+      expect(w.heard()).toBe("Of b.");
+    });
+
+    it("drops the copy that waits under its key, so it isn't said twice", () => {
+      const w = mount({ notice: closed });
+      w.say(NOTE);
+      w.sayAtOnce(NOTE);
+      const first = w.count();
+      vi.advanceTimersByTime(ANNOUNCE_INTERVAL_MS * 3);
+      expect(w.heard()).toBe(NOTE);
+      expect(w.count()).toBe(first);
+    });
+
+    it("is said though the words were just said", () => {
+      const w = mount();
+      w.say(NOTE);
+      const first = w.count();
+      vi.advanceTimersByTime(ANNOUNCE_INTERVAL_MS);
+      w.sayAtOnce(NOTE);
+      expect(w.count()).toBe(first + 1);
+    });
+
+    // The announcer drops what it holds when an assertive message starts.
+    it("doesn't lose the sentence that was held for someone else", () => {
+      const w = mount({ notice: { id: 2, text: "Merged." } });
+      w.show({ notice: closed });
+      w.sayAtOnce(NOTE);
+      expect(w.heard()).toBe(NOTE);
+      vi.advanceTimersByTime(ANNOUNCE_INTERVAL_MS - 1);
+      expect(w.heard()).toBe(NOTE);
+      vi.advanceTimersByTime(1);
+      expect(w.heard()).toBe(closed.text);
+    });
+
+    it("doesn't bring back a held sentence that has been said since", () => {
+      const w = mount({ notice: { id: 2, text: "Merged." } });
+      w.show({ notice: closed });
+      vi.advanceTimersByTime(ANNOUNCE_INTERVAL_MS);
+      w.sayAtOnce(NOTE);
+      vi.advanceTimersByTime(ANNOUNCE_INTERVAL_MS);
+      expect(w.heard()).toBe(NOTE);
+    });
   });
 
   const [from, to] = [SCENARIO_ROWS[0]!, SCENARIO_ROWS[1]!];

@@ -994,9 +994,15 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     const keys = { onCheckAgain: false };
     const close = vi.fn().mockResolvedValue(undefined);
     const aloud: string[] = [];
+    // `busy` keeps a sentence waiting for its turn, which `turns` then gives it.
+    const speech = { busy: false, waiting: [] as (() => void)[], turns: () => speech.waiting.splice(0).forEach((turn) => turn()) };
     const actions: SessionActions = new SessionActions({
-      // An announcer with nothing else to say: a sentence's turn comes at once.
-      say: (_tab, text, turn) => void (turn() && aloud.push(text)),
+      // An announcer with nothing else to say: a sentence's turn comes at once, and a press's note whatever it has to say.
+      say: (_tab, text, turn, atOnce) => {
+        const start = () => void (turn() && aloud.push(atOnce ? `at once: ${text}` : text));
+        if (speech.busy && !atOnce) speech.waiting.push(start);
+        else start();
+      },
       api: { close, reopen: vi.fn(), rename: vi.fn(), reorder: vi.fn(), resume, restart, pause: vi.fn(), cont: vi.fn(), resumePlan, recheckPlan },
       context: () => context,
       select: vi.fn(),
@@ -1035,7 +1041,7 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     };
     const shown = () => actions.getState().resumePlans.a;
     logs.set(actions, aloud);
-    return { actions, context, keys, resumePlan, recheckPlan, resume, restart, close, ask, flush, up, see, render, shown };
+    return { actions, context, keys, speech, aloud, resumePlan, recheckPlan, resume, restart, close, ask, flush, up, see, render, shown };
   }
   /** What each `barSetup`'s actions were asked to say aloud. */
   const logs = new WeakMap<SessionActions, string[]>();
@@ -1856,6 +1862,227 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     resumePlan.mockResolvedValue(plan(restarts));
     await actions.loadResumePlan("a");
     expect(log).toEqual([]);
+  });
+
+  type Setup = ReturnType<typeof barSetup>;
+  const other: ResumePlan = { ...restarts, note: "Another note." };
+  /** The bar up with a typed line, then a Restart from the next prompt whose note waits its turn. */
+  const waiting = async (s: Setup) => {
+    await s.up();
+    s.speech.busy = true;
+    await s.see(atPrompt);
+  };
+  /** The tab left the screen, and `whileAway` ran, before it came back. */
+  const away = async (s: Setup, whileAway: () => unknown) => {
+    s.context.selectedId = "b";
+    await s.see(atPrompt, false);
+    await whileAway();
+    s.context.selectedId = "a";
+    await s.see(atPrompt);
+  };
+  /** The next command ends, and its prompt asks again. */
+  const nextPrompt = async (s: Setup) => {
+    await s.see({ kind: "running" });
+    await s.see(atPrompt);
+  };
+
+  // Each row: what happened to the sentence of the bar's plan, and whether a press after it says it first or runs.
+  it.each<[string, "says" | "runs", ResumePlanAnswer[], (s: Setup) => Promise<unknown>]>([
+    ["a prompt's ask brought it, and it waits its turn", "says", [plan(types), plan(restarts)], waiting],
+    [
+      "a retry brought it",
+      "says",
+      [plan(types), refused(busy), plan(restarts)],
+      async (s) => {
+        await waiting(s);
+        await vi.advanceTimersByTimeAsync(RESUME_RETRY_MS[0]!);
+      },
+    ],
+    [
+      "the reload after a refused click brought it",
+      "says",
+      [plan(types), plan(restarts)],
+      async (s) => {
+        await s.up();
+        s.speech.busy = true;
+        s.ask.mockRejectedValueOnce({ kind: "not_ready", message: "Refused." });
+        await s.actions.resume("a", false, true);
+        await s.flush();
+      },
+    ],
+    [
+      "only the note changed",
+      "says",
+      [plan(restarts), plan(other)],
+      waiting,
+    ],
+    [
+      "its turn came off screen and was dropped",
+      "says",
+      [plan(types), plan(restarts)],
+      async (s) => {
+        await waiting(s);
+        await away(s, s.speech.turns);
+      },
+    ],
+    [
+      "a load landed while it waited",
+      "says",
+      [plan(types), plan(restarts)],
+      async (s) => {
+        await waiting(s);
+        await s.actions.loadResumePlan("a");
+      },
+    ],
+    [
+      "a load landed while the tab was away",
+      "says",
+      [plan(types), plan(restarts)],
+      async (s) => {
+        await waiting(s);
+        await away(s, () => s.actions.loadResumePlan("a"));
+      },
+    ],
+    [
+      "a load brought it while the tab was away",
+      "says",
+      [plan(types), plan(restarts)],
+      async (s) => {
+        await s.up();
+        s.speech.busy = true;
+        await away(s, () => s.actions.loadResumePlan("a"));
+      },
+    ],
+    [
+      "the first load showed it",
+      "runs",
+      [plan(restarts)],
+      async (s) => {
+        s.speech.busy = true;
+        await s.up();
+      },
+    ],
+    [
+      "its turn came",
+      "runs",
+      [plan(types), plan(restarts)],
+      async (s) => {
+        await waiting(s);
+        s.speech.turns();
+      },
+    ],
+    [
+      "a press said it",
+      "runs",
+      [plan(types), plan(restarts)],
+      async (s) => {
+        await waiting(s);
+        await vi.advanceTimersByTimeAsync(RESUME_HOLD_MS);
+        await s.actions.resume("a", false, true);
+      },
+    ],
+    [
+      "the keys moved to Resume",
+      "runs",
+      [plan(types), refused(busy), plan(restarts)],
+      async (s) => {
+        await waiting(s);
+        s.keys.onCheckAgain = true;
+        await vi.advanceTimersByTimeAsync(RESUME_RETRY_MS[0]!);
+      },
+    ],
+    [
+      "Check again brought it",
+      "runs",
+      [plan(types), refused(busy)],
+      async (s) => {
+        await waiting(s);
+        s.recheckPlan.mockResolvedValue(plan(restarts));
+        await s.actions.recheckResumePlan("a");
+      },
+    ],
+    [
+      "a menu's Resume of the refused bar brought it",
+      "runs",
+      [plan(types), refused(busy)],
+      async (s) => {
+        await waiting(s);
+        s.recheckPlan.mockResolvedValue(plan(restarts));
+        await s.actions.resume("a");
+      },
+    ],
+    [
+      "the plan became a typed line, which has no sentence",
+      "runs",
+      [plan(types), plan(restarts), plan(types)],
+      async (s) => {
+        await waiting(s);
+        await nextPrompt(s);
+      },
+    ],
+    [
+      "the plan went back to the note last heard",
+      "runs",
+      [plan(restarts), plan(other), plan(restarts)],
+      async (s) => {
+        await waiting(s);
+        await nextPrompt(s);
+      },
+    ],
+  ])("%s: a press %s", async (_name, outcome, answers, happen) => {
+    const s = barSetup(answers);
+    await happen(s);
+    await vi.advanceTimersByTimeAsync(RESUME_HOLD_MS);
+    const runs = () => s.restart.mock.calls.length + s.ask.mock.calls.length;
+    const before = runs();
+    s.aloud.length = 0;
+    await s.actions.resume("a", false, true);
+    if (outcome === "says") {
+      expect(runs()).toBe(before);
+      expect(s.aloud).toEqual([`at once: ${s.shown()?.ok ? (s.shown() as { plan: ResumePlan }).plan.note : ""}`]);
+      await s.actions.resume("a", false, true);
+    } else expect(s.aloud).toEqual([]);
+    expect(runs()).toBe(before + 1);
+  });
+
+  it("says an unheard note at a press from a menu or the palette, and runs at the next", async () => {
+    const s = barSetup([plan(types), plan(restarts)]);
+    await waiting(s);
+    await vi.advanceTimersByTimeAsync(RESUME_HOLD_MS);
+    s.aloud.length = 0;
+    await s.actions.resume("a");
+    expect(s.aloud).toEqual([`at once: ${note}`]);
+    expect(s.restart).not.toHaveBeenCalled();
+    expect(s.actions.getState().resuming).toEqual([]);
+    await s.actions.resume("a");
+    expect(s.restart).toHaveBeenCalledTimes(1);
+  });
+
+  it("says a note again after a typed line that landed once the tab had left", async () => {
+    const s = barSetup([plan(types), plan(restarts)]);
+    await s.up();
+    await s.see(atPrompt);
+    await s.see({ kind: "running" });
+    let answer: (a: ResumePlanAnswer) => void = () => {};
+    s.resumePlan.mockReturnValueOnce(new Promise<ResumePlanAnswer>((done) => (answer = done)));
+    await s.see(atPrompt);
+    s.resumePlan.mockResolvedValue(plan(types));
+    await away(s, async () => {
+      answer(plan(types));
+      await s.flush();
+    });
+    s.resumePlan.mockResolvedValue(plan(restarts));
+    await nextPrompt(s);
+    expect(s.aloud).toEqual([note, note]);
+  });
+
+  it("says a dropped note on coming back though a load overtakes that ask", async () => {
+    const s = barSetup([plan(types), plan(restarts)]);
+    await waiting(s);
+    await away(s, s.speech.turns);
+    await s.actions.loadResumePlan("a");
+    s.speech.turns();
+    expect(s.aloud).toEqual([note]);
   });
 
   it("never lets an older answer that lands last replace the newer one", async () => {

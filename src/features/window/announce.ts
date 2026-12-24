@@ -87,9 +87,10 @@ export type Notice = { id: number; text: string; navigation?: boolean };
 
 /**
  * A sentence that waits its turn at the window's announcer, for the ear only. A newer one under the same `key` replaces
- * it while it waits. `turn` is asked as it is about to be said: false drops it, true and it starts now.
+ * it while it waits. `turn` is asked as it is about to be said: false drops it, true and it starts now. `atOnce` is for a
+ * sentence the person's press asked for: it starts now, ahead of what waits, in place of the one waiting under `key`.
  */
-export type SayInTurn = (key: string, text: string, turn: () => boolean) => void;
+export type SayInTurn = (key: string, text: string, turn: () => boolean, atOnce?: boolean) => void;
 
 /** True when a navigation receipt not yet heard arrives with a switch: the receipt already says where focus went. */
 export function coveredByNotice(notice: Notice | null | undefined, heardId: number | undefined): boolean {

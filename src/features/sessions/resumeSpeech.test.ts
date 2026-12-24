@@ -8,7 +8,7 @@ import type { RowModel } from "../sidebar/types";
 import { switchAnnouncement } from "../window/announce";
 import { SCENARIO_ROWS } from "../window/scenario";
 import { SessionAnnouncer } from "../window/SessionAnnouncer";
-import { RESUME_HOLD_MAX_MS, SessionActions } from "./sessionActions";
+import { RESUME_HOLD_MS, SessionActions } from "./sessionActions";
 
 // The Resume bar's note as it is heard (#548): the real actions and the real announcer, joined as LiveApp joins them.
 vi.mock("react", async () => ({ ...await vi.importActual("react"), ...(await import("../../test/hooks")).hooks }));
@@ -28,14 +28,14 @@ const switchTo = (id: string) => switchAnnouncement(row(id));
 /** Tab a has a Resume bar, up and on screen; tab b is a plain shell. */
 async function window() {
   const context = { endpoint: { port: 1, token: "t", platform: "windows" } as Endpoint, infos: [tab("a"), tab("b")], selectedId: "a", terminalsHidden: false };
-  const core: { plan: ResumePlanAnswer; closeLag: number } = { plan: ok(types), closeLag: 4 };
+  const core: { plan: ResumePlanAnswer; planLag: number; closeLag: number } = { plan: ok(types), planLag: 8, closeLag: 4 };
   const keys = { onCheckAgain: false };
   const later = <T>(ms: number, value: () => T) => new Promise<T>((done, fail) => setTimeout(() => { try { done(value()); } catch (e) { fail(e); } }, ms));
   const restart = vi.fn(() => later(5, () => ({ ok: true })));
   const typed = { answer: (): void => undefined };
   const sayRef: { current: ((...args: any[]) => void) | null } = { current: null };
   const actions = new SessionActions({
-    api: { close: () => later(core.closeLag, () => undefined), resumePlan: () => later(8, () => core.plan), recheckPlan: () => later(8, () => core.plan), restart, resume: vi.fn(), reopen: vi.fn(), rename: vi.fn(), reorder: vi.fn(), pause: vi.fn(), cont: vi.fn() } as any,
+    api: { close: () => later(core.closeLag, () => undefined), resumePlan: () => later(core.planLag, () => core.plan), recheckPlan: () => later(core.planLag, () => core.plan), restart, resume: vi.fn(), reopen: vi.fn(), rename: vi.fn(), reorder: vi.fn(), pause: vi.fn(), cont: vi.fn() } as any,
     context: () => context,
     select: () => {},
     settings: { pauseWarned: true, markPauseWarned: async () => {}, allowInput: true },
@@ -135,24 +135,61 @@ describe("the bar's note beside what answers the person (#548)", () => {
     expect(w.heard).toEqual([switchTo("a"), REFUSED, NOTE]);
   });
 
-  it("ignores a press until the note has been said", async () => {
-    const w = await behindTabB();
-    await closeTabB(w, 30);
-    await w.run(1615);
+  /** A press that must only say the note, and then the press that runs it. */
+  async function saysThenRuns(w: Awaited<ReturnType<typeof window>>) {
+    w.heard.length = 0;
     w.press();
-    await w.run(1000);
-    w.press();
-    await w.run(100);
-    expect(w.heard).not.toContain(NOTE);
+    await w.run(50);
+    expect(w.heard).toEqual([NOTE]);
     expect(w.restart).not.toHaveBeenCalled();
-    await w.run(400);
-    expect(w.heard).toContain(NOTE);
     w.press();
     await w.run(100);
     expect(w.restart).toHaveBeenCalledTimes(1);
+  }
+
+  /** Tab a's bar turned to a Restart, and the person left for tab b before the note's turn. */
+  async function leftUnheard() {
+    const w = await window();
+    w.actions.notify("Merged.");
+    await w.run(10);
+    w.core.plan = ok(restarts);
+    w.prompt();
+    await w.run(400);
+    w.select("b");
+    await w.run(6000);
+    expect(w.heard).not.toContain(NOTE);
+    return w;
+  }
+
+  it.each([700, 1615, 2500])("says the note at a press %i ms after the front tab closes and it comes back, and restarts at the next one", async (after) => {
+    const w = await leftUnheard();
+    await closeTabB(w, 30);
+    await w.run(after);
+    expect(w.heard).not.toContain(NOTE);
+    await saysThenRuns(w);
+    await w.run(6000);
+    // Said by the press: the waiting copy isn't said a second time.
+    expect(w.heard.filter((text) => text === NOTE)).toEqual([NOTE]);
   });
 
-  it("stops holding a press at the bound where the note is kept from being said", async () => {
+  it("says the note at a press while the plan of coming back is still out", async () => {
+    const w = await leftUnheard();
+    w.core.planLag = 2000;
+    w.select("a");
+    await w.run(1700);
+    await saysThenRuns(w);
+  });
+
+  it("still says the note where the plan was loaded again while the tab was away", async () => {
+    const w = await leftUnheard();
+    void w.actions.loadResumePlan("a");
+    await w.run(3000);
+    w.select("a");
+    await w.run(5000);
+    expect(w.heard).toContain(NOTE);
+  });
+
+  it("says the note at a press while something else keeps it waiting", async () => {
     const w = await window();
     let n = 0;
     const talk = () => w.actions.notify(`Merged ${n++}.`);
@@ -160,17 +197,35 @@ describe("the bar's note beside what answers the person (#548)", () => {
     const busy = setInterval(talk, 1000);
     w.core.plan = ok(restarts);
     w.prompt();
-    // The plan lands, and the bar changes, 8 ms after the prompt.
-    await w.run(8 + RESUME_HOLD_MAX_MS - 1);
+    await w.run(6000);
+    expect(w.heard).not.toContain(NOTE);
+    await saysThenRuns(w);
+    clearInterval(busy);
+  });
+
+  it("ignores a press while the hold is on, though the note is still unheard", async () => {
+    const w = await window();
+    w.actions.notify("Merged.");
+    await w.run(10);
+    w.core.plan = ok(restarts);
+    w.prompt();
+    await w.run(100);
+    w.heard.length = 0;
     w.press();
-    expect(w.actions.getState().resuming).toEqual([]);
-    await w.run(1);
+    await w.run(50);
+    expect(w.heard).toEqual([]);
+    expect(w.restart).not.toHaveBeenCalled();
+  });
+
+  it("runs at once a press made after the note has started", async () => {
+    const w = await window();
+    w.core.plan = ok(restarts);
+    w.prompt();
+    await w.run(RESUME_HOLD_MS + 50);
+    expect(w.heard).toContain(NOTE);
     w.press();
     await w.run(100);
-    clearInterval(busy);
     expect(w.restart).toHaveBeenCalledTimes(1);
-    expect(w.heard).not.toContain(NOTE);
-    expect(RESUME_HOLD_MAX_MS).toBe(4600);
   });
 
   /** The note waits: a toast has just been said. */
