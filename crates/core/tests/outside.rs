@@ -1638,12 +1638,11 @@ async fn a_wsl_profile_with_no_distro_copies_no_line_for_a_share() {
     }
 }
 
-/// The same as a real hook records it (#534, review round 1): the harness reports its Linux directory and the core knows
-/// the tab's distro, so the directory is recorded on that distro's share, and the bare profile's line is refused. A
-/// profile that names the distro gets its line.
+/// What the line of a bare profile's tab and of one that names the distro answers, in that order, where a real hook in
+/// `NoSuchDistro6k` reported the Linux directory `/home/u`: the core knows the tab's distro, so the directory is recorded
+/// on that distro's share. `default_now` says which distro a bare `wsl.exe` starts.
 #[cfg(windows)]
-#[tokio::test]
-async fn a_wsl_profile_with_no_distro_copies_no_line_for_a_directory_its_distros_hook_reported() {
+async fn copied_after_a_distros_hook(default_now: fn() -> Option<String>) -> Vec<(StatusCode, Value)> {
     const DISTRO: &str = "NoSuchDistro6k";
     let home = tempfile::tempdir().unwrap();
     let work = tempfile::tempdir().unwrap();
@@ -1670,7 +1669,9 @@ async fn a_wsl_profile_with_no_distro_copies_no_line_for_a_directory_its_distros
     };
     marshell_core::layout::save(home.path(), &layout).unwrap();
     // No distro runs, so nothing asks WSL about one.
-    let st = state_with(home.path(), profiles.to_vec()).with_running_distros(Vec::new);
+    let st = state_with(home.path(), profiles.to_vec())
+        .with_running_distros(Vec::new)
+        .with_default_distro_now(default_now);
     let app = router(st.clone());
     let body = json!({
         "hook_event_name": "SessionStart",
@@ -1686,6 +1687,25 @@ async fn a_wsl_profile_with_no_distro_copies_no_line_for_a_directory_its_distros
         assert_eq!(recorded.cwd, r"\\wsl.localhost\NoSuchDistro6k\home\u");
         answers.push(get(&app, &format!("/v1/sessions/{}/resume-command", profile.id)).await);
     }
+    answers
+}
+
+/// #544: the default distro's own hook reported the directory, so the bare profile's line goes there too.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_wsl_profile_with_no_distro_copies_its_line_for_a_directory_the_default_distros_hook_reported() {
+    for (status, body) in copied_after_a_distros_hook(|| Some("NoSuchDistro6k".into())).await {
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["command"], "cd '/home/u' && claude --resume sess-1");
+    }
+}
+
+/// The same as a real hook records it (#534, review round 1): the bare profile's line is refused, and a profile that
+/// names the distro gets its line.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_wsl_profile_with_no_distro_copies_no_line_for_a_directory_its_distros_hook_reported() {
+    let answers = copied_after_a_distros_hook(|| None).await;
     let (status, body) = &answers[0];
     assert_eq!(*status, StatusCode::CONFLICT, "{body}");
     assert_eq!(
