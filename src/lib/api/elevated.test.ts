@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { PermissionDecision } from "../../generated/PermissionDecision";
 import type { ResumePlan } from "../../generated/ResumePlan";
 import { ApiError } from "./client";
-import { createSession, decide, recheckElevated, reopenSession, restartSession, resize, resumeSession, sendInput, trustedSink, typeResume, typeText } from "./elevated";
+import { createSession, decide, recheckElevated, reopenSession, restartSession, resize, resumeSession, sendInput, setAllowInput, trustedSink, typeResume, typeText } from "./elevated";
 
 const allow: PermissionDecision = { behavior: "allow", scope: "once", message: null };
 
@@ -122,6 +122,13 @@ describe("the window's trusted path", () => {
     expect(await typeResume("t1", types, vi.fn().mockRejectedValue(refusal))).toEqual({ ok: false, kind: "failed", reason: refusal.message });
     // A command that never reached the core is no refusal of its own: its text is shown, and it is no kind to branch on.
     expect(await typeResume("t1", types, vi.fn().mockRejectedValue("not allowed"))).toEqual({ ok: false, reason: "not allowed" });
+  });
+
+  it("sets Allow Marshell to Input through the window's command, answering the saved value or the core's sentence", async () => {
+    const ask = vi.fn().mockResolvedValue(true);
+    expect(await setAllowInput(true, ask)).toBe(true);
+    expect(ask).toHaveBeenCalledWith("set_allow_input", { on: true });
+    await expect(setAllowInput(false, vi.fn().mockRejectedValue("Marshell's core isn't running."))).rejects.toThrow("Marshell's core isn't running.");
   });
 
   it("checks an administrator tab again through the window, the fresh plan or the core's sentence coming back", async () => {

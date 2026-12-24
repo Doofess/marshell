@@ -426,6 +426,58 @@ describe("SettingsSync: changes", () => {
   });
 });
 
+describe("SettingsSync: Allow Marshell to Input", () => {
+  const read = (extra: Partial<Settings> = {}) => async (): Promise<Settings> => ({ appearance: large, pause_warned: false, onboarded: false, close_to_tray: null, status_off: [], notifications: N, history_import: true, history_limit_gb: null, history_limit_days: null, history_backup_dir: null, default_folder: null, default_folder_asked: false, browser: BR, files: FI, changes: CH, ...extra });
+  const withWindow = (get: () => Promise<Settings>, command = vi.fn(async (on: boolean) => on)) => {
+    const api = { get: vi.fn(get), put: vi.fn(async (_ep: Endpoint, s: Settings) => s) };
+    return { api, command, sync: new SettingsSync(api, async () => ep, command) };
+  };
+
+  it("is unknown before a read, and off when the settings don't say", async () => {
+    const { sync } = withWindow(read());
+    expect(sync.allowInput).toBeNull();
+    await sync.load();
+    expect(sync.allowInput).toBe(false);
+    const on = withWindow(read({ allow_input: true }));
+    await on.sync.load();
+    expect(on.sync.allowInput).toBe(true);
+  });
+
+  it("is set only through the window's command, never by a settings PUT, and listeners hear it", async () => {
+    const { api, command, sync } = withWindow(read());
+    await sync.load();
+    const heard: (boolean | null)[] = [];
+    sync.subscribe(() => heard.push(sync.allowInput));
+    await sync.setAllowInput(true);
+    expect(command).toHaveBeenCalledWith(true);
+    expect(sync.allowInput).toBe(true);
+    expect(heard).toEqual([true]);
+    expect(api.put).not.toHaveBeenCalled();
+    await sync.setCloseToTray(true);
+    expect("allow_input" in api.put.mock.lastCall![1]).toBe(false);
+  });
+
+  it("keeps the old value when the window's command fails", async () => {
+    const { sync } = withWindow(read(), vi.fn(async (_on: boolean): Promise<boolean> => Promise.reject(new Error("Marshell's core isn't running."))));
+    await sync.load();
+    await expect(sync.setAllowInput(true)).rejects.toThrow("core isn't running");
+    expect(sync.allowInput).toBe(false);
+  });
+
+  it("isn't undone by a read that was out while the command ran", async () => {
+    let answer!: (s: Settings) => void;
+    const slow = new Promise<Settings>((res) => (answer = res));
+    let calls = 0;
+    const { sync } = withWindow(async () => (++calls === 1 ? read()() : slow));
+    await sync.load();
+    const loading = sync.load();
+    await sync.setAllowInput(true);
+    answer(await read()());
+    await loading;
+    expect(sync.allowInput).toBe(true);
+  });
+});
+
 describe("loadWithRetry", () => {
   const sleeps = () => {
     const waited: number[] = [];

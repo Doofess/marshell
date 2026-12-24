@@ -2,9 +2,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Endpoint } from "../../generated/Endpoint";
 import type { SessionInfo } from "../../generated/SessionInfo";
 import type { SessionsSnapshot } from "../../generated/SessionsSnapshot";
+import type { TypedNotice } from "../../generated/TypedNotice";
 
 const endpoints: Endpoint[] = [];
-const sockets: { endpoint: Endpoint; onSnapshot: (s: SessionsSnapshot) => void; close: ReturnType<typeof vi.fn> }[] = [];
+const sockets: { endpoint: Endpoint; onSnapshot: (s: SessionsSnapshot) => void; onTyped: (n: TypedNotice) => void; close: ReturnType<typeof vi.fn> }[] = [];
 let coreCb: ((e: { kind: "restarted"; generation: number } | { kind: "failed" }) => void) | null = null;
 const stopListening = vi.fn();
 const resetEndpoint = vi.fn();
@@ -28,8 +29,8 @@ vi.mock("../../lib/api/profiles", () => ({
 vi.mock("../../lib/api/events", () => ({
   EventSocket: class {
     close = vi.fn();
-    constructor(endpoint: Endpoint, onSnapshot: (s: SessionsSnapshot) => void) {
-      sockets.push({ endpoint, onSnapshot, close: this.close });
+    constructor(endpoint: Endpoint, onSnapshot: (s: SessionsSnapshot) => void, _onPermissions: unknown, _onDoctor: unknown, _onOpens: unknown, onTyped: (n: TypedNotice) => void) {
+      sockets.push({ endpoint, onSnapshot, onTyped, close: this.close });
     }
   },
 }));
@@ -187,6 +188,36 @@ describe("SessionsStore", () => {
     vi.mocked(profilesApi.get).mockRejectedValueOnce(new Error("down"));
     await store.reloadProfiles();
     expect(store.getState().profiles[0]!.terminal_theme).toBe("dark");
+  });
+
+  it("keeps the notice that Marshell typed into a tab until it is dismissed or the tab goes, each typing a new one", async () => {
+    const { store, socket } = await started();
+    socket().onSnapshot(snap([1, 2]));
+    const notice: TypedNotice = { tab_id: "t1", feature: "resume_harness", line: "claude --resume a1" };
+    const clock = vi.spyOn(Date, "now").mockReturnValue(1000);
+    socket().onTyped(notice);
+    const first = store.getState().typed.t1!;
+    expect(first).toMatchObject({ ...notice, at: 1000 });
+    clock.mockReturnValue(3000);
+    socket().onTyped(notice);
+    expect(store.getState().typed.t1!.seq).toBeGreaterThan(first.seq);
+    expect(store.getState().typed.t1!.at).toBe(3000);
+    clock.mockRestore();
+    socket().onTyped({ ...notice, tab_id: "t2" });
+    store.dismissTyped("t1");
+    expect(Object.keys(store.getState().typed)).toEqual(["t2"]);
+    socket().onSnapshot(snap([1]));
+    expect(store.getState().typed).toEqual({});
+  });
+
+  it("forgets the notices with a core restart, and ignores one from the old connection", async () => {
+    const { store, socket } = await started();
+    socket().onSnapshot(snap([1]));
+    const old = socket();
+    old.onTyped({ tab_id: "t1", feature: "resume_harness", line: "x" });
+    coreCb!({ kind: "restarted", generation: 2 });
+    old.onTyped({ tab_id: "t1", feature: "resume_harness", line: "x" });
+    expect(store.getState().typed).toEqual({});
   });
 
   it("a failed core stops the socket and says so", async () => {

@@ -138,6 +138,12 @@ export async function typeResume(tabId: string, shown: ResumePlan, ask: Invoke =
   }
 }
 
+/**
+ * Turns "Allow Marshell to Input" on or off (ADR 0007), answering the value the core saved. The window's door alone:
+ * `PUT /v1/settings` keeps the saved value whatever its body says.
+ */
+export const setAllowInput = (on: boolean, ask: Invoke = invoke): Promise<boolean> => callFor<boolean>("set_allow_input", { on }, ask);
+
 /** "Check again" for an administrator tab: the token route refuses it, so the window asks the core itself. */
 export async function recheckElevated(tabId: string, ask: Invoke = invoke): Promise<{ ok: true; plan: ResumePlan } | { ok: false; reason: string }> {
   try {

@@ -21,6 +21,7 @@ import { AdvancedSection } from "../diagnostics/AdvancedSection";
 import { HistorySection } from "../history/HistorySection";
 import { NotificationsSection } from "../notifications/NotificationsSection";
 import { firstRefusing, focusSettingsHeading, mountedWith, settingsFocusFallback, settingsTabTarget, visibleControls } from "./settingsRouting";
+import { AllowInputRow } from "./AllowInputRow";
 import { DefaultFolderRow } from "./DefaultFolderRow";
 import { ProfilesSection } from "./ProfilesSection";
 import { ProjectsSection } from "./ProjectsSection";
@@ -148,7 +149,12 @@ export function LiveSettings({ endpoint, sync, section, onSection, agentsStart, 
       case "appearance":
         return <AppearanceSection announce={announce} />;
       case "terminal":
-        return <TerminalSection announce={announce} />;
+        return (
+          <>
+            <TerminalSection announce={announce} />
+            <AllowInputRow sync={sync} announce={announce} />
+          </>
+        );
       case "browser": {
         const platform = endpoint?.platform ?? "windows";
         return <BrowserSection announce={announce} pages={browserTabs(osOfPlatform(platform))} platform={platform} found={[...found]} hooks={hooks} />;

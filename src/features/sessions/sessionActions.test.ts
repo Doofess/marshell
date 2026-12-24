@@ -694,6 +694,125 @@ describe("Resume sends what the bar showed", () => {
   });
 });
 
+describe("the Resume bars follow Allow Marshell to Input (#416)", () => {
+  const restartPlan: ResumePlan = { start: { kind: "harness", harness: "claude", command: "claude --resume a1", form: "by_id" } };
+  const typesPlan: ResumePlan = { start: { kind: "types", harness: "claude", line: "claude --resume a1" } };
+  const live = { ...info("a"), agent: "claude", mode: "plan", state: { kind: "running" } } as SessionInfo;
+
+  function toggleSetup() {
+    let allow: boolean | null = false;
+    const listeners = new Set<() => void>();
+    const settings = {
+      pauseWarned: true,
+      markPauseWarned: async () => {},
+      get allowInput() {
+        return allow;
+      },
+      subscribe(listener: () => void) {
+        listeners.add(listener);
+        return () => void listeners.delete(listener);
+      },
+    };
+    const set = (next: boolean | null) => {
+      allow = next;
+      listeners.forEach((l) => l());
+    };
+    const restart = vi.fn().mockResolvedValue({ ok: false, reason: "The Resume command changed." });
+    const resumePlan = vi.fn().mockResolvedValue({ ok: true, plan: restartPlan });
+    const actions = new SessionActions({
+      api: { close: vi.fn(), reopen: vi.fn(), rename: vi.fn(), reorder: vi.fn(), resume: vi.fn(), restart, pause: vi.fn(), cont: vi.fn(), resumePlan },
+      context: () => ({ endpoint, infos: [live, { ...live, tab_id: "b" }], selectedId: "a" }),
+      select: vi.fn(),
+      settings,
+    });
+    return { actions, set, resumePlan };
+  }
+
+  it("asks for every bar's plan again when the setting changes, and only then", async () => {
+    const { actions, set, resumePlan } = toggleSetup();
+    actions.followAllowInput();
+    await actions.loadResumePlan("a");
+    await actions.loadResumePlan("b");
+    resumePlan.mockClear();
+    set(false);
+    expect(resumePlan).not.toHaveBeenCalled();
+    resumePlan.mockResolvedValue({ ok: true, plan: typesPlan });
+    set(true);
+    expect(resumePlan.mock.calls).toEqual([[endpoint, "a"], [endpoint, "b"]]);
+    await vi.waitFor(() => expect(actions.getState().resumePlans).toEqual({ a: { ok: true, plan: typesPlan }, b: { ok: true, plan: typesPlan } }));
+  });
+
+  it("asks again for a bar whose first plan is still out, and keeps the later answer", async () => {
+    const { actions, set, resumePlan } = toggleSetup();
+    actions.followAllowInput();
+    let finish!: (answer: unknown) => void;
+    resumePlan.mockReturnValueOnce(new Promise((resolve) => (finish = resolve))).mockResolvedValue({ ok: true, plan: typesPlan });
+    const first = actions.loadResumePlan("a");
+    set(true);
+    finish({ ok: true, plan: restartPlan });
+    await first;
+    await vi.waitFor(() => expect(actions.getState().resumePlans.a).toEqual({ ok: true, plan: typesPlan }));
+  });
+
+  it("drops a refusal said under the old setting, and leaves a bar that has gone alone", async () => {
+    const { actions, set, resumePlan } = toggleSetup();
+    actions.followAllowInput();
+    await actions.loadResumePlan("a");
+    await actions.loadResumePlan("b");
+    actions.forgetResumePlan("b");
+    await actions.resume("a", false, true);
+    expect(actions.getState().resumeRefusals).toEqual({ a: "The Resume command changed." });
+    resumePlan.mockClear();
+    set(true);
+    expect(actions.getState().resumeRefusals).toEqual({});
+    expect(resumePlan.mock.calls).toEqual([[endpoint, "a"]]);
+  });
+
+  it("stops following when told to", async () => {
+    const { actions, set, resumePlan } = toggleSetup();
+    const stop = actions.followAllowInput();
+    await actions.loadResumePlan("a");
+    resumePlan.mockClear();
+    stop();
+    set(true);
+    expect(resumePlan).not.toHaveBeenCalled();
+  });
+});
+
+describe("saying that Marshell typed into a tab (#416)", () => {
+  const mark = (tab_id: string, seq: number) => ({ tab_id, seq, at: 0, feature: "resume_harness" as const, line: "claude --resume a1" });
+  function typedSetup() {
+    const actions = new SessionActions({
+      api: { close: vi.fn(), reopen: vi.fn(), rename: vi.fn(), reorder: vi.fn(), resume: vi.fn(), restart: vi.fn(), pause: vi.fn(), cont: vi.fn() },
+      context: () => ({ endpoint, infos: [info("a"), info("b")], selectedId: "a" }),
+      select: vi.fn(),
+    });
+    const said: string[] = [];
+    actions.subscribe(() => {
+      const text = actions.getState().toast?.text;
+      if (text !== undefined) said.push(text);
+    });
+    return { actions, said };
+  }
+
+  it("says each typing once, oldest first, naming its tab as its row is named", () => {
+    const { actions, said } = typedSetup();
+    actions.sayTypings({ a: mark("a", 2), b: mark("b", 1) });
+    actions.sayTypings({ a: mark("a", 2), b: mark("b", 1) });
+    expect(said).toEqual(["Marshell typed a command into x · b.", "Marshell typed a command into x · a."]);
+    actions.sayTypings({ a: mark("a", 3) });
+    expect(said).toHaveLength(3);
+    actions.dispose();
+  });
+
+  it("says nothing with no typing, or for a tab that is no longer there", () => {
+    const { actions, said } = typedSetup();
+    actions.sayTypings({});
+    actions.sayTypings({ gone: mark("gone", 1) });
+    expect(said).toEqual([]);
+  });
+});
+
 describe("resuming an administrator Antigravity session", () => {
   const agy: ResumePlan = { start: { kind: "harness", harness: "antigravity", command: "agy --conversation a1", form: "by_id" } };
   function resumeSetup({ failed = false, pending = false, elevated = true, wsl = false, exited = false } = {}) {

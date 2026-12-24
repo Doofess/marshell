@@ -192,6 +192,7 @@ import { focusShellTerminal, shellAutoFolded, shellTerminalFocused } from "./she
 import { shellPanelAsk } from "./shellPanelAsk";
 import { shellRespawn } from "./shellRespawn";
 import { ENDED_PHRASE, lastSegment, nameAgents, planRing } from "./toRow";
+import { TypedBar, typedHidden } from "./TypedBar";
 import { useSessions } from "./useSessions";
 
 /** The size a new session starts at until a terminal has been measured. */
@@ -251,7 +252,7 @@ export function LiveApp() {
   // Each hook agent's (Claude Code, Codex, Antigravity) hook state, read when the window opens and again after each change in the Agents dialog or the onboarding. Never polled.
   const [{ detections, detectionFailed }, setSetupDetections] = useState<SetupDetections>(() => ({ detections: [], detectionFailed: new Set() }));
   const [hooks, setHooks] = useState<Partial<Record<HookAgent, HookInstall>>>({});
-  const { endpoint, profiles, rows: unmarkedRows, infos, closed, shellPanel, permissions, opens, now, selectedId, loaded, select, reloadProfiles, error, doctor } = useSessions(hooks, detections);
+  const { endpoint, profiles, rows: unmarkedRows, infos, closed, shellPanel, permissions, opens, typed, dismissTyped, now, selectedId, loaded, select, reloadProfiles, error, doctor } = useSessions(hooks, detections);
   // A row whose unread check came from Mark unread says so (`marked`), so no glyph draws that check in as if a cycle had finished.
   const rows = useMarkedRows(unmarkedRows);
   // The company CLIs found on this machine: Settings lists Accounts and a section for each. Read with the hooks.
@@ -573,6 +574,8 @@ export function LiveApp() {
     if (settled && loaded && fillsEmptyPane(view.panes, selectedId)) dispatch({ type: "select", tabId: selectedId! });
   }, [settled, loaded, selectedId, view.panes, dispatch]);
   useEffect(() => () => actions.dispose(), [actions]);
+  useEffect(() => actions.followAllowInput(), [actions]);
+  useEffect(() => actions.sayTypings(typed), [actions, typed]);
   const { toast, closing, restarting, restartLoading, reopening, pauseBar, renaming, focusToken, resuming, resumed } = useSyncExternalStore(actions.subscribe, actions.getState);
   // Empty windows open the launcher after onboarding, except while Reopen needs the checkbox and the keyboard.
   useEffect(() => {
@@ -889,7 +892,7 @@ export function LiveApp() {
     shellPanel: sidebarExpanded,
     sidebarToggle: sidebarToggleFor(sidebarPref, sidebarMode(width, sidebarPref)) !== null,
   });
-  const hiddenCommands = useMemo(() => [...baseHidden, ...idle, ...(adminCommandHidden(os) ? ["new-session-admin"] : []), ...(browserTabs(os) ? [] : ["new-browser-tab", "open-url", "clear-browser-data", "save-screenshot", "save-full-screenshot"]), ...(scriptControl?.kind === "run" ? [] : ["run-script"]), ...(scriptControl?.kind === "stop" ? [] : ["stop-script"])], [baseHidden, idle, scriptControl?.kind, os]);
+  const hiddenCommands = useMemo(() => [...baseHidden, ...idle, ...(adminCommandHidden(os) ? ["new-session-admin"] : []), ...(browserTabs(os) ? [] : ["new-browser-tab", "open-url", "clear-browser-data", "save-screenshot", "save-full-screenshot"]), ...(scriptControl?.kind === "run" ? [] : ["run-script"]), ...(scriptControl?.kind === "stop" ? [] : ["stop-script"]), ...typedHidden(typed, focusedId)], [baseHidden, idle, scriptControl?.kind, os, typed, focusedId]);
   // An Ended administrator row's Resume reads "Reopen as administrator" in the palette too.
   const liveLabels = useMemo(() => (focusedRow?.elevated ? { ...paletteLabels, resume: REOPEN_AS_ADMIN } : paletteLabels), [paletteLabels, focusedRow?.elevated]);
 
@@ -2316,6 +2319,7 @@ export function LiveApp() {
     if (id === "run-script") return void setTimeout(runRepoScript, 0);
     if (id === "stop-script") return void stopRepoScript();
     if (id === "copy-recording-path") return void (endpoint && focusedId && copyRecordingPath(endpoint, focusedId, announce));
+    if (id === "dismiss-typed-notice") return void (focusedId !== undefined && dismissTyped(focusedId));
     // After the palette has given focus back, so the sheet takes it from the right place and returns it there.
     if (id === "review-task") return void setTimeout(() => reviewSession(focusedId), 0);
     // A task whose folder is gone has no session: its sheet (only the remove step) opens for no tab.
@@ -2586,10 +2590,20 @@ export function LiveApp() {
               onResume={(acknowledged) => startResume(bar, acknowledged, true)}
             />
           )}
+          {row.id in typed && (
+            <TypedBar
+              line={typed[row.id]!.line}
+              at={typed[row.id]!.at}
+              onDismiss={() => {
+                dismissTyped(row.id);
+                actions.focusTerminal();
+              }}
+            />
+          )}
         </div>
       );
     },
-    [endpoint, panelTab?.tabId, heldRow, resumed, infos, profiles, detections, detectionFailed, startResume, startingTexts, onSize, launcherOpen, reopening, overlay, review, focusedId, focusToken, linkHeld, promptJump, onPromptJump, themeFor, overrideOf, terminalFont],
+    [endpoint, panelTab?.tabId, heldRow, resumed, infos, profiles, detections, detectionFailed, startResume, startingTexts, onSize, launcherOpen, reopening, overlay, review, focusedId, focusToken, linkHeld, promptJump, onPromptJump, themeFor, overrideOf, terminalFont, typed],
   );
 
   if (error) {
