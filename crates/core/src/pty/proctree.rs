@@ -402,18 +402,17 @@ fn console(pid: u32) -> Option<Console> {
 }
 
 /// Whether process `pid` is on the console process `root` is on (`super::same_console`). `None` where that can't be
-/// told: either is gone or can't be opened, `pid` left its console, or `root` is on none. Blocking.
+/// told: either is gone or can't be read. Blocking.
 ///
-/// `Some(false)` for a `pid` that has joined no console: an `ssh` just started in another window reads so until it joins
-/// that window's, and `None` would make it the tab's for that reading (`foreground::on_tabs_console`). One still
-/// joining the tab's own reads so too, and is found by the next reading.
+/// A process on no console shares none, whichever of the two it is: `Some(false)`, never `None`, which makes an `ssh`
+/// the tab's while a command runs (`foreground::on_tabs_console`). So an `ssh` in a window of its own isn't the tab's
+/// while it still starts, nor in a tab whose own program is a GUI one. One still joining the tab's own console reads
+/// `Some(false)` too, and is found by the next reading.
 pub(super) fn same_console(root: u32, pid: u32) -> Option<bool> {
-    let host = console_host(root)?;
-    match console(pid)? {
-        Console::Host(other) => Some(other == host),
-        Console::NotJoined => Some(false),
-        Console::Left => None,
-    }
+    Some(match (console(root)?, console(pid)?) {
+        (Console::Host(tabs), Console::Host(its)) => tabs == its,
+        (Console::Left | Console::NotJoined, _) | (_, Console::Left | Console::NotJoined) => false,
+    })
 }
 
 /// The program file process `pid` runs, or `None` if it is gone or cannot be opened. Blocking.
@@ -619,11 +618,13 @@ mod tests {
         let own = console_host(child.id());
         let ping_host = console_host(ping);
         let mine = console_host(std::process::id());
+        let shared = same_console(child.id(), ping);
         drop(ends);
         let _ = child.kill();
         let _ = child.wait();
         assert!(own.is_some());
         assert_eq!(ping_host, own, "a child shares its parent's console");
+        assert_eq!(shared, Some(true));
         // This test's own console, if it has one, is another.
         assert_ne!(mine, own);
         assert_eq!(console_host(u32::MAX - 1), None);
@@ -689,28 +690,67 @@ mod tests {
         }
     }
 
+    const CREATE_SUSPENDED: u32 = 0x4;
+    const DETACHED_PROCESS: u32 = 0x8;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
     /// #536: a console program that has not joined its console yet (held suspended here) has no console host, never its
-    /// creator, and a detached one has none. The first is on another console than a tab's for the `ssh` check, as before:
-    /// an `ssh` just started in another window is not the tab's while it starts.
+    /// creator, and a detached one has none.
     #[test]
     fn a_program_on_no_console_has_no_console_host() {
-        const CREATE_SUSPENDED: u32 = 0x4;
-        const DETACHED_PROCESS: u32 = 0x8;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let tab = Ping::start(CREATE_NO_WINDOW);
-        tab.reaches(|c| matches!(c, Console::Host(host) if host != std::process::id()));
         let starting = Ping::start(CREATE_SUSPENDED | CREATE_NO_WINDOW);
         assert_eq!(console_host(starting.0.id()), None);
-        assert_eq!(same_console(tab.0.id(), starting.0.id()), Some(false));
-        // Of a shell that has not joined its own, nothing can be told: the guarded write refuses.
-        assert_eq!(same_console(starting.0.id(), tab.0.id()), None);
+        // Who else is on the console of a shell that has not joined its own can't be told: the guarded write refuses.
         let tree = shell_tree(starting.0.id()).expect("its tree");
         assert_eq!(tree.others_on_console, None);
 
         let detached = Ping::start(DETACHED_PROCESS);
         detached.reaches(|c| c == Console::Left);
         assert_eq!(console_host(detached.0.id()), None);
-        assert_eq!(same_console(tab.0.id(), detached.0.id()), None);
+    }
+
+    /// #536's review: a process known to be on no console shares none, whichever of the two it is, so an `ssh` in a
+    /// window of its own is never taken for that of a tab whose own program is a GUI one. Only a process that can't be
+    /// read leaves it open. (Two processes on one console: `console_host_tells_a_process_on_another_console`.)
+    #[test]
+    fn same_console_is_told_for_every_pair() {
+        let on_a_console = |ping: &Ping| ping.reaches(|c| matches!(c, Console::Host(_)));
+        let on_none = |ping: &Ping| ping.reaches(|c| c == Console::Left);
+        let (joined, elsewhere) = (Ping::start(CREATE_NO_WINDOW), Ping::start(CREATE_NO_WINDOW));
+        on_a_console(&joined);
+        on_a_console(&elsewhere);
+        let (left, also_left) = (Ping::start(DETACHED_PROCESS), Ping::start(DETACHED_PROCESS));
+        on_none(&left);
+        on_none(&also_left);
+        // Never resumed, so neither joins one.
+        let suspended = || Ping::start(CREATE_SUSPENDED | CREATE_NO_WINDOW);
+        let (unjoined, also_unjoined) = (suspended(), suspended());
+        let pid = |ping: &Ping| ping.0.id();
+        let gone = u32::MAX - 1;
+        // (what, the tab's own program, the process asked about, the answer)
+        let rows = [
+            ("joined, elsewhere", pid(&joined), pid(&elsewhere), Some(false)),
+            ("joined, unjoined", pid(&joined), pid(&unjoined), Some(false)),
+            ("joined, left", pid(&joined), pid(&left), Some(false)),
+            ("joined, gone", pid(&joined), gone, None),
+            ("unjoined, joined", pid(&unjoined), pid(&joined), Some(false)),
+            ("unjoined, unjoined", pid(&unjoined), pid(&also_unjoined), Some(false)),
+            ("unjoined, left", pid(&unjoined), pid(&left), Some(false)),
+            ("unjoined, gone", pid(&unjoined), gone, None),
+            ("left, joined", pid(&left), pid(&joined), Some(false)),
+            ("left, unjoined", pid(&left), pid(&unjoined), Some(false)),
+            ("left, left", pid(&left), pid(&also_left), Some(false)),
+            ("left, gone", pid(&left), gone, None),
+            ("gone, joined", gone, pid(&joined), None),
+            ("gone, unjoined", gone, pid(&unjoined), None),
+            ("gone, left", gone, pid(&left), None),
+        ];
+        let wrong: Vec<_> = rows
+            .iter()
+            .map(|&(what, root, pid, want)| (what, same_console(root, pid), want))
+            .filter(|(_, got, want)| got != want)
+            .collect();
+        assert!(wrong.is_empty(), "(pair, got, want): {wrong:#?}");
     }
 
     #[test]

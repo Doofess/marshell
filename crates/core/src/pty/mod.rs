@@ -179,10 +179,10 @@ pub(crate) fn started_at(pid: u32) -> Option<std::time::SystemTime> {
 }
 
 /// Whether process `pid` runs on the same console as process `root` (a tab's shell), or `None` where that can't be told
-/// (either is gone or can't be opened, `root` is on no console, or `pid` left its own). On Windows a program started in
-/// another window (`Start-Process`, a PowerShell background job) is its shell's child on a console of its own, and is on
-/// no console yet while it starts: `Some(false)` both times. Elsewhere the chain read
-/// is the terminal's foreground process group, on the terminal by definition: always the same. Blocking.
+/// (either is gone or can't be read). A process on no console shares none, so `Some(false)`. On Windows a program started
+/// in another window (`Start-Process`, a PowerShell background job) is its shell's child on a console of its own, and on
+/// no console yet while it starts. Elsewhere the chain read is the terminal's foreground process group, on the terminal
+/// by definition: always the same. Blocking.
 pub(crate) fn same_console(root: u32, pid: u32) -> Option<bool> {
     #[cfg(windows)]
     {
