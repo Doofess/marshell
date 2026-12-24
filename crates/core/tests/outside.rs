@@ -1503,8 +1503,15 @@ async fn a_wsl_profile_with_no_distro_copies_its_line_for_a_directory_in_the_def
 #[tokio::test]
 async fn a_wsl_profile_that_may_start_another_distro_copies_no_line_for_the_default_one() {
     let id = "{01234567-89ab-cdef-0123-456789abcdef}";
+    let mut wrong = Vec::new();
     for command in [
-        &["wsl.exe", "--distribution-id", id][..],
+        // WSL reads an id as its first argument as the distro to start, with or without the braces, and one with short
+        // parts and other letters after them too.
+        &["wsl.exe", id][..],
+        &["wsl.exe", id, "~"],
+        &["wsl.exe", "01234567-89ab-cdef-0123-456789abcdef"],
+        &["wsl.exe", "1-2-3-0405-060708090a0bzzzzzzzzzzzzz"],
+        &["wsl.exe", "--distribution-id", id],
         &["wsl.exe", "--cd", "~", "--distribution-id", id],
         &["wsl.exe", "~", "--distribution-id", id],
         &["wsl.exe", "--system"],
@@ -1514,21 +1521,28 @@ async fn a_wsl_profile_that_may_start_another_distro_copies_no_line_for_the_defa
         &["wsl.exe", "--some-new-option"],
         &["wsl.exe", "--cd"],
         &["marshell-test-distro.exe"],
+        // A person's own wrapper, which may start any distro.
+        &["wsl.cmd"],
+        &["wsl.bat"],
+        &[r"C:\tools\WSL.CMD"],
+        &["wsl.ps1"],
+        &["wsl.com"],
         &[],
     ] {
         let dir = r"\\wsl.localhost\NoSuchDistro6k\home\u";
         for (launch, reported) in [(dir, None), (r"C:\", Some(dir))] {
             let (status, body) =
                 copied_with_default(&wsl_with(command), launch, reported, || Some("NoSuchDistro6k".into())).await;
-            assert_eq!(status, StatusCode::CONFLICT, "{command:?} {reported:?}: {body}");
-            assert_eq!(
-                reason(&body),
-                "Its directory is in the WSL distro NoSuchDistro6k and its profile names no distro, so there is no \
-                 command to copy.",
-                "{command:?} {reported:?}"
-            );
+            let refused = status == StatusCode::CONFLICT
+                && body["reason"]
+                    == "Its directory is in the WSL distro NoSuchDistro6k and its profile names no distro, so there is no \
+                        command to copy.";
+            if !refused {
+                wrong.push(format!("{command:?} {reported:?}: {status} {body}"));
+            }
         }
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// The options that leave the distro alone, and a command run in it: each starts the default distro.
@@ -1539,6 +1553,8 @@ async fn a_wsl_profile_with_options_that_name_no_distro_copies_its_line_for_the_
         &[r"C:\Windows\System32\WSL.EXE"][..],
         &["wsl"],
         &["wsl.exe", "~"],
+        // An id anywhere but first is the Linux command.
+        &["wsl.exe", "~", "01234567-89ab-cdef-0123-456789abcdef"],
         &["wsl.exe", "--cd", "~", "-u", "root", "--shell-type", "login"],
         &["wsl.exe", "--user", "me", "--", "bash", "-l"],
         &["wsl.exe", "-e", "zsh", "--system"],

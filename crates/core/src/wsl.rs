@@ -6,7 +6,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use crate::profiles::detect::{parse_wsl_list, program_name, run_wsl};
+use crate::profiles::detect::{parse_wsl_list, run_wsl};
 
 /// How long `wsl.exe --list` may take.
 const LIST_TIMEOUT: Duration = Duration::from_secs(8);
@@ -29,11 +29,18 @@ pub fn distro_of_argv(argv: &[String]) -> Option<String> {
 }
 
 /// Whether this argv is one of `wsl.exe` that starts the default distro. `distro_of_argv` also finds no name in one that
-/// starts another (`--distribution-id <guid>`, `--system`) or that isn't `wsl.exe` (a distro's own launcher), so only the
-/// options known to leave the distro alone pass, each with its value: a newer one could pick a distro too.
+/// starts another (a distro's id first, `--distribution-id <guid>`, `--system`) or that isn't `wsl.exe` (a distro's own
+/// launcher), so only the options known to leave the distro alone pass, each with its value: a newer one could pick a
+/// distro too.
 pub fn starts_default_distro(argv: &[String]) -> bool {
     let mut words = argv.iter().map(String::as_str);
-    if words.next().map(program_name).as_deref() != Some("wsl") {
+    let file = words.next().and_then(|exe| exe.rsplit(['/', '\\']).next());
+    // Not `program_name`, which drops any ending: a person's own `wsl.cmd` or `wsl.bat` may start any distro.
+    if !file.is_some_and(|file| file.eq_ignore_ascii_case("wsl") || file.eq_ignore_ascii_case("wsl.exe")) {
+        return false;
+    }
+    // WSL starts the distro whose id is its first argument; anywhere later an id is the Linux command.
+    if argv.get(1).is_some_and(|first| may_be_distro_id(first)) {
         return false;
     }
     while let Some(word) = words.next() {
@@ -53,6 +60,17 @@ pub fn starts_default_distro(argv: &[String]) -> bool {
         }
     }
     true
+}
+
+/// Whether WSL may read this word as a distro's id: 38 characters in braces, or 36 without. Looser than an id's own form
+/// on purpose: WSL scans the word for the id's parts (`ToGuid` in its `stringshared.h`), so it takes short parts and
+/// ignores what follows them, but it always needs four `-`.
+fn may_be_distro_id(word: &str) -> bool {
+    match word.encode_utf16().count() {
+        38 => word.starts_with('{') && word.ends_with('}'),
+        36 => word.matches('-').count() >= 4,
+        _ => false,
+    }
 }
 
 /// The default distro, asked of the default distro itself (`$WSL_DISTRO_NAME`), so it works on any Windows language.
