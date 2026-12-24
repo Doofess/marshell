@@ -634,6 +634,18 @@ fn write(st: &AppState, session: &Session, line: &str) -> Result<(), Refusal> {
     )
 }
 
+/// What a Resume click keeps of `refusal` for the tab's next bar (#540), with `program` the shell's own program file.
+fn kept(refusal: &Refusal, program: impl FnOnce() -> Option<String>) -> Option<String> {
+    // A shell of the integration's that gives no reason may have started a command meanwhile: the session reads its C
+    // before the tab's state follows it. Kept, that would hide a line that types at the next prompt.
+    if matches!(refusal, Refusal::NoInput(None))
+        && !program().is_some_and(|name| !name.is_empty() && !INTEGRATED_SHELLS.contains(&name.as_str()))
+    {
+        return None;
+    }
+    refusal.lasts()
+}
+
 /// Marshell's own window's door to typing (ADR 0007). The supervisor hands it to the app shell, which reaches it in
 /// process; no route of the token-guarded API does.
 pub struct Typist(AppState);
@@ -686,17 +698,22 @@ impl Typist {
         }
         // Unchanged until the claim above goes: no other process starts in the tab meanwhile.
         let generation = st.registry().generation(tab);
-        let answer = {
-            let (st, tab) = (st.clone(), tab.to_string());
-            joined(tokio::task::spawn_blocking(move || type_line(&st, &tab, InputFeature::ResumeHarness, &line)).await)
-        };
-        // What only the shell could say, kept for the tab's next bar, which then offers the Restart (#540).
-        if let Err(refusal) = &answer
-            && let (Some(why), Some(generation)) = (refusal.lasts(), generation)
-        {
-            st.registry().keep_line_refused(tab, generation, why);
-        }
-        answer
+        let tab = tab.to_string();
+        let typing = tokio::task::spawn_blocking(move || {
+            let answer = type_line(&st, &tab, InputFeature::ResumeHarness, &line);
+            // What only the shell could say, kept for the tab's next bar, which then offers the Restart (#540).
+            let program = || {
+                let tree = st.session(&tab)?.shell_tree()?;
+                Some(crate::profiles::detect::program_name(&tree.root_exe))
+            };
+            if let Err(refusal) = &answer
+                && let (Some(why), Some(generation)) = (kept(refusal, program), generation)
+            {
+                st.registry().keep_line_refused(&tab, generation, why);
+            }
+            answer
+        });
+        joined(typing.await)
     }
 
     /// `resume_live` for the window (#443): `shown` is required, so a caller can't leave out the plan check.
@@ -2275,6 +2292,21 @@ mod tests {
         let plan = typed_plan(&st, &info).await.unwrap();
         assert!(matches!(plan.start, ResumeStart::Types { .. }), "{plan:?}");
         assert_eq!(plan.note, None);
+    }
+
+    /// #540: a shell of the integration's that gives no reason may have started a command as the click asked (its C is
+    /// read before the tab's state follows it), so the click keeps nothing and the bar keeps its line. A program Marshell
+    /// has no script for, and a reason the shell gave, last.
+    #[test]
+    fn a_click_keeps_no_refusal_a_command_started_meanwhile_can_cause() {
+        let none = Refusal::from_input(InputRefusal::NotOffered(None));
+        for program in [Some("pwsh"), Some("bash"), Some(""), None] {
+            assert_eq!(kept(&none, || program.map(Into::into)), None, "{program:?}");
+        }
+        assert_eq!(kept(&none, || Some("pwsh-preview".into())), none.lasts());
+        let old = Refusal::from_input(InputRefusal::NotOffered(Some("no-oldbash".into())));
+        assert_eq!(kept(&old, || Some("bash".into())), old.lasts());
+        assert_eq!(kept(&Refusal::NotAtPrompt, || Some("pwsh-preview".into())), None);
     }
 
     /// #540: only the shell itself can say it is a Git Bash too old for the line. Once it told a click, the bar offers
