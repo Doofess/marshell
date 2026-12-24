@@ -518,12 +518,12 @@ fn read(agents: &Agents, session: &Session, is_ssh: &dyn Fn(&str) -> bool, at_pr
         &mut argv_at,
         file_at,
     );
-    // A harness in front is the tab's, whatever it runs: its `ssh` is not the tab's.
     // The tab's own program is on its console by definition; any other is asked.
     let on_tabs = |pid: u32| match root {
         Some(root) if root != pid => on_tabs_console(crate::pty::same_console(root, pid), at_prompt),
         _ => true,
     };
+    // A harness in front is the tab's, whatever it runs: its `ssh` is not the tab's.
     let ssh = match (&pids, &reading) {
         (None, _) => SshReading::Unreadable,
         (Some(_), Some(Some(Foreground { agent: Some(_), .. }))) => SshReading::Absent,
