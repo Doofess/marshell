@@ -558,9 +558,10 @@ fn check_restart(
         return Err(Refusal::Unreadable);
     };
     // Windows sees none of the distro's programs, and WSL's own processes there aren't the person's: `wsl.exe` may start
-    // another `wsl.exe` and a `wslhost.exe`. Counted, they would leave a WSL tab with neither a line nor a Restart.
+    // another `wsl.exe` and a `wslhost.exe`, each with a console host. Counted, they would leave a WSL tab with neither a
+    // line nor a Restart.
     if reading.wsl {
-        let theirs = |p: &Process| !matches!(p.program.as_str(), "wsl" | "wslhost" | "wslrelay");
+        let theirs = |p: &Process| !matches!(p.program.as_str(), "wsl" | "wslhost" | "wslrelay" | "conhost");
         return if tree.processes.iter().any(theirs) {
             Err(Refusal::Started)
         } else {
@@ -2526,7 +2527,14 @@ mod tests {
                 wsl(true),
                 ATTESTS,
                 false,
-                of("wsl", &[below(20, ROOT, "wsl"), below(21, 20, "wslhost")]),
+                of(
+                    "wsl",
+                    &[
+                        below(20, ROOT, "wsl"),
+                        below(21, 20, "wslhost"),
+                        below(22, 21, "conhost"),
+                    ],
+                ),
                 Ok(()),
             ),
             (wsl(false), ATTESTS, false, of("wsl", &[]), Err(Refusal::NotAtPrompt)),
