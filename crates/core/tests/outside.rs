@@ -1621,6 +1621,21 @@ async fn a_command_prompt_line_goes_to_an_ordinary_directory() {
     }
 }
 
+/// The launch directory is the person's own setting, the profile's Folder, recorded as they wrote it. With no recorded
+/// conversation the line goes there as they wrote it, a full path or not.
+#[cfg(windows)]
+async fn goes_to_the_launch_directory(profile: &Profile, launch: &str, expected: &str) {
+    let (status, body) = copied(profile, launch, None).await;
+    assert_eq!(status, StatusCode::OK, "{launch}: {body}");
+    assert_eq!(body["command"], expected, "{launch}");
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_command_prompt_line_goes_to_the_launch_directory_as_the_profile_has_it() {
+    goes_to_the_launch_directory(&command_prompt(), "D:", "cd /d \"D:\" && claude --continue").await;
+}
+
 #[cfg(windows)]
 fn powershell() -> Profile {
     Profile {
@@ -1663,6 +1678,23 @@ async fn a_powershell_line_goes_to_an_ordinary_directory() {
 }
 
 #[cfg(windows)]
+#[tokio::test]
+async fn a_powershell_line_goes_to_the_launch_directory_as_the_profile_has_it() {
+    for (launch, expected) in [
+        (
+            "D:",
+            "Set-Location -LiteralPath 'D:' -ErrorAction Stop; & claude --continue",
+        ),
+        (
+            "~",
+            "Set-Location -LiteralPath '~' -ErrorAction Stop; & claude --continue",
+        ),
+    ] {
+        goes_to_the_launch_directory(&powershell(), launch, expected).await;
+    }
+}
+
+#[cfg(windows)]
 fn git_bash() -> Profile {
     Profile {
         id: "git-bash".into(),
@@ -1699,6 +1731,36 @@ async fn a_git_bash_line_goes_to_an_ordinary_directory() {
         let (status, body) = copied_from(&git_bash(), dir).await;
         assert_eq!(status, StatusCode::OK, "{dir}: {body}");
         assert_eq!(body["command"], format!("cd '{dir}' && claude --resume sess-1"));
+    }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_git_bash_line_goes_to_the_launch_directory_as_the_profile_has_it() {
+    goes_to_the_launch_directory(&git_bash(), "D:", "cd 'D:' && claude --continue").await;
+}
+
+/// A conversation in History has only the directory it recorded, so its line is refused for one that isn't a full path, in
+/// each shell.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_history_line_is_refused_for_a_reported_directory_that_isnt_absolute() {
+    for profile in [command_prompt(), powershell(), git_bash()] {
+        for cwd in ["..", "-", "~", "C:"] {
+            let home = tempfile::tempdir().unwrap();
+            let work = tempfile::tempdir().unwrap();
+            let st = state_with(home.path(), vec![profile.clone()]);
+            let transcript = work.path().join("sess-1.jsonl");
+            note(&st, "claude", "ghost", "sess-1", &transcript, Path::new(cwd), true);
+            let (status, body) = get(&router(st), "/v1/history/claude/sess-1/resume-command").await;
+            assert_eq!(status, StatusCode::CONFLICT, "{} {cwd}: {body}", profile.id);
+            assert_eq!(
+                reason(&body),
+                "Its directory isn't a full path, so there is no command to copy.",
+                "{} {cwd}",
+                profile.id
+            );
+        }
     }
 }
 
