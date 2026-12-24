@@ -1682,19 +1682,26 @@ impl Trusted {
         sessions::create_as(&self.0, req, true).await.map_err(|(_, text)| text)
     }
 
-    /// Starts an administrator agent row again in `req.mode`. This is the Bypass bar; the API refuses it.
+    /// Starts an administrator agent row again: the mode bar's Restart in `req.mode` (its Bypass bar), and Resume's
+    /// Restart as the plan in `req.shown` says. The API refuses both. A request with neither starts nothing (the
+    /// owner's rulings 37 and 45 on #410).
     pub async fn restart(
         &self,
         tab: &str,
         req: marshell_protocol::api::RestartRequest,
     ) -> Result<marshell_protocol::api::CreateSessionResponse, String> {
+        // The mode bar and the Doctor always name a mode and send no plan, so only Resume's Restart can lack both. One
+        // that lacks the plan but names a mode is the mode bar's request, field for field, and goes through as that.
+        if req.shown.is_none() && req.mode.is_none() {
+            return Err(sessions::NO_PLAN.to_string());
+        }
         sessions::restart_as(&self.0, tab.to_string(), req, true)
             .await
             .map_err(sessions::Refusal::into_text)
     }
 
     /// Resumes an ended administrator row, in Manual for an agent. `shown` is what its Resume bar showed: the click
-    /// refuses when the plan changed since (the owner's ruling 17 on #410), and starts the plan as it is without it.
+    /// refuses when the plan changed since (the owner's ruling 17 on #410), and starts nothing without it (ruling 37).
     pub async fn resume(
         &self,
         tab: &str,
@@ -1702,6 +1709,9 @@ impl Trusted {
         rows: u16,
         shown: Option<marshell_protocol::api::ResumePlan>,
     ) -> Result<marshell_protocol::api::CreateSessionResponse, String> {
+        if shown.is_none() {
+            return Err(sessions::NO_PLAN.to_string());
+        }
         let req = sessions::ResumeRequest { cols, rows, shown };
         sessions::resume_as(&self.0, tab.to_string(), req, true)
             .await

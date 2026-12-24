@@ -74,10 +74,18 @@ async fn elevated_restart(
     tab_id: String,
     req: marshell_protocol::api::RestartRequest,
 ) -> Result<marshell_protocol::api::CreateSessionResponse, String> {
-    core.0
-        .trusted()
+    elevated_restart_with(&core.0, &tab_id, req).await
+}
+
+/// The core refuses a Restart from Resume without the plan its bar showed; the mode bar's sends none (`Trusted::restart`).
+async fn elevated_restart_with(
+    core: &Supervisor,
+    tab_id: &str,
+    req: marshell_protocol::api::RestartRequest,
+) -> Result<marshell_protocol::api::CreateSessionResponse, String> {
+    core.trusted()
         .ok_or_else(|| CORE_DOWN.to_string())?
-        .restart(&tab_id, req)
+        .restart(tab_id, req)
         .await
 }
 
@@ -87,14 +95,23 @@ async fn elevated_resume(
     tab_id: String,
     cols: u16,
     rows: u16,
-    // What the Resume bar showed; the click refuses when the plan changed since (#410's ruling 17). Optional, so a
-    // call without it starts the plan as it is.
+    // What the Resume bar showed; the click refuses when the plan changed since (#410's ruling 17), and without it
+    // (ruling 37). An `Option`, so that a call without it gets the core's sentence, not Tauri's missing-argument error.
     shown: Option<marshell_protocol::api::ResumePlan>,
 ) -> Result<marshell_protocol::api::CreateSessionResponse, String> {
-    core.0
-        .trusted()
+    elevated_resume_with(&core.0, &tab_id, cols, rows, shown).await
+}
+
+async fn elevated_resume_with(
+    core: &Supervisor,
+    tab_id: &str,
+    cols: u16,
+    rows: u16,
+    shown: Option<marshell_protocol::api::ResumePlan>,
+) -> Result<marshell_protocol::api::CreateSessionResponse, String> {
+    core.trusted()
         .ok_or_else(|| CORE_DOWN.to_string())?
-        .resume(&tab_id, cols, rows, shown)
+        .resume(tab_id, cols, rows, shown)
         .await
 }
 
@@ -924,6 +941,65 @@ mod tests {
         core.shutdown();
         let down = tauri::async_runtime::block_on(super::recheck_with(&core, "t1"));
         assert_eq!(down, Err("Marshell's core isn't running.".to_string()));
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    /// The Resume bar's plan of an administrator tab, as `GET .../resume-plan` answers one.
+    fn harness_plan() -> marshell_protocol::api::ResumePlan {
+        serde_json::from_value(serde_json::json!({
+            "start": {
+                "kind": "harness", "harness": "claude", "command": "claude --continue", "form": "continue_last",
+                "mode": "manual",
+            },
+        }))
+        .unwrap()
+    }
+
+    /// The core's refusal of a click from Resume that doesn't send what its bar showed.
+    const NO_PLAN: &str =
+        "Marshell's window didn't say what the Resume bar showed, so nothing was started. Check the bar and try again.";
+
+    /// #533, the owner's rulings 37 and 45 on #410: the window's Resume command refuses a click without the plan its bar
+    /// showed, in the core's sentence. With the plan it goes on to the core, which here has no such tab.
+    #[test]
+    fn the_resume_command_refuses_a_click_without_the_plan_its_bar_showed() {
+        let (home, core) = scratch_core("resume-door");
+        let resume =
+            |shown| tauri::async_runtime::block_on(super::elevated_resume_with(&core, "t1", 80, 24, shown)).map(|_| ());
+        assert_eq!(resume(None), Err(NO_PLAN.to_string()));
+        assert_eq!(resume(Some(harness_plan())), Err("No such terminal.".to_string()));
+        core.shutdown();
+        assert_eq!(
+            resume(Some(harness_plan())),
+            Err("Marshell's core isn't running.".to_string())
+        );
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    /// #533: the window's Restart command, sent each body `restartSession` (`src/lib/api/elevated.ts`) can build. With
+    /// neither a plan nor a mode it is refused, since only Resume's Restart can lack both; the mode bar's, a mode and no
+    /// plan, and Resume's, its plan with or without a mode, go on to the core, which here has no such tab.
+    #[test]
+    fn the_restart_command_refuses_a_resume_without_its_plan_and_takes_the_mode_bars() {
+        let (home, core) = scratch_core("restart-door");
+        let restart = |body: serde_json::Value| {
+            let req = serde_json::from_value(body).unwrap();
+            tauri::async_runtime::block_on(super::elevated_restart_with(&core, "t1", req)).map(|_| ())
+        };
+        let no_tab = || Err("No such terminal.".to_string());
+        let plan = serde_json::to_value(harness_plan()).unwrap();
+        assert_eq!(
+            restart(serde_json::json!({ "cols": 80, "rows": 24 })),
+            Err(NO_PLAN.to_string())
+        );
+        for body in [
+            serde_json::json!({ "mode": "bypass", "cols": 80, "rows": 24 }),
+            serde_json::json!({ "mode": "manual", "cols": 80, "rows": 24, "shown": plan }),
+            serde_json::json!({ "cols": 80, "rows": 24, "shown": plan }),
+        ] {
+            assert_eq!(restart(body.clone()), no_tab(), "{body}");
+        }
+        core.shutdown();
         let _ = std::fs::remove_dir_all(home);
     }
 
