@@ -753,6 +753,87 @@ fn a_renamed_agent_binary_is_found() {
     std::fs::remove_dir_all(dir.path()).ok();
 }
 
+/// A GUI program the test starts outside any session (`gui-marshell-test`), ended when dropped.
+#[cfg(windows)]
+struct Gui {
+    child: std::process::Child,
+    answers: std::io::BufReader<std::process::ChildStdout>,
+}
+
+#[cfg(windows)]
+impl Gui {
+    fn start() -> Gui {
+        common::tie_children_to_test();
+        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_gui-marshell-test"))
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let answers = std::io::BufReader::new(child.stdout.take().unwrap());
+        Gui { child, answers }
+    }
+
+    /// Sends one command and returns the pids then on the program's console, as the console lists them.
+    fn ask(&mut self, command: &str) -> Vec<u32> {
+        use std::io::{BufRead, Write};
+        writeln!(self.child.stdin.as_mut().unwrap(), "{command}").unwrap();
+        let mut answer = String::new();
+        self.answers.read_line(&mut answer).unwrap();
+        answer
+            .split_whitespace()
+            .map(|pid| pid.parse().unwrap_or_else(|_| panic!("{command}: {answer}")))
+            .collect()
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Gui {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// #536: a GUI program is on the tab's console only while it is attached to it (`AttachConsole`), like a console program.
+#[cfg(windows)]
+#[test]
+fn a_gui_program_counts_on_the_console_only_while_attached() {
+    let s = Session::spawn("t-gui-attach".into(), fake(&["sleep"])).unwrap();
+    let others = || s.shell_tree().and_then(|tree| tree.others_on_console);
+    assert!(
+        wait_until(Duration::from_secs(10), || others() == Some(0)),
+        "{:?}",
+        others()
+    );
+    let root = s.pid().unwrap();
+    let mut gui = Gui::start();
+    assert_eq!(others(), Some(0), "a GUI program on no console");
+    let on_console = gui.ask(&format!("attach {root}"));
+    assert!(
+        on_console.contains(&root) && on_console.contains(&gui.child.id()),
+        "{on_console:?}"
+    );
+    assert_eq!(others(), Some(1), "attached");
+    assert_eq!(gui.ask("free"), Vec::<u32>::new());
+    assert_eq!(others(), Some(0), "after it left");
+    s.kill();
+}
+
+/// #536: what Windows records for a GUI program that joined no console is the process that created it, never a console
+/// they share. Here a tab's own program and another GUI program have one creator, this test: the tab is on no console, so
+/// who else is on it can't be told, and a guarded write refuses.
+#[cfg(windows)]
+#[test]
+fn gui_programs_of_one_creator_share_no_console() {
+    let _gui = Gui::start();
+    let mut spec = fake(&[]);
+    spec.argv = vec![env!("CARGO_BIN_EXE_gui-marshell-test").into(), "sleep".into()];
+    let s = Session::spawn("t-gui-root".into(), spec).unwrap();
+    let tree = s.shell_tree().expect("the tab's tree");
+    s.kill();
+    assert_eq!(tree.others_on_console, None);
+}
+
 /// What `set` (or `env`) prints for a session spawned from `spec`.
 fn environment_of(id: &str, mut spec: SpawnSpec) -> String {
     spec.argv = if cfg!(windows) {
