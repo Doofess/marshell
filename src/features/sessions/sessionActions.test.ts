@@ -5,7 +5,7 @@ import type { SessionInfo } from "../../generated/SessionInfo";
 import { ApiError } from "../../lib/api/client";
 import type { ResumePlanAnswer } from "../../lib/api/sessions";
 import { fetchSessionCommand } from "./resumeCommand";
-import { BYPASS_ACK_TEXT, PAUSE_UNAVAILABLE, RESUME_RETRY_MS, SessionActions,closeBarText, needsBypassAck, closeBarStale, needsCloseConfirm, pauseBarStale, pauseBarText, reopenBarText, restartBarStale, restartBarText } from "./sessionActions";
+import { BYPASS_ACK_TEXT, PAUSE_UNAVAILABLE, RESUME_HOLD_MS, RESUME_RETRY_MS, SessionActions,closeBarText, needsBypassAck, closeBarStale, needsCloseConfirm, pauseBarStale, pauseBarText, reopenBarText, restartBarStale, restartBarText } from "./sessionActions";
 
 const endpoint = { port: 1, token: "t", platform: "windows" } as Endpoint;
 const info = (tab_id: string): SessionInfo => ({ tab_id, name: tab_id, agent: null, profile_id: "pwsh", cwd: "C:/x", project: "C:/x", state: { kind: "running" } }) as SessionInfo;
@@ -1003,6 +1003,7 @@ describe("a Resume bar asks for its plan again (#548)", () => {
       await flush();
     };
     const see = async (command: SessionInfo["command"]) => {
+      context.infos = [{ ...context.infos[0]!, command }];
       actions.seeResumeBar("a", command);
       await flush();
     };
@@ -1038,9 +1039,84 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     expect(resume).not.toHaveBeenCalled();
     expect(restart).not.toHaveBeenCalled();
     expect(ask).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(RESUME_HOLD_MS);
     await actions.resume("a", false, true);
     expect(ask).not.toHaveBeenCalled();
     expect(restart).toHaveBeenCalledWith(endpoint, "a", "plan", { cols: 120, rows: 30 }, restarts);
+  });
+
+  const otherLine: ResumePlan = { start: { kind: "types", harness: "claude", line: "claude --resume b2" } };
+  const elsewhere: ResumePlan = { ...restarts, directory: "C:\\y" };
+
+  it.each([
+    ["a refusal to a plan", refused(busy), types],
+    ["a typed line to a Restart", plan(types), restarts],
+    ["a Restart to a typed line", plan(restarts), types],
+    ["one command to another", plan(types), otherLine],
+    ["one folder to another", plan(restarts), elsewhere],
+  ])("does nothing for a press within a second of a change nobody asked for: %s", async (_name, first, next) => {
+    const { actions, up, see, restart, ask } = barSetup([first, plan(next)]);
+    await up();
+    await see(atPrompt);
+    const before = actions.getState();
+    await actions.resume("a", false, true);
+    await vi.advanceTimersByTimeAsync(999);
+    await actions.resume("a", false, true);
+    // From a menu or the palette too: the press is Resume's, wherever it was made.
+    await actions.resume("a");
+    expect(ask).not.toHaveBeenCalled();
+    expect(restart).not.toHaveBeenCalled();
+    expect(actions.getState()).toBe(before);
+    await vi.advanceTimersByTimeAsync(1);
+    await actions.resume("a", false, true);
+    if (next.start.kind === "types") expect(ask).toHaveBeenCalledWith("type_resume", { tabId: "a", shown: next });
+    else expect(restart).toHaveBeenCalledWith(endpoint, "a", "plan", { cols: 120, rows: 30 }, next);
+  });
+
+  it.each([
+    ["the first plan", [plan(restarts)]],
+    ["the same plan again", [plan(restarts), plan(restarts)]],
+    ["only its note changed", [plan(restarts), plan({ ...restarts, note: "Another note." })]],
+  ])("takes a press at once where what Resume does didn't change: %s", async (_name, answers) => {
+    const { actions, up, see, restart } = barSetup(answers);
+    await up();
+    if (answers.length > 1) await see(atPrompt);
+    await actions.resume("a", false, true);
+    expect(restart).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["Check again", (actions: SessionActions) => actions.recheckResumePlan("a")],
+    ["a menu's Resume of a refused bar", (actions: SessionActions) => actions.resume("a")],
+  ])("takes a press at once after a change the person asked for: %s", async (_name, asked) => {
+    const { actions, up, restart, recheckPlan } = barSetup([refused(busy)]);
+    await up();
+    recheckPlan.mockResolvedValue(plan(restarts));
+    await asked(actions);
+    await actions.resume("a", false, true);
+    expect(restart).toHaveBeenCalledTimes(1);
+  });
+
+  it("ends the wait at Check again, whose answer the person asked for", async () => {
+    const { actions, up, see, restart, recheckPlan } = barSetup([plan(types), plan(otherLine), refused(busy)]);
+    await up();
+    await see(atPrompt);
+    await see({ kind: "running" });
+    await see(atPrompt);
+    recheckPlan.mockResolvedValue(plan(restarts));
+    await actions.recheckResumePlan("a");
+    await actions.resume("a", false, true);
+    expect(restart).toHaveBeenCalledTimes(1);
+  });
+
+  it("holds a press after a click the core refused turned the line into a Restart", async () => {
+    const { actions, up, ask, restart, flush } = barSetup([plan(types), plan(restarts)]);
+    await up();
+    ask.mockRejectedValue({ kind: "not_ready", message: "PSReadLine isn't loaded in this PowerShell." });
+    await actions.resume("a", false, true);
+    await flush();
+    await actions.resume("a", false, true);
+    expect(restart).not.toHaveBeenCalled();
   });
 
   it("an own-bash tab's first bar settles on its Restart without Check again", async () => {
@@ -1089,6 +1165,41 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     await see(atPrompt);
     await vi.advanceTimersByTimeAsync(60_000);
     expect(shown()).toEqual(plan(types));
+    expect(resumePlan).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows the failure, with its Check again, where a prompt's ask overtakes the first one and fails", async () => {
+    const { actions, see, shown, resumePlan, flush } = barSetup([plan(types)]);
+    let first: (a: ResumePlanAnswer) => void = () => {};
+    resumePlan.mockReturnValueOnce(new Promise<ResumePlanAnswer>((done) => (first = done))).mockRejectedValueOnce(new Error("offline"));
+    void actions.loadResumePlan("a");
+    actions.seeResumeBar("a", unknown);
+    await see(atPrompt);
+    first(plan(types));
+    await flush();
+    expect(shown()).toEqual(refused("Couldn't resume the session: Error: offline"));
+  });
+
+  it.each([
+    ["another tab is selected", { selectedId: "b" }],
+    ["the terminals are hidden", { terminalsHidden: true }],
+  ])("asks nothing at a prompt while %s, and once when the tab comes back", async (_name, away) => {
+    const { context, up, see, shown, resumePlan } = barSetup([plan(types), plan(restarts)]);
+    await up();
+    Object.assign(context, away);
+    await see(atPrompt);
+    await see({ kind: "running" });
+    await see(atPrompt);
+    expect(resumePlan).toHaveBeenCalledTimes(1);
+    Object.assign(context, { selectedId: "a", terminalsHidden: false });
+    await see(atPrompt);
+    expect(resumePlan).toHaveBeenCalledTimes(2);
+    expect(shown()).toEqual(plan(restarts));
+    // Seen again with nothing new to ask about.
+    Object.assign(context, away);
+    await see(atPrompt);
+    Object.assign(context, { selectedId: "a", terminalsHidden: false });
+    await see(atPrompt);
     expect(resumePlan).toHaveBeenCalledTimes(2);
   });
 
@@ -1157,12 +1268,21 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     expect(resumePlan).toHaveBeenCalledTimes(1);
   });
 
-  it("asks nothing at a prompt or on a retry while a Resume is out", async () => {
+  it("asks nothing at a prompt while a Resume is out", async () => {
     const { actions, up, see, resumePlan, ask } = barSetup([plan(types)]);
     await up();
     ask.mockReturnValue(new Promise(() => {}));
     void actions.resume("a", false, true);
     await see(atPrompt);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(resumePlan).toHaveBeenCalledTimes(1);
+  });
+
+  it("drops a retry that was waiting when a menu's Resume goes out", async () => {
+    const { actions, up, resumePlan, recheckPlan } = barSetup([refused(busy)]);
+    await up();
+    recheckPlan.mockReturnValue(new Promise(() => {}));
+    void actions.resume("a");
     await vi.advanceTimersByTimeAsync(60_000);
     expect(resumePlan).toHaveBeenCalledTimes(1);
   });
@@ -1231,6 +1351,31 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     expect(resumePlan).toHaveBeenCalledTimes(2);
   });
 
+  it("cancels the retries when a command starts, and raises no toast however long it runs", async () => {
+    const { actions, up, see, resumePlan } = barSetup([plan(types), refused(busy)]);
+    const toasts = said(actions);
+    await up();
+    await see(atPrompt);
+    await see({ kind: "running" });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(resumePlan).toHaveBeenCalledTimes(2);
+    expect(toasts).toEqual([]);
+  });
+
+  it("starts no retry and says nothing for an ask that answers once a command has started", async () => {
+    const { actions, up, see, resumePlan } = barSetup([plan(types)]);
+    const toasts = said(actions);
+    await up();
+    let answer: (a: ResumePlanAnswer) => void = () => {};
+    resumePlan.mockReturnValue(new Promise<ResumePlanAnswer>((done) => (answer = done)));
+    await see(atPrompt);
+    await see({ kind: "running" });
+    answer(refused("The shell isn't at its prompt."));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(resumePlan).toHaveBeenCalledTimes(2);
+    expect(toasts).toEqual([]);
+  });
+
   it("retries a refusal that Check again brought back", async () => {
     const { actions, up, resumePlan, recheckPlan } = barSetup([refused(busy)]);
     await up();
@@ -1254,49 +1399,47 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     return texts;
   };
 
-  it("says a changed sentence once, when the bar settles on it", async () => {
-    const { actions, up, see } = barSetup([plan(types), refused(busy), plan(restarts)]);
+  it("says a sentence the next prompt's ask changed, once", async () => {
+    const { actions, up, see } = barSetup([plan(types), plan(restarts)]);
     const toasts = said(actions);
     await up();
     await see(atPrompt);
-    expect(toasts).toEqual([]);
-    await vi.advanceTimersByTimeAsync(RESUME_RETRY_MS[0]!);
-    expect(toasts).toEqual([note]);
     await see({ kind: "running" });
     await see(atPrompt);
     expect(toasts).toEqual([note]);
   });
 
-  it("says a refusal it gives up on, once, and only where the bar didn't say it from the start", async () => {
-    const changed = barSetup([plan(types), refused(busy)]);
-    const toasts = said(changed.actions);
-    await changed.up();
-    await changed.see(atPrompt);
-    await vi.advanceTimersByTimeAsync(10_000);
+  it("says nothing for what a retry brings, and the next prompt doesn't repeat it", async () => {
+    const { actions, up, see, shown } = barSetup([plan(types), refused(busy), plan(restarts)]);
+    const toasts = said(actions);
+    await up();
+    await see(atPrompt);
+    await vi.advanceTimersByTimeAsync(RESUME_RETRY_MS[0]!);
+    expect(shown()).toEqual(plan(restarts));
+    await see({ kind: "running" });
+    await see(atPrompt);
     expect(toasts).toEqual([]);
-    await vi.advanceTimersByTimeAsync(10_000);
-    expect(toasts).toEqual([busy]);
+  });
 
-    const same = barSetup([refused(busy)]);
-    const quiet = said(same.actions);
-    await same.up();
+  it("says nothing when the retries give up", async () => {
+    const { actions, up, see, resumePlan } = barSetup([plan(types), refused(busy)]);
+    const toasts = said(actions);
+    await up();
+    await see(atPrompt);
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(quiet).toEqual([]);
+    expect(resumePlan).toHaveBeenCalledTimes(7);
+    expect(toasts).toEqual([]);
   });
 
   // At a harness's exit the first load is often still out when the prompt comes: what it would have shown, nobody saw.
-  it.each([
-    ["the Restart at once", [plan(types), plan(restarts)], []],
-    ["a refusal in passing, then the Restart", [plan(types), refused(busy), plan(restarts)], [note]],
-  ])("takes the first answer the bar gets as said already: %s", async (_name, answers, toldOnce) => {
-    const { actions, see, shown } = barSetup(answers);
+  it("takes the first answer the bar gets as said already", async () => {
+    const { actions, see, shown } = barSetup([plan(types), plan(restarts)]);
     const toasts = said(actions);
     void actions.loadResumePlan("a");
     actions.seeResumeBar("a", unknown);
     await see(atPrompt);
-    await vi.advanceTimersByTimeAsync(RESUME_RETRY_MS[0]!);
     expect(shown()).toEqual(plan(restarts));
-    expect(toasts).toEqual(toldOnce);
+    expect(toasts).toEqual([]);
   });
 
   it("an ask still out when Resume is pressed changes nothing on the bar, and the click sends what it showed", async () => {
@@ -1334,13 +1477,31 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     expect(shown()).toEqual(plan(restarts));
   });
 
-  it("says nothing for a bar off screen", async () => {
-    const { actions, context, up, see, shown } = barSetup([plan(types), plan(restarts)]);
+  it("says nothing for a bar off screen, and what changed once it is back", async () => {
+    const { actions, context, up, see } = barSetup([plan(types), plan(restarts)]);
     const toasts = said(actions);
-    context.selectedId = "b";
     await up();
+    context.selectedId = "b";
     await see(atPrompt);
-    expect(shown()).toEqual(plan(restarts));
+    expect(toasts).toEqual([]);
+    context.selectedId = "a";
+    await see(atPrompt);
+    expect(toasts).toEqual([note]);
+  });
+
+  it("never lets an older answer that lands last replace the newer one", async () => {
+    const { actions, up, see, shown, resumePlan, flush } = barSetup([plan(types)]);
+    await up();
+    const answers: ((a: ResumePlanAnswer) => void)[] = [];
+    resumePlan.mockImplementation(() => new Promise<ResumePlanAnswer>((done) => answers.push(done)));
+    const toasts = said(actions);
+    await see(atPrompt);
+    await see({ kind: "running" });
+    await see(atPrompt);
+    answers[1]!(plan(types));
+    answers[0]!(plan(restarts));
+    await flush();
+    expect(shown()).toEqual(plan(types));
     expect(toasts).toEqual([]);
   });
 });

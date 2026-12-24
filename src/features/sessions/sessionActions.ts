@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { CommandState } from "../../generated/CommandState";
 import type { Endpoint } from "../../generated/Endpoint";
 import type { Profile } from "../../generated/Profile";
+import type { ResumePlan } from "../../generated/ResumePlan";
 import type { SessionInfo } from "../../generated/SessionInfo";
 import { ApiError } from "../../lib/api/client";
 import { type Invoke, recheckElevated, reopenSession, restartSession, resumeSession, typeResume } from "../../lib/api/elevated";
@@ -180,12 +181,22 @@ type Deps = {
  */
 export const RESUME_RETRY_MS: readonly number[] = [500, 1000, 2000, 4000, 8000];
 
+/**
+ * How long a press on Resume is ignored after an ask nobody made has changed what it does: a press already on its way, at
+ * the old button or at "Check again", must not type or restart something nobody has read.
+ */
+export const RESUME_HOLD_MS = 1000;
+
 /** What a tab's Resume bar has been told, to see when it must ask again. */
 type Bar = {
+  /** Set while a press is ignored (`RESUME_HOLD_MS`). */
+  hold?: ReturnType<typeof setTimeout>;
   /** The shell's command state as the bar last saw it (`promptOf`), none before the first look. */
   seen?: string;
   /** Whether the tab was on screen then. */
   onScreen?: boolean;
+  /** An ask came due off screen: it is made when the tab comes back. */
+  missed?: boolean;
   /** The retries made since the last ask that wasn't one, and the timer of the next. */
   tried: number;
   retry?: ReturnType<typeof setTimeout>;
@@ -201,6 +212,9 @@ const barSentence = (answer: ResumePlanAnswer | undefined): string | undefined =
 
 /** Two answers the bar would draw alike. The core writes a plan's fields in one order. */
 const sameAnswer = (a: ResumePlanAnswer | undefined, b: ResumePlanAnswer): boolean => JSON.stringify(a) === JSON.stringify(b);
+
+/** Whether Resume starts or types the same thing, and in the same place, by both plans. */
+const sameResume = (a: ResumePlan, b: ResumePlan): boolean => JSON.stringify([a.start, a.directory]) === JSON.stringify([b.start, b.directory]);
 
 /**
  * Why a bar asks: it came up or what it depends on changed, its shell reached a prompt, a refused one came back on
@@ -291,7 +305,10 @@ export class SessionActions {
     this.restartRequest++;
     if (this.state.restartLoading !== null) this.set({ restartLoading: null });
     clearTimeout(this.timer);
-    for (const bar of this.bars.values()) clearTimeout(bar.retry);
+    for (const bar of this.bars.values()) {
+      clearTimeout(bar.retry);
+      clearTimeout(bar.hold);
+    }
   }
 
   private showToast(text: string, reopenId?: string): void {
@@ -478,14 +495,20 @@ export class SessionActions {
   private async askBar(tabId: string, why: BarAsk): Promise<void> {
     const bar = this.bars.get(tabId);
     if (!bar) return;
+    // A tab off screen asks nothing on the bar's own account.
+    if (why !== "load" && !this.onScreen(tabId)) {
+      bar.missed = true;
+      return;
+    }
     // "Check again" reads more than this does, so its answer lands first.
     if (bar.checking && why !== "load") {
       bar.owed = true;
       return;
     }
     clearTimeout(bar.retry);
+    bar.missed = false;
     if (why !== "retry") bar.tried = 0;
-    // A request that failed says nothing of the tab: unasked, it leaves the bar as it is.
+    // A request that failed says nothing of the tab: unasked, it leaves what the bar shows, if it shows anything yet.
     let answered = false;
     await this.keepPlan(
       tabId,
@@ -495,11 +518,12 @@ export class SessionActions {
         return answer;
       },
       (answer) => {
-        if (why !== "load" && !answered) return;
+        if (why !== "load" && !answered && this.state.resumePlans[tabId] !== undefined) return;
         this.showPlan(tabId, answer, why);
         const again = answered && !answer.ok && this.retryLater(tabId, bar);
         // The first answer to land is what the bar showed from the start, whichever ask it was: nothing has changed yet.
-        if (why === "load" || bar.told === undefined) bar.told = answer;
+        // A retry only replaces what the bar shows.
+        if (why === "load" || why === "retry" || bar.told === undefined) bar.told = answer;
         else if (!again) this.settle(tabId, bar, answer);
       },
     );
@@ -508,15 +532,21 @@ export class SessionActions {
   /** Puts an answer on the tab's bar. An unasked one that changes nothing sets nothing, so nothing redraws or moves. */
   private showPlan(tabId: string, answer: ResumePlanAnswer, why: BarAsk): void {
     const patch: Partial<ActionsState> = {};
-    if (why === "load" || !sameAnswer(this.state.resumePlans[tabId], answer)) patch.resumePlans = { ...this.state.resumePlans, [tabId]: answer };
+    const before = this.state.resumePlans[tabId];
+    if (why === "load" || !sameAnswer(before, answer)) patch.resumePlans = { ...this.state.resumePlans, [tabId]: answer };
+    const bar = this.bars.get(tabId);
+    if (bar && before && answer.ok && !(before.ok && sameResume(before.plan, answer.plan))) {
+      clearTimeout(bar.hold);
+      bar.hold = setTimeout(() => (bar.hold = undefined), RESUME_HOLD_MS);
+    }
     // What a click was refused for goes at the next prompt, as the core drops what it learned, and once an ask finds it cleared.
     if (tabId in this.state.resumeRefusals && (why === "prompt" || (why !== "load" && answer.ok))) patch.resumeRefusals = without(this.state.resumeRefusals, tabId);
     if (Object.keys(patch).length > 0) this.set(patch);
   }
 
   /**
-   * The bar isn't a live region, so a sentence its own asking changed is said, once, and only when no further try follows:
-   * a prompt still running its programs refuses in passing.
+   * The bar isn't a live region, so a sentence that a prompt's ask, or the one on coming back, changed is said, once, and
+   * only when no further try follows: a prompt still running its programs refuses in passing.
    */
   private settle(tabId: string, bar: Bar, answer: ResumePlanAnswer): void {
     const sentence = barSentence(answer);
@@ -538,6 +568,8 @@ export class SessionActions {
    */
   private retryLater(tabId: string, bar: Bar): boolean {
     const info = this.deps.context().infos.find((i) => i.tab_id === tabId);
+    // While a command runs there is nothing to try and nothing to say: its end brings a prompt, which asks again.
+    if (info?.state.kind === "running" && bar.seen === "running") return true;
     const gap = RESUME_RETRY_MS[bar.tried];
     if (gap === undefined || !this.onScreen(tabId) || info?.state.kind !== "running" || info.elevated || this.deps.settings?.allowInput === false) return false;
     bar.retry = setTimeout(() => {
@@ -559,15 +591,16 @@ export class SessionActions {
     if (!bar) return;
     const seen = promptOf(command);
     const reached = bar.seen !== undefined && bar.seen !== seen && command.kind === "prompt";
-    const back = bar.onScreen === false;
+    const wasOff = bar.onScreen === false;
     bar.seen = seen;
     bar.onScreen = this.onScreen(tabId);
-    if (!bar.onScreen) clearTimeout(bar.retry);
+    const back = wasOff && bar.onScreen;
+    if (!bar.onScreen || command.kind === "running") clearTimeout(bar.retry);
     // While Resume is out what the bar shows stays. A menu's Resume of a refused bar is a "Check again", though, which
     // holds the ask until its own answer is in.
     if (this.state.resuming.includes(tabId) && !bar.checking) return;
-    if (reached) void this.askBar(tabId, "prompt");
-    else if (back && bar.onScreen && this.state.resumePlans[tabId]?.ok === false) void this.askBar(tabId, "return");
+    if (reached || (back && bar.missed)) void this.askBar(tabId, "prompt");
+    else if (back && this.state.resumePlans[tabId]?.ok === false) void this.askBar(tabId, "return");
   }
 
   /**
@@ -602,6 +635,8 @@ export class SessionActions {
     const bar = this.bars.get(tabId);
     if (bar) {
       clearTimeout(bar.retry);
+      clearTimeout(bar.hold);
+      bar.hold = undefined;
       bar.tried = 0;
       bar.checking = true;
     }
@@ -668,6 +703,8 @@ export class SessionActions {
       this.showBar(tabId);
       return;
     }
+    // Guard: what Resume does has just changed by itself, so this press was aimed at something else (#548).
+    if (this.bars.get(tabId)?.hold !== undefined) return;
     this.set({ resuming: [...this.state.resuming, tabId], resumeRefusals: without(this.state.resumeRefusals, tabId) });
     // An ask of the bar's still out would replace what was just pressed on: its answer goes unused.
     if (shown) this.planRequests.set(tabId, (this.planRequests.get(tabId) ?? 0) + 1);
