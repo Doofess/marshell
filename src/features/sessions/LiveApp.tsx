@@ -16,6 +16,7 @@ import { sessions } from "../../lib/api/sessions";
 import { allowScripts, getScripts, runScript } from "../../lib/api/scripts";
 import { readyPending, type PendingSetup } from "../scripts/afterSetup";
 import { runControl } from "../scripts/confirmScripts";
+import { heldFor, reread, type HeldScripts } from "../scripts/heldScripts";
 import { afterReread, askOnRunFailure } from "../scripts/runRetry";
 import { ScriptsTrustDialog } from "../scripts/ScriptsTrustDialog";
 import { decideAs, release } from "../../lib/api/permissions";
@@ -656,22 +657,22 @@ export function LiveApp() {
   const sidebarRows = useRowFlash(taskRows);
   // While the list is unknown the palette keeps Review for the session in focus, so choosing it can load the list again.
   const focusedIsTask = reviewTarget(infos, focusedId, tasks).kind !== "none";
-  // The selected session's repo scripts, read again whenever the selection changes (never on a timer). `id` says whose they are.
-  const [repoScripts, setRepoScripts] = useState<{ id: string; scripts: RepoScripts } | null>(null);
-  // Where the tab is now, so a cd into another repository reads that repository's scripts (`scriptsDirOf`). Read again when it moves.
+  // The selected session's repo scripts, read again whenever the selection changes or its tab moves (never on a timer).
+  const [repoScripts, setRepoScripts] = useState<HeldScripts | null>(null);
+  // Where the tab is now, so a cd into another repository reads that repository's scripts (`scriptsDirOf`).
   const scriptsCwd = scriptsDirOf(focusedInfo);
   useEffect(() => {
     if (!endpoint || focusedId === undefined || scriptsCwd === undefined) return;
     let current = true;
     getScripts(endpoint, scriptsCwd).then(
-      (scripts) => current && setRepoScripts({ id: focusedId, scripts }),
+      (scripts) => current && setRepoScripts({ id: focusedId, dir: scriptsCwd, scripts }),
       () => current && setRepoScripts(null),
     );
     return () => {
       current = false;
     };
   }, [endpoint, focusedId, scriptsCwd]);
-  const focusedScripts = repoScripts !== null && repoScripts.id === focusedId ? repoScripts.scripts : null;
+  const focusedScripts = heldFor(repoScripts, focusedId, scriptsCwd);
   const scriptControl = useMemo(() => runControl(focusedScripts, infos), [focusedScripts, infos]);
   // The trust card over the window, for a Run on a file not yet allowed.
   const [runAsk, setRunAsk] = useState<{ scripts: RepoScripts; busy: boolean; error: string | null } | null>(null);
@@ -699,7 +700,7 @@ export function LiveApp() {
   const askAgain = async (root: string) => {
     if (!endpoint) return;
     const again = await getScripts(endpoint, root).catch(() => null);
-    if (focusedId !== undefined && again !== null) setRepoScripts({ id: focusedId, scripts: again });
+    if (again !== null) setRepoScripts((held) => reread(held, again));
     const next = afterReread(again);
     if (next.kind === "start") {
       await startRun(next.scripts, true);
@@ -724,7 +725,7 @@ export function LiveApp() {
     setRunAsk({ ...ask, busy: true, error: null });
     try {
       const allowed = await allowScripts(endpoint, ask.scripts.root, ask.scripts.hash);
-      if (focusedId !== undefined) setRepoScripts({ id: focusedId, scripts: allowed });
+      setRepoScripts((held) => reread(held, allowed));
       await startRun(allowed);
     } catch (e) {
       if (e instanceof ApiError && e.status === 409) {

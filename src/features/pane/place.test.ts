@@ -95,18 +95,17 @@ describe("typedAgentOf", () => {
 });
 
 describe("scriptsDirOf", () => {
-  it("is the tab's current directory, so a cd into another repository reads that repository's scripts", () => {
-    expect(scriptsDirOf(info({ current_dir: "C:\\dev\\claude-setup" }))).toBe("C:\\dev\\claude-setup");
+  it("is the project the core found for the tab's current directory, so a cd into another repository reads that repository's scripts", () => {
+    expect(scriptsDirOf(info({ current_dir: "C:\\dev\\claude-setup\\docs", current_project: "C:\\dev\\claude-setup" }))).toBe("C:\\dev\\claude-setup");
   });
-  it("is the launch directory while nothing has reported one", () => {
+  it("never sends a reported directory the core has named no project for: a network path would be opened (ADR 0008)", () => {
+    for (const current_dir of ["\\\\evil\\share", "//evil/share", "Z:\\mapped", "/mnt/c/dev/app"]) {
+      expect(scriptsDirOf(info({ current_dir })), current_dir).toBeUndefined();
+    }
+  });
+  it("is the launch directory while the tab is still there and the core has named no project yet", () => {
     expect(scriptsDirOf(info())).toBe("C:\\dev\\app");
-  });
-  it("keeps the launch directory where the core can't read the reported one: a Linux path in a tab launched on a Windows one", () => {
-    expect(scriptsDirOf(info({ current_dir: "/mnt/c/dev/app" }))).toBe("C:\\dev\\app");
-    expect(scriptsDirOf(info({ cwd: "/home/me/app", current_dir: "/home/me/other" }))).toBe("/home/me/other");
-  });
-  it("keeps the local directory while the tab runs ssh: the remote shell's directory never moves it", () => {
-    expect(scriptsDirOf(info({ current_dir: "C:\\dev\\claude-setup", ssh: { target: { host: "box" }, directory: "/srv" } }))).toBe("C:\\dev\\claude-setup");
+    expect(scriptsDirOf(info({ current_dir: "C:\\dev\\app" }))).toBe("C:\\dev\\app");
   });
   it("is none for no tab", () => {
     expect(scriptsDirOf(undefined)).toBeUndefined();
