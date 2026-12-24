@@ -790,17 +790,32 @@ fn has_git_bash() -> bool {
     found
 }
 
-/// `powershell_after_its_harness` for the shell `id` of `integrated_shells`, or for `own-bash`: a person's own profile
-/// that runs Git Bash's real shell, with no launcher before it.
+/// A person's own profile that runs a shell of Git for Windows, by its id: the shell's program in the install. The
+/// launchers in `bin` start `usr\bin\bash.exe`; the shells in `usr\bin` have none before them.
+fn own_shell(id: &str) -> Option<&'static str> {
+    match id {
+        "own-bash" => Some(r"usr\bin\bash.exe"),
+        "own-git-bash" => Some(r"bin\bash.exe"),
+        "own-sh" => Some(r"usr\bin\sh.exe"),
+        "own-git-sh" => Some(r"bin\sh.exe"),
+        _ => None,
+    }
+}
+
+/// `powershell_after_its_harness` for the shell `id` of `integrated_shells`, or of `own_shell`.
 async fn shell_after_its_harness(id: &str, integration: bool, input: bool) -> (Fixture, String) {
+    let own = own_shell(id);
     let (f, profiles) = leftover_fixture(|home| {
-        let stock = if id == "own-bash" { "git-bash" } else { id };
+        let stock = if own.is_some() { "git-bash" } else { id };
         let mut profile = integrated_shells(home).into_iter().find(|p| p.id == stock).unwrap();
-        if id == "own-bash" {
+        if let Some(program) = own {
             profile.id = id.into();
             // From the launcher's `<Git>\bin\bash.exe`.
             let git = Path::new(&profile.command[0]).parent().and_then(Path::parent).unwrap();
-            profile.command[0] = git.join(r"usr\bin\bash.exe").to_string_lossy().into_owned();
+            profile.command[0] = git.join(program).to_string_lossy().into_owned();
+            // What the line leaves in such a profile's tab. The same as bash sets where nothing did, whatever shell this
+            // test run was started from.
+            profile.env.push(("SHELL".into(), "/usr/bin/bash".into()));
         }
         profile.shell_integration = integration;
         // PSReadLine's history goes to the temp folder, never the developer's own.
@@ -820,10 +835,88 @@ async fn shell_after_its_harness(id: &str, integration: bool, input: bool) -> (F
     f.state.typist_for_tests().set_allow_input(input).unwrap();
     let tab = create(&f, id, "plan", serde_json::json!({})).await;
     harness_returns(&f, &tab).await;
-    if integration {
+    // Marshell has no script for `sh`.
+    if integration && !id.ends_with("-sh") {
         assert!(leftover_prompt(&f, &profiles[0], &tab).await, "no prompt");
     }
     (f, tab)
+}
+
+/// #540, review round 3: in a tab of a person's own bash or sh, the shell that ran the harness's line waits above the one
+/// it left at the prompt, and neither is a program of the person's: an idle tab gets its Restart, whether or not its
+/// shell attests its prompt, and its click works. The trees are Git for Windows's own.
+#[tokio::test]
+async fn an_idle_tab_of_a_persons_own_posix_shell_offers_a_restart_whose_click_works() {
+    if !has_git_bash() {
+        return;
+    }
+    const STARTED_OFF: &str = "This tab started before Allow Marshell to Input was on";
+    const NO_WAY: &str = "This shell doesn't offer Marshell a way to type its line";
+    const NOT_YET: &str = "Marshell can't type into zsh, fish or a WSL tab yet";
+    // The shell, whether Marshell's script loads, whether it started with the switch on, and why the bar restarts it.
+    for (id, integration, input, why) in [
+        ("own-bash", true, false, STARTED_OFF),
+        ("own-git-bash", true, false, STARTED_OFF),
+        ("own-git-bash", false, true, NO_WAY),
+        ("own-sh", false, true, NOT_YET),
+        ("own-git-sh", true, true, NOT_YET),
+    ] {
+        let case = format!("{id}, integration {integration}, input {input}");
+        let (f, tab) = shell_after_its_harness(id, integration, input).await;
+        f.state.typist_for_tests().set_allow_input(true).unwrap();
+        // A shell without Marshell's script may still be running its profile's own programs, one after another: idle is
+        // the Restart a second long.
+        let since = std::cell::Cell::new(None::<Instant>);
+        let bar = bar_until(&f, &tab, |bar| {
+            since.set((bar["start"]["kind"] == "harness").then(|| since.get().unwrap_or_else(Instant::now)));
+            since.get().is_some_and(|at| at.elapsed() > Duration::from_secs(1))
+        })
+        .await;
+        let tree = f.state.session(&tab).and_then(|s| s.shell_tree());
+        let before = f.state.registry().generation(&tab);
+        let (clicked, answer) = restart_with(&f, &tab, restart_click(&bar)).await;
+        let after = f.state.registry().generation(&tab);
+        stop(&f.state, &tab);
+        assert_eq!(bar["start"]["kind"], "harness", "{case}: {bar} {tree:?}");
+        assert_eq!(
+            bar["note"],
+            format!("{why}, so Resume restarts the tab with this command."),
+            "{case}: {bar}"
+        );
+        assert_eq!(clicked, StatusCode::OK, "{case}: {answer}");
+        assert_ne!(after, before, "{case}: the click started a new process");
+    }
+}
+
+/// #540, review round 3: in a tab of a person's own bash profile the harness's line leaves a shell the write pins for
+/// Git Bash's own profile alone, so every click on a typed line is refused, at an idle prompt too. The bar offers the
+/// Restart from the start instead, and nothing is typed.
+#[tokio::test]
+async fn a_persons_own_bash_that_takes_no_line_after_its_harness_offers_a_restart() {
+    if !has_git_bash() {
+        return;
+    }
+    for id in ["own-bash", "own-git-bash"] {
+        let (f, tab) = shell_after_its_harness(id, true, true).await;
+        let mut notices = f.state.typed_notices();
+        let (_, bar) = bar_plan(&f, &tab).await;
+        let typed = f.state.typist_for_tests().resume_live(&tab, None).await;
+        let (clicked, answer) = restart_with(&f, &tab, restart_click(&bar)).await;
+        stop(&f.state, &tab);
+        assert_eq!(
+            typed,
+            Err(marshell_core::server::TypingRefusal::Started),
+            "{id}: the write refuses an idle prompt"
+        );
+        assert!(notices.try_recv().is_err(), "{id}: nothing was typed");
+        assert_eq!(bar["start"]["kind"], "harness", "{id}: {bar}");
+        assert_eq!(
+            bar["note"],
+            "This shell doesn't offer Marshell a way to type its line, so Resume restarts the tab with this command.",
+            "{id}: {bar}"
+        );
+        assert_eq!(clicked, StatusCode::OK, "{id}: {answer}");
+    }
 }
 
 /// Asks for the tab's plan until `ok` holds of it, for up to 20 s, and gives the last answer.
@@ -881,6 +974,12 @@ async fn a_program_in_front_is_never_killed_by_the_restart_a_lasting_refusal_off
     // A program that isn't the tab's harness, whose own refusal comes first.
     const PING: &str = "ping -n 60 127.0.0.1";
     const SUBSHELL: &str = "( echo runs-$((500+40)); read -t 60 waits )";
+    const UNTOLD: &str = "Marshell can't tell what runs in the terminal.";
+    // The program and words the harness's line leaves its shell with. The fork that started it is gone, as with any
+    // Cygwin program run from a prompt, so it is on the console and not in the tree.
+    const NESTED: &str = "PROMPT_COMMAND='echo runs-$((500+40))' bash -l";
+    // Left running at a fresh prompt of the shell's, where its marks say nothing runs.
+    const BEHIND: &str = "ping -n 60 127.0.0.1 > /dev/null & sleep 1; echo runs-$((500+40))";
     // As in a PowerShell that never loaded it: the script's wrapper, which marks each command, is gone with it.
     const NO_READLINE: &str = "Remove-Module PSReadLine -Force; Remove-Item Function:\\PSConsoleHostReadLine";
     // The shell, whether Marshell's script loads, whether it started with the switch on, a line run before the bar is
@@ -900,6 +999,10 @@ async fn a_program_in_front_is_never_killed_by_the_restart_a_lasting_refusal_off
             ("own-bash", false, true, "", PING, RUNS),
             // A subshell of the person's is a bash too, one step below the shell at the prompt.
             ("own-bash", false, true, "", SUBSHELL, RUNS),
+            ("own-git-sh", false, true, "", NESTED, UNTOLD),
+            ("own-bash", true, false, "", PING, AWAY),
+            ("own-bash", true, false, "", BEHIND, RUNS),
+            ("own-git-bash", true, true, "", BEHIND, RUNS),
         ]);
     }
     for (id, integration, input, first, line, said) in cases {
@@ -917,8 +1020,14 @@ async fn a_program_in_front_is_never_killed_by_the_restart_a_lasting_refusal_off
         // programs, which the bar says too, with the line only typed ahead. A builtin shows nothing, and the marks tell.
         let shows = match line {
             PING => "TTL=",
-            SUBSHELL => "runs-540",
+            SUBSHELL | NESTED | BEHIND => "runs-540",
             _ => "",
+        };
+        // How the person ends it.
+        let end = match line {
+            NESTED => "exit\r",
+            BEHIND => "kill %1\r",
+            _ => "\x03",
         };
         let started = wait_until(&f.state, &tab, |st, tab| screen(st, tab).contains(shows)).await;
         assert!(started, "{case}: {}", screen(&f.state, &tab));
@@ -938,7 +1047,7 @@ async fn a_program_in_front_is_never_killed_by_the_restart_a_lasting_refusal_off
         // to reach a builtin, which nothing shows has started.
         let mut idle = serde_json::Value::Null;
         for _ in 0..3 {
-            session.write_input(b"\x03".to_vec());
+            session.write_input(end.as_bytes().to_vec());
             idle = bar_within(&f, &tab, Duration::from_secs(6), |now| now == &bar).await;
             if idle == bar {
                 break;

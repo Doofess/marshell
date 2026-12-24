@@ -557,9 +557,10 @@ struct Asks<'a> {
 /// Refuses the Restart a lasting refusal offers while Marshell can see anything run in front of the tab's shell (#540),
 /// which that Restart would kill: the person can end it, so it wins over what lasts. It refuses on every sign that the
 /// person can clear which `check_shell` and the session's own checks (`Session::type_at_prompt`) read before they send a
-/// key, but WSL's own start. Command Prompt and a shell without Marshell's script are told by the row and `tree`.
-/// Not `trusted_prompt`: the shells it distrusts mark no command start, ever, so their Restart would never come back;
-/// the typing since the prompt tells there. Known limit: a line typed ahead before such a prompt shows in neither.
+/// key, but WSL's own start and the shells the launched harness's line left (`left_by_line`). Command Prompt and a shell
+/// without Marshell's script are told by the row and `tree`. Not `trusted_prompt`: the shells it distrusts mark no
+/// command start, ever, so their Restart would never come back; the typing since the prompt tells there. Known limit: a
+/// line typed ahead before such a prompt shows in neither.
 fn check_restart(marks: &Marks, tree: Option<&Tree>, asks: &Asks) -> Result<(), Refusal> {
     let reading = &marks.reading;
     if reading.exited {
@@ -581,8 +582,10 @@ fn check_restart(marks: &Marks, tree: Option<&Tree>, asks: &Asks) -> Result<(), 
         // let pass: counted, it would leave an idle WSL tab with neither a line nor a Restart.
         check_programs(tree, &|p| is_wsl_start(p, tree, asks.image), &|_| Some(false))?;
     } else {
-        let left = |p: &Process| !marks.attests && is_left_by_line(p, tree, reading.own_start, asks);
-        let own = |p: &Process| is_own_start(p, tree, reading.own_start) || left(p);
+        // More than the write exempts (`is_own_start` alone), as with WSL's own start: a tab whose shells aren't pinned
+        // takes no line, and without this it would get no Restart either.
+        let left = left_by_line(tree, asks);
+        let own = |p: &Process| is_own_start(p, tree, reading.own_start) || left.contains(&p.pid);
         check_programs(tree, &own, asks.interactive_ssh)?;
     }
     // Last, as in the write. A shell that marks no command start (PowerShell without PSReadLine) stays at its attested
@@ -625,35 +628,71 @@ fn is_wsl_start(process: &Process, tree: &Tree, image: &dyn Fn(u32) -> Option<Pa
     process.pid == shell || is_host(process) || hosts_console()
 }
 
-/// Whether `process` is a shell the launched harness's line `exec`ed when the harness ended (`detect::line_argv`), in a
-/// bash tab without Marshell's script, whose shell pins no `OwnStart::leftover`. Cygwin's `exec` keeps the shell that ran
-/// the line (`own`, or the tab's own where Git Bash's launcher started none) waiting above it: either the same program
-/// file again, or the launcher and the shell that starts, each the only child of the one before. A script or a subshell
-/// at the prompt is one step deeper.
-fn is_left_by_line(process: &Process, tree: &Tree, own: Option<OwnStart>, asks: &Asks) -> bool {
-    let file = |pid: u32| file_of(pid, asks.image);
-    let line = own.map_or(tree.root, |own| own.pid);
-    // After the profile's own words, whatever they are. A shell without one is at the prompt, so what is below is not its.
-    let runs_a_line = || (asks.argv)(line).is_some_and(|argv| argv.iter().skip(1).any(|word| word == "-c"));
-    if tree.root_program != "bash" || !runs_a_line() {
-        return false;
-    }
+/// The tab's own shells in a POSIX shell's tab whose launched harness ended, by pid, or none where anything isn't as
+/// expected: what runs below the tab's shell is then a program. The harness's line ends in `exec` (`detect::line_argv`,
+/// `shell::integrate_after`), and Cygwin's `exec` keeps the shell that ran the line waiting above the one it left at the
+/// prompt. Read on Windows 11 with Git for Windows's bash, sh and dash (#540, review round 3), each step the only child
+/// of the one before:
+/// - the shell that runs Marshell's own line: the tab's, or the one its launcher (`launches`) starts;
+/// - the shell that line left, told by its place and by the words the line gives it. Its program is the person's
+///   `$SHELL`, which may be any, so its name says nothing;
+/// - the shell that one starts, where it is a launcher again.
+///
+/// A subshell or a script at the prompt is one step deeper, with the same program and words, since a Cygwin fork copies
+/// its parent's: only the place tells it.
+fn left_by_line(tree: &Tree, asks: &Asks) -> Vec<u32> {
+    let words = |pid: u32| Some((asks.argv)(pid)?.into_iter().skip(1).collect::<Vec<_>>());
     let only_child = |parent: u32| {
         let mut children = tree.processes.iter().filter(|p| p.parent == parent);
-        children.next().filter(|_| children.next().is_none())
+        children.next().filter(|_| children.next().is_none()).map(|p| p.pid)
     };
-    let Some(first) = only_child(line) else {
-        return false;
+    let with_launched = |pid: u32| {
+        let launched = only_child(pid).filter(|child| {
+            let files = file_of(pid, asks.image).zip(file_of(*child, asks.image));
+            files.is_some_and(|(launcher, shell)| launches(&launcher, &shell)) && words(pid) == words(*child)
+        });
+        (pid, launched)
     };
-    let (Some(root), Some(shell), Some(left)) = (file(tree.root), file(line), file(first.pid)) else {
-        return false;
-    };
-    if left == shell {
-        return process.pid == first.pid;
+    let (root, launched) = with_launched(tree.root);
+    let line = launched.unwrap_or(root);
+    if !words(line).is_some_and(|words| is_harness_line(&words)) {
+        return Vec::new();
     }
-    left == root
-        && (process.pid == first.pid
-            || only_child(first.pid).is_some_and(|p| p.pid == process.pid && file(p.pid) == Some(shell)))
+    let left = only_child(line)
+        .filter(|left| file_of(*left, asks.image).is_some() && words(*left).is_some_and(|words| is_left_shell(&words)));
+    let Some((left, left_launched)) = left.map(with_launched) else {
+        return Vec::new();
+    };
+    [launched, Some(left), left_launched].into_iter().flatten().collect()
+}
+
+/// Whether the program file `launcher` is one of Git for Windows's launchers, `<install>\bin\bash.exe` or
+/// `<install>\bin\sh.exe`, and `shell` is what either starts: the same install's `usr\bin\bash.exe`. Both as `file_of`
+/// gives them.
+fn launches(launcher: &str, shell: &str) -> bool {
+    [r"\bin\bash.exe", r"\bin\sh.exe"]
+        .iter()
+        .filter_map(|name| launcher.strip_suffix(name))
+        .any(|install| shell == format!(r"{install}\usr\bin\bash.exe"))
+}
+
+/// Whether a shell started with `words` runs a launched harness's line: `-c` and the line, last, with Marshell's end mark
+/// in it. The mark keeps out Command Prompt, whose line is many words, a harness's own `-c` among them, and which leaves
+/// no shell: a `bash -l` below it is the person's.
+fn is_harness_line(words: &[String]) -> bool {
+    matches!(words, [.., flag, line] if flag == "-c" && line.contains(crate::pty::osc133::HARNESS_END_PREFIX))
+}
+
+/// Whether `words` are the ones a launched harness's line starts the shell it leaves with: a login shell, or bash with
+/// Marshell's script.
+fn is_left_shell(words: &[String]) -> bool {
+    match words {
+        [login] => login == "-l",
+        [init, script, interactive] => {
+            init == "--init-file" && script.ends_with("/marshell.bash") && interactive == "-i"
+        }
+        _ => false,
+    }
 }
 
 /// Whether `process` is an `ssh` (`is_ssh` names its program), or a `wsl.exe` that runs one, that opens a remote shell
@@ -959,7 +998,13 @@ pub(super) async fn typed_plan_as(st: &AppState, info: &SessionInfo, ask: Ask) -
     }
     // The shell comes first: where Marshell can't type into it, no folder is read and no distro asked for a line that is
     // never typed.
-    let why = match shell_refuses(st, info) {
+    let shell = {
+        let (st, info) = (st.clone(), info.clone());
+        tokio::task::spawn_blocking(move || shell_refuses(&st, &info).or_else(|| shell_unpinned(&st, &info)))
+            .await
+            .unwrap_or_default()
+    };
+    let why = match shell {
         Some(why) => why,
         None => match line_to_type(st, info, ask).await {
             Ok(line) => return Ok(typed(info, line)),
@@ -999,6 +1044,34 @@ fn shell_refuses(st: &AppState, info: &SessionInfo) -> Option<String> {
         .input_refused()
         .and_then(|reason| meant_by(program, Refusal::NoInput(Some(reason))).lasts());
     said.or_else(|| st.registry().line_refused(&info.tab_id, session.command_epoch()))
+}
+
+/// Why a bash tab whose shell offers Marshell's keys never takes its line all the same (`Refusal::lasts`): the write
+/// passes only the shells pinned at the shell's first attested prompt (`is_own_start`), which are Git Bash's own
+/// profile's, so any other shell the harness's line left refuses at every prompt as a program would. None before that
+/// prompt, when a stock Git Bash may be halfway through the `exec`s that lead to it. Blocking: it reads the process list.
+fn shell_unpinned(st: &AppState, info: &SessionInfo) -> Option<String> {
+    if line_shell_of(st, info) != Ok(LineShell::Bash) {
+        return None;
+    }
+    let session = st
+        .session(&info.tab_id)
+        .filter(|session| session.shell_state().is_some())?;
+    let tree = tree_of(&session)?;
+    let (reading, _) = session.prompt_reading();
+    let left = left_by_line(
+        &tree,
+        &Asks {
+            image: &crate::pty::image_path,
+            argv: &crate::pty::process_argv,
+            interactive_ssh: &|_| None,
+        },
+    );
+    let unpinned = |p: &Process| left.contains(&p.pid) && !is_own_start(p, &tree, reading.own_start);
+    tree.processes
+        .iter()
+        .any(unpinned)
+        .then(|| Refusal::NoInput(None).lasts())?
 }
 
 /// Why Resume has no line to type for a tab.
@@ -2644,8 +2717,19 @@ mod tests {
         interactive_ssh: &|_| Some(false),
     };
 
+    /// The words a launched harness's line gives the shell it leaves: without Marshell's script, and with it.
+    const LOGIN: &[&str] = &["-l"];
+    const SCRIPT: &[&str] = &["--init-file", "C:/Users/x/.marshell/shell/marshell.bash", "-i"];
+    /// The words of the shell that runs that line, which goes after the profile's own (`detect::line_argv`).
+    const RUNS: &[&str] = &[
+        "--noprofile",
+        "-l",
+        "-c",
+        "claude; printf '\\033]633;P;MarshellEnd=0f3a\\007'; exec \"$SHELL\" -l",
+    ];
+
     /// `check_restart` of a tree whose processes, the shell (`ROOT`) first, are each its pid, its parent and its program
-    /// file, and where the process `line` alone runs a launched harness's `-c` line.
+    /// file, where the process `line`, and its launcher, run a launched harness's line and every other is a login shell.
     fn restart_of(
         reading: PromptReading,
         attests: bool,
@@ -2653,25 +2737,33 @@ mod tests {
         others: usize,
         files: &[(u32, u32, &str)],
     ) -> Result<(), Refusal> {
+        let runs = |pid: u32| pid == line || files.iter().any(|f| f.0 == line && f.1 == pid);
+        let started: Vec<Started> = files
+            .iter()
+            .map(|(pid, parent, file)| (*pid, *parent, *file, if runs(*pid) { RUNS } else { LOGIN }))
+            .collect();
+        restart_after(reading, attests, others, &started)
+    }
+
+    /// A process of `restart_after`'s: its pid, its parent, its program file and the words it was started with.
+    type Started<'a> = (u32, u32, &'a str, &'a [&'a str]);
+
+    /// `restart_of`, with each process's words.
+    fn restart_after(reading: PromptReading, attests: bool, others: usize, files: &[Started]) -> Result<(), Refusal> {
         let name = crate::profiles::detect::program_name;
         let tree = Tree {
             root: files[0].0,
             root_program: name(files[0].2),
             processes: files[1..]
                 .iter()
-                .map(|(pid, parent, file)| below(*pid, *parent, &name(file)))
+                .map(|(pid, parent, file, _)| below(*pid, *parent, &name(file)))
                 .collect(),
             others_on_console: Some(others),
         };
         let image = |pid: u32| files.iter().find(|f| f.0 == pid).map(|f| PathBuf::from(f.2));
         let argv = |pid: u32| {
-            // The line goes after the profile's own words (`detect::line_argv`).
-            let words: &[&str] = if pid == line {
-                &["bash", "--noprofile", "-l", "-c", "x"]
-            } else {
-                &["bash", "-l"]
-            };
-            Some(words.iter().map(|w| w.to_string()).collect())
+            let (_, _, file, words) = files.iter().find(|f| f.0 == pid)?;
+            Some([&[*file], *words].concat().iter().map(|w| w.to_string()).collect())
         };
         let asks = Asks {
             image: &image,
@@ -2800,13 +2892,149 @@ mod tests {
                 "{beside:?}"
             );
         }
-        // No line of Marshell's, or another bash than the tab's: the child is the person's.
+        // No line of Marshell's: the child is the person's.
         assert_eq!(restart_of(reading(false), PLAIN, 0, 0, &own), Err(Refusal::Started));
-        let other = [(ROOT, 0, REAL), (20, ROOT, r"C:\msys64\usr\bin\bash.exe")];
-        assert_eq!(
-            restart_of(reading(false), PLAIN, ROOT, 0, &other),
-            Err(Refusal::Started)
-        );
+    }
+
+    /// #540, review round 3: the line leaves the person's `$SHELL`, whatever it is, in a tab of any POSIX shell of theirs,
+    /// and with Marshell's script the shell left attests its prompt. Neither makes an idle tab's own shells a program in
+    /// front. The bash and sh trees are as read of Git for Windows on Windows 11; zsh's and fish's are taken to be the
+    /// same, unread.
+    #[test]
+    fn a_posix_tabs_restart_passes_the_shell_its_line_left_by_its_place_and_words() {
+        const GIT_SH: &str = r"C:\Program Files\Git\bin\sh.exe";
+        const SH: &str = r"C:\Program Files\Git\usr\bin\sh.exe";
+        const DASH: &str = r"C:\Program Files\Git\usr\bin\dash.exe";
+        const LAUNCHER: &str = r"C:\Program Files\Git\bin\bash.exe";
+        const BASH: &str = r"C:\Program Files\Git\usr\bin\bash.exe";
+        const ZSH: &str = r"C:\msys64\usr\bin\zsh.exe";
+        const FISH: &str = r"C:\msys64\usr\bin\fish.exe";
+        const PING: &str = r"C:\Windows\System32\PING.EXE";
+        const PINGS: &[&str] = &["-n", "60", "127.0.0.1"];
+        let idle: Vec<(bool, Vec<Started>)> = vec![
+            (ATTESTS, vec![(ROOT, 0, BASH, RUNS), (20, ROOT, BASH, SCRIPT)]),
+            (
+                ATTESTS,
+                vec![
+                    (ROOT, 0, LAUNCHER, RUNS),
+                    (20, ROOT, BASH, RUNS),
+                    (21, 20, BASH, SCRIPT),
+                ],
+            ),
+            (
+                PLAIN,
+                vec![(ROOT, 0, GIT_SH, RUNS), (20, ROOT, BASH, RUNS), (21, 20, BASH, LOGIN)],
+            ),
+            (PLAIN, vec![(ROOT, 0, SH, RUNS), (20, ROOT, BASH, LOGIN)]),
+            (PLAIN, vec![(ROOT, 0, DASH, RUNS), (20, ROOT, BASH, LOGIN)]),
+            (PLAIN, vec![(ROOT, 0, BASH, RUNS), (20, ROOT, ZSH, LOGIN)]),
+            (PLAIN, vec![(ROOT, 0, ZSH, RUNS), (20, ROOT, ZSH, LOGIN)]),
+            (PLAIN, vec![(ROOT, 0, FISH, RUNS), (20, ROOT, FISH, LOGIN)]),
+            // `$SHELL` is Git Bash's launcher.
+            (
+                PLAIN,
+                vec![(ROOT, 0, ZSH, RUNS), (20, ROOT, LAUNCHER, LOGIN), (21, 20, BASH, LOGIN)],
+            ),
+        ];
+        for (attests, files) in &idle {
+            let of = |files: &[Started]| restart_after(reading(*attests), *attests, 0, files);
+            assert_eq!(of(files), Ok(()), "{files:?}");
+            let (left, _, file, words) = files[files.len() - 1];
+            for (program, started) in [
+                (PING, PINGS),
+                // A subshell of the person's: a Cygwin fork has its parent's program and words.
+                (file, words),
+                (LAUNCHER, LOGIN),
+            ] {
+                let busy = [&files[..], &[(30, left, program, started)]].concat();
+                assert_eq!(of(&busy), Err(Refusal::Started), "{busy:?}");
+            }
+            // Beside the shell left, as a program the login profile leaves running is.
+            let line = files[files.iter().rposition(|f| f.3 == RUNS).unwrap()].0;
+            let beside = [&files[..], &[(30, line, PING, PINGS)]].concat();
+            assert_eq!(of(&beside), Err(Refusal::Started), "{beside:?}");
+        }
+        let plain = |files: &[Started]| restart_after(reading(false), PLAIN, 0, files);
+        for (why, files) in [
+            // Before the line's `exec`: a program its login profile runs.
+            (
+                "other words",
+                vec![(ROOT, 0, BASH, RUNS), (20, ROOT, BASH, &["-c", "sleep 60"][..])],
+            ),
+            ("no words", vec![(ROOT, 0, BASH, RUNS), (20, ROOT, BASH, &[][..])]),
+            (
+                "another script",
+                vec![
+                    (ROOT, 0, BASH, RUNS),
+                    (20, ROOT, BASH, &["--init-file", "C:/x/my.bash", "-i"][..]),
+                ],
+            ),
+            // Not Marshell's own line.
+            (
+                "a line of the person's",
+                vec![
+                    (ROOT, 0, BASH, &["-c", "claude; exec bash -l"][..]),
+                    (20, ROOT, BASH, LOGIN),
+                ],
+            ),
+            // Command Prompt's line is many words, the harness's `-c` among them, and it stays: the bash is the person's.
+            (
+                "Command Prompt",
+                vec![
+                    (
+                        ROOT,
+                        0,
+                        r"C:\Windows\System32\cmd.exe",
+                        &[
+                            "/k",
+                            "claude",
+                            "-c",
+                            "&",
+                            "cmd",
+                            "/k",
+                            "prompt",
+                            "$E]633;P;MarshellEnd=0f3a$E\\",
+                        ][..],
+                    ),
+                    (20, ROOT, BASH, LOGIN),
+                ],
+            ),
+            // Only a launcher's own child is the shell it starts.
+            (
+                "another install",
+                vec![
+                    (ROOT, 0, ZSH, RUNS),
+                    (20, ROOT, LAUNCHER, LOGIN),
+                    (21, 20, r"C:\msys64\usr\bin\bash.exe", LOGIN),
+                ],
+            ),
+        ] {
+            assert_eq!(plain(&files), Err(Refusal::Started), "{why}: {files:?}");
+        }
+        // Where the program or the words can't be read, nothing tells the shell left from a program.
+        let tree = Tree {
+            root_program: "bash".into(),
+            ..shell_of(&[below(20, ROOT, "bash")])
+        };
+        let words = |pid: u32| {
+            let words = if pid == ROOT { RUNS } else { LOGIN };
+            Some([&["bash"], words].concat().iter().map(|w| w.to_string()).collect())
+        };
+        let idle = marks(reading(false), PLAIN, false);
+        let file = |_: u32| Some(PathBuf::from(BASH));
+        for (image, argv, want) in [
+            (&file as &dyn Fn(u32) -> _, &words as &dyn Fn(u32) -> _, Ok(())),
+            (&|_| None, &words, Err(Refusal::Started)),
+            (&file, &|pid| words(pid).filter(|_| pid == ROOT), Err(Refusal::Started)),
+            (&file, &|pid| words(pid).filter(|_| pid != ROOT), Err(Refusal::Started)),
+        ] {
+            let asks = Asks {
+                image,
+                argv,
+                interactive_ssh: &no_ssh,
+            };
+            assert_eq!(check_restart(&idle, Some(&tree), &asks), want);
+        }
     }
 
     /// #540, review round 1: `no-readline` is bash's word for line editing turned off and PowerShell's for a line editor
