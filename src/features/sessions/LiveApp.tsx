@@ -1611,14 +1611,13 @@ export function LiveApp() {
   );
 
   // The shell panel in the sidebar. Its shell is a pty the core keeps out of the tab list. It is asked for as soon as the window is ready
-  // (settled and loaded, shown or not), in the folder of the session in focus then (with no session open, in the profile's folder or the
-  // default folder, which the core picks), and is never moved after that. It is asked for again when it ends. Hiding and showing the
-  // panel is no longer a retry: the shell keeps running and the same terminal comes back. "Open as a session" turns the shell into a
-  // tab; the panel then has no shell, and asks for a fresh one (in whatever folder is focused by then). `cwd` is the full folder the core
-  // chose; `folder` is its last segment, for the panel's header.
-  const focusedCwd = infos.find((i) => i.tab_id === focusedId)?.cwd;
-  // What the panel asks for now: a session's folder, the default folder (no session open), or nothing yet.
-  const shellAsk = shellPanelAsk({ ready: settled && loaded, sessions: infos.length, focusedCwd });
+  // (settled and loaded, shown or not), in the current directory of the tab in focus then, else that tab's folder (with no session open,
+  // in the profile's folder or the default folder, which the core picks), and is never moved after that. It is asked for again when it
+  // ends. Hiding and showing the panel is no longer a retry: the shell keeps running and the same terminal comes back. "Open as a session"
+  // turns the shell into a tab; the panel then has no shell, and asks for a fresh one (for whatever tab is focused by then). `cwd` is the
+  // full folder the core chose; `folder` is its last segment, for the panel's header.
+  // What the panel asks for now: the focused tab's folder and id, the default folder (no session open), or nothing yet.
+  const shellAsk = shellPanelAsk({ ready: settled && loaded, sessions: infos.length, focused: focusedInfo });
   const shellAskRef = useRef(shellAsk);
   shellAskRef.current = shellAsk;
   const shellAskKind: "wait" | "default" | "session" = shellAsk === null ? "wait" : shellAsk.cwd === null ? "default" : "session";
@@ -1632,7 +1631,7 @@ export function LiveApp() {
     asking.current = ep;
     setFailedFor(null);
     sessions
-      .shellPanel(ep, ask.cwd, size.current)
+      .shellPanel(ep, ask.cwd, size.current, ask.tabId)
       .then((res) => setPanel({ endpoint: ep, tabId: res.tabId, folder: lastSegment(res.cwd), cwd: res.cwd }))
       .catch((e: unknown) => {
         // Said once, here: the failure stands until the person asks again (Try again).
