@@ -906,6 +906,7 @@ fn claude_meta(path: &Path, text: &str, md: &std::fs::Metadata) -> Prepared {
         client: client.unwrap_or(Client::Terminal),
         preset: None,
         distro: None,
+        own_agent: None,
     }))
 }
 
@@ -939,6 +940,7 @@ fn codex_meta(path: &Path, text: &str, md: &std::fs::Metadata) -> Prepared {
         client: meta.client,
         preset: None,
         distro: None,
+        own_agent: None,
     }))
 }
 

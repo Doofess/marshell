@@ -428,6 +428,7 @@ All done.
                 tags: vec!["sk-ant-abcdefgh12345678".into()],
                 ..ConversationMarks::default()
             },
+            own_agent: None,
         }
     }
 
@@ -749,6 +750,7 @@ All done.
                 client: Default::default(),
                 preset: None,
                 distro: None,
+                own_agent: None,
             };
             let got = parts(home.path(), &meta, (T0 + 1000, T0 + 25_000), &CastCache::default());
             let text = to_asciicast(home.path(), &got, "x", None).unwrap();

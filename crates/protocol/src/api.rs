@@ -143,6 +143,12 @@ pub enum ColorScheme {
 #[ts(export)]
 pub struct CreateSessionResponse {
     pub tab_id: String,
+    /// What the person is told about what started, when it isn't what they asked for: History's Resume or Fork of an own
+    /// agent's conversation that starts its harness instead, as the own agent no longer exists or no longer runs that
+    /// harness's program (#526).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -834,6 +840,20 @@ pub enum ResumeForm {
 pub struct ResumeCommand {
     pub command: String,
     pub form: ResumeForm,
+    /// What the person is told about the command, when it doesn't start what the conversation ran as: History's copy of
+    /// an own agent's conversation that starts its harness instead (#526).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub note: Option<String>,
+}
+
+/// POST /v1/history/{agent}/{session_id}/open-outside reply, when the console doesn't start what the conversation ran
+/// as: an own agent's conversation that opens in its harness instead (#526). Otherwise the route answers 204 with no body,
+/// as before.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct OpenedOutside {
+    pub note: String,
 }
 
 /// GET /v1/sessions/{tab}/resume-plan reply: what Resume on the tab will run, exactly, for the bar to show before the

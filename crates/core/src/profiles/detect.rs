@@ -1652,17 +1652,15 @@ pub(crate) fn build_line(
         }
     };
     let mode_flags = mode.and_then(|m| mode_args(agents, agent, m)).unwrap_or_default();
-    // Codex's shared daemon runs every session's hooks with the first tab's id (slice 6a decision 12).
-    // Only a version that accepts the flag gets it (decision 14).
-    let own_server: &[&str] = if agent == "codex" && no_daemon {
-        &["--no-daemon"]
-    } else {
-        &[]
-    };
     let program_word = match program {
         Program::Name(name) => name.to_string(),
         Program::Path(path) => path.to_string_lossy().into_owned(),
     };
+    // Codex's shared daemon runs every session's hooks with the first tab's id (slice 6a decision 12), so Codex gets
+    // `--no-daemon`, and so does an own agent whose program is Codex's (the lead's ruling on #526): keyed on the
+    // program, never the id. Only a version that accepts the flag gets it (decision 14).
+    let codex = agent == "codex" || adapter_of_exe(&program_name(&program_word)) == Some("codex");
+    let own_server: &[&str] = if codex && no_daemon { &["--no-daemon"] } else { &[] };
     let args: Vec<&str> = extra
         .iter()
         .map(String::as_str)
