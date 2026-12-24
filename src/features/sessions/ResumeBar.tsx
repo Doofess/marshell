@@ -176,6 +176,7 @@ export function ResumeBar({
             type="button"
             className="resume-bar__btn"
             ref={checkButton}
+            data-check-again={row.id}
             onClick={() => {
               checking.current = true;
               onCheckAgain();

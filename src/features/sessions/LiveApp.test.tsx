@@ -1058,13 +1058,17 @@ describe("LiveApp: Resume that only shows a tab's bar (#541)", () => {
   it("shows the actions the shell's command state as it changes, and the bar coming on or off screen", () => {
     const bar = source.slice(source.indexOf("function SessionResumeBar("));
     const body = bar.slice(0, bar.indexOf("\n}"));
-    // With its own word on being drawn, which leaving a covering pane brings before the actions' count does (reduced motion).
     expect(body).toMatch(/useEffect\(\(\) => actions\.seeResumeBar\(info\.tab_id, info\.command, onScreen\), \[[^\]]*info\.command\.kind[^\]]*lastExit[^\]]*onScreen[^\]]*held\]\);/);
     // After the effect that loads, so the bar is up when the first look comes.
     expect(body.indexOf("actions.seeResumeBar(")).toBeGreaterThan(body.indexOf("actions.loadResumePlan("));
     const draw = source.slice(source.indexOf("  const renderTerminal = "));
     // All three facts go into the one value the effect watches, so a change of any of them runs it.
     expect(draw.slice(0, draw.indexOf("\n  );"))).toContain("onScreen={resumeBarOnScreen({ shown, tabId: row.id, focusedId, terminalsHidden: terminalsHiddenRef.current })}");
+  });
+  // Where a reload moves the keys from "Check again" to Resume, its description says the note and no toast does (#548).
+  it("tells the actions whether the keyboard is on a tab's Check again", () => {
+    const at = source.indexOf("const actions = useMemo(");
+    expect(source.slice(at, source.indexOf("\n", at))).toContain(`checkAgainHasKeys: (id) => document.activeElement?.getAttribute("data-check-again") === id`);
   });
   it("brings a bar into view by selecting the tab and, once drawn, leaving a pane that covers the terminals", () => {
     const at = source.indexOf("const actions = useMemo(");

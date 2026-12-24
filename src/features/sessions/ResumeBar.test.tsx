@@ -53,6 +53,10 @@ describe("ResumeBar", () => {
     expect(h).toMatch(/<button[^>]*>Check again<\/button>/);
     expect(bar()).not.toContain("Check again");
   });
+  // The window finds the keys on this button by it (`checkAgainHasKeys`, #548).
+  it("marks Check again with its tab", () => {
+    expect(bar({ answer: { ok: false, reason: "A program runs in the terminal." } })).toMatch(/<button[^>]*data-check-again="t1"[^>]*>Check again<\/button>/);
+  });
   it("is up before the answer, with nothing to send yet", () => {
     const h = bar({ answer: undefined });
     expect(described(h)).toBe("Checking what Resume will run.");

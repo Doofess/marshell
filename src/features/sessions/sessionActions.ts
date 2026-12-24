@@ -172,6 +172,8 @@ type Deps = {
    * "Allow Marshell to Input", which the Resume bars follow (`followAllowInput`).
    */
   settings?: { readonly pauseWarned: boolean; markPauseWarned(): Promise<void>; readonly allowInput?: boolean | null; subscribe?(listener: () => void): () => void };
+  /** Whether the keyboard is on the "Check again" of the tab's Resume bar now. Left out means it never is. */
+  checkAgainHasKeys?: (tabId: string) => boolean;
   /** Tauri's `invoke`, for starting an administrator session through the window (decision 10). Left out means the real one. */
   ask?: Invoke;
 };
@@ -522,11 +524,13 @@ export class SessionActions {
       },
       (answer) => {
         if (why !== "load" && !answered && this.state.resumePlans[tabId] !== undefined) return;
+        // A plan takes "Check again" away, and the bar gives its keys to Resume. Read before the bar is redrawn.
+        const keysMove = answer.ok && this.deps.checkAgainHasKeys?.(tabId) === true;
         this.showPlan(tabId, answer, why);
         const again = answered && !answer.ok && this.retryLater(tabId, bar);
         // The first answer to land is what the bar showed from the start, whichever ask it was: nothing has changed yet.
         if (why === "load" || bar.told === undefined) bar.told = answer;
-        else if (!again) this.settle(tabId, bar, answer);
+        else if (!again) this.settle(tabId, bar, answer, keysMove);
       },
     );
   }
@@ -548,9 +552,10 @@ export class SessionActions {
 
   /**
    * The bar isn't a live region, so a sentence its own asking changed is said, once, and only when no further try follows:
-   * a prompt still running its programs refuses in passing.
+   * a prompt still running its programs refuses in passing. Where the keys move to Resume (`keysMove`), its description is
+   * what says it.
    */
-  private settle(tabId: string, bar: Bar, answer: ResumePlanAnswer): void {
+  private settle(tabId: string, bar: Bar, answer: ResumePlanAnswer, keysMove: boolean): void {
     const sentence = barSentence(answer);
     const changed = sentence !== barSentence(bar.told);
     // Nobody was there to hear it: it is still new when the tab comes back, so the bar asks again then.
@@ -561,7 +566,8 @@ export class SessionActions {
     const say = sentence !== undefined && changed;
     // A refusal nobody was told doesn't stand in for what was last said, or a plan's note would be said again after it.
     if (answer.ok || say) bar.told = answer;
-    if (say) this.showToast(sentence);
+    // Guard: not said twice, as a note and again as the description of the button the keys land on (#548).
+    if (say && !keysMove) this.showToast(sentence);
   }
 
   /**

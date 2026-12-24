@@ -990,12 +990,15 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     const resume = vi.fn().mockResolvedValue({ ok: true });
     const restart = vi.fn().mockResolvedValue({ ok: true });
     const ask = vi.fn().mockResolvedValue(undefined);
-    const actions = new SessionActions({
+    /** Whether the keyboard is on the bar's "Check again", which is there only while the bar shows a refusal. */
+    const keys = { onCheckAgain: false };
+    const actions: SessionActions = new SessionActions({
       api: { close: vi.fn(), reopen: vi.fn(), rename: vi.fn(), reorder: vi.fn(), resume, restart, pause: vi.fn(), cont: vi.fn(), resumePlan, recheckPlan },
       context: () => context,
       select: vi.fn(),
       settings: { pauseWarned: true, markPauseWarned: vi.fn(), allowInput },
       ask,
+      checkAgainHasKeys: (tabId) => keys.onCheckAgain && actions.getState().resumePlans[tabId]?.ok === false,
     });
     const flush = () => vi.advanceTimersByTimeAsync(0);
     /** What LiveApp gives the bar, `drawn` being MainWindow's word on its terminal. */
@@ -1027,7 +1030,7 @@ describe("a Resume bar asks for its plan again (#548)", () => {
       await flush();
     };
     const shown = () => actions.getState().resumePlans.a;
-    return { actions, context, resumePlan, recheckPlan, resume, restart, ask, flush, up, see, render, shown };
+    return { actions, context, keys, resumePlan, recheckPlan, resume, restart, ask, flush, up, see, render, shown };
   }
 
   it("shows the plan of the tab's next prompt without Check again", async () => {
@@ -1532,6 +1535,36 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     await see(atPrompt);
     expect(toasts).toEqual([note]);
     expect(restart).not.toHaveBeenCalled();
+  });
+
+  // The plan takes "Check again" away, and Resume, which gets the keys, is described by the note and the plan.
+  it.each([
+    ["on Check again, which goes: Resume is read with the note", true, []],
+    ["elsewhere: the note is said once", false, [note]],
+  ])("says a retry's note once, with the keys %s", async (_name, onCheckAgain, heard) => {
+    const { actions, keys, up, see, shown } = barSetup([plan(types), refused(busy), plan(restarts)]);
+    const toasts = said(actions);
+    await up();
+    await see(atPrompt);
+    keys.onCheckAgain = onCheckAgain;
+    await vi.advanceTimersByTimeAsync(RESUME_RETRY_MS[0]!);
+    expect(shown()).toEqual(plan(restarts));
+    expect(toasts).toEqual(heard);
+    // Heard either way, so the next prompt has nothing new to say.
+    keys.onCheckAgain = false;
+    await see({ kind: "running" });
+    await see(atPrompt);
+    expect(toasts).toEqual(heard);
+  });
+
+  it("says a refusal it gives up on though the keys are on Check again, which stays", async () => {
+    const { actions, keys, up, see } = barSetup([plan(types), refused(busy)]);
+    const toasts = said(actions);
+    await up();
+    await see(atPrompt);
+    keys.onCheckAgain = true;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(toasts).toEqual([busy]);
   });
 
   it("says one sentence for a whole chain of retries, the one it ends on", async () => {

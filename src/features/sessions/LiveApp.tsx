@@ -539,7 +539,7 @@ export function LiveApp() {
   // Both set further down, where the side pane's commands are.
   const revealRef = useRef<(id: string) => void>(() => {});
   const toTerminalFromPaneRef = useRef<() => void>(() => {});
-  const actions = useMemo(() => new SessionActions({ api: sessions, context: () => ({ ...context.current, terminalsHidden: terminalsHiddenRef.current }), select: (id) => pickRef.current(id), reveal: (id) => revealRef.current(id), size: () => size.current, settings: sync ?? undefined }), []);
+  const actions = useMemo(() => new SessionActions({ api: sessions, context: () => ({ ...context.current, terminalsHidden: terminalsHiddenRef.current }), select: (id) => pickRef.current(id), reveal: (id) => revealRef.current(id), size: () => size.current, settings: sync ?? undefined, checkAgainHasKeys: (id) => document.activeElement?.getAttribute("data-check-again") === id }), []);
 
   const answerRequest = useCallback(
     (r: ApprovalRequest, a: Answer) => {
