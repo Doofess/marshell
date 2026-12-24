@@ -50,6 +50,33 @@ pub fn tab_path() -> Option<std::ffi::OsString> {
         .map(std::ffi::OsStr::to_os_string)
 }
 
+/// The endings a session's program is looked up with (`tab_program`), read as `tab_path` is.
+pub fn tab_pathext() -> std::ffi::OsString {
+    portable_pty::CommandBuilder::new("x")
+        .get_env("PATHEXT")
+        .unwrap_or(std::ffi::OsStr::new(".EXE"))
+        .to_os_string()
+}
+
+/// The file a session's start runs for its command word `word` on Windows, looked up along `path` with the endings
+/// `pathext`. It copies portable-pty 0.9.0's `CommandBuilder::search_path`, which is private: each ending replaces the
+/// word's own (`wsl.exe` finds a `wsl.cmd`), a full path is looked up the same way, and a relative folder of the PATH
+/// counts. None when it finds nothing; portable-pty then hands Windows the word itself. Blocking: it touches the disk.
+pub fn tab_program(word: &str, path: &std::ffi::OsStr, pathext: &std::ffi::OsStr) -> Option<PathBuf> {
+    let exts: Vec<PathBuf> = std::env::split_paths(pathext).collect();
+    std::env::split_paths(path).find_map(|dir| {
+        let named = dir.join(word);
+        if named.exists() {
+            return Some(named);
+        }
+        exts.iter()
+            // An empty ending, or one with a separator, is skipped, where portable-pty panics.
+            .filter_map(|ext| ext.to_str()?.get(1..).filter(|ext| !ext.contains(['/', '\\'])))
+            .map(|ext| named.with_extension(ext))
+            .find(|file| file.exists())
+    })
+}
+
 /// The environment a session's process starts from, before Marshell's own changes: the process's, plus the registry's
 /// system and user variables on Windows (PATH merged). It is read from portable-pty itself, as `tab_path` is, so a
 /// console opened outside gets what a session gets. A name or value that isn't valid Unicode is left out. Reads the

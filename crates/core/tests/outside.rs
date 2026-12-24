@@ -1280,6 +1280,18 @@ async fn copied_with_default(
     reported: Option<&str>,
     default_now: fn() -> Option<String>,
 ) -> (StatusCode, Value) {
+    copied_on(profile, launch, reported, default_now, || Some(TAB_PATH.into())).await
+}
+
+/// `copied_with_default`, where `tab_path` is the PATH a tab gets.
+#[cfg(windows)]
+async fn copied_on(
+    profile: &Profile,
+    launch: &str,
+    reported: Option<&str>,
+    default_now: fn() -> Option<String>,
+    tab_path: fn() -> Option<std::ffi::OsString>,
+) -> (StatusCode, Value) {
     let home = tempfile::tempdir().unwrap();
     let work = tempfile::tempdir().unwrap();
     let tab = SavedTab {
@@ -1301,7 +1313,9 @@ async fn copied_with_default(
         ..Default::default()
     };
     marshell_core::layout::save(home.path(), &layout).unwrap();
-    let st = state_with(home.path(), vec![sleeper(), profile.clone()]).with_default_distro_now(default_now);
+    let st = state_with(home.path(), vec![sleeper(), profile.clone()])
+        .with_default_distro_now(default_now)
+        .with_tab_path(tab_path);
     if let Some(cwd) = reported {
         let transcript = work.path().join("sess-1.jsonl");
         note(&st, "claude", "t1", "sess-1", &transcript, Path::new(cwd), true);
@@ -1503,6 +1517,8 @@ async fn a_wsl_profile_with_no_distro_copies_its_line_for_a_directory_in_the_def
 #[tokio::test]
 async fn a_wsl_profile_that_may_start_another_distro_copies_no_line_for_the_default_one() {
     let id = "{01234567-89ab-cdef-0123-456789abcdef}";
+    let padded = "\u{a0}".repeat(36);
+    let partly_padded = format!("{}1-", "\u{a0}".repeat(34));
     let mut wrong = Vec::new();
     for command in [
         // WSL reads an id as its first argument as the distro to start, with or without the braces, and one with short
@@ -1511,6 +1527,16 @@ async fn a_wsl_profile_that_may_start_another_distro_copies_no_line_for_the_defa
         &["wsl.exe", id, "~"],
         &["wsl.exe", "01234567-89ab-cdef-0123-456789abcdef"],
         &["wsl.exe", "1-2-3-0405-060708090a0bzzzzzzzzzzzzz"],
+        &["wsl.exe", "{1-2-3-0405-060708090a0bzzzzzzzzzzzzz}"],
+        &["wsl.exe", "{01234567-89AB-CDEF-0123-456789ABCDEF}"],
+        &["WSL.EXE", "01234567-89AB-CDEF-0123-456789ABCDEF"],
+        // One that ends in a dot or a space, still as long as an id.
+        &["wsl.exe", "1-2-3-0405-060708090a0bzzzzzzzzzzzz."],
+        &["wsl.exe", "1-2-3-0405-060708090a0bzzzzzzzzzzzz "],
+        &["wsl.exe", "{1-2-3-0405-060708090a0bzzzzzzzzzzzz.}"],
+        // WSL's scan skips a no-break space and reads on into the next word, where the rest of the id is (#546).
+        &["wsl.exe", &padded, "01234567-89ab-cdef-0123-456789abcdef"],
+        &["wsl.exe", &partly_padded, "2-3-0405-060708090a0b"],
         &["wsl.exe", "--distribution-id", id],
         &["wsl.exe", "--cd", "~", "--distribution-id", id],
         &["wsl.exe", "~", "--distribution-id", id],
@@ -1527,6 +1553,11 @@ async fn a_wsl_profile_that_may_start_another_distro_copies_no_line_for_the_defa
         &[r"C:\tools\WSL.CMD"],
         &["wsl.ps1"],
         &["wsl.com"],
+        // Windows drops a trailing dot or space, so these run the wrapper too.
+        &["wsl.cmd."],
+        &["wsl.cmd "],
+        &["wsl.exe."],
+        &["wsl.exe "],
         &[],
     ] {
         let dir = r"\\wsl.localhost\NoSuchDistro6k\home\u";
@@ -1555,6 +1586,9 @@ async fn a_wsl_profile_with_options_that_name_no_distro_copies_its_line_for_the_
         &["wsl.exe", "~"],
         // An id anywhere but first is the Linux command.
         &["wsl.exe", "~", "01234567-89ab-cdef-0123-456789abcdef"],
+        // A first word as long as an id that can't be one, and an id with a dot after it: too long for WSL.
+        &["wsl.exe", "/usr/local/bin/marshell-test-program"],
+        &["wsl.exe", "01234567-89ab-cdef-0123-456789abcdef."],
         &["wsl.exe", "--cd", "~", "-u", "root", "--shell-type", "login"],
         &["wsl.exe", "--user", "me", "--", "bash", "-l"],
         &["wsl.exe", "-e", "zsh", "--system"],
@@ -1732,6 +1766,157 @@ async fn a_wsl_profile_with_no_distro_copies_no_line_for_a_directory_its_distros
     let (status, body) = &answers[1];
     assert_eq!(*status, StatusCode::OK, "{body}");
     assert_eq!(body["command"], "cd '/home/u' && claude --resume sess-1");
+}
+
+/// #546: "Open in system terminal" gets the refusal a copied line has: a bare profile starts the default distro, so a tab
+/// whose directory is in another one, or in any when Marshell can't tell which is the default, opens nothing and says why,
+/// from the stopped tab and from History. Said before the directory is read, which would start that other distro.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_wsl_profile_with_no_distro_opens_nothing_for_a_share() {
+    for dir in [
+        r"\\wsl.localhost\NoSuchDistro6k\home\u",
+        r"\\wsl$\NoSuchDistro6k",
+        r"\/wsl.localhost/NoSuchDistro6k/home/u",
+    ] {
+        for (launch, reported) in [(dir, None), (r"C:\", Some(dir))] {
+            for default_now in [(|| None) as fn() -> Option<String>, || Some("NoSuchDistro6".into())] {
+                refuses_to_open(&bare_wsl(), launch, reported, default_now, || Some(TAB_PATH.into())).await;
+            }
+        }
+    }
+}
+
+/// "Open in system terminal" is refused, as a directory in another distro, for a stopped tab of `profile` launched in
+/// `launch`, and for its conversation in History when a hook `reported` its directory. `default_now` says which distro a
+/// bare `wsl.exe` starts, and `tab_path` is the PATH a tab gets. No console starts.
+#[cfg(windows)]
+async fn refuses_to_open(
+    profile: &Profile,
+    launch: &str,
+    reported: Option<&str>,
+    default_now: fn() -> Option<String>,
+    tab_path: fn() -> Option<std::ffi::OsString>,
+) {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let tab = SavedTab {
+        tab_id: "t1".into(),
+        name: "Claude Code".into(),
+        agent: Some("claude".into()),
+        profile_id: profile.id.clone(),
+        cwd: launch.into(),
+        current_dir: None,
+        mode: None,
+        muted: false,
+        elevated: false,
+        preset: None,
+        harness: Some(Some("claude".into())),
+        named: None,
+    };
+    let layout = LayoutDoc {
+        tabs: vec![tab],
+        ..Default::default()
+    };
+    marshell_core::layout::save(home.path(), &layout).unwrap();
+    let st = state_with(home.path(), vec![profile.clone()])
+        .with_default_distro_now(default_now)
+        .with_tab_path(tab_path)
+        // An error of its own: a console started would answer 500, never the refusal.
+        .with_console(|_, _, _, _| Err(std::io::Error::other("a console started")));
+    let mut routes = vec!["/v1/sessions/t1/open-outside"];
+    if let Some(cwd) = reported {
+        let transcript = work.path().join("sess-1.jsonl");
+        note(&st, "claude", "t1", "sess-1", &transcript, Path::new(cwd), true);
+        routes.push("/v1/history/claude/sess-1/open-outside");
+    }
+    let app = router(st);
+    for route in routes {
+        let (status, body) = post(&app, route).await;
+        let about = format!("{:?} {launch} {reported:?} {route}: {body}", profile.command);
+        assert_eq!(status, StatusCode::CONFLICT, "{about}");
+        assert_eq!(
+            reason(&body),
+            "Its directory is in the WSL distro NoSuchDistro6k and its profile names no distro, so Open in system \
+             terminal doesn't open it.",
+            "{about}"
+        );
+    }
+}
+
+/// A folder whose only file is an empty `wsl.cmd`, which nothing here runs: a person's own wrapper.
+#[cfg(windows)]
+fn wrapper_folder() -> PathBuf {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("wsl-wrapper-546");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("wsl.cmd"), "").unwrap();
+    folder
+}
+
+/// #546: a tab's start replaces the word's ending along PATH, so a person's own `wsl.cmd` in a folder ahead of System32
+/// runs behind `wsl` and `wsl.exe`, and may start any distro. Neither the copied line nor the opened console takes it for
+/// the default distro's.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_wsl_word_that_runs_a_wrapper_is_not_taken_for_the_default_distro() {
+    let dir = r"\\wsl.localhost\NoSuchDistro6k\home\u";
+    let default = || Some("NoSuchDistro6k".to_string());
+    let folder = wrapper_folder();
+    let system32 = std::ffi::OsString::from(r"C:\Windows\System32");
+    let wrapper_first = || {
+        let system32 = PathBuf::from(r"C:\Windows\System32");
+        Some(std::env::join_paths([wrapper_folder(), system32]).unwrap())
+    };
+    let wsl_on = |word: &str, path: Option<&OsStr>| {
+        let mut profile = wsl_with(&[word]);
+        // As Windows sets it, so no test depends on this PC's.
+        profile.env.push(("PathExt".into(), ".COM;.EXE;.BAT;.CMD".into()));
+        if let Some(path) = path {
+            profile.env.push(("Path".into(), path.to_str().unwrap().into()));
+        }
+        profile
+    };
+    let full = |word: &str| folder.join(word).display().to_string();
+    for profile in [
+        wsl_on("wsl.exe", None),
+        wsl_on("wsl", None),
+        wsl_on("WSL.EXE", None),
+        // A full path is looked up the same way: no `wsl.exe` is there, and the wrapper is.
+        wsl_on(&full("wsl.exe"), None),
+        wsl_on(&full("wsl"), None),
+    ] {
+        for (launch, reported) in [(dir, None), (r"C:\", Some(dir))] {
+            let (status, body) = copied_on(&profile, launch, reported, default, wrapper_first).await;
+            assert_eq!(status, StatusCode::CONFLICT, "{:?}: {body}", profile.command);
+            assert_eq!(
+                reason(&body),
+                "Its directory is in the WSL distro NoSuchDistro6k and its profile names no distro, so there is no \
+                 command to copy.",
+                "{:?}",
+                profile.command
+            );
+            refuses_to_open(&profile, launch, reported, default, wrapper_first).await;
+        }
+    }
+    // The profile's own PATH is the one its tab gets.
+    let own = wsl_on("wsl.exe", Some(folder.as_os_str()));
+    let (status, body) = copied_on(&own, dir, None, default, || Some(r"C:\Windows\System32".into())).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    refuses_to_open(&own, dir, None, default, || Some(r"C:\Windows\System32".into())).await;
+
+    // With Windows' own `wsl.exe` first, by either word, or by its full path, the line is given as before.
+    for profile in [
+        wsl_on("wsl.exe", Some(&system32)),
+        wsl_on("wsl", Some(&system32)),
+        wsl_on(r"C:\Windows\System32\wsl.exe", None),
+    ] {
+        let (status, body) = copied_on(&profile, dir, None, default, wrapper_first).await;
+        assert_eq!(status, StatusCode::OK, "{:?}: {body}", profile.command);
+        assert_eq!(body["command"], "cd '/home/u' && claude --continue");
+    }
+    // A directory on a drive is the same one in every distro, so its line stays.
+    let (status, body) = copied_on(&wsl_on("wsl.exe", None), r"C:\a b", None, default, wrapper_first).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
 }
 
 /// #534: `cd '-'` and `cd '-P'` succeed in bash and go somewhere else, and a relative path is one of the shell the line is
