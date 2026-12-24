@@ -3,19 +3,21 @@
 //! request carries a command line, and an id reaches one only after `sidecar_allowed` (`resume_session`, `look_up`).
 
 use super::AppState;
-use super::history::{Found, folder_refusal, gone, look_up};
+use super::history::{Found, folder_refusal, gone, look_up, starting_agent, wsl_profile_of};
 use super::sessions::{
-    Ask, Resume, cannot_resume, check_agent_installed, profile_removed, resolve_with, resume_session,
+    Ask, Resume, cannot_resume, check_agent_installed, profile_removed, resolve_with, resume_args_of, resume_session,
     resume_session_blocking, start_folder,
 };
 use crate::agents::presets;
 use crate::outside::{ConversationKey, console_env, copy_line, lookup_path};
-use crate::profiles::detect::{Program, agent_command, resume_line, resume_words, session_base_env};
+use crate::profiles::detect::{Program, agent_command, build_line, in_shell, resume_words, session_base_env};
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use marshell_protocol::api::{Profile, ResumeCommand, ResumeForm, SessionInfo, SessionMode, ShellFamily};
+use marshell_protocol::api::{
+    OpenedOutside, Profile, ResumeCommand, ResumeForm, SessionInfo, SessionMode, ShellFamily,
+};
 use std::path::PathBuf;
 
 /// Why a running session can't be opened outside: two CLIs must not write one conversation.
@@ -56,10 +58,21 @@ pub(super) fn in_console(st: &AppState, agent: Option<&str>, resume: &Resume, fo
 struct Plan {
     agent: String,
     cwd: String,
+    /// `cwd` as the copied line's `cd` names it, where that shell names it another way (an own agent's conversation in a
+    /// WSL distro); None names `cwd` itself.
+    cd: Option<String>,
     mode: Option<SessionMode>,
     /// None: the default profile.
     profile_id: Option<String>,
     resume: Resume,
+    /// The agent the console is held under (`console_key`): the conversation's own harness for one from History, as
+    /// History's Resume and Fork check it (`history::open_in_new_tab`), whatever starts it; else `agent`.
+    held_as: String,
+    /// The program word the copied line names, where it was found for an own agent (`history::starting_agent`); None
+    /// names the agent's own (`program_word`).
+    program: Option<String>,
+    /// What the person is told when it doesn't start what the conversation ran as (`history::Starting::note`).
+    note: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -122,11 +135,15 @@ fn tab_plan(st: &AppState, info: &SessionInfo, purpose: Purpose, ask: Ask) -> Re
     // ruling 48), else the launch one.
     let cwd = super::resume_plan::conversation_folder(st, info, &agent).unwrap_or_else(|| info.cwd.clone());
     Ok(Plan {
+        held_as: agent.clone(),
         agent,
         cwd,
+        cd: None,
         mode: info.mode,
         profile_id: Some(info.profile_id.clone()),
         resume,
+        program: None,
+        note: None,
     })
 }
 
@@ -164,10 +181,14 @@ fn open_plan(st: &AppState, info: &SessionInfo, ask: Ask) -> Result<Plan, String
             .dir
             .map(|(dir, _)| dir.to_string_lossy().into_owned())
             .unwrap_or_default(),
+        cd: None,
         mode: info.mode.filter(|_| launched),
         profile_id: Some(info.profile_id.clone()),
+        held_as: agent.clone(),
         agent,
         resume,
+        program: None,
+        note: None,
     })
 }
 
@@ -206,20 +227,50 @@ async fn history_plan(st: &AppState, agent: &str, session_id: &str, purpose: Pur
     if let Some(preset) = preset {
         return Err(Box::new(cannot_resume(preset_refusal(&preset, purpose))));
     }
+    // An own agent's conversation that ran in a WSL distro starts in that distro's profile, as Resume starts it: the own
+    // agent may be installed only there.
+    let distro_profile = meta
+        .distro
+        .as_deref()
+        .filter(|_| meta.own_agent.is_some())
+        .and_then(|distro| wsl_profile_of(st, distro));
     // The folder came from a hook: it goes through the side pane's guard before anything touches it. A copied command
     // only names it.
     if purpose == Purpose::Open
-        && let Some(reason) = folder_refusal(st, None, &meta.cwd, "Open in system terminal").await
+        && let Some(reason) = folder_refusal(st, distro_profile.as_deref(), &meta.cwd, "Open in system terminal").await
     {
         return Err(Box::new(cannot_resume(reason)));
     }
+    // They run the command History's Resume runs (#410, the owner's rulings 23 and 34): an own agent's conversation starts
+    // the own agent, or its harness with the sentence Resume says (#526).
+    let what = match purpose {
+        Purpose::Copy => "the copied command opens this conversation",
+        Purpose::Open => "Open in system terminal opens this conversation",
+    };
+    let starting = starting_agent(st, distro_profile.as_deref(), agent, meta.own_agent.as_ref(), what)
+        .await
+        .map_err(|(status, message)| match purpose {
+            // A copy is refused with its reason, as its other refusals are; an open answers as its start would.
+            Purpose::Copy => Box::new(cannot_resume(message)),
+            Purpose::Open => Box::new((status, message).into_response()),
+        })?;
+    // Only the own agent starts there. Its harness, in its place or not, starts in the default profile, as before #526.
+    let profile_id = distro_profile.filter(|_| starting.program.is_some());
+    let cd = profile_id.as_ref().and_then(|_| {
+        let dir = std::path::Path::new(&meta.cwd);
+        crate::wsl::share_to_linux(dir).or_else(|| crate::wsl::to_linux("", dir))
+    });
     Ok(Plan {
-        agent: agent.to_string(),
+        agent: starting.agent,
         cwd: meta.cwd,
+        cd,
         mode: None,
-        profile_id: None,
+        profile_id,
         // `look_up` found it only after `sidecar_allowed`, so the id is safe in a command line.
         resume: Resume::Session(meta.session_id),
+        held_as: agent.to_string(),
+        program: starting.program,
+        note: starting.note,
     })
 }
 
@@ -242,22 +293,37 @@ fn program_word(st: &AppState, agent: &str) -> String {
 
 fn command_of(st: &AppState, plan: &Plan) -> Result<ResumeCommand, String> {
     let profile = copy_profile(st, plan.profile_id.as_deref())?;
-    let word = program_word(st, &plan.agent);
-    let line = resume_line(
+    let word = plan.program.clone().unwrap_or_else(|| program_word(st, &plan.agent));
+    let agents = st.agents();
+    // `resume_line`'s words, but an own agent's conversation by its id takes the arguments of the harness its program is,
+    // as its start does (`sessions::resume_args_of`), never its "continue the last one" (#526).
+    let mut held = None;
+    let target = in_shell(profile.family, plan.resume.target_in(&plan.cwd), &mut held);
+    let extra = match target {
+        Some(target) => resume_args_of(&agents, &plan.agent, Some(&(word.clone(), None)), target)?,
+        None => Vec::new(),
+    };
+    let line = build_line(
         &profile,
-        &st.agents(),
+        &agents,
         &plan.agent,
         Program::of_command(&word),
+        None,
+        &extra,
         plan.mode,
-        plan.resume.target_in(&plan.cwd),
+        false,
     )?;
-    let command = one_line(profile.family, &plan.cwd, &line)?;
+    let command = one_line(profile.family, plan.cd.as_deref().unwrap_or(&plan.cwd), &line)?;
     let form = match plan.resume {
         Resume::Session(_) => ResumeForm::ById,
         Resume::Last => ResumeForm::ContinueLast,
         Resume::Fresh => ResumeForm::Fresh,
     };
-    Ok(ResumeCommand { command, form })
+    Ok(ResumeCommand {
+        command,
+        form,
+        note: plan.note.clone(),
+    })
 }
 
 fn answer(result: Result<ResumeCommand, String>) -> Response {
@@ -341,7 +407,12 @@ pub async fn tab_resume_command(
         Resume::Last => ResumeForm::ContinueLast,
         Resume::Fresh => ResumeForm::Fresh,
     };
-    Json(ResumeCommand { command, form }).into_response()
+    Json(ResumeCommand {
+        command,
+        form,
+        note: None,
+    })
+    .into_response()
 }
 
 /// `?for=resume`: the harness's command Resume's plan starts (`resume_plan`), or why there is none (a plan that starts
@@ -366,6 +437,7 @@ async fn resume_bar_command(st: &AppState, info: &SessionInfo) -> Response {
             Some(command) => Json(ResumeCommand {
                 command: command.to_string(),
                 form,
+                note: None,
             })
             .into_response(),
             None => cannot_resume(NO_AGENT),
@@ -412,7 +484,7 @@ async fn open(st: &AppState, plan: Plan) -> Response {
     let folder = start_folder(&run, Some(plan.cwd.clone()), None);
     // Taken before anything starts and held until the console is in the map, so a second open of the conversation
     // is refused while this one is starting. No lock is held across the spawn.
-    let reservation = match console_key(Some(&plan.agent), &plan.resume, &folder) {
+    let reservation = match console_key(Some(&plan.held_as), &plan.resume, &folder) {
         Some(key) => match st.0.consoles.reserve(key) {
             Some(reservation) => Some(reservation),
             None => return cannot_resume(OPEN_IN_TERMINAL),
@@ -420,6 +492,7 @@ async fn open(st: &AppState, plan: Plan) -> Response {
         None => None,
     };
     let cwd = PathBuf::from(&folder);
+    let note = plan.note;
     let profile_env = run.env.clone();
     let bin = crate::paths::bin_dir(st.home());
     let read_tab_path = st.0.tab_path;
@@ -437,7 +510,10 @@ async fn open(st: &AppState, plan: Plan) -> Response {
             if let Some(reservation) = reservation {
                 reservation.finish(probe);
             }
-            StatusCode::NO_CONTENT.into_response()
+            match note {
+                Some(note) => Json(OpenedOutside { note }).into_response(),
+                None => StatusCode::NO_CONTENT.into_response(),
+            }
         }
         Ok(Err(err)) if err.kind() == std::io::ErrorKind::Unsupported => cannot_resume(err.to_string()),
         // The page adds "Couldn't open a system terminal: " itself.

@@ -182,6 +182,7 @@ fn load_conversation(
             }
             conversation.tab_id = entry.tab_id;
             conversation.marks = marks;
+            conversation.own_agent = entry.own_agent;
             Ok(conversation)
         }
         Ok(None) => Err((StatusCode::NOT_FOUND, NO_COPY.into())),
@@ -199,6 +200,7 @@ fn load_conversation(
                 limited: true,
                 turns: Vec::new(),
                 marks,
+                own_agent: entry.own_agent,
             })
         }
     }
@@ -728,7 +730,7 @@ fn folder_row(profile_id: &str, folder: &str) -> marshell_protocol::api::Session
 }
 
 /// The id of the WSL profile that starts `distro` (its `-d` names it, whatever the case), if there is one.
-fn wsl_profile_of(st: &AppState, distro: &str) -> Option<String> {
+pub(super) fn wsl_profile_of(st: &AppState, distro: &str) -> Option<String> {
     st.profiles_snapshot()
         .profiles
         .into_iter()
@@ -801,15 +803,32 @@ async fn open_in_new_tab(
         // In the conversation's own folder: Codex is told it with `-C` (the owner's ruling 49).
         ResumeTarget::SessionIn(&meta.session_id, &folder)
     };
-    // The conversation's tab, if Marshell still has it: a DeepSeek conversation opens on DeepSeek again.
-    let preset = meta
-        .preset
-        .clone()
-        .or_else(|| st.registry().preset_of_tab(&meta.tab_id));
+    // Every check above ran for the harness whose conversation it is. Only now is what starts it chosen: the own agent it
+    // ran as, or its harness.
+    // Fork says what it does: it starts a new conversation (the lead's wording on `91de7b67`).
+    let what = if fork {
+        "Fork starts a new conversation from this one"
+    } else {
+        "Resume opens this conversation"
+    };
+    let Starting {
+        agent: starting, note, ..
+    } = starting_agent(&st, profile_id.as_deref(), &agent_name, meta.own_agent.as_ref(), what)
+        .await
+        .map_err(boxed)?;
+    // The conversation's tab, if Marshell still has it: a DeepSeek conversation opens on DeepSeek again. A preset is a way
+    // to start Claude Code, so an own agent starts with none.
+    let preset = if starting == agent_name {
+        meta.preset
+            .clone()
+            .or_else(|| st.registry().preset_of_tab(&meta.tab_id))
+    } else {
+        None
+    };
     let run = resolve(
         &st,
         profile_id.as_deref(),
-        Some(agent_name.as_str()),
+        Some(starting.as_str()),
         None,
         Some(target),
         None,
@@ -817,10 +836,10 @@ async fn open_in_new_tab(
     )
     .await
     .map_err(boxed)?;
-    let created = start_session(
+    let mut created = start_session(
         &st,
         run,
-        Some(agent_name.clone()),
+        Some(starting),
         tab_name.clone(),
         Some(folder),
         (req.cols, req.rows),
@@ -835,5 +854,64 @@ async fn open_in_new_tab(
     if tab_name.is_some() {
         st.history().name_tab(&created.tab_id, tab_name.as_deref());
     }
+    created.note = note;
     Ok(created)
+}
+
+/// What History's Resume, Fork, "Copy resume command" or "Open in system terminal" of a conversation starts (#526).
+pub(super) struct Starting {
+    /// The agent it starts: the own agent the conversation ran as, or the conversation's own harness.
+    pub(super) agent: String,
+    /// The own agent's program word, as found for it (`sessions::program_command`), which the copied line names. None for
+    /// the harness, whose word is its own command.
+    pub(super) program: Option<String>,
+    /// What the person is told when it isn't what the conversation ran as.
+    pub(super) note: Option<String>,
+}
+
+/// What Resume, Fork, the copied command or the system terminal of a conversation of the supported harness `harness`
+/// starts, and what the person is told when it isn't what the conversation ran as (#526, the owner's comment of
+/// 2026-12-11 on #440; the copy and the console run the command Resume runs, #410's rulings 23 and 34). A conversation
+/// that ran as the own agent `ran_as` starts that own agent, while it still exists and its program, as a tab of the
+/// profile `profile_id` would start it, is `harness`'s, whose conversation it can open by its id. One that no longer
+/// exists, or whose program is now another, starts `harness`, with a sentence that ends `{what} in {harness's name}.`
+/// ("Resume opens this conversation"). An own agent whose program isn't found is refused as its own launch is. The
+/// recorded id came from a sidecar in the Marshell home: it is only looked up among the own agents, so one that names a
+/// harness is no own agent, and the recorded name is only shown, cut as a tab name is.
+pub(super) async fn starting_agent(
+    st: &AppState,
+    profile_id: Option<&str>,
+    harness: &str,
+    ran_as: Option<&marshell_protocol::history::OwnAgentRef>,
+    what: &str,
+) -> Result<Starting, (StatusCode, String)> {
+    let falls_back = |note: String| Starting {
+        agent: harness.to_string(),
+        program: None,
+        note: Some(note),
+    };
+    let Some(own) = ran_as else {
+        return Ok(Starting {
+            agent: harness.to_string(),
+            program: None,
+            note: None,
+        });
+    };
+    let harness_name = super::sessions::agent_display_name(harness).unwrap_or(harness);
+    let Some(name) = super::sessions::own_agent_name(&st.agents(), &own.id) else {
+        let recorded = normalize_name(&own.name).unwrap_or_else(|| "Its own agent".into());
+        return Ok(falls_back(format!(
+            "{recorded} no longer exists, so {what} in {harness_name}."
+        )));
+    };
+    match super::sessions::own_agent_harness(st, profile_id, &own.id).await? {
+        Some((runs, word)) if runs == harness => Ok(Starting {
+            agent: own.id.clone(),
+            program: Some(word),
+            note: None,
+        }),
+        _ => Ok(falls_back(format!(
+            "{name} no longer runs {harness_name}, so {what} in {harness_name}."
+        ))),
+    }
 }

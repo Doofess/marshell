@@ -203,6 +203,200 @@ async fn trusted_create_elevated_codex_starts_at_the_no_daemon_version_or_newer(
     }
 }
 
+/// The lead's ruling on #526: an own agent whose program is Codex's is held to what holds a tab of Codex, so as
+/// administrator it needs a Codex that takes `--no-daemon` too (slice 6a decision 14), and gets the flag when it does.
+#[cfg(windows)]
+#[tokio::test]
+async fn trusted_create_elevated_codex_own_agent_is_held_to_codexs_version() {
+    for (version, refusal) in [
+        (Some("0.162.9"), Some(OLD_CODEX_ADMIN)),
+        (None, Some(UNREADABLE_CODEX_ADMIN)),
+        (Some("0.163.0"), None),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let own = serde_json::json!({
+            "id": "my-codex", "name": "My Codex", "cli": "My Codex", "mark": "generic",
+            "commands": ["codex"], "prompt": {"style": "none"}, "continue": ["resume", "--last"],
+            "modes": {"manual": []},
+        });
+        std::fs::write(
+            home.path().join("agents.json"),
+            serde_json::json!({"version": 1, "agents": [own]}).to_string(),
+        )
+        .unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let argv = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = argv.clone();
+        let counted = calls.clone();
+        let st = state_in(home.path())
+            .with_codex_version(version.map(str::to_string))
+            .with_agent_check(|_| true)
+            .with_agent_path(|command| (command == "codex").then(|| r"C:\tools\codex.exe".into()))
+            .with_elevated_spawner(Arc::new(move |id, mut run: SpawnSpec| {
+                counted.fetch_add(1, Ordering::SeqCst);
+                *seen.lock().unwrap() = std::mem::replace(&mut run.argv, spec("sleep").argv);
+                Session::spawn_marked_elevated_for_tests(id, run)
+            }));
+        let mut body = create_body("sleeper");
+        body["agent"] = serde_json::json!("my-codex");
+        let result = trusted_create(&st, body).await;
+        match refusal {
+            Some(reason) => {
+                assert_eq!(result.unwrap_err(), reason, "{version:?}");
+                assert_eq!(calls.load(Ordering::SeqCst), 0);
+                assert_eq!(st.live_session_count(), 0);
+            }
+            None => {
+                let tab = result.unwrap().tab_id;
+                assert_eq!(calls.load(Ordering::SeqCst), 1);
+                let argv = argv.lock().unwrap().join(" ");
+                assert!(argv.contains("codex --no-daemon"), "{argv}");
+                st.remove_session(&tab).unwrap().force_kill();
+            }
+        }
+    }
+}
+
+/// A script in `dir` that prints Codex's version line for `version`, and nothing else. Marshell only asks it `--version`.
+#[cfg(windows)]
+fn codex_stand_in(dir: &Path, file: &str, version: &str) -> std::path::PathBuf {
+    let script = dir.join(file);
+    std::fs::write(&script, format!("@echo off\r\necho codex-cli {version}\r\n")).unwrap();
+    script
+}
+
+/// Writes the own agent "my-codex", whose command is `command`, to the Marshell home's `agents.json`.
+#[cfg(windows)]
+fn write_own_codex(home: &Path, command: &str) {
+    let own = serde_json::json!({
+        "id": "my-codex", "name": "My Codex", "cli": "My Codex", "mark": "generic",
+        "commands": [command], "prompt": {"style": "none"}, "continue": ["resume", "--last"],
+        "modes": {"manual": []},
+    });
+    std::fs::write(
+        home.join("agents.json"),
+        serde_json::json!({"version": 1, "agents": [own]}).to_string(),
+    )
+    .unwrap();
+}
+
+/// An elevated spawner that starts the test child in place of what it is given, and keeps that argv in `seen`.
+#[cfg(windows)]
+fn argv_spawner(seen: Arc<std::sync::Mutex<Vec<String>>>) -> ElevatedSpawner {
+    Arc::new(move |id, mut run: SpawnSpec| {
+        *seen.lock().unwrap() = std::mem::replace(&mut run.argv, spec("sleep").argv);
+        Session::spawn_marked_elevated_for_tests(id, run)
+    })
+}
+
+/// The stand-in of the WSL test below; the agent-path seam is a plain `fn`, so it reads this.
+#[cfg(windows)]
+static WSL_CODEX: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// Review round 2 on #526: in a WSL profile no file is searched for, so Codex's version is the Windows Codex's, for a tab
+/// of Codex and for an own agent whose program is Codex's alike. Both get `--no-daemon`, so neither's hooks run in a
+/// daemon that carries another tab's id, and both start as administrator. The version isn't pinned: a pin answers without
+/// a file, which hid this.
+#[cfg(windows)]
+#[tokio::test]
+async fn in_wsl_codex_and_its_own_agent_get_no_daemon_and_start_as_administrator() {
+    common::tie_children_to_test();
+    let scripts = tempfile::tempdir().unwrap();
+    WSL_CODEX
+        .set(codex_stand_in(scripts.path(), "codex-marshell-test.cmd", "0.163.0"))
+        .unwrap();
+    let home = tempfile::tempdir().unwrap();
+    write_own_codex(home.path(), "codex");
+    // `-d` names the distro, so nothing asks WSL for the default one. The command only prints its arguments.
+    let mut wsl = profile("wsl", "print");
+    wsl.command.extend(["-d".to_string(), "Ubuntu".to_string()]);
+    wsl.family = ShellFamily::Wsl;
+    let argv = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let st = AppState::new(
+        TOKEN.into(),
+        PORT,
+        vec![ORIGIN.into()],
+        home.path().to_path_buf(),
+        vec![wsl],
+    )
+    .with_claude_version(Some("2.1.302".into()))
+    .with_agent_check(|_| true)
+    .with_agent_path(|command| (command == "codex").then(|| WSL_CODEX.get().cloned()).flatten())
+    .with_running_distros(Vec::new)
+    .with_elevated_spawner(argv_spawner(argv.clone()));
+    let app = router(st.clone());
+    for agent in ["codex", "my-codex"] {
+        let mut body = create_body("wsl");
+        body["agent"] = serde_json::json!(agent);
+        let tab = trusted_create(&st, body.clone())
+            .await
+            .unwrap_or_else(|reason| panic!("{agent}: {reason}"))
+            .tab_id;
+        st.remove_session(&tab).unwrap().force_kill();
+        let elevated = argv.lock().unwrap().join(" ");
+        assert!(elevated.contains("codex --no-daemon"), "{agent}: {elevated}");
+
+        body["elevated"] = serde_json::json!(false);
+        let (status, text) = send(&app, api("POST", "/v1/sessions", Some(body))).await;
+        assert_eq!(status, StatusCode::OK, "{agent}: {text}");
+        let created: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let session = st.session(created["tab_id"].as_str().unwrap()).unwrap();
+        wait_for_screen(&session, "codex --no-daemon").await;
+        session.force_kill();
+    }
+}
+
+/// The two stand-ins of the test below, `(Codex's, the own agent's)`.
+#[cfg(windows)]
+static TWO_CODEXES: std::sync::OnceLock<(std::path::PathBuf, std::path::PathBuf)> = std::sync::OnceLock::new();
+
+/// Review round 2 on #526: an own agent whose program is a Codex of its own is judged by that file's version, never by
+/// the version of the Codex a tab of Codex runs. The stand-ins' versions are read from the files, not pinned.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_codex_own_agent_goes_by_the_version_of_its_own_file() {
+    let scripts = tempfile::tempdir().unwrap();
+    let plain = scripts.path().join("codex-marshell-test.cmd");
+    let own = scripts.path().join("codex-own-marshell-test.cmd");
+    TWO_CODEXES.set((plain, own)).unwrap();
+    for (plain, own, refusal) in [
+        ("0.162.9", "0.163.0", None),
+        ("0.163.0", "0.162.9", Some(OLD_CODEX_ADMIN)),
+    ] {
+        codex_stand_in(scripts.path(), "codex-marshell-test.cmd", plain);
+        codex_stand_in(scripts.path(), "codex-own-marshell-test.cmd", own);
+        let home = tempfile::tempdir().unwrap();
+        write_own_codex(home.path(), "codex-own");
+        let argv = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let st = state_in(home.path())
+            .with_agent_check(|_| true)
+            .with_agent_path(|command| {
+                let (plain, own) = TWO_CODEXES.get()?;
+                match command {
+                    "codex" => Some(plain.clone()),
+                    "codex-own" => Some(own.clone()),
+                    _ => None,
+                }
+            })
+            .with_elevated_spawner(argv_spawner(argv.clone()));
+        let mut body = create_body("sleeper");
+        body["agent"] = serde_json::json!("my-codex");
+        let result = trusted_create(&st, body).await;
+        match refusal {
+            Some(reason) => {
+                assert_eq!(result.unwrap_err(), reason);
+                assert_eq!(st.live_session_count(), 0);
+            }
+            None => {
+                let tab = result.unwrap().tab_id;
+                st.remove_session(&tab).unwrap().force_kill();
+                let argv = argv.lock().unwrap().join(" ");
+                assert!(argv.contains("codex-own --no-daemon"), "{argv}");
+            }
+        }
+    }
+}
+
 #[cfg(windows)]
 async fn trusted_codex_start_again(action: &str) {
     use marshell_protocol::api::{RestartRequest, SessionMode};

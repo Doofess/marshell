@@ -213,6 +213,7 @@ pub fn parse(text: &str, session_id: &str) -> Conversation {
         version,
         turns,
         marks: Default::default(),
+        own_agent: None,
     }
 }
 

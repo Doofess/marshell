@@ -58,9 +58,14 @@ fn state_with(home: &Path, profiles: Vec<Profile>) -> AppState {
         "id": "goes-on", "name": "Goes On", "cli": "Goes On", "mark": "generic", "commands": ["goes-on"],
         "prompt": {"style": "none"}, "continue": ["--continue"], "modes": {"manual": []},
     });
+    // An own agent whose program is a Codex (`codex-` names one), set up its own way.
+    let codex = json!({
+        "id": "my-codex", "name": "My Codex", "cli": "My Codex", "mark": "generic", "commands": ["codex-own"],
+        "prompt": {"style": "none"}, "continue": ["resume", "--last"], "modes": {"manual": []},
+    });
     std::fs::write(
         home.join("agents.json"),
-        json!({"version": 1, "agents": [own, continues]}).to_string(),
+        json!({"version": 1, "agents": [own, continues, codex]}).to_string(),
     )
     .unwrap();
     AppState::new(TOKEN.into(), PORT, vec![ORIGIN.into()], home.to_path_buf(), profiles)
@@ -923,6 +928,169 @@ async fn a_conversation_opened_from_history_is_held_by_its_console() {
     let (status, body) = post(&app, "/v1/history/claude/hist-9/open-outside").await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
     assert!(opened(work.path()));
+}
+
+/// marshell-reviewer on `91de7b67` (#526): History's "Copy resume command" and "Open in system terminal" run the command
+/// History's Resume runs (#410, the owner's rulings 23 and 34). An own agent's conversation is copied and opened as the
+/// own agent, by its id as the harness its program is takes it, never its "continue the last one". Its console holds
+/// the conversation under the conversation's harness, as History's Resume checks it, so Resume can't start a second CLI on
+/// it. Once the own agent is gone, both start the harness and say so.
+#[tokio::test]
+async fn an_own_agents_conversation_is_copied_and_opened_as_the_own_agent() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let st = state(home.path());
+    let app = router(st.clone());
+    let dir = work.path().display().to_string();
+
+    // A Codex conversation of a tab launched as My Codex, which Marshell no longer has.
+    let rollout = work.path().join("rollout-2026-01-01T00-00-00-cdx-o.jsonl");
+    std::fs::write(&rollout, "{}\n").unwrap();
+    let body = json!({
+        "hook_event_name": "SessionStart",
+        "session_id": "cdx-o",
+        "transcript_path": rollout.to_string_lossy(),
+        "cwd": work.path().to_string_lossy(),
+    });
+    let own = marshell_protocol::history::OwnAgentRef {
+        id: "my-codex".into(),
+        name: "My Codex".into(),
+    };
+    st.history()
+        .note_event_as("codex", "ghost", None, &body, 1, None, Some(&own));
+
+    let (status, copied) = get(&app, "/v1/history/codex/cdx-o/resume-command").await;
+    assert_eq!(status, StatusCode::OK, "{copied}");
+    let command = copied["command"].as_str().unwrap();
+    assert!(
+        command.contains(&format!("codex-own resume -C '{dir}' cdx-o")),
+        "{command}"
+    );
+    assert!(!command.contains("--last"), "{command}");
+    assert!(copied.get("note").is_none(), "{copied}");
+
+    let (status, body) = post(&app, "/v1/history/codex/cdx-o/open-outside").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let argv = std::fs::read_to_string(work.path().join("opened.txt")).unwrap();
+    assert!(argv.contains(&format!("codex-own resume -C '{dir}' cdx-o")), "{argv}");
+    assert!(!argv.contains("--last"), "{argv}");
+    forget_opened(work.path());
+    let (status, body) = post_json(&app, "/v1/history/codex/cdx-o/resume", resume_body()).await;
+    assert_eq!((status, reason(&body)), (StatusCode::CONFLICT, OPEN_IN_TERMINAL));
+    assert!(!opened(work.path()));
+    close_console(work.path());
+
+    // My Codex is deleted: both start Codex, and say why.
+    std::fs::write(
+        home.path().join("agents.json"),
+        json!({"version": 1, "agents": []}).to_string(),
+    )
+    .unwrap();
+    let (status, copied) = get(&app, "/v1/history/codex/cdx-o/resume-command").await;
+    assert_eq!(status, StatusCode::OK, "{copied}");
+    let command = copied["command"].as_str().unwrap();
+    assert!(command.contains(&format!("codex resume -C '{dir}' cdx-o")), "{command}");
+    assert_eq!(
+        copied["note"],
+        "My Codex no longer exists, so the copied command opens this conversation in Codex."
+    );
+    let (status, body) = post(&app, "/v1/history/codex/cdx-o/open-outside").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["note"],
+        "My Codex no longer exists, so Open in system terminal opens this conversation in Codex."
+    );
+    let argv = std::fs::read_to_string(work.path().join("opened.txt")).unwrap();
+    assert!(argv.contains(&format!("codex resume -C '{dir}' cdx-o")), "{argv}");
+}
+
+/// Review round 2 on #526: the conversation of an own agent that ran in a WSL distro is copied and opened in that distro's
+/// profile, where History's Resume starts it, so an own agent installed only in the distro is not "not installed". The
+/// copied line goes to the folder as the distro names it.
+#[cfg(windows)]
+#[tokio::test]
+async fn an_own_agents_wsl_conversation_is_copied_and_opened_in_its_distros_profile() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    // `-d` makes it Ubuntu's profile; the program is the fake agent, and the console only records what it would run.
+    let mut wsl = sleeper();
+    wsl.id = "wsl-ubuntu".into();
+    wsl.name = "Ubuntu".into();
+    wsl.command.extend(["-d".to_string(), "Ubuntu".to_string()]);
+    wsl.family = ShellFamily::Wsl;
+    let st = state_with(home.path(), vec![sleeper(), wsl])
+        .with_agent_path(|command| (command != "codex-own").then(|| PathBuf::from(command)));
+    let app = router(st.clone());
+
+    // A conversation of the own agent `own` that ran in Ubuntu: its distro is in its sidecar.
+    let record = |id: &str, own: &str, name: &str, cwd: &str| {
+        let rollout = work.path().join(format!("rollout-2026-01-01T00-00-00-{id}.jsonl"));
+        std::fs::write(&rollout, "{}\n").unwrap();
+        let body = json!({
+            "hook_event_name": "SessionStart",
+            "session_id": id,
+            "transcript_path": rollout.to_string_lossy(),
+            "cwd": cwd,
+        });
+        let own = marshell_protocol::history::OwnAgentRef {
+            id: own.into(),
+            name: name.into(),
+        };
+        st.history()
+            .note_event_as("codex", id, None, &body, 1, None, Some(&own));
+        let mut meta = st.history().latest_for_tab(id).unwrap();
+        meta.distro = Some("Ubuntu".into());
+        marshell_core::history::archive::write_meta(home.path(), &meta).unwrap();
+    };
+    let windows = work.path().display().to_string();
+    record("cdx-w", "my-codex", "My Codex", &windows);
+
+    let (status, copied) = get(&app, "/v1/history/codex/cdx-w/resume-command").await;
+    assert_eq!(status, StatusCode::OK, "{copied}");
+    let command = copied["command"].as_str().unwrap_or_default();
+    // `C:\a\b` is `/mnt/c/a/b` in the distro.
+    let (drive, rest) = windows.split_once(':').unwrap();
+    let linux = format!("/mnt/{}{}", drive.to_lowercase(), rest.replace('\\', "/"));
+    assert!(
+        command.starts_with(&format!("cd '{linux}' && codex-own resume -C ")),
+        "{command}"
+    );
+    assert_eq!(command.matches(&linux).count(), 2, "{command}");
+    assert!(command.ends_with(" cdx-w"), "{command}");
+    assert!(copied.get("note").is_none(), "{copied}");
+
+    let (status, body) = post(&app, "/v1/history/codex/cdx-w/open-outside").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let argv = std::fs::read_to_string(work.path().join("opened.txt")).unwrap();
+    assert!(argv.contains("-d\nUbuntu\n"), "{argv}");
+    assert!(argv.contains("codex-own resume -C "), "{argv}");
+    assert!(argv.contains(&linux), "{argv}");
+
+    // A folder of the distro's own is recorded as its share, and the copied line names it as the distro does. Only copied:
+    // opening it would ask WSL.
+    record(
+        "cdx-s",
+        "my-codex",
+        "My Codex",
+        r"\\wsl.localhost\Ubuntu\home\u\my proj",
+    );
+    let (status, copied) = get(&app, "/v1/history/codex/cdx-s/resume-command").await;
+    assert_eq!(status, StatusCode::OK, "{copied}");
+    assert_eq!(
+        copied["command"],
+        "cd '/home/u/my proj' && codex-own resume -C '/home/u/my proj' cdx-s"
+    );
+
+    // An own agent that no longer exists starts as its harness, in the default profile as any conversation of it does.
+    record("cdx-g", "gone", "Gone", &windows);
+    let (status, copied) = get(&app, "/v1/history/codex/cdx-g/resume-command").await;
+    assert_eq!(status, StatusCode::OK, "{copied}");
+    let command = copied["command"].as_str().unwrap_or_default();
+    assert!(command.contains(&windows) && !command.contains(&linux), "{command}");
+    assert_eq!(
+        copied["note"],
+        "Gone no longer exists, so the copied command opens this conversation in Codex."
+    );
 }
 
 /// A reported folder is untrusted (ADR 0008): opening a conversation outside never stats a network share, a look-alike

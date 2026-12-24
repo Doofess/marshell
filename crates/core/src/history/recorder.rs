@@ -279,6 +279,23 @@ impl History {
         at_ms: u64,
         distro: Option<&str>,
     ) -> Option<SessionMeta> {
+        self.note_event_as(agent, tab_id, recording, body, at_ms, distro, None)
+    }
+
+    /// `note_event`, for an event of a tab Marshell launched as the own agent `own`, whose program's hooks are `agent`'s
+    /// and which ran in front when the event came (the hook route decides that from the registry, never from the body).
+    /// The conversation records it; None keeps what was recorded before.
+    #[allow(clippy::too_many_arguments)]
+    pub fn note_event_as(
+        &self,
+        agent: &str,
+        tab_id: &str,
+        recording: Option<&str>,
+        body: &Value,
+        at_ms: u64,
+        distro: Option<&str>,
+        own: Option<&marshell_protocol::history::OwnAgentRef>,
+    ) -> Option<SessionMeta> {
         // Codex's and Antigravity's sessions are linked by the first event that names them, whatever it is.
         let (by_first_event, antigravity) = match agent {
             "claude" => (false, false),
@@ -417,6 +434,7 @@ impl History {
                 .filter(|_| !by_first_event)
                 .and_then(|registry| registry.preset_of_tab(tab_id)),
             distro: distro.map(str::to_string),
+            own_agent: own.cloned(),
         };
         let ends_turn = super::copy_event(agent, event);
         // An event of an agy conversation the tab went back to makes it the tab's latest again (the latest is the row
@@ -1222,6 +1240,32 @@ mod tests {
 
     fn sidecar(home: &Path, id: &str) -> std::path::PathBuf {
         crate::history::archive::archive_paths(home, "claude", id).1
+    }
+
+    /// #526: the own agent a conversation ran as stays recorded when a later event of it doesn't know it (one sent once the
+    /// own agent no longer ran in front, or by a writer with no tab), in the index and in the sidecar, so an index rebuilt
+    /// from the sidecars has it too.
+    #[test]
+    fn an_event_that_does_not_know_the_own_agent_keeps_the_one_recorded() {
+        let home = tempfile::tempdir().unwrap();
+        let history = History::open(home.path());
+        let own = marshell_protocol::history::OwnAgentRef {
+            id: "my-claude".into(),
+            name: "My Claude".into(),
+        };
+        let start = body(START, home.path(), ID);
+        history.note_event_as("claude", "t1", None, &start, 1000, None, Some(&own));
+        let stopped = history.note_event("claude", "t1", None, &body(STOP, home.path(), ID), 2000, None);
+        assert!(stopped.is_some(), "a turn's end writes the row and the sidecar again");
+        let listed = |history: &History| history.entry("claude", ID).unwrap().unwrap().own_agent;
+        assert_eq!(listed(&history), Some(own.clone()));
+        let stored = crate::history::archive::read_meta(home.path(), "claude", ID)
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.own_agent, Some(own.clone()));
+        drop(history);
+        std::fs::remove_file(paths::index_file(home.path())).unwrap();
+        assert_eq!(listed(&History::open(home.path())), Some(own));
     }
 
     #[test]
@@ -2249,6 +2293,7 @@ mod tests {
             client: Default::default(),
             preset: None,
             distro: None,
+            own_agent: None,
         };
         crate::history::archive::write_meta(home.path(), &meta).unwrap();
         history.index.lock().unwrap().as_ref().unwrap().upsert(&meta).unwrap();

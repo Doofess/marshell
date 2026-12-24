@@ -6,13 +6,16 @@ use super::{
 };
 use crate::{paths, store};
 use anyhow::Context;
-use marshell_protocol::history::{Client, Conversation, HistoryEntry, HistoryQuery, Place, SearchHit, Turn, TurnItem};
+use marshell_protocol::history::{
+    Client, Conversation, HistoryEntry, HistoryQuery, OwnAgentRef, Place, SearchHit, Turn, TurnItem,
+};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-/// 2 added conversation fields and full-text search; 3 caches the person's marks.
-const SCHEMA_VERSION: i64 = 4;
+/// 2 added conversation fields and full-text search; 3 caches the person's marks; 4 where it ran; 5 the own agent it ran
+/// as (#526).
+const SCHEMA_VERSION: i64 = 5;
 
 /// Each session owns a block of this many full-text rowids (one per turn), so its rows can be replaced
 /// by a rowid range instead of a scan of the whole table.
@@ -128,6 +131,8 @@ impl Index {
                  pinned INTEGER NOT NULL DEFAULT 0,
                  archived INTEGER NOT NULL DEFAULT 0,
                  client TEXT NOT NULL DEFAULT 'marshell',
+                 own_id TEXT,
+                 own_name TEXT,
                  PRIMARY KEY (agent, session_id)
              );
              CREATE INDEX IF NOT EXISTS sessions_by_tab ON sessions (tab_id, updated_ms);
@@ -440,7 +445,8 @@ impl Index {
         let mut stmt = self.conn.prepare(&format!(
             "SELECT {COLUMNS}, indexed_len FROM sessions ORDER BY updated_ms DESC"
         ))?;
-        let rows = stmt.query_map([], |row| Ok((read_row(row)?, row.get::<_, Option<i64>>(9)?)))?;
+        // `indexed_len` comes right after `COLUMNS`, whose last is `own_name`, at 10.
+        let rows = stmt.query_map([], |row| Ok((read_row(row)?, row.get::<_, Option<i64>>(11)?)))?;
         let mut stale = Vec::new();
         for row in rows {
             let (meta, indexed_len) = row?;
@@ -528,7 +534,7 @@ fn existing_block(conn: &Connection, agent: &str, session_id: &str) -> rusqlite:
 /// The first full-text rowid of the session's block, making the session's row first when it isn't there.
 fn session_block(conn: &Connection, meta: &SessionMeta) -> anyhow::Result<i64> {
     conn.execute(
-        &format!("INSERT OR IGNORE INTO sessions ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)"),
+        &format!("INSERT OR IGNORE INTO sessions ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"),
         params![
             meta.agent,
             meta.session_id,
@@ -539,6 +545,8 @@ fn session_block(conn: &Connection, meta: &SessionMeta) -> anyhow::Result<i64> {
             meta.updated_ms as i64,
             meta.previous_in_tab,
             meta.client.as_str(),
+            meta.own_agent.as_ref().map(|own| &own.id),
+            meta.own_agent.as_ref().map(|own| &own.name),
         ],
     )?;
     let rowid: i64 = conn.query_row(
@@ -582,8 +590,8 @@ fn move_aside(file: &Path, tag: &str) -> anyhow::Result<PathBuf> {
     Ok(moved)
 }
 
-const COLUMNS: &str =
-    "agent, session_id, tab_id, cwd, transcript_path, started_ms, updated_ms, previous_in_tab, client";
+const COLUMNS: &str = "agent, session_id, tab_id, cwd, transcript_path, started_ms, updated_ms, previous_in_tab, client, \
+     own_id, own_name";
 
 /// Opens the file and checks it, closing it again before returning.
 fn check(file: &Path) -> Health {
@@ -613,8 +621,10 @@ const KEEP_OWNER: &str = "sessions.tab_id <> '' AND excluded.tab_id = ''";
 fn insert(conn: &Connection, meta: &SessionMeta) -> anyhow::Result<()> {
     conn.execute(
         &format!(
-            "INSERT INTO sessions ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+            "INSERT INTO sessions ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
              ON CONFLICT (agent, session_id) DO UPDATE SET cwd = excluded.cwd,
+                 own_id = CASE WHEN excluded.own_id IS NULL THEN own_id ELSE excluded.own_id END,
+                 own_name = CASE WHEN excluded.own_id IS NULL THEN own_name ELSE excluded.own_name END,
                  transcript_path = excluded.transcript_path,
                  started_ms = CASE WHEN {KEEP_OWNER} THEN min(started_ms, excluded.started_ms)
                      ELSE excluded.started_ms END,
@@ -634,6 +644,8 @@ fn insert(conn: &Connection, meta: &SessionMeta) -> anyhow::Result<()> {
             meta.updated_ms as i64,
             meta.previous_in_tab,
             meta.client.as_str(),
+            meta.own_agent.as_ref().map(|own| &own.id),
+            meta.own_agent.as_ref().map(|own| &own.name),
         ],
     )
     .context("saving a session in the history index")?;
@@ -713,7 +725,14 @@ fn replace_marks(conn: &Connection, agent: &str, session_id: &str, marks: &Marks
 const ENTRY_COLUMNS: &str = "agent, session_id, tab_id, cwd, COALESCE(name, title), branch, model, version,
     limited, turns, started_ms, updated_ms, pinned, archived, name IS NOT NULL,
     (SELECT COUNT(*) FROM bookmarks WHERE bookmarks.agent = sessions.agent AND bookmarks.session_id = sessions.session_id),
-    client";
+    client, own_id, own_name";
+
+/// The own agent a row records, from its `own_id` and `own_name` columns at `at` and `at + 1`: both, or none.
+fn own_agent_at(row: &Row, at: usize) -> rusqlite::Result<Option<OwnAgentRef>> {
+    let id: Option<String> = row.get(at)?;
+    let name: Option<String> = row.get(at + 1)?;
+    Ok(id.zip(name).map(|(id, name)| OwnAgentRef { id, name }))
+}
 
 fn read_entry(conn: &Connection, row: &Row) -> rusqlite::Result<HistoryEntry> {
     let agent: String = row.get(0)?;
@@ -741,6 +760,7 @@ fn read_entry(conn: &Connection, row: &Row) -> rusqlite::Result<HistoryEntry> {
         named: row.get(14)?,
         bookmarks: row.get::<_, i64>(15)? as u32,
         client: Client::from_name(&row.get::<_, String>(16)?),
+        own_agent: own_agent_at(row, 17)?,
     })
 }
 
@@ -758,6 +778,7 @@ fn read_row(row: &Row) -> rusqlite::Result<SessionMeta> {
         client: Client::from_name(&row.get::<_, String>(8)?),
         preset: None,
         distro: None,
+        own_agent: own_agent_at(row, 9)?,
     })
 }
 
@@ -782,6 +803,7 @@ mod tests {
             client: Default::default(),
             preset: None,
             distro: None,
+            own_agent: None,
         }
     }
 
@@ -1459,6 +1481,7 @@ mod tests {
             version: Some("2.1.309".into()),
             limited: false,
             marks: Default::default(),
+            own_agent: None,
             turns: prompts
                 .iter()
                 .enumerate()

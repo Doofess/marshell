@@ -45,10 +45,17 @@ pub fn write_meta(home: &Path, meta: &SessionMeta) -> anyhow::Result<()> {
         .distro
         .clone()
         .or_else(|| stored.as_ref().and_then(|old| old.distro.clone()));
+    // And for the own agent it ran as: a writer with no tab, or an event the own agent's tab sent once it no longer ran
+    // in front, doesn't know it.
+    let own_agent = meta
+        .own_agent
+        .clone()
+        .or_else(|| stored.as_ref().and_then(|old| old.own_agent.clone()));
     let mut out = SessionMeta {
         recordings: merged,
         preset,
         distro,
+        own_agent,
         ..meta.clone()
     };
     // A conversation that ran in a Marshell tab stays Marshell's when a writer with no tab (an import) comes
@@ -360,6 +367,7 @@ mod tests {
             client: Default::default(),
             preset: None,
             distro: None,
+            own_agent: None,
         }
     }
 
