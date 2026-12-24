@@ -2281,7 +2281,7 @@ async fn a_cleanup_keeps_the_images_of_a_tab_restored_from_the_last_run() {
 }
 
 /// The own agent "my-claude", "My Claude", whose program is Claude Code's (a preset that runs `claude`), in the
-/// Marshell home's `agents.json`.
+/// Marshell home's `agents.json`, with "my-codex" and "my-antigravity", whose programs are Codex's and Antigravity's.
 fn write_own_claude(home: &Path) {
     let own = json!({
         "id": "my-claude", "name": "My Claude", "cli": "My Claude", "mark": "generic",
@@ -2291,14 +2291,18 @@ fn write_own_claude(home: &Path) {
         "id": "my-codex", "name": "My Codex", "cli": "My Codex", "mark": "generic",
         "commands": ["codex"], "prompt": {"style": "none"}, "continue": ["resume", "--last"], "modes": {},
     });
+    let antigravity = json!({
+        "id": "my-antigravity", "name": "My Antigravity", "cli": "My Antigravity", "mark": "generic",
+        "commands": ["agy"], "prompt": {"style": "none"}, "continue": ["--continue"], "modes": {},
+    });
     std::fs::write(
         home.join("agents.json"),
-        json!({"version": 1, "agents": [own, codex]}).to_string(),
+        json!({"version": 1, "agents": [own, codex, antigravity]}).to_string(),
     )
     .unwrap();
 }
 
-/// An env whose home has the own agents "my-claude" and "my-codex", whose `claude` and `codex` are found on PATH, as is
+/// An env whose home has `write_own_claude`'s own agents, whose `claude` and `codex` are found on PATH, as is
 /// a `my-claude-wrapper` (the printer only prints the line, so nothing by any of those names ever runs). Codex is a
 /// version that takes `--no-daemon`, and Claude Code's hooks are read, so the session a tab follows is known.
 fn own_env() -> Env {
@@ -2321,6 +2325,7 @@ fn own_env_with(profile: Profile) -> Env {
     .with_agent_check(|_| true)
     .with_codex_version(Some("0.163.0".into()))
     .with_claude_version(Some("2.1.302".into()))
+    .with_agy_version(Some("1.4.7".into()))
     .with_agent_path(|command| {
         matches!(command, "claude" | "codex" | "my-claude-wrapper")
             .then(|| PathBuf::from(format!(r"C:\tools\{command}.exe")))
@@ -2380,6 +2385,11 @@ async fn hook(env: &Env, tab: &str, agent: &str, event: &str, id: &str, transcri
         "transcript_path": transcript.to_string_lossy(),
         "cwd": env.work.path().to_string_lossy(),
     });
+    post_hook(env, tab, agent, &body).await;
+}
+
+/// Posts `body` as `agent`'s hook from `tab` through the hook route, as its bridge does.
+async fn post_hook(env: &Env, tab: &str, agent: &str, body: &Value) {
     let request = Request::builder()
         .method("POST")
         .uri("/v1/hook")
@@ -2439,6 +2449,61 @@ async fn an_own_agents_conversation_carries_its_id_and_name() {
         json!({"id": "my-claude", "name": "My Claude"}),
         "{conversation}"
     );
+}
+
+/// Review round 2 on #526: an own agent whose program is Antigravity's records its conversation as that own agent, as
+/// Claude Code's and Codex's do. History opens no Antigravity conversation, whoever ran it, so this one is neither
+/// listed nor resumed there.
+#[tokio::test]
+async fn an_antigravity_own_agents_conversation_records_it_and_stays_out_of_history() {
+    let env = own_env();
+    reserve_own_tab_as(&env, "t1", ("my-antigravity", "My Antigravity"), "antigravity");
+    let logs = env
+        .work
+        .path()
+        .join("antigravity-cli")
+        .join("brain")
+        .join(ID)
+        .join(".system_generated")
+        .join("logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    let transcript = logs.join("transcript_full.jsonl");
+    std::fs::write(&transcript, "{}\n").unwrap();
+    let body = json!({
+        "hook_event_name": "PreInvocation",
+        "conversationId": ID,
+        "transcriptPath": transcript.to_string_lossy(),
+        "invocationNum": 0,
+        "workspacePaths": [],
+    });
+    post_hook(&env, "t1", "antigravity", &body).await;
+
+    let meta = env
+        .state
+        .history()
+        .latest_for_tab_of("t1", "antigravity")
+        .expect("the conversation is recorded");
+    let own = marshell_protocol::history::OwnAgentRef {
+        id: "my-antigravity".into(),
+        name: "My Antigravity".into(),
+    };
+    assert_eq!((meta.session_id.as_str(), meta.own_agent), (ID, Some(own)));
+
+    env.state
+        .registry()
+        .set_state("t1", marshell_protocol::api::SessionState::Ended);
+    let (_, list) = get_json(&env.app, "/v1/history").await;
+    assert_eq!(list, json!([]));
+    let (status, text) = call(
+        &env.app,
+        req(
+            "POST",
+            &format!("/v1/history/antigravity/{ID}/resume"),
+            Some(resume_body()),
+        ),
+    )
+    .await;
+    assert_eq!((status, text.as_str()), (StatusCode::NOT_FOUND, NO_SUCH));
 }
 
 /// The own agent's conversation, recorded from its tab "t1", which has stopped since.
