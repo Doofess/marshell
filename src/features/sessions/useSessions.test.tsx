@@ -194,11 +194,15 @@ describe("SessionsStore", () => {
     const { store, socket } = await started();
     socket().onSnapshot(snap([1, 2]));
     const notice: TypedNotice = { tab_id: "t1", feature: "resume_harness", line: "claude --resume a1" };
+    const clock = vi.spyOn(Date, "now").mockReturnValue(1000);
     socket().onTyped(notice);
     const first = store.getState().typed.t1!;
-    expect(first).toMatchObject(notice);
+    expect(first).toMatchObject({ ...notice, at: 1000 });
+    clock.mockReturnValue(3000);
     socket().onTyped(notice);
     expect(store.getState().typed.t1!.seq).toBeGreaterThan(first.seq);
+    expect(store.getState().typed.t1!.at).toBe(3000);
+    clock.mockRestore();
     socket().onTyped({ ...notice, tab_id: "t2" });
     store.dismissTyped("t1");
     expect(Object.keys(store.getState().typed)).toEqual(["t2"]);

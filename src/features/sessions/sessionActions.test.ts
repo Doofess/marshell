@@ -780,7 +780,7 @@ describe("the Resume bars follow Allow Marshell to Input (#416)", () => {
 });
 
 describe("saying that Marshell typed into a tab (#416)", () => {
-  const mark = (tab_id: string, seq: number) => ({ tab_id, seq, feature: "resume_harness" as const, line: "claude --resume a1" });
+  const mark = (tab_id: string, seq: number) => ({ tab_id, seq, at: 0, feature: "resume_harness" as const, line: "claude --resume a1" });
   function typedSetup() {
     const actions = new SessionActions({
       api: { close: vi.fn(), reopen: vi.fn(), rename: vi.fn(), reorder: vi.fn(), resume: vi.fn(), restart: vi.fn(), pause: vi.fn(), cont: vi.fn() },

@@ -5,17 +5,24 @@ import { describe, expect, it, vi } from "vitest";
 import { TypedBar, typedHidden } from "./TypedBar";
 
 describe("TypedBar", () => {
-  it("shows the line Marshell typed, and never says that it ran", () => {
-    const h = renderToStaticMarkup(<TypedBar line="claude --resume a1" onDismiss={() => {}} />);
-    expect(h.replace(/<[^>]+>/g, "")).toBe("Marshell typed claude --resume a1 into this tab&#x27;s shell.Dismiss");
+  const at = new Date(2026, 0, 2, 14, 32, 5).getTime();
+
+  it("shows the line Marshell typed and when, and never says that it ran", () => {
+    const h = renderToStaticMarkup(<TypedBar line="claude --resume a1" at={at} onDismiss={() => {}} />);
+    expect(h.replace(/<[^>]+>/g, "")).toBe("Marshell typed claude --resume a1 into this tab&#x27;s shell at 14:32:05.Dismiss");
     expect(h).toMatch(/<code[^>]*>claude --resume a1<\/code>/);
     // The Announcer is the only live region.
     expect(h).not.toMatch(/role="(status|alert)"|aria-live/);
   });
 
+  it("looks different for the same line typed again, so each typing shows", () => {
+    const show = (when: number) => renderToStaticMarkup(<TypedBar line="x" at={when} onDismiss={() => {}} />);
+    expect(show(at + 1000)).not.toBe(show(at));
+  });
+
   it("goes with its button, which the keyboard reaches and activates", () => {
     const onDismiss = vi.fn();
-    const tree = TypedBar({ line: "x", onDismiss }) as ReactElement<{ children: ReactElement<{ type?: string; onClick?: () => void }>[] }>;
+    const tree = TypedBar({ line: "x", at, onDismiss }) as ReactElement<{ children: ReactElement<{ type?: string; onClick?: () => void }>[] }>;
     const button = tree.props.children[1]!;
     expect(button.type).toBe("button");
     expect(button.props.type).toBe("button");
@@ -33,7 +40,7 @@ describe("TypedBar", () => {
 
 describe("typedHidden", () => {
   it("hides the palette's dismissal unless the focused tab has a notice", () => {
-    const typed = { a: { tab_id: "a", seq: 1, feature: "resume_harness" as const, line: "x" } };
+    const typed = { a: { tab_id: "a", seq: 1, at: 0, feature: "resume_harness" as const, line: "x" } };
     expect(typedHidden(typed, "a")).toEqual([]);
     expect(typedHidden(typed, "b")).toEqual(["dismiss-typed-notice"]);
     expect(typedHidden(typed, undefined)).toEqual(["dismiss-typed-notice"]);

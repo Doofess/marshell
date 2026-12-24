@@ -19,8 +19,11 @@ import type { Detection } from "../onboarding/types";
 import type { HookInstall } from "../../generated/HookInstall";
 import { ageTick, dropGoneSetupTabs, toRow } from "./toRow";
 
-/** A line Marshell typed into a tab. `seq` tells one typing from the next, so the same line typed twice is two notices. */
-export type TypedMark = TypedNotice & { seq: number };
+/**
+ * A line Marshell typed into a tab. `seq` tells one typing from the next, and `at` (when the window heard of it) shows on
+ * the notice, so the same line typed twice doesn't look like one typing.
+ */
+export type TypedMark = TypedNotice & { seq: number; at: number };
 
 export type SessionsState = {
   endpoint: Endpoint | null;
@@ -98,7 +101,7 @@ export class SessionsStore {
   };
 
   private noteTyped(notice: TypedNotice): void {
-    this.set({ typed: { ...this.state.typed, [notice.tab_id]: { ...notice, seq: ++this.typings } } });
+    this.set({ typed: { ...this.state.typed, [notice.tab_id]: { ...notice, seq: ++this.typings, at: Date.now() } } });
   }
 
   dismissTyped = (tabId: string): void => {

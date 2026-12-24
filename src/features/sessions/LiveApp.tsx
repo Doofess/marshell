@@ -2593,6 +2593,7 @@ export function LiveApp() {
           {row.id in typed && (
             <TypedBar
               line={typed[row.id]!.line}
+              at={typed[row.id]!.at}
               onDismiss={() => {
                 dismissTyped(row.id);
                 actions.focusTerminal();
