@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ANNOUNCE_INTERVAL_MS } from "../../components/a11y/announce-policy";
 import { mountHook } from "../../test/hooks";
 import type { RowModel } from "../sidebar/types";
-import type { Notice } from "./announce";
+import { switchAnnouncement, type Notice } from "./announce";
+import { SCENARIO_ROWS } from "./scenario";
 import { SessionAnnouncer } from "./SessionAnnouncer";
 
 vi.mock("react", async () => ({ ...await vi.importActual("react"), ...(await import("../../test/hooks")).hooks }));
@@ -67,6 +68,27 @@ describe("a sentence said past the toast and the notice (#548)", () => {
     vi.advanceTimersByTime(ANNOUNCE_INTERVAL_MS);
     w.say(NOTE);
     expect(w.count()).toBe(first + 1);
+  });
+
+  const [from, to] = [SCENARIO_ROWS[0]!, SCENARIO_ROWS[1]!];
+
+  it("leaves a switch to a navigation receipt that covers it, as before", () => {
+    const w = mount({ row: from });
+    vi.advanceTimersByTime(ANNOUNCE_INTERVAL_MS);
+    w.show({ row: to, notice: { id: -1, text: "Selected billing.", navigation: true } });
+    expect(w.heard()).toBe("Selected billing.");
+    vi.advanceTimersByTime(ANNOUNCE_INTERVAL_MS);
+    expect(w.heard()).toBe("Selected billing.");
+    expect(w.count()).toBe(1);
+  });
+
+  it("says a switch's own line beside a plain receipt, as before", () => {
+    const w = mount({ row: from });
+    vi.advanceTimersByTime(ANNOUNCE_INTERVAL_MS);
+    w.show({ row: to, notice: closed });
+    expect(w.heard()).toBe(switchAnnouncement(to));
+    vi.advanceTimersByTime(ANNOUNCE_INTERVAL_MS);
+    expect(w.heard()).toBe(closed.text);
   });
 
   it("has no way in once the window has gone", () => {

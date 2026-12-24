@@ -533,9 +533,9 @@ export class SessionActions {
         this.showPlan(tabId, answer, why);
         const again = answered && !answer.ok && this.retryLater(tabId, bar);
         // The first answer to land is what the bar showed from the start, whichever ask it was: nothing has changed yet.
-        // A load says nothing either, unless a refused click brought it and it turns the bar to a Restart, whose note
+        // A load says nothing either, unless a refused click brought it: it can turn the bar to a Restart, whose note
         // nothing else says. The window's own load can overtake the refusal's, so this goes by the bar.
-        if ((why === "load" && !(bar.refused && answer.ok)) || bar.told === undefined) bar.told = answer;
+        if ((why === "load" && !bar.refused) || bar.told === undefined) bar.told = answer;
         else if (!again) this.settle(tabId, bar, answer, keysMove);
         bar.refused = false;
       },
@@ -565,7 +565,9 @@ export class SessionActions {
    */
   private settle(tabId: string, bar: Bar, answer: ResumePlanAnswer, keysMove: boolean): void {
     const sentence = barSentence(answer);
-    const changed = sentence !== barSentence(bar.told);
+    // A refused click's toast has just said this one.
+    const toasted = sentence !== undefined && sentence === this.state.resumeRefusals[tabId];
+    const changed = !toasted && sentence !== barSentence(bar.told);
     // Nobody was there to hear it: it is still new when the tab comes back, so the bar asks again then.
     if (!this.onScreen(tabId)) {
       bar.missed ||= changed;
@@ -573,7 +575,7 @@ export class SessionActions {
     }
     const say = sentence !== undefined && changed;
     // A refusal nobody was told doesn't stand in for what was last said, or a plan's note would be said again after it.
-    if (answer.ok || say) bar.told = answer;
+    if (answer.ok || say || toasted) bar.told = answer;
     // Guard: not said twice, as a note and again as the description of the button the keys land on (#548).
     if (say && !keysMove) this.deps.say?.(sentence);
   }
@@ -736,8 +738,11 @@ export class SessionActions {
       this.showBar(tabId);
       return;
     }
+    const bar = this.bars.get(tabId);
     // Guard: what Resume does has just changed by itself, so this press was aimed at something else (#548).
-    if (this.bars.get(tabId)?.hold !== undefined) return;
+    if (bar?.hold !== undefined) return;
+    // An earlier refusal's reload, still out, goes unused: the next load isn't taken for it.
+    if (bar) bar.refused = false;
     this.set({ resuming: [...this.state.resuming, tabId], resumeRefusals: without(this.state.resumeRefusals, tabId) });
     // An ask of the bar's still out would replace what was just pressed on: its answer goes unused.
     if (shown) this.planRequests.set(tabId, (this.planRequests.get(tabId) ?? 0) + 1);

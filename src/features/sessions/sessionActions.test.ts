@@ -1799,6 +1799,44 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     expect(log).toEqual([`toast: ${busy}`]);
   });
 
+  it("doesn't say the note again where the reload after a refused click was refused first", async () => {
+    const { actions, up, restart, flush, shown } = barSetup([plan(restarts), refused(busy), plan(restarts)]);
+    restart.mockResolvedValue({ ok: false, reason: busy });
+    await up();
+    const log = said(actions);
+    await actions.resume("a", false, true);
+    await flush();
+    await vi.advanceTimersByTimeAsync(RESUME_RETRY_MS[0]!);
+    expect(shown()).toEqual(plan(restarts));
+    expect(log).toEqual([`toast: ${busy}`]);
+  });
+
+  it("says once, when the retries end, a refusal other than the one the click's toast said", async () => {
+    const { actions, up, ask, flush } = barSetup([plan(types), refused(busy)]);
+    ask.mockRejectedValue({ kind: "not_ready", message: notReady });
+    await up();
+    const log = said(actions);
+    await actions.resume("a", false, true);
+    await flush();
+    expect(log).toEqual([`toast: ${notReady}`]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(log).toEqual([`toast: ${notReady}`, busy]);
+  });
+
+  it("is silent at a later load where a second press went out before the refused click's reload", async () => {
+    const { actions, up, ask, resumePlan, flush } = barSetup([plan(types)]);
+    ask.mockRejectedValueOnce({ kind: "not_ready", message: notReady });
+    await up();
+    resumePlan.mockReturnValueOnce(new Promise(() => {}));
+    await actions.resume("a", false, true);
+    await actions.resume("a", false, true);
+    await flush();
+    const log = said(actions);
+    resumePlan.mockResolvedValue(plan(restarts));
+    await actions.loadResumePlan("a");
+    expect(log).toEqual([]);
+  });
+
   it.each([
     ["once that reload has landed", false],
     ["where Check again took over from it", true],
