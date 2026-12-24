@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { onScreenReport, selectedOnScreen, type Layer, type OnScreenFacts } from "./onScreen";
+import { mainAreaHidden, onScreenReport, selectedOnScreen, type Layer, type OnScreenFacts } from "./onScreen";
 
 /** A window showing terminal "a" in the main area at its last line, with a shell panel "p" drawn at its last line. */
 const base: OnScreenFacts = {
@@ -59,6 +59,23 @@ describe("what hides the main-area terminal", () => {
 
   it("a hiding layer among the harmless ones still hides it", () => {
     expect(report({ layers: ["palette", "settings", "drawer"], panel: null }).visible_tabs).toEqual([]);
+  });
+});
+
+describe("whether anything hides the main area (mainAreaHidden)", () => {
+  // A tab's Resume bar is under its terminal: a press that needs the bar seen asks this (#541).
+  it("is true under History, a side pane covering the terminals and a full-window sheet", () => {
+    expect(mainAreaHidden({ ...base, mainView: "history" })).toBe(true);
+    expect(mainAreaHidden({ ...base, paneMode: "cover" })).toBe(true);
+    for (const layer of ["settings", "departures", "doctor", "instructions", "review", "onboarding"] as const) expect(mainAreaHidden({ ...base, layers: [layer] })).toBe(true);
+  });
+
+  it("is false with the pane beside, or under a layer that leaves the terminal drawn", () => {
+    expect(mainAreaHidden({ ...base, paneMode: "beside" })).toBe(false);
+    expect(mainAreaHidden({ ...base, layers: ["palette", "menu", "launcher", "shortcuts", "dialog", "drawer"] })).toBe(false);
+    // A scrolled-up terminal still has its bar under it.
+    const scrolled: OnScreenFacts = { ...base, selectedAtLastLine: false };
+    expect(mainAreaHidden(scrolled)).toBe(false);
   });
 });
 

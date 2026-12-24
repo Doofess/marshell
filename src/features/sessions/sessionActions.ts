@@ -6,7 +6,6 @@ import type { SessionInfo } from "../../generated/SessionInfo";
 import { ApiError } from "../../lib/api/client";
 import { type Invoke, recheckElevated, reopenSession, restartSession, resumeSession, typeResume } from "../../lib/api/elevated";
 import { type ResumePlanAnswer, sessions } from "../../lib/api/sessions";
-import type { ResumePlan } from "../../generated/ResumePlan";
 import { offersLiveResume, planHarness, resumeStepOf } from "./resumeState";
 import type { SessionShortcut } from "../../lib/appShortcuts";
 import { BYPASS_ACK_TEXT, PAUSE_UNAVAILABLE } from "../../lib/adminCopy";
@@ -150,6 +149,8 @@ type Context = {
   /** Recently closed rows, newest first. Missing metadata keeps Reopen conservative. */
   closed?: SessionInfo[];
   selectedId: string | undefined;
+  /** True while History, a covering side pane or a full-window sheet hides the terminals: they stay mounted, bars and all. */
+  terminalsHidden?: boolean;
   /** False in the rail and focus layouts, which have no row to edit. Left out means expanded. */
   sidebarExpanded?: boolean;
   /** The sidebar's rows while it is grouped by project (left out otherwise): moves follow their displayed order. */
@@ -159,6 +160,8 @@ type Deps = {
   api: Api;
   context: () => Context;
   select: (tabId: string) => void;
+  /** Brings a tab's terminal and Resume bar into view, uncovering them where selecting alone wouldn't. Left out means `select`. */
+  reveal?: (tabId: string) => void;
   /** The last measured terminal size, which a resumed session starts at. Left out means the default. */
   size?: () => { cols: number; rows: number };
   /**
@@ -476,33 +479,32 @@ export class SessionActions {
    * focus. Only a response that says ok frees the tab's terminal to attach (see `resuming`).
    */
   async resume(tabId: string, acknowledged = false, fromBar = false): Promise<void> {
-    const { endpoint, infos, selectedId } = this.deps.context();
+    const { endpoint, infos, selectedId, terminalsHidden } = this.deps.context();
     const info = infos.find((i) => i.tab_id === tabId);
     // Gone, or a harness still running: there is nothing to start.
     if (!endpoint || !info || (info.state.kind === "running" && !offersLiveResume(info)) || this.state.resuming.includes(tabId)) return;
     const shown = this.state.resumePlans[tabId];
+    // A live tab is typed into or restarted, and a stopped administrator one started (#541), only once its bar has shown
+    // what that does. From a menu or the palette that means a bar on screen: the tab in focus, with nothing hiding the
+    // terminals, since a kept terminal's bar holds a plan nobody sees.
+    const needsBar = info.state.kind === "running" || info.elevated;
+    const offScreen = !fromBar && (selectedId !== tabId || terminalsHidden === true);
     // The bar shows a refusal: Resume from the palette or a menu is the keyboard's "Check again", and starts nothing unseen.
     if (shown?.ok === false) {
+      if (needsBar && offScreen) this.showBar(tabId);
       // Held meanwhile, so a second press waits and the window's hold on the row ends with it.
       this.set({ resuming: [...this.state.resuming, tabId] });
       await this.recheckResumePlan(tabId);
       return this.endResume(tabId, this.state.resumePlans[tabId]?.ok ? { toast: "Press Resume to run what the bar shows." } : {});
     }
-    // A live tab is typed into or restarted only once its bar has shown what that does: from a menu, only the tab in
-    // focus, since a kept terminal's bar holds a plan nobody sees.
-    const unseen = info.state.kind === "running" && (!shown || (!fromBar && selectedId !== tabId));
+    const unseen = needsBar && (!shown || offScreen);
     if ((this.resumeNeedsAck(tabId) && !acknowledged) || unseen) {
-      this.deps.select(tabId);
+      this.showBar(tabId);
       return;
     }
     this.set({ resuming: [...this.state.resuming, tabId], resumeRefusals: without(this.state.resumeRefusals, tabId) });
     const answer = shown ?? (await this.askPlan((ep) => this.fetchPlan(ep, tabId)));
     if (!answer?.ok) return this.endResume(tabId, answer ? { toast: answer.reason } : {});
-    // Fetched just now, it may start a harness the confirmation is for.
-    if (this.resumeNeedsAck(tabId, answer.plan) && !acknowledged) {
-      this.deps.select(tabId);
-      return this.endResume(tabId, {});
-    }
     try {
       const size = this.deps.size?.() ?? DEFAULT_SIZE;
       let plan = answer.plan;
@@ -536,6 +538,10 @@ export class SessionActions {
     } catch (e) {
       this.endResume(tabId, { toast: `Couldn't resume the session: ${reason(e)}` });
     }
+  }
+
+  private showBar(tabId: string): void {
+    (this.deps.reveal ?? this.deps.select)(tabId);
   }
 
   /** The core refused: its sentence stays on the bar, and the bar asks again, since what it shows may have changed. */
@@ -606,14 +612,13 @@ export class SessionActions {
 
   /**
    * Elevated Resume/Reopen starts in Manual, which the agent's own setting can turn into Bypass. The agent is the one the plan
-   * starts (`plan`, else the one the bar shows), and before there is a plan the one that ran when the tab stopped.
+   * the bar shows starts, and before there is a plan the one that ran when the tab stopped.
    */
-  resumeNeedsAck(tabId: string, plan?: ResumePlan): boolean {
+  resumeNeedsAck(tabId: string): boolean {
     const info = this.deps.context().infos.find((i) => i.tab_id === tabId);
     if (!info) return false;
     const shown = this.state.resumePlans[tabId];
-    const known = plan ?? (shown?.ok ? shown.plan : undefined);
-    const starts = { ...info, agent: known ? planHarness(known) : (info.harness ?? info.agent) };
+    const starts = { ...info, agent: shown?.ok ? planHarness(shown.plan) : (info.harness ?? info.agent) };
     return needsBypassAck(starts, "manual", this.sessionSkipsAll(starts));
   }
 

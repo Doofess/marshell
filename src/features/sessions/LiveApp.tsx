@@ -139,7 +139,7 @@ import { QuitDialog, quitStopFailed } from "../window/QuitDialog";
 import { LiveDefaultFolderPrompt, type FolderPromptState } from "../settings/DefaultFolderPrompt";
 import { chooseClose as applyCloseChoice } from "../window/closeChoice";
 import type { PaneMode } from "../window/paneLayout";
-import { selectedOnScreen, type Layer, type OnScreenFacts } from "../notifications/onScreen";
+import { mainAreaHidden, selectedOnScreen, type Layer, type OnScreenFacts } from "../notifications/onScreen";
 import { useAtLastLine } from "../notifications/useAtLastLine";
 import { scrollToLastLine } from "../terminal/terminals";
 import { anyUnread, canMarkUnread, goToNextUnread, isUnread, runMark } from "./unread";
@@ -482,6 +482,8 @@ export function LiveApp() {
   const groupedRows = view.grouped && sidebarExpanded ? rows : undefined;
   const context = useRef({ endpoint, infos, closed, selectedId: focusedId, sidebarExpanded, groupedRows, detections, detectionFailed, profiles });
   context.current = { endpoint, infos, closed, selectedId: focusedId, sidebarExpanded, groupedRows, detections, detectionFailed, profiles };
+  // Set further down, once everything that can lie over the terminals is known.
+  const terminalsHiddenRef = useRef(false);
   const pickRef = useRef(pick);
   pickRef.current = pick;
   // A clicked banner brings the window forward (the shell does that) and names the session; no tab means there is nothing to go to.
@@ -530,7 +532,10 @@ export function LiveApp() {
   useAttention(needsYou);
   const [drawerId, setDrawerId] = useState<string | undefined>(undefined);
   const drawerRequest = requests.find((r) => r.id === drawerId && r.state.phase === "pending");
-  const actions = useMemo(() => new SessionActions({ api: sessions, context: () => context.current, select: (id) => pickRef.current(id), size: () => size.current, settings: sync ?? undefined }), []);
+  // Both set further down, where the side pane's commands are.
+  const revealRef = useRef<(id: string) => void>(() => {});
+  const toTerminalFromPaneRef = useRef<() => void>(() => {});
+  const actions = useMemo(() => new SessionActions({ api: sessions, context: () => ({ ...context.current, terminalsHidden: terminalsHiddenRef.current }), select: (id) => pickRef.current(id), reveal: (id) => revealRef.current(id), size: () => size.current, settings: sync ?? undefined }), []);
 
   const answerRequest = useCallback(
     (r: ApprovalRequest, a: Answer) => {
@@ -597,8 +602,10 @@ export function LiveApp() {
         void actions.resume(row.id);
         return;
       }
-      if (row.status === "ended") resumeRows.current.set(row.id, { row, resumed: actions.getState().resumed[row.id] ?? 0 });
       void actions.resume(row.id, acknowledged, fromBar);
+      // Held only once a request is out: a press that only brought the bar into view (#541) has nothing to wait for, and the
+      // bar's own press must get through.
+      if (row.status === "ended" && actions.getState().resuming.includes(row.id)) resumeRows.current.set(row.id, { row, resumed: actions.getState().resumed[row.id] ?? 0 });
     },
     [actions],
   );
@@ -871,6 +878,7 @@ export function LiveApp() {
   const panelAtLastLine = useAtLastLine(panelTab?.tabId ?? null);
   const layers: Layer[] = [...(overlay === null ? [] : [overlay]), ...(launcherOpen ? ["launcher" as const] : []), ...(review === null ? [] : ["review" as const]), ...(onboarding ? ["onboarding" as const] : [])];
   const viewFacts: Omit<OnScreenFacts, "windowFocused"> = { mainView, layers, paneMode, selected: focusedId || null, selectedAtLastLine, panel: panelTab?.tabId ?? null, panelAtLastLine };
+  terminalsHiddenRef.current = mainAreaHidden(viewFacts);
   const shownTerminal = selectedOnScreen({ ...viewFacts, windowFocused: true });
   const shownTerminalRef = useRef(shownTerminal);
   shownTerminalRef.current = shownTerminal;
@@ -1387,6 +1395,24 @@ export function LiveApp() {
     paneRun({ kind: "preview" });
     if (say) announce(paneHiddenText(paneKeys()));
     return "hide";
+  };
+  // Resume needs a tab's bar seen (#541): the tab is chosen, and a pane that still covers the terminals goes, as Esc from it would.
+  // Asked once the choice is drawn: the pane is the tab's own, and whether it covers is the window's to say (`data-pane`).
+  toTerminalFromPaneRef.current = toTerminalFromPane;
+  revealRef.current = (id: string) => {
+    pickRef.current(id);
+    setTimeout(() => {
+      const covered = () => document.querySelector('[data-pane="cover"]') !== null;
+      if (!covered()) return;
+      // Leaving the Sidebar Shell's pane ends on the shell's terminal, so the next Enter would go to the shell: the pane is the
+      // session's first. Its own pane may cover nothing, and then its terminal (or its bar) takes the keyboard.
+      if (ownerRef.current.shell) {
+        if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+        flushSync(() => setOwnerPref("session"));
+        if (!covered()) return actions.focusTerminal();
+      }
+      toTerminalFromPaneRef.current();
+    }, 0);
   };
   const paneRunRef = useRef(paneRun);
   paneRunRef.current = paneRun;

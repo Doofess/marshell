@@ -1035,6 +1035,55 @@ describe("LiveApp: slice 6y's small faults", () => {
   });
 });
 
+describe("LiveApp: Resume that only shows a tab's bar (#541)", () => {
+  const source = readFileSync(join(__dirname, "LiveApp.tsx"), "utf8");
+  it("holds the row only once a request is out, so the bar's own press gets through", () => {
+    const start = source.indexOf("  const startResume = ");
+    expect(start).toBeGreaterThan(-1);
+    const body = source.slice(start, source.indexOf("\n  );", start));
+    const press = body.indexOf("void actions.resume(row.id, acknowledged, fromBar);");
+    const hold = body.indexOf("resumeRows.current.set(");
+    expect(press).toBeGreaterThan(-1);
+    expect(hold).toBeGreaterThan(press);
+    expect(body.slice(press, hold)).toContain("actions.getState().resuming.includes(row.id)");
+  });
+  // No dead end after a press that only shows the bar: the bar that comes up, or stayed up hidden, asks for its own plan.
+  it("draws a Resume bar wherever a tab has one, and it asks for its plan on coming up and when the tab stops", () => {
+    const bar = source.slice(source.indexOf("function SessionResumeBar("));
+    expect(bar.slice(0, bar.indexOf("\n}"))).toMatch(/useEffect\(\(\) => \{\s*if \(!held\) void actions\.loadResumePlan\(info\.tab_id\);\s*\}, \[[^\]]*info\.state\.kind[^\]]*\]\);/);
+    const draw = source.slice(source.indexOf("  const renderTerminal = "));
+    expect(draw.slice(0, draw.indexOf("\n  );"))).toMatch(/\{bar && info && \(\s*<SessionResumeBar/);
+  });
+  it("brings a bar into view by selecting the tab and, once drawn, leaving a pane that covers the terminals", () => {
+    const at = source.indexOf("const actions = useMemo(");
+    const made = source.slice(at, source.indexOf("\n", at));
+    expect(made).toContain("reveal: (id) => revealRef.current(id)");
+    const start = source.indexOf("  revealRef.current = ");
+    expect(start).toBeGreaterThan(-1);
+    const body = source.slice(start, source.indexOf("\n  };", start));
+    expect(body).toContain("pickRef.current(id);");
+    expect(body).toContain(`const covered = () => document.querySelector('[data-pane="cover"]') !== null;`);
+    expect(body.indexOf("if (!covered()) return;")).toBeGreaterThan(body.indexOf("setTimeout("));
+    expect(body.indexOf("toTerminalFromPaneRef.current();")).toBeGreaterThan(body.indexOf("if (!covered()) return;"));
+    expect(source).toContain("toTerminalFromPaneRef.current = toTerminalFromPane;");
+  });
+  it("takes a covering pane from the Sidebar Shell before leaving it, so the keyboard doesn't go to the shell", () => {
+    const start = source.indexOf("  revealRef.current = ");
+    const body = source.slice(start, source.indexOf("\n  };", start));
+    const handOver = body.indexOf('flushSync(() => setOwnerPref("session"));');
+    expect(body.indexOf("if (ownerRef.current.shell) {")).toBeGreaterThan(-1);
+    expect(handOver).toBeGreaterThan(body.indexOf("if (ownerRef.current.shell) {"));
+    expect(body.indexOf("document.activeElement.blur()")).toBeLessThan(handOver);
+    // The session's own pane may cover nothing: then there is nothing to leave, and its terminal takes the keyboard.
+    expect(body.indexOf("if (!covered()) return actions.focusTerminal();")).toBeGreaterThan(handOver);
+    expect(body.indexOf("toTerminalFromPaneRef.current();")).toBeGreaterThan(handOver);
+  });
+  it("tells the actions whether anything hides the terminals, by the rule the view report uses", () => {
+    expect(source).toContain("terminalsHiddenRef.current = mainAreaHidden(viewFacts);");
+    expect(source).toContain("context: () => ({ ...context.current, terminalsHidden: terminalsHiddenRef.current })");
+  });
+});
+
 describe("LiveApp: Ask <agent> to fix them", () => {
   const source = readFileSync(join(__dirname, "LiveApp.tsx"), "utf8");
   it("types through askAgentText with the tab's own row, so an administrator tab running a recognised harness is refused, and never through typeText", () => {
