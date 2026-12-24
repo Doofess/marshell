@@ -1037,6 +1037,7 @@ describe("LiveApp: slice 6y's small faults", () => {
 
 describe("LiveApp: Resume that only shows a tab's bar (#541)", () => {
   const source = readFileSync(join(__dirname, "LiveApp.tsx"), "utf8");
+  const frame = readFileSync(join(__dirname, "../window/MainWindow.tsx"), "utf8");
   it("holds the row only once a request is out, so the bar's own press gets through", () => {
     const start = source.indexOf("  const startResume = ");
     expect(start).toBeGreaterThan(-1);
@@ -1065,7 +1066,14 @@ describe("LiveApp: Resume that only shows a tab's bar (#541)", () => {
     // All three facts go into the one value the effect watches, so a change of any of them runs it.
     expect(draw.slice(0, draw.indexOf("\n  );"))).toContain("onScreen={resumeBarOnScreen({ shown, tabId: row.id, focusedId, terminalsHidden: terminalsHiddenRef.current })}");
   });
-  // Where a reload moves the keys from "Check again" to Resume, its description says the note and no toast does (#548).
+  // A bar's own changed sentence goes to the window's announcer, not through the toast or the notice (#548).
+  it("gives the actions a way to the window's announcer, past the toast", () => {
+    const at = source.indexOf("const actions = useMemo(");
+    expect(source.slice(at, source.indexOf("\n", at))).toContain("say: (text) => sayRef.current?.(text)");
+    expect(source).toContain("sayRef={sayRef}");
+    expect(frame).toContain("<SessionAnnouncer row={selected} needsYou={waiting} notice={notice} sayRef={sayRef} />");
+  });
+  // Where a reload moves the keys from "Check again" to Resume, its description says the note and nothing else does (#548).
   it("tells the actions whether the keyboard is on a tab's Check again", () => {
     const at = source.indexOf("const actions = useMemo(");
     expect(source.slice(at, source.indexOf("\n", at))).toContain(`checkAgainHasKeys: (id) => document.activeElement?.getAttribute("data-check-again") === id`);

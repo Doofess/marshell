@@ -539,7 +539,9 @@ export function LiveApp() {
   // Both set further down, where the side pane's commands are.
   const revealRef = useRef<(id: string) => void>(() => {});
   const toTerminalFromPaneRef = useRef<() => void>(() => {});
-  const actions = useMemo(() => new SessionActions({ api: sessions, context: () => ({ ...context.current, terminalsHidden: terminalsHiddenRef.current }), select: (id) => pickRef.current(id), reveal: (id) => revealRef.current(id), size: () => size.current, settings: sync ?? undefined, checkAgainHasKeys: (id) => document.activeElement?.getAttribute("data-check-again") === id }), []);
+  // The window's announcer fills it (`SessionAnnouncer`), for what is said past the toast and the notice.
+  const sayRef = useRef<((text: string) => void) | null>(null);
+  const actions = useMemo(() => new SessionActions({ api: sessions, context: () => ({ ...context.current, terminalsHidden: terminalsHiddenRef.current }), select: (id) => pickRef.current(id), reveal: (id) => revealRef.current(id), size: () => size.current, settings: sync ?? undefined, checkAgainHasKeys: (id) => document.activeElement?.getAttribute("data-check-again") === id, say: (text) => sayRef.current?.(text) }), []);
 
   const answerRequest = useCallback(
     (r: ApprovalRequest, a: Answer) => {
@@ -2983,6 +2985,7 @@ export function LiveApp() {
             : closingInfo && <CloseBar text={closeBarText(closingInfo)} onCancel={actions.cancelClose.bind(actions)} onCloseNow={() => void actions.confirmClose()} />}
           toast={toast && <Toast text={toast.text} actionLabel={toast.reopenId ? "Reopen" : undefined} onAction={() => void actions.reopenFromToast()} />}
           notice={toast ? { id: toast.id, text: toast.text } : notice}
+          sayRef={sayRef}
           renamingId={renaming}
           onRename={(id, name) => void actions.commitRename(id, name)}
           onRenameCancel={(opts) => actions.cancelRename(opts)}

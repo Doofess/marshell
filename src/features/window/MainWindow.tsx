@@ -141,6 +141,8 @@ export type MainWindowProps = {
   toast?: ReactNode;
   /** Text for the window's one announcer to say; a new `id` says it again, even if the text is the same. */
   notice?: Notice | null;
+  /** Filled with a way to have the window's announcer say a sentence past the toast and `notice` (`SessionAnnouncer`). */
+  sayRef?: { current: ((text: string) => void) | null };
   /** F2: the sidebar row whose name is a text box, and what its Enter and its Escape or blur do. */
   renamingId?: string | null;
   onRename?: (id: string, name: string) => void;
@@ -268,6 +270,7 @@ export function MainWindow({
   canChangeMode,
   toast,
   notice,
+  sayRef,
   renamingId,
   onRename,
   onRenameCancel,
@@ -467,7 +470,7 @@ export function MainWindow({
   };
   return (
     <div className="window" style={{ inlineSize: width, blockSize: height, "--side-w": `${sideAnim}px` } as CSSProperties} data-mode={mode} data-side-moving={sideMotion.moving || undefined} data-layout={layout} data-title={title}>
-      <SessionAnnouncer row={selected} needsYou={waiting} notice={notice} />
+      <SessionAnnouncer row={selected} needsYou={waiting} notice={notice} sayRef={sayRef} />
       {portMenu && <PortMenu request={portMenu} onDone={() => setPortMenu(null)} />}
       {/* data-tauri-drag-region: a bare attribute moves the window only when the press lands on that very element, so buttons and
           the text inside never start a drag; "deep" (the session header's area) also takes its text, while buttons still refuse. */}

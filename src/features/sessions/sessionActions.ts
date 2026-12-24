@@ -174,6 +174,8 @@ type Deps = {
   settings?: { readonly pauseWarned: boolean; markPauseWarned(): Promise<void>; readonly allowInput?: boolean | null; subscribe?(listener: () => void): () => void };
   /** Whether the keyboard is on the "Check again" of the tab's Resume bar now. Left out means it never is. */
   checkAgainHasKeys?: (tabId: string) => boolean;
+  /** Says a sentence through the window's announcer, for the ear only: no toast. Left out means nothing is said. */
+  say?: (text: string) => void;
   /** Tauri's `invoke`, for starting an administrator session through the window (decision 10). Left out means the real one. */
   ask?: Invoke;
 };
@@ -553,7 +555,8 @@ export class SessionActions {
   /**
    * The bar isn't a live region, so a sentence its own asking changed is said, once, and only when no further try follows:
    * a prompt still running its programs refuses in passing. Where the keys move to Resume (`keysMove`), its description is
-   * what says it.
+   * what says it. The bar shows the sentence already, so it takes no toast: there is one toast, and it is for what the
+   * person did ("Closed A." and its Reopen).
    */
   private settle(tabId: string, bar: Bar, answer: ResumePlanAnswer, keysMove: boolean): void {
     const sentence = barSentence(answer);
@@ -567,7 +570,7 @@ export class SessionActions {
     // A refusal nobody was told doesn't stand in for what was last said, or a plan's note would be said again after it.
     if (answer.ok || say) bar.told = answer;
     // Guard: not said twice, as a note and again as the description of the button the keys land on (#548).
-    if (say && !keysMove) this.showToast(sentence);
+    if (say && !keysMove) this.deps.say?.(sentence);
   }
 
   /**

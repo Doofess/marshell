@@ -9,9 +9,16 @@ import { announcementStep, coveredByNotice, laneAnnouncement, statusSentence, ty
  * as the window opens, and it says something only when focus moves, or the focused session starts waiting, stops or ends.
  * The prompt lines in the panes are plain text; this is the one place anything is announced. `statusRequest` is a counter
  * the "Read the focused session's status" command bumps; each bump reads the focused session's state aloud.
+ * `sayRef` is filled with a way to say a sentence that is neither a notice nor a toast, so neither covers it.
  */
-export function SessionAnnouncer({ row, mode = "needs-you", statusRequest = 0, needsYou, notice }: { row: RowModel | null; mode?: AnnounceMode; statusRequest?: number; needsYou?: number; notice?: Notice | null }) {
+export function SessionAnnouncer({ row, mode = "needs-you", statusRequest = 0, needsYou, notice, sayRef }: { row: RowModel | null; mode?: AnnounceMode; statusRequest?: number; needsYou?: number; notice?: Notice | null; sayRef?: { current: ((text: string) => void) | null } }) {
   const { announcer, message } = useAnnouncer();
+  useEffect(() => {
+    if (!sayRef) return;
+    // Looked up at each call: `useAnnouncer` wraps `say` to time a held message. Who calls decides what is new.
+    sayRef.current = (text) => announcer.say(text, { repeat: true });
+    return () => void (sayRef.current = null);
+  }, [announcer, sayRef]);
   const said = useRef<Announced | null>(null);
   const heardNotice = useRef(notice?.id);
   useEffect(() => {
