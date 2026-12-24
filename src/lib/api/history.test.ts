@@ -162,6 +162,14 @@ describe("history", () => {
     expect(call(f)).toMatchObject({ url: "http://127.0.0.1:9/v1/history/claude/s/fork", method: "POST", body: { cols: 80, rows: 24 } });
   });
 
+  it("keeps the core's note when Resume or Fork starts the harness in place of an own agent that no longer exists", async () => {
+    const note = "My Claude no longer exists, so Resume opens this conversation in Claude Code.";
+    vi.stubGlobal("fetch", respond({ tab_id: "t1", note }));
+    await expect(history.resume(endpoint, "claude", "s", { cols: 80, rows: 24 })).resolves.toEqual({ ok: true, tabId: "t1", note });
+    vi.stubGlobal("fetch", respond({ tab_id: "t2", note }));
+    await expect(history.fork(endpoint, "claude", "s", { cols: 80, rows: 24 })).resolves.toEqual({ ok: true, tabId: "t2", note });
+  });
+
   it("exports as text with the format and redact in the query string", async () => {
     const f = vi.fn().mockResolvedValue(new Response("# Title", { status: 200 }));
     vi.stubGlobal("fetch", f);
@@ -236,5 +244,15 @@ describe("history.resumeCommand and openOutside", () => {
     expect(call(ok)).toMatchObject({ url: "http://127.0.0.1:9/v1/history/claude/a%20b/open-outside", method: "POST" });
     vi.stubGlobal("fetch", respond({ reason: "End the terminal first." }, 409));
     await expect(history.openOutside(endpoint, "claude", "a")).resolves.toEqual({ ok: false, reason: "End the terminal first." });
+  });
+  it("keeps the core's note on a command that starts the harness in place of an own agent that no longer exists", async () => {
+    const note = "My Agy no longer exists, so the copied command opens this conversation in Antigravity.";
+    vi.stubGlobal("fetch", respond({ command: "agy --conversation a", form: "by_id", note }));
+    await expect(history.resumeCommand(endpoint, "antigravity", "a")).resolves.toEqual({ ok: true, command: "agy --conversation a", form: "by_id", note });
+  });
+  it("keeps the core's note when open-outside opens the harness in place of an own agent that no longer exists", async () => {
+    const note = "My Codex no longer exists, so Open in system terminal opens this conversation in Codex.";
+    vi.stubGlobal("fetch", respond({ note }));
+    await expect(history.openOutside(endpoint, "codex", "a")).resolves.toEqual({ ok: true, note });
   });
 });

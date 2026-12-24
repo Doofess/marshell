@@ -52,7 +52,7 @@ export function SessionRow({
   row: RowModel;
   density: Density;
   selected?: boolean;
-  /** The row of the session on screen, which also gets the bar. */
+  /** The row of the session on screen. In forced colours its outline is solid; otherwise it looks like any selected row (#425). */
   focused?: boolean;
   tabStop?: boolean;
   drag?: RowDrag;
@@ -136,7 +136,6 @@ export function SessionRow({
       }
     >
       <span className="session-row__stripe" aria-hidden="true" />
-      {focused && <span className="session-row__bar" aria-hidden="true" />}
       {rename && <RenameBox original={row.name} onCommit={rename.onCommit} onCancel={rename.onCancel} />}
       <div className="session-row__line1" aria-hidden="true">
         <AgentMark agent={row.agent} {...(row.agentName === undefined ? {} : { label: row.agentName })} working={row.status === "working"} />

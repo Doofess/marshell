@@ -269,7 +269,7 @@
   /* Dim by its own rule, not by what the sentence above passes down: the active row's strong text must stay a second cue (owner's ruling, 2026-12-05). */
   color: var(--text-2);
 }
-/* The active row is a fill and the strong foreground: no coloured bar (#313; the bar is the sidebar's selected terminal's alone). */
+/* The active row is a fill and the strong foreground: no coloured bar (#313; only the collapsed rail draws one). */
 .launcher__opt[data-active] {
   background: var(--selected);
   color: var(--text-1);

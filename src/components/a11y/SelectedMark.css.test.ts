@@ -9,8 +9,8 @@ const SELECTORS = ['[aria-selected="true"]', '[aria-current="true"]', '[data-sel
 const outsideForced = css.slice(0, css.indexOf("@media (forced-colors: active)"));
 const forced = css.slice(css.indexOf("@media (forced-colors: active)"));
 
-// #313 (2026-12-05): the coloured end bar belongs to the sidebar's selected terminal alone; every other selected item has the fill, a
-// neutral cue and the forced-colours outline.
+// #313 (2026-12-05) left the coloured end bar to terminals, and #425 took it off the sidebar's rows, so only the collapsed rail draws it;
+// every other selected item has the fill, a neutral cue and the forced-colours outline.
 describe("SelectedMark: a selected item has cues that do not depend on each other", () => {
   it("fills the item (colour-independent of the others)", () => {
     expect(css).toMatch(/\.is-selected-mark\[aria-selected="true"\][\s\S]*?box-shadow:\s*inset 0 0 0 100vmax var\(--selected\)/);
@@ -42,10 +42,10 @@ describe("SelectedMark: a selected item has cues that do not depend on each othe
   });
 });
 
-describe("the sidebar's selected terminal keeps its coloured bar", () => {
-  it("draws the bar from the row's own element, in the accent, outside SelectedMark", () => {
-    expect(sessionRowTsx).toContain('className="session-row__bar"');
-    expect(sessionRowCss).toMatch(/\.session-row__bar \{[^}]*background:\s*var\(--accent\)/);
+describe("the sidebar's selected terminal draws its own cues", () => {
+  it("draws no coloured bar (#425)", () => {
+    expect(sessionRowTsx).not.toContain("session-row__bar");
+    expect(sessionRowCss).not.toContain("session-row__bar");
   });
   it("does not take the shared mark, so the shared mark's change leaves the row's cues as they were", () => {
     expect(sessionRowTsx).not.toContain("selectedProps");

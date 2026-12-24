@@ -2877,6 +2877,8 @@ export function LiveApp() {
                   setTimeout(() => actions.focusTerminal(), 0);
                 }}
                 onResumed={pick}
+                onNote={(text) => actions.notify(text)}
+                agents={catalog?.agents}
                 onSettings={() => openSettings("history")}
                 onOpenFile={(link) => {
                   setMainView("sessions");
