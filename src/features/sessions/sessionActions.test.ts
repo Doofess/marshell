@@ -879,29 +879,30 @@ describe("resuming an administrator Antigravity session", () => {
   it.each([false, true])("requires the box for known skip settings (setup failed: %s)", async (failed) => {
     const { actions, ask, resume, select } = resumeSetup({ failed });
     expect(actions.resumeNeedsAck("a")).toBe(true);
-    await actions.resume("a");
+    // The box is on the bar, so each press is the bar's own: unticked, then ticked.
+    await actions.loadResumePlan("a");
+    await actions.resume("a", false, true);
     expect(ask).not.toHaveBeenCalled();
     expect(resume).not.toHaveBeenCalled();
     expect(actions.getState().resuming).toEqual([]);
     expect(select).toHaveBeenCalledWith("a");
-    // The box is on the bar, so the ticked press is the bar's own.
-    await actions.loadResumePlan("a");
     await actions.resume("a", true, true);
     expect(ask).toHaveBeenCalledWith("elevated_resume", { tabId: "a", cols: 120, rows: 30, shown: agy });
     expect(resume).not.toHaveBeenCalled();
   });
   it("also holds an exited row", async () => {
     const { actions, ask } = resumeSetup({ exited: true });
-    await actions.resume("a");
-    expect(ask).not.toHaveBeenCalled();
     await actions.loadResumePlan("a");
+    await actions.resume("a", false, true);
+    expect(ask).not.toHaveBeenCalled();
     await actions.resume("a", true, true);
     expect(ask).toHaveBeenCalledTimes(1);
   });
   it("holds an administrator Resume before settings detection arrives", async () => {
     const { actions, ask } = resumeSetup({ pending: true });
     expect(actions.resumeNeedsAck("a")).toBe(true);
-    await actions.resume("a");
+    await actions.loadResumePlan("a");
+    await actions.resume("a", false, true);
     expect(ask).not.toHaveBeenCalled();
   });
   it("leaves ordinary rows unchanged", async () => {
