@@ -1186,7 +1186,8 @@ async fn an_own_agents_wsl_conversation_is_copied_and_opened_in_its_distros_prof
 /// #530: the line copied from a WSL tab goes to its directory as the distro names it, whichever way the conversation is
 /// picked up: a Windows folder is under `/mnt`, and one on the distro's share, in any spelling the file guard reads as
 /// one, is the distro's own. A directory the distro can't name keeps its Windows text, so the `cd` fails and nothing
-/// starts in a folder of the same name in the wrong distro. The tabs are saved ones: copying starts nothing, and reads
+/// starts in a folder of the same name in the wrong distro. A profile that names no distro takes a drive's folder, which
+/// every distro names the same way, and no share (#534). The tabs are saved ones: copying starts nothing, and reads
 /// nothing in their directories.
 #[cfg(windows)]
 #[tokio::test]
@@ -1194,10 +1195,7 @@ async fn a_wsl_tabs_copied_line_goes_to_its_directory_as_the_distro_names_it() {
     const DISTRO: &str = "NoSuchDistro6k";
     let home = tempfile::tempdir().unwrap();
     let work = tempfile::tempdir().unwrap();
-    let mut default_distro = wsl_profile(DISTRO);
-    default_distro.id = "wsl-default".into();
-    // A bare `wsl.exe`: it names no distro.
-    default_distro.command = sleeper().command;
+    let default_distro = bare_wsl();
     let named = wsl_profile(DISTRO);
     let on_drive = (work.path().display().to_string(), on_mnt(work.path()));
     let cases = [
@@ -1209,7 +1207,7 @@ async fn a_wsl_tabs_copied_line_goes_to_its_directory_as_the_distro_names_it() {
         ),
         (&named, r"\\wsl$\nosuchdistro6k\home\u", "/home/u"),
         (&named, r"\/wsl.localhost/NoSuchDistro6k/home/u", "/home/u"),
-        (&default_distro, r"\\wsl.localhost\NoSuchDistro6k\home\u", "/home/u"),
+        (&default_distro, on_drive.0.as_str(), on_drive.1.as_str()),
         (
             &named,
             r"\\wsl.localhost\NoSuchDistro7k\home\u",
@@ -1256,6 +1254,280 @@ async fn a_wsl_tabs_copied_line_goes_to_its_directory_as_the_distro_names_it() {
             format!("cd '{linux}' && claude --resume {id}"),
             "{cwd}"
         );
+    }
+}
+
+/// What "Copy resume command" answers for a stopped Claude Code tab of `profile` whose hook reported `cwd` for the
+/// conversation `sess-1`. Copying starts nothing, and reads nothing in `cwd`.
+#[cfg(windows)]
+async fn copied_from(profile: &Profile, cwd: &str) -> (StatusCode, Value) {
+    copied(profile, r"C:\", Some(cwd)).await
+}
+
+/// The same for a tab launched in `launch`, which has a conversation only when a hook `reported` its directory.
+#[cfg(windows)]
+async fn copied(profile: &Profile, launch: &str, reported: Option<&str>) -> (StatusCode, Value) {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let tab = SavedTab {
+        tab_id: "t1".into(),
+        name: "Claude Code".into(),
+        agent: Some("claude".into()),
+        profile_id: profile.id.clone(),
+        cwd: launch.into(),
+        current_dir: None,
+        mode: None,
+        muted: false,
+        elevated: false,
+        preset: None,
+        harness: None,
+        named: None,
+    };
+    let layout = LayoutDoc {
+        tabs: vec![tab],
+        ..Default::default()
+    };
+    marshell_core::layout::save(home.path(), &layout).unwrap();
+    let st = state_with(home.path(), vec![sleeper(), profile.clone()]);
+    if let Some(cwd) = reported {
+        let transcript = work.path().join("sess-1.jsonl");
+        note(&st, "claude", "t1", "sess-1", &transcript, Path::new(cwd), true);
+    }
+    get(&router(st), "/v1/sessions/t1/resume-command").await
+}
+
+#[cfg(windows)]
+fn command_prompt() -> Profile {
+    Profile {
+        id: "cmd".into(),
+        name: "Command Prompt".into(),
+        family: ShellFamily::Cmd,
+        ..sleeper()
+    }
+}
+
+/// Makes the folder `name`, copies the line of a Command Prompt tab whose hook reported it, and has the real cmd run the
+/// line as a paste runs it (a line on its input), with an `echo` in the harness's place. The line must run that harness in
+/// that folder, and nothing its name holds.
+#[cfg(windows)]
+async fn command_prompt_goes_to(name: &str) {
+    use std::io::Write;
+    let base = tempfile::tempdir().unwrap();
+    let folder = base.path().join(name);
+    std::fs::create_dir(&folder).unwrap();
+    let (status, body) = copied_from(&command_prompt(), &folder.display().to_string()).await;
+    assert_eq!(status, StatusCode::OK, "{name}: {body}");
+    let command = body["command"].as_str().unwrap();
+    let cd = command.strip_suffix(" && claude --resume sess-1").expect(command);
+
+    let mut shell = std::process::Command::new(r"C:\Windows\System32\cmd.exe")
+        .args(["/d", "/q"])
+        .env("PROMPT", "$G")
+        .env("MARSHELL_TEST_534", "expanded")
+        .current_dir(base.path())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = shell.stdin.take().unwrap();
+    write!(input, "{cd} && echo HARNESS&& cd\r\n").unwrap();
+    drop(input);
+    let out = shell.wait_with_output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout).into_owned();
+    let lines: Vec<&str> = said.lines().map(|line| line.trim_start_matches('>').trim()).collect();
+    assert!(
+        !lines.contains(&"INJECTED"),
+        "{command}\nran what the folder's name holds:\n{said}"
+    );
+    let ran = lines.iter().position(|line| *line == "HARNESS");
+    assert!(
+        ran.is_some_and(|at| lines[at + 1].ends_with(&format!("\\{name}"))),
+        "{command}\nnever reached the folder:\n{said}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// #534: Command Prompt expands `%NAME%` inside quotes too, so a folder named that way got a line that went elsewhere, or
+/// ran what the variable held.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_command_prompt_line_reaches_a_folder_with_a_percent_sign() {
+    for name in ["%MARSHELL_TEST_534%", "100% of a%MARSHELL_TEST_534%b", "%", "%%"] {
+        command_prompt_goes_to(name).await;
+    }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_command_prompt_line_reaches_a_folder_with_a_caret() {
+    for name in ["^", "^a^", "a^%MARSHELL_TEST_534^%"] {
+        command_prompt_goes_to(name).await;
+    }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_command_prompt_line_reaches_a_folder_with_an_ampersand() {
+    for name in [
+        "a & echo INJECTED",
+        "a%&echo INJECTED&%b",
+        "a^&echo INJECTED&%MARSHELL_TEST_534%",
+    ] {
+        command_prompt_goes_to(name).await;
+    }
+}
+
+/// Copying is refused for a Command Prompt tab whose hook reported `cwd`, with `expected`.
+#[cfg(windows)]
+async fn command_prompt_refuses(cwd: &str, expected: &str) {
+    let (status, body) = copied_from(&command_prompt(), cwd).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{cwd}: {body}");
+    assert_eq!(reason(&body), expected, "{cwd}");
+}
+
+#[cfg(windows)]
+const NOT_A_WINDOWS_NAME: &str = "Its directory holds a character no Windows folder name can have (\", <, >, | or :), \
+                                  so there is no command to copy.";
+
+/// In a batch file cmd drops an unknown `%NAME:` up to its `:` alone, and with it a quote of the line, so a line pasted
+/// into one would run what follows. A prompt doesn't, but no folder has a `:` in its name.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_command_prompt_line_is_refused_for_a_colon_after_a_percent_sign() {
+    command_prompt_refuses(r"C:\%x:& echo INJECTED &%", NOT_A_WINDOWS_NAME).await;
+}
+
+/// #534: a `"` ended the quotes, so the pasted line ran what follows it.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_command_prompt_line_is_refused_for_a_quote() {
+    command_prompt_refuses("C:\\a\" & echo INJECTED & rem \"", NOT_A_WINDOWS_NAME).await;
+}
+
+/// `cd` takes a `<` as a wildcard: `C:\Win<` is `C:\Windows`.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_command_prompt_line_is_refused_for_a_less_than_sign() {
+    command_prompt_refuses(r"C:\Win<", NOT_A_WINDOWS_NAME).await;
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_command_prompt_line_is_refused_for_a_greater_than_sign() {
+    command_prompt_refuses(r"C:\a>b", NOT_A_WINDOWS_NAME).await;
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_command_prompt_line_is_refused_for_a_pipe() {
+    command_prompt_refuses(r"C:\a | echo INJECTED", NOT_A_WINDOWS_NAME).await;
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_command_prompt_line_is_refused_for_a_line_break() {
+    for cwd in ["C:\\a\necho INJECTED", "C:\\a\recho INJECTED"] {
+        command_prompt_refuses(
+            cwd,
+            "Its folder's name holds a line break or another control character, so there is no one-line command to copy.",
+        )
+        .await;
+    }
+}
+
+/// A bare `wsl.exe` profile: it names no distro.
+#[cfg(windows)]
+fn bare_wsl() -> Profile {
+    Profile {
+        id: "wsl-default".into(),
+        name: "WSL".into(),
+        family: ShellFamily::Wsl,
+        ..sleeper()
+    }
+}
+
+/// #534: a profile that names no distro starts the default one, which Marshell doesn't ask, so a directory on a distro's
+/// share may be another distro's. There the same Linux path is another directory, where `claude --continue` would go on
+/// with another conversation, so the line is refused, whether a hook reported the directory or the tab was launched there.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_wsl_profile_with_no_distro_copies_no_line_for_a_share() {
+    for dir in [
+        r"\\wsl.localhost\NoSuchDistro6k\home\u",
+        r"\\wsl$\NoSuchDistro6k",
+        "//wsl.localhost/NoSuchDistro6k/home/u",
+        r"\/wsl.localhost/NoSuchDistro6k/home/u",
+    ] {
+        for (launch, reported) in [(dir, None), (r"C:\", Some(dir))] {
+            let (status, body) = copied(&bare_wsl(), launch, reported).await;
+            assert_eq!(status, StatusCode::CONFLICT, "{dir} {reported:?}: {body}");
+            assert_eq!(
+                reason(&body),
+                "Its directory is in the WSL distro NoSuchDistro6k and its profile names no distro, so there is no \
+                 command to copy.",
+                "{dir} {reported:?}"
+            );
+        }
+    }
+    // Every distro names a Windows drive's folder and its own absolute path the same way.
+    for (dir, linux) in [(r"C:\a b", "/mnt/c/a b"), ("/home/u", "/home/u")] {
+        let (status, body) = copied_from(&bare_wsl(), dir).await;
+        assert_eq!(status, StatusCode::OK, "{dir}: {body}");
+        assert_eq!(body["command"], format!("cd '{linux}' && claude --resume sess-1"));
+    }
+}
+
+/// #534: `cd '-'` and `cd '-P'` succeed in bash and go somewhere else, and a relative path is one of the shell the line is
+/// pasted into, so a WSL tab's line is refused for a reported directory that isn't absolute.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_wsl_tabs_line_is_refused_for_a_directory_that_isnt_absolute() {
+    for profile in [wsl_profile("NoSuchDistro6k"), bare_wsl()] {
+        for dir in ["-", "-P", "proj", "../proj", ".", "~", r"\proj", "C:proj", "C:"] {
+            let (status, body) = copied_from(&profile, dir).await;
+            assert_eq!(status, StatusCode::CONFLICT, "{dir}: {body}");
+            assert_eq!(
+                reason(&body),
+                "Its directory isn't a full path, so there is no command to copy.",
+                "{dir}"
+            );
+        }
+        let (status, body) = copied_from(&profile, "/home/u").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["command"], "cd '/home/u' && claude --resume sess-1");
+    }
+}
+
+/// "Open in system terminal" on Command Prompt starts cmd in the directory, whose name is never in the line cmd runs. A
+/// directory that can't be there opens nothing.
+#[cfg(windows)]
+#[tokio::test]
+async fn open_outside_on_command_prompt_never_puts_the_folder_in_the_line() {
+    let home = tempfile::tempdir().unwrap();
+    let base = tempfile::tempdir().unwrap();
+    let work = base.path().join("%OS% & ^echo INJECTED^");
+    std::fs::create_dir(&work).unwrap();
+    let st = state_with(home.path(), vec![command_prompt()]);
+    let app = router(st.clone());
+    note(&st, "claude", "ghost", "cmd-1", &work.join("cmd-1.jsonl"), &work, true);
+    let (status, body) = post(&app, "/v1/history/claude/cmd-1/open-outside").await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let argv = std::fs::read_to_string(work.join("opened.txt")).unwrap();
+    assert!(argv.ends_with("\n/k\nclaude --resume cmd-1"), "{argv}");
+
+    for (i, tail) in ["\" & echo INJECTED & rem \"", "<", ">", "|", "\necho INJECTED"]
+        .iter()
+        .enumerate()
+    {
+        let id = format!("cmd-bad-{i}");
+        let cwd = format!("{}{tail}", work.display());
+        let transcript = work.join(format!("{id}.jsonl"));
+        std::fs::remove_file(work.join("opened.txt")).unwrap_or_default();
+        note(&st, "claude", "ghost", &id, &transcript, Path::new(&cwd), true);
+        let (status, body) = post(&app, &format!("/v1/history/claude/{id}/open-outside")).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{cwd}: {body}");
+        assert!(!opened(&work), "{cwd}");
     }
 }
 

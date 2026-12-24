@@ -21,9 +21,9 @@ pub type ConsoleProbe = Box<dyn Fn() -> bool + Send + Sync>;
 pub type ConsoleOpener = fn(&[String], &[(String, String)], Option<&OsStr>, &Path) -> io::Result<ConsoleProbe>;
 
 /// One line that changes to `cwd` and then runs `line`, quoted for a shell of `family`, so pasting it runs nothing
-/// until the person presses Enter. With no folder it is the line itself. `cwd` must hold no control character (the
-/// caller checks); a Command Prompt path can't hold `"` (Windows refuses it in a name), but a `%` in one is
-/// expanded by cmd, which this doesn't escape.
+/// until the person presses Enter. With no folder it is the line itself. `cwd` must hold no control character, and for
+/// Command Prompt no `"` and no `:` after a `%` (the caller refuses them): either could end the quotes, and cmd would run
+/// what follows.
 pub fn copy_line(family: ShellFamily, cwd: &str, line: &str) -> String {
     if cwd.is_empty() {
         return line.to_string();
@@ -34,9 +34,17 @@ pub fn copy_line(family: ShellFamily, cwd: &str, line: &str) -> String {
             "Set-Location -LiteralPath {} -ErrorAction Stop; {line}",
             powershell_quote(cwd)
         ),
-        ShellFamily::Cmd => format!("cd /d \"{cwd}\" && {line}"),
+        ShellFamily::Cmd => format!("cd /d {} && {line}", cmd_quote(cwd)),
         ShellFamily::Posix | ShellFamily::Wsl => format!("cd {} && {line}", posix_quote(cwd)),
     }
+}
+
+/// `"path"` for `cd` at a Command Prompt, for a path that holds no `"`. cmd runs nothing from inside the quotes, `&` and
+/// `^` among them, but it expands `%NAME%` there, and `^` doesn't escape it. So each `%` stands outside them, between a
+/// closing and an opening quote: the name cmd then looks up starts with a `"`, no variable has such a name, and at a
+/// prompt cmd leaves the text of an unknown one as it is. `cd` drops the quotes inside a path.
+fn cmd_quote(path: &str) -> String {
+    format!("\"{}\"", path.replace('%', "\"%\""))
 }
 
 /// The variables Marshell sets on its own sessions. A terminal opened outside has none of them.
