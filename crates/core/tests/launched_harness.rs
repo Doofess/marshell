@@ -701,6 +701,32 @@ async fn restart_with(f: &Fixture, tab: &str, body: serde_json::Value) -> (Statu
     (status, answer)
 }
 
+/// Waits until nothing but the shell of the tab, a Command Prompt, runs in it, as the core reads that for "A program
+/// runs in the terminal." Call it once `follow` says the harness exited: a second cmd draws the end mark as its prompt
+/// and ends after it (`detect::line_with_end`), and until it has, the bar and the click refuse rightly (#604). The
+/// line starts nothing after that cmd, so one clear reading is enough. `Err` says what still ran, for the test to
+/// assert once it stopped its tab.
+async fn only_the_command_prompt_runs(state: &AppState, tab: &str) -> Result<(), String> {
+    const BOUND: Duration = Duration::from_secs(20);
+    let deadline = Instant::now() + BOUND;
+    loop {
+        let tree = state.session(tab).and_then(|s| s.shell_tree());
+        if tree
+            .as_ref()
+            .is_some_and(|t| t.processes.is_empty() && t.others_on_console == Some(0))
+        {
+            return Ok(());
+        }
+        if Instant::now() > deadline {
+            return Err(format!(
+                "something besides the shell still ran after {BOUND:?}: {tree:#?}\nscreen: {}",
+                screen(state, tab)
+            ));
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 /// #410, the owner's rulings 17 and 36: Resume's Restart of a live tab whose launched harness exited (Allow Marshell to
 /// Input off) starts only what the bar showed. The bar reads the plan; the harness's resume command changes after that,
 /// so the Restart worked out at the click differs, and the click is refused with ruling 17's sentence, nothing
@@ -714,6 +740,7 @@ async fn the_restart_click_refuses_a_restart_that_changed_since_the_bar_showed_i
     std::fs::write(&agents, doc.to_string()).unwrap();
     let tab = create(&f, "cmd", "plan", serde_json::json!({})).await;
     let (_, exited) = follow(&f.state, &tab, Duration::from_secs(20)).await;
+    let alone = only_the_command_prompt_runs(&f.state, &tab).await;
     let (status, bar) = bar_plan(&f, &tab).await;
     // The harness's resume command changes once the bar has shown it.
     doc["agents"][0]["continue"] = serde_json::json!(["cwd"]);
@@ -726,6 +753,7 @@ async fn the_restart_click_refuses_a_restart_that_changed_since_the_bar_showed_i
     let (now_status, started) = restart_with(&f, &tab, send(&now)).await;
     stop(&f.state, &tab);
     assert!(exited, "the harness never read as exited");
+    assert_eq!(alone, Ok(()));
     assert_eq!(status, StatusCode::OK, "{bar}");
     assert_eq!(bar["start"]["kind"], "harness", "{bar}");
     assert_eq!(changed_status, StatusCode::CONFLICT, "{changed}");
@@ -752,6 +780,8 @@ async fn a_command_prompt_tabs_resume_with_input_on_is_a_restart_whose_click_wor
     typist.set_allow_input(true).unwrap();
     let tab = create(&f, "cmd", "plan", serde_json::json!({})).await;
     let (_, exited) = follow(&f.state, &tab, Duration::from_secs(20)).await;
+    // Before the bar too: its Restart is refused while a program runs, as the click is.
+    let alone = only_the_command_prompt_runs(&f.state, &tab).await;
     let (status, bar) = bar_plan(&f, &tab).await;
     let typed = typist.resume_live(&tab, None).await;
     let before = f.state.registry().generation(&tab);
@@ -760,6 +790,7 @@ async fn a_command_prompt_tabs_resume_with_input_on_is_a_restart_whose_click_wor
     let after = f.state.registry().generation(&tab);
     stop(&f.state, &tab);
     assert!(exited, "the harness never read as exited");
+    assert_eq!(alone, Ok(()));
     assert_eq!(status, StatusCode::OK, "{bar}");
     assert_eq!(bar["start"]["kind"], "harness", "{bar}");
     assert_eq!(
@@ -949,6 +980,15 @@ async fn bar_within(
     }
 }
 
+/// Waits until the tab's Git Bash prompt has run its own programs (#588, `common::prompts_programs_end`), off the
+/// runtime's thread. `Err` says what still ran, for the test to assert once it stopped its tab.
+async fn prompts_programs_end(state: &AppState, tab: &str) -> Result<(), String> {
+    let (state, tab) = (state.clone(), tab.to_string());
+    tokio::task::spawn_blocking(move || common::prompts_programs_end(&state, &tab, || {}))
+        .await
+        .unwrap()
+}
+
 /// Runs `line` at the tab's prompt and waits for the prompt after it.
 async fn run_line(f: &Fixture, tab: &str, line: &str) {
     let since = epoch(&f.state, tab);
@@ -1085,6 +1125,7 @@ async fn a_setting_the_person_cleared_since_the_click_brings_the_typed_line_back
     let typist = f.state.typist_for_tests();
     run_line(&f, &tab, "shopt -s cdspell").await;
     let (_, first) = bar_plan(&f, &tab).await;
+    let idle = prompts_programs_end(&f.state, &tab).await;
     let refused = typist.resume_live(&tab, None).await;
     let (_, bar) = bar_plan(&f, &tab).await;
     run_line(&f, &tab, "shopt -u cdspell").await;
@@ -1095,6 +1136,7 @@ async fn a_setting_the_person_cleared_since_the_click_brings_the_typed_line_back
     let text = screen(&f.state, &tab);
     stop(&f.state, &tab);
     assert_eq!(first["start"]["kind"], "types", "{first}");
+    assert_eq!(idle, Ok(()));
     assert_eq!(
         refused,
         Err(marshell_core::server::TypingRefusal::NotReady("no-cdspell".into())),
@@ -1131,10 +1173,13 @@ async fn the_first_bar_says_why_a_shell_that_told_its_prompt_takes_no_line() {
     ] {
         let (f, tab) = shell_after_its_harness("git-bash", true, true).await;
         run_line(&f, &tab, line).await;
+        // Before the bar too: its Restart is refused while a program runs, as the click is.
+        let idle = prompts_programs_end(&f.state, &tab).await;
         let (status, bar) = bar_plan(&f, &tab).await;
         let click = f.state.typist_for_tests().resume_live(&tab, None).await;
         let text = screen(&f.state, &tab);
         stop(&f.state, &tab);
+        assert_eq!(idle, Ok(()), "{line}");
         assert_eq!(status, StatusCode::OK, "{line}: {bar} {text}");
         assert_eq!(bar["start"]["kind"], "harness", "{line}: {bar} {text}");
         assert_eq!(
@@ -2634,6 +2679,7 @@ async fn an_esc_a_harness_read_leaves_git_bashs_next_prompt_open_to_marshells_li
         let exited = !launched || follow(&state, &tab, Duration::from_secs(30)).await.1;
         let prompt = fresh_prompt(&state, &tab, before).await;
         let (line, out) = ("echo marker-bash-$((500+16))", "marker-bash-516");
+        let mut idle = prompts_programs_end(&state, &tab).await;
         let first = resume_types(&state, &tab, line).await;
         let typed = match &first {
             Ok(()) => Ok(()),
@@ -2641,6 +2687,7 @@ async fn an_esc_a_harness_read_leaves_git_bashs_next_prompt_open_to_marshells_li
                 let at = epoch(&state, &tab);
                 session.write_input(b"\x03".to_vec());
                 fresh_prompt(&state, &tab, at).await;
+                idle = idle.and(prompts_programs_end(&state, &tab).await);
                 resume_types(&state, &tab, line).await
             }
         };
@@ -2652,6 +2699,7 @@ async fn an_esc_a_harness_read_leaves_git_bashs_next_prompt_open_to_marshells_li
         assert!(read, "{case}: it never read the Esc: {text}");
         assert!(exited, "{case}: the harness never read as exited: {text}");
         assert!(prompt, "{case}: no attested prompt after it: {text}");
+        assert_eq!(idle, Ok(()), "{case}");
         match harness {
             Some(_) => assert_eq!(first, Ok(()), "{case}: {text}"),
             None => assert_eq!(first, Err(TypingRefusal::TypedSince), "{case}: {text}"),
