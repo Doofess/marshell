@@ -1151,15 +1151,6 @@ export class SessionActions {
     await this.sendRestart(endpoint, ask.id, ask.mode, infos.find((i) => i.tab_id === ask.id)?.elevated === true, true);
   }
 
-  /**
-   * Restarts a session in `mode` at once, by the call the restart bar's Restart makes, with no bar and no focus change. The Doctor's
-   * "Restart them" uses it, after deciding itself which sessions are safe to restart. True when the core restarted it.
-   */
-  restartNow(id: string, mode: Mode, elevated: boolean): Promise<boolean> {
-    const { endpoint } = this.deps.context();
-    return endpoint ? this.sendRestart(endpoint, id, mode, elevated, false) : Promise.resolve(false);
-  }
-
   private async sendRestart(endpoint: Endpoint, id: string, mode: Mode, elevated: boolean, refocus: boolean): Promise<boolean> {
     try {
       const size = this.deps.size?.() ?? DEFAULT_SIZE;

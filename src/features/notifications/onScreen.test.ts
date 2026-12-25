@@ -37,7 +37,7 @@ describe("the main-area terminal", () => {
 });
 
 describe("what hides the main-area terminal", () => {
-  it.each<Layer>(["settings", "departures", "doctor", "instructions", "review", "onboarding"])("%s hides it", (layer) => {
+  it.each<Layer>(["settings", "departures", "instructions", "review", "onboarding"])("%s hides it", (layer) => {
     expect(report({ layers: [layer], panel: null })).toEqual({ window_focused: true, visible_tabs: [], main_tab: null });
   });
 
@@ -67,7 +67,7 @@ describe("whether anything hides the main area (mainAreaHidden)", () => {
   it("is true under History, a side pane covering the terminals and a full-window sheet", () => {
     expect(mainAreaHidden({ ...base, mainView: "history" })).toBe(true);
     expect(mainAreaHidden({ ...base, paneMode: "cover" })).toBe(true);
-    for (const layer of ["settings", "departures", "doctor", "instructions", "review", "onboarding"] as const) expect(mainAreaHidden({ ...base, layers: [layer] })).toBe(true);
+    for (const layer of ["settings", "departures", "instructions", "review", "onboarding"] as const) expect(mainAreaHidden({ ...base, layers: [layer] })).toBe(true);
   });
 
   it("is false with the pane beside, or under a layer that leaves the terminal drawn", () => {
@@ -97,7 +97,7 @@ describe("the shell panel's terminal", () => {
     expect(report({ selected: null, selectedAtLastLine: null }).main_tab).toBeNull();
   });
 
-  it.each<Layer>(["settings", "departures", "doctor", "instructions", "review", "onboarding"])("%s hides it too", (layer) => {
+  it.each<Layer>(["settings", "departures", "instructions", "review", "onboarding"])("%s hides it too", (layer) => {
     expect(report({ layers: [layer] }).visible_tabs).toEqual([]);
   });
 
@@ -123,7 +123,7 @@ describe("the selected terminal Next unread skips (selectedOnScreen)", () => {
     expect(shown({ selectedAtLastLine: null })).toBeNull();
   });
 
-  it.each<Layer>(["settings", "departures", "doctor", "instructions", "review", "onboarding"])("is none under %s", (layer) => {
+  it.each<Layer>(["settings", "departures", "instructions", "review", "onboarding"])("is none under %s", (layer) => {
     expect(shown({ layers: [layer] })).toBeNull();
   });
 

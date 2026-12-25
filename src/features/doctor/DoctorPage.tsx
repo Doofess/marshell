@@ -1,7 +1,6 @@
 import { useId } from "react";
 import { EmptyState } from "../../components/EmptyState/EmptyState";
 import { Page } from "../../components/Page/Page";
-import { EMPTY_STATES } from "../onboarding/emptyStates";
 import { agoText, cliLine } from "./cliDoctors";
 import { measureLine } from "./measure";
 import { DoctorRow } from "./DoctorRow";
@@ -62,7 +61,7 @@ export function DoctorPage({ report, phase, selected, undo, nowMs, elapsedMs = 0
   // While a check runs, the last report stays on screen, read-only, until the check's own report replaces it, and after
   // a check that failed it stays beside the reason (#309), an all-clear one as All clear.
   const clear = !!report && report.items.length === 0 && (phase === "ready" || phase === "running" || phase === "failed");
-  const clearCopy = EMPTY_STATES.find((e) => e.id === "doctor-clear")!;
+  const clearCopy = { title: "All clear", body: "Nothing needs fixing." };
   const checked = report ? `${agoText(report.checked_at_ms, nowMs)} ago` : "–";
   const listed = !!report;
   const readOnly = phase === "fixing" || phase === "running" || phase === "failed";
