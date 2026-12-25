@@ -50,7 +50,7 @@ const CSS = [
   "src/features/departures/Board.css",
   "src/features/notifications/OsBanner.css",
   "src/features/tray/Tray.css",
-  "src/features/doctor/Doctor.css",
+  "src/features/instructions/instructionsSheet.css",
   "src/features/settings/Settings.css",
   "src/components/a11y/SelectedMark.css",
   "src/features/launcher/Launcher.css",
@@ -222,12 +222,11 @@ META["3a"] = {
   ],
 };
 META["3b"] = {
-  lede: "Sub-review B of 3 in batch 3: the doctor and the settings page. Onboarding (A) and batch 2 are signed off and sit below.",
-  nav: [["doctor", "Doctor"], ["settings", "Settings"], ["onboarding", "Onboarding"], ["sign-off", "Sign-off"]],
+  lede: "Sub-review B of 3 in batch 3: the Instructions sheet and the settings page. Onboarding (A) and batch 2 are signed off and sit below.",
+  nav: [["instructions-sheet", "Instructions sheet"], ["settings", "Settings"], ["onboarding", "Onboarding"], ["sign-off", "Sign-off"]],
   checks: [
     "Screen-reader pass (about 10 minutes, Narrator and NVDA): follow docs/a11y/screen-reader-script.md, section E, and answer with its letters.",
-    "The doctor's four fixes are one sheet with one diff per file; Confirm ticks the rows off inline and the receipt names the sessions that need a restart.",
-    "Undo last fix stays in the header after the toast, and says why when a file changed since.",
+    "The Instructions sheet shows one diff per file, with Cancel and Apply below them; a file changed since the preview leaves only Cancel and Reload.",
     "In settings every value shows where it comes from (scope badge: word, shape and tooltip); a managed value is locked with the reason.",
     "Raw mode shows the exact line of a mistake; a file that does not parse is never offered for editing.",
     "Review changes shows the exact diff, the backup path and the way to undo before Apply.",
@@ -235,8 +234,8 @@ META["3b"] = {
   ],
 };
 META["3c"] = {
-  lede: "Sub-review C of 3 in batch 3: Departures, notifications and the tray. Onboarding, doctor and settings (A and B) and batch 2 are signed off and sit below.",
-  nav: [["departures", "Departures"], ["notifications", "Notifications"], ["tray-and-icon", "Tray"], ["doctor", "Doctor"], ["sign-off", "Sign-off"]],
+  lede: "Sub-review C of 3 in batch 3: Departures, notifications and the tray. Onboarding, the Instructions sheet and settings (A and B) and batch 2 are signed off and sit below.",
+  nav: [["departures", "Departures"], ["notifications", "Notifications"], ["tray-and-icon", "Tray"], ["settings", "Settings"], ["sign-off", "Sign-off"]],
   checks: [
     "Screen-reader pass (about 10 minutes, Narrator and NVDA): follow docs/a11y/screen-reader-script.md, batch 3 C (section F), and answer with its letters.",
     "The board reads at a glance: you can say which sessions need you and for how long, from the gate group alone.",

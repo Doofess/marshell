@@ -57,6 +57,10 @@ describe("TerminalView: the key handler", () => {
     expect(handler).toMatch(/owner === "terminal"\) \{\s*e\.stopPropagation\(\);\s*return true;/);
     expect(handler).toMatch(/owner === "app"\) return false;/);
   });
+  it("keeps the paste keys from xterm, after the app's own shortcuts, which go by position", () => {
+    expect(handler).toMatch(/if \(takePasteKey\(e, osOfPlatform\(endpoint\.platform\)\)\) return false;/);
+    expect(handler.indexOf("takePasteKey(")).toBeGreaterThan(handler.indexOf("shortcutOwner("));
+  });
 });
 
 describe("TerminalView: the last line", () => {

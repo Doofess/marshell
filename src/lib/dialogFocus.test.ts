@@ -130,4 +130,7 @@ describe("FOCUSABLE", () => {
   it("takes in an editor's contenteditable", () => {
     expect(FOCUSABLE.split(", ")).toContain('[contenteditable="true"]');
   });
+  it("takes in a disclosure's summary, which Tab reaches too", () => {
+    expect(FOCUSABLE.split(", ")).toContain("summary");
+  });
 });

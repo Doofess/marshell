@@ -155,7 +155,7 @@ const AREA_AGENTS = {
   'shell-builder': ['sonnet', 'high', [TDD, DESIGN, LOOP], ['shell', 'launcher', 'palette', 'sidebar', 'settings', 'onboarding']],
   'side-pane-builder': ['sonnet', 'high', [TDD, DESIGN, LOOP], ['side pane', 'browser', 'pdf', 'editor', 'files', 'changes', 'github']],
   'adapters-builder': ['opus', 'high', [TDD, LOOP], ['harness', 'detect', 'launch', 'hooks', 'transcript', 'instruction files']],
-  'config-builder': ['opus', 'high', [TDD, DESIGN, LOOP], ['config service', 'doctor', 'instruction library', 'managed files']],
+  'config-builder': ['opus', 'high', [TDD, DESIGN, LOOP], ['config service', 'instruction library', 'managed files']],
   'core-builder': ['opus', 'high', [TDD, LOOP], ['pty', 'conpty', 'terminal', 'local api', 'guard', 'persistence']],
   'release-builder': ['opus', 'high', [TDD, LOOP], ['installer', 'release', 'workflows', 'owner approved']],
   'setup-writer': ['opus', 'high', [WRITING, LOOP], ['claude code setup', 'agents.md', 'claude.md']],
