@@ -3970,6 +3970,38 @@ mod tests {
         assert!(reg.state.lock().unwrap().closed[0].click_found.is_empty());
     }
 
+    /// #410, marshell-reviewer's Minor on `9bc7a698`, for the harness's own reports: the directory it says it works in is
+    /// there, whatever a click found, and a session it reports has its conversation file again. What was found of any
+    /// other directory stays.
+    #[test]
+    fn a_harnesss_report_drops_what_a_click_found_gone_of_its_directory_and_missing_of_its_file() {
+        let reg = Registry::new();
+        reg.reserve(
+            "a",
+            Relaunch {
+                agent: Some("codex".into()),
+                ..relaunch("A")
+            },
+        );
+        let (tree, file, other) = ("/home/u/tree", "/home/u/rollout-410.jsonl", "/home/u/other");
+        reg.keep_click_found("a", tree, Some(ClickFound::Gone));
+        reg.keep_click_found("a", file, Some(ClickFound::Missing));
+        reg.keep_click_found("a", other, Some(ClickFound::Gone));
+        // It names its directory and no session: nothing is said of the file.
+        assert!(reg.report_harness("a", running_report("codex", tree)));
+        assert_eq!(reg.click_found("a", tree), None, "the directory it works in");
+        assert_eq!(reg.click_found("a", file), Some(ClickFound::Missing));
+        assert_eq!(reg.click_found("a", other), Some(ClickFound::Gone));
+        let session = HarnessReport::Running {
+            agent: "codex",
+            session_id: Some("s1"),
+            dir: None,
+        };
+        reg.report_harness("a", session);
+        assert_eq!(reg.click_found("a", file), None, "the file of the session it runs");
+        assert_eq!(reg.click_found("a", other), Some(ClickFound::Gone));
+    }
+
     fn dir(reg: &Registry) -> String {
         reg.snapshot().sessions[0].current_dir.clone().unwrap_or_default()
     }

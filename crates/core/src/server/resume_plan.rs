@@ -1350,4 +1350,79 @@ mod tests {
         assert_eq!(asked_again, 1, "only the click asked the distro");
         assert_ne!(after, super::super::sessions::PLAN_CHANGED);
     }
+
+    /// marshell-reviewer's Important 2 on `b97c8398` (#410, the owner's ruling 46): "Check again" drops every finding of
+    /// the tab's clicks, not only the ones its own check reads again. A click on a stopped WSL tab finds its last
+    /// directory and its launch directory gone, and both are made again. The recheck opens the shell in the last one, so
+    /// it never reads the launch one, whose finding goes all the same. The same at the token's door and, for an
+    /// administrator tab, at the window's (#443).
+    #[tokio::test]
+    async fn a_recheck_drops_the_findings_its_own_check_does_not_read_again() {
+        for administrator in [false, true] {
+            let home = tempfile::tempdir().unwrap();
+            let work = tempfile::tempdir().unwrap();
+            let (launch, project) = (work.path().join("launch"), work.path().join("project"));
+            std::fs::create_dir(&launch).unwrap();
+            std::fs::create_dir(&project).unwrap();
+            let cwd = launch.to_string_lossy().into_owned();
+            let text = project.to_string_lossy().replace('\\', "/");
+            let (drive, rest) = text.split_once(":/").unwrap();
+            let linux = format!("/mnt/{}/{rest}", drive.to_ascii_lowercase());
+            let tab = SavedTab {
+                tab_id: "t1".into(),
+                name: "WSL".into(),
+                agent: None,
+                profile_id: "wsl".into(),
+                cwd: cwd.clone(),
+                current_dir: Some(linux.clone()),
+                mode: None,
+                muted: false,
+                elevated: administrator,
+                preset: None,
+                harness: None,
+                named: None,
+                terminal_background: None,
+            };
+            let layout = LayoutDoc {
+                tabs: vec![tab],
+                ..Default::default()
+            };
+            crate::layout::save(home.path(), &layout).unwrap();
+            // The tab's shell is no program on this PC, and nothing here starts it.
+            let wsl = Profile {
+                id: "wsl".into(),
+                name: "WSL".into(),
+                command: vec!["marshell-no-such-shell-410.exe".into()],
+                family: ShellFamily::Wsl,
+                cwd: None,
+                env: Vec::new(),
+                shell_integration: true,
+                terminal_theme: None,
+                detected: true,
+            };
+            let st = AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), vec![wsl]);
+            let info = st.registry().row("t1").unwrap();
+            std::fs::remove_dir(&launch).unwrap();
+            std::fs::remove_dir(&project).unwrap();
+            let click = plan_blocking(&st, &info, Ask::Distro).await.map(|_| ());
+            let found = |dir: &str| st.registry().click_found("t1", dir);
+            let kept = (found(&linux), found(&cwd));
+            std::fs::create_dir(&launch).unwrap();
+            std::fs::create_dir(&project).unwrap();
+            let rechecked = recheck_as(&st, "t1", administrator)
+                .await
+                .map_err(super::super::sessions::Refusal::into_text);
+            assert!(click.is_err(), "the click found both gone");
+            let gone = Some(ClickFound::Gone);
+            assert_eq!(kept, (gone.clone(), gone), "the click's findings");
+            let answer = rechecked.unwrap();
+            assert_eq!(answer.directory.as_deref(), Some(linux.as_str()), "{answer:?}");
+            assert_eq!(found(&linux), None, "administrator {administrator}: read again");
+            assert_eq!(
+                found(&cwd),
+                None,
+                "administrator {administrator}: dropped, though not read again"
+            );
+        }
+    }
 }
