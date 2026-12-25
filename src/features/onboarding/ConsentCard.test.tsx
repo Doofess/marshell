@@ -128,6 +128,7 @@ describe("ConsentCard", () => {
   it("replaces the controls with the reason when the file cannot be edited", () => {
     const h = renderToStaticMarkup(<ConsentCard scenario={CONSENT.unparsableAntigravity} on={on} />);
     expect(h).toContain("does not parse");
+    expect(h).toContain("Marshell leaves it alone. Fix the file, then set it up in Settings &gt; Agents, or skip.</p>");
     expect(h).not.toContain('role="switch"');
     expect(h).toContain("Skip: use limited status");
   });

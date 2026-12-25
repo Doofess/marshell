@@ -175,19 +175,16 @@ describe("MainWindow: the status bar follows the selected session", () => {
 });
 
 describe("MainWindow: the sidebar footer", () => {
-  it("defaults to the scenario's plan and doctor numbers, so the stories do not change", () => {
-    const h = html();
-    expect(h).toContain("5h 38%");
-    expect(h).toContain("Doctor: 3 issues");
+  it("defaults to the scenario's plan numbers, alone, so the stories do not change", () => {
+    expect(html()).toMatch(/<span class="sidebar__plan" aria-hidden="true">5h 38%<\/span><\/footer>/);
   });
-  it("shows no footer, and no made-up plan or doctor numbers, when given null", () => {
+  it("shows no footer, and no made-up plan numbers, when given null", () => {
     const h = html({ footer: null });
     expect(h).not.toContain("sidebar__footer");
-    expect(h).not.toContain("Doctor:");
     expect(h).not.toContain("5h ");
   });
   it("shows the numbers it is given", () => {
-    expect(html({ footer: { doctorIssues: 2 } })).toContain("Doctor: 2 issues");
+    expect(html({ footer: { planPct: 72, fiveHourPct: 72 } })).toContain("5h 72%");
   });
 });
 

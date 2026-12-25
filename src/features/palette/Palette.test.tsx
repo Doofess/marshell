@@ -36,8 +36,8 @@ describe("Palette: empty", () => {
   it("shows commands that have no shortcut without a gap or a dash", () => {
     expect(h).toContain("Open Instructions");
   });
-  it("finds nothing for a search for doctor", () => {
-    expect(html("doctor")).toContain("No command matches");
+  it("says so when a search finds nothing", () => {
+    expect(html("qqqzzz")).toContain("No command matches");
   });
 });
 

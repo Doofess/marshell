@@ -15,6 +15,7 @@ const EDGES: Record<string, string[]> = {
   "features/doctor/Doctor.css": [".doctor__row", ".doctor__failed", ".doctor__btn", ".doctor__link", ".toast", ".toast__btn"],
   "features/instructions/instructionsSheet.css": [".instructions-sheet", ".instructions-sheet__btn", ".instructions-sheet__conflict"],
   "features/sessions/CloseBar.css": [".close-bar__btn"],
+  "features/sessions/Toast.css": [".window-toast", ".window-toast__btn"],
   "features/onboarding/Onboarding.css": [".consent", ".detected__row", ".consent__toggle", ".consent__skip"],
   "features/departures/Board.css": [".board__status", ".board__waiting", ".board__all"],
   "features/notifications/OsBanner.css": [".os-banner", ".os-banner__btn"],

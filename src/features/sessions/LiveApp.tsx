@@ -54,9 +54,6 @@ import { focusPendingCard } from "../approval/focusPendingCard";
 import { commandById, MOVED_COMMANDS, osOfPlatform, shortcutLabel } from "../../lib/keymap";
 import { paletteSessions } from "../palette/sessions";
 import { LiveHistory } from "../history/LiveHistory";
-import { LiveDoctor } from "../doctor/LiveDoctor";
-import { shownIssues } from "../doctor/doctorUi";
-import { midTurn } from "../doctor/doctorRestart";
 import { LiveSettings } from "../settings/LiveSettings";
 import { closesSettings, isTextEntry, freshSettingsStart, paletteSection } from "../settings/settingsRouting";
 import { COMPANY_NAMES, type CompanyAgent, type SettingsSection } from "../settings/settingsSections";
@@ -260,7 +257,7 @@ export function LiveApp() {
   // Each hook agent's (Claude Code, Codex, Antigravity) hook state, read when the window opens and again after each change in the Agents dialog or the onboarding. Never polled.
   const [{ detections, detectionFailed }, setSetupDetections] = useState<SetupDetections>(() => ({ detections: [], detectionFailed: new Set() }));
   const [hooks, setHooks] = useState<Partial<Record<HookAgent, HookInstall>>>({});
-  const { endpoint, profiles, rows: unmarkedRows, infos, closed, shellPanel, permissions, opens, typed, dismissTyped, now, selectedId, loaded, select, reloadProfiles, error, doctor } = useSessions(hooks, detections);
+  const { endpoint, profiles, rows: unmarkedRows, infos, closed, shellPanel, permissions, opens, typed, dismissTyped, now, selectedId, loaded, select, reloadProfiles, error } = useSessions(hooks, detections);
   // A row whose unread check came from Mark unread says so (`marked`), so no glyph draws that check in as if a cycle had finished.
   const rows = useMarkedRows(unmarkedRows);
   // The company CLIs found on this machine: Settings lists Accounts and a section for each. Read with the hooks.
@@ -361,7 +358,7 @@ export function LiveApp() {
     if (!launcherOpen) setLauncherElevated(false);
   }, [launcherOpen]);
   // The command palette, the Departures board or the Settings page, over the window.
-  const [overlay, setOverlay] = useState<"palette" | "settings" | "shortcuts" | "departures" | "doctor" | "instructions" | null>(null);
+  const [overlay, setOverlay] = useState<"palette" | "settings" | "shortcuts" | "departures" | "instructions" | null>(null);
   // The Settings page's section, and the one shown last in this run: the tray's Settings… reopens that one.
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("appearance");
   const lastSettingsSection = useRef<SettingsSection | null>(null);
@@ -658,7 +655,7 @@ export function LiveApp() {
   useEffect(() => {
     if (endpoint) void refreshTasks();
   }, [endpoint, refreshTasks]);
-  // The footer shows the plan only when a status line has reported it, and the doctor count only once the first doctor frame has arrived.
+  // The footer shows the plan only when a status line has reported it.
   // A shown use goes when its 5-hour window resets, even if no session says anything new by then.
   const [planNow, setPlanNow] = useState(() => Date.now());
   const plan = useMemo(() => planRing(infos, Math.max(planNow, Date.now())), [infos, planNow]);
@@ -667,11 +664,7 @@ export function LiveApp() {
     const id = setTimeout(() => setPlanNow(Date.now()), Math.max(0, plan.until - Date.now()) + 1000);
     return () => clearTimeout(id);
   }, [plan?.until]);
-  const doctorIssues = shownIssues(doctor);
-  const footer = useMemo(
-    () => (plan || doctorIssues !== undefined ? { ...(plan ? { planPct: plan.pct, fiveHourPct: plan.pct } : {}), ...(doctorIssues !== undefined ? { doctorIssues } : {}) } : null),
-    [plan, doctorIssues],
-  );
+  const footer = useMemo(() => (plan ? { planPct: plan.pct, fiveHourPct: plan.pct } : null), [plan]);
   const taskRows = useMemo(() => markTasks(nameAgents(rows, infos, catalog?.agents), infos, tasks), [rows, infos, tasks, catalog]);
   const sidebarRows = useRowFlash(taskRows);
   // While the list is unknown the palette keeps Review for the session in focus, so choosing it can load the list again.
@@ -2959,7 +2952,6 @@ export function LiveApp() {
           drawerCard={drawerRequest && liveCard(drawerRequest, true)}
           onDrawerClose={() => setDrawerId(undefined)}
           footer={footer}
-          onOpenDoctor={() => setOverlay("doctor")}
           onOpenMenu={(button) => {
             const r = button.getBoundingClientRect();
             const next = pressMenuButton(menu, { anchor: menuAnchor(r, button.closest(".window__brand") !== null), back: button });
@@ -3235,26 +3227,6 @@ export function LiveApp() {
             void refreshTasks();
           }}
           onAskAgent={askAgent}
-        />
-      )}
-      {overlay === "doctor" && (
-        <LiveDoctor
-          endpoint={endpoint}
-          summary={doctor}
-          infos={infos}
-          isWorking={(tabId) => midTurn(rows.find((r) => r.id === tabId)?.status)}
-          actions={actions}
-          announce={announce}
-          onOpenAgents={() => openSettings("agents")}
-          // The file opens in the pane of the owner on screen and takes the keyboard, so the Doctor closes without sending it to the
-          // terminal.
-          onOpenFile={(open) => {
-            if (openInPaneRef.current(open.line == null ? { path: open.path } : { path: open.path, line: open.line })) setOverlay(null);
-          }}
-          onClose={() => {
-            setOverlay(null);
-            setTimeout(() => actions.focusTerminal(), 0);
-          }}
         />
       )}
       {overlay === "instructions" && (

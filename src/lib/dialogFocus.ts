@@ -30,7 +30,7 @@ export function openDialogFocus(dom: DialogDom, close: () => void): () => void {
   const opener = dom.active();
   dom.title?.focus();
   const stop = dom.onKeydown((e) => {
-    // A dialog inside this one (the Doctor's fix sheet) already moved focus or closed itself; the key is spent.
+    // A dialog inside this one (a sheet over a page) already moved focus or closed itself; the key is spent.
     if (e.defaultPrevented) return;
     const controls = dom.controls();
     const current = dom.active();
