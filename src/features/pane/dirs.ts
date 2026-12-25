@@ -25,8 +25,24 @@ function windowsFormOf(path: string): string | null {
   return m === null ? null : `${m[1]!.toUpperCase()}:/${m[2] ?? ""}`;
 }
 
+/** Whether `path` is `dir` or a folder below it. The "/" after `dir` keeps a sibling such as `x-2` out of `x`. */
+function isWithin(path: string, dir: string): boolean {
+  const base = key(dir);
+  return key(path) === base || key(path).startsWith(base.endsWith("/") ? base : `${base}/`);
+}
+
+/** `test`, on a shell's report as it is, or on the Windows path that a Git Bash or WSL shell's spelling of it names. */
+function asReported(reported: string, dir: string, test: (path: string, dir: string) => boolean): boolean {
+  const windows = windowsFormOf(reported);
+  return test(reported, dir) || (windows !== null && isWindowsPath(dir) && test(windows, dir));
+}
+
 /** Whether a shell's report names `dir`: the same text, or a Git Bash or WSL shell's spelling of a Windows one. */
 export function namesDir(reported: string, dir: string): boolean {
-  const windows = windowsFormOf(reported);
-  return samePath(reported, dir) || (windows !== null && isWindowsPath(dir) && samePath(windows, dir));
+  return asReported(reported, dir, samePath);
+}
+
+/** Whether a shell's report is `dir` or a folder below it, in the spellings `namesDir` takes. */
+export function holdsDir(dir: string, reported: string): boolean {
+  return asReported(reported, dir, isWithin);
 }
