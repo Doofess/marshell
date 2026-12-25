@@ -93,8 +93,8 @@ fn canon(path: &Path) -> PathBuf {
     PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(&text))
 }
 
-/// How a program ended, in hex too on Windows, whose own codes read only there: `0xC0000142` never started, and 1 with
-/// nothing on stderr was ended by another process (#604).
+/// How a program ended, in hex too on Windows, whose own codes read only there: `0xC0000142` never started. Code 1 with
+/// nothing on stderr can mean that another process ended it (#604).
 fn how_it_ended(status: std::process::ExitStatus) -> String {
     match status.code() {
         Some(code) if cfg!(windows) => format!("exit code {code} ({:#010X})", code as u32),
