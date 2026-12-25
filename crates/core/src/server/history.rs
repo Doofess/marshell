@@ -757,6 +757,44 @@ pub(super) fn wsl_profile_of(st: &AppState, distro: &str) -> Option<String> {
         .map(|p| p.id)
 }
 
+/// The profile Resume and Fork start the conversation `meta` in (None: the default one), or why they start none: one that
+/// ran in a WSL distro starts in that distro's profile again.
+fn starting_profile(st: &AppState, meta: &SessionMeta) -> Result<Option<String>, String> {
+    let Some(distro) = meta.distro.as_deref() else {
+        return Ok(None);
+    };
+    let profile = wsl_profile_of(st, distro).ok_or_else(|| format!("No WSL profile for {distro}."))?;
+    Ok(Some(profile))
+}
+
+/// Why Resume or Fork starts nothing for the conversation `meta`, whatever its transcript and its folder are: its distro has
+/// no profile, or its folder is in a distro that profile doesn't start, or on a distro's share by a guess
+/// (`outside::in_another_distro`, #552). `so` is how that sentence ends (`outside::NOT_RESUMED`). Nothing on a distro's
+/// share is read, so ask before a read, which would start the distro. Blocking: it reads the conversation's record and the
+/// registry.
+fn starts_nothing(st: &AppState, meta: &SessionMeta, so: &str) -> Option<String> {
+    use super::outside::{Whose, folder_of, in_another_distro};
+    let profile = match starting_profile(st, meta) {
+        Ok(profile) => profile,
+        Err(reason) => return Some(reason),
+    };
+    let (dir, guessed) = folder_of(st, meta);
+    in_another_distro(st, profile.as_deref(), &dir, guessed, Whose::Conversation, so)
+}
+
+/// `starts_nothing`, off the async workers, as a refused answer.
+async fn starts_something(st: &AppState, meta: &SessionMeta, so: &'static str) -> Result<(), Box<Response>> {
+    let (st, meta) = (st.clone(), meta.clone());
+    let refused = tokio::task::spawn_blocking(move || starts_nothing(&st, &meta, so))
+        .await
+        // A check that could not run starts nothing.
+        .unwrap_or_else(|err| Some(err.to_string()));
+    match refused {
+        Some(reason) => Err(Box::new(cannot_resume(reason))),
+        None => Ok(()),
+    }
+}
+
 async fn open_in_new_tab(
     st: AppState,
     agent: String,
@@ -769,8 +807,16 @@ async fn open_in_new_tab(
         return Err(Box::new(cannot_resume(FORK_CLAUDE_ONLY)));
     }
     let agent_name = agent.clone();
-    // A click, which starts the conversation's distro anyway: it may ask it about the transcript's path.
-    let meta = look_up(&st, &agent, &session_id, !fork, Ask::Distro, |_| None)
+    let so = if fork {
+        super::outside::NOT_FORKED
+    } else {
+        super::outside::NOT_RESUMED
+    };
+    let asker = st.clone();
+    let refuse = move |meta: &SessionMeta| starts_nothing(&asker, meta, so);
+    // A click, which starts the conversation's distro anyway once nothing refuses it: it may ask it about the transcript's
+    // path.
+    let meta = look_up(&st, &agent, &session_id, !fork, Ask::Distro, refuse)
         .await
         .map_err(boxed)?;
     let (meta, tab_name) = match meta {
@@ -799,13 +845,9 @@ async fn open_in_new_tab(
     // A conversation that ran in a WSL distro starts in that distro's profile again; the folder is then a Windows path
     // (a `\\wsl.localhost\<distro>\...` one, or a drive) that `wsl.exe` maps to the distro's own. Decided before the
     // folder is touched: a UNC folder may wake a stopped distro.
-    let profile_id = match meta.distro.as_deref() {
-        Some(distro) => Some(
-            wsl_profile_of(&st, distro)
-                .ok_or_else(|| Box::new(cannot_resume(format!("No WSL profile for {distro}."))))?,
-        ),
-        None => None,
-    };
+    let profile_id = starting_profile(&st, &meta).map_err(|reason| Box::new(cannot_resume(reason)))?;
+    // Again, right before the folder is read: the default distro may have changed while the transcript was looked for (#552).
+    starts_something(&st, &meta, so).await?;
     // The same check the tab Resume makes before it starts anything, through the side pane's guard: the folder came
     // from a hook.
     let folder = meta.cwd.clone();
@@ -852,6 +894,13 @@ async fn open_in_new_tab(
     )
     .await
     .map_err(boxed)?;
+    // And right before the start, the folder it starts in too: the profile's, for a conversation recorded with none.
+    starts_something(&st, &meta, so).await?;
+    let start = super::sessions::start_folder(&run, Some(folder.clone()), None);
+    let whose = super::outside::Whose::Conversation;
+    if let Some(reason) = super::outside::starts_elsewhere(&st, profile_id.as_deref(), &start, false, whose, so).await {
+        return Err(Box::new(cannot_resume(reason)));
+    }
     let mut created = start_session(
         &st,
         run,

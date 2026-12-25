@@ -6,8 +6,8 @@ use super::AppState;
 use super::files::{after_two_separators, wsl_distro};
 use super::history::{Found, folder_refusal, gone, look_up, starting_agent, wsl_profile_of};
 use super::sessions::{
-    Ask, Resume, cannot_resume, check_agent_installed, check_before_command_prompt, find_program, profile_removed,
-    recognised, resolve_with, resume_args_of, resume_session, resume_session_blocking, start_folder,
+    Ask, CUSTOM_PROFILE, Resume, cannot_resume, check_agent_installed, check_before_command_prompt, find_program,
+    profile_removed, recognised, resolve_with, resume_args_of, resume_session, resume_session_blocking, start_folder,
 };
 use crate::agents::presets;
 use crate::outside::{ConversationKey, console_env, copy_line, lookup_path};
@@ -96,11 +96,20 @@ enum Purpose {
 const NOT_COPIED: &str = "there is no command to copy";
 /// How a refusal of "Open in system terminal" ends, after "so".
 const NOT_OPENED: &str = "Open in system terminal doesn't open it";
+/// How a refusal of Resume ends, after "so", for a stopped tab and in History (#552).
+pub(super) const NOT_RESUMED: &str = "Resume doesn't open it";
+/// How a refusal of the Restart of a tab ends, after "so" (#552).
+pub(super) const NOT_RESTARTED: &str = "Restart doesn't open it";
+/// How a refusal of History's Fork ends, after "so" (#552).
+pub(super) const NOT_FORKED: &str = "Fork doesn't open it";
 
 /// Whose directory a refusal speaks of: a tab's, or in History, where there is no tab, a conversation's.
 #[derive(Clone, Copy)]
 pub(super) enum Whose {
     Tab,
+    /// The one a tab was launched in, where that isn't the directory the tab was last in: a Restart starts there, and so
+    /// does Resume's shell when the last one can't be used (#552).
+    Launch,
     Conversation,
 }
 
@@ -108,7 +117,7 @@ pub(super) enum Whose {
 /// names no distro, and says nothing of the profile, which may name one. `so` is how it ends (`NOT_OPENED`).
 fn guess_refusal(whose: Whose, so: &str) -> String {
     let whose = match whose {
-        Whose::Tab => "this tab's",
+        Whose::Tab | Whose::Launch => "this tab's",
         Whose::Conversation => "this conversation's",
     };
     format!("Marshell can't tell which WSL distro {whose} directory is in, so {so}.")
@@ -475,7 +484,7 @@ fn may_start_another_distro(st: &AppState, profile: &Profile, share: &str) -> bo
 /// report can keep that one (`History::note_event_as`). Such a one is put on the share of the distro the conversation was
 /// reported from: the guessed one, if any report of it was a guess, else the one its record keeps. It stays as it is on a
 /// drive, which every distro has, and when no tab reported the conversation. Blocking: it may read the record.
-fn folder_of(st: &AppState, conversation: &crate::history::SessionMeta) -> (String, bool) {
+pub(super) fn folder_of(st: &AppState, conversation: &crate::history::SessionMeta) -> (String, bool) {
     let key = ConversationKey::by_id(&conversation.agent, &conversation.session_id);
     let dir = &conversation.cwd;
     // A path `to_windows` won't translate (a `..` in it) is still that distro's, and no shell finds it.
@@ -616,19 +625,48 @@ pub(super) fn in_another_distro(
     if guessed {
         return Some(guess_refusal(whose, so));
     }
-    if profile.family != ShellFamily::Wsl {
+    // A tab of a command of its own starts again as this PC's default shell (`resolve_with`), which is no WSL one, though
+    // `copy_profile` takes the default profile for it (#552).
+    if profile.family != ShellFamily::Wsl || profile_id == Some(CUSTOM_PROFILE) {
         return None;
     }
     let names = match crate::wsl::distro_of_argv(&profile.command) {
         Some(named) => (!named.eq_ignore_ascii_case(share)).then_some(named),
         None => may_start_another_distro(st, &profile, share).then(|| "no distro".to_string()),
     }?;
+    let its = match whose {
+        Whose::Tab | Whose::Conversation => "Its directory",
+        Whose::Launch => "The directory it started in",
+    };
     Some(format!(
-        "Its directory is in the WSL distro {share} and its profile names {names}, so {so}."
+        "{its} is in the WSL distro {share} and its profile names {names}, so {so}."
     ))
 }
 
-/// `in_another_distro` for "Open in system terminal", off the async workers.
+/// `in_another_distro`, off the async workers.
+pub(super) async fn starts_elsewhere(
+    st: &AppState,
+    profile_id: Option<&str>,
+    dir: &str,
+    guessed: bool,
+    whose: Whose,
+    so: &'static str,
+) -> Option<String> {
+    let (st, id, dir) = (st.clone(), profile_id.map(str::to_string), dir.to_string());
+    tokio::task::spawn_blocking(move || in_another_distro(&st, id.as_deref(), &dir, guessed, whose, so))
+        .await
+        // A check that could not run starts nothing.
+        .unwrap_or_else(|err| Some(err.to_string()))
+}
+
+/// Why a Restart of the tab `info` starts nothing: it starts the tab where it was launched, and that is in a distro its
+/// profile doesn't start (#552). The launch directory is never a guess: no report set it.
+pub(super) async fn restarts_elsewhere(st: &AppState, info: &SessionInfo) -> Option<String> {
+    let profile = Some(info.profile_id.as_str());
+    starts_elsewhere(st, profile, &info.cwd, false, Whose::Launch, NOT_RESTARTED).await
+}
+
+/// `starts_elsewhere` for "Open in system terminal".
 async fn opens_elsewhere(
     st: &AppState,
     profile_id: Option<&str>,
@@ -636,11 +674,7 @@ async fn opens_elsewhere(
     guessed: bool,
     whose: Whose,
 ) -> Option<String> {
-    let (st, id, dir) = (st.clone(), profile_id.map(str::to_string), dir.to_string());
-    tokio::task::spawn_blocking(move || in_another_distro(&st, id.as_deref(), &dir, guessed, whose, NOT_OPENED))
-        .await
-        // A check that could not run opens nothing.
-        .unwrap_or_else(|err| Some(err.to_string()))
+    starts_elsewhere(st, profile_id, dir, guessed, whose, NOT_OPENED).await
 }
 
 /// `in_another_distro` for the harness Resume brings back in the stopped tab `info`, in the directory it was
@@ -865,6 +899,13 @@ pub async fn tab_resume_command(
         // The command Resume runs is its plan's (#410), the one `GET .../resume-plan` shows.
         CommandPurpose::Resume => return resume_bar_command(&st, &info).await,
     };
+    // As the click refuses it (`sessions::restart_as`, #552), before the conversation's file, which can be on that distro's
+    // share, is looked for.
+    if profile_removed(&st, &info).is_none()
+        && let Some(reason) = restarts_elsewhere(&st, &info).await
+    {
+        return cannot_resume(reason);
+    }
     // The History index, the archive meta and the transcript are read from disk: off the async workers.
     let session = match resume_session_blocking(&st, COMMAND_ASKS, &tab, info.agent.as_deref()).await {
         Ok(session) => session,
@@ -1693,6 +1734,443 @@ mod tests {
         assert_eq!(answer, not_in_default("NoSuchDistro6k"));
     }
 
+    // ---- Resume and Restart of a tab whose directory is in another distro (#552) ----
+
+    /// What Resume says of a directory in the distro `share` where the profile names `named` ("no distro").
+    fn not_resumed(share: &str, named: &str) -> String {
+        format!("Its directory is in the WSL distro {share} and its profile names {named}, so Resume doesn't open it.")
+    }
+
+    /// Runs `ask` where WSL lists no distro, so a check that got past a refusal asks no `wsl.exe` and reads no share.
+    fn with_no_distros<T>(ask: impl std::future::Future<Output = T>) -> T {
+        let run = || tokio::runtime::Runtime::new().unwrap().block_on(ask);
+        super::super::files::fake_wsl::with(|_| None, run)
+    }
+
+    /// Why Resume starts nothing in the stopped tab `t1`, None where it does, at every place that says it: its bar, the
+    /// bar's command, the bar's "Check again" and the click.
+    #[cfg(windows)]
+    async fn resume_refusals(st: &AppState) -> Vec<(&'static str, Option<String>)> {
+        use super::super::{resume_plan, sessions};
+        let tab = || Path("t1".to_string());
+        let refused = |answer: (StatusCode, String)| (answer.0 != StatusCode::OK).then_some(answer.1);
+        let query = Query(CommandQuery {
+            purpose: Some(CommandPurpose::Resume),
+            mode: None,
+        });
+        let req = sessions::ResumeRequest {
+            cols: 80,
+            rows: 24,
+            shown: None,
+        };
+        let bar = resume_plan::resume_plan(State(st.clone()), tab()).await;
+        let command = tab_resume_command(State(st.clone()), tab(), query).await;
+        let recheck = resume_plan::recheck(State(st.clone()), tab()).await;
+        vec![
+            ("bar", refused(refusal_of(bar).await)),
+            ("command", refused(refusal_of(command).await)),
+            ("recheck", refused(refusal_of(recheck).await)),
+            (
+                "click",
+                sessions::resume_as(st, "t1".into(), req, false)
+                    .await
+                    .err()
+                    .map(|refusal| refusal.into_text()),
+            ),
+        ]
+    }
+
+    /// Every place of `resume_refusals`, each refused with `sentence`.
+    #[cfg(windows)]
+    fn refused_everywhere(sentence: &str) -> Vec<(&'static str, Option<String>)> {
+        ["bar", "command", "recheck", "click"]
+            .map(|place| (place, Some(sentence.to_string())))
+            .to_vec()
+    }
+
+    /// #552: Resume starts nothing for a stopped tab whose directory is on the share of a distro its profile doesn't start,
+    /// and its bar and its click say why: a harness with no conversation recorded, in the directory the tab was launched in,
+    /// one with a conversation, in the conversation's, and a shell, in its last one. Nothing on the share is read, which
+    /// would start that distro.
+    #[cfg(windows)]
+    #[test]
+    fn resume_starts_nothing_in_another_distro() {
+        let mut wrong = Vec::new();
+        for (command, named) in [
+            (&["wsl.exe"][..], "no distro"),
+            (&["wsl.exe", "-d", "NoSuchDistro7k"], "NoSuchDistro7k"),
+        ] {
+            for (case, launched, cwd, current, recorded) in [
+                ("launched there", Some("claude"), IN_6K, None, false),
+                ("its conversation there", Some("claude"), r"C:\", None, true),
+                ("its shell there", None, r"C:\", Some(IN_6K), false),
+            ] {
+                let (home, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+                let st = stopped_in_wsl(home.path(), command, (launched, "claude"), cwd, current);
+                if recorded {
+                    converses(&st, work.path(), IN_6K);
+                }
+                let given = with_no_distros(resume_refusals(&st));
+                let found = st.registry().click_found("t1", IN_6K);
+                if given != refused_everywhere(&not_resumed("NoSuchDistro6k", named)) || found.is_some() {
+                    wrong.push((command, case, given, found));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// #552: a directory in the distro the profile starts is offered on the bar as before, whether the profile names that
+    /// distro or none and it is the default, and so is one on a drive. With no default known, one on a share is refused.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn resume_goes_on_in_the_distro_its_profile_starts() {
+        use super::super::resume_plan::plan_blocking;
+        let refused = || Err(not_resumed("NoSuchDistro6k", "no distro"));
+        let default = || Some("nosuchdistro6k".to_string());
+        let other = || Some("NoSuchDistro7k".to_string());
+        for (command, dir, default_now, goes) in [
+            (
+                &["wsl.exe"][..],
+                IN_6K,
+                default as fn() -> Option<String>,
+                Ok(IN_6K.to_string()),
+            ),
+            (&["wsl.exe"], IN_6K, || None, refused()),
+            (&["wsl.exe"], r"C:\", || None, Ok(r"C:\".to_string())),
+            (
+                &["wsl.exe", "-d", "nosuchdistro6k"],
+                IN_6K,
+                other,
+                Ok(IN_6K.to_string()),
+            ),
+        ] {
+            for (launched, recorded) in [(Some("claude"), true), (Some("claude"), false), (None, false)] {
+                let (home, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+                let st = stopped_in_wsl(home.path(), command, (launched, "claude"), r"C:\", Some(dir))
+                    .with_default_distro_now(default_now);
+                if recorded {
+                    converses(&st, work.path(), dir);
+                }
+                let info = st.registry().row("t1").unwrap();
+                let plan = plan_blocking(&st, &info, Ask::IfRunning).await;
+                let offered = plan.map(|plan| {
+                    assert_eq!(plan.agent(), launched, "{command:?} {dir}");
+                    assert_eq!(plan.note, None, "{command:?} {dir}");
+                    plan.dir.unwrap().1
+                });
+                assert_eq!(offered, goes, "{command:?} {dir} {launched:?} {recorded}");
+            }
+        }
+    }
+
+    /// #552: where the recorded directory can't be used and the shell would start where the tab was launched, one in another
+    /// distro is refused and left unread, and the sentence says both. The recorded one is resumed while it exists.
+    #[cfg(windows)]
+    #[test]
+    fn resume_starts_no_shell_where_the_tab_was_launched_in_another_distro() {
+        use super::super::resume_plan::plan_blocking;
+        for launched in [Some("claude"), None] {
+            let (home, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let gone = work.path().join("proj");
+            std::fs::create_dir(&gone).unwrap();
+            let text = gone.to_str().unwrap().to_string();
+            let st = stopped_in_wsl(home.path(), &["wsl.exe"], (launched, "claude"), IN_6K, Some(&text));
+            if launched.is_some() {
+                converses(&st, work.path(), &text);
+            }
+            let info = st.registry().row("t1").unwrap();
+            let there = with_no_distros(plan_blocking(&st, &info, Ask::Distro)).map(|plan| plan.dir.unwrap().1);
+            assert_eq!(there, Ok(text.clone()), "{launched:?}");
+
+            std::fs::remove_dir(&gone).unwrap();
+            let click = with_no_distros(plan_blocking(&st, &info, Ask::Distro)).map(|_| ());
+            // The bar reads no directory of a WSL tab: it says what the click found.
+            let bar = with_no_distros(plan_blocking(&st, &info, Ask::IfRunning)).map(|_| ());
+            let sentence = format!(
+                "Its directory {text} no longer exists. The directory it started in is in the WSL distro NoSuchDistro6k and \
+                 its profile names no distro, so Resume doesn't open it."
+            );
+            assert_eq!(click, Err(sentence.clone()), "{launched:?}");
+            assert_eq!(bar, Err(sentence), "{launched:?}");
+            assert!(st.registry().click_found("t1", IN_6K).is_none(), "{launched:?}");
+        }
+    }
+
+    /// #552: the default distro becomes another one after the bar offered Resume in it: the click starts nothing and says why.
+    #[cfg(windows)]
+    #[test]
+    fn a_default_that_changed_since_the_bar_resumes_nothing() {
+        static NOW: std::sync::Mutex<&str> = std::sync::Mutex::new("NoSuchDistro6k");
+        let home = tempfile::tempdir().unwrap();
+        let st = stopped_in_wsl(home.path(), &["wsl.exe"], (Some("claude"), "claude"), IN_6K, None)
+            .with_default_distro_now(|| Some(NOW.lock().unwrap().to_string()));
+        with_no_distros(async {
+            use super::super::{resume_plan, sessions};
+            let bar = resume_plan::resume_plan(State(st.clone()), Path("t1".into())).await;
+            assert_eq!(bar.status(), StatusCode::OK);
+            let bytes = axum::body::to_bytes(bar.into_body(), usize::MAX).await.unwrap();
+            *NOW.lock().unwrap() = "NoSuchDistro7k";
+            let req = sessions::ResumeRequest {
+                cols: 80,
+                rows: 24,
+                shown: Some(serde_json::from_slice(&bytes).unwrap()),
+            };
+            let click = sessions::resume_as(&st, "t1".into(), req, false).await;
+            let refused = click.err().map(|refusal| refusal.into_text());
+            assert_eq!(refused, Some(not_resumed("NoSuchDistro6k", "no distro")));
+        });
+        assert!(st.registry().click_found("t1", IN_6K).is_none());
+    }
+
+    /// #552: a default distro that changes while a click checks starts nothing and reads nothing, a harness or a shell: here
+    /// the tab's directory, the one it was launched in, is the default's at the first look and another's from then on.
+    #[cfg(windows)]
+    #[test]
+    fn a_default_that_changes_between_the_checks_resumes_nothing() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static READS: AtomicUsize = AtomicUsize::new(0);
+        let mut wrong = Vec::new();
+        for launched in [Some("claude"), None] {
+            // A restored tab stands where it was launched; one that never said where it stands has no current directory.
+            for current in [Some(IN_6K), None] {
+                READS.store(0, Ordering::SeqCst);
+                let home = tempfile::tempdir().unwrap();
+                let st = stopped_in_wsl(home.path(), &["wsl.exe"], (launched, "claude"), IN_6K, None)
+                    .with_default_distro_now(|| {
+                        let first = READS.fetch_add(1, Ordering::SeqCst) == 0;
+                        Some(if first { "NoSuchDistro6k" } else { "NoSuchDistro7k" }.into())
+                    });
+                let mut info = st.registry().row("t1").unwrap();
+                info.current_dir = current.map(str::to_string);
+                let ask = super::super::resume_plan::plan_blocking(&st, &info, Ask::Distro);
+                let refused = with_no_distros(ask).map(|_| ());
+                let read = st.registry().click_found("t1", IN_6K);
+                if refused != Err(not_resumed("NoSuchDistro6k", "no distro")) || read.is_some() {
+                    wrong.push((launched, current, refused, read));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// #552: a shell tab that a Resume started in a directory whose distro is only a guess stays there when it stops, and
+    /// Resume opens nothing in it, though the guess is the default distro (#547).
+    #[cfg(windows)]
+    #[test]
+    fn resume_opens_no_shell_in_a_guessed_directory() {
+        let home = tempfile::tempdir().unwrap();
+        let st = stopped_in_wsl(home.path(), &["wsl.exe"], (None, "claude"), r"C:\", Some(IN_6K))
+            .with_default_distro_now(|| Some("NoSuchDistro6k".into()));
+        st.tab_distros().starting("t1", 1, None);
+        st.tab_distros().started("t1", 1, None);
+        st.tab_distros()
+            .guess(&ConversationKey::by_id("claude", "other"), "NoSuchDistro6k");
+        let sentence = "Marshell can't tell which WSL distro this tab's directory is in, so Resume doesn't open it.";
+        assert_eq!(with_no_distros(resume_refusals(&st)), refused_everywhere(sentence));
+    }
+
+    /// #552: a conversation's directory recorded under a guess (#547) is refused as one in another distro is, though the guess
+    /// is the default distro or the one the profile names, and so is one a distro names (`/home/u`) while the tab's own
+    /// distro is known. Where that can't be told either, Resume opens the shell where the tab started, as #553 has it.
+    #[cfg(windows)]
+    #[test]
+    fn resume_brings_no_harness_back_to_a_guessed_directory() {
+        for (command, dir, ran_in, refused) in [
+            (&["wsl.exe"][..], IN_6K, None, true),
+            (&["wsl.exe", "-d", "NoSuchDistro6k"], IN_6K, None, true),
+            (&["wsl.exe"], "/home/u", Some("NoSuchDistro6k"), true),
+            (&["wsl.exe"], "/home/u", None, false),
+        ] {
+            let (home, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let launch = work.path().to_str().unwrap();
+            let st = stopped_in_wsl(home.path(), command, (Some("claude"), "claude"), launch, None)
+                .with_default_distro_now(|| Some("NoSuchDistro6k".into()));
+            let generation = st.registry().generation("t1").unwrap();
+            st.tab_distros().starting("t1", generation, ran_in.map(str::to_string));
+            st.tab_distros().started("t1", generation, ran_in.map(str::to_string));
+            st.registry().process_started("t1", generation);
+            converses(&st, work.path(), dir);
+            st.tab_distros()
+                .guess(&ConversationKey::by_id("claude", "abc-1"), "NoSuchDistro6k");
+            if refused {
+                let sentence =
+                    "Marshell can't tell which WSL distro this tab's directory is in, so Resume doesn't open it.";
+                let given = with_no_distros(resume_refusals(&st));
+                assert_eq!(given, refused_everywhere(sentence), "{command:?} {dir}");
+            } else {
+                let info = st.registry().row("t1").unwrap();
+                let ask = super::super::resume_plan::plan_blocking(&st, &info, Ask::Distro);
+                let plan = with_no_distros(ask).unwrap();
+                assert_eq!(plan.agent(), None);
+                assert_eq!(plan.dir.unwrap().1, launch);
+                let note = "Marshell can't tell where /home/u is on this PC, so the shell opens where the tab started.";
+                assert_eq!(plan.note.as_deref(), Some(note));
+            }
+        }
+    }
+
+    /// #552: a tab that Marshell started from a command of its own, on no profile, resumes as this PC's default shell, which
+    /// is no WSL one: the default profile's distro says nothing of it.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_tab_of_no_profile_is_not_judged_by_the_default_ones_distro() {
+        use super::super::resume_plan::plan_blocking;
+        let home = tempfile::tempdir().unwrap();
+        let st = stopped_in_wsl(home.path(), &["wsl.exe"], (None, "claude"), r"C:\", Some(IN_6K));
+        let mut info = st.registry().row("t1").unwrap();
+        info.profile_id = "custom".into();
+        let plan = plan_blocking(&st, &info, Ask::IfRunning).await;
+        assert_eq!(plan.map(|plan| plan.dir.unwrap().1), Ok(IN_6K.to_string()));
+    }
+
+    /// What Restart says of a tab launched in the distro `share` where the profile names `named` ("no distro").
+    fn not_restarted(share: &str, named: &str) -> String {
+        format!(
+            "The directory it started in is in the WSL distro {share} and its profile names {named}, so Restart doesn't \
+             open it."
+        )
+    }
+
+    /// The Restart bar's command for the tab `t1`, or why there is none.
+    #[cfg(windows)]
+    async fn restart_command(st: &AppState) -> Result<String, String> {
+        let query = Query(CommandQuery {
+            purpose: Some(CommandPurpose::Restart),
+            mode: Some(SessionMode::Manual),
+        });
+        let answer = tab_resume_command(State(st.clone()), Path("t1".into()), query).await;
+        let ok = answer.status() == StatusCode::OK;
+        let bytes = axum::body::to_bytes(answer.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let said = |key: &str| body[key].as_str().unwrap().to_string();
+        if ok { Ok(said("command")) } else { Err(said("reason")) }
+    }
+
+    /// Why the Restart that the row menu or a change of mode starts is refused for the tab `t1`, None when it started.
+    #[cfg(windows)]
+    async fn restart_refusal(st: &AppState) -> Option<String> {
+        let req = marshell_protocol::api::RestartRequest {
+            mode: Some(SessionMode::Manual),
+            cols: 80,
+            rows: 24,
+            shown: None,
+        };
+        let click = crate::server::sessions::restart_as(st, "t1".into(), req, false).await;
+        click.err().map(|refusal| refusal.into_text())
+    }
+
+    /// A state with the running tab `t1` of a WSL profile that runs `command`, launched as Claude Code in `cwd`. A program
+    /// that waits stands in for its process.
+    #[cfg(windows)]
+    fn running_in_wsl(
+        home: &std::path::Path,
+        command: &[&str],
+        cwd: &str,
+        default_now: fn() -> Option<String>,
+    ) -> AppState {
+        let wsl = profile("wsl", ShellFamily::Wsl, command);
+        let st = AppState::new("t".into(), 1, Vec::new(), home.to_path_buf(), vec![wsl])
+            .with_agent_check(|_| true)
+            .with_tab_path(|| Some("/zz-marshell-tab-path".into()))
+            .with_default_distro_now(default_now);
+        let relaunch = crate::registry::Relaunch {
+            elevated: false,
+            profile_id: "wsl".into(),
+            agent: Some("claude".into()),
+            cwd: cwd.into(),
+            mode: None,
+            name: "Claude Code".into(),
+            preset: None,
+        };
+        let generation = st.registry().reserve("t1", relaunch);
+        st.registry().process_started("t1", generation);
+        let waits = crate::pty::SpawnSpec {
+            argv: ["ping.exe", "-n", "60", "127.0.0.1"].map(String::from).to_vec(),
+            cwd: None,
+            env: vec![],
+            env_remove: vec![],
+            env_strip: None,
+            cols: 80,
+            rows: 24,
+            on_exit: None,
+            on_mark: None,
+            record: None,
+            classify: None,
+            initial_command: None,
+            nonce: None,
+        };
+        st.insert_session(crate::pty::Session::spawn("t1".into(), waits).unwrap());
+        st
+    }
+
+    /// #552: a Restart starts the tab again where it was launched. When that is on the share of a distro its profile doesn't
+    /// start, or no default is known, it is refused, its bar's command and its click alike, and what runs in the tab runs on.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn restart_starts_nothing_in_another_distro_and_ends_nothing() {
+        let other = || Some("NoSuchDistro7k".to_string());
+        for (command, default_now, named) in [
+            (&["wsl.exe"][..], other as fn() -> Option<String>, "no distro"),
+            (&["wsl.exe"], || None, "no distro"),
+            (&["wsl.exe", "-d", "NoSuchDistro7k"], other, "NoSuchDistro7k"),
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            let st = running_in_wsl(home.path(), command, IN_6K, default_now);
+            let before = st.registry().generation("t1");
+            let bar = restart_command(&st).await;
+            let click = restart_refusal(&st).await;
+            let (after, running) = (
+                st.registry().generation("t1"),
+                st.registry().row("t1").unwrap().running(),
+            );
+            let session = st.remove_session("t1");
+            if let Some(session) = &session {
+                session.force_kill();
+            }
+
+            let sentence = not_restarted("NoSuchDistro6k", named);
+            assert_eq!(bar, Err(sentence.clone()), "{command:?}");
+            assert_eq!(click, Some(sentence), "{command:?}");
+            assert_eq!((after, running), (before, true), "{command:?}");
+            assert!(session.is_some(), "{command:?}");
+            assert!(st.registry().click_found("t1", IN_6K).is_none(), "{command:?}");
+        }
+    }
+
+    /// #552: a tab launched in the distro its profile starts, or on a drive, is restarted as before; once the default is
+    /// another one than the bar's command was for, the click starts nothing.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn restart_goes_on_in_the_distro_its_profile_starts_until_the_default_changes() {
+        static NOW: std::sync::Mutex<&str> = std::sync::Mutex::new("nosuchdistro6k");
+        let default = || Some(NOW.lock().unwrap().to_string());
+        let command = "claude --continue --permission-mode manual".to_string();
+        for (words, cwd, default_now) in [
+            (&["wsl.exe"][..], IN_6K, default as fn() -> Option<String>),
+            (&["wsl.exe"], r"C:\", || None),
+            (&["wsl.exe", "-d", "NoSuchDistro6k"], IN_6K, || None),
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            let st = running_in_wsl(home.path(), words, cwd, default_now);
+            let bar = restart_command(&st).await;
+            st.remove_session("t1").unwrap().force_kill();
+            assert_eq!(bar, Ok(command.clone()), "{words:?} {cwd}");
+        }
+        let home = tempfile::tempdir().unwrap();
+        let st = running_in_wsl(home.path(), &["wsl.exe"], IN_6K, default);
+        let bar = restart_command(&st).await;
+        *NOW.lock().unwrap() = "NoSuchDistro7k";
+        let click = restart_refusal(&st).await;
+        let session = st.remove_session("t1");
+        if let Some(session) = &session {
+            session.force_kill();
+        }
+        assert_eq!(bar, Ok(command));
+        assert_eq!(click, Some(not_restarted("NoSuchDistro6k", "no distro")));
+        assert!(session.is_some());
+    }
+
     /// #551: a tab whose conversation ran in another distro than its profile names is refused before the conversation's
     /// file, on that distro's share, is looked for.
     #[tokio::test]
@@ -1726,6 +2204,130 @@ mod tests {
                         terminal doesn't open it.";
         assert_eq!(guess, refused(sentence));
         assert_eq!(fake::asked("history-guess"), 0);
+    }
+
+    /// What History's Resume and Fork of the conversation `id` answered.
+    async fn resume_and_fork(st: &AppState, id: &str) -> Vec<(StatusCode, String)> {
+        use super::super::history::{fork, resume};
+        let conversation = || Path(("claude".to_string(), id.to_string()));
+        let req = || {
+            axum::Json(crate::server::sessions::ResumeRequest {
+                cols: 80,
+                rows: 24,
+                shown: None,
+            })
+        };
+        vec![
+            refusal_of(resume(State(st.clone()), conversation(), req()).await).await,
+            refusal_of(fork(State(st.clone()), conversation(), req()).await).await,
+        ]
+    }
+
+    /// The same sentence of both, each with its own name for what doesn't open the directory.
+    fn both_refused(sentence: &str) -> Vec<(StatusCode, String)> {
+        ["Resume", "Fork"]
+            .map(|action| (StatusCode::CONFLICT, sentence.replace("{action}", action)))
+            .to_vec()
+    }
+
+    /// #552: History's Resume and Fork start nothing for a conversation whose distro has no profile, or whose directory's
+    /// distro is a guess, though a profile names that one. They say so before they look for the conversation's file on that
+    /// distro's share, which would start it.
+    #[test]
+    fn historys_resume_and_fork_ask_nothing_of_a_distro_they_wont_start() {
+        use crate::history::follow::fake;
+        let (st, _home, _work) = ended_tab_on_a_share("history-unasked", none_runs);
+        let no_profile = with_no_distros(resume_and_fork(&st, "abc-1"));
+        add_the_fake_distros_profile(&st);
+        st.tab_distros()
+            .guess(&ConversationKey::by_id("claude", "abc-1"), fake::DISTRO);
+        let guess = with_no_distros(resume_and_fork(&st, "abc-1"));
+
+        assert_eq!(no_profile, both_refused("No WSL profile for NoSuchDistro6k."));
+        let sentence =
+            "Marshell can't tell which WSL distro this conversation's directory is in, so {action} doesn't open it.";
+        assert_eq!(guess, both_refused(sentence));
+        assert_eq!(fake::asked("history-unasked"), 0);
+    }
+
+    /// #552: so do they for a conversation whose directory is in another distro than the profile they start it in names: the
+    /// one of the distro it was last reported from.
+    #[test]
+    fn historys_resume_and_fork_start_nothing_in_another_distro_than_the_conversations() {
+        use crate::history::follow::fake;
+        let user = "history-elsewhere";
+        let (st, _home, _work) = ended_tab_on_a_share(user, none_runs);
+        add_the_fake_distros_profile(&st);
+        for (cwd, distro) in [("/srv/proj", "NoSuchDistro7k"), ("/srv", fake::DISTRO)] {
+            let body = serde_json::json!({
+                "hook_event_name": "SessionStart", "session_id": "abc-3",
+                "transcript_path": fake::transcript(user, "abc-3"), "cwd": cwd,
+            });
+            st.history().note_event("claude", "t1", None, &body, 2, Some(distro));
+        }
+        let answers = with_no_distros(resume_and_fork(&st, "abc-3"));
+        let sentence = "Its directory is in the WSL distro NoSuchDistro7k and its profile names NoSuchDistro6k, so {action} \
+                        doesn't open it.";
+        assert_eq!(answers, both_refused(sentence));
+        assert_eq!(fake::asked(user), 0);
+    }
+
+    /// #552: a conversation with no distro on record starts in the default profile. Where that one names no distro, a
+    /// directory on the share of any but the default distro, or with no default known, starts nothing. One in the default
+    /// distro goes on to the checks it had: WSL, silent here, can't place it.
+    #[cfg(windows)]
+    #[test]
+    fn historys_resume_and_fork_start_nothing_where_the_default_profile_starts_another_distro() {
+        let refused = "Its directory is in the WSL distro NoSuchDistro6k and its profile names no distro, so {action} doesn't \
+                       open it.";
+        let goes_on = format!("WSL didn't answer, so {{action}} can't read {IN_6K}.");
+        for (default_now, said) in [
+            ((|| Some("NoSuchDistro7k".into())) as fn() -> Option<String>, refused),
+            (|| None, refused),
+            (|| Some("NoSuchDistro6k".into()), goes_on.as_str()),
+        ] {
+            let (home, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let st = stopped_in_wsl(home.path(), &["wsl.exe"], (Some("claude"), "claude"), r"C:\", None)
+                .with_default_distro_now(default_now);
+            converses(&st, work.path(), IN_6K);
+            assert_eq!(with_no_distros(resume_and_fork(&st, "abc-1")), both_refused(said));
+        }
+    }
+
+    /// #552: a conversation recorded with no directory starts in its profile's Folder, which is judged as its directory is.
+    #[cfg(windows)]
+    #[test]
+    fn historys_resume_and_fork_start_nothing_in_a_profiles_folder_in_another_distro() {
+        let (home, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        // No program on this PC, so a start that a refusal missed starts nothing.
+        let command = ["marshell-no-such-shell-552.exe", "-d", "NoSuchDistro7k"];
+        let st = stopped_in_wsl(home.path(), &command, (Some("claude"), "claude"), r"C:\", None);
+        st.0.profiles.lock().unwrap().profiles[0].cwd = Some(IN_6K.into());
+        converses(&st, work.path(), "");
+        let sentence = "Its directory is in the WSL distro NoSuchDistro6k and its profile names NoSuchDistro7k, so {action} \
+                        doesn't open it.";
+        assert_eq!(with_no_distros(resume_and_fork(&st, "abc-1")), both_refused(sentence));
+    }
+
+    /// #552: the default distro changes while the conversation's file is looked for: History's Resume and Fork refuse, before
+    /// they read the directory, which was in the default distro at the first check.
+    #[cfg(windows)]
+    #[test]
+    fn historys_resume_and_fork_start_nothing_once_the_default_changes_under_them() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static READS: AtomicUsize = AtomicUsize::new(0);
+        let (home, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        // Each click's first check reads the one, and its second the other.
+        let st = stopped_in_wsl(home.path(), &["wsl.exe"], (Some("claude"), "claude"), r"C:\", None)
+            .with_default_distro_now(|| {
+                let first = READS.fetch_add(1, Ordering::SeqCst).is_multiple_of(2);
+                Some(if first { "NoSuchDistro6k" } else { "NoSuchDistro7k" }.into())
+            });
+        converses(&st, work.path(), IN_6K);
+        let sentence = "Its directory is in the WSL distro NoSuchDistro6k and its profile names no distro, so {action} doesn't \
+                        open it.";
+        assert_eq!(with_no_distros(resume_and_fork(&st, "abc-1")), both_refused(sentence));
+        assert_eq!(READS.load(Ordering::SeqCst), 4);
     }
 
     /// #551: History's "Open in system terminal" gives a reason it already has before it looks for the conversation's file,
@@ -2194,29 +2796,10 @@ mod tests {
     /// History's Resume, Fork and "Open in system terminal" of conversation `abc-1` of the fake distro's tab `t1`, each
     /// a click, and what each answered.
     async fn history_clicks(st: &AppState) -> Vec<(&'static str, (StatusCode, String))> {
-        use super::super::history::{fork, resume};
-        let conversation = || Path(("claude".to_string(), "abc-1".to_string()));
-        let req = || {
-            axum::Json(crate::server::sessions::ResumeRequest {
-                cols: 80,
-                rows: 24,
-                shown: None,
-            })
-        };
-        vec![
-            (
-                "resume",
-                refusal_of(resume(State(st.clone()), conversation(), req()).await).await,
-            ),
-            (
-                "fork",
-                refusal_of(fork(State(st.clone()), conversation(), req()).await).await,
-            ),
-            (
-                "open",
-                refusal_of(history_open_outside(State(st.clone()), conversation()).await).await,
-            ),
-        ]
+        let open = history_open_outside(State(st.clone()), Path(("claude".into(), "abc-1".into())));
+        let mut answers = resume_and_fork(st, "abc-1").await;
+        answers.push(refusal_of(open.await).await);
+        ["resume", "fork", "open"].into_iter().zip(answers).collect()
     }
 
     /// #440, on the owner's rulings 1 and 43 on #437 and the comment of 2026-12-11 on #440: History's Resume, Fork and
@@ -2265,11 +2848,15 @@ mod tests {
 
     /// The owner's comment of 2026-12-11 on #440: History follows a Linux link in a WSL distro (a dotfiles `~/.claude`)
     /// by asking the distro, as the tab's Resume does, and finds the conversation where it leads, a local folder here.
-    /// The Resume click gets past the transcript's check to the distro's profile, which the test has none of yet; with it,
-    /// the resume command, its distro running, shows the by-id command. A check of the reported path itself would find no
-    /// file there and answer "no longer has this conversation".
-    #[tokio::test]
-    async fn history_follows_a_linux_link_to_a_local_folder() {
+    /// The Resume click gets past the transcript's check to the conversation's directory, which WSL, silent here, can't
+    /// place; the resume command, its distro running, shows the by-id command. A check of the reported path itself would
+    /// find no file there and answer "no longer has this conversation".
+    #[test]
+    fn history_follows_a_linux_link_to_a_local_folder() {
+        with_no_distros(follows_a_linux_link_to_a_local_folder());
+    }
+
+    async fn follows_a_linux_link_to_a_local_folder() {
         use crate::history::follow::fake;
         let dotfiles = tempfile::tempdir().unwrap();
         let file = dotfiles
@@ -2281,6 +2868,7 @@ mod tests {
         std::fs::write(&file, "{}\n").unwrap();
         fake::link_to("history-local", dotfiles.path());
         let (st, _home, _work) = ended_tab_in_the_fake_distro("history-local", distro_runs);
+        add_the_fake_distros_profile(&st);
         let conversation = || Path(("claude".to_string(), "abc-1".to_string()));
         let req = axum::Json(crate::server::sessions::ResumeRequest {
             cols: 80,
@@ -2288,11 +2876,9 @@ mod tests {
             shown: None,
         });
         let answer = refusal_of(super::super::history::resume(State(st.clone()), conversation(), req).await).await;
-        assert_eq!(
-            answer,
-            (StatusCode::CONFLICT, "No WSL profile for NoSuchDistro6k.".to_string())
-        );
-        add_the_fake_distros_profile(&st);
+        let unplaced =
+            r"WSL didn't answer, so Resume can't read \\wsl.localhost\NoSuchDistro6k\home\history-local\proj.";
+        assert_eq!(answer, (StatusCode::CONFLICT, unplaced.to_string()));
         let resp = history_resume_command(State(st.clone()), conversation()).await;
         let status = resp.status();
         let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
