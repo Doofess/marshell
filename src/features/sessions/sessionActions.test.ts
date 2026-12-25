@@ -1106,8 +1106,8 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     return { prompt: (n: number) => ((drawing = Date.now() + 100), s.see(at(n))) };
   };
 
-  // The second live check of #400, finding 1: nothing asked again where the window's copy of the switch was behind the core's,
-  // which only gives this refusal with its own on.
+  // The second live check of #400, finding 1. With the window's copy of the switch off nothing asked again after the refusal,
+  // and the core only gives this one with its own switch on.
   it.each([
     ["on", true],
     ["off", false],
@@ -1141,8 +1141,11 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     expect(s.aloud).toEqual([note]);
   });
 
-  it("shows and says the refusal once where a program still runs after the wait, and keeps asking along the ladder (#562)", async () => {
-    const s = barSetup([plan(types), refused(busy)]);
+  it.each([
+    ["on", true],
+    ["off", false],
+  ])("shows and says the refusal once where a program still runs after the wait, and keeps asking along the ladder, with the window's switch %s (#562)", async (_name, allowInput) => {
+    const s = barSetup([plan(types), refused(busy)], {}, allowInput);
     await s.up(at(1));
     await s.see(at(2));
     await vi.advanceTimersByTimeAsync(RESUME_BUSY_WAIT_MS - 1);
@@ -1155,6 +1158,19 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     await vi.advanceTimersByTimeAsync(60_000);
     expect(s.aloud).toEqual([busy]);
     expect(s.resumePlan).toHaveBeenCalledTimes(3 + RESUME_RETRY_MS.length);
+  });
+
+  // There is no timer to clear yet as the command starts, and nothing to wait for: its end brings a prompt.
+  it("waits for no program where the person's command started while the prompt's own ask was out (#562)", async () => {
+    const s = barSetup([plan(types)]);
+    await s.up(at(1));
+    const answers = holdEach(s);
+    await s.see(at(2));
+    await s.see({ kind: "running" });
+    answers[0]!(refused(busy));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(answers).toHaveLength(1);
+    expect(s.shown()).toEqual(plan(types));
   });
 
   // The command's own end brings a prompt, which asks again.

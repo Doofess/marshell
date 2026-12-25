@@ -659,6 +659,8 @@ export class SessionActions {
   private waitOutBusy(tabId: string, bar: Bar): void {
     if (tabId in this.state.resumeRefusals) this.set({ resumeRefusals: without(this.state.resumeRefusals, tabId) });
     bar.refused = false;
+    // The person's own command has started since the ask went out: nothing to wait for, as its end brings a prompt.
+    if (bar.seen === "running") return;
     bar.busy = true;
     bar.waiting = true;
     bar.retry = setTimeout(() => {
