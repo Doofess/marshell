@@ -335,23 +335,47 @@ function global:__MarshellInputTaken {
     ''
 }
 
-# #603: what goes to the terminal as PSReadLine starts to read a line: that Shift+Enter adds a line to it. Marshell's window then
-# pastes several lines with Shift+Enter between them, so they wait for your Enter. The word holds until the next attested C or D.
-# Nothing when you bound Shift+Enter to something else (the paste is then the ordinary one), without a nonce, and off Windows,
-# where the terminal's keys for it aren't tried yet. It binds no key, and has nothing to do with Marshell's input keys above.
+# #603: what goes to the terminal as PSReadLine starts to read a line: that U+FDD0 adds a line to it. Marshell's window then
+# pastes several lines with that character between them, so they wait for your Enter. The word holds until the next attested
+# C or D. U+FDD0 is a noncharacter: no text has it and no key types it. It is a character and not a key's escape sequence,
+# since ConPTY ends a sequence cut after its ESC, at the 4096th byte it reads, as an Esc, which empties your line.
+# Marshell binds it to PSReadLine's AddLine where it is free, again at each prompt (a change of edit mode clears every
+# binding). Bound by you to anything else, or the start of a chord of yours, it stays yours: no offer, and the paste is the
+# ordinary one. Nor without a nonce, nor off Windows, where it isn't tried yet. Nothing here is of Marshell's input keys above.
 function global:__MarshellAddLineOffer {
     Set-StrictMode -Off
     if (-not $global:__MarshellNonce -or $env:OS -ne 'Windows_NT') { return '' }
-    # Guard: the question below would load a PSReadLine you removed again, over Marshell's own PSConsoleHostReadLine.
+    # Guard: the cmdlets below would load a PSReadLine you removed again, over Marshell's own PSConsoleHostReadLine.
     if (-not (Get-Module PSReadLine)) { return '' }
-    $e = [char]27
-    # -Bound alone, since Windows PowerShell 5.1's PSReadLine 2.0 has no -Chord. Vi command mode's key reads `<Shift+Enter>`.
-    foreach ($h in @(Get-PSReadLineKeyHandler -Bound -ErrorAction Ignore)) {
-        if ($h.Key -ceq 'Shift+Enter' -and $h.Function -ceq 'AddLine') {
-            return "$e]633;P;MarshellAddLine=1;$($global:__MarshellNonce)$e\"
-        }
+    $bound = __MarshellAddLineBound
+    # Vi command mode has a table of its own, where an unbound character goes into the line as text.
+    $vi = (Get-PSReadLineOption).EditMode -eq 'Vi'
+    if ($null -ne $bound -and ($bound -notcontains 1 -or ($vi -and $bound -notcontains 3))) {
+        $key = [string][char]0xFDD0
+        if ($bound -notcontains 1) { Set-PSReadLineKeyHandler -Chord $key -Function AddLine }
+        if ($vi -and $bound -notcontains 3) { Set-PSReadLineKeyHandler -Chord $key -ViMode Command -Function AddLine }
+        $bound = __MarshellAddLineBound
     }
-    ''
+    # Only what PSReadLine says now, never that the bind above didn't fail.
+    if ($bound -notcontains 1) { return '' }
+    $e = [char]27
+    "$e]633;P;MarshellAddLine=1;$($global:__MarshellNonce)$e\"
+}
+
+# Where U+FDD0 is bound to AddLine: 1 for the table PSReadLine types with, 3 for Vi command mode's, the length of each key's
+# name there (the character alone, and in `<` and `>`). $null when it is bound to anything else or starts a chord.
+# -Bound alone, since Windows PowerShell 5.1's PSReadLine 2.0 has no -Chord. Guard: the character is looked for with IndexOf,
+# never -eq, to which a noncharacter is no text at all in Windows PowerShell 5.1 ('' -eq [string][char]0xFDD0 is true).
+function global:__MarshellAddLineBound {
+    Set-StrictMode -Off
+    $tables = @()
+    foreach ($h in @(Get-PSReadLineKeyHandler -Bound)) {
+        $key = [string]$h.Key
+        if ($key.IndexOf([char]0xFDD0) -lt 0) { continue }
+        if ($h.Function -cne 'AddLine' -or ($key.Length -ne 1 -and $key.Length -ne 3)) { return $null }
+        $tables += $key.Length
+    }
+    , $tables
 }
 
 # Emits C once the user has entered a command line. PSReadLine can load after this script,

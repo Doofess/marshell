@@ -8,8 +8,8 @@ const osc = (body: string) => `\x1b]633;${body}\x1b\\`;
 const marks = `${osc(`D;0;${NONCE}`)}${osc(`P;Cwd=/C:/a;${NONCE}`)}${osc(`A;${NONCE}`)}PS C:\\a> `;
 const offer = osc(`P;MarshellAddLine=1;${NONCE}`);
 const ran = `${osc(`E;python;${NONCE}`)}${osc(`C;${NONCE}`)}`;
-/** Shift+Enter, byte for byte as `SHIFT_ENTER` in crates/core/tests/shell_integration.rs, which a real PSReadLine reads. */
-const BR = "\x1b[13;28;13;1;16;1_\x1b[13;28;13;0;16;1_";
+/** The character marshell.ps1 binds to AddLine, as `ADD_LINE` in crates/core/tests/shell_integration.rs, which a real PSReadLine reads. */
+const BR = String.fromCharCode(0xfdd0);
 
 /** A real xterm.js that has parsed `output`, and what its program gets when `text` is pasted: null when xterm's own paste runs. */
 async function terminal(output: string) {
@@ -33,7 +33,7 @@ async function terminal(output: string) {
 }
 
 describe("several lines pasted at PowerShell's own prompt", () => {
-  it("are sent with Shift+Enter between them, which PSReadLine adds a line on, and no Enter", async () => {
+  it("are sent with the character between them that PSReadLine adds a line on, and no Enter", async () => {
     const t = await terminal(marks + offer);
     expect(t.paste("first\nsecond\r\nthird")).toBe(`first${BR}second${BR}third`);
   });
@@ -49,6 +49,14 @@ describe("several lines pasted at PowerShell's own prompt", () => {
   it("lose control characters, which would be keys: an Enter record in the text can't run a line", async () => {
     const t = await terminal(marks + offer);
     expect(t.paste("a\x1b[13;28;13;1;0;1_\nb\x03\x0f\x9bc\x7f")).toBe(`a[13;28;13;1;0;1_${BR}bc`);
+  });
+  it("have no escape sequence in them: a win32 key record would end Esc for the tab, and ConPTY's reads cut any other in two", async () => {
+    const t = await terminal(marks + offer);
+    expect(t.paste("a\nb\n")).not.toContain("\x1b");
+  });
+  it("lose the line-break character itself, which would add a line the text doesn't have", async () => {
+    const t = await terminal(marks + offer);
+    expect(t.paste(`a${BR}b\nc`)).toBe(`ab${BR}c`);
   });
   it("are held at each prompt, and when the prompt is drawn again while the line is read (Ctrl+L)", async () => {
     const t = await terminal(marks + offer + ran + marks + offer);
@@ -87,12 +95,24 @@ describe("a paste that stays as it was", () => {
     expect((await terminal(marks + offer + "\x1b[?2004h")).paste("a\nb")).toBeNull();
   });
   it("is several lines after the core sent the screen anew, whose marks are gone, until the next prompt", async () => {
-    const t = await terminal(marks + offer);
+    const t = await terminal(marks + offer + ran);
     t.lines.reset();
     expect(t.paste("a\nb")).toBeNull();
-    // A restarted shell has a nonce of its own.
-    await t.write((marks + offer).replaceAll(NONCE, "a".repeat(32)));
+    // A program's marks after that neither pass for the shell's nor keep the shell's own from being heard.
+    const forged = (marks + offer).replaceAll(NONCE, "f".repeat(32));
+    await t.write(forged);
+    expect(t.paste("a\nb")).toBeNull();
+    await t.write(marks + offer);
     expect(t.paste("a\nb")).toBe(`a${BR}b`);
+  });
+  it("is so large that the held one would pass the core's 1 MiB message, which would close the terminal's connection", async () => {
+    const t = await terminal(marks + offer);
+    // One byte of a message is its kind. Counted as sent: a line break is 3 bytes, a tab four spaces, an é two bytes.
+    const bytes = 2 ** 20 - 1;
+    const tail = "\né\t";
+    const fits = "a".repeat(bytes - 9) + tail;
+    expect(new TextEncoder().encode(t.paste(fits) ?? "").length).toBe(bytes);
+    expect(t.paste(`a${fits}`)).toBeNull();
   });
 });
 
