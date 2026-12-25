@@ -590,6 +590,7 @@ export function LiveApp() {
   useEffect(() => () => actions.dispose(), [actions]);
   useEffect(() => actions.followAllowInput(), [actions]);
   useEffect(() => actions.sayTypings(typed), [actions, typed]);
+  useEffect(() => actions.endPresses(), [actions, infos]);
   const { toast, closing, restarting, restartLoading, reopening, pauseBar, renaming, focusToken, resuming, resumed } = useSyncExternalStore(actions.subscribe, actions.getState);
   // Empty windows open the launcher after onboarding, except while Reopen needs the checkbox and the keyboard.
   useEffect(() => {

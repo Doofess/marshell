@@ -37,7 +37,11 @@ async function window() {
   const actions = new SessionActions({
     api: { close: () => later(core.closeLag, () => undefined), resumePlan: () => later(core.planLag, () => core.plan), recheckPlan: () => later(core.planLag, () => core.plan), restart, resume: vi.fn(), reopen: vi.fn(), rename: vi.fn(), reorder: vi.fn(), pause: vi.fn(), cont: vi.fn() } as any,
     context: () => context,
-    select: () => {},
+    // As LiveApp's `reveal`: the tab is chosen, and the window draws it with whatever else the press changed.
+    select: (id: string) => {
+      context.selectedId = id;
+      queueMicrotask(() => redraw());
+    },
     settings: { pauseWarned: true, markPauseWarned: async () => {}, allowInput: true },
     ask: (() => later(5, typed.answer)) as any,
     say: (...args: any[]) => sayRef.current?.(...args),
@@ -247,6 +251,66 @@ describe("the bar's note beside what answers the person (#548)", () => {
     await w.run(4000);
     expect(w.heard).toEqual([PRESS_AGAIN, NOTE]);
     expect(w.restart).not.toHaveBeenCalled();
+  });
+
+  // The second live check's row (#559): the tab's bar had never been on screen.
+  it("says the tab, the toast and then the note for a menu's Resume of a tab whose bar never loaded", async () => {
+    const w = await window();
+    w.select("b");
+    w.actions.forgetResumePlan("a");
+    w.core.plan = ok(restarts);
+    await w.run(3000);
+    w.heard.length = 0;
+    void w.actions.resume("a");
+    void w.actions.loadResumePlan("a");
+    w.see();
+    await w.run(4000);
+    expect(w.heard).toEqual([switchTo("a"), PRESS_AGAIN, NOTE]);
+    expect(w.restart).not.toHaveBeenCalled();
+  });
+
+  it("says the tab, the toast and then the note again for a menu's Resume of a bar that had loaded", async () => {
+    const w = await window();
+    w.core.plan = ok(restarts);
+    w.prompt();
+    await w.run(3000);
+    w.select("b");
+    await w.run(3000);
+    w.heard.length = 0;
+    void w.actions.resume("a");
+    w.see();
+    await w.run(4000);
+    expect(w.heard).toEqual([switchTo("a"), PRESS_AGAIN, NOTE]);
+  });
+
+  // The switch line is long said by then, so nothing but the bar's own turn keeps the note behind the toast.
+  it("says the toast ahead of the note where the plan lands after the switch line is said", async () => {
+    const w = await window();
+    w.select("b");
+    w.actions.forgetResumePlan("a");
+    w.core.plan = ok(restarts);
+    w.core.planLag = 2000;
+    await w.run(3000);
+    w.heard.length = 0;
+    void w.actions.resume("a");
+    void w.actions.loadResumePlan("a");
+    w.see();
+    await w.run(5000);
+    expect(w.heard).toEqual([switchTo("a"), PRESS_AGAIN, NOTE]);
+  });
+
+  it("says the tab and the reason, and no toast, for a menu's Resume of a tab whose first answer is a refusal", async () => {
+    const w = await window();
+    w.select("b");
+    w.actions.forgetResumePlan("a");
+    w.core.plan = { ok: false, reason: REFUSED };
+    await w.run(3000);
+    w.heard.length = 0;
+    void w.actions.resume("a");
+    void w.actions.loadResumePlan("a");
+    w.see();
+    await w.run(20_000);
+    expect(w.heard).toEqual([switchTo("a"), REFUSED]);
   });
 
   it("says that note at a press made before its turn, and not again", async () => {
