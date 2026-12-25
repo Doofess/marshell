@@ -92,7 +92,7 @@ Each step builds on the one before it, so do them in this order. All of them are
 | 6 | Launcher + command palette | Empty, filtering, and "remembered for this project" states. |
 | 7 | Onboarding | 4 screens, including the consent diff, plus every empty state. |
 | 8 | Departures board | Static design plus a 10 s motion clip. |
-| 9 | Doctor | Report, fix sheet, undo toast. |
+| 9 | Doctor | Report, fix sheet, undo toast. Superseded on 2026-12-25 by #571: the Doctor was removed. |
 | 10 | Settings page + editor | Form mode, raw mode, scope badges. |
 | 11 | OS notification mocks + icon | Banners per OS. The icon at 16/32 px on light and dark backgrounds. |
 
@@ -112,7 +112,7 @@ Stories are fed by `fake-agent` scenario scripts, so the same 5-agent run drives
 2. Is no keyboard focus moved and no window raised by anything except a user action?
 3. Does no row change height or position unless the user did something?
 4. Is every new action in the palette, with a shortcut shown and rebindable?
-5. Are unknown values left out of rows and the status strip (the context ring, usage line, model, effort and subagent count simply do not appear) and shown as an en dash in tables and forms (Departures, doctor, settings), with nothing guessed?
+5. Are unknown values left out of rows and the status strip (the context ring, usage line, model, effort and subagent count simply do not appear) and shown as an en dash in tables and forms (Departures, settings), with nothing guessed? (Corrected on 2026-12-25 by #571: the Doctor was removed.)
 6. Is every state covered: empty, loading (over 150 ms only), error, offline core?
 7. Does every motion have a reduced-motion version and use tokens only?
 8. Is the copy clean: Title Case for titles, buttons and row phrases, sentence case for full sentences, no "successfully", no "Oops", undo path named?
@@ -129,7 +129,7 @@ Stories are fed by `fake-agent` scenario scripts, so the same 5-agent run drives
 | Top bar, main column | Terminal header: name · project/branch · mode chip · model/effort · subagents · context ring · port chips. |
 | Window controls | Windows: 46×40 controls at the right. Linux: native decorations plus a 36 px header. |
 | Sidebar | Default 288 px, minimum 200, maximum 400, rail 52, focus mode 0. Drag the edge to resize; double-click resets. The top bar's sidebar toggle (or the "sidebar" palette command) folds it to the rail. |
-| Sidebar footer | 40 px: the Menu button, plan ring, 5h %, and doctor glyph with issue count. The Menu button opens Settings (a submenu of its six sections), History, Doctor and Departures; Ctrl+Shift+M (⌘E on macOS) opens it from the main window outside a text box, as every app key but Ctrl+Shift+Y does, and at the window's bottom left when no button is shown. |
+| Sidebar footer | 40 px: the Menu button, plan ring and 5h % (corrected on 2026-12-25 by #571: the Doctor was removed, with its footer count and menu item). The Menu button opens Settings (a submenu of its six sections), History and Departures; Ctrl+Shift+M (⌘E on macOS) opens it from the main window outside a text box, as every app key but Ctrl+Shift+Y does, and at the window's bottom left when no button is shown. |
 | Needs-you lane | It has **no header** (slice 6aa-1 decision 12): with nothing waiting it draws nothing, and while a request waits its card and one-liners sit at the top of the sidebar. The rest of the lane ends in 6aa-3. |
 | Lane cards | Accordion: only the targeted card (oldest waiting) is expanded, at about 250 px (measured: 246 for a question, 255 for a command with its Always and terminal links). The others are 36 px one-liners. |
 | Lane height | At most 40% of sidebar height, in whole rows, and it **never scrolls**: it shows the targeted card and as many 36 px one-liners as fit. A request it leaves out is reached by its row and Ctrl+Shift+N (slice 6aa-1 decision 14). If even one 256 px card does not fit in 40% (a sidebar under about 640 px tall), it shows one-liners only. |
@@ -292,7 +292,7 @@ Decided 2026-10-15: **Marshell sets the mode**, the same five for every agent CL
 - **Act:** Y. The next card auto-targets but does **not** take focus, so pressing Ctrl+Shift+N again is a conscious choice.
 - Space opens Peek on any row, as does the **Peek** item of the row's right-click menu (shown with the hint Space, after Rename), reached by keyboard through the Menu key or Shift+F10. Esc closes it and returns you to your terminal; a click outside closes it too and leaves focus where the click put it. A hover opens nothing. The item is hidden, and Space does nothing, on a terminal whose screen can't be read (an ended one, which has no process). Running it from the keyboard keeps focus on the row until Peek shows, and Peek takes focus then. Its text is plain, without colours, at Peek's own size, in the terminal's font family (Appearance's font, else Windows Terminal's, else the bundled one).
 
-**Doctor fix and undo:**
+**Doctor fix and undo:** (Superseded on 2026-12-25 by #571: the Doctor was removed, and this flow with it.)
 1. "Fix 4 issues" opens a sheet with the combined diff, grouped by file.
 2. Confirm, then rows tick off inline.
 3. A toast appears: "Fixed 4 issues. 2 terminals pick this up after a restart." with [Restart them] [Undo]. It stays 10 s, then remains in the Doctor header as "Undo last fix".
@@ -320,7 +320,7 @@ Every choice is monospace and falls back to the system monospace font and then t
 
 **Colour tokens:** the source of truth is `src/styles/tokens.css` (oklch, `light-dark()`), `accents.css` and the Storybook Colours story; this plan holds no hex values. Rules that stay binding:
 - Surfaces: a dark grey dark theme and a soft warm-white light theme (changed 2026-11-20, "Soft surfaces decisions"). With High contrast on, by the setting or by Windows asking for more contrast, they are true black and pure white. Marshell's default terminal theme follows the window's base surface in all four cases; an imported terminal theme keeps its own colours. Hover and selected are low-alpha overlays of the text colour. Text has three levels, and `--text-3` must pass AA on every surface.
-- **The accent follows the vendor.** Everything in a terminal's row, card or screen (its header, composer and status bar too) takes that CLI's signal colour; the window's own controls (the palette, the Sidebar Shell, the navigation cursor) keep the app accent: focus rings, primary buttons, the needs-you tint. Where no terminal is in play (onboarding, settings, the Doctor, History, Instructions) the app accent applies. It is sand, a warm dark grey in light mode and a beige in dark mode, kept apart from Codex's neutral grey and OpenAI's pale yellow, and it can't be changed: slice 6z removed the accent picker (decided 2026-11-27). Vendor colours are checked for 4.5:1 text on their button fill and 3:1 for rings and bars on every surface (`accentFollowsVendor.test.ts`).
+- **The accent follows the vendor.** Everything in a terminal's row, card or screen (its header, composer and status bar too) takes that CLI's signal colour; the window's own controls (the palette, the Sidebar Shell, the navigation cursor) keep the app accent: focus rings, primary buttons, the needs-you tint. Where no terminal is in play (onboarding, settings, History, Instructions; corrected on 2026-12-25 by #571: the Doctor was removed) the app accent applies. It is sand, a warm dark grey in light mode and a beige in dark mode, kept apart from Codex's neutral grey and OpenAI's pale yellow, and it can't be changed: slice 6z removed the accent picker (decided 2026-11-27). Vendor colours are checked for 4.5:1 text on their button fill and 3:1 for rings and bars on every surface (`accentFollowsVendor.test.ts`).
 - **No boxed outlines.** Cards, buttons, chips and keys are told apart by fill and tint, never by a 1 px box; a risky request is a tinted card with a red bar on its start edge. Hairlines stay as dividers between regions, and the keyboard focus ring stays everywhere but the launcher. There, slice 6o decision 9's look replaces it: focus turns a control's colours over. A chip or Back fills with the agent's accent and takes its ink, Start turns to ink with accent text, and a text field or the prompt line drops to the terminal's surface tinted with the accent, under an accent caret; forced colors draw a 2 px Highlight outline instead. A later slice carries it to the other stylesheets once the user has judged it. `noBoxedOutlines.test.ts` enforces it.
 - **Scrollbars:** the main window never shows a scrollbar: only the terminal conversation and the terminal list scroll, both by wheel, keys and touch, with the bar invisible. Menus, settings and the request-details drawer, which may scroll, keep a quiet 12 px pill that follows the theme and strengthens on hover and drag. `noScrollInMainWindow.test.ts` scans every feature and component stylesheet.
 - Status colours (error, ok, caution) are separate from the accent. Caution is yellow (dark) or olive (light), and `contrast.test.ts` checks AA and CIEDE2000 distance for every pair, including the app accent against each status colour.
@@ -418,9 +418,9 @@ marshell/
   package.json                # pnpm, single frontend package
   crates/
     protocol/                 # serde types shared by everything + ts-rs derives; brand.rs
-    core/                     # the engine (lib): server, pty, sessions, adapters, config, history, doctor, notify
+    core/                     # the engine (lib): server, pty, sessions, adapters, config, history, notify   # the Doctor was removed (#571, 2026-12-25)
       src/server/  pty/  session/  adapters/{claude,codex,antigravity,generic}/  config/
-          history/  doctor/  notify/  shells/  recap/  references/  ports/
+          history/  notify/  shells/  recap/  references/  ports/   # doctor/ removed (#571, 2026-12-25)
       src/settings.rs         # the settings store (~/.marshell/settings.json) and its validation
       src/wt.rs               # finds Windows Terminal settings files (read only)
       src/layout.rs           # the layout store (~/.marshell/layout.json): open tabs, panes, sidebar, last launcher choice per folder
@@ -438,7 +438,7 @@ marshell/
     styles/appearance.css     # root attributes for theme, contrast and text size
     styles/fonts.css          # the bundled JetBrains Mono
     components/               # primitives over radix-ui
-    features/                 # sidebar, terminal, launcher, palette, departures, history, doctor, settings, editors
+    features/                 # sidebar, terminal, launcher, palette, departures, history, settings, editors   # doctor removed (#571, 2026-12-25)
       appearance/             # Appearance dialog, provider, theme import parsers
       sessions/ResumeBar.tsx  # the Resume view for Ended tabs and the bar under an Exited terminal
       sidebar/grouping.ts     # project grouping of the session list (pure)
@@ -478,7 +478,7 @@ pub trait Adapter: Send + Sync {
     fn permission_response(&self, d: &PermissionDecision) -> Option<serde_json::Value>;
     fn context_response(&self, at: ContextPoint, text: &str) -> Option<serde_json::Value>; // PromptSubmit | SessionStart
     fn config_sources(&self, cwd: Option<&Path>) -> Vec<ConfigSource>;
-    fn doctor_checks(&self) -> Vec<CheckSpec>;
+    fn doctor_checks(&self) -> Vec<CheckSpec>;       // superseded 2026-12-25 by #571: the Doctor was removed
     fn headless_summarize(&self, transcript: &Path, model: &str) -> Option<LaunchSpec>;
     fn usage_source(&self) -> UsageSource;           // StatusLine | Transcript | None
     fn history_sources(&self) -> Vec<WatchRoot>;
@@ -539,7 +539,7 @@ Session state is exactly as in brief §4, plus `unseen_done`, `waiting_since_ms`
 | Agents | `GET /agents` · `GET /agents/:id/hooks/plan` · `POST /agents/:id/hooks/apply {plan_hash}` |
 | Shells / settings | `GET/PUT /profiles` · `GET/PUT /app-settings` |
 | Config | `GET /config/sources?agent&cwd` · `GET /config/file?path` · `POST /config/preview` (ChangeSet → diffs) · `POST /config/apply {changeset_id, expected_hashes}` · `GET /snapshots` · `POST /snapshots/:id/restore` |
-| Doctor | `POST /doctor/run` · `GET /doctor/report` · `POST /doctor/fix {item_ids}` · `POST /doctor/fix/apply` · `GET /doctor/undo` · `POST /doctor/undo` |
+| Doctor | `POST /doctor/run` · `GET /doctor/report` · `POST /doctor/fix {item_ids}` · `POST /doctor/fix/apply` · `GET /doctor/undo` · `POST /doctor/undo` (Superseded on 2026-12-25 by #571: these routes are deleted and answer as any unknown route does.) |
 | History | `GET /history?filters` · `GET /history/search?q` · `GET /history/:id` · `GET /history/:id/recording` · `POST /history/:id/resume\|fork\|export` · `PATCH /history/:id` |
 | References | `GET/PUT /projects/:id/references` |
 
@@ -556,8 +556,8 @@ Session state is exactly as in brief §4, plus `unseen_done`, `waiting_since_ms`
   - reject any `Host` header that isn't `127.0.0.1:<port>`, to block DNS rebinding;
   - make the WebSocket upgrade echo the `marshell.v1` subprotocol (`WebSocketUpgrade::protocols`), or browsers drop the connection.
 - **`/v1/status`**, JSON.
-  - It opens with a `Snapshot {sessions, lane, plan_usage, doctor_summary}`.
-  - After that, the core sends a `Patch[]` batch every 100 ms: `SessionPatch`, `PermissionCard`, `DoctorStatus`. `PermissionCard` and needs-you patches **skip the batch** and go out immediately, to meet the 150 ms hook-to-card budget.
+  - It opens with a `Snapshot {sessions, lane, plan_usage}`. (Corrected on 2026-12-25 by #571: the Doctor was removed, and `doctor_summary` with it.)
+  - After that, the core sends a `Patch[]` batch every 100 ms: `SessionPatch`, `PermissionCard`. `PermissionCard` and needs-you patches **skip the batch** and go out immediately, to meet the 150 ms hook-to-card budget. (Corrected on 2026-12-25 by #571: the Doctor was removed, and `DoctorStatus` with it.)
   - The client reports `UiView {window_focused, visible_tabs}` through `PUT /v1/ui/view` (slice 4a), which the notification rules and the native-recap focus trick both need.
 - **Tauri events** are OS-level only: notification activated → `{tab_id}`, single-instance argv, tray menu actions, and a browser page's state, keys, focus, icon, drag and popup events (the `browser://` prefix: `state`, `failed`, `focus`, `key`, `focus-out`, `icon`, `drag`, `refused`, `gone`, `popup`). The shell sends the page's events to the app's own webview only (`emit_to("main")`).
 - **Notifications are decided in the core** (`crates/core/src/notify/`, slice 4a). Each `NotifyRequest` (banner, sound, flash) goes to the app shell through the supervisor's `CoreEvent::Notify`, not to the webview, and the shell shows it. The webview keeps only the taskbar badge count. In v2's daemon the same requests travel over the daemon's channel to the shell.
@@ -629,7 +629,7 @@ The Rust core is the only source of truth.
     3. prints its stdout unchanged;
     4. on any failure, still prints the original's output.
   - Uninstall restores the saved object byte-for-byte.
-  - The doctor checks that the chain is intact.
+  - The doctor checks that the chain is intact. (Superseded on 2026-12-25 by #571: the Doctor was removed, and its check with it.)
   - Fallback if the spike shows quoting problems: `marshell-hook tee | <original>` in the command string itself.
 - **Session tokens.** On each `Stop`, the core tail-reads the transcript, dedupes by `message.id`, and sums the usage fields.
 
@@ -638,9 +638,9 @@ The Rust core is the only source of truth.
 - **ChangeSet.** `{id, title, reason, edits: Vec<FileEdit>}`.
   - Each `FileEdit` is `{path, scope, op, expected_hash, applies: Live | NewSessions | RestartSession}`.
   - `op` is one of: `JsonSet/JsonRemove` (by pointer), `TomlSet/TomlRemove`, `MarkdownBlock{tag}`, `CreateFile`, `Restore`.
-- **Preview before write.** Every write path (installer, doctor, editors, settings) goes `preview → user sees unified diff → apply`.
+- **Preview before write.** Every write path (installer, editors, settings; corrected on 2026-12-25 by #571: the Doctor was removed) goes `preview → user sees unified diff → apply`.
 - **Minimal edits.**
-  - JSON: CST edits only, through `jsonc-parser` (cst feature), so formatting and key order survive. There is no whole-file re-serialize fallback. If the CST can't parse a file, fail closed: report it as "config doesn't parse" in the doctor and don't edit it. `serde_json` with `preserve_order` is used for reading only.
+  - JSON: CST edits only, through `jsonc-parser` (cst feature), so formatting and key order survive. There is no whole-file re-serialize fallback. If the CST can't parse a file, fail closed: don't edit it. (Corrected on 2026-12-25 by #571: the Doctor, which reported it, was removed.) `serde_json` with `preserve_order` is used for reading only.
   - TOML: `toml_edit`.
   - Markdown: tagged blocks, `<!-- marshell:begin id=… hash=… -->` … `<!-- marshell:end -->`.
 - **Apply steps.**
@@ -666,7 +666,7 @@ The Rust core is the only source of truth.
     - The other guard rules still apply inside a root. The refusal says "A dev build only writes configs inside its scratch folders." The app and the `marshell` program (`uninstall` included) decide at start whether they are a dev build and pass it down, and a dev `marshell` outside scratch mode uses `~/.marshell-dev` as the app does. Release builds are unchanged.
     - The config editor reads by the release rules alone: a file a release build won't read stays unread in a dev build, and a file it reads shows as unwritable. A preview names the release reason first (a policy settings file, Marshell's own data, outside the allowed folders) and the dev-build sentence only for a file a release build would write. A dev `marshell uninstall` doesn't look in WSL distros, whose files it can't write.
 - **Watching.** `notify` with a 200 ms debounce. If an open editor buffer is dirty, offer a 3-way merge (`diffy`) instead of overwriting.
-- **Undo.** Every apply is one snapshot; "Undo last fix" restores it if the file still matches the post-write hash, otherwise it shows a diff. Snapshot history is browsable per file.
+- **Undo.** Every apply is one snapshot; its undo restores it if the file still matches the post-write hash, otherwise it shows a diff. (Corrected on 2026-12-25 by #571: "Undo last fix" went with the Doctor.) Snapshot history is browsable per file.
 - **Uninstall** (`marshell uninstall` and Settings → Advanced): run every adapter's unhook plan, restore the status line, delete `~/.marshell/bin`, and ask whether to keep the archive.
 
 ## 7. Per-OS notes
@@ -2692,6 +2692,7 @@ Decisions from the 2026-10-10 coverage audit (`docs/superpowers/plan-coverage-au
       - Finding more Windows shells was offered and dropped: Nushell, MSYS2 and Cygwin shells, the Visual Studio developer shells, and Windows Terminal's profiles.
       - On Linux and macOS, Marshell will list every shell in `/etc/shells`, with the login shell first and as the default. Today it offers only the login shell (`detect_profiles` in `crates/core/src/profiles/detect.rs`). This is built with the Linux and macOS work, because that code path can't run in the app on this PC.
 7. **Doctor**: the fix actions, on top of the phase-3 config core: "Fix X issues" and one-click undo; folds in each CLI's own doctor; detects duplicate notifications and offers to turn off each CLI's own desktop notifications (brief §5.5, moved here by slice 4e decision 4); reports the tokens injected by project references; checks Codex hook trust; waste checks (unused MCP servers and skills, long descriptions, broad scopes, a token-cost estimate); offers to raise `cleanupPeriodDays`.
+   - **Removed (noted 2026-12-25).** The Doctor was removed on the owner's decision of 2026-12-24 (#571), in the alpha that ships #400; this phase and the later slices' Doctor decisions stay as built history.
    - Added 2026-10-16 (research in `docs/research/2026-10-16-accounts-cloud-extensions.md`):
      - **One-click doctor per CLI.** It runs the CLI's own doctor (`claude doctor` text, `codex doctor --json`) and opens a summary window of suggested fixes. Every fix goes through preview, backup and undo; nothing is applied silently. Antigravity has no doctor command, so it gets none.
      - **Instruction-file check, beside the doctor.** For CLAUDE.md, AGENTS.md, GEMINI.md and the like, it checks per CLI for size, stale paths, contradictions and that CLI's conventions (for example Codex's 32 KiB limit), and shows suggested edits with a preview. Nothing is written until the user accepts; backup and undo apply. It is a check on files that exist; the phase-8 instruction library is where files are authored and wired.
@@ -3168,12 +3169,12 @@ Two bugs (a prompt line announced twice, a selected rail item that vanished in W
 
 Onboarding, Departures, the doctor, the settings page, the banners and the tray (phase-0 rows 7 to 11), as they were designed and reviewed.
 
-- **Unknown values.** Rows and the status strip leave an unknown value out (nothing guessed). A table or a form, where a missing cell would break the shape, shows an en dash: Departures, the doctor, the settings page, the consent card ("line –").
-- **Pages scroll in their body.** A page (Doctor, Settings) scrolls in `.page__body`; the fix sheet scrolls in `.fix-sheet__body`; the onboarding frame scrolls in `.onboarding__body`. Each has a visible themed scrollbar (like the drawer, since these are not the live window) and its actions are a last row outside the scrolling part, so Cancel, the fix and "Allow these changes" are reachable however long the change is, even at 720 by 480. `dialogBodies.test.ts` guards the exception so it cannot spread.
-- **Announcing.** An action the user caused (a fix, an apply) is announced in every announce mode, as the `action-result` kind. The pages add no live region of their own.
-- **Config safety copy.** A card or a strip says exactly what changes and where. Undo copy only names things that exist and says what removal does for that CLI, built from its switches (`removalCopy` in `consent.ts`): Claude, "Marshell removes the hook entries it added and puts your own status line back from statusline-chain.json; the rest of the file stays as it is"; Codex, "Marshell removes the hook entries it added; the rest of the file stays as it is"; Antigravity, "Marshell removes the hook entries it added, deletes hooks.json if nothing else is in it, and puts your own status line back from statusline-chain.json; the rest of each file stays as it is". It never says "removes only the entries it added" where a status line command was replaced rather than added. A restore from a snapshot (the fix sheet, the settings change strip) is only promised for the snapshot taken by that same apply, for as long as the file is unchanged since. A chained status line shows where the user's own command is kept (`~/.marshell/agents/claude/statusline-chain.json`) as an added file in the diff. A file that is read-only, does not parse, or is policy settings is never described as about to change. A conflict offers "Review the difference" and "Reload", never an overwrite.
+- **Unknown values.** Rows and the status strip leave an unknown value out (nothing guessed). A table or a form, where a missing cell would break the shape, shows an en dash: Departures, the settings page, the consent card ("line –"). (Corrected on 2026-12-25 by #571: the Doctor was removed.)
+- **Pages scroll in their body.** A page (Settings) scrolls in `.page__body`; the sheet that shows the changes to copies on the Instructions page scrolls in its own body (corrected on 2026-12-25 by #571: the Doctor was removed); the onboarding frame scrolls in `.onboarding__body`. Each has a visible themed scrollbar (like the drawer, since these are not the live window) and its actions are a last row outside the scrolling part, so Cancel, Apply and "Allow these changes" are reachable however long the change is, even at 720 by 480. `dialogBodies.test.ts` guards the exception so it cannot spread.
+- **Announcing.** An action the user caused (an apply, an undo) is announced in every announce mode, as the `action-result` kind. The pages add no live region of their own.
+- **Config safety copy.** A card or a strip says exactly what changes and where. Undo copy only names things that exist and says what removal does for that CLI, built from its switches (`removalCopy` in `consent.ts`): Claude, "Marshell removes the hook entries it added and puts your own status line back from statusline-chain.json; the rest of the file stays as it is"; Codex, "Marshell removes the hook entries it added; the rest of the file stays as it is"; Antigravity, "Marshell removes the hook entries it added, deletes hooks.json if nothing else is in it, and puts your own status line back from statusline-chain.json; the rest of each file stays as it is". It never says "removes only the entries it added" where a status line command was replaced rather than added. A restore from a snapshot (the settings change strip; corrected on 2026-12-25 by #571: the Doctor's fix sheet was removed) is only promised for the snapshot taken by that same apply, for as long as the file is unchanged since. A chained status line shows where the user's own command is kept (`~/.marshell/agents/claude/statusline-chain.json`) as an added file in the diff. A file that is read-only, does not parse, or is policy settings is never described as about to change. A conflict offers "Review the difference" and "Reload", never an overwrite.
 - **Consent and the diff.** One card per CLI, each with its own diff; no bulk "allow all". The count in the headline is the number of entries in the diff (a test), the bridge path is quoted inside every command (it has a space), and a stand-in made long on purpose says so in its own headline.
-- **Fix sheet.** Focus starts on the title (never an action); Tab stays inside, Escape closes and focus returns to the opener (`useDialogFocus`, the pure `trapKey`).
+- **Fix sheet.** (Corrected on 2026-12-25 by #571: the Doctor's fix sheet was removed; the sheet that shows the changes to copies on the Instructions page keeps this rule.) Focus starts on the title (never an action); Tab stays inside, Escape closes and focus returns to the opener (`useDialogFocus`, the pure `trapKey`).
 - **Settings.** The change strip is small and sticky; Review opens the exact diff in the page above it, so a long change never covers the form. A field set by policy settings shows the value the organisation enforces and says the user's own is not used.
 - **Banners.** Allow and Deny appear only when the whole command fits on one line (160 characters) and is shown; an escalation, a long or multi-line command and a risky request offer only Open or Review. Linux shows just Open.
 - **Departures.** Rows are held while the pointer is over the board; a row that now needs you says it moves up. Y opens the request with focus on the card, N with focus on Deny (neither answers); the letter shown comes from the user's own layout when the browser can tell. The board has explicit table roles (the grid layout would drop them in some browsers), one row group per group, a roving tab stop, and counts its "+N more" line and an open request in the height it fits.
@@ -3217,7 +3218,7 @@ From brief §5.9 and §6: the installer runner (install CLIs; the update button 
 - **Antigravity CLI is young.** Its hooks are known from the bundled doc and strings in agy 1.3.3, not yet from a captured payload (see "Corrections to the brief"); the adapter records one fixture per event before it ships, and the shape may move between versions.
 - **Windows unpackaged toast limits** in dev builds.
 - **macOS notifications need signing**, which needs an Apple Developer account (Account Holder).
-- **The 30-day Claude cleanup** deletes transcripts if the app isn't opened for a month. The doctor offers to raise `cleanupPeriodDays`, with consent.
+- **The 30-day Claude cleanup** deletes transcripts if the app isn't opened for a month. The doctor offers to raise `cleanupPeriodDays`, with consent. (Superseded on 2026-12-25 by #571: the Doctor and its offer were removed; the setting stays in Settings.)
 - **Scope.** v1 is large for one developer, so phases ship independently usable increments.
 - **Name.** Marshell is clear on a web search only; get a proper trademark search before the first public release.
 - **Crowded category** (Maestro, Orca, Agent Desk, Termexo, Schaltwerk, Belfry). The differentiators stay as in brief §6, "Borrowed from the field".
