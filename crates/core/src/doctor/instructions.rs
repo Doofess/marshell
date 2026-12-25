@@ -547,32 +547,9 @@ fn read_capped_text(path: &Path) -> Text {
     Text::Text(Arc::from(String::from_utf8_lossy(&bytes).as_ref()))
 }
 
-/// A path as one comparable text: forward slashes, no trailing slash, ASCII-lowercased on Windows.
-pub(crate) fn path_key(path: &Path) -> String {
-    let text = path.to_string_lossy().replace('\\', "/");
-    let text = text.trim_end_matches('/');
-    if cfg!(windows) {
-        text.to_ascii_lowercase()
-    } else {
-        text.to_string()
-    }
-}
-
 pub(crate) fn is_within(path: &Path, base: &Path) -> bool {
     let (path, base) = (path_key(path), path_key(base));
     path == base || path.strip_prefix(&base).is_some_and(|rest| rest.starts_with('/'))
-}
-
-/// `path` under `base` as a forward-slash text with the path's own case.
-fn relative_to(path: &Path, base: &Path) -> Option<String> {
-    let text = path.to_string_lossy().replace('\\', "/");
-    let (key, base_key) = (path_key(path), path_key(base));
-    // `path_key` only lowercases ASCII and trims a trailing slash, so byte offsets agree with `text`.
-    let rest = key.strip_prefix(&base_key)?.strip_prefix('/')?;
-    if rest.is_empty() {
-        return None;
-    }
-    Some(text.get(text.len() - rest.len()..)?.to_string())
 }
 
 /// `.` and `..` resolved by the text alone.
@@ -1105,17 +1082,6 @@ pub fn hash_part(path: &Path) -> String {
 
 pub(crate) fn cli_rank(agent: &str) -> usize {
     ORDER.iter().position(|a| *a == agent).unwrap_or(ORDER.len())
-}
-
-/// A path as the expansion shows it: project-relative, `~/…` under the home, else in full.
-pub fn display(path: &Path, project: Option<&Path>, home: &Path) -> String {
-    if let Some(rel) = project.and_then(|p| relative_to(path, p)) {
-        return rel;
-    }
-    if let Some(rel) = relative_to(path, home) {
-        return format!("~/{rel}");
-    }
-    path.display().to_string()
 }
 
 fn start_chars(load: &CliLoad) -> usize {

@@ -24,46 +24,6 @@ fn refuse() -> Fail {
     (StatusCode::CONFLICT, CANT_FIX.to_string())
 }
 
-/// Every CLI folder at its default under `home`. `claude_settings` is the pinned file, else `<home>/.claude/`.
-fn roots_under(home: &Path, claude_settings: Option<PathBuf>) -> ExtRoots {
-    let mut roots = ExtRoots::under(home);
-    if let Some(settings) = claude_settings {
-        roots.claude_settings = settings;
-    }
-    roots
-}
-
-/// Windows roots. With `ext_home` set by a test, every CLI folder is at its default under it and the environment isn't
-/// read; `claude_settings` is the pinned `claude_settings` when set, else `<ext_home>/.claude/settings.json`.
-/// Otherwise the user home with CLAUDE_CONFIG_DIR, CODEX_HOME and `claude_settings_path`. The Doctor checks only the
-/// supported harnesses (#353), so no recognised harness's variable is read.
-/// A unit test that names no home gets none, so no test reads the developer's.
-pub(crate) fn windows_roots(st: &AppState) -> Option<ExtRoots> {
-    if let Some(home) = &st.0.ext_home {
-        return Some(roots_under(home, st.0.claude_settings.clone()));
-    }
-    if cfg!(test) {
-        return None;
-    }
-    let home = super::files::home_dir()?;
-    let env = |key: &str| std::env::var(key).ok().filter(|v| !v.trim().is_empty());
-    let (claude_dir, claude_json) = match env("CLAUDE_CONFIG_DIR").map(PathBuf::from) {
-        Some(dir) => {
-            let json = dir.join(".claude.json");
-            (dir, json)
-        }
-        None => (home.join(".claude"), home.join(".claude.json")),
-    };
-    Some(ExtRoots {
-        claude_tool_search: env("ENABLE_TOOL_SEARCH"),
-        claude_settings: st.claude_settings_path(&home),
-        codex_home: env("CODEX_HOME").map_or_else(|| home.join(".codex"), PathBuf::from),
-        claude_dir,
-        claude_json,
-        ..ExtRoots::under(&home)
-    })
-}
-
 /// Whether a stdio server's command is there: one with `$` or `%` isn't checked (the CLI expands it), an absolute path
 /// by the file (with the extensions Windows runs when the path has none), a relative path not at all, and a bare name
 /// by the PATH.

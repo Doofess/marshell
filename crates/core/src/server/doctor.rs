@@ -540,13 +540,6 @@ pub(crate) fn facts_of(st: &AppState) -> Gathered {
     }
 }
 
-pub(crate) fn managed_entries(st: &AppState) -> Vec<ManagedEntry> {
-    managed::list(&st.0.home).unwrap_or_else(|e| {
-        tracing::warn!("the doctor could not read managed.json: {e:#}");
-        Vec::new()
-    })
-}
-
 /// The Windows CLIs' facts over any reader of a CLI's setup, so a test can make one of them fail.
 #[cfg(test)]
 fn facts_with(st: &AppState, read: impl Fn(&AppState, &'static str) -> Result<AgentSetup, Fail>) -> Vec<AgentFacts> {
@@ -582,26 +575,6 @@ pub(crate) struct Gathered {
     pub usage: crate::doctor::usage::UsageStore,
     /// Marshell's projects, which tell where a user-level item was used.
     pub projects: Vec<PathBuf>,
-}
-
-/// The distros Marshell set up: the detected ones that hold a path of `managed.json`. This reads no distro's file.
-fn managed_distros(st: &AppState, entries: &[ManagedEntry]) -> Vec<String> {
-    if entries.is_empty() {
-        return Vec::new();
-    }
-    st.distros_of_paths(entries.iter().map(|e| Path::new(&e.path)))
-}
-
-/// The managed distros that are running, and those that aren't. `wsl.exe` is asked what runs only when there is a
-/// managed distro.
-pub(crate) fn partition_managed_distros(st: &AppState, entries: &[ManagedEntry]) -> (Vec<String>, Vec<String>) {
-    let managed = managed_distros(st, entries);
-    if managed.is_empty() {
-        return (Vec::new(), Vec::new());
-    }
-    let running = (st.0.running_distros)();
-    let is_running = |d: &String| running.iter().any(|r| r.to_lowercase() == d.to_lowercase());
-    managed.into_iter().partition(is_running)
 }
 
 /// The managed distros that are running: the only ones a CLI doctor may run in.
