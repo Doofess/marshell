@@ -23,6 +23,7 @@ pub(crate) mod ignores;
 mod instructions;
 mod layout;
 mod merge;
+mod old_data;
 pub mod opens;
 mod outside;
 mod permissions;
@@ -2240,6 +2241,7 @@ pub async fn start(cfg: CoreConfig) -> anyhow::Result<RunningCore> {
         Ok(private::HomeAcl::AlreadyPrivate) => {}
         Err(e) => tracing::warn!("could not make the Marshell home owner-only: {e:#}"),
     }
+    old_data::delete(&cfg.home).await;
     let endpoint_file = paths::endpoint_file(&cfg.home);
     let mut state = AppState::new(endpoint.token.clone(), port, cfg.allowed_origins, cfg.home, detected)
         .with_notification_flags(cfg.notify_paused, cfg.window_hidden)
