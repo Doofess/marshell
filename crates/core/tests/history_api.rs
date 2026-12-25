@@ -695,6 +695,49 @@ async fn a_resumed_conversation_is_refused_while_its_harness_runs_and_reports_no
     }
 }
 
+/// Review 3 of `2893cb1b` (#647), finding 2: a conversation Resume started runs in its new tab, silent (Codex, until its
+/// first prompt), while it is also resumed by hand in a shell tab, reports there and quits. The new tab still runs it.
+#[tokio::test]
+async fn a_resumed_conversation_stays_refused_after_it_ran_and_left_in_another_tab() {
+    let away = marshell_protocol::api::UiView {
+        window_focused: false,
+        visible_tabs: Vec::new(),
+        main_tab: None,
+    };
+    for agent in ["claude", "codex"] {
+        let env = env_with(tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), waiter());
+        record(&env, "t0", agent, ID, 1000);
+        let uri = format!("/v1/history/{agent}/{ID}/resume");
+        let (status, text) = call(&env.app, req("POST", &uri, Some(resume_body()))).await;
+        assert_eq!(status, StatusCode::OK, "{agent}: {text}");
+        let tab = tab_of(&text);
+
+        let name = match agent {
+            "codex" => format!("rollout-2026-12-25T10-00-00-{ID}.jsonl"),
+            _ => format!("{ID}.jsonl"),
+        };
+        reserve_tab(&env, "t9", None);
+        let mark = |mark| env.state.registry().mark("t9", mark, &away);
+        mark(marshell_core::pty::Mark::Executed);
+        hook(&env, "t9", agent, "SessionStart", ID, &env.work.path().join(name)).await;
+        mark(marshell_core::pty::Mark::Finished(Some(0)));
+
+        let told = get_json(&env.app, "/v1/sessions").await.1["conversations"].clone();
+        let (second, answer) = call(&env.app, req("POST", &uri, Some(resume_body()))).await;
+        stop_tab(&env, &tab);
+        if second == StatusCode::OK {
+            stop_tab(&env, &tab_of(&answer));
+        }
+        assert_eq!(second, StatusCode::CONFLICT, "{agent}: {answer}");
+        assert_eq!(
+            told,
+            json!([{"agent": agent, "session_id": ID, "tab_id": tab}]),
+            "{agent}"
+        );
+        runs_none(&env, &tab).await;
+    }
+}
+
 /// Writes the transcript of `agent`'s conversation `id` and records it for `tab` at `at_ms`, as its SessionStart does,
 /// with no row of the tab.
 fn record(env: &Env, tab: &str, agent: &str, id: &str, at_ms: u64) {

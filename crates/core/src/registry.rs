@@ -1469,8 +1469,9 @@ impl Registry {
     /// When the shell was the panel's (`open_panel`), its entry leaves the panel in the same critical section, so a
     /// report can't fall between the two. The row keeps what the panel's entry followed: the current directory, and what
     /// its agent reported there: the turns and the seen ones, the live status, a held Done and a wait for subagents, so a
-    /// turn that finishes across the move counts once, and the conversations that run there (#647). Without a panel entry, `reported` reads the directory the shell
-    /// last reported; it is called under the registry's lock, so a report the shell sends meanwhile reaches the row.
+    /// turn that finishes across the move counts once, and the conversations that run there, with which of them run
+    /// behind the shell (#647). Without a panel entry, `reported` reads the directory the shell last reported; it is
+    /// called under the registry's lock, so a report the shell sends meanwhile reaches the row.
     ///
     /// Nobody named the shell: the row's name follows what runs in it, and `relaunch`'s name, its profile's, is its
     /// shell's.
@@ -2434,7 +2435,7 @@ impl Registry {
         let mut state = self.state.lock().unwrap();
         let Some(entry) = state.open_by_mut(by) else {
             // The shell panel's shell is no row, but its conversations go with it when it becomes one (`adopt`).
-            state.panel_reported(by, report);
+            state.panel_reported(by, report, watched);
             self.tell_conversations(&state);
             return false;
         };

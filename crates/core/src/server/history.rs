@@ -923,7 +923,7 @@ async fn open_in_new_tab(
     // Resume would start a second harness on it (#647). A fork's is a new one, whose id only its own report tells.
     if !fork {
         st.registry()
-            .conversation_recorded(&created.tab_id, &agent_name, &meta.session_id);
+            .conversation_resumed(&created.tab_id, &agent_name, &meta.session_id);
     }
     // The conversation Claude starts in that tab takes the same name.
     if tab_name.is_some() {
