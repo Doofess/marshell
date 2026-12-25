@@ -1229,7 +1229,8 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     answers[0]!(refused(busy));
     await vi.advanceTimersByTimeAsync(60_000);
     expect(answers).toHaveLength(1);
-    expect(s.shown()).toEqual(plan(types));
+    expect(s.shown()).toEqual(refused(busy));
+    expect(s.aloud).toEqual([]);
   });
 
   // The command's own end brings a prompt, which asks again.
@@ -1242,6 +1243,23 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     await s.see({ kind: "running" });
     answers[0]!(refused(busy));
     await s.flush();
+    expect(s.aloud).toEqual([]);
+  });
+
+  // Three commands pasted and the tab left: back during the second, the program is that command and no prompt's own.
+  it("shows the refusal to a tab come back to while a pasted command runs (#562)", async () => {
+    const s = barSetup([plan(types), refused(busy)]);
+    await s.up(at(1));
+    await s.see({ kind: "running" });
+    s.context.selectedId = "b";
+    await s.see({ kind: "running" }, false);
+    await s.see(at(2), false);
+    await s.see({ kind: "running" }, false);
+    s.context.selectedId = "a";
+    await s.see({ kind: "running" });
+    expect(s.shown()).toEqual(refused(busy));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(s.resumePlan).toHaveBeenCalledTimes(2);
     expect(s.aloud).toEqual([]);
   });
 
@@ -1294,6 +1312,25 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     s.context.selectedId = "a";
     await s.see(at(2));
     expect(s.resumePlan).toHaveBeenCalledTimes(3);
+    expect(s.shown()).toEqual(plan(restarts));
+  });
+
+  // The bar's effect has run before the refusal lands, so only the wait's own timer can note the ask that came due.
+  it("asks once more when a tab whose wait began off screen comes back (#562)", async () => {
+    const s = barSetup([plan(types)]);
+    await s.up(at(1));
+    const answers = holdEach(s);
+    await s.see(at(2));
+    s.context.selectedId = "b";
+    await s.see(at(2), false);
+    answers[0]!(refused(busy));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(answers).toHaveLength(1);
+    s.context.selectedId = "a";
+    await s.see(at(2));
+    expect(answers).toHaveLength(2);
+    answers[1]!(plan(restarts));
+    await s.flush();
     expect(s.shown()).toEqual(plan(restarts));
   });
 

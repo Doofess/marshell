@@ -608,7 +608,9 @@ export class SessionActions {
         // A prompt still being drawn runs programs of its own, so the bar keeps what it shows and asks again (#562). A bar
         // that shows nothing yet has nothing to keep. Every prompt of this app's core has a number (#554), as #557's bound
         // above takes it.
-        const busy = why === "prompt" && bar.numbered && answered && !answer.ok && answer.reason === PROGRAM_RUNS;
+        // Guard: only a tab at its prompt waits. A command running by now is that program, and its end brings the next
+        // prompt, so the refusal is shown as any other.
+        const busy = why === "prompt" && bar.numbered && bar.seen !== "running" && answered && !answer.ok && answer.reason === PROGRAM_RUNS;
         if (busy && this.state.resumePlans[tabId] !== undefined) return this.waitOutBusy(tabId, bar);
         // A plan takes "Check again" away, and the bar gives its keys to Resume. Read before the bar is redrawn.
         const keysMove = answer.ok && this.deps.checkAgainHasKeys?.(tabId) === true;
@@ -647,8 +649,6 @@ export class SessionActions {
   private waitOutBusy(tabId: string, bar: Bar): void {
     if (tabId in this.state.resumeRefusals) this.set({ resumeRefusals: without(this.state.resumeRefusals, tabId) });
     bar.refused = false;
-    // The person's own command has started since the ask went out: nothing to wait for, as its end brings a prompt.
-    if (bar.seen === "running") return;
     bar.waiting = true;
     bar.retry = setTimeout(() => {
       if (!this.onScreen(tabId)) {
