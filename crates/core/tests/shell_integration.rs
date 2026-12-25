@@ -2756,8 +2756,17 @@ fn a_powershell_whose_reader_fails_takes_its_promise_back() {
     for name in powershells() {
         let mut sh = pwsh_with_profile(name, "function global:PSConsoleHostReadLine { throw 'no reader' }\n");
         sh.expect(Mark::PromptStart);
+        // The reader fails only once the prompt is drawn, which can be a while after it on a busy PC. Nothing is typed yet.
+        let deadline = Instant::now() + TIMEOUT;
+        while sh.session.marks_commands() {
+            assert!(
+                Instant::now() < deadline,
+                "{name} never took its first prompt's promise back: {}",
+                sh.text()
+            );
+            sh.read_some();
+        }
         sh.settle();
-        let first = sh.session.marks_commands();
         sh.type_line("'ran-' + 'it'\r");
         sh.expect_text("ran-it");
         sh.settle();
@@ -2766,7 +2775,6 @@ fn a_powershell_whose_reader_fails_takes_its_promise_back() {
             !sh.session.ever_executed(),
             "{name} marked it, so this tests nothing: {text}"
         );
-        assert!(!first, "{name}, at its first prompt: {text}");
         assert!(!sh.session.marks_commands(), "{name}, after a command: {text}");
     }
 }
