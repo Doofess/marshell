@@ -12,4 +12,9 @@ cwd: string | null,
  * The focused tab. A panel that starts fresh opens in this tab's current directory, when the core may open it, and
  * else in `cwd`. A panel already running stays where it is. None, or a tab the core doesn't list: `cwd` alone.
  */
-tab_id?: string, cols: number, rows: number, };
+tab_id?: string, cols: number, rows: number, 
+/**
+ * The background the Sidebar Shell's terminal draws right now (`CreateSessionRequest::terminal_background`), for a
+ * shell that starts. Absent: none.
+ */
+terminal_background?: string, };

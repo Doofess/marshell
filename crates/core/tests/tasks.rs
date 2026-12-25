@@ -1463,6 +1463,7 @@ async fn remove_closes_sessions_and_deletes_everything() {
         preset: None,
         harness: None,
         named: None,
+        terminal_background: None,
     };
     state.registry().seed_ended(
         &[old],

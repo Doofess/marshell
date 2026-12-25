@@ -2191,6 +2191,7 @@ mod tests {
             preset: None,
             harness: Some(Some(agent.into())),
             named: None,
+            terminal_background: None,
         };
         let layout = LayoutDoc {
             tabs: vec![tab],
@@ -3520,6 +3521,7 @@ mod tests {
             cols: 80,
             rows: 24,
             shown: Some(plan.clone()),
+            terminal_background: None,
         };
         let click = super::super::sessions::restart_as(&st, "t1".into(), req, true)
             .await
@@ -3565,6 +3567,7 @@ mod tests {
                 cols: 80,
                 rows: 24,
                 shown: with_plan.then_some(plan),
+                terminal_background: None,
             };
             let answer = st.trusted_for_tests().restart("t1", req).await.map(|_| ());
             let row = st.registry().row("t1").unwrap();
@@ -3635,6 +3638,7 @@ mod tests {
             cols: 80,
             rows: 24,
             shown: before.clone().ok(),
+            terminal_background: None,
         };
         let click = super::super::sessions::restart_as(&st, "t1".into(), req, false)
             .await
@@ -3667,6 +3671,7 @@ mod tests {
             cols: 80,
             rows: 24,
             shown: None,
+            terminal_background: None,
         };
         let click = super::super::sessions::restart_as(&st, "t1".into(), req, false)
             .await

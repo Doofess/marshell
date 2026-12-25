@@ -16,4 +16,8 @@ hash: string,
 /**
  * The terminal's size. 80 by 24 when missing.
  */
-cols?: number, rows?: number, };
+cols?: number, rows?: number, 
+/**
+ * The background the terminal draws right now (`CreateSessionRequest::terminal_background`). Absent: none.
+ */
+terminal_background?: string, };
