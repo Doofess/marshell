@@ -287,9 +287,9 @@ pub(super) async fn resolve(
     resolve_with(st, profile_id, agent, prompt, resume, mode, preset, true, false).await
 }
 
-/// `resolve`, where `daemonless` says whether it is for a session Marshell starts. Its Codex gets `--no-daemon`, and its
-/// line names the file its shell starts (`start_line`). A console the person opens outside runs the plain command, as the
-/// copied line does.
+/// `resolve`, where `daemonless` says whether it is for a session Marshell starts, whose Codex gets `--no-daemon`. A
+/// console the person opens outside runs the command without it, as the copied line does. Either line names the file its
+/// shell starts (`start_line`; #563, #564).
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn resolve_with(
     st: &AppState,
@@ -385,13 +385,7 @@ pub(super) async fn resolve_with(
                     let prompt = if resume.is_some() { None } else { prompt };
                     let write =
                         |program: Program| build_line(&p, &agents, id, program, prompt, &extra, mode, no_daemon);
-                    let word = launched.0.as_str();
-                    // A tab's own start, and what its bars show, name the file its shell starts (#563).
-                    if daemonless {
-                        start_line(&p, word, file.as_deref(), write)
-                    } else {
-                        write(Program::of_command(word))
-                    }
+                    start_line(&p, &launched.0, file.as_deref(), write)
                 })
                 .transpose()
                 .map_err(|msg| (StatusCode::BAD_REQUEST, msg))?;
@@ -1807,6 +1801,15 @@ impl Resume {
         }
     }
 
+    /// The conversation a start of `agent` picks up by its id, as the registry holds it (`begin_resume_starting`). Only
+    /// a supported harness's is known by its id (`resume_session`).
+    fn conversation<'a>(&'a self, agent: Option<&'a str>) -> Option<(&'a str, &'a str)> {
+        match self {
+            Resume::Session(id) => agent.map(|agent| (agent, id.as_str())),
+            Resume::Last | Resume::Fresh => None,
+        }
+    }
+
     /// `target`, for a conversation whose own folder is `folder` (the history recorder's, the owner's ruling 48): Codex
     /// is told it with `-C` (ruling 49). An empty folder tells nothing.
     pub(super) fn target_in<'a>(&'a self, folder: &'a str) -> Option<ResumeTarget<'a>> {
@@ -2077,11 +2080,11 @@ pub(super) async fn resume_as(
     // starts its shell, a shell row from the start.
     let launched = plan.agent().is_some() && plan.agent() == info.agent.as_deref();
     // The check and the change to Running happen under one lock: of two resumes at once, one wins.
-    let (saved, previous, generation) = match st
-        .0
-        .registry
-        .begin_resume_starting(&tab, launched || info.agent.is_none())
-    {
+    let (saved, previous, generation) = match st.0.registry.begin_resume_starting(
+        &tab,
+        launched || info.agent.is_none(),
+        plan.resume().conversation(plan.agent()),
+    ) {
         Ok(started) => started,
         Err(ResumeRefusal::NotFound) => return Err(Refusal::not_found()),
         Err(ResumeRefusal::AlreadyRunning) => return Err(Refusal::reason("It is already running.")),
@@ -2246,7 +2249,7 @@ pub(super) async fn restart_as(
     // old process's exit (which the kill below causes) no longer touches it.
     let (saved, generation) =
         st.0.registry
-            .begin_restart(&tab, mode)
+            .begin_restart_starting(&tab, mode, session.conversation(info.agent.as_deref()))
             .map_err(|_| Refusal::not_found())?;
     // No lock is held here: `remove_session` drops the map lock before it returns, and `kill` only
     // signals the process tree and returns.

@@ -1,11 +1,12 @@
 import { readFileSync } from "node:fs";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import type { Conversation } from "../../generated/Conversation";
 import type { HistoryEntry } from "../../generated/HistoryEntry";
-import type { RowModel } from "../sidebar/types";
-import { SCENARIO_ROWS } from "../window/scenario";
+import type { TabConversation } from "../../generated/TabConversation";
 import { ApiError } from "../../lib/api/client";
 import { NO_ARCHIVE_COPY } from "./ConversationView";
-import { EMPTY_LIST_COPY } from "./HistoryView";
+import { EMPTY_LIST_COPY, HistoryView } from "./HistoryView";
 import { failureText } from "./historyActions";
 import { NO_FILTER_MATCH_COPY, conversationFailure, listEmptyText, liveTabFor, playableTurns } from "./LiveHistory";
 
@@ -27,18 +28,62 @@ const entry = (tab_id: string): HistoryEntry => ({
   updated_ms: 0,
 });
 const F = { when: "any", bookmarked: false, archived: false, place: "any", headless: false } as const;
-const row = (id: string, status: RowModel["status"]): RowModel => ({ ...SCENARIO_ROWS[0]!, id, status });
 
+// #647: the core says which conversations still run, and in which tab. A tab's shell says nothing about them.
 describe("liveTabFor", () => {
-  it("gives the tab of a row that is not Ended", () => {
-    const f = liveTabFor([row("t1", "working"), row("t2", "idle")]);
+  it("gives the tab the core says the conversation runs in", () => {
+    const f = liveTabFor([{ agent: "claude", session_id: "s1", tab_id: "t1" }]);
     expect(f(entry("t1"))).toBe("t1");
-    expect(f(entry("t2"))).toBe("t2");
+    expect(f({ ...entry("t1"), agent: "codex" })).toBeNull();
   });
-  it("gives null for an Ended row and for a tab no row holds", () => {
-    const f = liveTabFor([row("t1", "ended")]);
+  it("gives null for a conversation whose harness left, also while another one runs in its terminal", () => {
+    expect(liveTabFor([])(entry("t1"))).toBeNull();
+    const f = liveTabFor([{ agent: "claude", session_id: "s2", tab_id: "t1" }]);
     expect(f(entry("t1"))).toBeNull();
-    expect(f(entry("gone"))).toBeNull();
+    expect(f({ ...entry("t1"), session_id: "s2" })).toBe("t1");
+  });
+  it("decides the open conversation's buttons: Resume and Fork once its harness left, Go to terminal while it runs", () => {
+    const conversation: Conversation = {
+      ...entry("t1"),
+      turns: [{ index: 0, at_ms: 0, prompt: "hello", items: [] }],
+      marks: { tags: [], pinned: false, archived: false, bookmarked_turns: [] },
+    };
+    const noop = () => {};
+    const html = (running: TabConversation[]) =>
+      renderToStaticMarkup(
+        <HistoryView
+          entries={[entry("t1")]}
+          filters={F}
+          query=""
+          hits={null}
+          selectedId={null}
+          conversation={conversation}
+          liveTabFor={liveTabFor(running)}
+          now={0}
+          os="windows"
+          onQuery={noop}
+          onFilter={noop}
+          onToggle={noop}
+          onSelect={noop}
+          onOpen={noop}
+          onResume={noop}
+          onGoTo={noop}
+          onEscape={noop}
+        />,
+      );
+    const left = html([]);
+    expect(left).toContain(">Resume<");
+    expect(left).toContain(">Fork<");
+    expect(left).not.toContain("Go to terminal");
+    const runs = html([{ agent: "claude", session_id: "s1", tab_id: "t1" }]);
+    expect(runs).toContain("Go to terminal");
+    expect(runs).not.toContain(">Resume<");
+  });
+  it("is asked with the core's own list, which the window passes on", () => {
+    expect(readFileSync(new URL("./LiveHistory.tsx", import.meta.url), "utf8")).toContain("liveTabFor={liveTabFor(conversations)}");
+    const app = readFileSync(new URL("../sessions/LiveApp.tsx", import.meta.url), "utf8");
+    const mount = app.slice(app.indexOf("<LiveHistory"), app.indexOf("/>", app.indexOf("<LiveHistory")));
+    expect(mount).toContain("conversations={conversations}");
   });
 });
 

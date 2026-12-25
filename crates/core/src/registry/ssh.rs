@@ -151,14 +151,15 @@ impl Entry {
     /// before the first sighting), unless it names the folder the shell attested: that is the shell's own plain report,
     /// which a shell that never attests a command (PowerShell without PSReadLine) sends at every untrusted prompt. An
     /// OSC 7 or OSC 3008 naming a host that isn't this PC is never the shell's own, so it stays a hint whatever folder
-    /// it names; an OSC 3008 naming this PC (the local systemd's) is the shell side's. Never the tab's directory, and
-    /// never held for a reading. True when the row changed.
+    /// it names; an OSC 3008 naming this PC (the local systemd's) is the shell side's. The tab's own WSL distro, where its
+    /// host name is known (`local_host`), is this PC here too. Never the tab's directory, and never held for a reading.
+    /// True when the row changed.
     fn take_unattested(&mut self, report: RemoteReport) -> bool {
         let other_host = matches!(report.source, RemoteSource::FileUri | RemoteSource::Context)
-            && report
-                .host
-                .as_deref()
-                .is_some_and(|host| !crate::pty::this_pc::is_this_pc(host));
+            && report.host.as_deref().is_some_and(|host| {
+                let distros_own = self.ssh.local_host.as_deref();
+                !crate::pty::this_pc::is_this_pc(host) && !distros_own.is_some_and(|own| own.eq_ignore_ascii_case(host))
+            });
         let Some(dir) = report.directory else {
             return false;
         };
@@ -969,6 +970,31 @@ mod tests {
         );
         reg.ssh_seen("a", generation, 8, &argv("ssh box"), None, None);
         assert_eq!(row(&reg).ssh, ssh(None, None));
+    }
+
+    /// #651, the owner's ruling 32 of 2026-12-09 (3.2): the host name of the tab's own WSL distro is this PC here too, in an
+    /// OSC 7 and in an OSC 3008 (its systemd's, which comes after the attested C): one naming the folder the shell attested
+    /// is no `ssh`'s remote directory. Another host's still is, and another tab knows nothing of the name.
+    #[test]
+    fn the_tabs_own_distro_naming_the_attested_folder_is_never_the_ssh_rows() {
+        for source in [RemoteSource::Context, RemoteSource::FileUri] {
+            let hint_of = |known: bool, host: &str| {
+                let reg = watched();
+                let generation = reg.reserve("a", relaunch());
+                if known {
+                    reg.set_local_host("a", "devbox");
+                }
+                reg.report_attested_dir("a", generation, "/home/me");
+                reg.mark("a", Mark::PromptStart, &away());
+                reg.mark("a", Mark::Executed, &away());
+                reg.report_unattested("a", generation, remote(source, Some(host), "/home/me"));
+                reg.ssh_seen("a", generation, 7, &argv("ssh box"), None, None);
+                row(&reg).ssh
+            };
+            assert_eq!(hint_of(true, "DevBox"), ssh(None, None), "{source:?}");
+            assert_eq!(hint_of(true, "box"), ssh(None, Some("/home/me")), "{source:?}");
+            assert_eq!(hint_of(false, "devbox"), ssh(None, Some("/home/me")), "{source:?}");
+        }
     }
 
     /// The owner's ruling of 2026-12-08: a WSL distro's own host name is this PC for its tab, and for no other. Only an

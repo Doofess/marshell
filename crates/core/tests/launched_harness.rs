@@ -961,6 +961,266 @@ async fn a_recognised_harness_started_from_the_launcher_raises_a_stop_when_it_ex
     drop(dir);
 }
 
+/// The folder of the launcher scripts of `a_conversation_whose_harness_left_its_shell_resumes_from_history`, read by
+/// `find_supported`, a plain function.
+static SUPPORTED_PROGRAMS: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+fn find_supported(command: &str) -> Option<PathBuf> {
+    Some(SUPPORTED_PROGRAMS.get()?.join(format!("{command}.cmd")))
+}
+
+/// #647: a harness exits with no `SessionEnd` report and its shell stays, so only the launch line's end mark says it
+/// left. While it ran, though it never reported a status, History refused its conversation; now Resume, and Fork where
+/// the harness has it, start a new tab, and the old tab keeps its shell. Every harness whose conversations History lists.
+#[tokio::test]
+async fn a_conversation_whose_harness_left_its_shell_resumes_from_history() {
+    const SESSION: &str = "00000000-0000-4000-8000-000000000647";
+    let dir = stand_in_dir();
+    let exe = dir.path().join(STAND_IN);
+    // After `dir`, so on an unwind it drops first: the stand-ins are stopped by their PIDs before their folder goes.
+    let reaper = StandInReaper::new(&exe);
+    for command in ["claude", "codex"] {
+        std::fs::write(
+            dir.path().join(format!("{command}.cmd")),
+            format!("@echo off\r\n\"{}\" sleep-then-exit 4\r\n", exe.display()),
+        )
+        .unwrap();
+    }
+    SUPPORTED_PROGRAMS.set(dir.path().to_path_buf()).unwrap();
+    // The launch line runs the harness by its command word: the scripts' folder goes first on the tab's PATH.
+    let path = format!("{};{}", dir.path().display(), std::env::var("PATH").unwrap_or_default());
+    for (agent, file) in [
+        ("claude", format!("{SESSION}.jsonl")),
+        ("codex", format!("rollout-2026-12-25T10-00-00-{SESSION}.jsonl")),
+    ] {
+        for mut profile in [cmd(), windows_powershell()] {
+            let case = format!("{agent} in {}", profile.id);
+            profile.env = vec![("PATH".into(), path.clone())];
+            let home = tempfile::tempdir().unwrap();
+            let work = tempfile::tempdir().unwrap();
+            // No version is known, so the row never shows a live status.
+            let state = state_in(home.path(), vec![profile.clone()])
+                .with_claude_version(None)
+                .with_agent_path(find_supported);
+            let app = router(state.clone());
+            let post = async |path: &str, body: serde_json::Value| {
+                let res = app.clone().oneshot(api("POST", path, Some(body))).await.unwrap();
+                let status = res.status();
+                (status, json_of(res).await)
+            };
+            let cwd = work.path().to_string_lossy().into_owned();
+            let (status, created) = post(
+                "/v1/sessions",
+                serde_json::json!({"cols": 80, "rows": 24, "profile_id": profile.id, "cwd": cwd, "agent": agent}),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{case}: {created}");
+            let tab = created["tab_id"].as_str().unwrap().to_string();
+            let transcript = work.path().join(&file);
+            std::fs::write(&transcript, "{}\n").unwrap();
+            let start = serde_json::json!({
+                "hook_event_name": "SessionStart", "session_id": SESSION, "cwd": cwd,
+                "transcript_path": transcript.to_string_lossy(),
+            });
+            let mut hook = api("POST", "/v1/hook", Some(start));
+            for (name, value) in [
+                ("x-marshell-role", "event"),
+                ("x-marshell-agent", agent),
+                ("x-marshell-tab", &tab),
+                ("x-marshell-version", "0.0.0"),
+            ] {
+                hook.headers_mut().insert(name, value.parse().unwrap());
+            }
+            let hooked = app.clone().oneshot(hook).await.unwrap().status();
+            let size = || serde_json::json!({"cols": 80, "rows": 24});
+            let conversation = format!("/v1/history/{agent}/{SESSION}");
+            let live = row(&app, &tab).await["live"].clone();
+            let while_running = post(&format!("{conversation}/resume"), size()).await;
+            let ran = state.registry().harness_running(&tab);
+
+            let (_, exited) = follow(&state, &tab, Duration::from_secs(20)).await;
+            let resumed = post(&format!("{conversation}/resume"), size()).await;
+            let forked = post(&format!("{conversation}/fork"), size()).await;
+            let shell_stays = state.session(&tab).is_some_and(|s| !s.has_exited());
+            let left = state.registry().harness_running(&tab);
+            for tab in [Some(&created), Some(&resumed.1), Some(&forked.1)]
+                .into_iter()
+                .flatten()
+            {
+                if let Some(tab) = tab["tab_id"].as_str() {
+                    stop(&state, tab);
+                }
+            }
+
+            assert_eq!(hooked, StatusCode::NO_CONTENT, "{case}");
+            assert!(live.is_null(), "{case}: {live}");
+            assert_eq!(ran, Some(true), "{case}: it left before the first Resume was asked");
+            assert_eq!(while_running.0, StatusCode::CONFLICT, "{case}: {}", while_running.1);
+            assert_eq!(
+                while_running.1["reason"], "This conversation is already running in a terminal. Use Go to terminal.",
+                "{case}"
+            );
+            assert!(exited, "{case}: the harness never read as exited");
+            assert_eq!(resumed.0, StatusCode::OK, "{case}: {}", resumed.1);
+            assert_ne!(resumed.1["tab_id"], tab.as_str(), "{case}");
+            // Codex has no fork.
+            let forks = if agent == "claude" {
+                StatusCode::OK
+            } else {
+                StatusCode::CONFLICT
+            };
+            assert_eq!(forked.0, forks, "{case}: {}", forked.1);
+            assert!(shell_stays, "{case}: the old tab's shell ended");
+            assert_eq!(left, Some(false), "{case}: something started in the old tab");
+        }
+    }
+    drop(reaper);
+    drop(dir);
+}
+
+/// The folder of the launcher scripts of `a_shell_tabs_own_resume_holds_its_conversation_until_its_shells_prompt`, read by
+/// `find_resumed`, a plain function.
+static RESUMED_PROGRAMS: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+fn find_resumed(command: &str) -> Option<PathBuf> {
+    Some(RESUMED_PROGRAMS.get()?.join(format!("{command}.cmd")))
+}
+
+/// #647: a shell tab of the last run whose harness was typed by hand brings it back with its own Resume. Nothing names
+/// the harness on that row, so only the shell's marks say when it left: no shell may mark a prompt before it runs the
+/// line, and each marks one after it. One without integration marks none: there the line's own end mark says it. Meanwhile History refuses the conversation, and then it resumes.
+#[tokio::test]
+async fn a_shell_tabs_own_resume_holds_its_conversation_until_its_shells_prompt() {
+    const SESSION: &str = "00000000-0000-4000-8000-000000000648";
+    let dir = stand_in_dir();
+    let exe = dir.path().join(STAND_IN);
+    // After `dir`, so on an unwind it drops first: the stand-ins are stopped by their PIDs before their folder goes.
+    let reaper = StandInReaper::new(&exe);
+    for command in ["claude", "codex"] {
+        // For cmd and PowerShell, and for Git Bash.
+        std::fs::write(
+            dir.path().join(format!("{command}.cmd")),
+            format!("@echo off\r\n\"{}\" sleep-then-exit 4\r\n", exe.display()),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join(command),
+            format!(
+                "#!/bin/sh\n'{}' sleep-then-exit 4\n",
+                exe.display().to_string().replace('\\', "/")
+            ),
+        )
+        .unwrap();
+    }
+    RESUMED_PROGRAMS.set(dir.path().to_path_buf()).unwrap();
+    // The scripts' folder and Windows' own alone: no real harness can be found by its command word.
+    let windows = std::env::var("SystemRoot").unwrap();
+    let path = format!(
+        r"{};{windows}\System32;{windows};{windows}\System32\WindowsPowerShell\v1.0",
+        dir.path().display()
+    );
+    let bash_home = tempfile::tempdir().unwrap();
+    let mut shells = integrated_shells(bash_home.path());
+    let mut without = [cmd(), windows_powershell()];
+    without.iter_mut().for_each(|p| p.shell_integration = false);
+    shells.extend(without);
+    for (at, mut profile) in shells.into_iter().enumerate() {
+        let (agent, file) = match at % 2 {
+            0 => ("claude", format!("{SESSION}.jsonl")),
+            _ => ("codex", format!("rollout-2026-12-25T10-00-00-{SESSION}.jsonl")),
+        };
+        let case = format!("{agent} in {}, integration: {}", profile.id, profile.shell_integration);
+        if profile.id == "pwsh" {
+            // Not on the short PATH.
+            let found = std::process::Command::new("where.exe")
+                .arg("pwsh.exe")
+                .output()
+                .unwrap();
+            let found = String::from_utf8_lossy(&found.stdout).into_owned();
+            profile.command[0] = found.lines().next().unwrap().trim().to_string();
+        }
+        profile.env.push(("PATH".into(), path.clone()));
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let cwd = work.path().to_string_lossy().into_owned();
+        let layout = marshell_protocol::api::LayoutDoc {
+            tabs: vec![marshell_protocol::api::SavedTab {
+                tab_id: "t1".into(),
+                name: "Tab".into(),
+                agent: None,
+                profile_id: profile.id.clone(),
+                cwd: cwd.clone(),
+                current_dir: None,
+                mode: None,
+                muted: false,
+                elevated: false,
+                preset: None,
+                harness: Some(Some(agent.into())),
+                named: None,
+                terminal_background: None,
+            }],
+            ..Default::default()
+        };
+        marshell_core::layout::save(home.path(), &layout).unwrap();
+        let state = state_in(home.path(), vec![profile.clone()])
+            .with_claude_version(None)
+            .with_agent_path(find_resumed);
+        let transcript = work.path().join(&file);
+        std::fs::write(&transcript, "{}\n").unwrap();
+        let start = serde_json::json!({
+            "hook_event_name": "SessionStart", "session_id": SESSION, "cwd": cwd,
+            "transcript_path": transcript.to_string_lossy(),
+        });
+        state.history().note_event(agent, "t1", None, &start, 1000, None);
+        let app = router(state.clone());
+        let post = async |path: &str| {
+            let size = serde_json::json!({"cols": 160, "rows": 24});
+            let res = app.clone().oneshot(api("POST", path, Some(size))).await.unwrap();
+            let status = res.status();
+            (status, json_of(res).await)
+        };
+        let from_history = format!("/v1/history/{agent}/{SESSION}/resume");
+
+        let own = post("/v1/sessions/t1/resume").await;
+        let runs = || !state.registry().snapshot().conversations.is_empty();
+        let in_front = || {
+            let chain = state.session("t1").and_then(|s| s.foreground_chain());
+            chain.is_some_and(|c| c.iter().any(|p| p == "stand-in-marshell-test"))
+        };
+        // Held at every look from the click until the harness runs in front.
+        let (clicked, mut held) = (Instant::now(), true);
+        while !in_front() && clicked.elapsed() < Duration::from_secs(20) {
+            held &= runs();
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let refused = post(&from_history).await;
+        let ran = in_front();
+        let back = Instant::now();
+        while runs() && back.elapsed() < Duration::from_secs(20) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let (left, gone) = (!runs(), !in_front());
+        let text = screen(&state, "t1");
+        let resumed = post(&from_history).await;
+        stop(&state, "t1");
+        if let Some(tab) = resumed.1["tab_id"].as_str() {
+            stop(&state, tab);
+        }
+
+        assert_eq!(own.0, StatusCode::OK, "{case}: {}", own.1);
+        assert!(held, "{case}: let go before its harness ran; {text:?}");
+        assert!(
+            ran,
+            "{case}: the stand-in never ran, or left before Resume was asked; {text:?}"
+        );
+        assert_eq!(refused.0, StatusCode::CONFLICT, "{case}: {}", refused.1);
+        assert!(left && gone, "{case}: left {left}, gone {gone}; {text:?}");
+        assert_eq!(resumed.0, StatusCode::OK, "{case}: {}", resumed.1);
+    }
+    drop(reaper);
+    drop(dir);
+}
+
 /// SCOPE.md's exception of 2026-12-07: a stand-in a launcher script started is stopped by its PID, which the reaper
 /// finds by the stand-in's full path. One with the same name in another folder is not its to stop.
 #[test]
@@ -1636,9 +1896,9 @@ async fn a_git_bash_that_has_run_nothing_shows_no_program_in_front() {
 }
 
 /// #538, review round 1: a program Git Bash's prompt itself starts runs while the row is at its prompt: one its prompt
-/// text runs (as its own `__git_ps1` runs `git`) after the prompt's mark, which wakes the watcher, and one a
-/// `PROMPT_COMMAND` hook runs after an empty line, before the next mark. The row never shows it, before the shell's first
-/// command either, and shows the program the person then runs. Each runs for two seconds here, longer than a pass.
+/// text runs (as its own `__git_ps1` runs `git`) and one a `PROMPT_COMMAND` hook runs, both after the prompt's mark, which
+/// wakes the watcher. The row never shows it, before the shell's first command either, and shows the program the person then
+/// runs. Each runs for two seconds here, longer than a pass.
 #[tokio::test]
 async fn a_program_git_bashs_prompt_starts_is_never_shown_in_front() {
     let mut failures = Vec::new();
@@ -1651,36 +1911,45 @@ async fn a_program_git_bashs_prompt_starts_is_never_shown_in_front() {
             "a prompt hook",
             format!("PS1='$ '\nPROMPT_COMMAND='\"$HOME/{IN_PROMPT}.exe\" sleep-then-exit 2'\n"),
         ),
+        // Marshell's marks come before the hook, so what they say of PS0 was said of the one the hook then replaces (#651).
+        (
+            "a prompt hook that replaces PS0",
+            format!("PS1='$ '\nPROMPT_COMMAND='PS0=mine; \"$HOME/{IN_PROMPT}.exe\" sleep-then-exit 2'\n"),
+        ),
     ] {
         let Some((f, tab, first)) = git_bash_at_its_first_prompt(Came::New, true, &rc).await else {
             return;
         };
         let session = f.state.session(&tab).unwrap();
         let first = first.programs().await;
-        let later = AtPrompt::watch(&f.state, &tab, true);
-        let before = epoch(&f.state, &tab);
-        session.write_input(b"\r".to_vec());
-        let ran_in_prompt = wait_until(&f.state, &tab, |st, tab| {
-            st.session(tab)
-                .and_then(|s| s.foreground_chain())
-                .is_some_and(|c| c.iter().any(|p| p == IN_PROMPT))
-        })
-        .await;
-        let next = wait_until(&f.state, &tab, |st, tab| epoch(st, tab) > before).await;
-        let later = later.programs().await;
+        if !first.is_empty() {
+            failures.push(format!("{case}: at its first prompt the row showed {first:?}"));
+        }
+        // After an empty line, and after a command (#651: the row is back at its prompt while the hook still runs).
+        for keys in ["\r", "true\r"] {
+            let later = AtPrompt::watch(&f.state, &tab, true);
+            let before = epoch(&f.state, &tab);
+            session.write_input(keys.as_bytes().to_vec());
+            let ran_in_prompt = wait_until(&f.state, &tab, |st, tab| {
+                st.session(tab)
+                    .and_then(|s| s.foreground_chain())
+                    .is_some_and(|c| c.iter().any(|p| p == IN_PROMPT))
+            })
+            .await;
+            let next = wait_until(&f.state, &tab, |st, tab| epoch(st, tab) > before).await;
+            let later = later.programs().await;
+            let text = screen(&f.state, &tab);
+            assert!(ran_in_prompt, "{case}, {keys:?}: it never ran its program: {text}");
+            assert!(next, "{case}, {keys:?}: no next prompt: {text}");
+            if !later.is_empty() {
+                failures.push(format!("{case}: at its prompt after {keys:?} the row showed {later:?}"));
+            }
+        }
         let (program, _reaper) = plain_program(&f);
         session.write_input(format!("'{program}' sleep\r").into_bytes());
         let named = shows_program(&f, &tab, PLAIN).await;
         let text = screen(&f.state, &tab);
         stop(&f.state, &tab);
-        assert!(ran_in_prompt, "{case} never ran its program: {text}");
-        assert!(next, "{case}: no second prompt: {text}");
-        if !first.is_empty() {
-            failures.push(format!("{case}: at its first prompt the row showed {first:?}"));
-        }
-        if !later.is_empty() {
-            failures.push(format!("{case}: at its second prompt the row showed {later:?}"));
-        }
         if !named {
             failures.push(format!(
                 "{case}: the row never showed the program the person ran: {text}"

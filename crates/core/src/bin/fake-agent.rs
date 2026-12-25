@@ -23,7 +23,7 @@
 //!                                  the names end at a "-c" word, where a launch line starts
 //!   fake-agent logged <f> <who> <args>  append one JSON line to <f>: <who>, each of <args>, the value of
 //!                                  NoDefaultCurrentDirectoryInExePath, whether its input, output and errors are the
-//!                                  terminal's, and its own file; then sleep 60 s when the last one is "stay"
+//!                                  terminal's, its own file and its folder; then sleep 60 s when the last one is "stay"
 //!   fake-agent capture-input <f>   read stdin raw, turn bracketed paste on (2004h), append every byte read to <f>
 //!   fake-agent capture-input-plain <f>  like capture-input, but never turns bracketed paste on; prints "plain-ready"
 //!   ssh-marshell-test <ssh args>   a copy under that name stands in for `ssh` (see `fake_ssh`)
@@ -229,6 +229,7 @@ fn main() {
             let line = serde_json::json!({
                 "who": args[2], "args": args[3..], "lookup": std::env::var("NoDefaultCurrentDirectoryInExePath").ok(),
                 "terminal": on_terminal, "program": std::env::current_exe().unwrap(),
+                "folder": std::env::current_dir().unwrap(),
             });
             let mut log = std::fs::OpenOptions::new()
                 .create(true)
