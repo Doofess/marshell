@@ -13,6 +13,10 @@ use std::time::{Duration, Instant};
 
 const TIMEOUT: Duration = Duration::from_secs(20);
 
+/// How long a shell may take from its start to its first prompt. The tests start several shells side by side, and on a
+/// busy machine Windows PowerShell once drew nothing for 20 s (#620). Only a shell that never prompts gets there.
+const FIRST_PROMPT: Duration = Duration::from_secs(60);
+
 fn profile(command: &str, family: ShellFamily) -> Profile {
     Profile {
         id: "test".into(),
@@ -161,9 +165,14 @@ impl Shell {
         String::from_utf8_lossy(&self.output).into_owned()
     }
 
+    /// When a wait that starts now gives up: a shell none of whose marks were matched may still be starting.
+    fn deadline(&self) -> Instant {
+        Instant::now() + if self.seen == 0 { FIRST_PROMPT } else { TIMEOUT }
+    }
+
     /// Waits for the next mark after the ones already seen that equals `want`.
     fn expect(&mut self, want: Mark) {
-        let deadline = Instant::now() + TIMEOUT;
+        let deadline = self.deadline();
         loop {
             {
                 let marks = self.marks.lock().unwrap();
@@ -185,7 +194,7 @@ impl Shell {
     /// Waits for the next end mark after the ones already seen, whatever its code, and returns the code. Unlike
     /// `expect`, it never steps over an end mark with the wrong code.
     fn next_finished(&mut self) -> Option<i32> {
-        let deadline = Instant::now() + TIMEOUT;
+        let deadline = self.deadline();
         loop {
             {
                 let marks = self.marks.lock().unwrap();
@@ -225,7 +234,7 @@ impl Shell {
     }
 
     fn expect_text(&mut self, want: &str) {
-        let deadline = Instant::now() + TIMEOUT;
+        let deadline = self.deadline();
         while !self.text().contains(want) {
             assert!(Instant::now() < deadline, "no {want:?} in output: {}", self.text());
             self.read_some();
@@ -607,7 +616,7 @@ fn pwsh_reports_its_folder_after_cd() {
         std::fs::create_dir(sh._home.path().join("sub")).unwrap();
         sh.expect(Mark::PromptStart);
         sh.type_line("cd sub\r");
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + TIMEOUT;
         loop {
             let cwd = sh.session.current_cwd();
             if cwd.as_deref().is_some_and(|p| p.ends_with("sub")) {
