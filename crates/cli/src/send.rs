@@ -62,7 +62,7 @@ pub fn report(
                 };
                 let _ = writeln!(
                     out,
-                    "Copied the text instead of typing it: {why} Paste it into terminal {id} with Ctrl+Shift+V. It \
+                    "Copied the text instead of typing it: {why} Paste it into terminal {id} with Ctrl+V. It \
                      replaced what was on the clipboard."
                 );
                 0
@@ -186,7 +186,7 @@ mod tests {
             (
                 0,
                 "Copied the text instead of typing it: Grok Build on Windows can take typed text as the answer to a \
-                 prompt Marshell can't see. Paste it into terminal t3 with Ctrl+Shift+V. It replaced what was on the \
+                 prompt Marshell can't see. Paste it into terminal t3 with Ctrl+V. It replaced what was on the \
                  clipboard.\n"
                     .into(),
                 String::new()
@@ -265,7 +265,7 @@ mod tests {
             (
                 0,
                 "Copied the text instead of typing it: Marshell can't tell when it is safe to type into agent. Paste \
-                 it into terminal t3 with Ctrl+Shift+V. It replaced what was on the clipboard.\n"
+                 it into terminal t3 with Ctrl+V. It replaced what was on the clipboard.\n"
                     .into(),
                 String::new()
             )

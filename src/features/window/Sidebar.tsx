@@ -1,6 +1,5 @@
 import { ContextMenu, type MenuItem } from "../../components/ContextMenu/ContextMenu";
 import { ContextRing } from "../../components/ContextRing/ContextRing";
-import { AuxGlyph, StatusGlyph } from "../../components/StatusGlyph/StatusGlyph";
 import type { ApprovalRequest } from "../approval/types";
 import { Lane } from "../lane/Lane";
 import { laneLayout, nextWaiting, pending } from "../lane/laneLayout";
@@ -22,14 +21,14 @@ import "./Sidebar.css";
 /** Height of a comfortable row: the `--row-comfortable` token (a test keeps the two equal). */
 export const ROW_HEIGHT = 56;
 
-export type SidebarFooter = { planPct?: number; fiveHourPct?: number; doctorIssues?: number };
+export type SidebarFooter = { planPct?: number; fiveHourPct?: number };
 
 /** The plain shell under the list. Left out, the sidebar is just the lane, the list and the footer. */
 export type SidebarShell = { shellName?: ShellName; headerName?: string; cwd?: string; collapsed?: boolean; os?: Os; terminal?: ReactNode; failed?: boolean; onRetry?: () => void; openDisabled?: boolean; forceOpen?: boolean; onToggle?: () => void; onOpenAsSession?: () => void };
 
 /**
  * The expanded sidebar: the needs-you lane, the session list, an optional plain shell, and a 40 px footer with plan use
- * and the doctor (left out when `footer` is). The list scrolls (wheel, touch, keys) with no scrollbar drawn, and every session is in it; the selected
+ * (left out when `footer` is). The list scrolls (wheel, touch, keys) with no scrollbar drawn, and every session is in it; the selected
  * row is the one tab stop and scrolls into view when it takes focus. Unknown plan usage is left out of the footer.
  */
 export function Sidebar({
@@ -41,7 +40,6 @@ export function Sidebar({
   visibleIds,
   os,
   footer,
-  onOpenDoctor,
   onOpenMenu,
   menuOpen,
   shell,
@@ -85,8 +83,6 @@ export function Sidebar({
   /** The platform, for the modifier key a click or a drag checks. Defaults to Windows. */
   os?: Os;
   footer?: SidebarFooter;
-  /** A click on the footer's Doctor count opens the Doctor. Left out, the count is only read. */
-  onOpenDoctor?: () => void;
   /** The Menu button at the footer's left; left out, there is none. Gets the button, to anchor the menu on. */
   onOpenMenu?: (button: HTMLElement) => void;
   /** The menu is open: the button says so. */
@@ -111,7 +107,6 @@ export function Sidebar({
   /** Rows under a heading per project (name and count); a drag moves a row only inside its group. Off by default. */
   grouped?: boolean;
 }) {
-  const issues = footer?.doctorIssues ?? 0;
   const [drag, setDrag] = useState<DragState | null>(null);
   // The open menu keeps the items it opened with, so they stay the same objects while it is open.
   const [menu, setMenu] = useState<{ id: string; anchor: { x: number; y: number }; items: MenuItem[] } | null>(null);
@@ -326,26 +321,6 @@ export function Sidebar({
               5h {Math.round(footer.fiveHourPct)}%
             </span>
           )}
-          <span className="sidebar__spacer" />
-          {footer?.doctorIssues !== undefined &&
-            (() => {
-              const label = issues > 0 ? `Doctor: ${issues} ${issues === 1 ? "issue" : "issues"}` : "Doctor: no issues";
-              const inner = (
-                <>
-                  <span aria-hidden="true">{issues > 0 ? <AuxGlyph kind="caution" /> : <StatusGlyph kind="done-seen" size={12} />}</span>
-                  <span aria-hidden="true">{issues}</span>
-                </>
-              );
-              return onOpenDoctor ? (
-                <button type="button" className="sidebar__doctor" aria-label={label} onClick={onOpenDoctor}>
-                  {inner}
-                </button>
-              ) : (
-                <span className="sidebar__doctor" role="img" aria-label={label}>
-                  {inner}
-                </span>
-              );
-            })()}
         </footer>
       )}
     </aside>

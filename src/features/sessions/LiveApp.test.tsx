@@ -426,6 +426,11 @@ describe("LiveApp: resume", () => {
 });
 
 describe("Toast", () => {
+  it("draws the receipt with its own class names", () => {
+    expect(renderToStaticMarkup(<Toast text="Closed Shell 1." actionLabel="Reopen" onAction={() => {}} />)).toBe(
+      '<div class="window-toast" data-placement="window"><p class="window-toast__text">Closed Shell 1.</p><div class="window-toast__actions"><button type="button" class="window-toast__btn">Reopen</button></div></div>',
+    );
+  });
   it("shows the text and a Reopen button, and is not a live region (the window's announcer says it)", () => {
     const h = renderToStaticMarkup(<Toast text="Closed Shell 1." actionLabel="Reopen" onAction={() => {}} />);
     expect(h).toContain("Closed Shell 1.");
@@ -1069,6 +1074,10 @@ describe("LiveApp: Resume that only shows a tab's bar (#541)", () => {
     const draw = source.slice(source.indexOf("  const renderTerminal = "));
     // All three facts go into the one value the effect watches, so a change of any of them runs it.
     expect(draw.slice(0, draw.indexOf("\n  );"))).toContain("onScreen={resumeBarOnScreen({ shown, tabId: row.id, focusedId, terminalsHidden: terminalsHiddenRef.current })}");
+  });
+  // #559: a press waits for a bar's answer only while its tab offers that Resume, and a bar may never have been drawn.
+  it("tells the actions as the tabs change, so a press's wait can end", () => {
+    expect(source).toContain("useEffect(() => actions.endPresses(), [actions, infos]);");
   });
   // A bar's own changed sentence goes to the window's announcer, not through the toast or the notice (#548).
   it("gives the actions a way to the window's announcer, past the toast", () => {
