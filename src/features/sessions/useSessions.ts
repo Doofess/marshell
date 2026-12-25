@@ -6,7 +6,6 @@ import type { Profile } from "../../generated/Profile";
 import type { SessionInfo } from "../../generated/SessionInfo";
 import type { SessionsSnapshot } from "../../generated/SessionsSnapshot";
 import type { ShellPanelTurns } from "../../generated/ShellPanelTurns";
-import type { TypedNotice } from "../../generated/TypedNotice";
 import { getEndpoint, resetEndpoint } from "../../lib/api/client";
 import { onCoreEvent } from "../../lib/api/coreEvents";
 import { EventSocket } from "../../lib/api/events";
@@ -17,12 +16,6 @@ import { withTwins } from "../sidebar/labels";
 import type { Detection } from "../onboarding/types";
 import type { HookInstall } from "../../generated/HookInstall";
 import { ageTick, dropGoneSetupTabs, toRow } from "./toRow";
-
-/**
- * A line Marshell typed into a tab. `seq` tells one typing from the next, and `at` (when the window heard of it) shows on
- * the notice, so the same line typed twice doesn't look like one typing.
- */
-export type TypedMark = TypedNotice & { seq: number; at: number };
 
 export type SessionsState = {
   endpoint: Endpoint | null;
@@ -37,8 +30,6 @@ export type SessionsState = {
   permissions: PermissionView[];
   /** The `marshell open` requests still waiting for the app, oldest first. Replaced whole by every `opens` frame. */
   opens: PaneOpen[];
-  /** Per tab, the latest line Marshell typed into it, until its notice is dismissed or the tab goes. */
-  typed: Record<string, TypedMark>;
   selectedId: string | undefined;
   /** True once the core has sent the list on this connection, so an empty list really is empty. */
   loaded: boolean;
@@ -47,7 +38,7 @@ export type SessionsState = {
   error: string | null;
 };
 
-const EMPTY: SessionsState = { endpoint: null, profiles: [], infos: [], closed: [], shellPanel: null, permissions: [], opens: [], typed: {}, selectedId: undefined, loaded: false, restarts: 0, error: null };
+const EMPTY: SessionsState = { endpoint: null, profiles: [], infos: [], closed: [], shellPanel: null, permissions: [], opens: [], selectedId: undefined, loaded: false, restarts: 0, error: null };
 const FAILED_TEXT = "Marshell's core stopped and could not restart. Restart Marshell to continue.";
 
 /** Which session is selected after the list changed: the newest one, else the same one, else its neighbour. */
@@ -79,7 +70,6 @@ export class SessionsStore {
   private generation = 0;
   private socket: EventSocket | null = null;
   private gotSnapshot = false;
-  private typings = 0;
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
@@ -95,17 +85,6 @@ export class SessionsStore {
 
   select = (id: string): void => {
     if (this.state.infos.some((s) => s.tab_id === id)) this.set({ selectedId: id });
-  };
-
-  private noteTyped(notice: TypedNotice): void {
-    this.set({ typed: { ...this.state.typed, [notice.tab_id]: { ...notice, seq: ++this.typings, at: Date.now() } } });
-  }
-
-  dismissTyped = (tabId: string): void => {
-    if (!(tabId in this.state.typed)) return;
-    const typed = { ...this.state.typed };
-    delete typed[tabId];
-    this.set({ typed });
   };
 
   /** Reads the profile list again, after the profiles page saved, so new sessions start with what was saved. A failed read keeps the old list. */
@@ -157,7 +136,7 @@ export class SessionsStore {
       // A profile list that won't load only costs the shell marks (rows fall back to the generic one), so it is not an error.
       const doc = await profilesApi.get(endpoint).catch(() => null);
       if (gen !== this.generation) return;
-      this.socket = new EventSocket(endpoint, (snapshot) => gen === this.generation && this.apply(snapshot), (permissions) => gen === this.generation && this.set({ permissions }), (opens) => gen === this.generation && this.set({ opens }), (notice) => gen === this.generation && this.noteTyped(notice));
+      this.socket = new EventSocket(endpoint, (snapshot) => gen === this.generation && this.apply(snapshot), (permissions) => gen === this.generation && this.set({ permissions }), (opens) => gen === this.generation && this.set({ opens }));
       this.set({ endpoint, profiles: doc?.profiles ?? [], error: null });
     } catch (e) {
       if (gen === this.generation) this.set({ error: `Couldn't reach the core: ${String(e)}` });
@@ -168,10 +147,7 @@ export class SessionsStore {
     const first = !this.gotSnapshot;
     this.gotSnapshot = true;
     const selectedId = nextSelection(this.state.infos, snapshot.sessions, this.state.selectedId, first);
-    const open = new Set(snapshot.sessions.map((s) => s.tab_id));
-    const gone = Object.keys(this.state.typed).filter((id) => !open.has(id));
-    const typed = gone.length === 0 ? this.state.typed : Object.fromEntries(Object.entries(this.state.typed).filter(([id]) => open.has(id)));
-    this.set({ infos: snapshot.sessions, closed: snapshot.closed, shellPanel: snapshot.shell_panel ?? null, typed, selectedId, loaded: true });
+    this.set({ infos: snapshot.sessions, closed: snapshot.closed, shellPanel: snapshot.shell_panel ?? null, selectedId, loaded: true });
   }
 }
 
@@ -185,9 +161,6 @@ export function useSessions(setup?: Partial<Record<HookAgent, HookInstall>>, det
   permissions: PermissionView[];
   /** The `marshell open` requests still waiting for the app, oldest first. */
   opens: PaneOpen[];
-  /** Per tab, the latest line Marshell typed into it, until dismissed. */
-  typed: Record<string, TypedMark>;
-  dismissTyped: (tabId: string) => void;
   /** The clock the rows' ages count from (it also dates the lane's waits). */
   now: number;
   selectedId: string | undefined;
@@ -209,5 +182,5 @@ export function useSessions(setup?: Partial<Record<HookAgent, HookInstall>>, det
     return () => clearTimeout(id);
   }, [state.infos, now]);
   const rows = useMemo(() => withTwins(dropGoneSetupTabs(state.infos.map((i) => toRow(i, state.profiles, setup, Math.max(now, Date.now()), detections)), state.infos)), [state.infos, state.profiles, setup, now, detections]);
-  return { ...state, rows, now, select: store.select, reloadProfiles: store.reloadProfiles, dismissTyped: store.dismissTyped };
+  return { ...state, rows, now, select: store.select, reloadProfiles: store.reloadProfiles };
 }

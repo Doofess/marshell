@@ -39,12 +39,6 @@ describe("ResumeBar", () => {
     expect(described(h)).toBe(`${note} | Resume starts PowerShell 7 in C:\\dev`);
     expect(text(h).indexOf(note)).toBeLessThan(text(h).indexOf("Resume starts"));
   });
-  it("says Resume will type into a live tab's shell, whose harness has exited", () => {
-    const h = bar({ exited: "Claude Code", answer: answer({ start: { kind: "types", harness: "claude", line: "claude --resume a1" } }) });
-    expect(text(h)).toContain("Claude Code has exited. Its shell is still running.");
-    expect(described(h)).toBe("Resume types claude --resume a1 into this tab's shell");
-    expect(h).not.toContain("Ended last time");
-  });
   it("shows the core's sentence where there is no plan, Resume disabled and Check again offered", () => {
     const sentence = "Marshell can't type into zsh, fish or a WSL tab yet, only into PowerShell and bash.";
     const h = bar({ answer: { ok: false, reason: sentence } });

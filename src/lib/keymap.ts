@@ -79,7 +79,6 @@ export const COMMANDS: Command[] = [
   { id: "mode-bypass", label: "Mode: Bypass, only risky commands ask", group: "Terminals" },
   { id: "announce-status", label: "Read the focused terminal's status", group: "Terminals", binding: { code: "KeyG" } },
   { id: "copy-recording-path", label: "Copy this terminal's recording path", group: "Terminals" },
-  { id: "dismiss-typed-notice", label: "Dismiss this tab's typing notice", group: "Terminals" },
   { id: "run-script", label: "Run the repo's run script", group: "Terminals" },
   { id: "stop-script", label: "Stop the repo's run script", group: "Terminals" },
   { id: "edit-references", label: "Edit this project's references", group: "Terminals" },

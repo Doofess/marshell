@@ -1,0 +1,220 @@
+import { createElement, type ComponentProps } from "react";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import type { SessionInfo } from "../../generated/SessionInfo";
+import type { SessionsSnapshot } from "../../generated/SessionsSnapshot";
+import { installFakeDom } from "../../test/fakeDom";
+import type { MainWindow } from "../window/MainWindow";
+
+// The whole window, mounted as `frameBurst.test.tsx` mounts it, with the three places Resume is offered in read from what
+// the window hands them: the bar it draws itself, the row menu's items and the palette's hidden commands (#606).
+const socket = vi.hoisted(() => ({ sessions: undefined as ((s: SessionsSnapshot) => void) | undefined }));
+const seen = vi.hoisted(() => ({
+  window: undefined as ComponentProps<typeof MainWindow> | undefined,
+  hidden: undefined as readonly string[] | undefined,
+  terminals: new Map<string, { autoFocus?: boolean; focusBlocked?: boolean; focusToken?: number }>(),
+  mounts: [] as string[],
+}));
+vi.mock("../../lib/api/events", () => ({
+  EventSocket: class {
+    constructor(_endpoint: unknown, sessions: (s: SessionsSnapshot) => void) {
+      socket.sessions = sessions;
+    }
+    close() {}
+  },
+}));
+vi.mock("../../lib/api/client", async () => ({
+  ...(await vi.importActual<object>("../../lib/api/client")),
+  getEndpoint: async () => ({ port: 1, token: "t", platform: "windows" }),
+}));
+vi.mock("../window/MainWindow", async () => {
+  const actual = await vi.importActual<typeof import("../window/MainWindow")>("../window/MainWindow");
+  const react = await vi.importActual<typeof import("react")>("react");
+  return {
+    ...actual,
+    MainWindow: (props: ComponentProps<typeof actual.MainWindow>) => {
+      seen.window = props;
+      return react.createElement(actual.MainWindow, props);
+    },
+  };
+});
+vi.mock("./LivePalette", async () => ({
+  ...(await vi.importActual<object>("./LivePalette")),
+  LivePalette: ({ hidden }: { hidden?: readonly string[] }) => {
+    seen.hidden = hidden;
+    return null;
+  },
+}));
+vi.mock("../terminal/TerminalView", async () => {
+  const react = await vi.importActual<typeof import("react")>("react");
+  return {
+    TerminalView: (props: { tabId: string; autoFocus?: boolean; focusBlocked?: boolean; focusToken?: number }) => {
+      seen.terminals.set(props.tabId, { autoFocus: props.autoFocus, focusBlocked: props.focusBlocked, focusToken: props.focusToken });
+      react.useEffect(() => void seen.mounts.push(props.tabId), []);
+      return null;
+    },
+  };
+});
+vi.mock("@tauri-apps/api/core", () => ({ invoke: () => new Promise(() => {}), convertFileSrc: (path: string) => path }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {}, emit: async () => {} }));
+vi.mock("@tauri-apps/api/path", () => ({ homeDir: () => new Promise(() => {}) }));
+vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => new Proxy({}, { get: () => async () => () => {} }) }));
+
+const tab = (tab_id: string, patch: Partial<SessionInfo> = {}): SessionInfo => ({
+  tab_id,
+  name: `Tab ${tab_id}`,
+  agent: "claude",
+  harness: "claude",
+  profile_id: "pwsh",
+  cwd: "C:\\dev\\app",
+  project: "C:\\dev\\app",
+  subfolder: "",
+  mode: null,
+  state: { kind: "running" },
+  command: { kind: "unknown" },
+  paused: false,
+  elevated: false,
+  foreground: null,
+  live: null,
+  activity: null,
+  status_note: null,
+  muted: false,
+  attention: null,
+  stuck: null,
+  ...patch,
+});
+
+/** The harness has returned to its shell: the core clears `harness` while the shell stays. */
+const back = (tab_id: string, patch: Partial<SessionInfo> = {}) => tab(tab_id, { harness: undefined, command: { kind: "prompt", last_exit: 0, number: 2 }, ...patch });
+const ended = (tab_id: string, patch: Partial<SessionInfo> = {}) => back(tab_id, { state: { kind: "exited", code: 0 }, ...patch });
+
+const SLOW_MS = 30_000;
+const fetched: string[] = [];
+const settle = () => new Promise((resolve) => setTimeout(resolve, 30));
+let doc: any;
+
+beforeAll(async () => {
+  doc = installFakeDom();
+  vi.stubGlobal("fetch", (url: unknown) => {
+    fetched.push(String(url));
+    return Promise.reject(new Error("no core"));
+  });
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+});
+
+async function frame(...sessions: SessionInfo[]): Promise<void> {
+  socket.sessions!({ sessions, closed: [] });
+  await settle();
+}
+
+/** Mounts the window over `first`, runs `body` and takes the window down. */
+async function withWindow(first: SessionInfo[], body: (shown: { textContent: string }) => Promise<void>): Promise<void> {
+  const { createRoot } = await import("react-dom/client");
+  const { LiveApp } = await import("./LiveApp");
+  const container = doc.createElement("div");
+  doc.body.appendChild(container);
+  const root = createRoot(container);
+  Object.assign(seen, { window: undefined, hidden: undefined, mounts: [] });
+  seen.terminals.clear();
+  fetched.length = 0;
+  socket.sessions = undefined;
+  root.render(createElement(LiveApp));
+  try {
+    await vi.waitFor(() => expect(socket.sessions).toBeDefined(), { timeout: SLOW_MS });
+    await frame(...first);
+    await body(container);
+  } finally {
+    root.unmount();
+    await settle();
+  }
+}
+
+const select = async (id: string) => {
+  seen.window!.onSelect!(id);
+  await settle();
+};
+const menuResume = (id: string) => seen.window!.menuItems!(id).some((item) => "id" in item && item.id === "resume");
+/** Opens the palette over the selected tab and says whether it lists "Resume this session". */
+const paletteResume = async () => {
+  seen.window!.onPalette!();
+  await settle();
+  return !seen.hidden!.includes("resume");
+};
+const askedForAPlan = () => fetched.filter((url) => url.includes("resume-plan"));
+
+describe.each([
+  ["a harness's tab", {}],
+  ["an own agent's tab", { agent: "my-cli", harness: "my-cli" }],
+  ["a recognised harness's tab", { agent: "grok", harness: "grok" }],
+  ["an administrator tab", { elevated: true }],
+] as const)("%s whose harness exited while its shell runs offers no Resume (#606)", (_name, patch) => {
+  const running = (id: string) => tab(id, patch);
+  const exited = (id: string) => back(id, { ...patch, harness: undefined });
+  const stopped = (id: string) => ended(id, { ...patch, harness: undefined });
+
+  it(
+    "in the front: nothing under the terminal, nothing said, and the keyboard stays where it was",
+    () =>
+      withWindow([running("a"), tab("b")], async (shown) => {
+        const keys = seen.terminals.get("a");
+        const mounts = [...seen.mounts];
+        await frame(exited("a"), tab("b"));
+        expect(shown.textContent).not.toMatch(/Resume|Reopen|has exited/);
+        expect(askedForAPlan()).toEqual([]);
+        expect(seen.terminals.get("a")).toEqual(keys);
+        expect(seen.mounts).toEqual(mounts);
+        expect(keys).toMatchObject({ autoFocus: true, focusBlocked: false });
+      }),
+    SLOW_MS,
+  );
+
+  it(
+    "in the background: no bar, and nothing on coming to it",
+    () =>
+      withWindow([running("a"), tab("b")], async (shown) => {
+        await select("b");
+        await frame(exited("a"), tab("b"));
+        expect(shown.textContent).not.toMatch(/Resume|Reopen|has exited/);
+        await select("a");
+        expect(shown.textContent).not.toMatch(/Resume|Reopen|has exited/);
+        expect(askedForAPlan()).toEqual([]);
+      }),
+    SLOW_MS,
+  );
+
+  it(
+    "has no row menu entry, in the front or in the background",
+    () =>
+      withWindow([exited("a"), tab("b")], async () => {
+        expect(menuResume("a")).toBe(false);
+        await select("b");
+        expect(menuResume("a")).toBe(false);
+      }),
+    SLOW_MS,
+  );
+
+  it(
+    "has no palette entry",
+    () =>
+      withWindow([running("a"), tab("b")], async () => {
+        await select("b");
+        await frame(exited("a"), tab("b"));
+        await select("a");
+        expect(await paletteResume()).toBe(false);
+      }),
+    SLOW_MS,
+  );
+
+  it(
+    "has the bar, the menu entry and the palette entry once its shell ends",
+    () =>
+      withWindow([exited("a"), tab("b")], async (shown) => {
+        await frame(stopped("a"), tab("b"));
+        expect(shown.textContent).toContain("elevated" in patch ? "Reopen as administrator" : "Resume");
+        expect(askedForAPlan().length).toBeGreaterThan(0);
+        expect(menuResume("a")).toBe(true);
+        expect(await paletteResume()).toBe(true);
+      }),
+    SLOW_MS,
+  );
+});

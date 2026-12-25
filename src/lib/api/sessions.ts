@@ -150,7 +150,7 @@ export const sessions = {
   markRead: (ep: Endpoint, tabId: string): Promise<Started> => refusable(() => api<void>(ep, "POST", `${tab(tabId)}/read`)),
   /** Mark all terminals read: every open terminal's turns, the shell panel's and the muted ones included. */
   markAllRead: (ep: Endpoint): Promise<void> => api<void>(ep, "POST", "/v1/sessions/read"),
-  /** Ends an agent tab's process and starts it again in `mode`, in the same row. `shown` marks the Restart that Resume makes. Answers like `resume`. */
-  restart: (ep: Endpoint, tabId: string, mode: SessionMode | undefined, size: { cols: number; rows: number }, shown?: ResumePlan): Promise<Started> =>
-    refusable(() => api<CreateSessionResponse>(ep, "POST", `${tab(tabId)}/restart`, { mode, ...size, shown } satisfies RestartRequest)),
+  /** Ends an agent tab's process and starts it again in `mode`, in the same row. Answers like `resume`. */
+  restart: (ep: Endpoint, tabId: string, mode: SessionMode, size: { cols: number; rows: number }): Promise<Started> =>
+    refusable(() => api<CreateSessionResponse>(ep, "POST", `${tab(tabId)}/restart`, { mode, ...size } satisfies RestartRequest)),
 };
