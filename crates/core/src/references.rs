@@ -962,6 +962,8 @@ mod tests {
         let (_dir, root) = checkout();
         let home = tempfile::tempdir().unwrap();
         let path = file_of(home.path(), &root.to_string_lossy());
+        save(home.path(), &update(&root, true, vec![alias("a", "src/a.rs")])).unwrap();
+        assert!(path.is_file(), "the root's own file");
         let stranger = RefDoc {
             root: "/somewhere/else".into(),
             enabled: true,
