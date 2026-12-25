@@ -112,7 +112,7 @@ During part of this the page was 144 px wide, which no step of the check did (mo
 
 | Check | Result |
 |---|---|
-| 6 400-line `echo` batch in Command Prompt, three runs, then once with History open and once with Files open | pass: no "Maximum update depth exceeded" (the console holds only 409 resource lines); tab switch and palette still answered |
+| 6 400-line `echo` batch in Command Prompt, three runs, then once after the History shortcut (that History was open was not confirmed) and once with Files open | pass: no "Maximum update depth exceeded" (the console holds only 409 resource lines); tab switch and palette still answered |
 | 8 PowerShell at a new prompt (live tab, record only) | pass: one ask, the plan kept |
 | 8 a stopped tab resumes in one press from its row's menu | pass: a tab whose shell had ended, and three "Ended last time" tabs after an app restart (two Claude Code, one Git Bash) |
 | 8 "Check again" on a stopped tab's refused bar | pass: with the folder gone Resume read "Its directory no longer exists: ..."; with it back, "Check again" gave the plan and focus went to Resume |
@@ -130,19 +130,20 @@ During part of this the page was 144 px wide, which no step of the check did (mo
 
 No font change is needed: changing the grid's width is enough.
 
-1. Have the Sidebar Shell at 336 px (43 columns), so that its prompt, a long path, wraps onto three rows. Press Enter once, so there are two such prompts.
-2. Focus "Resize the sidebar" and press ArrowLeft eight times (272 px, 34 columns).
-3. Both prompts lose characters and show runs of blanks: "PS C:\Users\Home Office\AppData\Lo" / "         claude\s\...\scr" / "atchpad\l         ome\Marshell>". Widening again did not repair it (seen in an earlier run of the same kind).
+1. Have the Sidebar Shell at 43 columns (sidebar 336 px), with its prompt, a long path, wrapped onto three rows and the cursor after it. Focus "Resize the sidebar" and press ArrowLeft eight times (34 columns). Each row of that prompt loses its tail: "PS C:\Users\Home Office\AppData\Lo" / "claude\s\...\scratchpad\l" / "ome\Marshell>".
+2. Widen again. The lost characters do not come back.
+3. Press Enter and narrow again. The older prompt now shows runs of blanks where the characters were ("         claude\s\...\scr" / "atchpad\l         ome\Marshell>"), and the new prompt is cut in its turn.
 
-- **Where the damage is:** in the text xterm.js holds (read from its buffer), not only in what is drawn. The terminal socket delivered no bytes after the resize, so the shell and ConPTY did not print it again.
+- **Where the damage is:** in the text xterm.js holds (read from its buffer), not only in what is drawn. The recorder saw no output arrive after the resize.
+- **Likely cause, read from the code and not tested:** `node_modules/@xterm/xterm/src/common/buffer/Buffer.ts`, `_reflowSmaller` (line 372): with `reflowCursorLine` off, a wrapped line holding the cursor is skipped, "the program will handle fixing up", and its rows are then cut to the new width. Nothing under `src/` sets the option.
 - **What stayed right:** the long output lines of a command (`S1` to `S4`, `M1` to `M5`) were re-wrapped correctly. A change of height alone (viewport 780 to 500 and back) garbled nothing. One page reload garbled nothing this time.
-- **Also seen, cause not isolated:** once, after the sidebar was widened, an older prompt line in the main tab was left cut at 80 characters with the rest gone. A new tab made through the API at 100 columns and then shown at its real width drew the typed command over its first prompt. A tab made through the New terminal dialog was not tried.
+- **Also seen, cause not isolated:** once, an older prompt line in the main tab was found cut at 80 characters with the rest gone, after the Files pane beside it had been hidden and the sidebar widened. It may be the same thing. A new tab made through the API at 100 columns and then shown at its real width drew the typed command over its first prompt. A tab made through the New terminal dialog was not tried.
 
 ## Findings of the second half
 
 4. **A click's refusal on a PowerShell or Git Bash live tab clears in silence** (9; live tab, record only). "The shell isn't at its prompt." is said, the reason goes at the next prompt, and "Press Resume to run what the bar shows." is not said.
 5. **Three `ping` lines typed ahead into PowerShell leave the live bar enabled on return** (5; live tab, record only), where the checklist expects the refusal.
-6. **Narrowing the Sidebar Shell garbles wrapped prompt lines already printed** (part 5). Not fixed. Not compared with `main` or with Windows Terminal.
+6. **Narrowing the Sidebar Shell loses the ends of the rows of the wrapped prompt line holding the cursor** (part 5). Not fixed. Not compared with `main` or with Windows Terminal.
 
 ## How the second half differed
 
