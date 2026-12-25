@@ -1013,18 +1013,18 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     const flush = () => vi.advanceTimersByTimeAsync(0);
     /** What LiveApp gives the bar, `drawn` being MainWindow's word on its terminal. */
     const onScreen = (drawn: boolean) => resumeBarOnScreen({ shown: drawn, tabId: "a", focusedId: context.selectedId, terminalsHidden: context.terminalsHidden });
-    /** The window draws no terminal for an Ended tab. */
-    const hasTerminal = () => context.infos[0]!.state.kind !== "ended";
+    /** The window draws no terminal for an Ended tab, so its bar is told whether it is drawn, for the keyboard. */
+    const keysDrawn = (drawn: boolean) => (context.infos[0]!.state.kind === "ended" ? drawn : undefined);
     /** The bar coming up, as LiveApp's effects do it. */
     const up = async (command: SessionInfo["command"] = unknown) => {
       void actions.loadResumePlan("a");
-      actions.seeResumeBar("a", command, onScreen(true), hasTerminal());
+      actions.seeResumeBar("a", command, onScreen(true), keysDrawn(true));
       await flush();
     };
     /** `drawn` can be ahead of the context: MainWindow draws first what the window's own count says later. */
     const see = async (command: SessionInfo["command"], drawn = true) => {
       context.infos = [{ ...context.infos[0]!, command }];
-      actions.seeResumeBar("a", command, onScreen(drawn), hasTerminal());
+      actions.seeResumeBar("a", command, onScreen(drawn), keysDrawn(drawn));
       await flush();
     };
     /**
@@ -2223,16 +2223,20 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     expect(comes.resume).toHaveBeenCalledTimes(1);
   });
 
-  // A pane that covered the terminals and went again moved nobody to the tab, so nothing was read to them.
-  it("still says a rechecked note where a tab with no terminal was only covered", async () => {
+  // The window gives Resume the keys as it draws the tab again: after a covering pane or History as after another tab. A
+  // full-window sheet leaves it drawn, so its going moves nothing and nothing was read.
+  it.each([
+    ["a covering pane or History, which stops drawing it", false, []],
+    ["a full-window sheet, which leaves it drawn", true, [note]],
+  ])("says a rechecked note on coming back only where the keys don't come to Resume: %s", async (_name, drawn, heard) => {
     const s = await onRefusal({ state: { kind: "ended" } } as Partial<SessionInfo>);
     s.context.terminalsHidden = true;
-    await s.see(unknown, false);
+    await s.see(unknown, drawn);
     await s.actions.resume("a");
     await vi.advanceTimersByTimeAsync(0);
     s.context.terminalsHidden = false;
     await s.see(unknown);
-    expect(s.aloud).toEqual([note]);
+    expect(s.aloud).toEqual(heard);
   });
 
   it.each([
