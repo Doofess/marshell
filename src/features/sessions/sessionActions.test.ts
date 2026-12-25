@@ -1410,6 +1410,28 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     expect(resumePlan).toHaveBeenCalledTimes(2);
   });
 
+  // A load the window makes is nobody's press: its own failure isn't news to say (#555).
+  it("says nothing for a load that fails on a live tab, nor repeats the note at the good load after it", async () => {
+    const { actions, up, resumePlan, shown, aloud } = barSetup([plan(restarts)]);
+    await up();
+    resumePlan.mockRejectedValueOnce(new Error("offline"));
+    await actions.loadResumePlan("a");
+    expect(shown()).toEqual(refused("Couldn't resume the session: Error: offline"));
+    expect(aloud).toEqual([]);
+    await actions.loadResumePlan("a");
+    expect(shown()).toEqual(plan(restarts));
+    expect(aloud).toEqual([]);
+  });
+
+  it("says a refusal the core gives at a live tab's load, which is no failed load", async () => {
+    const gone = "Its directory no longer exists: C:\\gone";
+    const { actions, up, resumePlan, aloud } = barSetup([plan(restarts)], { elevated: true });
+    await up();
+    resumePlan.mockResolvedValueOnce(refused(gone));
+    await actions.loadResumePlan("a");
+    expect(aloud).toEqual([gone]);
+  });
+
   it("sets nothing when an unasked answer is the one the bar shows", async () => {
     const { actions, up, see, resumePlan } = barSetup([plan(types)]);
     resumePlan.mockImplementation(async () => structuredClone(plan(types)));

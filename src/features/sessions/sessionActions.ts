@@ -546,7 +546,8 @@ export class SessionActions {
         const stopped = this.deps.context().infos.find((i) => i.tab_id === tabId)?.state.kind !== "running";
         const silent = why === "load" && stopped && !bar.refused && !unheard;
         if (bar.told === undefined || silent) bar.told = answer;
-        else if (!again) this.settle(tabId, bar, answer, keysMove);
+        // Guard: a request that failed says nothing, whoever's load it was; a refusal the core gives is said (#555).
+        else if (answered && !again) this.settle(tabId, bar, answer, keysMove);
         bar.refused = false;
       },
     );
