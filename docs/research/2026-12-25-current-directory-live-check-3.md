@@ -1,0 +1,77 @@
+# Live check 3: the font picker, Ctrl+V, recent files and the window without the Doctor (#400)
+
+## Correction to live check 2, finding 1 (2026-12-25)
+
+Live check 2 set "Allow Marshell to Input" from the page's console, not through the Settings switch. That left the window's own copy of the switch off, and this caused finding 1's "nothing asks again (watched 20 s)". This comes from the lead's checklist for this run; this run did not reproduce it, because checks 1 and 2 were not reached. The second note is not edited.
+
+## The run
+
+- Date: 2026-12-25, from about 13:17 local.
+- Build: `current-directory-400` at `9af885c6`, under `pnpm tauri dev` on Windows 11 Pro (10.0.26300).
+- Home: a scratch folder (`<scratch>` below), with a short `CODEX_HOME` under `%TEMP%` (`<cx>`). No sign-in was copied and nothing was signed in to. Claude Code 2.1.358 (a dummy API key and an unreachable base URL, so it reaches its composer), Codex 0.174.0 (a model provider at an unreachable loopback port), Antigravity CLI 1.6.4 (not launched).
+- How it was driven: the webview over CDP. Some presses were DOM clicks, the rest `press_key`. Settings were read and written through the core's API from the page only to reopen onboarding (check 14). The dev window was never brought to the front.
+- Stopped after the first four checks, at the turn budget. Checks 1 to 9, 13 and the restart half of 10 are left for a second run. "Allow Marshell to Input" was not touched.
+
+## Results
+
+| Check | Result |
+|---|---|
+| 10 font picker | pass as far as run; persistence over a restart and a new tab not run |
+| 11 Ctrl+V, text, Ctrl+Shift+V, image | pass |
+| 11 Ctrl+V, several lines, Claude Code and Codex | pass |
+| 11 Ctrl+V, several lines, PowerShell and Sidebar Shell | **fail** as the checklist reads ("no Enter"); for the owner to judge (finding 1) |
+| 12 recent files that are gone | pass |
+| 14 menus and palette offer no Doctor | pass |
+| 14 onboarding card | pass for a read-only file; a file that does not parse gets other wording (finding 3) |
+| 14 Instructions differences, apply, undo | pass |
+| 1 to 9, 13 | not run |
+
+## 10. The font picker
+
+Renderer: WebGL. Shots are in `<scratch>`; `fonts-side-by-side.png` shows the choices one above the other, same text and scale.
+
+- All four choices are drawn. Pixels that differ in the same crop: JetBrains Mono against Cascadia Mono 12022, against Atkinson Hyperlegible Mono 7635, against Consolas 10652; Cascadia against Atkinson 13095. The zeros differ in shape. Cells at 13 px: JetBrains 7x17, Cascadia 7x15, Atkinson 8x17.
+- **Match my terminal** resolves to the bundled JetBrains Mono in the scratch app, which has no Windows Terminal settings ("No Windows Terminal settings found."). The owner's real Windows Terminal settings (only the `face` field was read) name `JetBrainsMono Nerd Font`, which is installed. With a scratch Windows Terminal file naming it, the terminal's shot is identical to the bundled JetBrains Mono one, 0 pixels apart. So on the owner's PC, switching between Match and JetBrains Mono changes nothing to see.
+- A made-up name, `No Such Font 9000`: the terminal draws JetBrains Mono, the live region says "Terminal font: No Such Font 9000", and nothing says the font is not there.
+- A pick applies at once, in the shown tab, a background tab, the Sidebar Shell and Peek, and is announced. An empty name picks nothing and the saved name returns to the field. Size 13 to 20 and back keeps the font and the terminal is not clipped. The window size sent agrees with the grid. Scrolled-up text has no stale glyphs after a change.
+- Arrow keys change the font at each step. ArrowDown onto "Another font…" moves focus into the "Font family" field.
+- History recordings: not run (none without a sign-in).
+- Seen, not tied to the font: after a grid resize, lines already printed in the Sidebar Shell (once the main tab's prompt) were left garbled or repeated; after a page reload the main tab's replayed scrollback was garbled once until the next refit. Not compared with `main`.
+- `<scratch>\mh\settings.json` held the picked font and size at the end.
+
+## 11. Ctrl+V
+
+The clipboard was put back after each step. Times are from the key to the text on screen.
+
+| Tab | Text | Several lines | Image | Ctrl+Shift+V |
+|---|---|---|---|---|
+| PowerShell | 30 ms | arrived whole | 65 ms, the attachment's quoted path | nothing |
+| Sidebar Shell | 34 ms | 24 ms | 53 ms, the path | not tried |
+| Claude Code | 32 ms | 21 ms | 64 ms, shown as `[Image #1]` | nothing |
+| Codex | 97 ms | 109 ms | 229 ms, shown as `[Image #1]` | nothing |
+
+Each text arrived once, with no `^V`, warning or dialog. An image's arrival was announced ("Added the image to <tab>.").
+
+## 12. Recent files that are gone
+
+A deleted file left both the empty Files panel and the + menu, and came back when restored. With focus on the middle row, deleting it moved focus to the next row; with all gone, focus was on "Go to file…". In the open + menu, focus stayed in the menu (on the next item) and the menu stayed inside the window. A file held open with no sharing stayed listed in both.
+
+## 14. The window without the Doctor
+
+- The Marshell menu and the sidebar menu hold Settings, History, Instructions, Departures. The palette finds nothing for "doctor". No file under `src/features/tray` mentions it, and the sidebar footer holds only Menu.
+- Onboarding with `<cx>\hooks.json` read-only: the Codex card says "The file is read-only. Marshell leaves it alone. Fix the file, then set it up in Settings > Agents, or skip."
+- Instructions: one project doc made three copies to write. Review showed each difference, Apply wrote them ("Copies updated.", Undo), Undo removed them ("Put back."). A copy edited by hand was not tried. The sheet was shot in dark, light and forced colors (`sheet-dark.png`, `sheet-light.png`, `sheet-forced.png`) and reads in all three. The notice after Apply was not compared with other toasts.
+
+## Findings
+
+1. **Several pasted lines run in PowerShell** (11). Steps: in a PowerShell tab or the Sidebar Shell, copy three lines, press Ctrl+V. Marshell sends `first\rsecond\rthird` (pwsh had bracketed paste off), so the first two lines run at once and the third waits. Marshell adds no Enter of its own after the last line. Ctrl+Shift+V and Windows Terminal paste this way by default; PSReadLine's own Ctrl+V, which the keystroke reached before #421, would have held the lines. Claude Code and Codex get a bracketed paste and run nothing.
+2. **A font name that does not exist is accepted silently** (10). Steps: Settings > Terminal, "Another font…", type `No Such Font 9000`, Enter.
+3. **A file that does not parse gets no "Fix the file" card** (14). With `hooks.json` holding `{ not json` when onboarding opens, Detected says "Its settings file does not parse (line 1), so Marshell will not edit it." and there is no consent card; with nothing else to set up, Continue ended onboarding at once. Broken between Detected and Continue, the card shows the error in red with its switches and no "Fix the file, then set it up…" sentence. Not compared with `main`.
+
+## Console
+
+No CSP or uncaught error. 404 lines while recent files were missing and one 422 from the broken-file preview.
+
+## Outside the scratch
+
+`~/.claude/settings.json`'s modified time is unchanged, the PowerShell history file was last written before the app started, and `agy --version` stayed 1.6.4. All 33 recorded processes were stopped, the check's own Claude Code and Codex among them.
