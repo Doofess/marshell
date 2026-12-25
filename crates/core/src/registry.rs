@@ -399,6 +399,9 @@ pub struct Entry {
     /// each one's path as recorded (#410, the owner's rulings 33 and 41). A directory the tab reports again drops its
     /// own; a new process and a close drop them all. Not serialized.
     click_found: std::collections::HashMap<String, ClickFound>,
+    /// The background the tab's last shell started with (`set_background`, #344). Saved with the tab as
+    /// `terminal_background`.
+    background: Option<String>,
 }
 
 /// What a Resume click found of a directory or a conversation file of a tab that the Resume bar can't read (a WSL
@@ -537,6 +540,7 @@ impl Entry {
             displacing_session: None,
             ssh: Default::default(),
             click_found: Default::default(),
+            background: None,
         };
         entry.follow_shell(&current);
         entry.follow_harness();
@@ -1640,6 +1644,39 @@ impl Registry {
         self.started.notify_one();
     }
 
+    /// Keeps the background the tab's process `generation` started with (#344), None for one that was told none: what
+    /// `background_of` answers and layout.json saves. Call it once the process has started, so a start that fails leaves
+    /// the tab's last. A tab closed meanwhile keeps it for its reopen.
+    pub(crate) fn set_background(&self, tab_id: &str, generation: u64, background: Option<&str>) {
+        let mut guard = self.state.lock().unwrap();
+        let state = &mut *guard;
+        let Some(entry) = state
+            .open
+            .iter_mut()
+            .chain(state.closed.iter_mut())
+            .find(|e| e.info.tab_id == tab_id && e.generation == generation)
+        else {
+            return;
+        };
+        if entry.background.as_deref() == background {
+            return;
+        }
+        entry.background = background.map(str::to_string);
+        // No row shows it: the broadcast is what has layout.json saved.
+        self.tx.send_replace(state.snapshot());
+    }
+
+    /// The background the last shell of the tab started with, whether the tab is open or among the recently closed.
+    pub(crate) fn background_of(&self, tab_id: &str) -> Option<String> {
+        let state = self.state.lock().unwrap();
+        state
+            .open
+            .iter()
+            .chain(state.closed.iter())
+            .find(|e| e.info.tab_id == tab_id)
+            .and_then(|e| e.background.clone())
+    }
+
     /// The shell panel no longer holds the shell `tab_id` (it exited, or the panel let it go): its turns go with it.
     /// Broadcasts on a change.
     pub fn drop_panel(&self, tab_id: &str) {
@@ -1799,6 +1836,7 @@ impl Registry {
                 displacing_session: None,
                 ssh: Default::default(),
                 click_found: Default::default(),
+                background: tab.terminal_background.clone(),
             };
             // The tab comes back where it was, not where it started.
             entry.follow_shell(tab.current_dir.as_deref().unwrap_or(&tab.cwd));
@@ -1898,6 +1936,7 @@ impl Registry {
                 preset: e.spec.preset.clone(),
                 harness: Some(e.info.harness.clone()),
                 named: Some(e.naming == Naming::Kept),
+                terminal_background: e.background.clone(),
             })
             .collect()
     }
@@ -3930,6 +3969,38 @@ mod tests {
         assert!(reg.state.lock().unwrap().closed[0].click_found.is_empty());
     }
 
+    /// #410, marshell-reviewer's Minor on `9bc7a698`, for the harness's own reports: the directory it says it works in is
+    /// there, whatever a click found, and a session it reports has its conversation file again. What was found of any
+    /// other directory stays.
+    #[test]
+    fn a_harnesss_report_drops_what_a_click_found_gone_of_its_directory_and_missing_of_its_file() {
+        let reg = Registry::new();
+        reg.reserve(
+            "a",
+            Relaunch {
+                agent: Some("codex".into()),
+                ..relaunch("A")
+            },
+        );
+        let (tree, file, other) = ("/home/u/tree", "/home/u/rollout-410.jsonl", "/home/u/other");
+        reg.keep_click_found("a", tree, Some(ClickFound::Gone));
+        reg.keep_click_found("a", file, Some(ClickFound::Missing));
+        reg.keep_click_found("a", other, Some(ClickFound::Gone));
+        // It names its directory and no session: nothing is said of the file.
+        assert!(reg.report_harness("a", running_report("codex", tree)));
+        assert_eq!(reg.click_found("a", tree), None, "the directory it works in");
+        assert_eq!(reg.click_found("a", file), Some(ClickFound::Missing));
+        assert_eq!(reg.click_found("a", other), Some(ClickFound::Gone));
+        let session = HarnessReport::Running {
+            agent: "codex",
+            session_id: Some("s1"),
+            dir: None,
+        };
+        reg.report_harness("a", session);
+        assert_eq!(reg.click_found("a", file), None, "the file of the session it runs");
+        assert_eq!(reg.click_found("a", other), Some(ClickFound::Gone));
+    }
+
     fn dir(reg: &Registry) -> String {
         reg.snapshot().sessions[0].current_dir.clone().unwrap_or_default()
     }
@@ -4198,6 +4269,7 @@ mod tests {
             preset: None,
             harness: None,
             named: None,
+            terminal_background: None,
         }
     }
 

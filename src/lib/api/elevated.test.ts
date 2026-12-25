@@ -53,13 +53,15 @@ describe("the window's trusted path", () => {
     expect(ask).not.toHaveBeenCalled();
   });
 
-  const size = { cols: 100, rows: 30 };
+  const size = { cols: 100, rows: 30, terminal_background: "#f6f5f3" };
+  /** Resume and Reopen take the background as a flat argument, which Tauri names in camel case (#344). */
+  const flat = { cols: 100, rows: 30, terminalBackground: "#f6f5f3" };
   const started = { tab_id: "t9" };
 
   it("creates an administrator session through elevated_create and any other through the API", async () => {
     const ask = vi.fn().mockResolvedValue(started);
     const viaApi = vi.fn().mockResolvedValue(started);
-    const req = { cols: 80, rows: 24, elevated: true };
+    const req = { cols: 80, rows: 24, elevated: true, terminal_background: "#f6f5f3" };
     expect(await createSession(req, viaApi, ask)).toEqual(started);
     expect(ask).toHaveBeenCalledWith("elevated_create", { req });
     expect(viaApi).not.toHaveBeenCalled();
@@ -70,7 +72,7 @@ describe("the window's trusted path", () => {
 
   it("a refused administrator create rejects with an ApiError carrying the core sentence", async () => {
     const copy = "Administrator rights were declined. Nothing was started.";
-    const err = await createSession({ cols: 1, rows: 1, elevated: true }, vi.fn(), vi.fn().mockRejectedValue(copy)).catch((e: unknown) => e);
+    const err = await createSession({ cols: 1, rows: 1, elevated: true, terminal_background: undefined }, vi.fn(), vi.fn().mockRejectedValue(copy)).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ApiError);
     expect((err as ApiError).message).toBe(copy);
   });
@@ -79,7 +81,7 @@ describe("the window's trusted path", () => {
     const ask = vi.fn().mockResolvedValue(started);
     const viaApi = vi.fn().mockResolvedValue({ ok: true });
     expect(await resumeSession(true, "t1", size, viaApi, ask)).toEqual({ ok: true });
-    expect(ask).toHaveBeenLastCalledWith("elevated_resume", { tabId: "t1", ...size });
+    expect(ask).toHaveBeenLastCalledWith("elevated_resume", { tabId: "t1", ...flat });
     expect(await restartSession(true, "t1", "bypass", size, viaApi, ask)).toEqual({ ok: true });
     expect(ask).toHaveBeenLastCalledWith("elevated_restart", { tabId: "t1", req: { mode: "bypass", ...size } });
     expect(viaApi).not.toHaveBeenCalled();
@@ -104,7 +106,7 @@ describe("the window's trusted path", () => {
   it("sends what the Resume bar showed, untouched, with an administrator row's Resume", async () => {
     const ask = vi.fn().mockResolvedValue(started);
     await resumeSession(true, "t1", size, vi.fn(), ask, plan);
-    expect(ask).toHaveBeenLastCalledWith("elevated_resume", { tabId: "t1", ...size, shown: plan });
+    expect(ask).toHaveBeenLastCalledWith("elevated_resume", { tabId: "t1", ...flat, shown: plan });
   });
 
   it("checks an administrator tab again through the window, the fresh plan or the core's sentence coming back", async () => {
@@ -117,16 +119,16 @@ describe("the window's trusted path", () => {
   it("reopens through the API, and through the window when the API says the row runs as administrator", async () => {
     const ask = vi.fn().mockResolvedValue(started);
     const ok = vi.fn().mockResolvedValue(started);
-    await reopenSession("t1", ok, ask);
+    await reopenSession("t1", "#f6f5f3", ok, ask);
     expect(ok).toHaveBeenCalledTimes(1);
     expect(ask).not.toHaveBeenCalled();
     const refused = vi.fn().mockRejectedValue(new ApiError(409, "This session runs as administrator, so only Marshell's own window can start it."));
-    await reopenSession("t1", refused, ask);
-    expect(ask).toHaveBeenCalledWith("elevated_reopen", { tabId: "t1" });
-    await reopenSession(undefined, refused, ask);
-    expect(ask).toHaveBeenLastCalledWith("elevated_reopen", { tabId: null });
+    await reopenSession("t1", "#f6f5f3", refused, ask);
+    expect(ask).toHaveBeenCalledWith("elevated_reopen", { tabId: "t1", terminalBackground: "#f6f5f3" });
+    await reopenSession(undefined, "#f6f5f3", refused, ask);
+    expect(ask).toHaveBeenLastCalledWith("elevated_reopen", { tabId: null, terminalBackground: "#f6f5f3" });
     // Any other failure stays the API's.
     const gone = vi.fn().mockRejectedValue(new ApiError(404, "Nothing to reopen."));
-    await expect(reopenSession(undefined, gone, ask)).rejects.toThrow("Nothing to reopen.");
+    await expect(reopenSession(undefined, "#f6f5f3", gone, ask)).rejects.toThrow("Nothing to reopen.");
   });
 });

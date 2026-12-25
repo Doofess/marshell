@@ -30,6 +30,7 @@ fn spec(record: Option<PathBuf>) -> SpawnSpec {
         classify: None,
         initial_command: None,
         nonce: None,
+        wslenv: vec![],
     }
 }
 

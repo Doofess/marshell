@@ -5,6 +5,7 @@
 
 use super::AppState;
 use super::sessions::{Ask, NO_CONVERSATION, ResumeRequest, cannot_resume, resolve, start_session};
+use super::terminal_colours::Colours;
 use crate::history::cast::{self, FrameStart, FramesError};
 use crate::history::export::{AsciicastError, ExportFormat, export_text, to_asciicast};
 use crate::history::marks::normalize_name;
@@ -908,7 +909,7 @@ async fn open_in_new_tab(
         tab_name.clone(),
         Some(folder),
         (req.cols, req.rows),
-        None,
+        Colours::sent(req.terminal_background.as_deref(), None),
         None,
         preset,
         true,

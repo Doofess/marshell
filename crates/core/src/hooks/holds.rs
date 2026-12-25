@@ -225,8 +225,8 @@ impl Holds {
 
     /// Runs `write` only while no request of `tab` is pending, and None, with nothing run, while one is (#510). The check
     /// and `write` are one step, under the lock every request is opened and ended under, so no request can be held
-    /// between them: one opened meanwhile waits for the write, as ADR 0007's check and write are one step. `write` must
-    /// not touch the holds, and must do nothing slow: a typed write is a channel send (`Session::write_input`).
+    /// between them: one opened meanwhile waits for the write. `write` must not touch the holds, and must do nothing slow:
+    /// a typed write is a channel send (`Session::write_input`).
     pub fn unless_held<R>(&self, tab: &str, write: impl FnOnce() -> R) -> Option<R> {
         let map = lock(&self.map);
         if map.values().any(|e| e.info.tab.as_deref() == Some(tab)) {

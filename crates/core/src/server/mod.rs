@@ -42,6 +42,7 @@ mod sessions;
 mod settings;
 mod shell_panel;
 mod tasks;
+mod terminal_colours;
 mod tree;
 mod view;
 
@@ -1601,17 +1602,24 @@ impl Trusted {
 
     /// Resumes an ended administrator row, in Manual for an agent. `shown` is what its Resume bar showed: the click
     /// refuses when the plan changed since (the owner's ruling 17 on #410), and starts nothing without it (ruling 37).
+    /// `terminal_background` is `RestartRequest`'s.
     pub async fn resume(
         &self,
         tab: &str,
         cols: u16,
         rows: u16,
         shown: Option<marshell_protocol::api::ResumePlan>,
+        terminal_background: Option<String>,
     ) -> Result<marshell_protocol::api::CreateSessionResponse, String> {
         if shown.is_none() {
             return Err(sessions::NO_PLAN.to_string());
         }
-        let req = sessions::ResumeRequest { cols, rows, shown };
+        let req = sessions::ResumeRequest {
+            cols,
+            rows,
+            shown,
+            terminal_background,
+        };
         sessions::resume_as(&self.0, tab.to_string(), req, true)
             .await
             .map_err(sessions::Refusal::into_text)
@@ -1628,8 +1636,17 @@ impl Trusted {
     }
 
     /// Reopens a closed administrator session (the given one, else the most recently closed), in Manual for an agent.
-    pub async fn reopen(&self, tab: Option<String>) -> Result<marshell_protocol::api::CreateSessionResponse, String> {
-        sessions::reopen_as(&self.0, tab, true).await.map_err(|(_, text)| text)
+    /// `terminal_background` is `ReopenRequest`'s.
+    pub async fn reopen(
+        &self,
+        tab: Option<String>,
+        terminal_background: Option<String>,
+    ) -> Result<marshell_protocol::api::CreateSessionResponse, String> {
+        let req = marshell_protocol::api::ReopenRequest {
+            tab_id: tab,
+            terminal_background,
+        };
+        sessions::reopen_as(&self.0, req, true).await.map_err(|(_, text)| text)
     }
 
     /// Answers a held permission request of an administrator tab.
@@ -2372,6 +2389,7 @@ mod tests {
             preset: None,
             harness: None,
             named: None,
+            terminal_background: None,
         };
         let doc = marshell_protocol::api::LayoutDoc {
             tabs: vec![tab],

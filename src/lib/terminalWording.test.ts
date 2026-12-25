@@ -83,7 +83,7 @@ const history = (liveTab: string | null) =>
 const missingTerminal = await (async () => {
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(null, { status: 204 })));
   try {
-    const resumed = await historyApi.resume({ port: 9, token: "t", platform: "windows" }, "claude", "s", { cols: 80, rows: 24 });
+    const resumed = await historyApi.resume({ port: 9, token: "t", platform: "windows" }, "claude", "s", { cols: 80, rows: 24, terminal_background: undefined });
     return resumed.ok ? "" : resumed.reason;
   } finally {
     vi.unstubAllGlobals();

@@ -12,6 +12,8 @@ type AppearanceContext = {
   appearance: Appearance;
   /** Whether High contrast is on now: by the setting, or by the system asking for more contrast while the setting follows it. */
   highContrast: boolean;
+  /** True once the first read of the settings has answered or failed, and the root shows what it said. */
+  ready: boolean;
   /** Applies at once; rolls back and sets `error` if the core refuses or can't be reached. */
   save(next: Appearance): Promise<void>;
   error: string | null;
@@ -21,7 +23,7 @@ type AppearanceContext = {
   sync: SettingsSync | null;
 };
 
-const Ctx = createContext<AppearanceContext>({ appearance: DEFAULT_APPEARANCE, highContrast: false, save: async () => {}, error: null, wtFiles: null, sync: null });
+const Ctx = createContext<AppearanceContext>({ appearance: DEFAULT_APPEARANCE, highContrast: false, ready: true, save: async () => {}, error: null, wtFiles: null, sync: null });
 
 export function useAppearance(): AppearanceContext {
   return useContext(Ctx);
@@ -35,6 +37,8 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
   const [error, setError] = useState<string | null>(null);
   const [wtFiles, setWtFiles] = useState<FoundFile[] | null>(null);
   const [contrastMore, setContrastMore] = useState(() => matchMedia(CONTRAST_QUERY).matches);
+  const [read, setRead] = useState(false);
+  const [ready, setReady] = useState(false);
   // The last settings the core accepted, to roll back to.
   const saved = useRef(DEFAULT_APPEARANCE);
   const sync = useMemo(() => new SettingsSync(settingsApi, getEndpoint), []);
@@ -44,11 +48,17 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
     // If the settings can't be read the defaults stay: the app never waits on them. A later save reads again before it writes. The
     // start-up read is tried again a few times with a growing wait, because a failed read keeps the Browser pages private; once a
     // read works the Browser pages follow the saved cookie rule.
-    loadWithRetry(() => sync.load(), () => live)
+    const load = () =>
+      sync.load().catch((e: unknown) => {
+        if (live) setRead(true);
+        throw e;
+      });
+    loadWithRetry(load, () => live)
       .then((loaded) => {
         if (!live) return;
         saved.current = loaded;
         setAppearance(loaded);
+        setRead(true);
       })
       .catch(() => {});
     // Read once, only to show the font and schemes found there; nothing is ever written back.
@@ -72,6 +82,11 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
     applyRootState(document.documentElement, rootState(appearance, { prefersContrastMore: contrastMore }));
   }, [appearance, contrastMore]);
 
+  // Declared after the effect above, so whoever waits for `ready` reads a root that shows the settings.
+  useEffect(() => {
+    if (read) setReady(true);
+  }, [read]);
+
   // The native window's background follows the theme too. Declared after the effect above, so the first read sees the root's state.
   useEffect(() => watchWindowBackground(), []);
   // And so does the window's own theme, which WebView2 draws its right-click menu in.
@@ -92,6 +107,6 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
   }, [sync]);
 
   const highContrast = contrastMoreOf(appearance.contrast, contrastMore);
-  const value = useMemo(() => ({ appearance, highContrast, save, error, wtFiles, sync }), [appearance, highContrast, save, error, wtFiles, sync]);
+  const value = useMemo(() => ({ appearance, highContrast, ready, save, error, wtFiles, sync }), [appearance, highContrast, ready, save, error, wtFiles, sync]);
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

@@ -44,27 +44,29 @@ describe("history", () => {
     expect(call(f)).toMatchObject({ url: "http://127.0.0.1:9/v1/history/claude/a%2Fb", method: "GET" });
   });
 
+  const drawn = { cols: 80, rows: 24, terminal_background: "#242424" };
+
   it("resumes with the size, returns the reason on a 409 and rejects on other errors", async () => {
     const ok = respond({ tab_id: "t1" });
     vi.stubGlobal("fetch", ok);
-    await expect(history.resume(endpoint, "claude", "s 1", { cols: 80, rows: 24 })).resolves.toEqual({ ok: true, tabId: "t1" });
+    await expect(history.resume(endpoint, "claude", "s 1", drawn)).resolves.toEqual({ ok: true, tabId: "t1" });
     expect(call(ok)).toMatchObject({
       url: "http://127.0.0.1:9/v1/history/claude/s%201/resume",
       method: "POST",
-      body: { cols: 80, rows: 24 },
+      body: drawn,
     });
     vi.stubGlobal("fetch", respond({ reason: "Its folder is gone." }, 409));
-    await expect(history.resume(endpoint, "claude", "s", { cols: 80, rows: 24 })).resolves.toEqual({
+    await expect(history.resume(endpoint, "claude", "s", drawn)).resolves.toEqual({
       ok: false,
       reason: "Its folder is gone.",
     });
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("No such conversation.", { status: 404 })));
-    await expect(history.resume(endpoint, "claude", "s", { cols: 80, rows: 24 })).rejects.toBeInstanceOf(ApiError);
+    await expect(history.resume(endpoint, "claude", "s", drawn)).rejects.toBeInstanceOf(ApiError);
   });
 
   it("says which terminal is missing when the core starts one but names none", async () => {
     vi.stubGlobal("fetch", respond(null, 204));
-    await expect(history.resume(endpoint, "claude", "s", { cols: 80, rows: 24 })).resolves.toEqual({
+    await expect(history.resume(endpoint, "claude", "s", drawn)).resolves.toEqual({
       ok: false,
       reason: "The core did not say which terminal it started.",
     });
@@ -158,16 +160,16 @@ describe("history", () => {
   it("forks with the size", async () => {
     const f = respond({ tab_id: "t2" });
     vi.stubGlobal("fetch", f);
-    await expect(history.fork(endpoint, "claude", "s", { cols: 80, rows: 24 })).resolves.toEqual({ ok: true, tabId: "t2" });
-    expect(call(f)).toMatchObject({ url: "http://127.0.0.1:9/v1/history/claude/s/fork", method: "POST", body: { cols: 80, rows: 24 } });
+    await expect(history.fork(endpoint, "claude", "s", drawn)).resolves.toEqual({ ok: true, tabId: "t2" });
+    expect(call(f)).toMatchObject({ url: "http://127.0.0.1:9/v1/history/claude/s/fork", method: "POST", body: drawn });
   });
 
   it("keeps the core's note when Resume or Fork starts the harness in place of an own agent that no longer exists", async () => {
     const note = "My Claude no longer exists, so Resume opens this conversation in Claude Code.";
     vi.stubGlobal("fetch", respond({ tab_id: "t1", note }));
-    await expect(history.resume(endpoint, "claude", "s", { cols: 80, rows: 24 })).resolves.toEqual({ ok: true, tabId: "t1", note });
+    await expect(history.resume(endpoint, "claude", "s", drawn)).resolves.toEqual({ ok: true, tabId: "t1", note });
     vi.stubGlobal("fetch", respond({ tab_id: "t2", note }));
-    await expect(history.fork(endpoint, "claude", "s", { cols: 80, rows: 24 })).resolves.toEqual({ ok: true, tabId: "t2", note });
+    await expect(history.fork(endpoint, "claude", "s", drawn)).resolves.toEqual({ ok: true, tabId: "t2", note });
   });
 
   it("exports as text with the format and redact in the query string", async () => {

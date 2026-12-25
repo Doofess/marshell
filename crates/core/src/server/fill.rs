@@ -361,6 +361,7 @@ pub(super) fn idle_session(tab: &str, test: &str, cwd: &std::path::Path) -> std:
         classify: None,
         initial_command: None,
         nonce: None,
+        wslenv: vec![],
     };
     crate::pty::Session::spawn(tab.into(), spec).unwrap()
 }

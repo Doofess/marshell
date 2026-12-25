@@ -98,8 +98,10 @@ async fn elevated_resume(
     // What the Resume bar showed; the click refuses when the plan changed since (#410's ruling 17), and without it
     // (ruling 37). An `Option`, so that a call without it gets the core's sentence, not Tauri's missing-argument error.
     shown: Option<marshell_protocol::api::ResumePlan>,
+    // The background the terminal draws now, as `RestartRequest` has it. Without one the core uses the tab's last.
+    terminal_background: Option<String>,
 ) -> Result<marshell_protocol::api::CreateSessionResponse, String> {
-    elevated_resume_with(&core.0, &tab_id, cols, rows, shown).await
+    elevated_resume_with(&core.0, &tab_id, cols, rows, shown, terminal_background).await
 }
 
 async fn elevated_resume_with(
@@ -108,10 +110,11 @@ async fn elevated_resume_with(
     cols: u16,
     rows: u16,
     shown: Option<marshell_protocol::api::ResumePlan>,
+    terminal_background: Option<String>,
 ) -> Result<marshell_protocol::api::CreateSessionResponse, String> {
     core.trusted()
         .ok_or_else(|| CORE_DOWN.to_string())?
-        .resume(tab_id, cols, rows, shown)
+        .resume(tab_id, cols, rows, shown, terminal_background)
         .await
 }
 
@@ -136,11 +139,13 @@ async fn recheck_with(core: &Supervisor, tab_id: &str) -> Result<marshell_protoc
 async fn elevated_reopen(
     core: tauri::State<'_, CoreHandle>,
     tab_id: Option<String>,
+    // The background the terminal draws now, as `ReopenRequest` has it. Without one the core uses the tab's last.
+    terminal_background: Option<String>,
 ) -> Result<marshell_protocol::api::CreateSessionResponse, String> {
     core.0
         .trusted()
         .ok_or_else(|| CORE_DOWN.to_string())?
-        .reopen(tab_id)
+        .reopen(tab_id, terminal_background)
         .await
 }
 
@@ -790,8 +795,9 @@ mod tests {
     #[test]
     fn the_resume_command_refuses_a_click_without_the_plan_its_bar_showed() {
         let (home, core) = scratch_core("resume-door");
-        let resume =
-            |shown| tauri::async_runtime::block_on(super::elevated_resume_with(&core, "t1", 80, 24, shown)).map(|_| ());
+        let resume = |shown| {
+            tauri::async_runtime::block_on(super::elevated_resume_with(&core, "t1", 80, 24, shown, None)).map(|_| ())
+        };
         assert_eq!(resume(None), Err(NO_PLAN.to_string()));
         assert_eq!(resume(Some(harness_plan())), Err("No such terminal.".to_string()));
         core.shutdown();
