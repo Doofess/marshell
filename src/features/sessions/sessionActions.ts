@@ -699,8 +699,8 @@ export class SessionActions {
    * does where the bar has no plan, so it takes no toast: its reason is said as it lands, though a retry follows.
    */
   private answerPress(tabId: string, bar: Bar, answer: ResumePlanAnswer): void {
-    // Only for a bar still in sight, whose Resume doesn't wait for the administrator checkbox.
-    const toast = answer.ok && this.onScreen(tabId) && !this.resumeNeedsAck(tabId);
+    // Only while its tab is still the selected one, and where Resume doesn't wait for the administrator checkbox.
+    const toast = answer.ok && this.deps.context().selectedId === tabId && !this.resumeNeedsAck(tabId);
     if (toast) {
       // The toast's words are all a refusal that has gone would be given (#568).
       bar.clearingOwed = false;
@@ -917,9 +917,9 @@ export class SessionActions {
     bar.numbered ||= command.kind === "prompt" && command.number !== undefined;
     // Only what the bar was given: its effect runs when that changes, so nothing stored here can be left behind.
     bar.onScreen = onScreen;
-    // Guard: a press is told of nothing once its tab has left the screen (#559): a later look is no answer to it. The
-    // note stays unheard.
-    if (!onScreen && !wasOff && this.shownByPress.delete(tabId)) bar.told ??= NOTHING_TOLD;
+    // Guard: a press is told of nothing once another tab is selected (#559): a later look is no answer to it. A cover
+    // over its own tab isn't leaving. The note stays unheard.
+    if (!onScreen && this.deps.context().selectedId !== tabId && this.shownByPress.delete(tabId)) bar.told ??= NOTHING_TOLD;
     // Where the window gives a bar with no terminal the keys, Resume is read with its plan's note: that is hearing it, so
     // it isn't said beside it. The bar's own effects have run by now, so this asks where the keys are: an overlay that
     // goes may leave them elsewhere (#555, #556).
@@ -1093,9 +1093,9 @@ export class SessionActions {
       // Held meanwhile, so a second press waits and the window's hold on the row ends with it.
       this.set({ resuming: [...this.state.resuming, tabId] });
       const note = await this.recheck(tabId, false);
-      // Guard: that toast says to press Resume, so only to a tab still in sight, and not while the administrator checkbox
-      // holds it (#559). By the window's count: the answer can land before the bar says it has been drawn again.
-      const toast = this.state.resumePlans[tabId]?.ok && this.inFront(tabId) && !this.resumeNeedsAck(tabId);
+      // Guard: that toast says to press Resume, so not once another tab is selected, and not while the administrator checkbox
+      // holds it (#559). Read anew, not by what is on screen: the press may still be uncovering its own tab.
+      const toast = this.state.resumePlans[tabId]?.ok && this.deps.context().selectedId === tabId && !this.resumeNeedsAck(tabId);
       this.endResume(tabId, toast ? { toast: PRESS_RESUME } : {});
       const bar = this.bars.get(tabId);
       // The toast's words are all a refusal that has gone would be given (#568), though a load that overtook this check's
@@ -1285,15 +1285,6 @@ export class SessionActions {
     this.set({ restarting: null, focusToken: this.refocus() });
     if (!endpoint) return;
     await this.sendRestart(endpoint, ask.id, ask.mode, infos.find((i) => i.tab_id === ask.id)?.elevated === true, true);
-  }
-
-  /**
-   * Restarts a session in `mode` at once, by the call the restart bar's Restart makes, with no bar and no focus change. The Doctor's
-   * "Restart them" uses it, after deciding itself which sessions are safe to restart. True when the core restarted it.
-   */
-  restartNow(id: string, mode: Mode, elevated: boolean): Promise<boolean> {
-    const { endpoint } = this.deps.context();
-    return endpoint ? this.sendRestart(endpoint, id, mode, elevated, false) : Promise.resolve(false);
   }
 
   private async sendRestart(endpoint: Endpoint, id: string, mode: Mode, elevated: boolean, refocus: boolean): Promise<boolean> {

@@ -22,7 +22,7 @@ describe("the 5-agent scenario (docs/PLAN.md deliverable 5)", () => {
     expect(orderLane(SCENARIO_REQUESTS)[0]!.detail.kind).toBe("question");
   });
   it("has a footer and ports to show", () => {
-    expect(SCENARIO_FOOTER.doctorIssues).toBeGreaterThan(0);
+    expect(SCENARIO_FOOTER).toEqual({ planPct: 38, fiveHourPct: 38 });
     expect(SCENARIO_PORTS.length).toBeGreaterThan(0);
   });
 });

@@ -3799,8 +3799,8 @@ describe("a Resume bar asks for its plan again (#548)", () => {
       expect(log).toEqual(heard);
     });
 
-    // Only leaving ends it: a bar still behind when its shell says something has not been left.
-    it("keeps a press whose bar reports from behind before the window draws it", async () => {
+    // Another tab selected is the one way of leaving, and it ends the press with no toast. The note stays unheard.
+    it("ends a press whose bar reports while another tab is still selected", async () => {
       const s = barSetup([plan(restarts)]);
       const log = said(s.actions);
       await s.up();
@@ -3811,7 +3811,7 @@ describe("a Resume bar asks for its plan again (#548)", () => {
       s.context.selectedId = "a";
       await s.see(at(1));
       await vi.advanceTimersByTimeAsync(1);
-      expect(log).toEqual([pressAgain, note]);
+      expect(log).toEqual([note]);
     });
 
     it("gives no toast where the plan lands while the tab is still behind, and says the note on return", async () => {
@@ -3849,6 +3849,100 @@ describe("a Resume bar asks for its plan again (#548)", () => {
       s.context.selectedId = "a";
       await s.see(unknown);
       expect(log).toEqual([note]);
+    });
+
+    // The window can draw the pressed tab under a covering pane first, or cover it for a draw: its bar then reports from
+    // off screen, though nobody has left the tab.
+    describe("a tab the press is still uncovering has not been left", () => {
+      const lag = 25;
+      /** The core takes `lag` to answer, so the bar reports before there is an answer. */
+      const slowly = (s: Setup, answer: ResumePlanAnswer) =>
+        s.resumePlan.mockImplementation(() => new Promise<ResumePlanAnswer>((done) => setTimeout(() => done(answer), lag)));
+
+      it.each([
+        ["off, then on, with a note", [false, true], restarts, [pressAgain, note]],
+        ["off, then on, with none", [false, true], types, [pressAgain]],
+        ["on, off, on, with a note", [true, false, true], restarts, [pressAgain, note]],
+        ["on, off, on, with none", [true, false, true], types, [pressAgain]],
+      ])("gives the toast, then any note, where the bar reports %s", async (_name, reports, loaded, heard) => {
+        const s = barSetup([plan(loaded)]);
+        const log = said(s.actions);
+        slowly(s, plan(loaded));
+        await press(s);
+        void s.actions.loadResumePlan("a");
+        for (const drawn of reports) await s.see(unknown, drawn);
+        await vi.advanceTimersByTimeAsync(lag + 1);
+        expect(log).toEqual(heard);
+        startsNothing(s);
+      });
+
+      /** The press, and its bar's first answer while the tab is still covered. */
+      const answeredCovered = async (s: Setup) => {
+        await press(s);
+        void s.actions.loadResumePlan("a");
+        await s.see(unknown, false);
+        await vi.advanceTimersByTimeAsync(1);
+      };
+
+      it("toasts an answer that lands before the uncover, and says the note once the bar is on screen", async () => {
+        const s = barSetup([plan(restarts)]);
+        const log = said(s.actions);
+        await answeredCovered(s);
+        expect(log).toEqual([pressAgain]);
+        await s.see(unknown);
+        expect(log).toEqual([pressAgain, note]);
+      });
+
+      it("says that note at a press made before the uncover, which runs nothing", async () => {
+        const s = barSetup([plan(restarts)]);
+        const log = said(s.actions);
+        await answeredCovered(s);
+        await s.actions.resume("a", false, true);
+        expect(log).toEqual([pressAgain, `at once: ${note}`]);
+        startsNothing(s);
+      });
+
+      it("toasts a recheck answered before the uncover, and says the note once the bar is on screen", async () => {
+        const s = barSetup([refused(notReady)]);
+        const log = said(s.actions);
+        await s.up();
+        log.length = 0;
+        let answer!: (answer: ResumePlanAnswer) => void;
+        s.recheckPlan.mockReturnValueOnce(new Promise<ResumePlanAnswer>((done) => (answer = done)));
+        // The core has the plan from here on.
+        s.resumePlan.mockResolvedValue(plan(restarts));
+        s.context.selectedId = "b";
+        await s.see(unknown, false);
+        const pressed = s.actions.resume("a");
+        s.context.selectedId = "a";
+        s.context.terminalsHidden = true;
+        await s.see(unknown, false);
+        answer(plan(restarts));
+        await pressed;
+        await vi.advanceTimersByTimeAsync(1);
+        expect(log).toEqual([pressAgain]);
+        s.context.terminalsHidden = false;
+        await s.see(unknown);
+        expect(log).toEqual([pressAgain, note]);
+      });
+
+      // The bar was off before the press and stays off: what it reports next is the first word of the other tab.
+      it("gives no toast where another tab is selected from the cover, and says the note on return", async () => {
+        const s = barSetup([plan(restarts)]);
+        const log = said(s.actions);
+        await s.up();
+        s.context.selectedId = "b";
+        await s.see(unknown, false);
+        await s.actions.resume("a");
+        s.context.selectedId = "a";
+        await s.see(at(1), false);
+        s.context.selectedId = "b";
+        await s.see(at(2), false);
+        s.context.selectedId = "a";
+        await s.see(at(2));
+        await vi.advanceTimersByTimeAsync(1);
+        expect(log).toEqual([note]);
+      });
     });
 
     // A request that failed is no refusal, but a bar with no plan has nothing else to show.

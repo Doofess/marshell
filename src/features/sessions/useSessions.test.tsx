@@ -29,7 +29,7 @@ vi.mock("../../lib/api/profiles", () => ({
 vi.mock("../../lib/api/events", () => ({
   EventSocket: class {
     close = vi.fn();
-    constructor(endpoint: Endpoint, onSnapshot: (s: SessionsSnapshot) => void, _onPermissions: unknown, _onDoctor: unknown, _onOpens: unknown, onTyped: (n: TypedNotice) => void) {
+    constructor(endpoint: Endpoint, onSnapshot: (s: SessionsSnapshot) => void, _onPermissions: unknown, _onOpens: unknown, onTyped: (n: TypedNotice) => void) {
       sockets.push({ endpoint, onSnapshot, onTyped, close: this.close });
     }
   },
