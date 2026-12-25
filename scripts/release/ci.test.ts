@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { runAll } from "./core-tests.mjs";
 
 // What ci.yml's split into jobs promises (#590). The file is read as text: a job runs from its "  <name>:" line to the
 // next one. That its commands are marshell-ship's list, and that every core test file is in one share, is checked in
@@ -24,6 +25,22 @@ function runsAt(name: string, text: string): number {
   expect(at, `${name}: ${text}`).toBeGreaterThan(-1);
   return at;
 }
+
+describe("a part of the core's tests", () => {
+  it.each([
+    ["the first fails", [101, 0], 101],
+    ["the second fails", [0, 101], 101],
+    // A command ended by a signal has no exit code.
+    ["the first is killed", [null, 0], 1],
+    ["both pass", [0, 0], 0],
+  ])("runs every command and exits with the failure: %s", (_, codes, exit) => {
+    const ran: string[][] = [];
+    const commands = [["--lib"], ["--doc"]];
+    const code = runAll(commands, (args: string[]) => codes[ran.push(args) - 1]);
+    expect(ran).toEqual(commands);
+    expect(code).toBe(exit);
+  });
+});
 
 describe("the CI workflow's jobs", () => {
   it("the last job is the required check, and passes only when every other job succeeded", () => {

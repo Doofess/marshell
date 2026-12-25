@@ -1090,7 +1090,7 @@ function ciJobs() {
 }
 
 // The two commands that make up `cargo test --workspace` in ci.yml (#590).
-const CI_OTHER_CRATES = 'cargo test --workspace --exclude marshell-core';
+const CI_OTHER_CRATES = 'cargo test --workspace --exclude marshell-core --no-fail-fast';
 const CI_CORE_PART = 'node scripts/release/core-tests.mjs ${{ matrix.part }}';
 
 describe('the instruction files agree with each other and with what the setup does (#273)', () => {
@@ -1244,8 +1244,9 @@ describe('the instruction files agree with each other and with what the setup do
     const parts = job?.lines.map((line) => line.match(/^ {8}part: \[(.+)\]$/)).find(Boolean)?.[1].split(', ');
     assert.ok(parts, "ci.yml's matrix lists the parts");
     const commands = parts.flatMap((part) => cargoArgs(part));
-    for (const args of commands) assert.deepEqual(args.slice(0, 3), ['test', '-p', 'marshell-core']);
-    const targets = commands.flatMap((args) => args.slice(3).join(' ').split(/ (?=--)/));
+    // --no-fail-fast, so one failure doesn't keep the binaries after it from running.
+    for (const args of commands) assert.deepEqual(args.slice(0, 4), ['test', '-p', 'marshell-core', '--no-fail-fast']);
+    const targets = commands.flatMap((args) => args.slice(4).join(' ').split(/ (?=--)/));
     // Cargo's own rule for a tests folder: a test is a .rs file, or a folder with a main.rs.
     const core = path.join(ROOT, 'crates', 'core');
     const files = readdirSync(path.join(core, 'tests'))

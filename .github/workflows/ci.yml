@@ -29,9 +29,9 @@ jobs:
       - run: pnpm fetch:conpty
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      # About 5 minutes with a warm cache, estimated from run 51769522547. A test that never returns (issue #137)
-      # otherwise holds the job until its own limit.
-      - run: cargo test --workspace --exclude marshell-core
+      # About 4 minutes with a cold cache (run 51775967306). A test that never returns (issue #137) otherwise holds the
+      # job until its own limit. --no-fail-fast here and in core-tests.mjs: one failure doesn't hide the others.
+      - run: cargo test --workspace --exclude marshell-core --no-fail-fast
         timeout-minutes: 30
       # After the tests above, in this job: marshell-protocol's write src/generated, and this only looks for a change.
       - run: pnpm check:generated
@@ -54,7 +54,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm fetch:conpty
-      # 9 to 10 minutes with a warm cache, the build included, estimated from the same run.
+      # 7 to 10 minutes with a cold cache, the build included (run 51775967306).
       - run: node scripts/release/core-tests.mjs ${{ matrix.part }}
         timeout-minutes: 30
 
