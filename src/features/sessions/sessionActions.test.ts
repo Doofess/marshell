@@ -6,7 +6,8 @@ import type { SessionInfo } from "../../generated/SessionInfo";
 import { ApiError } from "../../lib/api/client";
 import type { ResumePlanAnswer } from "../../lib/api/sessions";
 import { fetchSessionCommand } from "./resumeCommand";
-import { resumeTakesKeyboard } from "./ResumeBar";
+import { dispatchPage } from "../browser/pageStore";
+import { barButtonHasKeys, resumeTakesKeyboard } from "./ResumeBar";
 import { resumeBarOnScreen } from "./resumeState";
 import { BYPASS_ACK_TEXT, PAUSE_UNAVAILABLE, RESUME_HOLD_MS, RESUME_KEYS_STAY_MS, RESUME_RETRY_MS,SessionActions, TOAST_MS, closeBarText, needsBypassAck, closeBarStale, needsCloseConfirm, pauseBarStale, pauseBarText, reopenBarText, restartBarStale, restartBarText } from "./sessionActions";
 
@@ -995,7 +996,7 @@ describe("a Resume bar asks for its plan again (#548)", () => {
      * Whether the keyboard is on the bar's "Check again", which is there only while the bar shows a refusal, and whether it
      * is on its Resume. `elsewhere`: something else has the keys, so the window gives Resume none as it might.
      */
-    const keys = { onCheckAgain: false, onResume: false, elsewhere: false };
+    const keys = { onCheckAgain: false, onResume: false, elsewhere: false, real: false };
     /** Whether a popup (the palette, a menu, a dialog, a sheet) holds the keys. */
     const popup = { open: false };
     /** Whether the window keeps the keys from the bar: the launcher, the Reopen bar, a full-window sheet or Review. */
@@ -1017,9 +1018,10 @@ describe("a Resume bar asks for its plan again (#548)", () => {
       select,
       settings: { pauseWarned: true, markPauseWarned: vi.fn(), allowInput },
       ask,
-      checkAgainHasKeys: (tabId) => keys.onCheckAgain && actions.getState().resumePlans[tabId]?.ok === false,
+      // `real`: both are asked of the page, as LiveApp asks them.
+      checkAgainHasKeys: (tabId) => (keys.real ? barButtonHasKeys("data-check-again", tabId) : keys.onCheckAgain && actions.getState().resumePlans[tabId]?.ok === false),
       popupHoldsKeys: () => popup.open,
-      resumeHasKeys: () => keys.onResume,
+      resumeHasKeys: (tabId) => (keys.real ? barButtonHasKeys("data-resume", tabId) : keys.onResume),
     });
     const flush = () => vi.advanceTimersByTimeAsync(0);
     /** What LiveApp gives the bar, `drawn` being MainWindow's word on its terminal. */
@@ -2236,6 +2238,49 @@ describe("a Resume bar asks for its plan again (#548)", () => {
       s.actions.dispose();
       await vi.advanceTimersByTimeAsync(RESUME_KEYS_STAY_MS);
       expect(s.aloud).toEqual([]);
+    });
+  });
+
+  // A browser page is a webview of its own: `document.activeElement` goes on naming the bar's button while a page has the
+  // keys, and nothing reads it there (#556).
+  describe("a browser page and the bar's buttons", () => {
+    /** The button of tab a's bar that `document.activeElement` names. */
+    let named: "data-resume" | "data-check-again" | undefined;
+    const clickIntoPage = () => dispatchPage({ type: "focus", key: "b/p", focused: true });
+    beforeEach(() => {
+      named = undefined;
+      vi.stubGlobal("document", { get activeElement() { return { getAttribute: (name: string) => (name === named ? "a" : null) }; } });
+      dispatchPage({ type: "opening", key: "b/p" });
+    });
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      dispatchPage({ type: "gone" });
+    });
+    const onPage = async () => {
+      const s = await onRefusal();
+      s.keys.real = true;
+      return s;
+    };
+
+    it.each([
+      ["a page has them at the quarter second", true, [note]],
+      ["no page has them", false, []],
+    ])("says a rechecked note only where Resume was not read with it: %s", async (_name, clicked, heard) => {
+      const s = await onPage();
+      await s.actions.recheckResumePlan("a", true);
+      named = "data-resume";
+      if (clicked) clickIntoPage();
+      await vi.advanceTimersByTimeAsync(RESUME_KEYS_STAY_MS);
+      expect(s.aloud).toEqual(heard);
+    });
+
+    // The keys aren't on "Check again" to move to Resume with it.
+    it("says a note at once where a page has the keys as a prompt's answer lands, Check again still named", async () => {
+      const s = await onPage();
+      named = "data-check-again";
+      clickIntoPage();
+      await s.see(atPrompt);
+      expect(s.aloud).toEqual([note]);
     });
   });
 

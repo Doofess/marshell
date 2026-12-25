@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { focusOnChange, focusOnUnblock } from "../terminal/terminalFocus";
+import { focusedPage } from "../browser/pageStore";
 import { BYPASS_ACK_TEXT } from "../../lib/adminCopy";
 import type { ResumeStart } from "../../generated/ResumeStart";
 import type { ResumePlanAnswer } from "../../lib/api/sessions";
@@ -21,6 +22,14 @@ export type ResumeKeyboard = { selected: boolean; blocked: boolean; visible: boo
 /** The bar's button takes the keyboard under the terminal's own conditions, and only when the window is drawn. */
 export function resumeTakesKeyboard(k: { selected: boolean; blocked: boolean; visible: boolean } | undefined): boolean {
   return k !== undefined && k.visible && focusOnChange({ selected: k.selected, blocked: k.blocked });
+}
+
+/**
+ * Whether the keyboard is on this button of the tab's bar. A browser page that has the keys is a webview of its own:
+ * `document.activeElement` goes on naming the button (S12 finding 8), and nothing reads it there (#556).
+ */
+export function barButtonHasKeys(button: "data-resume" | "data-check-again", tabId: string): boolean {
+  return focusedPage() === null && document.activeElement?.getAttribute(button) === tabId;
 }
 
 /** What Resume will do, as the core's plan says it. */
