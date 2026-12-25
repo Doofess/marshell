@@ -25,8 +25,10 @@ pub struct DraftQuery {
 }
 
 /// What is wrong with the draft, as an answer. None when it may be kept.
-fn invalid(draft: &Draft) -> Option<Response> {
-    if files::refused(&draft.path) || !Path::new(&draft.path).is_absolute() {
+/// `admitted` is whether the side pane may name the draft's path (`files::admitted`: a file in an installed WSL
+/// distro's share counts).
+fn invalid(draft: &Draft, admitted: bool) -> Option<Response> {
+    if !admitted || !Path::new(&draft.path).is_absolute() {
         return Some((StatusCode::BAD_REQUEST, BAD_PATH).into_response());
     }
     if !["utf-8", "utf-8-bom", "utf-16le", "utf-16be"].contains(&draft.encoding.as_str()) {
@@ -63,7 +65,7 @@ pub async fn get(State(st): State<AppState>, Query(q): Query<DraftQuery>) -> Res
 
 /// PUT /v1/drafts/one: keeps the draft, replacing the file's earlier one.
 pub async fn put(State(st): State<AppState>, Json(draft): Json<Draft>) -> Response {
-    if let Some(no) = invalid(&draft) {
+    if let Some(no) = invalid(&draft, files::admitted(&draft.path).await) {
         return no;
     }
     let home = st.home().to_path_buf();
@@ -117,7 +119,7 @@ pub async fn get_pdf(State(st): State<AppState>, Query(q): Query<DraftQuery>) ->
 /// PUT /v1/drafts/pdf?path=&base=<64 hex|none>&edited=<ms>, the body the PDF with its notes.
 pub async fn put_pdf(State(st): State<AppState>, Query(q): Query<PdfPut>, body: Bytes) -> Response {
     let hex = q.base.len() == 64 && q.base.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
-    if files::refused(&q.path) || !Path::new(&q.path).is_absolute() || !files::is_pdf(&q.path) {
+    if !files::admitted(&q.path).await || !Path::new(&q.path).is_absolute() || !files::is_pdf(&q.path) {
         return (StatusCode::BAD_REQUEST, BAD_PATH).into_response();
     }
     if !hex && q.base != "none" {

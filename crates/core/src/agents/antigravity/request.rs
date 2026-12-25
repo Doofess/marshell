@@ -62,8 +62,9 @@ fn known_detail(tool: &str, args: &Value, request: &Value) -> Option<PermissionD
             PermissionDetail::Write {
                 path: path.into(),
                 preview: content.lines().take(4).collect::<Vec<_>>().join("\n"),
-                // Never stat a remote path: that connects to a host the repository may have chosen.
-                is_new: !risk::is_remote_path(path) && !risk::resolve_path(Path::new(path), cwd).exists(),
+                // Never stat a remote path, nor a path under a remote or relative `cwd`: that connects to a host the
+                // repository may have chosen.
+                is_new: risk::creates_file(path, cwd),
             }
         }
         _ => {
@@ -200,6 +201,27 @@ mod tests {
         assert!(path.ends_with("notes.txt"), "{path}");
         assert_eq!(preview, "one");
         assert!(is_new);
+    }
+
+    /// The `cwd` of the body is untrusted (ADR 0008): a relative `Path` under a network folder, a look-alike of a WSL
+    /// share or a relative folder is never looked up, and the card doesn't say the file is new. The relative case
+    /// comes first, so before the fix the test fails before any share is named to the disk.
+    #[test]
+    fn a_write_file_never_touches_a_network_or_relative_cwd() {
+        for cwd in [
+            "no-folder-431",
+            r"\\nohost.invalid\share",
+            "//nohost.invalid/share",
+            r"\\wsl.localhost.evil\Ubuntu\home",
+            r"\\?\UNC\nohost.invalid\share",
+        ] {
+            let request = json!({"cwd": cwd, "toolCall": {"name": "write_file",
+                "args": {"Path": "a.ts", "Content": "x"}}});
+            assert!(
+                matches!(detail(&request), PermissionDetail::Write { is_new: false, .. }),
+                "{cwd}"
+            );
+        }
     }
 
     #[test]

@@ -16,10 +16,11 @@ import { sessions } from "../../lib/api/sessions";
 import { allowScripts, getScripts, runScript } from "../../lib/api/scripts";
 import { readyPending, type PendingSetup } from "../scripts/afterSetup";
 import { runControl } from "../scripts/confirmScripts";
+import { heldFor, reread, type HeldScripts } from "../scripts/heldScripts";
 import { afterReread, askOnRunFailure } from "../scripts/runRetry";
 import { ScriptsTrustDialog } from "../scripts/ScriptsTrustDialog";
 import { decideAs, release } from "../../lib/api/permissions";
-import { createSession, typeText } from "../../lib/api/elevated";
+import { createSession } from "../../lib/api/elevated";
 import { peek as peekScreen } from "../../lib/api/peek";
 import { decisionFor, laneEntries } from "../approval/fromCore";
 import { LiveCard, useCards, type Answer } from "../approval/LiveCard";
@@ -31,11 +32,15 @@ import { copyRecordingPath } from "./recording";
 import { addFailure, clipboardText, deliveryFor, noticeFor, type Delivery } from "../regions/deliver";
 import { regionText } from "../regions/region";
 import { pasteAttachment, pastePaths, saveAttachment } from "../regions/regionsApi";
+import { pasteNotice } from "../regions/pasteNotice";
+import type { SkippedPath } from "../../generated/SkippedPath";
 import { toPng } from "../regions/imagePaste";
 import { CAPTURE_CANCELLED_NOTICE, CAPTURE_WAIT_NOTICE, cancelCapture, captureFailure, captureRefusal, captureScreenRegion, readClipboardImage, watchFocusCancel } from "../capture/capture";
 import { deliveryTo, type DropTarget } from "../drop/dropTarget";
 import { useFileDrop } from "../drop/useFileDrop";
 import { statFile } from "../preview/previewApi";
+import { forgetFileList } from "../preview/quickFiles";
+import { copiesOnlyOf, pickerStartOf, placeKeyOf, placeMoved, scriptsDirOf, startDirOf, typedAgentOf, type StartDir } from "../pane/place";
 import { inMenu } from "../../components/ContextMenu/menuKeys";
 import { canPeek, focusAfterMenu, menuFacts, modeOfItem, runResumeItem } from "./sessionMenuRun";
 import { ContextMenu } from "../../components/ContextMenu/ContextMenu";
@@ -43,14 +48,12 @@ import { opensApi } from "../../lib/api/opens";
 import { tasksApi } from "../../lib/api/tasks";
 import { findCommand } from "../../lib/bindings";
 import { cancelsCloseBar, commandShortcut, sessionShortcut, waitsForPalette, type SessionShortcut } from "../../lib/appShortcuts";
+import { popupHoldsKeys } from "../../lib/focusGuard";
 import { nextUnread, nextWaiting } from "../lane/laneLayout";
 import { focusPendingCard } from "../approval/focusPendingCard";
 import { commandById, MOVED_COMMANDS, osOfPlatform, shortcutLabel } from "../../lib/keymap";
 import { paletteSessions } from "../palette/sessions";
 import { LiveHistory } from "../history/LiveHistory";
-import { LiveDoctor } from "../doctor/LiveDoctor";
-import { shownIssues } from "../doctor/doctorUi";
-import { midTurn } from "../doctor/doctorRestart";
 import { LiveSettings } from "../settings/LiveSettings";
 import { closesSettings, isTextEntry, freshSettingsStart, paletteSection } from "../settings/settingsRouting";
 import { COMPANY_NAMES, type CompanyAgent, type SettingsSection } from "../settings/settingsSections";
@@ -79,6 +82,7 @@ import { reviewCommandOf } from "../changes/review";
 import { runReview, runSend, type SendResult } from "../changes/send";
 import { sendNotice } from "../changes/threadsPanel";
 import { EmptyFiles } from "../pane/EmptyFiles";
+import { useGoneFiles } from "../pane/goneFiles";
 import { PanelStack } from "../pane/PanelStack";
 import { KeptTabs } from "../pane/KeptTabs";
 import { useBrowserKeys } from "../browser/useBrowserKeys";
@@ -91,7 +95,7 @@ import { browserTabs } from "../browser/available";
 import { browserMenuChoice, browserMenuItems, menuTarget, toggledText } from "../browser/browserMenu";
 import { useBrowserSettings } from "../browser/browserSettings";
 import { viewportReturn } from "../browser/viewportFocus";
-import { autoOpenNote } from "../browser/autoOpen";
+import { autoOpenNoteOf } from "../browser/autoOpen";
 import { cookiesSaid, needsReload } from "../browser/cookies";
 import { saveShot, shotReason, type ShotTarget } from "../browser/screenshot";
 import { nextPaint } from "../browser/usePageSlot";
@@ -100,10 +104,10 @@ import { browser, pageKey } from "../browser/browserApi";
 import type { UrlBarHandle } from "../browser/UrlBar";
 import { useBrowserPages } from "../browser/useBrowserPages";
 import { askedFrom, focusPane, panelOfElement } from "../pane/focusPane";
-import { closeAsk as tabCloseAsk, tabLimitText, FOLDER_REFUSED, NO_SESSION_TO_OPEN, PANE_NOT_WITH_HISTORY, closeNothingText, noTabText, PAGE_REFUSED, paneToggleOutcome, closeTabOutcome, commandPanel, firstWith, hideFocus, landingPanel, panelButtonsFor, panelOrder, unseenPanels, panelHiddenText, panelToggleOutcome, shouldPin, closedText, coverText, movedText, openCheck, openedText, pageOpenCheck, pageOpenedText, leavePaneOutcome, besideAgainText, handsToSession, keyboardLost, releaseOutcome, receiptWithPaneHidden, paneHiddenText, paneTabFocus, paneTabOutcome, projectKeyOf } from "../pane/paneCommands";
+import { closeAsk as tabCloseAsk, tabLimitText, FOLDER_REFUSED, NO_SESSION_TO_OPEN, PANE_NOT_WITH_HISTORY, closeNothingText, noTabText, PAGE_REFUSED, paneToggleOutcome, closeTabOutcome, commandPanel, firstWith, hideFocus, landingPanel, panelButtonsFor, panelOrder, unseenPanels, panelHiddenText, panelToggleOutcome, shouldPin, closedText, coverText, movedText, openCheck, openedText, pageOpenCheck, pageOpenedText, leavePaneOutcome, besideAgainText, handsToSession, keyboardLost, releaseOutcome, receiptWithPaneHidden, paneHiddenText, paneTabFocus, paneTabOutcome, recentProjectOf } from "../pane/paneCommands";
 import { isPanelId, onScreen, PANEL_COMMAND, PANEL_LABEL, panelOf, panelOfPath, panelTabs, activeIn, stackOf, stackPanels, type PanelId } from "../pane/panels";
 import { viewportOf, viewportRows, viewportChoice, viewportSaid, type ViewportId } from "../browser/viewport";
-import { activeTab, currentEntry, isBrowserTab, paneReducer, previewTab, recentFor, tabTitles, tabsOf, type OpenTarget, type PaneAction } from "../pane/paneState";
+import { activeTab, currentEntry, isBrowserTab, paneReducer, previewTab, recentCandidates, recentFor, tabTitles, tabsOf, type OpenTarget, type PaneAction } from "../pane/paneState";
 import { dropPlan, limitNews, takeOpens } from "../pane/opens";
 import { newsReducer } from "../pane/paneNews";
 import { focusOwnerOf, ownerKeyOf, ownerPageKey, paneOwner, renamed, SHELL_DELIVERY, SHELL_OWNER, type OwnerPref } from "../pane/paneOwner";
@@ -134,21 +138,22 @@ import { QuitDialog, quitStopFailed } from "../window/QuitDialog";
 import { LiveDefaultFolderPrompt, type FolderPromptState } from "../settings/DefaultFolderPrompt";
 import { chooseClose as applyCloseChoice } from "../window/closeChoice";
 import type { PaneMode } from "../window/paneLayout";
-import { selectedOnScreen, type Layer, type OnScreenFacts } from "../notifications/onScreen";
+import { mainAreaHidden, selectedOnScreen, type Layer, type OnScreenFacts } from "../notifications/onScreen";
 import { useAtLastLine } from "../notifications/useAtLastLine";
 import { scrollToLastLine } from "../terminal/terminals";
 import { anyUnread, canMarkUnread, goToNextUnread, isUnread, runMark } from "./unread";
 import { useViewReport } from "../notifications/useViewReport";
 import { focusTarget, linkFocusSelector } from "../notifications/notificationLink";
-import { terminalThemeOf, wtFont } from "../appearance/terminalSettings";
+import { historyBackground, terminalColors, terminalThemeOf, withTerminalColors, wtFont } from "../appearance/terminalSettings";
 import { changesFor, keepsOwnKeys, keyBlocked, markTasks, missingTask, paletteHidden, resolveTarget, reviewAgentName, reviewKeyDown, reviewTarget, taskRefresher, type ReviewTarget } from "../tasks/reviewOpen";
 import { ReviewSheet } from "../tasks/ReviewSheet";
+import { askAgentText } from "../tasks/reviewAsk";
 import { reviewApi } from "../tasks/reviewRun";
 import { jumpWords } from "../terminal/promptMarks";
 import { terminalFocusProps } from "../terminal/terminalFocus";
 import { fontStack, resolveTerminalFont } from "../terminal/terminalFont";
 import { TerminalView, type TerminalThemeProp } from "../terminal/TerminalView";
-import { arrivalAnnouncement, type Notice } from "../window/announce";
+import { arrivalAnnouncement, type Notice, type SayInTurn } from "../window/announce";
 import { sidebarMode } from "../window/layout";
 import { MainWindow } from "../window/MainWindow";
 import { useViewState } from "../window/useViewState";
@@ -170,11 +175,10 @@ import { LivePalette } from "./LivePalette";
 import { recordsRecent, sessionRowTarget } from "../palette/paletteList";
 import { cannotRun } from "../palette/runnable";
 import { LiveShortcuts } from "./LiveShortcuts";
-import { ResumeBar } from "./ResumeBar";
+import { ResumeBar, barButtonHasKeys, resumeTakesKeyboard } from "./ResumeBar";
 import { recordSetupDetection, type SetupDetections } from "./setupDetections";
-import { fetchSessionCommand, sessionResumeCommand } from "./resumeCommand";
-import { holdsResume, offersModeChange, offersResume, resumeBlockedReason, resumeStateOf, sessionRunning } from "./resumeState";
-import { PAUSED_TYPING_TEXT, agentLabel, SessionActions, closeBarText, needsCloseConfirm, pauseBarStale, pauseBarText, reopenBarText, restartBarStale, restartBarText } from "./sessionActions";
+import { holdsResume, offersModeChange, resumeBarFor, resumeBarOnScreen, resumeBlockedReason, resumeStateOf, sessionRunning } from "./resumeState";
+import { PAUSED_TYPING_TEXT, agentLabel, SessionActions, closeBarStale, closeBarText, needsCloseConfirm, pauseBarStale, pauseBarText, reopenBarText, restartBarStale, restartBarText } from "./sessionActions";
 import { navNames, topAction, useNavigation } from "./useNavigation";
 import type { NavEffect } from "../../lib/navigation/types";
 import { installTabHold, sendHeldTab } from "../../lib/navigation/tabHold";
@@ -194,24 +198,26 @@ const DEFAULT_SIZE = { cols: 120, rows: 30 };
 /** What the announcer says when the sidebar is asked to open in a window under 960 px, where it cannot. */
 const SIDEBAR_NEEDS_WIDTH = "Widen the window to open the sidebar.";
 /** What the announcer says when the shell panel is asked for where it is not drawn: the rail, focus mode, or a window under 960 px. */
-const SHELL_PANEL_ELSEWHERE = "The shell panel is in the expanded sidebar.";
+const SHELL_PANEL_ELSEWHERE = "The Sidebar Shell is in the expanded sidebar.";
 // The footer's and the rail's Menu buttons: a press on one is the toggle's own, so it doesn't count as leaving the menu.
 // The menu key opens from the sidebar's or the rail's button, above it; the title bar's brand button opens the same menu under itself.
 const MENU_BUTTONS = ".sidebar__menu, .rail__menu";
 
-/** Wait for the core's command before opening the bar; a failed request still opens it with the local text. */
-function SessionResumeBar({ endpoint, info, profileName, ...props }: Omit<ComponentProps<typeof ResumeBar>, "command" | "folder"> & { endpoint: Endpoint | null; info: SessionInfo; profileName: string }) {
-  const [answer, setAnswer] = useState<{ endpoint: Endpoint | null; command?: string } | null>(null);
+/**
+ * A tab's Resume bar over the core's plan: asked for as the bar comes up and as the tab or the core changes, and forgotten
+ * when the bar goes. `held`: Resume is out, so what the bar shows stays. `onScreen`: `resumeBarOnScreen`. What a return to
+ * the screen means for the plan is the actions' (`seeResumeBar`).
+ */
+function SessionResumeBar({ actions, endpoint, info, held, onScreen, ...props }: Omit<ComponentProps<typeof ResumeBar>, "answer" | "refusal" | "needsAck" | "onCheckAgain"> & { actions: SessionActions; endpoint: Endpoint; info: SessionInfo; held: boolean; onScreen: boolean }) {
+  const { resumePlans, resumeRefusals } = useSyncExternalStore(actions.subscribe, actions.getState);
   useEffect(() => {
-    let gone = false;
-    // A shell tab has no agent command to ask for (the core answers 409): its bar uses the profile's own text.
-    const request = endpoint && info.agent !== null ? fetchSessionCommand(endpoint, info.tab_id, { for: "resume" }) : Promise.resolve(undefined);
-    void request.then((command) => {
-      if (!gone) setAnswer({ endpoint, command });
-    });
-    return () => { gone = true; };
-  }, [endpoint, info.tab_id, info.agent]);
-  return answer?.endpoint === endpoint && <ResumeBar {...props} command={sessionResumeCommand(info, profileName, answer.command)} folder={info.cwd} />;
+    if (!held) void actions.loadResumePlan(info.tab_id);
+  }, [endpoint, info.tab_id, info.state.kind, info.harness, held]);
+  useEffect(() => () => actions.forgetResumePlan(info.tab_id), [actions, info.tab_id]);
+  // `renderTerminal` gives the bar the keyboard only where it draws no terminal for the tab.
+  const takesKeys = props.keyboard && resumeTakesKeyboard(props.keyboard);
+  useEffect(() => actions.seeResumeBar(info.tab_id, onScreen, takesKeys), [actions, info.tab_id, onScreen, held, takesKeys]);
+  return <ResumeBar {...props} answer={resumePlans[info.tab_id]} refusal={resumeRefusals[info.tab_id]} needsAck={actions.resumeNeedsAck(info.tab_id)} onCheckAgain={() => void actions.recheckResumePlan(info.tab_id, true)} />;
 }
 
 /** What the announcer calls a pane tab: a browser tab's title, a file tab's name. */
@@ -248,7 +254,7 @@ export function LiveApp() {
   // Each hook agent's (Claude Code, Codex, Antigravity) hook state, read when the window opens and again after each change in the Agents dialog or the onboarding. Never polled.
   const [{ detections, detectionFailed }, setSetupDetections] = useState<SetupDetections>(() => ({ detections: [], detectionFailed: new Set() }));
   const [hooks, setHooks] = useState<Partial<Record<HookAgent, HookInstall>>>({});
-  const { endpoint, profiles, rows: unmarkedRows, infos, closed, shellPanel, permissions, opens, now, selectedId, loaded, select, reloadProfiles, error, doctor } = useSessions(hooks, detections);
+  const { endpoint, profiles, defaultProfileId, rows: unmarkedRows, infos, closed, conversations, shellPanel, permissions, opens, now, selectedId, loaded, select, reloadProfiles, error } = useSessions(hooks, detections);
   // A row whose unread check came from Mark unread says so (`marked`), so no glyph draws that check in as if a cycle had finished.
   const rows = useMarkedRows(unmarkedRows);
   // The company CLIs found on this machine: Settings lists Accounts and a section for each. Read with the hooks.
@@ -315,7 +321,7 @@ export function LiveApp() {
     [dispatch],
   );
   const { ref, width, height } = useElementSize();
-  const { appearance, wtFiles, sync } = useAppearance();
+  const { appearance, ready: appearanceReady, wtFiles, sync } = useAppearance();
   // A session's theme is the setting with its profile's override. One object per override, kept until the setting changes,
   // so a terminal restyles only when its theme really does (the session list updates far more often).
   const themeFor = useMemo(() => {
@@ -349,12 +355,12 @@ export function LiveApp() {
     if (!launcherOpen) setLauncherElevated(false);
   }, [launcherOpen]);
   // The command palette, the Departures board or the Settings page, over the window.
-  const [overlay, setOverlay] = useState<"palette" | "settings" | "shortcuts" | "departures" | "doctor" | "instructions" | null>(null);
+  const [overlay, setOverlay] = useState<"palette" | "settings" | "shortcuts" | "departures" | "instructions" | null>(null);
   // The Settings page's section, and the one shown last in this run: the tray's Settings… reopens that one.
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("appearance");
   const lastSettingsSection = useRef<SettingsSection | null>(null);
   // The folder the Projects section opens on, set when the palette routes there from the focused session.
-  const [settingsCwd, setSettingsCwd] = useState<string | undefined>(undefined);
+  const [settingsCwd, setSettingsCwd] = useState<StartDir>(undefined);
   // `null` opens the section shown last in this run, else Appearance. A CLI's section is checked against a fresh read of the CLIs first,
   // since the CLI may have been uninstalled while the page was closed.
   const openSettings = (section: SettingsSection | null) => {
@@ -463,7 +469,9 @@ export function LiveApp() {
 
   useEffect(() => {
     const current = new Set(rows.map((r) => r.id));
-    setStartingTexts((t) => pruneClosed(t, current, listed.current));
+    // Set only when a text goes (#558): the rows are new with every frame, a set that changes nothing still schedules a
+    // render, and one left waiting on each frame of a burst ends in React's update-depth error.
+    if (pruneClosed(startingTexts, current, listed.current) !== startingTexts) setStartingTexts((t) => pruneClosed(t, current, listed.current));
     current.forEach((id) => listed.current.add(id));
   }, [rows]);
 
@@ -478,6 +486,12 @@ export function LiveApp() {
   const groupedRows = view.grouped && sidebarExpanded ? rows : undefined;
   const context = useRef({ endpoint, infos, closed, selectedId: focusedId, sidebarExpanded, groupedRows, detections, detectionFailed, profiles });
   context.current = { endpoint, infos, closed, selectedId: focusedId, sidebarExpanded, groupedRows, detections, detectionFailed, profiles };
+  // What a start says its terminal will be drawn on (#344), read through a ref: `SessionActions` is built once.
+  const drawnFrom = useRef({ appearance, profiles });
+  drawnFrom.current = { appearance, profiles };
+  const backgroundOf = useCallback((profileId: string | undefined) => terminalColors(drawnFrom.current.appearance, drawnFrom.current.profiles, profileId).terminal_background, []);
+  // Set further down, once everything that can lie over the terminals is known.
+  const terminalsHiddenRef = useRef(false);
   const pickRef = useRef(pick);
   pickRef.current = pick;
   // A clicked banner brings the window forward (the shell does that) and names the session; no tab means there is nothing to go to.
@@ -526,7 +540,12 @@ export function LiveApp() {
   useAttention(needsYou);
   const [drawerId, setDrawerId] = useState<string | undefined>(undefined);
   const drawerRequest = requests.find((r) => r.id === drawerId && r.state.phase === "pending");
-  const actions = useMemo(() => new SessionActions({ api: sessions, context: () => context.current, select: (id) => pickRef.current(id), size: () => size.current, settings: sync ?? undefined }), []);
+  // Both set further down, where the side pane's commands are.
+  const revealRef = useRef<(id: string) => void>(() => {});
+  const toTerminalFromPaneRef = useRef<() => void>(() => {});
+  // The window's announcer fills it (`SessionAnnouncer`), for what is said past the toast and the notice.
+  const sayRef = useRef<SayInTurn | null>(null);
+  const actions = useMemo(() => new SessionActions({ api: sessions, context: () => ({ ...context.current, terminalsHidden: terminalsHiddenRef.current }), select: (id) => pickRef.current(id), reveal: (id) => revealRef.current(id), size: () => size.current, background: backgroundOf, settings: sync ?? undefined, checkAgainHasKeys: (id) => barButtonHasKeys("data-check-again", id), resumeHasKeys: (id) => barButtonHasKeys("data-resume", id), popupHoldsKeys, say: (key, text, turn, atOnce) => void (sayRef.current ? sayRef.current(key, text, turn, atOnce) : turn()) }), []);
 
   const answerRequest = useCallback(
     (r: ApprovalRequest, a: Answer) => {
@@ -570,6 +589,7 @@ export function LiveApp() {
     if (settled && loaded && fillsEmptyPane(view.panes, selectedId)) dispatch({ type: "select", tabId: selectedId! });
   }, [settled, loaded, selectedId, view.panes, dispatch]);
   useEffect(() => () => actions.dispose(), [actions]);
+  useEffect(() => actions.endPresses(), [actions, infos]);
   const { toast, closing, restarting, restartLoading, reopening, pauseBar, renaming, focusToken, resuming, resumed } = useSyncExternalStore(actions.subscribe, actions.getState);
   // Empty windows open the launcher after onboarding, except while Reopen needs the checkbox and the keyboard.
   useEffect(() => {
@@ -583,7 +603,7 @@ export function LiveApp() {
   // until a snapshot shows the tab has really moved on (holdsResume), so it is drawn from this. Presence of an entry means "held".
   const resumeRows = useRef(new Map<string, { row: RowModel; resumed: number }>());
   const startResume = useCallback(
-    (row: RowModel, acknowledged = false) => {
+    (row: RowModel, acknowledged = false, fromBar = false) => {
       // One press at a time: while a tab is held its request is out, or answered and not yet seen as Running.
       if (resumeRows.current.has(row.id)) return;
       if (actions.resumeNeedsAck(row.id) && !acknowledged) {
@@ -591,8 +611,10 @@ export function LiveApp() {
         void actions.resume(row.id);
         return;
       }
-      if (row.status === "ended") resumeRows.current.set(row.id, { row, resumed: actions.getState().resumed[row.id] ?? 0 });
-      void actions.resume(row.id, acknowledged);
+      void actions.resume(row.id, acknowledged, fromBar);
+      // Held only once a request is out: a press that only brought the bar into view (#541) has nothing to wait for, and the
+      // bar's own press must get through.
+      if (row.status === "ended" && actions.getState().resuming.includes(row.id)) resumeRows.current.set(row.id, { row, resumed: actions.getState().resumed[row.id] ?? 0 });
     },
     [actions],
   );
@@ -615,7 +637,13 @@ export function LiveApp() {
   }, [rows, heldRow]);
   const focusedRow = rows.find((r) => r.id === focusedId);
   const focusedInfo = infos.find((i) => i.tab_id === focusedId);
-  const resumable = focusedRow !== undefined && offersResume(focusedRow, focusedInfo);
+  // The focused tab's file list (the palette's quick open) was read for the place it was in: when the core says the tab moved, it is read again.
+  const placeSeen = useRef(new Map<string, string | null>());
+  const focusedPlace = placeKeyOf(focusedInfo);
+  useEffect(() => {
+    if (focusedId !== undefined && placeMoved(placeSeen.current, focusedId, focusedPlace)) forgetFileList(focusedId);
+  }, [focusedId, focusedPlace]);
+  const resumable = focusedRow !== undefined && resumeBarFor(focusedRow, focusedInfo, undefined) !== undefined;
 
   // The core's tasks (worktrees). A session whose folder is a task's is a task: its row says so and offers its review. Asked on start
   // and again after every create, merge and remove; the core has no push for them. Null means it has not loaded (or never answered):
@@ -627,7 +655,7 @@ export function LiveApp() {
   useEffect(() => {
     if (endpoint) void refreshTasks();
   }, [endpoint, refreshTasks]);
-  // The footer shows the plan only when a status line has reported it, and the doctor count only once the first doctor frame has arrived.
+  // The footer shows the plan only when a status line has reported it.
   // A shown use goes when its 5-hour window resets, even if no session says anything new by then.
   const [planNow, setPlanNow] = useState(() => Date.now());
   const plan = useMemo(() => planRing(infos, Math.max(planNow, Date.now())), [infos, planNow]);
@@ -636,30 +664,27 @@ export function LiveApp() {
     const id = setTimeout(() => setPlanNow(Date.now()), Math.max(0, plan.until - Date.now()) + 1000);
     return () => clearTimeout(id);
   }, [plan?.until]);
-  const doctorIssues = shownIssues(doctor);
-  const footer = useMemo(
-    () => (plan || doctorIssues !== undefined ? { ...(plan ? { planPct: plan.pct, fiveHourPct: plan.pct } : {}), ...(doctorIssues !== undefined ? { doctorIssues } : {}) } : null),
-    [plan, doctorIssues],
-  );
+  const footer = useMemo(() => (plan ? { planPct: plan.pct, fiveHourPct: plan.pct } : null), [plan]);
   const taskRows = useMemo(() => markTasks(nameAgents(rows, infos, catalog?.agents), infos, tasks), [rows, infos, tasks, catalog]);
   const sidebarRows = useRowFlash(taskRows);
   // While the list is unknown the palette keeps Review for the session in focus, so choosing it can load the list again.
   const focusedIsTask = reviewTarget(infos, focusedId, tasks).kind !== "none";
-  // The selected session's repo scripts, read again whenever the selection changes (never on a timer). `id` says whose they are.
-  const [repoScripts, setRepoScripts] = useState<{ id: string; scripts: RepoScripts } | null>(null);
-  const scriptsCwd = focusedInfo?.cwd;
+  // The selected session's repo scripts, read again whenever the selection changes or its tab moves (never on a timer).
+  const [repoScripts, setRepoScripts] = useState<HeldScripts | null>(null);
+  // Where the tab is now, so a cd into another repository reads that repository's scripts (`scriptsDirOf`).
+  const scriptsCwd = scriptsDirOf(focusedInfo);
   useEffect(() => {
     if (!endpoint || focusedId === undefined || scriptsCwd === undefined) return;
     let current = true;
     getScripts(endpoint, scriptsCwd).then(
-      (scripts) => current && setRepoScripts({ id: focusedId, scripts }),
+      (scripts) => current && setRepoScripts({ id: focusedId, dir: scriptsCwd, scripts }),
       () => current && setRepoScripts(null),
     );
     return () => {
       current = false;
     };
   }, [endpoint, focusedId, scriptsCwd]);
-  const focusedScripts = repoScripts !== null && repoScripts.id === focusedId ? repoScripts.scripts : null;
+  const focusedScripts = heldFor(repoScripts, focusedId, scriptsCwd);
   const scriptControl = useMemo(() => runControl(focusedScripts, infos), [focusedScripts, infos]);
   // The trust card over the window, for a Run on a file not yet allowed.
   const [runAsk, setRunAsk] = useState<{ scripts: RepoScripts; busy: boolean; error: string | null } | null>(null);
@@ -671,7 +696,8 @@ export function LiveApp() {
   const startRun = async (scripts: RepoScripts, retried = false): Promise<void> => {
     if (!endpoint || scripts.hash === null) return;
     try {
-      const created = await runScript(endpoint, { cwd: scripts.root, script: "run", hash: scripts.hash, ...size.current });
+      // The core starts a repo's script in the default profile.
+      const created = await runScript(endpoint, { cwd: scripts.root, script: "run", hash: scripts.hash, ...size.current, terminal_background: backgroundOf(defaultProfileId) });
       setRunAsk(null);
       pick(created.tab_id);
     } catch (e) {
@@ -687,7 +713,7 @@ export function LiveApp() {
   const askAgain = async (root: string) => {
     if (!endpoint) return;
     const again = await getScripts(endpoint, root).catch(() => null);
-    if (focusedId !== undefined && again !== null) setRepoScripts({ id: focusedId, scripts: again });
+    if (again !== null) setRepoScripts((held) => reread(held, again));
     const next = afterReread(again);
     if (next.kind === "start") {
       await startRun(next.scripts, true);
@@ -712,7 +738,7 @@ export function LiveApp() {
     setRunAsk({ ...ask, busy: true, error: null });
     try {
       const allowed = await allowScripts(endpoint, ask.scripts.root, ask.scripts.hash);
-      if (focusedId !== undefined) setRepoScripts({ id: focusedId, scripts: allowed });
+      setRepoScripts((held) => reread(held, allowed));
       await startRun(allowed);
     } catch (e) {
       if (e instanceof ApiError && e.status === 409) {
@@ -740,7 +766,7 @@ export function LiveApp() {
       const entry = pending.get(tabId);
       if (!entry) continue;
       pending.delete(tabId);
-      const after = { ...entry.request, setup: { tab_id: tabId, outcome } };
+      const after = withTerminalColors({ ...entry.request, setup: { tab_id: tabId, outcome } }, profiles, appearance);
       createSession(after, () => sessions.create(endpoint, after)).then(
         (created) => {
           setStartingTexts((t) => ({ ...t, [created.tab_id]: entry.text }));
@@ -770,8 +796,8 @@ export function LiveApp() {
   // The shell panel's state, read here because the pane's owner needs the panel's tab (the effects that ask for the shell stay below).
   // The shell panel's tab has no row to select, and focusTerminal would move the keys to the selected session, so the panel's own terminal is focused instead.
   const panelIdRef = useRef<string | undefined>(undefined);
-  // `cwd` is the full folder the core chose; `folder` is its last segment, for the panel's header.
-  const [panel, setPanel] = useState<{ endpoint: Endpoint; tabId: string; folder: string; cwd: string } | null>(null);
+  // `cwd` is the full folder the core chose; `profileName` is the running shell's, for the panel's header.
+  const [panel, setPanel] = useState<{ endpoint: Endpoint; tabId: string; cwd: string; profileName?: string } | null>(null);
   // The shell the core has turned into a tab, waiting to be listed so the window can show it.
   const [adopted, setAdopted] = useState<{ endpoint: Endpoint; tabId: string } | null>(null);
   // The endpoint whose shell could not be started: the panel says so, with a Try again button. `attempt` is that button.
@@ -858,6 +884,7 @@ export function LiveApp() {
   const panelAtLastLine = useAtLastLine(panelTab?.tabId ?? null);
   const layers: Layer[] = [...(overlay === null ? [] : [overlay]), ...(launcherOpen ? ["launcher" as const] : []), ...(review === null ? [] : ["review" as const]), ...(onboarding ? ["onboarding" as const] : [])];
   const viewFacts: Omit<OnScreenFacts, "windowFocused"> = { mainView, layers, paneMode, selected: focusedId || null, selectedAtLastLine, panel: panelTab?.tabId ?? null, panelAtLastLine };
+  terminalsHiddenRef.current = mainAreaHidden(viewFacts);
   const shownTerminal = selectedOnScreen({ ...viewFacts, windowFocused: true });
   const shownTerminalRef = useRef(shownTerminal);
   shownTerminalRef.current = shownTerminal;
@@ -925,8 +952,8 @@ export function LiveApp() {
   const askAgent = (text: string) => {
     const r = reviewRef.current;
     if (!r) return;
-    const elevated = stateRef.current.infos.some((i) => i.tab_id === r.tabId && i.elevated);
-    typeText(r.tabId, text, elevated, () => sessions.input(r.endpoint, r.tabId, text)).then(
+    const info = stateRef.current.infos.find((i) => i.tab_id === r.tabId);
+    askAgentText(info, r.tabId, text, () => sessions.input(r.endpoint, r.tabId, text)).then(
       () => {
         pick(r.tabId);
         actions.focusTerminal();
@@ -941,7 +968,7 @@ export function LiveApp() {
     const { rows: current } = stateRef.current;
     const o = ownerRef.current;
     const id = o.tabId;
-    const target = ep && id ? (o.shell ? SHELL_DELIVERY : deliveryFor(current.find((x) => x.id === id) ?? null)) : null;
+    const target = ep && id ? (o.shell ? SHELL_DELIVERY : deliveryFor(current.find((x) => x.id === id) ?? null, copiesOnlyOf(stateRef.current.infos.find((i) => i.tab_id === id)))) : null;
     if (!ep || !id || !target) throw new Error(o.shell ? SHELL_STARTING : "No terminal to add it to.");
     if ("refused" in target) throw new Error(target.refused);
     const text = regionText(r.label, r.comment);
@@ -960,8 +987,8 @@ export function LiveApp() {
   // The side pane. Its state is `view.pane`, changed with `paneDispatch`; the tabs shown and changed are the focused session's, and an
   // ended session keeps its own. A session switch only swaps which tabs are drawn, so nothing here moves focus except the one that opens.
   const paneDispatch = useCallback((action: PaneAction) => dispatch({ type: "pane", action }), [dispatch]);
-  // What the recent files are kept under: the shell panel's folder, or the repository's root of the session in focus.
-  const paneProject = () => (ownerRef.current.shell ? panelTab?.cwd ?? "" : projectKeyOf(stateRef.current.rows, ownerRef.current.key));
+  // What the recent files are kept under: the shell panel's folder, or the project the focused session is in now.
+  const paneProject = () => (ownerRef.current.shell ? panelTab?.cwd ?? "" : recentProjectOf(stateRef.current.infos, ownerRef.current.key));
   // The files with unsaved edits, by path: read from the core's drafts once the layout is known (a draft no tab shows, and over 30 days
   // old, is dropped first), then kept by each text tab's `onDirty`. A tab whose file is in it shows a dot. A tab that closes or goes to
   // another file leaves its path in, because its draft is kept; only a save or "Don't save" takes it out.
@@ -1062,7 +1089,7 @@ export function LiveApp() {
       owner: (id) => {
         if (id === panelIdRef.current) return { key: SHELL_OWNER, project: panelTab?.cwd ?? "" };
         const r = rows.find((x) => x.id === id);
-        return r ? { key: id, project: r.projectKey } : null;
+        return r ? { key: id, project: recentProjectOf(infos, id) } : null;
       },
       shown: owner.key,
       onScreen: panelsOn,
@@ -1095,7 +1122,9 @@ export function LiveApp() {
   // A session that is gone from the list is forgotten (derived from `rows`; the core's closed list is a different thing).
   useEffect(() => {
     if (!loaded) return;
-    newsDispatch({ type: "only", sessions: new Set([...rows.map((r) => r.id), SHELL_OWNER]) });
+    const only = { type: "only", sessions: new Set([...rows.map((r) => r.id), SHELL_OWNER]) } as const;
+    // Sent only when it forgets something (#558), as for the starting texts.
+    if (newsReducer(paneNews, only) !== paneNews) newsDispatch(only);
   }, [rows, loaded, paneNews]);
   // A new tab, or the file's own tab; shows the pane and moves focus into it. False when it was refused (and said so).
   const openInPane = (target: OpenTarget): boolean => {
@@ -1206,15 +1235,16 @@ export function LiveApp() {
     setClearData(null);
   };
   // "Browse…": the system's file dialog, to pick any file for the side pane. The command, the + menu's row and the empty pane's
-  // button all call it. The dialog starts in the session's folder and is modal to the window, so the session it was asked from is
+  // button all call it. The dialog starts where the session is and is modal to the window, so the session it was asked from is
   // the one the file opens in. A file the core refuses to read shows the viewer's own message in its tab.
-  // The folder the file dialogs start in: the shell panel's, or the focused session's.
-  const dialogFolder = (): string | null => {
+  // Where the file dialogs and Instructions start (`startDirOf`). The shell panel's is the directory it started in: the core
+  // sends nothing of where it is now.
+  const dialogDir = (): StartDir => {
     const o = ownerRef.current;
-    return (o.shell ? panelTab?.cwd : stateRef.current.infos.find((i) => i.tab_id === o.key)?.cwd) ?? null;
+    return o.shell ? panelTab?.cwd : startDirOf(stateRef.current.infos.find((i) => i.tab_id === o.key));
   };
   const browseFile = (): void => {
-    pickFile(dialogFolder()).then(
+    pickFile(pickerStartOf(dialogDir())).then(
       (path) => {
         if (path !== null) openInPaneRef.current({ path });
       },
@@ -1223,7 +1253,7 @@ export function LiveApp() {
   };
   // "Open HTML file…": the same dialog as Browse…, filtered to HTML files; the file opens in the Browser panel's viewer.
   const openHtmlFile = (): void => {
-    pickFile(dialogFolder(), "html").then(
+    pickFile(pickerStartOf(dialogDir()), "html").then(
       (path) => {
         if (path !== null) openInPaneRef.current({ path });
       },
@@ -1375,6 +1405,24 @@ export function LiveApp() {
     if (say) announce(paneHiddenText(paneKeys()));
     return "hide";
   };
+  // Resume needs a tab's bar seen (#541): the tab is chosen, and a pane that still covers the terminals goes, as Esc from it would.
+  // Asked once the choice is drawn: the pane is the tab's own, and whether it covers is the window's to say (`data-pane`).
+  toTerminalFromPaneRef.current = toTerminalFromPane;
+  revealRef.current = (id: string) => {
+    pickRef.current(id);
+    setTimeout(() => {
+      const covered = () => document.querySelector('[data-pane="cover"]') !== null;
+      if (!covered()) return;
+      // Leaving the Sidebar Shell's pane ends on the shell's terminal, so the next Enter would go to the shell: the pane is the
+      // session's first. Its own pane may cover nothing, and then its terminal (or its bar) takes the keyboard.
+      if (ownerRef.current.shell) {
+        if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+        flushSync(() => setOwnerPref("session"));
+        if (!covered()) return actions.focusTerminal();
+      }
+      toTerminalFromPaneRef.current();
+    }, 0);
+  };
   const paneRunRef = useRef(paneRun);
   paneRunRef.current = paneRun;
   const togglePanelRef = useRef(togglePanel);
@@ -1382,6 +1430,12 @@ export function LiveApp() {
   // The + menu: where it opened and the button that opened it.
   const [browserMenu, setBrowserMenu] = useState<{ anchor: { x: number; y: number }; opener: HTMLElement } | null>(null);
   const [plusMenu, setPlusMenu] = useState<{ anchor: { x: number; y: number }; opener: HTMLElement } | null>(null);
+  // The empty Files panel and the + menu list the project's recent files, without those found to be gone.
+  const paneProjectNow = owner.shell ? panelTab?.cwd ?? "" : recentProjectOf(infos, owner.key);
+  const goneFiles = useGoneFiles(recentCandidates(view.pane, paneProjectNow, owner.key), `${owner.key}\n${paneProjectNow}`, {
+    panel: panelsOn.includes("files") && panelTabs(view.pane, owner.key, "files").length === 0,
+    menu: plusMenu !== null,
+  });
   // The Files menu (the strip's ⋯ button), the Files panel's handle and the Files settings (Settings → Files writes the same values).
   const [filesMenu, setFilesMenu] = useState<{ anchor: { x: number; y: number }; opener: HTMLElement } | null>(null);
   const filesPanel = useRef<FilesPanelHandle | null>(null);
@@ -1434,12 +1488,14 @@ export function LiveApp() {
     const delivery = ep ? deliveryTo(tabId, stateRef.current.rows, panelIdRef.current) : null;
     if (!ep || !delivery) return announce("No terminal to add it to.");
     if (delivery.refused !== undefined) return announce(delivery.refused);
+    let skipped: SkippedPath[] = [];
     try {
-      await pastePaths(ep, tabId, paths);
+      // A WSL tab can't open some files; the core types the rest and answers which it left out and why.
+      skipped = (await pastePaths(ep, tabId, paths))?.skipped ?? [];
     } catch (e) {
       return announce(`Couldn't paste the path: ${addFailure(e)}`);
     }
-    announce(paths.length === 1 ? `Pasted ${lastSegment(paths[0] ?? "")} into ${delivery.name}.` : `Pasted ${paths.length} paths into ${delivery.name}.`);
+    announce(pasteNotice(paths, skipped, delivery.name));
     focusDelivered(tabId, delivery);
   };
   const focusDelivered = (tabId: string, delivery: { name: string; panel?: true }) => {
@@ -1457,14 +1513,14 @@ export function LiveApp() {
     return result;
   };
   const reviewChanges = async (session: string, agent: string | null, base: string | null): Promise<void> => {
-    const delivery = deliveryFor(stateRef.current.rows.find((r) => r.id === session) ?? null);
+    const delivery = deliveryFor(stateRef.current.rows.find((r) => r.id === session) ?? null, copiesOnlyOf(stateRef.current.infos.find((i) => i.tab_id === session)));
     if (delivery === null) return announce("No terminal to ask.");
     if ("refused" in delivery) return announce(`${delivery.refused.replace(/\.$/, "")}, so nothing was typed.`);
     const result = await runReview({ name: delivery.name, base, command: reviewCommandOf(agent), ask: (b) => askReview(session, b) });
     announce(result.notice);
     if (result.done) focusDelivered(session, { name: delivery.name });
   };
-  // An image pasted into a terminal (Ctrl+Shift+V): saved, and its reference pasted into that session, agent or shell. Never Enter.
+  // An image pasted into a terminal (Ctrl+V): saved, and its reference pasted into that session, agent or shell. Never Enter.
   const addImage = async (tabId: string, image: Blob): Promise<void> => {
     const ep = endpointRef.current;
     const delivery = ep ? deliveryTo(tabId, stateRef.current.rows, panelIdRef.current) : null;
@@ -1539,9 +1595,9 @@ export function LiveApp() {
     dropOver.current = next;
   };
   useFileDrop({ onPaths: (t, p) => void dropPaths(t, p), onHover: dropHover });
-  // A question about a session that is no longer the selected one, or is gone, has nothing left to ask.
+  // A close question with nothing left to ask is taken down, as Cancel does; it never closes the tab (`closeBarStale`).
   useEffect(() => {
-    if (closing !== null && (closing !== focusedId || !infos.some((i) => i.tab_id === closing))) actions.cancelClose();
+    if (closing !== null && closeBarStale({ id: closing, focusedId, infos })) actions.cancelClose();
   }, [closing, focusedId, infos, actions]);
   // The same for the restart bar and the Pause bar (they share the terminal's bar slot); a close question and either of them are never
   // up together. A session that askRestart or pauseSession is bringing on screen is not focused yet for a render or two
@@ -1596,14 +1652,13 @@ export function LiveApp() {
   );
 
   // The shell panel in the sidebar. Its shell is a pty the core keeps out of the tab list. It is asked for as soon as the window is ready
-  // (settled and loaded, shown or not), in the folder of the session in focus then (with no session open, in the profile's folder or the
-  // default folder, which the core picks), and is never moved after that. It is asked for again when it ends. Hiding and showing the
-  // panel is no longer a retry: the shell keeps running and the same terminal comes back. "Open as a session" turns the shell into a
-  // tab; the panel then has no shell, and asks for a fresh one (in whatever folder is focused by then). `cwd` is the full folder the core
-  // chose; `folder` is its last segment, for the panel's header.
-  const focusedCwd = infos.find((i) => i.tab_id === focusedId)?.cwd;
-  // What the panel asks for now: a session's folder, the default folder (no session open), or nothing yet.
-  const shellAsk = shellPanelAsk({ ready: settled && loaded, sessions: infos.length, focusedCwd });
+  // (settled and loaded, shown or not), in the current directory of the tab in focus then, else that tab's folder (with no session open,
+  // in the profile's folder or the default folder, which the core picks), and is never moved after that. It is asked for again when it
+  // ends. Hiding and showing the panel is no longer a retry: the shell keeps running and the same terminal comes back. "Open as a session"
+  // turns the shell into a tab; the panel then has no shell, and asks for a fresh one (for whatever tab is focused by then). `cwd` is the
+  // full folder the core chose; `profileName` is the running shell's, for the panel's header.
+  // What the panel asks for now: the focused tab's folder and id, the default folder (no session open), or nothing yet.
+  const shellAsk = shellPanelAsk({ ready: settled && loaded, sessions: infos.length, focused: focusedInfo });
   const shellAskRef = useRef(shellAsk);
   shellAskRef.current = shellAsk;
   const shellAskKind: "wait" | "default" | "session" = shellAsk === null ? "wait" : shellAsk.cwd === null ? "default" : "session";
@@ -1612,13 +1667,14 @@ export function LiveApp() {
   const exitsRef = useRef<number[]>([]);
   useEffect(() => {
     const ask = shellAskRef.current;
-    if (!endpoint || ask === null || panel?.endpoint === endpoint || asking.current === endpoint || failedFor === endpoint) return;
+    // Not before the settings are read: the shell keeps the colour it starts with for as long as it lives (#344).
+    if (!endpoint || !appearanceReady || ask === null || panel?.endpoint === endpoint || asking.current === endpoint || failedFor === endpoint) return;
     const ep = endpoint;
     asking.current = ep;
     setFailedFor(null);
     sessions
-      .shellPanel(ep, ask.cwd, size.current)
-      .then((res) => setPanel({ endpoint: ep, tabId: res.tabId, folder: lastSegment(res.cwd), cwd: res.cwd }))
+      .shellPanel(ep, ask.cwd, { ...size.current, terminal_background: backgroundOf(undefined) }, ask.tabId)
+      .then((res) => setPanel({ endpoint: ep, tabId: res.tabId, cwd: res.cwd, profileName: res.profileName }))
       .catch((e: unknown) => {
         // Said once, here: the failure stands until the person asks again (Try again).
         console.warn("Could not start the shell panel", e);
@@ -1628,7 +1684,7 @@ export function LiveApp() {
       .finally(() => {
         if (asking.current === ep) asking.current = null;
       });
-  }, [endpoint, shellAskKind, panel, attempt, failedFor, announce]);
+  }, [endpoint, shellAskKind, panel, attempt, failedFor, announce, appearanceReady]);
   const shellFailed = failedFor !== null && failedFor === endpoint && !panelTab;
   const retryShell = useCallback(() => {
     exitsRef.current = [];
@@ -2278,10 +2334,10 @@ export function LiveApp() {
   // A palette row: a session to go to, the profiles page, or a command the window runs (LivePalette lists only those).
   const runFromPalette = (id: string) => {
     if (recordsRecent(id)) dispatch({ type: "ranCommand", id });
-    setSettingsCwd(id === "edit-references" ? focusedInfo?.cwd : undefined);
+    setSettingsCwd(id === "edit-references" ? startDirOf(focusedInfo) : undefined);
     const section = paletteSection(id);
     if (section) return openSettings(section);
-    setOverlay(id === "departures" || id === "doctor" || id === "instructions" ? id : id === "cheatsheet" ? "shortcuts" : null);
+    setOverlay(id === "departures" || id === "instructions" ? id : id === "cheatsheet" ? "shortcuts" : null);
     // Its terminal takes the keyboard, also when the session is already on screen and the palette gave focus back to its opener.
     const session = sessionRowTarget(id);
     if (session !== null) {
@@ -2350,7 +2406,7 @@ export function LiveApp() {
       announce("Couldn't change the pause. Try again.");
     }
   }, [announce]);
-  const trayState = useMemo(() => (os ? { os, sessions: traySessions(entries, rows), paused, doctorIssues: shownIssues(doctor) ?? null, departures: true } : null), [os, entries, rows, paused, doctor]);
+  const trayState = useMemo(() => (os ? { os, sessions: traySessions(entries, rows), paused, departures: true } : null), [os, entries, rows, paused]);
   useTray(trayState);
   // A tray menu choice. The shell has already brought the window forward for the ones that need it.
   useTrayActions((action: TrayAction) => {
@@ -2468,7 +2524,7 @@ export function LiveApp() {
     openingTask.current = true;
     try {
       const before = kind === "update" ? await getInstall(endpoint, agent, false).then((i) => i.version, () => null) : null;
-      const created = await sessions.create(endpoint, cliTaskRequest(agent, kind, size.current));
+      const created = await sessions.create(endpoint, { ...cliTaskRequest(agent, kind, size.current), terminal_background: backgroundOf(undefined) });
       pendingTasks.current.set(created.tab_id, { tabId: created.tab_id, agent, kind });
       if (kind === "update") versionBefore.current.set(created.tab_id, before);
       started(created, kind === "sign_in" ? `Starting sign-in to ${COMPANY_NAMES[agent]}…` : `Starting the update of ${COMPANY_NAMES[agent]}…`);
@@ -2521,8 +2577,8 @@ export function LiveApp() {
   }, [infos, overlay]);
 
   // One tab's content, in the window: its terminal, and under it the Resume strip while it is Ended or
-  // Exited. An Ended tab has no terminal at all. The wrapper is the same for every state, so a session that exits keeps its terminal
-  // (and its scrollback) mounted when the strip appears.
+  // Exited. An Ended tab has no terminal at all. The wrapper is the same for every state, so a session that exits keeps its
+  // terminal (and its scrollback) mounted when the strip appears.
   const renderTerminal = useCallback(
     (row: RowModel, shown = true) => {
       if (!endpoint) return null;
@@ -2530,9 +2586,9 @@ export function LiveApp() {
       if (panelTab?.tabId === row.id) return null;
       const info = infos.find((i) => i.tab_id === row.id);
       // While Resume is out the core already says Running, but the strip stays and the terminal waits (see `resuming` in sessionActions).
-      const bar = heldRow(row) ?? (offersResume(row, info) ? row : undefined);
+      const held = heldRow(row);
+      const bar = resumeBarFor(row, info, held);
       const hasTerminal = bar === undefined || bar.phrase !== ENDED_PHRASE;
-      const profile = profiles.find((p) => p.id === info?.profile_id);
       const profileGone = info && resumeBlockedReason(info.profile_id, profiles);
       const focus = terminalFocusProps({ selected: row.id === focusedId, linkHeld, overlayUp: launcherOpen || reopening !== null || overlay !== null || review !== null });
       return (
@@ -2563,15 +2619,16 @@ export function LiveApp() {
           )}
           {bar && info && (
             <SessionResumeBar
-              key={`${bar.id}:${info.agent}:${info.mode}:${info.elevated}:${info.profile_id}:${info.preset}:${info.cwd}:${resumed[bar.id] ?? 0}`}
+              key={`${bar.id}:${info.agent}:${info.mode}:${info.elevated}:${info.profile_id}:${info.preset}:${info.cwd}`}
+              actions={actions}
               row={bar}
               endpoint={endpoint}
               info={info}
-              profileName={profile?.name ?? info.profile_id}
+              held={held !== undefined}
+              onScreen={resumeBarOnScreen({ shown, tabId: row.id, focusedId, terminalsHidden: terminalsHiddenRef.current })}
               disabledReason={profileGone}
-              needsAck={actions.resumeNeedsAck(bar.id)}
               keyboard={hasTerminal ? undefined : { selected: focus.autoFocus, blocked: focus.focusBlocked, visible: shown, token: focusToken }}
-              onResume={(acknowledged) => startResume(bar, acknowledged)}
+              onResume={(acknowledged) => startResume(bar, acknowledged, true)}
             />
           )}
         </div>
@@ -2590,11 +2647,15 @@ export function LiveApp() {
   // The side pane, drawn in the focused session's window: its tab strip, then the kept tabs or the empty state. Each tab's viewer follows
   // the theme of the terminal beside it. A link inside a tab moves that tab; everything else that opens a file goes through `openInPane`.
   const paneTabs = tabsOf(view.pane, owner.key);
-  const paneProjectNow = owner.shell ? panelTab?.cwd ?? "" : focusedRow?.projectKey ?? "";
   // Where a region marked in the pane goes: the shell panel (through the clipboard) or the focused session.
-  const regionTarget = owner.shell ? SHELL_DELIVERY : deliveryFor(focusedRow ?? null);
+  const regionTarget = owner.shell ? SHELL_DELIVERY : deliveryFor(focusedRow ?? null, copiesOnlyOf(focusedInfo));
+  // What the side pane reads again on: where the core says the pane's tab is now. The shell panel's terminal is not in the list, so it has none.
+  const ownerInfo = infos.find((i) => i.tab_id === owner.tabId);
+  const ownerPlace = placeKeyOf(ownerInfo);
+  // The harness the core would type a request into: the one running in the focused tab now, never the one the tab was launched as.
+  const typedAgent = owner.shell ? null : typedAgentOf(focusedInfo);
   // The side pane draws whether or not the session has a tab: a session with the file tree and no tab still draws the Files panel.
-  const paneRecent = recentFor(view.pane, paneProjectNow, owner.key);
+  const paneRecent = recentFor(view.pane, paneProjectNow, owner.key, goneFiles);
   const openFromPane = () => {
     setFilesOnly(true);
     setOverlay("palette");
@@ -2630,8 +2691,9 @@ export function LiveApp() {
             <ChangesPanel
               key={owner.tabId}
               session={owner.tabId}
-              agent={owner.shell ? null : focusedInfo?.agent ?? null}
-              agentName={!owner.shell && focusedInfo?.agent ? agentLabel(focusedInfo.agent) : "the shell"}
+              place={ownerPlace}
+              agent={typedAgent}
+              agentName={typedAgent !== null ? agentLabel(typedAgent) : "the shell"}
               shown={panelsOn.includes("changes")}
               drafts={paneTabs.changes}
               onDrafts={(drafts) => paneDispatch({ type: "drafts", session: owner.key, drafts })}
@@ -2641,7 +2703,7 @@ export function LiveApp() {
               via={regionTarget !== null && "via" in regionTarget ? regionTarget.via : "paste"}
               note={owner.shell ? SHELL_CHANGES_NOTE : undefined}
               onSend={(text, count, left) => sendComments(owner.tabId!, regionTarget, text, count, left)}
-              onReview={(base) => void reviewChanges(owner.tabId!, focusedInfo?.agent ?? null, base)}
+              onReview={(base) => void reviewChanges(owner.tabId!, typedAgent, base)}
               sessionName={owner.shell ? SHELL_DELIVERY.name : focusedRow?.name}
               onTyped={() => (owner.shell ? toOwnerTerminal() : focusDelivered(owner.tabId!, { name: focusedRow?.name ?? "" }))}
               announce={announce}
@@ -2776,6 +2838,7 @@ export function LiveApp() {
             key={owner.tabId}
             ref={filesPanel}
             session={owner.tabId}
+            place={ownerPlace}
             saved={paneTabs.tree}
             treeView={view.pane.tree ?? { hidden: false, width: null }}
             position={filesSettings?.tree_position ?? FILES_DEFAULTS.tree_position}
@@ -2847,10 +2910,12 @@ export function LiveApp() {
               <LiveHistory
                 endpoint={endpoint}
                 rows={rows}
+                conversations={conversations}
                 os={os}
                 theme={themeFor(undefined)}
                 font={terminalFont}
                 size={() => size.current}
+                background={() => historyBackground(appearance, profiles, defaultProfileId)}
                 announce={announce}
                 onGoTo={(tabId) => {
                   setOverlay((o) => (jumpCloses(o) ? null : o));
@@ -2858,6 +2923,8 @@ export function LiveApp() {
                   setTimeout(() => actions.focusTerminal(), 0);
                 }}
                 onResumed={pick}
+                onNote={(text) => actions.notify(text)}
+                agents={catalog?.agents}
                 onSettings={() => openSettings("history")}
                 onOpenFile={(link) => {
                   setMainView("sessions");
@@ -2883,7 +2950,6 @@ export function LiveApp() {
           drawerCard={drawerRequest && liveCard(drawerRequest, true)}
           onDrawerClose={() => setDrawerId(undefined)}
           footer={footer}
-          onOpenDoctor={() => setOverlay("doctor")}
           onOpenMenu={(button) => {
             const r = button.getBoundingClientRect();
             const next = pressMenuButton(menu, { anchor: menuAnchor(r, button.closest(".window__brand") !== null), back: button });
@@ -2891,7 +2957,7 @@ export function LiveApp() {
             next.focus?.focus();
           }}
           menuOpen={menu !== null}
-          shell={{ terminal: shellTerminal, cwd: panelTab?.folder, hidden: view.shell_hidden, failed: shellFailed, onRetry: retryShell, openDisabled: !panelTab, forceOpen: shellForced, onToggle: toggleShell, onOpenAsSession: () => void openAsSession() }}
+          shell={{ terminal: shellTerminal, headerName: panelTab?.profileName, hidden: view.shell_hidden, failed: shellFailed, onRetry: retryShell, openDisabled: !panelTab, forceOpen: shellForced, onToggle: toggleShell, onOpenAsSession: () => void openAsSession() }}
           composer={false}
           statusBar={false}
           renderTerminal={renderTerminal}
@@ -2917,6 +2983,7 @@ export function LiveApp() {
             : closingInfo && <CloseBar text={closeBarText(closingInfo)} onCancel={actions.cancelClose.bind(actions)} onCloseNow={() => void actions.confirmClose()} />}
           toast={toast && <Toast text={toast.text} actionLabel={toast.reopenId ? "Reopen" : undefined} onAction={() => void actions.reopenFromToast()} />}
           notice={toast ? { id: toast.id, text: toast.text } : notice}
+          sayRef={sayRef}
           renamingId={renaming}
           onRename={(id, name) => void actions.commitRename(id, name)}
           onRenameCancel={(opts) => actions.cancelRename(opts)}
@@ -2964,7 +3031,7 @@ export function LiveApp() {
       {browserMenu && (
         <ContextMenu
           label="Browser menu"
-          items={browserMenuItems(menuTarget(frontTab), { pages: browserTabs(os), settings: browserSettings, failed: browserSettingsFailed, viewport: viewportOf(frontTab), shot: shotWhy(), autoNote: autoOpenNote(focusedInfo?.agent ?? null, hooks) })}
+          items={browserMenuItems(menuTarget(frontTab), { pages: browserTabs(os), settings: browserSettings, failed: browserSettingsFailed, viewport: viewportOf(frontTab), shot: shotWhy(), autoNote: autoOpenNoteOf(focusedInfo, hooks) })}
           anchor={browserMenu.anchor}
           onRun={(itemId) => {
             const { opener } = browserMenu;
@@ -3092,7 +3159,6 @@ export function LiveApp() {
         <AppMenu
           os={os}
           anchor={menu.anchor}
-          doctorIssues={doctorIssues}
           isTrigger={isMenuTrigger}
           onRun={(item: AppMenuRun) => {
             const { back } = menu;
@@ -3102,7 +3168,7 @@ export function LiveApp() {
               if (mainViewRef.current === "history") return void (back?.isConnected ? back.focus() : actions.focusTerminal());
               return void setMainView("history");
             }
-            if (item === "doctor" || item === "instructions" || item === "departures") return void setOverlay(item);
+            if (item === "instructions" || item === "departures") return void setOverlay(item);
             openSettings(item.slice("settings:".length) as SettingsSection);
           }}
           onClose={({ refocus }) => {
@@ -3149,6 +3215,7 @@ export function LiveApp() {
       {review && (
         <ReviewSheet
           task={review.task}
+          tabId={review.tabId}
           changes={review.changes}
           agentName={reviewAgentName(infos.find((i) => i.tab_id === review.tabId))}
           api={reviewApi(review.endpoint, review.task.id)}
@@ -3160,30 +3227,10 @@ export function LiveApp() {
           onAskAgent={askAgent}
         />
       )}
-      {overlay === "doctor" && (
-        <LiveDoctor
-          endpoint={endpoint}
-          summary={doctor}
-          infos={infos}
-          isWorking={(tabId) => midTurn(rows.find((r) => r.id === tabId)?.status)}
-          actions={actions}
-          announce={announce}
-          onOpenAgents={() => openSettings("agents")}
-          // The file opens in the pane of the owner on screen and takes the keyboard, so the Doctor closes without sending it to the
-          // terminal.
-          onOpenFile={(open) => {
-            if (openInPaneRef.current(open.line == null ? { path: open.path } : { path: open.path, line: open.line })) setOverlay(null);
-          }}
-          onClose={() => {
-            setOverlay(null);
-            setTimeout(() => actions.focusTerminal(), 0);
-          }}
-        />
-      )}
       {overlay === "instructions" && (
         <LiveInstructions
           endpoint={endpoint}
-          folder={dialogFolder()}
+          folder={dialogDir()}
           prefs={filesPrefs}
           announce={announce}
           onClose={() => {

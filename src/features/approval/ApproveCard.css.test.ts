@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { contrast, deltaE, overlay } from "../../design/contrast";
+import { contrast, deltaE, mixed, overlay } from "../../design/contrast";
 import { parseTokens } from "../../design/cssTokens";
 
 const css = readFileSync(new URL("./ApproveCard.css", import.meta.url), "utf8");
@@ -14,17 +14,22 @@ const THEMES = ["dark", "light"] as const;
 /** The token a rule's `background` names. */
 const fillOf = (selector: string) => rule(selector).match(/background:\s*var\((--[\w-]+)\)/)?.[1];
 
+/** The card's colour: its surface under the `--fill` wash (an 8% mix of the text colour). */
+const washed = (surface: string, theme: "dark" | "light") => overlay(tokens["--text-1"]![theme], surface, 0.08);
+
 describe("ApproveCard.css: the command block is recessed into the card", () => {
-  it("fills the payload with a token other than the card's", () => {
-    expect(fillOf(".approve-card")).toBe("--bg-overlay");
-    expect(fillOf(".approve-card__payload")).toBeDefined();
-    expect(fillOf(".approve-card__payload")).not.toBe(fillOf(".approve-card"));
+  it("washes the card with a fill and leaves the payload on the bare shade", () => {
+    expect(fillOf(".approve-card")).toBe("--bg-frame");
+    expect(rule(".approve-card")).toContain("box-shadow: inset 0 0 0 100vmax var(--fill)");
+    expect(fillOf(".approve-card__payload")).toBe("--bg-frame");
+    expect(rule(".approve-card__payload")).not.toContain("box-shadow");
   });
   for (const theme of THEMES) {
     it(`tells the payload from the card by at least ΔE 3, and from the risky tint too (${theme})`, () => {
       const payload = tokens[fillOf(".approve-card__payload")!]![theme];
-      expect(deltaE(payload, tokens["--bg-overlay"]![theme])).toBeGreaterThanOrEqual(3);
-      const risky = overlay(tokens["--error"]![theme], tokens["--bg-overlay"]![theme], 0.09);
+      expect(deltaE(payload, washed(tokens["--bg-frame"]![theme], theme))).toBeGreaterThanOrEqual(3);
+      // Opaque colours mixed in oklch, so not an overlay.
+      const risky = washed(mixed(tokens["--wash-error"]![theme], tokens["--bg-frame"]![theme], 0.09), theme);
       expect(deltaE(payload, risky)).toBeGreaterThanOrEqual(3);
     });
     it(`keeps the command readable on it at 7:1 (${theme})`, () => {

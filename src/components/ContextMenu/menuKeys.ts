@@ -41,6 +41,26 @@ function step(items: MenuItem[], from: number, dir: 1 | -1): number {
   return -1;
 }
 
+/**
+ * The row that has the keys once a list of rows (`before`) changed under them: `active` while it is still there, else the one
+ * after the last row before it that stayed, so the next row takes its place. Null when no row is left there.
+ */
+export function rowAfter(before: readonly string[], after: readonly string[], active: string): string | null {
+  if (after.includes(active)) return active;
+  const held = before.slice(0, before.indexOf(active)).reverse().find((id) => after.includes(id));
+  return after[held === undefined ? 0 : after.indexOf(held) + 1] ?? null;
+}
+
+const actionIds = (items: MenuItem[]) => items.filter(isAction).map((i) => i.id);
+
+/** `rowAfter` for an open menu whose items changed: the index in `after` of the row that has the keys, else its first row. */
+export function menuRowAfter(before: MenuItem[], after: MenuItem[], active: number): number {
+  const was = before[active];
+  const id = was && isAction(was) ? rowAfter(actionIds(before), actionIds(after), was.id) : null;
+  const at = after.findIndex((i) => isAction(i) && i.id === id);
+  return at >= 0 ? at : after.findIndex(isAction);
+}
+
 /** The modifiers of a key press that make it a shortcut rather than a letter to search for. */
 type Mods = { ctrlKey?: boolean; altKey?: boolean; metaKey?: boolean };
 

@@ -344,7 +344,6 @@ fn config(home: &Path, default_folder: Option<PathBuf>) -> CoreConfig {
         window_hidden: Default::default(),
         in_front: None,
         import: None,
-        doctor_on_start: false,
         default_folder,
         dev_build: false,
         dev_scratch_home: false,

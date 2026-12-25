@@ -12,6 +12,7 @@ use super::files::{
     under_plain_folders,
 };
 use super::ignores::{Ignores, walk_unignored};
+use super::place::place_of;
 use crate::git::{self, Stopped};
 use axum::Json;
 use axum::extract::{Path, State};
@@ -340,6 +341,8 @@ impl<'a> Found<'a> {
                 .map(|(path, lines)| SearchFile { path, lines })
                 .collect(),
             cut,
+            shown: None,
+            note: None,
         }
     }
 }
@@ -349,6 +352,8 @@ fn empty(root: &FsPath) -> SearchReply {
         root: strip_verbatim(root).unwrap_or_default(),
         files: Vec::new(),
         cut: None,
+        shown: None,
+        note: None,
     }
 }
 
@@ -498,18 +503,20 @@ type Grep<'a> = &'a dyn Fn(&FsPath, &str, Instant, &AtomicBool, &mut Found) -> a
 /// walk reads them all, with the same rules and no git; outside a checkout the walk reads every
 /// file but those in the skipped folders.
 fn run_search(root: &Root, q: &str, cancel: &AtomicBool) -> SearchReply {
-    run_search_with(root, q, cancel, &grep_git, &git_tracked_leftover)
+    run_search_with(root, q, BUDGET, cancel, &grep_git, &git_tracked_leftover)
 }
 
-/// `run_search` with git's two runs given, so the tests can pass ones that panic or fail.
+/// `run_search` with its time limit and git's two runs given: the tests pass a limit no machine reaches
+/// (or none at all), and runs that panic or fail.
 fn run_search_with(
     root: &Root,
     q: &str,
+    limit: Duration,
     cancel: &AtomicBool,
     grep: Grep,
     tracked: &dyn Fn(&FsPath, Instant) -> Option<Arc<Tracked>>,
 ) -> SearchReply {
-    let deadline = Instant::now() + BUDGET;
+    let deadline = Instant::now() + limit;
     let mut found = Found::new(q, is_sensitive(q));
     let stopped = match root {
         Root::Plain(top) => walk(top, deadline, cancel, &mut found),
@@ -569,19 +576,26 @@ pub async fn search(State(st): State<AppState>, Path(tab): Path<String>, Json(re
     if let Some(refusal) = check_query(&req.q) {
         return (StatusCode::BAD_REQUEST, refusal).into_response();
     }
-    let row = row_of(&st, &tab);
-    let session = st.session(&tab);
-    let reported = session.and_then(|s| s.current_cwd());
+    let Some(row) = row_of(&st, &tab) else {
+        return (StatusCode::NOT_FOUND, "This terminal has no folder.").into_response();
+    };
     let cancel = Arc::new(AtomicBool::new(false));
     let _stop = CancelOnDrop(cancel.clone());
     let done = tokio::task::spawn_blocking(move || {
-        let found = project_root(row.as_ref(), reported)?;
-        Some(run_search(&found, &req.q, &cancel))
+        let place = place_of(&st, &row);
+        let Some(found) = project_root(&row, &place) else {
+            return Err(place.sentence("Files"));
+        };
+        Ok(SearchReply {
+            shown: place.shown().map(str::to_string),
+            note: place.note(),
+            ..run_search(&found, &req.q, &cancel)
+        })
     })
     .await;
     match done {
-        Ok(Some(reply)) => Json(reply).into_response(),
-        Ok(None) => (StatusCode::NOT_FOUND, "This terminal has no folder.").into_response(),
+        Ok(Ok(reply)) => Json(reply).into_response(),
+        Ok(Err(sentence)) => (StatusCode::NOT_FOUND, sentence).into_response(),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
@@ -639,8 +653,27 @@ mod tests {
         }
     }
 
+    /// A time limit no machine reaches, for the tests that check what a search finds: a person's 3 s can
+    /// pass before `git grep` answers on a busy machine (#634).
+    const UNHURRIED: Duration = Duration::from_secs(600);
+
+    /// Names a time cut before a test looks at what was found, which would only come up short.
+    #[track_caller]
+    fn in_time(reply: SearchReply) -> SearchReply {
+        assert_ne!(reply.cut, Some(SearchCut::Time), "the search was cut by time");
+        reply
+    }
+
+    #[track_caller]
     fn find(root: &FsPath, is_git: bool, q: &str) -> SearchReply {
-        run_search(&root_of(root, is_git), q, &AtomicBool::new(false))
+        in_time(run_search_with(
+            &root_of(root, is_git),
+            q,
+            UNHURRIED,
+            &AtomicBool::new(false),
+            &grep_git,
+            &git_tracked_leftover,
+        ))
     }
 
     fn paths(reply: &SearchReply) -> Vec<&str> {
@@ -770,6 +803,25 @@ mod tests {
             let reply = find(&root, is_git, "needle");
             assert_eq!(reply.files[0].lines.len(), 1_000, "git {is_git}");
             assert_eq!(reply.cut, None, "git {is_git}");
+        }
+    }
+
+    #[test]
+    fn a_search_out_of_time_is_cut_and_says_so() {
+        let (_tmp, root) = repo();
+        write(&root, "a.txt", "needle\n");
+        for is_git in [true, false] {
+            // No time at all: every machine is too slow for it.
+            let reply = run_search_with(
+                &root_of(&root, is_git),
+                "needle",
+                Duration::ZERO,
+                &AtomicBool::new(false),
+                &grep_git,
+                &git_tracked_leftover,
+            );
+            assert_eq!(reply.cut, Some(SearchCut::Time), "git {is_git}");
+            assert!(reply.files.is_empty(), "git {is_git}");
         }
     }
 
@@ -951,7 +1003,14 @@ mod tests {
             root: root.join("sub"),
             checkout: root.clone(),
         };
-        let reply = run_search_with(&at, "needle", &AtomicBool::new(false), &grep, &tracked);
+        let reply = in_time(run_search_with(
+            &at,
+            "needle",
+            UNHURRIED,
+            &AtomicBool::new(false),
+            &grep,
+            &tracked,
+        ));
         assert_eq!(paths(&reply), ["a.txt"]);
         assert_eq!(reply.root, strip_verbatim(&root.join("sub")).unwrap());
     }
@@ -979,7 +1038,14 @@ mod tests {
         };
         let tracked = |_: &FsPath, _: Instant| -> Option<Arc<Tracked>> { panic!("no list after a failed grep") };
         let at = Root::Checkout(root.clone());
-        let reply = run_search_with(&at, "needle", &AtomicBool::new(false), &grep, &tracked);
+        let reply = in_time(run_search_with(
+            &at,
+            "needle",
+            UNHURRIED,
+            &AtomicBool::new(false),
+            &grep,
+            &tracked,
+        ));
         assert_eq!(paths(&reply), ["a.txt"]);
     }
 

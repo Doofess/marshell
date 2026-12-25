@@ -32,6 +32,8 @@ const START_CREATE: &str = "Only Marshell's own window can start a terminal as a
 const START_AGAIN: &str = "This terminal runs as administrator, so only Marshell's own window can start it.";
 const PAUSE: &str = "Pause isn't available for a terminal running as administrator.";
 const NOT_ELEVATED: &str = "Not an administrator terminal.";
+const NO_PLAN: &str =
+    "Marshell's window didn't say what the Resume bar showed, so nothing was started. Check the bar and try again.";
 
 fn profile(id: &str, mode: &str) -> Profile {
     Profile {
@@ -61,6 +63,8 @@ fn spec(mode: &str) -> SpawnSpec {
         record: None,
         classify: None,
         initial_command: None,
+        nonce: None,
+        wslenv: vec![],
     }
 }
 
@@ -202,6 +206,200 @@ async fn trusted_create_elevated_codex_starts_at_the_no_daemon_version_or_newer(
     }
 }
 
+/// The lead's ruling on #526: an own agent whose program is Codex's is held to what holds a tab of Codex, so as
+/// administrator it needs a Codex that takes `--no-daemon` too (slice 6a decision 14), and gets the flag when it does.
+#[cfg(windows)]
+#[tokio::test]
+async fn trusted_create_elevated_codex_own_agent_is_held_to_codexs_version() {
+    for (version, refusal) in [
+        (Some("0.162.9"), Some(OLD_CODEX_ADMIN)),
+        (None, Some(UNREADABLE_CODEX_ADMIN)),
+        (Some("0.163.0"), None),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let own = serde_json::json!({
+            "id": "my-codex", "name": "My Codex", "cli": "My Codex", "mark": "generic",
+            "commands": ["codex"], "prompt": {"style": "none"}, "continue": ["resume", "--last"],
+            "modes": {"manual": []},
+        });
+        std::fs::write(
+            home.path().join("agents.json"),
+            serde_json::json!({"version": 1, "agents": [own]}).to_string(),
+        )
+        .unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let argv = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = argv.clone();
+        let counted = calls.clone();
+        let st = state_in(home.path())
+            .with_codex_version(version.map(str::to_string))
+            .with_agent_check(|_| true)
+            .with_agent_path(|command| (command == "codex").then(|| r"C:\tools\codex.exe".into()))
+            .with_elevated_spawner(Arc::new(move |id, mut run: SpawnSpec| {
+                counted.fetch_add(1, Ordering::SeqCst);
+                *seen.lock().unwrap() = std::mem::replace(&mut run.argv, spec("sleep").argv);
+                Session::spawn_marked_elevated_for_tests(id, run)
+            }));
+        let mut body = create_body("sleeper");
+        body["agent"] = serde_json::json!("my-codex");
+        let result = trusted_create(&st, body).await;
+        match refusal {
+            Some(reason) => {
+                assert_eq!(result.unwrap_err(), reason, "{version:?}");
+                assert_eq!(calls.load(Ordering::SeqCst), 0);
+                assert_eq!(st.live_session_count(), 0);
+            }
+            None => {
+                let tab = result.unwrap().tab_id;
+                assert_eq!(calls.load(Ordering::SeqCst), 1);
+                let argv = argv.lock().unwrap().join(" ");
+                assert!(argv.contains("codex --no-daemon"), "{argv}");
+                st.remove_session(&tab).unwrap().force_kill();
+            }
+        }
+    }
+}
+
+/// A script in `dir` that prints Codex's version line for `version`, and nothing else. Marshell only asks it `--version`.
+#[cfg(windows)]
+fn codex_stand_in(dir: &Path, file: &str, version: &str) -> std::path::PathBuf {
+    let script = dir.join(file);
+    std::fs::write(&script, format!("@echo off\r\necho codex-cli {version}\r\n")).unwrap();
+    script
+}
+
+/// Writes the own agent "my-codex", whose command is `command`, to the Marshell home's `agents.json`.
+#[cfg(windows)]
+fn write_own_codex(home: &Path, command: &str) {
+    let own = serde_json::json!({
+        "id": "my-codex", "name": "My Codex", "cli": "My Codex", "mark": "generic",
+        "commands": [command], "prompt": {"style": "none"}, "continue": ["resume", "--last"],
+        "modes": {"manual": []},
+    });
+    std::fs::write(
+        home.join("agents.json"),
+        serde_json::json!({"version": 1, "agents": [own]}).to_string(),
+    )
+    .unwrap();
+}
+
+/// An elevated spawner that starts the test child in place of what it is given, and keeps that argv in `seen`.
+#[cfg(windows)]
+fn argv_spawner(seen: Arc<std::sync::Mutex<Vec<String>>>) -> ElevatedSpawner {
+    Arc::new(move |id, mut run: SpawnSpec| {
+        *seen.lock().unwrap() = std::mem::replace(&mut run.argv, spec("sleep").argv);
+        Session::spawn_marked_elevated_for_tests(id, run)
+    })
+}
+
+/// The stand-in of the WSL test below; the agent-path seam is a plain `fn`, so it reads this.
+#[cfg(windows)]
+static WSL_CODEX: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// Review round 2 on #526: in a WSL profile no file is searched for, so Codex's version is the Windows Codex's, for a tab
+/// of Codex and for an own agent whose program is Codex's alike. Both get `--no-daemon`, so neither's hooks run in a
+/// daemon that carries another tab's id, and both start as administrator. The version isn't pinned: a pin answers without
+/// a file, which hid this.
+#[cfg(windows)]
+#[tokio::test]
+async fn in_wsl_codex_and_its_own_agent_get_no_daemon_and_start_as_administrator() {
+    common::tie_children_to_test();
+    let scripts = tempfile::tempdir().unwrap();
+    WSL_CODEX
+        .set(codex_stand_in(scripts.path(), "codex-marshell-test.cmd", "0.163.0"))
+        .unwrap();
+    let home = tempfile::tempdir().unwrap();
+    write_own_codex(home.path(), "codex");
+    // `-d` names the distro, so nothing asks WSL for the default one. The command only prints its arguments.
+    let mut wsl = profile("wsl", "print");
+    wsl.command.extend(["-d".to_string(), "Ubuntu".to_string()]);
+    wsl.family = ShellFamily::Wsl;
+    let argv = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let st = AppState::new(
+        TOKEN.into(),
+        PORT,
+        vec![ORIGIN.into()],
+        home.path().to_path_buf(),
+        vec![wsl],
+    )
+    .with_claude_version(Some("2.1.302".into()))
+    .with_agent_check(|_| true)
+    .with_agent_path(|command| (command == "codex").then(|| WSL_CODEX.get().cloned()).flatten())
+    .with_running_distros(Vec::new)
+    .with_elevated_spawner(argv_spawner(argv.clone()));
+    let app = router(st.clone());
+    for agent in ["codex", "my-codex"] {
+        let mut body = create_body("wsl");
+        body["agent"] = serde_json::json!(agent);
+        let tab = trusted_create(&st, body.clone())
+            .await
+            .unwrap_or_else(|reason| panic!("{agent}: {reason}"))
+            .tab_id;
+        st.remove_session(&tab).unwrap().force_kill();
+        let elevated = argv.lock().unwrap().join(" ");
+        assert!(elevated.contains("codex --no-daemon"), "{agent}: {elevated}");
+
+        body["elevated"] = serde_json::json!(false);
+        let (status, text) = send(&app, api("POST", "/v1/sessions", Some(body))).await;
+        assert_eq!(status, StatusCode::OK, "{agent}: {text}");
+        let created: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let session = st.session(created["tab_id"].as_str().unwrap()).unwrap();
+        wait_for_screen(&session, "codex --no-daemon").await;
+        session.force_kill();
+    }
+}
+
+/// The two stand-ins of the test below, `(Codex's, the own agent's)`.
+#[cfg(windows)]
+static TWO_CODEXES: std::sync::OnceLock<(std::path::PathBuf, std::path::PathBuf)> = std::sync::OnceLock::new();
+
+/// Review round 2 on #526: an own agent whose program is a Codex of its own is judged by that file's version, never by
+/// the version of the Codex a tab of Codex runs. The stand-ins' versions are read from the files, not pinned.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_codex_own_agent_goes_by_the_version_of_its_own_file() {
+    let scripts = tempfile::tempdir().unwrap();
+    let plain = scripts.path().join("codex-marshell-test.cmd");
+    let own = scripts.path().join("codex-own-marshell-test.cmd");
+    TWO_CODEXES.set((plain, own)).unwrap();
+    for (plain, own, refusal) in [
+        ("0.162.9", "0.163.0", None),
+        ("0.163.0", "0.162.9", Some(OLD_CODEX_ADMIN)),
+    ] {
+        codex_stand_in(scripts.path(), "codex-marshell-test.cmd", plain);
+        codex_stand_in(scripts.path(), "codex-own-marshell-test.cmd", own);
+        let home = tempfile::tempdir().unwrap();
+        write_own_codex(home.path(), "codex-own");
+        let argv = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let st = state_in(home.path())
+            .with_agent_check(|_| true)
+            .with_agent_path(|command| {
+                let (plain, own) = TWO_CODEXES.get()?;
+                match command {
+                    "codex" => Some(plain.clone()),
+                    "codex-own" => Some(own.clone()),
+                    _ => None,
+                }
+            })
+            .with_elevated_spawner(argv_spawner(argv.clone()));
+        let mut body = create_body("sleeper");
+        body["agent"] = serde_json::json!("my-codex");
+        let result = trusted_create(&st, body).await;
+        match refusal {
+            Some(reason) => {
+                assert_eq!(result.unwrap_err(), reason);
+                assert_eq!(st.live_session_count(), 0);
+            }
+            None => {
+                let tab = result.unwrap().tab_id;
+                st.remove_session(&tab).unwrap().force_kill();
+                let argv = argv.lock().unwrap().join(" ");
+                assert!(argv.contains("codex-own --no-daemon"), "{argv}");
+            }
+        }
+    }
+}
+
 #[cfg(windows)]
 async fn trusted_codex_start_again(action: &str) {
     use marshell_protocol::api::{RestartRequest, SessionMode};
@@ -241,14 +439,22 @@ async fn trusted_codex_start_again(action: &str) {
             st.registry()
                 .mark_exited("tc", st.registry().generation("tc").unwrap(), 0);
             if action == "resume" {
-                assert_eq!(trusted.resume("tc", 80, 24).await.unwrap_err(), reason);
+                // The plan a bar showed while Codex could still run: the version's refusal comes before the comparison.
+                let shown = serde_json::from_value(serde_json::json!({
+                    "start": { "kind": "harness", "harness": "codex", "command": "codex", "form": "continue_last" },
+                }))
+                .unwrap();
+                assert_eq!(
+                    trusted.resume("tc", 80, 24, Some(shown), None).await.unwrap_err(),
+                    reason
+                );
                 assert!(matches!(
                     st.registry().row("tc").unwrap().state,
                     marshell_protocol::api::SessionState::Exited { .. }
                 ));
             } else {
                 st.registry().close("tc");
-                assert_eq!(trusted.reopen(Some("tc".into())).await.unwrap_err(), reason);
+                assert_eq!(trusted.reopen(Some("tc".into()), None).await.unwrap_err(), reason);
                 assert!(st.registry().peek_closed(Some("tc")).is_some());
             }
             assert_eq!(st.live_session_count(), 0);
@@ -541,10 +747,27 @@ async fn trusted_restart_takes_the_bar_mode_and_refuses_an_ordinary_row() {
         .with_elevated_spawner(marked_spawner(calls.clone()));
     let app = router(st.clone());
     elevated_agent_row(&st, "te", SessionMode::Manual);
-    let bypass = || RestartRequest {
-        mode: SessionMode::Bypass,
+    // With no mode it is no Restart of the bar's or the row menu's, so it starts nothing (#533, #607).
+    let bare = RestartRequest {
+        mode: None,
         cols: 80,
         rows: 24,
+        terminal_background: None,
+    };
+    let before = rows(&app).await[0].clone();
+    let refused = st
+        .trusted_for_tests()
+        .restart("te", bare)
+        .await
+        .map(|started| started.tab_id);
+    assert_eq!(refused, Err(NO_PLAN.to_string()));
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(rows(&app).await[0], before);
+    let bypass = || RestartRequest {
+        mode: Some(SessionMode::Bypass),
+        cols: 80,
+        rows: 24,
+        terminal_background: None,
     };
     st.trusted_for_tests().restart("te", bypass()).await.unwrap();
     // The Bypass bar's choice is kept: it is the one path with the confirmation.
@@ -569,6 +792,141 @@ async fn trusted_restart_takes_the_bar_mode_and_refuses_an_ordinary_row() {
     st.remove_session("te").unwrap().force_kill();
 }
 
+/// What the Resume bar of `tab` shows: the plan as its route answers it, which the window sends back with the click.
+async fn bar_plan(app: &axum::Router, tab: &str) -> marshell_protocol::api::ResumePlan {
+    let (status, body) = send(app, api("GET", &format!("/v1/sessions/{tab}/resume-plan"), None)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    serde_json::from_str(&body).unwrap()
+}
+
+/// #607: a live tab has no Resume plan, a plain shell's and an administrator agent's as any other's
+/// (`a_live_tabs_plan_is_one_sentence_and_no_plan` in `launched_harness.rs`). The window's "Check again" says the same of
+/// the administrator tab, and the token's stays refused at its door.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_live_plain_or_administrator_tab_has_no_plan() {
+    use marshell_protocol::api::SessionMode;
+    const LIVE: &str = "This terminal is still running, so resume a conversation from History instead.";
+    let home = tempfile::tempdir().unwrap();
+    let st = state_in(home.path()).with_agent_check(|_| true);
+    let app = router(st.clone());
+    elevated_agent_row(&st, "te", SessionMode::Manual);
+    plain_row(&st, "tp", "sleep");
+    let sentence = serde_json::json!({ "reason": LIVE }).to_string();
+    let recheck = |tab: &str| api("POST", &format!("/v1/sessions/{tab}/resume-plan/recheck"), None);
+    for tab in ["te", "tp"] {
+        let shown = send(&app, api("GET", &format!("/v1/sessions/{tab}/resume-plan"), None)).await;
+        assert_eq!(shown, (StatusCode::CONFLICT, sentence.clone()), "{tab}");
+    }
+    assert_eq!(send(&app, recheck("tp")).await, (StatusCode::CONFLICT, sentence));
+    let window = st.trusted_for_tests().recheck("te").await;
+    assert_eq!(window, Err(LIVE.to_string()));
+    let (status, refused) = send(&app, recheck("te")).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert!(refused.contains(START_AGAIN), "{refused}");
+    for tab in ["te", "tp"] {
+        st.remove_session(tab).unwrap().force_kill();
+    }
+}
+
+/// #443: the window's "Check again" on a stopped administrator tab answers the plan its bar shows, in Manual (PLAN 6j2
+/// decision 10), while the token's route refuses the tab at its door. An ordinary tab keeps its one path, the token's
+/// route, and a tab that isn't there is "No such terminal."
+#[cfg(windows)]
+#[tokio::test]
+async fn the_windows_recheck_answers_a_stopped_administrator_tabs_plan_and_no_other_tabs() {
+    use marshell_protocol::api::{ResumeStart, SessionMode};
+    let home = tempfile::tempdir().unwrap();
+    let st = state_in(home.path()).with_agent_check(|_| true);
+    let app = router(st.clone());
+    elevated_agent_row(&st, "te", SessionMode::Bypass);
+    plain_row(&st, "tp", "sleep");
+    for tab in ["te", "tp"] {
+        st.remove_session(tab).unwrap().force_kill();
+        st.registry()
+            .mark_exited(tab, st.registry().generation(tab).unwrap(), 0);
+    }
+    let trusted = st.trusted_for_tests();
+    let shown = bar_plan(&app, "te").await;
+    assert_eq!(trusted.recheck("te").await, Ok(shown.clone()));
+    let ResumeStart::Harness { mode, .. } = shown.start else {
+        panic!("{shown:?}");
+    };
+    assert_eq!(mode, Some(SessionMode::Manual));
+    let (status, refused) = send(&app, api("POST", "/v1/sessions/te/resume-plan/recheck", None)).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert!(refused.contains(START_AGAIN), "{refused}");
+    assert_eq!(trusted.recheck("tp").await, Err(NOT_ELEVATED.to_string()));
+    assert_eq!(trusted.recheck("nope").await, Err("No such terminal.".to_string()));
+}
+
+/// #533, the owner's rulings 37 and 45 on #410: the window's Resume must send the plan its bar showed. Without it the
+/// door refuses before anything starts, and the row stays as it was; with it, Resume starts the tab as before.
+#[cfg(windows)]
+#[tokio::test]
+async fn the_windows_resume_starts_nothing_without_the_plan_its_bar_showed() {
+    use marshell_protocol::api::{SessionMode, SessionState};
+    let home = tempfile::tempdir().unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let st = state_in(home.path())
+        .with_agent_check(|_| true)
+        .with_elevated_spawner(marked_spawner(calls.clone()));
+    let app = router(st.clone());
+    let trusted = st.trusted_for_tests();
+    elevated_agent_row(&st, "te", SessionMode::Bypass);
+    st.remove_session("te").unwrap().force_kill();
+    st.registry()
+        .mark_exited("te", st.registry().generation("te").unwrap(), 0);
+
+    let refused = trusted
+        .resume("te", 80, 24, None, None)
+        .await
+        .map(|started| started.tab_id);
+    assert_eq!(refused, Err(NO_PLAN.to_string()));
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(st.live_session_count(), 0);
+    let row = st.registry().row("te").unwrap();
+    assert!(matches!(row.state, SessionState::Exited { .. }), "{:?}", row.state);
+    assert_eq!(row.mode, Some(SessionMode::Bypass));
+
+    let shown = bar_plan(&app, "te").await;
+    trusted.resume("te", 80, 24, Some(shown), None).await.unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert!(st.session("te").unwrap().is_elevated());
+    st.remove_session("te").unwrap().force_kill();
+}
+
+/// #533, the owner's ruling 37 on #410: only the window's doors need the bar's plan. The token's routes start a tab
+/// that doesn't run as administrator without it, a Restart that names no mode either included.
+#[tokio::test]
+async fn the_token_routes_resume_and_restart_without_the_plan_a_bar_showed() {
+    use marshell_protocol::api::SessionMode;
+    let home = tempfile::tempdir().unwrap();
+    let st = state_in(home.path()).with_agent_check(|_| true);
+    let app = router(st.clone());
+    st.registry().reserve(
+        "tp",
+        Relaunch {
+            profile_id: "sleeper".into(),
+            agent: Some("claude".into()),
+            cwd: String::new(),
+            mode: Some(SessionMode::Manual),
+            name: "tp".into(),
+            preset: None,
+            elevated: false,
+        },
+    );
+    st.registry()
+        .mark_exited("tp", st.registry().generation("tp").unwrap(), 0);
+    for action in ["resume", "restart"] {
+        let size = serde_json::json!({ "cols": 80, "rows": 24 });
+        let (status, body) = send(&app, api("POST", &format!("/v1/sessions/tp/{action}"), Some(size))).await;
+        assert_eq!(status, StatusCode::OK, "{action}: {body}");
+        assert!(st.session("tp").is_some(), "{action} started nothing");
+    }
+    st.remove_session("tp").unwrap().force_kill();
+}
+
 #[cfg(windows)]
 #[tokio::test]
 async fn resume_and_reopen_start_an_elevated_agent_in_manual_whatever_it_was_saved_in() {
@@ -587,7 +945,8 @@ async fn resume_and_reopen_start_an_elevated_agent_in_manual_whatever_it_was_sav
     st.registry()
         .mark_exited("te", st.registry().generation("te").unwrap(), 0);
     assert_eq!(rows(&app).await[0]["mode"], "bypass");
-    trusted.resume("te", 80, 24).await.unwrap();
+    let shown = bar_plan(&app, "te").await;
+    trusted.resume("te", 80, 24, Some(shown), None).await.unwrap();
     assert_eq!(rows(&app).await[0]["mode"], "manual");
     st.remove_session("te").unwrap().force_kill();
 
@@ -595,7 +954,7 @@ async fn resume_and_reopen_start_an_elevated_agent_in_manual_whatever_it_was_sav
     elevated_agent_row(&st, "tr", SessionMode::Bypass);
     st.registry().close("tr");
     st.remove_session("tr").unwrap().force_kill();
-    let reopened = trusted.reopen(Some("tr".into())).await.unwrap();
+    let reopened = trusted.reopen(Some("tr".into()), None).await.unwrap();
     let listed = rows(&app).await;
     let row = listed.iter().find(|r| r["tab_id"] == reopened.tab_id).unwrap();
     assert_eq!(row["mode"], "manual");
@@ -609,14 +968,15 @@ async fn resume_and_reopen_start_an_elevated_agent_in_manual_whatever_it_was_sav
     plain_row(&st, "tp", "sleep");
     st.registry().close("tp");
     st.remove_session("tp").unwrap().force_kill();
-    assert_eq!(trusted.reopen(Some("tp".into())).await.unwrap_err(), NOT_ELEVATED);
+    assert_eq!(trusted.reopen(Some("tp".into()), None).await.unwrap_err(), NOT_ELEVATED);
 }
 
-/// A recognised harness has no modes, so an administrator start, Resume and Reopen of one run its plain command
-/// instead of forcing Manual (which it can't take); a mode the old launcher saved on its tab is dropped.
+/// A recognised harness has no modes, so an administrator start and Reopen of one run its plain command instead of
+/// forcing Manual (which it can't take), and Resume starts the tab's shell (#410); a mode the old launcher saved on
+/// its tab is dropped.
 #[cfg(windows)]
 #[tokio::test]
-async fn an_elevated_recognised_harness_starts_and_comes_back_as_its_plain_command() {
+async fn an_elevated_recognised_harness_starts_as_its_plain_command_and_resumes_as_its_shell() {
     use marshell_protocol::api::SessionMode;
     let home = tempfile::tempdir().unwrap();
     let calls = Arc::new(AtomicUsize::new(0));
@@ -659,15 +1019,32 @@ async fn an_elevated_recognised_harness_starts_and_comes_back_as_its_plain_comma
     saved("tk", "kimi");
     st.registry()
         .mark_exited("tk", st.registry().generation("tk").unwrap(), 0);
-    trusted.resume("tk", 80, 24).await.unwrap();
-    wait_for_screen(&st.session("tk").unwrap(), "-c kimi; printf").await;
+    // Marshell keeps no conversation of a recognised harness, so Resume starts the tab's shell, still elevated, and
+    // the printer, given no line, prints none.
+    let plan = bar_plan(&app, "tk").await;
+    assert!(
+        matches!(plan.start, marshell_protocol::api::ResumeStart::Shell { .. }),
+        "{plan:?}"
+    );
+    trusted.resume("tk", 80, 24, Some(plan), None).await.unwrap();
+    let resumed = st.session("tk").unwrap();
+    assert!(resumed.is_elevated());
+    let started = Instant::now();
+    while !resumed.has_exited() {
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "the printer never ran to its end"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(!screen(&resumed).contains("-c kimi"), "{:?}", screen(&resumed));
     assert!(mode_of(&rows(&app).await, "tk").is_null());
     st.remove_session("tk").unwrap().force_kill();
 
     // Reopen: a closed administrator Crush tab saved in Manual.
     saved("tc", "crush");
     st.registry().close("tc");
-    let reopened = trusted.reopen(Some("tc".into())).await.unwrap().tab_id;
+    let reopened = trusted.reopen(Some("tc".into()), None).await.unwrap().tab_id;
     wait_for_screen(&st.session(&reopened).unwrap(), "-c crush; printf").await;
     assert!(mode_of(&rows(&app).await, &reopened).is_null());
     st.remove_session(&reopened).unwrap().force_kill();
@@ -687,6 +1064,10 @@ async fn send_fill_and_attachments_refuse_an_elevated_row() {
         (
             "/v1/sessions/te/fill",
             serde_json::json!({ "text": "refused-fill", "wait": false }),
+        ),
+        (
+            "/v1/sessions/te/send",
+            serde_json::json!({ "text": "refused-send", "wait": false }),
         ),
         (
             "/v1/sessions/te/paste",
@@ -709,6 +1090,40 @@ async fn send_fill_and_attachments_refuse_an_elevated_row() {
     st.remove_session("te").unwrap().force_kill();
 }
 
+/// PLAN's elevated decision 8: the API refuses writes to an elevated row, `marshell send` included. That refusal comes
+/// before the delivery seam's answer (#464), so a Grok Build in front of an elevated row is refused, never copied to. The
+/// router is built outside a runtime, where it starts no foreground watcher to take the forged reading back.
+#[test]
+fn send_refuses_an_elevated_row_with_grok_in_front_rather_than_copying() {
+    let home = tempfile::tempdir().unwrap();
+    let st = state_in(home.path());
+    let app = router(st.clone());
+    let session = elevated_row(&st, "tg", "echo");
+    let generation = st.registry().generation("tg").unwrap();
+    st.registry().set_foreground(
+        "tg",
+        generation,
+        Some(marshell_protocol::api::Foreground {
+            program: "grok".into(),
+            command_line: None,
+            agent: Some("grok".into()),
+        }),
+    );
+    assert_eq!(st.registry().row("tg").unwrap().harness.as_deref(), Some("grok"));
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        for path in ["/v1/sessions/tg/send", "/v1/sessions/tg/fill", "/v1/sessions/tg/input"] {
+            for wait in [false, true] {
+                let body = serde_json::json!({ "text": "1", "wait": wait });
+                let (status, text) = send(&app, api("POST", path, Some(body))).await;
+                assert_eq!(status, StatusCode::CONFLICT, "{path}, wait {wait}: {text}");
+                assert!(text.contains(API_WRITE), "{path}, wait {wait}: {text}");
+            }
+        }
+    });
+    assert!(!screen(&session).contains("got:1"), "screen: {}", screen(&session));
+    st.remove_session("tg").unwrap().force_kill();
+}
+
 #[tokio::test]
 async fn ws_input_to_an_elevated_row_is_dropped() {
     common::tie_children_to_test();
@@ -723,7 +1138,6 @@ async fn ws_input_to_an_elevated_row_is_dropped() {
         window_hidden: Default::default(),
         in_front: None,
         import: None,
-        doctor_on_start: false,
         default_folder: None,
         dev_build: false,
         dev_scratch_home: false,
@@ -1005,7 +1419,12 @@ async fn elevated_round_trips_through_layout_and_restores_ended() {
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 
     // The window's Resume starts it elevated again, through the elevated spawner. The ordinary one does not use it.
-    second.trusted_for_tests().resume("te", 80, 24).await.unwrap();
+    let shown = bar_plan(&app, "te").await;
+    second
+        .trusted_for_tests()
+        .resume("te", 80, 24, Some(shown), None)
+        .await
+        .unwrap();
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert!(second.session("te").unwrap().is_elevated());
     let (status, _) = send(
@@ -1042,7 +1461,12 @@ async fn resume_of_an_elevated_tab_never_falls_back_to_a_plain_start() {
 
     let second = state_in(home.path()).with_elevated_spawner(failing_spawner(|| ElevatedError::Declined));
     let app = router(second.clone());
-    let err = second.trusted_for_tests().resume("te", 80, 24).await.unwrap_err();
+    let shown = bar_plan(&app, "te").await;
+    let err = second
+        .trusted_for_tests()
+        .resume("te", 80, 24, Some(shown), None)
+        .await
+        .unwrap_err();
     assert_eq!(err, "Administrator rights were declined. Nothing was started.");
     // Still Ended and elevated; no process of any kind.
     let listed = rows(&app).await;
@@ -1081,6 +1505,11 @@ async fn the_changed_routes_are_refused_without_the_bearer() {
         (
             "POST",
             "/v1/sessions/te/fill",
+            serde_json::json!({ "text": "x", "wait": false }),
+        ),
+        (
+            "POST",
+            "/v1/sessions/te/send",
             serde_json::json!({ "text": "x", "wait": false }),
         ),
         (

@@ -1,10 +1,10 @@
 import type { ReactNode } from "react";
-import { AUX_LABELS, GLYPHS, type AuxKind, type GlyphKind } from "./glyphs";
+import { AUX_LABELS, GLYPHS, type AuxKind, type DrawnKind } from "./glyphs";
 import "./StatusGlyph.css";
 
 // All shapes are drawn on a 16-unit grid; colour comes from CSS (StatusGlyph.css) via currentColor and tokens.
-const shapes: Record<GlyphKind, ReactNode> = {
-  idle: <circle cx="8" cy="8" r="5.25" fill="none" stroke="currentColor" strokeWidth="1.5" />,
+// Idle has no shape: no tab draws a glyph for it (#495), and a caller asks `drawsGlyph` first.
+const shapes: Record<DrawnKind, ReactNode> = {
   working: (
     <>
       <circle className="g-working-arc" cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" strokeWidth="1.25" pathLength="4" strokeDasharray="3 1" />
@@ -47,7 +47,7 @@ const shapes: Record<GlyphKind, ReactNode> = {
   error: (
     <>
       <circle className="g-error-disc" cx="8" cy="8" r="6.5" fill="currentColor" />
-      <path className="g-cut" d="M5.9 5.9l4.2 4.2M10.1 5.9l-4.2 4.2" fill="none" stroke="var(--bg-base)" strokeWidth="1.6" strokeLinecap="round" />
+      <path className="g-cut" d="M5.9 5.9l4.2 4.2M10.1 5.9l-4.2 4.2" fill="none" stroke="var(--bg-frame)" strokeWidth="1.6" strokeLinecap="round" />
     </>
   ),
   stuck: <circle cx="8" cy="8" r="5.25" fill="none" stroke="currentColor" strokeWidth="1.5" strokeDasharray="2.2 2" />,
@@ -62,7 +62,7 @@ const shapes: Record<GlyphKind, ReactNode> = {
  * `muted` marks the glyph of a muted terminal: its check does not play its draw, wherever the glyph is drawn (motion.css).
  * `marked` marks an unread check that Mark unread made, not a cycle that finished: it does not draw either.
  */
-export function StatusGlyph({ kind, size = 16, label, muted, marked }: { kind: GlyphKind; size?: 12 | 16; label?: string; muted?: boolean; marked?: boolean }) {
+export function StatusGlyph({ kind, size = 16, label, muted, marked }: { kind: DrawnKind; size?: 12 | 16; label?: string; muted?: boolean; marked?: boolean }) {
   return (
     <svg
       className="status-glyph"
@@ -96,8 +96,8 @@ const aux: Record<AuxKind, ReactNode> = {
   caution: (
     <>
       <path d="M8 2l6.25 11H1.75L8 2z" fill="currentColor" />
-      <path className="g-cut" d="M8 6.25v3" stroke="var(--bg-base)" strokeWidth="1.5" strokeLinecap="round" />
-      <circle className="g-cut g-cut--fill" cx="8" cy="11.1" r="0.85" fill="var(--bg-base)" />
+      <path className="g-cut" d="M8 6.25v3" stroke="var(--bg-frame)" strokeWidth="1.5" strokeLinecap="round" />
+      <circle className="g-cut g-cut--fill" cx="8" cy="11.1" r="0.85" fill="var(--bg-frame)" />
     </>
   ),
 };

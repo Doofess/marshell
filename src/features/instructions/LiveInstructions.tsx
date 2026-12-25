@@ -11,24 +11,23 @@ import { findCommand } from "../../lib/bindings";
 import { osOfPlatform } from "../../lib/keymap";
 import { useDialogFocus } from "../../lib/useDialogFocus";
 import { useCoverPage } from "../browser/pageCover";
-import { undoRefusedAnnouncement } from "../doctor/doctorUi";
 import { SaveDialog, type SaveChoice } from "../editor/SaveDialog";
 import { isSaveKey } from "../editor/TextTab";
 import type { EditorPrefs } from "../editor/editorPrefs";
+import type { StartDir } from "../pane/place";
 import { CopiesReview } from "./CopiesReview";
 import { InstructionsPage } from "./InstructionsPage";
 import { copyFixOf, toSave } from "./instructionsModel";
-import { conflictLine, findDoc, initialState, instructionsReducer, isDirtyNow, saveKeyActs, saveNeeded, sheetTitle } from "./instructionsState";
-import "../doctor/Doctor.css";
-import "../doctor/LiveDoctor.css";
+import { conflictLine, findDoc, initialState, instructionsReducer, isDirtyNow, saveKeyActs, saveNeeded, sheetTitle, undoRefusedAnnouncement } from "./instructionsState";
+import "./instructionsSheet.css";
 import "./LiveInstructions.css";
 
 const message = (e: unknown) => (e instanceof ApiError ? e.message : e instanceof Error ? e.message : String(e));
 
 export type LiveInstructionsProps = {
   endpoint: Endpoint | null;
-  /** The focused session's folder, else the shell panel's: the first project is the one holding it. */
-  folder: string | null;
+  /** Where the focused tab or the shell panel is (`startDirOf`): it picks the first project. */
+  folder: StartDir;
   prefs: EditorPrefs;
   announce: (text: string) => void;
   onClose: () => void;
@@ -62,7 +61,7 @@ export function LiveInstructions({ endpoint, folder, prefs, announce, onClose }:
     if (s.closed) onClose();
   }, [s.closed, onClose]);
 
-  // The known projects; the first project is the one holding the folder, once they are read.
+  // The known projects; the first project is the one the folder picks (`initialState`), once they are read.
   useEffect(() => {
     if (!endpoint) return;
     let live = true;
@@ -260,7 +259,7 @@ export function LiveInstructions({ endpoint, folder, prefs, announce, onClose }:
         </div>
       )}
       {s.review !== null && (
-        <div className="live-doctor__sheet">
+        <div className="instructions-sheet-overlay">
           <CopiesReview title={s.review.title} preview={s.review.preview} busy={s.review.busy} conflict={s.review.conflict} onApply={() => void apply()} onCancel={() => dispatch({ type: "reviewCancelled" })} onReload={() => void reloadSheet()} />
         </div>
       )}

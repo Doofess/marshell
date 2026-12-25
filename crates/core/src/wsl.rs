@@ -1,24 +1,38 @@
 //! Paths and distros for agents running inside WSL. CLI-neutral: nothing here knows which agent runs.
 //! It works on strings, so it behaves the same on every host.
 
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use crate::outside::ConversationKey;
 use crate::profiles::detect::{parse_wsl_list, run_wsl};
 
 /// How long `wsl.exe --list` may take.
 const LIST_TIMEOUT: Duration = Duration::from_secs(8);
 
 /// The distro a `wsl.exe` argv names: the value after `-d`, `--distribution` or `--distribution=`.
-/// Options after `--exec`, `-e` or `--` belong to the Linux command, so they don't count.
+/// `wsl.exe` reads its options up to `--exec`, `-e`, `--` or the first word that is none and no option's value (`WslMain` in
+/// its `WslClient.cpp`): the rest is the Linux command, whose own `-d` doesn't count (#551). Which words of another program
+/// (a distro's own launcher) take a value isn't known, so there a `-d` counts after any word.
 pub fn distro_of_argv(argv: &[String]) -> Option<String> {
-    let mut args = argv.iter().skip(1).map(String::as_str);
+    // Another program's words may stand before it (`cmd.exe /c wsl.exe -d Ubuntu`).
+    let wsl = argv.iter().position(|word| is_wsl_exe(word));
+    let mut args = argv.iter().skip(wsl.unwrap_or(0) + 1).map(String::as_str).peekable();
+    // The home folder, as `--cd ~`. Anywhere later `~` is the Linux command.
+    args.next_if_eq(&"~");
     while let Some(arg) = args.next() {
         let value = match arg {
             "--exec" | "-e" | "--" => return None,
             "-d" | "--distribution" => args.next(),
-            _ => arg.strip_prefix("--distribution="),
+            "-u" | "--user" | "--cd" | "--shell-type" => {
+                args.next();
+                None
+            }
+            option if option.starts_with('-') => option.strip_prefix("--distribution="),
+            _ if wsl.is_some() => return None,
+            _ => None,
         };
         if let Some(value) = value {
             return Some(value.to_string()).filter(|v| !v.is_empty());
@@ -27,17 +41,299 @@ pub fn distro_of_argv(argv: &[String]) -> Option<String> {
     None
 }
 
+/// Whether `word`, a command's program, is `wsl` or `wsl.exe`, in any folder. Not by `program_name`, which drops any
+/// ending: a person's own `wsl.cmd` or `wsl.bat` may start any distro.
+fn is_wsl_exe(word: &str) -> bool {
+    let file = word.rsplit(['/', '\\']).next().unwrap_or_default();
+    file.eq_ignore_ascii_case("wsl") || file.eq_ignore_ascii_case("wsl.exe")
+}
+
+/// Whether this argv is one of `wsl.exe` that starts the default distro. `distro_of_argv` also finds no name in one that
+/// starts another (a distro's id first, `--distribution-id <guid>`, `--system`) or that isn't `wsl.exe` (a distro's own
+/// launcher), so only the options known to leave the distro alone pass, each with its value: a newer one could pick a
+/// distro too. It judges the word by its name alone; which file a tab runs for it is `server::outside`'s to check.
+pub fn starts_default_distro(argv: &[String]) -> bool {
+    let mut words = argv.iter().map(String::as_str);
+    if !words.next().is_some_and(is_wsl_exe) {
+        return false;
+    }
+    // WSL starts the distro whose id is its first argument; anywhere later an id is the Linux command.
+    if argv.get(1).is_some_and(|first| may_be_distro_id(first)) {
+        return false;
+    }
+    while let Some(word) = words.next() {
+        match word {
+            // What follows is the Linux command.
+            "--" | "-e" | "--exec" => return true,
+            "-u" | "--user" | "--cd" | "--shell-type" => {
+                if words.next().is_none() {
+                    return false;
+                }
+            }
+            // The home folder, as `--cd ~`.
+            "~" => {}
+            option if option.starts_with('-') => return false,
+            // The Linux command itself.
+            _ => return true,
+        }
+    }
+    true
+}
+
+/// Whether WSL may read this word as a distro's id: 38 characters in braces, or 36 without. Looser than an id's own form
+/// on purpose: WSL scans the word for the id's parts (`ToGuid` in its `stringshared.h`), so it takes short parts and
+/// ignores what follows them, but it always needs four `-`. The scan doesn't stop at the word's end, and skips whitespace
+/// before each part, so a word padded with a no-break space, say, takes parts and `-`s from the next one (#546). A space or
+/// a tab doesn't count: a word that holds one is in quotes on the command line, and no id begins with a quote.
+fn may_be_distro_id(word: &str) -> bool {
+    // What the scan skips is what Windows' `iswspace` calls whitespace: what Rust does, and U+180E (#551).
+    let skipped = |c: char| c.is_whitespace() || c == '\u{180e}';
+    let padded = || word.contains(|c: char| skipped(c) && c != ' ' && c != '\t');
+    match word.encode_utf16().count() {
+        38 => word.starts_with('{') && word.ends_with('}'),
+        36 => word.matches('-').count() >= 4 || padded(),
+        _ => false,
+    }
+}
+
 /// The default distro, asked of the default distro itself (`$WSL_DISTRO_NAME`), so it works on any Windows language.
 /// Only a running tab's bare `wsl.exe` asks, so that distro is already running. Remembered once found; a lookup that
 /// fails is tried again next time. None off Windows or when WSL won't say.
 pub fn default_distro() -> Option<String> {
-    static DEFAULT: Mutex<Option<String>> = Mutex::new(None);
-    cached_default(&DEFAULT, || {
-        let out = run_wsl(&["--exec", "sh", "-c", r#"printf %s "$WSL_DISTRO_NAME""#], LIST_TIMEOUT);
-        let name = String::from_utf8_lossy(&out);
-        let name = name.trim_matches(|c: char| c == '\0' || c.is_whitespace());
-        Some(name.to_string()).filter(|n| !n.is_empty())
-    })
+    cached_default(&DEFAULT, ask_default)
+}
+
+/// The distro a bare `wsl.exe` starts at this moment, as WSL keeps it in the registry
+/// (docs/research/2026-12-09-wsl-foreground-program.md). Unlike `default_distro`, it starts nothing and is never
+/// remembered, so a default the person changed since is seen. None when there is none, and off Windows.
+pub fn default_distro_now() -> Option<String> {
+    default_in(current_user_text)
+}
+
+/// `default_distro_now`, `read` giving a registry text by its key and name.
+fn default_in(read: impl Fn(&str, &str) -> Option<String>) -> Option<String> {
+    const LXSS: &str = r"Software\Microsoft\Windows\CurrentVersion\Lxss";
+    let id = read(LXSS, "DefaultDistribution")?;
+    read(&format!(r"{LXSS}\{id}"), "DistributionName")
+}
+
+/// A text value under `HKEY_CURRENT_USER`. None when it is missing, empty, of another type or too long.
+#[cfg(windows)]
+fn current_user_text(key: &str, name: &str) -> Option<String> {
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
+
+    let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
+    let (key, name) = (wide(key), wide(name));
+    // A distro's name has 256 characters at most (`history::follow`).
+    let mut buf = [0u16; 512];
+    let mut size = std::mem::size_of_val(&buf) as u32;
+    // SAFETY: `key` and `name` are NUL-terminated and outlive the call; `buf` is valid for `size` bytes, and `size` is a
+    // valid in/out length. The type pointer may be null.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            name.as_ptr(),
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            buf.as_mut_ptr().cast(),
+            &mut size,
+        )
+    };
+    if status != 0 {
+        return None;
+    }
+    // `size` counts bytes and includes the terminating NUL.
+    let units = (size as usize / 2).min(buf.len());
+    let text = String::from_utf16(&buf[..units]).ok()?;
+    let text = text.trim_end_matches('\0');
+    (!text.is_empty()).then(|| text.to_string())
+}
+
+#[cfg(not(windows))]
+fn current_user_text(_key: &str, _name: &str) -> Option<String> {
+    None
+}
+
+/// The distro each process of a WSL tab started in, for as long as Marshell runs (#547), by the tab's id and the process's
+/// generation (`Registry::generation`). It can't go stale: a running process never moves to another distro, and a Resume or
+/// a Restart starts one with a generation of its own, so a late call of the one it replaced still finds that one's distro.
+///
+/// And the conversations whose directory was recorded under a distro that is only a guess. A guess goes with the
+/// conversation, as its directory does, whichever tab holds it later. Nothing takes one back while Marshell runs: a later
+/// report can keep the directory recorded before it (`History::note_event_as`), and doesn't say whether it did.
+#[derive(Default)]
+pub(crate) struct TabDistros {
+    /// Each tab's processes by their generation: the distro each started in, None where it can't be told.
+    started: HashMap<String, BTreeMap<u64, Option<String>>>,
+    /// The starts that aren't over (`starting`).
+    starts: Vec<TabStart>,
+    /// Each conversation's guessed distros, as its directory was recorded under them.
+    guesses: HashMap<ConversationKey, HashSet<String>>,
+}
+
+/// The start of the process `generation` of `tab`, with the `distro` read before it. The conversations it `reported` are
+/// recorded under that one, a guess until the start is over.
+struct TabStart {
+    tab: String,
+    generation: u64,
+    distro: String,
+    reported: HashSet<ConversationKey>,
+}
+
+/// What `TabDistros` knows of the distro a call's process runs in.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum RanIn {
+    Distro(String),
+    /// Marshell started the process and can't tell its distro. No later edit of the profile tells it either.
+    Unknown,
+    /// The call names no process of a WSL tab that Marshell started.
+    NoProcess,
+}
+
+impl TabDistros {
+    /// The process `generation` of `tab` is about to start in `distro` (None: it can't be told).
+    pub(crate) fn starting(&mut self, tab: &str, generation: u64, distro: Option<String>) {
+        let processes = self.started.entry(tab.to_string()).or_default();
+        processes.insert(generation, distro.clone());
+        self.starts.extend(distro.map(|distro| TabStart {
+            tab: tab.to_string(),
+            generation,
+            distro,
+            reported: HashSet::new(),
+        }));
+    }
+
+    /// The process started, and `now` is the distro a start would take after it. One that differs from the distro read
+    /// before it leaves no way to tell which the process took, and what it reported meanwhile is a guess.
+    pub(crate) fn started(&mut self, tab: &str, generation: u64, now: Option<String>) {
+        let processes = self.started.entry(tab.to_string()).or_default();
+        let before = processes.get(&generation).cloned().flatten();
+        let known = before.is_some() && before == now;
+        if !known {
+            processes.insert(generation, None);
+        }
+        self.start_over(tab, generation, known);
+    }
+
+    /// The start failed, so the tab's last process is the one before it. What was reported meanwhile came from no process of
+    /// this start, so it is a guess.
+    pub(crate) fn not_started(&mut self, tab: &str, generation: u64) {
+        if let Some(processes) = self.started.get_mut(tab) {
+            processes.remove(&generation);
+        }
+        self.start_over(tab, generation, false);
+    }
+
+    /// The start of the process `generation` of `tab` is over. Unless its distro is `known`, what it reported is a guess.
+    fn start_over(&mut self, tab: &str, generation: u64, known: bool) {
+        let is_it = |start: &TabStart| start.tab == tab && start.generation == generation;
+        let Some(at) = self.starts.iter().position(is_it) else {
+            return;
+        };
+        let start = self.starts.swap_remove(at);
+        for conversation in start.reported.iter().filter(|_| !known) {
+            self.guess(conversation, &start.distro);
+        }
+    }
+
+    /// The process `generation` of `tab`, or its last for None, reports `conversation`: what is known of the distro it runs
+    /// in. A report that comes before its start is over is kept for `started` to judge.
+    pub(crate) fn reported(
+        &mut self,
+        tab: &str,
+        generation: Option<u64>,
+        conversation: Option<&ConversationKey>,
+    ) -> RanIn {
+        let processes = self.started.get(tab);
+        let process = processes.and_then(|processes| match generation {
+            Some(generation) => processes.get_key_value(&generation),
+            None => processes.last_key_value(),
+        });
+        let Some((&generation, distro)) = process else {
+            return RanIn::NoProcess;
+        };
+        let is_it = |start: &&mut TabStart| start.tab == tab && start.generation == generation;
+        if let Some(start) = self.starts.iter_mut().find(is_it) {
+            start.reported.extend(conversation.cloned());
+        }
+        distro.clone().map_or(RanIn::Unknown, RanIn::Distro)
+    }
+
+    /// What is known of the distro the process `generation` of `tab` runs in.
+    pub(crate) fn ran_in(&self, tab: &str, generation: u64) -> RanIn {
+        match self.started.get(tab).and_then(|processes| processes.get(&generation)) {
+            Some(distro) => distro.clone().map_or(RanIn::Unknown, RanIn::Distro),
+            None => RanIn::NoProcess,
+        }
+    }
+
+    /// Whether Marshell started the last process of `tab` and can't tell its distro.
+    pub(crate) fn last_is_unknown(&self, tab: &str) -> bool {
+        let last = self.started.get(tab).and_then(BTreeMap::last_key_value);
+        last.is_some_and(|(_, distro)| distro.is_none())
+    }
+
+    /// Whether every process of `tab` that Marshell started ran in `distro`.
+    pub(crate) fn all_ran_in(&self, tab: &str, distro: &str) -> bool {
+        let mut processes = self.started.get(tab).into_iter().flat_map(BTreeMap::values);
+        processes.all(|ran_in| ran_in.as_ref().is_some_and(|name| name.eq_ignore_ascii_case(distro)))
+    }
+
+    /// The directory of `conversation` is recorded under `distro`, which is only a guess.
+    pub(crate) fn guess(&mut self, conversation: &ConversationKey, distro: &str) {
+        let distros = self.guesses.entry(conversation.clone()).or_default();
+        distros.insert(distro.to_string());
+    }
+
+    /// Whether any conversation's directory is recorded under `distro` by a guess, for a `tab` that Marshell started a WSL
+    /// process in; false for any other tab.
+    pub(crate) fn any_guess(&self, tab: &str, distro: &str) -> bool {
+        let starting = self.starts.iter().filter(|start| !start.reported.is_empty());
+        let mut guesses = (self.guesses.values().flatten()).chain(starting.map(|start| &start.distro));
+        self.started.contains_key(tab) && guesses.any(|guess| guess.eq_ignore_ascii_case(distro))
+    }
+
+    /// A distro that a report of `conversation` was recorded under by a guess: the first by name of several.
+    pub(crate) fn guess_of(&self, conversation: &ConversationKey) -> Option<String> {
+        let starting = (self.starts.iter()).filter(|start| start.reported.contains(conversation));
+        let guesses = self.guesses.get(conversation).into_iter().flatten();
+        guesses.chain(starting.map(|start| &start.distro)).min().cloned()
+    }
+
+    /// Whether the directory of `conversation`, on the share of `distro`, may be recorded there by a guess.
+    pub(crate) fn guessed(&self, conversation: &ConversationKey, distro: &str) -> bool {
+        let is_it = |guess: &String| guess.eq_ignore_ascii_case(distro);
+        self.guesses.get(conversation).is_some_and(|g| g.iter().any(is_it))
+            || (self.starts.iter()).any(|start| is_it(&start.distro) && start.reported.contains(conversation))
+    }
+}
+
+/// The default distro `default_distro` remembers, once found.
+static DEFAULT: Mutex<Option<String>> = Mutex::new(None);
+
+/// Asks the default distro its name (up to `LIST_TIMEOUT`).
+fn ask_default() -> Option<String> {
+    let out = run_wsl(&["--exec", "sh", "-c", r#"printf %s "$WSL_DISTRO_NAME""#], LIST_TIMEOUT);
+    let name = String::from_utf8_lossy(&out);
+    let name = name.trim_matches(|c: char| c == '\0' || c.is_whitespace());
+    Some(name.to_string()).filter(|n| !n.is_empty())
+}
+
+/// A distro's own host name (`uname -n`), the one its shells put in an OSC 7: the Windows PC's name, or the
+/// `[network] hostname` its `wsl.conf` gives it. `distro` None is the default distro. Runs no profile (`--exec`), through
+/// the bounded runner; blocks up to 8 seconds. None off Windows and when WSL doesn't say.
+pub fn distro_host(distro: Option<&str>) -> Option<String> {
+    let mut args = Vec::new();
+    if let Some(distro) = distro {
+        args.extend(["-d", distro]);
+    }
+    args.extend(["--exec", "uname", "-n"]);
+    let (code, out) = crate::profiles::detect::run_wsl_capture(&args, LIST_TIMEOUT)?;
+    let text = crate::profiles::detect::decode_wsl_output(&out);
+    let host = text.trim();
+    (code == 0 && !host.is_empty() && !host.contains(char::is_whitespace) && crate::pty::osc133::is_clean(host))
+        .then(|| host.to_string())
 }
 
 /// The remembered default distro, else what `fetch` finds, which is remembered only when it found one. The lock is
@@ -415,6 +711,42 @@ mod tests {
         assert_eq!(calls.get(), 3);
     }
 
+    /// The values WSL keeps (docs/research/2026-12-09-wsl-foreground-program.md): the default distro's id, and each
+    /// distro's name under its id.
+    #[test]
+    fn the_default_now_is_the_name_of_the_distro_the_registry_points_at() {
+        const LXSS: &str = r"Software\Microsoft\Windows\CurrentVersion\Lxss";
+        let named = |default: Option<&'static str>| {
+            default_in(move |key, name| match (key.strip_prefix(LXSS)?, name) {
+                ("", "DefaultDistribution") => default.map(str::to_string),
+                (r"\{aaaa}", "DistributionName") => Some("Ubuntu".into()),
+                (r"\{bbbb}", "DistributionName") => Some("My Distro".into()),
+                _ => None,
+            })
+        };
+        assert_eq!(named(Some("{aaaa}")).as_deref(), Some("Ubuntu"));
+        assert_eq!(named(Some("{bbbb}")).as_deref(), Some("My Distro"));
+        // One no distro has, and no default at all.
+        assert_eq!(named(Some("{cccc}")), None);
+        assert_eq!(named(None), None);
+    }
+
+    /// Read-only: every Windows user has a locale name.
+    #[cfg(windows)]
+    #[test]
+    fn a_registry_text_is_read_and_a_missing_one_is_none() {
+        let locale = current_user_text(r"Control Panel\International", "LocaleName");
+        assert!(
+            locale.as_deref().is_some_and(|l| !l.is_empty() && !l.contains('\0')),
+            "{locale:?}"
+        );
+        assert_eq!(
+            current_user_text(r"Control Panel\International", "MarshellNoSuchValue"),
+            None
+        );
+        assert_eq!(current_user_text(r"Software\MarshellNoSuchKey", "LocaleName"), None);
+    }
+
     #[test]
     fn distro_of_argv_reads_each_form() {
         let argv = |parts: &[&str]| parts.iter().map(|s| s.to_string()).collect::<Vec<_>>();
@@ -435,6 +767,40 @@ mod tests {
         assert_eq!(distro_of_argv(&argv(&["wsl.exe", "--distribution="])), None);
         // After --exec the rest is the Linux command, not wsl.exe's own options.
         assert_eq!(distro_of_argv(&argv(&["wsl.exe", "--exec", "tool", "-d", "x"])), None);
+    }
+
+    /// #551: `wsl.exe` reads its options up to the first word that is neither one nor an option's value. That word begins
+    /// the Linux command, whose own `-d` names no distro.
+    #[test]
+    fn distro_of_argv_stops_where_the_linux_command_begins() {
+        let named = |parts: &[&str]| distro_of_argv(&parts.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        for command in [
+            &["wsl.exe", "ls", "-d"][..],
+            &["wsl.exe", "ls", "-d", "x"],
+            &["wsl.exe", "ls", "-d", "--exec", "bash"],
+            &["wsl.exe", "~", "ls", "--distribution", "x"],
+            &["wsl.exe", "-u", "root", "ls", "--distribution=x"],
+            // `~` is the home folder only as the first word.
+            &["wsl.exe", "-u", "root", "~", "-d", "x"],
+            // The value of another option.
+            &["wsl.exe", "-u", "-d", "x"],
+            &["wsl.exe", "01234567-89ab-cdef-0123-456789abcdef", "-d", "x"],
+        ] {
+            assert_eq!(named(command), None, "{command:?}");
+        }
+        for command in [
+            &["wsl.exe", "-d", "Ubuntu", "ls", "-d", "x"][..],
+            &["wsl.exe", "~", "-d", "Ubuntu"],
+            &["wsl.exe", "--cd", "/srv", "-d", "Ubuntu"],
+            &["wsl.exe", "--shell-type", "login", "--distribution", "Ubuntu"],
+            &["wsl.exe", "--user", "me", "--distribution=Ubuntu"],
+            &["wsl.exe", "--some-new-option", "-d", "Ubuntu"],
+            // Another program that runs `wsl.exe`, and one whose words Marshell doesn't know.
+            &["cmd.exe", "/c", r"C:\Windows\System32\WSL.EXE", "-d", "Ubuntu"],
+            &["marshell-test-distro.exe", "run", "-d", "Ubuntu"],
+        ] {
+            assert_eq!(named(command).as_deref(), Some("Ubuntu"), "{command:?}");
+        }
     }
 
     #[test]

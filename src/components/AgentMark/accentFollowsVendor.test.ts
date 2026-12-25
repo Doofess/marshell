@@ -10,7 +10,7 @@ const tokens = parseTokens(read("../../styles/tokens.css"), ":root");
 /** The tokens as High contrast draws them: its own surfaces over the rest. */
 const highContrast = { ...tokens, ...parseTokens(read("../../styles/appearance.css").replace(/\/\*[\s\S]*?\*\//g, ""), ':root[data-contrast="more"]') };
 const THEMES = ["dark", "light"] as const;
-const SURFACES = ["--bg-base", "--bg-raised", "--bg-overlay"] as const;
+const SURFACES = ["--bg-work", "--bg-frame"] as const;
 
 const rules = [...colors.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({ selectors: m[1]!.split(",").map((x) => x.trim()), body: m[2]! }));
 /** The last rule for a selector that declares `name`, as the cascade would pick it. */

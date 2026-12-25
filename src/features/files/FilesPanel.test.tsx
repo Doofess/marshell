@@ -74,6 +74,13 @@ describe("the path bar's menu", () => {
   });
 });
 
+describe("the filter box's GitHub placeholder", () => {
+  // #652: it went on saying "search in repository" for about 30 s after a `cd` out of a GitHub checkout.
+  it("asks about the new checkout when the tab's place changes", () => {
+    expect(readFileSync(new URL("./FilesPanel.tsx", import.meta.url), "utf8")).toContain("useGithub(session, shown, null, settings?.pull_requests ?? false, p.place)");
+  });
+});
+
 describe("rows listed for an older root", () => {
   const panel = readFileSync(new URL("./FilesPanel.tsx", import.meta.url), "utf8");
   const search = readFileSync(new URL("./useSearch.ts", import.meta.url), "utf8");
@@ -107,6 +114,10 @@ describe("what Files waits for", () => {
   it("says a failed name list in the palette's words and keeps the tree", () => {
     expect(panel).toContain('namesState === "error"');
     expect(panel).toContain("listFailed(root === null ? null : folderName(root))");
+  });
+  it("says a failed or hung tree request in the same words and style as the name list, until an answer comes", () => {
+    expect(panel).toContain("tree.failed ? listFailed(root === null ? null : folderName(root)) : tree.note");
+    expect(panel).toContain("list: (asks, signal) => listTree(session, asks, signal)");
   });
   it("moves focus from the rows to the filter box when the wait replaces them", () => {
     expect(panel).toContain("onFocusCapture");

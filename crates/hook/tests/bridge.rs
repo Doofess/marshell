@@ -62,6 +62,29 @@ fn no_tab_env_sends_no_tab_header() {
     assert!(!c.headers.contains_key("x-marshell-tab"));
 }
 
+/// #423: the call says which process of the tab it came from, so the core takes no call from a process a Restart
+/// replaced. Only beside the tab: without a tab id there is no tab to name a process of.
+#[test]
+fn the_tabs_process_generation_goes_with_the_tab() {
+    let home = tempfile::tempdir().unwrap();
+    let fake = serve(Reply::new(204, ""));
+    write_endpoint(home.path(), fake.port, "t");
+    go(
+        home.path(),
+        &[("MARSHELL_TAB_ID", "tab1"), ("MARSHELL_TAB_GENERATION", "7")],
+        argv("event"),
+        b"{}",
+    );
+    let c = fake.captured(WAIT).expect("no request");
+    assert_eq!(c.headers["x-marshell-generation"], "7");
+
+    let fake = serve(Reply::new(204, ""));
+    write_endpoint(home.path(), fake.port, "t");
+    go(home.path(), &[("MARSHELL_TAB_GENERATION", "7")], argv("event"), b"{}");
+    let c = fake.captured(WAIT).expect("no request");
+    assert!(!c.headers.contains_key("x-marshell-generation"));
+}
+
 #[test]
 fn missing_endpoint_file_prints_nothing_and_logs_nothing() {
     let home = tempfile::tempdir().unwrap();

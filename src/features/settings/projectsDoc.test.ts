@@ -51,6 +51,15 @@ describe("pickProject", () => {
     expect(pickProject(list, undefined).selected).toBe("C:\\dev\\a");
     expect(pickProject([], undefined).selected).toBeNull();
   });
+  it("picks none for a tab that moved where the core names no project (#652)", () => {
+    expect(pickProject(list, null)).toEqual({ options: list, selected: null });
+  });
+  it("picks the project the core named, listed or not, and never one that only holds it (#652)", () => {
+    expect(pickProject(list, { project: "c:/dev/b" })).toEqual({ options: list, selected: "C:\\dev\\b" });
+    const nested = pickProject(list, { project: "C:\\dev\\a\\inner" });
+    expect(nested.selected).toBe("C:\\dev\\a\\inner");
+    expect(nested.options[0]).toMatchObject({ path: "C:\\dev\\a\\inner", name: "inner" });
+  });
 });
 
 describe("projectsDirty", () => {

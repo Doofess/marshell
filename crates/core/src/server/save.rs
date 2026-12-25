@@ -29,6 +29,12 @@ use std::sync::{LazyLock, Mutex};
 const BAD_PATH: &str = "That path can't be saved.";
 const READ_ONLY: &str = "The file is read-only or in use by another program.";
 
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
 /// One save at a time, so two saves of one file can't both pass the hash check.
 static SAVE_LOCK: Mutex<()> = Mutex::new(());
 
@@ -147,10 +153,16 @@ impl IntoResponse for Done {
     }
 }
 
-/// The path when its text may be saved to: not refused, absolute, and with no `..` part. It reads
-/// the string only.
+/// The path when its text may be saved to: not refused (a file in an installed WSL distro's share excepted), absolute,
+/// and with no `..` part. It reads the string only, but asks WSL for its distros when the path names a share, so it
+/// is blocking.
 fn shaped(path: &str) -> Option<PathBuf> {
-    if files::refused(path) {
+    shaped_with(path, &files::installed_distros)
+}
+
+/// `shaped` with the installed distros from `installed`.
+fn shaped_with(path: &str, installed: files::Installed) -> Option<PathBuf> {
+    if files::refused_except_wsl_with(path, installed) {
         return None;
     }
     let path = PathBuf::from(path);
@@ -303,7 +315,7 @@ fn replace_with(
         Err(e) => return write_failed(e),
     };
     let history = History::new(home);
-    let now = super::doctor::now_ms();
+    let now = now_ms();
     // An auto save skips its copy while the file's newest is fresh. A history that can't be read is no reason to skip: the copy is
     // taken, and fails the save, as it always has, if the history can't be written.
     // A file that isn't what Marshell last wrote there (another program or an agent wrote it, or Marshell never has in this run) is
@@ -365,7 +377,7 @@ pub async fn save(State(st): State<AppState>, Query(q): Query<SaveQuery>, body: 
     if body.len() as u64 > files::TEXT_CAP && !files::is_pdf(&q.path) {
         return StatusCode::PAYLOAD_TOO_LARGE.into_response();
     }
-    let (Some(path), Some(expect)) = (shaped(&q.path), parse_expect(q.expect.as_deref())) else {
+    let Some(expect) = parse_expect(q.expect.as_deref()) else {
         return Done::BadPath.into_response();
     };
     let home = st.home().to_path_buf();
@@ -375,6 +387,9 @@ pub async fn save(State(st): State<AppState>, Query(q): Query<SaveQuery>, body: 
         Copy::Always
     };
     let done = tokio::task::spawn_blocking(move || {
+        let Some(path) = shaped(&q.path) else {
+            return Done::BadPath;
+        };
         barred(&path, &home).unwrap_or_else(|| save_checked(&path, &expect, &body, &home, copy))
     })
     .await;
@@ -386,11 +401,11 @@ pub async fn save(State(st): State<AppState>, Query(q): Query<SaveQuery>, body: 
 
 /// POST /v1/files/unsave: puts back what the save `snapshot` replaced at `path`.
 pub async fn unsave(State(st): State<AppState>, Json(req): Json<FileUnsave>) -> Response {
-    let Some(path) = shaped(&req.path) else {
-        return Done::BadPath.into_response();
-    };
     let home = st.home().to_path_buf();
     let done = tokio::task::spawn_blocking(move || {
+        let Some(path) = shaped(&req.path) else {
+            return Done::BadPath;
+        };
         if let Some(no) = barred(&path, &home) {
             return no;
         }
@@ -417,6 +432,30 @@ mod tests {
     use super::*;
     use std::cell::Cell;
     use std::io::Write;
+
+    /// A file in an installed distro's share can be saved to; any other network path never can (ADR 0008).
+    #[test]
+    fn a_save_may_name_a_file_in_an_installed_distro_and_in_no_other_share() {
+        let list = || vec!["Ubuntu".to_string()];
+        assert_eq!(
+            shaped_with(r"\\wsl.localhost\Ubuntu\home\me\a.txt", &list),
+            Some(PathBuf::from(r"\\wsl.localhost\Ubuntu\home\me\a.txt"))
+        );
+        assert_eq!(
+            shaped_with(r"\\wsl$\Ubuntu\home\me\a.txt", &list),
+            Some(PathBuf::from(r"\\wsl$\Ubuntu\home\me\a.txt"))
+        );
+        for no in [
+            r"\\wsl.localhost\Debian\home\me\a.txt",
+            r"\\192.0.2.1\share\a.txt",
+            r"\\wsl.localhost.evil\Ubuntu\a.txt",
+            r"\\wsl.localhost\Ubuntu\home\..\..\a.txt",
+            r"\\?\UNC\wsl.localhost\Ubuntu\a.txt",
+            "relative.txt",
+        ] {
+            assert_eq!(shaped_with(no, &list), None, "{no}");
+        }
+    }
 
     /// How many copies the file history holds.
     fn copies(home: &Path) -> usize {
@@ -464,7 +503,7 @@ mod tests {
         let made = save_checked(&path, &Expect::NoFile, b"old", home.path(), Copy::Always);
         assert!(matches!(made, Done::Saved(_)));
         if let Some(age) = age_ms {
-            let at = super::super::doctor::now_ms() - age;
+            let at = now_ms() - age;
             History::new(home.path()).take(&path, b"older", "h", at).unwrap();
         }
         let done = save_checked(&path, &Expect::Hash(hash_bytes(b"old")), b"new", home.path(), copy);
@@ -528,7 +567,7 @@ mod tests {
         let (old, new) = (b"the old text".as_slice(), b"a new text that is longer".as_slice());
         let made = save_checked(&path, &Expect::NoFile, old, home.path(), Copy::Always);
         assert!(matches!(made, Done::Saved(_)));
-        let at = super::super::doctor::now_ms() - 1_000;
+        let at = now_ms() - 1_000;
         History::new(home.path()).take(&path, b"older", "h", at).unwrap();
         // Every write stops half-way, so the old bytes can't be put back either.
         let put = |file: &mut File, bytes: &[u8]| {
@@ -548,7 +587,7 @@ mod tests {
         let (old, new) = (b"the old text".as_slice(), b"a new text that is longer".as_slice());
         let made = save_checked(&path, &Expect::NoFile, old, home.path(), Copy::Always);
         assert!(matches!(made, Done::Saved(_)));
-        let at = super::super::doctor::now_ms() - 1_000;
+        let at = now_ms() - 1_000;
         History::new(home.path()).take(&path, b"older", "h", at).unwrap();
         let calls = Cell::new(0);
         let put = |file: &mut File, bytes: &[u8]| {
@@ -617,7 +656,7 @@ mod tests {
     #[test]
     fn the_first_auto_save_of_a_file_marshell_never_wrote_takes_a_copy() {
         let (home, _dir, path) = file_made_directly();
-        let at = super::super::doctor::now_ms() - 60_000;
+        let at = now_ms() - 60_000;
         History::new(home.path()).take(&path, b"older", "h", at).unwrap();
         assert!(snapshot_of(save_over(&path, home.path(), b"new", AUTO)).is_some());
         assert_eq!(copies(home.path()), 2);
@@ -646,7 +685,7 @@ mod tests {
         let path = dir.path().join("a.txt");
         let made = save_checked(&path, &Expect::NoFile, b"made", home.path(), Copy::Always);
         assert!(matches!(made, Done::Saved(_)));
-        let at = super::super::doctor::now_ms() - 60_000;
+        let at = now_ms() - 60_000;
         History::new(home.path()).take(&path, b"older", "h", at).unwrap();
         assert_eq!(snapshot_of(save_over(&path, home.path(), b"next", AUTO)), None);
         assert_eq!(copies(home.path()), 1);

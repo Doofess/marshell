@@ -5,4 +5,9 @@ import type { ResumeForm } from "./ResumeForm";
  * GET /v1/sessions/{tab}/resume-command and GET /v1/history/{agent}/{session_id}/resume-command reply: one line
  * that changes to the session's folder and starts its CLI again, for the person to paste into a terminal.
  */
-export type ResumeCommand = { command: string, form: ResumeForm, };
+export type ResumeCommand = { command: string, form: ResumeForm, 
+/**
+ * What the person is told about the command, when it doesn't start what the conversation ran as: History's copy of
+ * an own agent's conversation that starts its harness instead (#526).
+ */
+note?: string, };

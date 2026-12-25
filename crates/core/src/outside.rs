@@ -21,9 +21,11 @@ pub type ConsoleProbe = Box<dyn Fn() -> bool + Send + Sync>;
 pub type ConsoleOpener = fn(&[String], &[(String, String)], Option<&OsStr>, &Path) -> io::Result<ConsoleProbe>;
 
 /// One line that changes to `cwd` and then runs `line`, quoted for a shell of `family`, so pasting it runs nothing
-/// until the person presses Enter. With no folder it is the line itself. `cwd` must hold no control character (the
-/// caller checks); a Command Prompt path can't hold `"` (Windows refuses it in a name), but a `%` in one is
-/// expanded by cmd, which this doesn't escape.
+/// until the person presses Enter. With no folder it is the line itself. `cwd` must hold no control character, and for
+/// Command Prompt no `"` and no `:` after a `%` (the caller refuses them): either could end the quotes, and cmd would run
+/// what follows. In a batch file cmd reads a `%` of `cwd` together with what follows in `line`, up to the next `%` or `:`,
+/// so there the caller puts `AT_A_PROMPT` before a line that `needs_a_prompt`. The caller refuses a reported one that
+/// isn't a full path too, which `cd` would take from wherever the shell is.
 pub fn copy_line(family: ShellFamily, cwd: &str, line: &str) -> String {
     if cwd.is_empty() {
         return line.to_string();
@@ -34,20 +36,43 @@ pub fn copy_line(family: ShellFamily, cwd: &str, line: &str) -> String {
             "Set-Location -LiteralPath {} -ErrorAction Stop; {line}",
             powershell_quote(cwd)
         ),
-        ShellFamily::Cmd => format!("cd /d \"{cwd}\" && {line}"),
+        ShellFamily::Cmd => format!("cd /d {} && {line}", cmd_quote(cwd)),
         ShellFamily::Posix | ShellFamily::Wsl => format!("cd {} && {line}", posix_quote(cwd)),
     }
+}
+
+/// `"path"` for `cd` at a Command Prompt, for a path that holds no `"`. cmd runs nothing from inside the quotes, `&` and
+/// `^` among them, but it expands `%NAME%` there, and `^` doesn't escape it. So each `%` stands outside them, between a
+/// closing and an opening quote: the name cmd then looks up starts with a `"`, no variable has such a name, and at a
+/// prompt cmd leaves the text of an unknown one as it is. `cd` drops the quotes inside a path.
+fn cmd_quote(path: &str) -> String {
+    format!("\"{}\"", path.replace('%', "\"%\""))
+}
+
+/// What goes before a Command Prompt line that is for a prompt only: from a batch file nothing of the line runs then. No
+/// variable a person can set in cmd is named `=`: a batch file reads `%=%` as nothing, and a prompt leaves it as it is,
+/// whatever options that cmd has (#564).
+pub(crate) const AT_A_PROMPT: &str = r#"if not "%=%"=="" "#;
+
+/// Whether a Command Prompt line that goes to `cwd` and starts the file `harness` needs `AT_A_PROMPT`. A batch file has no
+/// way to write a `%` that a prompt reads the same, nor a `!` that it reads the same under every option of cmd, so a line
+/// with either in the harness's own path is for a prompt. So is one with a `%` in `cwd`, but for some that start a
+/// program: those stay as they always were, and from a batch file their `cd` fails or goes to another folder.
+pub(crate) fn needs_a_prompt(cwd: &str, harness: &str) -> bool {
+    let read_with_cwd =
+        crate::profiles::detect::is_batch(Path::new(harness)) || (harness.contains(' ') && harness.contains('&'));
+    harness.contains(['%', '!']) || (cwd.contains('%') && read_with_cwd)
 }
 
 /// The variables Marshell sets on its own sessions. A terminal opened outside has none of them.
 /// `SESSION_NUMBER` is what builds before slice 6aa-1 set; it is still stripped so a terminal opened by an older build
 /// doesn't hand it on.
-fn marshell_markers() -> [String; 4] {
-    ["TAB_ID", "TERMINAL_ID", "AGENT", "SESSION_NUMBER"].map(brand::env_var)
+fn marshell_markers() -> [String; 5] {
+    ["TAB_ID", "TERMINAL_ID", "AGENT", "SESSION_NUMBER", "TAB_GENERATION"].map(brand::env_var)
 }
 
 /// Whether two environment names are the same: Windows ignores case.
-fn same_name(a: &str, b: &str) -> bool {
+pub(crate) fn same_name(a: &str, b: &str) -> bool {
     if cfg!(windows) {
         a.eq_ignore_ascii_case(b)
     } else {
@@ -625,6 +650,7 @@ mod tests {
             ("marshell_terminal_id", "t3"),
             ("marshell_session_number", "3"),
             ("MARSHELL_AGENT", "claude"),
+            ("marshell_tab_generation", "2"),
             ("EDITOR", "vim"),
         ]);
         let (kept, removed) = outside_env(&profile);
@@ -634,6 +660,7 @@ mod tests {
             "MARSHELL_TERMINAL_ID",
             "MARSHELL_AGENT",
             "MARSHELL_SESSION_NUMBER",
+            "MARSHELL_TAB_GENERATION",
         ] {
             assert!(removed.iter().any(|r| r == name), "{name} not removed: {removed:?}");
         }
@@ -670,6 +697,7 @@ mod tests {
             ("marshell_agent", "claude"),
             ("MARSHELL_TERMINAL_ID", "t3"),
             ("MARSHELL_SESSION_NUMBER", "3"),
+            ("MARSHELL_TAB_GENERATION", "2"),
             ("CLAUDECODE", "1"),
             ("CLAUDE_CODE_SESSION_ID", "s1"),
             ("CLAUDE_CODE_GIT_BASH_PATH", "C:\\git\\bash.exe"),
@@ -685,6 +713,7 @@ mod tests {
             "MARSHELL_AGENT",
             "MARSHELL_TERMINAL_ID",
             "MARSHELL_SESSION_NUMBER",
+            "MARSHELL_TAB_GENERATION",
             "CLAUDECODE",
             "CLAUDE_CODE_SESSION_ID",
         ] {

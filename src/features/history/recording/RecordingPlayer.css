@@ -58,7 +58,7 @@
   min-inline-size: 0;
   padding: var(--space-2);
   border-radius: var(--radius);
-  background: var(--bg-raised);
+  background: var(--bg-work);
   overflow: clip;
 }
 .player__bar {
@@ -100,7 +100,7 @@
 }
 .recording__button[aria-disabled="true"],
 .player__button[aria-disabled="true"] {
-  color: var(--text-3);
+  color: var(--text-2);
 }
 
 .recording__button:focus-visible,

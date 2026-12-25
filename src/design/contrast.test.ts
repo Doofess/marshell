@@ -1,10 +1,10 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { parseTokens } from "./cssTokens";
-import { contrast, deltaE, minOnSurfaces, overlay } from "./contrast";
+import { contrast, deltaE, minOnSurfaces, overlay, SURFACES } from "./contrast";
 
 const THEMES = ["dark", "light"] as const;
-const SURFACE_NAMES = ["--bg-base", "--bg-raised", "--bg-overlay"] as const;
+const SURFACE_NAMES = ["--bg-work", "--bg-frame"] as const;
 // Read from disk: Vitest hands CSS imports (even ?raw) to tests as empty strings.
 const read = (f: string) => readFileSync(new URL(`../styles/${f}`, import.meta.url), "utf8");
 const tokensCss = read("tokens.css");
@@ -12,10 +12,28 @@ const accentsCss = read("accents.css");
 const tokens = parseTokens(tokensCss, ":root");
 const appAccent = parseTokens(accentsCss, ":root");
 
+// `color-mix(in oklch, X n%, transparent)` only gives X an alpha; the browser then lays it over what is under it in sRGB.
+describe("a wash laid over a surface", () => {
+  it("is mixed channel by channel in sRGB, as the browser does it", () => {
+    // By hand: 36 + (229 - 36) * 0.08 = 51.44, so 0x33 on each channel.
+    expect(overlay("#e5e5e5", "#242424", 0.08)).toBe("#333333");
+    expect(overlay("#ff0000", "#0000ff", 0.5)).toBe("#800080");
+  });
+});
+
 describe("text on surfaces", () => {
   for (const theme of THEMES)
     for (const t of ["--text-1", "--text-2", "--text-3"])
       it(`${t} is at least 4.5:1 on every surface (${theme})`, () => {
+        expect(minOnSurfaces(tokens[t]![theme], tokens, theme)).toBeGreaterThanOrEqual(4.5);
+      });
+});
+
+// An error or a warning is also written as words ("Couldn't save", a refusal line), on either shade.
+describe("error and caution as text", () => {
+  for (const theme of THEMES)
+    for (const t of ["--error", "--caution"])
+      it(`${t} is at least 4.5:1 on both shades (${theme})`, () => {
         expect(minOnSurfaces(tokens[t]![theme], tokens, theme)).toBeGreaterThanOrEqual(4.5);
       });
 });
@@ -57,13 +75,140 @@ describe("conflict tints in the editor", () => {
       it(`every code colour is at least 4.5:1 on the ${kind} tint over the paper (${theme})`, () => {
         const a = alphaOf(kind);
         expect(a, `alpha of ${kind} in Editor.css`).toBeDefined();
-        const bg = overlay(tokens[name]![theme], tokens["--bg-base"]![theme], a!);
+        const bg = overlay(tokens[name]![theme], tokens["--bg-work"]![theme], a!);
         const code = [...Object.keys(tokens).filter((n) => n.startsWith("--code-token-")), "--code-foreground"];
         for (const n of code) {
           const colour = n === "--code-foreground" ? tokens["--text-1"]![theme] : tokens[n]![theme];
           expect(contrast(colour, bg), `${n} on ${kind} (${theme})`).toBeGreaterThanOrEqual(4.5);
         }
       });
+});
+
+// The dark side-pane paper is bright enough that a tint laid on it can push text under 4.5:1 (#617).
+describe("tints over the side pane's paper", () => {
+  const sheet = (f: string) => readFileSync(new URL(`../features/${f}`, import.meta.url), "utf8");
+  const changes = sheet("changes/ChangesPanel.css");
+  const editor = sheet("editor/Editor.css");
+  /** The share of `--wash-*` the rule ending in `selector` draws over the paper. */
+  const alphaOf = (css: string, selector: string, wash: string) => {
+    const m = new RegExp(`${selector}\\s*\\{[^}]*color-mix\\(in oklch, var\\(${wash}\\) (\\d+)%, transparent\\)`).exec(css);
+    expect(m, `${selector} draws ${wash}`).not.toBeNull();
+    return Number(m![1]) / 100;
+  };
+  const code = Object.keys(tokens).filter((n) => n.startsWith("--code-token-"));
+  const paper = (theme: (typeof THEMES)[number]) => tokens["--bg-work"]![theme];
+  const rows = [
+    ["added", "changes__row\\[data-kind=\"add\"\\]", "--wash-add"],
+    ["removed", "changes__row\\[data-kind=\"del\"\\]", "--wash-del"],
+  ] as const;
+  for (const theme of THEMES)
+    for (const [kind, selector, wash] of rows)
+      it(`code and line numbers are at least 4.5:1 on an ${kind} row (${theme})`, () => {
+        const bg = overlay(tokens[wash]![theme], paper(theme), alphaOf(changes, selector, wash));
+        for (const n of [...code, "--text-1", "--text-3"]) expect(contrast(tokens[n]![theme], bg), n).toBeGreaterThanOrEqual(4.5);
+      });
+  for (const [kind, selector, wash] of rows)
+    it(`code and line numbers are at least 4.5:1 on a selected ${kind} row (dark)`, () => {
+      // A selected row's line number is drawn in the second text colour.
+      expect(changes).toMatch(/\.changes__row\[aria-selected="true"\] \.changes__no\s*\{[^}]*color:\s*var\(--text-2\)/);
+      // A selected row's own tint is thinner than the plain row's.
+      const tinted = overlay(tokens[wash]!.dark, paper("dark"), alphaOf(changes, `${selector}:where\\(\\[aria-selected="true"\\]\\)`, wash));
+      const bg = overlay(tokens["--text-1"]!.dark, tinted, 0.07);
+      for (const n of [...code, "--text-1", "--text-2"]) expect(contrast(tokens[n]!.dark, bg), n).toBeGreaterThanOrEqual(4.5);
+    });
+  for (const theme of THEMES)
+    it(`a hunk header is at least 4.5:1 on its fill (${theme})`, () => {
+      expect(contrast(tokens["--text-1"]![theme], overlay(tokens["--text-1"]![theme], paper(theme), 0.14))).toBeGreaterThanOrEqual(4.5);
+    });
+  it("a find match keeps code at 4.5:1 (dark)", () => {
+    const bg = overlay(tokens["--wash-find"]!.dark, paper("dark"), alphaOf(editor, "cm-searchMatch", "--wash-find"));
+    // The comment and the removed-line colours were under 4.5 on a match before this.
+    for (const n of [...code.filter((c) => !/comment|deleted/.test(c)), "--text-1"]) expect(contrast(tokens[n]!.dark, bg), n).toBeGreaterThanOrEqual(4.5);
+  });
+  // What the tints and their paper were before the two shades. The light paper is the same colour as it was.
+  const before = {
+    paper: { light: "oklch(97% 0.003 85)", dark: "oklch(18% 0 none)" },
+    error: { light: "oklch(56% 0.22 27)", dark: "oklch(67% 0.21 29)" },
+    caution: { light: "oklch(52% 0.11 100)", dark: "oklch(90% 0.17 100)" },
+  };
+  // Under 4.5:1 then and still (#617's limits): the dark current match is held to what it was.
+  it("the current find match is no harder to read than before (dark)", () => {
+    const bg = overlay(tokens["--wash-find-current"]!.dark, paper("dark"), alphaOf(editor, "cm-searchMatch\\.cm-searchMatch-selected", "--wash-find-current"));
+    const old = overlay(before.caution.dark, before.paper.dark, 0.52);
+    expect(contrast(tokens["--text-1"]!.dark, bg)).toBeGreaterThanOrEqual(contrast(tokens["--text-1"]!.dark, old));
+  });
+  for (const [name, selector, share] of [
+    ["a find match", "cm-searchMatch", 0.24],
+    ["the current find match", "cm-searchMatch\\.cm-searchMatch-selected", 0.52],
+  ] as const)
+    it(`${name} is no harder to read than before (light)`, () => {
+      const wash = share === 0.24 ? "--wash-find" : "--wash-find-current";
+      expect(alphaOf(editor, selector, wash)).toBe(share);
+      const bg = overlay(tokens[wash]!.light, paper("light"), share);
+      const old = overlay(before.caution.light, before.paper.light, share);
+      for (const n of [...code, "--text-1"]) expect(contrast(tokens[n]!.light, bg), n).toBeGreaterThanOrEqual(contrast(tokens[n]!.light, old));
+    });
+  for (const theme of THEMES)
+    it(`code on a bracket with no partner is no harder to read than before, or 4.5:1 (${theme})`, () => {
+      const bg = overlay(tokens["--wash-del"]![theme], paper(theme), alphaOf(editor, "cm-nonmatchingBracket", "--wash-del"));
+      const old = overlay(before.error[theme], before.paper[theme], 0.22);
+      for (const n of [...code, "--text-1"])
+        expect(contrast(tokens[n]![theme], bg), n).toBeGreaterThanOrEqual(Math.min(4.5, contrast(tokens[n]![theme], old)));
+    });
+  // The reply box is filled, and an error on that fill is under 4.5:1 on the dark paper, so the sentence has the paper under it.
+  for (const theme of THEMES)
+    it(`a refused reply's sentence is at least 4.5:1 on what it stands on (${theme})`, () => {
+      expect(changes).toMatch(/\.changes__box-error\s*\{[^}]*background:\s*var\(--bg-work\)/);
+      expect(contrast(tokens["--error"]![theme], paper(theme))).toBeGreaterThanOrEqual(4.5);
+    });
+});
+
+// A status word stands on either shade and inside a filled card or bar, which in light is darker than the shade under it.
+describe("status words", () => {
+  for (const theme of THEMES)
+    for (const status of ["--ok", "--error", "--caution"])
+      for (const shade of SURFACES) {
+        const card = () => overlay(tokens["--text-1"]![theme], tokens[shade]![theme], 0.08);
+        it(`${status} is at least 4.5:1 on ${shade} (${theme})`, () => {
+          expect(contrast(tokens[status]![theme], tokens[shade]![theme])).toBeGreaterThanOrEqual(4.5);
+        });
+        // In dark the only red on a filled block is the pull request bar's glyph for a failed check, a mark beside its word, so it
+        // needs 3:1; a red sentence in such a block has a surface of its own under it (filledText.test.ts). A red bright enough for
+        // 4.5:1 there is a coral, and stays clear of Claude's terracotta only with its hue turned too, which would repaint every
+        // red in the dark theme.
+        const floor = theme === "dark" && status === "--error" ? 3 : 4.5;
+        it(`${status} is at least ${floor}:1 on a filled card over ${shade} (${theme})`, () => {
+          expect(contrast(tokens[status]![theme], card())).toBeGreaterThanOrEqual(floor);
+        });
+        // The pointer adds its wash to a row inside a filled block: the pull request bar's checks, on the brighter shade.
+        if (shade === "--bg-work")
+          it(`${status} is at least ${floor}:1 on a hovered row of that card (${theme})`, () => {
+            expect(contrast(tokens[status]![theme], overlay(tokens["--text-1"]![theme], card(), 0.04))).toBeGreaterThanOrEqual(floor);
+          });
+      }
+});
+
+// The status colours are text, and moved to hold their contrast; a tint that moved with them would take it from the words on it.
+describe("status tints", () => {
+  const src = new URL("../", import.meta.url);
+  const sheets = (readdirSync(src, { recursive: true }) as string[]).filter((f) => f.endsWith(".css"));
+  it("no stylesheet mixes a tint from a status colour itself", () => {
+    expect(sheets.length).toBeGreaterThan(50);
+    const mixing = sheets.filter((f) => /color-mix\([^;]*var\(--(ok|error|caution)\)/.test(readFileSync(new URL(f.replaceAll("\\", "/"), src), "utf8")));
+    expect(mixing).toEqual([]);
+  });
+  it("the plain tints are the hues they were", () => {
+    expect(tokens["--wash-ok"]).toEqual({ light: "oklch(55% 0.14 147)", dark: "oklch(76.5% 0.19 147)" });
+    expect(tokens["--wash-error"]).toEqual({ light: "oklch(56% 0.22 27)", dark: "oklch(67% 0.21 29)" });
+    expect(tokens["--wash-caution"]).toEqual({ light: "oklch(52% 0.11 100)", dark: "oklch(90% 0.17 100)" });
+  });
+  // On High contrast's true black nothing is lifted far enough to cost text its contrast, so the paper takes the plain tints.
+  it("High contrast tints the side pane's paper with the plain tints", () => {
+    const appearance = readFileSync(new URL("styles/appearance.css", src), "utf8");
+    const block = /:root\[data-contrast="more"\]\s*\{([^}]*)\}/.exec(appearance)![1];
+    for (const [paper, plain] of [["add", "ok"], ["del", "error"], ["find", "caution"], ["find-current", "caution"]])
+      expect(block, paper).toContain(`--wash-${paper}: var(--wash-${plain});`);
+  });
 });
 
 describe("paper tints in a PDF", () => {
@@ -134,14 +279,14 @@ describe("composited and derived colours (final review)", () => {
 describe("text on the blocked-row tints", () => {
   for (const theme of THEMES)
     for (const t of ["--text-1", "--text-2"])
-      for (const surface of ["--bg-base", "--bg-raised", "--bg-overlay"])
+      for (const surface of SURFACE_NAMES)
         it(`${t} is at least 4.5:1 on the app accent's needs-you tint (${theme}, ${surface})`, () => {
           const bg = overlay(appAccent["--accent"]![theme], tokens[surface]![theme], 0.12);
           expect(contrast(tokens[t]![theme], bg)).toBeGreaterThanOrEqual(4.5);
         });
   for (const theme of THEMES)
     for (const t of ["--text-1", "--text-2"])
-      for (const surface of ["--bg-base", "--bg-raised", "--bg-overlay"])
+      for (const surface of SURFACE_NAMES)
         it(`${t} is at least 4.5:1 on the error tint (${theme}, ${surface})`, () => {
           const bg = overlay(tokens["--error"]![theme], tokens[surface]![theme], 0.1);
           expect(contrast(tokens[t]![theme], bg)).toBeGreaterThanOrEqual(4.5);
@@ -160,7 +305,7 @@ describe("OpenAI's light yellow and Antigravity's cyan (agent colours)", () => {
   for (const theme of THEMES)
     for (const name of ["--brand-openai", "--brand-cyan"])
       for (const t of ["--text-1", "--text-2"])
-        for (const surface of ["--bg-base", "--bg-raised", "--bg-overlay"])
+        for (const surface of SURFACE_NAMES)
           it(`${t} is at least 4.5:1 on the ${name} blocked-row tint (${theme}, ${surface})`, () => {
             const bg = overlay(tokens[name]![theme], tokens[surface]![theme], 0.12);
             expect(contrast(tokens[t]![theme], bg)).toBeGreaterThanOrEqual(4.5);
@@ -177,7 +322,7 @@ describe("text on hover and selected rows (batch 1 deferred minor)", () => {
   for (const theme of THEMES)
     for (const [state, alpha] of [["hover", 0.04], ["selected", 0.07]] as const)
       for (const t of ["--text-2", "--text-3"])
-        for (const surface of ["--bg-base", "--bg-raised", "--bg-overlay"])
+        for (const surface of SURFACE_NAMES)
           it(`${t} is at least 4.5:1 on ${surface} under ${state} (${theme})`, () => {
             const bg = overlay(tokens["--text-1"]![theme], tokens[surface]![theme], alpha);
             expect(contrast(tokens[t]![theme], bg)).toBeGreaterThanOrEqual(4.5);
@@ -198,7 +343,7 @@ describe("high contrast", () => {
 
   // High contrast draws other surfaces (true black, pure white), so what must hold on a surface must hold on these too.
   it("has surfaces of its own", () => {
-    for (const theme of THEMES) expect(hc["--bg-base"]![theme]).not.toBe(tokens["--bg-base"]![theme]);
+    for (const theme of THEMES) for (const s of SURFACE_NAMES) expect(hc[s]![theme], `${s} (${theme})`).not.toBe(tokens[s]![theme]);
   });
   it("every code token is at least 4.5:1 on every high contrast surface", () => {
     const codeTokens = Object.keys(hc).filter((n) => n.startsWith("--code-token-"));
@@ -231,7 +376,7 @@ describe("high contrast", () => {
     for (const state of ["--hover", "--selected", "--fill"])
       for (const t of TEXT)
         it(`${t} stays at least 7:1 under ${state} in high contrast (${theme})`, () => {
-          const bg = overlay(hc["--text-1"]![theme], hc["--bg-overlay"]![theme], alpha(state)!);
+          const bg = overlay(hc["--text-1"]![theme], hc["--bg-frame"]![theme], alpha(state)!);
           expect(contrast(hc[t]![theme], bg)).toBeGreaterThanOrEqual(7);
         });
 });

@@ -1,5 +1,6 @@
 use super::AppState;
 use super::agents::install_kind_of;
+use super::terminal_colours::{BACKGROUND, Colours};
 use crate::agents::codex::supports_no_daemon;
 use crate::agents::identify::Missing;
 use crate::agents::install::update_argv;
@@ -7,20 +8,20 @@ use crate::agents::manifest::mode_label;
 use crate::agents::presets::{self, PresetLaunch};
 use crate::auth;
 use crate::profiles::detect::{
-    Program, ResumeTarget, agent_command, build_line, default_shell, line_argv, line_argv_with_end, mode_args,
-    resume_args,
+    Program, ResumeTarget, agent_command, build_line, default_shell, harness_argv, line_with_end, mode_args,
+    resume_args, start_line,
 };
 use crate::pty::{FreezeError, Session, SpawnSpec};
-use crate::registry::{MarkRefusal, Relaunch, ResumeRefusal};
+use crate::registry::{MarkRefusal, Naming, OwnHooks, Relaunch, ResumeRefusal};
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use marshell_protocol::api::{
-    CliTask, CliTaskKind, ColorScheme, CreateSessionRequest, CreateSessionResponse, InputRequest, RenameRequest,
-    ReopenRequest, ReorderRequest, RestartRequest, ResumeError, ScriptKind, SessionInfo, SessionMode, SessionState,
-    SessionsSnapshot, SetupResult, ShellFamily,
+    CliTask, CliTaskKind, CreateSessionRequest, CreateSessionResponse, InputRequest, RenameRequest, ReopenRequest,
+    ReorderRequest, RestartRequest, ResumeError, ScriptKind, SessionInfo, SessionMode, SessionState, SessionsSnapshot,
+    SetupResult, ShellFamily,
 };
 use marshell_protocol::brand;
 use marshell_protocol::hook::PeekRows;
@@ -31,51 +32,141 @@ use std::path::PathBuf;
 type ApiError = (StatusCode, String);
 
 /// The profile id of a session started from an explicit `shell` argv.
-const CUSTOM_PROFILE: &str = "custom";
+pub(super) const CUSTOM_PROFILE: &str = "custom";
 
-/// The name an agent session gets when the request names none: a supported harness's, or a recognised harness's
-/// program name (`GLOSSARY.md`). None for any other id; callers validate the id first.
-pub(super) fn agent_display_name(agent: &str) -> Option<&'static str> {
-    match agent {
-        "claude" => Some("Claude Code"),
-        "codex" => Some("Codex"),
-        "antigravity" => Some("Antigravity"),
-        _ => crate::agents::recognised::get(agent).map(|r| r.cli),
+/// The name an agent session gets when the request names none, and the name a harness gives the row it runs in
+/// (`registry::harness_name`). None for any other id; callers validate the id first.
+pub(super) use crate::registry::harness_name as agent_display_name;
+
+/// The `name` in `agents.json` of the own agent `agent`, for the row of a tab launched as it, under the rename rules
+/// (`Naming::Follows::own`). None for any other id: a supported or recognised harness has a name of its own.
+pub(super) fn own_agent_name(agents: &crate::agents::manifest::Agents, agent: &str) -> Option<String> {
+    if agent_display_name(agent).is_some() {
+        return None;
     }
+    crate::history::marks::normalize_name(&agents.manifest(agent)?.name)
+}
+
+/// The supported harness whose hooks speak for the own agent `agent` (the owner's ruling of 2026-12-09 on #420): the one
+/// `program`, the program word its process starts with and the file found for it, is (a preset that runs `codex`), with
+/// that file, whose version gates the harness's status. Only that program counts, never another command `agents.json`
+/// lists for it: a wrapper listed before `codex` runs `codex exec` inside it, which is no preset that runs Codex. None for
+/// any other id, which has hooks of its own or none.
+fn own_agent_hooks(
+    agents: &crate::agents::manifest::Agents,
+    agent: &str,
+    program: Option<&(String, Option<PathBuf>)>,
+) -> Option<OwnHooks> {
+    if agent_display_name(agent).is_some() || agents.manifest(agent).is_none() {
+        return None;
+    }
+    let (word, file) = program?;
+    let harness = crate::profiles::detect::adapter_of_exe(&crate::profiles::detect::program_name(word))?;
+    Some(OwnHooks {
+        harness: harness.to_string(),
+        program: file.clone(),
+    })
+}
+
+/// The harness, supported or recognised, the own agent `agent`'s program is (a preset that runs `grok`): the program word
+/// its process starts with, by the program names the harness tables give (`Agents::agent_of_exe`), as `own_agent_hooks`
+/// reads it, and an `agent` by where the search found its file, as the watcher names a running one
+/// (`Agents::agent_of_process`, #509): Grok Build's in `.grok\bin`, Cursor CLI's in `cursor-agent`. Else by the
+/// recognised table's commands: Cursor CLI's Windows command `agent`, found anywhere else or not searched for, may be
+/// either (`docs/research/2026-12-07-recognised-official-install.md`, finding 3), and stays Cursor CLI's (#464). The
+/// delivery seam judges the own agent by it (#464). None for any other id.
+fn own_agent_program(
+    agents: &crate::agents::manifest::Agents,
+    agent: &str,
+    program: Option<&(String, Option<PathBuf>)>,
+) -> Option<String> {
+    if agent_display_name(agent).is_some() || agents.manifest(agent).is_none() {
+        return None;
+    }
+    let (word, file) = program?;
+    let name = crate::profiles::detect::program_name(word);
+    crate::agents::manifest::Agents::shipped()
+        .agent_of_process(&name, || file.clone())
+        .or_else(|| {
+            crate::agents::recognised::RECOGNISED
+                .iter()
+                .find(|r| r.commands.contains(&name.as_str()))
+                .map(|r| r.id.to_string())
+        })
+}
+
+/// The arguments that take `agent`, starting `program`, to the conversation `target` names. An own agent's manifest has
+/// only "continue the last one", which could bring back another conversation, so a conversation by its id (History's
+/// Resume and Fork of an own agent's conversation, #526) takes the arguments of the supported harness its program is
+/// (`own_agent_hooks`), and an own agent whose program is none can't open one: Err says so. Its continue stays its own.
+pub(super) fn resume_args_of(
+    agents: &crate::agents::manifest::Agents,
+    agent: &str,
+    program: Option<&(String, Option<PathBuf>)>,
+    target: ResumeTarget,
+) -> Result<Vec<String>, String> {
+    let by_id = matches!(
+        target,
+        ResumeTarget::Session(_) | ResumeTarget::SessionIn(..) | ResumeTarget::Fork(_)
+    );
+    let Some(name) = own_agent_name(agents, agent).filter(|_| by_id) else {
+        return Ok(resume_args(agents, agent, target));
+    };
+    match own_agent_hooks(agents, agent, program) {
+        Some(own) => Ok(resume_args(agents, &own.harness, target)),
+        None => Err(format!("{name} can't open a conversation by its id.")),
+    }
+}
+
+/// The supported harness the own agent `agent`'s program is, as a tab of the profile `profile_id` (None: the default one)
+/// would start it (`program_of`, as `resolve` finds it), whose hooks speak for it: whose conversations it can open by
+/// their id, with that program's word. Ok(None) when its program is none, Err when it isn't found. Searches PATH off the
+/// async workers.
+pub(super) async fn own_agent_harness(
+    st: &AppState,
+    profile_id: Option<&str>,
+    agent: &str,
+) -> Result<Option<(String, String)>, ApiError> {
+    let profile = {
+        let doc = st.0.profiles.lock().unwrap();
+        let id = profile_id.filter(|id| !id.is_empty()).unwrap_or(&doc.default_id);
+        doc.profiles.iter().find(|p| p.id == id).cloned()
+    };
+    let Some(p) = profile else {
+        return Ok(None);
+    };
+    let program = program_of(st, agent, p.family, &p.env).await?;
+    Ok(own_agent_hooks(&st.agents(), agent, Some(&program)).map(|own| (own.harness, program.0)))
 }
 
 /// The recognised harness `agent` names, if it does. One starts with its plain command: no mode, first prompt or resume.
-fn recognised(agent: Option<&str>) -> Option<&'static crate::agents::recognised::Recognised> {
+pub(super) fn recognised(agent: Option<&str>) -> Option<&'static crate::agents::recognised::Recognised> {
     agent.and_then(crate::agents::recognised::get)
 }
 
-/// The `COLORFGBG` value (foreground;background as ANSI palette numbers) for a terminal's scheme.
-/// Some programs read it at start to choose a dark or light look.
-fn colorfgbg(scheme: ColorScheme) -> &'static str {
-    match scheme {
-        ColorScheme::Dark => "15;0",
-        ColorScheme::Light => "0;15",
-    }
-}
-
-/// The variables a session starts with before ours: `COLORFGBG` for the scheme (none when the
-/// scheme is unknown), then the profile's own, which come after so a profile can override it. `PATH` has
+/// The variables a session starts with before ours: the terminal's `colours` (`COLORFGBG` and `TERMINAL_BACKGROUND`,
+/// neither when they are unknown), then the profile's own, which come after so a profile can override them. `PATH` has
 /// Marshell's `bin` folder in front (the profile's own `PATH` if it sets one, else `tab_path`, the PATH a new
 /// tab gets, which on Windows has the registry's current value; the app's own if that can't be read), so an agent in
 /// the session runs `marshell` by name. That is this session's environment only; nothing is written to the
 /// person's own PATH. A WSL session is a Linux that can't run it (slice 6j).
 fn spawn_env(
-    scheme: Option<ColorScheme>,
+    colours: &Colours,
     profile_env: &[(String, String)],
     home: &std::path::Path,
     family: ShellFamily,
     tab_path: Option<&std::ffi::OsStr>,
 ) -> Vec<(String, String)> {
-    let mut env = Vec::new();
-    if let Some(scheme) = scheme {
-        env.push(("COLORFGBG".to_string(), colorfgbg(scheme).to_string()));
-    }
-    env.extend(profile_env.iter().cloned());
+    let mut env = colours.env();
+    // The person's own `TERMINAL_BACKGROUND` by the name programs look for, in whichever case they wrote it: Windows
+    // takes them for one variable, but a WSL distro and Git Bash find a name only by its exact case.
+    env.extend(profile_env.iter().cloned().map(|(name, value)| {
+        if crate::outside::same_name(&name, BACKGROUND) {
+            (BACKGROUND.to_string(), value)
+        } else {
+            (name, value)
+        }
+    }));
     if family != ShellFamily::Wsl {
         let is_path = |key: &str| {
             if cfg!(windows) {
@@ -136,6 +227,9 @@ pub(super) struct Resolved {
     pub(super) argv: Vec<String>,
     /// The agent's command line before the shell wrapper; the restart and resume bars show `bare_command`.
     pub(super) command: Option<String>,
+    /// The program word the agent's command line starts with, and the file the search found for it (`find_program`). None
+    /// for a plain shell.
+    program: Option<(String, Option<PathBuf>)>,
     pub(super) env: Vec<(String, String)>,
     /// Variables the child must not inherit, on top of the session markers: a preset's.
     env_remove: Vec<String>,
@@ -144,24 +238,32 @@ pub(super) struct Resolved {
     pub(super) cwd: Option<String>,
     /// Shell integration is on, so the output carries prompt marks.
     marks: bool,
+    /// The nonce the shell's script attests its own marks with (#434), and the variables that carry it. Only a start
+    /// that runs the script (`marks`) hands it on.
+    nonce: Option<crate::shell::Nonce>,
     /// For an agent: the argv that also writes the end mark once the agent returns to its shell, and that mark's secret.
     /// Only a session Marshell hosts runs it (`spawn_into_map`); a console outside Marshell runs the plain `argv`.
     pub(super) end: Option<EndMarked>,
 }
 
-/// A launch argv that writes the end mark (`line_argv_with_end`), and the per-launch secret the mark carries.
+/// A launch argv that writes the end mark (`line_with_end`), and the per-launch secret the mark carries. Where the
+/// shell has integration, the shell left behind once the harness returns has it too (`shell::integrate_after`, #423):
+/// `leftover` is set, `env` holds the variables it adds, and `nonce` the one its marks are attested with.
 pub(super) struct EndMarked {
     argv: Vec<String>,
     secret: String,
+    env: Vec<(String, String)>,
+    nonce: Option<crate::shell::Nonce>,
+    leftover: bool,
 }
 
 impl Resolved {
     /// `command` as a person would type it: PowerShell's call operator is left off before a bare program name, and kept
-    /// before a quoted one, which PowerShell runs only with it.
+    /// before a quoted one or a block (`detect::batch_scope`), which PowerShell runs only with it.
     pub(super) fn bare_command(&self) -> Option<&str> {
         let command = self.command.as_deref()?;
         match command.strip_prefix("& ") {
-            Some(rest) if self.family == ShellFamily::PowerShell && !rest.starts_with(['\'', '"']) => Some(rest),
+            Some(rest) if self.family == ShellFamily::PowerShell && !rest.starts_with(['\'', '"', '{']) => Some(rest),
             _ => Some(command),
         }
     }
@@ -185,8 +287,9 @@ pub(super) async fn resolve(
     resolve_with(st, profile_id, agent, prompt, resume, mode, preset, true, false).await
 }
 
-/// `resolve`, where `daemonless` says whether Codex gets `--no-daemon`: it is for the sessions Marshell starts,
-/// and a console the person opens outside runs the plain command, as the copied line does.
+/// `resolve`, where `daemonless` says whether it is for a session Marshell starts, whose Codex gets `--no-daemon`. A
+/// console the person opens outside runs the command without it, as the copied line does. Either line names the file its
+/// shell starts (`start_line`; #563, #564).
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn resolve_with(
     st: &AppState,
@@ -205,7 +308,12 @@ pub(super) async fn resolve_with(
     // A recognised harness starts with its plain command: a conversation to resume is refused, and a mode or a
     // continue is dropped (a create that asks for a mode is refused before this, in `create_as`).
     let (resume, mode) = match recognised(agent) {
-        Some(r) if matches!(resume, Some(ResumeTarget::Session(_) | ResumeTarget::Fork(_))) => {
+        Some(r)
+            if matches!(
+                resume,
+                Some(ResumeTarget::Session(_) | ResumeTarget::SessionIn(..) | ResumeTarget::Fork(_))
+            ) =>
+        {
             return Err((
                 StatusCode::BAD_REQUEST,
                 format!(
@@ -241,30 +349,73 @@ pub(super) async fn resolve_with(
         (Some(p), _) => {
             // Before anything is looked up: the refusal is the same whether or not the program is installed.
             let launch = preset.map(|id| preset_launch(st, id, p.family)).transpose()?;
-            let command = match agent {
+            // A WSL distro's harness is told the conversation's folder as the distro names it.
+            let mut held = None;
+            let resume = crate::profiles::detect::in_shell(p.family, resume, &mut held);
+            let program = match agent {
                 None => None,
-                Some(id) => Some(program_command(st, id, p.family == ShellFamily::Wsl, &p.env).await?),
+                Some(id) => Some(program_of(st, id, p.family, &p.env).await?),
             };
-            let spec = agent
-                .zip(command.as_deref())
-                .map(|(id, c)| (id, Program::of_command(c)));
-            let command = spec
-                .map(|(id, program)| {
-                    let extra = resume.map_or_else(Vec::new, |target| resume_args(&agents, id, target));
+            // An own agent whose program is Codex's is held to what holds a tab of Codex (slice 6a decisions 12 and 14,
+            // the lead's ruling on #526), by the version of the file found for it: it gets `--no-daemon` where that
+            // Codex takes it, and starts as administrator only then. In a WSL profile no file is searched for
+            // (`program_of`), so there it goes by the version a tab of Codex goes by (`codex_takes_no_daemon`).
+            let no_daemon = match agent.and_then(|id| own_agent_hooks(&agents, id, program.as_ref())) {
+                Some(own) if daemonless && own.harness == "codex" => {
+                    let file = own.program;
+                    let version = codex_version_at(st, move |asker| file.or_else(|| asker.agent_exe_of("codex"))).await;
+                    if elevated && let Some(reason) = crate::agents::codex::admin_unavailable(version.as_deref()) {
+                        return Err((StatusCode::CONFLICT, reason));
+                    }
+                    supports_no_daemon(version.as_deref())
+                }
+                _ => no_daemon,
+            };
+            let file = match &program {
+                Some((word, _)) => shell_file_of(st, p.family, &p.env, word).await?,
+                None => None,
+            };
+            let command = agent
+                .zip(program.as_ref())
+                .map(|(id, launched)| {
+                    let extra = match resume {
+                        Some(target) => resume_args_of(&agents, id, Some(launched), target)?,
+                        None => Vec::new(),
+                    };
                     let prompt = if resume.is_some() { None } else { prompt };
-                    build_line(&p, &agents, id, program, prompt, &extra, mode, no_daemon)
+                    let write =
+                        |program: Program| build_line(&p, &agents, id, program, prompt, &extra, mode, no_daemon);
+                    start_line(&p, &launched.0, file.as_deref(), write)
                 })
                 .transpose()
                 .map_err(|msg| (StatusCode::BAD_REQUEST, msg))?;
             let mut argv = command
                 .as_ref()
-                .map_or_else(|| p.command.clone(), |line| line_argv(&p, line.clone()));
+                .map_or_else(|| p.command.clone(), |line| harness_argv(&p, line.clone()));
             // A new secret for each start, so a mark a program prints, or one from an earlier process, can't pass.
+            // Where the shell has integration, the shell the harness leaves behind has it too (#423), with a new nonce.
             let end = command.as_ref().map(|line| {
                 let secret = auth::random_hex(16);
-                EndMarked {
-                    argv: line_argv_with_end(&p, line.clone(), &secret),
-                    secret,
+                let marked = line_with_end(&p, line.clone(), &secret);
+                let after =
+                    st.0.shell_dir.as_ref().and_then(|dir| {
+                        crate::shell::integrate_after(&p, dir, &|k| std::env::var(k).ok(), &marked).ok()
+                    });
+                match after {
+                    Some(applied) => EndMarked {
+                        argv: applied.argv,
+                        secret,
+                        env: applied.env,
+                        nonce: applied.nonce,
+                        leftover: true,
+                    },
+                    None => EndMarked {
+                        argv: harness_argv(&p, marked),
+                        secret,
+                        env: Vec::new(),
+                        nonce: None,
+                        leftover: false,
+                    },
                 }
             });
             let mut env = p.env.clone();
@@ -278,6 +429,7 @@ pub(super) async fn resolve_with(
                 env_strip = Some(presets::strips as fn(&str) -> bool);
             }
             let mut marks = false;
+            let mut nonce = None;
             // Shell integration is for a plain shell; an agent session runs the agent instead.
             if agent.is_none()
                 && let Some(dir) = &st.0.shell_dir
@@ -287,6 +439,8 @@ pub(super) async fn resolve_with(
                 // After the profile's env, so ours win.
                 env.extend(applied.env);
                 marks = true;
+                // A new one for each start, as the end mark's secret is.
+                nonce = applied.nonce;
             }
             Ok(Resolved {
                 profile_id: p.id,
@@ -294,11 +448,13 @@ pub(super) async fn resolve_with(
                 family: p.family,
                 argv,
                 command,
+                program,
                 env,
                 env_remove,
                 env_strip,
                 cwd: p.cwd,
                 marks,
+                nonce,
                 end,
             })
         }
@@ -311,24 +467,61 @@ pub(super) async fn resolve_with(
     }
 }
 
-/// The program word an agent starts with. A manifest agent's (a recognised harness or an own agent) is the first of its
-/// commands that resolves on PATH as that agent (off the async workers: a version check may run its `--version`), or
-/// the path the search found when the bare command would not run that file (Copilot CLI past VS Code's launcher, or
-/// in its winget folder; Qwen Code in its standalone folder); a WSL distro has its own PATH, so there it is the first command. A supported harness's is
-/// fixed. An unknown id gets itself, and `launch_argv` refuses it.
-pub(super) async fn program_command(
+/// `find_program`, off the async workers.
+pub(super) async fn program_of(
     st: &AppState,
     id: &str,
-    wsl: bool,
+    family: ShellFamily,
     profile_env: &[(String, String)],
-) -> Result<String, ApiError> {
+) -> Result<(String, Option<PathBuf>), ApiError> {
+    let (st, id, env) = (st.clone(), id.to_string(), profile_env.to_vec());
+    tokio::task::spawn_blocking(move || find_program(&st, &id, family, &env))
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+}
+
+/// `AgentFinder::shell_file` for the program word `word` in a tab of a profile with the environment `profile_env`, off
+/// the async workers.
+async fn shell_file_of(
+    st: &AppState,
+    family: ShellFamily,
+    profile_env: &[(String, String)],
+    word: &str,
+) -> Result<Option<PathBuf>, ApiError> {
+    let (finder, word) = (st.agent_finder(profile_env), word.to_string());
+    tokio::task::spawn_blocking(move || finder.shell_file(family, &word))
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+}
+
+/// The program word an agent starts with in a shell of `family`, and the file the search found for it (None where
+/// nothing was searched for: a supported harness's fixed command, or a WSL distro's). A manifest agent's (a recognised
+/// harness or an own agent) is the first of its commands that resolves on PATH as that agent, or the path the search
+/// found when the bare command would not run that file (Copilot CLI past VS Code's launcher, or in its winget folder;
+/// Qwen Code in its standalone folder); a WSL distro has its own PATH, so there it is the first command. A supported
+/// harness's is fixed. In Command Prompt every agent's is the full path of its file, so one whose file isn't found is
+/// refused (#543). An unknown id gets itself, and `launch_argv` refuses it. Blocking: it searches the PATH, and a version
+/// check may run the program's `--version`.
+pub(super) fn find_program(
+    st: &AppState,
+    id: &str,
+    family: ShellFamily,
+    profile_env: &[(String, String)],
+) -> Result<(String, Option<PathBuf>), ApiError> {
+    let finder = st.agent_finder(profile_env).for_shell(family);
     let Some(m) = st.agents().manifest(id).cloned() else {
-        return Ok(agent_command(id).unwrap_or(id).to_string());
+        return match agent_command(id) {
+            Some(command) if family == ShellFamily::Cmd => match finder.path_of(command) {
+                Some(file) => Ok((file.to_string_lossy().into_owned(), Some(file))),
+                None => Err((StatusCode::BAD_REQUEST, off_path(&finder, id, command) + ".")),
+            },
+            command => Ok((command.unwrap_or(id).to_string(), None)),
+        };
     };
-    if wsl {
-        return Ok(m.commands.first().cloned().unwrap_or_else(|| id.to_string()));
+    if family == ShellFamily::Wsl {
+        return Ok((m.commands.first().cloned().unwrap_or_else(|| id.to_string()), None));
     }
-    let (finder, versions) = (st.agent_finder(profile_env), st.0.agent_versions.clone());
+    let versions = st.0.agent_versions.clone();
     let name = m.name.clone();
     // The program's own name: beside another program of the same command, the product's name (GitHub Copilot beside VS
     // Code's shim) could be read as that one. An own agent's entry that didn't parse may have none.
@@ -337,15 +530,11 @@ pub(super) async fn program_command(
     } else {
         m.cli.clone()
     };
-    let found = tokio::task::spawn_blocking(move || {
-        finder
-            .find(&m, &|p| versions.get(p))
-            .map(|found| finder.launch_word(&found))
-    })
-    .await
-    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let found = finder
+        .find(&m, &|p| versions.get(p))
+        .map(|found| (finder.launch_word(&found), Some(found.path)));
     match found {
-        Ok(word) => Ok(word),
+        Ok(program) => Ok(program),
         // A command by that name exists, but in a folder the table gives to another program, so "isn't on PATH" would
         // be wrong.
         Err(Missing::Rejected { path }) => Err((
@@ -355,28 +544,46 @@ pub(super) async fn program_command(
                 path.display()
             ),
         )),
-        Err(Missing::NotOnPath | Missing::WrongVersion { .. }) => Err((
-            StatusCode::BAD_REQUEST,
-            format!("{name} isn't installed, or isn't on PATH."),
-        )),
+        Err(missing @ (Missing::NotOnPath | Missing::WrongVersion { .. })) => {
+            let commands: Vec<&str> = m.commands.iter().map(String::as_str).collect();
+            let passed_over = (missing == Missing::NotOnPath)
+                .then(|| finder.passed_over(&commands))
+                .flatten();
+            Err((
+                StatusCode::BAD_REQUEST,
+                match passed_over {
+                    Some(why) => format!("{name} was found only as {why}."),
+                    None => format!("{name} isn't installed, or isn't on PATH."),
+                },
+            ))
+        }
     }
 }
 
 /// Whether the Codex that sessions run accepts `--no-daemon` (slice 6a decision 14). A cold version
 /// cache runs `codex --version`, so this goes through `spawn_blocking`.
 async fn codex_takes_no_daemon(st: &AppState, elevated: bool) -> Result<bool, ApiError> {
-    let asker = st.clone();
-    let version = tokio::task::spawn_blocking(move || {
-        let exe = asker.agent_exe_of("codex");
-        asker.codex_version(exe.as_deref())
-    })
-    .await
-    .ok()
-    .flatten();
+    let version = codex_version_at(st, |asker| asker.agent_exe_of("codex")).await;
     if elevated && let Some(reason) = crate::agents::codex::admin_unavailable(version.as_deref()) {
         return Err((StatusCode::CONFLICT, reason));
     }
     Ok(supports_no_daemon(version.as_deref()))
+}
+
+/// The Codex version of the file `exe` names, or the one a test pinned. A cold version cache runs it, so this goes
+/// through `spawn_blocking`.
+async fn codex_version_at<F>(st: &AppState, exe: F) -> Option<String>
+where
+    F: FnOnce(&AppState) -> Option<PathBuf> + Send + 'static,
+{
+    let asker = st.clone();
+    tokio::task::spawn_blocking(move || {
+        let exe = exe(&asker);
+        asker.codex_version(exe.as_deref())
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 fn custom(argv: Vec<String>) -> Resolved {
@@ -386,11 +593,13 @@ fn custom(argv: Vec<String>) -> Resolved {
         family: ShellFamily::Posix,
         argv,
         command: None,
+        program: None,
         env: Vec::new(),
         env_remove: Vec::new(),
         env_strip: None,
         cwd: None,
         marks: false,
+        nonce: None,
         end: None,
     }
 }
@@ -479,7 +688,7 @@ async fn start_cli_task(
         Some(title),
         None,
         (req.cols, req.rows),
-        req.color_scheme,
+        Colours::sent(req.terminal_background.as_deref(), req.color_scheme),
         None,
         None,
         task.kind != CliTaskKind::SignIn,
@@ -489,21 +698,55 @@ async fn start_cli_task(
 
 /// Refuses a supported harness whose program is not on PATH. The shell would start anyway and say so
 /// itself, so look for the agent first. A WSL distro has its own PATH: those are not checked. A manifest agent was
-/// looked for already, when its program word was chosen (`program_command`).
+/// looked for already, when its program word was chosen (`program_of`).
 pub(super) fn check_agent_installed(st: &AppState, run: &Resolved, agent: Option<&str>) -> Result<(), ApiError> {
+    check_on_path(st, run.family, &run.env, agent)
+}
+
+/// `check_agent_installed` for a start in Command Prompt that isn't resolved yet: its line names the harness's file, so
+/// without one `resolve` answers a plain error where the tab's bar shows this reason. Any other shell is checked after.
+pub(super) fn check_before_command_prompt(
+    st: &AppState,
+    profile_id: Option<&str>,
+    agent: Option<&str>,
+) -> Result<(), ApiError> {
+    let env = {
+        let doc = st.0.profiles.lock().unwrap();
+        let id = profile_id.filter(|id| !id.is_empty()).unwrap_or(&doc.default_id);
+        doc.profiles
+            .iter()
+            .find(|p| p.id == id && p.family == ShellFamily::Cmd)
+            .map(|p| p.env.clone())
+    };
+    env.map_or(Ok(()), |env| check_on_path(st, ShellFamily::Cmd, &env, agent))
+}
+
+fn check_on_path(
+    st: &AppState,
+    family: ShellFamily,
+    env: &[(String, String)],
+    agent: Option<&str>,
+) -> Result<(), ApiError> {
     if let Some(agent) = agent
-        && run.family != ShellFamily::Wsl
+        && family != ShellFamily::Wsl
         && st.agents().manifest(agent).is_none()
         && let Some(command) = agent_command(agent)
-        && !st.agent_finder(&run.env).on_path(command)
+        && let finder = st.agent_finder(env).for_shell(family)
+        && !finder.on_path(command)
     {
-        let name = agent_display_name(agent).unwrap_or(command);
-        return Err((
-            StatusCode::BAD_REQUEST,
-            format!("{name} isn't installed or isn't on PATH."),
-        ));
+        return Err((StatusCode::BAD_REQUEST, off_path(&finder, agent, command) + "."));
     }
     Ok(())
+}
+
+/// Why the supported harness `agent`, whose command is `command`, doesn't start: `finder` finds no file of it, or only
+/// one Command Prompt can't start. With no full stop, for a sentence that goes on.
+pub(super) fn off_path(finder: &super::AgentFinder, agent: &str, command: &str) -> String {
+    let name = agent_display_name(agent).unwrap_or(command);
+    match finder.passed_over(&[command]) {
+        Some(why) => format!("{name} was found only as {why}"),
+        None => format!("{name} isn't installed or isn't on PATH"),
+    }
 }
 
 /// The folder a session starts in: the requested one, else the profile's, else `fallback`, else the home folder.
@@ -537,13 +780,13 @@ pub(super) async fn start_session(
     name: Option<String>,
     cwd: Option<String>,
     size: (u16, u16),
-    scheme: Option<ColorScheme>,
+    colours: Colours,
     mode: Option<SessionMode>,
     preset: Option<String>,
     record: bool,
 ) -> Result<CreateSessionResponse, ApiError> {
     start_session_as(
-        st, run, agent, name, cwd, size, scheme, mode, preset, record, None, None, false,
+        st, run, agent, name, cwd, size, colours, mode, preset, record, None, None, false,
     )
     .await
 }
@@ -557,6 +800,7 @@ pub(super) async fn start_script(
     name: &str,
     cwd: String,
     size: (u16, u16),
+    colours: Colours,
     script: ScriptKind,
 ) -> Result<CreateSessionResponse, ApiError> {
     // The default profile with the script as its argv: the row and its Resume or Restart name that profile and run its
@@ -566,6 +810,7 @@ pub(super) async fn start_script(
         Ok(mut run) => {
             run.argv = argv;
             run.marks = false;
+            run.nonce = None;
             run.end = None;
             run
         }
@@ -578,7 +823,7 @@ pub(super) async fn start_script(
         Some(name.to_string()),
         Some(cwd),
         size,
-        None,
+        colours,
         None,
         None,
         true,
@@ -597,7 +842,7 @@ async fn start_session_as(
     name: Option<String>,
     cwd: Option<String>,
     size: (u16, u16),
-    scheme: Option<ColorScheme>,
+    colours: Colours,
     mode: Option<SessionMode>,
     preset: Option<String>,
     record: bool,
@@ -608,38 +853,52 @@ async fn start_session_as(
     check_agent_installed(st, &run, agent.as_deref())?;
     let cwd = start_folder(&run, cwd, None);
     // The base name: the requested one, else the agent, else the profile.
-    // A requested name follows the rename rules, whoever asks: control characters dropped, trimmed, 120 characters.
-    let name = name
-        .and_then(|n| crate::history::marks::normalize_name(&n))
-        .unwrap_or_else(|| {
-            let agent_name = agent.as_deref().and_then(agent_display_name);
-            agent_name.map_or_else(|| run.profile_name.clone(), String::from)
-        });
+    // A requested name follows the rename rules, whoever asks: control characters dropped, trimmed, 120 characters. It
+    // stays; Marshell's own name follows the harness running in the tab, and goes back to the profile's when it exits.
+    let requested = name.and_then(|n| crate::history::marks::normalize_name(&n));
+    let naming = match requested {
+        Some(_) => Naming::Kept,
+        None => Naming::Follows {
+            shell: run.profile_name.clone(),
+            own: agent.as_deref().and_then(|a| own_agent_name(&st.agents(), a)),
+        },
+    };
+    let name = requested.unwrap_or_else(|| {
+        let agent_name = agent.as_deref().and_then(agent_display_name);
+        agent_name.map_or_else(|| run.profile_name.clone(), String::from)
+    });
 
     let tab_id = auth::new_id("t");
     // The id is new, so the claim always succeeds. Held until the process is in the map, so a
     // Restart that finds the reserved row cannot start a second process for it.
     let _claim = st.claim_start(&tab_id);
-    let generation = st.0.registry.reserve_script(
-        &tab_id,
-        Relaunch {
-            elevated,
-            profile_id: run.profile_id.clone(),
-            agent: agent.clone(),
-            cwd: cwd.clone(),
-            mode,
-            name,
-            preset,
-        },
-        script,
-        setup,
-    );
-    if let Err(err) = launch(st, &tab_id, generation, run, agent, cwd, size, scheme, record, elevated).await {
+    let relaunch = Relaunch {
+        elevated,
+        profile_id: run.profile_id.clone(),
+        agent: agent.clone(),
+        cwd: cwd.clone(),
+        mode,
+        name,
+        preset,
+    };
+    // Off the async workers: finding the launch folder's project may wait for WSL's list of distros (#503).
+    let (registry, reserved) = (st.0.registry.clone(), tab_id.clone());
+    let generation = tokio::task::spawn_blocking(move || {
+        // `launch` sets the own agent's hooks, from the program it starts.
+        registry.reserve_script(&reserved, relaunch, script, setup, naming, None)
+    })
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    if let Err(err) = launch(
+        st, &tab_id, generation, run, agent, cwd, size, colours, record, elevated,
+    )
+    .await
+    {
         // A spawn failed, or the tab was closed while it started (then there is no open row to release).
         st.0.registry.release(&tab_id);
         return Err(err);
     }
-    Ok(CreateSessionResponse { tab_id })
+    Ok(CreateSessionResponse { tab_id, note: None })
 }
 
 /// Starts the process for a tab that is already in the registry, and stores its session.
@@ -653,14 +912,47 @@ async fn launch(
     agent: Option<String>,
     cwd: String,
     size: (u16, u16),
-    scheme: Option<ColorScheme>,
+    colours: Colours,
     record: bool,
     elevated: bool,
 ) -> Result<(), ApiError> {
+    launch_as(
+        st, tab_id, generation, run, agent, cwd, size, colours, record, elevated, None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn launch_as(
+    st: &AppState,
+    tab_id: &str,
+    generation: u64,
+    run: Resolved,
+    agent: Option<String>,
+    cwd: String,
+    size: (u16, u16),
+    colours: Colours,
+    record: bool,
+    elevated: bool,
+    started_in: Option<String>,
+) -> Result<(), ApiError> {
+    // Before the process starts, so its first hook finds them: what its program says of a launched own agent, for this
+    // process alone (a new tab, a Resume, a Restart, after `agents.json` changed).
+    let hooks = agent
+        .as_deref()
+        .and_then(|a| own_agent_hooks(&st.agents(), a, run.program.as_ref()));
+    st.0.registry.set_own_hooks(tab_id, generation, hooks);
+    let own_program = agent
+        .as_deref()
+        .and_then(|a| own_agent_program(&st.agents(), a, run.program.as_ref()));
+    st.0.registry.set_own_program(tab_id, generation, own_program);
+    let background = colours.background().map(str::to_string);
     spawn_into_map(
-        st, tab_id, generation, run, agent, cwd, size, scheme, record, elevated, true,
+        st, tab_id, generation, run, agent, cwd, size, colours, record, elevated, true,
     )
     .await?;
+    // What the tab's next start is given when nobody tells it the background (#344).
+    st.0.registry.set_background(tab_id, generation, background.as_deref());
     // A close can land between reserve and insert, when the map has nothing to kill yet.
     // Checking after the insert catches it: a later close finds the session in the map.
     if !st.0.registry.is_open(tab_id) {
@@ -672,7 +964,32 @@ async fn launch(
             "The terminal was closed while it was starting.".into(),
         ));
     }
+    // Only now does a Restart or Resume take the tab back to its launch directory, or to where it started.
+    st.0.registry
+        .process_started_in(tab_id, generation, started_in.as_deref());
     Ok(())
+}
+
+/// `launch` in `cwd`, for a Resume that starts where its plan says: `started_in` is that directory as the row records
+/// it (a WSL or Git Bash path as its shell wrote it), where the tab is from the start.
+#[allow(clippy::too_many_arguments)]
+async fn launch_in(
+    st: &AppState,
+    tab_id: &str,
+    generation: u64,
+    run: Resolved,
+    agent: Option<String>,
+    cwd: String,
+    started_in: Option<String>,
+    size: (u16, u16),
+    colours: Colours,
+    record: bool,
+    elevated: bool,
+) -> Result<(), ApiError> {
+    launch_as(
+        st, tab_id, generation, run, agent, cwd, size, colours, record, elevated, started_in,
+    )
+    .await
 }
 
 /// Starts the process and stores its session in the sessions map, without touching the registry.
@@ -691,7 +1008,7 @@ pub(super) async fn spawn_into_map(
     agent: Option<String>,
     cwd: String,
     size: (u16, u16),
-    scheme: Option<ColorScheme>,
+    colours: Colours,
     record: bool,
     elevated: bool,
     record_project: bool,
@@ -705,22 +1022,57 @@ pub(super) async fn spawn_into_map(
     // The profile's variables first, so ours win.
     // Read like a console's is, off the async workers: on Windows it reads the registry.
     let tab_path = tokio::task::spawn_blocking(st.0.tab_path).await.unwrap_or(None);
-    let mut env = spawn_env(scheme, &run.env, &st.0.home, run.family, tab_path.as_deref());
+    let mut env = spawn_env(&colours, &run.env, &st.0.home, run.family, tab_path.as_deref());
     env.extend([
         (brand::env_var("TAB_ID"), tab_id.to_string()),
         (brand::env_var("TERMINAL_ID"), tab_id.to_string()),
+        // Which process of the tab this is: the hooks' bridge sends it with each call, so a call from a process a Restart
+        // replaced never reaches the new one (#423). A WSL distro's bridge gets it as it gets the tab id, from the
+        // Windows environment `wsl.exe` started with.
+        (brand::env_var("TAB_GENERATION"), generation.to_string()),
         (brand::env_var("AGENT"), agent.clone()),
         ("TERM".into(), "xterm-256color".into()),
         ("COLORTERM".into(), "truecolor".into()),
     ]);
+    // An agent runs the argv that writes the end mark, and only this process's secret ends its harness. Where its shell
+    // has integration, that shell's variables and nonce come with it (#423).
+    let (argv, end_secret, end_nonce, leftover) = match run.end {
+        Some(EndMarked {
+            argv,
+            secret,
+            env: shell_env,
+            nonce,
+            leftover,
+        }) => {
+            // After the profile's env, so ours win.
+            env.extend(shell_env);
+            (argv, Some(secret), nonce, leftover)
+        }
+        None => (run.argv, None, None, false),
+    };
+    // Last, so nothing replaces it: the shell's script reads it before anything else runs and clears it (#434). Only a
+    // start that runs the script gets it.
+    // A WSL tab's entry for `WSLENV` goes on at the spawn, after the person's own value (`SpawnNonce::wslenv`).
+    let nonce = match run.nonce.filter(|_| run.marks).or(end_nonce) {
+        Some(crate::shell::Nonce {
+            value,
+            env: carry,
+            wslenv,
+            ..
+        }) => {
+            env.extend(carry);
+            Some(crate::pty::SpawnNonce { value, wslenv })
+        }
+        None => None,
+    };
+    let attests = nonce.is_some();
     let registry = st.0.registry.clone();
     let exited_tab = tab_id.to_string();
-    // An agent runs the argv that writes the end mark, and only this process's secret ends its harness.
-    let (argv, end_secret) = match run.end {
-        Some(EndMarked { argv, secret }) => (argv, Some(secret)),
-        None => (run.argv, None),
-    };
-    // Every session passes on terminal notifications and bells; only one with shell integration has prompt marks.
+    // Every session passes on terminal notifications, bells and directory reports (a shell Marshell has no script for
+    // may report its own, as the session's `current_cwd` already takes); only one with shell integration has prompt
+    // marks. A directory report carries this process's generation, so one the replaced process sends late moves
+    // nothing. A remote shell's report (`Mark::Remote`) is not this PC's directory: it is the remote directory of the
+    // tab's `ssh`, or, from a WSL tab's own distro by its own host name, the tab's (`registry::ssh`).
     let on_mark: Option<crate::pty::MarkCallback> = {
         let registry = st.0.registry.clone();
         let wake = st.0.foreground_wake.clone();
@@ -728,23 +1080,91 @@ pub(super) async fn spawn_into_map(
         let view = st.view_reader();
         let tab = tab_id.to_string();
         let marks = run.marks;
+        // A WSL tab's distro, which may have a host name of its own (`Some(None)`: the default distro), and how to ask
+        // it. Asked once per tab, when the first OSC 7 from a host that isn't this PC comes (the owner's ruling of
+        // 2026-12-08): a distro is never started just to ask.
+        let wsl_distro = (run.family == ShellFamily::Wsl).then(|| crate::wsl::distro_of_argv(&argv));
+        let wsl_host = st.0.wsl_host;
+        // Set at the shell's first mark with the tab's nonce (#434): from then on its directory is the attested one, and
+        // every other report a program's. Until then, as in a tab without a nonce, so a shell whose integration never
+        // loads keeps these rules.
+        let attested = std::sync::atomic::AtomicBool::new(false);
+        // The launch's end mark came: the harness has returned to its shell.
+        let returned = std::sync::atomic::AtomicBool::new(false);
         Some(Box::new(move |mark| {
             if let crate::pty::Mark::HarnessEnd(secret) = &mark {
                 // Program output can print an end mark too, but not with this launch's secret.
                 if end_secret.as_deref() == Some(secret.as_str()) {
+                    returned.store(true, std::sync::atomic::Ordering::Relaxed);
                     registry.set_harness_exited(&tab, generation);
                 }
                 return;
             }
-            if !marks && !matches!(mark, crate::pty::Mark::Notify(_) | crate::pty::Mark::Bell) {
+            if mark == crate::pty::Mark::Attested {
+                attested.store(true, std::sync::atomic::Ordering::Relaxed);
+                registry.shell_attests(&tab, generation);
                 return;
             }
-            let started = mark == crate::pty::Mark::Executed;
-            // Read before the registry lock is taken.
-            registry.mark(&tab, mark, &view());
+            if attested.load(std::sync::atomic::Ordering::Relaxed) {
+                match mark {
+                    crate::pty::Mark::Cwd(dir) => return registry.report_attested_dir(&tab, generation, &dir),
+                    crate::pty::Mark::Remote(report) => return registry.report_unattested(&tab, generation, report),
+                    _ => {}
+                }
+            }
+            // A directory report that waits for the watcher's next reading to place it (`registry::ssh`): read now.
+            let placed = || {
+                if registry.ssh_watch(&tab).holds {
+                    wake.notify_one();
+                }
+            };
+            if let crate::pty::Mark::Cwd(dir) = &mark {
+                registry.report_dir(&tab, generation, dir);
+                placed();
+                return;
+            }
+            if let crate::pty::Mark::Remote(report) = mark {
+                let ask = registry.report_remote(&tab, generation, report);
+                placed();
+                if ask && let Some(distro) = &wsl_distro {
+                    // Off the reader thread: `wsl.exe` may take seconds to answer.
+                    let (registry, tab, distro) = (registry.clone(), tab.clone(), distro.clone());
+                    std::thread::spawn(move || {
+                        if let Some(host) = wsl_host(distro.as_deref()) {
+                            registry.set_local_host(&tab, &host);
+                        }
+                    });
+                }
+                return;
+            }
+            // A launched harness's tab whose shell has integration (#423): the prompt marks are the shell's only once the
+            // harness has returned to it, by the shell's own attested marks where it attests them, and after the end mark
+            // in cmd, which has no nonce. What the harness prints while it runs never reaches the row, as in a launch
+            // without integration.
+            let shells = leftover
+                && if attests {
+                    attested.load(std::sync::atomic::Ordering::Relaxed)
+                } else {
+                    returned.load(std::sync::atomic::Ordering::Relaxed)
+                };
+            if !marks && !shells && !matches!(mark, crate::pty::Mark::Notify(_) | crate::pty::Mark::Bell) {
+                return;
+            }
+            let wakes = matches!(
+                mark,
+                crate::pty::Mark::Executed | crate::pty::Mark::Finished(_) | crate::pty::Mark::PromptStart
+            );
+            // This process's, so a prompt mark that comes once a Restart replaced it is not the new shell's (#554).
+            let by = crate::registry::Reporter {
+                generation: Some(generation),
+                ..(&tab).into()
+            };
+            // The view is read before the registry lock is taken.
+            registry.mark(by, mark, &view());
             // A command just started: look at what it runs now, not up to a second later. After the
-            // registry knows the command runs, which is what lets a program be shown for the row.
-            if started {
+            // registry knows the command runs, which is what lets a program be shown for the row. A prompt mark may
+            // be a remote shell's, sent through an `ssh` the watcher hasn't seen yet: look for it now too.
+            if wakes {
                 wake.notify_one();
             }
         }))
@@ -767,11 +1187,12 @@ pub(super) async fn spawn_into_map(
         env,
         // Every session, shell or agent: the markers would reach a shell's children too. The profile's
         // env still wins, since it is applied after. A preset's list follows the markers. The session number that
-        // builds before slice 6aa-1 set goes too, in case the app was started from a terminal one of them opened.
+        // builds before slice 6aa-1 set goes too, in case the app was started from a terminal one of them opened. So does
+        // the background of the terminal Marshell was started from, which isn't this one's (#344).
         env_remove: crate::agents::INHERITED_MARKERS
             .iter()
             .map(|k| k.to_string())
-            .chain(std::iter::once(brand::env_var("SESSION_NUMBER")))
+            .chain([brand::env_var("SESSION_NUMBER"), BACKGROUND.to_string()])
             .chain(run.env_remove)
             .collect(),
         env_strip: run.env_strip,
@@ -788,15 +1209,27 @@ pub(super) async fn spawn_into_map(
         record: record.then_some((recording, shell)),
         classify: Some(classify),
         initial_command: None,
+        nonce,
+        wslenv: if run.family == ShellFamily::Wsl {
+            vec![BACKGROUND.to_string()]
+        } else {
+            Vec::new()
+        },
     };
     let id = tab_id.to_string();
     let spawner = elevated.then(|| st.elevated_spawner());
+    // The distro a WSL tab's process starts in is kept with it, for what its hooks report (#547).
+    let wsl = (run.family == ShellFamily::Wsl).then(|| super::outside::WslStart::new(st, tab_id, generation, &spec));
     // Spawning touches the OS (process creation, or the UAC prompt and the pipes) and recording writes a file:
     // keep both off the async worker threads.
     let spawned = tokio::task::spawn_blocking(move || {
-        let session = match spawner {
-            Some(spawn) => spawn(id, spec)?,
-            None => Session::spawn(id, spec)?,
+        let start = || match spawner {
+            Some(spawn) => spawn(id, spec),
+            None => Session::spawn(id, spec),
+        };
+        let session = match wsl {
+            Some(wsl) => wsl.run(start)?,
+            None => start()?,
         };
         if record_project && !project.is_empty() {
             // The folder the process really started in. `record` skips the user's home folder.
@@ -935,7 +1368,7 @@ pub(super) async fn create_as(
         req.name,
         Some(start_in),
         size,
-        req.color_scheme,
+        Colours::sent(req.terminal_background.as_deref(), req.color_scheme),
         mode,
         req.preset.clone(),
         true,
@@ -1101,6 +1534,20 @@ pub async fn input(State(st): State<AppState>, Path(tab): Path<String>, Json(req
     if super::fill::has_control(&req.text) {
         return (StatusCode::BAD_REQUEST, super::fill::TEXT_REFUSED).into_response();
     }
+    // A recognised harness's menus are out of Marshell's sight, and one may take the text as its answer (#464), as for
+    // `fill`: the one the row names, and the one a fresh read of the tab's processes finds, since the row's reading may
+    // be a second old and the Sidebar Shell's tab has no row. Before the held card is released below.
+    let harness = st
+        .registry()
+        .row(&tab)
+        .and_then(|row| super::delivery::harness_in_front(&st, &row));
+    if let Some(line) = super::fill::copy_only(harness.as_deref()) {
+        return cannot_resume(line);
+    }
+    let fresh = super::delivery::harness_read_now(&st, &tab, session.clone()).await;
+    if let Some(line) = super::fill::copy_only(fresh.as_deref()) {
+        return cannot_resume(line);
+    }
     // Typed text answers in the terminal, the same as a key in the pane.
     st.holds().release_tab(&tab);
     st.registry().note_input(&tab);
@@ -1137,25 +1584,23 @@ pub async fn close(State(st): State<AppState>, Path(tab): Path<String>) -> Statu
 
 /// The body is optional: an empty body reopens the most recently closed session.
 pub async fn reopen(State(st): State<AppState>, body: Bytes) -> Result<Json<CreateSessionResponse>, ApiError> {
-    let wanted = if body.iter().all(u8::is_ascii_whitespace) {
-        None
+    let req = if body.iter().all(u8::is_ascii_whitespace) {
+        ReopenRequest::default()
     } else {
-        serde_json::from_slice::<ReopenRequest>(&body)
-            .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?
-            .tab_id
+        serde_json::from_slice::<ReopenRequest>(&body).map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?
     };
-    reopen_as(&st, wanted, false).await.map(Json)
+    reopen_as(&st, req, false).await.map(Json)
 }
 
 /// Reopens a closed session. `window` is true only for the window's own trusted door, which reopens administrator
 /// sessions and nothing else; the token-guarded route passes false and refuses one (slice 6j2 decision 10).
 pub(super) async fn reopen_as(
     st: &AppState,
-    wanted: Option<String>,
+    req: ReopenRequest,
     window: bool,
 ) -> Result<CreateSessionResponse, ApiError> {
     // Peek, not take: if the start fails below, the entry stays in the closed list.
-    let Some((closed_id, saved)) = st.0.registry.peek_closed(wanted.as_deref()) else {
+    let Some((closed_id, saved)) = st.0.registry.peek_closed(req.tab_id.as_deref()) else {
         return Err((StatusCode::NOT_FOUND, "Nothing to reopen.".into()));
     };
     if saved.elevated != window {
@@ -1181,16 +1626,21 @@ pub(super) async fn reopen_as(
         saved.elevated,
     )
     .await?;
+    let colours = Colours::again(
+        req.terminal_background.as_deref(),
+        st.0.registry.background_of(&closed_id),
+    );
     // The window resizes the terminal as soon as it attaches.
-    // The saved session has no colour scheme, so a reopened one starts without COLORFGBG.
+    // A name someone chose comes back; Marshell's own is given again, and follows the harness as before.
+    let name = st.0.registry.name_kept(&closed_id).then_some(saved.name);
     let created = start_session_as(
         st,
         run,
         saved.agent,
-        Some(saved.name),
+        name,
         Some(saved.cwd),
         (80, 24),
-        None,
+        colours,
         mode,
         saved.preset,
         true,
@@ -1214,15 +1664,44 @@ pub(super) async fn reopen_as(
 pub struct ResumeRequest {
     pub(super) cols: u16,
     pub(super) rows: u16,
+    /// What the tab's Resume bar showed (`GET .../resume-plan`), exactly as the route answered it. The click works the
+    /// plan out again and refuses when it differs (the owner's ruling 17). The token's route takes a request without it
+    /// and starts the plan as it is now; the window's door refuses one (`NO_PLAN`). History's Resume ignores it.
+    #[serde(default)]
+    pub(super) shown: Option<marshell_protocol::api::ResumePlan>,
+    /// The background the terminal draws right now, as `#rrggbb` (`CreateSessionRequest::terminal_background`). Absent:
+    /// the one the tab's last shell started with; for History's Resume and Fork, whose tab is a new one, none.
+    #[serde(default)]
+    pub(super) terminal_background: Option<String>,
 }
+
+/// The refusal when the plan a Resume click works out differs from what the bar showed (the owner's ruling 17).
+pub(super) const PLAN_CHANGED: &str = "The Resume command changed. Check the bar and try again.";
+
+/// The refusal at the window's doors (`Trusted`) when a click from Resume doesn't send what its bar showed (the owner's
+/// rulings 37 and 45 on #410): without it the click could start something the person never saw.
+pub(super) const NO_PLAN: &str =
+    "Marshell's window didn't say what the Resume bar showed, so nothing was started. Check the bar and try again.";
 
 /// A 409 whose body tells the user why Resume cannot start the tab.
 pub(super) fn cannot_resume(reason: impl Into<String>) -> Response {
     (StatusCode::CONFLICT, Json(ResumeError { reason: reason.into() })).into_response()
 }
 
-/// Why the tab's profile or folder rules out starting it again (Resume and Restart), if they do.
-pub(super) fn cannot_start_again(st: &AppState, info: &SessionInfo) -> Option<String> {
+/// Whether the tab's launch directory, where a Restart starts, no longer exists (`restart_as` asks it after
+/// `profile_removed`). Blocking: it touches the disk, and a WSL distro's share for a directory on one.
+pub(super) fn launch_gone(info: &SessionInfo) -> bool {
+    !info.cwd.is_empty() && !std::path::Path::new(&info.cwd).is_dir()
+}
+
+/// The sentence when the tab's launch directory `cwd` no longer exists.
+pub(super) fn folder_gone(cwd: &str) -> String {
+    format!("Its folder no longer exists: {cwd}")
+}
+
+/// Why the tab can't start again because its shell profile was removed, if it was. Resume asks this alone, and its plan
+/// says where it starts (`resume_plan`).
+pub(super) fn profile_removed(st: &AppState, info: &SessionInfo) -> Option<String> {
     let profile_known = info.profile_id == CUSTOM_PROFILE
         || st
             .0
@@ -1232,17 +1711,72 @@ pub(super) fn cannot_start_again(st: &AppState, info: &SessionInfo) -> Option<St
             .profiles
             .iter()
             .any(|p| p.id == info.profile_id);
-    if !profile_known {
-        return Some("Its shell profile was removed.".into());
-    }
-    if !info.cwd.is_empty() && !std::path::Path::new(&info.cwd).is_dir() {
-        return Some(format!("Its folder no longer exists: {}", info.cwd));
-    }
-    None
+    (!profile_known).then(|| "Its shell profile was removed.".into())
 }
 
 /// The refusal when Marshell holds a copy of the tab's Claude conversation but Claude's transcript file is gone.
 pub(super) const NO_CONVERSATION: &str = "Claude Code no longer has this conversation, so it can't be resumed.";
+
+/// The refusal when the transcript path a hook reported is reached through a link to a network location (ADR 0008).
+const LINK_TO_NETWORK: &str =
+    "Marshell won't open this conversation: its file is reached through a link to a network location.";
+
+/// The refusal when the transcript path a hook reported is reached through a link the file guard refuses for any other
+/// reason: too many links, a loop, an unreadable link, a volume mount point.
+const LINK_NOT_FOLLOWED: &str =
+    "Marshell won't open this conversation: its file is reached through a link Marshell can't follow safely.";
+
+/// The refusal when the transcript itself is on a network location with no link on its way: a mapped network drive,
+/// or a network mount inside a WSL distro (ruling 3 of issuecomment-7624903659 on #437).
+pub(super) const ON_NETWORK: &str = "Marshell won't open this conversation: its file is on a network location.";
+
+/// The refusal when a folder or file on the way to the transcript couldn't be read, twice, and nothing says it is a
+/// link (the owner's ruling 1 of 2026-12-11 on #437).
+const FOLDER_UNREAD: &str = "Marshell won't open this conversation: a folder on the way to its file couldn't be read.";
+
+/// The sentence a Resume, Restart or "Open in system terminal" refuses with when the file guard refuses the
+/// transcript's path, by why it refused (ruling 43 on #437), History's included (#440). A Linux link that is still one
+/// here is one whose distro Marshell may not ask, so it is a link it can't follow.
+pub(super) fn linked_conversation(why: &super::files::LinkRefusal) -> &'static str {
+    use super::files::LinkRefusal;
+    match why {
+        LinkRefusal::Network => LINK_TO_NETWORK,
+        LinkRefusal::UnreadableFolder => FOLDER_UNREAD,
+        LinkRefusal::Other | LinkRefusal::LinuxLink { .. } => LINK_NOT_FOLLOWED,
+    }
+}
+
+/// Whether `resume_session` may read a WSL distro's share and ask the distro about the transcript's path: where a Linux
+/// link on its way leads, and what the file is mounted on (the owner's ruling 3 of 2026-12-11 on #437). Every other
+/// refusal of the file guard stands either way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Ask {
+    /// Resume, Restart and "Open in system terminal" start the distro anyway, so they ask it right before.
+    Distro,
+    /// What only shows or copies a command starts nothing: it asks only while the distro already runs, listed afresh
+    /// right before each read and question (`wsl.exe -l --running`, which starts none), and so shows the true command.
+    /// While the distro is stopped it reads nothing on its share, takes the conversation as there and shows the by-id
+    /// command Resume will run (ruling 1 of issuecomment-7624903659, keeping #415's "the bar shows exactly what Resume
+    /// runs" wherever it can).
+    IfRunning,
+}
+
+impl Ask {
+    /// How long the questions to the distro wait in all: a click waits for a distro it may be starting, and what only
+    /// shows a command keeps background work's short wait (ruling 2 of issuecomment-7630560519 on #437).
+    fn wait(self) -> std::time::Duration {
+        match self {
+            Ask::Distro => crate::history::follow::CLICK_WAIT,
+            Ask::IfRunning => crate::history::follow::SHORT_WAIT,
+        }
+    }
+}
+
+/// The sentence a click is refused with when `distro`, by the name WSL lists it under, didn't answer within
+/// `CLICK_WAIT` (ruling 2 of issuecomment-7630560519 on #437).
+pub(super) fn distro_late(distro: &str) -> String {
+    format!("Marshell won't open this conversation: {distro} didn't answer in time. Try again.")
+}
 
 /// What a Resume or Restart starts.
 #[derive(Debug, PartialEq, Eq)]
@@ -1266,13 +1800,33 @@ impl Resume {
             Resume::Fresh => None,
         }
     }
+
+    /// The conversation a start of `agent` picks up by its id, as the registry holds it (`begin_resume_starting`). Only
+    /// a supported harness's is known by its id (`resume_session`).
+    fn conversation<'a>(&'a self, agent: Option<&'a str>) -> Option<(&'a str, &'a str)> {
+        match self {
+            Resume::Session(id) => agent.map(|agent| (agent, id.as_str())),
+            Resume::Last | Resume::Fresh => None,
+        }
+    }
+
+    /// `target`, for a conversation whose own folder is `folder` (the history recorder's, the owner's ruling 48): Codex
+    /// is told it with `-C` (ruling 49). An empty folder tells nothing.
+    pub(super) fn target_in<'a>(&'a self, folder: &'a str) -> Option<ResumeTarget<'a>> {
+        match self {
+            Resume::Session(id) if !folder.is_empty() => Some(ResumeTarget::SessionIn(id, folder)),
+            other => other.target(),
+        }
+    }
 }
 
 /// Which conversation a Resume or Restart of `tab` should pick up, from the sessions index: the tab's latest
 /// conversation of its own agent. It never falls back to another conversation: `Err(message)` means Marshell
-/// had this one and Claude has lost it.
+/// had this one and Claude has lost it, or won't open it.
 /// - A recognised harness: `Resume::Fresh`, its plain command.
 /// - No row of the tab's agent, a row that fails the id and path check, or an own agent: `Resume::Last`.
+/// - The transcript path passes through a link the file guard refuses: `Err`, its sentence by why
+///   (`linked_conversation`), and nothing follows it.
 /// - The transcript (Codex's rollout, agy's `transcript_full.jsonl`) is a file: `Resume::Session(id)`.
 /// - Claude's transcript is missing and Marshell holds an archive of it: `Err`, the conversation is lost.
 /// - Claude's transcript is missing and there is no archive: the session never wrote anything (Claude may create
@@ -1280,7 +1834,7 @@ impl Resume {
 /// - Codex's rollout is missing: `Resume::Fresh`. Marshell keeps no copy of a rollout, so a deleted one can't be
 ///   told from one Codex never wrote (slice 6a2 decision 4). So is agy's transcript: the file exists from the
 ///   first prompt, so a missing one starts fresh.
-pub(super) fn resume_session(st: &AppState, tab: &str, agent: Option<&str>) -> Result<Resume, &'static str> {
+pub(super) fn resume_session(st: &AppState, ask: Ask, tab: &str, agent: Option<&str>) -> Result<Resume, String> {
     // A recognised harness starts again as its plain command: Marshell reads none of its conversations.
     if recognised(agent).is_some() {
         return Ok(Resume::Fresh);
@@ -1306,7 +1860,50 @@ pub(super) fn resume_session(st: &AppState, tab: &str, agent: Option<&str>) -> R
     if !crate::history::sidecar_allowed_in(agent, &meta.transcript_path, &meta.session_id, distro.as_deref()) {
         return Ok(Resume::Last);
     }
-    if std::path::Path::new(&meta.transcript_path).is_file() {
+    // The path came from a hook (ADR 0008): a link on its way that leads to a network share is refused before
+    // `is_file` would follow it. Nothing starts in its place, not even a blank conversation: the refusal says why.
+    // A WSL path is checked by asking its distro, when `ask` lets it be asked: where a Linux link on the way leads, and
+    // what the file itself is mounted on (ruling 3 of 2026-12-11 on #437), and the file is looked for there. Unasked (a
+    // shown command while the distro is stopped), nothing on the share is read, not even whether the file is there, and
+    // the conversation is taken as there: the command shown is the by-id one Resume will run, and Resume's own check
+    // refuses at the click if the path then fails.
+    use crate::history::follow::Unfollowed;
+    let path = std::path::Path::new(&meta.transcript_path);
+    // A file the bar may not read (a WSL distro's): what a click found of it is kept for the tab's next bar, which shows
+    // the true plan from it without asking the distro (the owner's rulings 33 and 41 on #410). A distro that answered
+    // late found nothing.
+    use crate::registry::ClickFound;
+    let unread = distro.is_some() || crate::wsl::share_distro(&meta.transcript_path).is_some();
+    let keep = |found: Option<ClickFound>| {
+        if ask == Ask::Distro && unread {
+            st.registry().keep_click_found(tab, &meta.transcript_path, found);
+        }
+    };
+    let refuse = |sentence: &str| {
+        keep(Some(ClickFound::Refused(sentence.to_string())));
+        Err(sentence.to_string())
+    };
+    let present = match follow_transcript(st, ask, path) {
+        Ok(transcript) => transcript.is_file(),
+        Err(Unfollowed::Refused(why)) => return refuse(linked_conversation(&why)),
+        Err(Unfollowed::OnNetwork) => return refuse(ON_NETWORK),
+        // A click waited `CLICK_WAIT`: it refuses, and the person can click again once the distro is up.
+        Err(Unfollowed::Late { distro }) if ask == Ask::Distro => return Err(distro_late(&distro)),
+        // What only shows the command, as while the distro is stopped: what a click found of the file, else the by-id
+        // command Resume will run, whose own check refuses at the click if the path then fails.
+        Err(Unfollowed::Unasked { .. } | Unfollowed::Late { .. }) => {
+            match st.registry().click_found(tab, &meta.transcript_path) {
+                Some(ClickFound::Refused(sentence)) => return Err(sentence),
+                Some(_) => false,
+                None => return Ok(Resume::Session(meta.session_id)),
+            }
+        }
+        // The share of a distro WSL doesn't list: nothing can place it, so it is never read, and its file counts as
+        // missing.
+        Err(Unfollowed::Unserved) => false,
+    };
+    keep((!present).then_some(ClickFound::Missing));
+    if present {
         return Ok(Resume::Session(meta.session_id));
     }
     // Marshell keeps no copy of an agy transcript either; agy writes the file from the first prompt.
@@ -1315,18 +1912,48 @@ pub(super) fn resume_session(st: &AppState, tab: &str, agent: Option<&str>) -> R
     }
     let (archive, _) = crate::history::archive::archive_paths(st.home(), "claude", &meta.session_id);
     if archive.is_file() {
-        Err(NO_CONVERSATION)
+        Err(NO_CONVERSATION.into())
     } else {
         Ok(Resume::Fresh)
     }
 }
 
+/// The path the hook-reported transcript `path` leads to, as `follow::follow` checks it for `ask`, or why it stopped
+/// short: the tab's Resume and History's Resume, Fork, "Open in system terminal" and resume command all check it this
+/// way (#440). A click asks the distro, and while WSL's installed list is unknown asks it directly; what only shows the
+/// command asks only a distro listed as running right before each read and question, within the time the check has
+/// left, and nothing while the list is unknown (#437's follow-up round). Blocking.
+pub(super) fn follow_transcript(
+    st: &AppState,
+    ask: Ask,
+    path: &std::path::Path,
+) -> Result<std::path::PathBuf, crate::history::follow::Unfollowed> {
+    use crate::history::follow::Caller;
+    let runs = |distro: &str, by: std::time::Instant| {
+        st.running_until(by)
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(distro))
+    };
+    let caller = match ask {
+        Ask::Distro => Caller::Click,
+        Ask::IfRunning => Caller::Quiet(&runs),
+    };
+    // One deadline for every question this check asks: a click waits `CLICK_WAIT` in all, not per question.
+    let deadline = std::time::Instant::now() + ask.wait();
+    crate::history::follow::follow(path, &st.links(), deadline, caller)
+}
+
 /// `resume_session` on a blocking thread: it reads the index, the sidecar and the transcript's file entry, which
 /// for a WSL row is on a `\wsl.localhost` share.
-pub(super) async fn resume_session_blocking(st: &AppState, tab: &str, agent: Option<&str>) -> Result<Resume, String> {
+pub(super) async fn resume_session_blocking(
+    st: &AppState,
+    ask: Ask,
+    tab: &str,
+    agent: Option<&str>,
+) -> Result<Resume, String> {
     let (st, tab, agent) = (st.clone(), tab.to_string(), agent.map(str::to_string));
-    match tokio::task::spawn_blocking(move || resume_session(&st, &tab, agent.as_deref())).await {
-        Ok(result) => result.map_err(String::from),
+    match tokio::task::spawn_blocking(move || resume_session(&st, ask, &tab, agent.as_deref())).await {
+        Ok(result) => result,
         Err(err) => Err(err.to_string()),
     }
 }
@@ -1349,11 +1976,11 @@ pub(super) enum Refusal {
 }
 
 impl Refusal {
-    fn reason(reason: impl Into<String>) -> Self {
+    pub(super) fn reason(reason: impl Into<String>) -> Self {
         Self::Reason(reason.into())
     }
 
-    fn not_found() -> Self {
+    pub(super) fn not_found() -> Self {
         Self::Plain((StatusCode::NOT_FOUND, "No such terminal.".into()))
     }
 
@@ -1365,7 +1992,7 @@ impl Refusal {
         }
     }
 
-    fn into_response(self) -> Response {
+    pub(super) fn into_response(self) -> Response {
         match self {
             Self::Reason(reason) => cannot_resume(reason),
             Self::Plain(err) => err.into_response(),
@@ -1380,8 +2007,8 @@ impl From<ApiError> for Refusal {
 }
 
 /// Whether `window` (the trusted door) or the token-guarded route may start the row again (decision 10): the route
-/// never starts an administrator session, and the door starts nothing else.
-fn start_door(info: &SessionInfo, window: bool) -> Result<(), Refusal> {
+/// never starts an administrator session, and the door starts nothing else. Resume's recheck asks it too.
+pub(super) fn start_door(info: &SessionInfo, window: bool) -> Result<(), Refusal> {
     match (info.elevated, window) {
         (true, false) => Err(Refusal::reason(crate::pty::elevated::API_START_COPY)),
         (false, true) => Err(Refusal::reason(crate::pty::elevated::NOT_ELEVATED_COPY)),
@@ -1407,34 +2034,57 @@ pub(super) async fn resume_as(
     if info.state == SessionState::Running {
         return Err(Refusal::reason("It is already running."));
     }
-    if let Some(reason) = cannot_start_again(st, &info) {
+    if let Some(reason) = profile_removed(st, &info) {
         return Err(Refusal::reason(reason));
     }
-    let session = resume_session_blocking(st, &tab, info.agent.as_deref())
+    // What the bar showed (`GET .../resume-plan`): the harness that ran when the tab stopped, else its shell, and where.
+    let plan = super::resume_plan::plan_blocking(st, &info, Ask::Distro)
         .await
         .map_err(Refusal::reason)?;
     // An administrator agent comes back in Manual; Bypass is only chosen on the restart bar (decision 2).
-    let mode = launch_mode(info.elevated, info.agent.as_deref(), info.mode);
-    let run = resolve_with(
-        st,
-        Some(&info.profile_id),
-        info.agent.as_deref(),
-        None,
-        session.target(),
-        mode,
-        info.preset.as_deref(),
-        true,
-        info.elevated,
-    )
-    .await?;
-    check_agent_installed(st, &run, info.agent.as_deref()).map_err(|(_, message)| Refusal::reason(message))?;
+    let mode = plan.agent().and_then(|agent| {
+        launch_mode(
+            info.elevated,
+            Some(agent),
+            info.mode.filter(|_| info.agent.as_deref() == Some(agent)),
+        )
+    });
+    let run = super::resume_plan::resolve_plan(st, &info, &plan).await?;
+    // The click starts only what the bar showed (the owner's ruling 17).
+    if req
+        .shown
+        .as_ref()
+        .is_some_and(|shown| *shown != super::resume_plan::shown(&info, &plan, &run))
+    {
+        return Err(Refusal::reason(PLAN_CHANGED));
+    }
+    check_agent_installed(st, &run, plan.agent()).map_err(|(_, message)| Refusal::reason(message))?;
     // A console Marshell opened for the conversation still runs: two CLIs must not write one conversation.
-    let folder = start_folder(&run, Some(info.cwd.clone()), None);
-    if super::outside::in_console(st, info.agent.as_deref(), &session, &folder) {
+    let folder = match &plan.dir {
+        Some((dir, _)) => dir.to_string_lossy().into_owned(),
+        None => start_folder(&run, None, None),
+    };
+    if super::outside::in_console(st, plan.agent(), plan.resume(), &folder) {
         return Err(Refusal::reason(super::outside::OPEN_IN_TERMINAL));
     }
+    // Again, right before the start: the default distro may have changed since the plan was made (#552).
+    // The folder it starts in, which is the profile's where the plan has none.
+    {
+        use super::outside::{NOT_RESUMED, Whose, starts_elsewhere};
+        let profile = Some(info.profile_id.as_str());
+        if let Some(reason) = starts_elsewhere(st, profile, &folder, false, Whose::Tab, NOT_RESUMED).await {
+            return Err(Refusal::reason(reason));
+        }
+    }
+    // Whether the new process runs what the tab was launched as: a launched harness that had returned to its shell
+    // starts its shell, a shell row from the start.
+    let launched = plan.agent().is_some() && plan.agent() == info.agent.as_deref();
     // The check and the change to Running happen under one lock: of two resumes at once, one wins.
-    let (saved, previous, generation) = match st.0.registry.begin_resume(&tab) {
+    let (saved, previous, generation) = match st.0.registry.begin_resume_starting(
+        &tab,
+        launched || info.agent.is_none(),
+        plan.resume().conversation(plan.agent()),
+    ) {
         Ok(started) => started,
         Err(ResumeRefusal::NotFound) => return Err(Refusal::not_found()),
         Err(ResumeRefusal::AlreadyRunning) => return Err(Refusal::reason("It is already running.")),
@@ -1448,22 +2098,27 @@ pub(super) async fn resume_as(
         old.kill();
     }
     // The tab keeps its row, so its name is not touched: no naming path runs here.
-    // The saved tab has no colour scheme, so a resumed session starts without COLORFGBG.
-    match launch(
+    let colours = Colours::again(req.terminal_background.as_deref(), st.0.registry.background_of(&tab));
+    // It starts where the plan says, and the tab is there from the start; its launch directory stays (#410).
+    match launch_in(
         st,
         &tab,
         generation,
         run,
         saved.agent,
-        saved.cwd,
+        folder,
+        plan.dir.map(|(_, shown)| shown),
         (req.cols, req.rows),
-        None,
+        colours,
         true,
         saved.elevated,
     )
     .await
     {
-        Ok(()) => Ok(CreateSessionResponse { tab_id: tab }),
+        Ok(()) => Ok(CreateSessionResponse {
+            tab_id: tab,
+            note: None,
+        }),
         Err(err) => {
             st.0.registry.set_state(&tab, previous);
             st.0.registry.set_mode(&tab, saved_mode);
@@ -1521,6 +2176,16 @@ pub async fn restart(State(st): State<AppState>, Path(tab): Path<String>, Json(r
     }
 }
 
+/// The mode a Restart of the tab `info` starts in, asked for `requested`: none for a recognised harness, whose bar's is
+/// dropped as it starts again as its plain command; else the one asked, and none when none is, as the tab was launched
+/// with none; but an administrator agent asked for none starts in Manual (slice 6j2 decision 2).
+pub(super) fn restart_mode(info: &SessionInfo, requested: Option<SessionMode>) -> Option<SessionMode> {
+    if recognised(info.agent.as_deref()).is_some() {
+        return None;
+    }
+    requested.or_else(|| (info.elevated && info.agent.is_some()).then_some(SessionMode::Manual))
+}
+
 pub(super) async fn restart_as(
     st: &AppState,
     tab: String,
@@ -1538,14 +2203,26 @@ pub(super) async fn restart_as(
     let Some(_claim) = st.claim_start(&tab) else {
         return Err(Refusal::reason("It is already starting."));
     };
-    if let Some(reason) = cannot_start_again(st, &info) {
+    if let Some(reason) = profile_removed(st, &info) {
         return Err(Refusal::reason(reason));
     }
-    let session = resume_session_blocking(st, &tab, info.agent.as_deref())
+    // Before the directory is read, which would start the distro it is in (#552).
+    if let Some(reason) = super::outside::restarts_elsewhere(st, &info).await {
+        return Err(Refusal::reason(reason));
+    }
+    let gone = launch_gone(&info);
+    // What it found of a launch directory the bar can't read is kept for the tab's next bar (the owner's ruling 33).
+    super::resume_plan::found_by_click(st, &info, &info.cwd, gone.then_some(crate::registry::ClickFound::Gone));
+    if gone {
+        return Err(Refusal::reason(folder_gone(&info.cwd)));
+    }
+    let session = resume_session_blocking(st, Ask::Distro, &tab, info.agent.as_deref())
         .await
         .map_err(Refusal::reason)?;
-    // A recognised harness has no mode: the bar's is dropped and it starts again as its plain command.
-    let mode = recognised(info.agent.as_deref()).map_or(Some(req.mode), |_| None);
+    // The mode bar's Restart keeps the mode it asks for, Bypass after its own confirmation (slice 6j2).
+    let mode = restart_mode(&info, req.mode);
+    check_before_command_prompt(st, Some(&info.profile_id), info.agent.as_deref())
+        .map_err(|(_, message)| Refusal::reason(message))?;
     let run = resolve_with(
         st,
         Some(&info.profile_id),
@@ -1563,17 +2240,23 @@ pub(super) async fn restart_as(
     if super::outside::in_console(st, info.agent.as_deref(), &session, &folder) {
         return Err(Refusal::reason(super::outside::OPEN_IN_TERMINAL));
     }
+    // Again, right before the old process ends: the default distro may have changed since, and the look for the
+    // conversation can wait on a distro (#552).
+    if let Some(reason) = super::outside::restarts_elsewhere(st, &info).await {
+        return Err(Refusal::reason(reason));
+    }
     // From here the restart goes ahead. The row takes the new mode and a new generation first, so the
     // old process's exit (which the kill below causes) no longer touches it.
     let (saved, generation) =
         st.0.registry
-            .begin_restart(&tab, mode)
+            .begin_restart_starting(&tab, mode, session.conversation(info.agent.as_deref()))
             .map_err(|_| Refusal::not_found())?;
     // No lock is held here: `remove_session` drops the map lock before it returns, and `kill` only
     // signals the process tree and returns.
     if let Some(old) = st.remove_session(&tab) {
         old.kill();
     }
+    let colours = Colours::again(req.terminal_background.as_deref(), st.0.registry.background_of(&tab));
     match launch(
         st,
         &tab,
@@ -1582,13 +2265,16 @@ pub(super) async fn restart_as(
         saved.agent,
         saved.cwd,
         (req.cols, req.rows),
-        None,
+        colours,
         true,
         saved.elevated,
     )
     .await
     {
-        Ok(()) => Ok(CreateSessionResponse { tab_id: tab }),
+        Ok(()) => Ok(CreateSessionResponse {
+            tab_id: tab,
+            note: None,
+        }),
         Err(err) => {
             // The old process is gone, so the row cannot go back to Running. Only this run's generation counts:
             // a newer restart of the same tab keeps its own state.
@@ -1618,6 +2304,85 @@ pub async fn focus(State(st): State<AppState>, Path(tab): Path<String>) -> Respo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #503, marshell-reviewer's round 3: a new tab's row is reserved off the async thread, since finding its launch
+    /// folder's project may wait for WSL's list of distros. The fake WSL answers with no distro, so no share is read,
+    /// and the elevated spawner fails, so no process starts.
+    #[test]
+    fn a_new_tab_waits_for_wsl_off_the_async_thread() {
+        use std::sync::Mutex;
+        static ASKED_FROM: Mutex<Vec<std::thread::ThreadId>> = Mutex::new(Vec::new());
+        fn fetch(_: std::time::Duration) -> crate::server::files::Listing {
+            ASKED_FROM.lock().unwrap().push(std::thread::current().id());
+            Some(Vec::new())
+        }
+        let home = tempfile::tempdir().unwrap();
+        let work = crate::projects::wsl_worktree_for_tests(home.path());
+        let no_helper: crate::server::ElevatedSpawner =
+            std::sync::Arc::new(|_, _| Err(anyhow::anyhow!("this test starts no process")));
+        let st = AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), Vec::new())
+            .with_elevated_spawner(no_helper);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let here = std::thread::current().id();
+        let started = crate::server::files::fake_wsl::with(fetch, || {
+            runtime.block_on(start_session_as(
+                &st,
+                custom(vec!["cmd.exe".into()]),
+                None,
+                None,
+                Some(work.to_string_lossy().into_owned()),
+                (80, 24),
+                Colours::default(),
+                None,
+                None,
+                false,
+                None,
+                None,
+                true,
+            ))
+        });
+        assert!(started.is_err(), "no process was to start");
+        let asked = ASKED_FROM.lock().unwrap().clone();
+        assert!(!asked.is_empty(), "WSL was never asked");
+        assert!(!asked.contains(&here), "the async thread waited for WSL");
+    }
+
+    /// #509: an own agent whose program is `agent` is Grok Build's or Cursor CLI's by where the search found its file
+    /// (empty stand-ins, never run: SCOPE.md); one found anywhere else, or not searched for (a WSL distro's), is Cursor
+    /// CLI's by the recognised table's commands, as #464 has it.
+    #[test]
+    fn an_own_agents_agent_program_is_named_by_where_its_file_was_found() {
+        let tmp = tempfile::tempdir().unwrap();
+        let stand_in = |relative: &str| {
+            let path = tmp.path().join(relative);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, b"").unwrap();
+            path
+        };
+        let grok = stand_in(r"Users\u\.grok\bin\agent.exe");
+        let cursor = stand_in(r"Users\u\AppData\Local\cursor-agent\agent.exe");
+        let other = stand_in(r"tools\agent.exe");
+        let shipped = crate::agents::manifest::Agents::shipped();
+        let mut mine = shipped.manifest("aider").unwrap().clone();
+        (mine.id, mine.name, mine.commands) = ("mine".into(), "Mine".into(), vec!["agent".into()]);
+        let agents = crate::agents::manifest::Agents::with_own(vec![mine]);
+        for (file, harness) in [
+            (Some(grok), "grok"),
+            (Some(cursor), "cursor"),
+            (Some(other), "cursor"),
+            (None, "cursor"),
+        ] {
+            let program = ("agent".to_string(), file.clone());
+            assert_eq!(
+                own_agent_program(&agents, "mine", Some(&program)).as_deref(),
+                Some(harness),
+                "{file:?}"
+            );
+        }
+    }
 
     #[test]
     fn start_folder_order() {
@@ -1712,11 +2477,12 @@ mod tests {
         let run = resolved_codex(Some("0.170.2"), Some(ResumeTarget::Last));
         assert_eq!(run.argv.last().unwrap(), "& codex resume --last --no-daemon");
         assert_eq!(run.bare_command(), Some("codex resume --last --no-daemon"));
-        // A quoted program needs the operator to run when pasted, so it stays.
+        // A quoted program, and a block, need the operator to run when pasted, so it stays.
         let mut quoted = run;
         for line in [
             r"& 'C:\Program Files\x\codex.exe' resume --last",
             r#"& "C:\x y\codex.exe""#,
+            r"& { $was = $env:X; try { & C:\x\codex.cmd resume --last } finally { $env:X = $was } }",
         ] {
             quoted.command = Some(line.into());
             assert_eq!(quoted.bare_command(), Some(line), "{line}");
@@ -1815,6 +2581,8 @@ mod tests {
             record: None,
             classify: None,
             initial_command: None,
+            nonce: None,
+            wslenv: vec![],
         };
         let session = Session::spawn("t-cmd-shim".into(), spec).unwrap();
         let (generation, _) = session.attach();
@@ -1920,13 +2688,7 @@ mod tests {
         assert!(!strip("PATH"));
         // The key is in the child's env and nowhere else the spawn takes.
         assert!(run.argv.iter().all(|word| !word.contains(TEST_KEY)), "{:?}", run.argv);
-        let spawn = spawn_env(
-            Some(ColorScheme::Dark),
-            &run.env,
-            std::path::Path::new("h"),
-            run.family,
-            None,
-        );
+        let spawn = spawn_env(&dark(), &run.env, std::path::Path::new("h"), run.family, None);
         assert_eq!(spawn.iter().filter(|(_, v)| v.contains(TEST_KEY)).count(), 1);
         assert_eq!(run.profile_id, "p");
 
@@ -2005,7 +2767,7 @@ mod tests {
         let work = tempfile::tempdir().unwrap();
         let st = AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), Vec::new());
         // No row yet: the CLI's own continue flag.
-        assert_eq!(resume_session(&st, "t1", Some("claude")), Ok(Resume::Last));
+        assert_eq!(resume_session(&st, Ask::Distro, "t1", Some("claude")), Ok(Resume::Last));
         let transcript = work.path().join("abc-1.jsonl");
         std::fs::write(
             &transcript,
@@ -2015,33 +2777,46 @@ mod tests {
         .unwrap();
         note_session(&st, "t1", "abc-1", &transcript);
         assert_eq!(
-            resume_session(&st, "t1", Some("claude")),
+            resume_session(&st, Ask::Distro, "t1", Some("claude")),
             Ok(Resume::Session("abc-1".to_string()))
         );
         // Another tab has no row, and Claude's row is not Codex's.
-        assert_eq!(resume_session(&st, "t2", Some("claude")), Ok(Resume::Last));
-        assert_eq!(resume_session(&st, "t1", Some("codex")), Ok(Resume::Last));
-        assert_eq!(resume_session(&st, "t1", None), Ok(Resume::Last));
+        assert_eq!(resume_session(&st, Ask::Distro, "t2", Some("claude")), Ok(Resume::Last));
+        assert_eq!(resume_session(&st, Ask::Distro, "t1", Some("codex")), Ok(Resume::Last));
+        assert_eq!(resume_session(&st, Ask::Distro, "t1", None), Ok(Resume::Last));
         // Marshell holds a copy of it, but Claude's file is gone: the conversation is lost.
         let meta = st.history().latest_for_tab("t1").unwrap();
         crate::history::archive::copy_transcript(home.path(), &meta).unwrap();
         std::fs::remove_file(&transcript).unwrap();
-        assert_eq!(resume_session(&st, "t1", Some("claude")), Err(NO_CONVERSATION));
+        assert_eq!(
+            resume_session(&st, Ask::Distro, "t1", Some("claude")),
+            Err(NO_CONVERSATION.into())
+        );
     }
 
     /// A WSL row's transcript is on the distro's share, which `sidecar_allowed` without the distro refuses, so the
     /// row fell back to `--continue` and could resume another conversation in the same folder.
     #[test]
     fn resume_session_accepts_a_wsl_row() {
+        use crate::history::follow::{DistroAsk, Links};
         let home = tempfile::tempdir().unwrap();
-        let st = AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), Vec::new());
+        // WSL lists no such distro, so nothing serves its share and no distro is asked about the file's mount.
+        let not_installed = Links {
+            ask: DistroAsk {
+                installed: |_| Some(Vec::new()),
+                ..Links::DEFAULT.ask
+            },
+            ..Links::DEFAULT
+        };
+        let st =
+            AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), Vec::new()).with_links(not_installed);
         let body = serde_json::json!({
             "hook_event_name": "SessionStart",
             "session_id": "abc-1",
             "transcript_path": "/home/u/.claude/projects/-home-u-proj/abc-1.jsonl",
             "cwd": "/home/u/proj",
         });
-        // A distro that doesn't exist, so the share lookup below fails at once and never starts a real one.
+        // A distro that doesn't exist: its share can't be placed, so it is never read and no real distro starts.
         st.history()
             .note_event("claude", "t1", None, &body, 1, Some("NoSuchDistro6k"));
         assert_eq!(
@@ -2049,7 +2824,232 @@ mod tests {
             r"\\wsl.localhost\NoSuchDistro6k\home\u\.claude\projects\-home-u-proj\abc-1.jsonl"
         );
         // The transcript can't be read in a test and there is no archive: a fresh start, not `--continue`.
-        assert_eq!(resume_session(&st, "t1", Some("claude")), Ok(Resume::Fresh));
+        assert_eq!(
+            resume_session(&st, Ask::Distro, "t1", Some("claude")),
+            Ok(Resume::Fresh)
+        );
+    }
+
+    /// Ruling 2 and 3 of 2026-12-11 on #437: a WSL tab's `~/.claude` that is a Linux link (dotfiles) resumes by id.
+    /// Resume, Restart and "Open in system terminal" start the distro anyway, so they ask it where the link leads, and
+    /// the file is looked for there. What only shows the command asks only while the distro runs; while it is stopped it
+    /// takes the conversation as there: the by-id command Resume will run (ruling 1 of issuecomment-7624903659).
+    #[test]
+    fn resume_session_follows_a_linux_link_its_distro_names() {
+        use crate::history::follow::fake;
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let dotfiles = work.path().join("dotfiles").join("claude");
+        let file = dotfiles.join("projects").join("-home-resumer-proj").join("abc-1.jsonl");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "{}\n").unwrap();
+        fake::link_to("resumer", &dotfiles);
+        let st = AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), Vec::new())
+            .with_links(fake::links())
+            .with_running_distros(Vec::new);
+        let body = serde_json::json!({
+            "hook_event_name": "SessionStart",
+            "session_id": "abc-1",
+            "transcript_path": fake::transcript("resumer", "abc-1"),
+            "cwd": "/home/resumer/proj",
+        });
+        st.history()
+            .note_event("claude", "t1", None, &body, 1, Some(fake::DISTRO));
+        assert_eq!(
+            resume_session(&st, Ask::IfRunning, "t1", Some("claude")),
+            Ok(Resume::Session("abc-1".into()))
+        );
+        assert_eq!(fake::asked("resumer"), 0);
+        assert_eq!(
+            resume_session(&st, Ask::Distro, "t1", Some("claude")),
+            Ok(Resume::Session("abc-1".into()))
+        );
+        assert_eq!(fake::asked("resumer"), 1);
+    }
+
+    /// Ruling 2 of issuecomment-7630560519 on #437: a Resume, Restart or "Open in system terminal" click waits up to
+    /// `CLICK_WAIT` for a distro that is still starting, so one that answers in 20 s resumes by id. One that never
+    /// answers in time is refused with its own sentence, naming the distro. What only shows the command keeps the
+    /// short wait, and shows the by-id command Resume will run, as for a stopped distro.
+    #[test]
+    fn a_click_waits_for_a_slow_distro_and_refuses_one_that_never_answers() {
+        use crate::history::follow::fake;
+        let tab_in = |user: &str, links| {
+            let home = tempfile::tempdir().unwrap();
+            let work = tempfile::tempdir().unwrap();
+            let dotfiles = work.path().join("dotfiles").join("claude");
+            let file = dotfiles
+                .join("projects")
+                .join(format!("-home-{user}-proj"))
+                .join("abc-1.jsonl");
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, "{}\n").unwrap();
+            fake::link_to(user, &dotfiles);
+            let st = AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), Vec::new())
+                .with_links(links)
+                .with_running_distros(|| vec![fake::DISTRO.into()]);
+            let body = serde_json::json!({
+                "hook_event_name": "SessionStart",
+                "session_id": "abc-1",
+                "transcript_path": fake::transcript(user, "abc-1"),
+                "cwd": format!("/home/{user}/proj"),
+            });
+            st.history()
+                .note_event("claude", "t1", None, &body, 1, Some(fake::DISTRO));
+            (st, home, work)
+        };
+        let (st, _home, _work) = tab_in("slow-starter", fake::slow());
+        assert_eq!(
+            resume_session(&st, Ask::Distro, "t1", Some("claude")),
+            Ok(Resume::Session("abc-1".into()))
+        );
+        assert_eq!(fake::asked("slow-starter"), 1);
+        assert_eq!(
+            resume_session(&st, Ask::IfRunning, "t1", Some("claude")),
+            Ok(Resume::Session("abc-1".into()))
+        );
+        assert_eq!(fake::asked("slow-starter"), 1);
+        let (st, _home, _work) = tab_in("never-answers", fake::silent());
+        assert_eq!(
+            resume_session(&st, Ask::Distro, "t1", Some("claude")),
+            Err("Marshell won't open this conversation: NoSuchDistro6k didn't answer in time. Try again.".into())
+        );
+    }
+
+    /// The reviewer's Important on `22ccc67c` (#437): what only shows the command lists the running distros within its
+    /// own short wait. Every running-list check it makes is told the one deadline, `SHORT_WAIT` from the start.
+    #[test]
+    fn the_shown_command_lists_running_distros_within_its_one_deadline() {
+        use crate::history::follow::{SHORT_WAIT, fake};
+        use std::time::Instant;
+        thread_local! {
+            static TOLD: std::cell::RefCell<Vec<Instant>> = const { std::cell::RefCell::new(Vec::new()) };
+        }
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let dotfiles = work.path().join("dotfiles").join("claude");
+        let file = dotfiles.join("projects").join("-home-shown-proj").join("abc-1.jsonl");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "{}\n").unwrap();
+        fake::link_to("shown", &dotfiles);
+        let st = AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), Vec::new())
+            .with_links(fake::links())
+            .with_running_by(|by| {
+                TOLD.with_borrow_mut(|told| told.push(by));
+                vec![fake::DISTRO.into()]
+            });
+        let body = serde_json::json!({
+            "hook_event_name": "SessionStart",
+            "session_id": "abc-1",
+            "transcript_path": fake::transcript("shown", "abc-1"),
+            "cwd": "/home/shown/proj",
+        });
+        st.history()
+            .note_event("claude", "t1", None, &body, 1, Some(fake::DISTRO));
+        let start = Instant::now();
+        assert_eq!(
+            resume_session(&st, Ask::IfRunning, "t1", Some("claude")),
+            Ok(Resume::Session("abc-1".into()))
+        );
+        let end = Instant::now();
+        assert_eq!(fake::asked("shown"), 1);
+        let told = TOLD.with_borrow(Clone::clone);
+        assert!(told.len() >= 4, "{told:?}");
+        assert!(told.iter().all(|by| *by == told[0]), "{told:?}");
+        assert!(start + SHORT_WAIT <= told[0] && told[0] <= end + SHORT_WAIT, "{told:?}");
+    }
+
+    /// Ruling 3 of issuecomment-7624903659 on #437: a transcript stored straight on a network location, with no link on
+    /// its way, gets its own sentence, both in a WSL distro (its home on a CIFS mount) and on a mapped network drive.
+    /// A link to one keeps the link's sentence.
+    #[test]
+    fn resume_session_refuses_a_file_on_a_network_location_with_its_own_sentence() {
+        use crate::history::follow::fake;
+        const ON_A_SHARE: &str = "Marshell won't open this conversation: its file is on a network location.";
+        let home = tempfile::tempdir().unwrap();
+        fake::home_on_share("on-share");
+        let st =
+            AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), Vec::new()).with_links(fake::links());
+        let body = serde_json::json!({
+            "hook_event_name": "SessionStart",
+            "session_id": "abc-1",
+            "transcript_path": fake::transcript("on-share", "abc-1"),
+            "cwd": "/home/on-share/proj",
+        });
+        st.history()
+            .note_event("claude", "t1", None, &body, 1, Some(fake::DISTRO));
+        assert_eq!(
+            resume_session(&st, Ask::Distro, "t1", Some("claude")),
+            Err(ON_A_SHARE.into())
+        );
+        assert_eq!(fake::asked("on-share"), 0);
+
+        // A Windows transcript on a mapped network drive: refused before anything reads it.
+        let home = tempfile::tempdir().unwrap();
+        let st = AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), Vec::new())
+            .with_drive_is_remote(|letter| letter == 'Z');
+        note_session(
+            &st,
+            "t1",
+            "abc-1",
+            std::path::Path::new(r"Z:\x\.claude\projects\p\abc-1.jsonl"),
+        );
+        assert_eq!(
+            resume_session(&st, Ask::Distro, "t1", Some("claude")),
+            Err(ON_A_SHARE.into())
+        );
+    }
+
+    /// The transcript path came from a hook: Resume, Restart and "Open in system terminal" look for the file only after
+    /// the links on its way pass the file guard, so a folder that links to `\\host\share` never makes Windows connect
+    /// to that host. The chain here is one the guard refuses that Windows follows to a local folder (ADR 0008). It is
+    /// refused for its 45 hops, not for a network target, so the sentence is the one for any other link (ruling 43 on
+    /// #437).
+    #[cfg(windows)]
+    #[test]
+    fn resume_session_never_follows_the_transcript_path_through_a_link_the_guard_refuses() {
+        const CANT_FOLLOW: &str =
+            "Marshell won't open this conversation: its file is reached through a link Marshell can't follow safely.";
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let st = AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), Vec::new());
+        let transcript = crate::history::refused_link_chain(work.path()).join("abc-1.jsonl");
+        std::fs::write(&transcript, "{}\n").unwrap();
+        // Windows follows the chain, so without the guard the conversation would resume by id.
+        assert!(transcript.is_file());
+        note_session(&st, "t1", "abc-1", &transcript);
+        // Refused with its own reason, with or without a copy: never a blank conversation, and never `--continue`,
+        // which could pick up another one.
+        assert_eq!(
+            resume_session(&st, Ask::Distro, "t1", Some("claude")),
+            Err(CANT_FOLLOW.into())
+        );
+        let meta = st.history().latest_for_tab("t1").unwrap();
+        crate::history::archive::copy_bytes(home.path(), &meta, b"{}\n").unwrap();
+        assert_eq!(
+            resume_session(&st, Ask::Distro, "t1", Some("claude")),
+            Err(CANT_FOLLOW.into())
+        );
+    }
+
+    /// Ruling 43 on #437: the sentence names a network location only when the refused link leads to one. Every other
+    /// refusal (too many links, a loop, an unreadable link, a volume mount point) says Marshell can't follow it safely.
+    #[test]
+    fn a_refused_link_is_refused_with_the_sentence_for_its_reason() {
+        use super::super::files::LinkRefusal;
+        assert_eq!(
+            linked_conversation(&LinkRefusal::Network),
+            "Marshell won't open this conversation: its file is reached through a link to a network location."
+        );
+        assert_eq!(
+            linked_conversation(&LinkRefusal::Other),
+            "Marshell won't open this conversation: its file is reached through a link Marshell can't follow safely."
+        );
+        // Ruling 1 of 2026-12-11: a folder the guard couldn't read, twice, is no link at all.
+        assert_eq!(
+            linked_conversation(&LinkRefusal::UnreadableFolder),
+            "Marshell won't open this conversation: a folder on the way to its file couldn't be read."
+        );
     }
 
     #[test]
@@ -2076,9 +3076,10 @@ mod tests {
                 client: Default::default(),
                 preset: None,
                 distro: None,
+                own_agent: None,
             })
             .unwrap();
-        assert_eq!(resume_session(&st, "t1", Some("claude")), Ok(Resume::Last));
+        assert_eq!(resume_session(&st, Ask::Distro, "t1", Some("claude")), Ok(Resume::Last));
     }
 
     #[test]
@@ -2100,6 +3101,7 @@ mod tests {
             client: Default::default(),
             preset: None,
             distro: None,
+            own_agent: None,
         };
         // An id that would reach the command line, with a transcript that really exists.
         let hostile = work.path().join("x; calc.jsonl");
@@ -2111,8 +3113,8 @@ mod tests {
         index.upsert(&row("t1", "x; calc", &hostile.to_string_lossy())).unwrap();
         index.upsert(&unc).unwrap();
         // Neither row is used, and neither counts as a known conversation that was lost.
-        assert_eq!(resume_session(&st, "t1", Some("claude")), Ok(Resume::Last));
-        assert_eq!(resume_session(&st, "t2", Some("claude")), Ok(Resume::Last));
+        assert_eq!(resume_session(&st, Ask::Distro, "t1", Some("claude")), Ok(Resume::Last));
+        assert_eq!(resume_session(&st, Ask::Distro, "t2", Some("claude")), Ok(Resume::Last));
     }
 
     #[test]
@@ -2123,13 +3125,13 @@ mod tests {
         // SessionStart indexed the session, but Claude has not written its first message yet.
         let transcript = work.path().join("new-1.jsonl");
         note_session(&st, "t1", "new-1", &transcript);
-        let fresh = resume_session(&st, "t1", Some("claude"));
+        let fresh = resume_session(&st, Ask::Distro, "t1", Some("claude"));
         assert_eq!(fresh, Ok(Resume::Fresh));
         // Fresh means no resume flag at all, not even `--continue`.
         assert_eq!(Resume::Fresh.target(), None);
         assert_eq!(Resume::Last.target(), Some(ResumeTarget::Last));
         // The row is Claude's, so a Codex tab has none of its own: Codex's own continue flag.
-        assert_eq!(resume_session(&st, "t1", Some("codex")), Ok(Resume::Last));
+        assert_eq!(resume_session(&st, Ask::Distro, "t1", Some("codex")), Ok(Resume::Last));
     }
 
     const CODEX_START: &str = include_str!("../../tests/fixtures/codex/hooks/0.163.0/SessionStart.json");
@@ -2156,7 +3158,7 @@ mod tests {
         let rollout = note_codex(&st, "t1", CODEX_ID, work.path(), 1);
         std::fs::write(&rollout, "{}\n").unwrap();
         assert_eq!(
-            resume_session(&st, "t1", Some("codex")),
+            resume_session(&st, Ask::Distro, "t1", Some("codex")),
             Ok(Resume::Session(CODEX_ID.to_string()))
         );
     }
@@ -2165,7 +3167,7 @@ mod tests {
     fn a_codex_tab_with_no_conversation_on_record_resumes_the_last() {
         let home = tempfile::tempdir().unwrap();
         let st = AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), Vec::new());
-        assert_eq!(resume_session(&st, "t1", Some("codex")), Ok(Resume::Last));
+        assert_eq!(resume_session(&st, Ask::Distro, "t1", Some("codex")), Ok(Resume::Last));
     }
 
     /// Marshell keeps no copy of a Codex rollout, so a missing file can't be told from one Codex never wrote:
@@ -2176,7 +3178,7 @@ mod tests {
         let work = tempfile::tempdir().unwrap();
         let st = AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), Vec::new());
         note_codex(&st, "t1", CODEX_ID, work.path(), 1);
-        assert_eq!(resume_session(&st, "t1", Some("codex")), Ok(Resume::Fresh));
+        assert_eq!(resume_session(&st, Ask::Distro, "t1", Some("codex")), Ok(Resume::Fresh));
     }
 
     #[test]
@@ -2200,6 +3202,7 @@ mod tests {
             client: Default::default(),
             preset: None,
             distro: None,
+            own_agent: None,
         };
         // Rows written to the index directly, as a damaged or planted index would hold them: a file that is not a
         // rollout, a relative path, and an id that would reach the command line.
@@ -2210,7 +3213,11 @@ mod tests {
         std::fs::write(&hostile, "{}\n").unwrap();
         index.upsert(&row("t3", "x; calc", &hostile.to_string_lossy())).unwrap();
         for tab in ["t1", "t2", "t3"] {
-            assert_eq!(resume_session(&st, tab, Some("codex")), Ok(Resume::Last), "{tab}");
+            assert_eq!(
+                resume_session(&st, Ask::Distro, tab, Some("codex")),
+                Ok(Resume::Last),
+                "{tab}"
+            );
         }
     }
 
@@ -2227,11 +3234,11 @@ mod tests {
         let rollout = note_codex(&st, "t1", CODEX_ID, work.path(), 50);
         std::fs::write(&rollout, "{}\n").unwrap();
         assert_eq!(
-            resume_session(&st, "t1", Some("claude")),
+            resume_session(&st, Ask::Distro, "t1", Some("claude")),
             Ok(Resume::Session("abc-1".to_string()))
         );
         assert_eq!(
-            resume_session(&st, "t1", Some("codex")),
+            resume_session(&st, Ask::Distro, "t1", Some("codex")),
             Ok(Resume::Session(CODEX_ID.to_string()))
         );
     }
@@ -2288,23 +3295,31 @@ mod tests {
         std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
         std::fs::write(&transcript, "{}\n").unwrap();
         assert_eq!(
-            resume_session(&st, "t1", Some("antigravity")),
+            resume_session(&st, Ask::Distro, "t1", Some("antigravity")),
             Ok(Resume::Session(AGY_ID.to_string()))
         );
         // The target the launch is given turns into `--conversation <id>`.
         assert_eq!(
-            resume_session(&st, "t1", Some("antigravity")).unwrap().target(),
+            resume_session(&st, Ask::Distro, "t1", Some("antigravity"))
+                .unwrap()
+                .target(),
             Some(ResumeTarget::Session(AGY_ID))
         );
         // The conversation is the tab's own: another tab continues.
-        assert_eq!(resume_session(&st, "t2", Some("antigravity")), Ok(Resume::Last));
+        assert_eq!(
+            resume_session(&st, Ask::Distro, "t2", Some("antigravity")),
+            Ok(Resume::Last)
+        );
     }
 
     #[test]
     fn an_antigravity_tab_with_none_on_record_continues() {
         let home = tempfile::tempdir().unwrap();
         let st = AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), Vec::new());
-        assert_eq!(resume_session(&st, "t1", Some("antigravity")), Ok(Resume::Last));
+        assert_eq!(
+            resume_session(&st, Ask::Distro, "t1", Some("antigravity")),
+            Ok(Resume::Last)
+        );
     }
 
     /// agy's transcript exists from the first prompt, so a missing one is a conversation that is gone: start
@@ -2315,7 +3330,10 @@ mod tests {
         let work = tempfile::tempdir().unwrap();
         let st = AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), Vec::new());
         note_agy(&st, "t1", AGY_ID, work.path(), 1);
-        assert_eq!(resume_session(&st, "t1", Some("antigravity")), Ok(Resume::Fresh));
+        assert_eq!(
+            resume_session(&st, Ask::Distro, "t1", Some("antigravity")),
+            Ok(Resume::Fresh)
+        );
     }
 
     /// A recognised harness's tab starts again as its plain command: never by id, never with a continue flag.
@@ -2324,11 +3342,15 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let st = AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), Vec::new());
         for agent in ["qwen", "copilot", "cursor", "aider"] {
-            assert_eq!(resume_session(&st, "t1", Some(agent)), Ok(Resume::Fresh), "{agent}");
+            assert_eq!(
+                resume_session(&st, Ask::Distro, "t1", Some(agent)),
+                Ok(Resume::Fresh),
+                "{agent}"
+            );
         }
         // An own agent still continues its last conversation, and a supported harness with none on record does too.
-        assert_eq!(resume_session(&st, "t1", Some("mine")), Ok(Resume::Last));
-        assert_eq!(resume_session(&st, "t1", Some("claude")), Ok(Resume::Last));
+        assert_eq!(resume_session(&st, Ask::Distro, "t1", Some("mine")), Ok(Resume::Last));
+        assert_eq!(resume_session(&st, Ask::Distro, "t1", Some("claude")), Ok(Resume::Last));
     }
 
     /// The launch of a recognised harness is its program and nothing else: a mode and a Last target are dropped, a
@@ -2378,10 +3400,9 @@ mod tests {
         }
     }
 
-    #[test]
-    fn colorfgbg_values() {
-        assert_eq!(colorfgbg(ColorScheme::Dark), "15;0");
-        assert_eq!(colorfgbg(ColorScheme::Light), "0;15");
+    /// A dark terminal's colours, as a window that sends no background says them.
+    fn dark() -> Colours {
+        Colours::sent(None, Some(marshell_protocol::api::ColorScheme::Dark))
     }
 
     /// The env without `PATH`, which `spawn_env` always adds.
@@ -2393,24 +3414,18 @@ mod tests {
     fn spawn_env_puts_colorfgbg_before_profile_env() {
         let home = std::path::Path::new("h");
         // The profile sets its own COLORFGBG: it comes last, so it wins.
-        let env = spawn_env(
-            Some(ColorScheme::Dark),
-            &[var("COLORFGBG", "7;0")],
-            home,
-            ShellFamily::Posix,
-            None,
-        );
+        let env = spawn_env(&dark(), &[var("COLORFGBG", "7;0")], home, ShellFamily::Posix, None);
         let last = env.iter().rev().find(|(k, _)| k == "COLORFGBG").unwrap();
         assert_eq!(last.1, "7;0");
 
-        let env = spawn_env(Some(ColorScheme::Dark), &[], home, ShellFamily::Posix, None);
+        let env = spawn_env(&dark(), &[], home, ShellFamily::Posix, None);
         assert!(env.contains(&var("COLORFGBG", "15;0")));
     }
 
     #[test]
     fn spawn_env_without_a_scheme_sets_no_colorfgbg() {
         let env = spawn_env(
-            None,
+            &Colours::default(),
             &[var("A", "1")],
             std::path::Path::new("h"),
             ShellFamily::Posix,
@@ -2427,7 +3442,7 @@ mod tests {
         let joined = |rest: &std::ffi::OsStr| format!("{}{sep}{}", bin.display(), rest.to_string_lossy());
         // A profile PATH: the bin dir goes in front of it, and the profile's entry is the one that changes.
         let env = spawn_env(
-            None,
+            &Colours::default(),
             &[var("PATH", "C:\\a"), var("A", "1")],
             home,
             ShellFamily::Posix,
@@ -2439,18 +3454,24 @@ mod tests {
         );
         // No profile PATH: the bin dir, then the tab PATH (the registry's on Windows), not the app's own.
         let tab = std::ffi::OsString::from("C:\\tab-only");
-        let env = spawn_env(None, &[], home, ShellFamily::Posix, Some(&tab));
+        let env = spawn_env(&Colours::default(), &[], home, ShellFamily::Posix, Some(&tab));
         assert_eq!(env, vec![var("PATH", &joined(&tab))]);
         // A profile PATH wins over the tab PATH.
-        let env = spawn_env(None, &[var("PATH", "C:\\a")], home, ShellFamily::Posix, Some(&tab));
+        let env = spawn_env(
+            &Colours::default(),
+            &[var("PATH", "C:\\a")],
+            home,
+            ShellFamily::Posix,
+            Some(&tab),
+        );
         assert_eq!(env, vec![var("PATH", &joined(std::ffi::OsStr::new("C:\\a")))]);
         // No tab PATH to read: the app's own.
         let own = std::env::var_os("PATH").unwrap_or_default();
-        let env = spawn_env(None, &[], home, ShellFamily::Posix, None);
+        let env = spawn_env(&Colours::default(), &[], home, ShellFamily::Posix, None);
         assert_eq!(env, vec![var("PATH", &joined(&own))]);
         // A WSL session runs in a Linux that has no use for it (slice 6j).
         let env = spawn_env(
-            None,
+            &Colours::default(),
             &[var("A", "1")],
             home,
             ShellFamily::Wsl,

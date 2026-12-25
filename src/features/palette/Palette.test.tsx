@@ -34,7 +34,10 @@ describe("Palette: empty", () => {
     expect(options(h)).toBe(COMMANDS.length);
   });
   it("shows commands that have no shortcut without a gap or a dash", () => {
-    expect(h).toContain("Open Doctor");
+    expect(h).toContain("Open Instructions");
+  });
+  it("says so when a search finds nothing", () => {
+    expect(html("qqqzzz")).toContain("No command matches");
   });
 });
 
@@ -126,7 +129,8 @@ describe("Palette: open terminals, found by their text", () => {
   it("marks a muted terminal's glyph, so its check does not play its draw here either", () => {
     const rows = (sessions: typeof PALETTE_SESSIONS) =>
       [...renderToStaticMarkup(<Palette view={{ query: "", activeIndex: 0 }} sessions={sessions} os="windows" />).matchAll(/<svg class="status-glyph"[^>]*>/g)].map((m) => m[0]);
-    expect(rows(mutedSessions).length).toBe(PALETTE_SESSIONS.length);
+    // An idle terminal draws no glyph (#495), so it has none to mark.
+    expect(rows(mutedSessions).length).toBe(PALETTE_SESSIONS.filter((s) => s.status !== "idle").length);
     for (const g of rows(mutedSessions)) expect(g).toContain("data-muted");
     for (const g of rows(PALETTE_SESSIONS)) expect(g).not.toContain("data-muted");
   });
@@ -153,6 +157,18 @@ describe("Palette: open terminals, found by their text", () => {
   });
   it("asks for a command or a terminal's name", () => {
     expect(h).toContain("placeholder=\"Type a command or a terminal&#x27;s name\"");
+  });
+});
+
+describe("Palette: a plain shell's option says nothing about idleness (#539)", () => {
+  const shell = { id: "p", name: "pwsh", project: "my-app", kind: "powershell", status: "idle" } as const;
+  const label = (s: Parameters<typeof Palette>[0]["sessions"]) => /aria-label="Go to ([^"]*)"/.exec(renderToStaticMarkup(<Palette view={{ query: "", activeIndex: 0 }} sessions={s} os="windows" />))![1];
+  it("names a shell at its prompt with no status word", () => {
+    expect(label([shell])).not.toContain("Idle");
+  });
+  it("still says Idle for an agent, and for a harness that carries a note under a tool's mark", () => {
+    expect(label([{ ...shell, kind: "claude" }])).toMatch(/, Idle$/);
+    expect(label([{ ...shell, kind: "node", note: "Status Limited" }])).toMatch(/, Idle$/);
   });
 });
 
@@ -218,9 +234,9 @@ describe("Palette: commands", () => {
     const h = renderToStaticMarkup(<Palette view={{ query: "", activeIndex: 0 }} commands={some} os="windows" />);
     expect(options(h)).toBe(2);
     expect(h).toContain("Shell profiles");
-    expect(h).not.toContain("Open Doctor");
+    expect(h).not.toContain("Open Departures board");
     // A search only finds among them.
-    expect(renderToStaticMarkup(<Palette view={{ query: "doctor", activeIndex: 0 }} commands={some} os="windows" />)).toContain("No command matches");
+    expect(renderToStaticMarkup(<Palette view={{ query: "departures", activeIndex: 0 }} commands={some} os="windows" />)).toContain("No command matches");
   });
   it("lists every command when none are given", () => {
     expect(options(html())).toBe(COMMANDS.length);
@@ -316,5 +332,13 @@ describe("Palette: a repeated name", () => {
     const h = renderToStaticMarkup(<Palette view={{ query: "", activeIndex: 0 }} sessions={sessions} os="windows" />);
     expect(h).toContain(`aria-label="Go to ${terminalLabel(sessions[0]!)}, 2 of 3, `);
     expect(h.replace(/aria-label="[^"]*"/g, "")).not.toContain("2 of 3");
+  });
+});
+
+describe("Palette: an idle tab draws no status glyph (#495)", () => {
+  it("draws nothing in the status cell", () => {
+    const idle = { ...PALETTE_SESSIONS[0]!, status: "idle" as const };
+    const h = renderToStaticMarkup(<Palette view={{ query: "", activeIndex: 0 }} sessions={[idle]} os="windows" />);
+    expect(/data-kind="session"[\s\S]*?<\/li>/.exec(h)![0]).not.toContain("status-glyph");
   });
 });

@@ -123,11 +123,16 @@ impl Processes {
 
     /// The first program of `foreground_chain_pids`: what `root` itself runs.
     pub(super) fn outermost(&self, root: u32) -> Option<u32> {
-        chain_in(&self.0, root)?.first().map(|(pid, _)| *pid)
+        chain_in(&self.0, root)?.first().map(|(pid, _, _)| *pid)
     }
 }
 
 fn descendants_in(procs: &[(u32, u32, String)], root: u32) -> Option<Vec<u32>> {
+    Some(tree_in(procs, root)?.into_keys().collect())
+}
+
+/// `descendants_in`, each pid with its creation time.
+fn tree_in(procs: &[(u32, u32, String)], root: u32) -> Option<HashMap<u32, u64>> {
     let mut tree: HashMap<u32, u64> = HashMap::from([(root, creation_time(root).ok()??)]);
     loop {
         let mut grew = false;
@@ -146,7 +151,7 @@ fn descendants_in(procs: &[(u32, u32, String)], root: u32) -> Option<Vec<u32>> {
             }
         }
         if !grew {
-            return Some(tree.into_keys().collect());
+            return Some(tree);
         }
     }
 }
@@ -161,10 +166,24 @@ fn is_console_host(exe: &str) -> bool {
 /// (by the same rule as `descendants`) that is not a console host. Empty when `root` has no child.
 /// `None` if the snapshot cannot be taken or `root` is gone.
 pub(super) fn foreground_chain_pids(root: u32) -> Option<Vec<(u32, String)>> {
-    chain_in(&processes()?, root)
+    let chain = chain_in(&processes()?, root)?;
+    Some(chain.into_iter().map(|(pid, name, _)| (pid, name)).collect())
 }
 
-fn chain_in(procs: &[(u32, u32, String)], root: u32) -> Option<Vec<(u32, String)>> {
+/// `foreground_chain_pids`, each process with when it started (`started_at`), read in the same query that placed it in
+/// the chain: a pid reused since can't lend it another process's start.
+pub(super) fn foreground_chain_started(root: u32) -> Option<Vec<(u32, String, Option<std::time::SystemTime>)>> {
+    let chain = chain_in(&processes()?, root)?;
+    Some(
+        chain
+            .into_iter()
+            .map(|(pid, name, born)| (pid, name, system_time(born)))
+            .collect(),
+    )
+}
+
+/// `(pid, name, creation time)` of each process of the chain.
+fn chain_in(procs: &[(u32, u32, String)], root: u32) -> Option<Vec<(u32, String, u64)>> {
     let mut current = root;
     let mut born = creation_time(root).ok()??;
     let mut chain = Vec::new();
@@ -180,7 +199,7 @@ fn chain_in(procs: &[(u32, u32, String)], root: u32) -> Option<Vec<(u32, String)
         let Some((t, pid, exe)) = newest else {
             break;
         };
-        chain.push((pid, program_name(exe)));
+        chain.push((pid, program_name(exe), t));
         (current, born) = (pid, t);
     }
     Some(chain)
@@ -254,6 +273,135 @@ pub(super) fn command_line(pid: u32) -> Option<String> {
     // SAFETY: `start..end` was checked to lie inside `buffer`, is 2-aligned and a whole number of u16s.
     let wide = unsafe { std::slice::from_raw_parts(start as *const u16, length / 2) };
     Some(String::from_utf16_lossy(wide))
+}
+
+/// When process `pid` started, on the clock `SystemTime::now` reads, or `None` if it is gone or cannot be queried.
+/// Windows may stamp a start at its timer's tick, so never after it really began. Blocking.
+pub(super) fn started_at(pid: u32) -> Option<std::time::SystemTime> {
+    system_time(creation_time(pid).ok()??)
+}
+
+/// A FILETIME (100 ns units since 1601-01-01) as a `SystemTime`.
+fn system_time(filetime: u64) -> Option<std::time::SystemTime> {
+    // 1970-01-01 in FILETIME's 100 ns units since 1601-01-01.
+    const UNIX_EPOCH: u64 = 116_444_736_000_000_000;
+    let since = filetime.checked_sub(UNIX_EPOCH)?;
+    let span =
+        std::time::Duration::from_secs(since / 10_000_000) + std::time::Duration::from_nanos(since % 10_000_000 * 100);
+    std::time::SystemTime::UNIX_EPOCH.checked_add(span)
+}
+
+/// What Windows records of a process and its console (`console_of`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Console {
+    /// On the console this process (conhost or OpenConsole) hosts, by its pid.
+    Host(u32),
+    /// On none: started detached, or it left the one it had (`FreeConsole`).
+    Left,
+    /// It has joined none, or none yet: a GUI program, or a console program still starting.
+    NotJoined,
+}
+
+/// Reads the value of `ProcessConsoleHostProcess` (`console`): a pid, and two low bits of flags. The pid is a console
+/// host's only with bit 0 set. With it clear, the pid is the process's creator's, which may have ended and its pid gone
+/// to any process since, a tab's console host included. What bit 1 means isn't known, and it isn't read. `None` for a
+/// number too large to be a pid. Read on Windows 11 build 26300 alone, and by the sources
+/// `docs/research/2026-12-24-console-host-process.md` lists.
+fn console_of(value: usize) -> Option<Console> {
+    // Without this check an unrelated program whose creator had the pid of a tab's console host counts as on that tab's
+    // console (#536).
+    if value & 1 == 0 {
+        return Some(Console::NotJoined);
+    }
+    Some(match u32::try_from(value & !3).ok()? {
+        0 => Console::Left,
+        host => Console::Host(host),
+    })
+}
+
+/// What Windows records of process `pid` and its console. `None` if it is gone or cannot be opened. Blocking.
+///
+/// `NtQueryInformationProcess` with `ProcessConsoleHostProcess` (class 49, a `ULONG_PTR`), which needs only
+/// `PROCESS_QUERY_LIMITED_INFORMATION`. The class is not in the Windows SDK's headers nor in windows-sys: its number is
+/// System Informer's `phnt` (`ntpsapi.h`). Windows 7 on.
+fn console(pid: u32) -> Option<Console> {
+    use windows_sys::Wdk::System::Threading::{NtQueryInformationProcess, PROCESSINFOCLASS};
+    const PROCESS_CONSOLE_HOST_PROCESS: PROCESSINFOCLASS = 49;
+
+    // SAFETY: the result is checked; the handle is closed by `Owned` on every path.
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle.is_null() {
+        return None;
+    }
+    let handle = Owned(handle);
+    let mut value: usize = 0;
+    let mut returned: u32 = 0;
+    // SAFETY: `value` is a writable `usize`, the size given; `returned` is a valid u32.
+    let status = unsafe {
+        NtQueryInformationProcess(
+            handle.0,
+            PROCESS_CONSOLE_HOST_PROCESS,
+            (&raw mut value).cast(),
+            size_of::<usize>() as u32,
+            &mut returned,
+        )
+    };
+    if status < 0 {
+        return None;
+    }
+    console_of(value)
+}
+
+/// Whether process `pid` is on the console process `root` is on (`super::same_console`). `None` where that can't be
+/// told: either is gone or can't be read. Blocking.
+///
+/// A process on no console shares none, whichever of the two it is: `Some(false)`, never `None`, which makes an `ssh`
+/// the tab's while a command runs (`foreground::on_tabs_console`). So an `ssh` in a window of its own isn't the tab's
+/// while it still starts, nor in a tab whose own program is a GUI one. One still joining the tab's own console reads
+/// `Some(false)` too, and is found by the next reading.
+pub(super) fn same_console(root: u32, pid: u32) -> Option<bool> {
+    Some(match (console(root)?, console(pid)?) {
+        (Console::Host(tabs), Console::Host(its)) => tabs == its,
+        (Console::Left | Console::NotJoined, _) | (_, Console::Left | Console::NotJoined) => false,
+    })
+}
+
+/// Whether process `pid` has ended: its pid opens nothing, or a process with an exit code, which someone still holds a
+/// handle to. One that can't be opened or asked runs, for all that is known. Blocking.
+pub(super) fn gone(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::STILL_ACTIVE;
+    use windows_sys::Win32::System::Threading::GetExitCodeProcess;
+
+    // SAFETY: the result is checked; the handle is closed by `Owned` on every path.
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle.is_null() {
+        return std::io::Error::last_os_error().raw_os_error() != Some(ERROR_ACCESS_DENIED as i32);
+    }
+    let handle = Owned(handle);
+    let mut code: u32 = 0;
+    // SAFETY: `handle` is a valid process handle; `code` is a valid u32.
+    let asked = unsafe { GetExitCodeProcess(handle.0, &mut code) } != 0;
+    asked && code != STILL_ACTIVE as u32
+}
+
+/// The program file process `pid` runs, or `None` if it is gone or cannot be opened. Blocking.
+pub(super) fn image_path(pid: u32) -> Option<std::path::PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::System::Threading::{PROCESS_NAME_WIN32, QueryFullProcessImageNameW};
+
+    // SAFETY: the result is checked; the handle is closed by `Owned` on every path.
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle.is_null() {
+        return None;
+    }
+    let handle = Owned(handle);
+    // A Win32 path is at most 32,767 wide chars.
+    let mut buffer = vec![0u16; 32_768];
+    let mut len = buffer.len() as u32;
+    // SAFETY: `buffer` is writable for `len` wide chars, and the call writes at most that many and sets `len`.
+    let ok = unsafe { QueryFullProcessImageNameW(handle.0, PROCESS_NAME_WIN32, buffer.as_mut_ptr(), &mut len) } != 0;
+    (ok && len > 0 && (len as usize) <= buffer.len())
+        .then(|| std::ffi::OsString::from_wide(&buffer[..len as usize]).into())
 }
 
 /// The words of a Windows command line, by the `CommandLineToArgvW` rules: whitespace separates words outside quotes;
@@ -332,6 +480,220 @@ mod tests {
             "{argv:?} does not start with {name}"
         );
         assert_eq!(command_line(u32::MAX - 1), None);
+    }
+
+    /// A process that has ended is gone, though someone still holds a handle to it (as the shell that started it does),
+    /// which keeps its pid openable. One that runs isn't, whether or not this process may read it (pid 4 is Windows' own).
+    #[test]
+    fn a_process_that_has_ended_is_gone_though_its_handle_is_held() {
+        let mut ended = std::process::Command::new("cmd").args(["/c", "exit"]).spawn().unwrap();
+        ended.wait().unwrap();
+        assert_eq!(image_path(ended.id()), None);
+        assert!(gone(ended.id()));
+        assert!(gone(u32::MAX - 1));
+        assert!(!gone(std::process::id()));
+        assert!(!gone(4));
+    }
+
+    #[test]
+    fn image_path_of_this_process_is_its_program() {
+        let exe = std::env::current_exe().unwrap();
+        let found = image_path(std::process::id()).expect("this process's program");
+        assert_eq!(
+            found.to_string_lossy().to_lowercase(),
+            exe.to_string_lossy().to_lowercase()
+        );
+        assert_eq!(image_path(u32::MAX - 1), None);
+    }
+
+    #[test]
+    fn started_at_reads_a_process_start_on_the_system_clock() {
+        let started = started_at(std::process::id()).expect("this process's start");
+        let now = std::time::SystemTime::now();
+        assert!(started <= now, "{started:?} is after {now:?}");
+        // This test run started within the hour.
+        assert!(now.duration_since(started).unwrap() < std::time::Duration::from_secs(3600));
+        assert_eq!(started_at(u32::MAX - 1), None);
+    }
+
+    /// A program started on a console of its own (here a hidden one, `CREATE_NO_WINDOW`, so no window opens; a
+    /// `Start-Process` gets a visible one) is on another console than its parent's, and what it runs shares its console.
+    #[test]
+    fn a_process_on_another_console_is_told_from_one_that_shares_it() {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Threading::{PROCESS_TERMINATE, TerminateProcess};
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        /// Ends the process it holds a handle to when dropped, on an unwind too. While held, the handle keeps the
+        /// process's pid from going to another one.
+        struct Ends(Owned);
+        impl Drop for Ends {
+            fn drop(&mut self) {
+                // SAFETY: the handle was opened with PROCESS_TERMINATE.
+                unsafe { TerminateProcess(self.0.0, 1) };
+            }
+        }
+        // A ping that runs until the test ends it, so it is still there for each read below (#438).
+        let mut child = std::process::Command::new("cmd.exe")
+            .args(["/d", "/c", "ping -n 30 127.0.0.1 >nul"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        // Its ping, once cmd has started it and it has joined the console (a process joins it while it starts up).
+        // Found among the processes cmd started (`tree`), which leaves out one that only names cmd's pid as its parent
+        // because an earlier process had it: an orphan of another test's, on another console (#438).
+        let start = std::time::Instant::now();
+        let (ping, ends) = loop {
+            let found = Processes::read()
+                .and_then(|p| p.tree(child.id()))
+                .and_then(|tree| tree.into_iter().find(|(_, exe)| exe.eq_ignore_ascii_case("ping.exe")));
+            if let Some((pid, _)) = found {
+                // SAFETY: the result is checked; `Owned` closes it.
+                let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE, 0, pid) };
+                if !handle.is_null() {
+                    let held = Owned(handle);
+                    if matches!(console(pid), Some(Console::Host(_))) {
+                        break (pid, Ends(held));
+                    }
+                }
+            }
+            assert!(start.elapsed() < std::time::Duration::from_secs(10), "no ping");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        let own = console(child.id());
+        let ping_host = console(ping);
+        let mine = console(std::process::id());
+        let shared = same_console(child.id(), ping);
+        drop(ends);
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(matches!(own, Some(Console::Host(_))), "{own:?}");
+        assert_eq!(ping_host, own, "a child shares its parent's console");
+        assert_eq!(shared, Some(true));
+        // This test's own console, if it has one, is another.
+        assert_ne!(mine, own);
+        assert_eq!(console(u32::MAX - 1), None);
+    }
+
+    /// #536: the number is a console host's only with bit 0 set. The values are the ones read on Windows 11 build 26300
+    /// (`docs/research/2026-12-24-console-host-process.md`).
+    #[test]
+    fn a_console_hosts_pid_is_told_from_a_creators() {
+        // On a console: a `cmd`, and a GUI program that attached to it, both read the pid of its conhost.
+        assert_eq!(console_of(0x9039), Some(Console::Host(36920)));
+        // Detached, or after `FreeConsole`.
+        assert_eq!(console_of(0x1), Some(Console::Left));
+        // With bit 0 clear, the creator's pid: a GUI program that never attached, a console program that had not joined,
+        // and a conhost. Never seen, but no host's pid either: nothing at all.
+        for creator in [0x996c, 0x85cc, 0x87b4, 0x87ee, 0] {
+            assert_eq!(console_of(creator), Some(Console::NotJoined), "{creator:#x}");
+        }
+        // The case found under #535: an unrelated GUI program whose creator had the pid the tab's console host has now.
+        assert_eq!(console_of(24828 | 1), Some(Console::Host(24828)));
+        assert_eq!(console_of(24828), Some(Console::NotJoined));
+        assert_eq!(console_of(24828 | 2), Some(Console::NotJoined));
+        // Bit 1 takes no part (both bits together were never seen).
+        assert_eq!(console_of(24828 | 3), Some(Console::Host(24828)));
+        // No pid is that wide, so what it says can't be told.
+        assert_eq!(console_of(0x1_0000_0001), None);
+    }
+
+    /// Starts `ping` with `flags` and ends it when dropped, on an unwind too.
+    struct Ping(std::process::Child);
+    impl Ping {
+        fn start(flags: u32) -> Ping {
+            use std::os::windows::process::CommandExt;
+            Ping(
+                std::process::Command::new("ping.exe")
+                    .args(["-n", "30", "127.0.0.1"])
+                    .creation_flags(flags)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+                    .unwrap(),
+            )
+        }
+
+        /// Waits until what Windows records of it is `want`.
+        fn reaches(&self, want: impl Fn(Console) -> bool) {
+            let start = std::time::Instant::now();
+            while !console(self.0.id()).is_some_and(&want) {
+                assert!(
+                    start.elapsed() < std::time::Duration::from_secs(10),
+                    "still {:?}",
+                    console(self.0.id())
+                );
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+    }
+    impl Drop for Ping {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    const CREATE_SUSPENDED: u32 = 0x4;
+    const DETACHED_PROCESS: u32 = 0x8;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    /// #536: a console program that has not joined its console yet (held suspended here) has no console host, never its
+    /// creator, and a detached one has none.
+    #[test]
+    fn a_program_on_no_console_has_no_console_host() {
+        let starting = Ping::start(CREATE_SUSPENDED | CREATE_NO_WINDOW);
+        assert_eq!(console(starting.0.id()), Some(Console::NotJoined));
+
+        let detached = Ping::start(DETACHED_PROCESS);
+        detached.reaches(|c| c == Console::Left);
+    }
+
+    /// #536's review: a process known to be on no console shares none, whichever of the two it is, so an `ssh` in a
+    /// window of its own is never taken for that of a tab whose own program is a GUI one. Only a process that can't be
+    /// read leaves it open. (Two processes on one console: `a_process_on_another_console_is_told_from_one_that_shares_it`.)
+    #[test]
+    fn same_console_is_told_for_every_pair() {
+        let on_a_console = |ping: &Ping| ping.reaches(|c| matches!(c, Console::Host(_)));
+        let on_none = |ping: &Ping| ping.reaches(|c| c == Console::Left);
+        let (joined, elsewhere) = (Ping::start(CREATE_NO_WINDOW), Ping::start(CREATE_NO_WINDOW));
+        on_a_console(&joined);
+        on_a_console(&elsewhere);
+        let (left, also_left) = (Ping::start(DETACHED_PROCESS), Ping::start(DETACHED_PROCESS));
+        on_none(&left);
+        on_none(&also_left);
+        // Never resumed, so neither joins one.
+        let suspended = || Ping::start(CREATE_SUSPENDED | CREATE_NO_WINDOW);
+        let (unjoined, also_unjoined) = (suspended(), suspended());
+        let pid = |ping: &Ping| ping.0.id();
+        let gone = u32::MAX - 1;
+        // (what, the tab's own program, the process asked about, the answer)
+        let rows = [
+            ("joined, elsewhere", pid(&joined), pid(&elsewhere), Some(false)),
+            ("joined, unjoined", pid(&joined), pid(&unjoined), Some(false)),
+            ("joined, left", pid(&joined), pid(&left), Some(false)),
+            ("joined, gone", pid(&joined), gone, None),
+            ("unjoined, joined", pid(&unjoined), pid(&joined), Some(false)),
+            ("unjoined, unjoined", pid(&unjoined), pid(&also_unjoined), Some(false)),
+            ("unjoined, left", pid(&unjoined), pid(&left), Some(false)),
+            ("unjoined, gone", pid(&unjoined), gone, None),
+            ("left, joined", pid(&left), pid(&joined), Some(false)),
+            ("left, unjoined", pid(&left), pid(&unjoined), Some(false)),
+            ("left, left", pid(&left), pid(&also_left), Some(false)),
+            ("left, gone", pid(&left), gone, None),
+            ("gone, joined", gone, pid(&joined), None),
+            ("gone, unjoined", gone, pid(&unjoined), None),
+            ("gone, left", gone, pid(&left), None),
+        ];
+        let wrong: Vec<_> = rows
+            .iter()
+            .map(|&(what, root, pid, want)| (what, same_console(root, pid), want))
+            .filter(|(_, got, want)| got != want)
+            .collect();
+        assert!(wrong.is_empty(), "(pair, got, want): {wrong:#?}");
     }
 
     #[test]

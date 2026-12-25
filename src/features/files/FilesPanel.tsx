@@ -5,6 +5,9 @@ import type { TreePosition } from "../../generated/TreePosition";
 import type { TreeState } from "../../generated/TreeState";
 import type { TreeView } from "../../generated/TreeView";
 import type { Os } from "../../lib/keymap";
+import { useChangesSettings } from "../changes/changesSettings";
+import { connectedToGithub } from "../changes/pullModel";
+import { useGithub } from "../changes/useGithub";
 import { focusPane } from "../pane/focusPane";
 import { panelOfPath } from "../pane/panels";
 import { HeaderSlot, toolsSlot } from "../preview/headerSlot";
@@ -47,6 +50,8 @@ export type FilesPanelProps = {
   os: Os;
   /** The user's home folder, so a file under it and outside the project starts the path bar at `~`; null until it is known. */
   home?: string | null;
+  /** Where the session is now (`placeKeyOf`): a change makes the tree read again at once. Null or absent when the window doesn't know. */
+  place?: string | null;
   /** The path of the Files panel's selected tab, or null with no tab. */
   activePath: string | null;
   /** Where "Paste path into" goes: the session on screen, with the reason it can't take one. */
@@ -120,8 +125,12 @@ export function FilesPanel(p: FilesPanelProps) {
   }
   const shown = !treeView.hidden && (!narrow || overlay);
 
-  const source = useMemo<TreeSource>(() => ({ list: (asks) => listTree(session, asks) }), [session]);
-  const tree = useTree({ session, source, saved: p.saved, drawn: shown, onSaved: p.onSaved });
+  const source = useMemo<TreeSource>(() => ({ list: (asks, signal) => listTree(session, asks, signal) }), [session]);
+  // `place` is where the core says the tab is now: the tree reads it again the moment it changes, and still polls for edits.
+  const tree = useTree({ session, source, saved: p.saved, drawn: shown, place: p.place, onSaved: p.onSaved });
+  // Whether the checkout's origin is on GitHub, by the Changes panel's own detection, for the filter box's placeholder.
+  const { settings } = useChangesSettings();
+  const github = useGithub(session, shown, null, settings?.pull_requests ?? false, p.place);
   const root = tree.root;
 
   const mode = filterMode(text);
@@ -295,7 +304,7 @@ export function FilesPanel(p: FilesPanelProps) {
   const toRows = () => box.current?.querySelector<HTMLElement>('[role="tree"] [role="treeitem"][tabindex="0"]')?.focus();
 
   // What Files waits for: the old note and the old rows are gone at once, the ring comes after 150 ms.
-  const searchBusy = search.busy && !tree.noFolder;
+  const searchBusy = search.busy && tree.noFolder === null;
   const wait = filesWait({ mode, names: namesState, searchBusy });
   const ringShown = useShownAfter(wait !== null);
   const focusInTree = useRef(false);
@@ -310,8 +319,9 @@ export function FilesPanel(p: FilesPanelProps) {
     }
   }, [wait !== null]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Under the filter box: what the filter or search says, else the core's note that the launch folder shows because the directory is gone.
   const note =
-    wait !== null
+    (wait !== null
       ? null
       : mode.kind === "short"
         ? SHORT_NOTE
@@ -323,11 +333,12 @@ export function FilesPanel(p: FilesPanelProps) {
               ? listFailed(root === null ? null : folderName(root))
               : filtered
                 ? namesNote({ matches: filtered.matches, capped: filtered.capped, listCut: filtered.listCut }, namesQuery ?? "")
-                : null;
+                : null) ??
+    (wait === null && tree.noFolder === null ? (tree.failed ? listFailed(root === null ? null : folderName(root)) : tree.note) : null);
 
   const filter = (
     <div onKeyDown={onFilterKey}>
-      <TreeFilter value={text} onChange={setText} onEscape={() => !narrow && p.onEscape()} onDown={toRows} inputRef={filterBox} />
+      <TreeFilter value={text} github={connectedToGithub(github.reply)} onChange={setText} onEscape={() => !narrow && p.onEscape()} onDown={toRows} inputRef={filterBox} />
       {note && (
         <p className="file-tree__none" style={{ paddingBlock: "var(--space-2)", paddingInline: "var(--space-3)" }}>
           {note}
@@ -342,7 +353,7 @@ export function FilesPanel(p: FilesPanelProps) {
       <div className="files-wait" aria-busy="true">
         {ringShown && <FilesBusy text={wait} />}
       </div>
-    ) : mode.kind === "search" && !tree.noFolder ? (
+    ) : mode.kind === "search" && tree.noFolder === null ? (
       reply ? (
         <SearchResults
           reply={reply}

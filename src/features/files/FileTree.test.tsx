@@ -19,7 +19,7 @@ const row = (over: Partial<TreeRow>): TreeRow => ({
 const noop = () => {};
 const render = (rows: TreeRow[], over: Partial<Parameters<typeof FileTree>[0]> = {}) =>
   renderToStaticMarkup(
-    <FileTree rows={rows} rootName="Airport" noFolder={false} selectedPath={null} focusedPath={null} rtl={false} onMove={noop} onFocusRow={noop} onMenu={noop} onDoubleOpen={noop} {...over} />,
+    <FileTree rows={rows} rootName="Airport" noFolder={null} selectedPath={null} focusedPath={null} rtl={false} onMove={noop} onFocusRow={noop} onMenu={noop} onDoubleOpen={noop} {...over} />,
   );
 
 describe("FileTree", () => {
@@ -93,9 +93,10 @@ describe("FileTree", () => {
     expect(out).toContain('aria-disabled="true"');
   });
 
-  it("no folder reads There is no folder the tree can show.", () => {
-    const out = render([], { noFolder: true });
-    expect(out).toContain("There is no folder the tree can show.");
+  it("no folder reads the core's sentence exactly, in place of the tree", () => {
+    const out = render([], { noFolder: "This terminal is on me@box over SSH, so Files doesn't show its files." });
+    expect(out).toContain("This terminal is on me@box over SSH, so Files doesn&#x27;t show its files.");
+    expect(out).not.toContain("There is no folder the tree can show.");
     expect(out).not.toContain('role="tree"');
   });
 
@@ -174,15 +175,18 @@ describe("scrollsToRow", () => {
   it("reads a modified file aloud", () => {
     const out = render([row({ path: "a/c.ts", name: "c.ts", change: "modified" })]);
     expect(out).toContain('aria-label="c.ts, modified"');
-    expect(out).toContain('<span class="file-tree__mark" aria-hidden="true">M</span>');
+  });
+  it("draws no status letter on a changed file, and no colour for it", () => {
+    for (const change of ["modified", "added", "untracked", "renamed", "deleted"] as const) {
+      const out = render([row({ path: "a/c.ts", name: "c.ts", change })]);
+      expect(out, change).not.toContain("file-tree__mark");
+      expect(out, change).not.toMatch(/>[MADR]</);
+    }
   });
   it("a folder holding changes says so", () => {
     const out = render([row({ path: "a/b", name: "b", kind: "folder", holdsChanges: true })]);
     expect(out).toContain('aria-label="b, has changes"');
     expect(out).toContain('data-changes=""');
-  });
-  it("an unmarked row has no mark", () => {
-    expect(render([row({})])).not.toContain("file-tree__mark");
   });
   it("is what the tree's scroll effect asks, and a row that leaves the tree is shown again when it comes back", () => {
     const tree = readFileSync(new URL("./FileTree.tsx", import.meta.url), "utf8");

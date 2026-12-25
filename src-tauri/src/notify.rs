@@ -115,7 +115,8 @@ mod tests {
     fn the_body_names_the_session_under_what_happened() {
         let banner = Banner {
             title: "api needs you".into(),
-            body: "Wants to run `npm test` <&\"'>".into(),
+            // An MCP server's name is shown as configured (#460), so markup can reach a banner's body.
+            body: "Wants to Use <R&D's \"tools\">".into(),
             meta: "Session 3 · api".into(),
             action: BannerAction::Open,
             tab_id: Some("t3".into()),
@@ -123,7 +124,7 @@ mod tests {
         // Handed over as is: the crate writes it into the toast with SetInnerText, so nothing is escaped twice.
         assert_eq!(
             body_of(&banner),
-            "Wants to run `npm test` <&\"'>
+            "Wants to Use <R&D's \"tools\">
 Session 3 · api"
         );
     }

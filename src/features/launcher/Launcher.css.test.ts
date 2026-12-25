@@ -158,7 +158,7 @@ describe("Launcher.css", () => {
       expect(menu).toMatch(/inset-inline-start:\s*0/);
       expect(menu).toMatch(/min-inline-size:\s*100%/);
       expect(menu).toMatch(/transform-origin:\s*bottom/);
-      expect(menu).toMatch(/background:\s*var\(--bg-raised\)/);
+      expect(menu).toMatch(/background:\s*var\(--bg-frame\)/);
       // It sits on the chip's edge, never over the chip: a second press on the open chip must reach the chip, not the last row (#330, round 4).
       // It starts as nothing on that edge (`--chip-h: 0`) and reveals away from the chip.
       const open = keyframes("launcher-drop-open");
@@ -228,6 +228,11 @@ describe("Launcher.css", () => {
       // Content stays in the forced palette: nothing in the forced block sets a literal colour or removes the menu.
       expect(forced).not.toMatch(/\.launcher__menu[^{]*\{[^}]*(display:\s*none|opacity:\s*0|clip-path)/);
     });
+  });
+  it("wraps a reason line and never clips it: a long path breaks anywhere", () => {
+    const reason = rule(".launcher__reason");
+    expect(reason).toMatch(/overflow-wrap:\s*anywhere/);
+    expect(reason).not.toMatch(/nowrap|overflow:|text-overflow|line-clamp/);
   });
   it("reads the vendor's accent from the sheet, so Start and the line follow the agent", () => {
     expect(rule(".launcher__start")).toContain("background: var(--accent)");

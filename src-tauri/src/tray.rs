@@ -346,16 +346,17 @@ mod tests {
     fn a_session_item_reads_name_and_phrase() {
         let session = TrayItemDto {
             kind: TrayKind::Session,
-            ..item("api-server: Wants to run `npm test`")
+            // The webview writes the row's phrase in sentence case inside the label (#460).
+            ..item("api-server: Wants to run Bash")
         };
-        assert_eq!(menu_label(&session), "api-server: Wants to run `npm test`");
+        assert_eq!(menu_label(&session), "api-server: Wants to run Bash");
     }
 
     #[test]
     fn an_item_from_an_older_webview_with_a_number_still_parses() {
-        let json = r#"{ "id": "session-3", "label": "api: Wants to run", "kind": "session", "number": 3 }"#;
+        let json = r#"{ "id": "session-3", "label": "api: Wants to run Bash", "kind": "session", "number": 3 }"#;
         let item: TrayItemDto = serde_json::from_str(json).unwrap();
-        assert_eq!(menu_label(&item), "api: Wants to run");
+        assert_eq!(menu_label(&item), "api: Wants to run Bash");
         assert!(!menu_label(&item).contains("3 · "));
     }
 
@@ -455,7 +456,7 @@ mod tests {
             "items": [
                 { "id": "open", "label": "Open Marshell", "kind": "item" },
                 { "id": "sep-1", "label": "", "kind": "separator" },
-                { "id": "session-3", "label": "api: Wants to run", "kind": "session", "number": 3 },
+                { "id": "session-3", "label": "api: Wants to run Bash", "kind": "session", "number": 3 },
                 { "id": "next-waiting", "label": "Go to the oldest", "kind": "item",
                   "shortcut": "Ctrl+Shift+N", "disabled": true }
             ],

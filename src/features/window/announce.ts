@@ -1,6 +1,7 @@
 import { shouldAnnounce, type AnnounceKind, type AnnounceMode } from "../../components/a11y/announce-policy";
 import { GLYPHS } from "../../components/StatusGlyph/glyphs";
 import { spokenLabel } from "../sidebar/labels";
+import { inSentence } from "../sessions/phraseCase";
 import type { RowModel } from "../sidebar/types";
 
 /** Which kind of event a status is, for the policy ("only what needs you"). Progress and "working" are never announced. */
@@ -56,7 +57,7 @@ export function switchAnnouncement(row: RowModel | null): string {
  * arrival says the phrase; an ordinary switch says what `switchAnnouncement` does.
  */
 export function arrivalAnnouncement(row: RowModel): string {
-  const phrase = row.phrase.replace(/`/g, "");
+  const phrase = inSentence(row.phrase).replace(/`/g, "");
   return phrase ? `${switchAnnouncement(row)}. ${phrase}` : switchAnnouncement(row);
 }
 
@@ -64,7 +65,8 @@ export function arrivalAnnouncement(row: RowModel): string {
 export function statusSentence(row: RowModel | null): string {
   if (!row) return "No terminal selected";
   // A recognised harness has no status to read: its name and phrase only.
-  return row.status === "none" ? `${spokenLabel(row)}. ${row.phrase}`.trim() : `${spokenLabel(row)}: ${GLYPHS[row.status].label}. ${row.phrase}`;
+  const phrase = inSentence(row.phrase);
+  return row.status === "none" ? `${spokenLabel(row)}. ${phrase}`.trim() : `${spokenLabel(row)}: ${GLYPHS[row.status].label}. ${phrase}`;
 }
 
 /** A request can arrive in a session that is not the focused one; when the count of sessions that need you rises, say so. */
@@ -82,6 +84,13 @@ export type Announced = { key: string; text: string };
  */
 /** A notice for the window's announcer. `navigation` marks the cursor's receipts ("Selected billing · api"). */
 export type Notice = { id: number; text: string; navigation?: boolean };
+
+/**
+ * A sentence that waits its turn at the window's announcer, for the ear only. A newer one under the same `key` replaces
+ * it while it waits. `turn` is asked as it is about to be said: false drops it, true and it starts now. `atOnce` is for a
+ * sentence the person's press asked for: it starts now, ahead of what waits, in place of the one waiting under `key`.
+ */
+export type SayInTurn = (key: string, text: string, turn: () => boolean, atOnce?: boolean) => void;
 
 /** True when a navigation receipt not yet heard arrives with a switch: the receipt already says where focus went. */
 export function coveredByNotice(notice: Notice | null | undefined, heardId: number | undefined): boolean {

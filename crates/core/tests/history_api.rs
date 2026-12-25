@@ -120,13 +120,18 @@ fn resume_body() -> Value {
 
 /// Indexes the session `id` for tab "t1" with its transcript file in `dir`, as a SessionStart does.
 fn index_session(env: &Env, id: &str, dir: &Path) -> PathBuf {
+    index_session_in(env, id, dir, &env.work.path().to_string_lossy())
+}
+
+/// `index_session`, for a SessionStart whose body reports `cwd` as the folder.
+fn index_session_in(env: &Env, id: &str, dir: &Path, cwd: &str) -> PathBuf {
     let transcript = dir.join(format!("{id}.jsonl"));
     std::fs::write(&transcript, BASIC).unwrap();
     let body = json!({
         "hook_event_name": "SessionStart",
         "session_id": id,
         "transcript_path": transcript.to_string_lossy(),
-        "cwd": env.work.path().to_string_lossy(),
+        "cwd": cwd,
     });
     assert!(
         env.state
@@ -366,6 +371,60 @@ async fn resume_starts_claude_with_the_session_in_its_folder() {
     assert_eq!(env.state.live_session_count(), 0);
 }
 
+/// The transcript path came from a hook too: Resume and Fork look for the file only after the links on its way pass
+/// the file guard, so a folder on the way that links to `\\host\share` never makes Windows connect to that host. A link
+/// to a share would reach the network in the red run, so the link here is one the guard refuses that leads to a local
+/// folder: a chain of 45 junctions, past the guard's 40 hops, which Windows still follows. A junction needs no
+/// privilege, so the test never skips. Each refuses with the true reason, the tab's Resume's sentence for a link that
+/// isn't to a network location (the owner's rulings 1 and 43 on #437, #440), never "no longer has this conversation".
+#[cfg(windows)]
+#[tokio::test]
+async fn resume_never_follows_the_transcript_path_through_a_link_the_guard_refuses() {
+    let env = env();
+    let claude_dir = tempfile::tempdir().unwrap();
+    let real = claude_dir.path().join("real");
+    std::fs::create_dir(&real).unwrap();
+    let mut next = real;
+    for hop in (0..45).rev() {
+        let link = claude_dir.path().join(format!("j{hop}"));
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&next)
+            .output()
+            .is_ok_and(|o| o.status.success());
+        assert!(made, "mklink /J {}", link.display());
+        next = link;
+    }
+    let transcript = index_session(&env, ID, &next);
+    // Windows follows the chain, so without the guard the conversation would resume.
+    assert!(transcript.is_file());
+
+    for route in ["resume", "fork"] {
+        let (status, text) = call(
+            &env.app,
+            req("POST", &format!("/v1/history/claude/{ID}/{route}"), Some(resume_body())),
+        )
+        .await;
+        if let Some(tab) = serde_json::from_str::<Value>(&text)
+            .ok()
+            .and_then(|v| v["tab_id"].as_str().map(String::from))
+            && let Some(session) = env.state.remove_session(&tab)
+        {
+            session.force_kill();
+        }
+        assert_eq!(status, StatusCode::CONFLICT, "{route}: {text}");
+        let body: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(body["reason"], CANT_FOLLOW_LINK, "{route}");
+    }
+}
+
+/// The sentence a conversation reached through a link the file guard refuses, but not one to a network location, is
+/// refused with (ruling 43 on #437).
+#[cfg(windows)]
+const CANT_FOLLOW_LINK: &str =
+    "Marshell won't open this conversation: its file is reached through a link Marshell can't follow safely.";
+
 /// A WSL profile for `distro` that runs the printing fake agent: only `-d <distro>` in its argv makes it that distro's
 /// profile, and the print shows the rest of the line `wsl.exe` would get. No test starts a real `wsl.exe`.
 fn wsl_printer(id: &str, distro: &str) -> Profile {
@@ -452,6 +511,64 @@ async fn resume_of_a_wsl_session_without_its_distros_profile_is_refused() {
     assert_eq!(env.state.live_session_count(), 0);
 }
 
+/// A reported folder is untrusted (ADR 0008): Resume and Fork never stat a network share, a look-alike of a WSL one or a
+/// relative folder a hook reported, and say why with the side pane's sentence, naming the button pressed (`{action}`).
+/// A folder that is gone keeps its own. The relative case comes first: before the fix it resolves against the test's
+/// own folder, where `src` exists, so the test fails there before any share is named to the disk.
+#[tokio::test]
+async fn resume_never_opens_a_network_or_relative_folder_a_hook_reported() {
+    let gone = tempfile::tempdir().unwrap().path().join("gone");
+    let gone = gone.to_string_lossy().into_owned();
+    let mut cases = vec![
+        (
+            "src".to_string(),
+            "Marshell can't tell where src is on this PC, so {action} can't open it.".to_string(),
+        ),
+        (
+            r"\\nohost.invalid\share\proj".into(),
+            r"\\nohost.invalid\share\proj is on a network share, so {action} doesn't read it.".into(),
+        ),
+        (
+            "//nohost.invalid/share/proj".into(),
+            "//nohost.invalid/share/proj is on a network share, so {action} doesn't read it.".into(),
+        ),
+        (
+            r"\\wsl.localhost.evil\Ubuntu\home".into(),
+            r"\\wsl.localhost.evil\Ubuntu\home is on a network share, so {action} doesn't read it.".into(),
+        ),
+        (
+            r"\\?\UNC\wsl.localhost\Ubuntu\home".into(),
+            r"\\?\UNC\wsl.localhost\Ubuntu\home is on a network share, so {action} doesn't read it.".into(),
+        ),
+        (gone.clone(), format!("Its folder no longer exists: {gone}")),
+    ];
+    // A Git Bash spelling names a folder that exists (`C:\Windows`), but the tab would start in the text as it was
+    // reported, which is not that folder: it is refused, as it was before (Windows read it as `\c\Windows` on the
+    // current drive).
+    if cfg!(windows) {
+        cases.push((
+            "/c/Windows".into(),
+            "Marshell can't tell where /c/Windows is on this PC, so {action} can't open it.".into(),
+        ));
+    }
+    for (cwd, reason) in cases {
+        let env = env();
+        let claude_dir = tempfile::tempdir().unwrap();
+        index_session_in(&env, ID, claude_dir.path(), &cwd);
+        for (route, action) in [("resume", "Resume"), ("fork", "Fork")] {
+            let (status, text) = call(
+                &env.app,
+                req("POST", &format!("/v1/history/claude/{ID}/{route}"), Some(resume_body())),
+            )
+            .await;
+            assert_eq!(status, StatusCode::CONFLICT, "{route} {cwd}: {text}");
+            let body: Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(body["reason"], reason.replace("{action}", action), "{route} {cwd}");
+        }
+        assert_eq!(env.state.live_session_count(), 0, "{cwd}");
+    }
+}
+
 /// "Agent ended = ended": once the tab's Claude reported SessionEnd the conversation no longer runs in it, though the
 /// tab's shell lives on, so a Resume (which starts a new tab, never touches the old one) goes through.
 #[tokio::test]
@@ -523,6 +640,448 @@ async fn resume_goes_on_when_the_agent_in_the_tab_has_ended() {
         if let Some(session) = env.state.remove_session(t) {
             session.force_kill();
         }
+    }
+}
+
+/// Waits until the core names no conversation as running in `tab`.
+async fn runs_none(env: &Env, tab: &str) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let told = get_json(&env.app, "/v1/sessions").await.1["conversations"].clone();
+        if !told.as_array().into_iter().flatten().any(|c| c["tab_id"] == tab) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "{tab} still runs one: {told}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// #647: a conversation Resume started runs in its new tab from the start, also where its harness never reports (no
+/// hooks, or Codex's not trusted): a second Resume would start a second harness on it. Its own end frees it.
+#[tokio::test]
+async fn a_resumed_conversation_is_refused_while_its_harness_runs_and_reports_nothing() {
+    for agent in ["claude", "codex"] {
+        let env = env_with(tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), waiter());
+        let name = match agent {
+            "codex" => format!("rollout-2026-12-25T10-00-00-{ID}.jsonl"),
+            _ => format!("{ID}.jsonl"),
+        };
+        let transcript = env.work.path().join(name);
+        std::fs::write(&transcript, BASIC).unwrap();
+        reserve_tab(&env, "t1", Some(agent));
+        hook(&env, "t1", agent, "SessionStart", ID, &transcript).await;
+        env.state
+            .registry()
+            .set_state("t1", marshell_protocol::api::SessionState::Ended);
+
+        let uri = format!("/v1/history/{agent}/{ID}/resume");
+        let (status, text) = call(&env.app, req("POST", &uri, Some(resume_body()))).await;
+        assert_eq!(status, StatusCode::OK, "{agent}: {text}");
+        let tab = tab_of(&text);
+        let told = get_json(&env.app, "/v1/sessions").await.1["conversations"].clone();
+        let (second, refusal) = call(&env.app, req("POST", &uri, Some(resume_body()))).await;
+        stop_tab(&env, &tab);
+        assert_eq!(second, StatusCode::CONFLICT, "{agent}: {refusal}");
+        assert_eq!(
+            told,
+            json!([{"agent": agent, "session_id": ID, "tab_id": tab}]),
+            "{agent}"
+        );
+
+        runs_none(&env, &tab).await;
+        let (status, text) = call(&env.app, req("POST", &uri, Some(resume_body()))).await;
+        assert_eq!(status, StatusCode::OK, "{agent}: {text}");
+        stop_tab(&env, &tab_of(&text));
+    }
+}
+
+/// Review 3 of `2893cb1b` (#647), finding 2: a conversation Resume started runs in its new tab, silent (Codex, until its
+/// first prompt), while it is also resumed by hand in a shell tab, reports there and quits. The new tab still runs it.
+#[tokio::test]
+async fn a_resumed_conversation_stays_refused_after_it_ran_and_left_in_another_tab() {
+    let away = marshell_protocol::api::UiView {
+        window_focused: false,
+        visible_tabs: Vec::new(),
+        main_tab: None,
+    };
+    for agent in ["claude", "codex"] {
+        let env = env_with(tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), waiter());
+        record(&env, "t0", agent, ID, 1000);
+        let uri = format!("/v1/history/{agent}/{ID}/resume");
+        let (status, text) = call(&env.app, req("POST", &uri, Some(resume_body()))).await;
+        assert_eq!(status, StatusCode::OK, "{agent}: {text}");
+        let tab = tab_of(&text);
+
+        let name = match agent {
+            "codex" => format!("rollout-2026-12-25T10-00-00-{ID}.jsonl"),
+            _ => format!("{ID}.jsonl"),
+        };
+        reserve_tab(&env, "t9", None);
+        let mark = |mark| env.state.registry().mark("t9", mark, &away);
+        mark(marshell_core::pty::Mark::Executed);
+        hook(&env, "t9", agent, "SessionStart", ID, &env.work.path().join(name)).await;
+        mark(marshell_core::pty::Mark::Finished(Some(0)));
+
+        let told = get_json(&env.app, "/v1/sessions").await.1["conversations"].clone();
+        let (second, answer) = call(&env.app, req("POST", &uri, Some(resume_body()))).await;
+        stop_tab(&env, &tab);
+        if second == StatusCode::OK {
+            stop_tab(&env, &tab_of(&answer));
+        }
+        assert_eq!(second, StatusCode::CONFLICT, "{agent}: {answer}");
+        assert_eq!(
+            told,
+            json!([{"agent": agent, "session_id": ID, "tab_id": tab}]),
+            "{agent}"
+        );
+        runs_none(&env, &tab).await;
+    }
+}
+
+/// Writes the transcript of `agent`'s conversation `id` and records it for `tab` at `at_ms`, as its SessionStart does,
+/// with no row of the tab.
+fn record(env: &Env, tab: &str, agent: &str, id: &str, at_ms: u64) {
+    let name = match agent {
+        "codex" => format!("rollout-2026-12-25T10-00-00-{id}.jsonl"),
+        _ => format!("{id}.jsonl"),
+    };
+    let transcript = env.work.path().join(name);
+    std::fs::write(&transcript, BASIC).unwrap();
+    let body = json!({
+        "hook_event_name": "SessionStart",
+        "session_id": id,
+        "transcript_path": transcript.to_string_lossy(),
+        "cwd": env.work.path().to_string_lossy(),
+    });
+    env.state.history().note_event(agent, tab, None, &body, at_ms, None);
+}
+
+/// A second run of the app on `env`'s home, whose last run left the tab "t1", launched as `agent` (None: a shell), with
+/// the harness `harness` running in it. Its programs wait on their input.
+fn next_run(env: Env, agent: Option<&str>, harness: &str) -> Env {
+    let Env { home, work, .. } = env;
+    let tab = marshell_protocol::api::SavedTab {
+        tab_id: "t1".into(),
+        name: "Tab".into(),
+        agent: agent.map(str::to_string),
+        profile_id: "printer".into(),
+        cwd: work.path().to_string_lossy().into_owned(),
+        current_dir: None,
+        mode: None,
+        muted: false,
+        elevated: false,
+        preset: None,
+        harness: Some(Some(harness.into())),
+        named: None,
+        terminal_background: None,
+    };
+    let layout = marshell_protocol::api::LayoutDoc {
+        tabs: vec![tab],
+        ..Default::default()
+    };
+    marshell_core::layout::save(home.path(), &layout).unwrap();
+    env_with(home, work, waiter())
+}
+
+/// marshell-reviewer's Important 1 on `38b6ee53` (#647): a shell tab of the last run whose harness was typed by hand
+/// brings it back with its own Resume. The row is a shell's (no `agent`), and nothing names the harness there before it
+/// reports: its conversation runs from the start all the same.
+#[tokio::test]
+async fn a_shell_tabs_own_resume_holds_the_conversation_it_starts() {
+    for agent in ["claude", "codex"] {
+        let env = env();
+        record(&env, "t1", agent, ID, 1000);
+        let env = next_run(env, None, agent);
+        let (status, text) = call(&env.app, req("POST", "/v1/sessions/t1/resume", Some(resume_body()))).await;
+        assert_eq!(status, StatusCode::OK, "{agent}: {text}");
+        let row = tab_row(&env.app, "t1").await;
+        let told = get_json(&env.app, "/v1/sessions").await.1["conversations"].clone();
+        let uri = format!("/v1/history/{agent}/{ID}/resume");
+        let (status, text) = call(&env.app, req("POST", &uri, Some(resume_body()))).await;
+        stop_tab(&env, "t1");
+        assert!(row["agent"].is_null(), "{agent}: {row}");
+        assert_eq!(status, StatusCode::CONFLICT, "{agent}: {text}");
+        assert_eq!(
+            told,
+            json!([{"agent": agent, "session_id": ID, "tab_id": "t1"}]),
+            "{agent}"
+        );
+        runs_none(&env, "t1").await;
+    }
+}
+
+/// The same finding's second case: the tab ran one conversation, then another, which since moved to a second tab. Its
+/// own Resume or Restart starts the first one, which this run of the app never heard of.
+#[tokio::test]
+async fn a_tabs_own_resume_or_restart_holds_a_conversation_the_app_had_not_seen_in_it() {
+    for (agent, start) in [
+        ("claude", "resume"),
+        ("claude", "restart"),
+        ("codex", "resume"),
+        ("codex", "restart"),
+    ] {
+        let case = format!("{agent}, {start}");
+        let env = env();
+        record(&env, "t1", agent, ID, 1000);
+        record(&env, "t1", agent, CODEX_ID, 2000);
+        let env = next_run(env, Some(agent), agent);
+        record(&env, "t2", agent, CODEX_ID, 3000);
+        let (status, text) = call(
+            &env.app,
+            req("POST", &format!("/v1/sessions/t1/{start}"), Some(resume_body())),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{case}: {text}");
+        let told = get_json(&env.app, "/v1/sessions").await.1["conversations"].clone();
+        let uri = format!("/v1/history/{agent}/{ID}/resume");
+        let (status, text) = call(&env.app, req("POST", &uri, Some(resume_body()))).await;
+        stop_tab(&env, "t1");
+        assert_eq!(status, StatusCode::CONFLICT, "{case}: {text}");
+        assert_eq!(
+            told,
+            json!([{"agent": agent, "session_id": ID, "tab_id": "t1"}]),
+            "{case}"
+        );
+        runs_none(&env, "t1").await;
+    }
+}
+
+/// #647: a conversation of an earlier tab, resumed by hand in the sidebar's shell, reports before that shell becomes a
+/// tab ("Open in a pane", or the watcher once it saw the harness twice). The tab keeps what was reported there: History
+/// refuses the conversation while the harness runs, and resumes it where its session ended, or its shell was back at the
+/// prompt, before the move.
+#[tokio::test]
+async fn a_conversation_resumed_in_the_sidebars_shell_is_refused_once_that_shell_is_a_tab() {
+    let away = marshell_protocol::api::UiView {
+        window_focused: false,
+        visible_tabs: Vec::new(),
+        main_tab: None,
+    };
+    for agent in ["claude", "codex"] {
+        for left_by in [None, Some("its end"), Some("the prompt")] {
+            let case = format!("{agent}, left by {left_by:?}");
+            let env = env_with(tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), waiter());
+            let name = match agent {
+                "codex" => format!("rollout-2026-12-25T10-00-00-{ID}.jsonl"),
+                _ => format!("{ID}.jsonl"),
+            };
+            let transcript = env.work.path().join(name);
+            record(&env, "t0", agent, ID, 1000);
+            let body = json!({ "cwd": env.work.path().to_string_lossy(), "cols": 80, "rows": 24 });
+            let (status, text) = call(&env.app, req("POST", "/v1/shell-panel", Some(body))).await;
+            assert_eq!(status, StatusCode::OK, "{case}: {text}");
+            let tab = tab_of(&text);
+
+            hook(&env, &tab, agent, "SessionStart", ID, &transcript).await;
+            match left_by {
+                Some("its end") => hook(&env, &tab, agent, "SessionEnd", ID, &transcript).await,
+                Some(_) => env
+                    .state
+                    .registry()
+                    .mark(tab.as_str(), marshell_core::pty::Mark::Finished(Some(0)), &away),
+                None => {}
+            }
+            let (adopted, text) = call(&env.app, req("POST", "/v1/shell-panel/adopt", None)).await;
+            let told = get_json(&env.app, "/v1/sessions").await.1["conversations"].clone();
+            let uri = format!("/v1/history/{agent}/{ID}/resume");
+            let (status, answer) = call(&env.app, req("POST", &uri, Some(resume_body()))).await;
+            stop_tab(&env, &tab);
+            if status == StatusCode::OK {
+                stop_tab(&env, &tab_of(&answer));
+            }
+
+            assert_eq!(adopted, StatusCode::OK, "{case}: {text}");
+            if left_by.is_some() {
+                assert_eq!(status, StatusCode::OK, "{case}: {answer}");
+                assert_eq!(told, Value::Null, "{case}");
+            } else {
+                assert_eq!(status, StatusCode::CONFLICT, "{case}: {answer}");
+                assert_eq!(
+                    told,
+                    json!([{"agent": agent, "session_id": ID, "tab_id": tab}]),
+                    "{case}"
+                );
+            }
+        }
+    }
+}
+
+/// How many look-ups for a conversation's transcript wait at `held_look_up`, and whether they may go on.
+static LOOK_UPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static LOOK_UPS_HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Stands in for how the look-up tells a network drive, which it asks for the transcript's path: no drive is one, and
+/// the answer waits while the look-ups are held, as one in a WSL distro that is starting does.
+fn held_look_up(_: char) -> bool {
+    use std::sync::atomic::Ordering::SeqCst;
+    if LOOK_UPS_HELD.load(SeqCst) {
+        LOOK_UPS.fetch_add(1, SeqCst);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while LOOK_UPS_HELD.load(SeqCst) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    false
+}
+
+/// marshell-reviewer's Important 2 on `38b6ee53` (#647): of two Resumes of one conversation at once, one starts it. The
+/// second finds it held though the first is still looking its transcript up. A conversation that starts running in a
+/// tab meanwhile stops the Resume too, and one that doesn't start is let go.
+#[tokio::test]
+async fn two_resumes_of_one_conversation_at_once_start_one_harness() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let held_env = || {
+        let (home, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        common::tie_children_to_test();
+        let state = AppState::new(
+            TOKEN.into(),
+            PORT,
+            vec!["http://tauri.localhost".into()],
+            home.path().to_path_buf(),
+            vec![waiter()],
+        )
+        .with_agent_check(|_| true)
+        .with_codex_version(None)
+        .with_drive_is_remote(held_look_up);
+        Env {
+            app: router(state.clone()),
+            state,
+            home,
+            work,
+        }
+    };
+    let looking = async |count: usize| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while LOOK_UPS.load(SeqCst) < count {
+            assert!(Instant::now() < deadline, "no look-up number {count}");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    for agent in ["claude", "codex"] {
+        let env = held_env();
+        record(&env, "t1", agent, ID, 1000);
+        let uri = format!("/v1/history/{agent}/{ID}/resume");
+        let press = || {
+            let (app, uri) = (env.app.clone(), uri.clone());
+            tokio::spawn(async move { call(&app, req("POST", &uri, Some(resume_body()))).await })
+        };
+
+        LOOK_UPS.store(0, SeqCst);
+        LOOK_UPS_HELD.store(true, SeqCst);
+        let first = press();
+        looking(1).await;
+        let second = press();
+        // The second either answers while the first is held, or waits at its own look-up.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !second.is_finished() && LOOK_UPS.load(SeqCst) < 2 {
+            assert!(Instant::now() < deadline, "{agent}: the second Resume did neither");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        LOOK_UPS_HELD.store(false, SeqCst);
+        let (first, second) = (first.await.unwrap(), second.await.unwrap());
+        for (status, text) in [&first, &second] {
+            if *status == StatusCode::OK {
+                stop_tab(&env, &tab_of(text));
+            }
+        }
+        assert_eq!(first.0, StatusCode::OK, "{agent}: {}", first.1);
+        assert_eq!(second.0, StatusCode::CONFLICT, "{agent}: {}", second.1);
+        assert!(second.1.contains("It is already starting."), "{agent}: {}", second.1);
+        runs_none(&env, &tab_of(&first.1)).await;
+
+        // While a Resume looks it up, the conversation starts in a tab by hand.
+        LOOK_UPS.store(0, SeqCst);
+        LOOK_UPS_HELD.store(true, SeqCst);
+        let late = press();
+        looking(1).await;
+        reserve_tab(&env, "t9", Some(agent));
+        env.state.registry().report_harness(
+            "t9",
+            marshell_core::registry::HarnessReport::Started {
+                agent,
+                session_id: Some(ID),
+                dir: None,
+                start: marshell_core::registry::Start::Conversation,
+            },
+        );
+        LOOK_UPS_HELD.store(false, SeqCst);
+        let (status, text) = late.await.unwrap();
+        if status == StatusCode::OK {
+            stop_tab(&env, &tab_of(&text));
+        }
+        assert_eq!(status, StatusCode::CONFLICT, "{agent}: {text}");
+        assert!(text.contains(RUNNING_IN_A_TAB), "{agent}: {text}");
+
+        // That Resume started nothing: the conversation is free again once the tab's harness is gone.
+        env.state
+            .registry()
+            .set_state("t9", marshell_protocol::api::SessionState::Ended);
+        let (status, text) = press().await.unwrap();
+        assert_eq!(status, StatusCode::OK, "{agent}: {text}");
+        stop_tab(&env, &tab_of(&text));
+    }
+}
+
+/// #647: two harnesses started by hand, one after the other, in one shell tab. The first one's conversation is refused
+/// while it runs and resumes once the shell is back at its prompt; then only the second one's runs in the tab. The
+/// window is told the same with the session list.
+#[tokio::test]
+async fn resume_goes_on_for_the_conversation_that_left_a_shell_tab_and_not_for_the_one_that_runs_there() {
+    let shell_mark = |env: &Env, mark| {
+        let away = marshell_protocol::api::UiView {
+            window_focused: false,
+            visible_tabs: Vec::new(),
+            main_tab: None,
+        };
+        env.state.registry().mark("t9", mark, &away);
+    };
+    for (first, second) in [("claude", "claude"), ("codex", "codex"), ("claude", "codex")] {
+        let case = format!("{first}, then {second}");
+        let env = env();
+        reserve_tab(&env, "t9", None);
+        let start = async |agent: &str, id: &str| {
+            let name = match agent {
+                "codex" => format!("rollout-2026-12-25T10-00-00-{id}.jsonl"),
+                _ => format!("{id}.jsonl"),
+            };
+            let transcript = env.work.path().join(name);
+            std::fs::write(&transcript, BASIC).unwrap();
+            hook(&env, "t9", agent, "SessionStart", id, &transcript).await;
+        };
+        let resume = async |agent: &str, id: &str| {
+            let uri = format!("/v1/history/{agent}/{id}/resume");
+            let (status, text) = call(&env.app, req("POST", &uri, Some(resume_body()))).await;
+            if status == StatusCode::OK {
+                let tab = tab_of(&text);
+                stop_tab(&env, &tab);
+                runs_none(&env, &tab).await;
+            }
+            status
+        };
+        let told = async || get_json(&env.app, "/v1/sessions").await.1["conversations"].clone();
+
+        shell_mark(&env, marshell_core::pty::Mark::Executed);
+        start(first, ID).await;
+        assert_eq!(resume(first, ID).await, StatusCode::CONFLICT, "{case}");
+        assert_eq!(
+            told().await,
+            json!([{"agent": first, "session_id": ID, "tab_id": "t9"}]),
+            "{case}"
+        );
+
+        shell_mark(&env, marshell_core::pty::Mark::Finished(Some(0)));
+        assert_eq!(resume(first, ID).await, StatusCode::OK, "{case}: back at the prompt");
+        assert_eq!(told().await, Value::Null, "{case}");
+
+        shell_mark(&env, marshell_core::pty::Mark::Executed);
+        start(second, CODEX_ID).await;
+        assert_eq!(
+            told().await,
+            json!([{"agent": second, "session_id": CODEX_ID, "tab_id": "t9"}]),
+            "{case}"
+        );
+        assert_eq!(resume(second, CODEX_ID).await, StatusCode::CONFLICT, "{case}");
+        assert_eq!(resume(first, ID).await, StatusCode::OK, "{case}");
     }
 }
 
@@ -1063,9 +1622,10 @@ async fn name_conversation(env: &Env, name: &str) {
 #[tokio::test]
 async fn fork_starts_a_tab_with_fork_session_even_while_running() {
     let env = env();
-    seed(&env, ID);
-    // Tab t1 is Running and holds the conversation, so Resume refuses it.
+    // Tab t1 is Running and holds the conversation, so Resume refuses it. The tab is there before its harness's first
+    // report, as in the app.
     reserve_tab(&env, "t1", Some("claude"));
+    seed(&env, ID);
     name_conversation(&env, "Mine").await;
     let resume = format!("/v1/history/claude/{ID}/resume");
     let (status, _) = call(&env.app, req("POST", &resume, Some(resume_body()))).await;
@@ -1524,6 +2084,7 @@ fn seed_history_home() {
             client: Default::default(),
             preset: None,
             distro: None,
+            own_agent: None,
         };
         copy_transcript(&home, &meta).unwrap();
         if id.ends_with("b4") {
@@ -1627,6 +2188,7 @@ fn seed_codex(env: &Env, dir: &Path) -> PathBuf {
         client: marshell_protocol::history::Client::Terminal,
         preset: None,
         distro: None,
+        own_agent: None,
     };
     assert!(env.state.history().import(&meta, &source).unwrap());
     source
@@ -1680,6 +2242,7 @@ fn seed_qwen(env: &Env, dir: &Path) -> PathBuf {
         client: marshell_protocol::history::Client::Terminal,
         preset: None,
         distro: None,
+        own_agent: None,
     };
     assert!(env.state.history().import(&meta, &source).unwrap());
     source
@@ -1717,6 +2280,7 @@ fn seed_copilot(env: &Env, dir: &Path) -> PathBuf {
         client: marshell_protocol::history::Client::Terminal,
         preset: None,
         distro: None,
+        own_agent: None,
     };
     assert!(env.state.history().import(&meta, &source).unwrap());
     source
@@ -1817,9 +2381,13 @@ async fn resume_opens_codex_in_the_conversations_folder() {
     assert_eq!(status, StatusCode::OK, "{text}");
     let created: Value = serde_json::from_str(&text).unwrap();
     let tab = created["tab_id"].as_str().unwrap().to_string();
-    let rows = peek_until(&env.app, &tab, &format!("resume {CODEX_ID}")).await;
-    assert!(rows.contains("codex"), "{rows}");
-    assert!(!rows.contains("--last"), "{rows}");
+    // Codex is told the conversation's folder with `-C` (#410, the owner's ruling 49), so the id may wrap onto the
+    // next row: the rows are read joined.
+    let rows = peek_until(&env.app, &tab, "codex resume -C").await;
+    let rows: Vec<String> = serde_json::from_str(&rows).unwrap();
+    let joined = rows.concat();
+    assert!(joined.contains(CODEX_ID), "{joined}");
+    assert!(!joined.contains("--last"), "{joined}");
     let (_, sessions) = get_json(&env.app, "/v1/sessions").await;
     let row = sessions["sessions"]
         .as_array()
@@ -2014,6 +2582,7 @@ async fn a_saved_age_limit_removes_what_the_preview_listed_and_the_last_cleanup_
         client: Default::default(),
         preset: None,
         distro: None,
+        own_agent: None,
     };
     marshell_core::history::archive::write_meta(env.home.path(), &meta).unwrap();
     let pinned = marks::Marks {
@@ -2115,14 +2684,18 @@ async fn a_cleanup_keeps_the_images_of_a_tab_restored_from_the_last_run() {
         agent: None,
         profile_id: "printer".into(),
         cwd: env.work.path().to_string_lossy().into_owned(),
+        current_dir: None,
         mode: None,
         muted: false,
         elevated: false,
         preset: None,
+        harness: None,
+        named: None,
+        terminal_background: None,
     };
-    env.state
-        .registry()
-        .seed_ended(&[saved], |tab| marshell_core::registry::Relaunch {
+    env.state.registry().seed_ended(
+        &[saved],
+        |tab| marshell_core::registry::Relaunch {
             elevated: false,
             profile_id: tab.profile_id.clone(),
             agent: None,
@@ -2130,7 +2703,9 @@ async fn a_cleanup_keeps_the_images_of_a_tab_restored_from_the_last_run() {
             mode: None,
             name: tab.name.clone(),
             preset: None,
-        });
+        },
+        |tab| tab.profile_id.clone(),
+    );
     let image = marshell_core::paths::attachments_dir(env.home.path())
         .join("t7")
         .join("a.png");
@@ -2147,4 +2722,601 @@ async fn a_cleanup_keeps_the_images_of_a_tab_restored_from_the_last_run() {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert!(image.exists(), "the image of a tab still in the sidebar was removed");
+}
+
+/// The own agent "my-claude", "My Claude", whose program is Claude Code's (a preset that runs `claude`), in the
+/// Marshell home's `agents.json`, with "my-codex" and "my-antigravity", whose programs are Codex's and Antigravity's.
+fn write_own_claude(home: &Path) {
+    let own = json!({
+        "id": "my-claude", "name": "My Claude", "cli": "My Claude", "mark": "generic",
+        "commands": ["claude"], "prompt": {"style": "none"}, "continue": ["--continue"], "modes": {},
+    });
+    let codex = json!({
+        "id": "my-codex", "name": "My Codex", "cli": "My Codex", "mark": "generic",
+        "commands": ["codex"], "prompt": {"style": "none"}, "continue": ["resume", "--last"], "modes": {},
+    });
+    let antigravity = json!({
+        "id": "my-antigravity", "name": "My Antigravity", "cli": "My Antigravity", "mark": "generic",
+        "commands": ["agy"], "prompt": {"style": "none"}, "continue": ["--continue"], "modes": {},
+    });
+    std::fs::write(
+        home.join("agents.json"),
+        json!({"version": 1, "agents": [own, codex, antigravity]}).to_string(),
+    )
+    .unwrap();
+}
+
+/// An env whose home has `write_own_claude`'s own agents, whose `claude` and `codex` are found on PATH, as is
+/// a `my-claude-wrapper` (the printer only prints the line, so nothing by any of those names ever runs). Codex is a
+/// version that takes `--no-daemon`, and Claude Code's hooks are read, so the session a tab follows is known.
+fn own_env() -> Env {
+    own_env_with(printer())
+}
+
+/// `own_env`, whose one profile is `profile`.
+fn own_env_with(profile: Profile) -> Env {
+    common::tie_children_to_test();
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    write_own_claude(home.path());
+    let state = AppState::new(
+        TOKEN.into(),
+        PORT,
+        vec!["http://tauri.localhost".into()],
+        home.path().to_path_buf(),
+        vec![profile],
+    )
+    .with_agent_check(|_| true)
+    .with_codex_version(Some("0.163.0".into()))
+    .with_claude_version(Some("2.1.302".into()))
+    .with_agy_version(Some("1.4.7".into()))
+    .with_agent_path(|command| {
+        matches!(command, "claude" | "codex" | "my-claude-wrapper")
+            .then(|| PathBuf::from(format!(r"C:\tools\{command}.exe")))
+    });
+    Env {
+        app: router(state.clone()),
+        state,
+        home,
+        work,
+    }
+}
+
+/// Reserves `tab` as Marshell launches the own agent "my-claude": its program is Claude Code's, whose hooks speak for it.
+fn reserve_own_tab(env: &Env, tab: &str) {
+    reserve_own_tab_as(env, tab, ("my-claude", "My Claude"), "claude");
+}
+
+/// Reserves `tab` as Marshell launches the own agent `(id, name)`, whose program is `harness`'s, whose hooks speak for it.
+fn reserve_own_tab_as(env: &Env, tab: &str, (id, name): (&str, &str), harness: &str) {
+    env.state.registry().reserve_script(
+        tab,
+        marshell_core::registry::Relaunch {
+            elevated: false,
+            profile_id: "printer".into(),
+            agent: Some(id.into()),
+            cwd: env.work.path().to_string_lossy().into_owned(),
+            mode: None,
+            name: name.into(),
+            preset: None,
+        },
+        None,
+        None,
+        marshell_core::registry::Naming::Follows {
+            shell: "Printer".into(),
+            own: Some(name.into()),
+        },
+        Some(harness.into()),
+    );
+}
+
+/// Posts Claude Code's `event` for the conversation `id` from `tab` through the hook route, as its bridge does, with the
+/// transcript in the env's work folder.
+async fn claude_hook(env: &Env, tab: &str, event: &str, id: &str) {
+    let transcript = env.work.path().join(format!("{id}.jsonl"));
+    if !transcript.exists() {
+        std::fs::write(&transcript, BASIC).unwrap();
+    }
+    hook(env, tab, "claude", event, id, &transcript).await;
+}
+
+/// Posts `agent`'s `event` for the conversation `id` from `tab` through the hook route, as its bridge does, with its
+/// transcript at `transcript` and the env's work folder as its folder.
+async fn hook(env: &Env, tab: &str, agent: &str, event: &str, id: &str, transcript: &Path) {
+    let body = json!({
+        "hook_event_name": event,
+        "session_id": id,
+        "transcript_path": transcript.to_string_lossy(),
+        "cwd": env.work.path().to_string_lossy(),
+    });
+    post_hook(env, tab, agent, &body).await;
+}
+
+/// Posts `body` as `agent`'s hook from `tab` through the hook route, as its bridge does.
+async fn post_hook(env: &Env, tab: &str, agent: &str, body: &Value) {
+    let request = Request::builder()
+        .method("POST")
+        .uri("/v1/hook")
+        .header(header::HOST, format!("127.0.0.1:{PORT}"))
+        .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("x-marshell-role", "event")
+        .header("x-marshell-agent", agent)
+        .header("x-marshell-tab", tab)
+        .header("x-marshell-version", "0.0.0")
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    let (status, text) = call(&env.app, request).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{text}");
+}
+
+/// The History list's row of the conversation `id`.
+async fn listed(env: &Env, id: &str) -> Value {
+    let (status, list) = get_json(&env.app, "/v1/history").await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    list.as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["session_id"] == id)
+        .unwrap_or_else(|| panic!("no {id} in {list}"))
+        .clone()
+}
+
+/// #526 (the owner's comment of 2026-12-11 on #440): a conversation from a tab Marshell launched as an own agent whose
+/// program is Claude Code's carries that own agent's id and name, in the list and in the conversation. One from a tab
+/// launched as Claude Code itself carries none.
+#[tokio::test]
+async fn an_own_agents_conversation_carries_its_id_and_name() {
+    const PLAIN: &str = "00000000-0000-4000-8000-000000000002";
+    let env = own_env();
+    reserve_own_tab(&env, "t1");
+    claude_hook(&env, "t1", "SessionStart", ID).await;
+    reserve_tab(&env, "t2", Some("claude"));
+    claude_hook(&env, "t2", "SessionStart", PLAIN).await;
+
+    let own = listed(&env, ID).await;
+    assert_eq!(
+        own["own_agent"],
+        json!({"id": "my-claude", "name": "My Claude"}),
+        "{own}"
+    );
+    assert_eq!(own["agent"], "claude", "{own}");
+    let plain = listed(&env, PLAIN).await;
+    assert!(plain.get("own_agent").is_none(), "{plain}");
+
+    let meta = env.state.history().latest_for_tab("t1").unwrap();
+    copy_transcript(env.home.path(), &meta).unwrap();
+    let (status, conversation) = get_json(&env.app, &format!("/v1/history/claude/{ID}")).await;
+    assert_eq!(status, StatusCode::OK, "{conversation}");
+    assert_eq!(
+        conversation["own_agent"],
+        json!({"id": "my-claude", "name": "My Claude"}),
+        "{conversation}"
+    );
+}
+
+/// The conversation `PLAIN_ID` ran as Claude Code itself, beside the own agent's `ID`.
+const PLAIN_ID: &str = "00000000-0000-4000-8000-000000000002";
+
+/// Records `ID` as "my-claude" ran it in tab "t1" and `PLAIN_ID` as Claude Code ran it in tab "t2", both copied and
+/// indexed, so search and bookmarks find their turns.
+async fn index_own_and_plain(env: &Env) {
+    reserve_own_tab(env, "t1");
+    reserve_tab(env, "t2", Some("claude"));
+    for (tab, id) in [("t1", ID), ("t2", PLAIN_ID)] {
+        claude_hook(env, tab, "SessionStart", id).await;
+        let meta = env.state.history().latest_for_tab(tab).unwrap();
+        copy_transcript(env.home.path(), &meta).unwrap();
+        env.state.history().reindex(&meta);
+    }
+}
+
+/// The rows at `uri` for the own agent's conversation carry its id and name beside the harness it ran on, and the plain
+/// one's have no `own_agent` at all.
+async fn assert_only_the_own_agents_rows_carry_it(env: &Env, uri: &str) {
+    let (status, rows) = get_json(&env.app, uri).await;
+    assert_eq!(status, StatusCode::OK, "{rows}");
+    let of = |id: &str| -> Vec<&Value> {
+        let rows: Vec<&Value> = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["session_id"] == id)
+            .collect();
+        assert!(!rows.is_empty(), "no {id} at {uri}");
+        rows
+    };
+    for own in of(ID) {
+        assert_eq!(
+            own["own_agent"],
+            json!({"id": "my-claude", "name": "My Claude"}),
+            "{own}"
+        );
+        assert_eq!(own["agent"], "claude", "{own}");
+    }
+    for plain in of(PLAIN_ID) {
+        assert!(plain.get("own_agent").is_none(), "{plain}");
+    }
+}
+
+/// #531 (the owner's ruling of 2026-12-11 on #440): a search hit in an own agent's conversation carries that own agent.
+#[tokio::test]
+async fn a_search_hit_carries_its_conversations_own_agent() {
+    let env = own_env();
+    index_own_and_plain(&env).await;
+    assert_only_the_own_agents_rows_carry_it(&env, "/v1/history/search?q=retry").await;
+}
+
+/// #531: a bookmark in an own agent's conversation carries that own agent, as its search hits do.
+#[tokio::test]
+async fn a_bookmark_carries_its_conversations_own_agent() {
+    let env = own_env();
+    index_own_and_plain(&env).await;
+    for id in [ID, PLAIN_ID] {
+        let turn = format!("/v1/history/claude/{id}/bookmarks/0");
+        let (status, text) = call(&env.app, req("PUT", &turn, None)).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{text}");
+    }
+    assert_only_the_own_agents_rows_carry_it(&env, "/v1/history/bookmarks").await;
+}
+
+/// #531: the answer to "bookmark this point" names the own agent the conversation ran as. The route takes only a tab
+/// launched as Claude Code, so this is an own agent's conversation that goes on in one, which keeps its own agent
+/// (#526). A plain conversation's answer has the title alone (`bookmark_now_marks_the_tabs_conversation`).
+#[tokio::test]
+async fn bookmarking_this_point_answers_with_the_conversations_own_agent() {
+    let env = own_env();
+    own_conversation(&env).await;
+    reserve_tab(&env, "t2", Some("claude"));
+    claude_hook(&env, "t2", "SessionStart", ID).await;
+    claude_hook(&env, "t2", "UserPromptSubmit", ID).await;
+    let (status, text) = call(&env.app, req("POST", "/v1/sessions/t2/bookmark", None)).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let bookmarked: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        bookmarked["own_agent"],
+        json!({"id": "my-claude", "name": "My Claude"}),
+        "{bookmarked}"
+    );
+}
+
+/// Review round 2 on #526: an own agent whose program is Antigravity's records its conversation as that own agent, as
+/// Claude Code's and Codex's do. History opens no Antigravity conversation, whoever ran it, so this one is neither
+/// listed nor resumed there.
+#[tokio::test]
+async fn an_antigravity_own_agents_conversation_records_it_and_stays_out_of_history() {
+    let env = own_env();
+    reserve_own_tab_as(&env, "t1", ("my-antigravity", "My Antigravity"), "antigravity");
+    let logs = env
+        .work
+        .path()
+        .join("antigravity-cli")
+        .join("brain")
+        .join(ID)
+        .join(".system_generated")
+        .join("logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    let transcript = logs.join("transcript_full.jsonl");
+    std::fs::write(&transcript, "{}\n").unwrap();
+    let body = json!({
+        "hook_event_name": "PreInvocation",
+        "conversationId": ID,
+        "transcriptPath": transcript.to_string_lossy(),
+        "invocationNum": 0,
+        "workspacePaths": [],
+    });
+    post_hook(&env, "t1", "antigravity", &body).await;
+
+    let meta = env
+        .state
+        .history()
+        .latest_for_tab_of("t1", "antigravity")
+        .expect("the conversation is recorded");
+    let own = marshell_protocol::history::OwnAgentRef {
+        id: "my-antigravity".into(),
+        name: "My Antigravity".into(),
+    };
+    assert_eq!((meta.session_id.as_str(), meta.own_agent), (ID, Some(own)));
+
+    env.state
+        .registry()
+        .set_state("t1", marshell_protocol::api::SessionState::Ended);
+    let (_, list) = get_json(&env.app, "/v1/history").await;
+    assert_eq!(list, json!([]));
+    let (status, text) = call(
+        &env.app,
+        req(
+            "POST",
+            &format!("/v1/history/antigravity/{ID}/resume"),
+            Some(resume_body()),
+        ),
+    )
+    .await;
+    assert_eq!((status, text.as_str()), (StatusCode::NOT_FOUND, NO_SUCH));
+}
+
+/// The own agent's conversation, recorded from its tab "t1", which has stopped since.
+async fn own_conversation(env: &Env) {
+    reserve_own_tab(env, "t1");
+    claude_hook(env, "t1", "SessionStart", ID).await;
+    env.state
+        .registry()
+        .set_state("t1", marshell_protocol::api::SessionState::Ended);
+}
+
+/// Stops the tab Resume or Fork started.
+fn stop_tab(env: &Env, tab: &str) {
+    if let Some(session) = env.state.remove_session(tab) {
+        session.force_kill();
+    }
+}
+
+/// #526 (the owner's comment of 2026-12-11 on #440): History's Resume and Fork of an own agent's conversation start the
+/// own agent, through the launch an own agent's tab gets, with that conversation by its id as the harness its program is
+/// takes it, never the own agent's "continue the last one".
+#[tokio::test]
+async fn resume_and_fork_start_the_own_agent_with_its_conversation() {
+    let env = own_env();
+    own_conversation(&env).await;
+    for (route, args) in [
+        ("resume", format!("--resume {ID}")),
+        ("fork", format!("--resume {ID} --fork-session")),
+    ] {
+        let (status, text) = call(
+            &env.app,
+            req("POST", &format!("/v1/history/claude/{ID}/{route}"), Some(resume_body())),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{route}: {text}");
+        let created: Value = serde_json::from_str(&text).unwrap();
+        assert!(created.get("note").is_none(), "{route}: {created}");
+        let tab = tab_of(&text);
+        let rows = peek_until(&env.app, &tab, &args).await;
+        let row = tab_row(&env.app, &tab).await;
+        stop_tab(&env, &tab);
+        assert!(!rows.contains("--continue"), "{route}: {rows}");
+        assert_eq!(row["agent"], "my-claude", "{route}: {row}");
+        assert_eq!(row["cwd"], env.work.path().to_string_lossy().as_ref(), "{route}");
+    }
+}
+
+/// #526: Resume and Fork of the conversation of an own agent that no longer exists start the harness it ran on, by the
+/// conversation's id, and the answer says so in one sentence. So does an own agent whose program is no longer that
+/// harness's. An own agent whose program isn't found is refused as its own launch is, and nothing starts.
+#[tokio::test]
+async fn an_own_agent_that_no_longer_exists_falls_back_to_its_harness_with_a_sentence() {
+    let env = own_env();
+    own_conversation(&env).await;
+    let agents = env.home.path().join("agents.json");
+    let own_runs = |command: &str| {
+        let own = json!({
+            "id": "my-claude", "name": "My Claude", "cli": "My Claude", "mark": "generic",
+            "commands": [command], "prompt": {"style": "none"}, "continue": ["--continue"], "modes": {},
+        });
+        std::fs::write(&agents, json!({"version": 1, "agents": [own]}).to_string()).unwrap();
+    };
+    let cases: [(&str, &dyn Fn()); 2] = [
+        ("deleted", &|| std::fs::remove_file(&agents).unwrap()),
+        ("runs another program", &|| own_runs("my-claude-wrapper")),
+    ];
+    for (case, change) in cases {
+        change();
+        // Fork says what it does: it starts a new conversation (the lead's wording on `91de7b67`).
+        for (route, action, args) in [
+            ("resume", "Resume opens this conversation", format!("--resume {ID}")),
+            (
+                "fork",
+                "Fork starts a new conversation from this one",
+                format!("--resume {ID} --fork-session"),
+            ),
+        ] {
+            let (status, text) = call(
+                &env.app,
+                req("POST", &format!("/v1/history/claude/{ID}/{route}"), Some(resume_body())),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{case}, {route}: {text}");
+            let created: Value = serde_json::from_str(&text).unwrap();
+            let tab = tab_of(&text);
+            let rows = peek_until(&env.app, &tab, &args).await;
+            let row = tab_row(&env.app, &tab).await;
+            stop_tab(&env, &tab);
+            let why = if case == "deleted" {
+                "no longer exists"
+            } else {
+                "no longer runs Claude Code"
+            };
+            assert_eq!(
+                created["note"],
+                format!("My Claude {why}, so {action} in Claude Code."),
+                "{case}, {route}"
+            );
+            assert!(!rows.contains("--continue"), "{case}, {route}: {rows}");
+            assert_eq!(row["agent"], "claude", "{case}, {route}: {row}");
+        }
+    }
+
+    own_runs("not-found-marshell-test");
+    let before = env.state.live_session_count();
+    let (status, text) = call(
+        &env.app,
+        req("POST", &format!("/v1/history/claude/{ID}/resume"), Some(resume_body())),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
+    assert_eq!(text, "My Claude isn't installed, or isn't on PATH.");
+    assert_eq!(env.state.live_session_count(), before);
+}
+
+/// marshell-reviewer on `91de7b67` (#526): a Claude Code session that runs below the one the own agent's tab follows
+/// (My Claude's Bash tool running `claude -p`, #478) is no conversation of the own agent's, so it records none.
+#[tokio::test]
+async fn a_session_running_below_the_own_agents_records_no_own_agent() {
+    const BELOW: &str = "00000000-0000-4000-8000-000000000009";
+    let env = own_env();
+    reserve_own_tab(&env, "t1");
+    claude_hook(&env, "t1", "SessionStart", ID).await;
+    claude_hook(&env, "t1", "UserPromptSubmit", ID).await;
+    claude_hook(&env, "t1", "SessionStart", BELOW).await;
+    claude_hook(&env, "t1", "Stop", BELOW).await;
+    let followed = listed(&env, ID).await;
+    assert_eq!(followed["own_agent"]["id"], "my-claude", "{followed}");
+    let below = listed(&env, BELOW).await;
+    assert!(below.get("own_agent").is_none(), "{below}");
+}
+
+/// marshell-reviewer on `91de7b67` (#526): the own agent a conversation records came from a sidecar in the Marshell home.
+/// One whose id names a supported or a recognised harness (as a damaged or planted record could) is no own agent: Resume
+/// starts the conversation's own harness, never the one the id names, and says so with the recorded name as a tab name
+/// is cut (`normalize_name`).
+#[tokio::test]
+async fn a_recorded_id_that_names_a_harness_falls_back_to_the_conversations_harness() {
+    let env = own_env();
+    let transcript = env.work.path().join(format!("{ID}.jsonl"));
+    std::fs::write(&transcript, BASIC).unwrap();
+    let body = json!({
+        "hook_event_name": "SessionStart",
+        "session_id": ID,
+        "transcript_path": transcript.to_string_lossy(),
+        "cwd": env.work.path().to_string_lossy(),
+    });
+    for id in ["claude", "codex", "grok", "Claude"] {
+        let planted = marshell_protocol::history::OwnAgentRef {
+            id: id.into(),
+            name: " Planted\u{7} ".into(),
+        };
+        env.state
+            .history()
+            .note_event_as("claude", "t1", None, &body, 1000, None, Some(&planted));
+        assert_eq!(listed(&env, ID).await["own_agent"]["id"], id);
+        let (status, text) = call(
+            &env.app,
+            req("POST", &format!("/v1/history/claude/{ID}/resume"), Some(resume_body())),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{id}: {text}");
+        let created: Value = serde_json::from_str(&text).unwrap();
+        let tab = tab_of(&text);
+        let rows = peek_until(&env.app, &tab, &format!("--resume {ID}")).await;
+        let row = tab_row(&env.app, &tab).await;
+        stop_tab(&env, &tab);
+        assert_eq!(
+            created["note"], "Planted no longer exists, so Resume opens this conversation in Claude Code.",
+            "{id}"
+        );
+        assert_eq!(row["agent"], "claude", "{id}: {row}");
+        assert!(!rows.contains("codex"), "{id}: {rows}");
+    }
+}
+
+/// Records the Codex conversation `CODEX_ID` as the own agent "my-codex" ran it, in tab "t1", which then ends.
+async fn record_own_codex(env: &Env) {
+    reserve_own_tab_as(env, "t1", ("my-codex", "My Codex"), "codex");
+    let rollout = env
+        .work
+        .path()
+        .join(format!("rollout-2026-12-12T10-00-00-{CODEX_ID}.jsonl"));
+    std::fs::write(&rollout, "{}\n").unwrap();
+    hook(env, "t1", "codex", "SessionStart", CODEX_ID, &rollout).await;
+    assert_eq!(listed(env, CODEX_ID).await["own_agent"]["id"], "my-codex");
+    env.state
+        .registry()
+        .set_state("t1", marshell_protocol::api::SessionState::Ended);
+}
+
+/// Command Prompt can't pass a folder that needs quoting, so there History's Resume starts a Codex own agent with the
+/// conversation by its id alone, as it starts Codex (#410): its process already starts in the folder.
+#[tokio::test]
+async fn a_codex_own_agent_on_command_prompt_resumes_by_the_id_alone() {
+    let env = own_env_with(Profile {
+        name: "Command Prompt".into(),
+        family: ShellFamily::Cmd,
+        ..printer()
+    });
+    record_own_codex(&env).await;
+    let (status, text) = call(
+        &env.app,
+        req(
+            "POST",
+            &format!("/v1/history/codex/{CODEX_ID}/resume"),
+            Some(resume_body()),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let tab = tab_of(&text);
+    let rows = joined_rows(&env, &tab, "codex.exe resume").await;
+    let row = tab_row(&env.app, &tab).await;
+    stop_tab(&env, &tab);
+    assert!(
+        rows.contains(&format!(r"C:\tools\codex.exe resume {CODEX_ID} --no-daemon")),
+        "{rows}"
+    );
+    assert!(!rows.contains("-C"), "{rows}");
+    assert_eq!(row["agent"], "my-codex", "{row}");
+    assert_eq!(row["cwd"], env.work.path().to_string_lossy().as_ref());
+}
+
+/// The rows of `tab` once `text` shows up in them, joined, since a long line may wrap.
+async fn joined_rows(env: &Env, tab: &str, text: &str) -> String {
+    let rows: Vec<String> = serde_json::from_str(&peek_until(&env.app, tab, text).await).unwrap();
+    rows.concat()
+}
+
+/// The lead's ruling on `91de7b67` (#526, PLAN slice 6a decision 12): an own agent whose program is Codex's gets
+/// `--no-daemon` wherever a tab of Codex gets it: at its launch, and when History's Resume starts it again. That Resume
+/// starts the own agent with its conversation in the conversation's folder (`resume -C <dir> <id>`), never `--last`. Fork
+/// stays Claude Code's alone.
+#[tokio::test]
+async fn a_codex_own_agents_launch_and_history_resume_carry_no_daemon() {
+    let env = own_env();
+    let work = env.work.path().to_string_lossy().into_owned();
+    let (status, text) = call(
+        &env.app,
+        req(
+            "POST",
+            "/v1/sessions",
+            Some(json!({"cols": 80, "rows": 24, "profile_id": "printer", "agent": "my-codex", "cwd": work})),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let launched = tab_of(&text);
+    let rows = joined_rows(&env, &launched, "codex").await;
+    stop_tab(&env, &launched);
+    assert!(rows.contains("codex --no-daemon"), "{rows}");
+
+    record_own_codex(&env).await;
+    let (status, text) = call(
+        &env.app,
+        req(
+            "POST",
+            &format!("/v1/history/codex/{CODEX_ID}/resume"),
+            Some(resume_body()),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let created: Value = serde_json::from_str(&text).unwrap();
+    let tab = tab_of(&text);
+    let rows = joined_rows(&env, &tab, "codex resume -C").await;
+    let row = tab_row(&env.app, &tab).await;
+    stop_tab(&env, &tab);
+    assert!(created.get("note").is_none(), "{created}");
+    assert!(rows.contains(CODEX_ID), "{rows}");
+    assert!(rows.contains("--no-daemon"), "{rows}");
+    assert!(!rows.contains("--last"), "{rows}");
+    assert_eq!(row["agent"], "my-codex", "{row}");
+    assert_eq!(row["cwd"], work.as_str());
+
+    let (status, text) = call(
+        &env.app,
+        req(
+            "POST",
+            &format!("/v1/history/codex/{CODEX_ID}/fork"),
+            Some(resume_body()),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{text}");
 }

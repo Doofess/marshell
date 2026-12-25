@@ -137,16 +137,20 @@ describe("EventSocket", () => {
     socket.close();
   });
 
-  it("parses a doctor frame and delivers it to its subscriber", () => {
-    const summary = { running: false, issues: 3, checked_at_ms: 9 };
-    expect(parseEvent(JSON.stringify({ type: "doctor", data: summary }))).toEqual({ type: "doctor", data: summary });
-    expect(parseEvent(JSON.stringify({ type: "doctor" }))).toBeNull();
-    const onDoctor = vi.fn();
-    const socket = new EventSocket(endpoint, vi.fn(), undefined, onDoctor);
+  it("ignores a kind of event it doesn't know, and applies the ones after it", () => {
+    const onSnapshot = vi.fn();
+    const onPermissions = vi.fn();
+    const socket = new EventSocket(endpoint, onSnapshot, onPermissions);
     const ws = FakeWebSocket.instances[0]!;
     ws.open();
-    ws.receive(JSON.stringify({ type: "doctor", data: summary }));
-    expect(onDoctor).toHaveBeenCalledWith(summary);
+    const unknown = JSON.stringify({ type: "a_kind_the_window_does_not_know", data: { issues: 3 } });
+    expect(parseEvent(unknown)).toBeNull();
+    ws.receive(unknown);
+    ws.receive(frame(snapshot(["a"])));
+    ws.receive(unknown);
+    ws.receive(JSON.stringify({ type: "permissions", data: [] }));
+    expect(onSnapshot.mock.calls).toEqual([[snapshot(["a"])]]);
+    expect(onPermissions.mock.calls).toEqual([[[]]]);
     socket.close();
   });
 
@@ -155,7 +159,7 @@ describe("EventSocket", () => {
     expect(parseEvent(JSON.stringify({ type: "opens", data: opens }))).toEqual({ type: "opens", data: opens });
     expect(parseEvent(JSON.stringify({ type: "opens", data: [] }))).toEqual({ type: "opens", data: [] });
     const onOpens = vi.fn();
-    const socket = new EventSocket(endpoint, vi.fn(), undefined, undefined, onOpens);
+    const socket = new EventSocket(endpoint, vi.fn(), undefined, onOpens);
     const ws = FakeWebSocket.instances[0]!;
     ws.open();
     ws.receive(JSON.stringify({ type: "opens", data: opens }));
@@ -170,7 +174,7 @@ describe("EventSocket", () => {
       expect(parseEvent(JSON.stringify({ type: "opens", data }))).toBeNull();
     }
     const onOpens = vi.fn();
-    const socket = new EventSocket(endpoint, vi.fn(), undefined, undefined, onOpens);
+    const socket = new EventSocket(endpoint, vi.fn(), undefined, onOpens);
     const ws = FakeWebSocket.instances[0]!;
     ws.open();
     ws.receive(JSON.stringify({ type: "opens", data: {} }));

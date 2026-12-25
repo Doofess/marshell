@@ -111,6 +111,7 @@ impl Tab {
                 name: String::new(),
                 project: String::new(),
                 folder: String::new(),
+                harness: None,
             },
             muted: false,
             live: None,
@@ -217,12 +218,16 @@ impl Engine {
 
     /// Looks at a snapshot of the sessions. The first look only records, so a restart replays nothing.
     /// `launched_exited` names the Running rows whose launched harness has returned to its shell
-    /// (`Registry::harness_running` reads false): the snapshot's rows don't carry that.
+    /// (`Registry::harness_running` reads false): the snapshot's rows don't carry that. `own_hooks` names, for each row
+    /// launched as an own agent whose program is a supported harness's (a preset that runs Claude Code), that harness,
+    /// whose status the row shows (`Registry::own_agent_hooks`): the snapshot's rows carry only the own agent.
+    #[allow(clippy::too_many_arguments)]
     pub fn observe(
         &mut self,
         snap: &SessionsSnapshot,
         holds: &[PermissionView],
         launched_exited: &HashSet<String>,
+        own_hooks: &HashMap<String, String>,
         settings: &NotifySettings,
         minute_of_day: u16,
         now: Instant,
@@ -237,6 +242,9 @@ impl Engine {
         for info in &snap.sessions {
             let tab = self.tabs.entry(info.tab_id.clone()).or_insert_with(|| Tab::new(born));
             tab.who = Who::among(info, &snap.sessions);
+            if let Some(hooks) = own_hooks.get(&info.tab_id) {
+                tab.who.harness = Some(hooks.clone());
+            }
             tab.muted = info.muted;
             follow(
                 tab,
@@ -790,6 +798,7 @@ mod tests {
         LiveStatus {
             state,
             phrase: phrase.into(),
+            detail: None,
             since_ms,
             recap: None,
             model: None,
@@ -809,9 +818,13 @@ mod tests {
             tab_id: format!("t{number}"),
             name: format!("s{number}"),
             agent: Some("claude".into()),
+            harness: Some("claude".into()),
             profile_id: "p".into(),
             cwd: String::new(),
+            current_dir: None,
+            ssh: None,
             project: "C:/work/app".into(),
+            current_project: None,
             subfolder: String::new(),
             mode: None,
             state: SessionState::Running,
@@ -841,12 +854,12 @@ mod tests {
     fn perm(number: u32, since: u64) -> SessionInfo {
         row(
             number,
-            Some(live(LiveState::NeedsPermission, "Wants to run `npm test`", since)),
+            Some(live(LiveState::NeedsPermission, "Wants to Run Bash", since)),
         )
     }
 
     fn question(number: u32, since: u64) -> SessionInfo {
-        row(number, Some(live(LiveState::NeedsQuestion, "Has a question", since)))
+        row(number, Some(live(LiveState::NeedsQuestion, "Has a Question", since)))
     }
 
     fn attention(number: u32, since_ms: u64, message: Option<&str>) -> SessionInfo {
@@ -888,6 +901,7 @@ mod tests {
             sessions: rows,
             closed: Vec::new(),
             shell_panel: None,
+            conversations: Vec::new(),
         }
     }
 
@@ -915,8 +929,15 @@ mod tests {
 
         fn obs(&mut self, secs: f64, rows: Vec<SessionInfo>, holds: &[PermissionView]) -> Vec<NotifyRequest> {
             let now = self.at(secs);
-            self.e
-                .observe(&snap(rows), holds, &HashSet::new(), &self.settings, self.minute, now)
+            self.e.observe(
+                &snap(rows),
+                holds,
+                &HashSet::new(),
+                &HashMap::new(),
+                &self.settings,
+                self.minute,
+                now,
+            )
         }
 
         fn tick(&mut self, secs: f64) -> Vec<NotifyRequest> {
@@ -989,7 +1010,7 @@ mod tests {
         let req = only(h.obs(1.0, vec![perm(1, 5)], &[hold(1, "r1", None)]));
         let b = banner(&req);
         assert_eq!(b.title, "s1 needs you");
-        assert_eq!(b.body, "Wants to run `npm test`");
+        assert_eq!(b.body, "Wants to Run Bash");
         assert_eq!(b.meta, "app · s1");
         assert_eq!(b.action, BannerAction::Open);
         assert_eq!(b.tab_id.as_deref(), Some("t1"));
@@ -1030,7 +1051,7 @@ mod tests {
         let mut h = H::new();
         h.obs(0.0, vec![idle(1)], &[]);
         let req = only(h.obs(1.0, vec![question(1, 5)], &[]));
-        assert_eq!(banner(&req).body, "Has a question");
+        assert_eq!(banner(&req).body, "Has a Question");
         assert_eq!(req.sound, Some(SoundKind::NeedsYou));
     }
 
@@ -1176,7 +1197,7 @@ mod tests {
         h.obs(0.0, vec![idle(1)], &[]);
         assert_eq!(h.obs(1.0, vec![perm(1, 5)], &[hold(1, "r1", None)]).len(), 1);
         let req = only(h.obs(10.0, vec![question(1, 6)], &[]));
-        assert_eq!(banner(&req).body, "Has a question");
+        assert_eq!(banner(&req).body, "Has a Question");
     }
 
     #[test]
@@ -1314,13 +1335,43 @@ mod tests {
     fn an_error_is_an_event_with_its_own_sound() {
         let mut h = H::new();
         h.obs(0.0, vec![working(1, 1)], &[]);
-        let failed = row(1, Some(live(LiveState::Error, "rate limit reached", 5)));
+        // The row's Title Case line reads in sentence case inside the banner's sentence (the owner's ruling on #460).
+        let failed = row(1, Some(live(LiveState::Error, "Rate Limit Reached", 5)));
         let req = only(h.obs(1.0, vec![failed.clone()], &[]));
         assert_eq!(banner(&req).title, "s1 stopped");
         assert_eq!(banner(&req).body, "Stopped: rate limit reached.");
         assert_eq!(req.sound, Some(SoundKind::Error));
         assert!(!req.flash);
         assert!(h.obs(2.0, vec![failed], &[]).is_empty());
+    }
+
+    /// A tab launched as an own agent whose program is Claude Code's (a preset) shows Claude Code's status under the own
+    /// agent's harness (#420): its error banner reads Claude Code's line as a row launched as Claude Code does.
+    #[test]
+    fn an_own_agent_running_claude_codes_program_has_its_error_line_recased() {
+        let own = |live: LiveStatus| {
+            let mut r = row(1, Some(live));
+            r.agent = Some("stand-in".into());
+            r.harness = Some("stand-in".into());
+            r
+        };
+        let hooks: HashMap<String, String> = [("t1".to_string(), "claude".to_string())].into();
+        let mut h = H::new();
+        let mut obs = |secs: f64, row: SessionInfo| {
+            let now = h.at(secs);
+            h.e.observe(
+                &snap(vec![row]),
+                &[],
+                &HashSet::new(),
+                &hooks,
+                &h.settings,
+                h.minute,
+                now,
+            )
+        };
+        obs(0.0, own(live(LiveState::Working, "Thinking", 1)));
+        let req = only(obs(1.0, own(live(LiveState::Error, "Server Error", 5))));
+        assert_eq!(banner(&req).body, "Stopped: server error.");
     }
 
     fn subagents(number: u32, running: u32, finished: u32, state: LiveState) -> SessionInfo {
@@ -1716,7 +1767,7 @@ mod tests {
         assert!(h.obs(1.0, vec![perm(1, 5)], &[]).is_empty());
         assert!(h.tick(1.4).is_empty());
         let req = only(h.tick(1.6));
-        assert_eq!(banner(&req).body, "Wants to run `npm test`");
+        assert_eq!(banner(&req).body, "Wants to Run Bash");
         assert!(h.tick(2.0).is_empty());
     }
 
@@ -1885,25 +1936,26 @@ mod tests {
         info
     }
 
+    /// The shell at its prompt, after a command that ended with `last_exit`.
+    fn prompt(last_exit: Option<i32>) -> CommandState {
+        CommandState::Prompt {
+            last_exit,
+            number: None,
+        }
+    }
+
     #[test]
     fn a_harness_typed_into_a_shell_is_stopped_when_the_prompt_is_back() {
         let mut h = H::new();
-        h.obs(0.0, vec![typed(None, CommandState::Prompt { last_exit: None })], &[]);
+        h.obs(0.0, vec![typed(None, prompt(None))], &[]);
         h.obs(1.0, vec![typed(Some("grok"), CommandState::Running)], &[]);
         assert!(
             h.obs(2.0, vec![typed(Some("grok"), CommandState::Running)], &[])
                 .is_empty()
         );
-        let req = only(h.obs(
-            3.0,
-            vec![typed(None, CommandState::Prompt { last_exit: Some(130) })],
-            &[],
-        ));
+        let req = only(h.obs(3.0, vec![typed(None, prompt(Some(130)))], &[]));
         assert_eq!(banner(&req).title, "app · s1 stopped");
-        assert!(
-            h.obs(4.0, vec![typed(None, CommandState::Prompt { last_exit: None })], &[])
-                .is_empty()
-        );
+        assert!(h.obs(4.0, vec![typed(None, prompt(None))], &[]).is_empty());
     }
 
     #[test]
@@ -1912,7 +1964,15 @@ mod tests {
         let mut h = H::new();
         let look = |h: &mut H, secs: f64, exited: &HashSet<String>| {
             let now = h.at(secs);
-            h.e.observe(&snap(vec![grok(1)]), &[], exited, &h.settings, h.minute, now)
+            h.e.observe(
+                &snap(vec![grok(1)]),
+                &[],
+                exited,
+                &HashMap::new(),
+                &h.settings,
+                h.minute,
+                now,
+            )
         };
         look(&mut h, 0.0, &HashSet::new());
         assert!(look(&mut h, 1.0, &HashSet::new()).is_empty());
@@ -1933,7 +1993,7 @@ mod tests {
 
     #[test]
     fn a_typed_harnesss_stop_that_comes_second_in_a_window_still_goes_out_in_the_batch() {
-        let prompt = || CommandState::Prompt { last_exit: Some(0) };
+        let prompt = || prompt(Some(0));
         let running = || typed_n(2, Some("grok"), CommandState::Running);
         let mut h = H::new();
         h.obs(
@@ -1962,7 +2022,7 @@ mod tests {
 
     #[test]
     fn a_foreground_that_goes_before_the_prompt_is_a_stop_once_the_prompt_is_back() {
-        let at_prompt = || typed(None, CommandState::Prompt { last_exit: Some(0) });
+        let at_prompt = || typed(None, prompt(Some(0)));
         let mut h = H::new();
         h.obs(0.0, vec![typed(Some("grok"), CommandState::Running)], &[]);
         // The watcher read the process tree before the shell drew its prompt.
@@ -1996,10 +2056,7 @@ mod tests {
         // Another harness's program, or a supported one, in front does not start a stop.
         let mut h = H::new();
         h.obs(0.0, vec![typed(Some("claude"), CommandState::Running)], &[]);
-        assert!(
-            h.obs(1.0, vec![typed(None, CommandState::Prompt { last_exit: Some(0) })], &[])
-                .is_empty()
-        );
+        assert!(h.obs(1.0, vec![typed(None, prompt(Some(0)))], &[]).is_empty());
     }
 
     #[test]

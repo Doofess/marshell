@@ -11,7 +11,7 @@
   white-space: nowrap;
 }
 .chip[data-tone="caution"] {
-  background: color-mix(in oklch, var(--caution) 20%, transparent);
+  background: color-mix(in oklch, var(--wash-caution) 20%, transparent);
 }
 .chip[data-tone="accent"] {
   background: color-mix(in oklch, var(--accent) 20%, transparent);

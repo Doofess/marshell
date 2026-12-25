@@ -2,17 +2,20 @@ pub mod buffer;
 pub mod dsr;
 pub mod elevated;
 mod freeze;
+mod msys;
 pub mod osc133;
 #[cfg(windows)]
 mod proctree;
 pub mod record;
 mod session;
+pub(crate) mod this_pc;
 
 pub use buffer::{FLUSH_BYTES, MAX_UNACKED, SCROLLBACK_BYTES};
 pub use freeze::FreezeError;
-pub use osc133::Mark;
-pub(crate) use session::force_kill_tree;
-pub use session::{Classifier, HOST_TERMINAL_MARKERS, MarkCallback, PtyParts, Pull, Session, SpawnSpec};
+pub(crate) use msys::on_git_runtime;
+pub use osc133::{Mark, RemoteReport, RemoteSource, ShellState};
+pub use session::{Classifier, HOST_TERMINAL_MARKERS, MarkCallback, PtyParts, Pull, Session, SpawnNonce, SpawnSpec};
+pub(crate) use session::{force_kill_tree, own_start_len, own_tools_len};
 
 /// `root` and every process it started, for reading their memory and CPU. `None` where the platform has no way to
 /// list them or `root` is gone.
@@ -156,6 +159,82 @@ pub(crate) fn command_line(pid: u32) -> Option<String> {
         let _ = pid;
         None
     }
+}
+
+/// When process `pid` started, or `None` where it cannot be read (it is gone, runs as another user, or the platform's
+/// start time isn't read here). Blocking.
+pub(crate) fn started_at(pid: u32) -> Option<std::time::SystemTime> {
+    #[cfg(windows)]
+    {
+        proctree::started_at(pid)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+/// Whether process `pid` runs on the same console as process `root` (a tab's shell), or `None` where that can't be told
+/// (either is gone or can't be read). A process on no console shares none, so `Some(false)`. On Windows a program started
+/// in another window (`Start-Process`, a PowerShell background job) is its shell's child on a console of its own, and on
+/// no console yet while it starts. Elsewhere the chain read is the terminal's foreground process group, on the terminal
+/// by definition: always the same. Blocking.
+pub(crate) fn same_console(root: u32, pid: u32) -> Option<bool> {
+    #[cfg(windows)]
+    {
+        proctree::same_console(root, pid)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (root, pid);
+        Some(true)
+    }
+}
+
+/// `same_console`, for the tests that need a real GUI program (`tests/session.rs`), which a unit test has no path to.
+#[doc(hidden)]
+pub fn same_console_for_tests(root: u32, pid: u32) -> Option<bool> {
+    same_console(root, pid)
+}
+
+/// Whether process `pid` has ended, asked where its program file couldn't be read (`image_path`): one that runs and can't
+/// be opened hasn't. Always false off Windows. Blocking.
+pub(crate) fn process_gone(pid: u32) -> bool {
+    #[cfg(windows)]
+    {
+        proctree::gone(pid)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
+/// The program file process `pid` runs, or `None` where it cannot be read (the process is gone, runs as another user,
+/// or the platform keeps none). Blocking.
+pub(crate) fn image_path(pid: u32) -> Option<std::path::PathBuf> {
+    #[cfg(windows)]
+    {
+        proctree::image_path(pid)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::read_link(format!("/proc/{pid}/exe")).ok()
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+/// The words of process `pid`'s own command line (`command_line`, split by `split_args`), or `None` where it cannot be
+/// read or is empty. Blocking.
+pub(crate) fn process_argv(pid: u32) -> Option<Vec<String>> {
+    let argv = split_args(&command_line(pid)?);
+    (!argv.is_empty()).then_some(argv)
 }
 
 /// The words of a command line from `command_line`: the `CommandLineToArgvW` rules on Windows, whitespace elsewhere.

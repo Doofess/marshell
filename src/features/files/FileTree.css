@@ -42,6 +42,11 @@
 .file-tree__row:not([aria-disabled="true"]):active {
   background: var(--fill);
 }
+/* On the selected row's wash, and the press's under it, the third text colour is under 4.5:1. */
+.file-tree__row[aria-selected="true"][data-ignored="true"] .file-tree__name,
+.file-tree__row[aria-selected="true"][data-ignored="true"] .file-tree__icon {
+  color: var(--text-2);
+}
 
 .file-tree__twisty {
   display: grid;
@@ -94,14 +99,7 @@
   color: var(--text-3);
 }
 
-/* Git's marks: a letter at the end of a changed file's row, a small dot on the folders that hold changes. Neither moves the row. */
-.file-tree__mark {
-  flex: none;
-  margin-inline-start: auto;
-  color: var(--text-1);
-  font-size: var(--text-11);
-  font-weight: 600;
-}
+/* Git's mark: a small dot on the folders that hold changes. It never moves the row. A changed file has no letter and no colour here. */
 .file-tree__row[data-changes]::after {
   content: "";
   flex: none;
@@ -129,6 +127,8 @@
   line-height: var(--leading);
   text-align: center;
   text-wrap: balance;
+  /* The sentence carries a path exactly as the shell reported it, which has no spaces to break at. */
+  overflow-wrap: anywhere;
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -175,15 +175,9 @@
   .file-tree__row--note .file-tree__name {
     color: GrayText;
   }
-  .file-tree__mark {
-    color: CanvasText;
-  }
   .file-tree__row[data-changes]::after {
     background: CanvasText;
     forced-color-adjust: none;
-  }
-  .file-tree__row[aria-selected="true"] .file-tree__mark {
-    color: HighlightText;
   }
   .file-tree__row[aria-selected="true"][data-changes]::after {
     background: HighlightText;
@@ -252,6 +246,10 @@
   text-overflow: ellipsis;
   white-space: pre;
 }
+:where(.file-tree__row[aria-selected="true"]) .search-results__count,
+:where(.file-tree__row[aria-selected="true"]) .search-results__no {
+  color: var(--text-2);
+}
 
 @media (forced-colors: active) {
   .file-tree-filter {
@@ -261,7 +259,9 @@
   }
   .file-tree-filter::placeholder,
   .search-results__count,
-  .search-results__no {
+  .search-results__no,
+  :where(.file-tree__row[aria-selected="true"]) .search-results__count,
+  :where(.file-tree__row[aria-selected="true"]) .search-results__no {
     color: GrayText;
   }
   .search-results__text {

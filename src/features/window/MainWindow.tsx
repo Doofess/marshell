@@ -29,7 +29,7 @@ import { KeptTerminals } from "./keptTerminals";
 import { NavCursor, NO_SELECTION_TEXT } from "./NavCursor";
 import { Rail } from "./Rail";
 import { SCENARIO_FOOTER, SCENARIO_PLAN,SCENARIO_REQUESTS, SCENARIO_ROWS } from "./scenario";
-import type { Notice } from "./announce";
+import type { Notice, SayInTurn } from "./announce";
 import { SessionAnnouncer } from "./SessionAnnouncer";
 import { SessionHeader } from "./SessionHeader";
 import type { RunControl } from "../scripts/confirmScripts";
@@ -61,7 +61,7 @@ export type PanelButton = { id: string; label: string; shown: boolean; news: boo
 
 export type WindowLayout = "default" | "focus" | "rail";
 /** What makes the sidebar's shell panel live (see `MainWindowProps.shell`). */
-export type ShellOptions = { terminal?: ReactNode; cwd?: string; hidden?: boolean; failed?: boolean; onRetry?: () => void; openDisabled?: boolean; forceOpen?: boolean; onToggle?: () => void; onOpenAsSession?: () => void };
+export type ShellOptions = { terminal?: ReactNode; cwd?: string; headerName?: string; hidden?: boolean; failed?: boolean; onRetry?: () => void; openDisabled?: boolean; forceOpen?: boolean; onToggle?: () => void; onOpenAsSession?: () => void };
 
 export type MainWindowProps = {
   width: number;
@@ -105,10 +105,8 @@ export type MainWindowProps = {
   renderTerminal?: (row: RowModel, shown?: boolean) => ReactNode;
   /** Ports as `host:port`, for stories: used in place of the rows' own chips, and only when given. */
   ports?: string[];
-  /** What the sidebar footer shows; defaults to the scenario's plan and doctor numbers. `null` leaves the footer out (the live app has none to show yet). */
+  /** What the sidebar footer shows; defaults to the scenario's plan numbers. `null` leaves the footer out (the live app has none to show yet). */
   footer?: SidebarFooter | null;
-  /** A click on the sidebar footer's Doctor count. */
-  onOpenDoctor?: () => void;
   /** The Menu button in the sidebar footer and at the rail's bottom, and the brand button in the title bar. Left out, there is none. */
   onOpenMenu?: (button: HTMLElement) => void;
   /** The menu is open: those buttons say so. */
@@ -141,6 +139,8 @@ export type MainWindowProps = {
   toast?: ReactNode;
   /** Text for the window's one announcer to say; a new `id` says it again, even if the text is the same. */
   notice?: Notice | null;
+  /** Filled with a way to have the window's announcer say a sentence past the toast and `notice` (`SessionAnnouncer`). */
+  sayRef?: { current: SayInTurn | null };
   /** F2: the sidebar row whose name is a text box, and what its Enter and its Escape or blur do. */
   renamingId?: string | null;
   onRename?: (id: string, name: string) => void;
@@ -258,7 +258,6 @@ export function MainWindow({
   renderTerminal,
   ports,
   footer = SCENARIO_FOOTER,
-  onOpenDoctor,
   onOpenMenu,
   menuOpen,
   needsYou = 0,
@@ -268,6 +267,7 @@ export function MainWindow({
   canChangeMode,
   toast,
   notice,
+  sayRef,
   renamingId,
   onRename,
   onRenameCancel,
@@ -389,7 +389,10 @@ export function MainWindow({
   // once the window is drawn, since it is the document's and a render can't know it.
   const [rtl, setRtl] = useState(false);
   useEffect(() => {
-    if (mainRef.current) setRtl(getComputedStyle(mainRef.current).direction === "rtl");
+    if (!mainRef.current) return;
+    const next = getComputedStyle(mainRef.current).direction === "rtl";
+    // Set only when it turns (#558): this runs after every render, and a set that changes nothing still schedules one.
+    if (next !== rtl) setRtl(next);
   });
   const paneBlocked = viewing || (empty && !paneAlone);
   const layoutValue = useMemo<Layout>(
@@ -467,7 +470,7 @@ export function MainWindow({
   };
   return (
     <div className="window" style={{ inlineSize: width, blockSize: height, "--side-w": `${sideAnim}px` } as CSSProperties} data-mode={mode} data-side-moving={sideMotion.moving || undefined} data-layout={layout} data-title={title}>
-      <SessionAnnouncer row={selected} needsYou={waiting} notice={notice} />
+      <SessionAnnouncer row={selected} needsYou={waiting} notice={notice} sayRef={sayRef} />
       {portMenu && <PortMenu request={portMenu} onDone={() => setPortMenu(null)} />}
       {/* data-tauri-drag-region: a bare attribute moves the window only when the press lands on that very element, so buttons and
           the text inside never start a drag; "deep" (the session header's area) also takes its text, while buttons still refuse. */}
@@ -532,7 +535,7 @@ export function MainWindow({
 
       <div ref={bodyRef} className="window__body">
         <div className="window__side" data-moving={sideMotion.moving || undefined}>
-        {shownMode === "expanded" && <Sidebar rows={rows} requests={requests} renderCard={renderCard} onJumpRequest={onJumpRequest} readScreen={readScreen} canPeek={canPeek} peekFont={peekFont} onPeekClose={onPeekClose} height={height - BAR} width={expandedW} selectedId={selected?.id} visibleIds={visibleIds} os={os} footer={footer ?? undefined} onOpenDoctor={onOpenDoctor} onOpenMenu={onOpenMenu} menuOpen={menuOpen} shell={shell ? { cwd: shellOptions.cwd ?? selected?.project, shellName: shellNameFor(os), collapsed: shellCollapsed || shellOptions.hidden === true, os, terminal: shellOptions.terminal, failed: shellOptions.failed, onRetry: shellOptions.onRetry, openDisabled: shellOptions.openDisabled, forceOpen: shellOptions.forceOpen, onToggle: shellOptions.onToggle, onOpenAsSession: shellOptions.onOpenAsSession } : undefined} renamingId={renamingId} onRename={onRename} onRenameCancel={onRenameCancel} onReorder={onReorder} onSelect={onSelect} onReview={onReview} onSetup={onSetup} menuItems={menuItems} onMenuRun={onMenuRun} grouped={grouped} />}
+        {shownMode === "expanded" && <Sidebar rows={rows} requests={requests} renderCard={renderCard} onJumpRequest={onJumpRequest} readScreen={readScreen} canPeek={canPeek} peekFont={peekFont} onPeekClose={onPeekClose} height={height - BAR} width={expandedW} selectedId={selected?.id} visibleIds={visibleIds} os={os} footer={footer ?? undefined} onOpenMenu={onOpenMenu} menuOpen={menuOpen} shell={shell ? { cwd: shellOptions.cwd ?? selected?.project, shellName: shellNameFor(os), headerName: shellOptions.headerName, collapsed: shellCollapsed || shellOptions.hidden === true, os, terminal: shellOptions.terminal, failed: shellOptions.failed, onRetry: shellOptions.onRetry, openDisabled: shellOptions.openDisabled, forceOpen: shellOptions.forceOpen, onToggle: shellOptions.onToggle, onOpenAsSession: shellOptions.onOpenAsSession } : undefined} renamingId={renamingId} onRename={onRename} onRenameCancel={onRenameCancel} onReorder={onReorder} onSelect={onSelect} onReview={onReview} onSetup={onSetup} menuItems={menuItems} onMenuRun={onMenuRun} grouped={grouped} />}
         {shownMode === "rail" && <Rail rows={rows} needsYou={waiting} selectedId={selected?.id} visibleIds={visibleIds} os={os} onSelect={onSelect} onOpenMenu={onOpenMenu} menuOpen={menuOpen} />}
         </div>
         {mode === "expanded" && (

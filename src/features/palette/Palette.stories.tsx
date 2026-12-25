@@ -9,7 +9,7 @@ import { Palette } from "./Palette";
 const meta: Meta = { title: "Command palette", parameters: { layout: "fullscreen" } };
 export default meta;
 
-const frameStyle = { blockSize: 520, position: "relative" as const, background: "var(--bg-base)", borderRadius: 8, overflow: "clip" as const };
+const frameStyle = { blockSize: 520, position: "relative" as const, background: "var(--bg-work)", borderRadius: 8, overflow: "clip" as const };
 const frame = (query: string, activeIndex = 0, os: "windows" | "mac" = "windows", withSessions = true) => (
   <div style={frameStyle}>
     <Palette view={{ query, activeIndex }} sessions={withSessions ? PALETTE_SESSIONS : undefined} os={os} />

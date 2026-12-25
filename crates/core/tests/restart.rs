@@ -194,10 +194,24 @@ async fn a_recognised_harness_restarts_and_resumes_as_its_plain_command() {
         wait_until_stopped(&app, &tab).await;
         stop(&state, &tab);
 
-        // A tab the old launcher saved with a mode, ended: Resume drops the mode.
+        // #410: Marshell keeps no conversation of a recognised harness, so Resume offers its shell, in its last current
+        // directory, never the harness's command (spec #400, Resume). A mode the old launcher saved goes with it.
         state
             .registry()
             .set_mode(&tab, Some(marshell_protocol::api::SessionMode::Manual));
+        let plan = app
+            .clone()
+            .oneshot(api("GET", &format!("/v1/sessions/{tab}/resume-plan"), None))
+            .await
+            .unwrap();
+        assert_eq!(plan.status(), StatusCode::OK);
+        let plan = json_of(plan).await;
+        assert_eq!(plan["start"]["kind"], "shell", "{agent}: {plan}");
+        assert_eq!(
+            plan["directory"],
+            work.path().to_string_lossy().as_ref(),
+            "{agent}: {plan}"
+        );
         let res = app
             .clone()
             .oneshot(api(
@@ -208,8 +222,12 @@ async fn a_recognised_harness_restarts_and_resumes_as_its_plain_command() {
             .await
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK, "{agent}: {}", json_of(res).await);
-        wait_for_screen(&state, &tab, &format!("-c {program}; printf")).await;
-        assert!(row_of(&sessions(&app).await, &tab)["mode"].is_null(), "{agent}");
+        wait_until_stopped(&app, &tab).await;
+        let resumed = row_of(&sessions(&app).await, &tab);
+        let screen = state.session(&tab).map(|s| s.peek(24).join("\n")).unwrap_or_default();
+        assert!(resumed["mode"].is_null(), "{agent}: {resumed}");
+        assert!(resumed["harness"].is_null(), "{agent}: {resumed}");
+        assert!(!screen.contains(&format!("-c {program}")), "{agent}: {screen:?}");
         stop(&state, &tab);
     }
 }
@@ -539,10 +557,14 @@ async fn restart_command_names_resume_by_id_in_the_bars_mode() {
         "codex resume 12345678-1234-1234-1234-123456789abc --no-daemon --sandbox workspace-write --ask-for-approval on-request"
     );
     assert_eq!(body["form"], "by_id");
-    // Resume retains the original mode rather than the restart bar's requested mode.
+    // Resume retains the original mode rather than the restart bar's requested mode, in the conversation's folder,
+    // which Codex is told with `-C` (#410, the owner's ruling 49).
     assert_eq!(
         command(&app, &tab, "?for=resume").await["command"],
-        "codex resume 12345678-1234-1234-1234-123456789abc --no-daemon --sandbox read-only --ask-for-approval on-request"
+        format!(
+            "codex resume -C '{}' 12345678-1234-1234-1234-123456789abc --no-daemon --sandbox read-only --ask-for-approval on-request",
+            work.path().display()
+        )
     );
     stop(&state, &tab);
 }
@@ -594,9 +616,31 @@ async fn the_bars_name_the_bare_command_on_a_powershell_profile() {
     );
     assert_eq!(
         command(&app, &tab, "?for=resume").await["command"],
-        "codex resume 12345678-1234-1234-1234-123456789abc --no-daemon --sandbox read-only --ask-for-approval on-request"
+        format!(
+            "codex resume -C '{}' 12345678-1234-1234-1234-123456789abc --no-daemon --sandbox read-only --ask-for-approval on-request",
+            work.path().display()
+        )
     );
     stop(&state, &tab);
+}
+
+/// marshell-reviewer on `9bc7a698` (#410): `?for=restart` with no mode is what `POST .../restart` with no mode runs, the
+/// tab's harness as it was launched, with none, never refused for wanting one.
+#[tokio::test]
+async fn restart_command_with_no_mode_is_the_launch_without_one() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let state = state_in(home.path(), |_| true);
+    let app = router(state.clone());
+    let tab = create(&app, work.path(), Some("codex"), None).await;
+    note_chat(&state, &tab, "codex", work.path());
+    let body = command(&app, &tab, "?for=restart").await;
+    stop(&state, &tab);
+    assert_eq!(
+        body["command"],
+        "codex resume 12345678-1234-1234-1234-123456789abc --no-daemon"
+    );
+    assert_eq!(body["form"], "by_id");
 }
 
 #[tokio::test]
@@ -620,7 +664,7 @@ async fn resume_command_without_for_is_unchanged() {
     assert_eq!(
         body["command"],
         format!(
-            "cd '{}' && codex resume 12345678-1234-1234-1234-123456789abc --sandbox read-only --ask-for-approval on-request",
+            "cd '{0}' && codex resume -C '{0}' 12345678-1234-1234-1234-123456789abc --sandbox read-only --ask-for-approval on-request",
             work.path().display()
         )
     );
@@ -690,7 +734,19 @@ async fn restart_starts_a_new_process_in_the_same_row_in_the_new_mode() {
     let app = router(state.clone());
     let tab = create(&app, work.path(), Some("claude"), Some("manual")).await;
     let other = create(&app, work.path(), None, None).await;
-    let before = sessions(&app).await;
+    // Each tab's current project is found beside its start (#524): the untouched row is read once it has it.
+    let started_at = std::time::Instant::now();
+    let before = loop {
+        let list = sessions(&app).await;
+        if list["sessions"][1].get("current_project").is_some() {
+            break list;
+        }
+        assert!(
+            started_at.elapsed() < std::time::Duration::from_secs(10),
+            "the tab never named its project: {list}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    };
     let old = state.session(&tab).unwrap();
 
     let res = restart(&app, &tab, "bypass").await;
@@ -724,6 +780,70 @@ async fn restart_starts_a_new_process_in_the_same_row_in_the_new_mode() {
     assert_eq!(sessions(&app).await["sessions"][0]["state"]["kind"], "running");
     stop(&state, &tab);
     stop(&state, &other);
+}
+
+/// Waits until `session`'s reader has folded a C, D or A mark past `epoch`, and answers how many it has then.
+#[cfg(windows)]
+async fn marks_past(session: &marshell_core::pty::Session, epoch: u64) -> u64 {
+    let start = Instant::now();
+    while session.command_epoch() <= epoch {
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "no mark past {epoch}; screen: {:?}",
+            session.peek(24)
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // The D and the A of one prompt may come in two reads.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    session.command_epoch()
+}
+
+/// #554: a prompt the replaced process reaches once a Restart moved the row on comes through that process's own reader
+/// and mark callback, and is no prompt of the new process: its row stays with no command state. The row moves on here
+/// as a Restart moves it (`begin_restart`, before the old process is killed), with the old shell still there to print.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_replaced_shells_late_prompt_never_reaches_the_new_processs_row() {
+    use marshell_protocol::api::CommandState;
+    common::tie_children_to_test();
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    // With no arguments of its own: integration takes no other cmd.
+    let cmd = Profile {
+        shell_integration: true,
+        ..common::family_profile("cmd", vec!["cmd.exe".into()], ShellFamily::Cmd)
+    };
+    let state = AppState::new(
+        TOKEN.into(),
+        PORT,
+        vec![ORIGIN.into()],
+        home.path().to_path_buf(),
+        vec![cmd],
+    );
+    let app = router(state.clone());
+    let tab = create_on(&app, "cmd", work.path(), None, None).await;
+    let old = state.session(&tab).unwrap();
+    let command = || state.registry().row(&tab).unwrap().command;
+    let mut epoch = marks_past(&old, 0).await;
+    let first = command();
+    assert!(matches!(first, CommandState::Prompt { .. }), "{first:?}");
+    // While the row is this process's, an empty Enter reaches it as a new prompt.
+    old.write_input(b"\r".to_vec());
+    epoch = marks_past(&old, epoch).await;
+    let second = command();
+    assert!(matches!(second, CommandState::Prompt { .. }), "{second:?}");
+    assert_ne!(second, first);
+
+    state.registry().begin_restart(&tab, None).unwrap();
+    // Two prompts: the reader takes one read at a time, so once the second's marks are in, the callback has had the
+    // first's.
+    for _ in 0..2 {
+        old.write_input(b"\r".to_vec());
+        epoch = marks_past(&old, epoch).await;
+    }
+    assert_eq!(command(), CommandState::Unknown);
+    old.force_kill();
 }
 
 #[tokio::test]

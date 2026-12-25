@@ -29,6 +29,8 @@ fn spec(record: Option<PathBuf>) -> SpawnSpec {
         record: record.map(|p| (p, None)),
         classify: None,
         initial_command: None,
+        nonce: None,
+        wslenv: vec![],
     }
 }
 

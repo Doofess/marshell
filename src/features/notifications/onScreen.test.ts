@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { onScreenReport, selectedOnScreen, type Layer, type OnScreenFacts } from "./onScreen";
+import { mainAreaHidden, onScreenReport, selectedOnScreen, type Layer, type OnScreenFacts } from "./onScreen";
 
 /** A window showing terminal "a" in the main area at its last line, with a shell panel "p" drawn at its last line. */
 const base: OnScreenFacts = {
@@ -37,7 +37,7 @@ describe("the main-area terminal", () => {
 });
 
 describe("what hides the main-area terminal", () => {
-  it.each<Layer>(["settings", "departures", "doctor", "instructions", "review", "onboarding"])("%s hides it", (layer) => {
+  it.each<Layer>(["settings", "departures", "instructions", "review", "onboarding"])("%s hides it", (layer) => {
     expect(report({ layers: [layer], panel: null })).toEqual({ window_focused: true, visible_tabs: [], main_tab: null });
   });
 
@@ -62,6 +62,23 @@ describe("what hides the main-area terminal", () => {
   });
 });
 
+describe("whether anything hides the main area (mainAreaHidden)", () => {
+  // A tab's Resume bar is under its terminal: a press that needs the bar seen asks this (#541).
+  it("is true under History, a side pane covering the terminals and a full-window sheet", () => {
+    expect(mainAreaHidden({ ...base, mainView: "history" })).toBe(true);
+    expect(mainAreaHidden({ ...base, paneMode: "cover" })).toBe(true);
+    for (const layer of ["settings", "departures", "instructions", "review", "onboarding"] as const) expect(mainAreaHidden({ ...base, layers: [layer] })).toBe(true);
+  });
+
+  it("is false with the pane beside, or under a layer that leaves the terminal drawn", () => {
+    expect(mainAreaHidden({ ...base, paneMode: "beside" })).toBe(false);
+    expect(mainAreaHidden({ ...base, layers: ["palette", "menu", "launcher", "shortcuts", "dialog", "drawer"] })).toBe(false);
+    // A scrolled-up terminal still has its bar under it.
+    const scrolled: OnScreenFacts = { ...base, selectedAtLastLine: false };
+    expect(mainAreaHidden(scrolled)).toBe(false);
+  });
+});
+
 describe("the shell panel's terminal", () => {
   it("counts beside the main one while drawn at its last line", () => {
     expect(report()).toEqual({ window_focused: true, visible_tabs: ["a", "p"], main_tab: "a" });
@@ -80,7 +97,7 @@ describe("the shell panel's terminal", () => {
     expect(report({ selected: null, selectedAtLastLine: null }).main_tab).toBeNull();
   });
 
-  it.each<Layer>(["settings", "departures", "doctor", "instructions", "review", "onboarding"])("%s hides it too", (layer) => {
+  it.each<Layer>(["settings", "departures", "instructions", "review", "onboarding"])("%s hides it too", (layer) => {
     expect(report({ layers: [layer] }).visible_tabs).toEqual([]);
   });
 
@@ -106,7 +123,7 @@ describe("the selected terminal Next unread skips (selectedOnScreen)", () => {
     expect(shown({ selectedAtLastLine: null })).toBeNull();
   });
 
-  it.each<Layer>(["settings", "departures", "doctor", "instructions", "review", "onboarding"])("is none under %s", (layer) => {
+  it.each<Layer>(["settings", "departures", "instructions", "review", "onboarding"])("is none under %s", (layer) => {
     expect(shown({ layers: [layer] })).toBeNull();
   });
 

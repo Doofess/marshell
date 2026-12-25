@@ -88,8 +88,8 @@ describe("openDialogFocus: one run per open", () => {
     d.press("Escape");
     expect(closed).toEqual(["closed"]);
   });
-  // Found in the 7a live check: the fix sheet is a dialog inside the Doctor. Its Escape bubbled on and closed the Doctor
-  // too, and each Tab moved twice, so Tab never reached the sheet's scrolling body.
+  // Found in the 7a live check: a sheet that is a dialog inside another dialog. Its Escape bubbled on and closed the outer
+  // one too, and each Tab moved twice, so Tab never reached the sheet's scrolling body.
   it("leaves a key that a dialog inside it already handled", () => {
     const d = fakeDialog(["body", "Cancel", "Fix"]);
     const closed: string[] = [];
@@ -113,7 +113,7 @@ describe("openDialogFocus: one run per open", () => {
 
 describe("useDialogFocus runs that lifecycle once per open", () => {
   // There is no DOM in this suite, so the hook itself is pinned at the source: the effect depends on the refs only and reads
-  // onClose through an effect event. With onClose in the dependencies, every re-render (the doctor's "Checked N s ago" tick)
+  // onClose through an effect event. With onClose in the dependencies, every re-render (an "N s ago" tick)
   // tore the dialog down and set it up again, which refocused the opener and then the title.
   it("does not list onClose among the effect's dependencies", () => {
     const src = readFileSync(new URL("./useDialogFocus.ts", import.meta.url), "utf8");
@@ -129,5 +129,8 @@ describe("FOCUSABLE", () => {
   // The trap walks only what the query finds, so without it Tab jumped from the Instructions page's Globs to Save (slice 8a's live check).
   it("takes in an editor's contenteditable", () => {
     expect(FOCUSABLE.split(", ")).toContain('[contenteditable="true"]');
+  });
+  it("takes in a disclosure's summary, which Tab reaches too", () => {
+    expect(FOCUSABLE.split(", ")).toContain("summary");
   });
 });

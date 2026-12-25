@@ -7,10 +7,9 @@
 
 use super::copy::{Disk, Judged, Unwanted, copy_body, file_copy, judge_file, judge_unwanted, read_disk, source_of};
 use super::doc::{self, CLIS, Doc};
-use super::roots::Roots;
+use super::roots::{Roots, display};
 use crate::agents::codex::library as codex;
 use crate::agents::{antigravity, claude};
-use crate::doctor::instructions::display;
 use marshell_protocol::config::{Applies, ChangeSet, ConfigScope, EditOp, FileEdit};
 use marshell_protocol::instructions::{CopyRow, CopyState, DocScope};
 use std::path::{Path, PathBuf};
@@ -65,15 +64,6 @@ pub struct Place {
     pub found: Vec<&'static str>,
 }
 
-/// One physical copy. Codex's copies share their file and differ by `doc`.
-#[derive(Debug, Clone, PartialEq)]
-pub struct CopyAt {
-    pub doc: String,
-    pub cli: &'static str,
-    pub path: PathBuf,
-    pub state: CopyState,
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct LevelState {
     /// Per doc name, in doc order: one row per CLI in CLI order, then a row for each unwanted copy no CLI row shows.
@@ -82,18 +72,12 @@ pub struct LevelState {
     pub orphans: Vec<CopyRow>,
     pub out_of_date: u32,
     pub changed_outside: u32,
-    pub copies: Vec<CopyAt>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Pick {
     /// Every out-of-date, missing and extra copy.
     Review,
-    /// The Doctor's ticked fixes: Review's edits when `update` is true, and the named changed-outside copies put back.
-    Fixes {
-        update: bool,
-        put_back: Vec<(String, &'static str)>,
-    },
     /// That doc's copies only, as if the doc were gone.
     Delete(String),
     /// One changed-outside copy.
@@ -762,24 +746,18 @@ fn analyze(place: &Place, user_home: &Path, editable: &dyn Fn(&Path) -> bool) ->
 /// How each copy of each doc at the level stands, as the page shows it.
 pub fn level_state(place: &Place, user_home: &Path, editable: &dyn Fn(&Path) -> bool) -> LevelState {
     let (a, _) = analyze(place, user_home, editable);
-    let copies: Vec<CopyAt> = a
-        .items
-        .iter()
-        .filter(|i| !matches!(i.kind, Kind::Kept { .. } | Kind::Unwanted { ours: false }))
-        .map(|i| CopyAt {
-            doc: i.doc.clone(),
-            cli: i.cli,
-            path: i.path.clone(),
-            state: i.state,
-        })
-        .collect();
-    let count = |states: &[CopyState]| copies.iter().filter(|c| states.contains(&c.state)).count() as u32;
+    let count = |states: &[CopyState]| {
+        a.items
+            .iter()
+            .filter(|i| !matches!(i.kind, Kind::Kept { .. } | Kind::Unwanted { ours: false }))
+            .filter(|i| states.contains(&i.state))
+            .count() as u32
+    };
     LevelState {
         out_of_date: count(&[CopyState::Missing, CopyState::OutOfDate, CopyState::Extra]),
         changed_outside: count(&[CopyState::ChangedOutside]),
         rows: a.rows,
         orphans: a.orphans,
-        copies,
     }
 }
 
@@ -809,20 +787,6 @@ fn put_back_fate(it: &Item, doc: &str, cli: &str) -> Fate {
 fn fate(it: &Item, pick: &Pick) -> Fate {
     match pick {
         Pick::Review => review_fate(it),
-        Pick::Fixes { update, put_back } => {
-            let reviewed = if *update { review_fate(it) } else { Fate::Keep };
-            if reviewed != Fate::Keep {
-                return reviewed;
-            }
-            if put_back
-                .iter()
-                .any(|(doc, cli)| put_back_fate(it, doc, cli) == Fate::Write)
-            {
-                Fate::Write
-            } else {
-                Fate::Keep
-            }
-        }
         Pick::Delete(doc) => {
             if same(&it.doc, doc) && it.ours() {
                 Fate::Remove
@@ -1353,7 +1317,8 @@ mod tests {
         let st = state(&p);
         assert_eq!(st.rows[0].1.len(), 3);
         assert!(st.orphans.is_empty());
-        assert!(st.copies.iter().all(|c| CLIS.contains(&c.cli)));
+        // The copy missing in `.claude`, and nothing counted for the two that are left.
+        assert_eq!((st.out_of_date, st.changed_outside), (1, 0));
         let delete = plan_edits(&p, &Pick::Delete("security".into()), user(), &yes);
         assert!(delete.is_empty(), "{delete:?}");
     }
@@ -1560,12 +1525,9 @@ mod tests {
         assert_eq!(st.rows[0].1[0].notes, [note]);
         let edits = review(&p);
         assert_eq!(rels(root, &edits), [AGY, CODEX]);
-        let pick = Pick::Fixes {
-            update: true,
-            put_back: vec![("security".into(), "claude")],
-        };
-        let all = plan_edits(&p, &pick, user(), &yes);
-        assert_eq!(rels(root, &all), [AGY, CODEX]);
+        // Named by the pick, it is left alone all the same.
+        let back = plan_edits(&p, &Pick::PutBack("security".into(), "claude"), user(), &yes);
+        assert!(back.is_empty(), "{back:?}");
     }
 
     #[test]
@@ -1705,8 +1667,7 @@ Be careful.
                 "It was edited, so Marshell leaves it; delete it yourself if you don't need it."
             ]
         );
-        assert_eq!(st.changed_outside, 0);
-        assert!(st.copies.iter().all(|c| c.cli != "antigravity"));
+        assert_eq!((st.out_of_date, st.changed_outside), (0, 0));
         assert!(!rels(root, &review(&p)).contains(&AGY.to_string()));
     }
 
@@ -2081,7 +2042,7 @@ Be careful.
     }
 
     #[test]
-    fn fixes_touch_one_file_once() {
+    fn an_update_and_a_put_back_each_leave_the_other_docs_section() {
         let t = tempfile::tempdir().unwrap();
         let root = t.path();
         let old = place(
@@ -2097,27 +2058,16 @@ Be careful.
             vec![codex_doc(root, "a", "A body"), codex_doc(root, "b", "B new")],
             &ALL,
         );
-        let pick = Pick::Fixes {
-            update: true,
-            put_back: vec![("a".into(), "codex")],
-        };
-        let edits = plan_edits(&p, &pick, user(), &yes);
-        assert_eq!(edits.len(), 1);
-        let text = content(&edits[0]);
-        assert!(text.contains("A body") && text.contains("B new"));
-        assert!(!text.contains("A hand") && !text.contains("B body"));
-        let none = Pick::Fixes {
-            update: false,
-            put_back: vec![],
-        };
-        assert!(plan_edits(&p, &none, user(), &yes).is_empty());
-        let only_back = Pick::Fixes {
-            update: false,
-            put_back: vec![("a".into(), "codex")],
-        };
-        let one = plan_edits(&p, &only_back, user(), &yes);
-        assert_eq!(one.len(), 1);
-        assert!(content(&one[0]).contains("B body"), "b is not updated without update");
+        let update = review(&p);
+        assert_eq!(update.len(), 1);
+        let text = content(&update[0]);
+        assert!(text.contains("B new") && !text.contains("B body"));
+        assert!(text.contains("A hand"), "a's hand edit stays in an update");
+        let back = plan_edits(&p, &Pick::PutBack("a".into(), "codex"), user(), &yes);
+        assert_eq!(back.len(), 1);
+        let text = content(&back[0]);
+        assert!(text.contains("A body") && !text.contains("A hand"));
+        assert!(text.contains("B body"), "b is not updated by a's put back");
     }
 
     /// `security` applied, its doc file on disk, and the docs read back.

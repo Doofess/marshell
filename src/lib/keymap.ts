@@ -145,7 +145,7 @@ export const COMMANDS: Command[] = [
   { id: "pane-pdf-notes", label: "Show PDF notes", group: "Window" },
   { id: "sidebar", label: "Collapse sidebar to the rail", group: "Window" },
   { id: "group-by-project", label: "Group terminals by project", group: "Window" },
-  { id: "shell-panel", label: "Show or focus the shell panel", group: "Window", binding: { code: "KeyS" } },
+  { id: "shell-panel", label: "Show or focus the Sidebar Shell", group: "Window", binding: { code: "KeyS" } },
   { id: "palette", label: "Command palette", group: "App", binding: { code: "KeyK" } },
   { id: "history", label: "History", group: "App", binding: { code: "KeyY" } },
   // Cmd+M is Minimize on macOS, so the menu takes Cmd+E there.
@@ -159,13 +159,12 @@ export const COMMANDS: Command[] = [
   { id: "notifications", label: "Settings: Notifications…", group: "App" },
   { id: "history-settings", label: "Settings: History…", group: "App" },
   { id: "pause-notifications", label: "Pause or resume notifications", group: "App" },
-  { id: "doctor", label: "Open Doctor", group: "App" },
   { id: "instructions", label: "Open Instructions", group: "App" },
   { id: "departures", label: "Open Departures board", group: "App" },
 ];
 
 /** Commands the palette leaves out until a person types: the menu button holds them. */
-export const MOVED_COMMANDS: readonly string[] = ["settings", "appearance", "agents", "profiles", "notifications", "history-settings", "diagnostics", "history", "doctor", "instructions", "departures"];
+export const MOVED_COMMANDS: readonly string[] = ["settings", "appearance", "agents", "profiles", "notifications", "history-settings", "diagnostics", "history", "instructions", "departures"];
 
 export function commandById(id: string): Command {
   const c = COMMANDS.find((x) => x.id === id);

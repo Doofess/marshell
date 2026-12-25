@@ -129,13 +129,13 @@
 /* Conflict lines. Each tint is translucent, because the selection layer sits behind the line elements and an opaque line
    background would hide it. The percentages are the ones the contrast test blends (design/contrast.test.ts). */
 .editor .cm-line.editor__conflict--mine {
-  background: color-mix(in oklch, var(--code-conflict-mine) 16%, transparent);
+  background: color-mix(in oklch, var(--code-conflict-mine) 15%, transparent);
 }
 .editor .cm-line.editor__conflict--disk {
-  background: color-mix(in oklch, var(--code-conflict-disk) 16%, transparent);
+  background: color-mix(in oklch, var(--code-conflict-disk) 14%, transparent);
 }
 .editor .cm-line.editor__conflict--mark {
-  background: color-mix(in oklch, var(--code-conflict-mark) 24%, transparent);
+  background: color-mix(in oklch, var(--code-conflict-mark) 22%, transparent);
 }
 .editor .cm-line.editor__conflict--base {
   background: color-mix(in oklch, var(--code-conflict-mark) 12%, transparent);
@@ -145,13 +145,13 @@
   font-weight: 600;
 }
 .editor .cm-nonmatchingBracket {
-  background: color-mix(in oklch, var(--error) 22%, transparent);
+  background: color-mix(in oklch, var(--wash-del) 22%, transparent);
 }
 .editor .cm-searchMatch {
-  background: color-mix(in oklch, var(--caution) 24%, transparent);
+  background: color-mix(in oklch, var(--wash-find) 24%, transparent);
 }
 .editor .cm-searchMatch.cm-searchMatch-selected {
-  background: color-mix(in oklch, var(--caution) 52%, transparent);
+  background: color-mix(in oklch, var(--wash-find-current) 52%, transparent);
 }
 
 /* Syntax colours: one class for each token the highlighter names (preview/highlight.ts). */
@@ -203,7 +203,7 @@
 
 /* The find bar and the go-to-line box, at the top. Fields and buttons are told apart by a fill, never a box. */
 .editor .cm-panels {
-  background: var(--bg-raised);
+  background: var(--bg-work);
   color: var(--text-1);
   font-family: var(--font-ui);
   font-size: var(--text-12);
@@ -289,7 +289,7 @@
   padding-inline: var(--space-3);
   block-size: 24px;
   border-block-start: 1px solid var(--hairline);
-  background: var(--bg-raised);
+  background: var(--bg-work);
   color: var(--text-2);
   font-size: var(--text-12);
   font-variant-numeric: tabular-nums;

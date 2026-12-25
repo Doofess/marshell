@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Endpoint } from "../../generated/Endpoint";
 import type { SessionInfo } from "../../generated/SessionInfo";
 import type { PaneView } from "../../generated/PaneView";
+import type { ResumePlan } from "../../generated/ResumePlan";
 import type { Task } from "../../generated/Task";
 import { EmptyBrowser } from "../pane/EmptyBrowser";
 import { EmptyFiles } from "../pane/EmptyFiles";
@@ -46,7 +47,10 @@ const info = (n: number, patch: Partial<SessionInfo> = {}): SessionInfo => ({
   stuck: null,
   ...patch,
 });
-const claude = (n: number, patch: Partial<SessionInfo> = {}) => info(n, { name: "Claude Code", agent: "claude", ...patch });
+const claude = (n: number, patch: Partial<SessionInfo> = {}) => info(n, { name: "Claude Code", agent: "claude", harness: "claude", ...patch });
+
+const plan: ResumePlan = { start: { kind: "harness", harness: "claude", command: "claude --continue", form: "continue_last" } };
+const plans = () => ({ resumePlan: vi.fn(async () => ({ ok: true as const, plan })), recheckPlan: vi.fn() });
 
 function setup(infos: SessionInfo[], selectedId: string | undefined = infos[0]?.tab_id) {
   const api = {
@@ -58,6 +62,7 @@ function setup(infos: SessionInfo[], selectedId: string | undefined = infos[0]?.
     restart: vi.fn(async (): Promise<{ ok: true }> => ({ ok: true })),
     pause: vi.fn(async (): Promise<{ ok: true }> => ({ ok: true })),
     cont: vi.fn(async (): Promise<{ ok: true }> => ({ ok: true })),
+    ...plans(),
   };
   const select = vi.fn();
   const actions = new SessionActions({ api, context: () => ({ endpoint: ep, infos, selectedId }), select });
@@ -105,8 +110,8 @@ describe("LiveApp: close", () => {
   });
 
   it("names Codex and Antigravity by their display names", () => {
-    expect(closeBarText(info(1, { agent: "codex", cwd: "/home/me/api/" }))).toBe("Codex may be mid-task in api.");
-    expect(closeBarText(info(1, { agent: "antigravity" }))).toBe("Antigravity may be mid-task in my-app.");
+    expect(closeBarText(info(1, { agent: "codex", harness: "codex", cwd: "/home/me/api/" }))).toBe("Codex may be mid-task in api.");
+    expect(closeBarText(info(1, { agent: "antigravity", harness: "antigravity" }))).toBe("Antigravity may be mid-task in my-app.");
   });
 
   it("names an agent for a sentence: the harness's own name, the mark's name, or the id", () => {
@@ -160,7 +165,7 @@ describe("LiveApp: reopen", () => {
     const { api, actions } = setup([info(1)]);
     await actions.requestClose();
     await actions.reopenFromToast();
-    expect(api.reopen).toHaveBeenCalledWith(ep, "t1");
+    expect(api.reopen).toHaveBeenCalledWith(ep, "t1", undefined);
     expect(actions.getState().toast).toBeNull();
   });
 
@@ -168,7 +173,7 @@ describe("LiveApp: reopen", () => {
     const { api, actions } = setup([info(1)]);
     await actions.reopenLast();
     expect(api.reopen).toHaveBeenCalledTimes(1);
-    expect(api.reopen.mock.calls[0]).toEqual([ep]);
+    expect(api.reopen.mock.calls[0]).toEqual([ep, undefined, undefined]);
     expect(actions.getState().toast).toBeNull();
   });
 
@@ -338,7 +343,7 @@ describe("LiveApp: fix round 1", () => {
 
   it("F2 does nothing when the sidebar is not expanded, so no rename box is left pending", () => {
     const infos = [info(1)];
-    const api = { close: vi.fn(async () => {}), reopen: vi.fn(), rename: vi.fn(), reorder: vi.fn(), resume: vi.fn(), restart: vi.fn(), pause: vi.fn(), cont: vi.fn() };
+    const api = { close: vi.fn(async () => {}), reopen: vi.fn(), rename: vi.fn(), reorder: vi.fn(), resume: vi.fn(), restart: vi.fn(), pause: vi.fn(), cont: vi.fn(), ...plans() };
     const actions = new SessionActions({ api, context: () => ({ endpoint: ep, infos, selectedId: "t1", sidebarExpanded: false }), select: vi.fn() });
     actions.startRename();
     expect(actions.getState().renaming).toBeNull();
@@ -355,10 +360,10 @@ describe("LiveApp: resume", () => {
 
   it("sends the last measured size and says Resumed", async () => {
     const infos = [ended(1)];
-    const api = { close: vi.fn(), reopen: vi.fn(), rename: vi.fn(), reorder: vi.fn(), resume: vi.fn(async (): Promise<{ ok: true }> => ({ ok: true })), restart: vi.fn(), pause: vi.fn(), cont: vi.fn() };
+    const api = { close: vi.fn(), reopen: vi.fn(), rename: vi.fn(), reorder: vi.fn(), resume: vi.fn(async (): Promise<{ ok: true }> => ({ ok: true })), restart: vi.fn(), pause: vi.fn(), cont: vi.fn(), ...plans() };
     const actions = new SessionActions({ api, context: () => ({ endpoint: ep, infos, selectedId: "t1" }), select: vi.fn(), size: () => ({ cols: 90, rows: 24 }) });
     await actions.resume("t1");
-    expect(api.resume).toHaveBeenCalledWith(ep, "t1", { cols: 90, rows: 24 });
+    expect(api.resume).toHaveBeenCalledWith(ep, "t1", { cols: 90, rows: 24 }, plan);
     expect(actions.getState().toast).toMatchObject({ text: "Resumed" });
     expect(actions.getState().toast?.reopenId).toBeUndefined();
   });
@@ -386,6 +391,8 @@ describe("LiveApp: resume", () => {
     const { api, actions } = setup([ended(1)]);
     const slow = deferred<{ ok: true }>();
     api.resume.mockReturnValueOnce(slow.promise);
+    // As from the bar, whose plan is already in: the request goes out on the first press.
+    await actions.loadResumePlan("t1");
     const first = actions.resume("t1");
     await actions.resume("t1");
     expect(api.resume).toHaveBeenCalledTimes(1);
@@ -416,9 +423,25 @@ describe("LiveApp: resume", () => {
     await actions.resume("nope");
     expect(api.resume).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ["a plain tab", {}],
+    ["an administrator tab", { elevated: true }],
+  ])("does nothing for %s whose harness exited while its shell runs: no request, no tab brought up, no toast (#606)", async (_name, patch) => {
+    const { api, actions, select } = setup([claude(1, { ...patch, harness: undefined }), info(2)], "t2");
+    await actions.resume("t1");
+    await actions.resume("t1", true, true);
+    expect([api.resumePlan, api.resume, api.restart, select].flatMap((call) => call.mock.calls)).toEqual([]);
+    expect(actions.getState()).toMatchObject({ toast: null, resuming: [] });
+  });
 });
 
 describe("Toast", () => {
+  it("draws the receipt with its own class names", () => {
+    expect(renderToStaticMarkup(<Toast text="Closed Shell 1." actionLabel="Reopen" onAction={() => {}} />)).toBe(
+      '<div class="window-toast" data-placement="window"><p class="window-toast__text">Closed Shell 1.</p><div class="window-toast__actions"><button type="button" class="window-toast__btn">Reopen</button></div></div>',
+    );
+  });
   it("shows the text and a Reopen button, and is not a live region (the window's announcer says it)", () => {
     const h = renderToStaticMarkup(<Toast text="Closed Shell 1." actionLabel="Reopen" onAction={() => {}} />);
     expect(h).toContain("Closed Shell 1.");
@@ -519,9 +542,11 @@ describe("LiveApp: which sessions are tasks", () => {
     expect(marked[0]).toBe(rows[0]);
     expect(markTasks(rows, [info(1), inTask(2)], [])).toBe(rows);
   });
-  it("names the agent only when the task's session is a running agent", () => {
-    expect(reviewAgentName(inTask(1))).toBe("Claude Code");
-    expect(reviewAgentName(inTask(1, { state: { kind: "exited", code: 0 } }))).toBeNull();
+  it("names the agent only when the harness runs in the task's session now (`harness`, as the core judges it)", () => {
+    expect(reviewAgentName(inTask(1, { harness: "claude" }))).toBe("Claude Code");
+    // Launched as an agent but back at its shell: the core types nothing into it.
+    expect(reviewAgentName(inTask(1, { harness: undefined }))).toBeNull();
+    expect(reviewAgentName(inTask(1, { harness: "claude", state: { kind: "exited", code: 0 } }))).toBeNull();
     expect(reviewAgentName(info(1, { cwd: "C:\\dev\\my-app-task" }))).toBeNull();
     expect(reviewAgentName(undefined)).toBeNull();
   });
@@ -862,8 +887,26 @@ describe("LiveApp: the Files panel's wiring", () => {
   it("pastes a tree's path the way a drop on a terminal does", () => {
     expect(source).toContain("return pasteInto(target.tabId, paths);");
     expect(source).toContain("onPaste={(path) => void pasteInto(owner.tabId!, [path])}");
+    // A WSL tab can skip files: only the typed ones are counted, and each skipped one says why (#467).
+    expect(source).toContain("skipped = (await pastePaths(ep, tabId, paths))?.skipped ?? [];");
+    expect(source).toContain("announce(pasteNotice(paths, skipped, delivery.name));");
     // The path bar starts a file under the home folder at `~` (6r-2 decision 7).
     expect(source).toContain("home={home}");
+  });
+});
+
+describe("LiveApp: the current directory (#652)", () => {
+  const source = readFileSync(join(__dirname, "LiveApp.tsx"), "utf8");
+  it("starts Browse…, Open HTML file… and Instructions where the tab is", () => {
+    expect(source).toContain("return o.shell ? panelTab?.cwd : startDirOf(stateRef.current.infos.find((i) => i.tab_id === o.key));");
+    expect(source.split("pickFile(pickerStartOf(dialogDir())")).toHaveLength(3);
+    expect(source).toContain("folder={dialogDir()}");
+  });
+  it("opens Edit references where the tab is", () => {
+    expect(source).toContain('setSettingsCwd(id === "edit-references" ? startDirOf(focusedInfo) : undefined);');
+  });
+  it("gives the Browser menu's note the harness that runs", () => {
+    expect(source).toContain("autoNote: autoOpenNoteOf(focusedInfo, hooks)");
   });
 });
 
@@ -1020,5 +1063,105 @@ describe("LiveApp: slice 6y's small faults", () => {
     const element = source.slice(source.indexOf("<LiveSettings"), source.indexOf("onClose={", source.indexOf("<LiveSettings")));
     expect(element).toContain("hooksUndo={hooksUndo}");
     expect(element).toContain("onHooksUndo={setHooksUndo}");
+  });
+});
+
+describe("LiveApp: Resume that only shows a tab's bar (#541)", () => {
+  const source = readFileSync(join(__dirname, "LiveApp.tsx"), "utf8");
+  const frame = readFileSync(join(__dirname, "../window/MainWindow.tsx"), "utf8");
+  it("holds the row only once a request is out, so the bar's own press gets through", () => {
+    const start = source.indexOf("  const startResume = ");
+    expect(start).toBeGreaterThan(-1);
+    const body = source.slice(start, source.indexOf("\n  );", start));
+    const press = body.indexOf("void actions.resume(row.id, acknowledged, fromBar);");
+    const hold = body.indexOf("resumeRows.current.set(");
+    expect(press).toBeGreaterThan(-1);
+    expect(hold).toBeGreaterThan(press);
+    expect(body.slice(press, hold)).toContain("actions.getState().resuming.includes(row.id)");
+  });
+  // No dead end after a press that only shows the bar: the bar that comes up, or stayed up hidden, asks for its own plan.
+  it("draws a Resume bar wherever a tab has one, and it asks for its plan on coming up and when the tab stops", () => {
+    const bar = source.slice(source.indexOf("function SessionResumeBar("));
+    expect(bar.slice(0, bar.indexOf("\n}"))).toMatch(/useEffect\(\(\) => \{\s*if \(!held\) void actions\.loadResumePlan\(info\.tab_id\);\s*\}, \[[^\]]*info\.state\.kind[^\]]*\]\);/);
+    const draw = source.slice(source.indexOf("  const renderTerminal = "));
+    expect(draw.slice(0, draw.indexOf("\n  );"))).toMatch(/\{bar && info && \(\s*<SessionResumeBar/);
+  });
+  // #548: the actions decide what a return to the screen means; the bar only says when it may have changed.
+  it("shows the actions the bar coming on or off screen", () => {
+    const bar = source.slice(source.indexOf("function SessionResumeBar("));
+    const body = bar.slice(0, bar.indexOf("\n}"));
+    expect(body).toMatch(/useEffect\(\(\) => actions\.seeResumeBar\(info\.tab_id, onScreen, takesKeys\), \[[^\]]*onScreen[^\]]*held[^\]]*takesKeys\]\);/);
+    // The window's own rule for who gets the keys, which `renderTerminal` gives the bar only where there is no terminal (#556).
+    expect(body).toContain("const takesKeys = props.keyboard && resumeTakesKeyboard(props.keyboard);");
+    // After the effect that loads, so the bar is up when the first look comes.
+    expect(body.indexOf("actions.seeResumeBar(")).toBeGreaterThan(body.indexOf("actions.loadResumePlan("));
+    const draw = source.slice(source.indexOf("  const renderTerminal = "));
+    // All three facts go into the one value the effect watches, so a change of any of them runs it.
+    expect(draw.slice(0, draw.indexOf("\n  );"))).toContain("onScreen={resumeBarOnScreen({ shown, tabId: row.id, focusedId, terminalsHidden: terminalsHiddenRef.current })}");
+  });
+  // #559: a press waits for a bar's answer only while its tab offers that Resume, and a bar may never have been drawn.
+  it("tells the actions as the tabs change, so a press's wait can end", () => {
+    expect(source).toContain("useEffect(() => actions.endPresses(), [actions, infos]);");
+  });
+  // A bar's own changed sentence goes to the window's announcer, not through the toast or the notice (#548).
+  it("gives the actions a way to the window's announcer, past the toast", () => {
+    const at = source.indexOf("const actions = useMemo(");
+    expect(source.slice(at, source.indexOf("\n", at))).toContain("say: (key, text, turn, atOnce) => void (sayRef.current ? sayRef.current(key, text, turn, atOnce) : turn())");
+    expect(source).toContain("sayRef={sayRef}");
+    expect(frame).toContain("<SessionAnnouncer row={selected} needsYou={waiting} notice={notice} sayRef={sayRef} />");
+  });
+  // The bar gives Resume the keys once its own "Check again" brings a plan, so that note is read there and not said (#555).
+  it("tells the actions a recheck is the bar's own button", () => {
+    expect(source).toContain("onCheckAgain={() => void actions.recheckResumePlan(info.tab_id, true)}");
+  });
+  // Where a reload moves the keys from "Check again" to Resume, its description says the note and nothing else does (#548).
+  it("tells the actions whether the keyboard is on a tab's Check again", () => {
+    const at = source.indexOf("const actions = useMemo(");
+    expect(source.slice(at, source.indexOf("\n", at))).toContain(`checkAgainHasKeys: (id) => barButtonHasKeys("data-check-again", id)`);
+    // Focus already on Resume doesn't move there, so nothing reads a new note (#556): the bar marks its button.
+    expect(source.slice(at, source.indexOf("\n", at))).toContain(`resumeHasKeys: (id) => barButtonHasKeys("data-resume", id)`);
+    expect(readFileSync(join(__dirname, "ResumeBar.tsx"), "utf8")).toContain("data-resume={row.id}");
+    // The focus guard's own list of open popups, which is what would take the keys back from Resume (#555).
+    expect(source.slice(at, source.indexOf("\n", at))).toContain("popupHoldsKeys, say: ");
+  });
+  it("brings a bar into view by selecting the tab and, once drawn, leaving a pane that covers the terminals", () => {
+    const at = source.indexOf("const actions = useMemo(");
+    const made = source.slice(at, source.indexOf("\n", at));
+    expect(made).toContain("reveal: (id) => revealRef.current(id)");
+    const start = source.indexOf("  revealRef.current = ");
+    expect(start).toBeGreaterThan(-1);
+    const body = source.slice(start, source.indexOf("\n  };", start));
+    expect(body).toContain("pickRef.current(id);");
+    expect(body).toContain(`const covered = () => document.querySelector('[data-pane="cover"]') !== null;`);
+    expect(body.indexOf("if (!covered()) return;")).toBeGreaterThan(body.indexOf("setTimeout("));
+    expect(body.indexOf("toTerminalFromPaneRef.current();")).toBeGreaterThan(body.indexOf("if (!covered()) return;"));
+    expect(source).toContain("toTerminalFromPaneRef.current = toTerminalFromPane;");
+  });
+  it("takes a covering pane from the Sidebar Shell before leaving it, so the keyboard doesn't go to the shell", () => {
+    const start = source.indexOf("  revealRef.current = ");
+    const body = source.slice(start, source.indexOf("\n  };", start));
+    const handOver = body.indexOf('flushSync(() => setOwnerPref("session"));');
+    expect(body.indexOf("if (ownerRef.current.shell) {")).toBeGreaterThan(-1);
+    expect(handOver).toBeGreaterThan(body.indexOf("if (ownerRef.current.shell) {"));
+    expect(body.indexOf("document.activeElement.blur()")).toBeLessThan(handOver);
+    // The session's own pane may cover nothing: then there is nothing to leave, and its terminal takes the keyboard.
+    expect(body.indexOf("if (!covered()) return actions.focusTerminal();")).toBeGreaterThan(handOver);
+    expect(body.indexOf("toTerminalFromPaneRef.current();")).toBeGreaterThan(handOver);
+  });
+  it("tells the actions whether anything hides the terminals, by the rule the view report uses", () => {
+    expect(source).toContain("terminalsHiddenRef.current = mainAreaHidden(viewFacts);");
+    expect(source).toContain("context: () => ({ ...context.current, terminalsHidden: terminalsHiddenRef.current })");
+  });
+});
+
+describe("LiveApp: Ask <agent> to fix them", () => {
+  const source = readFileSync(join(__dirname, "LiveApp.tsx"), "utf8");
+  it("types through askAgentText with the tab's own row, so an administrator tab running a recognised harness is refused, and never through typeText", () => {
+    const start = source.indexOf("  const askAgent = ");
+    expect(start).toBeGreaterThan(-1);
+    const body = source.slice(start, source.indexOf("\n  };", start));
+    expect(body).toContain("askAgentText(info, r.tabId, text,");
+    expect(body).toContain("stateRef.current.infos.find((i) => i.tab_id === r.tabId)");
+    expect(source).not.toContain("typeText(");
   });
 });

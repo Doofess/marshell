@@ -124,17 +124,37 @@ describe('project settings (#251)', () => {
     for (const hook of others) assert.equal(hook.onFailure, 'block', hook.command);
   });
 
-  test('the cargo lock starts with one slot at -j 4, with its reason beside it', () => {
-    const lock = readFileSync(path.join(ROOT, '.claude', 'hooks', 'cargo-lock.mjs'), 'utf8').split(/\r?\n/);
-    const slots = lock.findIndex((l) => /^export const SLOTS = \d+;$/.test(l));
-    assert.notEqual(slots, -1, 'no SLOTS setting');
-    assert.equal(lock[slots], 'export const SLOTS = 1;');
-    assert.ok(lock.includes('export const JOBS = "4";'));
-    const reason = lock[slots - 1];
-    assert.match(reason, /^\/\/ Why/);
-    assert.match(reason, /out of memory above -j 4/);
-    assert.match(reason, /shared target folder breaks tests/);
+  test('the cargo lock runs one job a stage at -j 4, and a second beside it only by the limits the owner set (#591)', () => {
+    /** Asserts `file` holds `setting` with a one-line reason above it that says each of `why`. */
+    const pinned = (file, setting, ...why) => {
+      const lines = readFileSync(path.join(ROOT, '.claude', 'hooks', file), 'utf8').split(/\r?\n/);
+      const at = lines.indexOf(setting);
+      assert.notEqual(at, -1, `${file}: no ${setting}`);
+      assert.match(lines[at - 1], /^\/\/ Why/);
+      for (const part of why) assert.match(lines[at - 1], part);
+    };
+    pinned('cargo-lock.mjs', 'export const JOBS = "4";', /one job in each stage/, /out of memory above -j 4/, /shared target folder breaks tests/);
+    pinned('cargo-lock.mjs', 'export const OVERLAP_FILE = "overlap-on";', /off when it is missing/);
+    pinned('cargo-stages.mjs', 'export const NEED_FREE_GB = 8.6;', /5\.6 GB/, /3 GB/);
+    pinned('cargo-stages.mjs', 'export const MAX_CPU = 60;');
     assert.equal(settings.env?.CARGO_BUILD_JOBS, '4');
+  });
+
+  test('every agent that reads a result under the lock knows its two steps and the run beside another job (#591)', () => {
+    // Why: a cargo test prints a first `Finished` before any test ran, and a failure beside another job may be the
+    // overlap's. The merger and the test runner don't load AGENTS.md, so their own files say it.
+    const line = readFileSync(path.join(ROOT, 'AGENTS.md'), 'utf8').split(/\r?\n/).find((l) => l.startsWith('- Every cargo command but'));
+    const texts = { 'AGENTS.md': line, merger: readAgent('merger').body, 'test-runner': readAgent('test-runner').body };
+    for (const [name, text] of Object.entries(texts)) {
+      assert.ok(text.includes('"Ran beside"'), name);
+      assert.ok(text.includes('MARSHELL_CARGO_ALONE=1'), name);
+      assert.ok(text.includes('"built, waiting to run the tests"'), name);
+    }
+    assert.match(loopSkill(), /`AGENTS\.md`'s Commands/);
+    // The switch is the lead's alone.
+    const lead = claudeMd().split('\n').find((l) => l.startsWith('- **The cargo lock:**'));
+    assert.ok(lead.includes('`%LOCALAPPDATA%\\marshell-cargo-lock\\overlap-on`'));
+    assert.match(lead, /delete it without asking and tell the owner/);
   });
 
   test("an agent's worktree starts from the lead's current head", () => {
@@ -155,7 +175,7 @@ const AREA_AGENTS = {
   'shell-builder': ['sonnet', 'high', [TDD, DESIGN, LOOP], ['shell', 'launcher', 'palette', 'sidebar', 'settings', 'onboarding']],
   'side-pane-builder': ['sonnet', 'high', [TDD, DESIGN, LOOP], ['side pane', 'browser', 'pdf', 'editor', 'files', 'changes', 'github']],
   'adapters-builder': ['opus', 'high', [TDD, LOOP], ['harness', 'detect', 'launch', 'hooks', 'transcript', 'instruction files']],
-  'config-builder': ['opus', 'high', [TDD, DESIGN, LOOP], ['config service', 'doctor', 'instruction library', 'managed files']],
+  'config-builder': ['opus', 'high', [TDD, DESIGN, LOOP], ['config service', 'instruction library', 'managed files']],
   'core-builder': ['opus', 'high', [TDD, LOOP], ['pty', 'conpty', 'terminal', 'local api', 'guard', 'persistence']],
   'release-builder': ['opus', 'high', [TDD, LOOP], ['installer', 'release', 'workflows', 'owner approved']],
   'setup-writer': ['opus', 'high', [WRITING, LOOP], ['claude code setup', 'agents.md', 'claude.md']],
@@ -1073,17 +1093,25 @@ function capBullet() {
 
 const leadText = () => claudeSections().filter((s) => s.lead).flatMap((s) => s.lines).join('\n');
 
-/** The run steps ci.yml's Windows job runs, in order: a Linux-only step is skipped. */
-function ciRunSteps() {
+/** ci.yml's jobs that run checks, in order, each with its lines and its run commands: all but the last, the gate. */
+function ciJobs() {
   const lines = readFileSync(path.join(ROOT, '.github', 'workflows', 'ci.yml'), 'utf8').split(/\r?\n/);
-  const steps = [];
-  for (const line of lines.slice(lines.findIndex((l) => /^ {4}steps:$/.test(l)) + 1)) {
-    if (/^ {6}- /.test(line)) steps.push({});
-    const field = line.match(/^ {6}(?:- | {2})(run|if): (.+)$/);
-    if (field && steps.length) steps.at(-1)[field[1]] = field[2].trim();
+  const jobs = [];
+  for (const line of lines.slice(lines.indexOf('jobs:') + 1)) {
+    const name = line.match(/^ {2}([\w-]+):$/);
+    if (name) jobs.push({ name: name[1], lines: [], runs: [] });
+    if (!jobs.length) continue;
+    jobs.at(-1).lines.push(line);
+    const run = line.match(/^ {6}(?:- | {2})run: (.+)$/);
+    if (run) jobs.at(-1).runs.push(run[1].trim());
   }
-  return steps.filter((step) => step.run && !/runner\.os == 'Linux'/.test(step.if ?? '')).map((step) => step.run);
+  assert.ok(jobs.length > 1, 'ci.yml has its jobs and the gate');
+  return jobs.slice(0, -1);
 }
+
+// The two commands that make up `cargo test --workspace` in ci.yml (#590).
+const CI_OTHER_CRATES = 'cargo test --workspace --exclude marshell-core --no-fail-fast';
+const CI_CORE_PART = 'node scripts/release/core-tests.mjs ${{ matrix.part }}';
 
 describe('the instruction files agree with each other and with what the setup does (#273)', () => {
   test("every lead-directed line in CLAUDE.md sits in a section that starts with the lead's marker", () => {
@@ -1213,14 +1241,40 @@ describe('the instruction files agree with each other and with what the setup do
     const block = step.split('```')[1].split('\n').map((l) => l.trim()).filter(Boolean);
     const s6 = [...step.split('\n').find((l) => l.includes('CI also runs')).matchAll(/`(s6_\w+)`/g)].map((m) => m[1]);
     assert.equal(s6.length, 2);
-    const ci = ciRunSteps();
+    // Every job runs the same setup steps, so a command counts where it first comes.
+    const ci = [...new Set(ciJobs().flatMap((job) => job.runs))];
     assert.ok(ci.every((run) => run !== '|'), 'a multi-line Windows run step: read it into the list by hand');
     for (const name of s6) assert.equal(ci.filter((run) => run.includes(name)).length, 1, name);
+    // CI splits `cargo test --workspace` over jobs: the other crates' command stands for it here, and the next test
+    // proves that the core's parts are the rest.
+    for (const half of [CI_OTHER_CRATES, CI_CORE_PART]) assert.ok(ci.includes(half), `ci.yml doesn't run "${half}"`);
     // The local list takes cargo's -j 4 (the cargo lock); CI's runner has the machine to itself.
     assert.deepEqual(
       block.map((command) => command.replace(/ -j 4\b/, '')),
-      ci.filter((run) => !s6.some((name) => run.includes(name))),
+      ci
+        .filter((run) => run !== CI_CORE_PART && !s6.some((name) => run.includes(name)))
+        .map((run) => (run === CI_OTHER_CRATES ? 'cargo test --workspace' : run)),
     );
+  });
+
+  test("the parts ci.yml runs of the core's tests are its unit tests, its doc tests and each file in its tests folder, once", async () => {
+    // Why: a test file in no part would never run on GitHub, and nobody would see it missing (#590).
+    const { cargoArgs } = await import('../../scripts/release/core-tests.mjs');
+    const job = ciJobs().find((j) => j.runs.includes(CI_CORE_PART));
+    const parts = job?.lines.map((line) => line.match(/^ {8}part: \[(.+)\]$/)).find(Boolean)?.[1].split(', ');
+    assert.ok(parts, "ci.yml's matrix lists the parts");
+    const commands = parts.flatMap((part) => cargoArgs(part));
+    // --no-fail-fast, so one failure doesn't keep the binaries after it from running.
+    for (const args of commands) assert.deepEqual(args.slice(0, 4), ['test', '-p', 'marshell-core', '--no-fail-fast']);
+    const targets = commands.flatMap((args) => args.slice(4).join(' ').split(/ (?=--)/));
+    // Cargo's own rule for a tests folder: a test is a .rs file, or a folder with a main.rs.
+    const core = path.join(ROOT, 'crates', 'core');
+    const files = readdirSync(path.join(core, 'tests'))
+      .filter((name) => name.endsWith('.rs') || existsSync(path.join(core, 'tests', name, 'main.rs')))
+      .map((name) => name.replace(/\.rs$/, ''));
+    assert.deepEqual(targets.sort(), ['--lib', '--bins', '--doc', ...files.map((name) => `--test ${name}`)].sort());
+    // A test target named in the manifest could sit outside that folder, where no part looks.
+    assert.doesNotMatch(readFileSync(path.join(core, 'Cargo.toml'), 'utf8'), /^\[\[test\]\]|^autotests/m);
   });
 
   test("SCOPE.md's lines on the plans folder and section 9 read as the owner approved on 2026-12-01", () => {
@@ -1404,5 +1458,62 @@ describe('the harness wording (#368)', () => {
     assert.ok(files.includes('CLAUDE.md') && files.includes('.claude/agents/scout.md'), files.join('\n'));
     const said = files.filter((file) => /agent\s+CLI/i.test(readFileSync(path.join(ROOT, file), 'utf8')));
     assert.deepEqual(said, []);
+  });
+});
+
+describe('probes and the pty input rule (#444)', () => {
+  test('the probe line is in ticket-loop, marshell-reviewer and the scout, worded the same, with its reason', () => {
+    // Why: on 2026-12-09 a reviewer's probe passed a bare `a.js` to bun 1.4.2, which fetched `a.js@0.0.1` from npm and
+    // ran it on the owner's PC (the owner's ruling 10, #444). Each agent that probes carries the same line.
+    const homes = {
+      'ticket-loop': sectionOf(loopSkill(), 'Commands'),
+      'marshell-reviewer': sectionOf(readAgent('marshell-reviewer').body, 'Probe repos'),
+      scout: sectionOf(readAgent('scout').body, 'Pitfalls'),
+    };
+    const lines = Object.entries(homes).map(([name, section]) => {
+      const line = section.split('\n').find((l) => l.includes('package runner'));
+      assert.ok(line, `${name} has no probe line`);
+      return line.replace(/^- /, '');
+    });
+    assert.equal(new Set(lines).size, 1, `the probe lines differ:\n${lines.join('\n')}`);
+    const parts = ['bun', 'bunx', 'npx', 'deno', '`pnpm dlx`', 'uvx', 'pipx', 'package name', 'absolute paths to files you made yourself'];
+    for (const part of [...parts, '`--no-install`', '`--offline`', 'Why:', '2026-12-09', 'bare `a.js`', '`a.js@0.0.1`']) {
+      assert.ok(lines[0].includes(part), `the probe line lacks "${part}"`);
+    }
+  });
+
+  test('SCOPE.md, pty.md and marshell-reviewer say Marshell never presses Enter in a terminal (#609)', () => {
+    // Why: from 2026-12-08 to 2026-12-25 ADR 0007 allowed a typed line, and these three lines said so. ADR 0009 takes
+    // that back: an agent that reads the old wording would build, or pass in review, a write nobody may make.
+    const read = (...parts) => readFileSync(path.join(ROOT, ...parts), 'utf8').replace(/\r\n/g, '\n');
+    const inputLine = (text) => text.split('\n').find((l) => l.includes('presses Enter')) ?? '';
+    const scope = inputLine(sectionOf(read('SCOPE.md'), 'Never'));
+    const rule = inputLine(read('.claude', 'rules', 'pty.md'));
+    const reviewer = inputLine(sectionOf(readAgent('marshell-reviewer').body, 'Check every area the diff touches'));
+    // The owner's own words, agreed on 2026-12-25: this sentence ends the line.
+    assert.match(scope, / Marshell itself never presses Enter in a terminal\.$/);
+    assert.ok(scope.includes("Don't send input to an agent session the user is running"));
+    assert.ok(rule.includes('Never send input to an agent session the user is running'));
+    for (const line of [rule, reviewer]) {
+      for (const part of ['Marshell never presses Enter in a terminal', 'ADR 0009', '`crates/core/tests/no_typed_lines.rs`']) {
+        assert.ok(line.includes(part), `"${line}" lacks "${part}"`);
+      }
+    }
+    assert.ok(existsSync(path.join(ROOT, 'crates', 'core', 'tests', 'no_typed_lines.rs')));
+  });
+
+  test('no rule or agent file still allows the typed line, and ADR 0007 is marked superseded (#609)', () => {
+    // Why: code comments and old plans still point at ADR 0007, so its own top has to say it no longer holds.
+    const adrs = path.join(ROOT, 'docs', 'adr');
+    const adr = (number) => readFileSync(path.join(adrs, readdirSync(adrs).find((name) => name.startsWith(`${number}-`)) ?? number), 'utf8');
+    assert.match(adr('0007'), /^- Status: superseded on 2026-12-25 by ADR 0009/m);
+    assert.match(adr('0009'), /^- Supersedes: ADR 0007/m);
+    const files = ['SCOPE.md', 'AGENTS.md', 'CLAUDE.md'];
+    for (const folder of ['.claude/rules', '.claude/agents', '.claude/skills', 'docs/agents']) {
+      const names = readdirSync(path.join(ROOT, folder), { recursive: true }).filter((name) => name.endsWith('.md'));
+      files.push(...names.map((name) => path.join(folder, name)));
+    }
+    const allows = files.filter((file) => /ADR 0007|Allow Marshell to Input/.test(readFileSync(path.join(ROOT, file), 'utf8')));
+    assert.deepEqual(allows, []);
   });
 });

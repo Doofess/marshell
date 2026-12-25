@@ -7,6 +7,7 @@ import type { ImportStatus } from "../../generated/ImportStatus";
 import type { SearchHit } from "../../generated/SearchHit";
 import type { HistoryPatch } from "../../generated/HistoryPatch";
 import type { RecordingPart } from "../../generated/RecordingPart";
+import type { TabConversation } from "../../generated/TabConversation";
 import { history, saveConversation } from "../../lib/api/history";
 import { ApiError } from "../../lib/api/client";
 import { commandById, shortcutLabel, type Os } from "../../lib/keymap";
@@ -14,7 +15,7 @@ import { WebLinkBar } from "../preview/WebLinkBar";
 import type { RowModel } from "../sidebar/types";
 import { NO_ARCHIVE_COPY, type ConversationEditor, type ConversationTab } from "./ConversationView";
 import { copyExport, ExportDialog } from "./ExportDialog";
-import { actionAnnouncement, deleteConversation, forkConversation } from "./historyActions";
+import { actionAnnouncement, deleteConversation, failureText, forkConversation, resumeConversation } from "./historyActions";
 import {
   EMPTY_LIST_COPY,
   HistoryView,
@@ -25,7 +26,7 @@ import {
   type HistoryViewProps,
   type When,
 } from "./HistoryView";
-import { bookmarkQuery, escapeAction, importEndLine, importLine, listQuery, resumeWarning } from "./historyState";
+import { bookmarkQuery, escapeAction, importEndLine, importLine, listQuery, resumeWarning, type KnownAgent } from "./historyState";
 import { copyResumeCommand, openInSystemTerminal } from "../sessions/resumeActions";
 import { RecordingTab, type PlayRequest, type RecordingState } from "./recording/RecordingTab";
 import type { TerminalThemeProp } from "../terminal/TerminalView";
@@ -52,17 +53,11 @@ export function playableTurns(parts: Pick<RecordingPart, "started_ms" | "ended_m
   return out;
 }
 
-/** The tab that holds an entry's session right now: a row of that tab whose state isn't Ended (an Ended tab has no session to go to). */
+/** The tab a conversation still runs in, by the core's own list, which its Resume is refused by too. A tab whose harness left its shell runs none. */
 export const liveTabFor =
-  (rows: RowModel[]) =>
-  (e: Pick<HistoryEntry, "tab_id">): string | null =>
-    rows.find((r) => r.id === e.tab_id && r.status !== "ended")?.id ?? null;
-
-/** What a failed request says: the core's words, or the error's. */
-export function failureText(e: unknown): string {
-  if (e instanceof ApiError) return e.message.trim() || `The core answered ${e.status}.`;
-  return e instanceof Error && e.message ? e.message : String(e);
-}
+  (conversations: TabConversation[]) =>
+  (e: Pick<HistoryEntry, "agent" | "session_id">): string | null =>
+    conversations.find((c) => c.agent === e.agent && c.session_id === e.session_id)?.tab_id ?? null;
 
 /** What the conversation pane says when a conversation can't be shown. A 404 with the no-archive message gets the view's own copy. */
 export function conversationFailure(e: unknown): string {
@@ -79,16 +74,24 @@ type Link = Parameters<NonNullable<HistoryViewProps["onLink"]>>[0];
 
 export type LiveHistoryProps = {
   endpoint: Endpoint;
-  /** The window's terminals: an entry whose terminal is a live row among them offers "Go to terminal". */
+  /** The window's terminals: a conversation shares its terminal's name, so a renamed one is read again. */
   rows: RowModel[];
+  /** The conversations the core says still run in a tab: each offers "Go to terminal" instead of Resume. */
+  conversations: TabConversation[];
   os: Os;
   /** The size a resumed session starts at. */
   size: () => { cols: number; rows: number };
+  /** The background its terminal will be drawn on (#344), read when Resume or Fork is pressed. */
+  background: () => string | undefined;
   /** Says something through the window's announcer. */
   announce: (text: string) => void;
   onGoTo: (tabId: string) => void;
   /** The conversation was resumed in this new tab. */
   onResumed: (tabId: string) => void;
+  /** Shows the core's note about what Resume, Fork, Copy resume command or Open in system terminal started, on screen and through the announcer. The window's, so it stays when History closes. */
+  onNote: (text: string) => void;
+  /** The agents the core knows, the person's own among them; undefined until they are read. A row shows an own agent's current name from here. */
+  agents: KnownAgent[] | undefined;
   /** A file link in assistant text: the window opens it in the side pane, as a pane tab's own links do. */
   onOpenFile: (link: { path: string; line?: number }) => void;
   onClose: () => void;
@@ -100,7 +103,7 @@ export type LiveHistoryProps = {
 };
 
 /** The History view wired to the core: it fetches the list on open and on each filter change, searches 150 ms after the last keystroke, opens a conversation on Enter or a click, and resumes it. */
-export function LiveHistory({ endpoint, rows, os, size, announce, onGoTo, onResumed, onOpenFile, onClose, onSettings, theme, font }: LiveHistoryProps) {
+export function LiveHistory({ endpoint, rows, conversations, os, size, background, announce, onGoTo, onResumed, onNote, agents, onOpenFile, onClose, onSettings, theme, font }: LiveHistoryProps) {
   const [filters, setFilters] = useState<HistoryFilters>({ when: "any", bookmarked: false, archived: false, place: "any", headless: false });
   const [importState, setImportState] = useState<ImportStatus | null>(null);
   const [listed, setListed] = useState<Listed>({ entries: [], now: Date.now(), loaded: false, error: null });
@@ -277,31 +280,14 @@ export function LiveHistory({ endpoint, rows, os, size, announce, onGoTo, onResu
     );
   };
 
-  const resume = async (target: { agent: string; session_id: string }) => {
+  const start = async (run: typeof resumeConversation, target: Opened) => {
     if (resuming.current) return;
     resuming.current = true;
     setRefusal(null);
     try {
-      const r = await history.resume(endpoint, target.agent, target.session_id, size());
-      if (r.ok) return onResumed(r.tabId);
-      setRefusal(r.reason);
-      announce(r.reason);
-    } catch (e) {
-      const text = `Couldn't resume: ${failureText(e)}`;
-      setRefusal(text);
-      announce(text);
-    } finally {
-      resuming.current = false;
-    }
-  };
-
-  const fork = async (target: Opened) => {
-    if (resuming.current) return;
-    resuming.current = true;
-    setRefusal(null);
-    try {
-      await forkConversation(endpoint, target, size(), {
+      await run(endpoint, target, { ...size(), terminal_background: background() }, {
         onResumed,
+        onNote,
         refuse: (text) => {
           setRefusal(text);
           announce(text);
@@ -360,13 +346,13 @@ export function LiveHistory({ endpoint, rows, os, size, announce, onGoTo, onResu
   const copyResume = async () => {
     const c = shown;
     if (!c) return;
-    await copyResumeCommand(() => history.resumeCommand(endpoint, c.agent, c.session_id), (t) => navigator.clipboard.writeText(t), announce);
+    await copyResumeCommand(() => history.resumeCommand(endpoint, c.agent, c.session_id), (t) => navigator.clipboard.writeText(t), announce, onNote);
   };
 
   const openOutside = async () => {
     const c = shown;
     if (!c) return;
-    await openInSystemTerminal(() => history.openOutside(endpoint, c.agent, c.session_id), announce);
+    await openInSystemTerminal(() => history.openOutside(endpoint, c.agent, c.session_id), announce, onNote);
   };
 
   const remove = async () => {
@@ -441,12 +427,13 @@ export function LiveHistory({ endpoint, rows, os, size, announce, onGoTo, onResu
   const view = (
     <HistoryView
       entries={listed.entries}
+      agents={agents}
       filters={filters}
       query={query}
       hits={hits}
       selectedId={selectedId}
       conversation={conversation}
-      liveTabFor={liveTabFor(rows)}
+      liveTabFor={liveTabFor(conversations)}
       now={listed.now}
       os={os}
       onQuery={setQuery}
@@ -456,14 +443,14 @@ export function LiveHistory({ endpoint, rows, os, size, announce, onGoTo, onResu
       onOpen={open}
       resumeWarning={shownEntry ? resumeWarning(shownEntry.client, shownEntry.updated_ms, Date.now()) : null}
       onSettings={onSettings}
-      onResume={(t) => void resume(t)}
+      onResume={(t) => void start(resumeConversation, t)}
       onGoTo={onGoTo}
       onEscape={escape}
       emptyText={emptyText}
       importLine={importLine(importState)}
       banner={banner}
       onLink={follow}
-      onFork={() => shown && void fork(shown)}
+      onFork={() => shown && void start(forkConversation, shown)}
       onPatch={(p) => void patch(p)}
       onBookmark={(turn, on) => void bookmarkTurn(turn, on)}
       onExport={() => shown && setExporting({ target: shown, title: shown.title })}

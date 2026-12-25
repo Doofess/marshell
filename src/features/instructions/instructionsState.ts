@@ -1,8 +1,10 @@
+import type { AnnounceKind } from "../../components/a11y/announce-policy";
 import type { ConfigPreview } from "../../generated/ConfigPreview";
 import type { DocScope } from "../../generated/DocScope";
 import type { LibraryDoc } from "../../generated/LibraryDoc";
 import type { LibraryView } from "../../generated/LibraryView";
 import type { ProjectInfo } from "../../generated/ProjectInfo";
+import type { StartDir } from "../pane/place";
 import { pickProject } from "../settings/projectsDoc";
 import type { FormErrors } from "./DocForm";
 import type { OpenDoc } from "./DocList";
@@ -53,14 +55,20 @@ export type Action =
   | { type: "applied"; snapshot: string }
   | { type: "undone" };
 
-/** The first project is the one holding the folder, when it is a known project; the picker changes it. */
-export function initialState(projects: ProjectInfo[], folder: string | null): State {
-  const { selected } = pickProject(projects, folder ?? undefined);
+/** The first project is the one `folder` picks (`pickProject`), when it is a known project; the picker changes it. */
+export function initialState(projects: ProjectInfo[], folder: StartDir): State {
+  const { selected } = pickProject(projects, folder);
   const known = selected !== null && projects.some((p) => p.path === selected);
   return { project: known ? selected : null, view: null, open: null, draft: null, errors: {}, busy: false, status: null, asking: null, conflict: null, closed: false, review: null, textRev: 0 };
 }
 
 export const conflictLine = (name: string) => `${name} changed on disk since you opened it.`;
+
+/** What the announcer says when the core refuses an undo because files changed since the change it would undo. */
+export function undoRefusedAnnouncement(paths: readonly string[]): { text: string; kind: AnnounceKind } {
+  const files = paths.length === 0 ? "a file" : paths.length === 1 ? paths[0]! : `${paths.slice(0, -1).join(", ")} and ${paths[paths.length - 1]}`;
+  return { text: `Nothing was undone: ${files} changed since the fix, so undo would overwrite ${paths.length > 1 ? "them" : "it"}.`, kind: "action-result" };
+}
 
 /** The review sheet's title for each preview the page shows. */
 export type Sheet = { kind: "review" } | { kind: "delete"; name: string } | { kind: "copy"; takeCopy: boolean };

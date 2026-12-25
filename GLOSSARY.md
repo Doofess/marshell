@@ -36,8 +36,23 @@ The name a tab is shown by: its project and its own name, as in "billing · clau
 _Avoid_: terminal label
 
 **Shell tab**:
-Any tab that isn't running a harness, whether a bare shell or another program such as `npm run dev` or `ssh`.
+Any tab that isn't running a harness, whether a bare shell or another program such as `npm run dev` or `ssh`. Its opposite is a session tab.
 _Avoid_: plain terminal, manual CLI, plain shell
+
+**Session tab**:
+Any tab running a supported or recognised harness. Its opposite is a shell tab.
+_Avoid_: harness tab, agent tab
+
+**Command**:
+One line a shell runs in a shell tab, from the Enter that starts it to the shell's next prompt. Not a harness's tool call.
+
+**Launch directory**:
+The directory a tab opened in. It never changes.
+_Avoid_: start folder, launch folder
+
+**Current directory**:
+The directory a tab is in now, as its shell or its harness last reported. It starts as the launch directory and moves when the person changes directory.
+_Avoid_: working folder, cwd
 
 **Session**:
 A single, continuous run or working instance of an AI agent that tracks its conversation, state, tool calls, and results across multiple steps or user turns. One at a time per tab that runs a harness. Resume session continues one, and session history lists them. In short: an AI agent, plus its tab and its harness.
@@ -60,7 +75,7 @@ The software infrastructure surrounding an AI model that turns its raw reasoning
 _Avoid_: agent CLI, runtime, company
 
 **Supported harness**:
-A harness Marshell has an adapter for, so it hooks it, configures it through the config service, reads its session history and checks it in the Doctor.
+A harness Marshell has an adapter for, so it hooks it, configures it through the config service and reads its session history.
 
 **Recognised harness**:
 A harness Marshell detects and labels with its mark, colour and name, and whose basic information it reads without ever writing its configuration. Marshell recognises a harness only if its vendor offers an official install of a CLI that starts a terminal UI. A terminal UI from a third party, or one you have to set up yourself, doesn't count (`docs/adr/0005-recognised-harnesses-need-an-official-install.md`).
@@ -178,11 +193,12 @@ One of the side pane's views: Browser, Files or Changes, each with its own panel
 **Panel tab**:
 One item open in a side-pane panel, such as a page in Browser, a file in Files or a diff in Changes. Not a tab in the list (see Tab).
 
-**Shell panel**:
-A scratch shell in the sidebar, which can be moved into the tab list as a shell tab.
+**Sidebar Shell**:
+A shell that is always there at the bottom of the sidebar, for the person and for Marshell alike, which can be moved into the tab list as a shell tab. The code's own identifiers and comments keep "shell panel", as ADR 0002 keeps "session".
+_Avoid_: shell panel, Marshell's Terminal
 
 **Page**:
-A full-window view, such as Doctor, Session history, Instructions or Settings.
+A full-window view, such as Session history, Instructions or Settings.
 _Avoid_: Settings pane
 
 **Launcher**:
@@ -223,9 +239,9 @@ In an AI agent system, a Turn is a single execution cycle in which the model is 
 One run of a harness's work, from a prompt to the harness's own report that it finished as Done or Error. The code, the local API and `docs/PLAN.md` still call it a turn (`Turns`, `count_turn`, `turns.rs`).
 _Avoid_: turn
 
-**Unread**:
-A tab with a finished cycle the user hasn't seen at its last line.
-_Avoid_: unseen, Done unseen
+**Unread tab**:
+A tab with something finished that the user hasn't seen at its last line: a cycle in a session tab, or a long command in a shell tab.
+_Avoid_: unseen, Done unseen, unread on its own
 
 ### Configuration and instructions
 
@@ -238,9 +254,6 @@ A file Marshell writes and tracks through the config service.
 **Policy settings**:
 An organisation's settings file that overrides the user's and that Marshell never writes.
 _Avoid_: managed settings
-
-**Doctor**:
-The page that checks each harness's configuration and offers fixes.
 
 **Instructions**:
 In AI agent systems, Instructions define how the agent should behave across turns (persistent rules, role, constraints, and standards), while a Prompt is what the agent is being asked to act on right now (the immediate trigger, task, or full compiled turn payload). They are baked into a skill, an agent file or an instruction file.

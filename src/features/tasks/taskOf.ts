@@ -1,26 +1,19 @@
 import type { SessionInfo } from "../../generated/SessionInfo";
 import type { Task } from "../../generated/Task";
+import { holdsDir } from "../pane/dirs";
+import { currentDirOf } from "../pane/place";
 
-/** A Windows path starts with a drive letter or a UNC share; only those compare without regard to case. */
-const isWindowsPath = (p: string) => /^[A-Za-z]:/.test(p) || p.startsWith("\\\\");
+export { samePath } from "../pane/dirs";
 
 /**
- * The text two paths are compared by, like the core's `projects::same_path`: separators are all "/", a trailing separator is
- * dropped (a root such as `C:/` or `/` keeps one), and a Windows path ignores ASCII case. The core also resolves short names
- * on disk, which the page cannot do; the cwd of a task's session is the task's own path, so the text matches.
+ * The task whose worktree the session is in now, if any: the tab's current directory is the task's folder or a folder inside
+ * it, as the core last reported it; the deeper task wins. A tab on another machine over SSH is in no task, and one the core has reported no directory
+ * for is where it started.
  */
-function key(path: string): string {
-  const slashed = path.replace(/\\/g, "/");
-  let trimmed = slashed.replace(/\/+$/, "");
-  if (trimmed === "" || /^[A-Za-z]:$/.test(trimmed)) trimmed = slashed.slice(0, trimmed.length + 1);
-  return isWindowsPath(path) ? trimmed.replace(/[A-Z]/g, (c) => c.toLowerCase()) : trimmed;
-}
-
-export function samePath(a: string, b: string): boolean {
-  return key(a) === key(b);
-}
-
-/** The task whose worktree the session runs in, if any: the session's folder is the task's folder (not a folder inside it). */
 export function taskOf(info: SessionInfo, tasks: Task[]): Task | undefined {
-  return tasks.find((t) => samePath(info.cwd, t.path));
+  if (info.ssh !== undefined) return undefined;
+  const dir = currentDirOf(info);
+  const holding = tasks.filter((t) => holdsDir(t.path, dir));
+  // Where one task's folder is inside another's, the deeper one: it is inside every folder that holds `dir`.
+  return holding.find((t) => holding.every((o) => holdsDir(o.path, t.path)));
 }

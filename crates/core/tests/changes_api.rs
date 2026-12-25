@@ -4,9 +4,11 @@ mod common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
+use marshell_core::pty::Session;
 use marshell_core::server::{AppState, router};
 use marshell_protocol::api::ShellFamily;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use tower::ServiceExt;
 
@@ -148,10 +150,17 @@ async fn session(app: &axum::Router, profile_id: &str, cwd: &Path) -> String {
     json_of(res).await["tab_id"].as_str().unwrap().to_string()
 }
 
-/// Waits until the shell of `tab` has reported its folder.
+/// Waits until the shell of `tab` has reported a folder other than where it started, and the core keeps it as the
+/// tab's current directory (the one every side-pane reader reads).
 async fn reported(state: &AppState, tab: &str) {
     let started = Instant::now();
-    while state.session(tab).and_then(|s| s.current_cwd()).is_none() {
+    while !state
+        .registry()
+        .snapshot()
+        .sessions
+        .iter()
+        .any(|s| s.tab_id == tab && s.current_dir.as_deref().is_some_and(|dir| dir != s.cwd))
+    {
         assert!(
             started.elapsed() < Duration::from_secs(30),
             "the shell never reported a folder"
@@ -322,12 +331,16 @@ async fn tree_marks_are_relative_to_the_root_and_skip_deleted() {
     let (_state, app, tab) = shell_in(&scratch, &repo.join("sub")).await;
 
     // No check has run yet: the first reply has no marks, and the check starts in the background.
+    // The tab is in `sub`, and the tree is rooted at the checkout holding it (slice #400 decision 4).
     let first = tree(&app, &tab, None).await;
-    assert_eq!(first["root"], canon(&repo.join("sub")));
+    assert_eq!(first["root"], canon(&repo));
     assert_eq!(marks(&first), Vec::<String>::new());
-    // The next polls have them: only what is under the root, with the root's prefix gone, and no deleted file.
+    // The next polls have them: paths relative to the root, and no deleted file.
     let later = tree_until_marks_change(&app, &tab, None, &[]).await;
-    assert_eq!(marks(&later), ["b.txt:modified", "new.txt:untracked"]);
+    assert_eq!(
+        marks(&later),
+        ["a.txt:modified", "sub/b.txt:modified", "sub/new.txt:untracked"]
+    );
 }
 
 #[tokio::test]
@@ -369,26 +382,70 @@ async fn tree_marks_are_empty_outside_git() {
 /// `typed.log` in `dir`. Claude's version and settings are pinned to scratch values, so no test runs a real `claude`.
 /// With `agent` set the row is that agent's. Waits until the program takes input.
 async fn agent_session(dir: &Path, agent: Option<&str>, mode: &str) -> (AppState, axum::Router, String, PathBuf) {
+    agent_session_in(dir, agent, mode, ShellFamily::Posix, &[], windir_conf).await
+}
+
+/// A distro that mounts the Windows drives under `/windir`.
+fn windir_conf(_distro: &str) -> std::io::Result<String> {
+    Ok("[automount]\nroot = /windir\n".into())
+}
+
+/// `agent_session` for a shell of `family`, with `more` after the program's own arguments (a WSL tab's `-d Ubuntu`).
+/// A distro's `wsl.conf` is read through `conf`, so no test reads a real distro.
+async fn agent_session_in(
+    dir: &Path,
+    agent: Option<&str>,
+    mode: &str,
+    family: ShellFamily,
+    more: &[&str],
+    conf: fn(&str) -> std::io::Result<String>,
+) -> (AppState, axum::Router, String, PathBuf) {
+    let state = capture_state(dir, mode, family, more, conf);
+    let app = router(state.clone());
+    start_capture_tab(state, app, dir, agent, mode).await
+}
+
+/// The state of `agent_session_in`, before its router is built: a test swaps a reader in it, or builds the router
+/// outside any runtime, where no foreground watcher runs.
+fn capture_state(
+    dir: &Path,
+    mode: &str,
+    family: ShellFamily,
+    more: &[&str],
+    conf: fn(&str) -> std::io::Result<String>,
+) -> AppState {
     let log = dir.join("typed.log");
     let home = dir.join("home");
-    let command = vec![
+    let mut command = vec![
         env!("CARGO_BIN_EXE_fake-agent").into(),
         mode.into(),
         log.to_string_lossy().into_owned(),
     ];
-    let state = AppState::new(
+    command.extend(more.iter().map(|s| s.to_string()));
+    AppState::new(
         TOKEN.into(),
         PORT,
         vec![ORIGIN.into()],
         home.clone(),
-        vec![common::family_profile("capture", command, ShellFamily::Posix)],
+        vec![common::family_profile("capture", command, family)],
     )
+    .with_wsl_conf(conf)
     .with_claude_version(Some("2.1.302".into()))
     .with_claude_compact_paths(home.join("user"), Vec::new())
     .with_claude_settings(home.join("claude-settings.json"))
     .with_agent_check(|_| true)
-    .with_tab_path(|| None);
-    let app = router(state.clone());
+    .with_tab_path(|| None)
+}
+
+/// The tab of `agent_session_in`, started in `app`, and waits until its program takes input.
+async fn start_capture_tab(
+    state: AppState,
+    app: axum::Router,
+    dir: &Path,
+    agent: Option<&str>,
+    mode: &str,
+) -> (AppState, axum::Router, String, PathBuf) {
+    let log = dir.join("typed.log");
     let body = serde_json::json!({
         "cols": 80, "rows": 24, "profile_id": "capture", "cwd": dir.to_string_lossy(), "agent": agent,
     });
@@ -481,6 +538,232 @@ async fn review_for_a_shell_with_no_agent_is_refused() {
     assert_eq!(common::typed(&log, 1).await, b"");
 }
 
+/// A fresh reading of the tab's processes that says whether Grok Build runs in front of its shell, as one does right
+/// after the person typed `grok`, before the watcher's next reading. Each test has its own flag: tests run side by side.
+macro_rules! grok_flag {
+    ($flag:ident, $reader:ident) => {
+        static $flag: AtomicBool = AtomicBool::new(true);
+
+        fn $reader(_: &marshell_core::agents::manifest::Agents, _: &Session) -> Option<Option<String>> {
+            Some($flag.load(Ordering::SeqCst).then(|| "grok".into()))
+        }
+    };
+}
+
+grok_flag!(GROK_BEFORE_REVIEW, grok_for_review);
+grok_flag!(GROK_BEFORE_COMMENTS, grok_for_comments);
+grok_flag!(GROK_BEFORE_FILE_COMMENTS, grok_for_file_comments);
+
+/// A shell tab of the capturing program whose row says Claude Code runs in front (so the agent is ready for text), with
+/// `read` as the fresh reading of its processes. Built outside any runtime, where no watcher runs that would take the
+/// forged reading back within a second or two (as in `fill.rs`). Returns the runtime the test goes on in.
+fn shell_with_claude_in_front(
+    dir: &Path,
+    mode: &str,
+    read: marshell_core::server::ForegroundReader,
+) -> (tokio::runtime::Runtime, axum::Router, String, PathBuf) {
+    let (rt, _state, app, tab, log) = shell_with_claude_and_state(dir, mode, read);
+    (rt, app, tab, log)
+}
+
+/// `shell_with_claude_in_front`, with the state too.
+fn shell_with_claude_and_state(
+    dir: &Path,
+    mode: &str,
+    read: marshell_core::server::ForegroundReader,
+) -> (tokio::runtime::Runtime, AppState, axum::Router, String, PathBuf) {
+    let state = capture_state(dir, mode, ShellFamily::Posix, &[], windir_conf).with_foreground_reader(read);
+    let app = router(state.clone());
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (state, app, tab, log) = rt.block_on(start_capture_tab(state, app, dir, None, mode));
+    let generation = state.registry().generation(&tab).unwrap();
+    state.registry().set_foreground(
+        &tab,
+        generation,
+        Some(marshell_protocol::api::Foreground {
+            program: "claude".into(),
+            command_line: None,
+            agent: Some("claude".into()),
+        }),
+    );
+    assert_eq!(state.registry().row(&tab).unwrap().harness.as_deref(), Some("claude"));
+    (rt, state, app, tab, log)
+}
+
+/// What #464's seam answers a request to type into Grok Build.
+const GROK_REFUSAL: &str = "Marshell can't tell when it is safe to type into Grok Build, so it types nothing there.";
+
+/// The 409 of a request refused because a recognised harness is in front: `(status, reason)`.
+async fn refusal_of(res: axum::response::Response) -> (StatusCode, String) {
+    let status = res.status();
+    (status, reason_of(res).await)
+}
+
+/// #508: the review request is never typed into a tab with a recognised harness in front, as a fresh read of its
+/// processes finds it; with Grok Build gone, the same request types as it always did.
+#[test]
+fn review_never_types_into_a_recognised_harness_a_fresh_read_finds_in_front() {
+    let tmp = tempfile::tempdir().unwrap();
+    GROK_BEFORE_REVIEW.store(true, Ordering::SeqCst);
+    let (rt, app, tab, log) = shell_with_claude_in_front(tmp.path(), "capture-input", grok_for_review);
+    rt.block_on(async {
+        let res = review(&app, &tab, serde_json::json!({ "base": null })).await;
+        assert_eq!(refusal_of(res).await, (StatusCode::CONFLICT, GROK_REFUSAL.into()));
+        assert!(nothing_typed(&log).await, "the review request reached the program");
+        GROK_BEFORE_REVIEW.store(false, Ordering::SeqCst);
+        let res = review(&app, &tab, serde_json::json!({ "base": null })).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(common::typed(&log, 12).await, b"/code-review");
+    });
+}
+
+/// #508, as above for review comments pasted into the prompt.
+#[test]
+fn comments_never_paste_into_a_recognised_harness_a_fresh_read_finds_in_front() {
+    let tmp = tempfile::tempdir().unwrap();
+    GROK_BEFORE_COMMENTS.store(true, Ordering::SeqCst);
+    let (rt, app, tab, log) = shell_with_claude_in_front(tmp.path(), "capture-input", grok_for_comments);
+    rt.block_on(async {
+        let res = comments(&app, &tab, "1").await;
+        assert_eq!(refusal_of(res).await, (StatusCode::CONFLICT, GROK_REFUSAL.into()));
+        assert!(nothing_typed(&log).await, "the comments reached the program");
+        GROK_BEFORE_COMMENTS.store(false, Ordering::SeqCst);
+        let res = comments(&app, &tab, "1").await;
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(common::typed(&log, 11).await, b"\x1b[200~1\x1b[201~");
+    });
+}
+
+/// #508, as above for the comments that go by file: nothing is typed and no file is left behind.
+#[test]
+fn comments_by_file_never_type_into_a_recognised_harness_a_fresh_read_finds_in_front() {
+    let tmp = tempfile::tempdir().unwrap();
+    GROK_BEFORE_FILE_COMMENTS.store(true, Ordering::SeqCst);
+    let (rt, app, tab, log) = shell_with_claude_in_front(tmp.path(), "capture-input-plain", grok_for_file_comments);
+    rt.block_on(async {
+        let res = comments(&app, &tab, "1").await;
+        assert_eq!(refusal_of(res).await, (StatusCode::CONFLICT, GROK_REFUSAL.into()));
+        assert!(nothing_typed(&log).await, "the line reached the program");
+        assert!(!tmp.path().join("home/attachments").exists(), "a file was written");
+        GROK_BEFORE_FILE_COMMENTS.store(false, Ordering::SeqCst);
+        let res = comments(&app, &tab, "1").await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let reply = json_of(res).await;
+        assert_eq!(reply["form"], "file");
+        let want = format!(
+            "Read my review comments in \"{}\"",
+            PathBuf::from(reply["path"].as_str().unwrap()).display()
+        );
+        assert_eq!(common::typed(&log, want.len()).await, want.as_bytes());
+    });
+}
+
+static HOLD_IN_REVIEW: common::HoldOnRead = common::HoldOnRead::new();
+fn hold_in_review(_: &marshell_core::agents::manifest::Agents, _: &Session) -> Option<Option<String>> {
+    HOLD_IN_REVIEW.read()
+}
+static HOLD_IN_COMMENTS: common::HoldOnRead = common::HoldOnRead::new();
+fn hold_in_comments(_: &marshell_core::agents::manifest::Agents, _: &Session) -> Option<Option<String>> {
+    HOLD_IN_COMMENTS.read()
+}
+static HOLD_IN_FILE_COMMENTS: common::HoldOnRead = common::HoldOnRead::new();
+fn hold_in_file_comments(_: &marshell_core::agents::manifest::Agents, _: &Session) -> Option<Option<String>> {
+    HOLD_IN_FILE_COMMENTS.read()
+}
+
+/// The comments files in the tab's attachments folder, the temp file included.
+fn comments_files(home: &Path, tab: &str) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(home.join("attachments").join(tab)) else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter(|name| name.contains("comments-"))
+        .collect()
+}
+
+/// #510: a permission request held while the review route reads the tab's processes is never released by the review
+/// request typed behind it: the route answers that the tab is waiting, types nothing, and the request stays held.
+#[test]
+fn review_never_releases_a_request_held_while_the_tab_is_read() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (rt, state, app, tab, log) = shell_with_claude_and_state(tmp.path(), "capture-input", hold_in_review);
+    rt.block_on(async {
+        HOLD_IN_REVIEW.arm(&state, &tab, 1);
+        let res = review(&app, &tab, serde_json::json!({ "base": null })).await;
+        assert_eq!(refusal_of(res).await, (StatusCode::CONFLICT, "waiting".into()));
+        assert!(nothing_typed(&log).await, "the review request reached the program");
+        assert!(HOLD_IN_REVIEW.still_held(), "the held request was released");
+    });
+}
+
+/// #510, as above for review comments pasted into the prompt.
+#[test]
+fn comments_never_release_a_request_held_while_the_tab_is_read() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (rt, state, app, tab, log) = shell_with_claude_and_state(tmp.path(), "capture-input", hold_in_comments);
+    rt.block_on(async {
+        HOLD_IN_COMMENTS.arm(&state, &tab, 1);
+        let res = comments(&app, &tab, "1").await;
+        assert_eq!(refusal_of(res).await, (StatusCode::CONFLICT, "waiting".into()));
+        assert!(nothing_typed(&log).await, "the comments reached the program");
+        assert!(HOLD_IN_COMMENTS.still_held(), "the held request was released");
+    });
+}
+
+/// #510, as above for the comments that go by file, with the request held while the tab is read again once the file
+/// is written: nothing is typed, the request stays held, and the file is removed.
+#[test]
+fn comments_by_file_never_release_a_request_held_while_the_file_is_written() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (rt, state, app, tab, log) =
+        shell_with_claude_and_state(tmp.path(), "capture-input-plain", hold_in_file_comments);
+    rt.block_on(async {
+        HOLD_IN_FILE_COMMENTS.arm(&state, &tab, 2);
+        let res = comments(&app, &tab, "1").await;
+        assert_eq!(refusal_of(res).await, (StatusCode::CONFLICT, "waiting".into()));
+        assert!(nothing_typed(&log).await, "the line reached the program");
+        assert!(HOLD_IN_FILE_COMMENTS.still_held(), "the held request was released");
+        assert_eq!(comments_files(&tmp.path().join("home"), &tab), Vec::<String>::new());
+    });
+}
+
+/// How many times the tab's processes were read for `comments_by_file_refused_after_the_file_is_written_leave_no_file`.
+static FILE_COMMENTS_READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Nothing in front on the first read, Grok Build from the second on: the person typed `grok` while the file was
+/// written.
+fn grok_from_the_second_read(_: &marshell_core::agents::manifest::Agents, _: &Session) -> Option<Option<String>> {
+    let call = FILE_COMMENTS_READS.fetch_add(1, Ordering::SeqCst) + 1;
+    Some((call >= 2).then(|| "grok".into()))
+}
+
+/// #510: the comments that go by file are judged again once the file is written. A recognised harness that came to the
+/// front meanwhile is refused, nothing is typed, and the file written for it is removed.
+#[test]
+fn comments_by_file_refused_after_the_file_is_written_leave_no_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (rt, app, tab, log) = shell_with_claude_in_front(tmp.path(), "capture-input-plain", grok_from_the_second_read);
+    rt.block_on(async {
+        FILE_COMMENTS_READS.store(0, Ordering::SeqCst);
+        let res = comments(&app, &tab, "1").await;
+        assert_eq!(refusal_of(res).await, (StatusCode::CONFLICT, GROK_REFUSAL.into()));
+        assert_eq!(
+            FILE_COMMENTS_READS.load(Ordering::SeqCst),
+            2,
+            "the tab wasn't read again"
+        );
+        assert!(nothing_typed(&log).await, "the line reached the program");
+        assert_eq!(comments_files(&tmp.path().join("home"), &tab), Vec::<String>::new());
+    });
+}
+
+/// Whether the capturing program got no byte, after a pause long enough for a write to have reached it.
+async fn nothing_typed(log: &Path) -> bool {
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    std::fs::read(log).unwrap_or_default().is_empty()
+}
+
 #[tokio::test]
 async fn comments_paste_bracketed_with_cr_line_breaks() {
     let tmp = tempfile::tempdir().unwrap();
@@ -514,6 +797,114 @@ async fn comments_go_by_file_when_bracketed_paste_is_off() {
     let bytes = common::typed(&log, want.len()).await;
     assert_eq!(bytes, want.as_bytes());
     assert!(!bytes.contains(&b'\r') && !bytes.contains(&b'\n') && !bytes.contains(&0x1b));
+}
+
+/// In a WSL tab the line that points at the comments file names it as the distro sees it (#467); the reply keeps the
+/// path Windows has it at.
+#[cfg(windows)]
+#[tokio::test]
+async fn comments_by_file_name_the_file_as_a_wsl_tabs_distro_sees_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_state, app, tab, log) = agent_session_in(
+        tmp.path(),
+        Some("claude"),
+        "capture-input-plain",
+        ShellFamily::Wsl,
+        &["-d", "Ubuntu"],
+        windir_conf,
+    )
+    .await;
+    let res = comments(&app, &tab, "a\nb").await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let path = json_of(res).await["path"].as_str().unwrap().to_string();
+    assert!(Path::new(&path).is_file(), "{path}");
+    let (drive, rest) = path.split_at(2);
+    let linux = format!("/windir/{}{}", drive[..1].to_lowercase(), rest.replace('\\', "/"));
+    let want = format!("Read my review comments in \"{linux}\"");
+    let bytes = common::typed(&log, want.len()).await;
+    assert_eq!(String::from_utf8_lossy(&bytes), want);
+}
+
+/// The share is read before the readiness check, so no read sits between that check and the typing (#467): a tab that
+/// is not ready, here one with no agent, has had its `wsl.conf` read by the time the 409 comes.
+#[cfg(windows)]
+#[tokio::test]
+async fn the_comments_route_reads_the_share_before_it_checks_the_agent_is_ready() {
+    static READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let tmp = tempfile::tempdir().unwrap();
+    let (_state, app, tab, _log) = agent_session_in(
+        tmp.path(),
+        None,
+        "capture-input-plain",
+        ShellFamily::Wsl,
+        &["-d", "Ubuntu"],
+        |distro| {
+            READS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            windir_conf(distro)
+        },
+    )
+    .await;
+    let res = comments(&app, &tab, "a\nb").await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    assert_eq!(READS.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+/// A tab whose program has exited has its `wsl.conf` read by no route: the read starts a stopped distro, and a distro
+/// is never started just to ask (the owner's ruling of 2026-12-08).
+#[cfg(windows)]
+#[tokio::test]
+async fn the_comments_route_never_reads_the_share_of_a_tab_whose_program_has_exited() {
+    static READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let tmp = tempfile::tempdir().unwrap();
+    let (state, app, tab, log) = agent_session_in(
+        tmp.path(),
+        Some("claude"),
+        "capture-input-plain",
+        ShellFamily::Wsl,
+        &["-d", "Ubuntu"],
+        |distro| {
+            READS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            windir_conf(distro)
+        },
+    )
+    .await;
+    let session = state.session(&tab).unwrap();
+    session.kill();
+    let started = Instant::now();
+    while !session.has_exited() {
+        assert!(started.elapsed() < Duration::from_secs(30), "the program never exited");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let res = comments(&app, &tab, "a\nb").await;
+    assert_ne!(res.status(), StatusCode::OK);
+    assert_eq!(READS.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert!(std::fs::read(&log).unwrap_or_default().is_empty());
+    assert!(!tmp.path().join("home/attachments").exists());
+}
+
+/// A mount root that can't be typed is refused with its reason, and nothing is written or typed.
+#[cfg(windows)]
+#[tokio::test]
+async fn comments_by_file_are_refused_for_a_mount_root_that_cant_be_typed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_state, app, tab, log) = agent_session_in(
+        tmp.path(),
+        Some("claude"),
+        "capture-input-plain",
+        ShellFamily::Wsl,
+        &["-d", "Ubuntu"],
+        |_| Ok("[automount]\nroot = /windir\t# drives here\n".into()),
+    )
+    .await;
+    let res = comments(&app, &tab, "a\nb").await;
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        String::from_utf8_lossy(&axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap())
+            .starts_with("Marshell can't use the drive mount root")
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(std::fs::read(&log).unwrap_or_default().is_empty());
+    assert!(!tmp.path().join("home/attachments").exists());
 }
 
 #[tokio::test]

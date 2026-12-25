@@ -10,6 +10,7 @@ use std::path::Path;
 pub mod archive;
 pub mod cast;
 pub mod export;
+pub(crate) mod follow;
 pub mod import;
 pub mod index;
 pub mod marks;
@@ -44,6 +45,11 @@ pub struct SessionMeta {
     /// None, and the index does not keep it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub distro: Option<String>,
+    /// The own agent the conversation ran as: the one Marshell launched its tab as, while that own agent ran in front and
+    /// its program's hooks were this conversation's harness's (`Registry::own_agent_hooks`), never read from text. A writer
+    /// that doesn't know it keeps the stored one, as for the preset. Sidecars from before this field read as None.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_agent: Option<marshell_protocol::history::OwnAgentRef>,
 }
 
 /// One recording a conversation ran in, and when.
@@ -185,6 +191,30 @@ pub fn parse_for(agent: &str, text: &str, session_id: &str) -> Option<marshell_p
         "codex" => Some(crate::agents::codex::rollout::parse(text, session_id)),
         _ => None,
     }
+}
+
+/// A new folder under `dir` reached through a chain of 45 junctions, past the file guard's 40 hops, so
+/// `server::links_refused` refuses every path through it while Windows still follows it. A hook-reported path through
+/// a link to `\\host\share` would reach the network in a test run without the guard; this chain refuses the same way
+/// and stays on this PC. A junction needs no privilege, so a test using it never skips.
+#[cfg(all(test, windows))]
+pub(crate) fn refused_link_chain(dir: &Path) -> std::path::PathBuf {
+    let real = dir.join("real");
+    std::fs::create_dir(&real).unwrap();
+    let mut next = real;
+    for hop in (0..45).rev() {
+        let link = dir.join(format!("j{hop}"));
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&next)
+            .output()
+            .is_ok_and(|o| o.status.success());
+        assert!(made, "mklink /J {}", link.display());
+        next = link;
+    }
+    assert!(crate::server::links_refused(&next.join("x")));
+    next
 }
 
 #[cfg(test)]

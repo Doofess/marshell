@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, type KeyboardEvent, type ReactElement } from 
 import { selectedProps } from "../../components/a11y/SelectedMark";
 import { AgentMark } from "../../components/AgentMark/AgentMark";
 import { StatusGlyph } from "../../components/StatusGlyph/StatusGlyph";
-import { GLYPHS } from "../../components/StatusGlyph/glyphs";
+import { drawsGlyph } from "../../components/StatusGlyph/glyphs";
 import { COMMANDS, shortcutLabel, type Command, type Os } from "../../lib/keymap";
 import { usePopupFocus } from "../../lib/usePopupFocus";
 import { useCoverPage } from "../browser/pageCover";
@@ -10,7 +10,7 @@ import { filterCommands, filterSessions, highlight, sessionDetail, type Hit, typ
 import { emptyBox } from "./paletteList";
 import { rankFiles, splitPath, type FileHit } from "../preview/quickOpen";
 import type { PaletteSession } from "./fixtures";
-import { spokenLabel } from "../sidebar/labels";
+import { nameAndStatus, namedStatus, spokenLabel } from "../sidebar/labels";
 import { listFailed } from "../files/filesWait";
 import "./Palette.css";
 
@@ -88,7 +88,7 @@ function SessionOption({ hit, id, active, os, onRun }: OptionProps & { hit: Sess
       id={id}
       role="option"
       {...selectedProps(active, "selected", "palette__opt")}
-      aria-label={`Go to ${spokenLabel(s)}, ${detail}${s.status === "none" ? "" : `, ${GLYPHS[s.status].label}`}`}
+      aria-label={nameAndStatus(`Go to ${spokenLabel(s)}, ${detail}`, namedStatus({ agent: s.kind, status: s.status, note: s.note }))}
       data-kind="session"
       data-active={active || undefined}
       onClick={() => onRun?.(`session:${s.id}`)}
@@ -105,7 +105,7 @@ function SessionOption({ hit, id, active, os, onRun }: OptionProps & { hit: Sess
         </span>
       </span>
       <span className="palette__status" aria-hidden="true">
-        {s.status !== "none" && <StatusGlyph kind={s.status} muted={s.muted} marked={s.marked} />}
+        {drawsGlyph(s.status) && <StatusGlyph kind={s.status} muted={s.muted} marked={s.marked} />}
       </span>
     </li>
   );

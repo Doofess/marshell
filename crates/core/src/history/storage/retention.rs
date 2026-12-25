@@ -399,6 +399,7 @@ mod tests {
             client: Client::default(),
             preset: None,
             distro: None,
+            own_agent: None,
         };
         archive::write_meta(home, &meta).unwrap();
     }
@@ -525,6 +526,7 @@ mod tests {
                 client: Client::default(),
                 preset: None,
                 distro: None,
+                own_agent: None,
             };
             archive::write_meta(home.path(), &meta).unwrap();
         }

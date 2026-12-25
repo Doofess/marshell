@@ -4,7 +4,7 @@
 mod common;
 
 use marshell_core::profiles::detect::{command_on_path, git_bash_path};
-use marshell_core::pty::{Mark, Pull, Session, SpawnSpec};
+use marshell_core::pty::{Mark, Pull, Session, SpawnNonce, SpawnSpec};
 use marshell_core::shell;
 use marshell_protocol::api::{Profile, ShellFamily};
 use std::path::{Path, PathBuf};
@@ -12,6 +12,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const TIMEOUT: Duration = Duration::from_secs(20);
+
+/// How long a shell may take from its start to its first prompt. The tests start several shells side by side, and on a
+/// busy machine Windows PowerShell once had no prompt after 20 s (#620). Only a shell that never prompts gets there.
+const FIRST_PROMPT: Duration = Duration::from_secs(60);
 
 fn profile(command: &str, family: ShellFamily) -> Profile {
     Profile {
@@ -35,6 +39,9 @@ struct Shell {
     cursor: u64,
     /// How many marks the test has already matched.
     seen: usize,
+    /// The nonce this start's script attests the shell's marks with (none for cmd). The session's scanner is built
+    /// with it, as Marshell's is, so every mark a test sees from a scripted shell is an attested one.
+    nonce: Option<String>,
     _home: tempfile::TempDir,
 }
 
@@ -46,11 +53,23 @@ impl Shell {
 
     /// Like `start`, and `tweak` may change the integrated argv (given the temp home) before the shell starts.
     fn start_with(profile: Profile, setup: impl FnOnce(&Path), tweak: impl FnOnce(&mut Vec<String>, &Path)) -> Shell {
+        Shell::start_attesting(profile, setup, tweak, true)
+    }
+
+    /// Like `start_with`; without `attests` neither the shell nor the session's scanner gets a nonce, so the plain marks
+    /// count.
+    fn start_attesting(
+        profile: Profile,
+        setup: impl FnOnce(&Path),
+        tweak: impl FnOnce(&mut Vec<String>, &Path),
+        attests: bool,
+    ) -> Shell {
         common::tie_children_to_test();
         let home = tempfile::tempdir().unwrap();
         setup(home.path());
         let dir = shell::install(&home.path().join(".marshell")).unwrap();
-        let mut applied = shell::integrate(&profile, &dir, &|k| std::env::var(k).ok()).unwrap();
+        let outer = |k: &str| std::env::var(k).ok();
+        let mut applied = shell::integrate(&profile, &dir, &outer).unwrap();
         tweak(&mut applied.argv, home.path());
         let home_str = home.path().to_string_lossy().into_owned();
         // The temp home first, so the runner's own rc files don't load; integration env after.
@@ -59,7 +78,18 @@ impl Shell {
             ("USERPROFILE".to_string(), home_str.clone()),
             ("ZDOTDIR".to_string(), home_str),
         ];
+        // The profile's own variables, then the integration's, as Marshell sets them.
+        env.extend(profile.env.iter().cloned());
         env.extend(applied.env);
+        // Last, as Marshell sets it; a WSL tab's `WSLENV` entry goes on at the spawn.
+        let spawn_nonce = applied.nonce.filter(|_| attests).map(|nonce| {
+            env.extend(nonce.env);
+            SpawnNonce {
+                value: nonce.value,
+                wslenv: nonce.wslenv,
+            }
+        });
+        let nonce = spawn_nonce.as_ref().map(|nonce| nonce.value.clone());
         let marks = Arc::new(Mutex::new(Vec::new()));
         let sink = marks.clone();
         let spec = SpawnSpec {
@@ -75,6 +105,8 @@ impl Shell {
             record: None,
             classify: None,
             initial_command: None,
+            nonce: spawn_nonce,
+            wslenv: vec![],
         };
         let session = Session::spawn("t".into(), spec).unwrap();
         session.attach();
@@ -85,6 +117,7 @@ impl Shell {
             output: Vec::new(),
             cursor: 0,
             seen: 0,
+            nonce,
             _home: home,
         }
     }
@@ -123,9 +156,14 @@ impl Shell {
         String::from_utf8_lossy(&self.output).into_owned()
     }
 
+    /// When a wait that starts now gives up: a shell none of whose marks were matched may still be starting.
+    fn deadline(&self) -> Instant {
+        Instant::now() + if self.seen == 0 { FIRST_PROMPT } else { TIMEOUT }
+    }
+
     /// Waits for the next mark after the ones already seen that equals `want`.
     fn expect(&mut self, want: Mark) {
-        let deadline = Instant::now() + TIMEOUT;
+        let deadline = self.deadline();
         loop {
             {
                 let marks = self.marks.lock().unwrap();
@@ -144,8 +182,50 @@ impl Shell {
         }
     }
 
+    /// Waits for the next end mark after the ones already seen, whatever its code, and returns the code. Unlike
+    /// `expect`, it never steps over an end mark with the wrong code.
+    fn next_finished(&mut self) -> Option<i32> {
+        let deadline = self.deadline();
+        loop {
+            {
+                let marks = self.marks.lock().unwrap();
+                if let Some(i) = marks[self.seen..].iter().position(|m| matches!(m, Mark::Finished(_))) {
+                    let Mark::Finished(code) = marks[self.seen + i] else {
+                        unreachable!()
+                    };
+                    self.seen += i + 1;
+                    return code;
+                }
+            }
+            assert!(
+                Instant::now() < deadline,
+                "no end mark after {:?}\noutput: {}",
+                &self.marks.lock().unwrap()[..self.seen],
+                self.text()
+            );
+            self.read_some();
+        }
+    }
+
+    /// Whether an end mark comes after the ones already seen within `wait`. Sees nothing past it.
+    fn end_mark_within(&mut self, wait: Duration) -> bool {
+        let deadline = Instant::now() + wait;
+        loop {
+            if self.marks.lock().unwrap()[self.seen..]
+                .iter()
+                .any(|m| matches!(m, Mark::Finished(_)))
+            {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            self.read_some();
+        }
+    }
+
     fn expect_text(&mut self, want: &str) {
-        let deadline = Instant::now() + TIMEOUT;
+        let deadline = self.deadline();
         while !self.text().contains(want) {
             assert!(Instant::now() < deadline, "no {want:?} in output: {}", self.text());
             self.read_some();
@@ -252,12 +332,18 @@ fn powershells() -> Vec<&'static str> {
 }
 
 /// PowerShell's profile lives in the Documents folder, which a temp HOME does not move. So the test skips the real
-/// profile and loads `profile.ps1` from the temp home the way PowerShell would: before Marshell's script.
+/// profile and loads `profile.ps1` from the temp home the way PowerShell would: before Marshell's script. PSReadLine's
+/// history goes to the temp home's `history.txt` (review Minor 9 of #450): a temp HOME doesn't move its default path, so
+/// without this every line a test types would join the developer's own PowerShell history.
 fn pwsh_with_profile(name: &str, body: &str) -> Shell {
     let body = body.to_string();
     Shell::start_with(
         profile(name, ShellFamily::PowerShell),
-        |home| std::fs::write(home.join("profile.ps1"), body).unwrap(),
+        |home| {
+            let history = home.join("history.txt").to_string_lossy().replace('\'', "''");
+            let body = format!("Set-PSReadLineOption -HistorySavePath '{history}'\n{body}");
+            std::fs::write(home.join("profile.ps1"), body).unwrap()
+        },
         |argv, home| {
             argv.insert(1, "-NoProfile".into());
             let load = argv.pop().unwrap();
@@ -270,6 +356,295 @@ fn pwsh_with_profile(name: &str, body: &str) -> Shell {
     )
 }
 
+/// Review Minor 9 of #450: what a PowerShell test types goes into its temp home's history, never the developer's own.
+#[test]
+fn a_powershell_tests_history_stays_in_its_temp_home() {
+    for name in powershells() {
+        let mut sh = pwsh_with_profile(name, "");
+        sh.expect(Mark::PromptStart);
+        sh.type_line("Write-Output ('hist-' + 'probe')\r");
+        sh.expect(Mark::PromptStart);
+        let history = sh._home.path().join("history.txt");
+        let deadline = Instant::now() + TIMEOUT;
+        while !std::fs::read_to_string(&history).is_ok_and(|text| text.contains("('hist-' + 'probe')")) {
+            assert!(Instant::now() < deadline, "{name}: no line in {}", history.display());
+            sh.read_some();
+        }
+    }
+}
+
+/// A line break of a paste PSReadLine holds, `ADD_LINE` in `src/features/terminal/heldPaste.ts`: the character `marshell.ps1`
+/// binds to PSReadLine's AddLine.
+#[cfg(windows)]
+const ADD_LINE: &str = "\u{fdd0}";
+
+/// #603: whether the shell says its line editor reads now and `ADD_LINE` adds a line there, as the window reads it: the
+/// offer with the tab's nonce, and no attested C or D since.
+#[cfg(windows)]
+fn holds_lines(sh: &Shell) -> bool {
+    let (text, nonce) = (sh.text(), nonce_of(sh));
+    let Some(at) = text.rfind(&format!("\x1b]633;P;MarshellAddLine=1;{nonce}\x1b\\")) else {
+        return false;
+    };
+    !text[at..].contains("\x1b]633;C;") && !text[at..].contains("\x1b]633;D;")
+}
+
+/// Pastes `lines` as the window does: with `ADD_LINE` between them where the shell offers it, else with Enter.
+#[cfg(windows)]
+fn paste_lines(sh: &mut Shell, lines: &str) {
+    sh.settle();
+    let line_break = if holds_lines(sh) { ADD_LINE } else { "\r" };
+    sh.session.write_input(lines.replace('\n', line_break).into_bytes());
+    sh.settle();
+}
+
+/// #603: three lines pasted at the prompt stand on the input line, and the person's Enter runs them.
+#[cfg(windows)]
+#[test]
+fn powershell_holds_pasted_lines_until_enter() {
+    for name in powershells() {
+        let mut sh = pwsh_with_profile(name, "");
+        sh.expect(Mark::PromptStart);
+        paste_lines(
+            &mut sh,
+            "Write-Output ('ran-' + 'one')\nWrite-Output ('ran-' + 'two')\nWrite-Output ('ran-' + 'three')",
+        );
+        let ran = sh.text().matches("ran-one").count() + sh.text().matches("ran-two").count();
+        assert_eq!(ran, 0, "{name}: a pasted line ran by itself: {}", sh.text());
+        sh.type_line("\r");
+        for want in ["ran-one", "ran-two", "ran-three"] {
+            sh.expect_text(want);
+        }
+    }
+}
+
+/// #603: the text arrives whole and in order: blank lines, indentation, quotes, a trailing line break, non-ASCII text and
+/// 200 lines. The pasted command writes a here-string to a file, so what PowerShell got is read back exactly.
+#[cfg(windows)]
+#[test]
+fn powershell_gets_the_pasted_lines_whole() {
+    for name in powershells() {
+        let mut sh = pwsh_with_profile(name, "");
+        sh.expect(Mark::PromptStart);
+        let file = sh._home.path().join("pasted.txt");
+        let mut body = String::from("first \"a 'b'\" $x `n\n\n    indented 'c \"d\"'\n\n");
+        body.push_str("שלום é ü 日本 😀 €\n");
+        for i in 0..200 {
+            body.push_str(&format!("{}line {i} {{[(\n", " ".repeat(i % 9)));
+        }
+        body.push_str("last");
+        let path = file.to_string_lossy().replace('\'', "''");
+        paste_lines(
+            &mut sh,
+            &format!("$pasted = @'\n{body}\n'@\n[IO.File]::WriteAllText('{path}', $pasted)\n"),
+        );
+        assert!(!file.exists(), "{name}: the paste ran by itself");
+        sh.type_line("\r");
+        sh.expect(Mark::Executed);
+        sh.expect(Mark::PromptStart);
+        let got = std::fs::read_to_string(&file).unwrap().replace("\r\n", "\n");
+        assert_eq!(got, body, "{name}");
+    }
+}
+
+/// #603, review 1: ConPTY reads its input 4096 bytes at a time, and ends a key sequence cut after its ESC or its `ESC [`
+/// there, as an Esc and text. So a line break that is such a sequence arrives broken at some lengths of the text before
+/// it, and Esc takes that text away. Here the first line break falls on every byte around that edge, in a shell's first
+/// paste and in its second.
+#[cfg(windows)]
+#[test]
+fn powershell_gets_a_held_paste_whole_wherever_conptys_reads_cut_it() {
+    for name in powershells() {
+        for first in 4093..=4096 {
+            let mut sh = pwsh_with_profile(name, "");
+            sh.expect(Mark::PromptStart);
+            for round in 1..=2 {
+                let file = sh._home.path().join(format!("pasted-{round}.txt"));
+                let path = file.to_string_lossy().replace('\'', "''");
+                let body = format!("{}\n  two\n\nfour", "a".repeat(first - "$pasted = '".len()));
+                paste_lines(
+                    &mut sh,
+                    &format!("$pasted = '{body}'\n[IO.File]::WriteAllText('{path}', $pasted)"),
+                );
+                assert!(!file.exists(), "{name}, {first}, paste {round}: it ran by itself");
+                sh.type_line("\r");
+                sh.expect(Mark::Executed);
+                sh.expect(Mark::PromptStart);
+                let got = std::fs::read_to_string(&file).unwrap_or_default().replace("\r\n", "\n");
+                assert!(
+                    got == body,
+                    "{name}, first line {first}, paste {round}: got {} of {} bytes, ending {:?}",
+                    got.len(),
+                    body.len(),
+                    &got[got.len().saturating_sub(60)..]
+                );
+            }
+        }
+    }
+}
+
+/// The command lines the shell reported so far, each cut to its first line.
+#[cfg(windows)]
+fn command_lines(sh: &Shell) -> Vec<String> {
+    let marks = sh.marks.lock().unwrap();
+    marks
+        .iter()
+        .filter_map(|m| match m {
+            Mark::CommandLine(line) => Some(line.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// #603, review 1: Esc after a held paste clears the line at the prompt, as before any paste. ConPTY holds back a lone Esc
+/// for good once it has read a win32-input-mode key record, so a paste must never type one.
+#[cfg(windows)]
+#[test]
+fn powershell_clears_a_held_paste_on_esc() {
+    for name in powershells() {
+        let mut sh = pwsh_with_profile(name, "");
+        sh.expect(Mark::PromptStart);
+        paste_lines(&mut sh, "'one'\n'two'\n'three'");
+        sh.session.write_input(b"\x1b".to_vec());
+        sh.settle();
+        sh.type_line("$null = 'clean'\r");
+        sh.expect(Mark::Executed);
+        assert_eq!(command_lines(&sh), ["$null = 'clean'"], "{name}: {}", sh.text());
+    }
+}
+
+/// #603, review 1: a program started after a held paste, in the same tab, gets Esc and then a letter as those two keys:
+/// not nothing, and then the letter with Alt.
+#[cfg(windows)]
+#[test]
+fn a_program_started_after_a_held_paste_gets_esc() {
+    // Each key as its character and its modifiers, up to a `q`, so a key that never came can't leave the test waiting.
+    let keys = "[Console]::WriteLine('reads' + ' keys')\n$got = @()\ndo { $k = [Console]::ReadKey($true); $got += \"$([int]$k.KeyChar):$([int]$k.Modifiers)\" } until ($k.KeyChar -eq 'q')\n[Console]::WriteLine('got ' + ($got -join ','))\n";
+    for name in powershells() {
+        let mut sh = pwsh_with_profile(name, "");
+        sh.expect(Mark::PromptStart);
+        paste_lines(&mut sh, "$null = 'one'\n$null = 'two'\n$null = 'three'");
+        assert!(holds_lines(&sh), "{name}: the paste wasn't held: {}", sh.text());
+        sh.type_line("\r");
+        sh.expect(Mark::Executed);
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        let file = sh._home.path().join("keys.ps1");
+        std::fs::write(&file, keys).unwrap();
+        let path = file.to_string_lossy().replace('\'', "''");
+        sh.type_line(&format!("{name} -NoProfile -ExecutionPolicy Bypass -File '{path}'\r"));
+        sh.expect_text("reads keys");
+        for key in ["\x1b", "x", "q"] {
+            sh.settle();
+            sh.session.write_input(key.as_bytes().to_vec());
+        }
+        sh.expect_text("got ");
+        sh.settle();
+        assert!(sh.text().contains("got 27:0,120:0,113:0"), "{name}: {}", sh.text());
+    }
+}
+
+/// #603: asking PSReadLine for its keys doesn't load it again for a person who removed it at the prompt: it stays gone, each
+/// command is still marked, and nothing is offered.
+#[cfg(windows)]
+#[test]
+fn powershell_leaves_a_psreadline_the_person_removed_unloaded() {
+    for name in powershells() {
+        let mut sh = pwsh_with_profile(name, "");
+        sh.expect(Mark::PromptStart);
+        sh.type_line("Remove-Module PSReadLine\r");
+        sh.expect(Mark::Finished(Some(0)));
+        for _ in 0..2 {
+            sh.settle();
+            assert!(!holds_lines(&sh), "{name}");
+            sh.type_line("Write-Output ('loaded-' + [bool](Get-Module PSReadLine))\r");
+            sh.expect(Mark::Executed);
+            sh.expect(Mark::Finished(Some(0)));
+        }
+        assert!(!sh.text().contains("loaded-True"), "{name}: {}", sh.text());
+    }
+}
+
+/// #603: a change of edit mode clears every binding, so the shell binds its character again at the next prompt, in the mode
+/// then in use: pasted lines wait for Enter there too.
+#[cfg(windows)]
+#[test]
+fn powershell_holds_pasted_lines_in_each_edit_mode() {
+    for name in powershells() {
+        let mut sh = pwsh_with_profile(name, "");
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        for mode in ["Emacs", "Vi", "Windows"] {
+            sh.type_line(&format!("Set-PSReadLineOption -EditMode {mode}\r"));
+            sh.expect(Mark::Executed);
+            sh.expect(Mark::PromptStart);
+            sh.settle();
+            assert!(holds_lines(&sh), "{name}, {mode}: {}", sh.text());
+            paste_lines(
+                &mut sh,
+                &format!("Write-Output ('{mode}-' + 'one')\nWrite-Output ('{mode}-' + 'two')"),
+            );
+            assert!(
+                !sh.text().contains(&format!("{mode}-one")),
+                "{name}, {mode}: it ran by itself"
+            );
+            sh.type_line("\r");
+            sh.expect_text(&format!("{mode}-one"));
+            sh.expect_text(&format!("{mode}-two"));
+            sh.expect(Mark::PromptStart);
+            sh.settle();
+        }
+    }
+}
+
+/// #603: the shell offers nothing without PSReadLine, or where the person bound its character to something else, in any
+/// table or as the start of a chord, so the window pastes there as it always did, and their binding stays. Their own
+/// Shift+Enter has no part in it. While a command runs the offer is over, and the next prompt makes it again.
+#[cfg(windows)]
+#[test]
+fn powershell_offers_to_hold_lines_only_where_its_character_adds_one() {
+    for name in powershells() {
+        for (body, theirs) in [
+            ("Remove-Module PSReadLine\n", ""),
+            (
+                "Set-PSReadLineKeyHandler -Chord ([string][char]0xFDD0) -Function AcceptLine\n",
+                "AcceptLine",
+            ),
+            (
+                "Set-PSReadLineKeyHandler -Chord ([string][char]0xFDD0 + ',x') -Function Undo\n",
+                "Undo",
+            ),
+            (
+                "Set-PSReadLineOption -EditMode Vi\nSet-PSReadLineKeyHandler -ViMode Command -Chord ([string][char]0xFDD0) -Function ViAppendLine\n",
+                "ViAppendLine",
+            ),
+        ] {
+            let mut sh = pwsh_with_profile(name, body);
+            sh.expect(Mark::PromptStart);
+            sh.settle();
+            assert!(!holds_lines(&sh), "{name}: {body}");
+            if !theirs.is_empty() {
+                sh.type_line("Write-Output ('bound-' + (@(Get-PSReadLineKeyHandler -Bound | Where-Object { $_.Key.IndexOf([char]0xFDD0) -ge 0 } | ForEach-Object Function) -join '+') + '.')\r");
+                sh.expect_text(&format!("bound-{theirs}."));
+            }
+        }
+        let mut sh = pwsh_with_profile(
+            name,
+            "Set-PSReadLineKeyHandler -Chord 'Shift+Enter' -Function AcceptLine\n",
+        );
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        assert!(holds_lines(&sh), "{name}: {}", sh.text());
+        sh.type_line("$null = Read-Host ('in' + 'front')\r");
+        sh.expect_text("infront");
+        assert!(!holds_lines(&sh), "{name}: a program is in front");
+        sh.type_line("\r");
+        sh.expect(Mark::Finished(Some(0)));
+        sh.settle();
+        assert!(holds_lines(&sh), "{name}: {}", sh.text());
+    }
+}
+
 fn exit_3() -> &'static str {
     if cfg!(windows) {
         "cmd /c exit 3\r"
@@ -278,11 +653,13 @@ fn exit_3() -> &'static str {
     }
 }
 
-/// The body of the first `OSC 633;E` in the terminal output: the command line as the shell escaped it.
-fn command_line_body(text: &str) -> Option<&str> {
+/// The body of the first `OSC 633;E` in the terminal output: the command line as the shell escaped it, without the
+/// `;<nonce>` that ends it (an escaped line holds no `;`).
+fn command_line_body<'a>(text: &'a str, nonce: &str) -> Option<&'a str> {
     const START: &str = "\x1b]633;E;";
     let rest = &text[text.find(START)? + START.len()..];
-    Some(&rest[..rest.find("\x1b\\")?])
+    let body = &rest[..rest.find("\x1b\\")?];
+    body.strip_suffix(nonce)?.strip_suffix(';')
 }
 
 #[test]
@@ -296,7 +673,7 @@ fn pwsh_reports_only_the_first_line_of_a_long_command_capped_at_200_chars() {
         sh.expect(Mark::Executed);
         sh.settle();
         let text = sh.text();
-        let body = command_line_body(&text).unwrap_or_else(|| panic!("{name}: no 633;E in {text}"));
+        let body = command_line_body(&text, &nonce_of(&sh)).unwrap_or_else(|| panic!("{name}: no 633;E in {text}"));
         assert!(body.starts_with("\"aaa"), "{name}: {body}");
         assert!(body.chars().count() <= 200, "{name}: {} chars", body.chars().count());
         assert!(!body.contains("second"), "{name}: the second line leaked: {body}");
@@ -339,6 +716,128 @@ fn pwsh_failed_cmdlet_after_native_exit_reports_1() {
     }
 }
 
+/// #459: a cmdlet that fails under `-ErrorAction Ignore` records no error, and `$LASTEXITCODE` still holds the earlier
+/// native command's code. The cmdlet's own failure is 1, never that code.
+#[test]
+fn pwsh_ignored_cmdlet_error_after_native_exit_reports_1() {
+    for name in powershells() {
+        let mut sh = pwsh_with_profile(name, "");
+        sh.expect(Mark::PromptStart);
+        sh.type_line(exit_3());
+        assert_eq!(sh.next_finished(), Some(3), "{name}");
+        sh.expect(Mark::PromptStart);
+        sh.type_line("Get-Item ./no-such-marshell-file -ErrorAction Ignore\r");
+        sh.expect(Mark::Executed);
+        assert_eq!(sh.next_finished(), Some(1), "{name}: {}", sh.text());
+    }
+}
+
+/// #459: a cmdlet stopped by Ctrl+C records no error either. Its end is 1, never the earlier native code.
+#[test]
+fn pwsh_cmdlet_stopped_by_ctrl_c_after_native_exit_reports_1() {
+    common::allow_ctrl_c_in_children();
+    for name in powershells() {
+        let mut sh = pwsh_with_profile(name, "");
+        sh.expect(Mark::PromptStart);
+        sh.type_line(exit_3());
+        assert_eq!(sh.next_finished(), Some(3), "{name}");
+        sh.expect(Mark::PromptStart);
+        // Longer than the test's timeout, so only the Ctrl+C can end it in time.
+        sh.type_line("Start-Sleep 60\r");
+        sh.expect(Mark::Executed);
+        // As a person would: once it has started, and again if the first one came too soon to reach it.
+        for _ in 0..3 {
+            sh.settle();
+            sh.session.write_input(b"\x03".to_vec());
+            if sh.end_mark_within(Duration::from_secs(3)) {
+                break;
+            }
+        }
+        assert_eq!(sh.next_finished(), Some(1), "{name}: {}", sh.text());
+    }
+}
+
+/// #459: the same native code twice in a row leaves `$LASTEXITCODE` at the same value, and the second run still
+/// reports it: what counts is that a native command ran, not that the value changed.
+#[test]
+fn pwsh_same_native_exit_twice_reports_it_both_times() {
+    for name in powershells() {
+        let mut sh = pwsh_with_profile(name, "");
+        sh.expect(Mark::PromptStart);
+        sh.type_line(exit_3());
+        assert_eq!(sh.next_finished(), Some(3), "{name}");
+        sh.expect(Mark::PromptStart);
+        sh.type_line(exit_3());
+        sh.expect(Mark::Executed);
+        assert_eq!(sh.next_finished(), Some(3), "{name}: {}", sh.text());
+    }
+}
+
+/// #459: the person's own prompt still sees the real `$LASTEXITCODE` and `$?` after Marshell reports a cmdlet's
+/// failure, at the next prompt too. Like starship or oh-my-posh, the prompt reads them first and then runs a native
+/// command of its own, which Marshell undoes. Each prompt names the history id of the command before it, so the
+/// assertion is about the prompt after the ignored error, never the one after `exit 3`. `$?` is read first, as any
+/// statement (the `Get-History` too) resets it, and the names are braced because `$code:ok` reads as a drive's variable.
+#[test]
+fn pwsh_user_prompt_sees_the_real_exit_code_after_a_reported_cmdlet_failure() {
+    let native = if cfg!(windows) {
+        "cmd /c exit 0"
+    } else {
+        "sh -c 'exit 0'"
+    };
+    let body = format!(
+        "function prompt {{ $ok = $global:?; $code = $LASTEXITCODE; \
+         $t = \"h$((Get-History -Count 1).Id):code=${{code}}:ok=${{ok}}> \"; $null = {native}; $t }}\n"
+    );
+    for name in powershells() {
+        let mut sh = pwsh_with_profile(name, &body);
+        sh.expect(Mark::PromptStart);
+        sh.type_line(exit_3());
+        assert_eq!(sh.next_finished(), Some(3), "{name}");
+        sh.expect(Mark::PromptStart);
+        sh.type_line("Get-Item ./no-such-marshell-file -ErrorAction Ignore\r");
+        assert_eq!(sh.next_finished(), Some(1), "{name}: {}", sh.text());
+        // History id 1 is the line that loads Marshell's script, 2 is `exit 3`, and 3 is the ignored error.
+        sh.expect_text("h3:code=3:ok=False");
+    }
+}
+
+/// Windows PowerShell 5.1 sets `$?` to false when a native command's stderr is redirected with `2>&1` and it writes
+/// there, even when it exits 0 (`$LASTEXITCODE` 0), so the prompt reports 1 for a command that succeeded. PowerShell 7
+/// reports 0. Seen on 5.1.26100.10068 with this script and with the one before #459.
+#[test]
+#[ignore = "#459: known, unfixed; the owner decides whether Windows PowerShell 5.1 should report 0 here"]
+fn pwsh_native_success_with_redirected_stderr_reports_0() {
+    if !cfg!(windows) {
+        return;
+    }
+    for name in powershells() {
+        let mut sh = pwsh_with_profile(name, "");
+        sh.expect(Mark::PromptStart);
+        sh.type_line("cmd /c \"echo x 1>&2 & exit 0\" 2>&1\r");
+        assert_eq!(sh.next_finished(), Some(0), "{name}: {}", sh.text());
+    }
+}
+
+/// #459: without PSReadLine the wrapper that snapshots `$LASTEXITCODE` before a command never runs (and no C mark
+/// comes), so the prompt's own snapshot keeps an ignored cmdlet error after a native exit at 1, never the stale code.
+#[test]
+fn pwsh_without_psreadline_reports_no_stale_exit_code() {
+    for name in powershells() {
+        let mut sh = pwsh_with_profile(name, "Remove-Module PSReadLine\n");
+        sh.expect(Mark::PromptStart);
+        sh.type_line("\"rl=$(Test-Path Function:\\PSConsoleHostReadLine)\"\r");
+        assert_eq!(sh.next_finished(), Some(0), "{name}: {}", sh.text());
+        sh.expect_text("rl=False");
+        sh.expect(Mark::PromptStart);
+        sh.type_line(exit_3());
+        assert_eq!(sh.next_finished(), Some(3), "{name}: {}", sh.text());
+        sh.expect(Mark::PromptStart);
+        sh.type_line("Get-Item ./no-such-marshell-file -ErrorAction Ignore\r");
+        assert_eq!(sh.next_finished(), Some(1), "{name}: {}", sh.text());
+    }
+}
+
 #[test]
 fn pwsh_reports_its_folder_after_cd() {
     for name in powershells() {
@@ -346,7 +845,7 @@ fn pwsh_reports_its_folder_after_cd() {
         std::fs::create_dir(sh._home.path().join("sub")).unwrap();
         sh.expect(Mark::PromptStart);
         sh.type_line("cd sub\r");
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + TIMEOUT;
         loop {
             let cwd = sh.session.current_cwd();
             if cwd.as_deref().is_some_and(|p| p.ends_with("sub")) {
@@ -362,6 +861,258 @@ fn pwsh_reports_its_folder_after_cd() {
     }
 }
 
+/// Folder names a report must bring back exactly: a space, a literal `%20`, a `;` and Unicode.
+const ODD_NAMES: [&str; 4] = ["a b", "100%20", "x;y", "é日本"];
+
+/// Reads until the folder the session reports passes `ok`, and returns it.
+fn wait_for_cwd(sh: &mut Shell, what: &str, ok: impl Fn(&str) -> bool) -> String {
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let cwd = sh.session.current_cwd().map(|p| p.to_string_lossy().into_owned());
+        if let Some(cwd) = cwd.filter(|c| ok(c)) {
+            return cwd;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{what}: folder is {:?}\noutput: {}",
+            sh.session.current_cwd(),
+            sh.text()
+        );
+        sh.read_some();
+    }
+}
+
+/// A PowerShell expression for `text`, built from char codes, so typing it doesn't depend on the console's code page.
+fn pwsh_literal(text: &str) -> String {
+    let codes: Vec<String> = text.encode_utf16().map(|unit| unit.to_string()).collect();
+    format!("(-join [char[]]({}))", codes.join(","))
+}
+
+#[test]
+fn pwsh_reports_odd_folder_names_exactly_with_osc_7() {
+    for name in powershells() {
+        let mut sh = pwsh_with_profile(name, "");
+        let home = sh._home.path().to_path_buf();
+        for dir in ODD_NAMES {
+            std::fs::create_dir(home.join(dir)).unwrap();
+        }
+        sh.expect(Mark::PromptStart);
+        let start = wait_for_cwd(&mut sh, name, |_| true);
+        for dir in ODD_NAMES {
+            sh.type_line(&format!("Set-Location -LiteralPath {}\r", pwsh_literal(dir)));
+            let want = Path::new(&start).join(dir).to_string_lossy().into_owned();
+            wait_for_cwd(&mut sh, &format!("{name}, {dir}"), |cwd| cwd == want);
+            sh.type_line("Set-Location ..\r");
+            wait_for_cwd(&mut sh, &format!("{name}, back from {dir}"), |cwd| cwd == start);
+        }
+        let text = sh.text();
+        assert!(text.contains("\x1b]7;file://"), "{name}: no OSC 7 in {text}");
+        assert!(!text.contains("\x1b]9;9;"), "{name}: still OSC 9;9 in {text}");
+    }
+}
+
+#[test]
+fn pwsh_keeps_reporting_after_a_theme_replaces_the_prompt() {
+    for name in powershells() {
+        let mut sh = pwsh_with_profile(name, "");
+        std::fs::create_dir(sh._home.path().join("sub")).unwrap();
+        sh.expect(Mark::PromptStart);
+        let start = wait_for_cwd(&mut sh, name, |_| true);
+        // As oh-my-posh or starship do when loaded after Marshell's script: their prompt replaces ours outright.
+        sh.type_line("function global:prompt { 'themed> ' }; Set-Location sub\r");
+        wait_for_cwd(&mut sh, &format!("{name}, sub"), |cwd| cwd.ends_with("sub"));
+        sh.expect(Mark::PromptStart);
+        sh.type_line("Set-Location ..\r");
+        wait_for_cwd(&mut sh, &format!("{name}, back"), |cwd| cwd == start);
+        sh.expect(Mark::PromptStart);
+        // The theme's prompt is still the one shown.
+        sh.expect_text("themed> ");
+    }
+}
+
+#[test]
+fn pwsh_never_wraps_its_own_prompt_in_itself() {
+    for name in powershells() {
+        let mut sh = pwsh_with_profile(name, "function prompt { 'mine> ' }\n");
+        std::fs::create_dir(sh._home.path().join("sub")).unwrap();
+        sh.expect(Mark::PromptStart);
+        // What the ReadLine fallback does whenever a prompt went unmarked while Marshell's own was installed.
+        sh.type_line(
+            "$global:__MarshellPrompted = $false; __MarshellInstallPrompt; __MarshellInstallPrompt; Set-Location sub\r",
+        );
+        wait_for_cwd(&mut sh, name, |cwd| cwd.ends_with("sub"));
+        sh.expect(Mark::PromptStart);
+        sh.type_line("prompt\r");
+        sh.expect(Mark::PromptStart);
+        sh.expect_text("mine> ");
+        let text = sh.text();
+        assert!(!text.to_lowercase().contains("call depth"), "{name}: {text}");
+    }
+}
+
+#[test]
+fn pwsh_marks_nothing_at_a_pushed_runspaces_prompt() {
+    if !cfg!(windows) {
+        return skipped("Enter-PSHostProcess");
+    }
+    for name in powershells() {
+        let mut sh = pwsh_with_profile(name, "");
+        sh.expect(Mark::PromptStart);
+        // Another PowerShell of the same kind, started by this one, and entered: the host now runs that process's
+        // prompt and this one's ReadLine. -NoNewWindow keeps it on this test's own console, so no window opens
+        // anywhere (a new console could open a terminal window that takes focus). It reads no input. Entered once
+        // its host pipe is up, polled for at most 15 s.
+        sh.type_line(
+            "$p = Start-Process (Get-Process -Id $PID).Path -ArgumentList '-NoProfile','-NonInteractive','-Command',\
+             'Start-Sleep 60' -PassThru -NoNewWindow; $t = [Diagnostics.Stopwatch]::StartNew(); \
+             while (-not (Get-PSHostProcessInfo -Id $p.Id -ErrorAction Ignore) -and $t.Elapsed.TotalSeconds -lt 15) \
+             { Start-Sleep -Milliseconds 100 }; Enter-PSHostProcess -Id $p.Id\r",
+        );
+        sh.expect(Mark::Executed);
+        sh.expect_text("[Process:");
+        let entered = sh.marks.lock().unwrap().len();
+        sh.type_line("'probe-' + 'one'\r");
+        sh.expect_text("probe-one");
+        sh.type_line("'probe-' + 'two'\r");
+        sh.expect_text("probe-two");
+        sh.settle();
+        let pushed: Vec<Mark> = sh.marks.lock().unwrap()[entered..]
+            .iter()
+            .filter(|m| matches!(m, Mark::PromptStart | Mark::Finished(_) | Mark::Cwd(_)))
+            .cloned()
+            .collect();
+        assert!(
+            pushed.is_empty(),
+            "{name}: marked a pushed prompt: {pushed:?}\noutput: {}",
+            sh.text()
+        );
+        // Back home, the prompt marks again, and nothing was wrapped in itself.
+        sh.type_line("exit\r");
+        sh.expect(Mark::PromptStart);
+        sh.type_line("Stop-Process -Id $p.Id\r");
+        sh.expect(Mark::PromptStart);
+        assert!(
+            !sh.text().to_lowercase().contains("call depth"),
+            "{name}: {}",
+            sh.text()
+        );
+    }
+}
+
+#[test]
+fn cmd_reports_its_folder_after_cd_with_osc_9_9() {
+    if !cfg!(windows) {
+        return skipped("cmd");
+    }
+    let mut sh = Shell::start(profile("cmd.exe", ShellFamily::Cmd), |home| {
+        std::fs::create_dir(home.join("a b")).unwrap();
+    });
+    sh.expect(Mark::PromptStart);
+    sh.type_line("cd \"a b\"\r");
+    wait_for_cwd(&mut sh, "cmd", |cwd| cwd.ends_with("\\a b"));
+    assert!(sh.text().contains("\x1b]9;9;"), "no OSC 9;9 in {}", sh.text());
+}
+
+/// A bash `$'…'` word for `text`, each byte in octal, so typing it needs only ASCII.
+fn bash_literal(text: &str) -> String {
+    let bytes: String = text.bytes().map(|b| format!("\\{b:03o}")).collect();
+    format!("$'{bytes}'")
+}
+
+#[test]
+fn bash_reports_odd_folder_names_exactly() {
+    let Some(bash) = bash() else {
+        return skipped("bash");
+    };
+    let mut sh = Shell::start(profile(&bash, ShellFamily::Posix), |home| {
+        for dir in ODD_NAMES {
+            std::fs::create_dir(home.join(dir)).unwrap();
+        }
+    });
+    sh.expect(Mark::PromptStart);
+    let start = wait_for_cwd(&mut sh, "bash", |_| true);
+    for dir in ODD_NAMES {
+        sh.type_line(&format!("cd {}\r", bash_literal(dir)));
+        let want = format!("{start}/{dir}");
+        wait_for_cwd(&mut sh, dir, |cwd| cwd == want);
+        sh.type_line("cd ..\r");
+        wait_for_cwd(&mut sh, &format!("back from {dir}"), |cwd| cwd == start);
+    }
+}
+
+/// Starts `shell` (zsh or fish) with the odd folder names in its home, and checks each comes back exactly after `cd`.
+/// `word` turns a name into what is typed after `cd`.
+fn posix_reports_odd_folder_names_exactly(shell: &str, word: impl Fn(&str) -> String) {
+    if !command_on_path(shell) {
+        return skipped(shell);
+    }
+    let mut sh = Shell::start(profile(shell, ShellFamily::Posix), |home| {
+        for dir in ODD_NAMES {
+            std::fs::create_dir(home.join(dir)).unwrap();
+        }
+    });
+    sh.expect(Mark::PromptStart);
+    let start = wait_for_cwd(&mut sh, shell, |_| true);
+    for dir in ODD_NAMES {
+        sh.type_line(&format!("cd {}\r", word(dir)));
+        let want = format!("{start}/{dir}");
+        wait_for_cwd(&mut sh, &format!("{shell}, {dir}"), |cwd| cwd == want);
+        sh.type_line("cd ..\r");
+        wait_for_cwd(&mut sh, &format!("{shell}, back from {dir}"), |cwd| cwd == start);
+    }
+}
+
+#[test]
+fn zsh_reports_odd_folder_names_exactly() {
+    posix_reports_odd_folder_names_exactly("zsh", bash_literal);
+}
+
+#[test]
+fn fish_reports_odd_folder_names_exactly() {
+    // In fish's single quotes only \' and \\ are special, and none of the names holds either.
+    posix_reports_odd_folder_names_exactly("fish", |dir| format!("'{dir}'"));
+}
+
+#[test]
+fn bash_never_reports_a_folder_named_with_esc_or_bel() {
+    let Some(bash) = bash() else {
+        return skipped("bash");
+    };
+    let mut sh = Shell::start(profile(&bash, ShellFamily::Posix), |_| {});
+    sh.expect(Mark::PromptStart);
+    let start = wait_for_cwd(&mut sh, "bash", |_| true);
+    // Raw, a BEL would end the report at `b`, a real folder beside it, and an ESC would start a new sequence.
+    for dir in ["b\x07x", "b\x1b]133;A\x07"] {
+        sh.type_line(&format!("mkdir -p b {0} && cd {0}\r", bash_literal(dir)));
+        sh.expect(Mark::PromptStart);
+        sh.type_line("cd ..\r");
+        sh.expect(Mark::PromptStart);
+        let reports: Vec<Mark> = sh
+            .marks
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|m| matches!(m, Mark::Cwd(_) | Mark::Remote(_)))
+            .cloned()
+            .collect();
+        // A plain report at a prompt before any attested command is a hint, not dropped (review finding 2 of #434):
+        // it still names only the start folder.
+        let names_start = |m: &Mark| match m {
+            Mark::Cwd(dir) => *dir == start,
+            Mark::Remote(report) => {
+                report.source == marshell_core::pty::RemoteSource::Unattested
+                    && report.directory.as_deref() == Some(start.as_str())
+            }
+            _ => false,
+        };
+        assert!(
+            reports.iter().all(names_start),
+            "{dir:?}: {reports:?}\noutput: {}",
+            sh.text()
+        );
+    }
+}
+
 #[test]
 fn bash_reports_prompt_running_and_exit() {
     let Some(bash) = bash() else {
@@ -371,6 +1122,308 @@ fn bash_reports_prompt_running_and_exit() {
     exit_code_cycle(sh, "false\r", 1);
 }
 
+/// #608: the scripts leave the person's keys and bash's PS2 as their own startup files made them. The one key added is the
+/// character #603's paste breaks its lines with, in PowerShell on Windows. `MARSHELL_INPUT_FILE` is what a development
+/// build named its typed line's file in, and had the scripts bind keys: it means nothing now.
+#[test]
+fn the_scripts_bind_no_key_but_the_pastes() {
+    const KEYS: &str = "@(Get-PSReadLineKeyHandler -Bound | ForEach-Object { \"$($_.Key)=$($_.Function)\" })";
+    let added = if cfg!(windows) { 1 } else { 0 };
+    for name in powershells() {
+        let body = format!("$env:MARSHELL_INPUT_FILE = 'line'\n$global:keys = {KEYS}\n");
+        let mut sh = pwsh_with_profile(name, &body);
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        assert!(!sh.text().contains("MarshellInput"), "{name}: {}", sh.text());
+        sh.type_line(&format!(
+            "$now = {KEYS}; 'added-' + @($now | Where-Object {{ $keys -cnotcontains $_ }}).Count + \
+             ' gone-' + @($keys | Where-Object {{ $now -cnotcontains $_ }}).Count + \
+             ' functions-' + @(Get-Command '__Marshell*Input*' -ErrorAction Ignore).Count\r"
+        ));
+        sh.expect_text(&format!("added-{added} gone-0 functions-0"));
+    }
+    let Some(bash) = bash() else {
+        return skipped("bash");
+    };
+    let mut bash = profile(&bash, ShellFamily::Posix);
+    bash.env.push(("MARSHELL_INPUT_FILE".into(), "line".into()));
+    // What `bind` lists of the person's commands and macros, and whatever is bound to a function key with Ctrl+Shift.
+    let rc = "keys() { for m in emacs vi-insert vi-command; do bind -m $m -X; bind -m $m -s; bind -m $m -p | grep ';6~'; done; }\n\
+              before=$(keys) ps2=$PS2\n";
+    let mut sh = Shell::start(bash, |home| std::fs::write(home.join(".bashrc"), rc).unwrap());
+    sh.expect(Mark::PromptStart);
+    sh.settle();
+    assert!(!sh.text().contains("MarshellInput"), "{}", sh.text());
+    sh.type_line(
+        "[ \"$(keys)\" = \"$before\" ] && k=same; [ \"$PS2\" = \"$ps2\" ] && p=same; \
+         echo \"keys-$k ps2-$p functions-$(declare -F | grep -c __marshell_input)\"\r",
+    );
+    sh.expect_text("keys-same ps2-same functions-0");
+}
+
+/// A nested prompt, whether `$Host.EnterNestedPrompt()` opened it or a breakpoint stopped at it, is the shell's own: it is
+/// marked as any other, and so is what runs there. Then the line it came from goes on.
+#[cfg(windows)]
+#[test]
+fn powershell_marks_a_nested_prompt_and_what_runs_there() {
+    let stop =
+        "function global:Stop-Here { 'past-' + 'the-stop' }; $null = Set-PSBreakpoint -Command Stop-Here; Stop-Here\r";
+    for name in powershells() {
+        for (enter, leave, after) in [
+            (
+                "$Host.EnterNestedPrompt(); 'past-' + 'the-prompt'\r",
+                "exit\r",
+                "past-the-prompt",
+            ),
+            (stop, "c\r", "past-the-stop"),
+        ] {
+            let mut sh = pwsh_with_profile(name, "");
+            sh.expect(Mark::PromptStart);
+            sh.settle();
+            sh.type_line(enter);
+            sh.expect(Mark::Executed);
+            sh.expect(Mark::PromptStart);
+            sh.settle();
+            assert!(!sh.text().contains(after), "{name}: no nested prompt: {}", sh.text());
+            assert!(!sh.session.command_running(), "{name}: {}", sh.text());
+            assert!(holds_lines(&sh), "{name}: {}", sh.text());
+            sh.type_line("'nested-' + 'line'\r");
+            sh.expect(Mark::Executed);
+            sh.expect_text("nested-line");
+            sh.expect(Mark::PromptStart);
+            sh.type_line(leave);
+            sh.expect(Mark::Executed);
+            sh.expect_text(after);
+            sh.expect(Mark::PromptStart);
+        }
+    }
+}
+
+/// bash marks its prompts and commands the same with its line editing off and with vi's keys, turned on at a prompt.
+#[test]
+fn bash_marks_its_commands_without_line_editing_and_with_vis_keys() {
+    for change in ["set +o emacs\r", "set -o vi\r"] {
+        let Some(mut sh) = bash_with_rc("") else {
+            return;
+        };
+        sh.expect(Mark::PromptStart);
+        sh.type_line(change);
+        sh.expect(Mark::Finished(Some(0)));
+        exit_code_cycle(sh, "false\r", 1);
+    }
+}
+
+/// What `body` prints, run by bash with `before` and then Marshell's script sourced first, outside any terminal: in a temp
+/// home, with no variable of Marshell's from the runner's own environment. `None` where bash isn't on this PC.
+fn bash_sourcing(before: &str, body: &str) -> Option<String> {
+    let bash = bash()?;
+    let home = tempfile::tempdir().unwrap();
+    let dir = shell::install(&home.path().join(".marshell")).unwrap();
+    let script = format!("{}/marshell.bash", dir.to_string_lossy().replace('\\', "/"));
+    let mut cmd = std::process::Command::new(bash);
+    cmd.args([
+        "--norc",
+        "--noprofile",
+        "-c",
+        &format!("{before}\n. \"$1\"\n{body}"),
+        "bash",
+        &script,
+    ])
+    .env("HOME", home.path())
+    .env("USERPROFILE", home.path())
+    .env("HISTFILE", home.path().join(".bash_history_test"));
+    for name in [
+        "MARSHELL_SHELL_INTEGRATION",
+        "MARSHELL_NONCE",
+        "MARSHELL_NONCE_FD",
+        "MARSHELL_BASH_LOGIN",
+    ] {
+        cmd.env_remove(name);
+    }
+    let out = cmd.output().unwrap();
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// In WSL the nonce comes on fd 9 (review 4.3, #434): the script takes it, closes fd 9 and leaves neither the descriptor's
+/// flag nor a nonce of the environment's there for what the shell starts. A second line on it, as a development build
+/// wrote one, is nothing to it.
+#[test]
+fn bash_takes_its_nonce_from_fd_9_and_closes_it() {
+    for (case, lines) in [("alone", "0123abcd"), ("with a second line", "0123abcd\n/mnt/c/line")] {
+        let before = format!("exec 9<<'EOF'\n{lines}\nEOF\nexport MARSHELL_NONCE_FD=9 MARSHELL_NONCE=wrong");
+        let body = "echo \"n=$__marshell_nonce left=$(env | grep -c ^MARSHELL_NONCE)\"\n\
+                    { : <&9; } 2>/dev/null && echo fd9-open || echo fd9-closed";
+        let Some(out) = bash_sourcing(&before, body) else {
+            return skipped("bash");
+        };
+        assert_eq!(
+            out.lines().collect::<Vec<_>>(),
+            ["n=0123abcd left=0", "fd9-closed"],
+            "{case}: {out}"
+        );
+    }
+}
+
+/// #674: a bash whose `$PWD` is a drive path (`C:/x`, as Git Bash's launcher hands one on) reports it with the `/` a
+/// `file://` path starts with, in the attested mark and in OSC 7, at the prompt's start and where a prompt hook moved. Every
+/// other form is reported as it always was.
+#[test]
+fn bash_reports_a_drive_path_with_its_leading_slash_and_every_other_folder_as_it_is() {
+    let folders = [
+        ("C:/a b", "/C%3A/a%20b"),
+        ("c:/x", "/c%3A/x"),
+        ("C:/", "/C%3A/"),
+        (r"C:\a/b", "/C%3A%5Ca/b"),
+        ("/c/a b", "/c/a%20b"),
+        ("/tmp/100%20", "/tmp/100%2520"),
+        ("/mnt/c/é日", "/mnt/c/%C3%A9%E6%97%A5"),
+        ("/home/c:/x", "/home/c%3A/x"),
+        ("//server/share", "//server/share"),
+        ("/usr/bin", "/usr/bin"),
+        ("/", "/"),
+    ];
+    // Each folder at a prompt's start, then as the one the person's hook moves to.
+    let mut body = String::from("at() { PWD=$1; to=$2; eval \"$PROMPT_COMMAND\"; }\n");
+    for (folder, _) in folders {
+        let folder = bash_literal(folder);
+        body.push_str(&format!("at {folder} /moved\nat /moved {folder}\n"));
+    }
+    for nonce in [true, false] {
+        let set = if nonce { "MARSHELL_NONCE=0123abcd\n" } else { "" };
+        let before = format!("{set}HOSTNAME=pc\nPROMPT_COMMAND='PWD=$to'");
+        let Some(out) = bash_sourcing(&before, &body) else {
+            return skipped("bash");
+        };
+        let reports: Vec<&str> = out
+            .split('\u{1b}')
+            .filter(|part| part.starts_with("]633;P;Cwd=") || part.starts_with("]7;"))
+            .collect();
+        let want: Vec<String> = folders
+            .iter()
+            .flat_map(|&(_, url)| [url, "/moved", "/moved", url])
+            .flat_map(|url| {
+                let attested = nonce.then(|| format!("]633;P;Cwd={url};0123abcd"));
+                attested.into_iter().chain([format!("]7;file://pc{url}")])
+            })
+            .collect();
+        assert_eq!(reports, want, "nonce {nonce}");
+    }
+}
+
+/// What WSL's `/bin/sh -c` script (`script`, a WSL tab's or a launched harness's, `shell.rs`) hands the bash it starts on
+/// fd 9, run here by Git Bash's `sh`. No `wsl.exe` runs: a `wslpath` function stands in for the distro's, giving the path
+/// with forward slashes, and Marshell's bash script is replaced by a probe that prints what fd 9 holds and the
+/// environment's nonce. `setup` writes into the temp home. `None` where Git Bash isn't on this PC.
+///
+/// The script starts a bare `bash`, so PATH is Git's `usr\bin` alone: from PowerShell the runner's own PATH leads to
+/// `WindowsApps\bash.exe`, WSL's launcher, which starts the PC's real distro (#550). Each bash the script starts prints
+/// its own Windows program (`SAYS_ITS_PROGRAM`), and all `bashes` of them must be Git's.
+#[cfg(windows)]
+fn wsl_script_hands_over(
+    script: impl FnOnce(&Path) -> String,
+    setup: impl FnOnce(&Path),
+    bashes: usize,
+) -> Option<String> {
+    let usr_bin = PathBuf::from(bash()?).parent()?.parent()?.join(r"usr\bin");
+    let (sh, git_bash) = (usr_bin.join("sh.exe"), usr_bin.join("bash.exe"));
+    if !sh.is_file() || !git_bash.is_file() {
+        return None;
+    }
+    let home = tempfile::tempdir().unwrap();
+    setup(home.path());
+    let dir = shell::install(&home.path().join(".marshell")).unwrap();
+    std::fs::write(
+        dir.join("marshell.bash"),
+        format!(
+            "printf 'probe fd9=%s env=%s\\n' \"$(tr '\\n' '|' <&9)\" \"${{MARSHELL_NONCE-unset}}\"\n\
+             {SAYS_ITS_PROGRAM}exit 0\n"
+        ),
+    )
+    .unwrap();
+    let stub = "wslpath() { [ \"$1\" = -u ] && printf '%s\\n' \"$2\" | tr '\\\\' /; }";
+    let args = ["-c".to_string(), format!("{stub}\n{}", script(&dir))];
+    let run = |args: &[String]| {
+        let mut cmd = std::process::Command::new(&sh);
+        cmd.args(args)
+            .env("PATH", &usr_bin)
+            .env("HOME", home.path())
+            .env("USERPROFILE", home.path())
+            .env("HISTFILE", home.path().join(".bash_history_test"))
+            .env("SHELL", "/usr/bin/bash")
+            .env("MARSHELL_NONCE", "abc")
+            .stdin(std::process::Stdio::null());
+        for name in [
+            "MARSHELL_SHELL_INTEGRATION",
+            "MARSHELL_NONCE_FD",
+            // Git's `/etc/profile`, which the login bash runs, builds its PATH from these too.
+            "ORIGINAL_PATH",
+            "MSYS2_PATH_TYPE",
+        ] {
+            cmd.env_remove(name);
+        }
+        String::from_utf8_lossy(&cmd.output().unwrap().stdout).into_owned()
+    };
+    // Asked before the script runs, since the wrong `bash` would start the PC's real distro: `command -v` starts nothing.
+    let bare = run(&["-c".into(), "command -v bash".into()]);
+    assert_eq!(bare.trim_end(), "/usr/bin/bash", "the script's `bash` isn't Git's");
+    let out = run(&args);
+    let started: Vec<String> = out
+        .lines()
+        .filter_map(|l| l.strip_prefix("program="))
+        .map(str::to_lowercase)
+        .collect();
+    let want = git_bash.to_string_lossy().to_lowercase();
+    assert_eq!(started, vec![want; bashes], "{out}");
+    Some(out)
+}
+
+/// A line for a stand-in script: Git's bash running it prints the Windows program it is, from the runtime's own
+/// `/proc`, which no Linux has.
+#[cfg(windows)]
+const SAYS_ITS_PROGRAM: &str = "IFS= read -r program </proc/$$/winexename; printf 'program=%s\\n' \"$program\"\n";
+
+/// A WSL tab's script, and a launched harness's in WSL, hand the bash they start the nonce, alone on fd 9 and never in the
+/// environment. The harness's line runs with fd 9 closed.
+#[cfg(windows)]
+#[test]
+fn wsl_hands_bash_the_nonce_alone_on_fd_9() {
+    let wsl = profile("wsl.exe", ShellFamily::Wsl);
+    let outer = |k: &str| std::env::var(k).ok();
+    let want = "probe fd9=abc| env=unset";
+    let Some(tab) = wsl_script_hands_over(
+        |dir| shell::integrate(&wsl, dir, &outer).unwrap().argv.pop().unwrap(),
+        |_| {},
+        1,
+    ) else {
+        return skipped("Git Bash's sh");
+    };
+    assert!(tab.lines().any(|l| l == want), "{tab}");
+    let line = "cat <&9 >/dev/null 2>&1 && echo harness-read-it || echo harness-closed";
+    let Some(launched) = wsl_script_hands_over(
+        |dir| {
+            shell::integrate_after(&wsl, dir, &outer, line)
+                .unwrap()
+                .argv
+                .pop()
+                .unwrap()
+        },
+        // The login bash the launch runs the line in reads the stand-in from the profile.
+        |home| {
+            std::fs::write(
+                home.join(".bash_profile"),
+                format!("wslpath() {{ [ \"$1\" = -u ] && printf '%s\\n' \"$2\" | tr '\\\\' /; }}\n{SAYS_ITS_PROGRAM}"),
+            )
+            .unwrap()
+        },
+        // The login bash that runs the line, and the one it leaves at the prompt.
+        2,
+    ) else {
+        return skipped("Git Bash's sh");
+    };
+    assert!(launched.lines().any(|l| l == "harness-closed"), "{launched}");
+    assert!(launched.lines().any(|l| l == want), "{launched}");
+}
+
 #[test]
 fn zsh_reports_prompt_running_and_exit() {
     if !command_on_path("zsh") {
@@ -378,6 +1431,24 @@ fn zsh_reports_prompt_running_and_exit() {
     }
     let sh = Shell::start(profile("zsh", ShellFamily::Posix), |_| {});
     exit_code_cycle(sh, "false\r", 1);
+}
+
+/// #458: fish's attested marks arrive whole, so its tab reaches the attested prompt and hears how a command ended, and
+/// the nonce never reaches the screen as text.
+#[test]
+fn fish_reports_prompt_running_and_exit() {
+    if !command_on_path("fish") {
+        return skipped("fish");
+    }
+    let mut sh = Shell::start(profile("fish", ShellFamily::Posix), |_| {});
+    sh.expect(Mark::PromptStart);
+    sh.type_line("false\r");
+    sh.expect(Mark::Executed);
+    sh.expect(Mark::Finished(Some(1)));
+    sh.expect(Mark::PromptStart);
+    let nonce = nonce_of(&sh);
+    let screen = sh.session.peek(30);
+    assert!(screen.iter().all(|line| !line.contains(&nonce)), "{screen:#?}");
 }
 
 #[test]
@@ -414,6 +1485,249 @@ fn bash_prompt_command_overwriting_ps1_keeps_marks() {
     sh.expect(Mark::PromptStart);
     sh.type_line("\r");
     sh.expect(Mark::PromptStart);
+}
+
+/// The two shapes a person's `PROMPT_COMMAND` runs `hook` in, each with and without a nonce, and what to call them.
+fn bash_with_hook(rc: &'static str) -> Vec<(String, Shell)> {
+    let Some(bash) = bash() else {
+        skipped("bash");
+        return Vec::new();
+    };
+    let mut shells = Vec::new();
+    for prompt_command in ["PROMPT_COMMAND=hook\n", "PROMPT_COMMAND=(hook)\n"] {
+        for attests in [true, false] {
+            let setup = |home: &Path| std::fs::write(home.join(".bashrc"), format!("{rc}{prompt_command}")).unwrap();
+            let sh = Shell::start_attesting(profile(&bash, ShellFamily::Posix), setup, |_, _| {}, attests);
+            shells.push((format!("{}, nonce {attests}", prompt_command.trim_end()), sh));
+        }
+    }
+    shells
+}
+
+/// The last folder of each directory the shell reported from its mark `from` on.
+fn folders_from(sh: &Shell, from: usize) -> Vec<String> {
+    let marks = sh.marks.lock().unwrap();
+    marks[from..]
+        .iter()
+        .filter_map(|mark| match mark {
+            Mark::Cwd(dir) => Some(dir.rsplit(['/', '\\']).next().unwrap().to_string()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// #651, the owner's ruling 32 of 2026-12-09: a command's end, its exit code and the folder it left the shell in are known
+/// while a slow hook of the person's `PROMPT_COMMAND` still runs. The hook here runs until the test removes a file. It sees
+/// the command's own `$?`, and nothing is reported twice once it ends.
+#[test]
+fn bash_reports_a_commands_end_before_the_persons_prompt_hooks_end() {
+    let hook = "hook() {\n    local code=$?\n    [ -e \"$HOME/hold\" ] || return 0\n    echo \"hook-saw-$code\"\n    \
+                while [ -e \"$HOME/hold\" ]; do sleep 0.1; done\n    echo hook-ended\n}\n";
+    let mut wrong = Vec::new();
+    for (case, mut sh) in bash_with_hook(hook) {
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        let from = sh.marks.lock().unwrap().len();
+        sh.type_line("mkdir sub; cd sub; touch \"$HOME/hold\"; (exit 3)\r");
+        sh.expect_text("hook-saw-3");
+        let known = |sh: &Shell| {
+            sh.marks.lock().unwrap()[from..].contains(&Mark::Finished(Some(3))) && folders_from(sh, from) == ["sub"]
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !known(&sh) && Instant::now() < deadline {
+            sh.read_some();
+        }
+        if !known(&sh) {
+            let marks = sh.marks.lock().unwrap()[from..].to_vec();
+            wrong.push(format!("{case}: while the hook ran, only {marks:?}"));
+        }
+        assert!(!sh.text().contains("hook-ended"), "{case}: the hook didn't wait");
+        std::fs::remove_file(sh._home.path().join("hold")).unwrap();
+        sh.expect_text("hook-ended");
+        sh.settle();
+        let shape = shape_marks(&sh);
+        let want = [Mark::Executed, Mark::Finished(Some(3)), Mark::PromptStart];
+        if !shape.ends_with(&want) || folders_from(&sh, from) != ["sub"] {
+            wrong.push(format!("{case}: after the hook, {shape:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// #651: a hook that changes the folder itself still leaves the tab where the shell is, though the folder the command left
+/// it in was reported before the hook ran. It is the same prompt, and the same command's end.
+#[test]
+fn bash_reports_the_folder_a_prompt_hook_moves_to() {
+    let mut wrong = Vec::new();
+    for (case, mut sh) in bash_with_hook("hook() { case $PWD in */there) cd ../final ;; esac; }\n") {
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        let from = sh.marks.lock().unwrap().len();
+        let shape_from = shape_marks(&sh).len();
+        sh.type_line("mkdir there final; cd there; (exit 3)\r");
+        sh.expect(Mark::Finished(Some(3)));
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        let (folders, shape) = (folders_from(&sh, from), shape_marks(&sh)[shape_from..].to_vec());
+        let now = sh.session.current_cwd().unwrap();
+        if folders != ["there", "final"]
+            || !now.ends_with("final")
+            || shape != [Mark::Executed, Mark::Finished(Some(3)), Mark::PromptStart]
+        {
+            wrong.push(format!("{case}: {folders:?}, the tab in {now:?}, {shape:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The numbers of the prompts the window hears of (`CommandState::Prompt`, #554) as a tab's row folds `marks`: one for
+/// each frame that shows a prompt.
+#[cfg(windows)]
+fn prompts_heard(marks: &[Mark]) -> Vec<u32> {
+    let reg = marshell_core::registry::Registry::new();
+    reg.reserve(
+        "t",
+        marshell_core::registry::Relaunch {
+            profile_id: "test".into(),
+            agent: None,
+            cwd: String::new(),
+            mode: None,
+            name: "Test".into(),
+            preset: None,
+            elevated: false,
+        },
+    );
+    let view = marshell_protocol::api::UiView {
+        window_focused: false,
+        visible_tabs: Vec::new(),
+        main_tab: None,
+    };
+    let mut frames = reg.subscribe();
+    frames.borrow_and_update();
+    let mut heard = Vec::new();
+    for mark in marks {
+        reg.mark("t", mark.clone(), &view);
+        if frames.has_changed().unwrap()
+            && let marshell_protocol::api::CommandState::Prompt { number, .. } =
+                &frames.borrow_and_update().sessions[0].command
+        {
+            heard.push(number.expect("a prompt has its number"));
+        }
+    }
+    heard
+}
+
+/// Types `text` at the prompt as a person does, and waits until the shell has drawn it on its line and is quiet again.
+/// Read off the screen, since ConPTY may put escape sequences between the characters.
+#[cfg(windows)]
+fn type_and_see(sh: &mut Shell, text: &str) {
+    sh.session.write_input(text.as_bytes().to_vec());
+    let deadline = Instant::now() + TIMEOUT;
+    let drawn = |sh: &Shell| {
+        let rows = sh.session.peek(30);
+        rows.iter()
+            .rfind(|row| !row.trim().is_empty())
+            .is_some_and(|row| row.trim_end().ends_with(text))
+    };
+    while !drawn(sh) {
+        assert!(Instant::now() < deadline, "{text:?} was never drawn: {}", sh.text());
+        sh.read_some();
+    }
+    sh.settle();
+}
+
+/// Every entry of `prompts` (key presses or a line) brings `sh` to one new prompt, which the window hears of once, and
+/// those of `redraws` and a resize bring none (#554). An entry is what is written, in one write or in several: each but
+/// the last is on the shell's line before the next goes. `sh` has just started.
+#[cfg(windows)]
+fn hears_each_prompt_once(name: &str, sh: &mut Shell, prompts: &[&[&str]], redraws: &[&str]) {
+    sh.expect(Mark::PromptStart);
+    sh.settle();
+    let mut want: Vec<u32> = vec![1];
+    assert_eq!(prompts_heard(&shape_marks(sh)), want, "{name}: the first prompt");
+    for keys in prompts {
+        let (last, typed) = keys.split_last().unwrap();
+        for text in typed {
+            type_and_see(sh, text);
+        }
+        sh.session.write_input(last.as_bytes().to_vec());
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        want.push(want.len() as u32 + 1);
+        let marks = shape_marks(sh);
+        assert_eq!(prompts_heard(&marks), want, "{name}: {keys:?} in {marks:?}");
+    }
+    for keys in redraws {
+        let before = sh.output.len();
+        sh.session.write_input(keys.as_bytes().to_vec());
+        let deadline = Instant::now() + TIMEOUT;
+        while sh.output.len() == before {
+            assert!(Instant::now() < deadline, "{name}: {keys:?} drew nothing");
+            sh.read_some();
+        }
+        sh.settle();
+        let marks = shape_marks(sh);
+        assert_eq!(prompts_heard(&marks), want, "{name}: {keys:?} in {marks:?}");
+    }
+    sh.session.resize(60, 20).unwrap();
+    sh.settle();
+    sh.session.resize(120, 40).unwrap();
+    sh.settle();
+    let marks = shape_marks(sh);
+    assert_eq!(prompts_heard(&marks), want, "{name}: a resize in {marks:?}");
+}
+
+/// #554: an empty Enter, a Ctrl+C at an empty prompt and on a half-typed line, a command that ends at once and one that
+/// clears the screen each bring Git Bash and cmd to one new prompt. Ctrl+L in bash draws the prompt again: its PS1's
+/// plain A comes with no D. In cmd Ctrl+L is a character on the line.
+#[cfg(windows)]
+#[test]
+fn git_bash_and_cmd_reach_a_new_prompt_for_each_enter_and_ctrl_c() {
+    if let Some(bash) = bash() {
+        let mut sh = Shell::start(profile(&bash, ShellFamily::Posix), |_| {});
+        // "abc" and Ctrl+C are two writes on purpose: never join them. Git for Windows 2.56.1 (MSYS2 runtime 3.6.12, a
+        // console-input regression since MSYS2's 3.6.10-4) half loses a Ctrl+C that comes within about 10 ms of a typed
+        // key: bash prints `^C` and no new prompt comes. 2.55.0 (runtime 3.6.9) doesn't, and no person types that fast
+        // (#583).
+        let half_typed = ["abc", "\x03"];
+        let prompts: [&[&str]; 6] = [&["\r"], &["\x03"], &half_typed, &["true\r"], &["true\r"], &["clear\r"]];
+        hears_each_prompt_once("bash", &mut sh, &prompts, &["\x0c"]);
+    } else {
+        skipped("bash");
+    }
+    let mut sh = Shell::start(profile("cmd.exe", ShellFamily::Cmd), |_| {});
+    let prompts: [&[&str]; 5] = [&["\r"], &["\x03"], &["abc\x03"], &["rem\r"], &["cls\r"]];
+    hears_each_prompt_once("cmd", &mut sh, &prompts, &[]);
+}
+
+/// #554: the same in PowerShell 7 and Windows PowerShell 5.1. A prompt drawn again inside the same ReadLine runs the
+/// `prompt` function too (Ctrl+L, and `InvokePrompt`, as a clock prompt calls it on `OnIdle`): it is the same line's,
+/// so it sends its A with no D, and the window hears of no new prompt.
+#[cfg(windows)]
+#[test]
+fn powershell_reaches_a_new_prompt_for_each_enter_and_ctrl_c_and_none_when_it_is_drawn_again() {
+    let redraw = "Set-PSReadLineKeyHandler -Chord 'Ctrl+Shift+F8' \
+                  -ScriptBlock { [Microsoft.PowerShell.PSConsoleReadLine]::InvokePrompt() }\n";
+    for name in powershells() {
+        let mut sh = pwsh_with_profile(name, redraw);
+        let prompts: [&[&str]; 6] = [
+            &["\r"],
+            &["\x03"],
+            &["abc\x03"],
+            &["$null\r"],
+            &["$null\r"],
+            &["clear\r"],
+        ];
+        hears_each_prompt_once(name, &mut sh, &prompts, &["\x0c", "\x1b[19;6~"]);
+        // The line after a redraw is a new prompt again.
+        let before = prompts_heard(&shape_marks(&sh)).len();
+        sh.settle();
+        sh.seen = sh.marks.lock().unwrap().len();
+        sh.session.write_input(b"\r".to_vec());
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        assert_eq!(prompts_heard(&shape_marks(&sh)).len(), before + 1, "{name}");
+    }
 }
 
 /// The marks that say where a prompt and a command begin and end, without the folder and command-line ones.
@@ -510,6 +1824,203 @@ fn bash_with_its_own_debug_trap_reports_running_commands() {
     sh.expect_text("': user trap' DEBUG");
 }
 
+/// #538: a shell that marks its commands says so at its first prompt, before it has run any, and one that may send no
+/// mark (bash on the DEBUG trap or whose PS0 isn't Marshell's, PowerShell without PSReadLine or with its reader replaced,
+/// zsh or fish with Marshell's hook gone) doesn't: a program that runs in it would else never be shown.
+#[test]
+fn a_shell_says_at_its_first_prompt_whether_it_marks_its_commands() {
+    let mut wrong = Vec::new();
+    let mut check = |sh: &mut Shell, marks: bool, case: String| {
+        sh.expect(Mark::PromptStart);
+        // bash alone says it before the person's prompt hooks run (#651), and takes it back once they have, when one broke
+        // it. The other shells' first word stands.
+        if case.starts_with("bash") {
+            let deadline = Instant::now() + TIMEOUT;
+            while sh.session.marks_commands() != marks && Instant::now() < deadline {
+                sh.read_some();
+            }
+            sh.settle();
+        }
+        assert!(!sh.session.ever_executed(), "{case}: {}", sh.text());
+        if sh.session.marks_commands() != marks {
+            wrong.push(format!("{case}: said {}", !marks));
+        }
+        if marks {
+            // No command ends with an empty Enter, a Ctrl+C at the prompt or a prompt drawn again (Ctrl+L): the shell is
+            // still believed after each, before its first command. Each key goes in once the prompt is drawn, which its
+            // plain A says: bash prints that only once its prompt text's own programs are done.
+            let drawn = |sh: &mut Shell, from: usize| {
+                let deadline = Instant::now() + TIMEOUT;
+                while !String::from_utf8_lossy(&sh.output[from..]).contains("\x1b]133;A") {
+                    assert!(Instant::now() < deadline, "no prompt drawn: {}", sh.text());
+                    sh.read_some();
+                }
+                sh.settle();
+            };
+            drawn(sh, 0);
+            for (keys, new_prompt) in [("\r", true), ("\x03", true), ("\x0c", false)] {
+                let from = sh.output.len();
+                sh.type_line(keys);
+                // Not its attested A: the shell whose PROMPT_COMMAND is gone sends no second one.
+                if new_prompt {
+                    drawn(sh, from);
+                }
+                sh.settle();
+                if !sh.session.marks_commands() {
+                    wrong.push(format!("{case}: no longer believed after {keys:?}"));
+                }
+            }
+            // And its promise is kept.
+            sh.type_line("echo kept\r");
+            sh.expect(Mark::Executed);
+        }
+    };
+    for (rc, marks) in [
+        ("", true),
+        // PROMPT_COMMAND as an array, which Marshell's hook ends as an element of its own.
+        ("PROMPT_COMMAND=(:)\nPROMPT_COMMAND+=(:)\n", true),
+        ("shopt -u promptvars\n", false),
+        ("shopt -u promptvars\ntrap ':' DEBUG\n", false),
+        ("PROMPT_COMMAND='shopt -u promptvars'\n", false),
+        // Hooks that change what the mark goes through at the prompt itself (#651): a PS0 of the hook's own gets
+        // Marshell's part again, one it makes readonly can't, and a redirected stderr shows no PS0.
+        ("PROMPT_COMMAND='PS0=mine'\n", true),
+        // A PS1 of the hook's own, which gets the plain A again: `drawn` waits for it, and only PS1 prints it.
+        ("PROMPT_COMMAND='PS1=\"x$ \"'\n", true),
+        ("PROMPT_COMMAND='[[ ${PS0@a} == *r* ]] || readonly PS0=mine'\n", false),
+        ("PROMPT_COMMAND='exec 2>/dev/null'\n", false),
+        // A PS0 of the person's that Marshell can't write its part into.
+        ("readonly PS0='mine '\n", false),
+        // A hook that puts another after Marshell's at the first prompt, as bash-preexec does, and one that runs once and
+        // takes PROMPT_COMMAND away, under `set -u`: PS0 still marks.
+        ("PROMPT_COMMAND=('PROMPT_COMMAND+=(:)')\n", true),
+        ("set -u\nPROMPT_COMMAND='unset PROMPT_COMMAND'\n", true),
+        // bash prints PS0 to its stderr, and the prompt's marks to its stdout.
+        ("exec 2>/dev/null\n", false),
+    ] {
+        let Some(mut sh) = bash_with_rc(rc) else {
+            break;
+        };
+        check(&mut sh, marks, format!("bash, {rc:?}"));
+    }
+    for name in powershells() {
+        for (profile, marks) in [
+            ("", true),
+            ("Remove-Module PSReadLine\n", false),
+            // A restricted language mode set after Marshell's script loaded: its functions keep their own mode, C included.
+            // Set once: a prompt that sets it again as Ctrl+L draws it would do so inside Marshell's own reader, and the C
+            // of that one line never comes.
+            (
+                "function global:prompt { if (-not $global:limited) { $global:limited = 1; \
+                 $ExecutionContext.SessionState.LanguageMode = 'ConstrainedLanguage' }; '> ' }\n",
+                true,
+            ),
+            // A prompt whose own text replaces the reader, as a late theme or tool does: the very prompt it is drawn at.
+            (
+                "function global:prompt { function global:PSConsoleHostReadLine { [Console]::ReadLine() }; '> ' }\n",
+                false,
+            ),
+        ] {
+            let mut sh = pwsh_with_profile(name, profile);
+            check(&mut sh, marks, format!("{name}, {profile:?}"));
+        }
+    }
+    // zsh and fish, as they come and with a hook of the person's that takes Marshell's off (skipped where not installed).
+    for (name, rc, text, marks) in [
+        ("zsh", ".zshrc", "", true),
+        (
+            "zsh",
+            ".zshrc",
+            "unhook() { preexec_functions=(); }\nprecmd_functions+=(unhook)\n",
+            false,
+        ),
+        // A hook of the person's beside Marshell's changes nothing.
+        ("zsh", ".zshrc", "mine() { :; }\npreexec_functions+=(mine)\n", true),
+        ("fish", ".config/fish/config.fish", "", true),
+        (
+            "fish",
+            ".config/fish/config.fish",
+            "function unhook --on-event fish_prompt; functions -e __marshell_preexec; end\n",
+            false,
+        ),
+    ] {
+        if !command_on_path(name) {
+            skipped(name);
+            continue;
+        }
+        let mut sh = Shell::start(profile(name, ShellFamily::Posix), |home| {
+            let rc = home.join(rc);
+            std::fs::create_dir_all(rc.parent().unwrap()).unwrap();
+            std::fs::write(rc, text).unwrap();
+        });
+        check(&mut sh, marks, format!("{name}, {text:?}"));
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// #538, review round 2: when the reader fails, PowerShell reads the line itself, past Marshell's wrapper, and no mark
+/// comes. The shell takes its promise back at that prompt, before the first command runs, and makes none at the next.
+#[test]
+fn a_powershell_whose_reader_fails_takes_its_promise_back() {
+    for name in powershells() {
+        let mut sh = pwsh_with_profile(name, "function global:PSConsoleHostReadLine { throw 'no reader' }\n");
+        sh.expect(Mark::PromptStart);
+        // The reader fails only once the prompt is drawn, which can be a while after it on a busy PC. Nothing is typed yet.
+        let deadline = Instant::now() + TIMEOUT;
+        while sh.session.marks_commands() {
+            assert!(
+                Instant::now() < deadline,
+                "{name} never took its first prompt's promise back: {}",
+                sh.text()
+            );
+            sh.read_some();
+        }
+        sh.settle();
+        sh.type_line("'ran-' + 'it'\r");
+        sh.expect_text("ran-it");
+        sh.settle();
+        let text = sh.text();
+        assert!(
+            !sh.session.ever_executed(),
+            "{name} marked it, so this tests nothing: {text}"
+        );
+        assert!(!sh.session.marks_commands(), "{name}, after a command: {text}");
+    }
+}
+
+/// #538, the owner's answer of 2026-12-25: a PowerShell whose profile sends `[Console]::Out` elsewhere promises a mark that
+/// never comes, at every prompt. Its first command's end, with no start seen, ends the belief for the shell's life: no
+/// later prompt's promise, an empty Enter's included, brings it back.
+#[test]
+fn a_powershell_whose_marks_never_come_is_no_longer_believed_once_a_command_ends() {
+    for name in powershells() {
+        let mut sh = pwsh_with_profile(name, "[Console]::SetOut([IO.TextWriter]::Null)\n");
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        assert!(
+            sh.session.marks_commands(),
+            "{name}: it promised nothing: {}",
+            sh.text()
+        );
+        let mut believed = Vec::new();
+        for (keys, code) in [("$null\r", Some(0)), ("\r", None), ("$null\r", Some(0))] {
+            sh.type_line(keys);
+            sh.expect(Mark::Finished(code));
+            sh.expect(Mark::PromptStart);
+            sh.settle();
+            if sh.session.marks_commands() {
+                believed.push(keys);
+            }
+        }
+        assert!(
+            !sh.session.ever_executed(),
+            "{name} marked a command, so this tests nothing: {}",
+            sh.text()
+        );
+        assert_eq!(believed, [""; 0], "{name}: still believed after these: {}", sh.text());
+    }
+}
+
 #[test]
 fn bash_keeps_the_last_argument() {
     for rc in ["", "shopt -u promptvars\n"] {
@@ -520,6 +2031,195 @@ fn bash_keeps_the_last_argument() {
         sh.type_line("echo one two >/dev/null; echo \"U=$_\"\r");
         sh.expect_text("U=two");
     }
+}
+
+/// The nonce this shell's script attests its marks with.
+fn nonce_of(sh: &Shell) -> String {
+    sh.nonce.clone().expect("a scripted shell has a nonce")
+}
+
+/// A POSIX shell line that prints `n=` and how many of its environment's entries are `MARSHELL_NONCE` or hold the
+/// nonce: the typed line never holds `n=0`, so only the shell's answer can match.
+fn posix_nonce_count(nonce: &str) -> String {
+    format!("echo \"n=$(env | grep -c -e ^MARSHELL_NONCE= -e {nonce})\"\r")
+}
+
+/// #434: each shell's script takes the nonce out of its environment before anything else runs, so nothing the shell
+/// starts inherits it; its marks still carry it (every mark these tests see is attested).
+#[test]
+fn each_shell_clears_its_nonce_from_the_environment() {
+    for name in powershells() {
+        let mut sh = pwsh_with_profile(name, "");
+        sh.expect(Mark::PromptStart);
+        let nonce = nonce_of(&sh);
+        sh.type_line(&format!(
+            "'n=' + @(Get-ChildItem env: | Where-Object {{ $_.Name -eq 'MARSHELL_NONCE' -or $_.Value -like '*{nonce}*' }}).Count\r"
+        ));
+        sh.expect_text("n=0");
+        sh.expect(Mark::Executed);
+        sh.expect(Mark::PromptStart);
+    }
+    let mut posix: Vec<(String, String)> = Vec::new();
+    if let Some(bash) = bash() {
+        posix.push((bash, posix_nonce_count("{}")));
+    } else {
+        skipped("bash");
+    }
+    for name in ["zsh", "fish"] {
+        if command_on_path(name) {
+            // fish's command substitution is `(…)`.
+            let line = if name == "fish" {
+                "echo n=(env | grep -c -e ^MARSHELL_NONCE= -e {})\r".to_string()
+            } else {
+                posix_nonce_count("{}")
+            };
+            posix.push((name.to_string(), line));
+        } else {
+            skipped(name);
+        }
+    }
+    for (shell, line) in posix {
+        let mut sh = Shell::start(profile(&shell, ShellFamily::Posix), |_| {});
+        sh.expect(Mark::PromptStart);
+        let nonce = nonce_of(&sh);
+        sh.type_line(&line.replace("{}", &nonce));
+        sh.expect_text("n=0");
+        sh.expect(Mark::PromptStart);
+    }
+}
+
+/// #651: an rc that turns on `set -a` exports every variable set after it, Marshell's own at each prompt too: none of
+/// them holds the nonce.
+#[test]
+fn bash_that_exports_every_variable_still_exports_no_nonce() {
+    let Some(mut sh) = bash_with_rc("set -a\n") else {
+        return;
+    };
+    sh.expect(Mark::PromptStart);
+    let nonce = nonce_of(&sh);
+    sh.type_line(&posix_nonce_count(&nonce));
+    sh.expect_text("n=0");
+}
+
+/// Review amendment (a): with an rc that exports `PS1`, a nested `bash -i` inherits the prompt Marshell's script put
+/// together, which must not hold the nonce: its prompts attest nothing, so the tab stays running the nested shell, and
+/// nothing it starts has the nonce in its environment.
+#[test]
+fn a_nested_bash_under_an_exported_ps1_attests_nothing() {
+    // The nested bash keeps the prompt it inherits, Marshell's marks and all.
+    let Some(mut sh) = bash_with_rc("case \"$PS1\" in *133*) ;; *) export PS1='nested$ ' ;; esac\n") else {
+        return;
+    };
+    sh.expect(Mark::PromptStart);
+    let nonce = nonce_of(&sh);
+    sh.type_line("bash -i\r");
+    sh.expect(Mark::Executed);
+    let from = sh.output.len();
+    let seen = sh.marks.lock().unwrap().len();
+    sh.type_line(&posix_nonce_count(&nonce));
+    sh.expect_text("n=0");
+    sh.type_line("true\r");
+    sh.settle();
+    let nested = String::from_utf8_lossy(&sh.output[from..]).into_owned();
+    assert!(
+        !nested.contains("\x1b]633;A;"),
+        "the nested bash attested a prompt: {nested:?}"
+    );
+    let after: Vec<Mark> = sh.marks.lock().unwrap()[seen..].to_vec();
+    assert!(
+        !after.iter().any(|m| matches!(m, Mark::PromptStart | Mark::Finished(_))),
+        "{after:?}\noutput: {nested}"
+    );
+    assert!(sh.session.command_running());
+    sh.type_line("exit\r");
+    sh.expect(Mark::PromptStart);
+}
+
+/// A theme that puts its own `133;A` in `PS1` (oh-my-posh's `shell_integration`) leaves Marshell's plain mark out, and
+/// never the attested one.
+#[test]
+fn a_theme_prompt_mark_in_ps1_still_lets_the_shell_attest() {
+    let Some(sh) = bash_with_rc("PS1='\\[\\e]133;A\\e\\\\\\]themed$ '\n") else {
+        return;
+    };
+    exit_code_cycle(sh, "false\r", 1);
+    if command_on_path("zsh") {
+        let sh = Shell::start(profile("zsh", ShellFamily::Posix), |home| {
+            std::fs::write(home.join(".zshrc"), "PS1=$'%{\\e]133;A\\e\\\\%}themed%# '\n").unwrap();
+        });
+        exit_code_cycle(sh, "false\r", 1);
+    } else {
+        skipped("zsh");
+    }
+}
+
+/// A theme's own `133;C` in `PS0` must not leave the attested C out: the tab would sit at its prompt while a command
+/// runs.
+#[test]
+fn a_theme_command_mark_in_ps0_still_lets_the_shell_attest() {
+    let Some(sh) = bash_with_rc("PS0='\\e]133;C\\e\\\\'\n") else {
+        return;
+    };
+    exit_code_cycle(sh, "false\r", 1);
+    // A PS0 that starts with an expansion (Ubuntu's own does) still expands after ours, whose last `\` would
+    // otherwise escape its `$`.
+    let Some(mut sh) = bash_with_rc("x=ps0; PS0='<${x}-ran>'\n") else {
+        return;
+    };
+    sh.expect(Mark::PromptStart);
+    sh.type_line("false\r");
+    sh.expect(Mark::Executed);
+    sh.expect(Mark::Finished(Some(1)));
+    sh.expect_text("<ps0-ran>");
+}
+
+/// What a WSL distro's `/bin/sh` and the default user's bash do with the nonce (review 4.3): the dispatcher takes it out
+/// of the environment and hands it to the script on fd 9, so the shell's `/proc/$$/environ` never holds it, and
+/// `WSLENV` keeps the person's own entries before `MARSHELL_NONCE/u`. It runs the default distro, with `HOME` in a temp
+/// folder so no rc of the person's loads, and only when `MARSHELL_TEST_WSL=1` asks: it starts the distro's VM.
+#[cfg(windows)]
+#[test]
+fn wsl_hands_the_nonce_over_and_keeps_it_out_of_the_shells_environ() {
+    if std::env::var_os("MARSHELL_TEST_WSL").is_none_or(|v| v != "1") {
+        return skipped("WSL (set MARSHELL_TEST_WSL=1)");
+    }
+    let mut wsl = profile("wsl.exe", ShellFamily::Wsl);
+    wsl.env.push(("WSLENV".into(), "MARSHELL_TEST_KEEP/u".into()));
+    let mut sh = Shell::start_with(
+        wsl,
+        |_| {},
+        |argv, home| {
+            // `/mnt/<drive>/…`: the temp home as the distro sees it.
+            let win = home.to_string_lossy().replace('\\', "/");
+            let (drive, rest) = win.split_once(":/").unwrap();
+            let linux = format!("/mnt/{}/{rest}", drive.to_lowercase());
+            let sh_at = argv.iter().position(|a| a == "/bin/sh").unwrap();
+            argv.splice(
+                sh_at..sh_at,
+                [
+                    "/usr/bin/env".to_string(),
+                    format!("HOME={linux}"),
+                    "SHELL=/bin/bash".into(),
+                ],
+            );
+        },
+    );
+    // An attested prompt: the script got the nonce on fd 9.
+    sh.expect(Mark::PromptStart);
+    let nonce = nonce_of(&sh);
+    sh.type_line(&format!(
+        // `MARSHELL_NONCE_FD=9`, the flag, is there: `/proc/$$/environ` is the environment at exec, before the
+        // script unsets it.
+        "echo \"n=$(tr '\\0' '\\n' </proc/$$/environ | grep -c -e ^MARSHELL_NONCE= -e {nonce})\"\r"
+    ));
+    sh.expect_text("n=0");
+    sh.type_line("echo \"w=$WSLENV.\"\r");
+    sh.expect_text("w=MARSHELL_TEST_KEEP/u:MARSHELL_NONCE/u.");
+    // The descriptor is closed, so nothing the shell starts inherits it.
+    sh.type_line("[ -e /proc/$$/fd/9 ] || echo \"fd=$((4+5))-closed\"\r");
+    sh.expect_text("fd=9-closed");
+    sh.type_line(&posix_nonce_count(&nonce));
+    sh.expect_text("n=0");
 }
 
 #[test]

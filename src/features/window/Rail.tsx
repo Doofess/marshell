@@ -1,5 +1,6 @@
 import { AgentMark } from "../../components/AgentMark/AgentMark";
 import { StatusGlyph } from "../../components/StatusGlyph/StatusGlyph";
+import { drawsGlyph } from "../../components/StatusGlyph/glyphs";
 import { commandById, shortcutLabel, type Os } from "../../lib/keymap";
 import { MenuIcon } from "./MenuIcon";
 import { selectsByCtrlSpace } from "../sidebar/rowPick";
@@ -81,7 +82,7 @@ export function Rail({
                   size={20}
                   working={r.status === "working"}
                 />
-                {r.status !== "working" && r.status !== "none" && (
+                {r.status !== "working" && drawsGlyph(r.status) && (
                   <StatusGlyph kind={r.status} size={12} muted={r.muted} marked={r.marked} />
                 )}
                 {r.unread && <span className="rail__dot" aria-hidden="true" />}

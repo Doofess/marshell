@@ -1,34 +1,79 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
+import type { ResumePlan } from "../../generated/ResumePlan";
+import type { ResumePlanAnswer } from "../../lib/api/sessions";
+import { installFakeDom } from "../../test/fakeDom";
+import { dispatchPage, focusedPage } from "../browser/pageStore";
 import type { RowModel } from "../sidebar/types";
 import { ResumeBar, resumeTakesKeyboard } from "./ResumeBar";
+import { ENDED_PHRASE } from "./toRow";
 
-const row = (patch: Partial<RowModel> = {}): RowModel => ({ id: "t1", name: "Claude Code", project: "billing", projectKey: "billing", agent: "claude", status: "ended", phrase: "Ended last time", ...patch });
+const row = (patch: Partial<RowModel> = {}): RowModel => ({ id: "t1", name: "Claude Code", project: "billing", projectKey: "billing", agent: "claude", status: "ended", phrase: ENDED_PHRASE, ...patch });
+const harness: ResumePlan = { start: { kind: "harness", harness: "claude", command: "claude --continue", form: "continue_last" }, directory: "C:\\dev\\billing" };
+const answer = (plan: ResumePlan) => ({ ok: true, plan }) as const;
 const bar = (props: Partial<Parameters<typeof ResumeBar>[0]> = {}) =>
-  renderToStaticMarkup(<ResumeBar row={row()} command="claude --continue" folder={"C:\\dev\\billing"} onResume={() => {}} {...props} />);
+  renderToStaticMarkup(<ResumeBar row={row()} answer={answer(harness)} onResume={() => {}} onCheckAgain={() => {}} {...props} />);
 
-const text = (html: string) => html.replace(/<[^>]*>/g, "");
+const text = (html: string) => html.replace(/<[^>]*>/g, "").replaceAll("&#x27;", "'").replaceAll("&quot;", '"');
+/** The text of everything the Resume button is described by. */
+const described = (html: string) => {
+  const ids = /<button[^>]*data-primary[^>]*aria-describedby="([^"]+)"/.exec(html)![1]!.split(" ");
+  return ids.map((id) => text(new RegExp(`<(p|div)[^>]*id="${id}"[^>]*>(.*?)</\\1>`).exec(html)![2]!)).join(" | ");
+};
+const disabled = (html: string) => /<button[^>]*data-primary[^>]*aria-disabled="true"/.test(html);
 
 describe("ResumeBar", () => {
-  it("ended shows the command it will run", () => {
+  it("shows the harness and the command Resume runs, and where", () => {
     const h = bar();
     expect(h).toContain("Ended last time. Nothing is running.");
-    expect(text(h)).toContain("Resume runs claude --continue in C:\\dev\\billing");
+    expect(described(h)).toBe("Resume starts Claude Code with claude --continue in C:\\dev\\billing");
     expect(h).toContain(">Resume</button>");
-    // The button is described by the command line.
-    const id = /aria-describedby="([^"]+)"/.exec(h)![1]!.split(" ")[0]!;
-    expect(h).toMatch(new RegExp(`id="${id}"[^>]*>Resume runs`));
-    expect(h).not.toContain("aria-disabled");
+    expect(disabled(h)).toBe(false);
   });
-  it("exited names the code", () => {
-    expect(bar({ row: row({ phrase: "Exited with code 3" }) })).toContain("Exited with code 3.");
+  it("shows the shell and its directory for a shell plan", () => {
+    const h = bar({ answer: answer({ start: { kind: "shell", profile: "PowerShell 7" }, directory: "C:\\dev\\billing" }) });
+    expect(described(h)).toBe("Resume starts PowerShell 7 in C:\\dev\\billing");
   });
-  it("a removed profile disables Resume and says why", () => {
-    const h = bar({ disabledReason: "Its shell profile was removed." });
-    expect(h).toContain('aria-disabled="true"');
-    expect(h).toContain("Its shell profile was removed.");
+  it("says the core's note before the plan, the directory that is gone included", () => {
+    const note = "Its directory C:\\gone no longer exists, so Resume opens the shell in the directory it started in.";
+    const h = bar({ answer: answer({ start: { kind: "shell", profile: "PowerShell 7" }, directory: "C:\\dev", gone: "C:\\gone", note }) });
+    expect(described(h)).toBe(`${note} | Resume starts PowerShell 7 in C:\\dev`);
+    expect(text(h).indexOf(note)).toBeLessThan(text(h).indexOf("Resume starts"));
+  });
+  it("shows the core's sentence where there is no plan, Resume disabled and Check again offered", () => {
+    const sentence = "Its directory no longer exists: C:\\gone";
+    const h = bar({ answer: { ok: false, reason: sentence } });
+    expect(described(h)).toBe(sentence);
+    expect(disabled(h)).toBe(true);
+    expect(h).toMatch(/<button[^>]*>Check again<\/button>/);
+    expect(bar()).not.toContain("Check again");
+  });
+  // The window finds the keys on this button by it (`checkAgainHasKeys`, #548).
+  it("marks Check again with its tab", () => {
+    expect(bar({ answer: { ok: false, reason: "Its shell profile was removed." } })).toMatch(/<button[^>]*data-check-again="t1"[^>]*>Check again<\/button>/);
+  });
+  it("is up before the answer, with nothing to send yet", () => {
+    const h = bar({ answer: undefined });
+    expect(described(h)).toBe("Checking what Resume will run.");
+    expect(disabled(h)).toBe(true);
+    expect(h).not.toContain("Check again");
+  });
+  it("keeps the core's sentence for a refused click beside the plan, once", () => {
+    const changed = "The Resume command changed. Check the bar and try again.";
+    expect(described(bar({ refusal: changed }))).toBe(`Resume starts Claude Code with claude --continue in C:\\dev\\billing | ${changed}`);
+    const h = bar({ answer: { ok: false, reason: "It is already running." }, refusal: "It is already running." });
+    expect(text(h).split("It is already running.")).toHaveLength(2);
+  });
+  it("exited names the code, the row's Title Case phrase read in sentence case", () => {
+    expect(bar({ row: row({ phrase: "Exited with Code 3" }) })).toContain("Exited with code 3.");
+  });
+  it("a removed profile disables Resume and says why, once, with nothing to check again", () => {
+    const h = bar({ answer: { ok: false, reason: "Its shell profile was removed." }, disabledReason: "Its shell profile was removed." });
+    expect(disabled(h)).toBe(true);
+    expect(text(h).split("Its shell profile was removed.")).toHaveLength(2);
+    expect(h).not.toContain("Check again");
   });
   it("is not a live region", () => {
     expect(bar()).not.toMatch(/role="(alert|status)"|aria-live/);
@@ -52,7 +97,7 @@ describe("ResumeBar: an administrator row", () => {
 });
 
 describe("the Resume button takes the keyboard", () => {
-  const k = { selected: true, blocked: false, visible: true };
+  const k = { selected: true, blocked: false, visible: true, token: 0 };
   it("resumeTakesKeyboard follows the terminal's rule", () => {
     expect(resumeTakesKeyboard(undefined)).toBe(false);
     expect(resumeTakesKeyboard(k)).toBe(true);
@@ -70,5 +115,72 @@ describe("the Resume button takes the keyboard", () => {
     const at = source.indexOf("[keyboard?.blocked]");
     expect(at).toBeGreaterThan(0);
     expect(source.slice(Math.max(0, at - 600), at)).toContain("focusOnUnblock(");
+  });
+});
+
+// The bar mounted by React, so that its effect on the answer runs: where the keys are is the document's `activeElement`.
+describe("an answer that takes Check again away", () => {
+  let doc: any;
+  beforeAll(() => void (doc = installFakeDom()));
+
+  const refused: ResumePlanAnswer = { ok: false, reason: "Its directory no longer exists: C:\\gone" };
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 30));
+  const find = (node: any, attribute: string): any =>
+    node.getAttribute?.(attribute) === "t1" ? node : node.childNodes.map((child: any) => find(child, attribute)).find(Boolean);
+  /** React keeps an element's props on its node, which is how a press reaches it with no events. */
+  const click = (node: any) => node[Object.keys(node).find((key) => key.startsWith("__reactProps"))!].onClick();
+
+  /** A refused bar is up. `keys` are moved to where the test says they are as the good answer lands. */
+  async function answered(keys: (checkAgain: unknown) => unknown, { press = true } = {}) {
+    const { createRoot } = await import("react-dom/client");
+    const container = doc.createElement("div");
+    const root = createRoot(container);
+    const draw = async (next: ResumePlanAnswer) => {
+      root.render(<ResumeBar row={row()} answer={next} onResume={() => {}} onCheckAgain={() => {}} />);
+      await settle();
+    };
+    await draw(refused);
+    const checkAgain = find(container, "data-check-again");
+    const focus = vi.spyOn(find(container, "data-resume"), "focus");
+    doc.activeElement = checkAgain;
+    if (press) click(checkAgain);
+    doc.activeElement = keys(checkAgain);
+    await draw(answer(harness));
+    root.unmount();
+    doc.activeElement = doc.body;
+    return focus;
+  }
+
+  it("gives Resume the keys where Check again still has them", async () => {
+    expect(await answered((checkAgain) => checkAgain)).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["the body", () => doc.body],
+    ["no element", () => null],
+  ])("gives Resume the keys where a press left them on %s", async (_name, keys) => {
+    expect(await answered(keys)).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves the keys where the person has moved on to (#669)", async () => {
+    expect(await answered(() => doc.createElement("textarea"))).not.toHaveBeenCalled();
+  });
+
+  // A page is a webview of its own: the document goes on naming the button, and the keys aren't there (#556).
+  it("leaves the keys in a browser page (#669)", async () => {
+    dispatchPage({ type: "opening", key: "p1" });
+    dispatchPage({ type: "focus", key: "p1", focused: true });
+    try {
+      expect(focusedPage()).toBe("p1");
+      expect(await answered((checkAgain) => checkAgain)).not.toHaveBeenCalled();
+    } finally {
+      dispatchPage({ type: "closed", key: "p1" });
+    }
+  });
+
+  // The bar asks again by itself (#548), so "Check again" can go while it holds the keys though nobody pressed it.
+  it("hands the keys to Resume where Check again goes with them unpressed, and only then", async () => {
+    expect(await answered((checkAgain) => checkAgain, { press: false })).toHaveBeenCalledTimes(1);
+    expect(await answered(() => doc.body, { press: false })).not.toHaveBeenCalled();
   });
 });

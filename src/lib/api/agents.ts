@@ -9,7 +9,6 @@ import type { RemovePreview } from "../../generated/RemovePreview";
 import type { WslDistros } from "../../generated/WslDistros";
 import type { ConfigState, Detection } from "../../features/onboarding/types";
 import { api, ApiError } from "./client";
-import type { UndoOutcome } from "./doctor";
 
 /** The agents whose hooks Marshell sets up through `/v1/agents/{agent}/...`. */
 export type HookAgent = "claude" | "codex" | "antigravity";
@@ -73,6 +72,8 @@ export async function applyPreview(ep: Endpoint, preview: ConfigPreview): Promis
     throw e;
   }
 }
+
+export type UndoOutcome = { ok: true } | { ok: false; changed: string[] } | { ok: false; message: string };
 
 /**
  * Puts the files of one earlier change back (Hooks off's Undo), while every one of them is still as that change left it. A 409 `changed`

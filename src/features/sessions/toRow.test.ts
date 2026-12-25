@@ -15,7 +15,17 @@ const PROFILES: Profile[] = [
   profile("zsh", "posix"),
   profile("wsl-ubuntu", "wsl"),
 ];
-const info = (patch: Partial<SessionInfo> = {}): SessionInfo => ({
+/**
+ * A session as the core lists it. The core names `harness`, what runs in the tab now: the harness a tab was launched as
+ * (`agent`) while it runs, else the one in front of its shell (`foreground.agent`). A test says `harness` itself to say
+ * otherwise (a launched tab whose harness has gone has none).
+ */
+const info = (patch: Partial<SessionInfo> = {}): SessionInfo => {
+  const session = listed(patch);
+  const named = session.agent ?? session.foreground?.agent ?? undefined;
+  return "harness" in patch || named === undefined ? session : { ...session, harness: named };
+};
+const listed = (patch: Partial<SessionInfo>): SessionInfo => ({
   tab_id: "t1",
   name: "Shell",
   agent: null,
@@ -38,6 +48,18 @@ const info = (patch: Partial<SessionInfo> = {}): SessionInfo => ({
   ...patch,
 });
 
+describe("which rows are a plain shell at its prompt, so their name says no Idle (#539)", () => {
+  const atPrompt = { command: { kind: "prompt", last_exit: 0 } } satisfies Partial<SessionInfo>;
+  it.each(["pwsh", "cmd", "git-bash", "zsh", "wsl-ubuntu", "a-profile-that-is-gone"])("%s", (profile_id) => {
+    expect(rowLabel(toRow(info({ ...atPrompt, profile_id }), PROFILES))).not.toContain("Idle");
+  });
+  it("keeps Idle on a harness of the person's own typed into a shell, which wears a tool's mark", () => {
+    const row = toRow(info({ foreground: { program: "node", command_line: "node agent.js", agent: "my-agent" }, activity: "idle" }), PROFILES);
+    expect(row).toMatchObject({ agent: "node", status: "idle" });
+    expect(rowLabel(row)).toContain("Node.js, Idle.");
+  });
+});
+
 describe("toRow", () => {
   it("attention on a plain shell is needs-question with its message", () => {
     for (const patch of [{}, { command: { kind: "running" } }, { command: { kind: "prompt", last_exit: 2 } }, { foreground: { program: "docker", command_line: "docker build .", agent: null } }] satisfies Partial<SessionInfo>[]) {
@@ -50,13 +72,13 @@ describe("toRow", () => {
 
   it("an_antigravity_row_with_a_limited_needs_you_says_status_limited", () => {
     const limited = toRow(info({ agent: "antigravity", attention: { message: "Waiting for you in the terminal", since_ms: 1000, limited: true } }), PROFILES);
-    expect(limited).toMatchObject({ agent: "antigravity", status: "needs-question", phrase: "Waiting for you in the terminal · Status limited", note: "Status limited" });
-    expect(rowLabel(limited)).toContain("Waiting for you in the terminal · Status limited");
+    expect(limited).toMatchObject({ agent: "antigravity", status: "needs-question", phrase: "Waiting for you in the terminal · Status Limited", note: "Status Limited" });
+    expect(rowLabel(limited)).toContain("Waiting for you in the terminal · Status Limited");
   });
   it("an_antigravity_prompt_shows_over_its_live_status: agy's hooks keep the row live while its own prompt waits", () => {
     const live: LiveStatus = { state: "working", phrase: "Running `echo hi`", since_ms: 0, recap: null, model: null, effort: null, context_pct: null, five_hour_pct: null, five_hour_resets_at: null, seven_day_pct: null, subagents: 0 };
     const row = toRow(info({ agent: "antigravity", live, attention: { message: "Waiting for you in the terminal", since_ms: 1000, limited: true } }), PROFILES);
-    expect(row).toMatchObject({ status: "needs-question", phrase: "Waiting for you in the terminal · Status limited", note: "Status limited" });
+    expect(row).toMatchObject({ status: "needs-question", phrase: "Waiting for you in the terminal · Status Limited", note: "Status Limited" });
     // A bell or a notification on a live row stays behind the live status, as before.
     const bell = toRow(info({ agent: "claude", live, attention: { message: null, since_ms: 1000 } }), PROFILES);
     expect(bell).toMatchObject({ status: "working" });
@@ -74,9 +96,9 @@ describe("toRow", () => {
     const label = rowLabel(row);
     expect(label).toContain("api, my-app.");
     expect(label).toContain("GitHub Copilot.");
-    for (const status of ["Idle", "Working", "Done", "Needs you", "Status limited", "Running a command"]) expect(label, status).not.toContain(status);
+    for (const status of ["Idle", "Working", "Done", "Needs you", "Status Limited", "Running a command", "Running a Command"]) expect(label, status).not.toContain(status);
     expect(label).not.toMatch(/,\s*\./);
-    expect(rowTitle(row)).not.toContain("Status limited");
+    expect(rowTitle(row)).not.toContain("Status Limited");
   });
   it("a recognised harness's row shows no status however its terminal has been busy", () => {
     const live: LiveStatus = { state: "working", phrase: "Editing", since_ms: 0, recap: null, model: null, effort: null, context_pct: null, five_hour_pct: null, five_hour_resets_at: null, seven_day_pct: null, subagents: 0 };
@@ -85,8 +107,8 @@ describe("toRow", () => {
     }
   });
   it("a recognised harness's row still says when its terminal has ended, exited or paused", () => {
-    expect(toRow(info({ agent: "amp", state: { kind: "exited", code: 1 } }), PROFILES)).toMatchObject({ status: "ended", phrase: "Exited with code 1" });
-    expect(toRow(info({ agent: "amp", state: { kind: "ended" } }), PROFILES)).toMatchObject({ status: "ended", phrase: "Ended last time" });
+    expect(toRow(info({ agent: "amp", state: { kind: "exited", code: 1 } }), PROFILES)).toMatchObject({ status: "ended", phrase: "Exited with Code 1" });
+    expect(toRow(info({ agent: "amp", state: { kind: "ended" } }), PROFILES)).toMatchObject({ status: "ended", phrase: "Ended Last Time" });
     expect(toRow(info({ agent: "amp", paused: true }), PROFILES)).toMatchObject({ status: "paused" });
   });
 
@@ -97,15 +119,15 @@ describe("toRow", () => {
   });
   it("attention from a tool's prompt is marked Status limited, a plain one is not", () => {
     const limited = toRow(info({ attention: { message: "Asks to continue", since_ms: 1000, limited: true } }), PROFILES);
-    expect(limited).toMatchObject({ status: "needs-question", phrase: "Asks to continue · Status limited", note: "Status limited" });
-    expect(rowLabel(limited)).toContain("Asks to continue · Status limited");
+    expect(limited).toMatchObject({ status: "needs-question", phrase: "Asks to continue · Status Limited", note: "Status Limited" });
+    expect(rowLabel(limited)).toContain("Asks to continue · Status Limited");
     const plain = toRow(info({ attention: { message: "Asks to continue", since_ms: 1000 } }), PROFILES);
     expect(plain).toMatchObject({ phrase: "Asks to continue" });
     expect(plain.note).toBeUndefined();
   });
 
   it("attention without a message says Wants your attention", () => {
-    expect(toRow(info({ attention: { message: null, since_ms: 1000 } }), PROFILES)).toMatchObject({ status: "needs-question", phrase: "Wants your attention" });
+    expect(toRow(info({ attention: { message: null, since_ms: 1000 } }), PROFILES)).toMatchObject({ status: "needs-question", phrase: "Wants Your Attention" });
   });
 
   it("attention on a paused shell stays paused", () => {
@@ -122,20 +144,20 @@ describe("toRow", () => {
 
   it("attention leaves ended and exited rows unchanged", () => {
     const attention = { message: "Build done", since_ms: 1000 };
-    expect(toRow(info({ attention, state: { kind: "ended" } }), PROFILES)).toMatchObject({ status: "ended", phrase: "Ended last time" });
-    expect(toRow(info({ attention, state: { kind: "exited", code: 3 } }), PROFILES)).toMatchObject({ status: "ended", phrase: "Exited with code 3" });
+    expect(toRow(info({ attention, state: { kind: "ended" } }), PROFILES)).toMatchObject({ status: "ended", phrase: "Ended Last Time" });
+    expect(toRow(info({ attention, state: { kind: "exited", code: 3 } }), PROFILES)).toMatchObject({ status: "ended", phrase: "Exited with Code 3" });
   });
 
-  it("names the project after the repository, not the sub folder", () => {
+  it("labels the tab by the folder it is in, and keys its group by the repository", () => {
     const row = toRow(info({ cwd: "C:\\w\\app\\src", project: "C:\\w\\app" }), PROFILES);
-    expect(row.project).toBe("app");
+    expect(row.project).toBe("src");
     expect(row.projectKey).toBe("C:\\w\\app");
   });
 
   it("maps exited to ended with code phrase", () => {
     const row = toRow(info({ state: { kind: "exited", code: 3 } }), PROFILES);
     expect(row.status).toBe("ended");
-    expect(row.phrase).toBe("Exited with code 3");
+    expect(row.phrase).toBe("Exited with Code 3");
   });
 
   it("an ended tab reads Ended", () => {
@@ -148,7 +170,7 @@ describe("toRow", () => {
     const row = toRow(info({ agent: "claude", name: "Claude Code" }), PROFILES);
     expect(row.agent).toBe("claude");
     expect(row.status).toBe("limited");
-    expect(row.phrase).toBe("Status arrives with hooks");
+    expect(row.phrase).toBe("Status Arrives with Hooks");
   });
 
   it("a running, paused agent is Paused, with no phrase", () => {
@@ -192,7 +214,7 @@ describe("toRow", () => {
     const row = toRow(info({ tab_id: "abc", name: "api", cwd: "C:\\dev\\my-app\\" }), PROFILES);
     expect(row).toMatchObject({ id: "abc", name: "api", project: "my-app" });
     expect(row).not.toHaveProperty("number");
-    expect(toRow(info({ project: "/home/me/proj" }), PROFILES).project).toBe("proj");
+    expect(toRow(info({ cwd: "/home/me/proj", project: "/home/me/proj" }), PROFILES).project).toBe("proj");
   });
 
   it("carries the mode the session started in, and none when the core has none", () => {
@@ -208,11 +230,11 @@ describe("toRow", () => {
     });
 
     it("a running command is working", () => {
-      expect(row({ kind: "running" })).toMatchObject({ status: "working", phrase: "Running a command" });
+      expect(row({ kind: "running" })).toMatchObject({ status: "working", phrase: "Running a Command" });
     });
 
     it("a failed last command is idle with the exit code", () => {
-      expect(row({ kind: "prompt", last_exit: 2 })).toMatchObject({ status: "idle", phrase: "Last command failed (exit 2)" });
+      expect(row({ kind: "prompt", last_exit: 2 })).toMatchObject({ status: "idle", phrase: "Last Command Failed (Exit 2)" });
     });
 
     it("a prompt after success or with no code is idle with no phrase", () => {
@@ -222,7 +244,7 @@ describe("toRow", () => {
 
     it("an exited shell is ended whatever its command state", () => {
       const ended = toRow(info({ state: { kind: "exited", code: 0 }, command: { kind: "running" } }), PROFILES);
-      expect(ended).toMatchObject({ status: "ended", phrase: "Exited with code 0" });
+      expect(ended).toMatchObject({ status: "ended", phrase: "Exited with Code 0" });
     });
 
     it("an agent session ignores command state", () => {
@@ -233,9 +255,15 @@ describe("toRow", () => {
   describe("foreground", () => {
     const fg = (program: string, command_line: string | null, agent: string | null = null) => ({ program, command_line, agent });
 
-    it("a shell running a program shows that program's mark and the command line", () => {
-      const row = toRow(info({ foreground: fg("docker", "docker compose up") }), PROFILES);
-      expect(row).toMatchObject({ agent: "docker", status: "working", phrase: "Running docker compose up" });
+    it("a shell running a program shows that program's mark and its name, never the command line", () => {
+      const row = toRow(info({ foreground: fg("docker", "docker compose up --secret-flag") }), PROFILES);
+      expect(row).toMatchObject({ agent: "docker", status: "working", phrase: "Running docker" });
+      expect(row.phrase).not.toContain("compose");
+      expect(row.phrase).not.toContain("secret");
+    });
+
+    it("a shell running npm reads Running npm whatever its arguments", () => {
+      expect(toRow(info({ foreground: fg("npm", "npm test -- --token abc") }), PROFILES).phrase).toBe("Running npm");
     });
 
     it("without a command line the phrase names the program, and an unknown program gets the neutral mark", () => {
@@ -245,7 +273,7 @@ describe("toRow", () => {
 
     it("a known agent in a shell shows as that agent, limited until the hooks arrive", () => {
       const row = toRow(info({ foreground: fg("codex", "codex", "codex") }), PROFILES);
-      expect(row).toMatchObject({ agent: "codex", status: "limited", phrase: "Status arrives with hooks" });
+      expect(row).toMatchObject({ agent: "codex", status: "limited", phrase: "Status Arrives with Hooks" });
     });
 
     it("a shell row running a hooked agent shows its live status", () => {
@@ -258,12 +286,12 @@ describe("toRow", () => {
 
     it("without live status it still waits for the hooks", () => {
       const row = toRow(info({ profile_id: "wsl-ubuntu", foreground: fg("agy", null, "antigravity") }), PROFILES);
-      expect(row).toMatchObject({ agent: "antigravity", status: "limited", phrase: "Status arrives with hooks" });
+      expect(row).toMatchObject({ agent: "antigravity", status: "limited", phrase: "Status Arrives with Hooks" });
     });
 
     it("an own agent in front keeps the fallback even with live status", () => {
       const live: LiveStatus = { state: "working", phrase: "Editing", since_ms: 0, recap: null, model: null, effort: null, context_pct: null, five_hour_pct: null, five_hour_resets_at: null, seven_day_pct: null, subagents: 0 };
-      expect(toRow(info({ foreground: fg("mine", "mine", "mine"), live }), PROFILES)).toMatchObject({ status: "limited", phrase: "Status limited" });
+      expect(toRow(info({ foreground: fg("mine", "mine", "mine"), live }), PROFILES)).toMatchObject({ status: "limited", phrase: "Status Limited" });
     });
     it("a recognised harness in front shows its mark and no status, even with live status", () => {
       const live: LiveStatus = { state: "working", phrase: "Editing", since_ms: 0, recap: null, model: null, effort: null, context_pct: null, five_hour_pct: null, five_hour_resets_at: null, seven_day_pct: null, subagents: 0 };
@@ -291,29 +319,29 @@ describe("toRow", () => {
   describe("an own agent has no hooks to wait for", () => {
     const fg = (program: string, agent: string) => ({ program, command_line: program, agent });
     it("a row without activity reads Status limited, not Status arrives with hooks", () => {
-      expect(toRow(info({ agent: "mine" }), PROFILES)).toMatchObject({ status: "limited", phrase: "Status limited" });
+      expect(toRow(info({ agent: "mine" }), PROFILES)).toMatchObject({ status: "limited", phrase: "Status Limited" });
     });
-    it("a row with activity reads Working or Idle · Status limited", () => {
-      expect(toRow(info({ agent: "mine", activity: "working" }), PROFILES)).toMatchObject({ status: "working", phrase: "Working · Status limited" });
-      expect(toRow(info({ agent: "mine", activity: "idle" }), PROFILES)).toMatchObject({ status: "idle", phrase: "Idle · Status limited" });
+    it("a row with activity reads Working or Idle · Status Limited", () => {
+      expect(toRow(info({ agent: "mine", activity: "working" }), PROFILES)).toMatchObject({ status: "working", phrase: "Working · Status Limited" });
+      expect(toRow(info({ agent: "mine", activity: "idle" }), PROFILES)).toMatchObject({ status: "idle", phrase: "Idle · Status Limited" });
     });
     it("keeps the core's own note when it gives one", () => {
       expect(toRow(info({ agent: "mine", status_note: "Mine 0.9 is older than Marshell knows" }), PROFILES).phrase).toBe("Mine 0.9 is older than Marshell knows");
     });
     it("a shell whose foreground is an own agent gets the same fallback", () => {
-      expect(toRow(info({ foreground: fg("mine", "mine") }), PROFILES)).toMatchObject({ status: "limited", phrase: "Status limited" });
-      expect(toRow(info({ foreground: fg("mine", "mine"), activity: "working" }), PROFILES)).toMatchObject({ status: "working", phrase: "Working · Status limited" });
-      expect(toRow(info({ foreground: fg("mine", "mine"), activity: "idle" }), PROFILES)).toMatchObject({ status: "idle", phrase: "Idle · Status limited" });
+      expect(toRow(info({ foreground: fg("mine", "mine") }), PROFILES)).toMatchObject({ status: "limited", phrase: "Status Limited" });
+      expect(toRow(info({ foreground: fg("mine", "mine"), activity: "working" }), PROFILES)).toMatchObject({ status: "working", phrase: "Working · Status Limited" });
+      expect(toRow(info({ foreground: fg("mine", "mine"), activity: "idle" }), PROFILES)).toMatchObject({ status: "idle", phrase: "Idle · Status Limited" });
     });
     it("leaves the copy of the adapters unchanged", () => {
       for (const agent of ["claude", "codex", "antigravity"]) {
-        expect(toRow(info({ agent }), PROFILES).phrase, agent).toBe("Status arrives with hooks");
-        expect(toRow(info({ foreground: fg(agent, agent), activity: "working" }), PROFILES), agent).toMatchObject({ status: "limited", phrase: "Status arrives with hooks" });
+        expect(toRow(info({ agent }), PROFILES).phrase, agent).toBe("Status Arrives with Hooks");
+        expect(toRow(info({ foreground: fg(agent, agent), activity: "working" }), PROFILES), agent).toMatchObject({ status: "limited", phrase: "Status Arrives with Hooks" });
       }
     });
     it("a row started with the DeepSeek preset shows the deepseek mark and keeps Claude's hook copy", () => {
       const row = toRow(info({ agent: "claude", preset: "deepseek" }), PROFILES);
-      expect(row).toMatchObject({ agent: "deepseek", phrase: "Status arrives with hooks" });
+      expect(row).toMatchObject({ agent: "deepseek", phrase: "Status Arrives with Hooks" });
       expect(toRow(info({ agent: "claude" }), PROFILES).agent).toBe("claude");
       expect(toRow(info({ agent: "claude", preset: "unknown-preset" }), PROFILES).agent).toBe("claude");
     });
@@ -344,34 +372,34 @@ describe("toRow", () => {
     it("a claude row without hooks links to set up", () => {
       for (const claude of ["none", "partial", "orphaned"] as const) {
         const row = toRow(info({ agent: "claude" }), PROFILES, { claude });
-        expect(row).toMatchObject({ status: "limited", phrase: "Status limited · set up", setupLink: true });
+        expect(row).toMatchObject({ status: "limited", phrase: "Status Limited · Set Up", setupLink: true });
       }
     });
     it("wsl_agent_tab_ignores_the_windows_hooks_state", () => {
       for (const agent of ["claude", "codex"] as const) {
         const row = toRow(info({ agent, profile_id: "wsl-ubuntu" }), PROFILES, { [agent]: "none" });
         expect(row.setupLink).toBeUndefined();
-        expect(row).toMatchObject({ status: "limited", phrase: "Status arrives with hooks" });
+        expect(row).toMatchObject({ status: "limited", phrase: "Status Arrives with Hooks" });
       }
       expect(toRow(info({ agent: "codex", profile_id: "wsl-ubuntu", status_note: "Can't read Codex's version in Ubuntu" }), PROFILES, { codex: "none" })).toMatchObject({ phrase: "Can't read Codex's version in Ubuntu" });
     });
     it("windows_agent_tab_still_links_to_set_up", () => {
-      expect(toRow(info({ agent: "codex", profile_id: "pwsh" }), PROFILES, { codex: "none" })).toMatchObject({ phrase: "Status limited · set up", setupLink: true });
+      expect(toRow(info({ agent: "codex", profile_id: "pwsh" }), PROFILES, { codex: "none" })).toMatchObject({ phrase: "Status Limited · Set Up", setupLink: true });
     });
     it("wsl_shell_row_with_a_hook_agent_foreground_shows_the_status_note", () => {
       const foreground = { program: "codex", command_line: null, agent: "codex" };
       expect(toRow(info({ profile_id: "wsl-ubuntu", foreground, status_note: "Codex 0.166.0 is not one Marshell has recorded yet" }), PROFILES)).toMatchObject({ status: "limited", phrase: "Codex 0.166.0 is not one Marshell has recorded yet" });
-      expect(toRow(info({ profile_id: "wsl-ubuntu", foreground }), PROFILES).phrase).toBe("Status arrives with hooks");
+      expect(toRow(info({ profile_id: "wsl-ubuntu", foreground }), PROFILES).phrase).toBe("Status Arrives with Hooks");
     });
     it("an installed claude row has no link", () => {
       const row = toRow(info({ agent: "claude" }), PROFILES, { claude: "installed" });
       expect(row.setupLink).toBeUndefined();
-      expect(row.phrase).toBe("Status arrives with hooks");
+      expect(row.phrase).toBe("Status Arrives with Hooks");
     });
     it("a shell row never has one", () => {
       const row = toRow(info(), PROFILES, { claude: "none" });
       expect(row.setupLink).toBeUndefined();
-      expect(row.phrase).not.toBe("Status limited");
+      expect(row.phrase).not.toBe("Status Limited");
       expect(toRow(info({ foreground: { program: "claude", command_line: null, agent: "claude" } }), PROFILES, { claude: "none" }).setupLink).toBeUndefined();
     });
     it("a claude row has none before the state is known, and a codex row none for Claude's state", () => {
@@ -381,14 +409,14 @@ describe("toRow", () => {
     });
     it("a Codex row without hooks offers the setup", () => {
       for (const codex of ["none", "partial", "orphaned"] as const) {
-        expect(toRow(info({ agent: "codex" }), PROFILES, { codex })).toMatchObject({ status: "limited", phrase: "Status limited · set up", setupLink: true });
+        expect(toRow(info({ agent: "codex" }), PROFILES, { codex })).toMatchObject({ status: "limited", phrase: "Status Limited · Set Up", setupLink: true });
       }
     });
     it("an installed but untrusted Codex keeps the limited fallback with no setup link", () => {
       const r = toRow(info({ agent: "codex", activity: "working" }), PROFILES, { codex: "installed" });
       expect(r.setupLink).toBeUndefined();
-      expect(r).toMatchObject({ status: "working", phrase: "Working · Status limited" });
-      expect(toRow(info({ agent: "codex" }), PROFILES, { codex: "installed" })).toMatchObject({ status: "limited", phrase: "Status arrives with hooks" });
+      expect(r).toMatchObject({ status: "working", phrase: "Working · Status Limited" });
+      expect(toRow(info({ agent: "codex" }), PROFILES, { codex: "installed" })).toMatchObject({ status: "limited", phrase: "Status Arrives with Hooks" });
     });
   });
 });
@@ -404,6 +432,12 @@ describe("toRow: live status", () => {
     expect(toRow(info({ agent: "codex", live: l }), PROFILES, { codex: "none" }, NOW)).toMatchObject({ agent: "codex", status: "working", phrase: "Running a command" });
   });
 
+  it("a live status's detail (the command or the file the phrase leaves out) reaches the row, and nothing is made up without one", () => {
+    const l = live({ state: "needs_permission", phrase: "Wants to Run Bash", detail: "npm test" });
+    expect(row(l)).toMatchObject({ status: "needs-permission", phrase: "Wants to Run Bash", detail: "npm test" });
+    expect(row(live({ state: "working", phrase: "Thinking" }))).not.toHaveProperty("detail");
+  });
+
   it("attention is ignored when live is set", () => {
     for (const agent of [null, "claude"]) {
       const l = live({ state: "working", phrase: "Thinking" });
@@ -413,15 +447,15 @@ describe("toRow: live status", () => {
   it("stuck repeat reads Same command 9× in 4 min", () => {
     const l = live({ state: "working", phrase: "Thinking", model: "Opus", effort: "high", context_pct: 42, subagents: 2, recap: { text: "Fixed it", at_ms: NOW - 7000 } });
     const r = row(l, { mode: "plan", stuck: { reason: "repeat", since_ms: NOW } });
-    expect(r).toEqual({ ...row(l, { mode: "plan" }), status: "stuck", phrase: "Same command 9× in 4 min" });
-    expect(rowLabel(r)).toContain("Same command 9× in 4 min");
-    expect(rowTitle(r)).toContain("Same command 9× in 4 min");
+    expect(r).toEqual({ ...row(l, { mode: "plan" }), status: "stuck", phrase: "Same Command 9× in 4 Min" });
+    expect(rowLabel(r)).toContain("Same Command 9× in 4 Min");
+    expect(rowTitle(r)).toContain("Same Command 9× in 4 Min");
   });
   it("stuck quiet reads No progress for 10 min", () => {
     const r = row(live({ state: "working", phrase: "Thinking" }), { stuck: { reason: "quiet", since_ms: NOW } });
-    expect(r).toMatchObject({ status: "stuck", phrase: "No progress for 10 min" });
-    expect(rowLabel(r)).toContain("No progress for 10 min");
-    expect(rowTitle(r)).toContain("No progress for 10 min");
+    expect(r).toMatchObject({ status: "stuck", phrase: "No Progress for 10 Min" });
+    expect(rowLabel(r)).toContain("No Progress for 10 Min");
+    expect(rowTitle(r)).toContain("No Progress for 10 Min");
   });
   it("stuck outside Working is ignored", () => {
     for (const state of ["idle", "needs_permission", "needs_question", "done", "error", "ended"] as const) {
@@ -512,30 +546,30 @@ describe("toRow: live status", () => {
   });
   it("falls back to output activity with a status-limited note on the tooltip", () => {
     const w = row(null, { activity: "working" });
-    expect(w).toMatchObject({ status: "working", phrase: "Working · Status limited", note: "Status limited" });
+    expect(w).toMatchObject({ status: "working", phrase: "Working · Status Limited", note: "Status Limited" });
     const i = row(null, { activity: "idle" });
-    expect(i).toMatchObject({ status: "idle", phrase: "Idle · Status limited", note: "Status limited" });
-    expect(rowTitle(w)).toContain("Status limited");
+    expect(i).toMatchObject({ status: "idle", phrase: "Idle · Status Limited", note: "Status Limited" });
+    expect(rowTitle(w)).toContain("Status Limited");
   });
   it("says set up for a Claude row without hooks, and the core's note otherwise", () => {
     const setup = toRow(claude(null, { status_note: "x" }), PROFILES, { claude: "none" }, NOW);
-    expect(setup).toMatchObject({ status: "limited", phrase: "Status limited · set up", setupLink: true });
+    expect(setup).toMatchObject({ status: "limited", phrase: "Status Limited · Set Up", setupLink: true });
     const noted = row(null, { status_note: "Live status is off for Claude Code" });
     expect(noted).toMatchObject({ status: "limited", phrase: "Live status is off for Claude Code" });
     expect(noted.setupLink).toBeUndefined();
-    expect(row(null).phrase).toBe("Status arrives with hooks");
+    expect(row(null).phrase).toBe("Status Arrives with Hooks");
   });
   it("keeps offering the setup for a Claude row without hooks, even while its output shows activity", () => {
     const r = toRow(claude(null, { activity: "working" }), PROFILES, { claude: "none" }, NOW);
-    expect(r).toMatchObject({ status: "limited", phrase: "Status limited · set up", setupLink: true });
+    expect(r).toMatchObject({ status: "limited", phrase: "Status Limited · Set Up", setupLink: true });
   });
   it("puts the core's reason in the fallback row's note", () => {
     const r = row(null, { activity: "idle", status_note: "Live status is off for Claude Code" });
-    expect(r).toMatchObject({ status: "idle", phrase: "Idle · Status limited", note: "Status limited · Live status is off for Claude Code", statusNote: "Live status is off for Claude Code" });
+    expect(r).toMatchObject({ status: "idle", phrase: "Idle · Status Limited", note: "Status Limited · Live status is off for Claude Code", statusNote: "Live status is off for Claude Code" });
   });
   it("puts the limited status in the fallback row's accessible name", () => {
     const r = row(null, { activity: "idle", status_note: "Live status is off for Claude Code" });
-    expect(rowLabel(r)).toContain("Idle · Status limited. Claude, Idle. Status limited: Live status is off for Claude Code.");
+    expect(rowLabel(r)).toContain("Idle · Status Limited. Claude, Idle. Status limited: Live status is off for Claude Code.");
     expect(rowLabel(row(null, { activity: "idle" }))).not.toContain("Status limited:");
   });
   it("lets live status win over a missing setup", () => {
@@ -634,4 +668,98 @@ describe("an agent's own skip-every-prompt setting", () => {
 it("does not apply the Windows skip-every-prompt setting to a WSL session", () => {
   const row = toRow(info({ agent: "antigravity", mode: "manual", profile_id: "wsl-ubuntu" }), PROFILES, undefined, 0, [{ cli: "antigravity", installed: true, configPath: "settings.json", configState: "ok", skipsAll: { setting: "dangerouslySkipPermissions" } }]);
   expect(row.mode).toBe("manual");
+});
+
+describe("toRow: the tab's current harness and directory (#413)", () => {
+  const launch = "C:\\Users\\Home Office\\Marshell";
+
+  it("the owner's dogfood case: a shell tab launched in Marshell's folder runs Claude Code in claude-setup, and the row says both", () => {
+    const row = toRow(info({ name: "Claude Code", harness: "claude", cwd: launch, project: launch, current_dir: "C:\\dev\\claude-setup" }), PROFILES);
+    expect(row).toMatchObject({ agent: "claude", name: "Claude Code", project: "claude-setup", projectKey: launch });
+    expect(rowLabel(row)).toContain("Claude Code, claude-setup");
+  });
+
+  it("the mark and colour follow the harness with no foreground read: a hook-named shell tab is a Claude row", () => {
+    expect(toRow(info({ harness: "claude", foreground: null }), PROFILES).agent).toBe("claude");
+    expect(toRow(info({ harness: "codex", foreground: null, profile_id: "wsl-ubuntu" }), PROFILES).agent).toBe("codex");
+  });
+
+  it("a tab launched as a harness is a shell row once the harness has gone and its shell stays", () => {
+    const row = toRow(info({ agent: "claude", harness: undefined, name: "PowerShell 7", mode: "bypass", command: { kind: "prompt", last_exit: 0 } }), PROFILES);
+    expect(row).toMatchObject({ agent: "powershell", name: "PowerShell 7", status: "idle", phrase: "" });
+    expect(row).not.toHaveProperty("mode");
+    expect(row).not.toHaveProperty("setupLink");
+  });
+
+  it("a shell tab's mark goes back to its shell when the harness exits", () => {
+    expect(toRow(info({ harness: "claude" }), PROFILES).agent).toBe("claude");
+    expect(toRow(info({}), PROFILES).agent).toBe("powershell");
+  });
+
+  it("the row shows the name the core gives, whoever chose it: a typed name stays through a harness coming and going", () => {
+    for (const harness of [undefined, "claude", "grok"]) {
+      const patch: Partial<SessionInfo> = harness === undefined ? {} : { harness };
+      expect(toRow(info({ name: "my build box", ...patch }), PROFILES).name, String(harness)).toBe("my build box");
+    }
+  });
+
+  it("a harness that took a launched tab's place is the row, and the launched one's mode is not", () => {
+    const row = toRow(info({ agent: "claude", harness: "codex", mode: "plan" }), PROFILES);
+    expect(row.agent).toBe("codex");
+    expect(row).not.toHaveProperty("mode");
+  });
+
+  it("an ended tab keeps the mark of the harness that ran when it stopped", () => {
+    expect(toRow(info({ harness: "codex", state: { kind: "ended" } }), PROFILES)).toMatchObject({ agent: "codex", status: "ended" });
+  });
+
+  describe("the directory", () => {
+    it("the label is the current directory's last folder, and the repository stays the group's key", () => {
+      const row = toRow(info({ cwd: "C:\\w\\app", project: "C:\\w\\app", current_dir: "C:\\w\\app\\src\\api" }), PROFILES);
+      expect(row).toMatchObject({ project: "api", projectKey: "C:\\w\\app" });
+    });
+    it("a path is read as it was reported, never translated: a WSL tab's /mnt path stays a Linux one", () => {
+      expect(toRow(info({ profile_id: "wsl-ubuntu", cwd: "C:\\dev", project: "C:\\dev", current_dir: "/mnt/c/dev/app/" }), PROFILES).project).toBe("app");
+      expect(toRow(info({ profile_id: "wsl-ubuntu", current_dir: "/home/me/proj" }), PROFILES).project).toBe("proj");
+    });
+    it("the launch directory stands in while nothing has reported one", () => {
+      expect(toRow(info({ cwd: "C:\\dev\\launch" }), PROFILES).project).toBe("launch");
+      expect(toRow(info({ cwd: "C:\\dev\\launch", current_dir: "" }), PROFILES).project).toBe("launch");
+    });
+    it("a directory with a space, Unicode or a percent sign reads exactly", () => {
+      expect(toRow(info({ current_dir: "C:\\dev\\100% café (new)" }), PROFILES).project).toBe("100% café (new)");
+    });
+  });
+
+  describe("the SSH line", () => {
+    const ssh = (extra: Partial<NonNullable<SessionInfo["ssh"]>> = {}) => ({ target: { user: "me", host: "box" }, ...extra });
+    it("reads SSH : user@host → path while the remote shell has said where it is", () => {
+      const row = toRow(info({ ssh: ssh({ directory: "/srv/app" }) }), PROFILES);
+      expect(row).toMatchObject({ status: "working", phrase: "SSH : me@box → /srv/app", agent: "ssh" });
+    });
+    it("reads SSH : user@host alone when it has said nothing, and never guesses a path", () => {
+      const row = toRow(info({ ssh: ssh() }), PROFILES);
+      expect(row.phrase).toBe("SSH : me@box");
+      expect(row.phrase).not.toContain("→");
+    });
+    it("names the host alone when the command line has no user, and says another machine when it names none", () => {
+      expect(toRow(info({ ssh: { target: { host: "prod" } } }), PROFILES).phrase).toBe("SSH : prod");
+      expect(toRow(info({ ssh: {} }), PROFILES).phrase).toBe("SSH : another machine");
+    });
+    it("holds while the foreground flickers: a remote prompt that clears it changes nothing", () => {
+      const a = toRow(info({ ssh: ssh({ directory: "/srv" }), foreground: { program: "ssh", command_line: "ssh me@box", agent: null } }), PROFILES);
+      const b = toRow(info({ ssh: ssh({ directory: "/srv" }), foreground: null, command: { kind: "prompt", last_exit: 0 } }), PROFILES);
+      expect(b).toEqual(a);
+    });
+    it("clears when ssh exits: the row is the shell's again", () => {
+      const row = toRow(info({ command: { kind: "prompt", last_exit: 0 } }), PROFILES);
+      expect(row).toMatchObject({ agent: "powershell", status: "idle", phrase: "" });
+    });
+    it("shows the path exactly as reported, with no translation of a remote POSIX path or a space", () => {
+      expect(toRow(info({ ssh: ssh({ directory: "/home/me/my project" }) }), PROFILES).phrase).toBe("SSH : me@box → /home/me/my project");
+    });
+    it("an ended or exited ssh tab says so, not the line", () => {
+      expect(toRow(info({ ssh: ssh(), state: { kind: "ended" } }), PROFILES).phrase).toBe("Ended Last Time");
+    });
+  });
 });

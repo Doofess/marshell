@@ -211,6 +211,10 @@ describe("Codex", () => {
   it("an installed Codex offers approval only", () => {
     expect(consentProps({ ...CODEX_SETUP, hooks: "installed" }, flow).offer).toEqual(["approve", "skill"]);
   });
+  it("a repair names Codex's hooks.json, which the core sends as its settings file", () => {
+    const preview = { ...PREVIEW, files: [{ ...PREVIEW.files[0]!, path: "C:/h/.codex/hooks.json" }] };
+    expect(consentProps({ ...CODEX_SETUP, hooks: "partial" }, { ...flow, preview }).scenario.plan.headline).toBe("Repair the hook entries Marshell added in C:/h/.codex/hooks.json.");
+  });
   it("installRequest never asks Codex for a status line", () => {
     expect(installRequest(DEFAULT_WANT, "codex")).toEqual({ status: true, statusline: false, approve: true, skill: true });
     expect(installRequest(DEFAULT_WANT)).toEqual({ status: true, statusline: true, approve: true, skill: true });
@@ -270,6 +274,20 @@ describe("Antigravity", () => {
     expect(setupLine({ ...AGY_SETUP, hooks: "orphaned" })).toBe(
       "Marshell's hooks are in C:/h/.gemini/config/hooks.json, but the bridge at C:/m/bin/marshell-hook.exe is missing, so Antigravity CLI blocks every tool call, outside Marshell too. Turn the hooks off, or set up again.",
     );
+  });
+  const previewOf = (path: string): ConfigPreview => ({ ...PREVIEW, files: [{ ...PREVIEW.files[0]!, path }] });
+  it("a repair names hooks.json, the file whose hook entries change (#537)", () => {
+    const p = consentProps({ ...AGY_SETUP, hooks: "partial" }, { ...flow, preview: previewOf("C:/h/.gemini/config/hooks.json") });
+    expect(p.scenario.plan.headline).toBe("Repair the hook entries Marshell added in C:/h/.gemini/config/hooks.json.");
+  });
+  // The hooks can be exact while Marshell's status line is stale: the core reports that as partial too, and changes settings.json only.
+  it("a repair that changes only settings.json names settings.json", () => {
+    const p = consentProps({ ...AGY_SETUP, hooks: "partial" }, { ...flow, preview: previewOf("C:/h/.gemini/antigravity-cli/settings.json") });
+    expect(p.scenario.plan.headline).toBe("Repair the hook entries Marshell added in C:/h/.gemini/antigravity-cli/settings.json.");
+  });
+  it("already set up names hooks.json, the only file a rerun on installed hooks could change (#537)", () => {
+    const p = consentProps({ ...AGY_SETUP, hooks: "installed" }, { ...flow, preview: { ...PREVIEW, files: [], can_apply: false } });
+    expect(p.scenario.plan.headline).toBe("Already set up. Nothing in C:/h/.gemini/config/hooks.json changes.");
   });
   it("rowSetupStart opens Antigravity's setup", () => {
     expect(rowSetupStart("antigravity")).toEqual({ setup: "antigravity" });

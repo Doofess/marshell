@@ -42,7 +42,7 @@ const USERS: Record<string, { rows: Row[]; exempt?: string }> = {
   "features/settings/ProfilesSection.tsx": { rows: [{ name: "shell profiles list", css: "../features/settings/Settings.css", row: ".settings__nav-item" }] },
   "features/window/AllSessionsMenu.tsx": { rows: [{ name: "all terminals menu", css: "../features/window/AllSessionsMenu.css", row: ".all-sessions__row" }] },
   "features/preview/pdf/Thumbnails.tsx": { rows: [], exempt: "icon-only items: a picture has no text to colour, so SelectedMarkIcon.css draws the neutral bar instead" },
-  "features/window/Rail.tsx": { rows: [], exempt: "icon-only items with the accent bar of the terminal they stand for (Rail.css), the sidebar row's own bar" },
+  "features/window/Rail.tsx": { rows: [], exempt: "icon-only items with their own accent bar (Rail.css)" },
 };
 
 const strip = (css: string) => css.replace(/\/\*[\s\S]*?\*\//g, "");

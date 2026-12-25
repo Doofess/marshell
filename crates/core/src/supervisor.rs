@@ -201,7 +201,6 @@ mod tests {
             window_hidden: Default::default(),
             in_front,
             import: None,
-            doctor_on_start: false,
             default_folder: None,
             dev_build: false,
             dev_scratch_home: false,
@@ -242,6 +241,8 @@ mod tests {
             record: None,
             classify: None,
             initial_command: None,
+            nonce: None,
+            wslenv: vec![],
         }
     }
 
@@ -410,6 +411,7 @@ mod tests {
             let live = |state, since_ms| LiveStatus {
                 state,
                 phrase: String::new(),
+                detail: None,
                 since_ms,
                 recap: None,
                 model: None,

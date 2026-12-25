@@ -21,7 +21,6 @@ async fn core() -> (RunningCore, tempfile::TempDir) {
         window_hidden: Default::default(),
         in_front: None,
         import: None,
-        doctor_on_start: false,
         default_folder: None,
         dev_build: false,
         dev_scratch_home: false,
@@ -53,6 +52,7 @@ async fn create(core: &RunningCore, shell: Vec<String>, cwd: Option<String>) -> 
         mode: None,
         setup: None,
         color_scheme: None,
+        terminal_background: None,
         preset: None,
         cli_task: None,
     };
@@ -194,11 +194,14 @@ async fn session_env_has_terminal_id() {
     let shell = vec![
         "cmd".to_string(),
         "/c".to_string(),
-        "echo env=%MARSHELL_TERMINAL_ID%,%MARSHELL_AGENT%,%MARSHELL_SESSION_NUMBER%".to_string(),
+        "echo env=%MARSHELL_TERMINAL_ID%,%MARSHELL_AGENT%,%MARSHELL_SESSION_NUMBER%,%MARSHELL_TAB_GENERATION%"
+            .to_string(),
     ];
     let tab = create(&core, shell, None).await.unwrap();
+    // The generation of the tab's process, which its hooks' bridge sends with each call (#423).
+    let generation = core.state.registry().generation(&tab).unwrap();
     // cmd leaves an unset variable as its own name.
-    let want = format!("env={tab},shell,%MARSHELL_SESSION_NUMBER%");
+    let want = format!("env={tab},shell,%MARSHELL_SESSION_NUMBER%,{generation}");
     let mut ws = connect(&core, &tab, 0).await;
     let got = read_until(&mut ws, Duration::from_secs(10), |b| text(b).contains(&want)).await;
     assert!(text(&got.bytes).contains(&want), "output: {}", text(&got.bytes));
@@ -211,10 +214,11 @@ async fn session_env_has_terminal_id() {
     let shell = vec![
         "sh".to_string(),
         "-c".to_string(),
-        "echo env=$MARSHELL_TERMINAL_ID,$MARSHELL_AGENT,$MARSHELL_SESSION_NUMBER.".to_string(),
+        "echo env=$MARSHELL_TERMINAL_ID,$MARSHELL_AGENT,$MARSHELL_SESSION_NUMBER.$MARSHELL_TAB_GENERATION".to_string(),
     ];
     let tab = create(&core, shell, None).await.unwrap();
-    let want = format!("env={tab},shell,.");
+    let generation = core.state.registry().generation(&tab).unwrap();
+    let want = format!("env={tab},shell,.{generation}");
     let mut ws = connect(&core, &tab, 0).await;
     let got = read_until(&mut ws, Duration::from_secs(10), |b| text(b).contains(&want)).await;
     assert!(text(&got.bytes).contains(&want), "output: {}", text(&got.bytes));
@@ -684,7 +688,6 @@ async fn websocket_from_foreign_origin_is_forbidden() {
         window_hidden: Default::default(),
         in_front: None,
         import: None,
-        doctor_on_start: false,
         default_folder: None,
         dev_build: false,
         dev_scratch_home: false,

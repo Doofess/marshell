@@ -6,13 +6,34 @@
 /* High contrast: text at least 7:1 on every surface, dividers at least 3:1, and no fill fainter than 20%
    (src/design/contrast.test.ts). The three text tiers draw close together; size and weight carry the hierarchy. */
 :root[data-contrast="more"] {
-  --bg-base: light-dark(oklch(100% 0 none), oklch(0% 0 none));
-  --bg-raised: light-dark(oklch(98.2% 0.003 85), oklch(14.5% 0 none));
-  --bg-overlay: light-dark(oklch(95.6% 0.004 75), oklch(19.1% 0 none));
+  --bg-work: light-dark(oklch(100% 0 none), oklch(0% 0 none));
+  --bg-frame: light-dark(oklch(100% 0 none), oklch(0% 0 none));
+  /* True black lifts no tint far enough to cost text its contrast, so the side pane takes the plain tints. */
+  --wash-add: var(--wash-ok);
+  --wash-del: var(--wash-error);
+  --wash-find: var(--wash-caution);
+  --wash-find-current: var(--wash-caution);
 
   --text-1: light-dark(oklch(0% 0 none), oklch(100% 0 none));
   --text-2: light-dark(oklch(22% 0.006 56), oklch(92% 0 none));
   --text-3: light-dark(oklch(26% 0.008 58), oklch(88% 0 none));
+  /* The washes here are 20%, and a row under the pointer or selected stacks two, so code and a title row's names go further
+     from the surface to keep 4.5:1 on them (src/design/filledText.test.ts). */
+  --code-token-keyword: light-dark(oklch(43% 0.15 318), oklch(77.5% 0.13 318));
+  --code-token-string: light-dark(oklch(40% 0.11 150), oklch(77% 0.14 150));
+  --code-token-string-expression: light-dark(oklch(40% 0.075 175), oklch(80% 0.11 175));
+  --code-token-constant: light-dark(oklch(41.5% 0.095 62), oklch(79% 0.12 68));
+  --code-token-function: light-dark(oklch(41% 0.115 250), oklch(76% 0.12 250));
+  --code-token-parameter: light-dark(oklch(41.5% 0.07 40), oklch(78% 0.06 40));
+  --code-token-punctuation: light-dark(oklch(41% 0.01 60), oklch(76% 0 none));
+  --code-token-link: light-dark(oklch(40.5% 0.085 235), oklch(77% 0.11 225));
+  --code-token-comment: light-dark(oklch(41% 0.015 80), oklch(76.5% 0.012 80));
+  --code-token-inserted: light-dark(oklch(40% 0.115 147), oklch(76% 0.17 147));
+  --code-token-deleted: light-dark(oklch(43% 0.17 27), oklch(78% 0.125 29));
+  --code-token-changed: light-dark(oklch(41% 0.085 100), oklch(86% 0.13 100));
+  --title-inserted: light-dark(oklch(33.5% 0.099 147), oklch(85.5% 0.17 147));
+  --title-deleted: light-dark(oklch(36% 0.146 27), oklch(88.5% 0.059 29));
+  --title-changed: light-dark(oklch(34.5% 0.071 100), oklch(87.5% 0.13 100));
 
   --hairline: color-mix(in oklch, var(--text-1) 55%, transparent);
   --fill: color-mix(in oklch, var(--text-1) 20%, transparent);

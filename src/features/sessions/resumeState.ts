@@ -1,4 +1,5 @@
 import type { Profile } from "../../generated/Profile";
+import type { ResumePlan } from "../../generated/ResumePlan";
 import type { SessionInfo } from "../../generated/SessionInfo";
 import type { RowModel } from "../sidebar/types";
 
@@ -8,18 +9,43 @@ import type { RowModel } from "../sidebar/types";
  */
 export const sessionRunning = (info: SessionInfo): boolean => info.state.kind === "running" && !(info.agent !== null && info.live?.state === "ended");
 
-/** An agent that ended inside a shell that still runs can't be resumed until the shell exits. */
+/** A tab in which nothing runs. One whose shell still runs offers no Resume, whatever ran in it (#606). */
 export const offersResume = (row: RowModel, info: SessionInfo | undefined): boolean => row.status === "ended" && info?.state.kind !== "running";
 
-/** Restarting an ended agent would replace the shell the person is still using. */
-export const offersModeChange = (row: RowModel, info: SessionInfo | undefined): boolean => !(row.status === "ended" && info?.state.kind === "running");
+/** The row a tab's Resume bar is drawn from, if it has one: the `held` one while Resume is out, else a stopped tab's row. */
+export const resumeBarFor = (row: RowModel, info: SessionInfo | undefined, held: RowModel | undefined): RowModel | undefined =>
+  held ?? (offersResume(row, info) ? row : undefined);
+
+/**
+ * Whether the tab's Resume bar is on screen, as one value the bar's effect can watch: MainWindow draws its terminal
+ * (`shown`), the tab is the window's selected one (`focusedId`) and nothing hides the terminals. It takes all three:
+ * under a covering pane `shown` and `terminalsHidden` can change a render apart, and closing the front tab draws the
+ * first one (`shown`) a render before the selection says so.
+ */
+export function resumeBarOnScreen(facts: { shown: boolean; tabId: string; focusedId: string | undefined; terminalsHidden: boolean }): boolean {
+  return facts.shown && facts.tabId === facts.focusedId && !facts.terminalsHidden;
+}
+
+/** The harness `plan` starts, or none for a shell. */
+export const planHarness = (plan: ResumePlan): string | null => (plan.start.kind === "harness" ? plan.start.harness : null);
+
+/**
+ * Restarting an agent that is not running in its tab would replace the shell the person is still using: one whose agent ended
+ * (`ended`), one launched as an agent whose harness has gone while its shell stays (the core clears `harness`), and one another
+ * harness took over (its mode is not the launched one's). A tab that is not running has no shell to replace.
+ */
+export const offersModeChange = (row: RowModel, info: SessionInfo | undefined): boolean => {
+  if (info?.state.kind !== "running") return true;
+  const launchedRuns = info.agent === null || (info.harness != null && info.harness === info.agent);
+  return row.status !== "ended" && launchedRuns;
+};
 
 /**
  * Why Resume is off before the core is even asked, or undefined. The profile list can be empty because the fetch failed
  * (useSessions falls back to an empty list), and "no profiles" must not read as "this one was removed": an empty list is unknown,
  * and the core's own refusal answers instead.
  */
-export function resumeDisabledReason(profileId: string, profiles: Profile[]): string | undefined {
+export function resumeDisabledReason(profileId: string, profiles: Pick<Profile, "id">[]): string | undefined {
   if (profiles.length === 0 || profiles.some((p) => p.id === profileId)) return undefined;
   return "Its shell profile was removed.";
 }
@@ -28,7 +54,7 @@ export function resumeDisabledReason(profileId: string, profiles: Profile[]): st
 export const CUSTOM_PROFILE = "custom";
 
 /** Why Resume is off for this session before the core is asked, or undefined: the Resume bar disables it on this, and the row menu leaves it out. */
-export const resumeBlockedReason = (profileId: string, profiles: Profile[]): string | undefined => (profileId === CUSTOM_PROFILE ? undefined : resumeDisabledReason(profileId, profiles));
+export const resumeBlockedReason = (profileId: string, profiles: Pick<Profile, "id">[]): string | undefined =>(profileId === CUSTOM_PROFILE ? undefined : resumeDisabledReason(profileId, profiles));
 
 /** Where Resume's request stands: out, answered ok, or refused (a 409, or a request that failed). */
 export type ResumeResponse = "pending" | "ok" | "refused";

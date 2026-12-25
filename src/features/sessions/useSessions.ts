@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import type { DoctorSummary } from "../../generated/DoctorSummary";
 import type { Endpoint } from "../../generated/Endpoint";
 import type { PaneOpen } from "../../generated/PaneOpen";
 import type { PermissionView } from "../../generated/PermissionView";
@@ -7,6 +6,7 @@ import type { Profile } from "../../generated/Profile";
 import type { SessionInfo } from "../../generated/SessionInfo";
 import type { SessionsSnapshot } from "../../generated/SessionsSnapshot";
 import type { ShellPanelTurns } from "../../generated/ShellPanelTurns";
+import type { TabConversation } from "../../generated/TabConversation";
 import { getEndpoint, resetEndpoint } from "../../lib/api/client";
 import { onCoreEvent } from "../../lib/api/coreEvents";
 import { EventSocket } from "../../lib/api/events";
@@ -21,16 +21,18 @@ import { ageTick, dropGoneSetupTabs, toRow } from "./toRow";
 export type SessionsState = {
   endpoint: Endpoint | null;
   profiles: Profile[];
+  /** The profile a start that names none gets. "" until the profiles are read. */
+  defaultProfileId: string;
   /** Open sessions in tab order. */
   infos: SessionInfo[];
   /** Recently closed sessions. Never shown as live rows: an entry can carry a stale state or number. */
   closed: SessionInfo[];
+  /** The conversations that still run in a tab, as far as the core can tell. */
+  conversations: TabConversation[];
   /** The shell panel's terminal and its turns, which are no row of the list ("Mark all terminals read" covers them). Null while the panel has no shell. */
   shellPanel: ShellPanelTurns | null;
   /** The permission requests being held, oldest first. Replaced whole by every `permissions` frame. */
   permissions: PermissionView[];
-  /** The doctor frame: how many issues the last check found. Null until the first one arrives. */
-  doctor: DoctorSummary | null;
   /** The `marshell open` requests still waiting for the app, oldest first. Replaced whole by every `opens` frame. */
   opens: PaneOpen[];
   selectedId: string | undefined;
@@ -41,7 +43,7 @@ export type SessionsState = {
   error: string | null;
 };
 
-const EMPTY: SessionsState = { endpoint: null, profiles: [], infos: [], closed: [], shellPanel: null, permissions: [], doctor: null, opens: [], selectedId: undefined, loaded: false, restarts: 0, error: null };
+const EMPTY: SessionsState = { endpoint: null, profiles: [], defaultProfileId: "", infos: [], closed: [], conversations: [], shellPanel: null, permissions: [], opens: [], selectedId: undefined, loaded: false, restarts: 0, error: null };
 const FAILED_TEXT = "Marshell's core stopped and could not restart. Restart Marshell to continue.";
 
 /** Which session is selected after the list changed: the newest one, else the same one, else its neighbour. */
@@ -96,7 +98,7 @@ export class SessionsStore {
     const gen = this.generation;
     if (!endpoint) return;
     const doc = await profilesApi.get(endpoint).catch(() => null);
-    if (doc && gen === this.generation) this.set({ profiles: doc.profiles });
+    if (doc && gen === this.generation) this.set({ profiles: doc.profiles, defaultProfileId: doc.default_id });
   };
 
   /** Connects, and listens for core restarts. Returns the function that stops both. */
@@ -139,8 +141,8 @@ export class SessionsStore {
       // A profile list that won't load only costs the shell marks (rows fall back to the generic one), so it is not an error.
       const doc = await profilesApi.get(endpoint).catch(() => null);
       if (gen !== this.generation) return;
-      this.socket = new EventSocket(endpoint, (snapshot) => gen === this.generation && this.apply(snapshot), (permissions) => gen === this.generation && this.set({ permissions }), (doctor) => gen === this.generation && this.set({ doctor }), (opens) => gen === this.generation && this.set({ opens }));
-      this.set({ endpoint, profiles: doc?.profiles ?? [], error: null });
+      this.socket = new EventSocket(endpoint, (snapshot) => gen === this.generation && this.apply(snapshot), (permissions) => gen === this.generation && this.set({ permissions }), (opens) => gen === this.generation && this.set({ opens }));
+      this.set({ endpoint, profiles: doc?.profiles ?? [], defaultProfileId: doc?.default_id ?? "", error: null });
     } catch (e) {
       if (gen === this.generation) this.set({ error: `Couldn't reach the core: ${String(e)}` });
     }
@@ -150,20 +152,21 @@ export class SessionsStore {
     const first = !this.gotSnapshot;
     this.gotSnapshot = true;
     const selectedId = nextSelection(this.state.infos, snapshot.sessions, this.state.selectedId, first);
-    this.set({ infos: snapshot.sessions, closed: snapshot.closed, shellPanel: snapshot.shell_panel ?? null, selectedId, loaded: true });
+    this.set({ infos: snapshot.sessions, closed: snapshot.closed, conversations: snapshot.conversations ?? [], shellPanel: snapshot.shell_panel ?? null, selectedId, loaded: true });
   }
 }
 
 export function useSessions(setup?: Partial<Record<HookAgent, HookInstall>>, detections?: Detection[]): {
   endpoint: Endpoint | null;
   profiles: Profile[];
+  defaultProfileId: string;
   rows: RowModel[];
   infos: SessionInfo[];
   closed: SessionInfo[];
+  /** The conversations that still run in a tab, as far as the core can tell. */
+  conversations: TabConversation[];
   shellPanel: ShellPanelTurns | null;
   permissions: PermissionView[];
-  /** The doctor frame: how many issues the last check found. Null until the first one arrives. */
-  doctor: DoctorSummary | null;
   /** The `marshell open` requests still waiting for the app, oldest first. */
   opens: PaneOpen[];
   /** The clock the rows' ages count from (it also dates the lane's waits). */

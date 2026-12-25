@@ -1,10 +1,11 @@
 //! Agent manifests: the data that lets Marshell find, launch and recognise a harness without a Rust adapter, for the
 //! recognised harnesses (`recognised.rs`) and the person's own agents.
 
-use crate::agents::recognised::RECOGNISED;
+use crate::agents::recognised::{RECOGNISED, installed_as, named_by_install};
 use marshell_protocol::api::SessionMode;
 pub use marshell_protocol::manifest::{AgentManifest, OwnAgentProblem, PromptStyle};
 use std::collections::HashSet;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 /// Frontend tool ids, copied from `TOOL_IDS` in `src/components/AgentMark/tools.ts`. Keep the two in step.
@@ -103,6 +104,23 @@ impl Agents {
             .iter()
             .find(|m| m.exe_names.iter().any(|e| e.eq_ignore_ascii_case(name)))
             .map(|m| m.id.clone())
+    }
+
+    /// The agent a running process is, by its program's name (`program_name`), and for a name only an install folder
+    /// tells apart (`agent`, `recognised::named_by_install`) by its program file, which `file` reads only then: Grok
+    /// Build's or Cursor CLI's where either installs it (`recognised::installed_as`). Adapters come first, then the
+    /// install folder, then the program names the manifests give (an own agent's `exe_names`), so no own agent takes
+    /// Grok Build's or Cursor CLI's `agent`.
+    pub fn agent_of_process(&self, name: &str, file: impl FnOnce() -> Option<PathBuf>) -> Option<String> {
+        if let Some(adapter) = crate::profiles::detect::adapter_of_exe(name) {
+            return Some(adapter.to_string());
+        }
+        if named_by_install(name)
+            && let Some(harness) = file().as_deref().and_then(installed_as)
+        {
+            return Some(harness.id.to_string());
+        }
+        self.agent_of_exe(name)
     }
 
     /// The agent an npm package (as `program_of` gives it) belongs to.

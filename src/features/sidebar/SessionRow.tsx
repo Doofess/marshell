@@ -1,5 +1,6 @@
 import { AgentMark } from "../../components/AgentMark/AgentMark";
 import { AuxGlyph, StatusGlyph } from "../../components/StatusGlyph/StatusGlyph";
+import { drawsGlyph } from "../../components/StatusGlyph/glyphs";
 import { ContextRing } from "../../components/ContextRing/ContextRing";
 import type { PointerEventHandler } from "react";
 import { RenameBox } from "./RenameBox";
@@ -51,7 +52,7 @@ export function SessionRow({
   row: RowModel;
   density: Density;
   selected?: boolean;
-  /** The row of the session on screen, which also gets the bar. */
+  /** The row of the session on screen. In forced colours its outline is solid; otherwise it looks like any selected row (#425). */
   focused?: boolean;
   tabStop?: boolean;
   drag?: RowDrag;
@@ -135,7 +136,6 @@ export function SessionRow({
       }
     >
       <span className="session-row__stripe" aria-hidden="true" />
-      {focused && <span className="session-row__bar" aria-hidden="true" />}
       {rename && <RenameBox original={row.name} onCommit={rename.onCommit} onCancel={rename.onCancel} />}
       <div className="session-row__line1" aria-hidden="true">
         <AgentMark agent={row.agent} {...(row.agentName === undefined ? {} : { label: row.agentName })} working={row.status === "working"} />
@@ -176,7 +176,7 @@ export function SessionRow({
           {caution && <AuxGlyph kind="caution" label={caution} />}
           {row.muted && <AuxGlyph kind="muted" />}
           {/* A working session shows as its vendor mark moving, so it needs no glyph. */}
-          {row.status !== "working" && row.status !== "none" && <StatusGlyph kind={row.status} muted={row.muted} marked={row.marked} />}
+          {row.status !== "working" && drawsGlyph(row.status) && <StatusGlyph kind={row.status} muted={row.muted} marked={row.marked} />}
           {time !== undefined && <> <span className="session-row__time">{formatAge(time)}</span></>}
           <ContextRing pct={row.contextPct} />
         </span>

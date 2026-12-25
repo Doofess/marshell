@@ -3,7 +3,7 @@
   grid-template-rows: minmax(0, 1fr) auto;
   inline-size: 52px;
   block-size: 100%;
-  background: var(--bg-raised);
+  background: var(--bg-frame);
   border-inline-end: 1px solid var(--hairline);
 }
 .rail__nav {
@@ -117,7 +117,7 @@
   /* The unread dot is cut out of whatever it overlaps in the rail's colour, plus the fills the item wears. Each fill is a layer
      of the gap (--gap-selected, --gap-hover) turned on by its state with the same token the item is filled with, so the gap
      follows that fill in every appearance (high contrast makes both 20%). */
-  --rail-gap: var(--bg-raised);
+  --rail-gap: var(--bg-frame);
   --gap-selected: transparent;
   --gap-hover: transparent;
 }
@@ -155,8 +155,8 @@
   --gap-selected: var(--selected);
   box-shadow: inset 0 0 0 100vmax var(--selected);
 }
-/* The collapsed rail is the sidebar collapsed: its selected terminal keeps the sidebar row's bar (SessionRow.css, .session-row__bar),
-   on the inline end because the inline start is the vendor stripe (owner ruling 2026-12-05, #313, #330 review). */
+/* The rail's selected terminal keeps a short accent bar, on the inline end because the inline start is the vendor stripe (owner ruling
+   2026-12-05, #313, #330 review). The sidebar's rows lost theirs with #425, which does not name the rail. */
 .rail__item[aria-current="true"]::after {
   content: "";
   position: absolute;

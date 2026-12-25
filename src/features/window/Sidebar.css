@@ -5,7 +5,7 @@
   grid-template-rows: auto minmax(0, 1fr) var(--footer-h, 40px);
   min-block-size: 0;
   block-size: 100%;
-  background: var(--bg-raised);
+  background: var(--bg-frame);
   border-inline-end: 1px solid var(--hairline);
 }
 /*
@@ -132,21 +132,4 @@
   .sidebar__menu {
     color: ButtonText;
   }
-}
-.sidebar__spacer {
-  flex: 1 1 0;
-}
-.sidebar__doctor {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  color: var(--text-1);
-}
-button.sidebar__doctor {
-  font: inherit;
-  background: none;
-  border: 0;
-  padding: var(--space-1);
-  border-radius: var(--radius);
-  cursor: pointer;
 }

@@ -7,4 +7,9 @@ export type ReopenRequest = {
 /**
  * The closed session to reopen. Absent means the most recently closed one.
  */
-tab_id?: string, };
+tab_id?: string, 
+/**
+ * The background the terminal draws right now (`CreateSessionRequest::terminal_background`). Absent: the one the
+ * tab's last shell started with.
+ */
+terminal_background?: string, };

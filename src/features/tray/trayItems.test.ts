@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { badgeFor, MAX_TRAY_SESSIONS, trayItems, trayTooltip, type TrayState } from "./trayItems";
 
 const wait = (id: string, project: string, name: string, status: "needs-permission" | "needs-question" = "needs-permission") => ({ id, project, projectKey: `C:/w/${project}`, subfolder: "", name, status, phrase: status === "needs-permission" ? "Wants to run `npm test`" : "Has a question", agent: "claude" as const });
-const state: TrayState = { os: "windows", sessions: [wait("tab-a", "my-app", "api-server"), wait("tab-b", "terraform", "infra", "needs-question")], paused: false, doctorIssues: 4, departures: true };
+const state: TrayState = { os: "windows", sessions: [wait("tab-a", "my-app", "api-server"), wait("tab-b", "terraform", "infra", "needs-question")], paused: false, departures: true };
 const ids = (s: TrayState) => trayItems(s).map((i) => i.id);
 
 describe("trayItems", () => {
@@ -12,6 +12,10 @@ describe("trayItems", () => {
     const labels = (sessions: TrayState["sessions"]) => trayItems({ ...state, sessions }).filter((i) => i.kind === "session").map((i) => i.label);
     expect(labels([api, root])).toEqual(["billing · pwsh (src\\api): Wants to run `npm test`", "billing · pwsh: Wants to run `npm test`"]);
     expect(labels([api, { ...root, status: "working", phrase: "" }])).toEqual(["billing · pwsh (src\\api): Wants to run `npm test`"]);
+  });
+  it("reads a row's Title Case phrase in sentence case inside the item's label", () => {
+    const row = { ...wait("a", "billing", "pwsh"), phrase: "Wants to Run PowerShell" };
+    expect(trayItems({ ...state, sessions: [row] }).find((i) => i.kind === "session")!.label).toBe("billing · pwsh: Wants to run PowerShell");
   });
   it("opens the window first, lists who needs you by project and name, then the actions, then quits last", () => {
     const items = trayItems(state);
@@ -34,26 +38,22 @@ describe("trayItems", () => {
     expect(trayItems(state).find((i) => i.id === "next-waiting")!.shortcut).toBe("Ctrl+Shift+N");
     expect(trayItems({ ...state, os: "mac" }).find((i) => i.id === "next-waiting")!.shortcut).toBe("⌘N");
   });
-  it("toggles pause and resume, and names the doctor's count", () => {
+  it("toggles pause and resume", () => {
     expect(trayItems(state).find((i) => i.id === "pause")!.label).toBe("Pause notifications");
     expect(trayItems({ ...state, paused: true }).find((i) => i.id === "pause")!.label).toBe("Resume notifications");
-    expect(trayItems(state).find((i) => i.id === "doctor")!.label).toBe("Doctor: 4 issues");
-    expect(trayItems({ ...state, doctorIssues: 0 }).find((i) => i.id === "doctor")!.label).toBe("Doctor: all clear");
-    expect(trayItems({ ...state, doctorIssues: 1 }).find((i) => i.id === "doctor")!.label).toBe("Doctor: 1 issue");
   });
   it("offers Open Departures right after Open Marshell, named for the board", () => {
     const items = trayItems(state);
     expect(items[1]).toMatchObject({ id: "departures", label: "Open Departures", kind: "item" });
   });
-  it("leaves out Departures and the Doctor in the live app, which has neither to open", () => {
-    const live = { ...state, doctorIssues: null, departures: false };
+  it("leaves out Departures where the window has none to open", () => {
+    const live = { ...state, departures: false };
     expect(ids({ ...live, sessions: [] })).toEqual(["open", "sep-1", "none", "next-waiting", "sep-2", "pause", "settings", "sep-3", "quit"]);
     expect(ids(live)).toEqual(["open", "sep-1", "session-tab-a", "session-tab-b", "next-waiting", "sep-2", "pause", "settings", "sep-3", "quit"]);
   });
-  it("lists Settings where Notifications was, and the design state still lists Departures and the Doctor", () => {
+  it("lists Settings where Notifications was, and the design state lists Departures too, in this order", () => {
     expect(trayItems(state).find((i) => i.id === "settings")).toMatchObject({ label: "Settings…", kind: "item" });
-    expect(ids(state)).not.toContain("notifications");
-    expect(ids(state)).toEqual(expect.arrayContaining(["departures", "doctor"]));
+    expect(ids(state)).toEqual(["open", "departures", "sep-1", "session-tab-a", "session-tab-b", "next-waiting", "sep-2", "pause", "settings", "sep-3", "quit"]);
   });
   it("never lists a session that is not waiting", () => {
     const s = { ...state, sessions: [{ ...wait("t1", "p", "busy"), status: "working" as const }] };

@@ -1,5 +1,4 @@
 import { TOKEN_SUBPROTOCOL_PREFIX, WS_SUBPROTOCOL } from "../../generated/constants";
-import type { DoctorSummary } from "../../generated/DoctorSummary";
 import type { Endpoint } from "../../generated/Endpoint";
 import type { PaneOpen } from "../../generated/PaneOpen";
 import type { PermissionView } from "../../generated/PermissionView";
@@ -22,7 +21,6 @@ export class EventSocket {
     private readonly endpoint: Endpoint,
     private readonly onSnapshot: (s: SessionsSnapshot) => void,
     private readonly onPermissions?: (p: PermissionView[]) => void,
-    private readonly onDoctor?: (d: DoctorSummary) => void,
     private readonly onOpens?: (opens: PaneOpen[]) => void,
   ) {
     this.connect();
@@ -40,7 +38,6 @@ export class EventSocket {
       const event = parseEvent(ev.data);
       if (event?.type === "sessions") this.onSnapshot(event.data);
       else if (event?.type === "permissions") this.onPermissions?.(event.data);
-      else if (event?.type === "doctor") this.onDoctor?.(event.data);
       else if (event?.type === "opens") this.onOpens?.(event.data);
     };
     ws.onclose = () => {
@@ -63,7 +60,10 @@ export class EventSocket {
   }
 }
 
-export type CoreEvent = { type: "sessions"; data: SessionsSnapshot } | { type: "permissions"; data: PermissionView[] } | { type: "doctor"; data: DoctorSummary } | { type: "opens"; data: PaneOpen[] };
+export type CoreEvent =
+  | { type: "sessions"; data: SessionsSnapshot }
+  | { type: "permissions"; data: PermissionView[] }
+  | { type: "opens"; data: PaneOpen[] };
 
 /** A list of open requests, each with the fields the app reads. */
 function isOpens(data: unknown): data is PaneOpen[] {
@@ -80,7 +80,6 @@ export function parseEvent(data: unknown): CoreEvent | null {
     const msg = JSON.parse(data) as { type?: unknown; data?: unknown };
     if (msg.type === "sessions" && msg.data) return { type: "sessions", data: msg.data as SessionsSnapshot };
     if (msg.type === "permissions" && Array.isArray(msg.data)) return { type: "permissions", data: msg.data as PermissionView[] };
-    if (msg.type === "doctor" && msg.data) return { type: "doctor", data: msg.data as DoctorSummary };
     if (msg.type === "opens" && isOpens(msg.data)) return { type: "opens", data: msg.data };
     return null;
   } catch {

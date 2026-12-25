@@ -138,7 +138,7 @@ describe("COMMANDS", () => {
   it("binds the shell panel under Window", () => {
     const c = commandById("shell-panel");
     expect(c.group).toBe("Window");
-    expect(c.label).toBe("Show or focus the shell panel");
+    expect(c.label).toBe("Show or focus the Sidebar Shell");
   });
 
   it("jumps between prompts with PageUp and PageDown under Terminal", () => {
@@ -255,7 +255,7 @@ describe("the four groups", () => {
     expect(COMMANDS.some((c) => c.id === "global-search")).toBe(false);
   });
   it("lists the commands the menu holds", () => {
-    expect(MOVED_COMMANDS).toEqual(["settings", "appearance", "agents", "profiles", "notifications", "history-settings", "diagnostics", "history", "doctor", "instructions", "departures"]);
+    expect(MOVED_COMMANDS).toEqual(["settings", "appearance", "agents", "profiles", "notifications", "history-settings", "diagnostics", "history", "instructions", "departures"]);
     for (const id of MOVED_COMMANDS) expect(commandById(id).id).toBe(id);
   });
 });

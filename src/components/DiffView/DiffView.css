@@ -35,10 +35,10 @@
   overflow-wrap: anywhere;
 }
 .diff__line[data-kind="add"] {
-  background: color-mix(in oklch, var(--ok) 12%, transparent);
+  background: color-mix(in oklch, var(--wash-ok) 12%, transparent);
 }
 .diff__line[data-kind="del"] {
-  background: color-mix(in oklch, var(--error) 12%, transparent);
+  background: color-mix(in oklch, var(--wash-error) 12%, transparent);
 }
 .diff__line[data-kind="hunk"] {
   color: var(--text-1);
@@ -51,6 +51,10 @@
   color: var(--text-2);
   text-align: end;
   font-variant-numeric: tabular-nums;
+}
+/* A diff sits in filled cards, where the second text colour is under 4.5:1 on a changed line's tint. */
+.diff__line:where([data-kind="add"], [data-kind="del"]) .diff__no {
+  color: var(--text-1);
 }
 .diff__sign {
   inline-size: 1.5ch;
@@ -92,6 +96,9 @@
     forced-color-adjust: none;
     color: CanvasText;
     background: Canvas;
+  }
+  .diff__line .diff__no {
+    color: CanvasText;
   }
   .diff__more {
     outline: 1px solid CanvasText;

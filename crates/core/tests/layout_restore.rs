@@ -283,9 +283,10 @@ async fn an_ended_recognised_harness_tab_lists_with_no_mode() {
 }
 
 /// Tabs of recognised harnesses saved by the old launcher with a mode ("Ended last time" after a restart of Marshell)
-/// start again as their plain command, in their folder, with the mode dropped: Resume, and Reopen once closed.
+/// come back with the mode dropped, in their folder: Resume as the tab's shell (#410), Reopen once closed as their
+/// plain command.
 #[tokio::test]
-async fn an_ended_recognised_harness_tab_starts_again_as_its_plain_command() {
+async fn an_ended_recognised_harness_tab_resumes_as_its_shell_and_reopens_as_its_plain_command() {
     let home = tempfile::tempdir().unwrap();
     let work = tempfile::tempdir().unwrap();
     let cwd = work.path().to_string_lossy().into_owned();
@@ -306,7 +307,18 @@ async fn an_ended_recognised_harness_tab_starts_again_as_its_plain_command() {
     let rows = sessions(&app).await;
     assert_eq!(rows["sessions"][0]["state"]["kind"], "ended");
 
+    // #410: Marshell keeps no conversation of a recognised harness, so Resume offers its shell, in its last current
+    // directory, never the harness's command (spec #400, Resume); the mode the old launcher saved goes with it.
     for (id, program) in [("tq", "qwen"), ("tc", "copilot"), ("tu", "cursor-agent")] {
+        let plan = json_of(
+            app.clone()
+                .oneshot(api("GET", &format!("/v1/sessions/{id}/resume-plan"), None))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(plan["start"]["kind"], "shell", "{id}: {plan}");
+        assert_eq!(plan["directory"], cwd.as_str(), "{id}: {plan}");
         let res = app
             .clone()
             .oneshot(api(
@@ -318,7 +330,17 @@ async fn an_ended_recognised_harness_tab_starts_again_as_its_plain_command() {
             .unwrap();
         let status = res.status();
         assert_eq!(status, StatusCode::OK, "{id}: {}", json_of(res).await);
-        wait_for_screen(&state, id, &format!("-c {program}; printf")).await;
+        // A process started and ran to its end: the printer prints the line it is given, and a shell start gives none.
+        let started = Instant::now();
+        while !state.session(id).is_some_and(|s| s.has_exited()) {
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "{id}: the printer never ran to its end"
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let screen = state.session(id).map(|s| s.peek(24).join("\n")).unwrap_or_default();
+        assert!(!screen.contains(&format!("-c {program}")), "{id}: {screen:?}");
         let rows = sessions(&app).await;
         let row = rows["sessions"]
             .as_array()
@@ -327,6 +349,7 @@ async fn an_ended_recognised_harness_tab_starts_again_as_its_plain_command() {
             .find(|r| r["tab_id"] == id)
             .unwrap();
         assert!(row["mode"].is_null(), "{id}: {row}");
+        assert!(row["harness"].is_null(), "{id}: {row}");
         assert_eq!(row["cwd"], cwd.as_str());
     }
 

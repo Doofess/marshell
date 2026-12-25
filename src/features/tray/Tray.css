@@ -1,6 +1,6 @@
 /*
- * The tray menu and the tray icon on a light and a dark panel. The menu is a raised overlay with the menu shadow and no
- * border; separators are a 1 px fill; disabled lines use the third text colour (which holds AA on the overlay).
+ * The tray menu and the tray icon on a light and a dark panel. The menu floats on the frame's shade with the menu shadow and no
+ * border; separators are a 1 px fill; disabled lines use the third text colour (which holds AA on that shade).
  */
 .tray-frame {
   margin: 0;
@@ -12,7 +12,7 @@
   display: grid;
   padding: var(--space-1);
   border-radius: 8px;
-  background: var(--bg-overlay);
+  background: var(--bg-frame);
   box-shadow: var(--shadow-menu);
   color: var(--text-1);
   font-size: var(--text-13);
@@ -49,7 +49,8 @@
   outline: 2px solid var(--focus, var(--accent));
   outline-offset: -2px;
 }
-.tray-menu__item:active {
+/* A line that is off takes no press fill, which would take its third-colour text under 4.5:1. */
+.tray-menu__item:active:where(:not([aria-disabled="true"])) {
   background: var(--fill-strong);
 }
 @media (hover: hover) and (pointer: fine) {
@@ -70,13 +71,13 @@
   text-wrap: pretty;
 }
 
-/* The icon on a panel as the OS would paint it: a light or a dark one, with the same raised fill. */
+/* The icon on a panel as the OS would paint it: a light or a dark one, with the same frame shade. */
 .tray-panel {
   display: inline-grid;
   place-items: center;
   padding: var(--space-3);
   border-radius: var(--radius);
-  background: var(--bg-raised);
+  background: var(--bg-frame);
   color: var(--text-1);
 }
 .tray-panel[data-panel="light"] {

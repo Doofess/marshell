@@ -74,10 +74,18 @@ async fn elevated_restart(
     tab_id: String,
     req: marshell_protocol::api::RestartRequest,
 ) -> Result<marshell_protocol::api::CreateSessionResponse, String> {
-    core.0
-        .trusted()
+    elevated_restart_with(&core.0, &tab_id, req).await
+}
+
+/// The row menu's Restart, which names the mode it restarts in. The core refuses one with no mode.
+async fn elevated_restart_with(
+    core: &Supervisor,
+    tab_id: &str,
+    req: marshell_protocol::api::RestartRequest,
+) -> Result<marshell_protocol::api::CreateSessionResponse, String> {
+    core.trusted()
         .ok_or_else(|| CORE_DOWN.to_string())?
-        .restart(&tab_id, req)
+        .restart(tab_id, req)
         .await
 }
 
@@ -87,11 +95,43 @@ async fn elevated_resume(
     tab_id: String,
     cols: u16,
     rows: u16,
+    // What the Resume bar showed; the click refuses when the plan changed since (#410's ruling 17), and without it
+    // (ruling 37). An `Option`, so that a call without it gets the core's sentence, not Tauri's missing-argument error.
+    shown: Option<marshell_protocol::api::ResumePlan>,
+    // The background the terminal draws now, as `RestartRequest` has it. Without one the core uses the tab's last.
+    terminal_background: Option<String>,
 ) -> Result<marshell_protocol::api::CreateSessionResponse, String> {
-    core.0
-        .trusted()
+    elevated_resume_with(&core.0, &tab_id, cols, rows, shown, terminal_background).await
+}
+
+async fn elevated_resume_with(
+    core: &Supervisor,
+    tab_id: &str,
+    cols: u16,
+    rows: u16,
+    shown: Option<marshell_protocol::api::ResumePlan>,
+    terminal_background: Option<String>,
+) -> Result<marshell_protocol::api::CreateSessionResponse, String> {
+    core.trusted()
         .ok_or_else(|| CORE_DOWN.to_string())?
-        .resume(&tab_id, cols, rows)
+        .resume(tab_id, cols, rows, shown, terminal_background)
+        .await
+}
+
+/// "Check again" on an administrator tab's Resume bar (the owner's ruling 46 on #410, ruling 50 on #443): the token's
+/// route refuses an administrator tab, so the window asks here. It answers the fresh plan, or the core's own sentence.
+#[tauri::command]
+async fn elevated_recheck(
+    core: tauri::State<'_, CoreHandle>,
+    tab_id: String,
+) -> Result<marshell_protocol::api::ResumePlan, String> {
+    recheck_with(&core.0, &tab_id).await
+}
+
+async fn recheck_with(core: &Supervisor, tab_id: &str) -> Result<marshell_protocol::api::ResumePlan, String> {
+    core.trusted()
+        .ok_or_else(|| CORE_DOWN.to_string())?
+        .recheck(tab_id)
         .await
 }
 
@@ -99,11 +139,13 @@ async fn elevated_resume(
 async fn elevated_reopen(
     core: tauri::State<'_, CoreHandle>,
     tab_id: Option<String>,
+    // The background the terminal draws now, as `ReopenRequest` has it. Without one the core uses the tab's last.
+    terminal_background: Option<String>,
 ) -> Result<marshell_protocol::api::CreateSessionResponse, String> {
     core.0
         .trusted()
         .ok_or_else(|| CORE_DOWN.to_string())?
-        .reopen(tab_id)
+        .reopen(tab_id, terminal_background)
         .await
 }
 
@@ -407,7 +449,6 @@ fn core_config(
         window_hidden: Default::default(),
         in_front,
         import: marshell_core::history::import::system_roots(),
-        doctor_on_start: true,
         default_folder: marshell_core::paths::builtin_default_folder(),
         dev_build: dev_build(),
         dev_scratch_home: scratch_home,
@@ -552,6 +593,7 @@ fn main() {
             elevated_create,
             elevated_restart,
             elevated_resume,
+            elevated_recheck,
             elevated_reopen,
             elevated_decide,
             close_once,
@@ -678,6 +720,123 @@ mod tests {
             })
             .collect();
         assert_eq!(granted, handlers, "the capability and generate_handler! differ");
+    }
+
+    /// #443 and the owner's ruling 50: the administrator recheck is granted once, to the main webview. A browser page, a
+    /// second webview in the main window, is named by no capability
+    /// (`every_command_is_granted_to_the_main_webview_only`), so Tauri refuses this call from it.
+    #[test]
+    fn the_recheck_command_is_granted_to_the_main_webview_by_one_entry() {
+        let caps: serde_json::Value = serde_json::from_str(include_str!("../capabilities/default.json")).unwrap();
+        let granted: Vec<&str> = caps["permissions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|p| p.as_str())
+            .collect();
+        // The capability names the main webview alone and no window, so a browser page doesn't get it.
+        assert_eq!(caps["webviews"], serde_json::json!(["main"]));
+        assert!(caps.get("windows").is_none());
+        assert_eq!(granted.iter().filter(|p| **p == "allow-elevated-recheck").count(), 1);
+        let manifest = quoted_between(include_str!("../build.rs"), "const COMMANDS: &[&str] = &[", "];");
+        assert!(manifest.iter().any(|c| c == "elevated_recheck"), "{manifest:?}");
+    }
+
+    /// A core on a scratch home `name` in the temp folder, as the app starts one, but reading no real folder. The home is
+    /// emptied first, and its test removes it at its end.
+    fn scratch_core(
+        name: &str,
+    ) -> (
+        std::path::PathBuf,
+        std::sync::Arc<marshell_core::supervisor::Supervisor>,
+    ) {
+        let home = std::env::temp_dir().join(format!("marshell-443-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let cfg = marshell_core::server::CoreConfig {
+            import: None,
+            default_folder: None,
+            ..super::core_config(home.clone(), None, None, false)
+        };
+        let core = tauri::async_runtime::block_on(marshell_core::supervisor::Supervisor::start(cfg, |_| {})).unwrap();
+        (home, core)
+    }
+
+    /// #443, ruling 50: the recheck command answers what the core does, a sentence as it is, and refuses nothing of its
+    /// own: a tab that isn't there is the core's "No such terminal.", and with no core the window is told so.
+    #[test]
+    fn the_recheck_command_returns_the_cores_answer_as_it_is() {
+        let (home, core) = scratch_core("recheck");
+        let none = tauri::async_runtime::block_on(super::recheck_with(&core, "t1"));
+        assert_eq!(none, Err("No such terminal.".to_string()));
+        core.shutdown();
+        let down = tauri::async_runtime::block_on(super::recheck_with(&core, "t1"));
+        assert_eq!(down, Err("Marshell's core isn't running.".to_string()));
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    /// The Resume bar's plan of an administrator tab, as `GET .../resume-plan` answers one.
+    fn harness_plan() -> marshell_protocol::api::ResumePlan {
+        serde_json::from_value(serde_json::json!({
+            "start": {
+                "kind": "harness", "harness": "claude", "command": "claude --continue", "form": "continue_last",
+                "mode": "manual",
+            },
+        }))
+        .unwrap()
+    }
+
+    /// The core's refusal of a click from Resume that doesn't send what its bar showed.
+    const NO_PLAN: &str =
+        "Marshell's window didn't say what the Resume bar showed, so nothing was started. Check the bar and try again.";
+
+    /// #533, the owner's rulings 37 and 45 on #410: the window's Resume command refuses a click without the plan its bar
+    /// showed, in the core's sentence. With the plan it goes on to the core, which here has no such tab.
+    #[test]
+    fn the_resume_command_refuses_a_click_without_the_plan_its_bar_showed() {
+        let (home, core) = scratch_core("resume-door");
+        let resume = |shown| {
+            tauri::async_runtime::block_on(super::elevated_resume_with(&core, "t1", 80, 24, shown, None)).map(|_| ())
+        };
+        assert_eq!(resume(None), Err(NO_PLAN.to_string()));
+        assert_eq!(resume(Some(harness_plan())), Err("No such terminal.".to_string()));
+        core.shutdown();
+        assert_eq!(
+            resume(Some(harness_plan())),
+            Err("Marshell's core isn't running.".to_string())
+        );
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    /// #533 and #607: the window's Restart command takes the row menu's body, a mode and the terminal's size, on to the
+    /// core, which here has no such tab. With no mode it is refused. A body that still carries the plan a live tab's bar
+    /// once showed, as Resume's Restart sent it, is no request at all: Tauri reads the command's argument with this same
+    /// `Deserialize`, so such a call never reaches the core.
+    #[test]
+    fn the_restart_command_takes_the_row_menus_and_no_live_bars_plan() {
+        let (home, core) = scratch_core("restart-door");
+        let restart = |body: serde_json::Value| {
+            let req = serde_json::from_value(body).map_err(|e| e.to_string())?;
+            tauri::async_runtime::block_on(super::elevated_restart_with(&core, "t1", req)).map(|_| ())
+        };
+        let plan = serde_json::to_value(harness_plan()).unwrap();
+        assert_eq!(
+            restart(serde_json::json!({ "cols": 80, "rows": 24 })),
+            Err(NO_PLAN.to_string())
+        );
+        assert_eq!(
+            restart(serde_json::json!({ "mode": "bypass", "cols": 80, "rows": 24 })),
+            Err("No such terminal.".to_string())
+        );
+        for body in [
+            serde_json::json!({ "mode": "manual", "cols": 80, "rows": 24, "shown": plan }),
+            serde_json::json!({ "cols": 80, "rows": 24, "shown": plan }),
+        ] {
+            let refused = restart(body.clone()).unwrap_err();
+            assert!(refused.contains("unknown field `shown`"), "{body}: {refused}");
+        }
+        core.shutdown();
+        let _ = std::fs::remove_dir_all(home);
     }
 
     #[test]

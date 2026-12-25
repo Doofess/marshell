@@ -24,6 +24,17 @@ describe("command palette layer", () => {
     const pct = Number(shadow.match(/(\d+)%,\s*transparent/)?.[1] ?? 100);
     expect(pct).toBeLessThanOrEqual(12);
   });
+  // The other sheets' glow is in the text colour too, which is near white in dark: any stronger and it reads as a halo.
+  it("gives the launcher, its menu and the shortcuts sheet the same glow", () => {
+    const shadowOf = (src: string, sel: string) => block(src, sel).match(/box-shadow:\s*([^;]+);/)?.[1];
+    const sheet = (f: string) => readFileSync(new URL(`../features/${f}`, import.meta.url), "utf8");
+    const launcher = sheet("launcher/Launcher.css");
+    const glow = shadowOf(palette, ".palette__sheet");
+    expect(glow).toBeDefined();
+    expect(shadowOf(launcher, ".launcher__sheet")).toBe(glow);
+    expect(shadowOf(launcher, ".launcher__menu")).toBe(glow);
+    expect(shadowOf(sheet("sessions/LiveShortcuts.css"), ".live-shortcuts__sheet")).toBe(glow);
+  });
 });
 
 // Every window-wide layer is at z 20, so the order LiveApp renders them in is the order they stack in.
@@ -43,7 +54,7 @@ describe("window-wide layer order", () => {
   });
   it("puts every dialog over the launcher, so a dialog the tray or the close button opens is the one seen and typed into", () => {
     const launcher = at("<LiveLauncher");
-    for (const dialog of ["<LivePalette", "<LiveDepartures", "<ReviewSheet", "<LiveDoctor", "<LiveSettings", "<LiveShortcuts", "<ScriptsTrustDialog", "<CloseDialog", "<QuitDialog", "<LiveDefaultFolderPrompt"]) {
+    for (const dialog of ["<LivePalette", "<LiveDepartures", "<ReviewSheet", "<LiveSettings", "<LiveShortcuts", "<ScriptsTrustDialog", "<CloseDialog", "<QuitDialog", "<LiveDefaultFolderPrompt"]) {
       expect(at(dialog), dialog).toBeGreaterThan(launcher);
     }
   });

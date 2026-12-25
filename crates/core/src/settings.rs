@@ -871,6 +871,37 @@ mod tests {
         }
     }
 
+    /// #607: a file from a development build that held the switch "Allow Marshell to Input" (`allow_input`), whatever its
+    /// value, loads as it does without it. The next save writes every other setting back and leaves the switch out.
+    #[test]
+    fn a_file_with_the_old_input_switch_loses_nothing_but_the_switch() {
+        let home = tempfile::tempdir().unwrap();
+        let mut s = Settings {
+            onboarded: true,
+            pause_warned: true,
+            close_to_tray: Some(true),
+            status_off: vec!["codex".into()],
+            history_import: false,
+            default_folder_asked: true,
+            ..Settings::default()
+        };
+        s.appearance.theme = marshell_protocol::api::AppTheme::Dark;
+        s.browser.open_agent_html = !s.browser.open_agent_html;
+        s.files.word_wrap = !s.files.word_wrap;
+        save(home.path(), &s).unwrap();
+        let file = crate::paths::settings_file(home.path());
+        let plain: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        for switch in [serde_json::json!(true), serde_json::json!("yes")] {
+            let mut old = plain.clone();
+            old["allow_input"] = switch.clone();
+            write_settings(home.path(), &old.to_string());
+            assert_eq!(load(home.path()), s, "{switch}");
+            save(home.path(), &load(home.path())).unwrap();
+            let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+            assert_eq!(saved, plain, "{switch}");
+        }
+    }
+
     #[test]
     fn save_then_load_round_trips() {
         let home = tempfile::tempdir().unwrap();

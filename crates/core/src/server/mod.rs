@@ -5,12 +5,9 @@ mod auto_open;
 mod catalog;
 mod changes;
 mod config;
+mod current_project;
+mod delivery;
 mod diagnostics;
-pub(crate) mod doctor;
-mod doctor_ext;
-mod doctor_instr;
-mod doctor_measure;
-mod doctor_usage;
 mod drafts;
 mod events;
 pub(crate) mod files;
@@ -26,15 +23,18 @@ pub(crate) mod ignores;
 mod instructions;
 mod layout;
 mod merge;
+mod old_data;
 pub mod opens;
 mod outside;
 mod permissions;
+mod place;
 mod ports;
 mod profiles;
 mod projects;
 mod pty_ws;
 mod references;
-mod reports;
+pub(crate) mod reports;
+mod resume_plan;
 mod save;
 mod screenshots;
 mod scripts;
@@ -43,9 +43,12 @@ mod sessions;
 mod settings;
 mod shell_panel;
 mod tasks;
+mod terminal_colours;
 mod tree;
 mod view;
 
+// A transcript path that leads to `/mnt/<drive>` in a distro is checked for a mapped network drive with it.
+pub(crate) use attachments::drive_is_remote;
 pub(crate) use files::existing_file as local_file;
 // The Changes panel's `gitbox` reads refs and runs git with these.
 pub(crate) use files::{links_refused, refused};
@@ -61,7 +64,7 @@ use axum::extract::DefaultBodyLimit;
 use axum::http::{HeaderName, HeaderValue, Method, header};
 use axum::routing::{get, patch, post, put};
 use axum::{Json, Router};
-use marshell_protocol::api::{Endpoint, Health, LayoutDoc, Platform, Profile, ProfilesDoc, Settings};
+use marshell_protocol::api::{Endpoint, Health, LayoutDoc, Platform, Profile, ProfilesDoc, Settings, ShellFamily};
 use marshell_protocol::brand;
 use std::collections::{HashMap, HashSet};
 use std::net::Ipv4Addr;
@@ -127,9 +130,6 @@ pub struct CoreConfig {
     /// The folders of Claude Code's and Codex's conversations, for the importer. None in tests: then no importer runs,
     /// so nothing reads the real `~/.claude` or `~/.codex`.
     pub import: Option<crate::history::import::ImportRoots>,
-    /// Whether the Doctor runs its checks once at startup. false in tests: then nothing reads the real CLI folders at
-    /// startup, and no CLI is asked for its `--version`.
-    pub doctor_on_start: bool,
     /// Marshell's own default folder (`paths::builtin_default_folder()`). None in tests: then this core has none,
     /// makes none, and a start with no folder falls back to the home folder.
     pub default_folder: Option<PathBuf>,
@@ -188,6 +188,10 @@ fn reread_view_source(inner: &Inner) {
 /// Runs `<exe> <args>` and returns its exit code and output; `None` when it can't start or times out.
 pub type StatusRunner = fn(&Path, &[&str]) -> Option<(i32, String)>;
 
+/// Reads which harness runs in front of a session's shell now, from its processes, as the foreground watcher names one:
+/// `Some(None)` none, `None` the processes couldn't be read. Blocking. Tests swap it (`with_foreground_reader`).
+pub type ForegroundReader = fn(&crate::agents::manifest::Agents, &crate::pty::Session) -> Option<Option<String>>;
+
 /// Shared server state. Cloning is cheap (one `Arc`).
 #[derive(Clone)]
 pub struct AppState(Arc<Inner>);
@@ -205,6 +209,54 @@ pub type DistroWhich = fn(&str, &[String]) -> Option<Vec<String>>;
 pub struct DistroTarget {
     pub home: PathBuf,
     pub bridge: String,
+}
+
+/// A WSL tab's distro and where it mounts the Windows drives, or the sentence that says why there is no root.
+type MountRoot = (String, Result<String, String>);
+
+/// One tab's mount-root cache. `epoch` counts the tab's removals (`remove_session`), so a read that began in an earlier
+/// epoch is told apart when it finishes and stores nothing. Why a counter and not the session: a tab may be asked before
+/// it has a session at all.
+#[derive(Default)]
+struct TabMountRoot {
+    epoch: u64,
+    remembered: Option<MountRoot>,
+}
+
+/// Reads a distro's `/etc/wsl.conf` through its share. Tests swap it, so none reads a real distro.
+type WslConfReader = fn(&str) -> std::io::Result<String>;
+
+/// The most of a `wsl.conf` that is read. The file is the distro's own, and it may be a link to something that never ends
+/// (`/dev/zero`).
+const WSL_CONF_CAP: u64 = 64 * 1024;
+
+/// How long a distro's share may take to give its `wsl.conf`, as `wsl::LIST_TIMEOUT` bounds the other WSL calls.
+const WSL_CONF_TIMEOUT: Duration = Duration::from_secs(8);
+
+/// At most `WSL_CONF_CAP` bytes of `reader`, as text.
+fn read_conf_capped(reader: impl std::io::Read) -> std::io::Result<String> {
+    use std::io::Read as _;
+    let mut bytes = Vec::new();
+    reader.take(WSL_CONF_CAP).read_to_end(&mut bytes)?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// A distro's `/etc/wsl.conf`, through `\\wsl.localhost\<distro>\etc\wsl.conf`. It starts the distro if it is stopped.
+fn read_wsl_conf(distro: &str) -> std::io::Result<String> {
+    let path = crate::wsl::to_windows(distro, "/etc/wsl.conf")
+        .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+    read_conf_capped(std::fs::File::open(path)?)
+}
+
+/// `read(distro)` on a thread of its own, for up to `timeout`: a share that doesn't answer is `TimedOut`, and its thread is
+/// left to finish by itself.
+fn read_conf_within(read: WslConfReader, distro: &str, timeout: Duration) -> std::io::Result<String> {
+    let (send, receive) = std::sync::mpsc::channel();
+    let distro = distro.to_string();
+    std::thread::spawn(move || drop(send.send(read(&distro))));
+    receive
+        .recv_timeout(timeout)
+        .unwrap_or_else(|_| Err(std::io::ErrorKind::TimedOut.into()))
 }
 
 /// How long `wsl.exe --list --running` may take.
@@ -254,7 +306,8 @@ struct Inner {
     // Kept here so every handler reaches it through one State.
     sessions: Mutex<HashMap<String, Arc<crate::pty::Session>>>,
     /// Tabs a Resume or a Restart is starting a process for. One start per tab at a time, so two
-    /// cannot both put a process in `sessions` and leave the first running unseen.
+    /// cannot both put a process in `sessions` and leave the first running unseen. And the conversations History's
+    /// Resume is starting (`claim_conversation`), so two cannot start two harnesses on one.
     starting: Mutex<HashSet<String>>,
     /// The sidebar's shell, while there is one. It is in `sessions` but has no registry row.
     shell_panel: Mutex<Option<shell_panel::PanelShell>>,
@@ -269,6 +322,12 @@ struct Inner {
     agent_path: Option<fn(&str) -> Option<PathBuf>>,
     /// The PATH a session's program is looked up on (see `detect::tab_path`). Tests swap it.
     tab_path: fn() -> Option<std::ffi::OsString>,
+    /// The program name the foreground watcher takes for `ssh`. Tests swap it for a stand-in's.
+    ssh_program: String,
+    /// The fresh reading a write to a shell tab is judged by right before it is made (`delivery::harness_read_now`).
+    foreground_reader: ForegroundReader,
+    /// Asks a WSL distro (`None`: the default one) for its own host name. Tests swap it.
+    wsl_host: fn(Option<&str>) -> Option<String>,
     /// Opens "Open in system terminal"'s console (`outside::open_console`). Tests swap it, so none opens a window.
     open_console: crate::outside::ConsoleOpener,
     /// The consoles that opener started and that still run, per conversation (see `outside::Consoles`).
@@ -279,11 +338,6 @@ struct Inner {
     /// Runs an agent's status command (`claude auth status`, `codex login status`) and returns its exit code and output.
     /// Tests swap it, so none runs a real CLI.
     status_runner: StatusRunner,
-    /// Runs one CLI doctor (`claude doctor`, `codex doctor --json`), on Windows or in a distro. Tests swap it, so none
-    /// runs a real CLI or `wsl.exe`.
-    doctor_runner: doctor::DoctorRunner,
-    /// Starts one MCP server and lists its tools ("Measure MCP servers"). Tests swap it, so none starts a real server.
-    probe: doctor_measure::Prober,
     /// `~/.marshell/agents.json`, read again when the file's modified time changes. `AppState::agents` adds the shipped
     /// manifests to the valid entries.
     own_agents: crate::agents::own::OwnCache,
@@ -291,6 +345,9 @@ struct Inner {
     own_agents_write: Mutex<()>,
     /// `--version` of the manifest agents' programs, for telling a program from another with the same name.
     agent_versions: Arc<crate::agents::identify::VersionCache>,
+    /// Claude Code's MCP servers' names, for an MCP tool's row; read again only when one of their files changes. Its
+    /// lock is a leaf (see `McpNames`).
+    mcp_names: crate::agents::claude::extensions::McpNames,
     /// The Changes panel's checks and reads, one slot per checkout.
     changes: Arc<crate::changes::ChangesCache>,
     /// What GitHub said about each checkout's branch, and the state the pull request bar keeps.
@@ -333,8 +390,9 @@ struct Inner {
     /// The `%LOCALAPPDATA%` a recognised harness's own install folder is looked for under when a test names one, in
     /// place of the environment's.
     local_app_data: Option<PathBuf>,
-    /// The user home the Doctor reads MCP servers and skills under when a test names one; every CLI folder is then at
-    /// its default under it and the environment is not read. None means the user's home and the environment.
+    /// The user home the instruction library and the MCP servers' names are read under when a test names one; every CLI
+    /// folder is then at its default under it and the environment is not read. None means the user's home and the
+    /// environment.
     ext_home: Option<PathBuf>,
     /// The user home the `marshell` skill files are planned under when a test names one; None means the user's
     /// home, and `CLAUDE_CONFIG_DIR` from the environment. A named home also stops the environment from being read.
@@ -348,9 +406,6 @@ struct Inner {
     /// Set when Marshell's own default folder couldn't be made or written (at start, or when Settings went back to it).
     /// With Settings naming no folder and the question not yet answered, that is the window's cue to ask for one.
     default_folder_unusable: AtomicBool,
-    /// How many times the Doctor's instruction-file read ran, so a test can tell that only a run reads them.
-    #[cfg(test)]
-    instr_reads: std::sync::atomic::AtomicUsize,
     /// `--version` of each agent executable with the stamp it was read at (the file's modified time). A different
     /// stamp asks again, and a version that could not be read is not kept.
     versions: Mutex<HashMap<PathBuf, (agents::VersionStamp, String)>>,
@@ -373,9 +428,34 @@ struct Inner {
     /// Which of the words a WSL distro's own PATH has, as a test pins it, in place of asking `wsl.exe`. Returns None for
     /// a distro that doesn't answer.
     distro_which: Option<DistroWhich>,
-    /// The distros that are running now, which the Doctor asks only when a distro holds Marshell's hooks. Tests swap it,
-    /// so none runs `wsl.exe`.
+    /// How a distro's `/etc/wsl.conf` is read. Tests swap it.
+    wsl_conf: WslConfReader,
+    /// How long that read may take. Tests shorten it.
+    wsl_conf_timeout: Duration,
+    /// Where each WSL tab's distro mounts the Windows drives, read once per tab: the tab, its distro and the mount root,
+    /// or the sentence that says why there is none (a share that didn't answer is remembered too, so the next request
+    /// doesn't wait again).
+    wsl_mount_roots: Mutex<HashMap<String, TabMountRoot>>,
+    /// The default WSL distro's name, for a tab whose profile names none. Tests swap it, so none asks `wsl.exe`.
+    default_distro: fn() -> Option<String>,
+    /// The distro a bare `wsl.exe` starts at this moment (`wsl::default_distro_now`), for a copied line, "Open in system
+    /// terminal" and a WSL tab's start (`tab_distros`): read each time, with nothing started. Tests swap it, so none reads
+    /// this PC's own.
+    default_distro_now: fn() -> Option<String>,
+    /// The distro each WSL tab's processes started in (#547). Not in the registry's row: the shell panel's shell has none
+    /// yet when it starts, and a Restart moves the row on while the old process can still report.
+    tab_distros: Mutex<crate::wsl::TabDistros>,
+    /// Whether a drive letter names a mapped network drive (`GetDriveTypeW`). Tests swap it, so none needs a real one.
+    drive_is_remote: fn(char) -> bool,
+    /// How a hook-reported transcript path is checked and followed through a WSL distro's Linux links (#437). Tests
+    /// swap it, so none asks a real distro.
+    links: crate::history::follow::Links,
+    /// The distros that are running now, which the instruction library asks only when a distro holds Marshell's hooks.
+    /// Tests swap it, so none runs `wsl.exe`.
     running_distros: fn() -> Vec<String>,
+    /// The running distros asked within a deadline (`follow::running_by`), for a check with a time budget (#437). None
+    /// once a test pinned `running_distros`, which then answers in its place.
+    running_by: Option<fn(std::time::Instant) -> Vec<String>>,
     /// The previous process readings, so each `/v1/perf` call can tell the CPU used since the last one.
     sampler: Mutex<crate::diagnostics::perf::Sampler>,
     /// The diagnostics export waiting to be read and saved.
@@ -392,10 +472,6 @@ struct Inner {
     focus: Option<FocusSink>,
     /// Starts a session in the elevated helper. Tests swap it.
     elevated_spawner: ElevatedSpawner,
-    /// The Doctor's last report, summary and pending fix.
-    doctor: crate::doctor::DoctorState,
-    /// The Doctor runs once when the router starts. Only the app's startup sets it; tests start runs themselves.
-    doctor_on_start: bool,
     /// The one merge of a text tab that may run at a time (`server/merge.rs`).
     merge_slot: Arc<tokio::sync::Semaphore>,
 }
@@ -452,15 +528,38 @@ impl AppState {
         // The tabs of the last run come back as Ended rows. Nothing is started, and this runs before
         // the saver subscribes, so seeding never writes the file.
         let registry = Arc::new(Registry::new());
-        registry.seed_ended(&layout.tabs, |tab| Relaunch {
-            profile_id: tab.profile_id.clone(),
-            agent: tab.agent.clone(),
-            cwd: tab.cwd.clone(),
-            mode: tab.mode,
-            name: tab.name.clone(),
-            preset: tab.preset.clone(),
-            elevated: tab.elevated,
-        });
+        // Read once here, for the own agents' names, and kept for `agents`.
+        let own_agents = crate::agents::own::OwnCache::default();
+        let agents = own_agents.get(&home).agents.clone();
+        let again = registry.seed_ended_with_own(
+            &layout.tabs,
+            |tab| Relaunch {
+                profile_id: tab.profile_id.clone(),
+                agent: tab.agent.clone(),
+                cwd: tab.cwd.clone(),
+                mode: tab.mode,
+                name: tab.name.clone(),
+                preset: tab.preset.clone(),
+                elevated: tab.elevated,
+            },
+            // The name a tab of the profile gets (`sessions::start_session_as`); a started argv's is "Shell".
+            |tab| {
+                profiles
+                    .profiles
+                    .iter()
+                    .find(|p| p.id == tab.profile_id)
+                    .map_or_else(|| "Shell".to_string(), |p| p.name.clone())
+            },
+            |agent| sessions::own_agent_name(&agents, agent),
+        );
+        // Restore never waits for WSL (#503): a tab whose checkout needed WSL's list of distros before WSL had given one
+        // has its project found again beside the start, once WSL answers.
+        if !again.is_empty() {
+            let registry = registry.clone();
+            drop(std::thread::spawn(move || {
+                registry.refind_projects(again, crate::projects::project_of)
+            }));
+        }
         let (view, _) = tokio::sync::watch::channel(marshell_protocol::api::UiView {
             window_focused: false,
             visible_tabs: Vec::new(),
@@ -501,15 +600,17 @@ impl AppState {
             agent_on_path: None,
             agent_path: None,
             tab_path: crate::profiles::detect::tab_path,
+            ssh_program: "ssh".into(),
+            foreground_reader: foreground::harness_in_front_now,
+            wsl_host: crate::wsl::distro_host,
             open_console: crate::outside::open_console,
             consoles: crate::outside::Consoles::default(),
             deepseek_key: || std::env::var(crate::agents::presets::DEEPSEEK_KEY_VAR).ok(),
             status_runner: |exe, args| crate::agents::run_capture(exe, args, std::time::Duration::from_secs(10)),
-            doctor_runner: doctor::run_doctor_command,
-            probe: crate::doctor::probe::probe,
-            own_agents: crate::agents::own::OwnCache::default(),
+            own_agents,
             own_agents_write: Mutex::new(()),
             agent_versions: Arc::new(crate::agents::identify::VersionCache::default()),
+            mcp_names: crate::agents::claude::extensions::McpNames::default(),
             changes: Arc::new(crate::changes::ChangesCache::new()),
             github: Arc::new(crate::github::GithubState::default()),
             push_config: Vec::new(),
@@ -536,8 +637,6 @@ impl AppState {
             programs_dir: None,
             default_folder: None,
             default_folder_unusable: AtomicBool::new(false),
-            #[cfg(test)]
-            instr_reads: std::sync::atomic::AtomicUsize::new(0),
             versions: Mutex::new(HashMap::new()),
             claude_version: None,
             codex_version: None,
@@ -546,7 +645,16 @@ impl AppState {
             wsl_versions: Mutex::new(HashMap::new()),
             distro_target: None,
             distro_which: None,
+            wsl_conf: read_wsl_conf,
+            wsl_conf_timeout: WSL_CONF_TIMEOUT,
+            wsl_mount_roots: Mutex::new(HashMap::new()),
+            default_distro: crate::wsl::default_distro,
+            default_distro_now: crate::wsl::default_distro_now,
+            tab_distros: Mutex::default(),
+            drive_is_remote: attachments::drive_is_remote,
+            links: crate::history::follow::Links::DEFAULT,
             running_distros: running_distros_of_wsl,
+            running_by: Some(crate::history::follow::running_by),
             sampler: Mutex::new(crate::diagnostics::perf::Sampler::new()),
             previews: crate::diagnostics::export::Previews::default(),
             view,
@@ -556,8 +664,6 @@ impl AppState {
             in_front: None,
             focus: None,
             elevated_spawner: production_elevated_spawner(),
-            doctor: crate::doctor::DoctorState::default(),
-            doctor_on_start: false,
             merge_slot: Arc::new(tokio::sync::Semaphore::new(1)),
         }))
     }
@@ -588,13 +694,6 @@ impl AppState {
     pub(crate) fn focus_sink(&self) -> Option<FocusSink> {
         self.0.focus.clone()
     }
-    /// Makes the router run the Doctor's checks once when it starts. Call it before the state is cloned.
-    pub fn with_doctor_on_start(mut self, on: bool) -> Self {
-        Arc::get_mut(&mut self.0)
-            .expect("with_doctor_on_start runs before the state is shared")
-            .doctor_on_start = on;
-        self
-    }
     /// A dev build (`CoreConfig::dev_build`) fences the config service with this process's profile and variables, so
     /// it never writes the real CLI configs (#307); `scratch_home` (`CoreConfig::dev_scratch_home`) says whether the
     /// CLI home variables are a live check's scratch homes. A release build changes nothing. Call it before the state
@@ -613,9 +712,6 @@ impl AppState {
             .config
             .fence_dev_build(fence);
         self
-    }
-    pub(crate) fn doctor(&self) -> &crate::doctor::DoctorState {
-        &self.0.doctor
     }
     /// Shares the supervisor's flags with this core, before the state is cloned.
     pub(crate) fn with_notification_flags(mut self, paused: Arc<AtomicBool>, hidden: Arc<AtomicBool>) -> Self {
@@ -666,8 +762,8 @@ impl AppState {
             .local_app_data = Some(folder);
         self
     }
-    /// Names the user home the Doctor reads MCP servers and skills under, in place of the environment. Call it
-    /// before the state is cloned.
+    /// Names the user home the instruction library and the MCP servers' names are read under, in place of the
+    /// environment. Call it before the state is cloned.
     pub fn with_ext_home(mut self, home: PathBuf) -> Self {
         Arc::get_mut(&mut self.0)
             .expect("with_ext_home runs before the state is shared")
@@ -689,6 +785,29 @@ impl AppState {
         Arc::get_mut(&mut self.0)
             .expect("with_claude_compact_paths runs before the state is shared")
             .claude_compact_paths = Some((user_home, managed));
+        self
+    }
+    /// Names the program the foreground watcher takes for `ssh` (a stand-in's name, never a real CLI's). Call it before
+    /// the state is cloned.
+    pub fn with_ssh(mut self, program: &str) -> Self {
+        Arc::get_mut(&mut self.0)
+            .expect("with_ssh runs before the state is shared")
+            .ssh_program = program.to_string();
+        self
+    }
+    /// Replaces the fresh reading of which harness runs in front of a tab, so a test names one without running it.
+    /// Call it before the state is cloned.
+    pub fn with_foreground_reader(mut self, read: ForegroundReader) -> Self {
+        Arc::get_mut(&mut self.0)
+            .expect("with_foreground_reader runs before the state is shared")
+            .foreground_reader = read;
+        self
+    }
+    /// Swaps how a WSL distro is asked for its own host name. Call it before the state is cloned.
+    pub fn with_wsl_host(mut self, lookup: fn(Option<&str>) -> Option<String>) -> Self {
+        Arc::get_mut(&mut self.0)
+            .expect("with_wsl_host runs before the state is shared")
+            .wsl_host = lookup;
         self
     }
     /// Names the folder holding the app's own programs. Call it before the state is cloned.
@@ -821,12 +940,87 @@ impl AppState {
             .distro_which = Some(which);
         self
     }
+    /// Swaps how a distro's `/etc/wsl.conf` is read, so a test never reads a real distro's share. Call it before the state
+    /// is cloned.
+    pub fn with_wsl_conf(mut self, read: fn(&str) -> std::io::Result<String>) -> Self {
+        Arc::get_mut(&mut self.0)
+            .expect("with_wsl_conf runs before the state is shared")
+            .wsl_conf = read;
+        self
+    }
+    /// Shortens how long a distro's `wsl.conf` may take to read, so a test with a reader that hangs needn't wait the full
+    /// time. Call it before the state is cloned.
+    pub fn with_wsl_conf_timeout(mut self, timeout: Duration) -> Self {
+        Arc::get_mut(&mut self.0)
+            .expect("with_wsl_conf_timeout runs before the state is shared")
+            .wsl_conf_timeout = timeout;
+        self
+    }
+    /// Swaps how a drive letter is told to be a network drive, so a test needs no real mapped drive. Call it before the
+    /// state is cloned.
+    pub fn with_drive_is_remote(mut self, is_remote: fn(char) -> bool) -> Self {
+        Arc::get_mut(&mut self.0)
+            .expect("with_drive_is_remote runs before the state is shared")
+            .drive_is_remote = is_remote;
+        self
+    }
+    pub(crate) fn drive_is_remote_fn(&self) -> fn(char) -> bool {
+        self.0.drive_is_remote
+    }
+    /// Swaps how a transcript path is walked and how a WSL distro is asked about a Linux link on it, so a test never
+    /// runs `wsl.exe`. Call it before the state is cloned.
+    #[cfg(test)]
+    pub(crate) fn with_links(mut self, links: crate::history::follow::Links) -> Self {
+        Arc::get_mut(&mut self.0)
+            .expect("with_links runs before the state is shared")
+            .links = links;
+        self
+    }
+    /// How a transcript path is checked and followed. A drive letter is told to be a network drive as
+    /// `with_drive_is_remote` says, so one seam decides it.
+    pub(crate) fn links(&self) -> crate::history::follow::Links {
+        crate::history::follow::Links {
+            drive_is_remote: self.0.drive_is_remote,
+            ..self.0.links
+        }
+    }
+    /// Swaps how the default WSL distro is named, so a test never asks `wsl.exe`. Call it before the state is cloned.
+    pub fn with_default_distro(mut self, lookup: fn() -> Option<String>) -> Self {
+        Arc::get_mut(&mut self.0)
+            .expect("with_default_distro runs before the state is shared")
+            .default_distro = lookup;
+        self
+    }
+    /// Swaps how the distro a bare `wsl.exe` starts now is read (`wsl::default_distro_now`), so a test never reads this
+    /// PC's. Call it before the state is cloned.
+    pub fn with_default_distro_now(mut self, lookup: fn() -> Option<String>) -> Self {
+        Arc::get_mut(&mut self.0)
+            .expect("with_default_distro_now runs before the state is shared")
+            .default_distro_now = lookup;
+        self
+    }
     /// Pins the list of running distros, so a test never runs `wsl.exe`. Call it before the state is cloned.
     pub fn with_running_distros(mut self, list: fn() -> Vec<String>) -> Self {
-        Arc::get_mut(&mut self.0)
-            .expect("with_running_distros runs before the state is shared")
-            .running_distros = list;
+        let inner = Arc::get_mut(&mut self.0).expect("with_running_distros runs before the state is shared");
+        inner.running_distros = list;
+        inner.running_by = None;
         self
+    }
+    /// Pins the running distros as asked within a deadline (`running_until`), so a test sees the deadline each check is
+    /// told. Call it before the state is cloned.
+    #[cfg(test)]
+    pub(crate) fn with_running_by(mut self, list: fn(std::time::Instant) -> Vec<String>) -> Self {
+        Arc::get_mut(&mut self.0)
+            .expect("with_running_by runs before the state is shared")
+            .running_by = Some(list);
+        self
+    }
+    /// The distros that run now, asked within `deadline` (at most the running list's own wait), or what a test pinned.
+    pub(crate) fn running_until(&self, deadline: std::time::Instant) -> Vec<String> {
+        match self.0.running_by {
+            Some(list) => list(deadline),
+            None => (self.0.running_distros)(),
+        }
     }
     /// Sets how long a permission request is held. Call it before the state is cloned.
     pub fn with_permission_hold(mut self, hold: Duration) -> Self {
@@ -939,17 +1133,20 @@ impl AppState {
     /// command: the PATH is read once, and only when a lookup needs it. `profile_env` is the launching profile's own
     /// environment, whose PATH wins; the catalog has no profile and passes none.
     pub(crate) fn agent_finder(&self, profile_env: &[(String, String)]) -> AgentFinder {
+        let own = |wanted: &str| {
+            let mut set = profile_env.iter().rev();
+            set.find(|(name, _)| name.eq_ignore_ascii_case(wanted))
+                .map(|(_, value)| value.into())
+        };
         AgentFinder {
             path_of: self.0.agent_path,
             on_path: self.0.agent_on_path,
-            profile_path: profile_env
-                .iter()
-                .rev()
-                .find(|(name, _)| name.eq_ignore_ascii_case("PATH"))
-                .map(|(_, value)| value.into()),
+            profile_path: own("PATH"),
+            profile_pathext: own("PATHEXT"),
             read_tab_path: self.0.tab_path,
             tab_path: std::sync::OnceLock::new(),
             local_app_data: self.0.local_app_data.clone(),
+            by_path: false,
         }
     }
     /// Replaces the PATH sessions are looked up on. Call it before the state is cloned.
@@ -988,24 +1185,6 @@ impl AppState {
         Arc::get_mut(&mut self.0)
             .expect("with_push_config runs before the state is shared")
             .push_config = settings;
-        self
-    }
-    /// Replaces the run of a CLI doctor. Call it before the state is cloned. Unit tests only: `DoctorRunner` is not part
-    /// of the crate's public API.
-    #[cfg(test)]
-    pub(crate) fn with_doctor_runner(mut self, run: doctor::DoctorRunner) -> Self {
-        Arc::get_mut(&mut self.0)
-            .expect("with_doctor_runner runs before the state is shared")
-            .doctor_runner = run;
-        self
-    }
-    /// Replaces the probe that starts one MCP server. Call it before the state is cloned. Unit tests only: no test
-    /// starts a real server.
-    #[cfg(test)]
-    pub(crate) fn with_probe(mut self, probe: doctor_measure::Prober) -> Self {
-        Arc::get_mut(&mut self.0)
-            .expect("with_probe runs before the state is shared")
-            .probe = probe;
         self
     }
     /// Replaces the `--version` reader the manifest agents' programs are checked with. Call it before the state is cloned.
@@ -1249,16 +1428,68 @@ impl AppState {
     }
     /// The WSL distro the tab's shell runs in. None for a tab of any other profile, or an unknown tab.
     pub fn wsl_distro_of_tab(&self, tab: &str) -> Option<String> {
+        self.wsl_tab(tab).flatten()
+    }
+    /// None for a tab of any other profile, or an unknown tab. For a WSL tab, its distro from the profile, else the
+    /// default one (`wsl_distro_of_tab`), which is None when WSL won't say. Never a shell's mark (#432).
+    pub(crate) fn wsl_tab(&self, tab: &str) -> Option<Option<String>> {
+        let profile = self.wsl_profile(tab)?;
+        Some(self.wsl_distro_of(&profile))
+    }
+    /// The tab's profile when it is a WSL one, else None. Asks nothing of WSL.
+    pub(crate) fn wsl_profile(&self, tab: &str) -> Option<Profile> {
         let profile_id = self.registry().profile_of_tab(tab)?;
-        let profile = self
-            .profiles_snapshot()
+        self.profiles_snapshot()
             .profiles
             .into_iter()
-            .find(|p| p.id == profile_id)?;
-        if !matches!(profile.family, marshell_protocol::api::ShellFamily::Wsl) {
-            return None;
+            .find(|p| p.id == profile_id)
+            .filter(|p| matches!(p.family, marshell_protocol::api::ShellFamily::Wsl))
+    }
+    /// A WSL profile's distro: the one its command names, else the default one, which may ask `wsl.exe`. Never a
+    /// shell's mark (#432).
+    pub(crate) fn wsl_distro_of(&self, profile: &Profile) -> Option<String> {
+        crate::wsl::distro_of_argv(&profile.command).or_else(self.0.default_distro)
+    }
+    /// The distro each WSL tab's processes started in (#547). Held for a moment, never across a read.
+    pub(crate) fn tab_distros(&self) -> std::sync::MutexGuard<'_, crate::wsl::TabDistros> {
+        self.0.tab_distros.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    /// Where the WSL tab's distro mounts the Windows drives, from its `wsl.conf` (`attachments::automount_root`), read
+    /// once per tab and distro, in at most 8 seconds. `/mnt` when the file is missing or sets no root. A file that can't
+    /// be read (the share didn't answer in time, or failed) or sets a root that can't be typed is not "unset": the answer
+    /// is the sentence that says so, remembered like a root so the next request doesn't wait again. Blocks on the share.
+    pub(crate) fn wsl_mount_root(&self, tab: &str, distro: &str) -> Result<String, String> {
+        let epoch = {
+            let mut roots = self.0.wsl_mount_roots.lock().unwrap_or_else(|e| e.into_inner());
+            // The entry is made before the read, so a `remove_session` during it finds it and moves its epoch on.
+            let entry = roots.entry(tab.to_string()).or_default();
+            if let Some((name, root)) = &entry.remembered
+                && name == distro
+            {
+                return root.clone();
+            }
+            entry.epoch
+        };
+        let root = match read_conf_within(self.0.wsl_conf, distro, self.0.wsl_conf_timeout) {
+            Ok(conf) => attachments::automount_root(&conf),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => attachments::automount_root(""),
+            Err(_) => Err(format!(
+                "Marshell couldn't read {distro}'s wsl.conf, so it can't tell where {distro} mounts the Windows drives."
+            )),
+        };
+        // Stored only if the tab wasn't removed while the share was read: the answer belongs to the tab it was asked for,
+        // and a restarted one reads again. The caller that asked still gets its own answer. No lock is held over the read.
+        if let Some(entry) = self
+            .0
+            .wsl_mount_roots
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_mut(tab)
+            && entry.epoch == epoch
+        {
+            entry.remembered = Some((distro.to_string(), root.clone()));
         }
-        crate::wsl::distro_of_argv(&profile.command).or_else(crate::wsl::default_distro)
+        root
     }
     pub fn insert_session(&self, session: Arc<crate::pty::Session>) {
         self.0
@@ -1282,10 +1513,27 @@ impl AppState {
             tab: tab.to_string(),
         })
     }
+    /// Claims the conversation `id` of `agent` for one Resume from History, as `claim_start` claims a tab: it starts in a
+    /// new tab, whose id says nothing of it. A tab's id holds no colon, so the two never meet.
+    pub(super) fn claim_conversation(&self, agent: &str, id: &str) -> Option<StartClaim> {
+        self.claim_start(&format!("conversation:{agent}:{id}"))
+    }
     /// Forgets the session so no new socket can attach; the caller kills it. Its held permission
     /// requests and hook events go too.
     pub fn remove_session(&self, tab: &str) -> Option<Arc<crate::pty::Session>> {
         let removed = self.0.sessions.lock().unwrap().remove(tab);
+        // Restart, Resume and a close all end here. A person who fixed `wsl.conf` meanwhile gets it read again, and a
+        // read still waiting on the share stores nothing (its epoch is behind). The entry stays, only to count removals.
+        if let Some(entry) = self
+            .0
+            .wsl_mount_roots
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_mut(tab)
+        {
+            entry.epoch += 1;
+            entry.remembered = None;
+        }
         self.holds().release_tab(tab);
         self.hook_log().forget_tab(tab);
         removed
@@ -1343,32 +1591,69 @@ impl Trusted {
         sessions::create_as(&self.0, req, true).await.map_err(|(_, text)| text)
     }
 
-    /// Starts an administrator agent row again in `req.mode`. This is the Bypass bar; the API refuses it.
+    /// Starts an administrator agent row again: the mode bar's Restart in `req.mode` (its Bypass bar). The API refuses it.
+    /// A request with no mode starts nothing (the owner's rulings 37 and 45 on #410).
     pub async fn restart(
         &self,
         tab: &str,
         req: marshell_protocol::api::RestartRequest,
     ) -> Result<marshell_protocol::api::CreateSessionResponse, String> {
+        // The mode bar always names one, so this isn't a click it sent.
+        if req.mode.is_none() {
+            return Err(sessions::NO_PLAN.to_string());
+        }
         sessions::restart_as(&self.0, tab.to_string(), req, true)
             .await
             .map_err(sessions::Refusal::into_text)
     }
 
-    /// Resumes an ended administrator row, in Manual for an agent.
+    /// Resumes an ended administrator row, in Manual for an agent. `shown` is what its Resume bar showed: the click
+    /// refuses when the plan changed since (the owner's ruling 17 on #410), and starts nothing without it (ruling 37).
+    /// `terminal_background` is `RestartRequest`'s.
     pub async fn resume(
         &self,
         tab: &str,
         cols: u16,
         rows: u16,
+        shown: Option<marshell_protocol::api::ResumePlan>,
+        terminal_background: Option<String>,
     ) -> Result<marshell_protocol::api::CreateSessionResponse, String> {
-        sessions::resume_as(&self.0, tab.to_string(), sessions::ResumeRequest { cols, rows }, true)
+        if shown.is_none() {
+            return Err(sessions::NO_PLAN.to_string());
+        }
+        let req = sessions::ResumeRequest {
+            cols,
+            rows,
+            shown,
+            terminal_background,
+        };
+        sessions::resume_as(&self.0, tab.to_string(), req, true)
+            .await
+            .map_err(sessions::Refusal::into_text)
+    }
+
+    /// The Resume bar's "Check again" on an administrator tab (the owner's ruling 46 on #410, #443): the token's route
+    /// refuses one, as its Restart does, so the window asks here. It drops what the tab's clicks found, checks the plan
+    /// as a click does, and answers it, or the reason there is none, as the route does. It refuses a tab that is not an
+    /// administrator's, as every call here does, and nothing else.
+    pub async fn recheck(&self, tab: &str) -> Result<marshell_protocol::api::ResumePlan, String> {
+        resume_plan::recheck_as(&self.0, tab, true)
             .await
             .map_err(sessions::Refusal::into_text)
     }
 
     /// Reopens a closed administrator session (the given one, else the most recently closed), in Manual for an agent.
-    pub async fn reopen(&self, tab: Option<String>) -> Result<marshell_protocol::api::CreateSessionResponse, String> {
-        sessions::reopen_as(&self.0, tab, true).await.map_err(|(_, text)| text)
+    /// `terminal_background` is `ReopenRequest`'s.
+    pub async fn reopen(
+        &self,
+        tab: Option<String>,
+        terminal_background: Option<String>,
+    ) -> Result<marshell_protocol::api::CreateSessionResponse, String> {
+        let req = marshell_protocol::api::ReopenRequest {
+            tab_id: tab,
+            terminal_background,
+        };
+        sessions::reopen_as(&self.0, req, true).await.map_err(|(_, text)| text)
     }
 
     /// Answers a held permission request of an administrator tab.
@@ -1389,7 +1674,8 @@ impl Trusted {
     }
 }
 
-/// A tab's claim on starting its process, from `AppState::claim_start`. Dropping it ends the claim.
+/// A claim on starting a tab's process, or a conversation in a new tab, from `AppState::claim_start` and
+/// `claim_conversation`. Dropping it ends the claim.
 pub struct StartClaim {
     state: AppState,
     tab: String,
@@ -1407,13 +1693,24 @@ pub(crate) struct AgentFinder {
     path_of: Option<fn(&str) -> Option<PathBuf>>,
     on_path: Option<fn(&str) -> bool>,
     profile_path: Option<std::ffi::OsString>,
+    profile_pathext: Option<std::ffi::OsString>,
     read_tab_path: fn() -> Option<std::ffi::OsString>,
     tab_path: std::sync::OnceLock<Option<std::ffi::OsString>>,
     /// The `%LOCALAPPDATA%` a test named.
     local_app_data: Option<PathBuf>,
+    /// Only files Command Prompt runs by their full path (`for_shell`).
+    by_path: bool,
 }
 
 impl AgentFinder {
+    /// The finder for a tab of a shell of `family`. Command Prompt starts a harness by the full path of its file, so
+    /// there only a file it runs that way is found: one in a relative folder of the PATH, or with no ending, is passed
+    /// over for the next (`passed_over`).
+    pub(crate) fn for_shell(mut self, family: ShellFamily) -> Self {
+        self.by_path = family == ShellFamily::Cmd;
+        self
+    }
+
     fn path_in_use(&self) -> Option<&std::ffi::OsStr> {
         self.profile_path
             .as_deref()
@@ -1422,14 +1719,20 @@ impl AgentFinder {
 
     /// The file `command` runs from.
     pub(crate) fn path_of(&self, command: &str) -> Option<PathBuf> {
-        match self.path_of {
-            Some(swap) => swap(command),
-            None => crate::profiles::detect::command_path_in(self.path_in_use()?, command),
-        }
+        self.paths_of(command).into_iter().next()
     }
 
     /// Every file `command` runs from, in PATH order. A test's swap gives its one answer.
     fn paths_of(&self, command: &str) -> Vec<PathBuf> {
+        let mut paths = self.files_of(command);
+        if self.by_path {
+            paths.retain(|file| crate::profiles::detect::cmd_cant_run(file).is_none());
+        }
+        paths
+    }
+
+    /// `paths_of`, with the files Command Prompt passes over.
+    fn files_of(&self, command: &str) -> Vec<PathBuf> {
         match self.path_of {
             Some(swap) => swap(command).into_iter().collect(),
             None => self
@@ -1437,6 +1740,19 @@ impl AgentFinder {
                 .map(|path| crate::profiles::detect::command_paths_in(path, command))
                 .unwrap_or_default(),
         }
+    }
+
+    /// Where no command of `commands` was found for Command Prompt: the first file it passed over and why, to follow
+    /// "{name} was found only as ". None when there is no such file, and for any other shell, which passes over none.
+    pub(crate) fn passed_over(&self, commands: &[&str]) -> Option<String> {
+        // A test's `on_path` answers for the PATH, so no file of this machine is named.
+        if !self.by_path || self.on_path.is_some() {
+            return None;
+        }
+        commands
+            .iter()
+            .flat_map(|command| self.files_of(command))
+            .find_map(|file| crate::profiles::detect::cmd_cant_run(&file))
     }
 
     /// A recognised harness's own install files, under the `%LOCALAPPDATA%` a test named, else the environment's. None
@@ -1476,12 +1792,35 @@ impl AgentFinder {
 
     /// What a found manifest agent starts by: its bare command when that runs the file found, else the file's path.
     /// A harness found past a rejected folder (VS Code's Copilot launcher) or in its own install folder starts by its
-    /// path, since the bare command would run something else or nothing.
+    /// path, since the bare command would run something else or nothing. In Command Prompt it is always the file's path.
     pub(crate) fn launch_word(&self, found: &crate::agents::identify::Found) -> String {
-        if self.path_of(&found.command).as_deref() == Some(found.path.as_path()) {
+        if !self.by_path && self.path_of(&found.command).as_deref() == Some(found.path.as_path()) {
             found.command.clone()
         } else {
             found.path.to_string_lossy().into_owned()
+        }
+    }
+
+    /// The file a tab's shell of `family` starts for the harness's word `word` (`launch_word`), on the PATH and with the
+    /// endings that tab gets (`detect::shell_file`). A test's swaps answer for the PATH, so no other file of this
+    /// machine is named.
+    pub(crate) fn shell_file(&self, family: ShellFamily, word: &str) -> Option<PathBuf> {
+        use crate::profiles::detect::{shell_file, tab_pathext};
+        if !cfg!(windows) || family == ShellFamily::Wsl {
+            return None;
+        }
+        // A path to one file, as `launch_word` gives it in Command Prompt, is that file, whatever a swap says.
+        let named = Path::new(word);
+        if named.is_absolute() && named.extension().is_some() && named.is_file() {
+            return Some(named.to_path_buf());
+        }
+        match (self.path_of, self.on_path) {
+            (Some(swap), _) => swap(word),
+            (None, Some(_)) => None,
+            (None, None) => {
+                let pathext = self.profile_pathext.clone().unwrap_or_else(tab_pathext);
+                shell_file(family, word, self.path_in_use().unwrap_or_default(), &pathext)
+            }
         }
     }
 
@@ -1489,9 +1828,12 @@ impl AgentFinder {
     pub(crate) fn on_path(&self, command: &str) -> bool {
         match self.on_path {
             Some(swap) => swap(command),
-            None => self
-                .path_in_use()
-                .is_some_and(|path| crate::profiles::detect::command_path_in(path, command).is_some()),
+            // Not `path_of`, whose test swap never answered here.
+            None => self.path_in_use().is_some_and(|path| {
+                crate::profiles::detect::command_paths_in(path, command)
+                    .iter()
+                    .any(|file| !self.by_path || crate::profiles::detect::cmd_cant_run(file).is_none())
+            }),
         }
     }
 }
@@ -1499,12 +1841,10 @@ impl AgentFinder {
 pub fn router(state: AppState) -> Router {
     // Here and not in `AppState::new`, which `with_agent_check` needs to be the only owner of.
     layout::spawn_layout_saver(&state);
+    current_project::spawn_follower(&state);
     foreground::spawn_watcher(&state);
     ports::spawn_watcher(&state);
     activity::spawn_watcher(&state);
-    if state.0.doctor_on_start {
-        doctor::request_run(&state);
-    }
     let origins: Vec<HeaderValue> = state.0.allowed_origins.iter().filter_map(|o| o.parse().ok()).collect();
     let cors = CorsLayer::new()
         .allow_origin(AllowOrigin::list(origins))
@@ -1564,10 +1904,13 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/sessions/{tab}/continue", post(sessions::cont))
         .route("/v1/sessions/{tab}/input", post(sessions::input))
         .route("/v1/sessions/{tab}/fill", post(fill::fill))
+        .route("/v1/sessions/{tab}/send", post(fill::send))
         .route("/v1/sessions/{tab}/focus", post(sessions::focus))
         .route("/v1/sessions/{tab}/open", post(opens::open))
         .route("/v1/pane/opens/done", post(opens::done))
         .route("/v1/sessions/{tab}/resume-command", get(outside::tab_resume_command))
+        .route("/v1/sessions/{tab}/resume-plan", get(resume_plan::resume_plan))
+        .route("/v1/sessions/{tab}/resume-plan/recheck", post(resume_plan::recheck))
         .route("/v1/sessions/{tab}/open-outside", post(outside::tab_open_outside))
         .route("/v1/sessions/{tab}/recording", get(sessions::recording))
         .route("/v1/sessions/{tab}/peek", get(sessions::peek))
@@ -1666,13 +2009,6 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/agents/{agent}/hooks/remove-plan", post(agents::remove_plan))
         .route("/v1/agents/{agent}/skill/plan", post(agents::skill_plan))
         .route("/v1/agents/{agent}/skill/remove-plan", post(agents::skill_remove_plan))
-        .route("/v1/doctor/run", post(doctor::run))
-        .route("/v1/doctor/cli", post(doctor::cli_run))
-        .route("/v1/doctor/measure", post(doctor::measure_run))
-        .route("/v1/doctor/report", get(doctor::report))
-        .route("/v1/doctor/fix", post(doctor::fix))
-        .route("/v1/doctor/fix/apply", post(doctor::fix_apply))
-        .route("/v1/doctor/undo", get(doctor::last_fix).post(doctor::undo))
         .route("/v1/instructions", get(instructions::library))
         .route("/v1/instructions/save", post(instructions::save))
         .route("/v1/instructions/review", post(instructions::review))
@@ -1912,11 +2248,11 @@ pub async fn start(cfg: CoreConfig) -> anyhow::Result<RunningCore> {
         Ok(private::HomeAcl::AlreadyPrivate) => {}
         Err(e) => tracing::warn!("could not make the Marshell home owner-only: {e:#}"),
     }
+    old_data::delete(&cfg.home).await;
     let endpoint_file = paths::endpoint_file(&cfg.home);
     let mut state = AppState::new(endpoint.token.clone(), port, cfg.allowed_origins, cfg.home, detected)
         .with_notification_flags(cfg.notify_paused, cfg.window_hidden)
         .with_dev_build(cfg.dev_build, cfg.dev_scratch_home)
-        .with_doctor_on_start(cfg.doctor_on_start)
         .with_permission_hold(permission_hold_from_env(
             std::env::var("MARSHELL_PERMISSION_HOLD_SECS").ok().as_deref(),
         ))
@@ -1972,7 +2308,12 @@ pub async fn start(cfg: CoreConfig) -> anyhow::Result<RunningCore> {
     });
     // The server is listening: index the conversations archived before search existed, and copy the tab
     // conversations that have none, one at a time off the async threads. Dropping the handle lets it run on its own.
-    drop(state.history().catch_up(state.0.running_distros));
+    let running = state.clone();
+    drop(
+        state
+            .history()
+            .catch_up(move |deadline| running.running_until(deadline)),
+    );
     if let Some(roots) = cfg.import {
         state.start_importer(roots);
     }
@@ -2029,6 +2370,53 @@ mod tests {
         assert_eq!(found, None);
         let took = began.elapsed();
         assert!(took >= Duration::from_secs(2), "{took:?}");
+    }
+
+    /// #503, marshell-reviewer's round 3: the start never waits for WSL, and a restored tab whose checkout needed WSL's
+    /// list of distros has its project found again beside the start, which waits for WSL. The fake WSL answers with no
+    /// distro, so no share is read, and runs no ask beside the readers, so only that second look asks it.
+    #[test]
+    fn a_restored_tabs_project_is_found_again_beside_the_start() {
+        use std::sync::Mutex;
+        static ASKED_FROM: Mutex<Vec<std::thread::ThreadId>> = Mutex::new(Vec::new());
+        fn fetch(_: Duration) -> files::Listing {
+            ASKED_FROM.lock().unwrap().push(std::thread::current().id());
+            Some(Vec::new())
+        }
+        let home = tempfile::tempdir().unwrap();
+        let work = crate::projects::wsl_worktree_for_tests(home.path());
+        let tab = marshell_protocol::api::SavedTab {
+            tab_id: "w".into(),
+            name: "Worktree".into(),
+            agent: None,
+            profile_id: "pwsh".into(),
+            cwd: work.to_string_lossy().into_owned(),
+            current_dir: None,
+            mode: None,
+            muted: false,
+            elevated: false,
+            preset: None,
+            harness: None,
+            named: None,
+            terminal_background: None,
+        };
+        let doc = marshell_protocol::api::LayoutDoc {
+            tabs: vec![tab],
+            ..Default::default()
+        };
+        crate::layout::save(home.path(), &doc).unwrap();
+        let here = std::thread::current().id();
+        files::fake_wsl::with(fetch, || {
+            let _st = AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), Vec::new());
+            assert!(!ASKED_FROM.lock().unwrap().contains(&here), "the start waited for WSL");
+            let began = std::time::Instant::now();
+            while ASKED_FROM.lock().unwrap().is_empty() && began.elapsed() < Duration::from_secs(10) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        });
+        let asked = ASKED_FROM.lock().unwrap().clone();
+        assert!(!asked.is_empty(), "the project was not found again");
+        assert!(!asked.contains(&here), "{asked:?}");
     }
 
     /// Marshell's own folder that is there but can't be written to is not a place terminals start in: the home folder
@@ -2235,5 +2623,106 @@ mod tests {
         assert_eq!(st.wsl_distro_of_tab("b"), None);
         assert_eq!(st.wsl_distro_of_tab("c"), None);
         assert_eq!(st.wsl_distro_of_tab("missing"), None);
+    }
+
+    /// A `wsl.conf` that is a link to `/dev/zero` never ends: only the first 64 KiB is read.
+    #[test]
+    fn a_wsl_conf_is_read_up_to_its_cap() {
+        let text = read_conf_capped(std::io::repeat(b'a')).unwrap();
+        assert_eq!(text.len() as u64, WSL_CONF_CAP);
+        assert_eq!(
+            read_conf_capped(&b"[automount]\nroot = /w\n"[..]).unwrap(),
+            "[automount]\nroot = /w\n"
+        );
+    }
+
+    /// A person who fixes `wsl.conf` and restarts the tab (Restart, Resume and close all go through `remove_session`)
+    /// gets the new file read, whether the old answer was a root or a refusal.
+    #[test]
+    fn a_tabs_mount_root_is_read_again_once_its_session_is_removed() {
+        static READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let home = tempfile::tempdir().unwrap();
+        let st = AppState::new("t".into(), 1, vec![], home.path().into(), vec![]).with_wsl_conf(|_| {
+            match READS.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+                0 => Err(std::io::ErrorKind::PermissionDenied.into()),
+                _ => Ok("[automount]\nroot = /windir\n".into()),
+            }
+        });
+        assert!(st.wsl_mount_root("a", "Ubuntu").is_err());
+        assert!(st.wsl_mount_root("a", "Ubuntu").is_err());
+        assert_eq!(READS.load(std::sync::atomic::Ordering::SeqCst), 1);
+        // Another tab's answer is its own and stays.
+        assert_eq!(st.wsl_mount_root("b", "Ubuntu").unwrap(), "/windir");
+        assert!(st.remove_session("a").is_none());
+        assert_eq!(st.wsl_mount_root("a", "Ubuntu").unwrap(), "/windir");
+        assert_eq!(st.wsl_mount_root("b", "Ubuntu").unwrap(), "/windir");
+        assert_eq!(READS.load(std::sync::atomic::Ordering::SeqCst), 3);
+    }
+
+    /// A read that started before the session was removed must not refill the cache with its old answer: a hung share,
+    /// a Restart during the wait, and the restarted tab would be refused from the old timeout.
+    #[test]
+    fn a_read_that_began_before_the_session_was_removed_does_not_refill_the_cache() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, Barrier};
+        static READS: AtomicUsize = AtomicUsize::new(0);
+        static STARTED: Barrier = Barrier::new(2);
+        static RELEASE: Barrier = Barrier::new(2);
+        let home = tempfile::tempdir().unwrap();
+        let st = AppState::new("t".into(), 1, vec![], home.path().into(), vec![]).with_wsl_conf(|_| {
+            match READS.fetch_add(1, Ordering::SeqCst) {
+                0 => {
+                    STARTED.wait();
+                    RELEASE.wait();
+                    Err(std::io::ErrorKind::PermissionDenied.into())
+                }
+                _ => Ok("[automount]\nroot = /windir\n".into()),
+            }
+        });
+        let st = Arc::new(st);
+        let first = {
+            let st = st.clone();
+            std::thread::spawn(move || st.wsl_mount_root("a", "Ubuntu"))
+        };
+        STARTED.wait();
+        assert!(st.remove_session("a").is_none());
+        RELEASE.wait();
+        // The caller that asked before the removal still gets the answer its read gave.
+        assert!(first.join().unwrap().is_err());
+        assert_eq!(st.wsl_mount_root("a", "Ubuntu").unwrap(), "/windir");
+        assert_eq!(READS.load(Ordering::SeqCst), 2);
+    }
+
+    /// The wait on a share is the state's own, so a test can shorten it: a reader that hangs is refused at that time.
+    #[test]
+    fn the_wait_on_a_share_is_the_states_timeout() {
+        let home = tempfile::tempdir().unwrap();
+        let st = AppState::new("t".into(), 1, vec![], home.path().into(), vec![])
+            .with_wsl_conf(|_| {
+                std::thread::sleep(Duration::from_secs(30));
+                Ok(String::new())
+            })
+            .with_wsl_conf_timeout(Duration::from_millis(50));
+        let started = std::time::Instant::now();
+        assert!(st.wsl_mount_root("a", "Ubuntu").is_err());
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    /// A share that doesn't answer is `TimedOut` after the timeout, not a wait for the share.
+    #[test]
+    fn a_share_that_does_not_answer_times_out() {
+        let hangs: WslConfReader = |_| {
+            std::thread::sleep(Duration::from_secs(30));
+            Ok(String::new())
+        };
+        let started = std::time::Instant::now();
+        let err = read_conf_within(hangs, "Ubuntu", Duration::from_millis(50)).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        let quick: WslConfReader = |distro| Ok(format!("{distro}'s conf"));
+        assert_eq!(
+            read_conf_within(quick, "Ubuntu", Duration::from_secs(5)).unwrap(),
+            "Ubuntu's conf"
+        );
     }
 }

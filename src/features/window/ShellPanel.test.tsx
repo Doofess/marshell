@@ -9,7 +9,7 @@ describe("ShellPanel", () => {
   it("is a labelled section named Shell, with a real terminal inside", () => {
     const h = html();
     expect(h).toContain("<section");
-    expect(h).toContain('aria-label="Shell"');
+    expect(h).toContain('aria-label="Sidebar Shell"');
     expect(h).toContain('class="scripted-terminal"');
     expect(h).toContain('aria-label="PowerShell terminal"');
   });
@@ -33,25 +33,34 @@ describe("ShellPanel", () => {
   });
   it("can't open as a session while there is no live shell", () => {
     const open = html({ openDisabled: true });
-    expect(open).toMatch(/aria-label="Move PowerShell to the list"[^>]*aria-disabled="true"|aria-disabled="true"[^>]*aria-label="Move PowerShell to the list"/);
+    expect(open).toMatch(/aria-label="Move Sidebar Shell to the list"[^>]*aria-disabled="true"|aria-disabled="true"[^>]*aria-label="Move Sidebar Shell to the list"/);
     expect(html()).not.toContain("aria-disabled");
   });
   it("shows no live terminal while it is folded to its header", () => {
     expect(html({ terminal: <div data-testid="live" />, collapsed: true, height: 32 })).not.toContain('data-testid="live"');
   });
-  it("has a 32 px header with the shell's name and the working folder", () => {
-    const h = html();
-    expect(h).toContain("PowerShell");
-    expect(h).toContain(">my-app<");
+  const headerOf = (h: string) => h.slice(h.indexOf("<header"), h.indexOf("</header>"));
+  it("names the running shell by its profile in the header and in the move button, and shows no folder", () => {
+    const header = headerOf(html({ headerName: "PowerShell 7" }));
+    expect(header).toContain(">PowerShell 7</span>");
+    expect(header).toContain('aria-label="Move PowerShell 7 to the list"');
+    expect(header).toContain('title="Move PowerShell 7 to the list"');
+    expect(header).not.toContain("my-app");
   });
-  it("leaves the folder out when there is none", () => {
-    expect(html({ cwd: undefined })).not.toContain("shell-panel__cwd");
+  it("is named Sidebar Shell until the running shell is known", () => {
+    const header = headerOf(html());
+    expect(header).toContain(">Sidebar Shell</span>");
+    expect(header).toContain('aria-label="Move Sidebar Shell to the list"');
+    expect(header).toContain('title="Move Sidebar Shell to the list"');
+    expect(header).not.toContain("PowerShell");
   });
-  it("names the shell for the operating system", () => {
+  it("still plays the scripted terminal in the folder it is given", () => {
+    expect(html({ cwd: "elsewhere" })).toMatch(/data-script="[^"]*elsewhere/);
+  });
+  it("names the scripted terminal's shell for the operating system", () => {
     expect(shellNameFor("windows")).toBe("PowerShell");
     expect(shellNameFor("mac")).toBe("zsh");
     expect(shellNameFor("linux")).toBe("bash");
-    expect(html({ shellName: "zsh" })).toContain("zsh");
     expect(html({ shellName: "zsh" })).toContain('aria-label="zsh terminal"');
   });
   it("is not an agent: no vendor, so the app accent applies, and nothing about it targets a session", () => {
@@ -61,20 +70,19 @@ describe("ShellPanel", () => {
     expect(h).not.toContain("composer");
   });
   it("opens as a session with a button named for what it does", () => {
-    expect(html()).toContain('aria-label="Move PowerShell to the list"');
-    expect(html({ shellName: "bash" })).toContain('aria-label="Move bash to the list"');
+    expect(html({ headerName: "Ubuntu" })).toContain('aria-label="Move Ubuntu to the list"');
   });
   it("marks that button with a pop-out arrow leaving a box, not the old split-view glyph", () => {
-    const open = html().match(/<button[^>]*aria-label="Move PowerShell to the list"[^>]*>(.*?)<\/button>/)?.[1] ?? "";
+    const open = html().match(/<button[^>]*aria-label="Move Sidebar Shell to the list"[^>]*>(.*?)<\/button>/)?.[1] ?? "";
     expect(open).toContain('d="M5.5 2.5h-3v7h7v-3M7.5 2.5h2v2M9.5 2.5L6 6"');
     expect(open).not.toContain("M6 2.5v7");
   });
   it("hides and shows with one toggle that keeps one name; its state is aria-expanded, and its tooltip says what it will do", () => {
     const open = html();
-    expect(open).toMatch(/aria-label="Shell panel"[^>]*aria-expanded="true"|aria-expanded="true"[^>]*aria-label="Shell panel"/);
+    expect(open).toMatch(/aria-label="Sidebar Shell"[^>]*aria-expanded="true"|aria-expanded="true"[^>]*aria-label="Sidebar Shell"/);
     expect(open).toContain('title="Hide the shell');
     const shut = html({ collapsed: true, height: 32 });
-    expect(shut).toMatch(/aria-label="Shell panel"[^>]*aria-expanded="false"|aria-expanded="false"[^>]*aria-label="Shell panel"/);
+    expect(shut).toMatch(/aria-label="Sidebar Shell"[^>]*aria-expanded="false"|aria-expanded="false"[^>]*aria-label="Sidebar Shell"/);
     expect(shut).toContain('title="Show the shell');
   });
   it("shows only the header when collapsed, and says when it collapsed itself", () => {
@@ -104,6 +112,14 @@ describe("ShellPanel.css", () => {
   };
   it("is a 32 px header over the terminal", () => {
     expect(rule(".shell-panel")).toMatch(/grid-template-rows:\s*32px/);
+  });
+  it("cuts a long name short, so it never pushes the header's buttons out", () => {
+    const name = rule(".shell-panel__name");
+    expect(name).toContain("min-inline-size: 0");
+    expect(name).toContain("overflow: clip");
+    expect(name).toContain("text-overflow: ellipsis");
+    expect(name).toContain("white-space: nowrap");
+    expect(name).not.toContain("flex: none");
   });
   it("makes the header buttons 24 px, the minimum target", () => {
     expect(rule(".shell-panel__button")).toContain("inline-size: 24px");

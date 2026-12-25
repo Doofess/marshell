@@ -2,15 +2,14 @@ import type { ViewReport } from "../../lib/api/ui";
 import type { PaneMode } from "../window/paneLayout";
 
 /**
- * Everything drawn over the window that the report has to tell apart. The first six cover the whole window (Settings, the Departures
- * board, the Doctor, Instructions, the Review sheet, onboarding) and hide both terminals. The others leave a terminal's last line
+ * Everything drawn over the window that the report has to tell apart. The first five cover the whole window (Settings, the Departures
+ * board, Instructions, the Review sheet, onboarding) and hide both terminals. The others leave a terminal's last line
  * drawn underneath, so they never hide it: a dimmed sheet or a small dialog, the command palette, a menu, the launcher, the
  * shortcuts sheet, and the request drawer (which covers only the window's right side).
  */
 export type Layer =
   | "settings"
   | "departures"
-  | "doctor"
   | "instructions"
   | "review"
   | "onboarding"
@@ -21,7 +20,7 @@ export type Layer =
   | "dialog"
   | "drawer";
 
-const HIDING: ReadonlySet<Layer> = new Set(["settings", "departures", "doctor", "instructions", "review", "onboarding"]);
+const HIDING: ReadonlySet<Layer> = new Set(["settings", "departures", "instructions", "review", "onboarding"]);
 
 /** The window's state, as far as what it draws goes. */
 export type OnScreenFacts = {
@@ -40,6 +39,11 @@ export type OnScreenFacts = {
   windowFocused: boolean;
 };
 
+/** Whether something hides the whole main area: a full-window sheet, History, or a side pane covering it. */
+export function mainAreaHidden(f: Pick<OnScreenFacts, "mainView" | "layers" | "paneMode">): boolean {
+  return f.layers.some((l) => HIDING.has(l)) || f.mainView !== "sessions" || f.paneMode === "cover";
+}
+
 /**
  * What the window tells the core it shows. `visible_tabs` are the terminals drawn at their last line with nothing hiding them: the
  * main area's and the shell panel's, whatever the window's focus (the core counts them only while it has focus). `main_tab` is the
@@ -48,8 +52,7 @@ export type OnScreenFacts = {
  */
 export function onScreenReport(f: OnScreenFacts): ViewReport {
   const windowHidden = f.layers.some((l) => HIDING.has(l));
-  const mainHidden = windowHidden || f.mainView !== "sessions" || f.paneMode === "cover";
-  const main = mainHidden ? null : f.selected;
+  const main = mainAreaHidden(f) ? null : f.selected;
   const visible: string[] = [];
   if (main !== null && f.selectedAtLastLine === true) visible.push(main);
   if (!windowHidden && f.panel !== null && f.panelAtLastLine === true) visible.push(f.panel);

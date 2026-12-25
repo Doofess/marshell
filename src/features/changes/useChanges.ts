@@ -14,6 +14,10 @@ export function changesSchedule(s: { inFlight: boolean; shown: boolean; focused:
   return s.focused && s.now - s.lastAsk >= CHANGES_POLL_MS ? "ask" : "none";
 }
 
+/** What an ask was made under. An answer is drawn only while it still is what the panel shows: another session, whitespace choice or place makes it stale. */
+export type AskedUnder = { session: string; hide: boolean; place: string | null };
+export const answersNow = (asked: AskedUnder, now: AskedUnder): boolean => asked.session === now.session && asked.hide === now.hide && asked.place === now.place;
+
 /** The reply to keep: a reply asked for another session than the one shown is dropped, and `same` keeps the last one. */
 export function keepReply(tag: { asked: string; shown: string }, current: ChangesReply | null, next: ChangesReply): ChangesReply | null {
   if (tag.asked !== tag.shown) return current;
@@ -31,23 +35,24 @@ export function changesState(prev: ChangesState, next: ChangesState): ChangesSta
 
 /**
  * The changes of one session, kept current with the disk: asked once when shown, then every 2,000 ms while the window is
- * focused. Each ask sends the last reply's stamp; `refresh()`, a change of `hideWhitespace` and a change of `session` ask
- * at once with no stamp.
+ * focused (the files change under it). Each ask sends the last reply's stamp; `refresh()`, a change of `hideWhitespace`, of
+ * `session` and of `place` (where the core says the tab is now: its current directory event) ask at once with no stamp.
  */
-export function useChanges(o: { session: string; shown: boolean; hideWhitespace: boolean }): { reply: ChangesReply | null; noFolder: boolean; refresh(): void } {
+export function useChanges(o: { session: string; shown: boolean; hideWhitespace: boolean; place?: string | null }): { reply: ChangesReply | null; noFolder: boolean; refresh(): void } {
   const { session, shown, hideWhitespace } = o;
+  const place = o.place ?? null;
   const [state, setState] = useState<ChangesState>({ session, reply: null, noFolder: false });
-  const live = useRef({ session, shown, hideWhitespace });
-  live.current = { session, shown, hideWhitespace };
+  const live = useRef({ session, shown, hideWhitespace, place });
+  live.current = { session, shown, hideWhitespace, place };
   const run = useRef({ inFlight: false, lastAsk: null as number | null, urgent: true, stamp: null as string | null });
   const stateRef = useRef(state);
   stateRef.current = state;
 
-  // A new session or a new whitespace choice starts over: urgent, no stamp, and no reply of the last session.
+  // A new session, whitespace choice or place starts over: urgent, no stamp, and no reply of the last one.
   useEffect(() => {
     run.current.urgent = true;
     run.current.stamp = null;
-  }, [session, hideWhitespace]);
+  }, [session, hideWhitespace, place]);
 
   useEffect(() => {
     let alive = true;
@@ -57,12 +62,13 @@ export function useChanges(o: { session: string; shown: boolean; hideWhitespace:
       if (changesSchedule({ inFlight: r.inFlight, shown: live.current.shown, focused: focused(), urgent: r.urgent, lastAsk: r.lastAsk, now }) === "none") return;
       const asked = live.current.session;
       const hide = live.current.hideWhitespace;
+      const under: AskedUnder = { session: asked, hide, place: live.current.place };
       const stamp = r.urgent ? null : r.stamp;
       r.inFlight = true;
       r.urgent = false;
       readChanges(asked, { stamp, hide_whitespace: hide })
         .then((reply) => {
-          if (!alive || asked !== live.current.session || hide !== live.current.hideWhitespace) return;
+          if (!alive || !answersNow(under, { session: live.current.session, hide: live.current.hideWhitespace, place: live.current.place })) return;
           if (reply === "no-folder") {
             r.stamp = null;
             setState((prev) => changesState(prev, { session: asked, reply: null, noFolder: true }));

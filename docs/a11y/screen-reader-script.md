@@ -73,16 +73,12 @@ Go to the **Onboarding** section.
 | D5 | Tab into the first-session launcher | The sheet is read as the launcher, and Enter starts a session | ☐ | ☐ |
 | D6 | Move between the four steps | The current step is read as "current step"; nothing is announced on its own | ☐ | ☐ |
 
-## E. Batch 3 B: doctor and settings
+## E. Batch 3 B: settings
 
-Go to the **Doctor** section, then **Settings**.
+Go to the **Settings** section.
 
 | # | Do | You should hear | Narrator | NVDA |
 | --- | --- | --- | :-: | :-: |
-| E1 | Tab through the Doctor rows | Each row as "Warning, Approve from anywhere is not installed" (severity word first), then what it means and the file | ☐ | ☐ |
-| E2 | Open the fix sheet (Fix 4 issues) | The dialog's title is read on open ("Fix 4 issues"), and focus is on the title, not on a button | ☐ | ☐ |
-| E3 | Tab through the fix sheet | The diff is a figure labelled "Changes to <path>"; Cancel, then Fix 4 issues; nothing is applied by Enter on the title | ☐ | ☐ |
-| E4 | Apply the fix (the story's Fixed state) | The receipt is said once: "Fixed 4 issues. 2 sessions pick this up after a restart." and nothing is read twice | ☐ | ☐ |
 | E5 | Tab to a scope badge in Settings | "Managed" with its description "Set by your organisation. Marshell can't change it." | ☐ | ☐ |
 | E6 | Tab to a locked value | It is read as unavailable, followed by the reason | ☐ | ☐ |
 | E7 | Move through "Edit as" | "Edit as, radio group, Form, selected"; arrows move between Form and Raw | ☐ | ☐ |

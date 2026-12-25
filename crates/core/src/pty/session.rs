@@ -2,7 +2,7 @@ use super::buffer::{MAX_UNACKED, OutputBuffer, SCROLLBACK_BYTES, peek_rows};
 use super::dsr::{DSR_REPLY, DsrFilter};
 use super::elevated::{self, HostLauncher, PtyControl};
 use super::freeze::{self, FreezeError, Frozen};
-use super::osc133::{Mark, Osc133Scanner};
+use super::osc133::{Mark, Osc133Scanner, ShellState};
 use super::record::{CastHeader, Osc633Strip, Recorder};
 use crate::secrets;
 use crate::watch::Watch;
@@ -49,6 +49,31 @@ pub struct SpawnSpec {
     pub classify: Option<Classifier>,
     /// A command the shell was started with, classified at spawn and dropped at the first prompt mark.
     pub initial_command: Option<String>,
+    /// The nonce the shell's integration script attests its own marks with (#434), when it was given one: then, from
+    /// the shell's first mark that carries it, only those marks say what the shell is doing and where it is
+    /// (`Osc133Scanner::with_nonce`).
+    pub nonce: Option<SpawnNonce>,
+    /// For a WSL tab, the variables of `env` its distro gets too (`TERMINAL_BACKGROUND`, #344): `WSLENV` names them after
+    /// the person's own entries. Apart from the nonce's, since a tab whose shell runs no script of Marshell's has none.
+    /// Empty for any other tab.
+    pub wslenv: Vec<String>,
+}
+
+/// A start's nonce (`SpawnSpec::nonce`), and what carries it into a WSL distro.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SpawnNonce {
+    pub value: String,
+    /// For a WSL tab, the entry (`MARSHELL_NONCE/u`) that goes at the end of the `WSLENV` the child really gets, after
+    /// every other step (`apply_env`): portable-pty lays the registry's `Environment` values over Marshell's own at each
+    /// spawn, so a value the person set with `setx` while Marshell runs is only known there.
+    pub wslenv: Option<String>,
+}
+
+impl std::fmt::Debug for SpawnNonce {
+    // Never in a log or a panic message: the value is the whole of the check.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SpawnNonce(..)")
+    }
 }
 
 /// What `Session::start` needs of a pty, wherever it lives: the local ConPTY or the elevated helper's pipes.
@@ -99,7 +124,8 @@ impl PtyControl for LocalControl {
 pub const HOST_TERMINAL_MARKERS: &[&str] = &["WT_SESSION", "WT_PROFILE_ID"];
 
 /// Applies the spec's environment steps to `cmd`, in this order: `HOST_TERMINAL_MARKERS` and `env_remove`, then the
-/// inherited names `env_strip` accepts, then `env` (so a profile that sets one of those names itself keeps it).
+/// inherited names `env_strip` accepts, then `env` (so a profile that sets one of those names itself keeps it), then a
+/// WSL tab's entries at the end of `WSLENV`: `SpawnSpec::wslenv`'s, and its nonce's last (`SpawnNonce::wslenv`).
 fn apply_env(cmd: &mut CommandBuilder, spec: &SpawnSpec) {
     for k in HOST_TERMINAL_MARKERS {
         cmd.env_remove(k);
@@ -121,6 +147,43 @@ fn apply_env(cmd: &mut CommandBuilder, spec: &SpawnSpec) {
     for (k, v) in &spec.env {
         cmd.env(k, v);
     }
+    for name in &spec.wslenv {
+        // A name that isn't set would reach the distro as an empty variable, and one the person passes in is theirs.
+        if cmd.get_env(name).is_some() && !passed_into_wsl(&wslenv_of(cmd), name) {
+            join_wslenv(cmd, &format!("{name}/u"));
+        }
+    }
+    if let Some(entry) = spec.nonce.as_ref().and_then(|nonce| nonce.wslenv.as_deref()) {
+        join_wslenv(cmd, entry);
+    }
+}
+
+/// The `WSLENV` the child gets so far, whichever layer brought it.
+fn wslenv_of(cmd: &CommandBuilder) -> String {
+    cmd.get_env("WSLENV")
+        .map(|v| v.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// Puts `entry` at the end of the child's `WSLENV`, after the person's own entries.
+fn join_wslenv(cmd: &mut CommandBuilder, entry: &str) {
+    let own = wslenv_of(cmd);
+    let own = own.trim_end_matches(':');
+    let joined = if own.is_empty() {
+        entry.to_string()
+    } else {
+        format!("{own}:{entry}")
+    };
+    cmd.env("WSLENV", joined);
+}
+
+/// Whether `wslenv` hands the variable `name` to a distro already. The distro matches a name by its exact case, and `/w`
+/// is only for the way out of it.
+fn passed_into_wsl(wslenv: &str, name: &str) -> bool {
+    wslenv.split(':').any(|entry| {
+        let (named, flags) = entry.split_once('/').unwrap_or((entry, ""));
+        named == name && !flags.contains('w')
+    })
 }
 
 /// The whole environment the child gets: Marshell's own, with `apply_env`'s steps. The elevated helper starts with
@@ -209,6 +272,12 @@ struct CommandTrack {
     /// The epoch the command line set `watch` at. A C mark moves it up with the epoch, so the foreground's later
     /// reading of the same command does not replace it.
     line_watch_epoch: Option<u64>,
+    /// What the marks say the shell is doing: an A puts it at its prompt, a C runs a command. Only a tab whose marks
+    /// are attested (`Session::shell_state`) reads it.
+    state: ShellState,
+    /// The shell has sent its first mark with the tab's nonce (`Mark::Attested`, #434): from then on its marks are
+    /// attested. Until then a tab with a nonce keeps the rules of one without.
+    attested: bool,
 }
 
 impl CommandTrack {
@@ -249,7 +318,8 @@ fn shown_command_line(text: &str) -> Option<String> {
 pub struct Session {
     id: String,
     command: Mutex<CommandTrack>,
-    /// The folder the shell last reported (OSC 9;9 or OSC 7).
+    /// The folder the shell last reported on this PC (OSC 9;9, or OSC 7 with this PC's host; once the shell attests its
+    /// marks, only its attested `633;P;Cwd`).
     cwd: Mutex<Option<PathBuf>>,
     output: Mutex<Output>,
     /// The reader thread waits here while the client is more than MAX_UNACKED behind.
@@ -335,6 +405,7 @@ impl Session {
             elevated,
         } = parts;
         let (input_tx, input_rx) = mpsc::channel::<Vec<u8>>();
+        let nonce = spec.nonce.take().map(|nonce| nonce.value);
         let recorder = spec.record.take().and_then(|(path, shell)| {
             let header = CastHeader {
                 cols: size.cols,
@@ -360,7 +431,7 @@ impl Session {
                 buf: OutputBuffer::new(SCROLLBACK_BYTES),
                 screen: vt100::Parser::new(size.rows, size.cols, 0),
                 dsr: DsrFilter::default(),
-                marks: Osc133Scanner::default(),
+                marks: Osc133Scanner::with_nonce(nonce),
                 attached: false,
                 generation: 0,
                 acked: 0,
@@ -577,6 +648,7 @@ impl Session {
                     track.ever_executed = true;
                     track.epoch += 1;
                     track.line_watch_epoch = track.line_watch_epoch.map(|_| track.epoch);
+                    track.state = ShellState::Run;
                 }
                 Mark::Finished(_) | Mark::PromptStart => {
                     track.running = false;
@@ -584,9 +656,23 @@ impl Session {
                     track.epoch += 1;
                     track.watch = Watch::default();
                     track.line_watch_epoch = None;
+                    if *mark == Mark::PromptStart {
+                        track.state = ShellState::Prompt;
+                    }
                 }
                 Mark::CommandStart => {}
-                Mark::Notify(_) | Mark::Progress(_) | Mark::Bell | Mark::HarnessEnd(_) => {}
+                // From the shell's first attested mark, only its attested marks count: what plain ones said before is
+                // forgotten, a reading taken before is stale, and only an attested C counts as a command run.
+                Mark::Attested => {
+                    track.attested = true;
+                    track.state = ShellState::Unknown;
+                    track.ever_executed = false;
+                    track.epoch += 1;
+                }
+                // `server::sessions` reads the launched harness's end.
+                Mark::HarnessEnd(_) => {}
+                // A remote shell's directory is not this PC's: it never becomes the current one.
+                Mark::Notify(_) | Mark::Progress(_) | Mark::Bell | Mark::Remote(_) => {}
                 Mark::Cwd(path) => *self.cwd.lock().unwrap() = Some(PathBuf::from(path)),
             }
         }
@@ -638,9 +724,26 @@ impl Session {
         self.command.lock().unwrap().running
     }
 
-    /// True once the shell has sent a C mark. A shell that never does has no integration.
+    /// What the shell's attested marks say it is doing (#434), once it has sent one with the tab's nonce (`Mark::Attested`);
+    /// `None` before that and for any other tab (cmd, a shell whose integration didn't load, a harness's tab), whose
+    /// marks anyone can print.
+    pub fn shell_state(&self) -> Option<ShellState> {
+        let track = self.command.lock().unwrap();
+        track.attested.then_some(track.state)
+    }
+
+    /// True once the shell has sent a C mark. A shell that never does has no integration. Once the shell attests its
+    /// marks (`shell_state`), only an attested C counts.
     pub fn ever_executed(&self) -> bool {
         self.command.lock().unwrap().ever_executed
+    }
+
+    /// Whether a shell that attests its marks can be believed at its attested prompt: it has sent a C (`ever_executed`), or
+    /// it said at this prompt that it sends one for each command and no command's end has belied it yet
+    /// (`Osc133Scanner::marks_runs`, #538). One that does neither (pwsh without PSReadLine, bash whose DEBUG trap is the
+    /// person's) stays at that prompt while a program runs.
+    pub fn marks_commands(&self) -> bool {
+        self.ever_executed() || self.output.lock().unwrap().marks.marks_runs()
     }
 
     /// How many C, D and A marks the shell has sent. A reading taken at one value is stale at another.
@@ -696,6 +799,9 @@ impl Session {
         }
     }
 
+    /// Every write to the terminal comes here: keys from the window, the token routes, and the core's own answer to a
+    /// cursor query. Nothing of Marshell's own is a command line with an Enter: `SCOPE.md` and ADR 0009 say why, and
+    /// `tests/no_typed_lines.rs` lists the callers.
     pub fn write_input(&self, bytes: Vec<u8>) {
         let _ = self.input.send(bytes);
     }
@@ -923,6 +1029,21 @@ impl Session {
         }
     }
 
+    /// `foreground_chain_pids`, each process with when it started, read with the chain itself (`None` where that isn't
+    /// read: off Windows). Blocking.
+    pub fn foreground_chain_started(&self) -> Option<Vec<(u32, String, Option<std::time::SystemTime>)>> {
+        #[cfg(windows)]
+        {
+            let pid = self.pid.filter(|_| !self.exited.load(Ordering::SeqCst))?;
+            super::proctree::foreground_chain_started(pid)
+        }
+        #[cfg(not(windows))]
+        {
+            let chain = self.foreground_chain_pids()?;
+            Some(chain.into_iter().map(|(pid, name)| (pid, name, None)).collect())
+        }
+    }
+
     /// The programs running in front of the shell, outermost first, as `detect::program_name` names them.
     /// Empty when the shell has no child. `None` when this cannot be read.
     pub fn foreground_chain(&self) -> Option<Vec<String>> {
@@ -934,14 +1055,111 @@ impl Session {
     pub fn foreground_argv(&self) -> Option<Vec<String>> {
         argv_of(&self.foreground_chain_pids()?)
     }
+}
 
-    /// The chain's names and the deepest process's words from one read of the process list. Blocking.
-    pub fn foreground_reading(&self) -> (Option<Vec<String>>, Option<Vec<String>>) {
-        match self.foreground_chain_pids() {
-            Some(chain) => (Some(names_of(&chain)), argv_of(&chain)),
-            None => (None, None),
-        }
+/// How many of the first programs of `chain` (the names in front of the shell, outermost first) are the shell's own start,
+/// where the shell runs `root_image`: what the person's shell is, never what it runs (#538). `image_of` reads the program
+/// file of a place in the chain and `argv_of` its words.
+///
+/// Git Bash's launcher: the same install's `usr\bin\bash.exe` it starts (`starts_git_bash`), and, only where that runs a
+/// launched harness's `-c` line (`runs_a_line`), the launcher and the shell that line leaves under it. The places alone
+/// tell them, with no `--init-file`: the row is read before the first attested mark, and with the integration off, too.
+///
+/// `wsl.exe`: Windows's own only starts the installed one, which starts a `wslhost.exe` with every interactive shell, for
+/// the Windows programs that shell runs. Those are the installed one's later children, so the chain, which takes the
+/// newest child, goes past `wslhost` to them. Nothing for any other shell.
+pub(crate) fn own_start_len(
+    root_image: &Path,
+    chain: &[String],
+    image_of: impl Fn(usize) -> Option<PathBuf>,
+    mut argv_of: impl FnMut(usize) -> Option<Vec<String>>,
+) -> usize {
+    let named = |at: usize, name: &str| chain.get(at).is_some_and(|n| n == name);
+    if crate::profiles::detect::program_name(&root_image.to_string_lossy()) == "wsl" {
+        // A `wsl` the person runs from inside is Windows's own again, so it is never taken for the installed one.
+        let installed =
+            windows_own_wsl(root_image) && named(0, "wsl") && image_of(0).is_some_and(|image| !windows_own_wsl(&image));
+        let own = usize::from(installed);
+        return own + usize::from(named(own, "wslhost"));
     }
+    let Some(install) = git_bash_install(root_image) else {
+        return 0;
+    };
+    let bash = |at: usize| named(at, "bash").then(|| image_of(at)).flatten();
+    let real = |at: usize| bash(at).is_some_and(|image| starts_git_bash(root_image, &image));
+    let launcher = |at: usize| bash(at).and_then(|image| git_bash_install(&image)).as_ref() == Some(&install);
+    if !real(0) {
+        0
+    } else if launcher(1) && argv_of(0).is_some_and(|argv| runs_a_line(&argv)) {
+        if real(2) { 3 } else { 2 }
+    } else {
+        1
+    }
+}
+
+/// How many programs from place `own` of a chain of `len`, right under Git Bash's own start (`own_start_len`, which ends
+/// there), are that install's own, where the shell runs `root_image`: while a command runs, none of them says what the
+/// person ran (#542). Read on Git for Windows: each command begins as a copy of the shell, which waits under it while a
+/// subshell or a Windows program runs. A tool of `usr\bin` (`sleep`) leaves the shell's process tree within a moment of
+/// its start, but stays for as long as it runs where the person has the shell `exec` it (`exec vim`): it goes unnamed
+/// both ways, by the owner's ruling on Git Bash's own tools. A Windows program stays below that copy, and is named.
+///
+/// Git's own is a program in `usr\bin` that runs on Git's runtime (`on_git_runtime`): a native one a person put there
+/// (`make`) is named, and so is one whose file can't be read. A process that ended before its file could be read
+/// (`gone`), as the shell's copy often has, is passed over: what is past it is judged by itself. Nothing for any other
+/// shell.
+pub(crate) fn own_tools_len(
+    root_image: &Path,
+    own: usize,
+    len: usize,
+    image_of: impl Fn(usize) -> Option<PathBuf>,
+    gone: impl Fn(usize) -> bool,
+    on_git_runtime: impl Fn(&Path) -> bool,
+) -> usize {
+    let Some(install) = git_bash_install(root_image).filter(|_| own > 0) else {
+        return 0;
+    };
+    let tools = format!(r"{install}\usr\bin\");
+    (own..len)
+        .take_while(|at| {
+            let Some(image) = image_of(*at) else {
+                return gone(*at);
+            };
+            let path = image.to_string_lossy().replace('/', "\\").to_lowercase();
+            path.starts_with(&tools) && on_git_runtime(&image)
+        })
+        .count()
+}
+
+/// Whether `image` is the `wsl.exe` in Windows's own folder, not the one WSL installs.
+fn windows_own_wsl(image: &Path) -> bool {
+    let image = image.to_string_lossy().replace('/', "\\").to_lowercase();
+    image.ends_with(r"\system32\wsl.exe")
+}
+
+/// Whether Git Bash's own start, whose words are `argv`, runs a `-c` line after only Git Bash's login and interactive
+/// flags, as a launched harness's does (`shell::integrate_after`).
+fn runs_a_line(argv: &[String]) -> bool {
+    argv.iter().skip(1).position(|a| a == "-c").is_some_and(|at| {
+        argv[1..=at]
+            .iter()
+            .all(|a| matches!(a.as_str(), "-l" | "--login" | "-i"))
+    })
+}
+
+/// The install folder of Git Bash's launcher, `<install>\bin\bash.exe`, lowercased, or `None` for any other program.
+fn git_bash_install(image: &Path) -> Option<String> {
+    let image = image.to_string_lossy().replace('/', "\\").to_lowercase();
+    image
+        .strip_suffix(r"\bin\bash.exe")
+        .filter(|install| !install.is_empty())
+        .map(String::from)
+}
+
+/// Whether `child` is the shell Git Bash's launcher `root` starts: `usr\bin\bash.exe` of the same install, case aside.
+fn starts_git_bash(root: &Path, child: &Path) -> bool {
+    let child = child.to_string_lossy().replace('/', "\\").to_lowercase();
+    git_bash_install(root).is_some_and(|install| child == format!(r"{install}\usr\bin\bash.exe"))
 }
 
 fn names_of(chain: &[(u32, String)]) -> Vec<String> {
@@ -950,8 +1168,7 @@ fn names_of(chain: &[(u32, String)]) -> Vec<String> {
 
 fn argv_of(chain: &[(u32, String)]) -> Option<Vec<String>> {
     let (pid, _) = chain.last()?;
-    let argv = super::split_args(&super::command_line(*pid)?);
-    (!argv.is_empty()).then_some(argv)
+    super::process_argv(*pid)
 }
 
 #[cfg(windows)]
@@ -1018,6 +1235,8 @@ mod tests {
             record: None,
             classify: None,
             initial_command: None,
+            nonce: None,
+            wslenv: vec![],
         }
     }
 
@@ -1075,6 +1294,79 @@ mod tests {
         assert_eq!(cmd.get_env("MARSHELL_6Y_KEEP").and_then(|v| v.to_str()), Some("z"));
     }
 
+    /// Review finding 3 of #434: a WSL tab's nonce reaches the distro only through `WSLENV`, and portable-pty lays the
+    /// registry's `Environment` values over Marshell's own at each spawn. So the entry joins the value the child really
+    /// gets: one the person set with `setx` after Marshell started (set on the command here, as portable-pty does), or
+    /// the profile's own, which wins over both. The elevated helper gets the same (`child_env`).
+    #[test]
+    fn a_wsl_tabs_nonce_joins_the_wslenv_the_child_really_gets() {
+        let wsl = |env: Vec<(String, String)>| {
+            let mut spec = env_spec(env, vec![], None);
+            spec.nonce = Some(SpawnNonce {
+                value: "0123".into(),
+                wslenv: Some("MARSHELL_NONCE/u".into()),
+            });
+            spec
+        };
+        let wslenv = |cmd: &CommandBuilder| cmd.get_env("WSLENV").and_then(|v| v.to_str()).map(str::to_string);
+        let mut cmd = CommandBuilder::new("");
+        cmd.env("WSLENV", "FROM_SETX/p:");
+        apply_env(&mut cmd, &wsl(vec![]));
+        assert_eq!(wslenv(&cmd).as_deref(), Some("FROM_SETX/p:MARSHELL_NONCE/u"));
+
+        let mut cmd = CommandBuilder::new("");
+        cmd.env("WSLENV", "FROM_SETX/p");
+        apply_env(&mut cmd, &wsl(vec![("WSLENV".into(), "MINE/u".into())]));
+        assert_eq!(wslenv(&cmd).as_deref(), Some("MINE/u:MARSHELL_NONCE/u"));
+
+        let mut cmd = CommandBuilder::new("");
+        cmd.env_remove("WSLENV");
+        apply_env(&mut cmd, &wsl(vec![]));
+        assert_eq!(wslenv(&cmd).as_deref(), Some("MARSHELL_NONCE/u"));
+
+        let env = child_env(&wsl(vec![("WSLENV".into(), "MINE/u".into())]));
+        let got = env
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("WSLENV"))
+            .map(|(_, v)| v.as_str());
+        assert_eq!(got, Some("MINE/u:MARSHELL_NONCE/u"));
+
+        // A tab that isn't WSL keeps WSLENV as it is.
+        let mut cmd = CommandBuilder::new("");
+        cmd.env("WSLENV", "FROM_SETX/p");
+        let mut spec = env_spec(vec![], vec![], None);
+        spec.nonce = Some(SpawnNonce {
+            value: "0123".into(),
+            wslenv: None,
+        });
+        apply_env(&mut cmd, &spec);
+        assert_eq!(wslenv(&cmd).as_deref(), Some("FROM_SETX/p"));
+        assert!(!format!("{:?}", spec.nonce).contains("0123"));
+    }
+
+    /// #344: the elevated helper starts from an empty environment and gets exactly `child_env`'s, so an administrator WSL
+    /// tab's distro is told of the variable there too, between the person's entries and the nonce's.
+    #[test]
+    fn a_wsl_tabs_variable_is_named_between_the_persons_entries_and_the_nonce() {
+        let mut spec = env_spec(
+            vec![
+                ("WSLENV".into(), "MINE/u".into()),
+                ("TERMINAL_BACKGROUND".into(), "#242424".into()),
+            ],
+            vec![],
+            None,
+        );
+        spec.wslenv = vec!["TERMINAL_BACKGROUND".into()];
+        spec.nonce = Some(SpawnNonce {
+            value: "0123".into(),
+            wslenv: Some("MARSHELL_NONCE/u".into()),
+        });
+        let env = child_env(&spec);
+        let get = |name: &str| env.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str());
+        assert_eq!(get("TERMINAL_BACKGROUND"), Some("#242424"));
+        assert_eq!(get("WSLENV"), Some("MINE/u:TERMINAL_BACKGROUND/u:MARSHELL_NONCE/u"));
+    }
+
     #[test]
     fn a_profile_can_still_set_windows_terminals_marks() {
         let mut cmd = CommandBuilder::new("");
@@ -1115,6 +1407,8 @@ mod tests {
             record: Some((path.clone(), None)),
             classify: None,
             initial_command: None,
+            nonce: None,
+            wslenv: vec![],
         };
         let session = Session::spawn("t-end".into(), spec).unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -1156,6 +1450,8 @@ mod tests {
             record: None,
             classify: None,
             initial_command: None,
+            nonce: None,
+            wslenv: vec![],
         };
         if std::env::var_os("MARSHELL_TEST_LIVE_CHILD").is_some() {
             // The child: output, then a query cut short, which the filter holds as its carry.
@@ -1177,6 +1473,16 @@ mod tests {
 
     /// A session over no pty, so a test can hand `ingest` chunks of its own choosing.
     fn bare(path: &std::path::Path, classify: Option<Classifier>, initial: Option<&str>) -> Session {
+        bare_with(path, classify, initial, None)
+    }
+
+    /// `bare`, for a tab whose shell attests its marks with `nonce`.
+    fn bare_with(
+        path: &std::path::Path,
+        classify: Option<Classifier>,
+        initial: Option<&str>,
+        nonce: Option<&str>,
+    ) -> Session {
         let header = CastHeader {
             cols: 80,
             rows: 24,
@@ -1191,7 +1497,7 @@ mod tests {
                 buf: OutputBuffer::new(SCROLLBACK_BYTES),
                 screen: vt100::Parser::new(24, 80, 0),
                 dsr: DsrFilter::default(),
-                marks: Osc133Scanner::default(),
+                marks: Osc133Scanner::with_nonce(nonce.map(str::to_string)),
                 attached: false,
                 generation: 0,
                 acked: 0,
@@ -1239,6 +1545,101 @@ mod tests {
             }
         }
         (output, markers)
+    }
+
+    /// #434: in a tab with a nonce, only the shell's own attested marks move what it is doing and where it is. A remote
+    /// shell's plain prompt marks, a directory report and a mark with another nonce leave it running where it was.
+    #[test]
+    fn a_nonce_tab_follows_only_its_shells_attested_marks() {
+        const NONCE: &str = "0123456789abcdef0123456789abcdef";
+        let dir = tempfile::tempdir().unwrap();
+        let s = bare_with(&dir.path().join("n.cast"), None, None, Some(NONCE));
+        assert_eq!(s.shell_state(), None);
+        assert!(!s.command_running());
+        s.ingest(format!("\x1b]633;C;{NONCE}\x1b\\").as_bytes());
+        assert!(s.ever_executed());
+        assert!(s.command_running());
+        assert_eq!(s.shell_state(), Some(ShellState::Run));
+        s.ingest(
+            b"\x1b]133;D;0\x1b\\\x1b]133;A\x1b\\\x1b]7;file://localhost/home/gee\x07\x1b]9;9;C:\\gee\x07\
+              \x1b]633;A;deadbeef\x1b\\remote$ ",
+        );
+        assert!(s.command_running());
+        assert_eq!(s.shell_state(), Some(ShellState::Run));
+        assert_eq!(s.current_cwd(), None);
+        // The D alone ends nothing; the A after it does.
+        s.ingest(format!("\x1b]633;D;0;{NONCE}\x1b\\\x1b]633;P;Cwd=/C:/work;{NONCE}\x1b\\").as_bytes());
+        assert!(s.command_running());
+        assert_eq!(s.current_cwd(), Some(std::path::PathBuf::from("C:/work")));
+        s.ingest(format!("\x1b]633;A;{NONCE}\x1b\\").as_bytes());
+        assert!(!s.command_running());
+        assert_eq!(s.shell_state(), Some(ShellState::Prompt));
+        // A tab without one has no attested state.
+        let plain = bare(&dir.path().join("p.cast"), None, None);
+        assert_eq!(plain.shell_state(), None);
+    }
+
+    /// #607: what a development build's shell script said of its input keys (`MarshellInput`, `Q;<seq>;<state>`), which no
+    /// script of Marshell's has since #608, moves nothing: the tab's state is its marks' alone, and nothing goes back to the shell.
+    #[test]
+    fn a_scripts_answer_to_an_input_key_moves_nothing_and_gets_no_key() {
+        const NONCE: &str = "0123456789abcdef0123456789abcdef";
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = bare_with(&dir.path().join("n.cast"), None, None, Some(NONCE));
+        let (tx, rx) = mpsc::channel::<Vec<u8>>();
+        s.input = tx;
+        let attested = |body: &str| format!("\x1b]633;{body};{NONCE}\x1b\\");
+        s.ingest(
+            format!(
+                "{}{}{}",
+                attested("P;MarshellInput=1"),
+                attested("P;MarshellInputSeq=4"),
+                attested("A")
+            )
+            .as_bytes(),
+        );
+        let at = (s.shell_state(), s.command_epoch());
+        assert_eq!(at.0, Some(ShellState::Prompt));
+        for state in ["ready", "inserted", "accepted"] {
+            assert_eq!(s.ingest(attested(&format!("Q;5;{state}")).as_bytes()), 0);
+        }
+        assert_eq!((s.shell_state(), s.command_epoch()), at);
+        assert!(rx.try_recv().is_err(), "a key went to the shell");
+        // What the person types goes on as it came, in order, a half-typed key and a focus report too.
+        let typed = [&b"\x1b"[..], b"\x1b[I", b"\x1b[1;2R", b"ls\r"];
+        for bytes in typed {
+            s.write_input(bytes.to_vec());
+        }
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), typed);
+    }
+
+    /// Review finding 1 of #434: a tab given a nonce whose shell never attests (its integration didn't load) keeps
+    /// today's rules: any prompt mark moves it and any folder report is its directory, and it has no attested state.
+    /// The shell's first attested mark ends that: what plain marks did before it counts for nothing after, and only an
+    /// attested C counts as having run a command.
+    #[test]
+    fn a_nonce_tab_keeps_todays_rules_until_its_shell_attests() {
+        const NONCE: &str = "0123456789abcdef0123456789abcdef";
+        let dir = tempfile::tempdir().unwrap();
+        let s = bare_with(&dir.path().join("n.cast"), None, None, Some(NONCE));
+        s.ingest(b"\x1b]133;D\x1b\\\x1b]7;file://localhost/home/me\x1b\\\x1b]133;A\x1b\\$ ");
+        assert_eq!(s.current_cwd(), Some(std::path::PathBuf::from("/home/me")));
+        assert!(!s.command_running());
+        s.ingest(b"\x1b]133;C\x1b\\");
+        assert!(s.command_running());
+        assert!(s.ever_executed());
+        assert_eq!(s.shell_state(), None);
+        let epoch = s.command_epoch();
+        // The shell attests: a reading from before is stale, and nothing it ran before counts.
+        s.ingest(format!("\x1b]633;D;0;{NONCE}\x1b\\").as_bytes());
+        assert_ne!(s.command_epoch(), epoch);
+        assert_eq!(s.shell_state(), Some(ShellState::Unknown));
+        assert!(!s.ever_executed());
+        s.ingest(format!("\x1b]633;A;{NONCE}\x1b\\\x1b]133;C\x1b\\\x1b]9;9;C:\\x\x07").as_bytes());
+        assert_eq!(s.shell_state(), Some(ShellState::Prompt));
+        assert!(!s.command_running());
+        assert!(!s.ever_executed());
+        assert_eq!(s.current_cwd(), Some(std::path::PathBuf::from("/home/me")));
     }
 
     const E_GH_AUTH_TOKEN: &[u8] = b"\x1b]633;E;gh auth token\x1b\\";

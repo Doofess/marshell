@@ -20,7 +20,7 @@ html {
 body {
   margin: 0;
   block-size: 100dvh;
-  background: var(--bg-base);
+  background: var(--bg-frame);
   color: var(--text-1);
   font-family: var(--font-ui);
   font-size: var(--text-13);

@@ -55,11 +55,11 @@ pub async fn put(
 ) -> Result<Json<Settings>, (StatusCode, String)> {
     crate::settings::validate(&settings).map_err(|msg| (StatusCode::BAD_REQUEST, msg))?;
     let state = st.clone();
-    let to_save = settings.clone();
+    let to_save = settings;
     // Saving touches the disk: keep it off the async worker threads. The settings lock is held from
     // before the file is written until the copy in memory is replaced, so two saves at once happen
     // one after the other and the file and the memory always hold the same settings.
-    let refused = tokio::task::spawn_blocking(move || {
+    let saved = tokio::task::spawn_blocking(move || {
         // A folder that is already the backup folder isn't asked again here: an unplugged drive must not stop
         // the theme from saving. Every copy checks the folder anyway. The check reads the disk and can hang on a
         // network drive, so it runs before the settings lock is taken, which other requests wait for.
@@ -75,7 +75,7 @@ pub async fn put(
             if let Err(refusal) =
                 crate::history::storage::backup::check_folder(&state.0.home, std::path::Path::new(dir))
             {
-                return anyhow::Ok(Some(refusal.message().to_owned()));
+                return anyhow::Ok(Err(refusal.message().to_owned()));
             }
         }
         // A new default folder must be there already: nothing is made for a path that arrives in a request.
@@ -83,7 +83,7 @@ pub async fn put(
             && saved_default.as_ref() != Some(dir)
             && !std::path::Path::new(dir).is_dir()
         {
-            return anyhow::Ok(Some(crate::settings::FOLDER_MISSING.to_owned()));
+            return anyhow::Ok(Err(crate::settings::FOLDER_MISSING.to_owned()));
         }
         let back_to_builtin = saved_default.is_some() && to_save.default_folder.is_none();
         let mut current = state.0.settings.lock().unwrap();
@@ -92,7 +92,7 @@ pub async fn put(
         let import = to_save.history_import;
         let limits_changed = current.history_limit_gb != to_save.history_limit_gb
             || current.history_limit_days != to_save.history_limit_days;
-        *current = to_save;
+        *current = to_save.clone();
         if let Some(importer) = state.0.importer.get() {
             importer.set_on(import);
         }
@@ -115,15 +115,12 @@ pub async fn put(
             }
             state.set_default_folder_usable(made.is_ok());
         }
-        anyhow::Ok(None)
+        anyhow::Ok(Ok(to_save))
     })
     .await
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
-    if let Some(message) = refused {
-        return Err((StatusCode::BAD_REQUEST, message));
-    }
-    Ok(Json(settings))
+    saved.map(Json).map_err(|message| (StatusCode::BAD_REQUEST, message))
 }
 
 /// Windows Terminal's settings files, for the theme import. Read-only; on other platforms,

@@ -372,8 +372,7 @@ async fn stop_gives_done_with_a_recap() {
 
     post_fixture(&app, "event", &tab, "UserPromptSubmit").await;
     post_fixture(&app, "event", &tab, "Stop").await;
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-    let live = row(&st, &tab).live.unwrap();
+    let live = settled(&st, &tab).await;
     stop(&st, &tab);
     assert_eq!(live.state, LiveState::Done);
     assert!(live.recap.is_some_and(|r| !r.text.is_empty()));
@@ -450,7 +449,10 @@ async fn statusline_reads_the_model_and_project_compact_settings() {
     assert_eq!(percentages, vec![Some(19), Some(29), Some(12)]);
 }
 
+/// A turn that ends with a subagent still running, whose subagent then finishes. The test's clock stands still from here
+/// on (`SETTLE`), so the wait for a resume runs out only where the caller sleeps.
 async fn finish_background_subagent(app: &axum::Router, st: &AppState, tab: &str) {
+    tokio::time::pause();
     for body in [
         serde_json::json!({ "hook_event_name": "SubagentStart", "agent_id": "a" }),
         serde_json::json!({ "hook_event_name": "Stop", "background_tasks": [
@@ -473,7 +475,7 @@ async fn finish_background_subagent(app: &axum::Router, st: &AppState, tab: &str
     }
     let waiting = row(st, tab).live.unwrap();
     assert_eq!(waiting.state, LiveState::Working);
-    assert_eq!(waiting.phrase, "Waiting for subagents");
+    assert_eq!(waiting.phrase, "Waiting for Subagents");
     assert_eq!(waiting.subagents, 1);
     assert_eq!(
         status(
@@ -490,7 +492,7 @@ async fn finish_background_subagent(app: &axum::Router, st: &AppState, tab: &str
     );
     let waiting = row(st, tab).live.unwrap();
     assert_eq!(waiting.state, LiveState::Working);
-    assert_eq!(waiting.phrase, "Waiting for subagents");
+    assert_eq!(waiting.phrase, "Waiting for Subagents");
     assert_eq!(
         status(
             app,
@@ -506,7 +508,7 @@ async fn finish_background_subagent(app: &axum::Router, st: &AppState, tab: &str
     );
     let waiting = row(st, tab).live.unwrap();
     assert_eq!(waiting.state, LiveState::Working);
-    assert_eq!(waiting.phrase, "Waiting for subagents");
+    assert_eq!(waiting.phrase, "Waiting for Subagents");
     assert_eq!(waiting.subagents, 0);
 }
 
@@ -560,17 +562,22 @@ async fn live_over_http(app: &axum::Router, tab: &str) -> Option<serde_json::Val
         .map(|s| s["live"].clone())
 }
 
-/// The settle time in the tests that watch a held Done: long enough that a slow CI runner does not pass it
-/// between the Stop and the next read.
+/// The settle time in the tests that watch a held Done. They stop tokio's clock (`tokio::time::pause`) before the Stop:
+/// it then moves only while everything waits on a timer, never while the core works, so the hold ends when the test has
+/// slept through it and not because the machine was slow (#620, where a Stop's answer took 2.2 s).
 const SETTLE: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// The row's live status once it reads Done, or as it is after five seconds.
+/// How long a wait for something that does come may take. Only a failing test gets there, so it costs nothing else.
+const SLOW: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The row's live status once it reads Done, or as it is after `SLOW` on tokio's clock.
 async fn settled(st: &AppState, tab: &str) -> LiveStatus {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = tokio::time::Instant::now() + SLOW;
     loop {
-        let live = row(st, tab).live.unwrap();
-        if live.state == LiveState::Done || std::time::Instant::now() > deadline {
-            return live;
+        let live = row(st, tab).live;
+        let done = live.as_ref().is_some_and(|live| live.state == LiveState::Done);
+        if done || tokio::time::Instant::now() > deadline {
+            return live.unwrap();
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
@@ -584,12 +591,13 @@ async fn stop_then_resume_never_shows_done() {
     let tab = start_claude(&app).await;
     post_fixture(&app, "event", &tab, "UserPromptSubmit").await;
 
-    // Poll every 20 ms across the Stop and the resume, as the app's own subscriber would see the rows.
+    tokio::time::pause();
+    // Poll every 20 ms across the Stop, the resume and the hold's end, as the app's own subscriber would see the rows.
     let poller = {
         let (app, tab) = (app.clone(), tab.clone());
         tokio::spawn(async move {
             let mut seen = Vec::new();
-            for _ in 0..30 {
+            for _ in 0..60 {
                 let live = live_over_http(&app, &tab).await.unwrap();
                 seen.push(live["state"].as_str().unwrap().to_string());
                 tokio::time::sleep(Duration::from_millis(20)).await;
@@ -614,19 +622,21 @@ async fn stop_alone_settles_to_done() {
     let tab = start_claude(&app).await;
     post_fixture(&app, "event", &tab, "UserPromptSubmit").await;
 
-    let sent = std::time::Instant::now();
+    tokio::time::pause();
     post_fixture(&app, "event", &tab, "Stop").await;
     let early = row(&st, &tab);
-    let early_at = sent.elapsed();
+    tokio::time::sleep(SETTLE - std::time::Duration::from_millis(50)).await;
+    let held = row(&st, &tab).live.unwrap();
     let late = settled(&st, &tab).await;
     stop(&st, &tab);
     let early_live = early.live.unwrap();
     assert_eq!(
         early_live.state,
         LiveState::Working,
-        "read {early_at:?} after the Stop, row {:?}",
+        "read right after the Stop, row {:?}",
         early.state
     );
+    assert_eq!(held.state, LiveState::Working, "read just before the hold ends");
     assert_eq!(late.state, LiveState::Done);
     assert_eq!(late.phrase, "Done");
     assert!(late.recap.is_some_and(|r| r.text.starts_with("I ran")));
@@ -639,17 +649,16 @@ async fn a_status_line_update_does_not_cancel_the_held_done() {
     let tab = start_claude(&app).await;
     post_fixture(&app, "event", &tab, "UserPromptSubmit").await;
 
-    let sent = std::time::Instant::now();
+    tokio::time::pause();
     post_fixture(&app, "event", &tab, "Stop").await;
     assert_eq!(
         post_fixture(&app, "statusline", &tab, "statusline").await,
         StatusCode::NO_CONTENT
     );
     let held = row(&st, &tab).live.unwrap();
-    let held_at = sent.elapsed();
     let late = settled(&st, &tab).await;
     stop(&st, &tab);
-    assert_eq!(held.state, LiveState::Working, "read {held_at:?} after the Stop");
+    assert_eq!(held.state, LiveState::Working, "read right after the status line");
     assert!(held.context_pct.is_some());
     assert_eq!(late.state, LiveState::Done);
     assert!(late.recap.is_some());
@@ -814,6 +823,12 @@ async fn a_post_for_an_unknown_tab_changes_nothing() {
     let st = state(Some(KNOWN));
     let app = router(st.clone());
     let tab = start_claude(&app).await;
+    // The tab's current project is found beside the start (#524): the list is read once it has it.
+    let started = std::time::Instant::now();
+    while row(&st, &tab).current_project.is_none() {
+        assert!(started.elapsed() < SLOW, "the tab never named its project");
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
     let before = st.registry().snapshot();
 
     assert_eq!(
@@ -865,7 +880,7 @@ async fn hostile_history_body_still_updates_live_status() {
     assert_eq!(status(&app, req).await, StatusCode::NO_CONTENT);
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
 
-    let live = row(&st, &tab).live.unwrap();
+    let live = settled(&st, &tab).await;
     let remembered = st.history().latest_for_tab(&tab);
     stop(&st, &tab);
     assert_eq!(live.state, LiveState::Done);
@@ -901,8 +916,10 @@ async fn start_as(app: &axum::Router, agent: Option<&str>) -> String {
         .to_string()
 }
 
+/// On a clock that stands still (`SETTLE`): only a hold that was opened moves it, by its whole 30 s, never a slow answer.
 async fn assert_dropped(st: &AppState, app: &axum::Router, tab: &str) {
-    let started = std::time::Instant::now();
+    tokio::time::pause();
+    let started = tokio::time::Instant::now();
     let code = post_fixture(app, "permission", tab, "PermissionRequest").await;
     assert_eq!(code, StatusCode::NO_CONTENT);
     assert!(
@@ -1230,16 +1247,38 @@ async fn a_lone_session_end_in_a_wsl_tab_leaves_no_status() {
     assert_eq!(info.live, None);
 }
 
+/// A non-WSL shell tab's processes are the watcher's to read: a hook names the tab's harness only until the watcher's
+/// next reading, which, without that harness in front, takes the name away (the owner's ruling 1 on #408). Its shell
+/// reports the command the harness runs in: one that doesn't waits for the watcher's reading (#478).
 #[tokio::test]
-async fn a_non_wsl_shell_tab_is_not_marked_by_hooks() {
+async fn a_non_wsl_shell_tab_is_marked_by_hooks_only_until_the_watcher_reads_it() {
     let st = wsl_state();
     let app = router(st.clone());
     let tab = start_shell(&app, "sleeper").await;
     assert_eq!(st.wsl_distro_of_tab(&tab), None);
+    let away = marshell_protocol::api::UiView {
+        window_focused: false,
+        visible_tabs: Vec::new(),
+        main_tab: None,
+    };
+    st.registry().mark(&tab, marshell_core::pty::Mark::Executed, &away);
     post_fixture(&app, "event", &tab, "UserPromptSubmit").await;
-    let info = row(&st, &tab);
+    let marked = foreground_agent(&st, &tab);
+    let generation = st.registry().generation(&tab).unwrap();
+    st.registry().set_foreground(
+        &tab,
+        generation,
+        Some(marshell_protocol::api::Foreground {
+            program: "fake-agent".into(),
+            command_line: None,
+            agent: None,
+        }),
+    );
+    let read = row(&st, &tab);
     stop(&st, &tab);
-    assert_eq!(info.foreground, None);
+    assert_eq!(marked.as_deref(), Some("claude"));
+    assert_eq!(read.foreground.and_then(|f| f.agent), None);
+    assert_eq!(read.harness, None);
 }
 
 #[tokio::test]
@@ -1604,7 +1643,7 @@ async fn a_prompt_resolves_in_the_folder_the_shell_is_in() {
     save_refs(&st, &b.repo, true, login_button());
     let tab = start_profile_in(&app, "reporter", "claude", &a.repo).await;
     // The shell's report arrives some time after the process starts.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + SLOW;
     while st.session(&tab).and_then(|s| s.current_cwd()).is_none() {
         assert!(
             std::time::Instant::now() < deadline,
@@ -1655,11 +1694,14 @@ async fn a_disabled_project_or_unreadable_file_is_a_204() {
         submit(&app, "claude", Some(&tab), "fix the login button").await.0,
         StatusCode::OK
     );
-    let file = st
-        .home()
-        .join("projects")
-        .join(marshell_core::references::project_id(&p.repo))
-        .join(marshell_core::references::FILE_NAME);
+    let projects: Vec<_> = std::fs::read_dir(st.home().join("projects"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    let [project] = &projects[..] else {
+        panic!("one project was saved: {projects:?}");
+    };
+    let file = project.join(marshell_core::references::FILE_NAME);
     std::fs::write(&file, "{ this is not json").unwrap();
     // The `.bak` still holds a readable copy, which is the fallback and is meant: the prompt is still answered.
     assert!(
@@ -1698,15 +1740,25 @@ fn wsl_reporter(folder: &str) -> marshell_protocol::api::Profile {
     }
 }
 
-/// A WSL tab whose shell reports `folder`, once it has.
+/// A WSL tab whose shell reports `folder`, once its row has taken it. The note reads the row's directory
+/// (`hook::note_folder`), and the row takes a shell's report only at the foreground watcher's next reading
+/// (`Registry::report_dir`'s hold), a moment after the session has it: so the wait is on the row (#438).
 async fn wsl_tab_reporting(st: &AppState, app: &axum::Router, folder: &str) -> String {
     let tab = start_shell(app, "wsl-reporter").await;
     assert_eq!(st.wsl_distro_of_tab(&tab).as_deref(), Some(DISTRO));
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while st.session(&tab).and_then(|s| s.current_cwd()).is_none() {
+    let deadline = std::time::Instant::now() + SLOW;
+    loop {
+        let reported = st
+            .session(&tab)
+            .and_then(|s| s.current_cwd())
+            .map(|p| p.to_string_lossy().into_owned());
+        let taken = row(st, &tab).current_dir;
+        if reported.is_some() && taken == reported {
+            break;
+        }
         assert!(
             std::time::Instant::now() < deadline,
-            "the shell never reported {folder}"
+            "the row never took the folder the shell reported ({folder}): session {reported:?}, row {taken:?}"
         );
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
@@ -2003,10 +2055,10 @@ fn reserve_codex(st: &AppState, cwd: &std::path::Path) -> String {
     "codex-tab".into()
 }
 
-/// Waits up to 5 s for the archive copy of `agent`'s session `id`, then for History to list it with turns.
+/// Waits up to `SLOW` for the archive copy of `agent`'s session `id`, then for History to list it with turns.
 async fn listed_turns_after_copy(st: &AppState, agent: &str, id: &str) -> u32 {
     let archive = marshell_core::history::archive::archive_paths(st.home(), agent, id).0;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + SLOW;
     loop {
         let turns = st
             .history()
@@ -2082,9 +2134,10 @@ fn waiting_opens(st: &AppState) -> Vec<marshell_protocol::api::PaneOpen> {
     st.opens().subscribe().borrow().clone()
 }
 
-/// The opens, once there are `count` of them (up to 2 s), as the spawned task fills the queue after the hook answers.
+/// The opens, once there are `count` of them (up to `SLOW`), as the spawned task fills the queue after the hook answers.
 async fn opens_when(st: &AppState, count: usize) -> Vec<marshell_protocol::api::PaneOpen> {
-    for _ in 0..100 {
+    let deadline = std::time::Instant::now() + SLOW;
+    while std::time::Instant::now() < deadline {
         if waiting_opens(st).len() >= count {
             break;
         }

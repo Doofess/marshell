@@ -69,10 +69,10 @@ describe("StatusBar.css", () => {
   it("is the container the strip's width rules measure, so the stylesheet hides items by the bar's own width", () => {
     expect(rule(".status-bar")).toContain("container-type: inline-size");
   });
-  it("is one row of its own height, raised a step from the terminal, with a hairline edge drawn as an inset shadow", () => {
+  it("is one row of its own height, a shade darker than the terminal, with a hairline edge drawn as an inset shadow", () => {
     const r = rule(".status-bar");
     expect(r).toMatch(/block-size:\s*24px/);
-    expect(r).toContain("background: var(--bg-raised)");
+    expect(r).toContain("background: var(--bg-frame)");
     expect(r).toContain("box-shadow: inset 0 1px 0 var(--hairline)");
   });
   it("is not a card: no radius, no outline, no border", () => {

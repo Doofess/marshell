@@ -175,19 +175,16 @@ describe("MainWindow: the status bar follows the selected session", () => {
 });
 
 describe("MainWindow: the sidebar footer", () => {
-  it("defaults to the scenario's plan and doctor numbers, so the stories do not change", () => {
-    const h = html();
-    expect(h).toContain("5h 38%");
-    expect(h).toContain("Doctor: 3 issues");
+  it("defaults to the scenario's plan numbers, alone, so the stories do not change", () => {
+    expect(html()).toMatch(/<span class="sidebar__plan" aria-hidden="true">5h 38%<\/span><\/footer>/);
   });
-  it("shows no footer, and no made-up plan or doctor numbers, when given null", () => {
+  it("shows no footer, and no made-up plan numbers, when given null", () => {
     const h = html({ footer: null });
     expect(h).not.toContain("sidebar__footer");
-    expect(h).not.toContain("Doctor:");
     expect(h).not.toContain("5h ");
   });
   it("shows the numbers it is given", () => {
-    expect(html({ footer: { doctorIssues: 2 } })).toContain("Doctor: 2 issues");
+    expect(html({ footer: { planPct: 72, fiveHourPct: 72 } })).toContain("5h 72%");
   });
 });
 
@@ -196,39 +193,41 @@ describe("MainWindow: the shell panel in the sidebar", () => {
   const tall = { width: 1180, height: 880 } as const;
   it("is in the expanded sidebar by default, under the session list and above the footer", () => {
     const h = html(tall);
-    expect(h).toContain('aria-label="Shell"');
-    expect(h.indexOf('role="listbox"')).toBeLessThan(h.indexOf('aria-label="Shell"'));
-    expect(h.indexOf('aria-label="Shell"')).toBeLessThan(h.indexOf("sidebar__footer"));
+    expect(h).toContain('aria-label="Sidebar Shell"');
+    expect(h.indexOf('role="listbox"')).toBeLessThan(h.indexOf('aria-label="Sidebar Shell"'));
+    expect(h.indexOf('aria-label="Sidebar Shell"')).toBeLessThan(h.indexOf("sidebar__footer"));
   });
-  it("is plain PowerShell on Windows, in the focused session's folder", () => {
+  it("is named Sidebar Shell until its shell is known, over a PowerShell on Windows in the focused session's folder", () => {
     const sh = shellOf(html(tall));
-    expect(sh).toContain("PowerShell");
-    expect(sh).toContain(">my-app<");
+    expect(sh).toContain(">Sidebar Shell</span>");
+    expect(sh).toContain('aria-label="PowerShell terminal"');
+    expect(sh).toMatch(/data-script="[^"]*my-app/);
+    expect(sh).not.toContain(">my-app<");
   });
   it("is not an agent: its panel carries no vendor, so the window's vendor accent does not make it look like a session", () => {
     expect(shellOf(html(tall))).not.toContain("data-agent");
   });
   it("follows the selected session", () => {
     const h = html({ selectedId: "needs-permission", width: 1700, height: 900 });
-    expect(shellOf(h)).toContain(">payments<");
+    expect(shellOf(h)).toMatch(/data-script="[^"]*payments/);
   });
   it("is zsh on macOS and bash on Linux", () => {
     expect(shellOf(html({ ...tall, os: "mac" }))).toContain("zsh");
     expect(shellOf(html({ ...tall, os: "linux" }))).toContain("bash");
   });
   it("is not in the rail or in focus mode, where there is no room for it", () => {
-    expect(html({ layout: "rail" })).not.toContain('aria-label="Shell"');
-    expect(html({ layout: "focus", sidebarPref: "focus" })).not.toContain('aria-label="Shell"');
-    expect(html({ width: 940 })).not.toContain('aria-label="Shell"');
+    expect(html({ layout: "rail" })).not.toContain('aria-label="Sidebar Shell"');
+    expect(html({ layout: "focus", sidebarPref: "focus" })).not.toContain('aria-label="Sidebar Shell"');
+    expect(html({ width: 940 })).not.toContain('aria-label="Sidebar Shell"');
   });
   it("can be left out", () => {
-    expect(html({ ...tall, shell: false })).not.toContain('aria-label="Shell"');
+    expect(html({ ...tall, shell: false })).not.toContain('aria-label="Sidebar Shell"');
   });
   it("shows only its header when the user hid it", () => {
     const sh = shellOf(html({ ...tall, shellCollapsed: true }));
     expect(sh).toContain('data-collapsed="true"');
     expect(sh).not.toContain("scripted-terminal");
-    expect(sh).toContain('aria-label="Shell panel"');
+    expect(sh).toContain('aria-label="Sidebar Shell"');
   });
   it("hides itself in a window too short to leave the list two rows, when the lane takes its 40%", () => {
     const many = Array.from({ length: 12 }, (_, i) => ({ ...SCENARIO_REQUESTS[0]!, id: `r${i}`, waitingMs: 1000 + i }));
@@ -251,22 +250,24 @@ describe("MainWindow: the shell panel in the sidebar", () => {
     expect(sh).not.toContain("data-collapsed");
     expect(shellOf(html({ ...short, shell: { forceOpen: true, hidden: true } }))).toContain('data-collapsed="true"');
   });
-  it("shows the live terminal it is given, in the folder it is given", () => {
-    const sh = shellOf(html({ ...tall, shell: { terminal: <div data-testid="live" />, cwd: "elsewhere" } }));
+  it("shows the live terminal it is given, under the name it is given, with no folder", () => {
+    const sh = shellOf(html({ ...tall, shell: { terminal: <div data-testid="live" />, cwd: "elsewhere", headerName: "PowerShell 7" } }));
     expect(sh).toContain('data-testid="live"');
     expect(sh).not.toContain("scripted-terminal");
-    expect(sh).toContain(">elsewhere<");
+    expect(sh).toContain(">PowerShell 7</span>");
+    expect(sh).toContain('aria-label="Move PowerShell 7 to the list"');
+    expect(sh).not.toContain("elsewhere");
   });
   it("no shell panel in the rail or focus mode", () => {
     const live = { terminal: <div data-testid="live" /> };
     for (const p of [{ layout: "rail" as const }, { layout: "focus" as const, sidebarPref: "focus" as const }, { sidebarPref: "rail" as const }, { width: 940 }]) {
       const h = html({ ...tall, ...p, shell: live });
-      expect(h).not.toContain('aria-label="Shell"');
+      expect(h).not.toContain('aria-label="Sidebar Shell"');
       expect(h).not.toContain('data-testid="live"');
     }
   });
   it("has its own button for opening it as a session, named for the shell", () => {
-    expect(html(tall)).toContain('aria-label="Move PowerShell to the list"');
+    expect(html(tall)).toContain('aria-label="Move Sidebar Shell to the list"');
   });
 });
 

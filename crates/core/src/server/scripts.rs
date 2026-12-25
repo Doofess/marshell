@@ -3,6 +3,7 @@
 
 use super::AppState;
 use super::sessions::start_script;
+use super::terminal_colours::Colours;
 use crate::{projects, scripts};
 use axum::Json;
 use axum::extract::{Query, State};
@@ -103,5 +104,8 @@ pub async fn run(
     };
     let argv = scripts::argv(&scripts::default_shell(), &script);
     let size = (req.cols.unwrap_or(80), req.rows.unwrap_or(24));
-    Ok(Json(start_script(&st, argv, name, current.root, size, kind).await?))
+    let colours = Colours::sent(req.terminal_background.as_deref(), None);
+    Ok(Json(
+        start_script(&st, argv, name, current.root, size, colours, kind).await?,
+    ))
 }

@@ -134,3 +134,21 @@ describe("Rail: the list scrolls", () => {
     expect(renderToStaticMarkup(<Rail rows={rows} needsYou={0} />)).not.toContain("rail__menu");
   });
 });
+
+describe("Rail: an idle tab draws no status glyph (#495)", () => {
+  it("gives it its mark, no glyph, and a label that still says Idle for an agent", () => {
+    const idle: RowModel = { ...rows[0]!, id: "i", status: "idle", phrase: "Idle" };
+    const h = renderToStaticMarkup(<Rail rows={[idle]} needsYou={0} />);
+    expect(h).toMatch(/class="agent-mark"[^>]*width="20"/);
+    expect(h).not.toContain("status-glyph");
+    expect(h).toContain("Idle");
+  });
+});
+
+describe("Rail: a plain shell's button says nothing about idleness (#539)", () => {
+  it("names a shell at its prompt with no status word", () => {
+    const shell: RowModel = { id: "p", name: "pwsh", project: "my-app", projectKey: "my-app", agent: "powershell", status: "idle", phrase: "" };
+    const h = renderToStaticMarkup(<Rail rows={[shell]} needsYou={0} />);
+    expect(h).toContain('aria-label="pwsh, my-app. PowerShell."');
+  });
+});

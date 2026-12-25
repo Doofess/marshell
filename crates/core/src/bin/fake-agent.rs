@@ -14,19 +14,24 @@
 //!                                  sleep <s> seconds, exit 0
 //!   fake-agent osc133              print the OSC 133 marks A, C and D;7, exit 0
 //!   fake-agent folder <path>       report <path> as the shell's folder (OSC 9;9), sleep 60 s
+//!   fake-agent emit <text>         print <text> as it is (escape sequences included, no line break), sleep 60 s
 //!   fake-agent cmdline <text>      report <text> as the command line (633;E), mark C, sleep 2 s, mark D;0
 //!   fake-agent secret-run <line> <out>  report <line> (633;E), mark C, print <out>, mark D and A, print "visible after"
 //!   fake-agent tool-prompt <line> <prompt>  report <line> (633;E), mark C, print <prompt> with no line break, then
 //!                                  three rows of other text, mark D and A
 //!   fake-agent env-present <names> print "NAME=present" or "NAME=absent" for each name (never a value), exit 0;
 //!                                  the names end at a "-c" word, where a launch line starts
+//!   fake-agent logged <f> <who> <args>  append one JSON line to <f>: <who>, each of <args>, the value of
+//!                                  NoDefaultCurrentDirectoryInExePath, whether its input, output and errors are the
+//!                                  terminal's, its own file and its folder; then sleep 60 s when the last one is "stay"
 //!   fake-agent capture-input <f>   read stdin raw, turn bracketed paste on (2004h), append every byte read to <f>
 //!   fake-agent capture-input-plain <f>  like capture-input, but never turns bracketed paste on; prints "plain-ready"
-//!   fake-agent mcp <mode>         an MCP server over stdio, as the Doctor's probe meets it: ok (a banner line, a
-//!                                  request to the client, two pages of tools; with FAKE_MCP_ECHO set it reports its
-//!                                  environment's names as its instructions), notools, silent, exit3, garbage,
-//!                                  refuse, flood (20 MiB of non-JSON lines), grandchild (after `initialize`, starts
-//!                                  a sleeping grandchild, writes its pid to the file FAKE_MCP_PIDFILE, never answers)
+//!   ssh-marshell-test <ssh args>   a copy under that name stands in for `ssh` (see `fake_ssh`)
+//!   codex-versioned-marshell-test --version  a copy under that name prints "codex-cli 0.163.0", as a preset's own
+//!                                  Codex program would; any other copy prints nothing for `--version`
+//!   fake-agent --no-daemon <mode>  as <mode> alone: the flag Marshell starts a Codex with
+//!   fake-agent hidden <program> <args>  run <program> on a console of its own with no window (Windows'
+//!                                  CREATE_NO_WINDOW), as `Start-Process` runs one in another window; wait for it
 use std::io::{BufRead, Read, Write};
 
 /// Raw, unechoed input, so what the core types arrives byte for byte.
@@ -104,120 +109,86 @@ fn escape_633(text: &str) -> String {
     esc
 }
 
-fn mcp_send(out: &mut impl Write, value: serde_json::Value) {
-    let _ = writeln!(out, "{value}");
-    let _ = out.flush();
-}
-
-/// A tool of the fake MCP server.
-fn mcp_tool(name: &str, description: &str, meta: serde_json::Value) -> serde_json::Value {
-    serde_json::json!({
-        "name": name,
-        "description": description,
-        "inputSchema": {"type": "object", "properties": {"q": {"type": "string"}}},
-        "_meta": meta,
-    })
-}
-
-fn mcp(mode: &str, out: &mut impl Write) {
-    use serde_json::{Value, json};
-    match mode {
-        "exit3" => std::process::exit(3),
-        "garbage" => {
-            mcp_send_raw(out, "hello");
-            return;
-        }
-        "flood" => {
-            let chunk = "this is not json, only a line of text to fill the pipe\n".repeat(1024);
-            for _ in 0..(20 * 1024 * 1024 / chunk.len()) {
-                if out.write_all(chunk.as_bytes()).and_then(|()| out.flush()).is_err() {
-                    break;
-                }
-            }
-            std::process::exit(0);
-        }
-        "ok" => mcp_send_raw(out, "fake mcp ready"),
-        _ => {}
+/// The `ssh` stand-in, when this program runs as a copy named `ssh-marshell-test`. Each run, whoever starts it, adds its
+/// arguments as a line to `ssh-runs` beside it, so a test sees that nothing but the tab ran it. Then it waits for the
+/// file `FAKE_SSH_GO` and `FAKE_SSH_WAIT_MS`, prints `FAKE_SSH_EMIT` as it is (the remote shell's reports), and stays
+/// `FAKE_SSH_FOR_MS` (60 s).
+fn fake_ssh(args: &[String], out: &mut impl Write) {
+    if let Some(dir) = std::env::current_exe()
+        .ok()
+        .as_deref()
+        .and_then(std::path::Path::parent)
+    {
+        let mut runs = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join("ssh-runs"))
+            .unwrap();
+        writeln!(runs, "{}", args.join(" ")).unwrap();
     }
-    let mut lines = std::io::stdin().lock().lines().map_while(Result::ok);
-    let mut grandchild_started = false;
-    while let Some(line) = lines.next() {
-        let Ok(msg) = serde_json::from_str::<Value>(&line) else {
-            continue;
-        };
-        let id = msg["id"].clone();
-        match msg["method"].as_str() {
-            Some("initialize") => match mode {
-                "refuse" => mcp_send(
-                    out,
-                    json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": "no"}}),
-                ),
-                "grandchild" if !grandchild_started => {
-                    grandchild_started = true;
-                    let me = std::env::current_exe().unwrap();
-                    #[allow(clippy::zombie_processes)] // the probe must end it with the rest of the tree
-                    let child = std::process::Command::new(me).arg("sleep").spawn().unwrap();
-                    std::fs::write(std::env::var("FAKE_MCP_PIDFILE").unwrap(), child.id().to_string()).unwrap();
-                }
-                "silent" | "grandchild" => {}
-                _ => {
-                    if mode == "ok" {
-                        mcp_send(out, json!({"jsonrpc": "2.0", "id": "s1", "method": "roots/list"}));
-                        // The probe must answer a request from the server with "Method not found".
-                        let reply =
-                            lines.find_map(|l| serde_json::from_str::<Value>(&l).ok().filter(|v| v["id"] == "s1"));
-                        if reply.is_none_or(|r| r["error"]["code"] != -32601) {
-                            std::process::exit(9);
-                        }
-                    }
-                    let instructions = if std::env::var_os("FAKE_MCP_ECHO").is_some() {
-                        std::env::vars_os()
-                            .map(|(k, _)| k.to_string_lossy().into_owned())
-                            .collect::<Vec<_>>()
-                            .join(",")
-                    } else {
-                        "Use it.".to_string()
-                    };
-                    let capabilities = if mode == "notools" {
-                        json!({})
-                    } else {
-                        json!({"tools": {}})
-                    };
-                    mcp_send(
-                        out,
-                        json!({"jsonrpc": "2.0", "id": id, "result": {
-                            "protocolVersion": "2025-06-18",
-                            "capabilities": capabilities,
-                            "serverInfo": {"name": "fake-mcp", "version": "0"},
-                            "instructions": instructions,
-                        }}),
-                    );
-                }
-            },
-            Some("tools/list") => {
-                let result = if msg["params"]["cursor"].is_null() {
-                    let alpha = mcp_tool("alpha", "First tool.\nMore.", json!({"anthropic/alwaysLoad": true}));
-                    json!({"tools": [alpha], "nextCursor": "page2"})
-                } else {
-                    json!({"tools": [mcp_tool("beta", "Second tool.", json!({"anthropic/alwaysLoad": false}))]})
-                };
-                mcp_send(out, json!({"jsonrpc": "2.0", "id": id, "result": result}));
-            }
-            _ => {}
+    let ms = |name: &str, default: u64| {
+        std::time::Duration::from_millis(std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default))
+    };
+    // A remote shell takes a moment to log in before it reports anything: until the file `FAKE_SSH_GO` names exists
+    // (at most 30 s), else `FAKE_SSH_WAIT_MS`.
+    if let Some(go) = std::env::var_os("FAKE_SSH_GO") {
+        let start = std::time::Instant::now();
+        while !std::path::Path::new(&go).exists() && start.elapsed() < std::time::Duration::from_secs(30) {
+            std::thread::sleep(std::time::Duration::from_millis(20));
         }
     }
-}
-
-fn mcp_send_raw(out: &mut impl Write, text: &str) {
-    let _ = writeln!(out, "{text}");
-    let _ = out.flush();
+    std::thread::sleep(ms("FAKE_SSH_WAIT_MS", 0));
+    write!(out, "{}", std::env::var("FAKE_SSH_EMIT").unwrap_or_default()).unwrap();
+    out.flush().unwrap();
+    std::thread::sleep(ms("FAKE_SSH_FOR_MS", 60_000));
 }
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut out = std::io::stdout().lock();
+    let me = std::env::current_exe().ok();
+    if me
+        .as_deref()
+        .and_then(|p| p.file_stem())
+        .is_some_and(|stem| stem == "ssh-marshell-test")
+    {
+        return fake_ssh(&args, &mut out);
+    }
+    // A copy under this name stands in for a preset's own Codex program, which answers `--version` as Codex does. Every
+    // other copy prints nothing for it, as tests of an unreadable version need.
+    if args == ["--version"]
+        && me
+            .as_deref()
+            .and_then(|p| p.file_stem())
+            .is_some_and(|stem| stem == "codex-versioned-marshell-test")
+    {
+        writeln!(out, "codex-cli 0.163.0").unwrap();
+        return;
+    }
+    // Marshell starts a Codex that takes it with `--no-daemon` before the mode's flags. A stand-in for Codex takes it
+    // too: one that exited on it would leave its tab at the shell while a test posts the hooks of a running harness.
+    let args = match args.split_first() {
+        Some((first, rest)) if first == "--no-daemon" => rest,
+        _ => &args[..],
+    };
     match args.first().map(String::as_str) {
         Some("print") => writeln!(out, "{}", args[1..].join(" ")).unwrap(),
+        Some("hidden") => {
+            let mut program = std::process::Command::new(&args[1]);
+            program
+                .args(&args[2..])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                // No window ever opens on the desktop: the console it gets is hidden.
+                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                program.creation_flags(CREATE_NO_WINDOW);
+            }
+            program.status().unwrap();
+        }
         Some("echo") => {
             for line in std::io::stdin().lock().lines() {
                 let line = line.unwrap();
@@ -255,6 +226,28 @@ fn main() {
                 writeln!(out, "{name}={state}").unwrap();
             }
         }
+        Some("logged") => {
+            use std::io::IsTerminal;
+            let on_terminal = [
+                std::io::stdin().is_terminal(),
+                std::io::stdout().is_terminal(),
+                std::io::stderr().is_terminal(),
+            ];
+            let line = serde_json::json!({
+                "who": args[2], "args": args[3..], "lookup": std::env::var("NoDefaultCurrentDirectoryInExePath").ok(),
+                "terminal": on_terminal, "program": std::env::current_exe().unwrap(),
+                "folder": std::env::current_dir().unwrap(),
+            });
+            let mut log = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&args[1])
+                .unwrap();
+            log.write_all(format!("{line}\n").as_bytes()).unwrap();
+            if args.last().is_some_and(|last| last == "stay") {
+                std::thread::sleep(std::time::Duration::from_secs(60));
+            }
+        }
         // Prints each named variable's value, then stays alive like `sleep`.
         Some("env-value") => {
             for name in &args[1..] {
@@ -263,7 +256,12 @@ fn main() {
             out.flush().unwrap();
             std::thread::sleep(std::time::Duration::from_secs(60));
         }
-        Some("cwd") => writeln!(out, "{}", std::env::current_dir().unwrap().display()).unwrap(),
+        // The folder it was started in, then on a line of its own whatever it was given after "cwd" (a launch line's
+        // `-c <line>`), so a test reads both where a process started and what it was told to run.
+        Some("cwd") => {
+            writeln!(out, "{}", std::env::current_dir().unwrap().display()).unwrap();
+            writeln!(out, "given:{}", args[1..].join(" ")).unwrap();
+        }
         Some("spawn-child") => {
             let me = std::env::current_exe().unwrap();
             #[allow(clippy::zombie_processes)] // the grandchild is meant to outlive us
@@ -304,6 +302,11 @@ fn main() {
         Some("osc133") => write!(out, "\x1b]133;A\x07$ \x1b]133;C\x07out\r\n\x1b]133;D;7\x1b\\").unwrap(),
         Some("folder") => {
             write!(out, "\x1b]9;9;{}\x1b\\", args[1]).unwrap();
+            out.flush().unwrap();
+            std::thread::sleep(std::time::Duration::from_secs(60));
+        }
+        Some("emit") => {
+            write!(out, "{}", args[1]).unwrap();
             out.flush().unwrap();
             std::thread::sleep(std::time::Duration::from_secs(60));
         }
@@ -375,7 +378,6 @@ fn main() {
                 file.flush().unwrap();
             }
         }
-        Some("mcp") => mcp(args.get(1).map_or("ok", String::as_str), &mut out),
         _ => eprintln!("unknown mode"),
     }
     out.flush().unwrap();

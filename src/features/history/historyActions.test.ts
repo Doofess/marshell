@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ApiError } from "../../lib/api/client";
 import { history } from "../../lib/api/history";
-import { actionAnnouncement, deleteConversation, forkConversation } from "./historyActions";
+import { actionAnnouncement, deleteConversation, forkConversation, resumeConversation } from "./historyActions";
 
 const ep = { port: 1, token: "t" } as unknown as Parameters<typeof forkConversation>[0];
+const drawn = { cols: 80, rows: 24, terminal_background: "#242424" };
 const target = { agent: "claude", session_id: "s1" };
 
 afterEach(() => vi.restoreAllMocks());
@@ -12,9 +14,11 @@ describe("forkConversation", () => {
     const call = vi.spyOn(history, "fork").mockResolvedValue({ ok: true, tabId: "t9" });
     const onResumed = vi.fn();
     const refuse = vi.fn();
-    await forkConversation(ep, target, { cols: 80, rows: 24 }, { onResumed, refuse });
-    expect(call).toHaveBeenCalledWith(ep, "claude", "s1", { cols: 80, rows: 24 });
+    const onNote = vi.fn();
+    await forkConversation(ep, target, drawn, { onResumed, onNote, refuse });
+    expect(call).toHaveBeenCalledWith(ep, "claude", "s1", drawn);
     expect(onResumed).toHaveBeenCalledWith("t9");
+    expect(onNote).not.toHaveBeenCalled();
     expect(refuse).not.toHaveBeenCalled();
   });
 
@@ -22,12 +26,49 @@ describe("forkConversation", () => {
     const onResumed = vi.fn();
     const refuse = vi.fn();
     vi.spyOn(history, "fork").mockResolvedValueOnce({ ok: false, reason: "This conversation is running in a tab." });
-    await forkConversation(ep, target, { cols: 80, rows: 24 }, { onResumed, refuse });
+    await forkConversation(ep, target, drawn, { onResumed, onNote: vi.fn(), refuse });
     expect(refuse).toHaveBeenLastCalledWith("This conversation is running in a tab.");
     vi.spyOn(history, "fork").mockRejectedValueOnce(new Error("offline"));
-    await forkConversation(ep, target, { cols: 80, rows: 24 }, { onResumed, refuse });
+    await forkConversation(ep, target, drawn, { onResumed, onNote: vi.fn(), refuse });
     expect(refuse).toHaveBeenLastCalledWith("Couldn't fork: offline");
     expect(onResumed).not.toHaveBeenCalled();
+  });
+
+  it("shows the core's note after the new tab is on screen", async () => {
+    const note = "My Claude no longer exists, so Fork starts a new conversation from this one in Claude Code.";
+    vi.spyOn(history, "fork").mockResolvedValue({ ok: true, tabId: "t9", note });
+    const said: string[] = [];
+    await forkConversation(ep, target, drawn, { onResumed: (tab) => said.push(tab), onNote: (text) => said.push(text), refuse: vi.fn() });
+    expect(said).toEqual(["t9", note]);
+  });
+});
+
+describe("resumeConversation", () => {
+  const to = () => ({ onResumed: vi.fn(), onNote: vi.fn(), refuse: vi.fn() });
+
+  it("hands over the new tab, and the core's note when it started the harness in place of a deleted own agent", async () => {
+    const note = "My Codex no longer exists, so Resume opens this conversation in Codex.";
+    const call = vi.spyOn(history, "resume").mockResolvedValue({ ok: true, tabId: "t9", note });
+    const h = to();
+    await resumeConversation(ep, { agent: "codex", session_id: "s1" }, drawn, h);
+    expect(call).toHaveBeenCalledWith(ep, "codex", "s1", drawn);
+    expect(h.onResumed).toHaveBeenCalledWith("t9");
+    expect(h.onNote).toHaveBeenCalledWith(note);
+    expect(h.refuse).not.toHaveBeenCalled();
+  });
+
+  it("says nothing more without a note, and gives a refusal or a failure in words", async () => {
+    const h = to();
+    vi.spyOn(history, "resume").mockResolvedValueOnce({ ok: true, tabId: "t9" });
+    await resumeConversation(ep, target, drawn, h);
+    expect(h.onNote).not.toHaveBeenCalled();
+    vi.spyOn(history, "resume").mockResolvedValueOnce({ ok: false, reason: "It's open in a system terminal." });
+    await resumeConversation(ep, target, drawn, h);
+    expect(h.refuse).toHaveBeenLastCalledWith("It's open in a system terminal.");
+    vi.spyOn(history, "resume").mockRejectedValueOnce(new ApiError(503, " "));
+    await resumeConversation(ep, target, drawn, h);
+    expect(h.refuse).toHaveBeenLastCalledWith("Couldn't resume: The core answered 503.");
+    expect(h.onResumed).toHaveBeenCalledTimes(1);
   });
 });
 

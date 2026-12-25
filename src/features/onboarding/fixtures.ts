@@ -82,12 +82,13 @@ const codexStandIn = codexFile(Array.from({ length: STAND_IN }, (_, i): [string,
 
 // Antigravity hooks (agy 1.3.3's bundled hooks doc, docs/research/2026-10-15-local-install-check.md): hooks.json holds named hooks,
 // each with `enabled` and its events. PreToolUse and PostToolUse are matcher groups (a regex on the tool name; `.*` takes every
-// tool), PreInvocation, PostInvocation and Stop are flat handler lists. The payload names no event, so each command says which
+// tool), SessionStart, PreInvocation, PostInvocation and Stop are flat handler lists. The payload names no event, so each command says which
 // one it is. Timeouts are seconds and default to 30: PreToolUse gets 600 because a person answers it (the bridge releases it
 // earlier, answering "ask" so Antigravity's own prompt takes over); the rest are telemetry, capped at 10. Windows runs each
 // command through `cmd /c`, and the quoted path with its space is the case spike S10 checks.
 const ANTIGRAVITY_HOOKS: Array<[event: string, role: "event" | "permission", grouped: boolean]> = [
   ["PreToolUse", "permission", true],
+  ["SessionStart", "event", false],
   ["PostToolUse", "event", true],
   ["PreInvocation", "event", false],
   ["PostInvocation", "event", false],

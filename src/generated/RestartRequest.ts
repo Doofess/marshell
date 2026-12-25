@@ -3,5 +3,18 @@ import type { SessionMode } from "./SessionMode";
 
 /**
  * POST /v1/sessions/{tab}/restart body: start an agent session again in another mode.
+ *
+ * An unknown field is refused, because a click that still sends the plan a live tab's Resume bar once showed (`shown`,
+ * gone with #607) asked for that plan: read as a plain Restart, it would end the tab's shell unasked.
  */
-export type RestartRequest = { mode: SessionMode, cols: number, rows: number, };
+export type RestartRequest = { 
+/**
+ * The mode it starts again in. Absent: none, as for a tab launched with none; an administrator agent then starts in
+ * Manual (slice 6j2 decision 2).
+ */
+mode?: SessionMode, cols: number, rows: number, 
+/**
+ * The background the terminal draws right now (`CreateSessionRequest::terminal_background`). Absent: the one the
+ * tab's last shell started with.
+ */
+terminal_background?: string, };

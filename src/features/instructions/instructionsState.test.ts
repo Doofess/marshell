@@ -4,7 +4,7 @@ import type { LibraryDoc } from "../../generated/LibraryDoc";
 import type { LibraryView } from "../../generated/LibraryView";
 import type { ProjectInfo } from "../../generated/ProjectInfo";
 import { draftOf } from "./instructionsModel";
-import { conflictLine, fieldOf, initialState, instructionsReducer, isDirtyNow, saveKeyActs, saveNeeded, sheetTitle, type State } from "./instructionsState";
+import { conflictLine, fieldOf, initialState, instructionsReducer, isDirtyNow, saveKeyActs, saveNeeded, sheetTitle, type State, undoRefusedAnnouncement } from "./instructionsState";
 
 const doc = (name: string, body = "text\n"): LibraryDoc => ({ name, scope: "user", path: `~/${name}.md`, description: "d", clis: ["claude"], globs: [], enabled: true, body, hash: "h1" });
 const view = (...docs: LibraryDoc[]): LibraryView => ({ user_docs: docs.map((d) => ({ doc: d, rows: [] })), project_docs: [], user_orphans: [], project_orphans: [], out_of_date: 0, changed_outside: 0, found: ["claude"] });
@@ -20,6 +20,14 @@ describe("the Instructions page's reducer", () => {
   it("starts on the project holding the folder, and on none for an unknown folder", () => {
     expect(initialState(projects, "C:/dev/app/src").project).toBe("C:/dev/app");
     expect(initialState(projects, "C:/elsewhere").project).toBeNull();
+  });
+  it("starts on the project the core named, and on none where it names none or Marshell doesn't know it (#652)", () => {
+    const two: ProjectInfo[] = [...projects, { path: "C:/dev/b", name: "b", branch: null, last_used_ms: 0 }];
+    expect(initialState(two, { project: "C:\\dev\\b" }).project).toBe("C:/dev/b");
+    expect(initialState(two, null).project).toBeNull();
+    // Inside a listed project but not that project: its instructions are another project's.
+    expect(initialState(two, { project: "C:/dev/app/inner" }).project).toBeNull();
+    expect(initialState(two, undefined).project).toBe("C:/dev/app");
   });
   it("drops a view read for another project than the page's, so a slow first read can't hide the project's docs", () => {
     // The page reads the view before the projects are known (no project), then again on the first project; slice 8a's live
@@ -159,6 +167,17 @@ describe("Save", () => {
   });
   it("puts the reserved-name sentence under the name", () => {
     expect(fieldOf("A name can't be nul: Windows keeps it for a device.")).toBe("name");
+  });
+});
+// Found in the 7a final review: a refused undo only withdrew the button, so a screen reader said nothing.
+describe("undoRefusedAnnouncement", () => {
+  it("says nothing was undone and names the changed files, as an action result", () => {
+    expect(undoRefusedAnnouncement(["C:\\u\\.claude\\settings.json"])).toEqual({
+      text: "Nothing was undone: C:\\u\\.claude\\settings.json changed since the fix, so undo would overwrite it.",
+      kind: "action-result",
+    });
+    expect(undoRefusedAnnouncement(["a.json", "b.json", "c.json"]).text).toBe("Nothing was undone: a.json, b.json and c.json changed since the fix, so undo would overwrite them.");
+    expect(undoRefusedAnnouncement([]).text).toBe("Nothing was undone: a file changed since the fix, so undo would overwrite it.");
   });
 });
 describe("Ctrl+S", () => {

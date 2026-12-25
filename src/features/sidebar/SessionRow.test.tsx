@@ -56,6 +56,14 @@ describe("SessionRow (final review)", () => {
     expect(other).toContain('aria-selected="false"');
     expect(other).toContain('tabindex="-1"');
   });
+  it("draws no bar on the focused pane's row, and still marks it for the forced-colours outline (#425)", () => {
+    for (const density of ["comfortable", "expanded"] as const) {
+      const html = renderToStaticMarkup(<SessionRow row={row} density={density} selected focused />);
+      expect(html, density).not.toContain("session-row__bar");
+      expect(html, density).toContain('data-focused="true"');
+      expect(html, density).toContain('aria-selected="true"');
+    }
+  });
   it("marks muted rows so their badge does not bounce", () => {
     expect(renderToStaticMarkup(<SessionRow row={{ ...row, muted: true }} density="comfortable" />)).toContain("data-muted");
   });
@@ -365,5 +373,30 @@ describe("SessionRow: a recognised harness has no status", () => {
       const html = renderToStaticMarkup(<SessionRow row={{ ...recognised, agent: agent === "grok" ? "grok" : "generic", agentName: agent }} density="comfortable" />);
       expect(html, agent).not.toContain("data-working");
     }
+  });
+});
+
+describe("SessionRow: an idle tab draws no status glyph (#495, ruled 2026-12-11)", () => {
+  const agent: RowModel = { id: "i1", name: "api", project: "my-app", projectKey: "C:\\dev\\my-app", agent: "claude", status: "idle", phrase: "Idle", contextPct: 42 };
+  it("keeps its context ring and its second line, and its accessible name still says Idle", () => {
+    for (const density of ["comfortable", "expanded"] as const) {
+      const html = renderToStaticMarkup(<SessionRow row={agent} density={density} />);
+      expect(html, density).not.toContain("status-glyph");
+      expect(html, density).toContain("context-ring");
+      expect(html, density).toContain('role="img" aria-label="Context 42% used"');
+      expect(html, density).toContain('<span class="session-row__status-text">Idle</span>');
+      expect(html, density).toContain("Claude, Idle.");
+    }
+  });
+  it("leaves a failed shell command's words on the second line, with no glyph", () => {
+    const shell: RowModel = { ...agent, id: "i2", agent: "powershell", phrase: "Last command failed (exit 2)" };
+    delete (shell as { contextPct?: number }).contextPct;
+    const html = renderToStaticMarkup(<SessionRow row={shell} density="comfortable" />);
+    expect(html).not.toContain("status-glyph");
+    expect(html).toContain("Last command failed (exit 2)");
+  });
+  it("still draws every other status's glyph", () => {
+    for (const row of FIXTURES.filter((f) => f.status !== "idle" && f.status !== "working" && f.status !== "none"))
+      expect(renderToStaticMarkup(<SessionRow row={row} density="comfortable" />), row.id).toContain('class="status-glyph"');
   });
 });

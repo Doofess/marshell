@@ -7,8 +7,8 @@ use crate::scripts;
 use crate::server::AppState;
 use crate::store::{self, Versioned};
 use marshell_protocol::api::{
-    ChangedFile, MergeOutcome, MergePlan, MergeRequest, RemovePlan, RemoveRequest, SessionState, Task, TaskChanges,
-    TaskCreateRequest, TaskPlan,
+    ChangedFile, MergeOutcome, MergePlan, MergeRequest, RemovePlan, RemoveRequest, SessionInfo, SessionState, Task,
+    TaskChanges, TaskCreateRequest, TaskPlan,
 };
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -903,14 +903,30 @@ pub fn plan_remove(task: &Task, open_sessions: u32, home: &Path) -> (RemovePlan,
     (plan, steps)
 }
 
-/// Whether a session started in `cwd` holds the task's folder: it is there, or in a folder below.
+/// Whether `cwd` is in the task's folder: it is there, or in a folder below.
 fn in_task(task: &Task, cwd: &str) -> bool {
     projects::is_inside(cwd, &task.path)
 }
 
+/// Whether a tab is the task's: it was launched in the task's folder, or its process runs and is in it now (#671). The
+/// one rule the removal's warning counts by and its closing goes by.
+fn tab_in_task(task: &Task, tab: &SessionInfo) -> bool {
+    if in_task(task, &tab.cwd) {
+        return true;
+    }
+    // Only a running process holds the folder it moved to: a stopped tab keeps its row, which the warning never counted.
+    // Never `current_dir`: it is the program's own report, which may name a network path that `is_inside` would open
+    // (ADR 0008). `current_project` is what the core has checked.
+    tab.state == SessionState::Running
+        && tab
+            .current_project
+            .as_deref()
+            .is_some_and(|project| in_task(task, project))
+}
+
 /// How many sessions with a running process are in the task's folder.
 pub fn running_sessions(st: &AppState, task: &Task) -> u32 {
-    let rows = st.registry().sessions_where(|cwd| in_task(task, cwd));
+    let rows = st.registry().sessions_where(|tab| tab_in_task(task, tab));
     let tabs = rows.iter().filter(|s| s.state == SessionState::Running).count() as u32;
     // The shell panel has no registry row, but its shell holds the folder the same way.
     tabs + u32::from(st.panel_running_where(|cwd| in_task(task, cwd)))
@@ -920,7 +936,9 @@ pub fn running_sessions(st: &AppState, task: &Task) -> u32 {
 /// processes to die so they no longer hold the folder.
 fn close_sessions(st: &AppState, task: &Task) {
     // The rows go first, so a dying session's exit callback finds nothing to update.
-    let mut tabs = st.registry().drop_where(|cwd| in_task(task, cwd));
+    let mut tabs = st
+        .registry()
+        .drop_where(|tab| tab_in_task(task, tab), |cwd| in_task(task, cwd));
     tabs.extend(st.take_panel_where(|cwd| in_task(task, cwd)));
     for tab in tabs {
         if let Some(session) = st.remove_session(&tab) {

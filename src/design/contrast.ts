@@ -1,4 +1,4 @@
-import { differenceCiede2000, formatHex, interpolate, parse, wcagContrast } from "culori";
+import { converter, differenceCiede2000, formatHex, interpolate, parse, wcagContrast } from "culori";
 import type { ThemeValue } from "./cssTokens";
 
 const ciede = differenceCiede2000();
@@ -19,14 +19,29 @@ export function deltaE(a: string, b: string): number {
   return ciede(color(a), color(b));
 }
 
-export const SURFACES = ["--bg-base", "--bg-raised", "--bg-overlay"] as const;
+export const SURFACES = ["--bg-work", "--bg-frame"] as const;
 
-/** The lowest contrast of `c` against the three surfaces in one theme. */
+/** The lowest contrast of `c` against the two surfaces in one theme. */
 export function minOnSurfaces(c: string, tokens: Record<string, ThemeValue>, theme: "light" | "dark"): number {
   return Math.min(...SURFACES.map((s) => contrast(c, tokens[s]![theme])));
 }
 
-/** `fg` at `alpha` over `bg`, mixed in oklch the way CSS color-mix does; returns a hex string. */
+const rgb = converter("rgb");
+
+/** `color-mix(in oklch, a share, b)` of two opaque colours, which the browser does mix in oklch; returns a hex string. */
+export function mixed(a: string, b: string, share: number): string {
+  return formatHex(interpolate([color(b), color(a)], "oklch")(share));
+}
+
+/**
+ * `fg` at `alpha` over `bg`, as the browser shows it; returns a hex string. `color-mix(in oklch, fg n%, transparent)` only gives
+ * `fg` an alpha, and the browser lays that over what is under it channel by channel in sRGB.
+ */
 export function overlay(fg: string, bg: string, alpha: number): string {
-  return formatHex(interpolate([color(bg), color(fg)], "oklch")(alpha));
+  const top = rgb(color(fg));
+  const under = rgb(color(bg));
+  // An oklch value outside sRGB is clipped before it is painted.
+  const clip = (v: number) => Math.min(1, Math.max(0, v));
+  const mix = (k: "r" | "g" | "b") => clip(top[k]) * alpha + clip(under[k]) * (1 - alpha);
+  return formatHex({ mode: "rgb", r: mix("r"), g: mix("g"), b: mix("b") });
 }

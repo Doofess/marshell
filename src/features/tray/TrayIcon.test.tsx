@@ -35,6 +35,6 @@ describe("TrayIcon", () => {
     expect(h).not.toMatch(/aria-live|role="status"|role="alert"/);
   });
   it("holds 3:1 against the light and the dark panel behind it (non-text contrast)", () => {
-    for (const theme of ["light", "dark"] as const) expect(contrast(tokens["--text-1"]![theme], tokens["--bg-raised"]![theme])).toBeGreaterThanOrEqual(3);
+    for (const theme of ["light", "dark"] as const) expect(contrast(tokens["--text-1"]![theme], tokens["--bg-frame"]![theme])).toBeGreaterThanOrEqual(3);
   });
 });

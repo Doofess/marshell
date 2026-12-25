@@ -4,7 +4,7 @@
   grid-template-rows: auto minmax(0, 1fr);
   block-size: 100%;
   min-block-size: 0;
-  background: var(--bg-base);
+  background: var(--bg-frame);
   color: var(--text-1);
 }
 .page__head {

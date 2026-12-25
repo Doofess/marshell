@@ -94,7 +94,7 @@ fn app_command(exe: &Path) -> Command {
     if let Some(dir) = exe.parent().filter(|d| !d.as_os_str().is_empty()) {
         command.current_dir(dir);
     }
-    for name in ["TAB_ID", "TERMINAL_ID", "AGENT", "SESSION_NUMBER"] {
+    for name in ["TAB_ID", "TERMINAL_ID", "AGENT", "SESSION_NUMBER", "TAB_GENERATION"] {
         command.env_remove(brand::env_var(name));
     }
     command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
@@ -283,7 +283,6 @@ mod tests {
                 window_hidden: Default::default(),
                 in_front: None,
                 import: None,
-                doctor_on_start: false,
                 default_folder: None,
                 dev_build: false,
                 dev_scratch_home: false,
@@ -314,6 +313,7 @@ mod tests {
             "MARSHELL_TERMINAL_ID",
             "MARSHELL_AGENT",
             "MARSHELL_SESSION_NUMBER",
+            "MARSHELL_TAB_GENERATION",
         ] {
             assert!(
                 removed.contains(&OsStr::new(name)),
@@ -321,7 +321,7 @@ mod tests {
             );
         }
         // Nothing else is touched: MARSHELL_HOME and the rest pass through.
-        assert_eq!(removed.len(), 4);
+        assert_eq!(removed.len(), 5);
     }
 
     #[cfg(windows)]

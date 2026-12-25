@@ -3,16 +3,20 @@
   /* The app's scheme, for controls drawn inside something that forces its own (a PDF page is always light). */
   --app-scheme: light dark;
 
-  /* Surfaces: a dark grey in dark, a soft warm white in light. High contrast puts today's true black and pure white back
-     (appearance.css), and the default terminal theme follows the window (src/features/terminal/palettes.ts). */
-  --bg-base: light-dark(oklch(97% 0.003 85), oklch(18% 0 none));
-  --bg-raised: light-dark(oklch(95.2% 0.003 85), oklch(21.5% 0 none));
-  --bg-overlay: light-dark(oklch(92.7% 0.004 75), oklch(25% 0 none));
+  /* Surfaces: two shades and no third (#617, src/styles/surfaces.test.ts).
+     --bg-work, the brighter one, is what the work is read on: every terminal with its gutter, and the bodies of the side pane's
+     panels. --bg-frame, the darker one, is everything else: the window's frame, the sidebar, the full pages, and what floats
+     (which its hairline and shadow tell from what is under it). High contrast makes both true black or pure white
+     (appearance.css), and the default terminal theme follows --bg-work (src/features/terminal/palettes.ts). */
+  --bg-work: light-dark(oklch(97% 0.003 85), oklch(26% 0 none));
+  --bg-frame: light-dark(oklch(93.4% 0.0045 80), oklch(21.5% 0 none));
 
-  /* Text: every tier is at least 4.5:1 on every surface (src/design/contrast.test.ts). */
+  /* Text: every tier is at least 4.5:1 on both surfaces (src/design/contrast.test.ts). On a filled row or box the same holds
+     for --text-1, for --text-2 up to --fill-strong, and for --text-3 up to --fill; past those a rule takes the next tier up
+     (src/design/filledText.test.ts). */
   --text-1: light-dark(oklch(21.6% 0.006 56), oklch(92.2% 0 none));
-  --text-2: light-dark(oklch(44.4% 0.011 74), oklch(71.9% 0 none));
-  --text-3: light-dark(oklch(48% 0.013 58), oklch(66.5% 0 none));
+  --text-2: light-dark(oklch(44.4% 0.011 74), oklch(74% 0 none));
+  --text-3: light-dark(oklch(48% 0.013 58), oklch(69% 0 none));
 
   --hairline: color-mix(in oklch, var(--text-1) 10%, transparent);
   /* Controls, chips and keys are told apart by a fill, never a box. */
@@ -22,9 +26,20 @@
   --selected: color-mix(in oklch, var(--text-1) 7%, transparent);
 
   /* Status. Caution is yellow (dark) and olive (light), and ΔE ≥ 15 from the app accent. */
-  --error: light-dark(oklch(56% 0.22 27), oklch(67% 0.21 29));
-  --ok: light-dark(oklch(55% 0.14 147), oklch(76.5% 0.19 147));
-  --caution: light-dark(oklch(52% 0.11 100), oklch(90% 0.17 100));
+  --error: light-dark(oklch(50% 0.2 27), oklch(67% 0.21 29));
+  --ok: light-dark(oklch(46% 0.15 143), oklch(76.5% 0.19 147));
+  --caution: light-dark(oklch(47.5% 0.095 100), oklch(90% 0.17 100));
+  /* The hues tints are mixed from, apart from the status colours: those are text too and moved to hold 4.5:1, and a tint that
+     darkened with them would take contrast from the words on it (design/contrast.test.ts). */
+  --wash-ok: light-dark(oklch(55% 0.14 147), oklch(76.5% 0.19 147));
+  --wash-error: light-dark(oklch(56% 0.22 27), oklch(67% 0.21 29));
+  --wash-caution: light-dark(oklch(52% 0.11 100), oklch(90% 0.17 100));
+  /* The same over a side pane's paper (a diff's added and removed rows, a find match, a bracket with no partner): in dark a
+     darker shade of each, because the bright ones lift the paper until code on it reads under 4.5:1. */
+  --wash-add: light-dark(oklch(55% 0.14 147), oklch(50% 0.19 147));
+  --wash-del: light-dark(oklch(56% 0.22 27), oklch(55% 0.21 29));
+  --wash-find: light-dark(oklch(52% 0.11 100), oklch(65% 0.17 100));
+  --wash-find-current: light-dark(oklch(52% 0.11 100), oklch(82% 0.17 100));
   /* A quieter ok for "done, seen": still at least 3:1 on every surface, unlike ok at 50% opacity. */
   --ok-dim: light-dark(oklch(60% 0.07 147), oklch(58% 0.09 147));
 
@@ -52,7 +67,7 @@
      on every surface, and keyword, string, constant and function stay at least ΔE 15 apart (src/design/contrast.test.ts).
      Keyword is violet, string green, constant amber, function blue; the rest sit beside them or stay near neutral. */
   --code-foreground: var(--text-1);
-  --code-background: var(--bg-base);
+  --code-background: var(--bg-work);
   --code-token-keyword: light-dark(oklch(48% 0.15 318), oklch(75% 0.13 318));
   --code-token-string: light-dark(oklch(47% 0.11 150), oklch(77% 0.14 150));
   --code-token-string-expression: light-dark(oklch(45% 0.1 175), oklch(80% 0.11 175));
@@ -62,16 +77,21 @@
   --code-token-punctuation: light-dark(oklch(46% 0.01 60), oklch(76% 0 none));
   --code-token-link: light-dark(oklch(47% 0.14 235), oklch(77% 0.11 225));
   /* Quieter than the text, and still 4.5:1. */
-  --code-token-comment: light-dark(oklch(48.5% 0.015 80), oklch(68% 0.012 80));
+  --code-token-comment: light-dark(oklch(48.5% 0.015 80), oklch(71% 0.012 80));
   /* Inserted, deleted and changed follow --ok, --error and --caution, held to 4.5:1 for text. */
   --code-token-inserted: light-dark(oklch(47% 0.12 147), oklch(76% 0.17 147));
+  /* A changed file's name and counts on its title row, whose fill needs them a little nearer the text colour
+     (src/design/filledText.test.ts). High contrast has its own (appearance.css). */
+  --title-inserted: color-mix(in oklch, var(--code-token-inserted) 95%, var(--text-1));
+  --title-deleted: color-mix(in oklch, var(--code-token-deleted) 82%, var(--text-1));
+  --title-changed: color-mix(in oklch, var(--code-token-changed) 95%, var(--text-1));
   --code-token-deleted: light-dark(oklch(50% 0.17 27), oklch(72% 0.16 29));
   --code-token-changed: light-dark(oklch(48% 0.1 100), oklch(86% 0.13 100));
   /* Conflict tints in the editor: the hues only. Editor.css draws each one translucent over the paper, so a selection shows through,
      and the contrast test blends them the same way. Mine is a cool blue-green, the disk's a warm amber, the markers a neutral. */
   --code-conflict-mine: light-dark(oklch(60% 0.11 215), oklch(70% 0.11 215));
-  --code-conflict-disk: light-dark(oklch(68% 0.13 78), oklch(74% 0.13 78));
-  --code-conflict-mark: light-dark(oklch(62% 0.02 80), oklch(72% 0.01 80));
+  --code-conflict-disk: light-dark(oklch(68% 0.13 78), oklch(72% 0.13 78));
+  --code-conflict-mark: light-dark(oklch(62% 0.02 80), oklch(57% 0.01 80));
   /* Find matches in a PDF. A page is white paper in both themes, so these are one value in both: a highlighter yellow, and a
      deeper orange for the current match. PdfView.css multiplies them over the print; the contrast test checks black on each. */
   --paper-match: oklch(91% 0.17 100);
@@ -100,9 +120,12 @@
 
   --radius: 6px;
 
-  /* Elevation: a menu or sheet over the window, and a small floating pill. Black at fixed strength in both themes. */
-  --shadow-menu: 0 8px 28px oklch(0% 0 none / 0.35);
-  --shadow-pill: 0 2px 10px oklch(0% 0 none / 0.28);
+  /* Elevation: a menu or sheet over the window, and a small floating pill. Black at fixed strength in both themes. The float
+     edge, a hairline round the surface, is there because what floats can lie on its own shade, where a shadow alone does not
+     mark its edge (#617); only a floating surface takes it or one of the shadows (surfaces.test.ts). */
+  --float-edge: 0 0 0 1px var(--hairline);
+  --shadow-menu: var(--float-edge), 0 8px 28px oklch(0% 0 none / 0.35);
+  --shadow-pill: var(--float-edge), 0 2px 10px oklch(0% 0 none / 0.28);
 
   /* Layout sizes from docs/PLAN.md "Layout" and "Sidebar rows". */
   --sidebar: 288px;
