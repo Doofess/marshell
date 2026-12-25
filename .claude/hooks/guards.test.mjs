@@ -25,7 +25,6 @@ const R = {
   S8: "Run cargo fmt --all before a Rust commit.",
   S9: `Run agy only through the agy-ask skill's script (node .claude/skills/agy-ask/run.mjs <brief file> <output file>), which starts it read-only with no shell; from the shell itself only agy --version, --help or models. Text that mentions agy is fine as a message: -m, --grep, --title or --body, or a quoted heredoc, in git commit, tag, notes, log or show, or gh pr or issue. To search for the word, use the Grep tool.`,
   S10: "Uncommitted work in a tree may be the owner's or another agent's, and a worker once wiped the lead's, so no session discards it: no checkout or restore of files from git, and no forced checkout or switch. Unstage with git restore --staged <path>, change branch with git switch <branch>, and set your own work aside with a WIP commit.",
-  S10Q: "The guard can't read the git this command runs, so it can't tell whether it discards uncommitted work or writes global git config: ",
   S11: "Global and system git config is shared by every repo on this PC, so no session writes it: git config --global or --system, or a --file that is the global config. Reads pass (--get, --list, a key alone), and so do writes to a clone's own config (git config user.email <address>) and to a scratch file (git config --file <scratch file>).",
   F1: "src/generated is written by ts-rs. Change crates/protocol and run cargo test -p marshell-protocol.",
   F3: "Capabilities, the CSP and the API guard change only with the user's word (SCOPE.md).",
@@ -1364,17 +1363,8 @@ describe("S10 and S11 read a heredoc fed to a shell (PR #274's round 3)", () => 
   }
 });
 
-describe("S10 asks when git in the command can't be read (the owner's design, PR #274's round 4)", () => {
+describe("git the guard can't read passes, and git it can read beside it keeps its rule (the owner, 2026-12-25)", () => {
   const dir = workRepo();
-  /** S10's question: an ask whose reason names what the guard couldn't read. */
-  const askedUnread = (r) => {
-    assert.equal(r.status, 0, r.stderr);
-    const d = JSON.parse(r.stdout || "null")?.hookSpecificOutput;
-    assert.equal(d?.permissionDecision, "ask", r.stdout);
-    assert.ok(d.permissionDecisionReason.startsWith(R.S10Q), d.permissionDecisionReason);
-    // What it couldn't read follows the prefix.
-    assert.match(d.permissionDecisionReason.slice(R.S10Q.length), /^\S.{10,}\.$/);
-  };
   const unread = [
     "cat <<'EOF' | bash\ngit checkout -- .\nEOF",
     'bash "$f"; git log -1',
@@ -1382,10 +1372,12 @@ describe("S10 asks when git in the command can't be read (the owner's design, PR
   ];
   const noGit = ["cat <<'EOF' | bash\necho hi\nEOF", 'bash "$f"'];
   for (const [tool, run] of TOOLS) {
-    for (const c of unread) test(`${tool}: ${JSON.stringify(c)} asks`, () => askedUnread(run(c, { cwd: dir })));
+    for (const c of unread) test(`${tool}: ${JSON.stringify(c)} passes`, () => none(run(c, { cwd: dir })));
     for (const c of noGit) test(`${tool}: ${JSON.stringify(c)}, no git word, passes`, () => none(run(c, { cwd: dir })));
+    test(`${tool}: git reset --hard beside a script it can't read still asks`, () =>
+      asked(run('bash "$f"; git reset --hard', { cwd: dir }), R.S7));
   }
-  test("a refusal still wins over the question", () => denied(shell('bash "$f"; git checkout -- .', { cwd: dir }), R.S10));
+  test("a discard beside a script it can't read is still refused", () => denied(shell('bash "$f"; git checkout -- .', { cwd: dir }), R.S10));
 });
 
 describe("S10 reads a shell's own heredoc over a pipe into it (PR #274's round 4)", () => {
@@ -1421,15 +1413,9 @@ describe("S10 reads a heredoc with the call that opened it, a wrapped shell's to
   }
 });
 
-describe("S10 and a `<<` its two readers read differently (the owner's ruling on #265)", () => {
+// The roles' git guard refuses each `<<` read two ways (git-guard.test.mjs); this one refuses only a discard it reads.
+describe("S10 and a `<<` its two readers read differently (#265)", () => {
   const dir = workRepo();
-  /** S10's question, naming the `<<` it reads two ways. */
-  const askedTwoWays = (r) => {
-    assert.equal(r.status, 0, r.stderr);
-    const d = JSON.parse(r.stdout || "null")?.hookSpecificOutput;
-    assert.equal(d?.permissionDecision, "ask", r.stdout);
-    assert.ok(d.permissionDecisionReason.startsWith(`${R.S10Q}a \`<<\` the guard reads both as a heredoc and as text`), d.permissionDecisionReason);
-  };
   const twoWays = [
     ["Bash", shell, "echo 'git checkout .' | bash -s${x:+<<A}\nharmless\nA"],
     ["Monitor", monitor, "echo 'git checkout .' | bash -s${x:+<<A}\nharmless\nA"],
@@ -1438,22 +1424,20 @@ describe("S10 and a `<<` its two readers read differently (the owner's ruling on
     ["Bash", shell, "echo 'git checkout .' | bash -s\"$(true \"\\\"\" <<A\nharmless\nA\n)\""],
     ["Bash", shell, "echo 'git checkout .' | bash -s`true <<A\nharmless\nA\n`"],
   ];
-  // Each pipes a discard into bash, which reads it: the refusal wins over the question.
+  // Each pipes a discard into bash, which reads it.
   for (const [tool, run, c] of twoWays) test(`${tool}: ${JSON.stringify(c)} is refused`, () => denied(run(c, { cwd: dir }), R.S10));
   for (const [tool, run] of [["Bash", shell], ["Monitor", monitor]]) {
-    // In Bash, `<#` is an input redirect from a file the guard can't read (and bash's own syntax error).
-    test(`${tool}: "echo 'git checkout .' | bash <# <<A #>" asks`, () =>
-      asked(
-        run("echo 'git checkout .' | bash <# <<A #>\nharmless\nA", { cwd: dir }),
-        `${R.S10Q}a script the guard can't read (#), so it can't tell what git it runs.`,
-      ));
+    // In Bash, `<#` is an input redirect from a file the guard can't read. It is bash's own syntax error too, so
+    // `call` is left out: the bash parse check at the end would fail on it.
+    test(`${tool}: "echo 'git checkout .' | bash <# <<A #>" passes`, () =>
+      none({ ...run("echo 'git checkout .' | bash <# <<A #>\nharmless\nA", { cwd: dir }), call: undefined }));
     // bash reads `<<A` in `${...}` as text and runs the next lines, which the stripper took as a body.
-    test(`${tool}: echo \${x:+<<A} before git checkout . asks`, () => askedTwoWays(run("echo ${x:+<<A}\ngit checkout .\nA", { cwd: dir })));
+    test(`${tool}: echo \${x:+<<A} before git checkout . passes`, () => none(run("echo ${x:+<<A}\ngit checkout .\nA", { cwd: dir })));
     // An escaped `\<<` is no heredoc to bash, which runs the next lines.
-    test(`${tool}: cat \\<<A before git checkout . asks`, () => askedTwoWays(run("cat \\<<A\ngit checkout .\nA", { cwd: dir })));
+    test(`${tool}: cat \\<<A before git checkout . passes`, () => none(run("cat \\<<A\ngit checkout .\nA", { cwd: dir })));
     // A `$(` in a comment opens no substitution, so its `<<` is in the comment too (9ef74ebd's review).
     for (const c of ["true;# $( <<A\ngit checkout .\nA", "true|# $( <<A\ngit checkout .\nA", "true;#$(<<A\ngit checkout .\nA"]) {
-      test(`${tool}: ${JSON.stringify(c)} asks`, () => askedTwoWays(run(c, { cwd: dir })));
+      test(`${tool}: ${JSON.stringify(c)} passes`, () => none(run(c, { cwd: dir })));
     }
     for (const c of [
       "git commit -m \"$(cat <<'EOF'\nfix: a thing\nEOF\n)\"",
@@ -1479,11 +1463,11 @@ describe("S10 and a `<<` its two readers read differently (the owner's ruling on
       "echo \"${x#'}'\"<<A\"}\"\ngit checkout .\nA",
       "echo \"${x:-$'}'\"<<A\"}\"\ngit checkout .\nA",
     ]) {
-      test(`${tool}: ${JSON.stringify(c)} asks`, () => askedTwoWays(run(c, { cwd: dir })));
+      test(`${tool}: ${JSON.stringify(c)} passes`, () => none(run(c, { cwd: dir })));
     }
     // In an unquoted `${...}`, `'a'` is a quote that closes, and the `<<A` after it is still in the open brace.
-    test(`${tool}: a \`<<\` after a quote in an unquoted \${...} asks`, () =>
-      askedTwoWays(run("echo ${x:-'a'<<A}\ngit checkout .\nA", { cwd: dir })));
+    test(`${tool}: a \`<<\` after a quote in an unquoted \${...} passes`, () =>
+      none(run("echo ${x:-'a'<<A}\ngit checkout .\nA", { cwd: dir })));
   }
 });
 

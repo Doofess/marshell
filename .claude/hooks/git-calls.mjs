@@ -300,7 +300,7 @@ const MAX_SCRIPT = 1024 * 1024; // a script bigger than this is no script the gu
 const READERS = new Set(["cat", "type", "get-content", "gc"]);
 // A runner given a file's text in parentheses: `iex (Get-Content x)`, `eval "$(cat x)"`, `bash -c "$(cat x)"`.
 const FED = /(?:^|[\s;&|({])(?:iex|invoke-expression|eval|(?:ba|z|da|k)?sh\s+-\w*c|pwsh\s+-c(?:ommand)?|powershell\s+-c(?:ommand)?)\s+["']?\$?\(([^()]*)\)/gi;
-export const mentionsGit = (s) => /(^|[^\w.-])git(\.exe)?([^\w-]|$)/i.test(s);
+const mentionsGit = (s) => /(^|[^\w.-])git(\.exe)?([^\w-]|$)/i.test(s);
 
 /** Whether a `./x` or `.\x` program with no extension is a script: its file starts with `#!`. */
 function isShebangScript(word, d) {
