@@ -1,14 +1,11 @@
 //! Antigravity CLI (`agy`): its hook entries and status line, planned as config changes, and its hook events and
 //! status line folded into live status.
 
-pub mod extensions;
 pub mod hooks;
-pub mod instructions;
 pub(crate) mod library;
 pub mod policy;
 pub mod request;
 pub mod status;
-pub mod usage;
 pub mod writes;
 
 use serde_json::Value;

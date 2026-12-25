@@ -284,10 +284,15 @@ pub(crate) enum Trust {
     NoEntry,
 }
 
+/// A path as Codex's trust table compares it: without a `\\?\` prefix, `\` as `/`, without a trailing `/` or case.
+fn trust_key(path: &str) -> String {
+    let path = path.strip_prefix(r"\\?\").unwrap_or(path);
+    path.replace('\\', "/").trim_end_matches('/').to_lowercase()
+}
+
 /// What Codex's user config says about the project: the folder's own `[projects.'<key>']` entry, else its git root's,
 /// compared as Codex compares them (`trust_key`). The first entry found decides.
 pub(crate) fn project_trust(user_config: Option<&str>, project_key: &str, git_root_key: Option<&str>) -> Trust {
-    use super::extensions::trust_key;
     let Some(doc) = user_config.and_then(|t| t.parse::<DocumentMut>().ok()) else {
         return Trust::NoEntry;
     };
@@ -560,6 +565,10 @@ mod tests {
         let both = format!("{}{}", cfg("untrusted", p), cfg("trusted", r"C:\"));
         assert_eq!(project_trust(Some(&both), p, Some(r"C:\")), Trust::Untrusted);
         assert_eq!(project_trust(Some(&cfg("trusted", "C:/P/")), p, None), Trust::Trusted);
+        assert_eq!(
+            project_trust(Some(&cfg("trusted", r"\\?\C:\P")), p, None),
+            Trust::Trusted
+        );
     }
 
     #[test]
