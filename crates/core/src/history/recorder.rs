@@ -235,7 +235,15 @@ impl History {
         }
     }
 
+    /// Tells `registry` which conversation of each supported harness its restored tabs ran last (#647). Blocking.
     pub(crate) fn with_registry(mut self, registry: Arc<Registry>) -> Self {
+        for tab in registry.snapshot().sessions {
+            for agent in ["claude", "codex", "antigravity"] {
+                if let Some(meta) = self.latest_for_tab_of(&tab.tab_id, agent) {
+                    registry.conversation_recorded(&tab.tab_id, agent, &meta.session_id);
+                }
+            }
+        }
         self.registry = Some(registry);
         self
     }
@@ -456,6 +464,9 @@ impl History {
             }
             if let Err(err) = index.upsert(&row) {
                 tracing::warn!("history index write failed: {err:#}");
+            }
+            if let Some(registry) = &self.registry {
+                registry.conversation_recorded(tab_id, agent, session_id);
             }
             if let Err(err) = archive::write_meta(&self.home, &meta) {
                 tracing::warn!("history sidecar write failed: {err:#}");
@@ -1362,6 +1373,32 @@ mod tests {
         let decoded = zstd::decode_all(std::fs::File::open(&archive).unwrap()).unwrap();
         assert_eq!(decoded, std::fs::read(&transcript).unwrap());
         assert!(String::from_utf8(decoded).unwrap().contains("{\"n\":2}"));
+    }
+
+    /// #647: a tab of the last run of the app that starts its harness again holds its conversation before any report of
+    /// it, and with no hooks at all: History never resumes it a second time meanwhile.
+    #[test]
+    fn a_tab_restored_after_a_restart_of_the_app_holds_its_conversation_once_it_runs() {
+        let home = tempfile::tempdir().unwrap();
+        History::open(home.path()).note_event("claude", "t1", None, &body(STOP, home.path(), ID), 1000, None);
+        let registry = Arc::new(Registry::new());
+        registry.reserve(
+            "t1",
+            crate::registry::Relaunch {
+                elevated: false,
+                profile_id: "pwsh".into(),
+                agent: Some("claude".into()),
+                cwd: "C:/work".into(),
+                mode: None,
+                name: "Claude Code".into(),
+                preset: None,
+            },
+        );
+        registry.set_state("t1", marshell_protocol::api::SessionState::Ended);
+        let _history = History::open(home.path()).with_registry(registry.clone());
+        assert!(!registry.runs_conversation("claude", ID));
+        registry.begin_resume("t1").unwrap();
+        assert!(registry.runs_conversation("claude", ID));
     }
 
     #[tokio::test]

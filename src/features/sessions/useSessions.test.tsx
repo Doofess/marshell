@@ -104,6 +104,16 @@ describe("SessionsStore", () => {
     expect(store.getState().shellPanel).toBeNull();
   });
 
+  // #647: History asks this list which conversations still run.
+  it("keeps the conversations the core says still run, and none once a frame names none", async () => {
+    const { store, socket } = await started();
+    const conversations = [{ agent: "claude", session_id: "s1", tab_id: "t1" }];
+    socket().onSnapshot({ ...snap([1]), conversations });
+    expect(store.getState().conversations).toEqual(conversations);
+    socket().onSnapshot(snap([1]));
+    expect(store.getState().conversations).toEqual([]);
+  });
+
   it("selects the new session", async () => {
     const { store, socket } = await started();
     socket().onSnapshot(snap([]));
