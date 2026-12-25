@@ -654,10 +654,48 @@ describe("Resume sends what the bar showed", () => {
       expect(actions.getState().toast?.text).toBe("Resumed");
     });
 
+    it("says it where the only bar to get it was out of sight", async () => {
+      // A tab that ended in the background: its kept terminal's bar asks, hidden.
+      const { actions, resume } = planSetup(ordinary, noted, undefined, "other");
+      await actions.loadResumePlan("a");
+      await actions.resume("a");
+      expect(resume).toHaveBeenCalledTimes(1);
+      expect(actions.getState().toast?.text).toBe(`Resumed. ${note}`);
+    });
+
     it("doesn't repeat a note that was on the bar", async () => {
       const { actions } = planSetup(ordinary, noted);
       await actions.loadResumePlan("a");
       await actions.resume("a", false, true);
+      expect(actions.getState().toast?.text).toBe("Resumed");
+    });
+
+    it("doesn't repeat it from a menu once the person has left the bar that showed it", async () => {
+      const { actions, select } = planSetup(ordinary, noted);
+      await actions.loadResumePlan("a");
+      select("other");
+      await actions.resume("a");
+      expect(actions.getState().toast?.text).toBe("Resumed");
+    });
+
+    it("doesn't repeat a note that Check again put on the bar", async () => {
+      const { actions, resumePlan, select } = planSetup(ordinary, noted);
+      resumePlan.mockResolvedValueOnce({ ok: false, reason: "Its shell profile was removed." });
+      await actions.loadResumePlan("a");
+      await actions.recheckResumePlan("a");
+      select("other");
+      await actions.resume("a");
+      expect(actions.getState().toast?.text).toBe("Resumed");
+    });
+
+    it("doesn't repeat a note whose hidden bar has since come on screen", async () => {
+      const { actions, select } = planSetup(ordinary, noted, undefined, "other");
+      await actions.loadResumePlan("a");
+      select("a");
+      actions.seeResumeBar("a", true);
+      select("other");
+      actions.seeResumeBar("a", false);
+      await actions.resume("a");
       expect(actions.getState().toast?.text).toBe("Resumed");
     });
   });
