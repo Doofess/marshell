@@ -81,6 +81,8 @@ No CSP or uncaught error seen; the last listing covers only the last three navig
 
 Run 2026-12-25 from about 13:40 local, on `current-directory-400` at `37a05029`, under `pnpm tauri dev` on Windows 11 Pro (10.0.26300), in a new scratch folder with its own short `CODEX_HOME`. Claude Code got a dummy key and an unreachable base URL, seeded into the scratch `CLAUDE_CONFIG_DIR`. "Allow Marshell to Input" was turned on by a click on its switch in Settings and read "On". Tabs were made through the core's API from the page. Keys went to tabs off screen through a terminal socket of the check's own. Resume presses were DOM clicks; menu presses a synthesized `contextmenu` event and a click on the item.
 
+Partway through, the owner decided that Resume goes from a live tab (harness exited, shell still running), with its menu and palette entries and the "Allow Marshell to Input" switch. The rows about a live tab are kept only as a record of what was seen.
+
 ### Part 1: a menu's Resume, and a refusal that clears by itself
 
 | Check | Result |
@@ -95,7 +97,7 @@ Run 2026-12-25 from about 13:40 local, on `current-directory-400` at `37a05029`,
 
 ### Part 2: Git Bash, Command Prompt and several commands at once
 
-The window had been reduced to 144 px wide from outside the check during part of this (no step did it), so from then on the page's size was fixed at 1200x780 by CDP emulation.
+During part of this the page was 144 px wide, which no step of the check did (most likely the window was minimized or resized at the PC), so from then on its size was fixed at 1200x780 by CDP emulation.
 
 | Check | Result |
 |---|---|
@@ -105,3 +107,49 @@ The window had been reduced to 144 px wide from outside the check during part of
 | 4 Git Bash, `ping -n 30` | pass: bar unchanged while it ran; a press read "The shell isn't at its prompt." and started nothing |
 | 4 Command Prompt | pass with a batch of one `ping -n 30` line, echo on: refused bar 0.6 s after the prompt's ask, "A program runs in the terminal." said once 16 s after it, then the note at the end. A `ping` typed by hand asks nothing while it runs, so shows no refusal |
 | 5 three `ping -n 5` lines into PowerShell, switch away, return in the second | **not as the checklist reads** (finding 5): the plan stayed and Resume stayed enabled. The lines went as terminal input, not a paste |
+
+### Part 3: the echo batch, and stopped tabs
+
+| Check | Result |
+|---|---|
+| 6 400-line `echo` batch in Command Prompt, three runs, then once with History open and once with Files open | pass: no "Maximum update depth exceeded" (the console holds only 409 resource lines); tab switch and palette still answered |
+| 8 PowerShell at a new prompt (live tab, record only) | pass: one ask, the plan kept |
+| 8 a stopped tab resumes in one press from its row's menu | pass: a tab whose shell had ended, and three "Ended last time" tabs after an app restart (two Claude Code, one Git Bash) |
+| 8 "Check again" on a stopped tab's refused bar | pass: with the folder gone Resume read "Its directory no longer exists: ..."; with it back, "Check again" gave the plan and focus went to Resume |
+
+### Part 4: what the first half left
+
+| Check | Result |
+|---|---|
+| Font after an app restart and in a new tab | pass: Cascadia Mono, picked by its radio, was drawn in the Sidebar Shell and in a new tab after the restart |
+| Ctrl+Shift+V in the Sidebar Shell | pass: no paste event, no clipboard read, no input sent. Ctrl+V gave a paste event. Both were caught before any text could arrive |
+| A file held open without sharing stays listed in the + menu | pass: listed in the + menu and the empty panel while locked |
+| Pasted commands on a stopped tab | not run: no step in the checklist sets one up |
+
+### Part 5: the garbled lines
+
+No font change is needed: changing the grid's width is enough.
+
+1. Have the Sidebar Shell at 336 px (43 columns), so that its prompt, a long path, wraps onto three rows. Press Enter once, so there are two such prompts.
+2. Focus "Resize the sidebar" and press ArrowLeft eight times (272 px, 34 columns).
+3. Both prompts lose characters and show runs of blanks: "PS C:\Users\Home Office\AppData\Lo" / "         claude\s\...\scr" / "atchpad\l         ome\Marshell>". Widening again did not repair it (seen in an earlier run of the same kind).
+
+- **Where the damage is:** in the text xterm.js holds (read from its buffer), not only in what is drawn. The terminal socket delivered no bytes after the resize, so the shell and ConPTY did not print it again.
+- **What stayed right:** the long output lines of a command (`S1` to `S4`, `M1` to `M5`) were re-wrapped correctly. A change of height alone (viewport 780 to 500 and back) garbled nothing. One page reload garbled nothing this time.
+- **Also seen, cause not isolated:** once, after the sidebar was widened, an older prompt line in the main tab was left cut at 80 characters with the rest gone. A new tab made through the API at 100 columns and then shown at its real width drew the typed command over its first prompt. A tab made through the New terminal dialog was not tried.
+
+## Findings of the second half
+
+4. **A click's refusal on a PowerShell or Git Bash live tab clears in silence** (9; live tab, record only). "The shell isn't at its prompt." is said, the reason goes at the next prompt, and "Press Resume to run what the bar shows." is not said.
+5. **Three `ping` lines typed ahead into PowerShell leave the live bar enabled on return** (5; live tab, record only), where the checklist expects the refusal.
+6. **Narrowing the Sidebar Shell garbles wrapped prompt lines already printed** (part 5). Not fixed. Not compared with `main` or with Windows Terminal.
+
+## How the second half differed
+
+- The clipboard holder could not save one of the formats then on the clipboard and stopped before changing anything, so nothing was pasted: check 5 went as terminal input.
+- Keys to tabs off screen went through a terminal socket of the check's own. Plan requests and the bar, live region and toast changes were recorded by a script in the page.
+- The app was stopped and started once, for the font and the "Ended last time" tabs.
+
+## Outside the scratch, second half
+
+`~/.claude/settings.json`'s modified time is unchanged, `~/.claude/projects/` holds nothing from this scratch, and `agy --version` stayed 1.6.4. The PowerShell history file was written during the run, but holds none of the check's commands. Both app trees were stopped (57 and 37 recorded processes), the check's own Claude Code sessions among them.
