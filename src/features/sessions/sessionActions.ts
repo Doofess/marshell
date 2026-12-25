@@ -636,12 +636,12 @@ export class SessionActions {
         }
         bar.waiting = false;
         // A click's toast has said its sentence (`refuseResume`), though the retries keep it from the region: it is what the
-        // person heard last, and a refusal they are owed the end of (#568). Taken as an answer lands, not at the click,
-        // where a note already heard would hold the next press back.
+        // person heard last, and a refusal they are owed the end of, whatever reason the reload gives (#568). Taken as an
+        // answer lands, not at the click, where a note already heard would hold the next press back.
         const toasted = bar.refused ? this.state.resumeRefusals[tabId] : undefined;
         if (toasted !== undefined && !answer.ok) {
           bar.told = { ok: false, reason: toasted };
-          if (answer.reason === toasted) bar.clearingOwed = true;
+          bar.clearingOwed = true;
         }
         // A prompt still being drawn runs programs of its own, so the bar keeps what it shows and asks again (#562). A bar
         // that shows nothing yet has nothing to keep. Every prompt of this app's core has a number (#554), as #557's bound
@@ -1145,6 +1145,8 @@ export class SessionActions {
       clearTimeout(bar.retry);
       // The person has pressed Resume, so a refusal that has gone is no news to them now (#568).
       Object.assign(bar, { refused: false, owed: undefined, waiting: false, clearingOwed: false });
+      // What was pressed on is what was last told from here: a refusal that had gone unsaid is news if it is back (#568).
+      if (shown) bar.told = shown;
     }
     // Guard: nothing is told to an earlier press while a Resume is out (#559).
     this.shownByPress.delete(tabId);

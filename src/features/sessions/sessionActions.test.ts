@@ -4553,6 +4553,33 @@ describe("a Resume bar asks for its plan again (#548)", () => {
       expect(log).toEqual([`toast: ${gone}`, canPress]);
     });
 
+    it("says it too where the click's reload refuses in other words than its toast", async () => {
+      const s = barSetup([plan(types)]);
+      const log = said(s.actions);
+      await s.up();
+      s.ask.mockRejectedValueOnce({ kind: "not_ready", message: "The shell is not ready." });
+      s.resumePlan.mockResolvedValueOnce(refused(gone));
+      await s.actions.resume("a", false, true);
+      await settled();
+      expect(s.shown()).toEqual(plan(types));
+      expect(log).toEqual(["toast: The shell is not ready.", canPress]);
+    });
+
+    // The click's reload never lands: a prompt's ask overtakes it, finds a program running, and the bar waits that out.
+    it("says it where a prompt overtakes the refused click's reload and finds a program running", async () => {
+      const s = barSetup([plan(types)]);
+      const log = said(s.actions);
+      await s.up();
+      await s.see(at(1));
+      s.ask.mockRejectedValueOnce({ kind: "not_ready", message: gone });
+      s.resumePlan.mockReturnValueOnce(new Promise(() => {})).mockResolvedValueOnce(refused(busy));
+      await s.actions.resume("a", false, true);
+      await s.see(at(2));
+      expect(s.shown()).toEqual(plan(types));
+      await settled();
+      expect(log).toEqual([`toast: ${gone}`, canPress]);
+    });
+
     // The click was refused in other words than the refusal before it, which is then news again as it comes back.
     it("says the refusal that comes back after a refused click said another", async () => {
       const { s, log } = await refusedAloud();
@@ -4564,6 +4591,25 @@ describe("a Resume bar asks for its plan again (#548)", () => {
       s.ask.mockRejectedValueOnce({ kind: "not_ready", message: "The shell is not ready." });
       s.resumePlan.mockResolvedValue(refused(gone));
       await s.actions.resume("a", false, true);
+      s.speech.turns();
+      await settled();
+      expect(log).toEqual(["toast: The shell is not ready.", gone]);
+    });
+
+    // As above, but the click's reload brings a plan with a note, whose sentence is still waiting as the refusal is back.
+    it("says the refusal that comes back before the note of a refused click's reload is said", async () => {
+      const { s, log } = await refusedAloud();
+      s.speech.busy = true;
+      await s.see(at(2));
+      await vi.advanceTimersByTimeAsync(RESUME_HOLD_MS);
+      s.ask.mockRejectedValueOnce({ kind: "not_ready", message: "The shell is not ready." });
+      s.resumePlan.mockResolvedValue(plan(restarts));
+      await s.actions.resume("a", false, true);
+      await s.flush();
+      expect(s.shown()).toEqual(plan(restarts));
+      s.resumePlan.mockResolvedValue(refused(gone));
+      await s.see(at(3));
+      s.speech.busy = false;
       s.speech.turns();
       await settled();
       expect(log).toEqual(["toast: The shell is not ready.", gone]);
