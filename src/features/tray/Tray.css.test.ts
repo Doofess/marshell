@@ -4,8 +4,8 @@ import { describe, expect, it } from "vitest";
 const css = readFileSync(new URL("./Tray.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
 
 describe("Tray.css", () => {
-  it("is a raised menu on the overlay surface with the menu shadow, and no border", () => {
-    expect(css).toMatch(/\.tray-menu\s*\{[^}]*background:\s*var\(--bg-overlay\)/);
+  it("is a floating menu on the frame shade with the menu shadow, and no border", () => {
+    expect(css).toMatch(/\.tray-menu\s*\{[^}]*background:\s*var\(--bg-frame\)/);
     expect(css).toMatch(/\.tray-menu\s*\{[^}]*box-shadow:\s*var\(--shadow-menu\)/);
     expect(css).not.toMatch(/border(?!-radius)/);
   });
@@ -19,10 +19,10 @@ describe("Tray.css", () => {
   it("keeps an outline in forced colours", () => {
     expect(css).toMatch(/@media \(forced-colors: active\)[\s\S]*?\.tray-menu[^{]*\{[^}]*outline:\s*1px solid CanvasText/);
   });
-  it("shows the icon on a light and a dark panel with the same raised fill", () => {
+  it("shows the icon on a light and a dark panel with the same shade", () => {
     expect(css).toMatch(/\.tray-panel\[data-panel="light"\]\s*\{[^}]*color-scheme:\s*light/);
     expect(css).toMatch(/\.tray-panel\[data-panel="dark"\]\s*\{[^}]*color-scheme:\s*dark/);
-    expect(css).toMatch(/\.tray-panel\s*\{[^}]*background:\s*var\(--bg-raised\)/);
+    expect(css).toMatch(/\.tray-panel\s*\{[^}]*background:\s*var\(--bg-frame\)/);
   });
   it("never scrolls", () => {
     expect(css).not.toMatch(/overflow(-x|-y)?:\s*(auto|scroll)/);

@@ -12,7 +12,7 @@
 .export-dialog__backdrop {
   position: absolute;
   inset: 0;
-  background: color-mix(in oklch, var(--bg-base) 55%, transparent);
+  background: color-mix(in oklch, var(--bg-frame) 55%, transparent);
 }
 .export-dialog__sheet {
   position: relative;
@@ -23,7 +23,7 @@
   max-block-size: 100%;
   padding: var(--space-4);
   border-radius: var(--radius);
-  background: var(--bg-overlay);
+  background: var(--bg-frame);
   box-shadow: var(--shadow-menu);
 }
 .export-dialog__title {
@@ -68,7 +68,7 @@
   max-block-size: 40vh;
   overflow: auto;
   border-radius: var(--radius);
-  background: var(--bg-base);
+  background: var(--fill);
   font-family: var(--font-mono);
   font-size: var(--text-12);
   white-space: pre-wrap;

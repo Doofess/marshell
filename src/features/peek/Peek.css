@@ -1,5 +1,5 @@
 /*
- * Peek: a session's last rows as plain text in a small popover beside its row. Told apart from the window by a raised fill and
+ * Peek: a session's last rows as plain text in a small popover beside its row. Told apart from the window by a hairline and
  * a shadow, never a box. It fades in over --dur-peek with a 2 px rise; reduced motion keeps the fade only.
  */
 @keyframes peek-in {
@@ -21,7 +21,7 @@
   inline-size: min(560px, calc(100vw - var(--peek-x, 0px) - var(--space-2)));
   max-block-size: 320px;
   display: flex;
-  background: var(--bg-overlay);
+  background: var(--bg-frame);
   color: var(--text-1);
   border-radius: var(--radius);
   box-shadow: var(--shadow-menu);

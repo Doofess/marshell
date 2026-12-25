@@ -5,7 +5,7 @@
 .terminal-host {
   block-size: 100%;
   inline-size: 100%;
-  background: var(--bg-base);
+  background: var(--bg-work);
   overflow: clip;
 }
 
@@ -13,7 +13,7 @@
    but measures the host at its border-box size, so padding there clips the last row. */
 .terminal-host .xterm {
   padding: var(--space-2);
-  background: var(--terminal-bg, var(--bg-base));
+  background: var(--terminal-bg, var(--bg-work));
 }
 
 /* xterm.css paints this #000 across the padding box, which showed as a black gutter in light themes.
@@ -48,7 +48,7 @@
   justify-items: center;
   align-items: start;
   overflow: clip;
-  background: var(--bg-base);
+  background: var(--bg-frame);
 }
 
 /* The command palette, like the launcher, sits over the whole window. Above the split divider, the composers and xterm's
@@ -85,7 +85,7 @@
   inset-inline-end: var(--space-2);
   padding: var(--space-2) var(--space-3);
   border-radius: var(--radius);
-  background: var(--bg-overlay);
+  background: var(--bg-frame);
   box-shadow: var(--shadow-pill);
   color: var(--text-2);
   font-family: var(--font-mono);

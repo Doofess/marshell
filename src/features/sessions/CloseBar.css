@@ -13,7 +13,7 @@
   overflow: clip;
   white-space: nowrap;
   font-size: var(--text-13);
-  background: color-mix(in oklch, var(--caution) 10%, transparent);
+  background: color-mix(in oklch, var(--wash-caution) 10%, transparent);
 }
 .close-bar::before {
   content: "";
@@ -65,7 +65,7 @@
   block-size: auto;
   padding-block: var(--space-2);
   white-space: normal;
-  background: color-mix(in oklch, var(--caution) 10%, var(--bg-raised));
+  background: color-mix(in oklch, var(--wash-caution) 10%, var(--bg-frame));
   border-block-end: 1px solid var(--hairline);
 }
 .close-bar--ack .close-bar__text {

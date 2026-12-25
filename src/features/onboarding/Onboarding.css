@@ -312,7 +312,7 @@
   position: relative;
   block-size: 420px;
   border-radius: var(--radius);
-  background: var(--bg-base);
+  background: var(--bg-work);
   overflow: clip;
 }
 @media (forced-colors: active) {

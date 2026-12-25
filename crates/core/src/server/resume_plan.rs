@@ -514,10 +514,13 @@ fn unless_left_out(place: &StartsIn, launch: Option<&String>) -> Result<(), Stri
 /// index, the transcript's file entry and the disk, and may ask WSL.
 pub(super) fn plan(st: &AppState, info: &SessionInfo, ask: Ask) -> Result<Plan, String> {
     // Each directory is judged before anything on its distro's share is read, since the read would start that distro (#552).
+    // The launch directory first: when the default distro changes between the two, the later answer refuses the tab's own.
+    let launch = in_another_distro(st, Some(&info.profile_id), &info.cwd, false, Whose::Launch, NOT_RESUMED);
     if let Some(reason) = harness_elsewhere(st, info) {
         return Err(reason);
     }
-    let launch = in_another_distro(st, Some(&info.profile_id), &info.cwd, false, Whose::Launch, NOT_RESUMED);
+    // Where the tab's own directory can't be used, the launch one takes its place. One in another distro is left out, since
+    // the look would start that distro.
     let without_launch = launch.as_ref().map(|_| SessionInfo {
         cwd: String::new(),
         ..info.clone()

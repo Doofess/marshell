@@ -19,7 +19,7 @@ export const Default: StoryObj = {
   render: () => (
     <ThemePair label="Session row menu: Rename, Resume, Review changes, a rule, then Close; the first item is active" stack>
       {/* A transform makes this the containing block, so the menu's fixed position stays inside the frame. */}
-      <div style={{ blockSize: 240, position: "relative", transform: "translate(0)", background: "var(--bg-base)" }}>
+      <div style={{ blockSize: 240, position: "relative", transform: "translate(0)", background: "var(--bg-work)" }}>
         <ContextMenu items={ITEMS} label="Session actions" anchor={{ x: 24, y: 24 }} onRun={noop} onClose={noop} />
       </div>
     </ThemePair>
@@ -29,7 +29,7 @@ export const Default: StoryObj = {
 export const AdministratorRowMenu: StoryObj = {
   render: () => (
     <ThemePair label="A session running as administrator: Pause stays listed, disabled, with the reason" stack>
-      <div style={{ blockSize: 260, position: "relative", transform: "translate(0)", background: "var(--bg-base)" }}>
+      <div style={{ blockSize: 260, position: "relative", transform: "translate(0)", background: "var(--bg-work)" }}>
         <ContextMenu
           items={[{ id: "rename", label: "Rename", shortcut: "F2" }, { id: "pause", label: "Pause", disabled: "Pause isn't available for a session running as administrator." }, { separator: true }, { id: "close", label: "Close", shortcut: "Ctrl+Shift+W" }]}
           label="Session actions"

@@ -12,7 +12,7 @@
 }
 /* A risky mode (bypass, full auto) is a tinted header with a red bar on its start edge, like the risky approve card, not a red box. */
 .session-header[data-danger] {
-  background: color-mix(in oklch, var(--error) 9%, transparent);
+  background: color-mix(in oklch, var(--wash-error) 9%, transparent);
 }
 .session-header[data-danger]::before {
   content: "";

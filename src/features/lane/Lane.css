@@ -3,7 +3,7 @@
   grid-template-rows: minmax(0, 1fr);
   min-block-size: 0;
   border-block-end: 1px solid var(--hairline);
-  background: var(--bg-raised);
+  background: var(--bg-frame);
 }
 
 .lane__list {

@@ -158,7 +158,7 @@ describe("Launcher.css", () => {
       expect(menu).toMatch(/inset-inline-start:\s*0/);
       expect(menu).toMatch(/min-inline-size:\s*100%/);
       expect(menu).toMatch(/transform-origin:\s*bottom/);
-      expect(menu).toMatch(/background:\s*var\(--bg-raised\)/);
+      expect(menu).toMatch(/background:\s*var\(--bg-frame\)/);
       // It sits on the chip's edge, never over the chip: a second press on the open chip must reach the chip, not the last row (#330, round 4).
       // It starts as nothing on that edge (`--chip-h: 0`) and reveals away from the chip.
       const open = keyframes("launcher-drop-open");

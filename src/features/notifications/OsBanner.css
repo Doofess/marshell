@@ -1,5 +1,5 @@
 /*
- * A banner as the OS would show it, as a neutral layout: a raised fill and the menu shadow, no border, and a corner radius
+ * A banner as the OS would show it, as a neutral layout: the frame shade and the menu shadow, no border, and a corner radius
  * that follows the platform's habit. The content and the buttons are the design; the system's own styling is not copied.
  */
 .os-banner-frame {
@@ -12,7 +12,7 @@
   display: grid;
   gap: var(--space-1);
   padding: var(--space-3) var(--space-4);
-  background: var(--bg-overlay);
+  background: var(--bg-frame);
   box-shadow: var(--shadow-menu);
   color: var(--text-1);
   font-size: var(--text-13);

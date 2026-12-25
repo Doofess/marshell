@@ -1,5 +1,5 @@
 // Reading a shell command for the hooks: segments, words and the command word, for Bash and PowerShell alike.
-// Shared by guard-shell.mjs, git-guard.mjs and route-cargo.mjs, so the three read a command the same way.
+// Shared by guard-shell.mjs, git-guard.mjs, route-cargo.mjs and cargo-stages.mjs, so they read a command the same way.
 
 /**
  * A command's text as tokenize reads it, its bodies dropped (stripBodies). PowerShell text gets two fix-ups first: a
@@ -301,6 +301,38 @@ export function cargoWord(args) {
   }
   return -1;
 }
+
+// A redirection word (`2>&1`, `10>`, `>&`, `&>>`, `*>&1`, `<<<`, `<in`); a bare operator takes the next word as its target.
+const REDIRECT = /^(?:\d+|[*&])?(?:>>?|<<<|<)&?(.*)$/;
+// A word that names a test file or folder: Vitest then runs only what it names.
+const TEST_FILE = /[\\/]|\.(?:tsx?|jsx?|mjs|cjs)$/i;
+
+/**
+ * Whether `pnpm test`'s own arguments, past redirections and their targets, name no test file. One reading for
+ * route-cargo.mjs, which routes such a run, and cargo-stages.mjs, which gives it the run stage.
+ */
+export function namesNoTestFile(args) {
+  let positional = false;
+  let value = false;
+  for (let i = 0; i < args.length; i++) {
+    const word = args[i];
+    const redirect = REDIRECT.exec(word);
+    if (redirect) {
+      if (!redirect[1]) i++;
+      value = false;
+    } else if (!positional && word === "--") {
+      positional = true;
+      value = false;
+    }
+    // Why a word after a flag with no `=` is its value, with no list of Vitest flags: a flag that takes none then hides
+    // the file after it (`--run src/foo.test.ts`), which costs a wait; a value read as a file would skip the lock.
+    else if (!positional && word.startsWith("-")) value = !word.includes("=");
+    else if (value) value = false;
+    else if (TEST_FILE.test(word)) return false;
+  }
+  return true;
+}
+
 // tauri's options that take a value, so `tauri --config dev build` runs build.
 const TAURI_VALUE_FLAGS = new Set(["-c", "--config", "-f", "--features", "-t", "--target"]);
 

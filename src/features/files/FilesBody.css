@@ -153,7 +153,7 @@
   max-inline-size: 100%;
   /* The filter box stays put; the tree or the search results under it scroll themselves (`.file-tree`), windowed. */
   overflow: clip;
-  background: var(--bg-base);
+  background: var(--bg-work);
 }
 .files-body__rows {
   min-block-size: 0;

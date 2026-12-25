@@ -8,7 +8,7 @@ const read = (p: string) => readFileSync(new URL(p, import.meta.url), "utf8");
 const colors = read("./agent-colors.css");
 const tokens = parseTokens(read("../../styles/tokens.css"), ":root");
 const THEMES = ["dark", "light"] as const;
-const SURFACES = ["--bg-base", "--bg-raised", "--bg-overlay"] as const;
+const SURFACES = ["--bg-work", "--bg-frame"] as const;
 
 /** The token each vendor's signal colour points at, read from agent-colors.css. */
 function signalToken(id: string): string {

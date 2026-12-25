@@ -12,7 +12,7 @@ const row = (id: string) => FIXTURES.find((f) => f.id === id)!;
 
 /** A stand-in for the terminal above the line, so the flat bar is seen docked to an edge, as it is in the window. */
 const terminal = (height: number) => (
-  <div style={{ blockSize: height, padding: 12, background: "var(--bg-base)", color: "var(--text-2)", fontFamily: "var(--font-mono)", fontSize: 13, lineHeight: "20px", overflow: "clip" }}>
+  <div style={{ blockSize: height, padding: 12, background: "var(--bg-work)", color: "var(--text-2)", fontFamily: "var(--font-mono)", fontSize: 13, lineHeight: "20px", overflow: "clip" }}>
     <div>&gt; fix the flaky retry test in billing</div>
     <div>12 passed, 0 failed</div>
   </div>
@@ -22,7 +22,7 @@ const terminal = (height: number) => (
 const story = (label: string, node: React.ReactNode, width = 900): StoryObj => ({
   render: () => (
     <ThemePair label={label} stack>
-      <div style={{ inlineSize: width, maxInlineSize: "100%", background: "var(--bg-base)" }}>
+      <div style={{ inlineSize: width, maxInlineSize: "100%", background: "var(--bg-work)" }}>
         {terminal(56)}
         {node}
       </div>
@@ -47,7 +47,7 @@ const data = { plan: SCENARIO_PLAN, ports: SCENARIO_PORTS } as const;
 const barStory = (label: string, node: React.ReactNode, width = 1160): StoryObj => ({
   render: () => (
     <ThemePair label={label} stack>
-      <div style={{ inlineSize: width, maxInlineSize: "100%", background: "var(--bg-base)" }}>
+      <div style={{ inlineSize: width, maxInlineSize: "100%", background: "var(--bg-work)" }}>
         {terminal(40)}
         {node}
       </div>
