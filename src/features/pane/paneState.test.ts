@@ -18,6 +18,7 @@ import {
   openRefused,
   paneReducer,
   previewTab,
+  recentCandidates,
   recentFor,
   samePath,
   tabTitles,
@@ -294,6 +295,16 @@ describe("paneReducer", () => {
     expect(r).not.toContain("/f13");
     expect(r).not.toContain("/x");
     expect(r[0]).toBe("/f12");
+  });
+
+  it("recentFor leaves out files known to be gone, and the older ones take their places", () => {
+    let s = EMPTY;
+    for (let i = 0; i < 14; i++) s = run(s, open(`/f${i}`, { session: "other" }));
+    const r = recentFor(s, "p", "s", new Set(["/f13", "/f12"]));
+    expect(r).toEqual(["/f11", "/f10", "/f9", "/f8", "/f7", "/f6", "/f5", "/f4", "/f3", "/f2"]);
+    // Nothing is forgotten: with the files back, the list is as before.
+    expect(recentFor(s, "p", "s")[0]).toBe("/f13");
+    expect(recentCandidates(s, "p", "s")).toHaveLength(14);
   });
 
   it("a tab whose project isn't known yet neither records a recent file nor lists one, so such tabs never share a list", () => {

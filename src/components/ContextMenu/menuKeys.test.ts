@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { enteredRow, inMenu, leavesMenu, menuKey, placeMenu, type MenuItem } from "./menuKeys";
+import { enteredRow, inMenu, leavesMenu, menuKey, menuRowAfter, placeMenu, rowAfter, type MenuItem } from "./menuKeys";
 
 const items: MenuItem[] = [
   { id: "a", label: "Rename" },
@@ -134,6 +134,41 @@ describe("menuKey submenus", () => {
   });
   it("right_arrow_on_a_plain_item_does_nothing", () => {
     expect(menuKey("ArrowRight", sub, 1)).toBeNull();
+  });
+});
+
+describe("rowAfter", () => {
+  const before = ["a", "b", "c", "d"];
+  it("is the same row while it is still there, wherever it moved to", () => {
+    expect(rowAfter(before, ["c", "d", "e"], "c")).toBe("c");
+  });
+  it("is the next row when the row with the keys goes", () => {
+    expect(rowAfter(before, ["a", "c", "d"], "b")).toBe("c");
+    expect(rowAfter(before, ["a", "d"], "b")).toBe("d");
+    expect(rowAfter(before, ["b", "c", "d"], "a")).toBe("b");
+    // Rows before it went too.
+    expect(rowAfter(before, ["d"], "b")).toBe("d");
+  });
+  it("is the row that filled in after the last one", () => {
+    expect(rowAfter(["a", "b"], ["a", "c"], "b")).toBe("c");
+  });
+  it("is none when no row is left after it", () => {
+    expect(rowAfter(before, ["a", "b", "c"], "d")).toBeNull();
+    expect(rowAfter(before, [], "a")).toBeNull();
+  });
+});
+
+describe("menuRowAfter", () => {
+  const rows = (...ids: string[]): MenuItem[] => [{ id: "go", label: "Go to file…" }, { separator: true }, ...ids.map((id) => ({ id, label: id }))];
+  it("keeps the keys on their row when a row above it goes", () => {
+    expect(menuRowAfter(rows("a", "b", "c"), rows("b", "c"), 3)).toBe(2);
+  });
+  it("hands them to the next row, and past the last one to the first", () => {
+    expect(menuRowAfter(rows("a", "b", "c"), rows("a", "c"), 3)).toBe(3);
+    expect(menuRowAfter(rows("a", "b"), rows("a"), 3)).toBe(0);
+  });
+  it("stays at the place of a row that only changed its name", () => {
+    expect(menuRowAfter(rows("pause", "close"), rows("resume", "close"), 2)).toBe(2);
   });
 });
 
