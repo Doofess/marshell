@@ -199,6 +199,12 @@ export const RESUME_RETRY_MS: readonly number[] = [500, 1000, 2000, 4000, 8000];
 export const RESUME_HOLD_MS = Math.max(1000, ANNOUNCE_INTERVAL_MS + 100);
 
 /**
+ * How long an ask of a bar's own may be out and still hold the next prompt's ask back: a request has no timeout of its
+ * own, so one that never ends would leave a numbered tab's bar unasked until it is made again (#557).
+ */
+export const RESUME_ASK_WAIT_MS = 10_000;
+
+/**
  * How long the keys must stay on a bar's Resume before its note counts as read with it: a command may take them on within
  * a frame, to the panel it shows, before a word is said (#556).
  */
@@ -235,9 +241,14 @@ type Bar = {
   told?: ResumePlanAnswer;
   /** The core refused a click, and the reload that follows hasn't landed. */
   refused?: boolean;
-  /** "Check again" is out, and whether an ask of the bar's own waits for it. */
+  /** "Check again" is out. */
   checking?: boolean;
-  owed?: boolean;
+  /** An ask of the bar's own waits for "Check again", or for one still out (`numbered`): why it is made. */
+  owed?: BarAsk;
+  /** The bar's own ask now out, loads and "Check again" aside, and whether it was the owed one, whose answer lands. */
+  ask?: { lands: boolean; at: number };
+  /** The tab's shell numbers its prompts (#554), so they can come faster than the core answers. */
+  numbered?: boolean;
   /** The handover of a rechecked plan's note, after the toast that comes before it. */
   due?: ReturnType<typeof setTimeout>;
 };
@@ -260,8 +271,11 @@ const sameResume = (a: ResumePlan, b: ResumePlan): boolean => JSON.stringify([a.
  */
 type BarAsk = "load" | "prompt" | "return" | "retry";
 
-/** A command state as a bar compares it: the last exit is in it, so a command the window never saw run still shows. */
-const promptOf = (command: CommandState): string => (command.kind === "prompt" ? `prompt:${command.last_exit}` : command.kind);
+/**
+ * A command state as a bar compares it: the last exit is in it, so a command the window never saw run still shows. So is
+ * the prompt's number, which an empty Enter or a Ctrl+C changes where the exit stays. Only a change of it means anything.
+ */
+const promptOf = (command: CommandState): string => (command.kind === "prompt" ? `prompt:${command.last_exit}:${command.number}` : command.kind);
 
 /** The size a resumed session starts at until a terminal has been measured. */
 const DEFAULT_SIZE = { cols: 120, rows: 30 };
@@ -348,6 +362,8 @@ export class SessionActions {
       clearTimeout(bar.hold);
       clearTimeout(bar.due);
       this.endStay(bar);
+      // No ask goes out from a window that has gone.
+      bar.owed = undefined;
     }
   }
 
@@ -531,8 +547,11 @@ export class SessionActions {
     await this.askBar(tabId, "load");
   }
 
-  /** Asks the core for the plan of a tab whose bar is up, and keeps trying a refusal that can clear. Nothing starts. */
-  private async askBar(tabId: string, why: BarAsk): Promise<void> {
+  /**
+   * Asks the core for the plan of a tab whose bar is up, and keeps trying a refusal that can clear. Nothing starts.
+   * `wasOwed`: this is the ask that was owed to an earlier one or to "Check again".
+   */
+  private async askBar(tabId: string, why: BarAsk, wasOwed = false): Promise<void> {
     const bar = this.bars.get(tabId);
     if (!bar) return;
     // A tab off screen asks nothing on the bar's own account.
@@ -542,7 +561,17 @@ export class SessionActions {
     }
     // "Check again" reads more than this does, so its answer lands first.
     if (bar.checking && why !== "load") {
-      bar.owed = true;
+      bar.owed = "prompt";
+      return;
+    }
+    // Guard: a batch file can bring thousands of prompts a second, so a numbered tab's bar asks one at a time, with one
+    // owed (#557). The one out was asked before this prompt, so its answer goes unused, as where a later ask overtakes it.
+    // The owed one's answer lands all the same: voided too, a stream of prompts would leave the bar with nothing new.
+    // A load is no ask of the bar's own: it goes at once, and holds none back. Nor does an ask out too long.
+    if (why !== "load" && bar.numbered && bar.ask && Date.now() - bar.ask.at <= RESUME_ASK_WAIT_MS) {
+      // A prompt owed stays one: it alone drops what a click was refused for, whatever the answer.
+      if (bar.owed !== "prompt") bar.owed = why;
+      if (!bar.ask.lands) this.planRequests.set(tabId, (this.planRequests.get(tabId) ?? 0) + 1);
       return;
     }
     clearTimeout(bar.retry);
@@ -550,6 +579,10 @@ export class SessionActions {
     if (why !== "retry") bar.tried = 0;
     // A request that failed says nothing of the tab: unasked, it leaves what the bar shows, if it shows anything yet.
     let answered = false;
+    const mine = why === "load" ? undefined : { lands: wasOwed, at: Date.now() };
+    if (mine) bar.ask = mine;
+    // A prompt's ask covers all that is owed: what a stuck one was owed isn't asked again after it.
+    if (why === "prompt") bar.owed = undefined;
     await this.keepPlan(
       tabId,
       async (endpoint) => {
@@ -579,6 +612,13 @@ export class SessionActions {
         bar.refused = false;
       },
     );
+    // A load owes nothing. Then "Check again" asks what is owed itself, and a bar that has gone owes nothing.
+    if (!mine || bar.ask !== mine) return;
+    bar.ask = undefined;
+    const owed = bar.owed;
+    if (!owed || bar.checking || this.bars.get(tabId) !== bar) return;
+    bar.owed = undefined;
+    void this.askBar(tabId, owed, true);
   }
 
   /** Puts an answer on the tab's bar. An unasked one that changes nothing sets nothing, so nothing redraws or moves. */
@@ -720,8 +760,9 @@ export class SessionActions {
   /**
    * What the tab's Resume bar sees now: its shell's command state, whether it is on screen (`resumeBarOnScreen`), and
    * for a tab with no terminal `resumeTakesKeyboard` (`takesKeys`, left out for one with a terminal). A shell that
-   * reaches a prompt may have a new plan for Resume (the core reads it then), and a refused bar that comes back on screen
-   * may be stale, so the bar asks again. It only replaces what the bar shows, and starts nothing.
+   * reaches a prompt, a repeated one too (#557), may have a new plan for Resume (the core reads it then), and a refused
+   * bar that comes back on screen may be stale, so the bar asks again. It only replaces what the bar shows, and starts
+   * nothing.
    */
   seeResumeBar(tabId: string, command: CommandState, onScreen: boolean, takesKeys?: boolean): void {
     const bar = this.bars.get(tabId);
@@ -730,6 +771,7 @@ export class SessionActions {
     const reached = bar.seen !== undefined && bar.seen !== seen && command.kind === "prompt";
     const wasOff = bar.onScreen === false;
     bar.seen = seen;
+    bar.numbered ||= command.kind === "prompt" && command.number !== undefined;
     // Only what the bar was given: its effect runs when that changes, so nothing stored here can be left behind.
     bar.onScreen = onScreen;
     // Where the window gives a bar with no terminal the keys, Resume is read with its plan's note: that is hearing it, so
@@ -839,8 +881,8 @@ export class SessionActions {
     if (!bar) return;
     bar.checking = false;
     if (bar.owed) {
-      bar.owed = false;
-      void this.askBar(tabId, "prompt");
+      bar.owed = undefined;
+      void this.askBar(tabId, "prompt", true);
     }
     return note;
   }
@@ -907,8 +949,10 @@ export class SessionActions {
       this.deps.say?.(tabId, unheard, () => true, true);
       return;
     }
-    // An earlier refusal's reload, still out, goes unused: the next load isn't taken for it.
-    if (bar) bar.refused = false;
+    // An earlier refusal's reload, still out, goes unused: the next load isn't taken for it. Nor is an owed ask made: it
+    // would replace what was pressed on, and drop what this click may be refused for. What follows asks for itself: a
+    // refusal and a request that threw ask again, a restart takes the bar away, and a typed line brings its own prompt.
+    if (bar) Object.assign(bar, { refused: false, owed: undefined });
     this.set({ resuming: [...this.state.resuming, tabId], resumeRefusals: without(this.state.resumeRefusals, tabId) });
     // An ask of the bar's still out would replace what was just pressed on: its answer goes unused.
     if (shown) this.planRequests.set(tabId, (this.planRequests.get(tabId) ?? 0) + 1);

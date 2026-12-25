@@ -9,7 +9,7 @@ import { fetchSessionCommand } from "./resumeCommand";
 import { dispatchPage } from "../browser/pageStore";
 import { barButtonHasKeys, resumeTakesKeyboard } from "./ResumeBar";
 import { resumeBarOnScreen } from "./resumeState";
-import { BYPASS_ACK_TEXT, PAUSE_UNAVAILABLE, RESUME_HOLD_MS, RESUME_KEYS_STAY_MS, RESUME_RETRY_MS,SessionActions, TOAST_MS, closeBarText, needsBypassAck, closeBarStale, needsCloseConfirm, pauseBarStale, pauseBarText, reopenBarText, restartBarStale, restartBarText } from "./sessionActions";
+import { BYPASS_ACK_TEXT, PAUSE_UNAVAILABLE, RESUME_ASK_WAIT_MS, RESUME_HOLD_MS,RESUME_KEYS_STAY_MS, RESUME_RETRY_MS,SessionActions, TOAST_MS, closeBarText, needsBypassAck, closeBarStale, needsCloseConfirm, pauseBarStale, pauseBarText, reopenBarText, restartBarStale, restartBarText } from "./sessionActions";
 
 const endpoint = { port: 1, token: "t", platform: "windows" } as Endpoint;
 const info = (tab_id: string): SessionInfo => ({ tab_id, name: tab_id, agent: null, profile_id: "pwsh", cwd: "C:/x", project: "C:/x", state: { kind: "running" } }) as SessionInfo;
@@ -1083,6 +1083,345 @@ describe("a Resume bar asks for its plan again (#548)", () => {
   }
   /** What each `barSetup`'s actions were asked to say aloud. */
   const logs = new WeakMap<SessionActions, string[]>();
+
+  /** A prompt as a shell with integration reports it (#554): each one it reaches has a new number. */
+  const at = (number: number, last_exit: number | null = 0) => ({ kind: "prompt", last_exit, number }) as const;
+
+  it("asks again at an empty Enter, a new number with the same last exit, and not at a prompt drawn again (#557)", async () => {
+    const { up, see, shown, resumePlan } = barSetup([plan(types), plan(types), plan(restarts)]);
+    await up();
+    await see(at(1));
+    await see(at(1));
+    expect(resumePlan).toHaveBeenCalledTimes(2);
+    await see(at(2));
+    expect(resumePlan).toHaveBeenCalledTimes(3);
+    expect(shown()).toEqual(plan(restarts));
+  });
+
+  /** From here the core's answers are held, and given oldest first by hand. `most`: how many were ever out at once. */
+  const holdAnswers = (s: ReturnType<typeof barSetup>) => {
+    const asked: ((answer: ResumePlanAnswer) => void)[] = [];
+    const held = {
+      most: 0,
+      answer: async (answer: ResumePlanAnswer) => {
+        asked.shift()!(answer);
+        await s.flush();
+      },
+    };
+    s.resumePlan.mockImplementation(
+      () =>
+        new Promise<ResumePlanAnswer>((done) => {
+          asked.push(done);
+          held.most = Math.max(held.most, asked.length);
+        }),
+    );
+    return held;
+  };
+
+  it("makes one ask at a time with one owed however many numbers pass, and ends on the last prompt's plan (#557)", async () => {
+    const s = barSetup([plan(types)]);
+    await s.up();
+    const core = holdAnswers(s);
+    const log = said(s.actions);
+    // Command Prompt prints its prompt before each echoed line of a batch file.
+    for (let n = 1; n <= 1000; n++) s.actions.seeResumeBar("a", at(n), true);
+    expect(s.resumePlan).toHaveBeenCalledTimes(2);
+    // Asked before the later prompts, so it is neither shown nor said.
+    await core.answer(plan(elsewhere));
+    expect(s.shown()).toEqual(plan(types));
+    expect(s.resumePlan).toHaveBeenCalledTimes(3);
+    await core.answer(plan(restarts));
+    expect(s.shown()).toEqual(plan(restarts));
+    expect(log).toEqual([note]);
+    expect(s.resumePlan).toHaveBeenCalledTimes(3);
+    expect(core.most).toBe(1);
+  });
+
+  /** From here each of the core's answers is held, and given in any order by hand: one entry per request. */
+  const holdEach = (s: ReturnType<typeof barSetup>) => {
+    const answers: ((answer: ResumePlanAnswer) => void)[] = [];
+    s.resumePlan.mockImplementation(() => new Promise<ResumePlanAnswer>((done) => answers.push(done)));
+    return answers;
+  };
+
+  // A harness exits: its bar comes up with a load, and the shell's prompt follows before the answer.
+  it("asks at once at a prompt while the load is out, and shows that answer as it comes (#557)", async () => {
+    const s = barSetup([plan(types)]);
+    const answers = holdEach(s);
+    await s.up({ kind: "running" });
+    await s.see(at(1));
+    expect(answers).toHaveLength(2);
+    answers[1]!(plan(restarts));
+    await s.flush();
+    expect(s.shown()).toEqual(plan(restarts));
+    answers[0]!(plan(types));
+    await s.flush();
+    expect(s.shown()).toEqual(plan(restarts));
+    expect(answers).toHaveLength(2);
+  });
+
+  // A bar that comes up while a batch file streams its prompts would otherwise stay empty until the file ends.
+  it("shows a plan on a bar that comes up while the numbers stream, before they stop (#557)", async () => {
+    const s = barSetup([plan(types)]);
+    const answers = holdEach(s);
+    await s.up(at(10));
+    await s.see(at(11));
+    await s.see(at(12));
+    expect(answers).toHaveLength(2);
+    // Both asked before the latest prompt.
+    answers[0]!(plan(elsewhere));
+    answers[1]!(plan(elsewhere));
+    await s.flush();
+    expect(s.shown()).toBeUndefined();
+    expect(answers).toHaveLength(3);
+    // The owed ask's answer lands though another prompt has come, which owes one more.
+    await s.see(at(13));
+    answers[2]!(plan(restarts));
+    await s.flush();
+    expect(s.shown()).toEqual(plan(restarts));
+    expect(answers).toHaveLength(4);
+  });
+
+  /** A bar that has seen prompt 1, now with an ask out for prompt 2 and one owed for prompt 3. */
+  const oneOwed = async () => {
+    const s = barSetup([plan(types)]);
+    await s.up();
+    await s.see(at(1));
+    const core = holdAnswers(s);
+    s.actions.seeResumeBar("a", at(2), true);
+    s.actions.seeResumeBar("a", at(3), true);
+    s.resumePlan.mockClear();
+    return { ...s, core };
+  };
+
+  it("makes no owed ask once Resume has gone out, which keeps what the bar showed (#557)", async () => {
+    const s = await oneOwed();
+    s.ask.mockReturnValue(new Promise(() => {}));
+    void s.actions.resume("a", false, true);
+    await s.core.answer(plan(restarts));
+    expect(s.resumePlan).not.toHaveBeenCalled();
+    expect(s.shown()).toEqual(plan(types));
+  });
+
+  // A retry is no new prompt: owed, it must not drop what the click was refused for.
+  it("makes an owed retry as a retry, which leaves a click's refusal on the bar (#557)", async () => {
+    const s = barSetup([plan(types)]);
+    await s.up();
+    await s.see(at(1));
+    const answers: ((answer: ResumePlanAnswer) => void)[] = [];
+    s.resumePlan.mockImplementation(() => new Promise<ResumePlanAnswer>((done) => answers.push(done)));
+    const why = "PSReadLine isn't loaded in this PowerShell.";
+    s.ask.mockRejectedValue({ kind: "not_ready", message: why });
+    // The prompt's ask, which stays out.
+    await s.see(at(2));
+    await s.actions.resume("a", false, true);
+    // The reload after the refusal lands first, and its retry falls due.
+    answers[1]!(refused(busy));
+    await vi.advanceTimersByTimeAsync(RESUME_RETRY_MS[0]!);
+    expect(answers).toHaveLength(2);
+    answers[0]!(plan(types));
+    await s.flush();
+    expect(answers).toHaveLength(3);
+    answers[2]!(refused(busy));
+    await s.flush();
+    expect(s.actions.getState().resumeRefusals).toEqual({ a: why });
+  });
+
+  // The prompt was reached after the click, so its refusal goes, though a retry fell due behind it.
+  it("keeps a prompt owed as a prompt's when a retry falls due, so its answer clears a click's refusal (#557)", async () => {
+    const s = barSetup([plan(types)]);
+    await s.up();
+    await s.see(at(1));
+    const answers = holdEach(s);
+    const why = "PSReadLine isn't loaded in this PowerShell.";
+    s.ask.mockRejectedValue({ kind: "not_ready", message: why });
+    await s.see(at(2));
+    await s.actions.resume("a", false, true);
+    // The reload after the refusal arms a retry, and a prompt comes before it.
+    answers[1]!(refused(busy));
+    await s.flush();
+    await s.see(at(3));
+    await vi.advanceTimersByTimeAsync(RESUME_RETRY_MS[0]!);
+    expect(s.actions.getState().resumeRefusals).toEqual({ a: why });
+    answers[0]!(plan(types));
+    await s.flush();
+    expect(answers).toHaveLength(3);
+    answers[2]!(refused(busy));
+    await s.flush();
+    expect(s.actions.getState().resumeRefusals).toEqual({});
+  });
+
+  it("asks nothing at a new number while Resume is out (#557)", async () => {
+    const s = barSetup([plan(types)]);
+    await s.up();
+    await s.see(at(1));
+    s.ask.mockReturnValue(new Promise(() => {}));
+    void s.actions.resume("a", false, true);
+    s.resumePlan.mockClear();
+    await s.see(at(2));
+    await s.see(at(3));
+    expect(s.resumePlan).not.toHaveBeenCalled();
+  });
+
+  it("makes no owed ask once the window has gone (#557)", async () => {
+    const s = await oneOwed();
+    s.actions.dispose();
+    await s.core.answer(plan(restarts));
+    expect(s.resumePlan).not.toHaveBeenCalled();
+  });
+
+  it("makes no owed ask for a bar that has gone, though another has come (#557)", async () => {
+    const s = await oneOwed();
+    s.actions.forgetResumePlan("a");
+    void s.actions.loadResumePlan("a");
+    await s.core.answer(plan(restarts));
+    expect(s.resumePlan).toHaveBeenCalledTimes(1);
+  });
+
+  it("holds the owed ask of a bar that has left the screen until it is back (#557)", async () => {
+    const s = await oneOwed();
+    s.context.selectedId = "b";
+    await s.see(at(3), false);
+    await s.core.answer(plan(restarts));
+    expect(s.resumePlan).not.toHaveBeenCalled();
+    s.context.selectedId = "a";
+    await s.see(at(3));
+    expect(s.resumePlan).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks nothing off screen however many numbers pass, and once when the tab comes back (#557)", async () => {
+    const s = barSetup([plan(types)]);
+    await s.up();
+    await s.see(at(1));
+    s.resumePlan.mockClear();
+    s.context.selectedId = "b";
+    for (let n = 2; n <= 50; n++) await s.see(at(n), false);
+    expect(s.resumePlan).not.toHaveBeenCalled();
+    s.context.selectedId = "a";
+    await s.see(at(50));
+    expect(s.resumePlan).toHaveBeenCalledTimes(1);
+  });
+
+  // The check's answer lands first, and one ask follows it for every prompt that came meanwhile.
+  it.each([
+    ["Check again alone", false],
+    ["an ask already out when it is pressed", true],
+  ])("owes one ask to the numbers that pass during %s (#557)", async (_name, overlapping) => {
+    const s = barSetup([refused(busy)]);
+    await s.up();
+    await s.see(at(1));
+    const core = holdAnswers(s);
+    if (overlapping) s.actions.seeResumeBar("a", at(2), true);
+    let checked: (a: ResumePlanAnswer) => void = () => {};
+    s.recheckPlan.mockReturnValueOnce(new Promise<ResumePlanAnswer>((done) => (checked = done)));
+    s.resumePlan.mockClear();
+    void s.actions.recheckResumePlan("a");
+    for (let n = 3; n <= 20; n++) s.actions.seeResumeBar("a", at(n), true);
+    expect(s.resumePlan).not.toHaveBeenCalled();
+    checked(plan(types));
+    await s.flush();
+    if (overlapping) await core.answer(refused(busy));
+    expect(s.resumePlan).toHaveBeenCalledTimes(1);
+    await core.answer(plan(restarts));
+    expect(s.shown()).toEqual(plan(restarts));
+    expect(s.resumePlan).toHaveBeenCalledTimes(1);
+    expect(core.most).toBe(1);
+  });
+
+  // The ask owed to the check is an owed one too: in a stream of prompts its answer lands.
+  it("lands the answer of the ask owed to Check again, though a prompt comes while it is out (#557)", async () => {
+    const s = barSetup([refused(busy)]);
+    await s.up();
+    await s.see(at(1));
+    const answers = holdEach(s);
+    let checked: (a: ResumePlanAnswer) => void = () => {};
+    s.recheckPlan.mockReturnValueOnce(new Promise<ResumePlanAnswer>((done) => (checked = done)));
+    void s.actions.recheckResumePlan("a");
+    await s.see(at(2));
+    checked(plan(types));
+    await s.flush();
+    expect(answers).toHaveLength(1);
+    await s.see(at(3));
+    answers[0]!(plan(restarts));
+    await s.flush();
+    expect(s.shown()).toEqual(plan(restarts));
+    expect(answers).toHaveLength(2);
+  });
+
+  // A new prompt is a new ask, which ends the retries.
+  it("asks at once at a new number while a retry is scheduled, and starts its retries over (#557)", async () => {
+    const s = barSetup([refused(busy)]);
+    await s.up();
+    await s.see(at(1));
+    await vi.advanceTimersByTimeAsync(RESUME_RETRY_MS[0]! - 100);
+    s.resumePlan.mockClear();
+    await s.see(at(2));
+    expect(s.resumePlan).toHaveBeenCalledTimes(1);
+    // Past the retry that was waiting, which is gone.
+    await vi.advanceTimersByTimeAsync(RESUME_RETRY_MS[0]! - 1);
+    expect(s.resumePlan).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(s.resumePlan).toHaveBeenCalledTimes(2);
+  });
+
+  /** A bar that has seen prompt 1, with prompt 2's ask out for good unless it is answered by hand. */
+  const hung = async () => {
+    const s = barSetup([plan(types)]);
+    await s.up();
+    await s.see(at(1));
+    const answers = holdEach(s);
+    await s.see(at(2));
+    return { ...s, answers };
+  };
+
+  // A request has no timeout of its own.
+  it("stops holding a prompt back for an ask out longer than ten seconds, whose answer then goes unused (#557)", async () => {
+    const s = await hung();
+    expect(RESUME_ASK_WAIT_MS).toBe(10_000);
+    await vi.advanceTimersByTimeAsync(5000);
+    await s.see(at(3));
+    await vi.advanceTimersByTimeAsync(RESUME_ASK_WAIT_MS - 5000);
+    await s.see(at(4));
+    expect(s.answers).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await s.see(at(5));
+    expect(s.answers).toHaveLength(2);
+    s.answers[1]!(plan(restarts));
+    await s.flush();
+    expect(s.shown()).toEqual(plan(restarts));
+    s.answers[0]!(plan(elsewhere));
+    await s.flush();
+    expect(s.shown()).toEqual(plan(restarts));
+    // The new ask covered what was owed to the stuck one.
+    expect(s.answers).toHaveLength(2);
+  });
+
+  it("releases nothing for the ask that took a stuck one's place, when the stuck one's answer comes (#557)", async () => {
+    const s = await hung();
+    await vi.advanceTimersByTimeAsync(RESUME_ASK_WAIT_MS + 1);
+    await s.see(at(3));
+    expect(s.answers).toHaveLength(2);
+    s.answers[0]!(plan(elsewhere));
+    await s.flush();
+    await s.see(at(4));
+    expect(s.shown()).toEqual(plan(types));
+    expect(s.answers).toHaveLength(2);
+    s.answers[1]!(plan(types));
+    await s.flush();
+    expect(s.answers).toHaveLength(3);
+  });
+
+  // A tab with no number has no shell integration: nothing of its asking changes.
+  it("asks at each prompt without a number as before, an ask still out or not (#557)", async () => {
+    const s = barSetup([plan(types)]);
+    await s.up();
+    holdAnswers(s);
+    for (let i = 0; i < 3; i++) {
+      s.actions.seeResumeBar("a", { kind: "running" }, true);
+      s.actions.seeResumeBar("a", atPrompt, true);
+    }
+    expect(s.resumePlan).toHaveBeenCalledTimes(4);
+  });
 
   it("shows the plan of the tab's next prompt without Check again", async () => {
     const { up, see, shown, recheckPlan } = barSetup([plan(types), plan(restarts)]);
@@ -2297,6 +2636,20 @@ describe("a Resume bar asks for its plan again (#548)", () => {
       s.resumePlan.mockResolvedValue(answer);
       await s.actions.loadResumePlan("a");
     };
+
+    // The press said this sentence, so a refusal in passing doesn't make it news again (#557).
+    it("runs a press on the note a press said during the stay, once it is back after a refusal that passed", async () => {
+      const s = await moved();
+      await s.actions.resume("a", false, true);
+      expect(s.aloud).toEqual([`at once: ${note}`]);
+      await load(s, refused(busy));
+      // Were the note news, it would wait its turn here, and the press below would only say it.
+      s.speech.busy = true;
+      await load(s, plan(restarts));
+      await vi.advanceTimersByTimeAsync(RESUME_HOLD_MS);
+      await s.actions.resume("a", false, true);
+      expect(s.restart).toHaveBeenCalledTimes(1);
+    });
 
     it("says the note again where it comes back after another, and no press runs it after the other was last heard", async () => {
       const s = await moved();

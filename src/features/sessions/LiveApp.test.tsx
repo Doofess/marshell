@@ -1059,7 +1059,9 @@ describe("LiveApp: Resume that only shows a tab's bar (#541)", () => {
   it("shows the actions the shell's command state as it changes, and the bar coming on or off screen", () => {
     const bar = source.slice(source.indexOf("function SessionResumeBar("));
     const body = bar.slice(0, bar.indexOf("\n}"));
-    expect(body).toMatch(/useEffect\(\(\) => actions\.seeResumeBar\(info\.tab_id, info\.command, onScreen, takesKeys\), \[[^\]]*info\.command\.kind[^\]]*lastExit[^\]]*onScreen[^\]]*held[^\]]*takesKeys\]\);/);
+    expect(body).toMatch(/useEffect\(\(\) => actions\.seeResumeBar\(info\.tab_id, info\.command, onScreen, takesKeys\), \[[^\]]*info\.command\.kind[^\]]*lastExit[^\]]*promptNumber[^\]]*onScreen[^\]]*held[^\]]*takesKeys\]\);/);
+    // An empty Enter changes the prompt's number alone (#557).
+    expect(body).toContain('const promptNumber = info.command.kind === "prompt" ? info.command.number : undefined;');
     // The window's own rule for who gets the keys, which `renderTerminal` gives the bar only where there is no terminal (#556).
     expect(body).toContain("const takesKeys = props.keyboard && resumeTakesKeyboard(props.keyboard);");
     // After the effect that loads, so the bar is up when the first look comes.
