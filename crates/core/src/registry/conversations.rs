@@ -23,7 +23,8 @@ pub(super) struct Held {
     left: bool,
     /// The tab's own Resume or Restart started its harness, and nothing said since that it is gone. It counts as running
     /// while it is the latest of its harness, also on a shell row whose harness nobody has named: one that hasn't shown
-    /// up yet, or that the watcher can't see (WSL, an administrator shell).
+    /// up yet, or that the watcher can't see (WSL, an administrator shell). Set too for one that ran in the shell panel's
+    /// shell as it became a tab (`conversations_carried`): the watcher hasn't read its harness there either.
     started: bool,
 }
 
@@ -80,6 +81,15 @@ impl Entry {
         self.keep_conversation(agent, id, true);
         if let Some(held) = self.conversations.last_mut().filter(|c| c.id == id) {
             held.started = true;
+        }
+    }
+
+    /// This row is the shell panel's shell, whose entry was `panel`: its conversations go on here. No hook named the
+    /// harness on the row, so a first reading of nothing in front doesn't say that one which runs is gone.
+    pub(super) fn conversations_carried(&mut self, panel: &mut Entry) {
+        self.conversations = std::mem::take(&mut panel.conversations);
+        for held in &mut self.conversations {
+            held.started = !held.left;
         }
     }
 
@@ -740,6 +750,35 @@ mod tests {
                     let both: &[&str] = if reported { &["a", "b"] } else { &["b"] };
                     assert_eq!(tabs, both, "{case}");
                 }
+            }
+        }
+    }
+
+    /// One that reported in the shell panel's shell stays held once that shell is a tab, also where the watcher sees
+    /// nothing in front (a WSL shell), until its end, the prompt, the exit, or the watcher reading it there and then gone.
+    #[test]
+    fn a_conversation_carried_from_the_shell_panel_runs_though_the_watcher_sees_no_harness() {
+        type Leaves = fn(&Registry, &str);
+        let ways: [(&str, Leaves); 4] = [
+            ("its end", |reg, agent| ends(reg, agent, "s1")),
+            ("the prompt", |reg, _| mark(reg, Mark::PromptStart)),
+            ("the exit", |reg, _| reg.mark_exited("a", 0, 0)),
+            ("read gone", |reg, agent| {
+                reads(reg, 0, agent, Some(agent));
+                reg.set_read_foreground("a", 0, None, Started::Nothing);
+            }),
+        ];
+        for agent in SUPPORTED {
+            for (way, leaves) in ways {
+                let reg = Registry::new();
+                reg.open_panel("a", relaunch(None), "C:/work".into(), 0, || None);
+                starts(&reg, agent, "s1");
+                assert_eq!(running(&reg), NONE, "the panel is no tab");
+                reg.adopt("a", relaunch(None), "C:/work".into(), 0, || None);
+                reg.set_read_foreground("a", 0, None, Started::Nothing);
+                assert_eq!(running(&reg), [format!("{agent} s1")], "{way}");
+                leaves(&reg, agent);
+                assert_eq!(running(&reg), NONE, "{agent}, {way}");
             }
         }
     }

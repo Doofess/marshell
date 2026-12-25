@@ -1505,7 +1505,8 @@ impl Registry {
             current.as_deref(),
             naming,
         );
-        if let Some(panel) = panel {
+        if let Some(mut panel) = panel {
+            entry.conversations_carried(&mut panel);
             entry.dir_generation = panel.dir_generation;
             entry.info.turns = panel.info.turns;
             entry.turn_state = panel.turn_state;
@@ -1513,7 +1514,6 @@ impl Registry {
             entry.pending_done = panel.pending_done;
             entry.waiting = panel.waiting;
             entry.running = panel.running;
-            entry.conversations = panel.conversations;
         }
         state.open.push(entry);
         self.tx.send_replace(state.snapshot());
