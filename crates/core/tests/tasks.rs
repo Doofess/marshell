@@ -283,9 +283,8 @@ fn head_branch_is_none_when_detached() {
 const TOKEN: &str = "test-token";
 const PORT: u16 = 5556;
 
-fn state_in(home: &Path) -> AppState {
-    common::tie_children_to_test();
-    let profile = Profile {
+fn sleeper() -> Profile {
+    Profile {
         id: "sleeper".into(),
         name: "Sleeper".into(),
         command: vec![env!("CARGO_BIN_EXE_fake-agent").into(), "sleep".into()],
@@ -295,13 +294,21 @@ fn state_in(home: &Path) -> AppState {
         shell_integration: true,
         terminal_theme: None,
         detected: true,
-    };
+    }
+}
+
+fn state_in(home: &Path) -> AppState {
+    state_with(home, vec![sleeper()])
+}
+
+fn state_with(home: &Path, profiles: Vec<Profile>) -> AppState {
+    common::tie_children_to_test();
     AppState::new(
         TOKEN.into(),
         PORT,
         vec!["http://tauri.localhost".into()],
         home.to_path_buf(),
-        vec![profile],
+        profiles,
     )
 }
 
@@ -1870,6 +1877,161 @@ async fn remove_closes_the_shell_panel_in_the_task_folder() {
         .unwrap();
     let other = json_of(res).await["tab_id"].as_str().unwrap().to_string();
     assert!(state.session(&other).is_some());
+}
+
+/// Lists a running tab launched in `cwd`, with no process behind it, and returns its generation. No router, so no
+/// follower: only `moved` says where the tab is.
+fn listed(state: &AppState, tab: &str, cwd: &Path) -> u64 {
+    let relaunch = marshell_core::registry::Relaunch {
+        elevated: false,
+        profile_id: "sleeper".into(),
+        agent: None,
+        cwd: cwd.to_string_lossy().into_owned(),
+        mode: None,
+        name: tab.into(),
+        preset: None,
+    };
+    state.registry().reserve(tab, relaunch)
+}
+
+/// The tab's shell reports `dir`, and the core places it in `project` (None: the core hasn't placed it).
+fn moved(state: &AppState, tab: &str, generation: u64, dir: &Path, project: Option<&Path>) {
+    let registry = state.registry();
+    let dir = dir.to_string_lossy();
+    registry.report_dir(tab, generation, &dir);
+    if let Some(project) = project {
+        let epoch = registry.begin_current_project_lookup(tab).unwrap();
+        let project = project.to_string_lossy().into_owned();
+        assert!(registry.found_current_project(tab, &dir, epoch, Some(project)));
+    }
+}
+
+/// #671: a tab is the task's when it was launched in the task's folder or the core placed it there, and the warning's
+/// number and the closing go by that one rule.
+#[test]
+fn moved_tabs_are_counted_and_closed_by_the_folder_the_core_placed_them_in() {
+    let tmp = spaced_tmp();
+    let (home, task) = new_task(&tmp);
+    let repo = PathBuf::from(&task.repo_root);
+    let folder = PathBuf::from(&task.path);
+    let sub = folder.join("sub");
+    let sibling = PathBuf::from(format!("{}-2", task.path));
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::create_dir_all(&sibling).unwrap();
+    let state = state_in(&home);
+
+    let generation = listed(&state, "moved in", &repo);
+    moved(&state, "moved in", generation, &sub, Some(&folder));
+    let generation = listed(&state, "moved out", &folder);
+    moved(&state, "moved out", generation, &repo, Some(&repo));
+    let generation = listed(&state, "sibling", &repo);
+    moved(&state, "sibling", generation, &sibling, Some(&sibling));
+    listed(&state, "main", &repo);
+    // A report alone is the program's own word (ADR 0008), so it places no tab.
+    let generation = listed(&state, "unplaced", &repo);
+    moved(&state, "unplaced", generation, &folder, None);
+    // Closed while in the folder, but Reopen starts it in the main checkout.
+    let generation = listed(&state, "closed", &repo);
+    moved(&state, "closed", generation, &folder, Some(&folder));
+    state.registry().close("closed");
+    // Stopped after being there: no process holds the folder, and Resume opens its launch directory.
+    let generation = listed(&state, "stopped", &repo);
+    moved(&state, "stopped", generation, &folder, Some(&folder));
+    state.registry().mark_exited("stopped", generation, 0);
+
+    let sessions = tasks::running_sessions(&state, &task);
+    assert_eq!(sessions, 2);
+    let req = remove_req(&task, sessions, &home);
+    tasks::remove(&state, &task, &req).unwrap();
+
+    let snapshot = state.registry().snapshot();
+    let open: Vec<&str> = snapshot.sessions.iter().map(|s| s.tab_id.as_str()).collect();
+    assert_eq!(open, vec!["sibling", "main", "unplaced", "stopped"]);
+    let closed: Vec<&str> = snapshot.closed.iter().map(|s| s.tab_id.as_str()).collect();
+    assert_eq!(closed, vec!["closed"]);
+}
+
+/// #671, end to end: a tab opened in the main checkout whose shell then reports a folder of the task is counted and
+/// closed once the core has placed it.
+#[tokio::test]
+async fn moved_tab_that_reports_a_folder_of_the_task_is_counted_and_closed() {
+    let tmp = spaced_tmp();
+    let (home, task) = new_task(&tmp);
+    let repo = PathBuf::from(&task.repo_root);
+    let sub = Path::new(&task.path).join("deep");
+    std::fs::create_dir_all(&sub).unwrap();
+    // The OSC 7 report a shell prints for `sub`, its path percent-encoded.
+    let encoded: String = sub
+        .to_string_lossy()
+        .bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' | b':' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect();
+    let slash = if encoded.starts_with('/') { "" } else { "/" };
+    let reporter = Profile {
+        id: "reporter".into(),
+        command: vec![
+            env!("CARGO_BIN_EXE_fake-agent").into(),
+            "emit".into(),
+            format!("\x1b]7;file://localhost{slash}{encoded}\x1b\\"),
+        ],
+        ..sleeper()
+    };
+    let state = state_with(&home, vec![sleeper(), reporter]);
+    let app = router(state.clone());
+    let outside = start_in(&app, &repo).await;
+    let body = serde_json::json!({ "cols": 80, "rows": 24, "profile_id": "reporter", "cwd": repo.to_string_lossy() });
+    let res = app
+        .clone()
+        .oneshot(api("POST", "/v1/sessions", Some(body)))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let tab = json_of(res).await["tab_id"].as_str().unwrap().to_string();
+
+    let start = std::time::Instant::now();
+    loop {
+        let placed = state
+            .registry()
+            .snapshot()
+            .sessions
+            .into_iter()
+            .find(|s| s.tab_id == tab);
+        let project = placed.as_ref().and_then(|s| s.current_project.as_deref());
+        if project.is_some_and(|p| projects::canonical(Path::new(p)) == Path::new(&task.path)) {
+            break;
+        }
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(10),
+            "never placed: {placed:?}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+
+    let res = app
+        .clone()
+        .oneshot(api("POST", &format!("/v1/tasks/{}/remove/plan", task.id), None))
+        .await
+        .unwrap();
+    let plan = json_of(res).await;
+    assert_eq!(plan["sessions"], 1);
+    let req = RemoveRequest {
+        commands: serde_json::from_value(plan["commands"].clone()).unwrap(),
+        warnings: serde_json::from_value(plan["warnings"].clone()).unwrap(),
+        teardown: None,
+    };
+    let (st, t) = (state.clone(), task.clone());
+    tokio::task::spawn_blocking(move || tasks::remove(&st, &t, &req))
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert!(state.session(&tab).is_none());
+    assert!(state.session(&outside).is_some());
 }
 
 #[test]
