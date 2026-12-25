@@ -1212,6 +1212,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn of_two_managed_distros_only_the_running_one_is_asked() {
+        const STOPPED: &str = "MarshellStoppedDistro";
+        let dir = tempfile::tempdir().unwrap();
+        let dhome = canonical(dir.path()).join("distro-home");
+        std::fs::create_dir_all(&dhome).unwrap();
+        let target = DistroTarget {
+            home: dhome.clone(),
+            bridge: "/mnt/c/marshell-hook.exe".into(),
+        };
+        let stopped = Profile {
+            id: "stopped-distro".into(),
+            name: STOPPED.into(),
+            command: vec!["wsl.exe".into(), "-d".into(), STOPPED.into()],
+            ..wsl_profile()
+        };
+        let r = rig_with(vec![stopped, wsl_profile()], |st| {
+            st.with_running_distros(|| vec![DISTRO.to_string()])
+                .with_distro_target(Some(target))
+                .with_distro_which(|distro, words| {
+                    assert_eq!(distro, DISTRO, "a stopped distro was asked for its CLIs");
+                    Some(words.to_vec())
+                })
+        });
+        let entry = |distro: &str| ManagedEntry {
+            path: format!(r"\\wsl.localhost\{distro}\home\u\.claude\settings.json"),
+            pointer: Some("/hooks/Stop/-".into()),
+            changeset_id: "c".into(),
+            applied_ms: 1,
+        };
+        managed::save(&r.home, &[entry(STOPPED), entry(DISTRO)]).unwrap();
+        write(
+            &r.home.join("instructions").join("security.md"),
+            &doc_text("s", "Be careful.\n"),
+        );
+        let (homes, stopped, unanswered) = super::library_distros(&r.st);
+        assert_eq!(homes, [(DISTRO.to_string(), dhome)]);
+        assert_eq!(stopped, [STOPPED]);
+        assert!(unanswered.is_empty(), "{unanswered:?}");
+        let v = view_ok(&r.st, None).await;
+        let waiting: Vec<_> = v.user_docs[0]
+            .rows
+            .iter()
+            .filter(|x| x.state == CopyState::Waiting)
+            .collect();
+        assert_eq!(waiting.len(), 1, "{:?}", v.user_docs[0].rows);
+        assert_eq!(waiting[0].distro.as_deref(), Some(STOPPED));
+        assert_eq!(
+            waiting[0].notes,
+            ["MarshellStoppedDistro isn't running, so its copies wait."]
+        );
+    }
+
+    #[tokio::test]
     async fn running_distro_copies_only_found_clis() {
         let dir = tempfile::tempdir().unwrap();
         let dhome = canonical(dir.path()).join("distro-home");
