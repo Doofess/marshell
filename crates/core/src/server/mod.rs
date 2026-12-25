@@ -1241,14 +1241,16 @@ impl AppState {
     /// command: the PATH is read once, and only when a lookup needs it. `profile_env` is the launching profile's own
     /// environment, whose PATH wins; the catalog has no profile and passes none.
     pub(crate) fn agent_finder(&self, profile_env: &[(String, String)]) -> AgentFinder {
+        let own = |wanted: &str| {
+            let mut set = profile_env.iter().rev();
+            set.find(|(name, _)| name.eq_ignore_ascii_case(wanted))
+                .map(|(_, value)| value.into())
+        };
         AgentFinder {
             path_of: self.0.agent_path,
             on_path: self.0.agent_on_path,
-            profile_path: profile_env
-                .iter()
-                .rev()
-                .find(|(name, _)| name.eq_ignore_ascii_case("PATH"))
-                .map(|(_, value)| value.into()),
+            profile_path: own("PATH"),
+            profile_pathext: own("PATHEXT"),
             read_tab_path: self.0.tab_path,
             tab_path: std::sync::OnceLock::new(),
             local_app_data: self.0.local_app_data.clone(),
@@ -1798,6 +1800,7 @@ pub(crate) struct AgentFinder {
     path_of: Option<fn(&str) -> Option<PathBuf>>,
     on_path: Option<fn(&str) -> bool>,
     profile_path: Option<std::ffi::OsString>,
+    profile_pathext: Option<std::ffi::OsString>,
     read_tab_path: fn() -> Option<std::ffi::OsString>,
     tab_path: std::sync::OnceLock<Option<std::ffi::OsString>>,
     /// The `%LOCALAPPDATA%` a test named.
@@ -1902,6 +1905,29 @@ impl AgentFinder {
             found.command.clone()
         } else {
             found.path.to_string_lossy().into_owned()
+        }
+    }
+
+    /// The file a tab's shell of `family` starts for the harness's word `word` (`launch_word`), on the PATH and with the
+    /// endings that tab gets (`detect::shell_file`). A test's swaps answer for the PATH, so no other file of this
+    /// machine is named.
+    pub(crate) fn shell_file(&self, family: ShellFamily, word: &str) -> Option<PathBuf> {
+        use crate::profiles::detect::{shell_file, tab_pathext};
+        if !cfg!(windows) || family == ShellFamily::Wsl {
+            return None;
+        }
+        // A path to one file, as `launch_word` gives it in Command Prompt, is that file, whatever a swap says.
+        let named = Path::new(word);
+        if named.is_absolute() && named.extension().is_some() && named.is_file() {
+            return Some(named.to_path_buf());
+        }
+        match (self.path_of, self.on_path) {
+            (Some(swap), _) => swap(word),
+            (None, Some(_)) => None,
+            (None, None) => {
+                let pathext = self.profile_pathext.clone().unwrap_or_else(tab_pathext);
+                shell_file(family, word, self.path_in_use().unwrap_or_default(), &pathext)
+            }
         }
     }
 
