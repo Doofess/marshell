@@ -63,11 +63,12 @@ describe("renderReview 3a content", () => {
 });
 
 describe("renderReview 3b content", () => {
-  it("renders the doctor and the settings page", () => {
+  it("renders the Instructions sheet and the settings page", () => {
     const html = renderReview("3b");
-    expect(html).toContain('id="doctor"');
+    expect(html).toContain('id="instructions-sheet"');
+    expect(html).toContain('class="instructions-sheet"');
     expect(html).toContain('id="settings"');
-    for (const name of ["Fix sheet open", "Fixed later", "Undo stale", "Reviewing change", "Unparsable file", "Conflict", "Managed locked", "Raw mode with error"]) expect(html, name).toContain(name);
+    for (const name of ["Copies to update", "Changed since", "Reviewing change", "Unparsable file", "Conflict", "Managed locked", "Raw mode with error"]) expect(html, name).toContain(name);
   });
   it("keeps sub-review A below it", () => {
     expect(renderReview("3b")).toContain('id="onboarding"');
@@ -92,7 +93,7 @@ describe("renderReview 3c content", () => {
     for (const name of ["Twelve sessions", "Motion clip", "Motion filmstrip", "Windows risky", "Windows batched", "Icon sizes", "Tray menu windows"]) expect(html, name).toContain(name);
   });
   it("is cumulative", () => {
-    expect(renderReview("3c")).toContain('id="doctor"');
+    expect(renderReview("3c")).toContain('id="settings"');
   });
   it("says harness where the page's own sentences name what runs in a terminal, never an agent CLI", () => {
     const html = renderReview("3c");

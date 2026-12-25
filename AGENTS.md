@@ -74,7 +74,7 @@ A tag `v0.1.0-alpha.N` starts the release workflow (`.github/workflows/release.y
 ## Gotchas
 
 - The code calls a tab a session in places (`SessionInfo`, `/v1/sessions`), on purpose, and new code says tab, as `tab_id` does: `docs/adr/0002-code-keeps-session-and-tab-names.md` and `docs/adr/0006-marshell-is-a-terminal-and-its-items-are-tabs.md`.
-- xterm.js 6 on Windows: Ctrl+V reaches the CLI as ^V and fires no paste event, and Ctrl+Shift+V is the terminal's paste.
+- On Windows and Linux, Ctrl+V is the terminal's paste and Ctrl+Shift+V does nothing there. xterm.js 6 alone would send Ctrl+V to the CLI as ^V and fire no paste event, so `takePasteKey` (`src/features/terminal/terminalKeys.ts`) keeps the key from it and lets the browser's own paste run.
 - Enabling Tauri's native file drop disables in-page HTML5 drag and drop on Windows.
 - The webview's CSP allows only the app and loopback. A request to anywhere else is blocked in dev and in the build, and shows only as a CSP error in the webview console.
 - A browser page is a child webview drawn above the app's webview. Anything drawn over the side pane (a menu, dialog, sheet or drag overlay) must call `useCoverPage` (`src/features/browser/pageCover.ts`), and a test lists the overlays that don't.
