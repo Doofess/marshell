@@ -3,12 +3,12 @@ import type { ResumeStart } from "./ResumeStart";
 
 /**
  * GET /v1/sessions/{tab}/resume-plan reply: what Resume on the tab will run, exactly, for the bar to show before the
- * click (#410). Every tab has one, a shell tab's included. The core decides it; the bar shows it.
+ * click (#410). Every stopped tab has one, a shell tab's included. The core decides it; the bar shows it.
  */
 export type ResumePlan = { start: ResumeStart, 
 /**
  * The directory it starts in, as it was recorded (a WSL or Git Bash path as its shell wrote it). Absent when the tab
- * has none, and for a line typed into a live tab, which says its own folder.
+ * has none.
  */
 directory?: string, 
 /**

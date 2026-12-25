@@ -1,14 +1,19 @@
 use marshell_protocol::brand;
 use std::path::{Path, PathBuf};
 
-/// Root of everything Marshell stores: `$MARSHELL_HOME` if set (tests, and a dev build: `dev_home`), else
+/// Root of everything Marshell stores: `$MARSHELL_HOME` if set and not empty (tests, and a dev build: `dev_home`), else
 /// `~/.marshell`.
 pub fn home_dir() -> anyhow::Result<PathBuf> {
-    if let Some(dir) = std::env::var_os(brand::env_var("HOME")) {
-        return Ok(PathBuf::from(dir));
+    home_dir_from(std::env::var_os(brand::env_var("HOME")), dirs::home_dir())
+        .ok_or_else(|| anyhow::anyhow!("could not find the user's home directory"))
+}
+
+/// `home_dir` with `$MARSHELL_HOME` and the OS's profile passed in.
+fn home_dir_from(over: Option<std::ffi::OsString>, user_home: Option<PathBuf>) -> Option<PathBuf> {
+    match over.filter(|dir| !dir.is_empty()) {
+        Some(dir) => Some(PathBuf::from(dir)),
+        None => user_home.map(|home| home.join(brand::HOME_DIR_NAME)),
     }
-    let home = dirs::home_dir().ok_or_else(|| anyhow::anyhow!("could not find the user's home directory"))?;
-    Ok(home.join(brand::HOME_DIR_NAME))
 }
 
 /// The variable that marks a live check, `MARSHELL_LIVE_CHECK`: a dev build is in scratch mode only when it is `1`
@@ -134,12 +139,6 @@ fn system_drive_root(var: Option<std::ffi::OsString>) -> PathBuf {
 /// `<home>/run/endpoint.json`: port + token for the bridge and CLI.
 pub fn endpoint_file(home: &Path) -> PathBuf {
     home.join("run").join("endpoint.json")
-}
-
-/// `<home>/run/input-<name>`: the one-shot file Marshell's typed line reaches a shell in (#450). `name` is new for each
-/// start, so one tab's file is never another's.
-pub fn input_file(home: &Path, name: &str) -> PathBuf {
-    home.join("run").join(format!("input-{name}"))
 }
 
 /// `<home>/settings.json`: how the app looks (theme, terminal colours and font).
@@ -281,6 +280,19 @@ pub fn managed_file(home: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An empty `MARSHELL_HOME` taken as a home would be the folder Marshell was started from (#580's review).
+    #[test]
+    fn an_empty_marshell_home_counts_as_not_set() {
+        let user = PathBuf::from("user");
+        let default = Some(user.join(".marshell"));
+        assert_eq!(home_dir_from(Some("".into()), Some(user.clone())), default);
+        assert_eq!(home_dir_from(None, Some(user.clone())), default);
+        assert_eq!(home_dir_from(Some("".into()), None), None);
+        // A set one is taken as it is, a relative one included.
+        assert_eq!(home_dir_from(Some("D:/m".into()), None), Some(PathBuf::from("D:/m")));
+        assert_eq!(home_dir_from(Some("m".into()), Some(user)), Some(PathBuf::from("m")));
+    }
 
     #[test]
     fn downloads_follows_the_override() {
