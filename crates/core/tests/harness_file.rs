@@ -240,7 +240,12 @@ impl Rig {
     /// Makes `command` the harness's command, and gives the harness, installed as `how`, the arguments `args` to continue
     /// its last conversation with.
     fn continues(&self, command: &str, how: Installed, args: &[&str]) {
-        let log = self.log.display().to_string();
+        let mut log = self.log.display().to_string();
+        if self.profile.family == ShellFamily::Cmd {
+            // No harness's own arguments have a drive, whose `:` changes how a batch file reads the line. The harness runs
+            // on the log's drive.
+            log = log.split_off(2);
+        }
         let own: &[&str] = if how == Installed::Exe {
             &["logged", &log, ON_PATH]
         } else {
@@ -332,12 +337,43 @@ impl Rig {
         (logged, own)
     }
 
-    /// Runs `line` from a batch file in the folder `cwd`. What it logged.
-    fn run_from_a_batch_file(&self, line: &str, cwd: &Path) -> Vec<Value> {
+    /// Puts other files below the terminal's folder: none of them may run.
+    fn install_beside_parts(&self, how: Installed) {
+        let folder = self.installed.file_name().unwrap().to_str().unwrap();
+        for (at, c) in folder.char_indices().filter(|(_, c)| !c.is_alphanumeric()) {
+            let rest = folder[at + c.len_utf8()..].trim();
+            for part in [rest.to_string(), rest.replace('!', "")] {
+                if part.is_empty() {
+                    continue;
+                }
+                self.install_beside(&self.work.join(&part), how);
+                if let Some(word) = part.split([' ', '&', '!']).find(|word| !word.is_empty()) {
+                    write(
+                        &self.work,
+                        &format!("{word}.cmd"),
+                        &format!(
+                            "@\"{}\" logged \"{}\" {BESIDE} %*\r\n",
+                            self.exe.display(),
+                            self.log.display()
+                        ),
+                    );
+                }
+            }
+        }
+    }
+
+    /// Runs `line` from a batch file, which has an argument, in the folder `cwd`, after the line `before`. What it logged.
+    fn run_from_a_batch_file(&self, before: &str, line: &str, cwd: &Path) -> Vec<Value> {
         self.forget();
-        write(self.home.path(), "pasted.bat", &format!("@echo off\r\n{line}\r\n"));
+        write(
+            self.home.path(),
+            "pasted.bat",
+            &format!("@echo off\r\n{before}\r\n{line}\r\n"),
+        );
         let file = self.home.path().join("pasted.bat").display().to_string();
-        let argv = ["cmd.exe", "/d", "/c", &file].map(String::from);
+        let mut drives = ('E'..='Z').map(|drive| format!(r"{drive}:\"));
+        let missing = drives.find(|drive| !Path::new(drive).exists()).unwrap();
+        let argv = ["cmd.exe", "/d", "/c", &file, &missing].map(String::from);
         let _ended = run_console(&argv, &self.profile.env, None, cwd).unwrap();
         self.logged()
     }
@@ -1021,43 +1057,95 @@ async fn a_line_copied_for_command_prompt_starts_the_harness_from_its_own_file()
     a_copied_line_starts_the_harness(command_prompts(), &["--name=x.y", "last"]).await;
 }
 
-/// A line copied for Command Prompt starts the harness, or nothing, from a batch file too, whatever the folders are named.
-/// At a prompt it starts the harness.
+/// A line copied for Command Prompt starts the harness from a batch file as at a prompt, whatever the batch file did
+/// before it, or it is for a prompt only and starts nothing there.
 #[tokio::test]
 async fn a_line_copied_for_command_prompt_starts_the_harness_or_nothing_from_a_batch_file() {
     const ARGS: [&str; 2] = ["--name=x.y", "last"];
-    for shell in plain(command_prompts()) {
-        for how in [Installed::Exe, Installed::Cmd] {
-            for folder in [PLAIN, "A B", "a&b", "A & B", "A & tool B", "A 5% & tool B"] {
-                for work in ["work", "c & d", "50% off", "%OS%", "5% & tool x"] {
-                    let mut rig = Rig::new(&shell, folder, how, &[], None);
-                    rig.in_folder(work);
-                    // Words of the folders' names are files too, which nothing asked for.
-                    for word in ["tool", "B", "b"] {
-                        rig.write_ends(&rig.work, word, BESIDE);
-                    }
-                    rig.continues(WORD, how, &ARGS);
-                    let line = rig.copied().await;
-                    let what = format!("{how:?} in {folder:?} for {work:?}\n{line}");
-                    let from_a_file = rig.run_from_a_batch_file(&line, &rig.work);
-                    if from_a_file.is_empty() {
-                        assert!(format!("{folder}{work}").contains('%'), "{what}: nothing started");
-                    } else {
-                        ran_once(
-                            &rig,
-                            &from_a_file,
-                            how,
-                            &ARGS,
-                            None,
-                            &format!("from a batch file, {what}"),
-                        );
-                    }
-                    if folder.contains('&') && work.contains('%') {
-                        let (logged, _) = rig.paste(&line, &what).await;
-                        ran_once(&rig, &logged, how, &ARGS, None, &what);
-                    }
+    const FOLDERS: [&str; 9] = [
+        PLAIN,
+        "A B",
+        "a&b",
+        "A & B",
+        "A & tool B",
+        "A 5% & tool B",
+        "100%&co",
+        "a&b!c",
+        "a!b",
+    ];
+    let shell = plain(command_prompts()).next().unwrap();
+    for how in [Installed::Exe, Installed::Cmd] {
+        for (folder, work) in FOLDERS
+            .iter()
+            .flat_map(|folder| ["work", "c & d", "50% off", "%OS%", "5% & tool x"].map(|work| (*folder, work)))
+        {
+            let mut rig = Rig::new(&shell, folder, how, &[], None);
+            rig.in_folder(work);
+            rig.install_beside_parts(how);
+            rig.continues(WORD, how, &ARGS);
+            let line = rig.copied().await;
+            let what = format!("{how:?} in {folder:?} for {work:?}\n{line}");
+            let harness_reads_otherwise = folder.contains(['%', '!']);
+            let for_a_prompt = match how {
+                Installed::Exe => {
+                    harness_reads_otherwise || (work.contains('%') && folder.contains(' ') && folder.contains('&'))
+                }
+                _ => harness_reads_otherwise || work.contains('%'),
+            };
+            // From a batch file a program's line finds no such folder, or goes to another: a known limit of ADR 0001.
+            let other_folder = how == Installed::Exe && work.contains('%');
+            let mut befores = vec!["", "shift", "setlocal enabledelayedexpansion"];
+            if for_a_prompt {
+                // Without extensions no line changes the folder.
+                befores.push("setlocal disableextensions");
+            }
+            for before in befores {
+                let what = format!("from a batch file, after {before:?}, {what}");
+                let logged = rig.run_from_a_batch_file(before, &line, &rig.work);
+                if for_a_prompt {
+                    assert_eq!(logged, [json!(null); 0], "{what}");
+                } else if !(other_folder && logged.is_empty()) {
+                    ran_once(&rig, &logged, how, &ARGS, None, &what);
                 }
             }
+            if for_a_prompt && (folder.contains('&') || work == "work") {
+                let (logged, _) = rig.paste(&line, &what).await;
+                ran_once(&rig, &logged, how, &ARGS, None, &what);
+            }
+        }
+    }
+}
+
+/// Whatever options a person's Command Prompt has, a harness starts from its own file: launched, restarted, by a copied line
+/// and opened outside.
+#[tokio::test]
+async fn a_harness_starts_from_its_own_file_in_a_command_prompt_with_options() {
+    const ARGS: [&str; 2] = ["--name=x.y", "last"];
+    let shell = Shell {
+        id: "cmd",
+        command: ["cmd.exe", "/d", "/v:on"].map(String::from).to_vec(),
+        family: ShellFamily::Cmd,
+        integration: false,
+    };
+    for folder in [PLAIN, "a!b", "a&b!c", "a!b&c", "a(b),c=d;e!f", "A & B!"] {
+        for how in [Installed::Exe, Installed::Cmd] {
+            let what = format!("{how:?} in {folder:?}");
+            let rig = Rig::new(&shell, folder, how, &ARGS, None);
+            rig.install_beside_parts(how);
+            launches_and_restarts(&rig, &ARGS, &what).await;
+            rig.continues(WORD, how, &ARGS);
+            let line = rig.copied().await;
+            let what = format!("{what}\n{line}");
+            let (logged, _) = rig.paste(&line, &what).await;
+            ran_once(&rig, &logged, how, &ARGS, None, &what);
+            ran_once(
+                &rig,
+                &rig.opens(&what).await,
+                how,
+                &ARGS,
+                None,
+                &format!("opened, {what}"),
+            );
         }
     }
 }

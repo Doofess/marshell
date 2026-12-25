@@ -1644,8 +1644,9 @@ pub(crate) fn cmd_cant_run(file: &Path) -> Option<String> {
 
 /// `program`, a full path, as Command Prompt's line names it: one word that runs that file, whatever its folders are
 /// named. A path with a space is in quotes: cmd hands the program the word as it is written, and only quotes keep the
-/// space from ending the program's own path and shifting its arguments (`cmd_words` brings the quotes to cmd). Any other
-/// is escaped (`cmd_escaped`).
+/// space from ending the program's own path and shifting its arguments (`cmd_words` brings the quotes to cmd). So is one
+/// with a `!` and another character cmd acts on, which only quotes keep whole under every option a person's cmd can have.
+/// Any other is escaped (`cmd_escaped`).
 fn cmd_program(program: &str) -> Result<String, String> {
     let path = program.replace('/', "\\");
     // A guard: a line in Command Prompt always says which file it runs, so a name or a relative path gets none.
@@ -1658,19 +1659,28 @@ fn cmd_program(program: &str) -> Result<String, String> {
     if path.contains(|c: char| c == '"' || c.is_control()) {
         return Err("Command Prompt can't start a program whose path has a quote or a control character.".into());
     }
-    if path.contains(' ') {
-        // A guard: inside quotes nothing escapes a `%`, so the text between two could be read as a variable's name.
-        if path.matches('%').count() > 1 {
-            // PowerShell hands a batch file's path to a cmd that reads the `%` too.
-            let instead = if is_batch(Path::new(&path)) {
-                ""
-            } else {
-                " Use PowerShell."
-            };
-            return Err(format!(
-                "Command Prompt can't start a program whose path has a space and more than one %.{instead}"
-            ));
-        }
+    let (space, bang) = (path.contains(' '), path.contains('!'));
+    let percents = path.matches('%').count() > 1;
+    // A guard: no line keeps such a path whole. Inside quotes nothing escapes a `%`, so the text between two could be read
+    // as a variable's name, and beside a `!` neither quotes nor an escape keeps one, or a `^`, under every option of cmd.
+    let both = match (space, bang) {
+        (true, _) if percents => Some("a space and more than one %"),
+        (_, true) if percents => Some("a ! and more than one %"),
+        (_, true) if path.contains('^') => Some("a ! and a ^"),
+        _ => None,
+    };
+    if let Some(both) = both {
+        // PowerShell hands a batch file's path to a cmd that reads the `%` too.
+        let instead = if percents && is_batch(Path::new(&path)) {
+            ""
+        } else {
+            " Use PowerShell."
+        };
+        return Err(format!(
+            "Command Prompt can't start a program whose path has {both}.{instead}"
+        ));
+    }
+    if space || (bang && path.contains(['&', '(', ')', ',', ';', '='])) {
         return Ok(format!("\"{path}\""));
     }
     Ok(cmd_escaped(&path))
@@ -1884,7 +1894,8 @@ fn posix_batch_path(path: &str) -> String {
     }
 }
 
-/// What cmd reads as nothing, as it does `CMD_NOTHING`, with a space in it: MSYS2 puts an argument that has one in quotes.
+/// What cmd reads as nothing, as it does `CMD_NOTHING`, with a space in it: MSYS2 puts an argument that has one in quotes,
+/// and so does what starts a Command Prompt (`cmd_words`).
 const CMD_NOTHING_SPACED: &str = "%cd:~, 0%";
 
 /// Whether a shell of Git Bash's kind can give `text` to a batch file as it is: neither cmd nor MSYS2 reads anything in it
@@ -2016,7 +2027,8 @@ const CMD_KEEPS: &str = "@";
 /// A harness's `line` as the arguments of `cmd /k`: only `cmd_program` puts quotes in one, round the whole path, and no
 /// other word holds a space. A line with no quote is one argument. The quotes `cmd_program` put round a path can't be
 /// inside an argument, since they would reach cmd as `\"`, so there each word is an argument of its own, and the path one
-/// with its space: what starts the shell (the pty, the console opened outside) puts it in quotes again.
+/// with a space: what starts the shell (the pty, the console opened outside) puts it in quotes again. A path with no space
+/// of its own gets one in what cmd reads as nothing (`CMD_NOTHING_SPACED`).
 pub(crate) fn cmd_words(line: &str) -> Vec<String> {
     if !line.contains('"') {
         return vec![line.to_string()];
@@ -2027,7 +2039,8 @@ pub(crate) fn cmd_words(line: &str) -> Vec<String> {
     }
     for (at, part) in line.split('"').enumerate() {
         if at % 2 == 1 {
-            words.push(part.to_string());
+            let nothing = if part.contains(' ') { "" } else { CMD_NOTHING_SPACED };
+            words.push(format!("{nothing}{part}"));
         } else {
             words.extend(part.split_whitespace().map(String::from));
         }
@@ -2810,6 +2823,10 @@ mod tests {
             (r"C:\%PATH%\claude.exe", r"C:\^%^PATH^%^\claude.exe"),
             (r"C:\a=b,c;d\claude.exe", r"C:\a^=b^,c^;d\claude.exe"),
             (r"\\server\share\claude.exe", r"\\server\share\claude.exe"),
+            (r"C:\a!b\claude.exe", r"C:\a^!b\claude.exe"),
+            // A `!` with what cmd acts on: quotes hold whichever options the person's cmd has.
+            (r"C:\a!&b\claude.exe", r#""C:\a!&b\claude.exe""#),
+            (r"C:\100%(!)\claude.exe", r#""C:\100%(!)\claude.exe""#),
         ] {
             assert_eq!(line(program).as_deref(), Ok(word), "{program}");
         }
@@ -2840,6 +2857,18 @@ mod tests {
             line(r"C:\%A B%\claude.cmd").unwrap_err(),
             "Command Prompt can't start a program whose path has a space and more than one %."
         );
+        // No quotes or escapes hold for these whichever options cmd has.
+        for (program, sentence) in [
+            (r"C:\%a%!\claude.exe", "a ! and more than one %. Use PowerShell."),
+            (r"C:\%a%!\claude.cmd", "a ! and more than one %."),
+            (r"C:\a^b!\claude.exe", "a ! and a ^. Use PowerShell."),
+            (r"C:\a^b !\claude.cmd", "a ! and a ^. Use PowerShell."),
+        ] {
+            assert_eq!(
+                line(program).unwrap_err(),
+                format!("Command Prompt can't start a program whose path has {sentence}")
+            );
+        }
     }
 
     /// The line that starts Codex's conversation `ID` in `profile` for the word `word` and the file `file`.
@@ -3128,6 +3157,18 @@ mod tests {
         assert_eq!(
             harness_argv(&cmd, line.into()),
             ["cmd.exe", "/k", "@", r"C:\A (B) & c\claude.exe", "--resume", "abc-1"]
+        );
+        // An argument gets quotes only where it has a space, so a path with none starts with what cmd reads as nothing.
+        assert_eq!(
+            harness_argv(&cmd, r#""C:\a!&b\claude.exe" --resume abc-1"#.into()),
+            [
+                "cmd.exe",
+                "/k",
+                "@",
+                r"%cd:~, 0%C:\a!&b\claude.exe",
+                "--resume",
+                "abc-1"
+            ]
         );
         let inner = r"%SystemRoot%\System32\cmd.exe";
         assert_eq!(

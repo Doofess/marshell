@@ -49,20 +49,19 @@ fn cmd_quote(path: &str) -> String {
     format!("\"{}\"", path.replace('%', "\"%\""))
 }
 
-/// What goes before a Command Prompt line that is for a prompt only: from a batch file nothing of the line runs then. There
-/// `%~d0` is the drive the file is on, or `\\` for one on a share; at a prompt it is just text, and no drive. `%~f0` would
-/// not do: it names another file once a batch file started by its name has changed its folder.
-pub(crate) const AT_A_PROMPT: &str = r#"if not exist "%~d0\" if not "%~d0"=="\\" "#;
+/// What goes before a Command Prompt line that is for a prompt only: from a batch file nothing of the line runs then. No
+/// variable is named `=`: a batch file reads `%=%` as nothing, and a prompt leaves it as it is, whatever options that cmd
+/// has (#564).
+pub(crate) const AT_A_PROMPT: &str = r#"if not "%=%"=="" "#;
 
-/// Whether a Command Prompt line that goes to `cwd` and starts the file `harness` needs `AT_A_PROMPT`: a batch file has no
-/// way to write a `%` that a prompt reads the same, so cmd would read other names there than the line has. A line that
-/// starts a program stays as it always was, but where cmd would read the program's own path another way there too.
+/// Whether a Command Prompt line that goes to `cwd` and starts the file `harness` needs `AT_A_PROMPT`. A batch file has no
+/// way to write a `%` that a prompt reads the same, nor a `!` that it reads the same under every option of cmd, so a line
+/// with either in the harness's own path is for a prompt. So is one with a `%` in `cwd`, but for some that start a
+/// program: those stay as they always were, and from a batch file their `cd` fails or goes to another folder.
 pub(crate) fn needs_a_prompt(cwd: &str, harness: &str) -> bool {
-    if crate::profiles::detect::is_batch(Path::new(harness)) {
-        return cwd.contains('%') || harness.contains('%');
-    }
-    // Only such a path depends on what cmd reads before it: a `&` in one with no space is escaped by itself.
-    cwd.contains('%') && harness.contains(' ') && harness.contains('&')
+    let read_with_cwd =
+        crate::profiles::detect::is_batch(Path::new(harness)) || (harness.contains(' ') && harness.contains('&'));
+    harness.contains(['%', '!']) || (cwd.contains('%') && read_with_cwd)
 }
 
 /// The variables Marshell sets on its own sessions. A terminal opened outside has none of them.
