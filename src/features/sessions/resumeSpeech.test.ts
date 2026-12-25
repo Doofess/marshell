@@ -29,7 +29,7 @@ const switchTo = (id: string) => switchAnnouncement(row(id));
 async function window() {
   const context = { endpoint: { port: 1, token: "t", platform: "windows" } as Endpoint, infos: [tab("a"), tab("b")], selectedId: "a", terminalsHidden: false };
   const core: { plan: ResumePlanAnswer; planLag: number; closeLag: number } = { plan: ok(types), planLag: 8, closeLag: 4 };
-  const keys = { onCheckAgain: false };
+  const keys = { onCheckAgain: false, onResume: false };
   const later = <T>(ms: number, value: () => T) => new Promise<T>((done, fail) => setTimeout(() => { try { done(value()); } catch (e) { fail(e); } }, ms));
   const restart = vi.fn(() => later(5, () => ({ ok: true })));
   const typed = { answer: (): void => undefined };
@@ -42,6 +42,11 @@ async function window() {
     ask: (() => later(5, typed.answer)) as any,
     say: (...args: any[]) => sayRef.current?.(...args),
     checkAgainHasKeys: () => keys.onCheckAgain,
+    resumeHasKeys: () => keys.onResume,
+  });
+  // ResumeBar's effect on its answer: "Check again" goes with its refusal, and Resume takes the keys it had.
+  actions.subscribe(() => {
+    if (keys.onCheckAgain && actions.getState().resumePlans.a?.ok) Object.assign(keys, { onCheckAgain: false, onResume: true });
   });
   const h = mountHook(() => {
     const toast = actions.getState().toast;
@@ -254,6 +259,7 @@ describe("the bar's note beside what answers the person (#548)", () => {
 
   it("says no note after Check again, whose Resume takes the keys and is read with it", async () => {
     const w = await refusedBar();
+    w.keys.onCheckAgain = true;
     void w.actions.recheckResumePlan("a", true);
     await w.run(4000);
     expect(w.heard).toEqual([]);
