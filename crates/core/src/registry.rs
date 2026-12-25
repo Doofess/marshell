@@ -6,6 +6,7 @@ mod conversations;
 mod ssh;
 mod turns;
 
+pub(crate) use conversations::KEPT as CONVERSATIONS_KEPT;
 pub use ssh::SshWatch;
 
 use std::collections::VecDeque;
@@ -1271,7 +1272,8 @@ impl State {
     }
 
     /// Where an agent's report for the tab folds: its open row, else the shell panel's entry while `tab_id` is the
-    /// panel's shell. Only the live-status fold and the turns read the panel's entry; every other change is a row's.
+    /// panel's shell. Only the live-status fold and the turns read the panel's entry; every other change is a row's, but
+    /// for its conversations (`panel_reported`).
     fn reported_mut(&mut self, tab_id: &str) -> Option<&mut Entry> {
         self.open
             .iter_mut()
@@ -1467,7 +1469,7 @@ impl Registry {
     /// When the shell was the panel's (`open_panel`), its entry leaves the panel in the same critical section, so a
     /// report can't fall between the two. The row keeps what the panel's entry followed: the current directory, and what
     /// its agent reported there: the turns and the seen ones, the live status, a held Done and a wait for subagents, so a
-    /// turn that finishes across the move counts once. Without a panel entry, `reported` reads the directory the shell
+    /// turn that finishes across the move counts once, and the conversations that run there (#647). Without a panel entry, `reported` reads the directory the shell
     /// last reported; it is called under the registry's lock, so a report the shell sends meanwhile reaches the row.
     ///
     /// Nobody named the shell: the row's name follows what runs in it, and `relaunch`'s name, its profile's, is its
@@ -1511,6 +1513,7 @@ impl Registry {
             entry.pending_done = panel.pending_done;
             entry.waiting = panel.waiting;
             entry.running = panel.running;
+            entry.conversations = panel.conversations;
         }
         state.open.push(entry);
         self.tx.send_replace(state.snapshot());
@@ -2430,6 +2433,9 @@ impl Registry {
         };
         let mut state = self.state.lock().unwrap();
         let Some(entry) = state.open_by_mut(by) else {
+            // The shell panel's shell is no row, but its conversations go with it when it becomes one (`adopt`).
+            state.panel_reported(by, report);
+            self.tell_conversations(&state);
             return false;
         };
         let changed = match report {
@@ -2466,18 +2472,7 @@ impl Registry {
             }
         };
         // After the fold: the end of the conversation a start takes the place of (`conversation_starts`) comes first.
-        let ran = match report {
-            HarnessReport::Started { agent, session_id, .. } => Some((agent, session_id, true)),
-            HarnessReport::Turn {
-                agent,
-                session_id,
-                starts,
-                ..
-            } => Some((agent, session_id, starts)),
-            HarnessReport::Running { agent, session_id, .. } => Some((agent, session_id, false)),
-            HarnessReport::Ended { .. } => None,
-        };
-        if let Some((agent, session_id, starts)) = ran {
+        if let Some((agent, session_id, starts)) = report.ran() {
             entry.conversation_reported(agent, session_id, starts);
             if let Some(id) = session_id.filter(|_| starts) {
                 state.conversation_moved_to(by.tab_id, agent, id);
@@ -2768,6 +2763,7 @@ impl Registry {
         let mut guard = self.state.lock().unwrap();
         let state = &mut *guard;
         let Some(entry) = state.open.iter_mut().find(|e| e.info.tab_id == tab_id) else {
+            state.panel_marked(by, &mark);
             return;
         };
         if entry.info.state != SessionState::Running {
@@ -2881,7 +2877,7 @@ impl Registry {
         if changed || cleared {
             self.tx.send_replace(state.snapshot());
         } else {
-            self.tell_conversations(&state);
+            self.tell_conversations(state);
         }
     }
 
@@ -3400,8 +3396,9 @@ impl Registry {
     }
 
     /// Records that the launched harness of the process of `generation` has returned to its shell: from now on the row is
-    /// a shell row, whose harness is whatever its shell runs in front. Ignored for an old `generation`, a row that is not
-    /// Running or one that was not launched as a harness. Broadcasts when the row changed.
+    /// a shell row, whose harness is whatever its shell runs in front. A row that was not launched as a harness (a shell
+    /// tab whose own Resume started one) only learns that its conversations left. Ignored for an old `generation` or a
+    /// row that is not Running. Broadcasts when the row, or the conversations that run, changed.
     pub(crate) fn set_harness_exited(&self, tab_id: &str, generation: u64) {
         let mut state = self.state.lock().unwrap();
         if let Some(entry) = state
@@ -3409,14 +3406,16 @@ impl Registry {
             .iter_mut()
             .find(|e| e.info.tab_id == tab_id && e.generation == generation)
             && entry.info.state == SessionState::Running
-            && entry.info.agent.is_some()
         {
-            entry.harness_exited = true;
-            // What the watcher said took the launched one's place was read as a launched row's: the shell's own
-            // readings start now.
-            entry.displaced_by = None;
             entry.conversations_left();
-            if entry.follow_harness() {
+            let launched = entry.info.agent.is_some();
+            if launched {
+                entry.harness_exited = true;
+                // What the watcher said took the launched one's place was read as a launched row's: the shell's own
+                // readings start now.
+                entry.displaced_by = None;
+            }
+            if launched && entry.follow_harness() {
                 self.tx.send_replace(state.snapshot());
             } else {
                 self.tell_conversations(&state);

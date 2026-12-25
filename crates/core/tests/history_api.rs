@@ -803,6 +803,66 @@ async fn a_tabs_own_resume_or_restart_holds_a_conversation_the_app_had_not_seen_
     }
 }
 
+/// #647: a conversation of an earlier tab, resumed by hand in the sidebar's shell, reports before that shell becomes a
+/// tab ("Open in a pane", or the watcher once it saw the harness twice). The tab keeps what was reported there: History
+/// refuses the conversation while the harness runs, and resumes it where its session ended, or its shell was back at the
+/// prompt, before the move.
+#[tokio::test]
+async fn a_conversation_resumed_in_the_sidebars_shell_is_refused_once_that_shell_is_a_tab() {
+    let away = marshell_protocol::api::UiView {
+        window_focused: false,
+        visible_tabs: Vec::new(),
+        main_tab: None,
+    };
+    for agent in ["claude", "codex"] {
+        for left_by in [None, Some("its end"), Some("the prompt")] {
+            let case = format!("{agent}, left by {left_by:?}");
+            let env = env_with(tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), waiter());
+            let name = match agent {
+                "codex" => format!("rollout-2026-12-25T10-00-00-{ID}.jsonl"),
+                _ => format!("{ID}.jsonl"),
+            };
+            let transcript = env.work.path().join(name);
+            record(&env, "t0", agent, ID, 1000);
+            let body = json!({ "cwd": env.work.path().to_string_lossy(), "cols": 80, "rows": 24 });
+            let (status, text) = call(&env.app, req("POST", "/v1/shell-panel", Some(body))).await;
+            assert_eq!(status, StatusCode::OK, "{case}: {text}");
+            let tab = tab_of(&text);
+
+            hook(&env, &tab, agent, "SessionStart", ID, &transcript).await;
+            match left_by {
+                Some("its end") => hook(&env, &tab, agent, "SessionEnd", ID, &transcript).await,
+                Some(_) => env
+                    .state
+                    .registry()
+                    .mark(tab.as_str(), marshell_core::pty::Mark::Finished(Some(0)), &away),
+                None => {}
+            }
+            let (adopted, text) = call(&env.app, req("POST", "/v1/shell-panel/adopt", None)).await;
+            let told = get_json(&env.app, "/v1/sessions").await.1["conversations"].clone();
+            let uri = format!("/v1/history/{agent}/{ID}/resume");
+            let (status, answer) = call(&env.app, req("POST", &uri, Some(resume_body()))).await;
+            stop_tab(&env, &tab);
+            if status == StatusCode::OK {
+                stop_tab(&env, &tab_of(&answer));
+            }
+
+            assert_eq!(adopted, StatusCode::OK, "{case}: {text}");
+            if left_by.is_some() {
+                assert_eq!(status, StatusCode::OK, "{case}: {answer}");
+                assert_eq!(told, Value::Null, "{case}");
+            } else {
+                assert_eq!(status, StatusCode::CONFLICT, "{case}: {answer}");
+                assert_eq!(
+                    told,
+                    json!([{"agent": agent, "session_id": ID, "tab_id": tab}]),
+                    "{case}"
+                );
+            }
+        }
+    }
+}
+
 /// How many look-ups for a conversation's transcript wait at `held_look_up`, and whether they may go on.
 static LOOK_UPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static LOOK_UPS_HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -1519,9 +1579,10 @@ async fn name_conversation(env: &Env, name: &str) {
 #[tokio::test]
 async fn fork_starts_a_tab_with_fork_session_even_while_running() {
     let env = env();
-    seed(&env, ID);
-    // Tab t1 is Running and holds the conversation, so Resume refuses it.
+    // Tab t1 is Running and holds the conversation, so Resume refuses it. The tab is there before its harness's first
+    // report, as in the app.
     reserve_tab(&env, "t1", Some("claude"));
+    seed(&env, ID);
     name_conversation(&env, "Mine").await;
     let resume = format!("/v1/history/claude/{ID}/resume");
     let (status, _) = call(&env.app, req("POST", &resume, Some(resume_body()))).await;

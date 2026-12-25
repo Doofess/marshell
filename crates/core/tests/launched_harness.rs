@@ -1088,7 +1088,7 @@ fn find_resumed(command: &str) -> Option<PathBuf> {
 
 /// #647: a shell tab of the last run whose harness was typed by hand brings it back with its own Resume. Nothing names
 /// the harness on that row, so only the shell's marks say when it left: no shell may mark a prompt before it runs the
-/// line, and each marks one after it. Meanwhile History refuses the conversation, and then it resumes.
+/// line, and each marks one after it. One without integration marks none: there the line's own end mark says it. Meanwhile History refuses the conversation, and then it resumes.
 #[tokio::test]
 async fn a_shell_tabs_own_resume_holds_its_conversation_until_its_shells_prompt() {
     const SESSION: &str = "00000000-0000-4000-8000-000000000648";
@@ -1120,13 +1120,16 @@ async fn a_shell_tabs_own_resume_holds_its_conversation_until_its_shells_prompt(
         dir.path().display()
     );
     let bash_home = tempfile::tempdir().unwrap();
-    let shells = integrated_shells(bash_home.path());
+    let mut shells = integrated_shells(bash_home.path());
+    let mut without = [cmd(), windows_powershell()];
+    without.iter_mut().for_each(|p| p.shell_integration = false);
+    shells.extend(without);
     for (at, mut profile) in shells.into_iter().enumerate() {
         let (agent, file) = match at % 2 {
             0 => ("claude", format!("{SESSION}.jsonl")),
             _ => ("codex", format!("rollout-2026-12-25T10-00-00-{SESSION}.jsonl")),
         };
-        let case = format!("{agent} in {}", profile.id);
+        let case = format!("{agent} in {}, integration: {}", profile.id, profile.shell_integration);
         if profile.id == "pwsh" {
             // Not on the short PATH.
             let found = std::process::Command::new("where.exe")
