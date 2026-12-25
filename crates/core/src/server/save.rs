@@ -29,6 +29,12 @@ use std::sync::{LazyLock, Mutex};
 const BAD_PATH: &str = "That path can't be saved.";
 const READ_ONLY: &str = "The file is read-only or in use by another program.";
 
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
 /// One save at a time, so two saves of one file can't both pass the hash check.
 static SAVE_LOCK: Mutex<()> = Mutex::new(());
 
@@ -309,7 +315,7 @@ fn replace_with(
         Err(e) => return write_failed(e),
     };
     let history = History::new(home);
-    let now = super::doctor::now_ms();
+    let now = now_ms();
     // An auto save skips its copy while the file's newest is fresh. A history that can't be read is no reason to skip: the copy is
     // taken, and fails the save, as it always has, if the history can't be written.
     // A file that isn't what Marshell last wrote there (another program or an agent wrote it, or Marshell never has in this run) is
@@ -497,7 +503,7 @@ mod tests {
         let made = save_checked(&path, &Expect::NoFile, b"old", home.path(), Copy::Always);
         assert!(matches!(made, Done::Saved(_)));
         if let Some(age) = age_ms {
-            let at = super::super::doctor::now_ms() - age;
+            let at = now_ms() - age;
             History::new(home.path()).take(&path, b"older", "h", at).unwrap();
         }
         let done = save_checked(&path, &Expect::Hash(hash_bytes(b"old")), b"new", home.path(), copy);
@@ -561,7 +567,7 @@ mod tests {
         let (old, new) = (b"the old text".as_slice(), b"a new text that is longer".as_slice());
         let made = save_checked(&path, &Expect::NoFile, old, home.path(), Copy::Always);
         assert!(matches!(made, Done::Saved(_)));
-        let at = super::super::doctor::now_ms() - 1_000;
+        let at = now_ms() - 1_000;
         History::new(home.path()).take(&path, b"older", "h", at).unwrap();
         // Every write stops half-way, so the old bytes can't be put back either.
         let put = |file: &mut File, bytes: &[u8]| {
@@ -581,7 +587,7 @@ mod tests {
         let (old, new) = (b"the old text".as_slice(), b"a new text that is longer".as_slice());
         let made = save_checked(&path, &Expect::NoFile, old, home.path(), Copy::Always);
         assert!(matches!(made, Done::Saved(_)));
-        let at = super::super::doctor::now_ms() - 1_000;
+        let at = now_ms() - 1_000;
         History::new(home.path()).take(&path, b"older", "h", at).unwrap();
         let calls = Cell::new(0);
         let put = |file: &mut File, bytes: &[u8]| {
@@ -650,7 +656,7 @@ mod tests {
     #[test]
     fn the_first_auto_save_of_a_file_marshell_never_wrote_takes_a_copy() {
         let (home, _dir, path) = file_made_directly();
-        let at = super::super::doctor::now_ms() - 60_000;
+        let at = now_ms() - 60_000;
         History::new(home.path()).take(&path, b"older", "h", at).unwrap();
         assert!(snapshot_of(save_over(&path, home.path(), b"new", AUTO)).is_some());
         assert_eq!(copies(home.path()), 2);
@@ -679,7 +685,7 @@ mod tests {
         let path = dir.path().join("a.txt");
         let made = save_checked(&path, &Expect::NoFile, b"made", home.path(), Copy::Always);
         assert!(matches!(made, Done::Saved(_)));
-        let at = super::super::doctor::now_ms() - 60_000;
+        let at = now_ms() - 60_000;
         History::new(home.path()).take(&path, b"older", "h", at).unwrap();
         assert_eq!(snapshot_of(save_over(&path, home.path(), b"next", AUTO)), None);
         assert_eq!(copies(home.path()), 1);

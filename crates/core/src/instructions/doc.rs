@@ -423,7 +423,7 @@ pub fn check_description(text: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The largest library file Marshell reads, as the Doctor's instruction readers cap theirs.
+/// The largest library file Marshell reads.
 pub const MAX_BYTES: u64 = 4 * 1024 * 1024;
 
 /// Why a library file isn't read: a link could point anywhere (a cloned repo's link to a private file would

@@ -1521,6 +1521,8 @@ async fn a_wsl_profile_that_may_start_another_distro_copies_no_line_for_the_defa
     let id = "{01234567-89ab-cdef-0123-456789abcdef}";
     let padded = "\u{a0}".repeat(36);
     let partly_padded = format!("{}1-", "\u{a0}".repeat(34));
+    let vowel_separators = "\u{180e}".repeat(36);
+    let partly_separators = format!("{}1-", "\u{180e}".repeat(34));
     let mut wrong = Vec::new();
     for command in [
         // WSL reads an id as its first argument as the distro to start, with or without the braces, and one with short
@@ -1539,6 +1541,9 @@ async fn a_wsl_profile_that_may_start_another_distro_copies_no_line_for_the_defa
         // WSL's scan skips a no-break space and reads on into the next word, where the rest of the id is (#546).
         &["wsl.exe", &padded, "01234567-89ab-cdef-0123-456789abcdef"],
         &["wsl.exe", &partly_padded, "2-3-0405-060708090a0b"],
+        // So it does a Mongolian vowel separator, which Rust doesn't call whitespace (#551).
+        &["wsl.exe", &vowel_separators, "01234567-89ab-cdef-0123-456789abcdef"],
+        &["wsl.exe", &partly_separators, "2-3-0405-060708090a0b"],
         &["wsl.exe", "--distribution-id", id],
         &["wsl.exe", "--cd", "~", "--distribution-id", id],
         &["wsl.exe", "~", "--distribution-id", id],
@@ -1791,9 +1796,50 @@ async fn a_wsl_profile_with_no_distro_opens_nothing_for_a_share() {
     }
 }
 
-/// "Open in system terminal" is refused, as a directory in another distro, for a stopped tab of `profile` launched in
-/// `launch`, and for its conversation in History when a hook `reported` its directory. `default_now` says which distro a
-/// bare `wsl.exe` starts, and `tab_path` is the PATH a tab gets. No console starts.
+/// #551: a first word of Mongolian vowel separators, which WSL's scan for a distro's id skips, may lead to another distro's
+/// id in the next word, so "Open in system terminal" doesn't take it for the default distro's either.
+#[cfg(windows)]
+#[tokio::test]
+async fn an_id_padded_with_vowel_separators_opens_nothing() {
+    let dir = r"\\wsl.localhost\NoSuchDistro6k\home\u";
+    let padded = "\u{180e}".repeat(36);
+    let profile = wsl_with(&["wsl.exe", &padded, "01234567-89ab-cdef-0123-456789abcdef"]);
+    for (launch, reported) in [(dir, None), (r"C:\", Some(dir))] {
+        let default = || Some("NoSuchDistro6k".into());
+        refuses_to_open(&profile, launch, reported, default, || Some(TAB_PATH.into())).await;
+    }
+}
+
+/// #551: a profile that names its distro starts that one, so "Open in system terminal" opens nothing for a tab whose
+/// directory is on another's share, and says why, from the stopped tab and from History. The copied line's answer stays:
+/// its `cd` to that share fails, and nothing starts.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_wsl_profile_that_names_another_distro_opens_nothing_for_a_share() {
+    let profile = wsl_profile("NoSuchDistro7k");
+    // Whichever the default is.
+    for default_now in [(|| None) as fn() -> Option<String>, || Some("NoSuchDistro6k".into())] {
+        for (dir, line) in [
+            (
+                r"\\wsl.localhost\NoSuchDistro6k\home\u",
+                r"cd '\\wsl.localhost\NoSuchDistro6k\home\u' && claude",
+            ),
+            (r"\\wsl$\NoSuchDistro6k", r"cd '\\wsl$\NoSuchDistro6k' && claude"),
+        ] {
+            for (launch, reported, flag) in [(dir, None, "--continue"), (r"C:\", Some(dir), "--resume sess-1")] {
+                let sentence = "Its directory is in the WSL distro NoSuchDistro6k and its profile names NoSuchDistro7k, so \
+                                Open in system terminal doesn't open it.";
+                let tab_path = || Some(TAB_PATH.into());
+                open_is_refused(&profile, launch, reported, default_now, tab_path, sentence).await;
+                let (status, body) = copied_with_default(&profile, launch, reported, default_now).await;
+                assert_eq!(status, StatusCode::OK, "{dir}: {body}");
+                assert_eq!(body["command"], format!("{line} {flag}"));
+            }
+        }
+    }
+}
+
+/// `open_is_refused` for a directory in the distro `NoSuchDistro6k`, where the profile names none.
 #[cfg(windows)]
 async fn refuses_to_open(
     profile: &Profile,
@@ -1801,6 +1847,23 @@ async fn refuses_to_open(
     reported: Option<&str>,
     default_now: fn() -> Option<String>,
     tab_path: fn() -> Option<std::ffi::OsString>,
+) {
+    let sentence = "Its directory is in the WSL distro NoSuchDistro6k and its profile names no distro, so Open in system \
+                    terminal doesn't open it.";
+    open_is_refused(profile, launch, reported, default_now, tab_path, sentence).await;
+}
+
+/// "Open in system terminal" is refused with `sentence` for a stopped tab of `profile` launched in `launch`, and for its
+/// conversation in History when a hook `reported` its directory. `default_now` says which distro a bare `wsl.exe` starts,
+/// and `tab_path` is the PATH a tab gets. No console starts.
+#[cfg(windows)]
+async fn open_is_refused(
+    profile: &Profile,
+    launch: &str,
+    reported: Option<&str>,
+    default_now: fn() -> Option<String>,
+    tab_path: fn() -> Option<std::ffi::OsString>,
+    sentence: &str,
 ) {
     let home = tempfile::tempdir().unwrap();
     let work = tempfile::tempdir().unwrap();
@@ -1840,12 +1903,7 @@ async fn refuses_to_open(
         let (status, body) = post(&app, route).await;
         let about = format!("{:?} {launch} {reported:?} {route}: {body}", profile.command);
         assert_eq!(status, StatusCode::CONFLICT, "{about}");
-        assert_eq!(
-            reason(&body),
-            "Its directory is in the WSL distro NoSuchDistro6k and its profile names no distro, so Open in system \
-             terminal doesn't open it.",
-            "{about}"
-        );
+        assert_eq!(reason(&body), sentence, "{about}");
     }
 }
 

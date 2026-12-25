@@ -13,14 +13,26 @@ use crate::profiles::detect::{parse_wsl_list, run_wsl};
 const LIST_TIMEOUT: Duration = Duration::from_secs(8);
 
 /// The distro a `wsl.exe` argv names: the value after `-d`, `--distribution` or `--distribution=`.
-/// Options after `--exec`, `-e` or `--` belong to the Linux command, so they don't count.
+/// `wsl.exe` reads its options up to `--exec`, `-e`, `--` or the first word that is none and no option's value (`WslMain` in
+/// its `WslClient.cpp`): the rest is the Linux command, whose own `-d` doesn't count (#551). Which words of another program
+/// (a distro's own launcher) take a value isn't known, so there a `-d` counts after any word.
 pub fn distro_of_argv(argv: &[String]) -> Option<String> {
-    let mut args = argv.iter().skip(1).map(String::as_str);
+    // Another program's words may stand before it (`cmd.exe /c wsl.exe -d Ubuntu`).
+    let wsl = argv.iter().position(|word| is_wsl_exe(word));
+    let mut args = argv.iter().skip(wsl.unwrap_or(0) + 1).map(String::as_str).peekable();
+    // The home folder, as `--cd ~`. Anywhere later `~` is the Linux command.
+    args.next_if_eq(&"~");
     while let Some(arg) = args.next() {
         let value = match arg {
             "--exec" | "-e" | "--" => return None,
             "-d" | "--distribution" => args.next(),
-            _ => arg.strip_prefix("--distribution="),
+            "-u" | "--user" | "--cd" | "--shell-type" => {
+                args.next();
+                None
+            }
+            option if option.starts_with('-') => option.strip_prefix("--distribution="),
+            _ if wsl.is_some() => return None,
+            _ => None,
         };
         if let Some(value) = value {
             return Some(value.to_string()).filter(|v| !v.is_empty());
@@ -29,15 +41,20 @@ pub fn distro_of_argv(argv: &[String]) -> Option<String> {
     None
 }
 
+/// Whether `word`, a command's program, is `wsl` or `wsl.exe`, in any folder. Not by `program_name`, which drops any
+/// ending: a person's own `wsl.cmd` or `wsl.bat` may start any distro.
+fn is_wsl_exe(word: &str) -> bool {
+    let file = word.rsplit(['/', '\\']).next().unwrap_or_default();
+    file.eq_ignore_ascii_case("wsl") || file.eq_ignore_ascii_case("wsl.exe")
+}
+
 /// Whether this argv is one of `wsl.exe` that starts the default distro. `distro_of_argv` also finds no name in one that
 /// starts another (a distro's id first, `--distribution-id <guid>`, `--system`) or that isn't `wsl.exe` (a distro's own
 /// launcher), so only the options known to leave the distro alone pass, each with its value: a newer one could pick a
 /// distro too. It judges the word by its name alone; which file a tab runs for it is `server::outside`'s to check.
 pub fn starts_default_distro(argv: &[String]) -> bool {
     let mut words = argv.iter().map(String::as_str);
-    let file = words.next().and_then(|exe| exe.rsplit(['/', '\\']).next());
-    // Not `program_name`, which drops any ending: a person's own `wsl.cmd` or `wsl.bat` may start any distro.
-    if !file.is_some_and(|file| file.eq_ignore_ascii_case("wsl") || file.eq_ignore_ascii_case("wsl.exe")) {
+    if !words.next().is_some_and(is_wsl_exe) {
         return false;
     }
     // WSL starts the distro whose id is its first argument; anywhere later an id is the Linux command.
@@ -69,7 +86,9 @@ pub fn starts_default_distro(argv: &[String]) -> bool {
 /// before each part, so a word padded with a no-break space, say, takes parts and `-`s from the next one (#546). A space or
 /// a tab doesn't count: a word that holds one is in quotes on the command line, and no id begins with a quote.
 fn may_be_distro_id(word: &str) -> bool {
-    let padded = || word.contains(|c: char| c.is_whitespace() && c != ' ' && c != '\t');
+    // What the scan skips is what Windows' `iswspace` calls whitespace: what Rust does, and U+180E (#551).
+    let skipped = |c: char| c.is_whitespace() || c == '\u{180e}';
+    let padded = || word.contains(|c: char| skipped(c) && c != ' ' && c != '\t');
     match word.encode_utf16().count() {
         38 => word.starts_with('{') && word.ends_with('}'),
         36 => word.matches('-').count() >= 4 || padded(),
@@ -247,11 +266,6 @@ impl TabDistros {
             Some(distro) => distro.clone().map_or(RanIn::Unknown, RanIn::Distro),
             None => RanIn::NoProcess,
         }
-    }
-
-    /// The distro the last process of `tab` started in. None when it can't be told, and when Marshell started none.
-    pub(crate) fn last(&self, tab: &str) -> Option<String> {
-        self.started.get(tab)?.last_key_value()?.1.clone()
     }
 
     /// Whether Marshell started the last process of `tab` and can't tell its distro.
@@ -753,6 +767,40 @@ mod tests {
         assert_eq!(distro_of_argv(&argv(&["wsl.exe", "--distribution="])), None);
         // After --exec the rest is the Linux command, not wsl.exe's own options.
         assert_eq!(distro_of_argv(&argv(&["wsl.exe", "--exec", "tool", "-d", "x"])), None);
+    }
+
+    /// #551: `wsl.exe` reads its options up to the first word that is neither one nor an option's value. That word begins
+    /// the Linux command, whose own `-d` names no distro.
+    #[test]
+    fn distro_of_argv_stops_where_the_linux_command_begins() {
+        let named = |parts: &[&str]| distro_of_argv(&parts.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        for command in [
+            &["wsl.exe", "ls", "-d"][..],
+            &["wsl.exe", "ls", "-d", "x"],
+            &["wsl.exe", "ls", "-d", "--exec", "bash"],
+            &["wsl.exe", "~", "ls", "--distribution", "x"],
+            &["wsl.exe", "-u", "root", "ls", "--distribution=x"],
+            // `~` is the home folder only as the first word.
+            &["wsl.exe", "-u", "root", "~", "-d", "x"],
+            // The value of another option.
+            &["wsl.exe", "-u", "-d", "x"],
+            &["wsl.exe", "01234567-89ab-cdef-0123-456789abcdef", "-d", "x"],
+        ] {
+            assert_eq!(named(command), None, "{command:?}");
+        }
+        for command in [
+            &["wsl.exe", "-d", "Ubuntu", "ls", "-d", "x"][..],
+            &["wsl.exe", "~", "-d", "Ubuntu"],
+            &["wsl.exe", "--cd", "/srv", "-d", "Ubuntu"],
+            &["wsl.exe", "--shell-type", "login", "--distribution", "Ubuntu"],
+            &["wsl.exe", "--user", "me", "--distribution=Ubuntu"],
+            &["wsl.exe", "--some-new-option", "-d", "Ubuntu"],
+            // Another program that runs `wsl.exe`, and one whose words Marshell doesn't know.
+            &["cmd.exe", "/c", r"C:\Windows\System32\WSL.EXE", "-d", "Ubuntu"],
+            &["marshell-test-distro.exe", "run", "-d", "Ubuntu"],
+        ] {
+            assert_eq!(named(command).as_deref(), Some("Ubuntu"), "{command:?}");
+        }
     }
 
     #[test]

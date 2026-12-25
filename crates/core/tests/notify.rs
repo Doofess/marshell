@@ -359,7 +359,6 @@ async fn ending_the_core_kills_its_harnesses_without_a_stopped_notice() {
         window_hidden: Default::default(),
         in_front: None,
         import: None,
-        doctor_on_start: false,
         default_folder: None,
         dev_build: false,
         dev_scratch_home: false,
