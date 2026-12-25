@@ -1,11 +1,13 @@
 //! Paths and distros for agents running inside WSL. CLI-neutral: nothing here knows which agent runs.
 //! It works on strings, so it behaves the same on every host.
 
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use crate::outside::ConversationKey;
 use crate::profiles::detect::{parse_wsl_list, run_wsl};
 
 /// How long `wsl.exe --list` may take.
@@ -140,6 +142,157 @@ fn current_user_text(key: &str, name: &str) -> Option<String> {
 #[cfg(not(windows))]
 fn current_user_text(_key: &str, _name: &str) -> Option<String> {
     None
+}
+
+/// The distro each process of a WSL tab started in, for as long as Marshell runs (#547), by the tab's id and the process's
+/// generation (`Registry::generation`). It can't go stale: a running process never moves to another distro, and a Resume or
+/// a Restart starts one with a generation of its own, so a late call of the one it replaced still finds that one's distro.
+///
+/// And the conversations whose directory was recorded under a distro that is only a guess. A guess goes with the
+/// conversation, as its directory does, whichever tab holds it later. Nothing takes one back while Marshell runs: a later
+/// report can keep the directory recorded before it (`History::note_event_as`), and doesn't say whether it did.
+#[derive(Default)]
+pub(crate) struct TabDistros {
+    /// Each tab's processes by their generation: the distro each started in, None where it can't be told.
+    started: HashMap<String, BTreeMap<u64, Option<String>>>,
+    /// The starts that aren't over (`starting`).
+    starts: Vec<TabStart>,
+    /// Each conversation's guessed distros, as its directory was recorded under them.
+    guesses: HashMap<ConversationKey, HashSet<String>>,
+}
+
+/// The start of the process `generation` of `tab`, with the `distro` read before it. The conversations it `reported` are
+/// recorded under that one, a guess until the start is over.
+struct TabStart {
+    tab: String,
+    generation: u64,
+    distro: String,
+    reported: HashSet<ConversationKey>,
+}
+
+/// What `TabDistros` knows of the distro a call's process runs in.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum RanIn {
+    Distro(String),
+    /// Marshell started the process and can't tell its distro. No later edit of the profile tells it either.
+    Unknown,
+    /// The call names no process of a WSL tab that Marshell started.
+    NoProcess,
+}
+
+impl TabDistros {
+    /// The process `generation` of `tab` is about to start in `distro` (None: it can't be told).
+    pub(crate) fn starting(&mut self, tab: &str, generation: u64, distro: Option<String>) {
+        let processes = self.started.entry(tab.to_string()).or_default();
+        processes.insert(generation, distro.clone());
+        self.starts.extend(distro.map(|distro| TabStart {
+            tab: tab.to_string(),
+            generation,
+            distro,
+            reported: HashSet::new(),
+        }));
+    }
+
+    /// The process started, and `now` is the distro a start would take after it. One that differs from the distro read
+    /// before it leaves no way to tell which the process took, and what it reported meanwhile is a guess.
+    pub(crate) fn started(&mut self, tab: &str, generation: u64, now: Option<String>) {
+        let processes = self.started.entry(tab.to_string()).or_default();
+        let before = processes.get(&generation).cloned().flatten();
+        let known = before.is_some() && before == now;
+        if !known {
+            processes.insert(generation, None);
+        }
+        self.start_over(tab, generation, known);
+    }
+
+    /// The start failed, so the tab's last process is the one before it. What was reported meanwhile came from no process of
+    /// this start, so it is a guess.
+    pub(crate) fn not_started(&mut self, tab: &str, generation: u64) {
+        if let Some(processes) = self.started.get_mut(tab) {
+            processes.remove(&generation);
+        }
+        self.start_over(tab, generation, false);
+    }
+
+    /// The start of the process `generation` of `tab` is over. Unless its distro is `known`, what it reported is a guess.
+    fn start_over(&mut self, tab: &str, generation: u64, known: bool) {
+        let is_it = |start: &TabStart| start.tab == tab && start.generation == generation;
+        let Some(at) = self.starts.iter().position(is_it) else {
+            return;
+        };
+        let start = self.starts.swap_remove(at);
+        for conversation in start.reported.iter().filter(|_| !known) {
+            self.guess(conversation, &start.distro);
+        }
+    }
+
+    /// The process `generation` of `tab`, or its last for None, reports `conversation`: what is known of the distro it runs
+    /// in. A report that comes before its start is over is kept for `started` to judge.
+    pub(crate) fn reported(
+        &mut self,
+        tab: &str,
+        generation: Option<u64>,
+        conversation: Option<&ConversationKey>,
+    ) -> RanIn {
+        let processes = self.started.get(tab);
+        let process = processes.and_then(|processes| match generation {
+            Some(generation) => processes.get_key_value(&generation),
+            None => processes.last_key_value(),
+        });
+        let Some((&generation, distro)) = process else {
+            return RanIn::NoProcess;
+        };
+        let is_it = |start: &&mut TabStart| start.tab == tab && start.generation == generation;
+        if let Some(start) = self.starts.iter_mut().find(is_it) {
+            start.reported.extend(conversation.cloned());
+        }
+        distro.clone().map_or(RanIn::Unknown, RanIn::Distro)
+    }
+
+    /// The distro the last process of `tab` started in. None when it can't be told, and when Marshell started none.
+    pub(crate) fn last(&self, tab: &str) -> Option<String> {
+        self.started.get(tab)?.last_key_value()?.1.clone()
+    }
+
+    /// Whether Marshell started the last process of `tab` and can't tell its distro.
+    pub(crate) fn last_is_unknown(&self, tab: &str) -> bool {
+        let last = self.started.get(tab).and_then(BTreeMap::last_key_value);
+        last.is_some_and(|(_, distro)| distro.is_none())
+    }
+
+    /// Whether every process of `tab` that Marshell started ran in `distro`.
+    pub(crate) fn all_ran_in(&self, tab: &str, distro: &str) -> bool {
+        let mut processes = self.started.get(tab).into_iter().flat_map(BTreeMap::values);
+        processes.all(|ran_in| ran_in.as_ref().is_some_and(|name| name.eq_ignore_ascii_case(distro)))
+    }
+
+    /// The directory of `conversation` is recorded under `distro`, which is only a guess.
+    pub(crate) fn guess(&mut self, conversation: &ConversationKey, distro: &str) {
+        let distros = self.guesses.entry(conversation.clone()).or_default();
+        distros.insert(distro.to_string());
+    }
+
+    /// Whether any conversation's directory is recorded under `distro` by a guess, for a `tab` that Marshell started a WSL
+    /// process in; false for any other tab.
+    pub(crate) fn any_guess(&self, tab: &str, distro: &str) -> bool {
+        let starting = self.starts.iter().filter(|start| !start.reported.is_empty());
+        let mut guesses = (self.guesses.values().flatten()).chain(starting.map(|start| &start.distro));
+        self.started.contains_key(tab) && guesses.any(|guess| guess.eq_ignore_ascii_case(distro))
+    }
+
+    /// A distro that a report of `conversation` was recorded under by a guess: the first by name of several.
+    pub(crate) fn guess_of(&self, conversation: &ConversationKey) -> Option<String> {
+        let starting = (self.starts.iter()).filter(|start| start.reported.contains(conversation));
+        let guesses = self.guesses.get(conversation).into_iter().flatten();
+        guesses.chain(starting.map(|start| &start.distro)).min().cloned()
+    }
+
+    /// Whether the directory of `conversation`, on the share of `distro`, may be recorded there by a guess.
+    pub(crate) fn guessed(&self, conversation: &ConversationKey, distro: &str) -> bool {
+        let is_it = |guess: &String| guess.eq_ignore_ascii_case(distro);
+        self.guesses.get(conversation).is_some_and(|g| g.iter().any(is_it))
+            || (self.starts.iter()).any(|start| is_it(&start.distro) && start.reported.contains(conversation))
+    }
 }
 
 /// The default distro `default_distro` and `remembered_default_distro` share, once found.

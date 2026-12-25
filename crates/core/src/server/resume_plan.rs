@@ -412,15 +412,18 @@ fn filed_under(st: &AppState, info: &SessionInfo, agent: &str) -> Option<&'stati
 /// #450's typed line goes. None when the index knows none. Blocking: it reads the History index, and for an own agent
 /// searches for its program (`filed_under`).
 pub(super) fn conversation_folder(st: &AppState, info: &SessionInfo, agent: &str) -> Option<String> {
+    conversation(st, info, agent).map(|meta| meta.cwd)
+}
+
+/// The conversation whose directory `conversation_folder` is, as the history recorder keeps it.
+pub(super) fn conversation(st: &AppState, info: &SessionInfo, agent: &str) -> Option<crate::history::SessionMeta> {
     let filed = match agent {
         "claude" | "codex" | "antigravity" => Some(agent),
         own => filed_under(st, info, own),
     }?;
     st.history()
         .latest_for_tab_of(&info.tab_id, filed)
-        .filter(|meta| crate::history::valid_session_id(&meta.session_id))
-        .map(|meta| meta.cwd)
-        .filter(|cwd| !cwd.is_empty())
+        .filter(|meta| crate::history::valid_session_id(&meta.session_id) && !meta.cwd.is_empty())
 }
 
 /// Why the supported harness `agent` doesn't run on the tab's profile (`sessions::off_path`), as
