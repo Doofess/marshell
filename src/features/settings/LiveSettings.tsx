@@ -15,6 +15,7 @@ import type { HookAgent } from "../../lib/api/agents";
 import { osOfPlatform } from "../../lib/keymap";
 import { AppearanceSection, TerminalSection } from "../appearance/AppearanceSections";
 import type { SettingsSync } from "../appearance/settingsSync";
+import type { StartDir } from "../pane/place";
 import { CompanySection } from "../companies/CompanySection";
 import { openerUsable } from "../departures/liveBoard";
 import { AdvancedSection } from "../diagnostics/AdvancedSection";
@@ -60,8 +61,8 @@ type Props = {
   onSection: (id: SettingsSection) => void;
   /** The row's "set up" link: Agents opens on that CLI's card. */
   agentsStart?: SetupStart;
-  /** The folder the Projects section opens on: the focused session's, when the palette routed there. */
-  initialCwd?: string;
+  /** Where the Projects section opens (`startDirOf`): the focused tab's, when the palette routed there. */
+  initialCwd?: StartDir;
   announce: (text: string) => void;
   onProfilesSaved?: () => void;
   onAgentsChanged?: () => void;
@@ -184,7 +185,8 @@ export function LiveSettings({ endpoint, sync, section, onSection, agentsStart, 
           endpoint && (
             <>
               <ProjectsSection
-                key={initialCwd ?? ""}
+                // Null (a tab with no project) and undefined (no tab) pick differently, so they are different keys.
+                key={JSON.stringify(initialCwd) ?? ""}
                 endpoint={endpoint}
                 initialCwd={initialCwd}
                 announce={announce}

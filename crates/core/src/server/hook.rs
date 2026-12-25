@@ -1187,7 +1187,6 @@ mod tests {
     struct WithAReference {
         _dir: tempfile::TempDir,
         st: AppState,
-        root: std::path::PathBuf,
         file: std::path::PathBuf,
     }
 
@@ -1226,14 +1225,8 @@ mod tests {
                 preset: None,
             },
         );
-        let root = std::path::PathBuf::from(crate::projects::project_of(&repo.to_string_lossy()));
         let file = repo.join("src").join("login.rs");
-        WithAReference {
-            _dir: dir,
-            st,
-            root,
-            file,
-        }
+        WithAReference { _dir: dir, st, file }
     }
 
     /// Posts a prompt of tab "a" and returns the answer's status and body text.
@@ -1313,13 +1306,10 @@ mod tests {
     async fn a_prompt_with_a_reference_gets_its_note_and_writes_no_counter() {
         let c = with_a_reference(Duration::from_secs(30));
         let files = || {
-            let project =
-                c.st.home()
-                    .join("projects")
-                    .join(crate::references::project_id(&c.root));
-            let mut names: Vec<_> = std::fs::read_dir(project)
+            let mut names: Vec<_> = std::fs::read_dir(c.st.home().join("projects"))
                 .unwrap()
-                .map(|entry| entry.unwrap().file_name())
+                .flat_map(|project| std::fs::read_dir(project.unwrap().path()).unwrap())
+                .map(|entry| entry.unwrap().path())
                 .collect();
             names.sort();
             names

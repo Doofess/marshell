@@ -1,4 +1,5 @@
 import type { HookInstall } from "../../generated/HookInstall";
+import type { SessionInfo } from "../../generated/SessionInfo";
 import type { HookAgent } from "../../lib/api/agents";
 import { agentLabel } from "../sessions/sessionActions";
 
@@ -16,6 +17,9 @@ export function autoOpenNote(agent: string | null, hooks: Hooks): string | null 
   if (!isHookAgent(agent)) return `Not in this terminal: ${agentLabel(agent)} reports no file writes.`;
   return hooks[agent] === "installed" ? null : `Not in this terminal: ${agentLabel(agent)}'s hooks aren't set up.`;
 }
+
+/** The note for a tab: about the harness that runs in it now (`harness`), which its launch (`agent`) does not say. */
+export const autoOpenNoteOf = (info: SessionInfo | undefined, hooks: Hooks): string | null => autoOpenNote(info?.harness ?? null, hooks);
 
 /** One row per CLI found: its name and what it does about its HTML files. */
 export function autoOpenList(found: readonly string[], hooks: Hooks): { agent: string; label: string; text: string }[] {

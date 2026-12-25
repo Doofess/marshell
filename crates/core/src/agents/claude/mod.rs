@@ -10,9 +10,6 @@ pub mod stuck;
 pub mod transcript;
 pub mod writes;
 
-use std::path::Path;
-use std::time::Duration;
-
 /// The leading `X.Y.Z` of `claude --version` output (`2.1.302 (Claude Code)`). Nothing else counts:
 /// a `v` in front, or fewer than three numbers, gives `None`.
 pub fn parse_version(stdout: &str) -> Option<String> {
@@ -31,11 +28,6 @@ pub use super::common::Gate;
 /// Known: the same minor line as a recorded fixture set, and not older than its oldest patch.
 pub fn version_gate(version: Option<&str>) -> Gate {
     super::common::version_gate("Claude Code", FIXTURE_VERSIONS, version)
-}
-
-/// Runs `<exe> --version` and parses it. The process is killed when it takes longer than `timeout`.
-pub fn run_version(exe: &Path, timeout: Duration) -> Option<String> {
-    parse_version(&super::run_version_text(exe, timeout)?)
 }
 
 use marshell_protocol::hook::{PermissionBehavior, PermissionDecision, PermissionScope};

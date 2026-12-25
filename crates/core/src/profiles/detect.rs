@@ -218,7 +218,7 @@ fn run_wsl_from(program: &Path, args: &[&str], timeout: std::time::Duration) -> 
 
 /// Runs `wsl.exe` with the arguments, with no console window, and gives up after `timeout`. Unlike `run_wsl` it keeps
 /// stdout whatever the exit code. `None` when it can't start, or isn't done in time; then `wsl.exe` and what it
-/// started are ended, so a hung doctor does not pile up behind the next click.
+/// started are ended, so a hung one does not pile up behind the next call.
 pub(crate) fn run_wsl_capture(args: &[&str], timeout: std::time::Duration) -> Option<(i32, Vec<u8>)> {
     if !cfg!(windows) {
         return None;

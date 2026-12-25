@@ -42,6 +42,11 @@
 .file-tree__row:not([aria-disabled="true"]):active {
   background: var(--fill);
 }
+/* On the selected row's wash, and the press's under it, the third text colour is under 4.5:1. */
+.file-tree__row[aria-selected="true"][data-ignored="true"] .file-tree__name,
+.file-tree__row[aria-selected="true"][data-ignored="true"] .file-tree__icon {
+  color: var(--text-2);
+}
 
 .file-tree__twisty {
   display: grid;
@@ -241,6 +246,10 @@
   text-overflow: ellipsis;
   white-space: pre;
 }
+:where(.file-tree__row[aria-selected="true"]) .search-results__count,
+:where(.file-tree__row[aria-selected="true"]) .search-results__no {
+  color: var(--text-2);
+}
 
 @media (forced-colors: active) {
   .file-tree-filter {
@@ -250,7 +259,9 @@
   }
   .file-tree-filter::placeholder,
   .search-results__count,
-  .search-results__no {
+  .search-results__no,
+  :where(.file-tree__row[aria-selected="true"]) .search-results__count,
+  :where(.file-tree__row[aria-selected="true"]) .search-results__no {
     color: GrayText;
   }
   .search-results__text {

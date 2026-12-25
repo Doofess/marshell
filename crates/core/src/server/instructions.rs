@@ -132,7 +132,6 @@ pub(crate) fn windows_roots(st: &AppState) -> Option<ExtRoots> {
         None => (home.join(".claude"), home.join(".claude.json")),
     };
     Some(ExtRoots {
-        claude_tool_search: env("ENABLE_TOOL_SEARCH"),
         claude_settings: st.claude_settings_path(&home),
         codex_home: env("CODEX_HOME").map_or_else(|| home.join(".codex"), PathBuf::from),
         claude_dir,
