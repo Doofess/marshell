@@ -1,5 +1,6 @@
 use super::AppState;
 use super::agents::install_kind_of;
+use super::terminal_colours::{BACKGROUND, Colours};
 use crate::agents::codex::supports_no_daemon;
 use crate::agents::identify::Missing;
 use crate::agents::install::update_argv;
@@ -18,9 +19,9 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use marshell_protocol::api::{
-    CliTask, CliTaskKind, ColorScheme, CreateSessionRequest, CreateSessionResponse, InputRequest, RenameRequest,
-    ReopenRequest, ReorderRequest, RestartRequest, ResumeError, ScriptKind, SessionInfo, SessionMode, SessionState,
-    SessionsSnapshot, SetupResult, ShellFamily,
+    CliTask, CliTaskKind, CreateSessionRequest, CreateSessionResponse, InputRequest, RenameRequest, ReopenRequest,
+    ReorderRequest, RestartRequest, ResumeError, ScriptKind, SessionInfo, SessionMode, SessionState, SessionsSnapshot,
+    SetupResult, ShellFamily,
 };
 use marshell_protocol::brand;
 use marshell_protocol::hook::PeekRows;
@@ -143,33 +144,29 @@ pub(super) fn recognised(agent: Option<&str>) -> Option<&'static crate::agents::
     agent.and_then(crate::agents::recognised::get)
 }
 
-/// The `COLORFGBG` value (foreground;background as ANSI palette numbers) for a terminal's scheme.
-/// Some programs read it at start to choose a dark or light look.
-fn colorfgbg(scheme: ColorScheme) -> &'static str {
-    match scheme {
-        ColorScheme::Dark => "15;0",
-        ColorScheme::Light => "0;15",
-    }
-}
-
-/// The variables a session starts with before ours: `COLORFGBG` for the scheme (none when the
-/// scheme is unknown), then the profile's own, which come after so a profile can override it. `PATH` has
+/// The variables a session starts with before ours: the terminal's `colours` (`COLORFGBG` and `TERMINAL_BACKGROUND`,
+/// neither when they are unknown), then the profile's own, which come after so a profile can override them. `PATH` has
 /// Marshell's `bin` folder in front (the profile's own `PATH` if it sets one, else `tab_path`, the PATH a new
 /// tab gets, which on Windows has the registry's current value; the app's own if that can't be read), so an agent in
 /// the session runs `marshell` by name. That is this session's environment only; nothing is written to the
 /// person's own PATH. A WSL session is a Linux that can't run it (slice 6j).
 fn spawn_env(
-    scheme: Option<ColorScheme>,
+    colours: &Colours,
     profile_env: &[(String, String)],
     home: &std::path::Path,
     family: ShellFamily,
     tab_path: Option<&std::ffi::OsStr>,
 ) -> Vec<(String, String)> {
-    let mut env = Vec::new();
-    if let Some(scheme) = scheme {
-        env.push(("COLORFGBG".to_string(), colorfgbg(scheme).to_string()));
-    }
-    env.extend(profile_env.iter().cloned());
+    let mut env = colours.env();
+    // The person's own `TERMINAL_BACKGROUND` by the name programs look for, in whichever case they wrote it: Windows
+    // takes them for one variable, but a WSL distro and Git Bash find a name only by its exact case.
+    env.extend(profile_env.iter().cloned().map(|(name, value)| {
+        if crate::outside::same_name(&name, BACKGROUND) {
+            (BACKGROUND.to_string(), value)
+        } else {
+            (name, value)
+        }
+    }));
     if family != ShellFamily::Wsl {
         let is_path = |key: &str| {
             if cfg!(windows) {
@@ -691,7 +688,7 @@ async fn start_cli_task(
         Some(title),
         None,
         (req.cols, req.rows),
-        req.color_scheme,
+        Colours::sent(req.terminal_background.as_deref(), req.color_scheme),
         None,
         None,
         task.kind != CliTaskKind::SignIn,
@@ -783,13 +780,13 @@ pub(super) async fn start_session(
     name: Option<String>,
     cwd: Option<String>,
     size: (u16, u16),
-    scheme: Option<ColorScheme>,
+    colours: Colours,
     mode: Option<SessionMode>,
     preset: Option<String>,
     record: bool,
 ) -> Result<CreateSessionResponse, ApiError> {
     start_session_as(
-        st, run, agent, name, cwd, size, scheme, mode, preset, record, None, None, false,
+        st, run, agent, name, cwd, size, colours, mode, preset, record, None, None, false,
     )
     .await
 }
@@ -803,6 +800,7 @@ pub(super) async fn start_script(
     name: &str,
     cwd: String,
     size: (u16, u16),
+    colours: Colours,
     script: ScriptKind,
 ) -> Result<CreateSessionResponse, ApiError> {
     // The default profile with the script as its argv: the row and its Resume or Restart name that profile and run its
@@ -825,7 +823,7 @@ pub(super) async fn start_script(
         Some(name.to_string()),
         Some(cwd),
         size,
-        None,
+        colours,
         None,
         None,
         true,
@@ -844,7 +842,7 @@ async fn start_session_as(
     name: Option<String>,
     cwd: Option<String>,
     size: (u16, u16),
-    scheme: Option<ColorScheme>,
+    colours: Colours,
     mode: Option<SessionMode>,
     preset: Option<String>,
     record: bool,
@@ -891,7 +889,11 @@ async fn start_session_as(
     })
     .await
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    if let Err(err) = launch(st, &tab_id, generation, run, agent, cwd, size, scheme, record, elevated).await {
+    if let Err(err) = launch(
+        st, &tab_id, generation, run, agent, cwd, size, colours, record, elevated,
+    )
+    .await
+    {
         // A spawn failed, or the tab was closed while it started (then there is no open row to release).
         st.0.registry.release(&tab_id);
         return Err(err);
@@ -910,12 +912,12 @@ async fn launch(
     agent: Option<String>,
     cwd: String,
     size: (u16, u16),
-    scheme: Option<ColorScheme>,
+    colours: Colours,
     record: bool,
     elevated: bool,
 ) -> Result<(), ApiError> {
     launch_as(
-        st, tab_id, generation, run, agent, cwd, size, scheme, record, elevated, None,
+        st, tab_id, generation, run, agent, cwd, size, colours, record, elevated, None,
     )
     .await
 }
@@ -929,7 +931,7 @@ async fn launch_as(
     agent: Option<String>,
     cwd: String,
     size: (u16, u16),
-    scheme: Option<ColorScheme>,
+    colours: Colours,
     record: bool,
     elevated: bool,
     started_in: Option<String>,
@@ -944,10 +946,13 @@ async fn launch_as(
         .as_deref()
         .and_then(|a| own_agent_program(&st.agents(), a, run.program.as_ref()));
     st.0.registry.set_own_program(tab_id, generation, own_program);
+    let background = colours.background().map(str::to_string);
     spawn_into_map(
-        st, tab_id, generation, run, agent, cwd, size, scheme, record, elevated, true,
+        st, tab_id, generation, run, agent, cwd, size, colours, record, elevated, true,
     )
     .await?;
+    // What the tab's next start is given when nobody tells it the background (#344).
+    st.0.registry.set_background(tab_id, generation, background.as_deref());
     // A close can land between reserve and insert, when the map has nothing to kill yet.
     // Checking after the insert catches it: a later close finds the session in the map.
     if !st.0.registry.is_open(tab_id) {
@@ -977,11 +982,12 @@ async fn launch_in(
     cwd: String,
     started_in: Option<String>,
     size: (u16, u16),
+    colours: Colours,
     record: bool,
     elevated: bool,
 ) -> Result<(), ApiError> {
     launch_as(
-        st, tab_id, generation, run, agent, cwd, size, None, record, elevated, started_in,
+        st, tab_id, generation, run, agent, cwd, size, colours, record, elevated, started_in,
     )
     .await
 }
@@ -1002,7 +1008,7 @@ pub(super) async fn spawn_into_map(
     agent: Option<String>,
     cwd: String,
     size: (u16, u16),
-    scheme: Option<ColorScheme>,
+    colours: Colours,
     record: bool,
     elevated: bool,
     record_project: bool,
@@ -1016,7 +1022,7 @@ pub(super) async fn spawn_into_map(
     // The profile's variables first, so ours win.
     // Read like a console's is, off the async workers: on Windows it reads the registry.
     let tab_path = tokio::task::spawn_blocking(st.0.tab_path).await.unwrap_or(None);
-    let mut env = spawn_env(scheme, &run.env, &st.0.home, run.family, tab_path.as_deref());
+    let mut env = spawn_env(&colours, &run.env, &st.0.home, run.family, tab_path.as_deref());
     env.extend([
         (brand::env_var("TAB_ID"), tab_id.to_string()),
         (brand::env_var("TERMINAL_ID"), tab_id.to_string()),
@@ -1211,11 +1217,12 @@ pub(super) async fn spawn_into_map(
         env,
         // Every session, shell or agent: the markers would reach a shell's children too. The profile's
         // env still wins, since it is applied after. A preset's list follows the markers. The session number that
-        // builds before slice 6aa-1 set goes too, in case the app was started from a terminal one of them opened.
+        // builds before slice 6aa-1 set goes too, in case the app was started from a terminal one of them opened. So does
+        // the background of the terminal Marshell was started from, which isn't this one's (#344).
         env_remove: crate::agents::INHERITED_MARKERS
             .iter()
             .map(|k| k.to_string())
-            .chain(std::iter::once(brand::env_var("SESSION_NUMBER")))
+            .chain([brand::env_var("SESSION_NUMBER"), BACKGROUND.to_string()])
             .chain(run.env_remove)
             .collect(),
         env_strip: run.env_strip,
@@ -1233,6 +1240,11 @@ pub(super) async fn spawn_into_map(
         classify: Some(classify),
         initial_command: None,
         nonce,
+        wslenv: if run.family == ShellFamily::Wsl {
+            vec![BACKGROUND.to_string()]
+        } else {
+            Vec::new()
+        },
     };
     let id = tab_id.to_string();
     let spawner = elevated.then(|| st.elevated_spawner());
@@ -1413,7 +1425,7 @@ pub(super) async fn create_as(
         req.name,
         Some(start_in),
         size,
-        req.color_scheme,
+        Colours::sent(req.terminal_background.as_deref(), req.color_scheme),
         mode,
         req.preset.clone(),
         true,
@@ -1629,25 +1641,23 @@ pub async fn close(State(st): State<AppState>, Path(tab): Path<String>) -> Statu
 
 /// The body is optional: an empty body reopens the most recently closed session.
 pub async fn reopen(State(st): State<AppState>, body: Bytes) -> Result<Json<CreateSessionResponse>, ApiError> {
-    let wanted = if body.iter().all(u8::is_ascii_whitespace) {
-        None
+    let req = if body.iter().all(u8::is_ascii_whitespace) {
+        ReopenRequest::default()
     } else {
-        serde_json::from_slice::<ReopenRequest>(&body)
-            .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?
-            .tab_id
+        serde_json::from_slice::<ReopenRequest>(&body).map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?
     };
-    reopen_as(&st, wanted, false).await.map(Json)
+    reopen_as(&st, req, false).await.map(Json)
 }
 
 /// Reopens a closed session. `window` is true only for the window's own trusted door, which reopens administrator
 /// sessions and nothing else; the token-guarded route passes false and refuses one (slice 6j2 decision 10).
 pub(super) async fn reopen_as(
     st: &AppState,
-    wanted: Option<String>,
+    req: ReopenRequest,
     window: bool,
 ) -> Result<CreateSessionResponse, ApiError> {
     // Peek, not take: if the start fails below, the entry stays in the closed list.
-    let Some((closed_id, saved)) = st.0.registry.peek_closed(wanted.as_deref()) else {
+    let Some((closed_id, saved)) = st.0.registry.peek_closed(req.tab_id.as_deref()) else {
         return Err((StatusCode::NOT_FOUND, "Nothing to reopen.".into()));
     };
     if saved.elevated != window {
@@ -1673,8 +1683,11 @@ pub(super) async fn reopen_as(
         saved.elevated,
     )
     .await?;
+    let colours = Colours::again(
+        req.terminal_background.as_deref(),
+        st.0.registry.background_of(&closed_id),
+    );
     // The window resizes the terminal as soon as it attaches.
-    // The saved session has no colour scheme, so a reopened one starts without COLORFGBG.
     // A name someone chose comes back; Marshell's own is given again, and follows the harness as before.
     let name = st.0.registry.name_kept(&closed_id).then_some(saved.name);
     let created = start_session_as(
@@ -1684,7 +1697,7 @@ pub(super) async fn reopen_as(
         name,
         Some(saved.cwd),
         (80, 24),
-        None,
+        colours,
         mode,
         saved.preset,
         true,
@@ -1713,6 +1726,10 @@ pub struct ResumeRequest {
     /// and starts the plan as it is now; the window's door refuses one (`NO_PLAN`). History's Resume ignores it.
     #[serde(default)]
     pub(super) shown: Option<marshell_protocol::api::ResumePlan>,
+    /// The background the terminal draws right now, as `#rrggbb` (`CreateSessionRequest::terminal_background`). Absent:
+    /// the one the tab's last shell started with; for History's Resume and Fork, whose tab is a new one, none.
+    #[serde(default)]
+    pub(super) terminal_background: Option<String>,
 }
 
 /// The refusal when the plan a Resume click works out differs from what the bar showed (the owner's ruling 17).
@@ -2129,7 +2146,7 @@ pub(super) async fn resume_as(
         old.kill();
     }
     // The tab keeps its row, so its name is not touched: no naming path runs here.
-    // The saved tab has no colour scheme, so a resumed session starts without COLORFGBG.
+    let colours = Colours::again(req.terminal_background.as_deref(), st.0.registry.background_of(&tab));
     // It starts where the plan says, and the tab is there from the start; its launch directory stays (#410).
     match launch_in(
         st,
@@ -2140,6 +2157,7 @@ pub(super) async fn resume_as(
         folder,
         plan.dir.map(|(_, shown)| shown),
         (req.cols, req.rows),
+        colours,
         true,
         saved.elevated,
     )
@@ -2323,6 +2341,7 @@ pub(super) async fn restart_as(
     if let Some(old) = st.remove_session(&tab) {
         old.kill();
     }
+    let colours = Colours::again(req.terminal_background.as_deref(), st.0.registry.background_of(&tab));
     match launch(
         st,
         &tab,
@@ -2331,7 +2350,7 @@ pub(super) async fn restart_as(
         saved.agent,
         saved.cwd,
         (req.cols, req.rows),
-        None,
+        colours,
         true,
         saved.elevated,
     )
@@ -2401,7 +2420,7 @@ mod tests {
                 None,
                 Some(work.to_string_lossy().into_owned()),
                 (80, 24),
-                None,
+                Colours::default(),
                 None,
                 None,
                 false,
@@ -2690,6 +2709,7 @@ mod tests {
             classify: None,
             initial_command: None,
             nonce: None,
+            wslenv: vec![],
         };
         let session = Session::spawn("t-cmd-shim".into(), spec).unwrap();
         let (generation, _) = session.attach();
@@ -2795,13 +2815,7 @@ mod tests {
         assert!(!strip("PATH"));
         // The key is in the child's env and nowhere else the spawn takes.
         assert!(run.argv.iter().all(|word| !word.contains(TEST_KEY)), "{:?}", run.argv);
-        let spawn = spawn_env(
-            Some(ColorScheme::Dark),
-            &run.env,
-            std::path::Path::new("h"),
-            run.family,
-            None,
-        );
+        let spawn = spawn_env(&dark(), &run.env, std::path::Path::new("h"), run.family, None);
         assert_eq!(spawn.iter().filter(|(_, v)| v.contains(TEST_KEY)).count(), 1);
         assert_eq!(run.profile_id, "p");
 
@@ -3513,10 +3527,9 @@ mod tests {
         }
     }
 
-    #[test]
-    fn colorfgbg_values() {
-        assert_eq!(colorfgbg(ColorScheme::Dark), "15;0");
-        assert_eq!(colorfgbg(ColorScheme::Light), "0;15");
+    /// A dark terminal's colours, as a window that sends no background says them.
+    fn dark() -> Colours {
+        Colours::sent(None, Some(marshell_protocol::api::ColorScheme::Dark))
     }
 
     /// The env without `PATH`, which `spawn_env` always adds.
@@ -3528,24 +3541,18 @@ mod tests {
     fn spawn_env_puts_colorfgbg_before_profile_env() {
         let home = std::path::Path::new("h");
         // The profile sets its own COLORFGBG: it comes last, so it wins.
-        let env = spawn_env(
-            Some(ColorScheme::Dark),
-            &[var("COLORFGBG", "7;0")],
-            home,
-            ShellFamily::Posix,
-            None,
-        );
+        let env = spawn_env(&dark(), &[var("COLORFGBG", "7;0")], home, ShellFamily::Posix, None);
         let last = env.iter().rev().find(|(k, _)| k == "COLORFGBG").unwrap();
         assert_eq!(last.1, "7;0");
 
-        let env = spawn_env(Some(ColorScheme::Dark), &[], home, ShellFamily::Posix, None);
+        let env = spawn_env(&dark(), &[], home, ShellFamily::Posix, None);
         assert!(env.contains(&var("COLORFGBG", "15;0")));
     }
 
     #[test]
     fn spawn_env_without_a_scheme_sets_no_colorfgbg() {
         let env = spawn_env(
-            None,
+            &Colours::default(),
             &[var("A", "1")],
             std::path::Path::new("h"),
             ShellFamily::Posix,
@@ -3562,7 +3569,7 @@ mod tests {
         let joined = |rest: &std::ffi::OsStr| format!("{}{sep}{}", bin.display(), rest.to_string_lossy());
         // A profile PATH: the bin dir goes in front of it, and the profile's entry is the one that changes.
         let env = spawn_env(
-            None,
+            &Colours::default(),
             &[var("PATH", "C:\\a"), var("A", "1")],
             home,
             ShellFamily::Posix,
@@ -3574,18 +3581,24 @@ mod tests {
         );
         // No profile PATH: the bin dir, then the tab PATH (the registry's on Windows), not the app's own.
         let tab = std::ffi::OsString::from("C:\\tab-only");
-        let env = spawn_env(None, &[], home, ShellFamily::Posix, Some(&tab));
+        let env = spawn_env(&Colours::default(), &[], home, ShellFamily::Posix, Some(&tab));
         assert_eq!(env, vec![var("PATH", &joined(&tab))]);
         // A profile PATH wins over the tab PATH.
-        let env = spawn_env(None, &[var("PATH", "C:\\a")], home, ShellFamily::Posix, Some(&tab));
+        let env = spawn_env(
+            &Colours::default(),
+            &[var("PATH", "C:\\a")],
+            home,
+            ShellFamily::Posix,
+            Some(&tab),
+        );
         assert_eq!(env, vec![var("PATH", &joined(std::ffi::OsStr::new("C:\\a")))]);
         // No tab PATH to read: the app's own.
         let own = std::env::var_os("PATH").unwrap_or_default();
-        let env = spawn_env(None, &[], home, ShellFamily::Posix, None);
+        let env = spawn_env(&Colours::default(), &[], home, ShellFamily::Posix, None);
         assert_eq!(env, vec![var("PATH", &joined(&own))]);
         // A WSL session runs in a Linux that has no use for it (slice 6j).
         let env = spawn_env(
-            None,
+            &Colours::default(),
             &[var("A", "1")],
             home,
             ShellFamily::Wsl,

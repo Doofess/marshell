@@ -6,6 +6,7 @@ use super::AppState;
 use super::files::after_two_separators;
 use super::place::{Place, distros_reached, on_network_drive, place_of};
 use super::sessions::{folder_for, resolve, spawn_into_map};
+use super::terminal_colours::Colours;
 use crate::auth;
 use crate::history::follow::RUNNING_LIST_WAIT;
 use crate::pty::Session;
@@ -34,6 +35,8 @@ pub(super) struct PanelShell {
     cwd: String,
     /// The project of `cwd`, worked out once when the shell starts.
     project: String,
+    /// The background it started with, for the tab it becomes (`Registry::set_background`).
+    background: Option<String>,
 }
 
 impl PanelShell {
@@ -292,12 +295,14 @@ pub async fn open(
             .await
             .unwrap_or_else(|_| cwd.clone())
     };
+    let colours = Colours::sent(req.terminal_background.as_deref(), None);
     let shell = PanelShell {
         tab_id: tab_id.clone(),
         profile_id: run.profile_id.clone(),
         name: run.profile_name.clone(),
         cwd: cwd.clone(),
         project,
+        background: colours.background().map(str::to_string),
     };
     spawn_into_map(
         &st,
@@ -307,7 +312,7 @@ pub async fn open(
         None,
         cwd,
         (req.cols, req.rows),
-        None,
+        colours,
         true,
         false,
         named && !moved,
@@ -371,6 +376,8 @@ pub(super) fn take_and_adopt(st: &AppState, only: Option<&str>) -> Option<String
     };
     // The registry moves the panel's turns into the row in the same critical section that adds it.
     adopt_session(&st.0.registry, &session, shell.relaunch(), shell.project.clone());
+    st.0.registry
+        .set_background(&shell.tab_id, PANEL_GENERATION, shell.background.as_deref());
     Some(shell.tab_id)
 }
 
@@ -424,6 +431,7 @@ mod tests {
                 classify: None,
                 initial_command: None,
                 nonce: None,
+                wslenv: vec![],
             },
         )
         .unwrap();
@@ -460,6 +468,7 @@ mod tests {
             name: "Shell".into(),
             cwd: "C:/work".into(),
             project: "C:/work".into(),
+            background: None,
         };
         st.0.registry
             .open_panel("p", shell.relaunch(), shell.project.clone(), PANEL_GENERATION, || None);
@@ -481,6 +490,7 @@ mod tests {
             name: "Shell".into(),
             cwd: cwd.into(),
             project: cwd.into(),
+            background: None,
         };
         st.0.registry
             .open_panel("p", shell.relaunch(), shell.project.clone(), PANEL_GENERATION, || None);
@@ -668,6 +678,7 @@ mod tests {
             name: "Shell".into(),
             cwd: "C:/repo.invalid/app".into(),
             project: "C:/repo.invalid".into(),
+            background: None,
         };
         let (relaunch, project) = (shell.relaunch(), shell.project.clone());
         st.0.registry

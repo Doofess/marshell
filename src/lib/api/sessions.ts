@@ -18,6 +18,13 @@ import { ApiError, api } from "./client";
 
 const tab = (tabId: string) => `/v1/sessions/${encodeURIComponent(tabId)}`;
 
+/**
+ * What every start says of the terminal it draws (#344). The key is required, so a new start that leaves it out fails
+ * `pnpm build`. Undefined: there is no colour to give, and nothing is sent.
+ */
+export type Drawn = { terminal_background: string | undefined };
+export type StartSize = { cols: number; rows: number } & Drawn;
+
 export type Started = { ok: true } | { ok: false; reason: string };
 
 /** The core's reason in a refusal: the `reason` of its JSON body, or the plain text. */
@@ -71,7 +78,7 @@ export async function resumeCommandOf(request: () => Promise<ResumeCommand>): Pr
 
 export const sessions = {
   list: (ep: Endpoint) => api<SessionsSnapshot>(ep, "GET", "/v1/sessions"),
-  create: (ep: Endpoint, req: CreateSessionRequest) =>
+  create: (ep: Endpoint, req: CreateSessionRequest & Drawn) =>
     api<CreateSessionResponse>(ep, "POST", "/v1/sessions", req),
   rename: (ep: Endpoint, tabId: string, name: string) =>
     api<void>(ep, "PATCH", tab(tabId), { name } satisfies RenameRequest),
@@ -84,12 +91,13 @@ export const sessions = {
    */
   input: (ep: Endpoint, tabId: string, text: string) => api<void>(ep, "POST", `${tab(tabId)}/input`, { text } satisfies InputRequest),
   /** Without a tab id, reopens the most recently closed session. Rejects with a 404 ApiError when none is left. */
-  reopen: (ep: Endpoint, tabId?: string) =>
+  reopen: (ep: Endpoint, tabId: string | undefined, terminal_background: string | undefined) =>
     api<CreateSessionResponse>(
       ep,
       "POST",
       "/v1/sessions/reopen",
-      tabId === undefined ? undefined : ({ tab_id: tabId } satisfies ReopenRequest),
+      // With nothing to say, no body.
+      tabId === undefined && terminal_background === undefined ? undefined : ({ tab_id: tabId, terminal_background } satisfies ReopenRequest),
     ),
   /**
    * The sidebar shell panel's own pty: the first call starts it in the current directory of the tab `tabId` names, else
@@ -100,7 +108,7 @@ export const sessions = {
   shellPanel: async (
     ep: Endpoint,
     cwd: string | null,
-    size: { cols: number; rows: number },
+    size: StartSize,
     tabId?: string,
   ): Promise<{ tabId: string; cwd: string; profileName?: string }> => {
     const res = await api<ShellPanelResponse>(ep, "POST", "/v1/shell-panel", { cwd, tab_id: tabId, ...size } satisfies ShellPanelRequest);
@@ -125,7 +133,7 @@ export const sessions = {
    * Starts an Ended or Exited tab again in place. A 409 comes back as `{ ok: false, reason }`
    * with the core's own words; any other failure rejects with an ApiError.
    */
-  resume: (ep: Endpoint, tabId: string, size: { cols: number; rows: number }, shown?: ResumePlan): Promise<Started> =>
+  resume: (ep: Endpoint, tabId: string, size: StartSize, shown?: ResumePlan): Promise<Started> =>
     refusable(() => api<CreateSessionResponse>(ep, "POST", `${tab(tabId)}/resume`, { ...size, shown })),
   /** What Resume on the tab will run, exactly, for the bar to show before the click. A 409 comes back as `{ ok: false, reason }`. */
   resumePlan: (ep: Endpoint, tabId: string): Promise<ResumePlanAnswer> => planOf(() => api<ResumePlan>(ep, "GET", `${tab(tabId)}/resume-plan`)),
@@ -151,6 +159,6 @@ export const sessions = {
   /** Mark all terminals read: every open terminal's turns, the shell panel's and the muted ones included. */
   markAllRead: (ep: Endpoint): Promise<void> => api<void>(ep, "POST", "/v1/sessions/read"),
   /** Ends an agent tab's process and starts it again in `mode`, in the same row. Answers like `resume`. */
-  restart: (ep: Endpoint, tabId: string, mode: SessionMode, size: { cols: number; rows: number }): Promise<Started> =>
+  restart: (ep: Endpoint, tabId: string, mode: SessionMode, size: StartSize): Promise<Started> =>
     refusable(() => api<CreateSessionResponse>(ep, "POST", `${tab(tabId)}/restart`, { mode, ...size } satisfies RestartRequest)),
 };

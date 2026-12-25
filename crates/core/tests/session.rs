@@ -22,6 +22,7 @@ fn fake(args: &[&str]) -> SpawnSpec {
         classify: None,
         initial_command: None,
         nonce: None,
+        wslenv: vec![],
     }
 }
 
@@ -283,6 +284,7 @@ fn on_exit_callback_gets_the_code() {
         classify: None,
         initial_command: None,
         nonce: None,
+        wslenv: vec![],
     };
     let _session = Session::spawn("t-exit-cb".into(), spec).unwrap();
     assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(3));
@@ -557,6 +559,7 @@ fn printer(nested: bool) -> SpawnSpec {
         classify: None,
         initial_command: None,
         nonce: None,
+        wslenv: vec![],
     }
 }
 

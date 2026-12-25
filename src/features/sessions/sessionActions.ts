@@ -6,8 +6,8 @@ import type { Profile } from "../../generated/Profile";
 import type { ResumePlan } from "../../generated/ResumePlan";
 import type { SessionInfo } from "../../generated/SessionInfo";
 import { ApiError } from "../../lib/api/client";
-import { type Invoke, recheckElevated, reopenSession, restartSession, resumeSession } from "../../lib/api/elevated";
-import { type ResumePlanAnswer, sessions } from "../../lib/api/sessions";
+import { type Invoke, recheckElevated, reopenElevated, reopenSession, restartSession, resumeSession } from "../../lib/api/elevated";
+import { type ResumePlanAnswer, sessions, type StartSize } from "../../lib/api/sessions";
 import { planHarness, resumeBlockedReason } from "./resumeState";
 import type { SessionShortcut } from "../../lib/appShortcuts";
 import { BYPASS_ACK_TEXT, PAUSE_UNAVAILABLE } from "../../lib/adminCopy";
@@ -166,6 +166,8 @@ type Deps = {
   reveal?: (tabId: string) => void;
   /** The last measured terminal size, which a resumed session starts at. Left out means the default. */
   size?: () => { cols: number; rows: number };
+  /** The background a tab of this profile is drawn with now, sent with every start (#344). Left out means none is sent. */
+  background?: (profileId: string | undefined) => string | undefined;
   /** The settings writer's view of the first-Pause warning: left out means it was never shown and nothing is saved. */
   settings?: { readonly pauseWarned: boolean; markPauseWarned(): Promise<void> };
   /** Whether the keyboard is on the "Check again" of the tab's Resume bar now. Left out means it never is. */
@@ -443,12 +445,14 @@ export class SessionActions {
     const { endpoint, closed } = this.deps.context();
     if (!endpoint) return;
     const row = tabId === undefined ? closed?.[0] : closed?.find((info) => info.tab_id === tabId);
+    const background = this.closedBackground(tabId);
     let deferred = false;
     try {
       // No id means "the most recent": the core takes the absence of an id, not an empty one.
       await reopenSession(
         tabId,
-        () => (tabId === undefined ? this.deps.api.reopen(endpoint) : this.deps.api.reopen(endpoint, tabId)),
+        background,
+        () => this.deps.api.reopen(endpoint, tabId, background),
         async (command, args) => {
           // The API's 409 identifies an elevated Reopen. Its closed row tells us whether Manual can really be Bypass;
           // without that metadata, keep asking while Antigravity may skip every prompt.
@@ -467,6 +471,16 @@ export class SessionActions {
     }
   }
 
+  /**
+   * The background of the closed row a Reopen brings back: the named one, or the newest. A row the window doesn't know
+   * has no profile to ask for, and the core keeps the colour it saved.
+   */
+  private closedBackground(tabId: string | undefined): string | undefined {
+    const { closed } = this.deps.context();
+    const row = tabId === undefined ? closed?.[0] : closed?.find((info) => info.tab_id === tabId);
+    return row && this.deps.background?.(row.profile_id);
+  }
+
   /** Cancel the closed row's administrator confirmation without sending its window command. */
   cancelReopen(): void {
     if (this.state.reopening !== null) this.set({ reopening: null, focusToken: this.refocus() });
@@ -478,7 +492,7 @@ export class SessionActions {
     if (!pending || !acknowledged) return;
     this.set({ reopening: null, focusToken: this.refocus() });
     try {
-      await (this.deps.ask ?? invoke)("elevated_reopen", { tabId: pending.tabId ?? null });
+      await reopenElevated(pending.tabId, this.closedBackground(pending.tabId), this.deps.ask);
       this.dismissToast();
     } catch (e) {
       this.showToast(`Couldn't reopen the terminal: ${reason(e)}`);
@@ -976,7 +990,7 @@ export class SessionActions {
     const answer = shown ?? (await this.askPlan((ep) => this.fetchPlan(ep, tabId)));
     if (!answer?.ok) return this.endResume(tabId, answer ? { toast: answer.reason } : {});
     try {
-      const size = this.deps.size?.() ?? DEFAULT_SIZE;
+      const size = this.startSize(info.profile_id);
       // An administrator row starts only through the window: the API refuses it.
       const result = await resumeSession(info.elevated === true, tabId, size, () => this.deps.api.resume(endpoint, tabId, size, answer.plan), this.deps.ask, answer.plan);
       if (!result.ok) return this.refuseResume(tabId, result.reason);
@@ -1072,6 +1086,11 @@ export class SessionActions {
     return needsBypassAck(starts, "manual", this.sessionSkipsAll(starts));
   }
 
+  /** What a tab of this profile starts with: the last measured size, and the background it is drawn with now. */
+  private startSize(profileId: string | undefined): StartSize {
+    return { ...(this.deps.size?.() ?? DEFAULT_SIZE), terminal_background: this.deps.background?.(profileId) };
+  }
+
   /** Cancel or Escape on the restart bar: nothing is sent, and focus goes back to the session's terminal. */
   cancelRestart(): void {
     this.restartRequest++;
@@ -1091,12 +1110,13 @@ export class SessionActions {
     if (this.restartNeedsAck() && !acknowledged) return;
     this.set({ restarting: null, focusToken: this.refocus() });
     if (!endpoint) return;
-    await this.sendRestart(endpoint, ask.id, ask.mode, infos.find((i) => i.tab_id === ask.id)?.elevated === true);
+    const info = infos.find((i) => i.tab_id === ask.id);
+    await this.sendRestart(endpoint, ask.id, ask.mode, info?.elevated === true, info?.profile_id);
   }
 
-  private async sendRestart(endpoint: Endpoint, id: string, mode: Mode, elevated: boolean): Promise<void> {
+  private async sendRestart(endpoint: Endpoint, id: string, mode: Mode, elevated: boolean, profileId: string | undefined): Promise<void> {
     try {
-      const size = this.deps.size?.() ?? DEFAULT_SIZE;
+      const size = this.startSize(profileId);
       const result = await restartSession(elevated, id, mode, size, () => this.deps.api.restart(endpoint, id, mode, size), this.deps.ask);
       if (!result.ok) {
         this.showToast(result.reason);

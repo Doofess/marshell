@@ -382,6 +382,7 @@ fn saved(tab: &str, agent: Option<&str>, cwd: &Path, current: &Path, harness: Op
         // Saved as what ran: null when only its shell did.
         harness: Some(harness.map(str::to_string)),
         named: None,
+        terminal_background: None,
     }
 }
 

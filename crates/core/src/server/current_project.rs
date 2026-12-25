@@ -630,6 +630,7 @@ mod tests {
             classify: None,
             initial_command: None,
             nonce: None,
+            wslenv: vec![],
         };
         st.insert_session(crate::pty::Session::spawn("t".into(), spec).unwrap());
         let real = crate::projects::canonical(&repo);
@@ -688,6 +689,7 @@ mod tests {
             preset: None,
             harness: None,
             named: None,
+            terminal_background: None,
         };
         let doc = marshell_protocol::api::LayoutDoc {
             tabs: vec![
@@ -1120,6 +1122,7 @@ mod tests {
             classify: None,
             initial_command: None,
             nonce: None,
+            wslenv: vec![],
         };
         st.insert_session(crate::pty::Session::spawn("t".into(), spec).unwrap());
         crate::server::files::fake_wsl::with(no_distro, || {
