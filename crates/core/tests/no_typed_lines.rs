@@ -2,7 +2,8 @@
 //! line typed for the person runs in whatever is at the prompt by then, and whoever holds the API's token could run one.
 //!
 //! The first test holds the list of every place that writes to a terminal, by its line of source: a new one, or a changed
-//! one, fails it until someone has read it against the rule. The second presses the token's own routes.
+//! one, fails it until someone has read it against the rule. The second presses the token's own routes, and the third
+//! sends the settings route the switch that once allowed such a line.
 
 mod common;
 
@@ -13,7 +14,8 @@ use std::path::{Path, PathBuf};
 use tower::ServiceExt;
 
 /// Every line outside the tests that writes to a terminal, with its file: what each one writes, and whose it is.
-const WRITERS: [(&str, &str); 9] = [
+/// A function that takes any bytes and writes them (`type_in`, `Trusted::input`) is here with each of its callers.
+const WRITERS: [(&str, &str); 14] = [
     // The core's own answer to a program that asks where the cursor is: a fixed reply with no line break.
     ("core/src/pty/session.rs", "self.write_input(DSR_REPLY.to_vec());"),
     // A picture's or a file's reference and the person's comment, and the paths of dropped files: control characters are
@@ -26,18 +28,44 @@ const WRITERS: [(&str, &str); 9] = [
         "core/src/server/attachments.rs",
         "session.write_input(paste_pieces(&pieces, session.bracketed_paste()));",
     ),
-    // `type_in`: the review request, the review's comments and a question about a pull request, into a harness, no Enter.
+    // `type_in`, which types only into a harness that is ready for text (`agent_ready`), and its four callers.
     (
         "core/src/server/changes.rs",
         "let typed = st.holds().unless_held(tab, || session.write_input(bytes)).is_some();",
+    ),
+    // The review: the harness's own review command, or a request in words with the branch's name. No Enter.
+    (
+        "core/src/server/changes.rs",
+        "if !type_in(&st, &tab, &session, typed.clone().into_bytes()) {",
+    ),
+    // The review's comments, as one bracketed paste, only to a harness that asked for bracketed paste. A line break in
+    // them is a CR inside the paste, which is text there and no Enter; none follows the paste.
+    (
+        "core/src/server/changes.rs",
+        "if !type_in(&st, &tab, &session, bytes) {",
+    ),
+    // Or one line that names the file they were written to. No Enter.
+    (
+        "core/src/server/changes.rs",
+        "if !type_in(&st, &tab, &session, paste_pieces(&[&line], bracketed)) {",
+    ),
+    // A question about a pull request, which `typed_text` keeps free of control characters. No Enter.
+    (
+        "core/src/server/github.rs",
+        "if !type_in(&st, &tab, &session, text.clone().into_bytes()) {",
     ),
     // `/fill` and `/send`: the token's text, with no control character.
     (
         "core/src/server/fill.rs",
         ".unless_held(tab, || session.write_input(text.as_bytes().to_vec()))?;",
     ),
-    // The person's own keys in an administrator terminal, from Marshell's window.
+    // `Trusted::input`, the window's: the person's own keys in an administrator terminal, and a request to its harness the
+    // person asked for, which the window refuses with a line break (`typeText`). And its one caller.
     ("core/src/server/mod.rs", "session.write_input(bytes);"),
+    (
+        "../src-tauri/src/main.rs",
+        "tauri::async_runtime::spawn_blocking(move || trusted.input(&tab_id, text.into_bytes()))",
+    ),
     // The person's own keys, from Marshell's window.
     ("core/src/server/pty_ws.rs", "session.write_input(bytes);"),
     // `/input`: the token's text, with no control character.
@@ -79,7 +107,11 @@ fn every_write_to_a_terminal_is_one_of_the_known_ones() {
         let after = tests.split_once("\n}\n").map_or("", |(_, after)| after);
         assert_eq!(after.trim(), "", "{name}: code after its tests");
         for line in code.lines().map(str::trim).filter(|line| !line.starts_with("//")) {
-            let writes = line.contains("write_input(") && !line.starts_with("pub fn write_input(");
+            // `.input(` is `Trusted::input` in the core and the window; the host's is the pipe the core writes to.
+            let call = ["write_input(", "type_in(", ".input("]
+                .iter()
+                .any(|f| line.contains(*f));
+            let writes = call && !line.contains("fn ") && !name.starts_with("host/");
             // `Session::input` is private to its file.
             if writes || (name.ends_with("pty/session.rs") && line.contains("self.input")) {
                 found.push((name.clone(), line.to_string()));
@@ -133,4 +165,47 @@ async fn the_token_routes_never_press_enter() {
         StatusCode::NO_CONTENT
     );
     assert_eq!(common::typed(&log, 2).await, b"ok");
+}
+
+/// Older windows sent "Allow Marshell to Input" (`allow_input`) with the settings. The route takes such a body, keeps the
+/// rest of it, and neither saves nor answers the switch.
+#[tokio::test]
+async fn the_settings_route_keeps_nothing_of_the_old_input_switch() {
+    let home = tempfile::tempdir().unwrap();
+    let app = marshell_core::server::router(marshell_core::server::AppState::new(
+        common::TOKEN.into(),
+        common::PORT,
+        vec![common::ORIGIN.into()],
+        home.path().to_path_buf(),
+        Vec::new(),
+    ));
+    let call = |method: &str, body: Body| {
+        let req = Request::builder()
+            .method(method)
+            .uri("/v1/settings")
+            .header(header::HOST, format!("127.0.0.1:{}", common::PORT))
+            .header(header::AUTHORIZATION, format!("Bearer {}", common::TOKEN))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(body)
+            .unwrap();
+        let app = app.clone();
+        async move {
+            let res = app.oneshot(req).await.unwrap();
+            let status = res.status();
+            let bytes = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+            (status, String::from_utf8_lossy(&bytes).into_owned())
+        }
+    };
+    let mut settings = serde_json::to_value(marshell_protocol::api::Settings::default()).unwrap();
+    settings["allow_input"] = true.into();
+    settings["pause_warned"] = true.into();
+    let (status, body) = call("PUT", Body::from(settings.to_string())).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, now) = call("GET", Body::empty()).await;
+    let saved = std::fs::read_to_string(marshell_core::paths::settings_file(home.path())).unwrap();
+    for text in [&now, &saved] {
+        assert!(!text.contains("allow_input"), "{text}");
+        let kept: serde_json::Value = serde_json::from_str(text).unwrap();
+        assert_eq!(kept["pause_warned"], true, "{text}");
+    }
 }

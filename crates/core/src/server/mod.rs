@@ -1590,7 +1590,7 @@ impl Trusted {
         tab: &str,
         req: marshell_protocol::api::RestartRequest,
     ) -> Result<marshell_protocol::api::CreateSessionResponse, String> {
-        // The mode bar and the Doctor always name one, so this isn't a click either of them sent.
+        // The mode bar always names one, so this isn't a click it sent.
         if req.mode.is_none() {
             return Err(sessions::NO_PLAN.to_string());
         }
