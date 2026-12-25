@@ -345,7 +345,13 @@ pub(super) fn distros_reached(st: &AppState, row: &SessionInfo) -> Option<Vec<St
 /// (`Why::NoDistro`, #553). By its text and what Marshell knows of the tab alone: it reads nothing and asks WSL nothing, so
 /// what only shows a plan may ask it.
 pub(super) fn in_untold_distro(st: &AppState, row: &SessionInfo, text: &str) -> bool {
-    read_with(st, row, &Vec::new, |reading| reading.local_form(text)) == Err(Why::NoDistro)
+    opened_as(st, row, text) == Err(Why::NoDistro)
+}
+
+/// The path this PC opens for `text`, a directory the tab `row` reported: the one every read of the tab's place goes to,
+/// for a check that comes before the read (#551). It reads the text only and asks WSL nothing, as `in_untold_distro`.
+pub(super) fn opened_as(st: &AppState, row: &SessionInfo, text: &str) -> Result<PathBuf, Why> {
+    read_with(st, row, &Vec::new, |reading| reading.local_form(text))
 }
 
 /// `path`, one this PC opens, as what runs in the tab `row` names it: in a WSL tab as the distro the tab is in does

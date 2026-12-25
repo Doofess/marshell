@@ -4162,6 +4162,50 @@ mod tests {
         }
     }
 
+    /// #551: a directory the tab's shell reported, with no conversation recorded, is in the distro its process started in,
+    /// whatever its profile is edited to since. "Open in system terminal" never opens it in the distro the profile names now.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn an_edited_profile_opens_no_directory_of_the_distro_its_tab_ran_in() {
+        const C: &str = "NoSuchDistro547c";
+        let (home, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let st = bare_wsl(home.path(), || Some(A.into()), || Some(B.into()));
+        let tab = start_claude(&st, "wsl", work.path()).await;
+        let generation = st.registry().generation(&tab).unwrap();
+        st.registry().report_dir(&tab, generation, "/home/u");
+        st.0.profiles.lock().unwrap().profiles[0].command = ["wsl.exe", "-d", C].map(String::from).to_vec();
+        stop(&st, &tab);
+        let open = call(&st, "POST", &format!("/v1/sessions/{tab}/open-outside")).await;
+
+        assert_eq!(open.0, StatusCode::CONFLICT, "{}", open.1);
+        let sentence = format!(
+            "Its directory is in the WSL distro {B} and its profile names {C}, so Open in system terminal doesn't open it."
+        );
+        assert!(open.1.contains(&sentence), "{}", open.1);
+    }
+
+    /// #551: a conversation imported before its tab reported it is in the distro that tab ran in, A here, while Resume's
+    /// check looks for its directory in the one the tab's last process ran in, B. Marshell can't tell which it is, so "Open
+    /// in system terminal" says so and reads neither share.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn an_imported_directory_opens_nothing_once_its_tab_ran_in_another_distro() {
+        static NOW: std::sync::Mutex<&str> = std::sync::Mutex::new(A);
+        let (home, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let st = bare_wsl(home.path(), || Some(A.into()), || Some(NOW.lock().unwrap().to_string()));
+        let tab = start_claude(&st, "wsl", work.path()).await;
+        imports(&st, work.path(), "s1").await;
+        reports(&st, &tab, None, work.path(), "s1", "/home/u").await;
+        *NOW.lock().unwrap() = B;
+        restart_wsl(&st, &tab).await;
+        stop(&st, &tab);
+        *NOW.lock().unwrap() = A;
+        let open = call(&st, "POST", &format!("/v1/sessions/{tab}/open-outside")).await;
+
+        assert_eq!(recorded(&st, "s1"), ("/home/u".into(), Some(A.into())));
+        assert_guess_not_opened(&open, "this tab");
+    }
+
     /// #547: the guess is the directory's, not the tab's: a conversation a later process of the tab starts, whose distro is
     /// known, gets its line, and so does the guessed one once a process in a known distro says its own directory.
     #[cfg(windows)]
