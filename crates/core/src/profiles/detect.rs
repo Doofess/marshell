@@ -1573,8 +1573,7 @@ fn is_windows_powershell_5(profile: &Profile) -> bool {
     profile
         .command
         .first()
-        .and_then(|exe| exe.rsplit(['\\', '/']).next())
-        .is_some_and(|name| name.eq_ignore_ascii_case("powershell.exe"))
+        .is_some_and(|exe| program_name(exe) == "powershell")
 }
 
 /// What `build_argv` puts first: a name the shell looks up, or a path to one file.
@@ -1582,6 +1581,9 @@ fn is_windows_powershell_5(profile: &Profile) -> bool {
 pub enum Program<'a> {
     Name(&'a str),
     Path(&'a Path),
+    /// A batch file by its full path, in the line a tab starts its harness with (`start_line`). Whichever shell runs that
+    /// line, a cmd reads it again, so it is written for both, and it runs in the batch file's scope (`batch_scope`).
+    Batch(&'a Path),
 }
 
 impl<'a> Program<'a> {
@@ -1636,7 +1638,7 @@ pub(crate) fn cmd_cant_run(file: &Path) -> Option<String> {
 /// `program`, a full path, as Command Prompt's line names it: one word that runs that file, whatever its folders are
 /// named. A path with a space is in quotes: cmd hands the program the word as it is written, and only quotes keep the
 /// space from ending the program's own path and shifting its arguments (`cmd_words` brings the quotes to cmd). Any other
-/// is escaped with `^`, a character after a `%` too, so the text between two of them is no variable's name.
+/// is escaped (`cmd_escaped`).
 fn cmd_program(program: &str) -> Result<String, String> {
     let path = program.replace('/', "\\");
     // A guard: a line in Command Prompt always says which file it runs, so a name or a relative path gets none.
@@ -1652,13 +1654,24 @@ fn cmd_program(program: &str) -> Result<String, String> {
     if path.contains(' ') {
         // A guard: inside quotes nothing escapes a `%`, so the text between two could be read as a variable's name.
         if path.matches('%').count() > 1 {
-            return Err(
-                "Command Prompt can't start a program whose path has a space and more than one %. Use PowerShell."
-                    .into(),
-            );
+            // PowerShell hands a batch file's path to a cmd that reads the `%` too.
+            let instead = if is_batch(Path::new(&path)) {
+                ""
+            } else {
+                " Use PowerShell."
+            };
+            return Err(format!(
+                "Command Prompt can't start a program whose path has a space and more than one %.{instead}"
+            ));
         }
         return Ok(format!("\"{path}\""));
     }
+    Ok(cmd_escaped(&path))
+}
+
+/// `path`, which has no space, as one word outside quotes in cmd: every character cmd could act on after a `^`, and a
+/// character after a `%` too, so the text between two of them is no variable's name.
+fn cmd_escaped(path: &str) -> String {
     let mut word = String::with_capacity(path.len());
     let mut after_percent = false;
     for c in path.chars() {
@@ -1669,8 +1682,13 @@ fn cmd_program(program: &str) -> Result<String, String> {
         word.push(c);
         after_percent = c == '%';
     }
-    Ok(word)
+    word
 }
+
+/// Windows' own cmd by its full path, and the one a Command Prompt line runs a harness in (`line_with_end` says why). A
+/// harness's own line starts with a drive, a share or a quote, never with this.
+const CMD: &str = r"%SystemRoot%\System32\cmd.exe";
+const CMD_INNER: &str = r"%SystemRoot%\System32\cmd.exe /d /c";
 
 /// `line` as an argument of the `cmd /c` that a Command Prompt line runs: the outer cmd reads it first and takes one `^`
 /// from each pair outside quotes, and the inner one gets `line`. A `@` goes before a quote that starts it (`CMD_KEEPS`).
@@ -1689,6 +1707,255 @@ fn cmd_nested(line: &str) -> String {
         out.push(c);
     }
     out
+}
+
+/// The variable that keeps cmd from looking for a program in its current folder: with it set, whatever its value, a bare
+/// word is looked for on PATH only.
+const LOOKUP_VAR: &str = "NoDefaultCurrentDirectoryInExePath";
+
+/// The file a shell of `family` starts for the harness's word `word`, looked for along `path` with the endings `pathext`,
+/// as that shell looks, folder by folder:
+///
+/// - PowerShell: the word itself when it has an ending, then `.ps1`, then `pathext`'s, then the word with none.
+/// - Git Bash: the word as it is, or with `.exe`, passing over a file bash can't run while a later folder has one it can.
+///   Bash finds no batch file by a word with no ending: one is taken where there is nothing else.
+///
+/// A word with a folder is looked for in the same way, the whole path or below a folder of `path`. (Of a whole path with
+/// no ending PowerShell takes the file with none first, which it can't start: here it is still last.) None where nothing is
+/// found, off Windows, and for a WSL distro, whose PATH Marshell can't read. In Command Prompt a harness's word is its
+/// file's full path already (`AgentFinder::launch_word`). Known limit: what a shell's own startup files change (its PATH, a
+/// function or an alias of that name) isn't seen. Blocking: it touches the disk.
+pub(crate) fn shell_file(
+    family: ShellFamily,
+    word: &str,
+    path: &std::ffi::OsStr,
+    pathext: &std::ffi::OsStr,
+) -> Option<PathBuf> {
+    let full = |path: &Path| is_full_windows_path(&path.to_string_lossy().replace('/', "\\"));
+    if !cfg!(windows) || word.is_empty() || family == ShellFamily::Wsl {
+        return None;
+    }
+    let dirs: Vec<PathBuf> = if full(Path::new(word)) {
+        vec![PathBuf::new()]
+    } else {
+        // A guard: a relative folder of PATH is another one in each terminal, so no file in one is named.
+        std::env::split_paths(path).filter(|dir| full(dir)).collect()
+    };
+    let files = |names: &[String]| -> Vec<PathBuf> {
+        dirs.iter()
+            .flat_map(|dir| names.iter().map(move |name| dir.join(name)))
+            .filter(|file| file.is_file())
+            .collect()
+    };
+    let pathext = pathext.to_string_lossy();
+    let mut with_endings: Vec<String> = pathext
+        .split(';')
+        .filter(|ending| ending.starts_with('.'))
+        .map(|ending| format!("{word}{ending}"))
+        .collect();
+    if family == ShellFamily::Posix {
+        let own = files(&[word.to_string(), format!("{word}.exe")]);
+        with_endings.retain(|name| is_batch(Path::new(name)));
+        return own
+            .iter()
+            .find(|file| bash_can_run(file))
+            .or(own.first())
+            .cloned()
+            .or_else(|| files(&with_endings).into_iter().next());
+    }
+    let own_ending = Path::new(word).extension().is_some();
+    let names: Vec<String> = std::iter::empty()
+        .chain(own_ending.then(|| word.to_string()))
+        .chain((family == ShellFamily::PowerShell).then(|| format!("{word}.ps1")))
+        .chain(with_endings)
+        .chain((!own_ending).then(|| word.to_string()))
+        .collect();
+    files(&names).into_iter().next()
+}
+
+/// Whether Git Bash takes `file` for a program: it reads its first bytes, as MSYS2 does where Windows keeps no such mark
+/// (`#!`, `:` alone on a line, or a Windows program's `MZ`).
+fn bash_can_run(file: &Path) -> bool {
+    use std::io::Read;
+    let mut start = Vec::new();
+    let read = std::fs::File::open(file).and_then(|file| file.take(2).read_to_end(&mut start));
+    read.is_ok() && matches!(start.as_slice(), b"#!" | b":\n" | b"MZ")
+}
+
+/// Whether `file` has one of `endings`, in any case.
+fn ends_in(file: &Path, endings: &[&str]) -> bool {
+    file.extension()
+        .is_some_and(|own| endings.iter().any(|ending| own.eq_ignore_ascii_case(ending)))
+}
+
+/// Whether `file` is a batch file, which runs in a cmd whichever shell starts it.
+pub(crate) fn is_batch(file: &Path) -> bool {
+    ends_in(file, &["cmd", "bat"])
+}
+
+/// `line`, which starts a batch file in a shell of `family`, with `LOOKUP_VAR` set for that batch file and what it starts,
+/// and for nothing else: a launcher that names a program by a bare word gets the one on PATH, whichever folder the
+/// terminal is in, and the shell it is started from keeps the variable as it was, however the line ends. Never set for the
+/// whole terminal: a person's own commands there find a program in the current folder as they always did.
+pub(crate) fn batch_scope(family: ShellFamily, line: &str) -> String {
+    match family {
+        // `$null` takes the variable away again where there was none. `Legacy` is how PowerShell 7 starts a batch file by
+        // default; a person can set another way, which would escape an argument's own quotes (`batch_argument`). It is
+        // this block's alone.
+        ShellFamily::PowerShell => {
+            let own_quotes = if line.contains('"') {
+                "$PSNativeCommandArgumentPassing = 'Legacy'; "
+            } else {
+                ""
+            };
+            format!(
+                "& {{ $was = $env:{LOOKUP_VAR}; $env:{LOOKUP_VAR} = '1'; {own_quotes}try {{ {line} }} finally {{ $env:{LOOKUP_VAR} = $was }} }}"
+            )
+        }
+        // In a cmd of its own (`CMD_INNER`), which `line_with_end` doesn't put in another. No space before the `&&`: it
+        // would be part of the value.
+        ShellFamily::Cmd => format!("{CMD_INNER} {}", cmd_nested(&format!("set {LOOKUP_VAR}=1&& {line}"))),
+        // An assignment before a command is that command's alone.
+        ShellFamily::Posix | ShellFamily::Wsl => format!("{LOOKUP_VAR}=1 {line}"),
+    }
+}
+
+/// What cmd reads as nothing at all, inside quotes too: no characters of the current folder's path.
+const CMD_NOTHING: &str = "%cd:~,%";
+
+/// `text` for the cmd that runs a batch file, with each `%` a plain one: what follows it ends no variable's name. It is
+/// how Rust's own library writes one for a batch file, and it holds inside quotes, where a `^` escapes nothing.
+fn cmd_percents(text: &str) -> String {
+    text.replace('%', &format!("%{CMD_NOTHING}"))
+}
+
+/// `text` as one argument of a batch file, in quotes of its own, for PowerShell to hand on as it is. PowerShell puts an
+/// argument in quotes only where it has a space, and escapes no quote in it, so cmd would act on the rest. Here cmd is
+/// inside quotes from end to end (a quote is two, and a `\` before it is doubled, which the program reads as one of each).
+/// PowerShell counts no quote that follows a `\`, and would then add quotes of its own: `CMD_NOTHING` stands between.
+/// Measured in Windows PowerShell 5.1 and PowerShell 7 (#563).
+fn batch_argument(text: &str) -> String {
+    let mut out = String::from("\"");
+    let mut slashes = 0;
+    for c in text.chars() {
+        if c == '"' {
+            if slashes > 0 {
+                out.push_str(&"\\".repeat(slashes));
+                out.push_str(CMD_NOTHING);
+            }
+            out.push('"');
+        }
+        out.push(c);
+        if c == '%' {
+            out.push_str(CMD_NOTHING);
+        }
+        slashes = if c == '\\' { slashes + 1 } else { 0 };
+    }
+    out.push_str(&"\\".repeat(slashes));
+    out.push('"');
+    out
+}
+
+/// How a shell of Git Bash's kind starts a batch file: by Windows' own cmd, named here. MSYS2 starts one for a batch file by
+/// itself, but where the path has a space and an argument is in quotes, cmd takes the path's first word for the program.
+/// `./d/c` is cmd's `/d /c`, which it takes from anywhere in a word: MSYS2 makes a path of a word that starts with `/`,
+/// and `//c`, its way round that, fails where the person turned that off (`MSYS_NO_PATHCONV`).
+const POSIX_CMD: &str = r#""$SYSTEMROOT"/System32/cmd.exe ./d/c"#;
+
+/// The batch file `path` as an argument of `POSIX_CMD`: MSYS2 puts one with a space in quotes, and only that one.
+fn posix_batch_path(path: &str) -> String {
+    let path = path.replace('/', "\\");
+    // MSYS2 makes one `\` of two, which would leave a share's path with one.
+    let share = if path.starts_with(r"\\") { "\\" } else { "" };
+    if path.contains(' ') {
+        format!(
+            "{CMD_KEEPS} {}",
+            posix_quote(&format!("{share}{}", cmd_percents(&path)))
+        )
+    } else {
+        posix_quote(&format!("{share}{}", cmd_escaped(&path)))
+    }
+}
+
+/// The first character of `args` that cmd would act on when a shell of Git Bash's kind hands them to a batch file, and the
+/// place of its argument; None when they arrive as they are written. MSYS2 puts an argument in quotes only where it is
+/// empty or has one of the characters below, and writes a quote in it as `\"`, which cmd reads as the end of its quotes or
+/// the start of others. Measured on Git for Windows 2.55 (#563).
+fn posix_leaves_to_cmd(args: &[&str]) -> Option<(usize, char)> {
+    let mut quoted = false;
+    for (at, arg) in args.iter().enumerate() {
+        let in_quotes = arg.is_empty() || arg.contains([' ', '\t', '\n', '\r', '"']);
+        quoted ^= in_quotes;
+        for c in arg.chars() {
+            quoted ^= c == '"';
+            if !quoted && matches!(c, '&' | '|' | '<' | '>' | '^') {
+                return Some((at, c));
+            }
+        }
+        quoted ^= in_quotes;
+    }
+    None
+}
+
+/// `profile`'s shell, as a sentence starts with it.
+fn shell_name(profile: &Profile) -> &'static str {
+    let gits = |exe: &String| exe.split(['/', '\\']).any(|folder| folder.eq_ignore_ascii_case("git"));
+    match profile.family {
+        ShellFamily::PowerShell => "PowerShell",
+        ShellFamily::Cmd => "Command Prompt",
+        ShellFamily::Posix if profile.id == "git-bash" || profile.command.first().is_some_and(gits) => "Git Bash",
+        ShellFamily::Posix | ShellFamily::Wsl => "This shell",
+    }
+}
+
+/// Whether `profile`'s shell starts a file by its Windows path. A profile of the POSIX family can run any program: WSL's
+/// `bash.exe`, `docker` or `ssh`, whose shell has files of its own. So only a shell known by its name does, and a `bash` that
+/// may be WSL's isn't one.
+fn starts_windows_files(profile: &Profile) -> bool {
+    const SHELLS: [&str; 7] = ["bash", "sh", "zsh", "fish", "dash", "ksh", "mksh"];
+    match profile.family {
+        ShellFamily::PowerShell | ShellFamily::Cmd => true,
+        ShellFamily::Wsl => false,
+        ShellFamily::Posix => profile.command.first().is_some_and(|exe| {
+            let name = program_name(exe);
+            SHELLS.contains(&name.as_str()) && !(name == "bash" && crate::shell::may_be_wsl_launcher(exe))
+        }),
+    }
+}
+
+/// The line that starts a harness whose word is `word` and whose file in `profile`'s shell is `file` (`shell_file`; None
+/// where none was found). `write` writes the shell's line for the program it is given (`build_line`).
+///
+/// - A program's line has the word as it is, a name or a full path.
+/// - Any other file is named by its full path, and so is a program whose word is a relative path: no shell looks for that
+///   on PATH, where Marshell found it.
+/// - A shell that starts no file by its Windows path gets the word (`starts_windows_files`).
+///
+/// Err is the reason there is no line.
+pub(crate) fn start_line(
+    profile: &Profile,
+    word: &str,
+    file: Option<&Path>,
+    write: impl Fn(Program) -> Result<String, String>,
+) -> Result<String, String> {
+    if !starts_windows_files(profile) {
+        return write(Program::of_command(word));
+    }
+    let relative = word.contains(['/', '\\']) && !is_full_windows_path(&word.replace('/', "\\"));
+    match file {
+        Some(file) if is_batch(file) => write(Program::Batch(file)),
+        Some(file) if relative || !ends_in(file, &["exe", "com"]) => match profile.family {
+            // Git Bash reads `C:/x` as the Windows path it is.
+            ShellFamily::Posix => write(Program::Path(Path::new(&file.to_string_lossy().replace('\\', "/")))),
+            _ => write(Program::Path(file)),
+        },
+        // A guard: no shell looks for such a word on PATH, so the word alone would never be the harness found there.
+        None if relative && cfg!(windows) => Err(format!(
+            "Marshell found no file for \"{word}\" that it can start by its full path. Give the agent's command as a \
+             program name on PATH, or a full path."
+        )),
+        _ => write(Program::of_command(word)),
+    }
 }
 
 /// What goes before a line that starts with a quote, for `cmd /c` and `cmd /k`: they drop a quote that comes first. A `@`
@@ -1800,8 +2067,9 @@ pub(crate) fn build_line(
     let mode_flags = mode.and_then(|m| mode_args(agents, agent, m)).unwrap_or_default();
     let program_word = match program {
         Program::Name(name) => name.to_string(),
-        Program::Path(path) => path.to_string_lossy().into_owned(),
+        Program::Path(path) | Program::Batch(path) => path.to_string_lossy().into_owned(),
     };
+    let batch = matches!(program, Program::Batch(_));
     // Codex's shared daemon runs every session's hooks with the first tab's id (slice 6a decision 12), so Codex gets
     // `--no-daemon`, and so does an own agent whose program is Codex's (the lead's ruling on #526): keyed on the
     // program, never the id. Only a version that accepts the flag gets it (decision 14).
@@ -1812,7 +2080,16 @@ pub(crate) fn build_line(
         .map(String::as_str)
         .chain(own_server.iter().copied())
         .chain(mode_flags.iter().map(String::as_str))
+        .chain(prompt.and(prompt_flag))
         .collect();
+    // A guard: cmd reads a line up to its first line break and drops the rest, whichever shell writes it and however it is
+    // quoted, so the batch file would get a part of the text.
+    if batch && args.iter().chain(&prompt).any(|text| text.contains(['\n', '\r'])) {
+        return Err(format!(
+            "{} can't pass a line break to a batch file (.cmd or .bat).",
+            shell_name(profile)
+        ));
+    }
     // Plain words go in as they are; anything else is quoted for the shell, or refused where it can't be.
     // A POSIX shell eats a backslash outside quotes, so there it is not plain.
     let posix = matches!(profile.family, ShellFamily::Posix | ShellFamily::Wsl);
@@ -1825,24 +2102,36 @@ pub(crate) fn build_line(
     };
     let line = match profile.family {
         ShellFamily::PowerShell => {
-            let mut line = format!("& {}", word(&program_word, powershell_quote));
+            let ps5 = is_windows_powershell_5(profile);
+            // Windows PowerShell 5 reads brackets in a path as a pattern, quoted or not, and could start the file of
+            // another folder that it matches. PowerShell 7 reads the path as it is, and a backtick as a part of it.
+            let named = match program {
+                Program::Path(_) | Program::Batch(_) if ps5 => program_word.replace('[', "`[").replace(']', "`]"),
+                _ => program_word,
+            };
+            let quote: fn(&str) -> String = if batch {
+                |text: &str| powershell_quote(&batch_argument(text))
+            } else {
+                powershell_quote
+            };
+            let mut line = format!("& {}", word(&named, powershell_quote));
             for arg in &args {
                 line.push(' ');
-                line.push_str(&word(arg, powershell_quote));
+                line.push_str(&word(arg, quote));
             }
             if let Some(p) = prompt {
-                // Windows PowerShell 5 mangles double quotes when it calls a native command.
-                if p.contains('"') && is_windows_powershell_5(profile) {
+                // Windows PowerShell 5 mangles double quotes when it calls a native command. A batch file's are its
+                // argument's own (`batch_argument`).
+                if p.contains('"') && ps5 && !batch {
                     return Err(
                         "Windows PowerShell 5 can't pass double quotes to the agent. Use PowerShell 7 or remove the quotes."
                             .into(),
                     );
                 }
-                if let Some(flag) = prompt_flag {
-                    line.push(' ');
-                    line.push_str(&word(flag, powershell_quote));
-                }
-                line.push_str(&format!(" {}", powershell_quote(p)));
+                line.push_str(&format!(" {}", quote(p)));
+            }
+            if batch {
+                line = batch_scope(profile.family, &line);
             }
             line
         }
@@ -1862,7 +2151,36 @@ pub(crate) fn build_line(
                 line.push(' ');
                 line.push_str(arg);
             }
+            if batch {
+                line = batch_scope(profile.family, &line);
+            }
             line
+        }
+        ShellFamily::Posix | ShellFamily::Wsl if batch => {
+            // A guard: cmd would act on a part of the text, and the batch file would get another.
+            let texts: Vec<&str> = args.iter().copied().chain(prompt).collect();
+            if let Some((at, c)) = posix_leaves_to_cmd(&texts) {
+                let text = args
+                    .get(at)
+                    .map_or("the first prompt".to_string(), |arg| format!("\"{arg}\""));
+                return Err(format!(
+                    "{} can't pass the \"{c}\" in {text} to a batch file (.cmd or .bat). Use PowerShell.",
+                    shell_name(profile)
+                ));
+            }
+            // `\builtin command`, as the typed Resume has it (`typing::typed_line`), is bash's: no function or alias of a
+            // person's stands before the program.
+            let bash = profile.command.first().is_some_and(|exe| program_name(exe) == "bash");
+            let mut line = format!(
+                "{}{POSIX_CMD} {}",
+                if bash { r"\builtin command " } else { "" },
+                posix_batch_path(&program_word)
+            );
+            for text in texts {
+                line.push(' ');
+                line.push_str(&word(&cmd_percents(text), posix_quote));
+            }
+            batch_scope(profile.family, &line)
         }
         ShellFamily::Posix | ShellFamily::Wsl => {
             let mut line = word(&program_word, posix_quote);
@@ -1871,10 +2189,6 @@ pub(crate) fn build_line(
                 line.push_str(&word(arg, posix_quote));
             }
             if let Some(p) = prompt {
-                if let Some(flag) = prompt_flag {
-                    line.push(' ');
-                    line.push_str(&word(flag, posix_quote));
-                }
                 line.push_str(&format!(" {}", posix_quote(p)));
             }
             line
@@ -1986,10 +2300,14 @@ pub(crate) fn line_with_end(profile: &Profile, line: String, secret: &str) -> St
         // limit is recorded in #353. Both cmds by their full path under `%SystemRoot%`: COMSPEC can name another
         // program, under a folder with a space the line can't quote, and a bare `cmd.exe` is looked for in the project
         // folder first.
+        // A batch file's line has that inner cmd already (`batch_scope`).
         ShellFamily::Cmd => {
-            let cmd = r"%SystemRoot%\System32\cmd.exe";
-            let line = cmd_nested(&line);
-            format!("{cmd} /d /c {line} & {cmd} /d /k prompt $E]{mark}$E\\$E[A<nul")
+            let inner = if line.starts_with(CMD_INNER) {
+                line
+            } else {
+                format!("{CMD_INNER} {}", cmd_nested(&line))
+            };
+            format!("{inner} & {CMD} /d /k prompt $E]{mark}$E\\$E[A<nul")
         }
         ShellFamily::Posix | ShellFamily::Wsl => format!(r"{line}; printf '\033]{mark}\007'"),
     }
@@ -2462,6 +2780,217 @@ mod tests {
             line(r"C:\%A B%\claude.exe").unwrap_err(),
             "Command Prompt can't start a program whose path has a space and more than one %. Use PowerShell."
         );
+        // PowerShell can't start such a batch file either.
+        assert_eq!(
+            line(r"C:\%A B%\claude.cmd").unwrap_err(),
+            "Command Prompt can't start a program whose path has a space and more than one %."
+        );
+    }
+
+    /// The line that starts Codex's conversation `ID` in `profile` for the word `word` and the file `file`.
+    fn started(profile: &Profile, word: &str, file: Option<&str>) -> Result<String, String> {
+        let agents = Agents::shipped();
+        let extra = ["resume".to_string(), "ID".to_string()];
+        start_line(profile, word, file.map(Path::new), |program| {
+            super::build_line(profile, &agents, "codex", program, None, &extra, None, false)
+        })
+    }
+
+    fn one_of_each_shell() -> [Profile; 4] {
+        [
+            profile("pwsh", &["pwsh.exe"], ShellFamily::PowerShell),
+            profile("cmd", &["cmd.exe"], ShellFamily::Cmd),
+            profile("git-bash", &["C:/Git/bin/bash.exe", "-l"], ShellFamily::Posix),
+            profile("zsh", &["C:/msys64/usr/bin/zsh.exe", "-l"], ShellFamily::Posix),
+        ]
+    }
+
+    #[test]
+    fn a_programs_line_is_the_one_its_word_gives() {
+        let [pwsh, cmd, bash, zsh] = one_of_each_shell();
+        for file in [r"C:\tools\codex.exe", r"C:\tools\codex.EXE", r"C:\tools\codex.com"] {
+            assert_eq!(started(&pwsh, "codex", Some(file)).as_deref(), Ok("& codex resume ID"));
+            for posix in [&bash, &zsh] {
+                assert_eq!(started(posix, "codex", Some(file)).as_deref(), Ok("codex resume ID"));
+            }
+            assert_eq!(started(&cmd, file, Some(file)), Ok(format!("{file} resume ID")));
+        }
+        // An own agent named by its whole path keeps it as it is written, and a word with no file found is the word.
+        let whole = r"C:\A B\codex.exe";
+        assert_eq!(
+            started(&pwsh, whole, Some(whole)).as_deref(),
+            Ok(r"& 'C:\A B\codex.exe' resume ID")
+        );
+        assert_eq!(
+            started(&bash, whole, Some(whole)).as_deref(),
+            Ok(r"'C:\A B\codex.exe' resume ID")
+        );
+        assert_eq!(started(&pwsh, "codex", None).as_deref(), Ok("& codex resume ID"));
+        assert_eq!(started(&bash, "codex", None).as_deref(), Ok("codex resume ID"));
+    }
+
+    /// No shell looks for a word with a folder on PATH, so the line has the file Marshell found there.
+    #[cfg(windows)]
+    #[test]
+    fn a_word_with_a_folder_gives_way_to_its_file() {
+        let [pwsh, _, bash, _] = one_of_each_shell();
+        let file = Some(r"C:\on path\tools\codex.exe");
+        for word in [
+            r"tools\codex",
+            "tools/codex",
+            r".\codex",
+            r"\tools\codex",
+            r"C:tools\codex",
+        ] {
+            assert_eq!(
+                started(&pwsh, word, file).as_deref(),
+                Ok(r"& 'C:\on path\tools\codex.exe' resume ID")
+            );
+            assert_eq!(
+                started(&bash, word, file).as_deref(),
+                Ok("'C:/on path/tools/codex.exe' resume ID")
+            );
+            for shell in [&pwsh, &bash] {
+                assert_eq!(
+                    started(shell, word, None),
+                    Err(format!(
+                        "Marshell found no file for \"{word}\" that it can start by its full path. Give the agent's \
+                         command as a program name on PATH, or a full path."
+                    ))
+                );
+            }
+        }
+    }
+
+    /// WSL's bash, a container's shell and one on another PC know no Windows path. A bare `bash` may be WSL's.
+    #[test]
+    fn a_shell_that_isnt_windows_own_gets_the_word() {
+        for command in [
+            &[r"C:\Windows\System32\bash.exe", "-l"][..],
+            &["bash"],
+            &["docker", "exec", "-it", "box", "bash"],
+            &["ssh.exe", "box"],
+        ] {
+            let shell = profile("own", command, ShellFamily::Posix);
+            for file in [r"C:\npm\codex", r"C:\npm\codex.cmd", r"C:\npm\codex.exe"] {
+                assert_eq!(
+                    started(&shell, "codex", Some(file)).as_deref(),
+                    Ok("codex resume ID"),
+                    "{command:?}"
+                );
+            }
+            assert_eq!(
+                started(&shell, "tools/codex", None).as_deref(),
+                Ok("tools/codex resume ID")
+            );
+        }
+    }
+
+    /// Windows PowerShell 5 reads brackets in a path as a pattern. PowerShell 7 reads the path as it is.
+    #[test]
+    fn brackets_in_a_path_are_escaped_for_windows_powershell_5_alone() {
+        let v5 = |exe| profile("powershell", &[exe, "-NoLogo"], ShellFamily::PowerShell);
+        let v7 = profile("pwsh", &["pwsh.exe"], ShellFamily::PowerShell);
+        for file in [r"C:\n[1]m\codex.ps1", r"C:\n[1]m\codex.exe"] {
+            for exe in ["powershell.exe", "powershell", r"C:\Windows\POWERSHELL.EXE"] {
+                let line = started(&v5(exe), file, Some(file)).unwrap();
+                assert_eq!(line, format!("& '{}' resume ID", file.replace("[1]", "`[1`]")), "{exe}");
+            }
+            assert_eq!(started(&v7, file, Some(file)), Ok(format!("& '{file}' resume ID")));
+        }
+    }
+
+    /// The sentence for a folder of Codex's `-C`, and who it says can't: a shell of the POSIX family isn't always Git's.
+    #[test]
+    fn a_refusal_names_the_text_and_the_shell() {
+        let agents = Agents::shipped();
+        let file = Path::new(r"C:\npm\codex.cmd");
+        let resumed = |shell: &Profile, extra: &[&str]| {
+            let extra: Vec<String> = extra.iter().map(|arg| arg.to_string()).collect();
+            super::build_line(shell, &agents, "codex", Program::Batch(file), None, &extra, None, false)
+        };
+        for (id, exe, name) in [
+            ("git-bash", r"D:\tools\bash.exe", "Git Bash"),
+            ("own", r"C:\Program Files\Git\bin\bash.exe", "Git Bash"),
+            ("own", r"C:\msys64\usr\bin\bash.exe", "This shell"),
+            ("zsh", r"C:\msys64\usr\bin\zsh.exe", "This shell"),
+        ] {
+            let shell = profile(id, &[exe], ShellFamily::Posix);
+            assert_eq!(
+                resumed(&shell, &["resume", "-C", r"C:\src\a&b", "ID"]).unwrap_err(),
+                format!(
+                    "{name} can't pass the \"&\" in \"C:\\src\\a&b\" to a batch file (.cmd or .bat). Use PowerShell."
+                )
+            );
+            assert_eq!(
+                resumed(&shell, &["a\nb"]).unwrap_err(),
+                format!("{name} can't pass a line break to a batch file (.cmd or .bat).")
+            );
+        }
+    }
+
+    #[test]
+    fn a_script_is_named_by_its_full_path() {
+        let [pwsh, _, bash, zsh] = one_of_each_shell();
+        assert_eq!(
+            started(&pwsh, "codex", Some(r"C:\A B\codex.ps1")).as_deref(),
+            Ok(r"& 'C:\A B\codex.ps1' resume ID")
+        );
+        for posix in [&bash, &zsh] {
+            assert_eq!(
+                started(posix, "codex", Some(r"C:\A B\codex")).as_deref(),
+                Ok("'C:/A B/codex' resume ID")
+            );
+        }
+    }
+
+    #[test]
+    fn a_batch_files_line_sets_the_variable_for_it_alone() {
+        let [pwsh, cmd, bash, zsh] = one_of_each_shell();
+        let file = r"C:\A B\codex.CMD";
+        assert_eq!(
+            started(&pwsh, "codex", Some(file)).unwrap(),
+            "& { $was = $env:NoDefaultCurrentDirectoryInExePath; $env:NoDefaultCurrentDirectoryInExePath = '1'; \
+             try { & 'C:\\A B\\codex.CMD' resume ID } finally { $env:NoDefaultCurrentDirectoryInExePath = $was } }"
+        );
+        let own_cmd = r#""$SYSTEMROOT"/System32/cmd.exe ./d/c"#;
+        for (file, named) in [
+            (file, r"@ 'C:\A B\codex.CMD'"),
+            (r"C:\A %OS% B\codex.cmd", r"@ 'C:\A %%cd:~,%OS%%cd:~,% B\codex.cmd'"),
+            (r"C:\a&b\%OS%\codex.cmd", r"'C:\a^&b\^%^OS^%^\codex.cmd'"),
+            // One `\` more: MSYS2 makes one of two.
+            (r"\\server\share\codex.cmd", r"'\\\server\share\codex.cmd'"),
+            (r"\\server\A B\codex.cmd", r"@ '\\\server\A B\codex.cmd'"),
+        ] {
+            assert_eq!(
+                started(&bash, "codex", Some(file)),
+                Ok(format!(
+                    r"NoDefaultCurrentDirectoryInExePath=1 \builtin command {own_cmd} {named} resume ID"
+                ))
+            );
+            // `\builtin` is bash's.
+            assert_eq!(
+                started(&zsh, "codex", Some(file)),
+                Ok(format!(
+                    "NoDefaultCurrentDirectoryInExePath=1 {own_cmd} {named} resume ID"
+                ))
+            );
+        }
+        let inner = r"%SystemRoot%\System32\cmd.exe /d /c set NoDefaultCurrentDirectoryInExePath=1^&^& ";
+        for (file, word) in [
+            (r"C:\tools\codex.bat", r"C:\tools\codex.bat"),
+            (file, r#""C:\A B\codex.CMD""#),
+            // Each escape is read twice, by the shell's cmd and by the harness's own.
+            (r"C:\a&b\codex.cmd", r"C:\a^^^&b\codex.cmd"),
+        ] {
+            let line = started(&cmd, file, Some(file)).unwrap();
+            assert_eq!(line, format!("{inner}{word} resume ID"));
+            // The end mark's line has one inner cmd, not two.
+            assert_eq!(
+                line_with_end(&cmd, line.clone(), "0f3a"),
+                format!(r"{line} & %SystemRoot%\System32\cmd.exe /d /k prompt $E]633;P;MarshellEnd=0f3a$E\$E[A<nul")
+            );
+        }
     }
 
     /// The quotes of a path with a space reach cmd from the quoting of an argument, so the path is one by itself.
@@ -2525,6 +3054,211 @@ mod tests {
                     "{file}, through a relative folder on PATH, and Command Prompt starts a harness by its full path"
                 ))
             );
+        }
+    }
+
+    const PICK: &str = "pick-marshell-test";
+
+    /// Folders of files named `PICK`, each folder named by what it holds (`sh+cmd`): the kinds of `picked_kind`. The
+    /// files are never run.
+    #[cfg(windows)]
+    fn folders_of_picks(folders: &[&str]) -> tempfile::TempDir {
+        let base = tempfile::tempdir().unwrap();
+        for folder in folders {
+            let dir = base.path().join(folder);
+            std::fs::create_dir_all(&dir).unwrap();
+            for kind in folder.split('+') {
+                let (ending, text) = match kind {
+                    "sh" => ("", "#!/bin/sh\n"),
+                    "colon" => ("", ":\n"),
+                    "text" => ("", "text\n"),
+                    "exe" => (".exe", "MZ"),
+                    "com" => (".com", "MZ"),
+                    "cmd" => (".cmd", "@echo off\r\n"),
+                    "bat" => (".bat", "@echo off\r\n"),
+                    "ps1" => (".ps1", "exit\n"),
+                    "vbs" => (".vbs", "'\n"),
+                    _ => panic!("{kind}"),
+                };
+                std::fs::write(dir.join(format!("{PICK}{ending}")), text).unwrap();
+            }
+        }
+        base
+    }
+
+    #[cfg(windows)]
+    const PICK_PATHS: [&[&str]; 20] = [
+        &["exe"],
+        &["cmd"],
+        &["bat"],
+        &["ps1"],
+        &["sh"],
+        &["com"],
+        &["vbs"],
+        &["sh+cmd+ps1"],
+        &["sh+cmd+ps1+exe"],
+        &["cmd+bat"],
+        &["cmd", "exe"],
+        &["cmd", "ps1"],
+        &["cmd", "sh"],
+        &["ps1", "exe"],
+        &["sh", "exe"],
+        &["text", "exe"],
+        &["text", "sh"],
+        &["colon", "exe"],
+        &["com", "exe"],
+        &["vbs", "cmd"],
+    ];
+
+    /// The words each PATH is asked for: the harness's, one with an ending, and one that is the whole path of the first
+    /// folder's.
+    #[cfg(windows)]
+    fn pick_words(base: &Path, path: &[&str]) -> [String; 3] {
+        let whole = base.join(path[0]).join(PICK).to_string_lossy().into_owned();
+        [PICK.to_string(), format!("{PICK}.cmd"), whole]
+    }
+
+    /// The output of `command`, a shell that runs no profile of the person's, by its lines.
+    #[cfg(windows)]
+    fn lines_of(command: &mut std::process::Command) -> Vec<String> {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let out = command
+            .stdin(std::process::Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(out.status.success(), "{text}\n{}", String::from_utf8_lossy(&out.stderr));
+        text.lines().map(|line| line.trim_end().to_string()).collect()
+    }
+
+    /// PowerShell itself says which file it starts for each word on each PATH.
+    #[cfg(windows)]
+    #[test]
+    fn powershell_starts_the_file_marshell_names() {
+        const PATHEXT: &str = ".COM;.EXE;.BAT;.CMD;.VBS";
+        let folders: Vec<&str> = PICK_PATHS.concat();
+        let base = folders_of_picks(&folders);
+        let (mut script, mut expected) = (String::new(), Vec::new());
+        for path in PICK_PATHS {
+            let dirs: Vec<PathBuf> = path.iter().map(|dir| base.path().join(dir)).collect();
+            let joined = std::env::join_paths(&dirs).unwrap();
+            script += &format!("$env:PATH = {}\n", powershell_quote(&joined.to_string_lossy()));
+            for word in pick_words(base.path(), path) {
+                script += &format!(
+                    "[Console]::Out.WriteLine((Get-Command {} -CommandType ExternalScript,Application \
+                     -ErrorAction SilentlyContinue | Select-Object -First 1).Source)\n",
+                    powershell_quote(&word)
+                );
+                let file = shell_file(ShellFamily::PowerShell, &word, &joined, PATHEXT.as_ref());
+                expected.push((
+                    word,
+                    path,
+                    file.map(|f| f.to_string_lossy().to_lowercase()).unwrap_or_default(),
+                ));
+            }
+        }
+        let v5 = PathBuf::from(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe");
+        for shell in std::iter::once(v5).chain(command_path("pwsh.exe")) {
+            let said = lines_of(
+                std::process::Command::new(&shell)
+                    .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", &script])
+                    .env("PATHEXT", PATHEXT),
+            );
+            assert_eq!(said.len(), expected.len(), "{shell:?}: {said:?}");
+            for (said, (word, path, file)) in said.iter().zip(&expected) {
+                // The one exception of `shell_file`: a file with no ending, which PowerShell finds but can't start.
+                if word.contains('\\') && path[0].starts_with("sh+") {
+                    assert_eq!(said, word, "{path:?} in {shell:?}");
+                    assert!(file.ends_with(".ps1"), "{file}");
+                    continue;
+                }
+                assert_eq!(&said.to_lowercase(), file, "{word} on {path:?} in {shell:?}");
+            }
+        }
+    }
+
+    /// Git Bash itself says which file it finds for each word on each PATH. It names a file with `.exe` by the word alone,
+    /// so what the file starts with is compared too. Where it finds none, only a batch file is named.
+    #[cfg(windows)]
+    #[test]
+    fn git_bash_starts_the_file_marshell_names() {
+        const PATHEXT: &str = ".COM;.EXE;.BAT;.CMD;.VBS";
+        let bash = Path::new(r"C:\Program Files\Git\bin\bash.exe");
+        if !bash.is_file() {
+            eprintln!("skipped Git Bash: not installed");
+            return;
+        }
+        let folders: Vec<&str> = PICK_PATHS.concat();
+        let base = folders_of_picks(&folders);
+        let slashed = |path: &Path| path.to_string_lossy().replace('\\', "/");
+        let (mut script, mut asked) = (String::new(), Vec::new());
+        for path in PICK_PATHS {
+            let dirs: Vec<PathBuf> = path.iter().map(|dir| base.path().join(dir)).collect();
+            let search: Vec<String> = dirs
+                .iter()
+                .map(|dir| format!("$(cygpath -u {})", posix_quote(&slashed(dir))))
+                .collect();
+            script += &format!("p=\"{}\"\n", search.join(":"));
+            for word in pick_words(base.path(), path) {
+                let quoted = posix_quote(&word.replace('\\', "/"));
+                script += &format!(
+                    "f=$(PATH=\"$p\" type -P {quoted}); \
+                     if [ -n \"$f\" ]; then echo \"$(cygpath -m \"$f\")|$(head -n 1 \"$f\")\"; else echo; fi\n"
+                );
+                let file = shell_file(
+                    ShellFamily::Posix,
+                    &word,
+                    &std::env::join_paths(&dirs).unwrap(),
+                    PATHEXT.as_ref(),
+                );
+                asked.push((word, path, file));
+            }
+        }
+        // In a file: the launcher in `bin` cuts a line this long.
+        let asks = base.path().join("asks.sh");
+        std::fs::write(&asks, script).unwrap();
+        let said = lines_of(std::process::Command::new(bash).arg(slashed(&asks)));
+        assert_eq!(said.len(), asked.len(), "{said:?}");
+        for (said, (word, path, file)) in said.iter().zip(&asked) {
+            let what = format!("{word} on {path:?}");
+            let Some((found, starts)) = said.split_once('|') else {
+                // By a whole path bash names no file it can't run.
+                let cant_run = |file: &Path| word.contains('\\') && !bash_can_run(file);
+                assert!(
+                    file.as_deref().is_none_or(|file| is_batch(file) || cant_run(file)),
+                    "{what}: {file:?}"
+                );
+                let batch = path.iter().any(|dir| dir.contains("cmd") || dir.contains("bat"));
+                assert!(
+                    !batch || word != PICK || file.is_some(),
+                    "{what}: a batch file is there"
+                );
+                continue;
+            };
+            let file = file.as_deref().unwrap_or_else(|| panic!("{what}: bash finds {found}"));
+            let named = slashed(file).to_lowercase();
+            assert_eq!(
+                named.trim_end_matches(".exe"),
+                found.to_lowercase().trim_end_matches(".exe"),
+                "{what}"
+            );
+            let text = std::fs::read_to_string(file).unwrap();
+            assert_eq!(text.lines().next(), Some(starts), "{what}: {file:?}");
+        }
+    }
+
+    /// A relative folder of PATH is another folder in each terminal, so no file in one is named.
+    #[test]
+    fn no_file_of_a_relative_folder_on_path_is_named() {
+        let here = tempfile::tempdir_in(".").unwrap();
+        let below = Path::new(here.path().file_name().unwrap());
+        for name in ["cmd", "exe", "ps1"] {
+            std::fs::write(below.join(format!("{PICK}.{name}")), "MZ").unwrap();
+        }
+        for family in [ShellFamily::PowerShell, ShellFamily::Posix, ShellFamily::Wsl] {
+            assert_eq!(shell_file(family, PICK, below.as_os_str(), ".CMD".as_ref()), None);
         }
     }
 

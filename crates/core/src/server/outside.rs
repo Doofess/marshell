@@ -1010,7 +1010,6 @@ pub async fn history_open_outside(
 mod tests {
     use super::*;
     use crate::profiles::detect::ResumeTarget;
-    use crate::server::sessions::resolve;
     use marshell_protocol::api::Profile;
 
     fn profile(id: &str, family: ShellFamily, command: &[&str]) -> Profile {
@@ -1046,7 +1045,8 @@ mod tests {
         let run = |id: &'static str| {
             let st = st.clone();
             async move {
-                resolve(
+                // As `open` asks for it.
+                resolve_with(
                     &st,
                     Some(id),
                     Some("claude"),
@@ -1054,6 +1054,8 @@ mod tests {
                     Some(ResumeTarget::Session("abc")),
                     Some(SessionMode::Plan),
                     None,
+                    false,
+                    false,
                 )
                 .await
                 .ok()
