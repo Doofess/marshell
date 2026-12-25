@@ -124,17 +124,37 @@ describe('project settings (#251)', () => {
     for (const hook of others) assert.equal(hook.onFailure, 'block', hook.command);
   });
 
-  test('the cargo lock starts with one slot at -j 4, with its reason beside it', () => {
-    const lock = readFileSync(path.join(ROOT, '.claude', 'hooks', 'cargo-lock.mjs'), 'utf8').split(/\r?\n/);
-    const slots = lock.findIndex((l) => /^export const SLOTS = \d+;$/.test(l));
-    assert.notEqual(slots, -1, 'no SLOTS setting');
-    assert.equal(lock[slots], 'export const SLOTS = 1;');
-    assert.ok(lock.includes('export const JOBS = "4";'));
-    const reason = lock[slots - 1];
-    assert.match(reason, /^\/\/ Why/);
-    assert.match(reason, /out of memory above -j 4/);
-    assert.match(reason, /shared target folder breaks tests/);
+  test('the cargo lock runs one job a stage at -j 4, and a second beside it only by the limits the owner set (#591)', () => {
+    /** Asserts `file` holds `setting` with a one-line reason above it that says each of `why`. */
+    const pinned = (file, setting, ...why) => {
+      const lines = readFileSync(path.join(ROOT, '.claude', 'hooks', file), 'utf8').split(/\r?\n/);
+      const at = lines.indexOf(setting);
+      assert.notEqual(at, -1, `${file}: no ${setting}`);
+      assert.match(lines[at - 1], /^\/\/ Why/);
+      for (const part of why) assert.match(lines[at - 1], part);
+    };
+    pinned('cargo-lock.mjs', 'export const JOBS = "4";', /one job in each stage/, /out of memory above -j 4/, /shared target folder breaks tests/);
+    pinned('cargo-lock.mjs', 'export const OVERLAP_FILE = "overlap-on";', /off when it is missing/);
+    pinned('cargo-stages.mjs', 'export const NEED_FREE_GB = 8.6;', /5\.6 GB/, /3 GB/);
+    pinned('cargo-stages.mjs', 'export const MAX_CPU = 60;');
     assert.equal(settings.env?.CARGO_BUILD_JOBS, '4');
+  });
+
+  test('every agent that reads a result under the lock knows its two steps and the run beside another job (#591)', () => {
+    // Why: a cargo test prints a first `Finished` before any test ran, and a failure beside another job may be the
+    // overlap's. The merger and the test runner don't load AGENTS.md, so their own files say it.
+    const line = readFileSync(path.join(ROOT, 'AGENTS.md'), 'utf8').split(/\r?\n/).find((l) => l.startsWith('- Every cargo command but'));
+    const texts = { 'AGENTS.md': line, merger: readAgent('merger').body, 'test-runner': readAgent('test-runner').body };
+    for (const [name, text] of Object.entries(texts)) {
+      assert.ok(text.includes('"Ran beside"'), name);
+      assert.ok(text.includes('MARSHELL_CARGO_ALONE=1'), name);
+      if (name !== 'merger') assert.ok(text.includes('"built, waiting to run the tests"'), name);
+    }
+    assert.match(loopSkill(), /`AGENTS\.md`'s Commands/);
+    // The switch is the lead's alone.
+    const lead = claudeMd().split('\n').find((l) => l.startsWith('- **The cargo lock:**'));
+    assert.ok(lead.includes('`%LOCALAPPDATA%\\marshell-cargo-lock\\overlap-on`'));
+    assert.match(lead, /delete it without asking and tell the owner/);
   });
 
   test("an agent's worktree starts from the lead's current head", () => {
