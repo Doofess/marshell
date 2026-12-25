@@ -82,6 +82,7 @@ import { reviewCommandOf } from "../changes/review";
 import { runReview, runSend, type SendResult } from "../changes/send";
 import { sendNotice } from "../changes/threadsPanel";
 import { EmptyFiles } from "../pane/EmptyFiles";
+import { useGoneFiles } from "../pane/goneFiles";
 import { PanelStack } from "../pane/PanelStack";
 import { KeptTabs } from "../pane/KeptTabs";
 import { useBrowserKeys } from "../browser/useBrowserKeys";
@@ -106,7 +107,7 @@ import { askedFrom, focusPane, panelOfElement } from "../pane/focusPane";
 import { closeAsk as tabCloseAsk, tabLimitText, FOLDER_REFUSED, NO_SESSION_TO_OPEN, PANE_NOT_WITH_HISTORY, closeNothingText, noTabText, PAGE_REFUSED, paneToggleOutcome, closeTabOutcome, commandPanel, firstWith, hideFocus, landingPanel, panelButtonsFor, panelOrder, unseenPanels, panelHiddenText, panelToggleOutcome, shouldPin, closedText, coverText, movedText, openCheck, openedText, pageOpenCheck, pageOpenedText, leavePaneOutcome, besideAgainText, handsToSession, keyboardLost, releaseOutcome, receiptWithPaneHidden, paneHiddenText, paneTabFocus, paneTabOutcome, recentProjectOf } from "../pane/paneCommands";
 import { isPanelId, onScreen, PANEL_COMMAND, PANEL_LABEL, panelOf, panelOfPath, panelTabs, activeIn, stackOf, stackPanels, type PanelId } from "../pane/panels";
 import { viewportOf, viewportRows, viewportChoice, viewportSaid, type ViewportId } from "../browser/viewport";
-import { activeTab, currentEntry, isBrowserTab, paneReducer, previewTab, recentFor, tabTitles, tabsOf, type OpenTarget, type PaneAction } from "../pane/paneState";
+import { activeTab, currentEntry, isBrowserTab, paneReducer, previewTab, recentCandidates, recentFor, tabTitles, tabsOf, type OpenTarget, type PaneAction } from "../pane/paneState";
 import { dropPlan, limitNews, takeOpens } from "../pane/opens";
 import { newsReducer } from "../pane/paneNews";
 import { focusOwnerOf, ownerKeyOf, ownerPageKey, paneOwner, renamed, SHELL_DELIVERY, SHELL_OWNER, type OwnerPref } from "../pane/paneOwner";
@@ -1428,6 +1429,12 @@ export function LiveApp() {
   // The + menu: where it opened and the button that opened it.
   const [browserMenu, setBrowserMenu] = useState<{ anchor: { x: number; y: number }; opener: HTMLElement } | null>(null);
   const [plusMenu, setPlusMenu] = useState<{ anchor: { x: number; y: number }; opener: HTMLElement } | null>(null);
+  // The empty Files panel and the + menu list the project's recent files, without those found to be gone.
+  const paneProjectNow = owner.shell ? panelTab?.cwd ?? "" : recentProjectOf(infos, owner.key);
+  const goneFiles = useGoneFiles(recentCandidates(view.pane, paneProjectNow, owner.key), `${owner.key}\n${paneProjectNow}`, {
+    panel: panelsOn.includes("files") && panelTabs(view.pane, owner.key, "files").length === 0,
+    menu: plusMenu !== null,
+  });
   // The Files menu (the strip's ⋯ button), the Files panel's handle and the Files settings (Settings → Files writes the same values).
   const [filesMenu, setFilesMenu] = useState<{ anchor: { x: number; y: number }; opener: HTMLElement } | null>(null);
   const filesPanel = useRef<FilesPanelHandle | null>(null);
@@ -2650,7 +2657,6 @@ export function LiveApp() {
   // The side pane, drawn in the focused session's window: its tab strip, then the kept tabs or the empty state. Each tab's viewer follows
   // the theme of the terminal beside it. A link inside a tab moves that tab; everything else that opens a file goes through `openInPane`.
   const paneTabs = tabsOf(view.pane, owner.key);
-  const paneProjectNow = owner.shell ? panelTab?.cwd ?? "" : recentProjectOf(infos, owner.key);
   // Where a region marked in the pane goes: the shell panel (through the clipboard) or the focused session.
   const regionTarget = owner.shell ? SHELL_DELIVERY : deliveryFor(focusedRow ?? null, copiesOnlyOf(focusedInfo));
   // What the side pane reads again on: where the core says the pane's tab is now. The shell panel's terminal is not in the list, so it has none.
@@ -2659,7 +2665,7 @@ export function LiveApp() {
   // The harness the core would type a request into: the one running in the focused tab now, never the one the tab was launched as.
   const typedAgent = owner.shell ? null : typedAgentOf(focusedInfo);
   // The side pane draws whether or not the session has a tab: a session with the file tree and no tab still draws the Files panel.
-  const paneRecent = recentFor(view.pane, paneProjectNow, owner.key);
+  const paneRecent = recentFor(view.pane, paneProjectNow, owner.key, goneFiles);
   const openFromPane = () => {
     setFilesOnly(true);
     setOverlay("palette");

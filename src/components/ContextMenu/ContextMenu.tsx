@@ -2,7 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties
 import { useCoverPage } from "../../features/browser/pageCover";
 import { usePopupFocus } from "../../lib/usePopupFocus";
 import "./ContextMenu.css";
-import { enteredRow, isAction, leavesMenu, menuKey, opensSubmenu, placeMenu, type MenuItem, type MenuRow } from "./menuKeys";
+import { enteredRow, isAction, leavesMenu, menuKey, menuRowAfter, opensSubmenu, placeMenu, type MenuItem, type MenuRow } from "./menuKeys";
 import { submenuPlace } from "./submenuPlace";
 
 export type { MenuItem, MenuRow } from "./menuKeys";
@@ -29,6 +29,8 @@ const rowAt = (list: HTMLElement | null, items: MenuItem[], index: number) => {
   return list?.querySelectorAll<HTMLElement>('[role^="menuitem"]')[n];
 };
 const view = () => ({ w: window.innerWidth, h: window.innerHeight });
+/** Which rows a menu has, in order. */
+const rowNames = (items: MenuItem[]) => items.map((i) => (isAction(i) ? i.id : "")).join("\n");
 
 const rowRole = (row: MenuRow) => (row.checked === undefined ? "menuitem" : row.radio ? "menuitemradio" : "menuitemcheckbox");
 
@@ -154,8 +156,14 @@ export function ContextMenu({ items, label, anchor, onRun, onClose }: Props) {
   const [pos, setPos] = useState(anchor);
   const [subPos, setSubPos] = useState({ x: 0, y: 0 });
   useCoverPage();
+  // The rows can change while the menu is open (a recent file found gone): the keys stay on their row, or go to the next one.
+  const [seen, setSeen] = useState(items);
+  if (rowNames(seen) !== rowNames(items)) {
+    setSeen(items);
+    setActive(menuRowAfter(seen, items, active));
+  }
 
-  const openRow = openId === null ? undefined : items.find((i): i is MenuRow => isAction(i) && i.id === openId);
+  const openRow =openId === null ? undefined : items.find((i): i is MenuRow => isAction(i) && i.id === openId);
   const subItems = openRow?.rows;
 
   // Measure once laid out, then pull the menu back inside the window.

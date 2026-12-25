@@ -17,7 +17,7 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderName, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use marshell_protocol::api::{FileList, FileStat, ResolveRequest, ResolveResponse, SessionInfo};
+use marshell_protocol::api::{FileList, FileMissing, FileStat, ResolveRequest, ResolveResponse, SessionInfo};
 use serde::Deserialize;
 use std::io::Read;
 use std::path::{Path as FsPath, PathBuf};
@@ -1066,6 +1066,24 @@ pub(super) fn open_regular(path: &std::path::Path) -> Option<(std::fs::File, std
     meta.is_file().then_some((file, meta))
 }
 
+/// Whether a file that didn't open is known to be gone: nothing is at `path`, and the nearest part of it that is there
+/// can be reached. A locked or forbidden file is still there; under a drive that isn't there nothing of the path is; and
+/// a link on the way that leads nowhere, which may be to a drive that isn't plugged in, doesn't say.
+fn known_gone(path: &std::path::Path) -> bool {
+    let not_found = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
+    if !matches!(std::fs::symlink_metadata(path), Err(e) if not_found(&e)) {
+        return false;
+    }
+    for above in path.ancestors().skip(1) {
+        match std::fs::symlink_metadata(above) {
+            Ok(_) => return std::fs::metadata(above).is_ok(),
+            Err(e) if not_found(&e) => {}
+            Err(_) => return false,
+        }
+    }
+    false
+}
+
 /// `checked_with` for this PC's distros, and the links on the way are read too. All of it off the async threads: the
 /// distros are asked of WSL when the path names a share.
 async fn checked_links(path: &str) -> Result<PathBuf, (StatusCode, &'static str)> {
@@ -1092,23 +1110,27 @@ pub async fn stat(State(st): State<AppState>, Query(q): Query<FileQuery>) -> Res
     };
     let home = st.home().to_path_buf();
     let found = tokio::task::spawn_blocking(move || {
-        let (_, meta) = open_regular(&path)?;
+        let Some((_, meta)) = open_regular(&path) else {
+            return Err(FileMissing {
+                gone: known_gone(&path),
+            });
+        };
         // Why a save of it would be refused, so the tab opens read-only and says so.
         let read_only = match crate::userfiles::guard::save_refusal(&path, &home) {
             Some(why) => Some(why.word()),
             None => meta.permissions().readonly().then_some("attribute"),
         };
-        Some((meta, read_only))
+        Ok((meta, read_only))
     })
     .await;
     match found {
-        Ok(Some((meta, read_only))) => Json(FileStat {
+        Ok(Ok((meta, read_only))) => Json(FileStat {
             size: meta.len(),
             modified_ms: modified_ms(&meta),
             read_only: read_only.map(str::to_string),
         })
         .into_response(),
-        Ok(None) => StatusCode::NOT_FOUND.into_response(),
+        Ok(Err(missing)) => (StatusCode::NOT_FOUND, Json(missing)).into_response(),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
