@@ -1934,6 +1934,10 @@ fn moved_tabs_are_counted_and_closed_by_the_folder_the_core_placed_them_in() {
     let generation = listed(&state, "closed", &repo);
     moved(&state, "closed", generation, &folder, Some(&folder));
     state.registry().close("closed");
+    // Stopped after being there: no process holds the folder, and Resume opens its launch directory.
+    let generation = listed(&state, "stopped", &repo);
+    moved(&state, "stopped", generation, &folder, Some(&folder));
+    state.registry().mark_exited("stopped", generation, 0);
 
     let sessions = tasks::running_sessions(&state, &task);
     assert_eq!(sessions, 2);
@@ -1942,7 +1946,7 @@ fn moved_tabs_are_counted_and_closed_by_the_folder_the_core_placed_them_in() {
 
     let snapshot = state.registry().snapshot();
     let open: Vec<&str> = snapshot.sessions.iter().map(|s| s.tab_id.as_str()).collect();
-    assert_eq!(open, vec!["sibling", "main", "unplaced"]);
+    assert_eq!(open, vec!["sibling", "main", "unplaced", "stopped"]);
     let closed: Vec<&str> = snapshot.closed.iter().map(|s| s.tab_id.as_str()).collect();
     assert_eq!(closed, vec!["closed"]);
 }

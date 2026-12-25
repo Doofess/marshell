@@ -908,13 +908,17 @@ fn in_task(task: &Task, cwd: &str) -> bool {
     projects::is_inside(cwd, &task.path)
 }
 
-/// Whether a tab is the task's: it was launched in the task's folder, or is in it now (#671). The one rule the
-/// removal's warning counts by and its closing goes by.
+/// Whether a tab is the task's: it was launched in the task's folder, or its process runs and is in it now (#671). The
+/// one rule the removal's warning counts by and its closing goes by.
 fn tab_in_task(task: &Task, tab: &SessionInfo) -> bool {
+    if in_task(task, &tab.cwd) {
+        return true;
+    }
+    // Only a running process holds the folder it moved to: a stopped tab keeps its row, which the warning never counted.
     // Never `current_dir`: it is the program's own report, which may name a network path that `is_inside` would open
     // (ADR 0008). `current_project` is what the core has checked.
-    in_task(task, &tab.cwd)
-        || tab
+    tab.state == SessionState::Running
+        && tab
             .current_project
             .as_deref()
             .is_some_and(|project| in_task(task, project))
