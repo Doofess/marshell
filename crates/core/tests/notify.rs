@@ -391,6 +391,7 @@ async fn ending_the_core_kills_its_harnesses_without_a_stopped_notice() {
             classify: None,
             initial_command: None,
             nonce: None,
+            wslenv: vec![],
         },
     )
     .unwrap();

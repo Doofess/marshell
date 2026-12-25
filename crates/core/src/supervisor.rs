@@ -250,6 +250,7 @@ mod tests {
             classify: None,
             initial_command: None,
             nonce: None,
+            wslenv: vec![],
         }
     }
 

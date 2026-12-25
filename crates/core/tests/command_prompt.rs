@@ -180,6 +180,7 @@ impl Rig {
             preset: None,
             harness: None,
             named: None,
+            terminal_background: None,
         };
         let layout = LayoutDoc {
             tabs: vec![tab],

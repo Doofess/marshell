@@ -50,6 +50,11 @@ preset?: string,
  */
 color_scheme?: ColorScheme, 
 /**
+ * The background the terminal draws right now, as `#rrggbb`, which its shell gets in `TERMINAL_BACKGROUND` (#344).
+ * Absent, or anything else, means the core sets none.
+ */
+terminal_background?: string, 
+/**
  * A sign-in or update tab for a company CLI. It takes no shell, agent, prompt, mode or preset.
  */
 cli_task?: CliTask, };

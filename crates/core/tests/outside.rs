@@ -1229,6 +1229,7 @@ async fn a_wsl_tabs_copied_line_goes_to_its_directory_as_the_distro_names_it() {
         preset: None,
         harness: None,
         named: None,
+        terminal_background: None,
     });
     let layout = LayoutDoc {
         tabs: tabs.collect(),
@@ -1307,6 +1308,7 @@ async fn copied_on(
         preset: None,
         harness: None,
         named: None,
+        terminal_background: None,
     };
     let layout = LayoutDoc {
         tabs: vec![tab],
@@ -1630,6 +1632,7 @@ async fn a_default_distro_changed_since_the_last_line_refuses_the_next_one() {
         preset: None,
         harness: None,
         named: None,
+        terminal_background: None,
     });
     let layout = LayoutDoc {
         tabs: tabs.collect(),
@@ -1717,6 +1720,7 @@ async fn copied_after_a_distros_hook(default_now: fn() -> Option<String>) -> Vec
         preset: None,
         harness: None,
         named: None,
+        terminal_background: None,
     });
     let layout = LayoutDoc {
         tabs: tabs.collect(),
@@ -1876,6 +1880,7 @@ async fn open_is_refused(
         preset: None,
         harness: Some(Some("claude".into())),
         named: None,
+        terminal_background: None,
     };
     let layout = LayoutDoc {
         tabs: vec![tab],
@@ -2316,6 +2321,7 @@ async fn open_outside_never_opens_a_directory_that_isnt_absolute() {
                 preset: None,
                 harness: Some(Some("claude".into())),
                 named: None,
+                terminal_background: None,
             };
             let layout = LayoutDoc {
                 tabs: vec![tab],
