@@ -946,6 +946,7 @@ mod tests {
             preset: None,
             harness: None,
             named: None,
+            terminal_background: None,
         }
     }
 

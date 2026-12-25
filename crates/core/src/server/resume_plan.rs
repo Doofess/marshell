@@ -854,6 +854,7 @@ mod tests {
             preset: None,
             harness: Some(Some("my-codex".into())),
             named: None,
+            terminal_background: None,
         };
         let layout = LayoutDoc {
             tabs: vec![tab],
@@ -915,6 +916,7 @@ mod tests {
             preset: None,
             harness: None,
             named: None,
+            terminal_background: None,
         };
         let layout = LayoutDoc {
             tabs: vec![tab],
@@ -987,6 +989,7 @@ mod tests {
             preset: None,
             harness: None,
             named: None,
+            terminal_background: None,
         };
         let layout = LayoutDoc {
             tabs: vec![tab],
@@ -1073,6 +1076,7 @@ mod tests {
             preset: None,
             harness: None,
             named: None,
+            terminal_background: None,
         };
         let layout = LayoutDoc {
             tabs: vec![tab],
@@ -1138,6 +1142,7 @@ mod tests {
             preset: None,
             harness: Some(agent.map(str::to_string)),
             named: None,
+            terminal_background: None,
         };
         let layout = LayoutDoc {
             tabs: vec![tab],
@@ -1276,6 +1281,7 @@ mod tests {
             preset: None,
             harness: Some(Some("claude".into())),
             named: None,
+            terminal_background: None,
         };
         let layout = LayoutDoc {
             tabs: vec![tab],
@@ -1319,6 +1325,7 @@ mod tests {
                 cols: 80,
                 rows: 24,
                 shown: Some(shown),
+                terminal_background: None,
             };
             match super::super::sessions::resume_as(&st, "t1".into(), req, false).await {
                 Ok(_) => "started".to_string(),

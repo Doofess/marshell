@@ -12,4 +12,9 @@ export type RestartRequest = {
  * The mode it starts again in. Absent: none, as for a tab launched with none; an administrator agent then starts in
  * Manual (slice 6j2 decision 2).
  */
-mode?: SessionMode, cols: number, rows: number, };
+mode?: SessionMode, cols: number, rows: number, 
+/**
+ * The background the terminal draws right now (`CreateSessionRequest::terminal_background`). Absent: the one the
+ * tab's last shell started with.
+ */
+terminal_background?: string, };

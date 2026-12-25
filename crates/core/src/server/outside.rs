@@ -1533,6 +1533,7 @@ mod tests {
                 preset: None,
                 harness: Some(harness.map(str::to_string)),
                 named: None,
+                terminal_background: None,
             };
             let layout = LayoutDoc {
                 tabs: vec![tab],
@@ -1578,6 +1579,7 @@ mod tests {
             preset: None,
             harness: Some(Some(harness.into())),
             named: None,
+            terminal_background: None,
         };
         let layout = LayoutDoc {
             tabs: vec![tab],
@@ -1751,6 +1753,7 @@ mod tests {
             cols: 80,
             rows: 24,
             shown: None,
+            terminal_background: None,
         };
         let bar = resume_plan::resume_plan(State(st.clone()), tab()).await;
         let command = tab_resume_command(State(st.clone()), tab(), query).await;
@@ -1904,6 +1907,7 @@ mod tests {
                 cols: 80,
                 rows: 24,
                 shown: Some(serde_json::from_slice(&bytes).unwrap()),
+                terminal_background: None,
             };
             let click = sessions::resume_as(&st, "t1".into(), req, false).await;
             let refused = click.err().map(|refusal| refusal.into_text());
@@ -2043,6 +2047,7 @@ mod tests {
             mode: Some(SessionMode::Manual),
             cols: 80,
             rows: 24,
+            terminal_background: None,
         };
         let click = crate::server::sessions::restart_as(st, "t1".into(), req, false).await;
         click.err().map(|refusal| refusal.into_text())
@@ -2087,6 +2092,7 @@ mod tests {
             classify: None,
             initial_command: None,
             nonce: None,
+            wslenv: vec![],
         };
         st.insert_session(crate::pty::Session::spawn("t1".into(), waits).unwrap());
         st
@@ -2203,6 +2209,7 @@ mod tests {
                 cols: 80,
                 rows: 24,
                 shown: None,
+                terminal_background: None,
             })
         };
         vec![
@@ -2400,6 +2407,7 @@ mod tests {
             preset: None,
             harness: None,
             named: None,
+            terminal_background: None,
         };
         let layout = LayoutDoc {
             tabs: vec![tab],
@@ -2580,6 +2588,7 @@ mod tests {
             preset: None,
             harness: None,
             named: None,
+            terminal_background: None,
         };
         let layout = LayoutDoc {
             tabs: vec![tab],
@@ -2625,6 +2634,7 @@ mod tests {
             cols: 80,
             rows: 24,
             shown: None,
+            terminal_background: None,
         };
         let refusal = match crate::server::sessions::resume_as(&st, "t1".into(), req, false).await {
             Ok(_) => panic!("Resume started the tab"),
@@ -2643,6 +2653,7 @@ mod tests {
             mode: Some(SessionMode::Manual),
             cols: 80,
             rows: 24,
+            terminal_background: None,
         };
         let refusal = match crate::server::sessions::restart_as(&st, "t1".into(), req, false).await {
             Ok(_) => panic!("Restart started the tab"),
@@ -2677,6 +2688,7 @@ mod tests {
             cols: 80,
             rows: 24,
             shown: None,
+            terminal_background: None,
         };
         match crate::server::sessions::resume_as(&st, "t1".into(), req, false).await {
             Ok(_) => panic!("Resume started the tab"),
@@ -2686,6 +2698,7 @@ mod tests {
             mode: Some(SessionMode::Manual),
             cols: 80,
             rows: 24,
+            terminal_background: None,
         };
         match crate::server::sessions::restart_as(&st, "t1".into(), req, false).await {
             Ok(_) => panic!("Restart started the tab"),
@@ -2837,6 +2850,7 @@ mod tests {
             cols: 80,
             rows: 24,
             shown: None,
+            terminal_background: None,
         });
         let answer = refusal_of(super::super::history::resume(State(st.clone()), conversation(), req).await).await;
         let unplaced =
@@ -2889,6 +2903,7 @@ mod tests {
             cols: 80,
             rows: 24,
             shown: None,
+            terminal_background: None,
         };
         match crate::server::sessions::resume_as(&st, "t1".into(), req, false).await {
             Ok(_) => panic!("Resume started the tab"),
@@ -2898,6 +2913,7 @@ mod tests {
             mode: Some(SessionMode::Manual),
             cols: 80,
             rows: 24,
+            terminal_background: None,
         };
         match crate::server::sessions::restart_as(&st, "t1".into(), req, false).await {
             Ok(_) => panic!("Restart started the tab"),

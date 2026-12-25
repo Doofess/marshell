@@ -1550,6 +1550,7 @@ async fn git_bash_at_its_first_prompt(
                     preset: None,
                     harness: Some(None),
                     named: None,
+                    terminal_background: None,
                 }],
                 ..Default::default()
             };

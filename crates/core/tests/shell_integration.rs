@@ -110,6 +110,7 @@ impl Shell {
             classify: None,
             initial_command: None,
             nonce: spawn_nonce,
+            wslenv: vec![],
         };
         let session = Session::spawn("t".into(), spec).unwrap();
         session.attach();

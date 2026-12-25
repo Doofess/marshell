@@ -91,6 +91,11 @@ pub struct CreateSessionRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub color_scheme: Option<ColorScheme>,
+    /// The background the terminal draws right now, as `#rrggbb`, which its shell gets in `TERMINAL_BACKGROUND` (#344).
+    /// Absent, or anything else, means the core sets none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub terminal_background: Option<String>,
     /// A sign-in or update tab for a company CLI. It takes no shell, agent, prompt, mode or preset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -561,6 +566,11 @@ pub struct SavedTab {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub named: Option<bool>,
+    /// The background its last shell started with (`TERMINAL_BACKGROUND`, #344), for a next start that is told none.
+    /// Absent when that shell had none, and in a layout.json from before this field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub terminal_background: Option<String>,
 }
 
 /// A field that is there, null included: `Some(None)` for null, so a missing field (`None`, serde's default) stays
@@ -925,6 +935,11 @@ pub struct RestartRequest {
     pub mode: Option<SessionMode>,
     pub cols: u16,
     pub rows: u16,
+    /// The background the terminal draws right now (`CreateSessionRequest::terminal_background`). Absent: the one the
+    /// tab's last shell started with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub terminal_background: Option<String>,
 }
 
 /// One task: a git worktree on its own branch, made by Marshell.
@@ -2144,6 +2159,11 @@ pub struct ReopenRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub tab_id: Option<String>,
+    /// The background the terminal draws right now (`CreateSessionRequest::terminal_background`). Absent: the one the
+    /// tab's last shell started with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub terminal_background: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -2504,6 +2524,11 @@ pub struct ShellPanelRequest {
     pub tab_id: Option<String>,
     pub cols: u16,
     pub rows: u16,
+    /// The background the Sidebar Shell's terminal draws right now (`CreateSessionRequest::terminal_background`), for a
+    /// shell that starts. Absent: none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub terminal_background: Option<String>,
 }
 
 /// POST /v1/shell-panel answer.
@@ -2743,6 +2768,10 @@ pub struct RunScriptRequest {
     #[serde(default)]
     #[ts(optional)]
     pub rows: Option<u16>,
+    /// The background the terminal draws right now (`CreateSessionRequest::terminal_background`). Absent: none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub terminal_background: Option<String>,
 }
 
 /// A folder the launcher was given as text, as the core found it.

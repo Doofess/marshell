@@ -53,6 +53,10 @@ pub struct SpawnSpec {
     /// the shell's first mark that carries it, only those marks say what the shell is doing and where it is
     /// (`Osc133Scanner::with_nonce`).
     pub nonce: Option<SpawnNonce>,
+    /// For a WSL tab, the variables of `env` its distro gets too (`TERMINAL_BACKGROUND`, #344): `WSLENV` names them after
+    /// the person's own entries. Apart from the nonce's, since a tab whose shell runs no script of Marshell's has none.
+    /// Empty for any other tab.
+    pub wslenv: Vec<String>,
 }
 
 /// A start's nonce (`SpawnSpec::nonce`), and what carries it into a WSL distro.
@@ -121,7 +125,7 @@ pub const HOST_TERMINAL_MARKERS: &[&str] = &["WT_SESSION", "WT_PROFILE_ID"];
 
 /// Applies the spec's environment steps to `cmd`, in this order: `HOST_TERMINAL_MARKERS` and `env_remove`, then the
 /// inherited names `env_strip` accepts, then `env` (so a profile that sets one of those names itself keeps it), then a
-/// WSL tab's nonce entry at the end of `WSLENV` (`SpawnNonce::wslenv`).
+/// WSL tab's entries at the end of `WSLENV`: `SpawnSpec::wslenv`'s, and its nonce's last (`SpawnNonce::wslenv`).
 fn apply_env(cmd: &mut CommandBuilder, spec: &SpawnSpec) {
     for k in HOST_TERMINAL_MARKERS {
         cmd.env_remove(k);
@@ -143,20 +147,43 @@ fn apply_env(cmd: &mut CommandBuilder, spec: &SpawnSpec) {
     for (k, v) in &spec.env {
         cmd.env(k, v);
     }
-    if let Some(entry) = spec.nonce.as_ref().and_then(|nonce| nonce.wslenv.as_deref()) {
-        // The person's entries first, whichever layer brought them.
-        let own = cmd
-            .get_env("WSLENV")
-            .map(|v| v.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let own = own.trim_end_matches(':');
-        let joined = if own.is_empty() {
-            entry.to_string()
-        } else {
-            format!("{own}:{entry}")
-        };
-        cmd.env("WSLENV", joined);
+    for name in &spec.wslenv {
+        // A name that isn't set would reach the distro as an empty variable, and one the person passes in is theirs.
+        if cmd.get_env(name).is_some() && !passed_into_wsl(&wslenv_of(cmd), name) {
+            join_wslenv(cmd, &format!("{name}/u"));
+        }
     }
+    if let Some(entry) = spec.nonce.as_ref().and_then(|nonce| nonce.wslenv.as_deref()) {
+        join_wslenv(cmd, entry);
+    }
+}
+
+/// The `WSLENV` the child gets so far, whichever layer brought it.
+fn wslenv_of(cmd: &CommandBuilder) -> String {
+    cmd.get_env("WSLENV")
+        .map(|v| v.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// Puts `entry` at the end of the child's `WSLENV`, after the person's own entries.
+fn join_wslenv(cmd: &mut CommandBuilder, entry: &str) {
+    let own = wslenv_of(cmd);
+    let own = own.trim_end_matches(':');
+    let joined = if own.is_empty() {
+        entry.to_string()
+    } else {
+        format!("{own}:{entry}")
+    };
+    cmd.env("WSLENV", joined);
+}
+
+/// Whether `wslenv` hands the variable `name` to a distro already. The distro matches a name by its exact case, and `/w`
+/// is only for the way out of it.
+fn passed_into_wsl(wslenv: &str, name: &str) -> bool {
+    wslenv.split(':').any(|entry| {
+        let (named, flags) = entry.split_once('/').unwrap_or((entry, ""));
+        named == name && !flags.contains('w')
+    })
 }
 
 /// The whole environment the child gets: Marshell's own, with `apply_env`'s steps. The elevated helper starts with
@@ -1210,6 +1237,7 @@ mod tests {
             classify: None,
             initial_command: None,
             nonce: None,
+            wslenv: vec![],
         }
     }
 
@@ -1317,6 +1345,29 @@ mod tests {
         assert!(!format!("{:?}", spec.nonce).contains("0123"));
     }
 
+    /// #344: the elevated helper starts from an empty environment and gets exactly `child_env`'s, so an administrator WSL
+    /// tab's distro is told of the variable there too, between the person's entries and the nonce's.
+    #[test]
+    fn a_wsl_tabs_variable_is_named_between_the_persons_entries_and_the_nonce() {
+        let mut spec = env_spec(
+            vec![
+                ("WSLENV".into(), "MINE/u".into()),
+                ("TERMINAL_BACKGROUND".into(), "#242424".into()),
+            ],
+            vec![],
+            None,
+        );
+        spec.wslenv = vec!["TERMINAL_BACKGROUND".into()];
+        spec.nonce = Some(SpawnNonce {
+            value: "0123".into(),
+            wslenv: Some("MARSHELL_NONCE/u".into()),
+        });
+        let env = child_env(&spec);
+        let get = |name: &str| env.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str());
+        assert_eq!(get("TERMINAL_BACKGROUND"), Some("#242424"));
+        assert_eq!(get("WSLENV"), Some("MINE/u:TERMINAL_BACKGROUND/u:MARSHELL_NONCE/u"));
+    }
+
     #[test]
     fn a_profile_can_still_set_windows_terminals_marks() {
         let mut cmd = CommandBuilder::new("");
@@ -1358,6 +1409,7 @@ mod tests {
             classify: None,
             initial_command: None,
             nonce: None,
+            wslenv: vec![],
         };
         let session = Session::spawn("t-end".into(), spec).unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -1400,6 +1452,7 @@ mod tests {
             classify: None,
             initial_command: None,
             nonce: None,
+            wslenv: vec![],
         };
         if std::env::var_os("MARSHELL_TEST_LIVE_CHILD").is_some() {
             // The child: output, then a query cut short, which the filter holds as its carry.

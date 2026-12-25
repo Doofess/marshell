@@ -64,6 +64,7 @@ fn spec(mode: &str) -> SpawnSpec {
         classify: None,
         initial_command: None,
         nonce: None,
+        wslenv: vec![],
     }
 }
 
@@ -443,14 +444,17 @@ async fn trusted_codex_start_again(action: &str) {
                     "start": { "kind": "harness", "harness": "codex", "command": "codex", "form": "continue_last" },
                 }))
                 .unwrap();
-                assert_eq!(trusted.resume("tc", 80, 24, Some(shown)).await.unwrap_err(), reason);
+                assert_eq!(
+                    trusted.resume("tc", 80, 24, Some(shown), None).await.unwrap_err(),
+                    reason
+                );
                 assert!(matches!(
                     st.registry().row("tc").unwrap().state,
                     marshell_protocol::api::SessionState::Exited { .. }
                 ));
             } else {
                 st.registry().close("tc");
-                assert_eq!(trusted.reopen(Some("tc".into())).await.unwrap_err(), reason);
+                assert_eq!(trusted.reopen(Some("tc".into()), None).await.unwrap_err(), reason);
                 assert!(st.registry().peek_closed(Some("tc")).is_some());
             }
             assert_eq!(st.live_session_count(), 0);
@@ -748,6 +752,7 @@ async fn trusted_restart_takes_the_bar_mode_and_refuses_an_ordinary_row() {
         mode: None,
         cols: 80,
         rows: 24,
+        terminal_background: None,
     };
     let before = rows(&app).await[0].clone();
     let refused = st
@@ -762,6 +767,7 @@ async fn trusted_restart_takes_the_bar_mode_and_refuses_an_ordinary_row() {
         mode: Some(SessionMode::Bypass),
         cols: 80,
         rows: 24,
+        terminal_background: None,
     };
     st.trusted_for_tests().restart("te", bypass()).await.unwrap();
     // The Bypass bar's choice is kept: it is the one path with the confirmation.
@@ -872,7 +878,10 @@ async fn the_windows_resume_starts_nothing_without_the_plan_its_bar_showed() {
     st.registry()
         .mark_exited("te", st.registry().generation("te").unwrap(), 0);
 
-    let refused = trusted.resume("te", 80, 24, None).await.map(|started| started.tab_id);
+    let refused = trusted
+        .resume("te", 80, 24, None, None)
+        .await
+        .map(|started| started.tab_id);
     assert_eq!(refused, Err(NO_PLAN.to_string()));
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     assert_eq!(st.live_session_count(), 0);
@@ -881,7 +890,7 @@ async fn the_windows_resume_starts_nothing_without_the_plan_its_bar_showed() {
     assert_eq!(row.mode, Some(SessionMode::Bypass));
 
     let shown = bar_plan(&app, "te").await;
-    trusted.resume("te", 80, 24, Some(shown)).await.unwrap();
+    trusted.resume("te", 80, 24, Some(shown), None).await.unwrap();
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert!(st.session("te").unwrap().is_elevated());
     st.remove_session("te").unwrap().force_kill();
@@ -937,7 +946,7 @@ async fn resume_and_reopen_start_an_elevated_agent_in_manual_whatever_it_was_sav
         .mark_exited("te", st.registry().generation("te").unwrap(), 0);
     assert_eq!(rows(&app).await[0]["mode"], "bypass");
     let shown = bar_plan(&app, "te").await;
-    trusted.resume("te", 80, 24, Some(shown)).await.unwrap();
+    trusted.resume("te", 80, 24, Some(shown), None).await.unwrap();
     assert_eq!(rows(&app).await[0]["mode"], "manual");
     st.remove_session("te").unwrap().force_kill();
 
@@ -945,7 +954,7 @@ async fn resume_and_reopen_start_an_elevated_agent_in_manual_whatever_it_was_sav
     elevated_agent_row(&st, "tr", SessionMode::Bypass);
     st.registry().close("tr");
     st.remove_session("tr").unwrap().force_kill();
-    let reopened = trusted.reopen(Some("tr".into())).await.unwrap();
+    let reopened = trusted.reopen(Some("tr".into()), None).await.unwrap();
     let listed = rows(&app).await;
     let row = listed.iter().find(|r| r["tab_id"] == reopened.tab_id).unwrap();
     assert_eq!(row["mode"], "manual");
@@ -959,7 +968,7 @@ async fn resume_and_reopen_start_an_elevated_agent_in_manual_whatever_it_was_sav
     plain_row(&st, "tp", "sleep");
     st.registry().close("tp");
     st.remove_session("tp").unwrap().force_kill();
-    assert_eq!(trusted.reopen(Some("tp".into())).await.unwrap_err(), NOT_ELEVATED);
+    assert_eq!(trusted.reopen(Some("tp".into()), None).await.unwrap_err(), NOT_ELEVATED);
 }
 
 /// A recognised harness has no modes, so an administrator start and Reopen of one run its plain command instead of
@@ -1017,7 +1026,7 @@ async fn an_elevated_recognised_harness_starts_as_its_plain_command_and_resumes_
         matches!(plan.start, marshell_protocol::api::ResumeStart::Shell { .. }),
         "{plan:?}"
     );
-    trusted.resume("tk", 80, 24, Some(plan)).await.unwrap();
+    trusted.resume("tk", 80, 24, Some(plan), None).await.unwrap();
     let resumed = st.session("tk").unwrap();
     assert!(resumed.is_elevated());
     let started = Instant::now();
@@ -1035,7 +1044,7 @@ async fn an_elevated_recognised_harness_starts_as_its_plain_command_and_resumes_
     // Reopen: a closed administrator Crush tab saved in Manual.
     saved("tc", "crush");
     st.registry().close("tc");
-    let reopened = trusted.reopen(Some("tc".into())).await.unwrap().tab_id;
+    let reopened = trusted.reopen(Some("tc".into()), None).await.unwrap().tab_id;
     wait_for_screen(&st.session(&reopened).unwrap(), "-c crush; printf").await;
     assert!(mode_of(&rows(&app).await, &reopened).is_null());
     st.remove_session(&reopened).unwrap().force_kill();
@@ -1413,7 +1422,7 @@ async fn elevated_round_trips_through_layout_and_restores_ended() {
     let shown = bar_plan(&app, "te").await;
     second
         .trusted_for_tests()
-        .resume("te", 80, 24, Some(shown))
+        .resume("te", 80, 24, Some(shown), None)
         .await
         .unwrap();
     assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -1455,7 +1464,7 @@ async fn resume_of_an_elevated_tab_never_falls_back_to_a_plain_start() {
     let shown = bar_plan(&app, "te").await;
     let err = second
         .trusted_for_tests()
-        .resume("te", 80, 24, Some(shown))
+        .resume("te", 80, 24, Some(shown), None)
         .await
         .unwrap_err();
     assert_eq!(err, "Administrator rights were declined. Nothing was started.");
