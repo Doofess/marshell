@@ -1236,6 +1236,16 @@ fn input_bash(rc: &str, after: Option<&str>) -> Option<(Shell, marshell_core::se
     Some((sh, st, home))
 }
 
+/// Waits until Git Bash's prompt has run its own programs (#588, `common::prompts_programs_end`): for each fresh prompt
+/// of `sh`, the tab `t` of `st`, before Marshell first types there, a write the test wants refused included, since "A
+/// program runs in the terminal." comes before every other refusal of the shell's.
+#[cfg(windows)]
+fn prompts_programs_end(sh: &mut Shell, st: &marshell_core::server::AppState) {
+    if let Err(why) = common::prompts_programs_end(st, "t", || sh.read_some()) {
+        panic!("{why}");
+    }
+}
+
 /// A bash line whose output (`marker-<word>-450`) differs from its own text, so the output proves the line ran.
 #[cfg(windows)]
 fn bash_marker(word: &str) -> (String, String) {
@@ -1261,6 +1271,7 @@ fn git_bash_runs_the_line_marshell_types_at_its_prompt() {
         sh.settle();
         sh.session.write_input(b"\x1b[I".to_vec());
         sh.session.write_input(b"\x1b[O".to_vec());
+        prompts_programs_end(&mut sh, &st);
         let (line, out) = bash_marker(word);
         assert_eq!(resume_types(&st, &line), Ok(()), "{word}: {}", sh.text());
         sh.expect_text(&out);
@@ -1303,6 +1314,7 @@ fn bashs_resume_line_runs_in_git_bash_past_its_shadows() {
     };
     sh.expect(Mark::PromptStart);
     sh.settle();
+    prompts_programs_end(&mut sh, &st);
     let before = sh.output.len();
     assert_eq!(resume_types(&st, &line), Ok(()), "{}", sh.text());
     // The typed line shows the folder as `it'\''s`: only the harness prints `it's !! $HOME`.
@@ -1336,6 +1348,7 @@ fn bashs_resume_line_runs_in_the_git_bash_a_harness_left() {
     sh.type_line("exit\r");
     sh.expect(Mark::PromptStart);
     sh.settle();
+    prompts_programs_end(&mut sh, &st);
     assert_eq!(resume_types(&st, &line), Ok(()), "{}", sh.text());
     sh.expect_text(&name);
 }
@@ -1355,6 +1368,7 @@ fn bash_refuses_while_text_waits_on_its_line_or_its_command_goes_on() {
     sh.expect(Mark::PromptStart);
     sh.settle();
     type_ahead(&mut sh, "sleep 1.5\r", b"abc");
+    prompts_programs_end(&mut sh, &st);
     let (line, out) = bash_marker("typed");
     assert_eq!(resume_types(&st, &line), Err(TypingRefusal::Typed), "{}", sh.text());
     // Backspace three times clears the line: typed at this prompt.
@@ -1369,6 +1383,7 @@ fn bash_refuses_while_text_waits_on_its_line_or_its_command_goes_on() {
     sh.session.write_input(b"\x03".to_vec());
     sh.expect(Mark::PromptStart);
     sh.settle();
+    prompts_programs_end(&mut sh, &st);
     assert_eq!(resume_types(&st, &line), Ok(()), "{}", sh.text());
     sh.expect_text(&out);
     sh.expect(Mark::PromptStart);
@@ -1385,6 +1400,7 @@ fn bash_refuses_while_text_waits_on_its_line_or_its_command_goes_on() {
     sh.expect(Mark::PromptStart);
     sh.settle();
     assert!(String::from_utf8_lossy(&sh.output[before..]).contains("marker-typed-450"));
+    prompts_programs_end(&mut sh, &st);
     assert_eq!(
         resume_types(&st, &bash_marker("prefilled").0),
         Err(TypingRefusal::Typed),
@@ -1395,6 +1411,7 @@ fn bash_refuses_while_text_waits_on_its_line_or_its_command_goes_on() {
     sh.expect(Mark::PromptStart);
     sh.settle();
     type_ahead(&mut sh, "sleep 1.5\r", b"echo 'open\r");
+    prompts_programs_end(&mut sh, &st);
     assert_eq!(
         resume_types(&st, &bash_marker("continued").0),
         Err(TypingRefusal::NotReady("no-cont".into())),
@@ -1418,6 +1435,7 @@ fn bash_refuses_in_vi_command_mode() {
     sh.expect(Mark::PromptStart);
     sh.settle();
     type_ahead_each(&mut sh, "sleep 1.5\r", &[b"\x1b", b"h"]);
+    prompts_programs_end(&mut sh, &st);
     let (line, out) = bash_marker("vi");
     assert_eq!(
         resume_types(&st, &line),
@@ -1436,6 +1454,7 @@ fn bash_refuses_in_vi_command_mode() {
     sh.session.write_input(b"\x03".to_vec());
     sh.expect(Mark::PromptStart);
     sh.settle();
+    prompts_programs_end(&mut sh, &st);
     assert_eq!(resume_types(&st, &line), Ok(()), "{}", sh.text());
     sh.expect_text(&out);
 }
@@ -1455,6 +1474,7 @@ fn bash_refuses_after_a_key_left_half_typed_until_ctrl_c() {
         sh.expect(Mark::PromptStart);
         sh.settle();
         type_ahead(&mut sh, "sleep 1.5\r", key);
+        prompts_programs_end(&mut sh, &st);
         let (line, out) = bash_marker("half");
         for _ in 1..presses {
             assert_eq!(
@@ -1475,6 +1495,7 @@ fn bash_refuses_after_a_key_left_half_typed_until_ctrl_c() {
         sh.session.write_input(b"\x03".to_vec());
         sh.expect(Mark::PromptStart);
         sh.settle();
+        prompts_programs_end(&mut sh, &st);
         assert_eq!(resume_types(&st, &line), Ok(()), "{key:?}: {}", sh.text());
         sh.expect_text(&out);
     }
@@ -1491,6 +1512,7 @@ fn bash_takes_marshells_line_after_a_complete_key_typed_during_a_command() {
     sh.expect(Mark::PromptStart);
     sh.settle();
     type_ahead(&mut sh, "sleep 1.5\r", b"\x1b[C");
+    prompts_programs_end(&mut sh, &st);
     let (line, out) = bash_marker("arrow");
     assert_eq!(resume_types(&st, &line), Ok(()), "{}", sh.text());
     sh.expect_text(&out);
@@ -1513,6 +1535,7 @@ fn bash_refuses_a_shadowed_builtin_cdspell_and_changed_history_characters() {
         };
         sh.expect(Mark::PromptStart);
         sh.settle();
+        prompts_programs_end(&mut sh, &st);
         assert_eq!(
             resume_types(&st, &bash_marker("shadowed").0),
             Err(TypingRefusal::NotReady(why.into())),
@@ -1539,6 +1562,7 @@ fn bash_leaves_the_persons_own_keys_and_offers_none() {
     };
     sh.expect(Mark::PromptStart);
     sh.settle();
+    prompts_programs_end(&mut sh, &st);
     assert_eq!(resume_types(&st, &bash_marker("taken").0), taken(), "{}", sh.text());
     sh.session.write_input(b"\x1b[24;6~".to_vec());
     let log = sh._home.path().join("mine.log");
@@ -1556,6 +1580,7 @@ fn bash_leaves_the_persons_own_keys_and_offers_none() {
         };
         sh.expect(Mark::PromptStart);
         sh.settle();
+        prompts_programs_end(&mut sh, &st);
         let (line, out) = bash_marker("free");
         assert_eq!(resume_types(&st, &line), Ok(()), "{}", sh.text());
         sh.expect_text(&out);
@@ -1563,6 +1588,7 @@ fn bash_leaves_the_persons_own_keys_and_offers_none() {
         sh.type_line(later);
         sh.expect(Mark::PromptStart);
         sh.settle();
+        prompts_programs_end(&mut sh, &st);
         assert_eq!(
             resume_types(&st, &bash_marker("later").0),
             taken(),
@@ -1583,6 +1609,7 @@ fn bash_offers_its_keys_past_an_echo_function() {
     for word in ["first", "second"] {
         sh.expect(Mark::PromptStart);
         sh.settle();
+        prompts_programs_end(&mut sh, &st);
         let (line, out) = bash_marker(word);
         assert_eq!(resume_types(&st, &line), Ok(()), "{word}: {}", sh.text());
         sh.expect_text(&out);
@@ -1611,6 +1638,7 @@ fn bash_without_line_editing_gets_no_key() {
             .filter(|m| matches!(m, Mark::InputReply { .. }))
             .count()
     };
+    prompts_programs_end(&mut sh, &st);
     let before = replies(&sh);
     let refused = resume_types(&st, &bash_marker("lost").0);
     assert_eq!(
@@ -1955,6 +1983,7 @@ fn bash_without_promptvars_offers_no_keys() {
     };
     sh.expect(Mark::PromptStart);
     sh.settle();
+    prompts_programs_end(&mut sh, &st);
     assert_eq!(
         resume_types(&st, &bash_marker("promptvars").0),
         Err(TypingRefusal::NoInput(Some("no-promptvars".into()))),
