@@ -219,6 +219,8 @@ type Bar = {
    * before the first answer.
    */
   told?: ResumePlanAnswer;
+  /** The plan's note that has been on this bar in sight. `told` can't say it: a hidden bar's first answer counts there. */
+  seen?: string;
   /**
    * The person is owed word that a refusal of the core's is over: it has reached them, or it answered their press, and
    * nothing since has told them. A plan with no note then says so (`cleared`, #568). `told` can't say it, which counts
@@ -652,10 +654,16 @@ export class SessionActions {
     if (why === "load" || !sameAnswer(before, answer)) patch.resumePlans = { ...this.state.resumePlans, [tabId]: answer };
     const bar = this.bars.get(tabId);
     if (bar) this.endStaleStay(bar, answer);
+    if (bar) this.look(tabId, bar, answer);
     if (bar && before && answer.ok && !(before.ok && sameResume(before.plan, answer.plan))) this.holdPresses(bar);
     // What a click was refused for goes once an ask that had to wait is made, and once an ask finds it cleared.
     if (tabId in this.state.resumeRefusals && (why === "missed" || (why !== "load" && answer.ok))) patch.resumeRefusals = without(this.state.resumeRefusals, tabId);
     if (Object.keys(patch).length > 0) this.set(patch);
+  }
+
+  /** Notes what of `answer`, now on the tab's bar, is in sight (`Bar.seen`). */
+  private look(tabId: string, bar: Bar, answer: ResumePlanAnswer | undefined): void {
+    if (answer?.ok && this.onScreen(tabId)) bar.seen = answer.plan.note;
   }
 
   /** Ignores a press on the bar's Resume for `RESUME_HOLD_MS` from now: one already on its way. */
@@ -807,6 +815,7 @@ export class SessionActions {
     // goes may leave them elsewhere (#555, #556).
     // Guard: under a popup the keys don't stay on Resume, so nothing reads the note there.
     const plan = this.state.resumePlans[tabId];
+    this.look(tabId, bar, plan);
     // Guard: nor where a press waits for the bar's answer: what it shows until then isn't what the press is told (#559).
     const awaited = this.shownByPress.has(tabId);
     const landed = !awaited && bar.takesKeys === false && takesKeys && plan?.ok && this.deps.popupHoldsKeys?.() !== true && this.deps.resumeHasKeys?.(tabId) === true;
@@ -866,6 +875,7 @@ export class SessionActions {
         const shown = this.state.resumePlans[tabId];
         this.set({ resumePlans: { ...this.state.resumePlans, [tabId]: fresh } });
         if (!bar) return;
+        this.look(tabId, bar, fresh);
         if (!fresh.ok) {
           // The toast below says it. A request that failed is no refusal, and leaves what one before it started (#568).
           bar.told = fresh;
@@ -982,6 +992,8 @@ export class SessionActions {
       // What was pressed on is what was last told from here: a refusal that had gone unsaid is news if it is back (#568).
       if (shown) bar.told = shown;
     }
+    // What the person has had in sight by this press, a press on the bar's own button included (#669).
+    const seen = fromBar && shown ? shown.plan.note : bar?.seen;
     // Guard: nothing is told to an earlier press while a Resume is out (#559).
     this.shownByPress.delete(tabId);
     this.set({ resuming: [...this.state.resuming, tabId], resumeRefusals: without(this.state.resumeRefusals, tabId) });
@@ -994,7 +1006,9 @@ export class SessionActions {
       // An administrator row starts only through the window: the API refuses it.
       const result = await resumeSession(info.elevated === true, tabId, size, () => this.deps.api.resume(endpoint, tabId, size, answer.plan), this.deps.ask, answer.plan);
       if (!result.ok) return this.refuseResume(tabId, result.reason);
-      this.endResume(tabId, { toast: "Resumed", started: true });
+      // A note no bar has had in sight (#669): the toast is the only word of it.
+      const note = answer.plan.note === seen ? undefined : answer.plan.note;
+      this.endResume(tabId, { toast: note === undefined ? "Resumed" : `Resumed. ${note}`, started: true });
     } catch (e) {
       this.endResume(tabId, { toast: `Couldn't resume the session: ${reason(e)}` });
       // The ask this click overtook is made again, as an unasked one: failing too, it leaves the bar as it was.

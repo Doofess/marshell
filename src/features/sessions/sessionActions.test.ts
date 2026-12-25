@@ -628,6 +628,78 @@ describe("Resume sends what the bar showed", () => {
     expect(ask).not.toHaveBeenCalled();
   });
 
+  describe("a Resume in one press says the note no bar has shown (#669)", () => {
+    const note = "Its directory C:\\gone no longer exists, so Resume opens the shell in the directory it started in.";
+    const noted: ResumePlan = { ...shellPlan, note };
+    const ordinary = { ...stopped, agent: null, harness: undefined } as SessionInfo;
+
+    it("says it with Resumed, and still resumes in that one press", async () => {
+      const { actions, resume } = planSetup(ordinary, noted, undefined, "other");
+      await actions.resume("a");
+      expect(resume).toHaveBeenCalledTimes(1);
+      expect(actions.getState().toast?.text).toBe(`Resumed. ${note}`);
+    });
+
+    it("says it where a bar is up and its plan is still on the way", async () => {
+      const { actions, resumePlan } = planSetup(ordinary, noted);
+      resumePlan.mockReturnValueOnce(new Promise(() => {}));
+      void actions.loadResumePlan("a");
+      await actions.resume("a");
+      expect(actions.getState().toast?.text).toBe(`Resumed. ${note}`);
+    });
+
+    it("says Resumed alone for a plan with no note", async () => {
+      const { actions } = planSetup(ordinary, shellPlan);
+      await actions.resume("a");
+      expect(actions.getState().toast?.text).toBe("Resumed");
+    });
+
+    it("says it where the only bar to get it was out of sight", async () => {
+      // A tab that ended in the background: its kept terminal's bar asks, hidden.
+      const { actions, resume } = planSetup(ordinary, noted, undefined, "other");
+      await actions.loadResumePlan("a");
+      await actions.resume("a");
+      expect(resume).toHaveBeenCalledTimes(1);
+      expect(actions.getState().toast?.text).toBe(`Resumed. ${note}`);
+    });
+
+    it("doesn't repeat a note that was on the bar", async () => {
+      const { actions } = planSetup(ordinary, noted);
+      await actions.loadResumePlan("a");
+      await actions.resume("a", false, true);
+      expect(actions.getState().toast?.text).toBe("Resumed");
+    });
+
+    it("doesn't repeat it from a menu once the person has left the bar that showed it", async () => {
+      const { actions, select } = planSetup(ordinary, noted);
+      await actions.loadResumePlan("a");
+      select("other");
+      await actions.resume("a");
+      expect(actions.getState().toast?.text).toBe("Resumed");
+    });
+
+    it("doesn't repeat a note that Check again put on the bar", async () => {
+      const { actions, resumePlan, select } = planSetup(ordinary, noted);
+      resumePlan.mockResolvedValueOnce({ ok: false, reason: "Its shell profile was removed." });
+      await actions.loadResumePlan("a");
+      await actions.recheckResumePlan("a");
+      select("other");
+      await actions.resume("a");
+      expect(actions.getState().toast?.text).toBe("Resumed");
+    });
+
+    it("doesn't repeat a note whose hidden bar has since come on screen", async () => {
+      const { actions, select } = planSetup(ordinary, noted, undefined, "other");
+      await actions.loadResumePlan("a");
+      select("a");
+      actions.seeResumeBar("a", true);
+      select("other");
+      actions.seeResumeBar("a", false);
+      await actions.resume("a");
+      expect(actions.getState().toast?.text).toBe("Resumed");
+    });
+  });
+
   describe("a stopped administrator tab shows its bar before it starts (#541)", () => {
     const admin = { ...stopped, elevated: true } as SessionInfo;
 

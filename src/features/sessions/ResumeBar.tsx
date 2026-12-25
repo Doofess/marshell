@@ -110,7 +110,11 @@ export function ResumeBar({
   }, [keyboard?.blocked]);
   // "Check again" goes with the sentence it was under: Resume takes the keys, and is read with its new plan.
   useEffect(() => {
-    if ((checking.current || dropped.current) && answer?.ok) button.current?.focus();
+    const active = document.activeElement;
+    // Guard: an answer can come seconds after the press, so it takes the keys only from "Check again" as it goes or from
+    // nothing, never from where the person has moved on to, a browser page included (#669).
+    const keysWaiting = focusedPage() === null && (dropped.current || (checking.current && (active === null || active === document.body)));
+    if (keysWaiting && answer?.ok) button.current?.focus();
     checking.current = false;
     dropped.current = false;
   }, [answer]);
