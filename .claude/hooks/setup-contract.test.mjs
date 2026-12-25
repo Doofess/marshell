@@ -1073,17 +1073,25 @@ function capBullet() {
 
 const leadText = () => claudeSections().filter((s) => s.lead).flatMap((s) => s.lines).join('\n');
 
-/** The run steps ci.yml's Windows job runs, in order: a Linux-only step is skipped. */
-function ciRunSteps() {
+/** ci.yml's jobs that run checks, in order, each with its lines and its run commands: all but the last, the gate. */
+function ciJobs() {
   const lines = readFileSync(path.join(ROOT, '.github', 'workflows', 'ci.yml'), 'utf8').split(/\r?\n/);
-  const steps = [];
-  for (const line of lines.slice(lines.findIndex((l) => /^ {4}steps:$/.test(l)) + 1)) {
-    if (/^ {6}- /.test(line)) steps.push({});
-    const field = line.match(/^ {6}(?:- | {2})(run|if): (.+)$/);
-    if (field && steps.length) steps.at(-1)[field[1]] = field[2].trim();
+  const jobs = [];
+  for (const line of lines.slice(lines.indexOf('jobs:') + 1)) {
+    const name = line.match(/^ {2}([\w-]+):$/);
+    if (name) jobs.push({ name: name[1], lines: [], runs: [] });
+    if (!jobs.length) continue;
+    jobs.at(-1).lines.push(line);
+    const run = line.match(/^ {6}(?:- | {2})run: (.+)$/);
+    if (run) jobs.at(-1).runs.push(run[1].trim());
   }
-  return steps.filter((step) => step.run && !/runner\.os == 'Linux'/.test(step.if ?? '')).map((step) => step.run);
+  assert.ok(jobs.length > 1, 'ci.yml has its jobs and the gate');
+  return jobs.slice(0, -1);
 }
+
+// The two commands that make up `cargo test --workspace` in ci.yml (#590).
+const CI_OTHER_CRATES = 'cargo test --workspace --exclude marshell-core --no-fail-fast';
+const CI_CORE_PART = 'node scripts/release/core-tests.mjs ${{ matrix.part }}';
 
 describe('the instruction files agree with each other and with what the setup does (#273)', () => {
   test("every lead-directed line in CLAUDE.md sits in a section that starts with the lead's marker", () => {
@@ -1213,14 +1221,40 @@ describe('the instruction files agree with each other and with what the setup do
     const block = step.split('```')[1].split('\n').map((l) => l.trim()).filter(Boolean);
     const s6 = [...step.split('\n').find((l) => l.includes('CI also runs')).matchAll(/`(s6_\w+)`/g)].map((m) => m[1]);
     assert.equal(s6.length, 2);
-    const ci = ciRunSteps();
+    // Every job runs the same setup steps, so a command counts where it first comes.
+    const ci = [...new Set(ciJobs().flatMap((job) => job.runs))];
     assert.ok(ci.every((run) => run !== '|'), 'a multi-line Windows run step: read it into the list by hand');
     for (const name of s6) assert.equal(ci.filter((run) => run.includes(name)).length, 1, name);
+    // CI splits `cargo test --workspace` over jobs: the other crates' command stands for it here, and the next test
+    // proves that the core's parts are the rest.
+    for (const half of [CI_OTHER_CRATES, CI_CORE_PART]) assert.ok(ci.includes(half), `ci.yml doesn't run "${half}"`);
     // The local list takes cargo's -j 4 (the cargo lock); CI's runner has the machine to itself.
     assert.deepEqual(
       block.map((command) => command.replace(/ -j 4\b/, '')),
-      ci.filter((run) => !s6.some((name) => run.includes(name))),
+      ci
+        .filter((run) => run !== CI_CORE_PART && !s6.some((name) => run.includes(name)))
+        .map((run) => (run === CI_OTHER_CRATES ? 'cargo test --workspace' : run)),
     );
+  });
+
+  test("the parts ci.yml runs of the core's tests are its unit tests, its doc tests and each file in its tests folder, once", async () => {
+    // Why: a test file in no part would never run on GitHub, and nobody would see it missing (#590).
+    const { cargoArgs } = await import('../../scripts/release/core-tests.mjs');
+    const job = ciJobs().find((j) => j.runs.includes(CI_CORE_PART));
+    const parts = job?.lines.map((line) => line.match(/^ {8}part: \[(.+)\]$/)).find(Boolean)?.[1].split(', ');
+    assert.ok(parts, "ci.yml's matrix lists the parts");
+    const commands = parts.flatMap((part) => cargoArgs(part));
+    // --no-fail-fast, so one failure doesn't keep the binaries after it from running.
+    for (const args of commands) assert.deepEqual(args.slice(0, 4), ['test', '-p', 'marshell-core', '--no-fail-fast']);
+    const targets = commands.flatMap((args) => args.slice(4).join(' ').split(/ (?=--)/));
+    // Cargo's own rule for a tests folder: a test is a .rs file, or a folder with a main.rs.
+    const core = path.join(ROOT, 'crates', 'core');
+    const files = readdirSync(path.join(core, 'tests'))
+      .filter((name) => name.endsWith('.rs') || existsSync(path.join(core, 'tests', name, 'main.rs')))
+      .map((name) => name.replace(/\.rs$/, ''));
+    assert.deepEqual(targets.sort(), ['--lib', '--bins', '--doc', ...files.map((name) => `--test ${name}`)].sort());
+    // A test target named in the manifest could sit outside that folder, where no part looks.
+    assert.doesNotMatch(readFileSync(path.join(core, 'Cargo.toml'), 'utf8'), /^\[\[test\]\]|^autotests/m);
   });
 
   test("SCOPE.md's lines on the plans folder and section 9 read as the owner approved on 2026-12-01", () => {
