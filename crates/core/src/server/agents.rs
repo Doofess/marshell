@@ -81,19 +81,11 @@ pub(crate) fn wsl_which_argv(distro: &str, words: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// The arguments of the `wsl.exe` run that prints `<exe> <args>` inside `distro`. `exe` is a constant program name and
-/// `args` constants too.
-pub(crate) fn wsl_exec_argv(distro: &str, exe: &str, args: &[&str]) -> Vec<String> {
-    ["-d", distro, "--exec", "sh", "-c", WSL_SCRIPT, exe]
-        .into_iter()
-        .chain(args.iter().copied())
-        .map(String::from)
-        .collect()
-}
-
-/// The arguments of the `wsl.exe` run that prints `<exe> --version` inside `distro`.
+/// The arguments of the `wsl.exe` run that prints `<exe> --version` inside `distro`. `exe` is a constant program name.
 fn wsl_version_argv(distro: &str, exe: &str) -> Vec<String> {
-    wsl_exec_argv(distro, exe, &["--version"])
+    ["-d", distro, "--exec", "sh", "-c", WSL_SCRIPT, exe, "--version"]
+        .map(String::from)
+        .to_vec()
 }
 
 /// The distro's home and the bridge's Linux path from `distro_target`'s one call: two lines, each non-empty.
@@ -1764,14 +1756,6 @@ mod tests {
             assert!(script.contains(folder), "{folder}");
         }
         assert!(!script.contains("codex"));
-    }
-
-    #[test]
-    fn wsl_exec_argv_passes_the_args() {
-        let argv = wsl_exec_argv("Ubuntu", "codex", &["doctor", "--json"]);
-        assert_eq!(argv[..5], ["-d", "Ubuntu", "--exec", "sh", "-c"]);
-        assert_eq!(argv[5], WSL_SCRIPT);
-        assert_eq!(argv[6..], ["codex", "doctor", "--json"]);
     }
 
     #[test]

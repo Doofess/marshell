@@ -1668,9 +1668,9 @@ impl Trusted {
         tab: &str,
         req: marshell_protocol::api::RestartRequest,
     ) -> Result<marshell_protocol::api::CreateSessionResponse, String> {
-        // This catches only a Restart with neither a mode nor a plan, which the mode bar and the Doctor never send. One
-        // that names a mode without `shown` is taken as the mode bar's (ruling 45), so a Resume's Restart that lost its
-        // plan isn't caught: an administrator tab's plan names Manual, and the click sends that mode.
+        // This catches only a Restart with neither a mode nor a plan, which the mode bar never sends. One that names a
+        // mode without `shown` is taken as the mode bar's (ruling 45), so a Resume's Restart that lost its plan isn't
+        // caught: an administrator tab's plan names Manual, and the click sends that mode.
         if req.shown.is_none() && req.mode.is_none() {
             return Err(sessions::NO_PLAN.to_string());
         }

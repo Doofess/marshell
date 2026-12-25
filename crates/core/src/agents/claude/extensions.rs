@@ -308,7 +308,6 @@ mod tests {
             claude_json: h.join(".claude.json"),
             claude_settings: h.join(".claude").join("settings.json"),
             codex_home: h.join(".codex"),
-            claude_tool_search: None,
             gemini_dir: h.join(".gemini"),
         }
     }
