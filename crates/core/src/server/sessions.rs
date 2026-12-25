@@ -8,7 +8,7 @@ use crate::agents::presets::{self, PresetLaunch};
 use crate::auth;
 use crate::profiles::detect::{
     Program, ResumeTarget, agent_command, build_line, default_shell, harness_argv, line_with_end, mode_args,
-    resume_args,
+    resume_args, start_line,
 };
 use crate::pty::{FreezeError, Session, SpawnSpec};
 use crate::registry::{MarkRefusal, Naming, OwnHooks, Relaunch, ResumeRefusal};
@@ -262,11 +262,11 @@ pub(super) struct EndMarked {
 
 impl Resolved {
     /// `command` as a person would type it: PowerShell's call operator is left off before a bare program name, and kept
-    /// before a quoted one, which PowerShell runs only with it.
+    /// before a quoted one or a block (`detect::batch_scope`), which PowerShell runs only with it.
     pub(super) fn bare_command(&self) -> Option<&str> {
         let command = self.command.as_deref()?;
         match command.strip_prefix("& ") {
-            Some(rest) if self.family == ShellFamily::PowerShell && !rest.starts_with(['\'', '"']) => Some(rest),
+            Some(rest) if self.family == ShellFamily::PowerShell && !rest.starts_with(['\'', '"', '{']) => Some(rest),
             _ => Some(command),
         }
     }
@@ -290,8 +290,9 @@ pub(super) async fn resolve(
     resolve_with(st, profile_id, agent, prompt, resume, mode, preset, true, false).await
 }
 
-/// `resolve`, where `daemonless` says whether Codex gets `--no-daemon`: it is for the sessions Marshell starts,
-/// and a console the person opens outside runs the plain command, as the copied line does.
+/// `resolve`, where `daemonless` says whether it is for a session Marshell starts. Its Codex gets `--no-daemon`, and its
+/// line names the file its shell starts (`start_line`). A console the person opens outside runs the plain command, as the
+/// copied line does.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn resolve_with(
     st: &AppState,
@@ -373,18 +374,27 @@ pub(super) async fn resolve_with(
                 }
                 _ => no_daemon,
             };
-            let spec = agent
-                .zip(program.as_ref().map(|(word, _)| word.as_str()))
-                .map(|(id, c)| (id, Program::of_command(c)));
-            let command = spec
+            let file = match &program {
+                Some((word, _)) => shell_file_of(st, p.family, &p.env, word).await?,
+                None => None,
+            };
+            let command = agent
+                .zip(program.as_ref())
                 .map(|(id, launched)| {
                     let extra = match resume {
-                        Some(target) => resume_args_of(&agents, id, program.as_ref(), target)?,
+                        Some(target) => resume_args_of(&agents, id, Some(launched), target)?,
                         None => Vec::new(),
                     };
-                    let program = launched;
                     let prompt = if resume.is_some() { None } else { prompt };
-                    build_line(&p, &agents, id, program, prompt, &extra, mode, no_daemon)
+                    let write =
+                        |program: Program| build_line(&p, &agents, id, program, prompt, &extra, mode, no_daemon);
+                    let word = launched.0.as_str();
+                    // A tab's own start, and what its bars show, name the file its shell starts (#563).
+                    if daemonless {
+                        start_line(&p, word, file.as_deref(), write)
+                    } else {
+                        write(Program::of_command(word))
+                    }
                 })
                 .transpose()
                 .map_err(|msg| (StatusCode::BAD_REQUEST, msg))?;
@@ -477,6 +487,20 @@ pub(super) async fn program_of(
     tokio::task::spawn_blocking(move || find_program(&st, &id, family, &env))
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+}
+
+/// `AgentFinder::shell_file` for the program word `word` in a tab of a profile with the environment `profile_env`, off
+/// the async workers.
+async fn shell_file_of(
+    st: &AppState,
+    family: ShellFamily,
+    profile_env: &[(String, String)],
+    word: &str,
+) -> Result<Option<PathBuf>, ApiError> {
+    let (finder, word) = (st.agent_finder(profile_env), word.to_string());
+    tokio::task::spawn_blocking(move || finder.shell_file(family, &word))
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
 }
 
 /// The program word an agent starts with in a shell of `family`, and the file the search found for it (None where
@@ -2549,11 +2573,12 @@ mod tests {
         let run = resolved_codex(Some("0.170.2"), Some(ResumeTarget::Last));
         assert_eq!(run.argv.last().unwrap(), "& codex resume --last --no-daemon");
         assert_eq!(run.bare_command(), Some("codex resume --last --no-daemon"));
-        // A quoted program needs the operator to run when pasted, so it stays.
+        // A quoted program, and a block, need the operator to run when pasted, so it stays.
         let mut quoted = run;
         for line in [
             r"& 'C:\Program Files\x\codex.exe' resume --last",
             r#"& "C:\x y\codex.exe""#,
+            r"& { $was = $env:X; try { & C:\x\codex.cmd resume --last } finally { $env:X = $was } }",
         ] {
             quoted.command = Some(line.into());
             assert_eq!(quoted.bare_command(), Some(line), "{line}");
