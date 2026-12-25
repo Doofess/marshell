@@ -2462,16 +2462,20 @@ describe("a Resume bar asks for its plan again (#548)", () => {
   });
 
   // The window gives Resume the keys as it draws the tab again: after a covering pane or History as after another tab. A
-  // full-window sheet leaves it drawn, so its going moves nothing and nothing was read.
+  // full-window sheet leaves it drawn and keeps the keys from it: what its going reads is where they land (#556).
   it.each([
-    ["a covering pane or History, which stops drawing it", false, []],
-    ["a full-window sheet, which leaves it drawn", true, [note]],
-  ])("says a rechecked note on coming back only where the keys don't come to Resume: %s", async (_name, drawn, heard) => {
+    ["a covering pane or History, which stops drawing it", { drawn: false, sheet: false, elsewhere: false }, []],
+    ["a full-window sheet that leaves the keys on nothing, so Resume takes them", { drawn: true, sheet: true, elsewhere: false }, []],
+    ["a full-window sheet that gives them back elsewhere", { drawn: true, sheet: true, elsewhere: true }, [note]],
+  ])("says a rechecked note on coming back only where the keys don't come to Resume: %s", async (_name, under, heard) => {
     const s = await onRefusal({ state: { kind: "ended" } } as Partial<SessionInfo>);
     s.context.terminalsHidden = true;
-    await s.see(unknown, drawn);
+    s.overlay.blocked = under.sheet;
+    await s.see(unknown, under.drawn);
     await s.actions.resume("a");
     await vi.advanceTimersByTimeAsync(0);
+    s.keys.elsewhere = under.elsewhere;
+    s.overlay.blocked = false;
     s.context.terminalsHidden = false;
     await s.see(unknown);
     expect(s.aloud).toEqual(heard);
@@ -2565,7 +2569,7 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     expect(s.resume).toHaveBeenCalledTimes(1);
   });
 
-  // The bar was drawn again once already: that is not this time, when a sheet goes and no keys move.
+  // The bar was given the keys once already: that is not this time, when a sheet goes and gives them back elsewhere.
   it("doesn't lose a note rechecked under a sheet on a tab that had been left and come back to", async () => {
     const s = await onRefusal({ state: { kind: "ended" } } as Partial<SessionInfo>);
     // The refusal stays through the leaving and the coming back, whose own ask would otherwise bring the plan.
@@ -2575,10 +2579,13 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     s.context.selectedId = "a";
     await s.see(unknown);
     s.context.terminalsHidden = true;
+    s.overlay.blocked = true;
     await s.see(unknown);
     await s.actions.recheckResumePlan("a");
     s.resumePlan.mockResolvedValue(plan(restarts));
     expect(s.aloud).toEqual([]);
+    s.keys.elsewhere = true;
+    s.overlay.blocked = false;
     s.context.terminalsHidden = false;
     await s.see(unknown);
     expect(s.aloud).toEqual([note]);
