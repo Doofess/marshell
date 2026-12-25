@@ -143,9 +143,9 @@ describe("scriptsDirOf", () => {
     expect(scriptsDirOf(info())).toBe("C:\\dev\\app");
     expect(scriptsDirOf(info({ current_dir: "C:\\dev\\app" }))).toBe("C:\\dev\\app");
   });
-  it("is none over ssh while the core names no project, however the local shell writes the launch directory", () => {
+  it("is still the launch directory of a tab over ssh that hasn't left it, however the local shell writes it", () => {
     for (const current_dir of ["C:\\dev\\app", "/c/dev/app"]) {
-      expect(scriptsDirOf(info({ current_dir, ssh: { target: { host: "box" } } })), current_dir).toBeUndefined();
+      expect(scriptsDirOf(info({ current_dir, ssh: { target: { host: "box" } } })), current_dir).toBe("C:\\dev\\app");
     }
   });
   it("is none for no tab", () => {

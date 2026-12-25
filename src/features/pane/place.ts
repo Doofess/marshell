@@ -24,13 +24,12 @@ export function inLaunchDir(info: SessionInfo): boolean {
  * The directory the repo scripts are read from, and none with no tab: the project the core found for the tab's current
  * directory (`current_project`). Never the reported directory itself: the scripts route reads what it is given, and a report
  * can name a network path, which must never be opened (ADR 0008). The core names no project for one. While it names none,
- * a tab still in its launch directory with no `ssh` reads that one, which the person chose; one that has moved, or is on
- * another machine, reads nothing.
+ * a tab still in its launch directory reads that one, which the person chose, and a tab that has moved reads nothing.
  */
 export function scriptsDirOf(info: SessionInfo | undefined): string | undefined {
   if (info === undefined) return undefined;
   if (info.current_project !== undefined) return info.current_project;
-  return inLaunchDir(info) && info.ssh === undefined ? info.cwd : undefined;
+  return inLaunchDir(info) ? info.cwd : undefined;
 }
 
 /**
