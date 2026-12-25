@@ -23,8 +23,9 @@ pub type ConsoleOpener = fn(&[String], &[(String, String)], Option<&OsStr>, &Pat
 /// One line that changes to `cwd` and then runs `line`, quoted for a shell of `family`, so pasting it runs nothing
 /// until the person presses Enter. With no folder it is the line itself. `cwd` must hold no control character, and for
 /// Command Prompt no `"` and no `:` after a `%` (the caller refuses them): either could end the quotes, and cmd would run
-/// what follows. The caller refuses a reported one that isn't a full path too, which `cd` would take from wherever the
-/// shell is.
+/// what follows. In a batch file cmd reads a `%` of `cwd` together with what follows in `line`, up to the next `%` or `:`,
+/// so there the caller puts `AT_A_PROMPT` before a line that `needs_a_prompt`. The caller refuses a reported one that
+/// isn't a full path too, which `cd` would take from wherever the shell is.
 pub fn copy_line(family: ShellFamily, cwd: &str, line: &str) -> String {
     if cwd.is_empty() {
         return line.to_string();
@@ -46,6 +47,22 @@ pub fn copy_line(family: ShellFamily, cwd: &str, line: &str) -> String {
 /// prompt cmd leaves the text of an unknown one as it is. `cd` drops the quotes inside a path.
 fn cmd_quote(path: &str) -> String {
     format!("\"{}\"", path.replace('%', "\"%\""))
+}
+
+/// What goes before a Command Prompt line that is for a prompt only: from a batch file nothing of the line runs then. There
+/// `%~d0` is the drive the file is on, or `\\` for one on a share; at a prompt it is just text, and no drive. `%~f0` would
+/// not do: it names another file once a batch file started by its name has changed its folder.
+pub(crate) const AT_A_PROMPT: &str = r#"if not exist "%~d0\" if not "%~d0"=="\\" "#;
+
+/// Whether a Command Prompt line that goes to `cwd` and starts the file `harness` needs `AT_A_PROMPT`: a batch file has no
+/// way to write a `%` that a prompt reads the same, so cmd would read other names there than the line has. A line that
+/// starts a program stays as it always was, but where cmd would read the program's own path another way there too.
+pub(crate) fn needs_a_prompt(cwd: &str, harness: &str) -> bool {
+    if crate::profiles::detect::is_batch(Path::new(harness)) {
+        return cwd.contains('%') || harness.contains('%');
+    }
+    // Only such a path depends on what cmd reads before it: a `&` in one with no space is escaped by itself.
+    cwd.contains('%') && harness.contains(' ') && harness.contains('&')
 }
 
 /// The variables Marshell sets on its own sessions. A terminal opened outside has none of them.

@@ -2505,3 +2505,98 @@ async fn the_new_routes_are_refused_without_the_bearer() {
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {path} with a wrong token");
     }
 }
+
+/// The shells as they are found on Windows, by their programs: PowerShell, Git Bash and Command Prompt.
+#[cfg(windows)]
+fn real_shells() -> [Profile; 3] {
+    [
+        (powershell(), r"C:\Program Files\PowerShell\7\pwsh.exe"),
+        (git_bash(), r"C:\Program Files\Git\bin\bash.exe"),
+        (command_prompt(), "cmd.exe"),
+    ]
+    .map(|(profile, program)| Profile {
+        command: vec![program.into()],
+        ..profile
+    })
+}
+
+/// The line copied in each of `real_shells` for the Codex conversation `cdx-1` in `cwd`, where Codex is the file `codex`.
+#[cfg(windows)]
+async fn codex_lines(codex: fn(&str) -> Option<PathBuf>, cwd: &str) -> Vec<(StatusCode, Value)> {
+    let mut answers = Vec::new();
+    for profile in real_shells() {
+        let (home, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let tab = SavedTab {
+            tab_id: "t1".into(),
+            name: "Codex".into(),
+            agent: Some("codex".into()),
+            profile_id: profile.id.clone(),
+            cwd: r"C:\src".into(),
+            current_dir: None,
+            mode: None,
+            muted: false,
+            elevated: false,
+            preset: None,
+            harness: None,
+            named: None,
+        };
+        let layout = LayoutDoc {
+            tabs: vec![tab],
+            ..Default::default()
+        };
+        marshell_core::layout::save(home.path(), &layout).unwrap();
+        let st = state_with(home.path(), vec![profile]).with_agent_path(codex);
+        let rollout = work.path().join("rollout-2026-01-01T00-00-00-cdx-1.jsonl");
+        note(&st, "codex", "t1", "cdx-1", &rollout, Path::new(cwd), true);
+        let (status, body) = get(&router(st), "/v1/sessions/t1/resume-command").await;
+        answers.push((status, body.get("command").or(body.get("reason")).unwrap().clone()));
+    }
+    answers
+}
+
+/// A harness that is a program is copied by its word, and in Command Prompt by its path, as before #564.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_line_copied_for_a_program_keeps_its_word() {
+    let lines = [
+        r"Set-Location -LiteralPath 'C:\src\50% off' -ErrorAction Stop; & codex resume -C 'C:\src\50% off' cdx-1",
+        r"cd 'C:\src\50% off' && codex resume -C 'C:\src\50% off' cdx-1",
+        r#"cd /d "C:\src\50"%" off" && C:\tools\codex.exe resume cdx-1"#,
+    ];
+    assert_eq!(
+        codex_lines(on_path, r"C:\src\50% off").await,
+        lines.map(|line| (StatusCode::OK, json!(line)))
+    );
+}
+
+/// #564: a harness that starts from a batch file is copied by that file's path, with its arguments written for it.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_line_copied_for_a_batch_file_names_it() {
+    let lines = [
+        "Set-Location -LiteralPath 'C:\\src\\a&b' -ErrorAction Stop; & { $was = $env:NoDefaultCurrentDirectoryInExePath; \
+         $env:NoDefaultCurrentDirectoryInExePath = '1'; $PSNativeCommandArgumentPassing = 'Legacy'; \
+         try { & C:\\npm\\codex.cmd resume -C '\"C:\\src\\a&b\"' cdx-1 } \
+         finally { $env:NoDefaultCurrentDirectoryInExePath = $was } }",
+        "cd 'C:\\src\\a&b' && NoDefaultCurrentDirectoryInExePath=1 \\builtin command \
+         \"$SYSTEMROOT\"/System32/cmd.exe ./d/c 'C:\\npm\\codex.cmd' resume -C '%cd:~, 0%C:\\src\\a&b' cdx-1",
+        "cd /d \"C:\\src\\a&b\" && %SystemRoot%\\System32\\cmd.exe /d /c \
+         set NoDefaultCurrentDirectoryInExePath=1^&^& C:\\npm\\codex.cmd resume cdx-1",
+    ];
+    // Command Prompt's word for it is the file's path already.
+    let batch = |command: &str| {
+        let word = command.trim_start_matches(r"C:\npm\").trim_end_matches(".cmd");
+        Some(PathBuf::from(format!(r"C:\npm\{word}.cmd")))
+    };
+    assert_eq!(
+        codex_lines(batch, r"C:\src\a&b").await,
+        lines.map(|line| (StatusCode::OK, json!(line)))
+    );
+    // Codex is told the folder too, and still the sentence is the folder's own.
+    let sentence =
+        "Its folder's name holds a line break or another control character, so there is no one-line command to copy.";
+    assert_eq!(
+        codex_lines(batch, "C:\\src\\a\nb").await,
+        [sentence; 3].map(|reason| (StatusCode::CONFLICT, json!(reason)))
+    );
+}

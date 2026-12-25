@@ -10,9 +10,9 @@ use super::sessions::{
     profile_removed, recognised, resolve_with, resume_args_of, resume_session, resume_session_blocking, start_folder,
 };
 use crate::agents::presets;
-use crate::outside::{ConversationKey, console_env, copy_line, lookup_path};
+use crate::outside::{AT_A_PROMPT, ConversationKey, console_env, copy_line, lookup_path, needs_a_prompt};
 use crate::profiles::detect::{
-    Program, agent_command, build_line, in_shell, resume_words, session_base_env, tab_pathext, tab_program,
+    Program, agent_command, build_line, in_shell, resume_words, session_base_env, start_line, tab_pathext, tab_program,
 };
 use axum::Json;
 use axum::extract::{Path, Query, State};
@@ -415,8 +415,8 @@ fn copy_profile(st: &AppState, id: Option<&str>) -> Result<Profile, String> {
         .ok_or_else(|| "Its shell profile was removed.".to_string())
 }
 
-/// The program word of the line copied for any shell but Command Prompt (`copied_program`): the adapter's command, else
-/// the manifest's first. No lookup on PATH.
+/// The harness's word in any shell but Command Prompt (`copied_program`): the adapter's command, else the manifest's first.
+/// No lookup on PATH.
 fn program_word(st: &AppState, agent: &str) -> String {
     agent_command(agent)
         .map(String::from)
@@ -424,9 +424,9 @@ fn program_word(st: &AppState, agent: &str) -> String {
         .unwrap_or_else(|| agent.to_string())
 }
 
-/// The program word of the line copied for `plan` in `profile`'s shell. Command Prompt's names the harness's file by its
-/// full path (#543), found on the PATH a tab of that profile gets, so with no such file there is no line. Blocking: that
-/// search touches the disk, and may run a program's `--version`.
+/// The harness's word in the line copied for `plan` in `profile`'s shell, which `pasted_line` finds the file of. Command
+/// Prompt's is that file's full path already (#543), found on the PATH a tab of that profile gets, so with no such file
+/// there is no line. Blocking: that search touches the disk, and may run a program's `--version`.
 fn copied_program(st: &AppState, profile: &Profile, plan: &Plan) -> Result<String, String> {
     if let Some(word) = &plan.program {
         return Ok(word.clone());
@@ -799,7 +799,48 @@ fn wsl_directory(st: &AppState, profile: &Profile, plan: &Plan) -> Result<String
     Ok(linux.unwrap_or_else(|| dir.to_string()))
 }
 
-/// The line copied for `plan`. Blocking, as `copied_program`.
+/// The line that starts a harness whose word is `word` and whose file in `profile`'s shell is `file`, for a terminal
+/// Marshell didn't start: `start_line`'s, but where Windows PowerShell and PowerShell 7 read a path with brackets each in
+/// its own way, the line has both and the one it is pasted into takes its own. `write` writes the line of a profile. A
+/// program whose word is its full path keeps the line of the profile's own PowerShell.
+fn pasted_line(
+    profile: &Profile,
+    word: &str,
+    file: Option<&std::path::Path>,
+    write: impl Fn(&Profile, Program) -> Result<String, String>,
+) -> Result<String, String> {
+    let is_program = |path: &std::path::Path| {
+        let ending = path.extension().unwrap_or_default();
+        ending.eq_ignore_ascii_case("exe") || ending.eq_ignore_ascii_case("com")
+    };
+    start_line(profile, word, file, |program| match program {
+        Program::Path(path) | Program::Batch(path)
+            if profile.family == ShellFamily::PowerShell
+                && path.to_string_lossy().contains(['[', ']'])
+                && !(is_program(path) && path == std::path::Path::new(word)) =>
+        {
+            let line_in = |shell: &str| {
+                let command = vec![shell.to_string()];
+                write(
+                    &Profile {
+                        command,
+                        ..profile.clone()
+                    },
+                    program,
+                )
+            };
+            Ok(format!(
+                "if ($PSVersionTable.PSVersion.Major -lt 6) {{ {} }} else {{ {} }}",
+                line_in("powershell")?,
+                line_in("pwsh")?
+            ))
+        }
+        _ => write(profile, program),
+    })
+}
+
+/// The line copied for `plan`: it names the file the profile's shell starts for the harness, by the rule the line of a
+/// launch has (#564, `start_line`). Blocking, as `copied_program`.
 fn command_of(st: &AppState, plan: &Plan) -> Result<ResumeCommand, String> {
     let profile = copy_profile(st, plan.profile_id.as_deref())?;
     let word = copied_program(st, &profile, plan)?;
@@ -812,31 +853,32 @@ fn command_of(st: &AppState, plan: &Plan) -> Result<ResumeCommand, String> {
         Some(target) => resume_args_of(&agents, &plan.agent, Some(&(word.clone(), None)), target)?,
         None => Vec::new(),
     };
-    let line = build_line(
-        &profile,
-        &agents,
-        &plan.agent,
-        Program::of_command(&word),
-        None,
-        &extra,
-        plan.mode,
-        false,
-    )?;
-    // With no directory the line has no `cd`, and `one_line` refuses a control character with its own sentence.
-    let unjudged = plan.cwd.is_empty() || plan.cwd.chars().any(char::is_control);
+    // Before the harness's arguments, which can hold the folder too, are judged.
+    if plan.cwd.chars().any(char::is_control) {
+        return Err(CONTROL_IN_FOLDER.into());
+    }
+    let file = st.agent_finder(&profile.env).shell_file(profile.family, &word);
+    let line = pasted_line(&profile, &word, file.as_deref(), |profile, program| {
+        build_line(profile, &agents, &plan.agent, program, None, &extra, plan.mode, false)
+    })?;
     // Before the profile is asked: whatever it starts, the directory may be another distro's.
-    if plan.guessed && !unjudged && distro_share_of(&plan.cwd).is_some() {
+    if plan.guessed && distro_share_of(&plan.cwd).is_some() {
         return Err(guess_refusal(plan.whose, NOT_COPIED));
     }
     let directory = match profile.family {
         ShellFamily::Wsl => wsl_directory(st, &profile, plan)?,
-        _ if unjudged => plan.cwd.clone(),
+        // With no directory the line has no `cd`.
+        _ if plan.cwd.is_empty() => String::new(),
         // The `cd` would take a reported one from wherever the shell the line is pasted into is, and start the harness there.
         // The launch directory is the profile's Folder as the person wrote it (`D:`, `~`), so it stays theirs to choose.
         family if !plan.launch_dir && !is_full_path(family, &plan.cwd) => return Err(NOT_A_FULL_PATH.into()),
         _ => plan.cwd.clone(),
     };
-    let command = one_line(profile.family, &directory, &line)?;
+    let mut command = one_line(profile.family, &directory, &line)?;
+    // In Command Prompt the harness's word is its file's full path (`copied_program`).
+    if profile.family == ShellFamily::Cmd && needs_a_prompt(&directory, &word) {
+        command.insert_str(0, AT_A_PROMPT);
+    }
     let form = match plan.resume {
         Resume::Session(_) => ResumeForm::ById,
         Resume::Last => ResumeForm::ContinueLast,
@@ -1148,7 +1190,7 @@ mod tests {
                 profile("sh", ShellFamily::Posix, &["bash"]),
             ],
         )
-        .with_agent_path(|command| Some(PathBuf::from(format!(r"C:\A B\{command}.cmd"))));
+        .with_agent_path(|command| Some(PathBuf::from(format!(r"C:\A B\{command}.exe"))));
         let line = "claude --resume abc --permission-mode plan";
         let run = |id: &'static str| {
             let st = st.clone();
@@ -1176,14 +1218,14 @@ mod tests {
             ["pwsh.exe", "-NoExit", "-Command", format!("& {line}").as_str()]
         );
         let cmd = run("cmd").await;
-        // Command Prompt's line names the harness's file (#543); the other shells look its command word up.
+        // Command Prompt's line names the harness's file (#543); the other shells look a program's command word up.
         assert_eq!(
             cmd.argv,
             [
                 "cmd.exe",
                 "/k",
                 "@",
-                r"C:\A B\claude.cmd",
+                r"C:\A B\claude.exe",
                 "--resume",
                 "abc",
                 "--permission-mode",
