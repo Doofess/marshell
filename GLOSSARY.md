@@ -75,7 +75,7 @@ The software infrastructure surrounding an AI model that turns its raw reasoning
 _Avoid_: agent CLI, runtime, company
 
 **Supported harness**:
-A harness Marshell has an adapter for, so it hooks it, configures it through the config service, reads its session history and checks it in the Doctor.
+A harness Marshell has an adapter for, so it hooks it, configures it through the config service and reads its session history.
 
 **Recognised harness**:
 A harness Marshell detects and labels with its mark, colour and name, and whose basic information it reads without ever writing its configuration. Marshell recognises a harness only if its vendor offers an official install of a CLI that starts a terminal UI. A terminal UI from a third party, or one you have to set up yourself, doesn't count (`docs/adr/0005-recognised-harnesses-need-an-official-install.md`).
@@ -198,7 +198,7 @@ A shell that is always there at the bottom of the sidebar, for the person and fo
 _Avoid_: shell panel, Marshell's Terminal
 
 **Page**:
-A full-window view, such as Doctor, Session history, Instructions or Settings.
+A full-window view, such as Session history, Instructions or Settings.
 _Avoid_: Settings pane
 
 **Launcher**:
@@ -254,9 +254,6 @@ A file Marshell writes and tracks through the config service.
 **Policy settings**:
 An organisation's settings file that overrides the user's and that Marshell never writes.
 _Avoid_: managed settings
-
-**Doctor**:
-The page that checks each harness's configuration and offers fixes.
 
 **Instructions**:
 In AI agent systems, Instructions define how the agent should behave across turns (persistent rules, role, constraints, and standards), while a Prompt is what the agent is being asked to act on right now (the immediate trigger, task, or full compiled turn payload). They are baked into a skill, an agent file or an instruction file.

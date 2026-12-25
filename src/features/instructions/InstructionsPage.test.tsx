@@ -3,9 +3,9 @@ import { describe, expect, it } from "vitest";
 import type { CopyRow } from "../../generated/CopyRow";
 import type { DocView } from "../../generated/DocView";
 import type { LibraryView } from "../../generated/LibraryView";
-import { DOCTOR_PREVIEW } from "../doctor/fixtures";
 import { EDITOR_DEFAULTS } from "../editor/editorPrefs";
 import { CopiesReview } from "./CopiesReview";
+import { COPIES_PREVIEW } from "./fixtures";
 import { InstructionsPage } from "./InstructionsPage";
 import { type Draft, newDraft } from "./instructionsModel";
 
@@ -142,7 +142,7 @@ describe("InstructionsPage", () => {
 
 describe("CopiesReview", () => {
   const sheet = (over: Partial<Parameters<typeof CopiesReview>[0]> = {}) =>
-    renderToStaticMarkup(<CopiesReview title="Update the copies" preview={DOCTOR_PREVIEW} busy={false} conflict={false} onApply={noop} onCancel={noop} onReload={noop} {...over} />);
+    renderToStaticMarkup(<CopiesReview title="Update the copies" preview={COPIES_PREVIEW} busy={false} conflict={false} onApply={noop} onCancel={noop} onReload={noop} {...over} />);
   it("is a modal dialog with its title and a heading that takes focus", () => {
     const h = sheet();
     expect(h).toContain('aria-modal="true"');
@@ -158,14 +158,14 @@ describe("CopiesReview", () => {
     expect(h).not.toContain(">Apply<");
   });
   it("says why a refused file can't change, and offers no working Apply", () => {
-    const refusedFile = { ...DOCTOR_PREVIEW.files[0]!, path: "C:/p/.claude/rules/marshell-a.md", diff: "", status: { kind: "refused" as const, reason: "readOnly" as const, detail: "it is read-only" } };
-    const h = sheet({ preview: { ...DOCTOR_PREVIEW, can_apply: false, files: [...DOCTOR_PREVIEW.files, refusedFile] } });
+    const refusedFile = { ...COPIES_PREVIEW.files[0]!, path: "C:/p/.claude/rules/marshell-a.md", diff: "", status: { kind: "refused" as const, reason: "readOnly" as const, detail: "it is read-only" } };
+    const h = sheet({ preview: { ...COPIES_PREVIEW, can_apply: false, files: [...COPIES_PREVIEW.files, refusedFile] } });
     expect(h).toContain('Marshell will not edit <code dir="auto">C:/p/.claude/rules/marshell-a.md</code>: it is read-only');
 
     expect(h).toMatch(/aria-disabled="true">Apply</);
   });
   it("says there is nothing to update and offers only Close", () => {
-    const h = sheet({ preview: { ...DOCTOR_PREVIEW, files: [] } });
+    const h = sheet({ preview: { ...COPIES_PREVIEW, files: [] } });
     expect(h).toContain("Nothing to update: the copies are up to date.");
     expect(h).toContain(">Close<");
     expect(h).not.toContain(">Apply<");

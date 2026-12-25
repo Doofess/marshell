@@ -1,0 +1,117 @@
+/*
+ * The sheet over the page: a dialog with the exact change to each file, its actions in a last row. The overlay dims the page
+ * behind it. Its one row is the overlay's height, so the sheet's `max-block-size: 100%` caps it and only its body scrolls.
+ */
+.instructions-sheet-overlay {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  place-items: safe center;
+  padding: var(--space-4);
+  background: color-mix(in srgb, var(--bg-base) 70%, transparent);
+}
+.instructions-sheet code {
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
+/* Buttons are plain fills; the primary one takes the accent. */
+.instructions-sheet__btn {
+  padding: var(--space-1) var(--space-3);
+  border-radius: var(--radius);
+  background: var(--fill-strong);
+  color: var(--text-1);
+  font-size: var(--text-13);
+}
+.instructions-sheet__btn[data-primary] {
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+.instructions-sheet__btn:focus-visible,
+.instructions-sheet__title:focus-visible {
+  outline: 2px solid var(--focus, var(--accent));
+  outline-offset: 2px;
+}
+.instructions-sheet__btn:active {
+  background: var(--selected, var(--fill-strong));
+}
+@media (hover: hover) and (pointer: fine) {
+  .instructions-sheet__btn:not([data-primary]):hover {
+    background: var(--selected, var(--fill-strong));
+  }
+}
+
+.instructions-sheet {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  max-block-size: 100%;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  max-inline-size: 760px;
+  border-radius: var(--radius);
+  background: var(--bg-overlay);
+  color: var(--text-1);
+  box-shadow: var(--shadow-menu);
+}
+.instructions-sheet__title {
+  margin: 0;
+  font-size: var(--text-15);
+  font-weight: 600;
+}
+/* The changes scroll here, with a visible themed scrollbar; the actions are the last row and never leave the sheet. */
+.instructions-sheet__body {
+  display: grid;
+  gap: var(--space-3);
+  align-content: start;
+  min-block-size: 0;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+/* The body takes focus (it is how the keyboard scrolls it); its ring sits inside, where the sheet cannot clip it. */
+.instructions-sheet__body:focus-visible {
+  outline-offset: -2px;
+}
+.instructions-sheet__groups {
+  display: grid;
+  gap: var(--space-3);
+}
+.instructions-sheet__group {
+  display: grid;
+  gap: var(--space-1);
+}
+.instructions-sheet__file,
+.instructions-sheet__note {
+  margin: 0;
+  font-size: var(--text-12);
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+.instructions-sheet__conflict {
+  margin: 0;
+  padding: var(--space-3);
+  border-radius: var(--radius);
+  background: var(--fill);
+  border-inline-start: 3px solid var(--caution);
+  font-size: var(--text-13);
+  color: var(--text-1);
+  text-wrap: pretty;
+}
+.instructions-sheet__foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+
+@media (forced-colors: active) {
+  .instructions-sheet-overlay {
+    background: Canvas;
+  }
+  .instructions-sheet,
+  .instructions-sheet__btn,
+  .instructions-sheet__conflict {
+    outline: 1px solid CanvasText;
+  }
+}
