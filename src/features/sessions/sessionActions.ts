@@ -683,8 +683,8 @@ export class SessionActions {
    * does where the bar has no plan, so it takes no toast: its reason is said as it lands, though a retry follows.
    */
   private answerPress(tabId: string, bar: Bar, answer: ResumePlanAnswer): void {
-    // Only for a bar still in sight, whose Resume doesn't wait for the administrator checkbox.
-    const toast = answer.ok && this.onScreen(tabId) && !this.resumeNeedsAck(tabId);
+    // Only while its tab is still the selected one, and where Resume doesn't wait for the administrator checkbox.
+    const toast = answer.ok && this.deps.context().selectedId === tabId && !this.resumeNeedsAck(tabId);
     if (toast) this.showToast(PRESS_RESUME);
     // A bar with no answer before this has heard nothing. A press made meanwhile may have said the note: not said again.
     bar.told ??= NOTHING_TOLD;
@@ -870,9 +870,9 @@ export class SessionActions {
     bar.numbered ||= command.kind === "prompt" && command.number !== undefined;
     // Only what the bar was given: its effect runs when that changes, so nothing stored here can be left behind.
     bar.onScreen = onScreen;
-    // Guard: a press is told of nothing once its tab has left the screen (#559): a later look is no answer to it. The
-    // note stays unheard.
-    if (!onScreen && !wasOff && this.shownByPress.delete(tabId)) bar.told ??= NOTHING_TOLD;
+    // Guard: a press is told of nothing once another tab is selected (#559): a later look is no answer to it. A cover
+    // over its own tab isn't leaving. The note stays unheard.
+    if (!onScreen && this.deps.context().selectedId !== tabId && this.shownByPress.delete(tabId)) bar.told ??= NOTHING_TOLD;
     // Where the window gives a bar with no terminal the keys, Resume is read with its plan's note: that is hearing it, so
     // it isn't said beside it. The bar's own effects have run by now, so this asks where the keys are: an overlay that
     // goes may leave them elsewhere (#555, #556).
@@ -1040,9 +1040,9 @@ export class SessionActions {
       // Held meanwhile, so a second press waits and the window's hold on the row ends with it.
       this.set({ resuming: [...this.state.resuming, tabId] });
       const note = await this.recheck(tabId, false);
-      // Guard: that toast says to press Resume, so only to a tab still in sight, and not while the administrator checkbox
-      // holds it (#559). By the window's count: the answer can land before the bar says it has been drawn again.
-      this.endResume(tabId, this.state.resumePlans[tabId]?.ok && this.inFront(tabId) && !this.resumeNeedsAck(tabId) ? { toast: PRESS_RESUME } : {});
+      // Guard: that toast says to press Resume, so not once another tab is selected, and not while the administrator checkbox
+      // holds it (#559). Read anew, not by what is on screen: the press may still be uncovering its own tab.
+      this.endResume(tabId, this.state.resumePlans[tabId]?.ok && this.deps.context().selectedId === tabId && !this.resumeNeedsAck(tabId) ? { toast: PRESS_RESUME } : {});
       // Guard: the window says that toast in the effect after its redraw, so a note handed over now would be said ahead of
       // it. A turn later it waits behind (#555).
       const bar = this.bars.get(tabId);
