@@ -45,8 +45,8 @@ export type HistoryViewProps = {
   selectedId: string | null;
   /** The open conversation, "loading" while it is fetched, `{ error }` when it can't be shown, null when none is open. */
   conversation: Conversation | "loading" | { error: string } | null;
-  /** The tab that holds this entry's session right now, if one does. The open conversation is asked by its own tab, so it needn't be in `entries`. */
-  liveTabFor: (e: Pick<HistoryEntry, "tab_id">) => string | null;
+  /** The tab this conversation still runs in, if any does. The open conversation is asked itself, so it needn't be in `entries`. */
+  liveTabFor: (e: Pick<HistoryEntry, "agent" | "session_id" | "tab_id">) => string | null;
   now: number;
   os: Os;
   onQuery: (q: string) => void;

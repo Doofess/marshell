@@ -1963,6 +1963,123 @@ async fn a_recognised_harness_started_from_the_launcher_raises_a_stop_when_it_ex
     drop(dir);
 }
 
+/// The folder of the launcher scripts of `a_conversation_whose_harness_left_its_shell_resumes_from_history`, read by
+/// `find_supported`, a plain function.
+static SUPPORTED_PROGRAMS: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+fn find_supported(command: &str) -> Option<PathBuf> {
+    Some(SUPPORTED_PROGRAMS.get()?.join(format!("{command}.cmd")))
+}
+
+/// #647: a harness exits with no `SessionEnd` report and its shell stays, so only the launch line's end mark says it
+/// left. While it ran, though it never reported a status, History refused its conversation; now Resume, and Fork where
+/// the harness has it, start a new tab, and the old tab keeps its shell. Every harness whose conversations History lists.
+#[tokio::test]
+async fn a_conversation_whose_harness_left_its_shell_resumes_from_history() {
+    const SESSION: &str = "00000000-0000-4000-8000-000000000647";
+    let dir = stand_in_dir();
+    let exe = dir.path().join(STAND_IN);
+    // After `dir`, so on an unwind it drops first: the stand-ins are stopped by their PIDs before their folder goes.
+    let reaper = StandInReaper::new(&exe);
+    for command in ["claude", "codex"] {
+        std::fs::write(
+            dir.path().join(format!("{command}.cmd")),
+            format!("@echo off\r\n\"{}\" sleep-then-exit 4\r\n", exe.display()),
+        )
+        .unwrap();
+    }
+    SUPPORTED_PROGRAMS.set(dir.path().to_path_buf()).unwrap();
+    // The launch line runs the harness by its command word: the scripts' folder goes first on the tab's PATH.
+    let path = format!("{};{}", dir.path().display(), std::env::var("PATH").unwrap_or_default());
+    for (agent, file) in [
+        ("claude", format!("{SESSION}.jsonl")),
+        ("codex", format!("rollout-2026-12-25T10-00-00-{SESSION}.jsonl")),
+    ] {
+        for mut profile in [cmd(), windows_powershell()] {
+            let case = format!("{agent} in {}", profile.id);
+            profile.env = vec![("PATH".into(), path.clone())];
+            let home = tempfile::tempdir().unwrap();
+            let work = tempfile::tempdir().unwrap();
+            // No version is known, so the row never shows a live status.
+            let state = state_in(home.path(), vec![profile.clone()])
+                .with_claude_version(None)
+                .with_agent_path(find_supported);
+            let app = router(state.clone());
+            let post = async |path: &str, body: serde_json::Value| {
+                let res = app.clone().oneshot(api("POST", path, Some(body))).await.unwrap();
+                let status = res.status();
+                (status, json_of(res).await)
+            };
+            let cwd = work.path().to_string_lossy().into_owned();
+            let (status, created) = post(
+                "/v1/sessions",
+                serde_json::json!({"cols": 80, "rows": 24, "profile_id": profile.id, "cwd": cwd, "agent": agent}),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{case}: {created}");
+            let tab = created["tab_id"].as_str().unwrap().to_string();
+            let transcript = work.path().join(&file);
+            std::fs::write(&transcript, "{}\n").unwrap();
+            let start = serde_json::json!({
+                "hook_event_name": "SessionStart", "session_id": SESSION, "cwd": cwd,
+                "transcript_path": transcript.to_string_lossy(),
+            });
+            let mut hook = api("POST", "/v1/hook", Some(start));
+            for (name, value) in [
+                ("x-marshell-role", "event"),
+                ("x-marshell-agent", agent),
+                ("x-marshell-tab", &tab),
+                ("x-marshell-version", "0.0.0"),
+            ] {
+                hook.headers_mut().insert(name, value.parse().unwrap());
+            }
+            let hooked = app.clone().oneshot(hook).await.unwrap().status();
+            let size = || serde_json::json!({"cols": 80, "rows": 24});
+            let conversation = format!("/v1/history/{agent}/{SESSION}");
+            let live = row(&app, &tab).await["live"].clone();
+            let while_running = post(&format!("{conversation}/resume"), size()).await;
+            let ran = state.registry().harness_running(&tab);
+
+            let (_, exited) = follow(&state, &tab, Duration::from_secs(20)).await;
+            let resumed = post(&format!("{conversation}/resume"), size()).await;
+            let forked = post(&format!("{conversation}/fork"), size()).await;
+            let shell_stays = state.session(&tab).is_some_and(|s| !s.has_exited());
+            let left = state.registry().harness_running(&tab);
+            for tab in [Some(&created), Some(&resumed.1), Some(&forked.1)]
+                .into_iter()
+                .flatten()
+            {
+                if let Some(tab) = tab["tab_id"].as_str() {
+                    stop(&state, tab);
+                }
+            }
+
+            assert_eq!(hooked, StatusCode::NO_CONTENT, "{case}");
+            assert!(live.is_null(), "{case}: {live}");
+            assert_eq!(ran, Some(true), "{case}: it left before the first Resume was asked");
+            assert_eq!(while_running.0, StatusCode::CONFLICT, "{case}: {}", while_running.1);
+            assert_eq!(
+                while_running.1["reason"], "This conversation is already running in a terminal. Use Go to terminal.",
+                "{case}"
+            );
+            assert!(exited, "{case}: the harness never read as exited");
+            assert_eq!(resumed.0, StatusCode::OK, "{case}: {}", resumed.1);
+            assert_ne!(resumed.1["tab_id"], tab.as_str(), "{case}");
+            // Codex has no fork.
+            let forks = if agent == "claude" {
+                StatusCode::OK
+            } else {
+                StatusCode::CONFLICT
+            };
+            assert_eq!(forked.0, forks, "{case}: {}", forked.1);
+            assert!(shell_stays, "{case}: the old tab's shell ended");
+            assert_eq!(left, Some(false), "{case}: something started in the old tab");
+        }
+    }
+    drop(reaper);
+    drop(dir);
+}
+
 /// SCOPE.md's exception of 2026-12-07: a stand-in a launcher script started is stopped by its PID, which the reaper
 /// finds by the stand-in's full path. One with the same name in another folder is not its to stop.
 #[test]

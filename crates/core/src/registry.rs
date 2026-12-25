@@ -2,6 +2,7 @@
 //! The UI never invents any of these; it reads them from `snapshot()` or
 //! follows `subscribe()`.
 
+mod conversations;
 mod ssh;
 mod turns;
 
@@ -359,6 +360,9 @@ pub struct Entry {
     /// still can. One refused at the prompt never drives the row either (`runs_below`), unless it is resumed in front
     /// (`resumes`). At most `BEHIND_SESSIONS`, newest last. Reset by a restart or resume. Not serialized.
     behind_sessions: VecDeque<(String, Behind)>,
+    /// The conversations that ran in the tab, the latest report last, and whether each one's harness left (#647,
+    /// `registry::conversations`). Not serialized.
+    conversations: Vec<conversations::Held>,
     /// A session refused at the prompt (`Behind::Prompt`) that was resumed where only the watcher can tell it runs in
     /// front: `agent` and the session's id, for the watcher's next reading in this command to confirm (`resumes`). Not
     /// serialized.
@@ -549,6 +553,7 @@ impl Entry {
             executed_seen: false,
             ended_session: None,
             behind_sessions: VecDeque::new(),
+            conversations: Vec::new(),
             resuming: None,
             turn_state: Default::default(),
             dir_generation: None,
@@ -1044,6 +1049,7 @@ impl Entry {
     /// tab follows (`HarnessSession::below`) ends alone: the harness it runs in goes on. Returns whether a hook's mark
     /// was taken, and whether the row changed.
     fn harness_ended(&mut self, agent: &str, session_id: Option<&str>) -> (bool, bool) {
+        self.conversation_ended(agent, session_id);
         if let Some(id) = session_id {
             self.ended_session = Some(id.to_string());
         }
@@ -1288,6 +1294,7 @@ impl State {
                 tab_id: e.info.tab_id.clone(),
                 turns: e.info.turns.clone(),
             }),
+            conversations: self.conversations(),
         }
     }
 
@@ -1919,6 +1926,7 @@ impl Registry {
                 executed_seen: false,
                 ended_session: None,
                 behind_sessions: VecDeque::new(),
+                conversations: Vec::new(),
                 resuming: None,
                 turn_state: Default::default(),
                 dir_generation: None,
@@ -2079,6 +2087,7 @@ impl Registry {
         entry.executed_seen = false;
         entry.ended_session = None;
         entry.behind_sessions.clear();
+        entry.conversations_left();
         entry.resuming = None;
         entry.clear_live();
         // The new shell starts in the launch directory, but the old current directory stays until it has started
@@ -2128,6 +2137,7 @@ impl Registry {
         entry.executed_seen = false;
         entry.ended_session = None;
         entry.behind_sessions.clear();
+        entry.conversations_left();
         entry.resuming = None;
         entry.clear_live();
         // As in `begin_resume`: the current directory and the harness stay until the new process has started.
@@ -2353,6 +2363,8 @@ impl Registry {
                 entry.resuming = Some((agent, id));
             }
         }
+        // A name a hook gave says nothing of what the watcher sees go.
+        let read_before = !entry.foreground_from_hooks;
         if entry.foreground_from_hooks {
             let named = |f: &Option<Foreground>| f.as_ref().and_then(|f| f.agent.clone());
             let same = named(&foreground).is_some() && named(&foreground) == named(&entry.info.foreground);
@@ -2369,11 +2381,24 @@ impl Registry {
             }
             entry.foreground_from_hooks = false;
         }
+        // The chain was read, and the harness it was read in before isn't in it.
+        if started != Started::Unread {
+            let agent = |f: &Option<Foreground>| f.as_ref().and_then(|f| f.agent.clone());
+            let before = agent(&entry.info.foreground).filter(|_| read_before);
+            if let Some(gone) = before.filter(|a| agent(&foreground).as_ref() != Some(a)) {
+                entry.harness_left_front(&gone);
+            }
+            if started == Started::Nothing {
+                entry.nothing_in_front();
+            }
+        }
         if entry.info.foreground != foreground {
             entry.info.foreground = foreground;
             // The harness, and with it the activity and the attention a recognised harness takes.
             entry.follow_harness();
             self.tx.send_replace(state.snapshot());
+        } else {
+            self.tell_conversations(&state);
         }
     }
 
@@ -2423,6 +2448,8 @@ impl Registry {
         let (cleared, changed) = entry.harness_ended(agent, session_id);
         if changed {
             self.tx.send_replace(state.snapshot());
+        } else {
+            self.tell_conversations(&state);
         }
         cleared
     }
@@ -2523,8 +2550,28 @@ impl Registry {
                 changed
             }
         };
+        // After the fold: the end of the conversation a start takes the place of (`conversation_starts`) comes first.
+        let ran = match report {
+            HarnessReport::Started { agent, session_id, .. } => Some((agent, session_id, true)),
+            HarnessReport::Turn {
+                agent,
+                session_id,
+                starts,
+                ..
+            } => Some((agent, session_id, starts)),
+            HarnessReport::Running { agent, session_id, .. } => Some((agent, session_id, false)),
+            HarnessReport::Ended { .. } => None,
+        };
+        if let Some((agent, session_id, starts)) = ran {
+            entry.conversation_reported(agent, session_id, starts);
+            if let Some(id) = session_id.filter(|_| starts) {
+                state.conversation_moved_to(by.tab_id, agent, id);
+            }
+        }
         if changed {
             self.tx.send_replace(state.snapshot());
+        } else {
+            self.tell_conversations(&state);
         }
         changed
     }
@@ -2854,6 +2901,12 @@ impl Registry {
         };
         // The command is over or the prompt is back: whatever ran is gone.
         let command_ended = matches!(mark, Mark::Finished(_) | Mark::PromptStart);
+        if command_ended && !entry.launched_running() {
+            if let Some(agent) = entry.info.foreground.as_ref().and_then(|f| f.agent.clone()) {
+                entry.harness_left_front(&agent);
+            }
+            entry.nothing_in_front();
+        }
         let hook_agent_cleared = command_ended && entry.drop_hook_agent();
         let mut cleared = (command_ended && entry.info.foreground.take().is_some()) | hook_agent_cleared;
         if cleared {
@@ -2913,6 +2966,8 @@ impl Registry {
         }
         if changed || cleared {
             self.tx.send_replace(state.snapshot());
+        } else {
+            self.tell_conversations(&state);
         }
     }
 
@@ -3408,8 +3463,13 @@ impl Registry {
             && entry.launched_running()
         {
             entry.displaced_by = agent.filter(|a| entry.info.agent.as_deref() != Some(a.as_str()));
+            if let Some(agent) = entry.displaced_by.clone() {
+                entry.displaced_by_harness(&agent);
+            }
             if entry.follow_harness() {
                 self.tx.send_replace(state.snapshot());
+            } else {
+                self.tell_conversations(&state);
             }
         }
     }
@@ -3442,8 +3502,11 @@ impl Registry {
             // What the watcher said took the launched one's place was read as a launched row's: the shell's own
             // readings start now.
             entry.displaced_by = None;
+            entry.conversations_left();
             if entry.follow_harness() {
                 self.tx.send_replace(state.snapshot());
+            } else {
+                self.tell_conversations(&state);
             }
         }
     }

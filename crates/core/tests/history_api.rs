@@ -643,6 +643,67 @@ async fn resume_goes_on_when_the_agent_in_the_tab_has_ended() {
     }
 }
 
+/// #647: two harnesses started by hand, one after the other, in one shell tab. The first one's conversation is refused
+/// while it runs and resumes once the shell is back at its prompt; then only the second one's runs in the tab. The
+/// window is told the same with the session list.
+#[tokio::test]
+async fn resume_goes_on_for_the_conversation_that_left_a_shell_tab_and_not_for_the_one_that_runs_there() {
+    let shell_mark = |env: &Env, mark| {
+        let away = marshell_protocol::api::UiView {
+            window_focused: false,
+            visible_tabs: Vec::new(),
+            main_tab: None,
+        };
+        env.state.registry().mark("t9", mark, &away);
+    };
+    for (first, second) in [("claude", "claude"), ("codex", "codex"), ("claude", "codex")] {
+        let case = format!("{first}, then {second}");
+        let env = env();
+        reserve_tab(&env, "t9", None);
+        let start = async |agent: &str, id: &str| {
+            let name = match agent {
+                "codex" => format!("rollout-2026-12-25T10-00-00-{id}.jsonl"),
+                _ => format!("{id}.jsonl"),
+            };
+            let transcript = env.work.path().join(name);
+            std::fs::write(&transcript, BASIC).unwrap();
+            hook(&env, "t9", agent, "SessionStart", id, &transcript).await;
+        };
+        let resume = async |agent: &str, id: &str| {
+            let uri = format!("/v1/history/{agent}/{id}/resume");
+            let (status, text) = call(&env.app, req("POST", &uri, Some(resume_body()))).await;
+            if status == StatusCode::OK {
+                stop_tab(&env, &tab_of(&text));
+            }
+            status
+        };
+        let told = async || get_json(&env.app, "/v1/sessions").await.1["conversations"].clone();
+
+        shell_mark(&env, marshell_core::pty::Mark::Executed);
+        start(first, ID).await;
+        assert_eq!(resume(first, ID).await, StatusCode::CONFLICT, "{case}");
+        assert_eq!(
+            told().await,
+            json!([{"agent": first, "session_id": ID, "tab_id": "t9"}]),
+            "{case}"
+        );
+
+        shell_mark(&env, marshell_core::pty::Mark::Finished(Some(0)));
+        assert_eq!(resume(first, ID).await, StatusCode::OK, "{case}: back at the prompt");
+        assert_eq!(told().await, Value::Null, "{case}");
+
+        shell_mark(&env, marshell_core::pty::Mark::Executed);
+        start(second, CODEX_ID).await;
+        assert_eq!(
+            told().await,
+            json!([{"agent": second, "session_id": CODEX_ID, "tab_id": "t9"}]),
+            "{case}"
+        );
+        assert_eq!(resume(second, CODEX_ID).await, StatusCode::CONFLICT, "{case}");
+        assert_eq!(resume(first, ID).await, StatusCode::OK, "{case}");
+    }
+}
+
 #[tokio::test]
 async fn resume_refuses_a_conversation_running_in_a_tab() {
     common::tie_children_to_test();

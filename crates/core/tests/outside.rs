@@ -508,6 +508,50 @@ async fn resume_command_for_a_conversation_in_history() {
     );
 }
 
+/// #647: "Open in system terminal" of a History entry follows Resume's answer. A harness started by hand in a shell tab
+/// holds its conversation until the shell is back at its prompt; copying its command works all along.
+#[tokio::test]
+async fn a_conversation_whose_harness_left_its_shell_opens_outside() {
+    use marshell_core::pty::Mark;
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let st = state(home.path());
+    let app = router(st.clone());
+    let tab = start(&app, None, work.path(), json!({})).await;
+    let mark = |mark| {
+        let away = marshell_protocol::api::UiView {
+            window_focused: false,
+            visible_tabs: Vec::new(),
+            main_tab: None,
+        };
+        st.registry().mark(&tab, mark, &away);
+    };
+    mark(Mark::Executed);
+    let transcript = work.path().join("left-1.jsonl");
+    std::fs::write(&transcript, "{}\n").unwrap();
+    let in_front = |body: &mut Value| {
+        body["session_id"] = "left-1".into();
+        body["transcript_path"] = transcript.to_string_lossy().as_ref().into();
+        body["cwd"] = work.path().to_string_lossy().as_ref().into();
+    };
+    hook_with(&app, &tab, "SessionStart", in_front).await;
+    let refused = post(&app, "/v1/history/claude/left-1/open-outside").await;
+    let copied = get(&app, "/v1/history/claude/left-1/resume-command").await.0;
+    let opened_early = opened(work.path());
+    mark(Mark::Finished(Some(0)));
+    let copied_after = get(&app, "/v1/history/claude/left-1/resume-command").await.0;
+    let after = post(&app, "/v1/history/claude/left-1/open-outside").await;
+    if let Some(session) = st.remove_session(&tab) {
+        session.force_kill();
+    }
+    assert_eq!(refused.0, StatusCode::CONFLICT, "{}", refused.1);
+    assert_eq!(reason(&refused.1), "End the terminal first.");
+    assert!(!opened_early);
+    assert_eq!((copied, copied_after), (StatusCode::OK, StatusCode::OK));
+    assert_eq!(after.0, StatusCode::NO_CONTENT, "{}", after.1);
+    assert!(opened(work.path()));
+}
+
 /// Ends the tab's process and waits until its row is Exited.
 async fn end_tab(st: &AppState, tab: &str) {
     st.session(tab).expect("the tab runs").force_kill();
