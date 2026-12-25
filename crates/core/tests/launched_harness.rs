@@ -2772,7 +2772,8 @@ async fn shows_program(f: &Fixture, tab: &str, program: &str) -> bool {
 const PLAIN: &str = "plain-marshell-test";
 
 /// `PLAIN` in the fixture's folder, as Git Bash writes its path, and what stops it. A Windows program, whose parent is
-/// the shell that ran it: one of Git Bash's own (`sleep`) leaves the shell's process tree as Cygwin starts it.
+/// the shell that ran it: one of Git Bash's own (`sleep`) leaves the shell's process tree as Cygwin starts it, unless the
+/// shell `exec`s it.
 fn plain_program(f: &Fixture) -> (String, StandInReaper) {
     let exe = f._dir.path().join(format!("{PLAIN}.exe"));
     std::fs::copy(env!("CARGO_BIN_EXE_fake-agent"), &exe).unwrap();
@@ -3036,6 +3037,106 @@ async fn a_git_bash_that_sends_no_executed_mark_shows_the_program_it_runs_and_ne
     assert!(bash, "the row never showed the person's own bash: {text}");
     assert_eq!(first, [""; 0], "at its first prompt: {text}");
     assert_eq!(later, [""; 0], "at its prompt after a command: {text}");
+}
+
+/// Whether the tab's row comes to name no program, and names none for two and a half seconds on end, while its command
+/// runs, with every program it named before that. The watcher reads the tab every second, so a name one reading caught
+/// of a process there for a moment is gone at the next and only makes this wait, while a name for what runs comes back
+/// at each reading.
+async fn comes_to_name_nothing(state: &AppState, tab: &str) -> (bool, Vec<String>) {
+    let mut shown: Vec<String> = Vec::new();
+    let mut unnamed = Instant::now();
+    loop {
+        let row = state.registry().row(tab).unwrap();
+        if row.command != marshell_protocol::api::CommandState::Running {
+            return (false, shown);
+        }
+        if let Some(foreground) = row.foreground {
+            if shown.last() != Some(&foreground.program) {
+                shown.push(foreground.program);
+            }
+            unnamed = Instant::now();
+        } else if unnamed.elapsed() >= Duration::from_millis(2500) {
+            return (true, shown);
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// #542, the owner's ruling of 2026-12-24: while a Git Bash tab runs a command and only the shell's own start, copies of
+/// it and its own tools (`sleep`) are in front, the row names no program and still runs a command, which it shows as
+/// Working and "Running a Command". A bell of such a command, long after the person's typing, still raises attention. A
+/// Windows program in the same tab is still named, alone and in a pipeline with one of Git Bash's own tools.
+#[tokio::test]
+async fn a_git_bash_that_runs_its_own_tool_names_no_program_and_still_runs_a_command() {
+    use marshell_protocol::api::CommandState;
+    let Some((f, tab, first)) = git_bash_at_its_first_prompt(Came::New, true, "").await else {
+        return;
+    };
+    first.reader.abort();
+    let session = f.state.session(&tab).unwrap();
+    let running = |st: &AppState, tab: &str| {
+        st.registry()
+            .row(tab)
+            .is_some_and(|row| row.command == CommandState::Running)
+    };
+    let mut failures = Vec::new();
+    for (line, rings) in [
+        ("sleep 3; printf '\\a'; sleep 8", true),
+        // A copy of the shell stays in front of it while each of these runs.
+        ("(sleep 8; true)", false),
+        ("x=$(sleep 8; true)", false),
+        ("sleep 8 | cat", false),
+    ] {
+        let before = epoch(&f.state, &tab);
+        let asked = f.state.registry().row(&tab).unwrap().attention.is_some();
+        assert!(!(rings && asked), "{line}: attention before its bell");
+        session.write_input(format!("{line}\r").into_bytes());
+        let started = wait_until(&f.state, &tab, running).await;
+        // The bell rings between the two sleeps, with the second one's eight seconds left for it to be seen in.
+        let rang = !rings
+            || wait_until(&f.state, &tab, |st, tab| {
+                st.registry()
+                    .row(tab)
+                    .is_some_and(|row| row.attention.is_some() && row.command == CommandState::Running)
+            })
+            .await;
+        let (unnamed, shown) = comes_to_name_nothing(&f.state, &tab).await;
+        let row = f.state.registry().row(&tab).unwrap();
+        let chain = session.foreground_chain();
+        eprintln!("{line}: showed {shown:?}, chain {chain:?}");
+        assert!(started, "{line}: never ran: {row:?}");
+        if unnamed {
+            // The command ran all along, and what it left in front of the shell was read, not absent.
+            assert_eq!(row.command, CommandState::Running, "{line}");
+            assert!(chain.is_some_and(|c| c.iter().any(|p| p == "bash")), "{line}");
+        } else {
+            failures.push(format!("{line}: the row went on naming {shown:?}"));
+        }
+        if !rang {
+            failures.push(format!("{line}: its bell raised no attention"));
+        }
+        assert!(
+            fresh_prompt(&f.state, &tab, before + 1).await,
+            "{line}: never ended: {}",
+            screen(&f.state, &tab)
+        );
+    }
+    let (program, _reaper) = plain_program(&f);
+    for line in [
+        format!("'{program}' sleep-then-exit 4"),
+        format!("'{program}' sleep-then-exit 4 | cat"),
+        format!("sleep 4 | '{program}' sleep-then-exit 4"),
+    ] {
+        let before = epoch(&f.state, &tab);
+        session.write_input(format!("{line}\r").into_bytes());
+        if !shows_program(&f, &tab, PLAIN).await {
+            failures.push(format!("{line}: the row never showed it"));
+        }
+        assert!(fresh_prompt(&f.state, &tab, before + 1).await, "{line}: never ended");
+    }
+    stop(&f.state, &tab);
+    assert!(failures.is_empty(), "{failures:#?}");
 }
 
 /// #538, the owner's answer of 2026-12-25: a PowerShell whose profile sends `[Console]::Out` elsewhere says at each prompt
