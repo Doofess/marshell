@@ -55,36 +55,49 @@ const tokens = parseTokens(read("styles/tokens.css"), ":root");
 const accents = parseTokens(read("styles/accents.css"), ":root");
 const washes = rules("styles/tokens.css", ":root");
 
+/** A theme with or without more contrast, whose block on the root overrides tokens (appearance.css). */
+type Look = { theme: Theme; tokens: typeof tokens; washes: Record<string, string> };
+const moreBlock = rules("styles/appearance.css", ':root[data-contrast="more"]');
+// What the block sets through var() or color-mix() is not among its parsed tokens, so the plain value must not answer for it.
+const moreTokens = {
+  ...Object.fromEntries(Object.entries(tokens).filter(([name]) => !(name in moreBlock))),
+  ...parseTokens(read("styles/appearance.css"), ':root[data-contrast="more"]'),
+};
+const LOOKS = THEMES.flatMap((theme) => [
+  { name: theme, theme, tokens, washes },
+  { name: `${theme}, more contrast`, theme, tokens: moreTokens, washes: { ...washes, ...moreBlock } },
+]);
+
 type Env = Record<string, string>;
 type Paint = { color: string; alpha: number };
 
-/** The colour a CSS value paints in one theme, for the forms these sheets use. */
-function paint(value: string, env: Env, theme: Theme): Paint {
+/** The colour a CSS value paints in one look, for the forms these sheets use. */
+function paint(value: string, env: Env, look: Look): Paint {
   const v = value.replace(/^inset 0 0 0 100vmax /, "");
   const gradient = /^linear-gradient\((var\(--[\w-]+\)), \1\)$/.exec(v);
-  if (gradient) return paint(gradient[1]!, env, theme);
+  if (gradient) return paint(gradient[1]!, env, look);
   const ref = /^var\((--[\w-]+)(?:,\s*(.+))?\)$/.exec(v);
   if (ref) {
     const [, name, fallback] = ref;
-    if (env[name!]) return paint(env[name!]!, env, theme);
-    const token = tokens[name!] ?? accents[name!];
-    if (token) return { color: token[theme], alpha: 1 };
-    if (washes[name!]) return paint(washes[name!]!, env, theme);
-    if (fallback) return paint(fallback, env, theme);
+    if (env[name!]) return paint(env[name!]!, env, look);
+    const token = look.tokens[name!] ?? accents[name!];
+    if (token) return { color: token[look.theme], alpha: 1 };
+    if (look.washes[name!]) return paint(look.washes[name!]!, env, look);
+    if (fallback) return paint(fallback, env, look);
     throw new Error(`nothing sets ${name}`);
   }
   const mix = /^color-mix\(in oklch, (var\(.+?\)) (\d+)%, (transparent|var\(.+\))\)$/.exec(v);
   if (mix) {
     const [, a, share, b] = mix;
-    const first = paint(a!, env, theme).color;
+    const first = paint(a!, env, look).color;
     const s = Number(share) / 100;
     if (b === "transparent") return { color: first, alpha: s };
     // The second colour may be a wash itself: the browser mixes premultiplied, so its alpha weighs it.
-    const second = paint(b!, env, theme);
+    const second = paint(b!, env, look);
     const alpha = s + (1 - s) * second.alpha;
     return { color: mixed(first, second.color, s / alpha), alpha };
   }
-  if (v === "inherit" && env.inherit) return paint(env.inherit, env, theme);
+  if (v === "inherit" && env.inherit) return paint(env.inherit, env, look);
   throw new Error(`cannot read ${value}`);
 }
 
@@ -120,12 +133,12 @@ function env(place: Place): Env {
   return { ...out, ...place.env };
 }
 
-function background(place: Place, theme: Theme): string {
+function background(place: Place, look: Look): string {
   let bg = "";
   for (const layer of place.under) {
     const value = declared(layer, "layer");
     if (value === undefined || value === "none" || value === "transparent") continue;
-    const p = paint(value, env(place), theme);
+    const p = paint(value, env(place), look);
     bg = p.alpha === 1 ? p.color : overlay(p.color, bg, p.alpha);
   }
   return bg;
@@ -364,12 +377,12 @@ for (const [where, lines] of diffBoxes) {
 }
 
 describe("text on filled rows and boxes", () => {
-  for (const theme of THEMES)
+  for (const look of LOOKS)
     for (const p of places)
-      it(`${p.name} (${theme})`, () => {
-        const bg = background(p, theme);
+      it(`${p.name} (${look.name})`, () => {
+        const bg = background(p, look);
         const low = Object.entries(p.text)
-          .map(([what, ref]) => [what, contrast(paint(declared(ref, "text")!, env(p), theme).color, bg)] as const)
+          .map(([what, ref]) => [what, contrast(paint(declared(ref, "text")!, env(p), look).color, bg)] as const)
           .filter(([, ratio]) => ratio < 4.5)
           .map(([what, ratio]) => `${what} ${ratio.toFixed(2)} on ${bg}`);
         expect(low, low.join("; ")).toEqual([]);
@@ -383,7 +396,7 @@ describe("every text tier on the washes it may stand on", () => {
     for (const surface of ["--bg-work", "--bg-frame"])
       for (const [wash, tiers] of Object.entries(takes))
         it(`${tiers.join(", ")} on ${wash} over ${surface} (${theme})`, () => {
-          const bg = background({ name: "", under: [surface, wash], text: {} }, theme);
+          const bg = background({ name: "", under: [surface, wash], text: {} }, { theme, tokens, washes });
           for (const t of tiers) expect(contrast(tokens[t]![theme], bg), t).toBeGreaterThanOrEqual(4.5);
         });
 });
@@ -404,7 +417,7 @@ describe("no rule writes a tier on a wash that cannot take it", () => {
     for (const surface of ["--bg-work", "--bg-frame"])
       it(`over ${surface} (${theme})`, () => {
         const low = pairs.flatMap(({ where, wash, tier }) => {
-          const ratio = contrast(tokens[tier]![theme], background({ name: "", under: [surface, wash], text: {} }, theme));
+          const ratio = contrast(tokens[tier]![theme], background({ name: "", under: [surface, wash], text: {} }, { theme, tokens, washes }));
           return ratio < 4.5 ? [`${where}: ${tier} on ${wash} ${ratio.toFixed(2)}`] : [];
         });
         expect(low, low.join("; ")).toEqual([]);
@@ -422,7 +435,7 @@ describe("a field that is off does not look like one that is on", () => {
   for (const theme of THEMES)
     for (const [when, set] of shades)
       it(`${when} (${theme})`, () => {
-        const [on, off] = [fieldOn, fieldOff].map((field) => background({ ...box, under: [...box.under, field], env: set }, theme));
+        const [on, off] = [fieldOn, fieldOff].map((field) => background({ ...box, under: [...box.under, field], env: set }, { theme, tokens, washes }));
         expect(off).not.toBe(on);
       });
 });
