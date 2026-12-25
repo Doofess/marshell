@@ -423,6 +423,17 @@ describe("LiveApp: resume", () => {
     await actions.resume("nope");
     expect(api.resume).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ["a plain tab", {}],
+    ["an administrator tab", { elevated: true }],
+  ])("does nothing for %s whose harness exited while its shell runs: no request, no tab brought up, no toast (#606)", async (_name, patch) => {
+    const { api, actions, select } = setup([claude(1, { ...patch, harness: undefined }), info(2)], "t2");
+    await actions.resume("t1");
+    await actions.resume("t1", true, true);
+    expect([api.resumePlan, api.resume, api.restart, select].flatMap((call) => call.mock.calls)).toEqual([]);
+    expect(actions.getState()).toMatchObject({ toast: null, resuming: [] });
+  });
 });
 
 describe("Toast", () => {
@@ -1060,13 +1071,11 @@ describe("LiveApp: Resume that only shows a tab's bar (#541)", () => {
     const draw = source.slice(source.indexOf("  const renderTerminal = "));
     expect(draw.slice(0, draw.indexOf("\n  );"))).toMatch(/\{bar && info && \(\s*<SessionResumeBar/);
   });
-  // #548: the actions decide what a prompt or a return to the screen means; the bar only says when it may have changed.
-  it("shows the actions the shell's command state as it changes, and the bar coming on or off screen", () => {
+  // #548: the actions decide what a return to the screen means; the bar only says when it may have changed.
+  it("shows the actions the bar coming on or off screen", () => {
     const bar = source.slice(source.indexOf("function SessionResumeBar("));
     const body = bar.slice(0, bar.indexOf("\n}"));
-    expect(body).toMatch(/useEffect\(\(\) => actions\.seeResumeBar\(info\.tab_id, info\.command, onScreen, takesKeys\), \[[^\]]*info\.command\.kind[^\]]*lastExit[^\]]*promptNumber[^\]]*onScreen[^\]]*held[^\]]*takesKeys\]\);/);
-    // An empty Enter changes the prompt's number alone (#557).
-    expect(body).toContain('const promptNumber = info.command.kind === "prompt" ? info.command.number : undefined;');
+    expect(body).toMatch(/useEffect\(\(\) => actions\.seeResumeBar\(info\.tab_id, onScreen, takesKeys\), \[[^\]]*onScreen[^\]]*held[^\]]*takesKeys\]\);/);
     // The window's own rule for who gets the keys, which `renderTerminal` gives the bar only where there is no terminal (#556).
     expect(body).toContain("const takesKeys = props.keyboard && resumeTakesKeyboard(props.keyboard);");
     // After the effect that loads, so the bar is up when the first look comes.

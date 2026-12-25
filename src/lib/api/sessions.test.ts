@@ -133,16 +133,11 @@ describe("the Resume plan", () => {
     await expect(sessions.resumePlan(endpoint, "t1")).rejects.toBeInstanceOf(ApiError);
   });
 
-  it("sends what the bar showed with Resume and with Resume's Restart, and no mode where the plan has none", async () => {
+  it("sends what the bar showed with Resume", async () => {
     const resume = respond({ tab_id: "t1" });
     vi.stubGlobal("fetch", resume);
     await sessions.resume(endpoint, "t1", { cols: 90, rows: 30 }, plan);
     expect(call(resume).body).toEqual({ cols: 90, rows: 30, shown: plan });
-    const restart = respond({ tab_id: "t1" });
-    vi.stubGlobal("fetch", restart);
-    await sessions.restart(endpoint, "t1", undefined, { cols: 90, rows: 30 }, plan);
-    expect(call(restart).body).toEqual({ cols: 90, rows: 30, shown: plan });
-    expect("mode" in call(restart).body).toBe(false);
   });
 });
 

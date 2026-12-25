@@ -9,7 +9,7 @@ describe("LivePalette", () => {
     const ids = LIVE_COMMANDS.map((c) => c.id);
     for (const id of ["launcher", "close", "reopen", "rename", "move-up", "move-down", "profiles", "appearance", "settings", "resume", "nav-next-pane", "nav-none", "focus-mode", "sidebar", "group-by-project", "copy-recording-path", "pause", "continue"]) expect(ids, id).toContain(id);
     // Every other row would do nothing when chosen. (Resume has no key shortcut; the window runs it from the palette.)
-    for (const id of ids) expect(["settings", "profiles", "appearance", "agents", "diagnostics", "notifications", "history-settings", "pause-notifications", "departures", "instructions", "nav-next-pane", "resume", "group-by-project", "clean-up-task", "copy-recording-path", "run-script", "stop-script", "edit-references", "pause", "continue", "change-mode", "new-session-admin", "dismiss-typed-notice"].includes(id) || id.startsWith("mode-") || commandShortcut(id) !== null, id).toBe(true);
+    for (const id of ids) expect(["settings", "profiles", "appearance", "agents", "diagnostics", "notifications", "history-settings", "pause-notifications", "departures", "instructions", "nav-next-pane", "resume", "group-by-project", "clean-up-task", "copy-recording-path", "run-script", "stop-script", "edit-references", "pause", "continue", "change-mode", "new-session-admin"].includes(id) || id.startsWith("mode-") || commandShortcut(id) !== null, id).toBe(true);
     for (const id of ["run-script", "stop-script", "edit-references", "pause-notifications", "mode-manual", "mode-plan", "mode-auto-edit", "mode-full-auto", "mode-bypass"]) expect(ids, id).toContain(id);
     expect(ids).toContain("instructions");
     expect(ids).not.toContain("go-to-session");
@@ -29,12 +29,6 @@ describe("LivePalette", () => {
     const show = (hidden?: string[]) => renderToStaticMarkup(<LivePalette sessions={PALETTE_SESSIONS} os="windows" hidden={hidden} onRun={() => {}} onClose={() => {}} />);
     expect(show()).toContain("Resume this session");
     expect(show(["resume"])).not.toContain("Resume this session");
-  });
-  it("offers dismissing the typing notice from the keyboard, hidden where the window says there is none", () => {
-    const show = (hidden?: string[]) => renderToStaticMarkup(<LivePalette sessions={PALETTE_SESSIONS} os="windows" hidden={hidden} onRun={() => {}} onClose={() => {}} />);
-    expect(LIVE_COMMANDS.map((c) => c.id)).toContain("dismiss-typed-notice");
-    expect(show()).toContain("Dismiss this tab&#x27;s typing notice");
-    expect(show(["dismiss-typed-notice"])).not.toContain("Dismiss this tab&#x27;s typing notice");
   });
   it("offers Review this task's changes unless the window hides it (the active session is not a task)", () => {
     const show = (hidden?: string[]) => renderToStaticMarkup(<LivePalette sessions={PALETTE_SESSIONS} os="windows" hidden={hidden} onRun={() => {}} onClose={() => {}} />);
