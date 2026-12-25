@@ -596,8 +596,7 @@ async fn opens_elsewhere(
 /// recorded in (`resume_plan::harness_starts_in`), before `resume_plan::pick` reads that directory: reading another
 /// distro's share starts that distro. So it comes before what `pick` says of the conversation's file (gone, or one
 /// Marshell won't open), which can be on that share too. None for a tab with no harness to bring back, which keeps its own
-/// sentence, and for a directory recorded as the distro names it when the distro the tab ran in isn't known, which `open`
-/// judges once it is mapped. Blocking: it reads the History index.
+/// sentence. Blocking: it reads the History index.
 fn unread_in_another_distro(st: &AppState, info: &SessionInfo) -> Option<String> {
     let agent = info.harness.as_deref()?;
     let launched = info.agent.as_deref() == Some(agent);
@@ -618,9 +617,18 @@ fn unread_in_another_distro(st: &AppState, info: &SessionInfo) -> Option<String>
     if !guessed && copy_profile(st, Some(&info.profile_id)).ok()?.family != ShellFamily::Wsl {
         return None;
     }
-    // A Linux one is the distro's its last process started in, where that is known: `pick` maps it to the share of the
-    // default Marshell remembers (`place::place_of`), which may be another one (#547).
+    // `place::place_of` has no place for a Linux one of a distro that can't be told (#553), and `pick` would say so in
+    // Resume's words: it is refused as any other guess. One on a drive is the same from any distro, so it opens.
     let started = is_linux(&dir).then(|| st.tab_distros().last(&info.tab_id)).flatten();
+    let names_none = || {
+        let profile = copy_profile(st, Some(&info.profile_id));
+        profile.is_ok_and(|profile| crate::wsl::distro_of_argv(&profile.command).is_none())
+    };
+    let untold = guessed || (started.is_none() && names_none());
+    if untold && is_linux(&dir) && crate::wsl::to_windows("", &dir).is_none() {
+        return Some(guess_refusal(Whose::Tab, Purpose::Open));
+    }
+    // Where that is known, it is on the share of the distro the tab's last process started in, where `pick` looks for it.
     let mapped = started.and_then(|distro| crate::wsl::to_windows(&distro, &dir));
     let dir = mapped.map_or(dir, |path| path.to_string_lossy().into_owned());
     open_in_another_distro(st, Some(&info.profile_id), &dir, guessed, Whose::Tab)
@@ -628,9 +636,8 @@ fn unread_in_another_distro(st: &AppState, info: &SessionInfo) -> Option<String>
 
 /// `Plan::guessed` for the directory Resume starts the harness `agent` of the stopped tab `info` in
 /// (`resume_plan::harness_starts_in`): the conversation's, recorded under a guess, or, with none recorded, one a Resume
-/// started the tab in by a guess (`guessed_start`), or a Linux one the tab reported, which `place::place_of` maps to a
-/// guess's share when the distro of the tab's last process can't be told. Never a share the tab was launched on, which
-/// nothing guessed. Blocking: it reads the History index.
+/// started the tab in by a guess (`guessed_start`), or a Linux one the tab reported, when the distro of the tab's last
+/// process can't be told. Never a share the tab was launched on, which nothing guessed. Blocking: it reads the History index.
 fn guessed_folder(st: &AppState, info: &SessionInfo, agent: &str) -> bool {
     if let Some(conversation) = super::resume_plan::conversation(st, info, agent) {
         return folder_of(st, &conversation).1;
@@ -1207,6 +1214,59 @@ mod tests {
         for dir in [r"\\wsl.localhost\NoSuchDistro547a\home\u", "/home/u"] {
             assert_eq!(opens(A, true, dir), None, "{dir}");
         }
+    }
+
+    /// #553: a Linux directory the tab reported, with no conversation recorded, in a distro Marshell can't tell is refused as
+    /// a guess before anything reads it: the tab's process started in one it can't tell, or no process of the tab started
+    /// since Marshell did and its profile names none. One on a drive, or of a profile that names its distro, goes on.
+    #[cfg(windows)]
+    #[test]
+    fn a_linux_directory_of_a_distro_that_cant_be_told_opens_nothing() {
+        const A: &str = "NoSuchDistro553a";
+        let refusal = |command: &[&str], started: bool, dir: &str| {
+            let home = tempfile::tempdir().unwrap();
+            let st = AppState::new(
+                "t".into(),
+                1,
+                Vec::new(),
+                home.path().to_path_buf(),
+                vec![profile("wsl", ShellFamily::Wsl, command)],
+            )
+            .with_tab_path(|| None)
+            .with_default_distro(|| Some(A.into()))
+            .with_default_distro_now(|| Some(A.into()));
+            let relaunch = crate::registry::Relaunch {
+                elevated: false,
+                profile_id: "wsl".into(),
+                agent: Some("claude".into()),
+                cwd: r"C:\".into(),
+                mode: None,
+                name: "Claude Code".into(),
+                preset: None,
+            };
+            let generation = st.registry().reserve("t1", relaunch);
+            if started {
+                st.tab_distros().starting("t1", generation, None);
+                st.tab_distros().started("t1", generation, None);
+            }
+            let mut info = st.registry().row("t1").unwrap();
+            info.harness = Some("claude".into());
+            info.current_dir = Some(dir.into());
+            unread_in_another_distro(&st, &info)
+        };
+        for started in [true, false] {
+            assert_eq!(
+                refusal(&["wsl.exe"], started, "/home/u").as_deref(),
+                Some(GUESS_NOT_OPENED),
+                "started: {started}"
+            );
+            assert_eq!(
+                refusal(&["wsl.exe"], started, "/mnt/c/work"),
+                None,
+                "started: {started}"
+            );
+        }
+        assert_eq!(refusal(&["wsl.exe", "-d", A], false, "/home/u"), None);
     }
 
     /// #546: the directory the console would start in decides, once a Linux one a tab reported is mapped to its distro's
