@@ -96,7 +96,8 @@ fn remove_link(path: &Path) -> io::Result<()> {
     unless_gone(path, std::fs::remove_file(path).or_else(|_| std::fs::remove_dir(path)))
 }
 
-/// `removed`, but no failure when nothing is at `path` any more: another Marshell starting on this home was first.
+/// `removed`, but no failure when nothing is at `path` any more. Two Marshells that start on one home at the same moment
+/// can still each log a failure, because Windows denies one what the other is deleting; what is left is nothing.
 fn unless_gone(path: &Path, removed: io::Result<()>) -> io::Result<()> {
     match removed {
         Err(_) if matches!(look(path), Ok(None)) => Ok(()),
