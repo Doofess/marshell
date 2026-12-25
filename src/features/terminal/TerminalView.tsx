@@ -25,6 +25,7 @@ import { pathLinkProvider } from "./pathLinks";
 import { linkTarget, urlLinkProvider, webLinkHandler } from "./urlLinks";
 import { useBrowserSettings } from "../browser/browserSettings";
 import { ReplayGate } from "./replayGate";
+import { takeHeldPaste, trackHeldLines } from "./heldPaste";
 import { sendsFirstSize, shouldFit } from "./fitGate";
 import { FitHoldContext, fitHold } from "./fitHold";
 import { registerTerminal } from "./terminals";
@@ -266,6 +267,8 @@ export function TerminalView({ endpoint, tabId, elevated = false, placeholder, o
     // Shell integration marks (OSC 133): remember each prompt's line, and mark a finished command's exit code beside it.
     const tracker = trackPrompts(term);
     promptsRef.current = tracker.prompts;
+    // Whether PowerShell's own prompt holds pasted lines until Enter (heldPaste.ts).
+    const heldLines = trackHeldLines(term);
     // Replies xterm generates while it parses output from before this terminal attached answer nobody (#60).
     const gate = new ReplayGate();
     // Mode 2031: tell a program that asked when the terminal switches between dark and light. The answer to a 996 query
@@ -296,6 +299,7 @@ export function TerminalView({ endpoint, tabId, elevated = false, placeholder, o
         }
         term.reset();
         tracker.reset();
+        heldLines.reset();
         landedRef.current = null;
         term.write(screen, () => {
           gate.parsed(seq);
@@ -337,6 +341,7 @@ export function TerminalView({ endpoint, tabId, elevated = false, placeholder, o
       }),
       term.onWriteParsed(() => meter.markOutput()),
       tracker,
+      heldLines,
       schemeMode,
       lastLine,
     ];
@@ -372,14 +377,18 @@ export function TerminalView({ endpoint, tabId, elevated = false, placeholder, o
     fitIfShown();
     sendFirstSize();
 
-    // Capture phase, so an image-only paste is taken before xterm sees it; every other paste reaches xterm unchanged.
+    // Capture phase, so an image-only paste, and several lines PowerShell's prompt holds, are taken before xterm sees them; every
+    // other paste reaches xterm unchanged. Ctrl+V, the right-click menu's Paste and a dictation tool all come here.
     const onPaste = (e: ClipboardEvent) => {
       const data = e.clipboardData;
+      if (!data) return;
       const handler = imagePasteRef.current;
-      if (!data || !handler) return;
-      const index = imageOnlyPaste(data);
+      const index = handler ? imageOnlyPaste(data) : null;
       const file = index === null ? null : data.files[index];
-      if (!file) return;
+      if (!handler || !file) {
+        takeHeldPaste(e, term, heldLines);
+        return;
+      }
       e.preventDefault();
       e.stopPropagation();
       handler(file);

@@ -1,9 +1,8 @@
 //! `GET /v1/events`: pushes the session list and the held permission requests to the UI. Every
 //! message is a text frame: `{"type":"sessions","data":SessionsSnapshot}` and
 //! `{"type":"permissions","data":[PermissionView]}` (oldest request first) and
-//! `{"type":"doctor","data":DoctorSummary}` and `{"type":"opens","data":[PaneOpen]}` (what `marshell open` asked
-//! for and the app has not answered, oldest first). Each kind is sent once on connect (in that order), then once
-//! per change.
+//! `{"type":"opens","data":[PaneOpen]}` (what `marshell open` asked for and the app has not answered, oldest first).
+//! Each kind is sent once on connect (in that order), then once per change.
 //! The UI sends nothing; whatever text it does send is ignored.
 
 use super::AppState;
@@ -14,7 +13,6 @@ use futures_util::SinkExt;
 use futures_util::StreamExt;
 use marshell_protocol::api::{PaneOpen, SessionsSnapshot};
 use marshell_protocol::brand;
-use marshell_protocol::doctor::DoctorSummary;
 use marshell_protocol::hook::PermissionView;
 use std::time::Duration;
 use tokio::sync::watch;
@@ -24,11 +22,10 @@ const SEND_TIMEOUT: Duration = Duration::from_secs(10);
 pub async fn handler(State(st): State<AppState>, ws: WebSocketUpgrade) -> Response {
     let rx = st.0.registry.subscribe();
     let holds = st.holds().subscribe();
-    let doctor = st.doctor().summary.subscribe();
     let opens = st.opens().subscribe();
     // Echo our subprotocol, or browsers drop the connection.
     ws.protocols([brand::WS_SUBPROTOCOL])
-        .on_upgrade(move |socket| run(socket, st, rx, (holds, doctor, opens)))
+        .on_upgrade(move |socket| run(socket, st, rx, (holds, opens)))
 }
 
 fn event(snapshot: &SessionsSnapshot) -> Message {
@@ -38,11 +35,6 @@ fn event(snapshot: &SessionsSnapshot) -> Message {
 
 fn permissions_event(views: &[PermissionView]) -> Message {
     let json = serde_json::json!({ "type": "permissions", "data": views });
-    Message::Text(json.to_string().into())
-}
-
-fn doctor_event(summary: &DoctorSummary) -> Message {
-    let json = serde_json::json!({ "type": "doctor", "data": summary });
     Message::Text(json.to_string().into())
 }
 
@@ -62,18 +54,14 @@ fn opens_frames(rx: &mut watch::Receiver<SessionsSnapshot>, waiting: &[PaneOpen]
     frames
 }
 
-/// The watched values besides the session list: the held requests' counter, the Doctor's summary and the waiting opens.
-type Watched = (
-    watch::Receiver<u64>,
-    watch::Receiver<DoctorSummary>,
-    watch::Receiver<Vec<PaneOpen>>,
-);
+/// The watched values besides the session list: the held requests' counter and the waiting opens.
+type Watched = (watch::Receiver<u64>, watch::Receiver<Vec<PaneOpen>>);
 
 async fn run(
     socket: WebSocket,
     st: AppState,
     mut rx: watch::Receiver<SessionsSnapshot>,
-    (mut holds, mut doctor, mut opens): Watched,
+    (mut holds, mut opens): Watched,
 ) {
     let (mut tx, mut incoming) = socket.split();
     // The first send covers the state at connect; `borrow_and_update` marks it as seen.
@@ -85,10 +73,6 @@ async fn run(
     // The views are cloned under the holds lock, which is released before anything is sent.
     holds.borrow_and_update();
     if !send_permissions(&mut tx, &st, &mut rx).await {
-        return;
-    }
-    let first = doctor_event(&doctor.borrow_and_update());
-    if !send(&mut tx, first).await {
         return;
     }
     // A window that connects again (a reload) gets what waited while it was away.
@@ -114,15 +98,6 @@ async fn run(
                 }
                 holds.borrow_and_update();
                 if !send_permissions(&mut tx, &st, &mut rx).await {
-                    break;
-                }
-            }
-            changed = doctor.changed() => {
-                if changed.is_err() {
-                    break;
-                }
-                let msg = doctor_event(&doctor.borrow_and_update());
-                if !send(&mut tx, msg).await {
                     break;
                 }
             }

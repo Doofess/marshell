@@ -16,6 +16,8 @@
 //! - A directory that no longer exists, that is a network location (ruling 20), or that Marshell can't place on this PC
 //!   (ruling 32: it has no Windows form, or it is in a WSL distro Marshell can't tell, #553) is said, and the shell starts
 //!   in the launch directory instead. A harness never starts anywhere else.
+//! - A directory in a WSL distro that the tab's profile doesn't start, or on a distro's share by a guess, starts nothing,
+//!   the shell included, and one sentence says why (#552). So does a launch directory there that would take another's place.
 //!
 //! Every directory here but the launch directory was reported (ADR 0008): it goes through the side pane's place
 //! (`place::place_of`) before anything starts in it, so a network share or a remote path is never opened, and a mapped
@@ -24,7 +26,8 @@
 //! owner's ruling 47); the bar still never reads one there (ruling 43).
 
 use super::AppState;
-use super::place::{Place, Why, in_untold_distro, place_of};
+use super::outside::{NOT_RESUMED, Whose, guessed_start, in_another_distro, unread_in_another_distro};
+use super::place::{Place, Why, in_untold_distro, opened_as, place_of};
 use super::sessions::{Ask, NO_CONVERSATION, Resume, agent_display_name, recognised, resume_session};
 use crate::registry::ClickFound;
 use marshell_protocol::api::{SessionInfo, ShellFamily};
@@ -140,22 +143,24 @@ impl Unusable {
         }
     }
 
+    /// Why nothing starts in it, for a sentence that goes on.
+    fn why(&self) -> String {
+        match self {
+            Unusable::Gone(dir) => format!("Its directory {dir} no longer exists"),
+            Unusable::Network(dir) => format!("{dir} is a network location, which Marshell won't open"),
+            Unusable::NoForm(dir) => format!("Marshell can't tell where {dir} is on this PC"),
+        }
+    }
+
     /// What the bar says when the shell starts in the launch directory instead (`launch`: whether the tab has one).
     fn note(&self, launch: bool) -> String {
-        let instead = if launch {
-            "so Resume opens the shell in the directory it started in."
-        } else {
-            "so Resume opens the shell."
-        };
-        match self {
-            Unusable::Gone(dir) => format!("Its directory {dir} no longer exists, {instead}"),
-            Unusable::Network(dir) => format!("{dir} is a network location, which Marshell won't open, {instead}"),
+        let instead = match self {
             // The owner's ruling 32, word for word.
-            Unusable::NoForm(dir) if launch => {
-                format!("Marshell can't tell where {dir} is on this PC, so the shell opens where the tab started.")
-            }
-            Unusable::NoForm(dir) => format!("Marshell can't tell where {dir} is on this PC, {instead}"),
-        }
+            Unusable::NoForm(_) if launch => "so the shell opens where the tab started.",
+            _ if launch => "so Resume opens the shell in the directory it started in.",
+            _ => "so Resume opens the shell.",
+        };
+        format!("{}, {instead}", self.why())
     }
 
     /// The directory, when it is gone.
@@ -469,11 +474,58 @@ fn current(info: &SessionInfo) -> &str {
         .unwrap_or(&info.cwd)
 }
 
+/// Why Resume starts no harness in the directory the stopped tab `info` would bring one back in: it is in a WSL distro the
+/// tab's profile doesn't start (`outside::unread_in_another_distro`, #552). A Linux one of a distro that can't be told is
+/// not refused: Resume starts the shell where the tab was launched, and says so (#553, the owner's ruling 32). Blocking, as
+/// that check; it reads nothing on a share.
+fn harness_elsewhere(st: &AppState, info: &SessionInfo) -> Option<String> {
+    let recorded = conversation_folder(st, info, info.harness.as_deref()?);
+    if in_untold_distro(st, info, recorded.as_deref().unwrap_or(current(info))) {
+        return None;
+    }
+    unread_in_another_distro(st, info, NOT_RESUMED)
+}
+
+/// `harness_elsewhere` for the shell, in the tab's last current directory: the shell would start in another distro there
+/// too. One that a Resume put the tab in by a guess is refused as a guess (`outside::guessed_start`, #547).
+fn shell_elsewhere(st: &AppState, info: &SessionInfo) -> Option<String> {
+    // A directory with no path here is `look`'s to say.
+    let opened = opened_as(st, info, current(info)).ok()?;
+    let guessed = guessed_start(st, info).is_some();
+    let profile = Some(info.profile_id.as_str());
+    in_another_distro(st, profile, dir_text(&opened), guessed, Whose::Tab, NOT_RESUMED)
+}
+
+/// Err when `place` would be the launch directory, for the reason `launch` that it was left out (#552): it is in another
+/// distro.
+fn unless_left_out(place: &StartsIn, launch: Option<&String>) -> Result<(), String> {
+    match (&place.dir, launch) {
+        (None, Some(launch)) => Err(match &place.instead_of {
+            Some(unusable) => format!("{}. {launch}", unusable.why()),
+            None => launch.clone(),
+        }),
+        _ => Ok(()),
+    }
+}
+
 /// What a Resume of the stopped tab `info` starts (see the module's doc). `ask` says whether a WSL distro may be asked
 /// about the transcript's path (`resume_session`). Err is the sentence the bar shows. Blocking: it reads the History
 /// index, the transcript's file entry and the disk, and may ask WSL.
 pub(super) fn plan(st: &AppState, info: &SessionInfo, ask: Ask) -> Result<Plan, String> {
-    match pick(st, info, ask)? {
+    // Each directory is judged before anything on its distro's share is read, since the read would start that distro (#552).
+    // The launch directory first: when the default distro changes between the two, the later answer refuses the tab's own.
+    let launch = in_another_distro(st, Some(&info.profile_id), &info.cwd, false, Whose::Launch, NOT_RESUMED);
+    if let Some(reason) = harness_elsewhere(st, info) {
+        return Err(reason);
+    }
+    // Where the tab's own directory can't be used, the launch one takes its place. One in another distro is left out, since
+    // the look would start that distro.
+    let without_launch = launch.as_ref().map(|_| SessionInfo {
+        cwd: String::new(),
+        ..info.clone()
+    });
+    let read = without_launch.as_ref().unwrap_or(info);
+    match pick(st, read, ask)? {
         Pick::Shell(why) => {
             let said = match why {
                 NoHarness::None => None,
@@ -482,23 +534,26 @@ pub(super) fn plan(st: &AppState, info: &SessionInfo, ask: Ask) -> Result<Plan, 
                     "{name} no longer has this conversation, so Resume opens the shell."
                 )),
             };
-            shell_in_current(st, info, ask, said)
+            if let Some(reason) = shell_elsewhere(st, info) {
+                return Err(reason);
+            }
+            let place = starts_in(st, read, current(read), false, ask)?;
+            unless_left_out(&place, launch.as_ref())?;
+            Ok(shell_in(place, said))
         }
-        Pick::Harness { agent, resume, place } => Ok(match place.instead_of {
-            None => Plan {
-                starts: Starts::Harness { agent, resume },
-                dir: place.dir,
-                gone: None,
-                note: None,
-            },
-            // The harness's directory can't be used: the shell, in the launch directory.
-            Some(instead_of) => Plan {
-                starts: Starts::Shell,
-                note: Some(instead_of.note(place.dir.is_some())),
-                gone: instead_of.gone(),
-                dir: place.dir,
-            },
-        }),
+        Pick::Harness { agent, resume, place } => {
+            unless_left_out(&place, launch.as_ref())?;
+            Ok(match place.instead_of {
+                None => Plan {
+                    starts: Starts::Harness { agent, resume },
+                    dir: place.dir,
+                    gone: None,
+                    note: None,
+                },
+                // The harness's directory can't be used: the shell, in the launch directory.
+                Some(_) => shell_in(place, None),
+            })
+        }
     }
 }
 
@@ -592,21 +647,20 @@ pub(super) fn on_network_drive(st: &AppState, info: &SessionInfo, dir: &str) -> 
     super::place::on_network_drive(st, info, dir)
 }
 
-/// The shell, in the tab's last current directory (the launch directory when that is gone or a network location, and
-/// said), after `said`, what the bar says first when the shell starts in a harness's place.
-fn shell_in_current(st: &AppState, info: &SessionInfo, ask: Ask, said: Option<String>) -> Result<Plan, String> {
-    let place = starts_in(st, info, current(info), false, ask)?;
+/// The shell, in `place` (the launch directory when the one it would start in is gone or a network location, and said),
+/// after `said`, what the bar says first when the shell starts in a harness's place.
+fn shell_in(place: StartsIn, said: Option<String>) -> Plan {
     let instead = place.instead_of.as_ref().map(|u| u.note(place.dir.is_some()));
     let note = match (said, instead) {
         (Some(said), Some(instead)) => Some(format!("{said} {instead}")),
         (said, instead) => said.or(instead),
     };
-    Ok(Plan {
+    Plan {
         starts: Starts::Shell,
         gone: place.instead_of.as_ref().and_then(Unusable::gone),
         dir: place.dir,
         note,
-    })
+    }
 }
 
 /// What `resolve` starts for `plan` on the tab `info`: the harness with its conversation, in the mode and preset the

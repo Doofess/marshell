@@ -238,8 +238,8 @@ pub async fn post(
     // header chip, so a prompt that names nothing clears it. Antigravity has no prompt event: each model call of a
     // prompt is a `PreInvocation`, and the note a call adds stays in the model's context for the rest of the prompt,
     // so only the first call (`invocationNum` 0) is answered and the later ones leave the note and the chip alone. Only
-    // the session the row follows gets a note, and only its notes are counted (`Registry::folds_live`): a second session
-    // of the row's harness (the `claude -p` its Bash tool runs) gets none (#478, the owner's ruling 2 of 2026-12-11).
+    // the session the row follows gets a note (`Registry::folds_live`): a second session of the row's harness (the
+    // `claude -p` its Bash tool runs) gets none (#478, the owner's ruling 2 of 2026-12-11).
     let note_tab = tab.as_deref().filter(|tab| {
         role == HookRole::Event
             && starts_prompt(&agent, &json)
@@ -268,13 +268,9 @@ pub async fn post(
     };
     let ((), found) = tokio::join!(fold, lookup);
     if let Some(tab) = note_tab {
-        let (root, found) = found.unzip();
         let found = note_in_budget(found, started.elapsed(), st.context_budget());
         st.registry().set_references(by(tab), found.clone());
         if let Some(found) = found {
-            if let Some(root) = root {
-                count_note(&st, root, found.clone());
-            }
             let output = match agent.as_str() {
                 "codex" => codex::context_output(&found.note),
                 "antigravity" => antigravity::context_output(&found.note),
@@ -410,7 +406,7 @@ async fn references_for(
     st: &AppState,
     tab: &str,
     prompt: Option<String>,
-) -> Option<(std::path::PathBuf, marshell_protocol::api::ReferenceNote)> {
+) -> Option<marshell_protocol::api::ReferenceNote> {
     let prompt = prompt?;
     let (home, asker, tab) = (st.home().to_path_buf(), st.clone(), tab.to_string());
     tokio::task::spawn_blocking(move || {
@@ -452,7 +448,7 @@ struct NoteSteps<'a> {
 
 /// The note `references_for` sends, from `steps`. With references off in every project, nothing under the folder is
 /// read (#504): only the Marshell home is asked. The project's own toggle is read before its checkout is looked for.
-fn note_with(steps: &NoteSteps) -> Option<(std::path::PathBuf, marshell_protocol::api::ReferenceNote)> {
+fn note_with(steps: &NoteSteps) -> Option<marshell_protocol::api::ReferenceNote> {
     if !(steps.any_on)() {
         return None;
     }
@@ -463,8 +459,7 @@ fn note_with(steps: &NoteSteps) -> Option<(std::path::PathBuf, marshell_protocol
         return None;
     }
     let checkout = (steps.checkout)(&cwd);
-    let note = (steps.resolve)(&doc, &checkout)?;
-    Some((root, note))
+    (steps.resolve)(&doc, &checkout)
 }
 
 /// The folder the note reads, as this PC opens it: the tab's place, the one check every reader of a tab's reported
@@ -478,24 +473,6 @@ fn note_folder(st: &AppState, tab: &str) -> Option<std::path::PathBuf> {
     super::place::remembered_place_of(st, &row)
         .dir()
         .map(std::path::Path::to_path_buf)
-}
-
-/// Counts a note that goes out, for the Doctor's reference-notes items. It runs on its own blocking thread and the
-/// answer never waits for it, so a slow or failing counter changes neither the note nor its time. A failure is one
-/// warning with the error's kind: the logs are exported, so no prompt, note text or path is in it.
-fn count_note(st: &AppState, root: std::path::PathBuf, note: marshell_protocol::api::ReferenceNote) {
-    let home = st.home().to_path_buf();
-    let at_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0);
-    // The handle is dropped on purpose: the task is not awaited.
-    drop(tokio::task::spawn_blocking(move || {
-        if let Err(err) = crate::references::record_note(&home, &root, &note, at_ms) {
-            let kind = err.downcast_ref::<std::io::Error>().map(std::io::Error::kind);
-            tracing::warn!(?kind, "a reference note could not be counted");
-        }
-    }));
 }
 
 /// The own agent whose conversation `agent`'s event from `tab` is (#526, the owner's comment of 2026-12-11 on #440): the
@@ -1207,14 +1184,14 @@ mod tests {
 
     /// A Marshell home with one project (a `.git` folder and `src/login.rs`) whose references are on, and a state
     /// with an open Claude Code tab "a" in it.
-    struct Counted {
+    struct WithAReference {
         _dir: tempfile::TempDir,
         st: AppState,
         root: std::path::PathBuf,
         file: std::path::PathBuf,
     }
 
-    fn counted(budget: Duration) -> Counted {
+    fn with_a_reference(budget: Duration) -> WithAReference {
         let dir = tempfile::tempdir().unwrap();
         let repo = crate::projects::canonical(dir.path()).join("repo");
         std::fs::create_dir_all(repo.join(".git")).unwrap();
@@ -1251,7 +1228,7 @@ mod tests {
         );
         let root = std::path::PathBuf::from(crate::projects::project_of(&repo.to_string_lossy()));
         let file = repo.join("src").join("login.rs");
-        Counted {
+        WithAReference {
             _dir: dir,
             st,
             root,
@@ -1314,7 +1291,7 @@ mod tests {
     /// second session of the harness (the `claude -p` its Bash tool runs) neither sets nor clears it.
     #[tokio::test]
     async fn a_second_sessions_prompt_leaves_the_rows_note_chip() {
-        let c = counted(Duration::from_secs(30));
+        let c = with_a_reference(Duration::from_secs(30));
         let chip = || c.st.registry().snapshot().sessions[0].references.clone();
         assert_eq!(prompt_of(&c.st, "front", "fix the login button").await, StatusCode::OK);
         let set = chip();
@@ -1325,39 +1302,39 @@ mod tests {
         assert_eq!(chip(), None, "the front session's next prompt");
     }
 
-    fn now_ms() -> u64 {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_millis() as u64
-    }
-
     fn expected_answer(file: &std::path::Path) -> serde_json::Value {
         let note = format!("References: 'login button' = {}.", file.display());
         json!({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": note}})
     }
 
+    /// #571: a prompt with a reference gets its note, and Marshell keeps no list of the references a person uses: the
+    /// project's folder in the Marshell home holds what it held before.
     #[tokio::test]
-    async fn a_sent_note_is_counted_and_its_text_is_unchanged() {
-        let c = counted(Duration::from_secs(30));
+    async fn a_prompt_with_a_reference_gets_its_note_and_writes_no_counter() {
+        let c = with_a_reference(Duration::from_secs(30));
+        let files = || {
+            let project =
+                c.st.home()
+                    .join("projects")
+                    .join(crate::references::project_id(&c.root));
+            let mut names: Vec<_> = std::fs::read_dir(project)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect();
+            names.sort();
+            names
+        };
+        let before = files();
+        assert_eq!(before.len(), 1, "the project's references alone: {before:?}");
         let (code, text) = prompt(&c.st, "fix the login button").await;
         assert_eq!(code, StatusCode::OK, "{text}");
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&text).unwrap(),
             expected_answer(&c.file)
         );
-        // The count is made off the answer's path: wait for it.
-        let mut seen = None;
-        for _ in 0..40 {
-            seen = crate::references::note_totals(c.st.home(), &c.root, now_ms());
-            if seen.is_some() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        let seen = seen.expect("the note is counted within 2 s");
-        assert_eq!(seen.notes, 1);
-        assert_eq!(seen.top_alias, Some(("login button".to_string(), 1)));
+        // A count was written off the answer's path, so one would come a little after it.
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert_eq!(files(), before);
     }
 
     /// The note reads the project the harness works in now, as its own report says, not the one its tab opened in: a
@@ -1365,7 +1342,7 @@ mod tests {
     /// its paths.
     #[tokio::test]
     async fn the_note_follows_the_directory_the_harness_reports() {
-        let c = counted(Duration::from_secs(30));
+        let c = with_a_reference(Duration::from_secs(30));
         let other = crate::projects::canonical(c._dir.path()).join("other");
         std::fs::create_dir_all(other.join(".git")).unwrap();
         std::fs::create_dir_all(other.join("src")).unwrap();
@@ -1395,7 +1372,7 @@ mod tests {
     #[cfg(windows)]
     #[tokio::test]
     async fn a_wsl_tabs_note_names_a_path_on_a_drive_as_linux_does_whatever_its_distro() {
-        let mut c = counted(Duration::from_secs(30));
+        let mut c = with_a_reference(Duration::from_secs(30));
         c.st = c.st.with_default_distro(|| None);
         c.st.0.profiles.lock().unwrap().profiles = vec![marshell_protocol::api::Profile {
             id: "test".into(),
@@ -1423,7 +1400,7 @@ mod tests {
             },
         );
         assert_eq!(row_of(&c.st).current_dir, Some(repo));
-        let (_, note) = references_for(&c.st, "a", Some("fix the login button".into()))
+        let note = references_for(&c.st, "a", Some("fix the login button".into()))
             .await
             .expect("a note");
         assert_eq!(note.note, format!("References: 'login button' = {}.", linux(&c.file)));
@@ -1434,7 +1411,7 @@ mod tests {
     /// read as before.
     #[tokio::test]
     async fn the_note_reads_no_network_or_relative_directory_a_harness_reports() {
-        let c = counted(Duration::from_secs(30));
+        let c = with_a_reference(Duration::from_secs(30));
         let report = |dir: &str| {
             c.st.registry().report_harness(
                 "a",
@@ -1462,7 +1439,7 @@ mod tests {
     /// side pane does, the owner ruled on #408: the prompt still gets that checkout's aliases.
     #[tokio::test]
     async fn a_gone_directory_gives_the_note_the_tabs_launch_folder() {
-        let c = counted(Duration::from_secs(30));
+        let c = with_a_reference(Duration::from_secs(30));
         let repo = c.file.parent().unwrap().parent().unwrap().to_path_buf();
         let gone = repo.join("gone");
         let (code, text) = prompt_from(&c.st, "fix the login button", Some(&gone)).await;
@@ -1476,12 +1453,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_note_dropped_for_time_is_not_counted() {
-        let c = counted(Duration::ZERO);
+    async fn a_note_with_no_time_left_is_dropped() {
+        let c = with_a_reference(Duration::ZERO);
         let (code, text) = prompt(&c.st, "fix the login button").await;
         assert_eq!(code, StatusCode::NO_CONTENT, "{text}");
-        tokio::time::sleep(Duration::from_millis(400)).await;
-        assert_eq!(crate::references::note_totals(c.st.home(), &c.root, now_ms()), None);
     }
 
     /// A state whose tab "a" was launched as `launched`, which has returned to its shell: a shell row with no harness in
@@ -2351,10 +2326,10 @@ mod tests {
     }
 
     /// #478, the owner's ruling 2 of 2026-12-11: a second session's prompt (the `claude -p` the followed session's Bash
-    /// tool runs) that names an alias gets no note as hook context, and the Doctor's count doesn't count it.
+    /// tool runs) that names an alias gets no note as hook context.
     #[tokio::test]
-    async fn a_second_sessions_prompt_gets_no_alias_note_and_is_not_counted() {
-        let c = counted(Duration::from_secs(30));
+    async fn a_second_sessions_prompt_gets_no_alias_note() {
+        let c = with_a_reference(Duration::from_secs(30));
         assert_eq!(
             prompt_of(&c.st, "front", "list the files").await,
             StatusCode::NO_CONTENT
@@ -2364,8 +2339,6 @@ mod tests {
             StatusCode::NO_CONTENT,
             "no note for the second session"
         );
-        tokio::time::sleep(Duration::from_millis(400)).await;
-        assert_eq!(crate::references::note_totals(c.st.home(), &c.root, now_ms()), None);
     }
 
     /// The start of `agent`'s session `session` (`SessionStart`), as a run in front sends it.
@@ -3449,26 +3422,6 @@ mod tests {
         assert_eq!(back.current_dir.as_deref(), Some("C:/work"));
     }
 
-    #[tokio::test]
-    async fn a_counter_that_cant_be_written_still_sends_the_note() {
-        let c = counted(Duration::from_secs(30));
-        // A folder where the counter's file belongs: it can be neither read nor replaced.
-        let file =
-            c.st.home()
-                .join("projects")
-                .join(crate::references::project_id(&c.root))
-                .join("reference-notes.json");
-        std::fs::create_dir_all(&file).unwrap();
-        let (code, text) = prompt(&c.st, "fix the login button").await;
-        assert_eq!(code, StatusCode::OK, "{text}");
-        assert_eq!(
-            serde_json::from_str::<serde_json::Value>(&text).unwrap(),
-            expected_answer(&c.file)
-        );
-        tokio::time::sleep(Duration::from_millis(400)).await;
-        assert_eq!(crate::references::note_totals(c.st.home(), &c.root, now_ms()), None);
-    }
-
     // ---- The distro a WSL tab started in (#547) ----
 
     /// Two distros no PC has: a file call on the share of a stopped one would start it.
@@ -4158,6 +4111,53 @@ mod tests {
             *NOW.lock().unwrap() = Some(A);
             stop(&st, &tab);
             let open = call(&st, "POST", &format!("/v1/sessions/{tab}/open-outside")).await;
+            assert_guess_not_opened(&open, "this tab");
+        }
+    }
+
+    /// #551: a directory the tab's shell reported, with no conversation recorded, is in the distro its process started in,
+    /// whatever its profile is edited to since. "Open in system terminal" never opens it in the distro the profile names now.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn an_edited_profile_opens_no_directory_of_the_distro_its_tab_ran_in() {
+        const C: &str = "NoSuchDistro547c";
+        let (home, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let st = bare_wsl(home.path(), || Some(A.into()), || Some(B.into()));
+        let tab = start_claude(&st, "wsl", work.path()).await;
+        let generation = st.registry().generation(&tab).unwrap();
+        st.registry().report_dir(&tab, generation, "/home/u");
+        st.0.profiles.lock().unwrap().profiles[0].command = ["wsl.exe", "-d", C].map(String::from).to_vec();
+        stop(&st, &tab);
+        let open = call(&st, "POST", &format!("/v1/sessions/{tab}/open-outside")).await;
+
+        assert_eq!(open.0, StatusCode::CONFLICT, "{}", open.1);
+        let sentence = format!(
+            "Its directory is in the WSL distro {B} and its profile names {C}, so Open in system terminal doesn't open it."
+        );
+        assert!(open.1.contains(&sentence), "{}", open.1);
+    }
+
+    /// #551: a conversation imported before its tab reported it is in the distro that tab ran in, A here, while Resume's
+    /// check looks for its directory in the one the tab's last process ran in: B, or one that can't be told. Marshell can't
+    /// tell which it is, so "Open in system terminal" says so and reads no share.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn an_imported_directory_opens_nothing_once_its_tab_ran_in_another_distro() {
+        for next in [Some(B), None] {
+            static NOW: std::sync::Mutex<Option<&str>> = std::sync::Mutex::new(None);
+            *NOW.lock().unwrap() = Some(A);
+            let (home, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let st = bare_wsl(home.path(), || Some(A.into()), || NOW.lock().unwrap().map(String::from));
+            let tab = start_claude(&st, "wsl", work.path()).await;
+            imports(&st, work.path(), "s1").await;
+            reports(&st, &tab, None, work.path(), "s1", "/home/u").await;
+            *NOW.lock().unwrap() = next;
+            restart_wsl(&st, &tab).await;
+            stop(&st, &tab);
+            *NOW.lock().unwrap() = Some(A);
+            let open = call(&st, "POST", &format!("/v1/sessions/{tab}/open-outside")).await;
+
+            assert_eq!(recorded(&st, "s1"), ("/home/u".into(), Some(A.into())), "{next:?}");
             assert_guess_not_opened(&open, "this tab");
         }
     }

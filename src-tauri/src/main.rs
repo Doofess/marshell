@@ -444,7 +444,6 @@ fn core_config(
         window_hidden: Default::default(),
         in_front,
         import: marshell_core::history::import::system_roots(),
-        doctor_on_start: true,
         default_folder: marshell_core::paths::builtin_default_folder(),
         dev_build: dev_build(),
         dev_scratch_home: scratch_home,
@@ -738,8 +737,8 @@ mod tests {
         assert!(manifest.iter().any(|c| c == "elevated_recheck"), "{manifest:?}");
     }
 
-    /// A core on a scratch home `name` in the temp folder, as the app starts one, but reading no real folder and starting
-    /// no doctor. The home is emptied first, and its test removes it at its end.
+    /// A core on a scratch home `name` in the temp folder, as the app starts one, but reading no real folder. The home is
+    /// emptied first, and its test removes it at its end.
     fn scratch_core(
         name: &str,
     ) -> (
@@ -751,7 +750,6 @@ mod tests {
         std::fs::create_dir_all(&home).unwrap();
         let cfg = marshell_core::server::CoreConfig {
             import: None,
-            doctor_on_start: false,
             default_folder: None,
             ..super::core_config(home.clone(), None, None, false)
         };

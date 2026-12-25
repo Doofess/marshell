@@ -88,7 +88,6 @@ async fn start_core(home: &Path, dev_build: bool) -> marshell_core::server::Runn
         window_hidden: Default::default(),
         in_front: None,
         import: None,
-        doctor_on_start: false,
         default_folder: None,
         dev_build,
         dev_scratch_home: false,
