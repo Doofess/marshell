@@ -303,6 +303,72 @@ async fn health_with_token_is_ok() {
     assert_eq!(res.status(), StatusCode::OK);
 }
 
+/// What a request with (`bearer`) or without the token is answered: the status, the headers and the body.
+async fn answer(
+    app: &axum::Router,
+    method: &str,
+    path: &str,
+    bearer: bool,
+) -> (StatusCode, header::HeaderMap, axum::body::Bytes) {
+    let mut req = get(path)
+        .method(method)
+        .header(header::CONTENT_TYPE, "application/json");
+    if bearer {
+        req = req.header(header::AUTHORIZATION, format!("Bearer {TOKEN}"));
+    }
+    let res = app.clone().oneshot(req.body(Body::from("{}")).unwrap()).await.unwrap();
+    let (parts, body) = res.into_parts();
+    let body = axum::body::to_bytes(body, 1 << 20).await.unwrap();
+    (parts.status, parts.headers, body)
+}
+
+// The Doctor is gone (#571), and its routes went without a stub.
+#[tokio::test]
+async fn the_doctors_old_routes_answer_as_any_unknown_route_does() {
+    const OLD: [(&str, &[&str]); 7] = [
+        ("/v1/doctor/run", &["POST"]),
+        ("/v1/doctor/cli", &["POST"]),
+        ("/v1/doctor/measure", &["POST"]),
+        ("/v1/doctor/report", &["GET"]),
+        ("/v1/doctor/fix", &["POST"]),
+        ("/v1/doctor/fix/apply", &["POST"]),
+        ("/v1/doctor/undo", &["GET", "POST"]),
+    ];
+    const UNKNOWN: &str = "/v1/no-such-route";
+    let app = app();
+    // First a method none of them ever took: a core that still has the routes answers 405 here and the test ends, before
+    // a request below could start a check of this PC's own harnesses.
+    let unknown = answer(&app, "DELETE", UNKNOWN, true).await;
+    assert_eq!(unknown.0, StatusCode::NOT_FOUND);
+    let mut known = Vec::new();
+    for (path, _) in OLD {
+        let got = answer(&app, "DELETE", path, true).await;
+        if got != unknown {
+            known.push((path, got.0));
+        }
+    }
+    assert!(known.is_empty(), "the core still knows {known:?}");
+
+    for (path, methods) in OLD {
+        for method in methods {
+            for bearer in [true, false] {
+                let unknown = answer(&app, method, UNKNOWN, bearer).await;
+                let want = if bearer {
+                    StatusCode::NOT_FOUND
+                } else {
+                    StatusCode::UNAUTHORIZED
+                };
+                assert_eq!(unknown.0, want);
+                assert_eq!(
+                    answer(&app, method, path, bearer).await,
+                    unknown,
+                    "{method} {path}, bearer: {bearer}"
+                );
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn wrong_host_is_forbidden_even_with_token() {
     let req = Request::builder()
@@ -360,7 +426,6 @@ async fn start_writes_endpoint_file_and_serves() {
         window_hidden: Default::default(),
         in_front: None,
         import: None,
-        doctor_on_start: false,
         default_folder: None,
         dev_build: false,
         dev_scratch_home: false,
@@ -396,7 +461,6 @@ async fn start_core(home: &std::path::Path) -> marshell_core::server::RunningCor
         window_hidden: Default::default(),
         in_front: None,
         import: None,
-        doctor_on_start: false,
         default_folder: None,
         dev_build: false,
         dev_scratch_home: false,

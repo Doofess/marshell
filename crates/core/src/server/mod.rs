@@ -8,11 +8,6 @@ mod config;
 mod current_project;
 mod delivery;
 mod diagnostics;
-pub(crate) mod doctor;
-mod doctor_ext;
-mod doctor_instr;
-mod doctor_measure;
-mod doctor_usage;
 mod drafts;
 mod events;
 pub(crate) mod files;
@@ -136,9 +131,6 @@ pub struct CoreConfig {
     /// The folders of Claude Code's and Codex's conversations, for the importer. None in tests: then no importer runs,
     /// so nothing reads the real `~/.claude` or `~/.codex`.
     pub import: Option<crate::history::import::ImportRoots>,
-    /// Whether the Doctor runs its checks once at startup. false in tests: then nothing reads the real CLI folders at
-    /// startup, and no CLI is asked for its `--version`.
-    pub doctor_on_start: bool,
     /// Marshell's own default folder (`paths::builtin_default_folder()`). None in tests: then this core has none,
     /// makes none, and a start with no folder falls back to the home folder.
     pub default_folder: Option<PathBuf>,
@@ -351,11 +343,6 @@ struct Inner {
     /// Runs an agent's status command (`claude auth status`, `codex login status`) and returns its exit code and output.
     /// Tests swap it, so none runs a real CLI.
     status_runner: StatusRunner,
-    /// Runs one CLI doctor (`claude doctor`, `codex doctor --json`), on Windows or in a distro. Tests swap it, so none
-    /// runs a real CLI or `wsl.exe`.
-    doctor_runner: doctor::DoctorRunner,
-    /// Starts one MCP server and lists its tools ("Measure MCP servers"). Tests swap it, so none starts a real server.
-    probe: doctor_measure::Prober,
     /// `~/.marshell/agents.json`, read again when the file's modified time changes. `AppState::agents` adds the shipped
     /// manifests to the valid entries.
     own_agents: crate::agents::own::OwnCache,
@@ -411,8 +398,9 @@ struct Inner {
     /// The `%LOCALAPPDATA%` a recognised harness's own install folder is looked for under when a test names one, in
     /// place of the environment's.
     local_app_data: Option<PathBuf>,
-    /// The user home the Doctor reads MCP servers and skills under when a test names one; every CLI folder is then at
-    /// its default under it and the environment is not read. None means the user's home and the environment.
+    /// The user home the instruction library and the MCP servers' names are read under when a test names one; every CLI
+    /// folder is then at its default under it and the environment is not read. None means the user's home and the
+    /// environment.
     ext_home: Option<PathBuf>,
     /// The user home the `marshell` skill files are planned under when a test names one; None means the user's
     /// home, and `CLAUDE_CONFIG_DIR` from the environment. A named home also stops the environment from being read.
@@ -426,9 +414,6 @@ struct Inner {
     /// Set when Marshell's own default folder couldn't be made or written (at start, or when Settings went back to it).
     /// With Settings naming no folder and the question not yet answered, that is the window's cue to ask for one.
     default_folder_unusable: AtomicBool,
-    /// How many times the Doctor's instruction-file read ran, so a test can tell that only a run reads them.
-    #[cfg(test)]
-    instr_reads: std::sync::atomic::AtomicUsize,
     /// `--version` of each agent executable with the stamp it was read at (the file's modified time). A different
     /// stamp asks again, and a version that could not be read is not kept.
     versions: Mutex<HashMap<PathBuf, (agents::VersionStamp, String)>>,
@@ -473,8 +458,8 @@ struct Inner {
     /// How a hook-reported transcript path is checked and followed through a WSL distro's Linux links (#437). Tests
     /// swap it, so none asks a real distro.
     links: crate::history::follow::Links,
-    /// The distros that are running now, which the Doctor asks only when a distro holds Marshell's hooks. Tests swap it,
-    /// so none runs `wsl.exe`.
+    /// The distros that are running now, which the instruction library asks only when a distro holds Marshell's hooks.
+    /// Tests swap it, so none runs `wsl.exe`.
     running_distros: fn() -> Vec<String>,
     /// The running distros asked within a deadline (`follow::running_by`), for a check with a time budget (#437). None
     /// once a test pinned `running_distros`, which then answers in its place.
@@ -495,10 +480,6 @@ struct Inner {
     focus: Option<FocusSink>,
     /// Starts a session in the elevated helper. Tests swap it.
     elevated_spawner: ElevatedSpawner,
-    /// The Doctor's last report, summary and pending fix.
-    doctor: crate::doctor::DoctorState,
-    /// The Doctor runs once when the router starts. Only the app's startup sets it; tests start runs themselves.
-    doctor_on_start: bool,
     /// The one merge of a text tab that may run at a time (`server/merge.rs`).
     merge_slot: Arc<tokio::sync::Semaphore>,
 }
@@ -636,8 +617,6 @@ impl AppState {
             consoles: crate::outside::Consoles::default(),
             deepseek_key: || std::env::var(crate::agents::presets::DEEPSEEK_KEY_VAR).ok(),
             status_runner: |exe, args| crate::agents::run_capture(exe, args, std::time::Duration::from_secs(10)),
-            doctor_runner: doctor::run_doctor_command,
-            probe: crate::doctor::probe::probe,
             own_agents,
             own_agents_write: Mutex::new(()),
             agent_versions: Arc::new(crate::agents::identify::VersionCache::default()),
@@ -669,8 +648,6 @@ impl AppState {
             programs_dir: None,
             default_folder: None,
             default_folder_unusable: AtomicBool::new(false),
-            #[cfg(test)]
-            instr_reads: std::sync::atomic::AtomicUsize::new(0),
             versions: Mutex::new(HashMap::new()),
             claude_version: None,
             codex_version: None,
@@ -698,8 +675,6 @@ impl AppState {
             in_front: None,
             focus: None,
             elevated_spawner: production_elevated_spawner(),
-            doctor: crate::doctor::DoctorState::default(),
-            doctor_on_start: false,
             merge_slot: Arc::new(tokio::sync::Semaphore::new(1)),
         }))
     }
@@ -774,13 +749,6 @@ impl AppState {
     pub(crate) fn focus_sink(&self) -> Option<FocusSink> {
         self.0.focus.clone()
     }
-    /// Makes the router run the Doctor's checks once when it starts. Call it before the state is cloned.
-    pub fn with_doctor_on_start(mut self, on: bool) -> Self {
-        Arc::get_mut(&mut self.0)
-            .expect("with_doctor_on_start runs before the state is shared")
-            .doctor_on_start = on;
-        self
-    }
     /// A dev build (`CoreConfig::dev_build`) fences the config service with this process's profile and variables, so
     /// it never writes the real CLI configs (#307); `scratch_home` (`CoreConfig::dev_scratch_home`) says whether the
     /// CLI home variables are a live check's scratch homes. A release build changes nothing. Call it before the state
@@ -799,9 +767,6 @@ impl AppState {
             .config
             .fence_dev_build(fence);
         self
-    }
-    pub(crate) fn doctor(&self) -> &crate::doctor::DoctorState {
-        &self.0.doctor
     }
     /// Shares the supervisor's flags with this core, before the state is cloned.
     pub(crate) fn with_notification_flags(mut self, paused: Arc<AtomicBool>, hidden: Arc<AtomicBool>) -> Self {
@@ -852,8 +817,8 @@ impl AppState {
             .local_app_data = Some(folder);
         self
     }
-    /// Names the user home the Doctor reads MCP servers and skills under, in place of the environment. Call it
-    /// before the state is cloned.
+    /// Names the user home the instruction library and the MCP servers' names are read under, in place of the
+    /// environment. Call it before the state is cloned.
     pub fn with_ext_home(mut self, home: PathBuf) -> Self {
         Arc::get_mut(&mut self.0)
             .expect("with_ext_home runs before the state is shared")
@@ -1293,24 +1258,6 @@ impl AppState {
         Arc::get_mut(&mut self.0)
             .expect("with_push_config runs before the state is shared")
             .push_config = settings;
-        self
-    }
-    /// Replaces the run of a CLI doctor. Call it before the state is cloned. Unit tests only: `DoctorRunner` is not part
-    /// of the crate's public API.
-    #[cfg(test)]
-    pub(crate) fn with_doctor_runner(mut self, run: doctor::DoctorRunner) -> Self {
-        Arc::get_mut(&mut self.0)
-            .expect("with_doctor_runner runs before the state is shared")
-            .doctor_runner = run;
-        self
-    }
-    /// Replaces the probe that starts one MCP server. Call it before the state is cloned. Unit tests only: no test
-    /// starts a real server.
-    #[cfg(test)]
-    pub(crate) fn with_probe(mut self, probe: doctor_measure::Prober) -> Self {
-        Arc::get_mut(&mut self.0)
-            .expect("with_probe runs before the state is shared")
-            .probe = probe;
         self
     }
     /// Replaces the `--version` reader the manifest agents' programs are checked with. Call it before the state is cloned.
@@ -1952,9 +1899,6 @@ pub fn router(state: AppState) -> Router {
     foreground::spawn_watcher(&state);
     ports::spawn_watcher(&state);
     activity::spawn_watcher(&state);
-    if state.0.doctor_on_start {
-        doctor::request_run(&state);
-    }
     let origins: Vec<HeaderValue> = state.0.allowed_origins.iter().filter_map(|o| o.parse().ok()).collect();
     let cors = CorsLayer::new()
         .allow_origin(AllowOrigin::list(origins))
@@ -2119,13 +2063,6 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/agents/{agent}/hooks/remove-plan", post(agents::remove_plan))
         .route("/v1/agents/{agent}/skill/plan", post(agents::skill_plan))
         .route("/v1/agents/{agent}/skill/remove-plan", post(agents::skill_remove_plan))
-        .route("/v1/doctor/run", post(doctor::run))
-        .route("/v1/doctor/cli", post(doctor::cli_run))
-        .route("/v1/doctor/measure", post(doctor::measure_run))
-        .route("/v1/doctor/report", get(doctor::report))
-        .route("/v1/doctor/fix", post(doctor::fix))
-        .route("/v1/doctor/fix/apply", post(doctor::fix_apply))
-        .route("/v1/doctor/undo", get(doctor::last_fix).post(doctor::undo))
         .route("/v1/instructions", get(instructions::library))
         .route("/v1/instructions/save", post(instructions::save))
         .route("/v1/instructions/review", post(instructions::review))
@@ -2369,7 +2306,6 @@ pub async fn start(cfg: CoreConfig) -> anyhow::Result<RunningCore> {
     let mut state = AppState::new(endpoint.token.clone(), port, cfg.allowed_origins, cfg.home, detected)
         .with_notification_flags(cfg.notify_paused, cfg.window_hidden)
         .with_dev_build(cfg.dev_build, cfg.dev_scratch_home)
-        .with_doctor_on_start(cfg.doctor_on_start)
         .with_permission_hold(permission_hold_from_env(
             std::env::var("MARSHELL_PERMISSION_HOLD_SECS").ok().as_deref(),
         ))
