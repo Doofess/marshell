@@ -105,7 +105,15 @@ describe("startDirOf", () => {
     expect(startDirOf(info({ current_dir: "C:\\dev\\app", current_project: "C:\\dev" }))).toBe("C:\\dev\\app");
     expect(pickerStartOf("C:\\dev\\app")).toBe("C:\\dev\\app");
   });
+  it("knows its launch directory however the shell writes it: Git Bash, WSL, case and a trailing slash", () => {
+    for (const current_dir of ["/c/dev/app", "/mnt/c/dev/app", "c:/dev/APP/"]) {
+      expect(startDirOf(info({ current_dir, current_project: "C:\\dev" })), current_dir).toBe("C:\\dev\\app");
+      // With no project named (an ssh in front, an ended WSL tab), it still starts where it was launched.
+      expect(startDirOf(info({ current_dir })), current_dir).toBe("C:\\dev\\app");
+    }
+  });
   it("is none for a tab that moved where the core names no project: never the reported directory (ADR 0008)", () => {
+    expect(startDirOf(info({ current_dir: "/c/dev/b" }))).toBeNull();
     expect(startDirOf(info({ current_dir: "\\\\evil\\share" }))).toBeNull();
     expect(pickerStartOf(null)).toBeNull();
   });

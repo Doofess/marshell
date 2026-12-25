@@ -1,6 +1,7 @@
 import type { SessionInfo } from "../../generated/SessionInfo";
 import type { SshInfo } from "../../generated/SshInfo";
 import { isRecognised } from "../sessions/recognised";
+import { namesDir } from "./dirs";
 
 /**
  * The tab's current directory exactly as the core last reported it (a WSL or Git Bash shell writes a POSIX path), and the
@@ -32,7 +33,8 @@ export type StartDir = string | { project: string } | null | undefined;
 
 export function startDirOf(info: SessionInfo | undefined): StartDir {
   if (info === undefined) return undefined;
-  if (currentDirOf(info) === info.cwd) return info.cwd;
+  // Compared as a shell may spell it (Git Bash reports `/c/…` for the launch directory itself); only `cwd` is handed on.
+  if (namesDir(currentDirOf(info), info.cwd)) return info.cwd;
   const project = scriptsDirOf(info);
   return project === undefined ? null : { project };
 }
