@@ -1,5 +1,80 @@
-/* The Doctor's toast floats in a scrolling page; in the window it sits over the lower start corner of the terminal column. */
-.toast[data-placement="window"] {
+/* The receipt at the foot of the window: a floating pill with its button. */
+.window-toast__btn {
+  padding: var(--space-1) var(--space-3);
+  border-radius: var(--radius);
+  background: var(--fill-strong);
+  color: var(--text-1);
+  font-size: var(--text-13);
+}
+.window-toast__btn:focus-visible {
+  outline: 2px solid var(--focus, var(--accent));
+  outline-offset: 2px;
+}
+.window-toast__btn:active {
+  background: var(--selected, var(--fill-strong));
+}
+@media (hover: hover) and (pointer: fine) {
+  .window-toast__btn:hover {
+    background: var(--selected, var(--fill-strong));
+  }
+}
+
+.window-toast {
+  position: sticky;
+  inset-block-end: var(--space-4);
+  inline-size: fit-content;
+  max-inline-size: min(100%, 520px);
+  margin-block-start: var(--space-4);
+  margin-inline-start: auto;
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius);
+  background: var(--bg-overlay);
+  color: var(--text-1);
+  box-shadow: var(--shadow-pill);
+}
+.window-toast__text {
+  margin: 0;
+  font-size: var(--text-13);
+  text-wrap: pretty;
+}
+.window-toast__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .window-toast {
+    animation: window-toast-in var(--dur-enter) var(--ease-out) both;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .window-toast {
+    animation: window-toast-fade 80ms linear both;
+  }
+}
+@keyframes window-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+@keyframes window-toast-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+@media (forced-colors: active) {
+  .window-toast__btn,
+  .window-toast {
+    outline: 1px solid CanvasText;
+  }
+}
+
+/* In the window it sits over the lower start corner of the terminal column. */
+.window-toast[data-placement="window"] {
   position: absolute;
   inset-block-end: var(--space-4);
   inset-inline-start: var(--space-4);
