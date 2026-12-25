@@ -523,7 +523,7 @@ pub(super) enum Found {
     RunningInATab,
     /// Marshell won't open the transcript, and the sentence says why: a link on its way the file guard refuses, a file
     /// on a network location, or a WSL distro that didn't answer a click in time (the owner's rulings 1 and 43 on
-    /// #437, #440). The tab's Resume refuses with the same sentences.
+    /// #437, #440). The tab's Resume refuses with the same sentences. Or the caller's own reason (`look_up`'s `refuse`).
     Refused(String),
 }
 
@@ -540,12 +540,15 @@ fn fork_name(name: &str) -> Option<String> {
 /// `Refused` one Marshell won't open, with why. `ask` says whether a WSL distro may be asked about the transcript's path,
 /// as for the tab's Resume (`sessions::follow_transcript`): a click asks it, and what only shows a command asks only a
 /// running one and otherwise takes the conversation as there, so it shows the by-id command the click will check.
+/// `refuse` says why nothing starts from it whatever its transcript is, and is asked before that is looked for: the look
+/// can start the distro it is in (#551).
 pub(super) async fn look_up(
     st: &AppState,
     agent: &str,
     session_id: &str,
     refuse_running: bool,
     ask: Ask,
+    refuse: impl FnOnce(&SessionMeta) -> Option<String> + Send + 'static,
 ) -> Result<Found, Fail> {
     use crate::history::follow::Unfollowed;
     check(agent, session_id)?;
@@ -578,6 +581,9 @@ pub(super) async fn look_up(
         // The row lives in the Marshell home: its path is checked again before a file call.
         if !sidecar_allowed_in(&agent, &meta.transcript_path, &meta.session_id, meta.distro.as_deref()) {
             return Ok(Found::Gone);
+        }
+        if let Some(reason) = refuse(&meta) {
+            return Ok(Found::Refused(reason));
         }
         // The path came from a hook (ADR 0008): a link on its way that the file guard refuses is refused before
         // `is_file` would follow it, with the tab's Resume's sentence, and a Linux link in a WSL distro is followed by
@@ -764,7 +770,7 @@ async fn open_in_new_tab(
     }
     let agent_name = agent.clone();
     // A click, which starts the conversation's distro anyway: it may ask it about the transcript's path.
-    let meta = look_up(&st, &agent, &session_id, !fork, Ask::Distro)
+    let meta = look_up(&st, &agent, &session_id, !fork, Ask::Distro, |_| None)
         .await
         .map_err(boxed)?;
     let (meta, tab_name) = match meta {
