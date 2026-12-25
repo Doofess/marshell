@@ -1830,16 +1830,21 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     expect(log).toEqual([`toast: ${notReady}`, busy]);
   });
 
-  it("is silent at a later load where a second press went out before the refused click's reload", async () => {
-    const { actions, up, ask, resumePlan, flush } = barSetup([plan(types)]);
-    ask.mockRejectedValueOnce({ kind: "not_ready", message: notReady });
+  // A live tab's later load says what it changed, as a prompt's ask does; a stopped tab's is silent, unless a refused
+  // click brought it.
+  const stoppedShell: ResumePlan = { start: { kind: "shell", profile: "PowerShell" }, directory: "C:\\x" };
+  const noted: ResumePlan = { ...stoppedShell, note: "Claude Code no longer has this conversation, so Resume opens the shell." };
+
+  it("is silent at a stopped tab's later load where a second press went out before the refused click's reload", async () => {
+    const { actions, up, resume, resumePlan, flush } = barSetup([plan(stoppedShell)], { state: { kind: "ended" } } as Partial<SessionInfo>);
+    resume.mockResolvedValueOnce({ ok: false, reason: notReady });
     await up();
     resumePlan.mockReturnValueOnce(new Promise(() => {}));
     await actions.resume("a", false, true);
     await actions.resume("a", false, true);
     await flush();
     const log = said(actions);
-    resumePlan.mockResolvedValue(plan(restarts));
+    resumePlan.mockResolvedValue(plan(noted));
     await actions.loadResumePlan("a");
     expect(log).toEqual([]);
   });
@@ -1847,19 +1852,19 @@ describe("a Resume bar asks for its plan again (#548)", () => {
   it.each([
     ["once that reload has landed", false],
     ["where Check again took over from it", true],
-  ])("is silent at a later load after a refused click, %s", async (_name, checkedAgain) => {
-    const { actions, up, ask, resumePlan, recheckPlan, flush } = barSetup([plan(types)]);
-    ask.mockRejectedValue({ kind: "not_ready", message: notReady });
+  ])("is silent at a stopped tab's later load after a refused click, %s", async (_name, checkedAgain) => {
+    const { actions, up, resume, resumePlan, recheckPlan, flush } = barSetup([plan(stoppedShell)], { state: { kind: "ended" } } as Partial<SessionInfo>);
+    resume.mockResolvedValue({ ok: false, reason: notReady });
     await up();
     if (checkedAgain) resumePlan.mockReturnValueOnce(new Promise(() => {}));
     await actions.resume("a", false, true);
     await flush();
     if (checkedAgain) {
-      recheckPlan.mockResolvedValue(plan(types));
+      recheckPlan.mockResolvedValue(plan(stoppedShell));
       await actions.recheckResumePlan("a");
     }
     const log = said(actions);
-    resumePlan.mockResolvedValue(plan(restarts));
+    resumePlan.mockResolvedValue(plan(noted));
     await actions.loadResumePlan("a");
     expect(log).toEqual([]);
   });
@@ -1941,6 +1946,16 @@ describe("a Resume bar asks for its plan again (#548)", () => {
       async (s) => {
         await waiting(s);
         await away(s, () => s.actions.loadResumePlan("a"));
+      },
+    ],
+    [
+      "a load brought it with the tab on screen",
+      "says",
+      [plan(types), plan(restarts)],
+      async (s) => {
+        await s.up();
+        s.speech.busy = true;
+        await s.actions.loadResumePlan("a");
       },
     ],
     [
@@ -2040,6 +2055,7 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     if (outcome === "says") {
       expect(runs()).toBe(before);
       expect(s.aloud).toEqual([`at once: ${s.shown()?.ok ? (s.shown() as { plan: ResumePlan }).plan.note : ""}`]);
+      await vi.advanceTimersByTimeAsync(RESUME_HOLD_MS);
       await s.actions.resume("a", false, true);
     } else expect(s.aloud).toEqual([]);
     expect(runs()).toBe(before + 1);
@@ -2054,6 +2070,7 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     expect(s.aloud).toEqual([`at once: ${note}`]);
     expect(s.restart).not.toHaveBeenCalled();
     expect(s.actions.getState().resuming).toEqual([]);
+    await vi.advanceTimersByTimeAsync(RESUME_HOLD_MS);
     await s.actions.resume("a");
     expect(s.restart).toHaveBeenCalledTimes(1);
   });
@@ -2074,6 +2091,90 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     s.resumePlan.mockResolvedValue(plan(restarts));
     await nextPrompt(s);
     expect(s.aloud).toEqual([note, note]);
+  });
+
+  // A load the window makes (the core reconnecting) can turn a typed line into a Restart, as a prompt can.
+  it("says once, in its turn, the note a load brings a live tab on screen, and nothing for the same one again", async () => {
+    const s = barSetup([plan(types), plan(restarts)]);
+    await s.up();
+    s.speech.busy = true;
+    await s.actions.loadResumePlan("a");
+    expect(s.aloud).toEqual([]);
+    s.speech.turns();
+    await s.actions.loadResumePlan("a");
+    s.speech.turns();
+    expect(s.aloud).toEqual([note]);
+  });
+
+  /** A press has just said the waiting note. */
+  async function justSaid(answers: ResumePlanAnswer[]) {
+    const s = barSetup(answers);
+    await waiting(s);
+    await vi.advanceTimersByTimeAsync(RESUME_HOLD_MS);
+    await s.actions.resume("a", false, true);
+    expect(s.aloud).toEqual([`at once: ${note}`]);
+    return s;
+  }
+
+  // A double-click, or Enter held down, must not say the sentence and run it.
+  it("runs nothing and says nothing more for a press right after the one that said the note", async () => {
+    const s = await justSaid([plan(types), plan(restarts)]);
+    await vi.advanceTimersByTimeAsync(200);
+    await s.actions.resume("a", false, true);
+    await vi.advanceTimersByTimeAsync(RESUME_HOLD_MS - 201);
+    await s.actions.resume("a");
+    expect(s.restart).not.toHaveBeenCalled();
+    expect(s.aloud).toEqual([`at once: ${note}`]);
+    await vi.advanceTimersByTimeAsync(1);
+    await s.actions.resume("a", false, true);
+    expect(s.restart).toHaveBeenCalledTimes(1);
+  });
+
+  it("ends that wait at Check again", async () => {
+    const s = await justSaid([plan(types), plan(restarts)]);
+    s.recheckPlan.mockResolvedValue(plan(restarts));
+    await s.actions.recheckResumePlan("a");
+    await s.actions.resume("a", false, true);
+    expect(s.restart).toHaveBeenCalledTimes(1);
+  });
+
+  it("starts that wait again where the bar changes by itself", async () => {
+    const s = await justSaid([plan(types), plan(restarts), plan(types)]);
+    await vi.advanceTimersByTimeAsync(1000);
+    await nextPrompt(s);
+    await vi.advanceTimersByTimeAsync(RESUME_HOLD_MS - 1000);
+    await s.actions.resume("a", false, true);
+    expect(s.ask).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1000);
+    await s.actions.resume("a", false, true);
+    expect(s.ask).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves no timer of that wait when the window goes away", async () => {
+    const s = await justSaid([plan(types), plan(restarts)]);
+    expect(vi.getTimerCount()).toBe(1);
+    s.actions.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  const lost = "Claude Code no longer has this conversation, so Resume opens the shell.";
+  const shell: ResumePlan = { start: { kind: "shell", profile: "PowerShell" }, directory: "C:\\x" };
+  const stoppedTab = { state: { kind: "ended" } } as Partial<SessionInfo>;
+
+  // A stopped tab's own loads are silent: what a refused click's reload brings is not, and stays unheard under the next.
+  it.each([
+    ["in its turn", false],
+    ["though the window loads again while it waits", true],
+  ])("says the note a stopped tab's refused click brings, %s", async (_name, loadedAgain) => {
+    const s = barSetup([plan(shell), plan({ ...shell, note: lost })], stoppedTab);
+    await s.up();
+    s.speech.busy = true;
+    s.resume.mockResolvedValueOnce({ ok: false, reason: notReady });
+    await s.actions.resume("a", false, true);
+    await s.flush();
+    if (loadedAgain) await s.actions.loadResumePlan("a");
+    s.speech.turns();
+    expect(s.aloud).toEqual([lost]);
   });
 
   it("says a dropped note on coming back though a load overtakes that ask", async () => {

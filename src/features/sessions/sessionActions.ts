@@ -189,14 +189,14 @@ export const RESUME_RETRY_MS: readonly number[] = [500, 1000, 2000, 4000, 8000];
 
 /**
  * How long a press on Resume is ignored after an ask nobody made has changed what it does: a press already on its way, at
- * the old button or at "Check again", must not type or restart something nobody has read. Never under a second, nor under
- * the announcer's interval and a small margin for the redraw.
+ * the old button or at "Check again", must not type or restart something nobody has read. The same after a press that only
+ * said the bar's sentence. Never under a second, nor under the announcer's interval and a small margin for the redraw.
  */
 export const RESUME_HOLD_MS = Math.max(1000, ANNOUNCE_INTERVAL_MS + 100);
 
 /** What a tab's Resume bar has been told, to see when it must ask again. */
 type Bar = {
-  /** A press is ignored while set (`RESUME_HOLD_MS` from a change). */
+  /** A press is ignored while set (`RESUME_HOLD_MS` from a change, or from a press that only said the sentence). */
   hold?: ReturnType<typeof setTimeout>;
   /** The shell's command state as the bar last saw it (`promptOf`), none before the first look. */
   seen?: string;
@@ -538,13 +538,13 @@ export class SessionActions {
         this.showPlan(tabId, answer, why);
         const again = answered && !answer.ok && this.retryLater(tabId, bar);
         // The first answer to land is what the bar showed from the start, whichever ask it was: nothing has changed yet.
-        // A later load says nothing either, unless a refused click brought it: it can turn the bar to a Restart, whose
-        // note nothing else says. The window's own load can overtake the refusal's, so this goes by the bar.
-        // Guard: nor one off screen or over an unheard sentence, which it must not count as heard (#548). A stopped tab's
-        // counts off screen too: coming to it puts the keys on Resume, which is read with the note, and a menu resumes it
-        // from another tab.
+        // A live tab's later load is an unasked change like any other (a reconnect can turn a typed line into a Restart).
+        // A stopped tab's says nothing, on screen or off: coming to it puts the keys on Resume, which is read with the
+        // note, and a menu resumes it from another tab. A refused click's reload says it all the same, and the window's
+        // own load can overtake that one, so this goes by the bar.
+        // Guard: nor is a sentence still unheard counted as heard by such a load (#548).
         const stopped = this.deps.context().infos.find((i) => i.tab_id === tabId)?.state.kind !== "running";
-        const silent = why === "load" && !bar.refused && !unheard && (stopped || this.onScreen(tabId));
+        const silent = why === "load" && stopped && !bar.refused && !unheard;
         if (bar.told === undefined || silent) bar.told = answer;
         else if (!again) this.settle(tabId, bar, answer, keysMove);
         bar.refused = false;
@@ -558,13 +558,16 @@ export class SessionActions {
     const before = this.state.resumePlans[tabId];
     if (why === "load" || !sameAnswer(before, answer)) patch.resumePlans = { ...this.state.resumePlans, [tabId]: answer };
     const bar = this.bars.get(tabId);
-    if (bar && before && answer.ok && !(before.ok && sameResume(before.plan, answer.plan))) {
-      clearTimeout(bar.hold);
-      bar.hold = setTimeout(() => (bar.hold = undefined), RESUME_HOLD_MS);
-    }
+    if (bar && before && answer.ok && !(before.ok && sameResume(before.plan, answer.plan))) this.holdPresses(bar);
     // What a click was refused for goes at the next prompt, as the core drops what it learned, and once an ask finds it cleared.
     if (tabId in this.state.resumeRefusals && (why === "prompt" || (why !== "load" && answer.ok))) patch.resumeRefusals = without(this.state.resumeRefusals, tabId);
     if (Object.keys(patch).length > 0) this.set(patch);
+  }
+
+  /** Ignores a press on the bar's Resume for `RESUME_HOLD_MS` from now: one already on its way. */
+  private holdPresses(bar: Bar): void {
+    clearTimeout(bar.hold);
+    bar.hold = setTimeout(() => (bar.hold = undefined), RESUME_HOLD_MS);
   }
 
   /** The sentence of the plan on the tab's bar that nobody has heard yet, if it is one: the one place that says so. */
@@ -770,6 +773,8 @@ export class SessionActions {
     const unheard = this.unheard(tabId);
     if (bar && unheard !== undefined) {
       bar.told = shown;
+      // Guard: a double-click's second press, or a held Enter, must not run what this one only says (#548).
+      this.holdPresses(bar);
       this.deps.say?.(tabId, unheard, () => true, true);
       return;
     }

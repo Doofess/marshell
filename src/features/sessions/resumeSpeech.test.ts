@@ -142,6 +142,10 @@ describe("the bar's note beside what answers the person (#548)", () => {
     await w.run(50);
     expect(w.heard).toEqual([NOTE]);
     expect(w.restart).not.toHaveBeenCalled();
+    // A double-click's second press, or a held Enter's.
+    w.press();
+    await w.run(RESUME_HOLD_MS);
+    expect(w.restart).not.toHaveBeenCalled();
     w.press();
     await w.run(100);
     expect(w.restart).toHaveBeenCalledTimes(1);
