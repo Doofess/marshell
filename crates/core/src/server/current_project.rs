@@ -109,8 +109,8 @@ fn project_at(place: &super::place::Place, installed: super::files::Installed) -
 /// 44 on #410), judged by its drive's type alone: never. A tab with nothing in a distro reads its folders. A WSL tab, or
 /// one with a directory of `dirs` on a distro's share, may read only while its program runs and every distro it names
 /// (its profile's, and each share's) is running, as `wsl.exe` says now, the last step before any read: then the shares
-/// of the running ones. A WSL tab whose profile names no distro has its default one, which is never asked, so a Linux
-/// path of it has no place (`place::quiet_place_of`).
+/// of the running ones. For a WSL tab whose profile names no distro, WSL is asked nothing, so with no share in `dirs` it
+/// may read none, and a Linux path of it has no place (`place::quiet_place_of`).
 fn may_read(st: &AppState, row: &SessionInfo, dirs: &[Option<&str>]) -> May {
     let dirs: Vec<&str> = dirs.iter().flatten().copied().filter(|dir| !dir.is_empty()).collect();
     if dirs.iter().any(|dir| super::place::on_network_drive(st, row, dir)) {

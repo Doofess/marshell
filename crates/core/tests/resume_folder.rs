@@ -1119,6 +1119,47 @@ async fn a_directory_with_no_windows_form_the_bar_cant_read_is_remembered_for_th
     assert_eq!(status, StatusCode::OK, "{body}");
 }
 
+/// #553: a WSL tab's last directory is in a distro Marshell can't tell (its profile's program is no `wsl.exe`), so it is
+/// opened nowhere. Unlike a directory the click must read, the first bar knows it: it shows the shell in the launch
+/// directory with ruling 32's sentence, and the first click starts that shell, for a tab launched as a harness with no
+/// conversation recorded too.
+#[tokio::test]
+async fn a_directory_of_a_distro_that_cant_be_told_starts_the_shell_in_the_launch_directory() {
+    for agent in [None, Some("claude")] {
+        let home = tempfile::tempdir().unwrap();
+        let launch = tempfile::tempdir().unwrap();
+        let st = wsl_state(home.path());
+        let app = router(st.clone());
+        let tab = open_as(&app, "wsl", agent, launch.path()).await;
+        moved_then_stopped(&st, &tab, "/home/someone/proj").await;
+
+        let (plan_status, plan) = plan_answer(&app, &tab).await;
+        let (status, body) = resume_showing(&app, &tab, Some(&plan)).await;
+        let after = row(&app, &tab).await;
+        stop(&st, &tab);
+        assert_eq!(plan_status, StatusCode::OK, "{agent:?}: {plan}");
+        assert_eq!(plan["start"]["kind"], "shell", "{agent:?}: {plan}");
+        assert_eq!(
+            plan["directory"],
+            launch.path().to_string_lossy().as_ref(),
+            "{agent:?}: {plan}"
+        );
+        assert!(plan["gone"].is_null(), "{agent:?}: {plan}");
+        assert_eq!(
+            plan["note"],
+            "Marshell can't tell where /home/someone/proj is on this PC, so the shell opens where the tab started.",
+            "{agent:?}: {plan}"
+        );
+        assert_eq!(status, StatusCode::OK, "{agent:?}: {body}");
+        assert_eq!(
+            after["current_dir"],
+            launch.path().to_string_lossy().as_ref(),
+            "{agent:?}: {after}"
+        );
+        assert!(after["harness"].is_null(), "{agent:?}: {after}");
+    }
+}
+
 /// The owner's ruling 41 on #410 for a network location (marshell-reviewer's Important 2 on `10f87257`): a WSL tab's
 /// last directory is a network share. The bar reads no WSL tab's directory, so it shows it as recorded; the click finds
 /// it a network location and refuses under ruling 17. The next bar shows ruling 20's sentence and the shell in the

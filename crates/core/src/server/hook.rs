@@ -159,8 +159,12 @@ pub async fn post(
             HarnessReport::Ended { agent, session_id } => Some(st.registry().runs_below(tab, agent, session_id)),
             _ => None,
         };
-        if let Some(argv) = wsl_profile_argv(&st, tab) {
-            warm_wsl_lists(&argv, || drop(crate::wsl::remembered_default_distro()));
+        // A tab is a WSL one by its profile's family alone, as the side pane's place reads it (`place::place_of`): one
+        // whose distro can't be told is one all the same.
+        if st.wsl_profile(tab).is_some() {
+            // Asks WSL, off the request's path, for the installed distros the note reads (`note_folder`), when they are
+            // missing or old: a harness's hooks report before its first prompt, so its first note finds them.
+            drop(super::files::remembered_distros());
             st.registry().report_harness(by(tab), report);
         } else {
             st.registry().report_watched_harness(by(tab), report);
@@ -395,19 +399,6 @@ fn turn_event(agent: &str, name: &str) -> Option<bool> {
     }
 }
 
-/// Whether the tab's shell runs in WSL, where the foreground watcher can't see its processes: by its profile's family
-/// alone, as the side pane's place reads it (`place::place_of`). A WSL tab whose distro can't be named (no `-d`, and WSL
-/// slow to say its default) is one all the same. Asks nothing of WSL. The argv of its WSL profile when it is one, else
-/// None.
-fn wsl_profile_argv(st: &AppState, tab: &str) -> Option<Vec<String>> {
-    let profile_id = st.registry().profile_of_tab(tab)?;
-    st.profiles_snapshot()
-        .profiles
-        .into_iter()
-        .find(|p| p.id == profile_id && matches!(p.family, marshell_protocol::api::ShellFamily::Wsl))
-        .map(|p| p.command)
-}
-
 /// The note for the aliases `prompt` names in the project of the directory the agent works in, with paths in that
 /// directory's own checkout. That directory is the tab's current directory: the one the harness reports, else the one
 /// its shell last reported (a shell opened in repo A where the person ran `cd ..\B; claude` is in B), and the tab's
@@ -432,12 +423,10 @@ async fn references_for(
                 crate::scripts::checkout_root(std::path::Path::new(cwd))
                     .unwrap_or_else(|| std::path::PathBuf::from(cwd))
             },
-            // The note spells the paths the way the tab's distro reads them.
-            resolve: &|doc, checkout| match remembered_distro_of_tab(&asker, &tab) {
-                Some(distro) => {
-                    crate::references::resolve(doc, checkout, &prompt, &|p| crate::wsl::to_linux(&distro, p))
-                }
-                None => crate::references::resolve(doc, checkout, &prompt, &|p| Some(p.display().to_string())),
+            // The note names the paths as the agent opens them, in a WSL tab by its distro.
+            resolve: &|doc, checkout| {
+                let row = super::files::row_of(&asker, &tab)?;
+                crate::references::resolve(doc, checkout, &prompt, &|p| super::place::as_tab_names(&asker, &row, p))
             },
         })
     })
@@ -489,29 +478,6 @@ fn note_folder(st: &AppState, tab: &str) -> Option<std::path::PathBuf> {
     super::place::remembered_place_of(st, &row)
         .dir()
         .map(std::path::Path::to_path_buf)
-}
-
-/// The WSL distro the tab's shell runs in (`AppState::wsl_distro_of_tab`), with its default distro as remembered
-/// (`wsl::remembered_default_distro`): within the note's time budget, never waiting for `wsl.exe`.
-fn remembered_distro_of_tab(st: &AppState, tab: &str) -> Option<String> {
-    let profile_id = st.registry().profile_of_tab(tab)?;
-    let profile = st
-        .profiles_snapshot()
-        .profiles
-        .into_iter()
-        .find(|p| p.id == profile_id && matches!(p.family, marshell_protocol::api::ShellFamily::Wsl))?;
-    crate::wsl::distro_of_argv(&profile.command).or_else(crate::wsl::remembered_default_distro)
-}
-
-/// Asks WSL, off the request's path, for what the note of a WSL tab whose profile runs `argv` reads: its installed
-/// distros when they are missing or old, and (`warm_default`) its default distro only when the profile names no distro
-/// (`wsl::distro_of_argv`), since asking it boots the default distro. A harness's hooks report before its first prompt,
-/// so its first note finds them.
-fn warm_wsl_lists(argv: &[String], warm_default: impl FnOnce()) {
-    drop(super::files::remembered_distros());
-    if crate::wsl::distro_of_argv(argv).is_none() {
-        warm_default();
-    }
 }
 
 /// Counts a note that goes out, for the Doctor's reference-notes items. It runs on its own blocking thread and the
@@ -1422,6 +1388,45 @@ mod tests {
             serde_json::from_str::<serde_json::Value>(&text).unwrap(),
             expected_answer(&other.join("src").join("login.rs"))
         );
+    }
+
+    /// #553: a WSL tab whose distro can't be told, while Marshell remembers no default, gets the note of its checkout on a
+    /// drive, with the paths a program in any distro opens, never their Windows spelling.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_wsl_tabs_note_names_a_path_on_a_drive_as_linux_does_whatever_its_distro() {
+        let mut c = counted(Duration::from_secs(30));
+        c.st = c.st.with_default_distro(|| None);
+        c.st.0.profiles.lock().unwrap().profiles = vec![marshell_protocol::api::Profile {
+            id: "test".into(),
+            name: "WSL".into(),
+            command: vec!["wsl.exe".into()],
+            family: marshell_protocol::api::ShellFamily::Wsl,
+            cwd: None,
+            env: Vec::new(),
+            shell_integration: true,
+            terminal_theme: None,
+            detected: true,
+        }];
+        let linux = |path: &std::path::Path| {
+            let text = path.to_string_lossy().replace('\\', "/");
+            let (drive, rest) = text.split_once(":/").unwrap();
+            format!("/mnt/{}/{rest}", drive.to_ascii_lowercase())
+        };
+        let repo = linux(c.file.parent().unwrap().parent().unwrap());
+        c.st.registry().report_harness(
+            "a",
+            HarnessReport::Running {
+                agent: "claude",
+                session_id: Some("s1"),
+                dir: Some(&repo),
+            },
+        );
+        assert_eq!(row_of(&c.st).current_dir, Some(repo));
+        let (_, note) = references_for(&c.st, "a", Some("fix the login button".into()))
+            .await
+            .expect("a note");
+        assert_eq!(note.note, format!("References: 'login button' = {}.", linux(&c.file)));
     }
 
     /// A reported directory is untrusted (ADR 0008): the note never reads a network share, a look-alike of a WSL one
@@ -2772,23 +2777,6 @@ mod tests {
         st.registry().set_read_foreground("a", generation, foreground, started);
     }
 
-    /// A WSL tab's hooks warm WSL's default distro only for a tab whose profile names no distro: asking it boots the
-    /// default distro, which a tab of another distro never needs.
-    #[test]
-    fn only_a_tab_of_the_default_distro_warms_the_default() {
-        let argv = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
-        for (profile, warms) in [
-            (argv(&["wsl.exe"]), true),
-            (argv(&["wsl.exe", "--cd", "~"]), true),
-            (argv(&["wsl.exe", "-d", "Ubuntu"]), false),
-            (argv(&["wsl.exe", "--distribution=Debian"]), false),
-        ] {
-            let mut warmed = false;
-            warm_wsl_lists(&profile, || warmed = true);
-            assert_eq!(warmed, warms, "{profile:?}");
-        }
-    }
-
     /// Approval cards stay refused under a hook's stand-in name, `wsl` typed in a PowerShell tab included, as the owner
     /// ruled on #408: the request passes at once, folds nothing, and Claude Code asks in its own terminal.
     #[tokio::test]
@@ -3330,9 +3318,9 @@ mod tests {
                 },
             );
         }
-        assert!(wsl_profile_argv(&st, "w").is_some());
-        assert!(wsl_profile_argv(&st, "p").is_none());
-        assert!(wsl_profile_argv(&st, "u").is_none());
+        assert!(st.wsl_profile("w").is_some());
+        assert!(st.wsl_profile("p").is_none());
+        assert!(st.wsl_profile("u").is_none());
     }
 
     /// In a WSL tab the watcher reads only Windows processes (`wsl.exe`), which name no harness: a hook's name stays.
