@@ -105,7 +105,7 @@ const chrome = `
   align-items: center;
   gap: var(--space-2) var(--space-4);
   padding-block: var(--space-2);
-  background: var(--bg-base);
+  background: var(--bg-frame);
   border-block-end: 1px solid var(--hairline);
   font-size: var(--text-12);
   color: var(--text-2);
@@ -124,7 +124,7 @@ const chrome = `
   padding-inline: var(--space-2);
   border: 1px solid var(--hairline);
   border-radius: var(--radius);
-  background: var(--bg-raised);
+  background: var(--fill);
 }
 .review__bar button:active {
   background: var(--selected);

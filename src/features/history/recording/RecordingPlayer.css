@@ -58,7 +58,7 @@
   min-inline-size: 0;
   padding: var(--space-2);
   border-radius: var(--radius);
-  background: var(--bg-raised);
+  background: var(--bg-work);
   overflow: clip;
 }
 .player__bar {

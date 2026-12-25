@@ -91,7 +91,7 @@
   max-block-size: 40vh;
   overflow: auto;
   border-radius: var(--radius);
-  background: var(--bg-base);
+  background: var(--fill);
   font-family: var(--font-mono);
   font-size: var(--text-12);
   white-space: pre-wrap;

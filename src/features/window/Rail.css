@@ -3,7 +3,7 @@
   grid-template-rows: minmax(0, 1fr) auto;
   inline-size: 52px;
   block-size: 100%;
-  background: var(--bg-raised);
+  background: var(--bg-frame);
   border-inline-end: 1px solid var(--hairline);
 }
 .rail__nav {
@@ -117,7 +117,7 @@
   /* The unread dot is cut out of whatever it overlaps in the rail's colour, plus the fills the item wears. Each fill is a layer
      of the gap (--gap-selected, --gap-hover) turned on by its state with the same token the item is filled with, so the gap
      follows that fill in every appearance (high contrast makes both 20%). */
-  --rail-gap: var(--bg-raised);
+  --rail-gap: var(--bg-frame);
   --gap-selected: transparent;
   --gap-hover: transparent;
 }

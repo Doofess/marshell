@@ -21,7 +21,7 @@ function Swatch({ name }: { name: string }) {
 }
 
 const groups: Array<[string, string[]]> = [
-  ["Surfaces", ["--bg-base", "--bg-raised", "--bg-overlay", "--hover", "--selected", "--hairline"]],
+  ["Surfaces", ["--bg-work", "--bg-frame", "--hover", "--selected", "--hairline"]],
   ["Text", ["--text-1", "--text-2", "--text-3"]],
   ["Status", ["--error", "--ok", "--caution"]],
   ["Accent", ["--accent", "--accent-tint", "--accent-flash"]],

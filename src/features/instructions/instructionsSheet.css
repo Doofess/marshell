@@ -9,7 +9,7 @@
   grid-template-rows: minmax(0, 1fr);
   place-items: safe center;
   padding: var(--space-4);
-  background: color-mix(in srgb, var(--bg-base) 70%, transparent);
+  background: color-mix(in srgb, var(--bg-frame) 70%, transparent);
 }
 .instructions-sheet code {
   font-family: var(--font-mono);
@@ -51,7 +51,7 @@
   padding: var(--space-4);
   max-inline-size: 760px;
   border-radius: var(--radius);
-  background: var(--bg-overlay);
+  background: var(--bg-frame);
   color: var(--text-1);
   box-shadow: var(--shadow-menu);
 }
