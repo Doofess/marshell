@@ -5,8 +5,6 @@ import { AgentMark } from "../components/AgentMark/AgentMark";
 import { AGENT_NAMES } from "../components/AgentMark/agents";
 import { renderReview } from "../design/review/renderReview";
 import { rewriteNote, runningNote } from "../features/companies/companyText";
-import { skippedReceipt } from "../features/doctor/doctorRestart";
-import { DOCTOR_REPORT } from "../features/doctor/fixtures";
 import { readOnlyLine } from "../features/editor/TextTab";
 import { ConversationView } from "../features/history/ConversationView";
 import { HISTORY_IMPORT_HINT, HISTORY_IMPORT_LABEL } from "../features/history/HistorySection";
@@ -100,13 +98,10 @@ const CHANGED_COPY: Array<[string, string]> = [
   ["the policy-settings read-only line", readOnlyLine("managed", "settings.json")],
   ["the consent card's policy-settings line", copyOf(renderToStaticMarkup(createElement(ConsentCard, { scenario: CONSENT.claudeManaged, on: ON })))],
   ["the detection card's policy-settings line", copyOf(renderToStaticMarkup(createElement(Detected, { detections: DETECTIONS.managedPresent })))],
-  ...DOCTOR_REPORT.items.map((i): [string, string] => [`the Doctor row ${i.id}`, `${i.title} ${i.detail}`]),
   ["one terminal running the update", runningNote("Claude Code", 1) ?? ""],
   ["terminals running the update", runningNote("Claude Code", 2) ?? ""],
   ["one terminal running Antigravity", rewriteNote("antigravity", 1) ?? ""],
   ["terminals running Antigravity", rewriteNote("antigravity", 2) ?? ""],
-  ["one terminal not restarted", skippedReceipt(["billing · claude"]) ?? ""],
-  ["terminals not restarted", skippedReceipt(["billing · claude", "api · codex"]) ?? ""],
   ["the history import label", HISTORY_IMPORT_LABEL],
   ["the history import hint", HISTORY_IMPORT_HINT],
   ["a conversation with no terminal", copyOf(history(null))],

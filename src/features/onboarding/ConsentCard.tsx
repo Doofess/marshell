@@ -146,7 +146,7 @@ export function ConsentCard({
           )}
         </>
       ) : (
-        <p className="consent__why">{edit.reason} Marshell leaves it alone. Fix the file and run the doctor, or skip.</p>
+        <p className="consent__why">{edit.reason} Marshell leaves it alone. Fix the file, then set it up in Settings &gt; Agents, or skip.</p>
       )}
       {d.managed && (
         <p className="consent__managed">
