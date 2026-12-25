@@ -306,7 +306,8 @@ struct Inner {
     // Kept here so every handler reaches it through one State.
     sessions: Mutex<HashMap<String, Arc<crate::pty::Session>>>,
     /// Tabs a Resume or a Restart is starting a process for. One start per tab at a time, so two
-    /// cannot both put a process in `sessions` and leave the first running unseen.
+    /// cannot both put a process in `sessions` and leave the first running unseen. And the conversations History's
+    /// Resume is starting (`claim_conversation`), so two cannot start two harnesses on one.
     starting: Mutex<HashSet<String>>,
     /// The sidebar's shell, while there is one. It is in `sessions` but has no registry row.
     shell_panel: Mutex<Option<shell_panel::PanelShell>>,
@@ -1512,6 +1513,11 @@ impl AppState {
             tab: tab.to_string(),
         })
     }
+    /// Claims the conversation `id` of `agent` for one Resume from History, as `claim_start` claims a tab: it starts in a
+    /// new tab, whose id says nothing of it. A tab's id holds no colon, so the two never meet.
+    pub(super) fn claim_conversation(&self, agent: &str, id: &str) -> Option<StartClaim> {
+        self.claim_start(&format!("conversation:{agent}:{id}"))
+    }
     /// Forgets the session so no new socket can attach; the caller kills it. Its held permission
     /// requests and hook events go too.
     pub fn remove_session(&self, tab: &str) -> Option<Arc<crate::pty::Session>> {
@@ -1668,7 +1674,8 @@ impl Trusted {
     }
 }
 
-/// A tab's claim on starting its process, from `AppState::claim_start`. Dropping it ends the claim.
+/// A claim on starting a tab's process, or a conversation in a new tab, from `AppState::claim_start` and
+/// `claim_conversation`. Dropping it ends the claim.
 pub struct StartClaim {
     state: AppState,
     tab: String,

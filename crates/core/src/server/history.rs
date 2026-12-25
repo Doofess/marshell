@@ -797,6 +797,15 @@ async fn open_in_new_tab(
     if fork && agent != "claude" {
         return Err(Box::new(cannot_resume(FORK_CLAUDE_ONLY)));
     }
+    // Held from before the look-up, which can wait on a distro that is starting, until the new tab holds the
+    // conversation: of two Resumes at once, one starts it. Every way out lets it go. A fork takes none: it starts a new
+    // conversation, so two of them, or one beside a Resume, never run one twice.
+    let _claim = if fork {
+        None
+    } else {
+        let claim = st.claim_conversation(&agent, &session_id);
+        Some(claim.ok_or_else(|| Box::new(cannot_resume("It is already starting.")))?)
+    };
     let agent_name = agent.clone();
     let so = if fork {
         super::outside::NOT_FORKED
@@ -891,6 +900,10 @@ async fn open_in_new_tab(
     let whose = super::outside::Whose::Conversation;
     if let Some(reason) = super::outside::starts_elsewhere(&st, profile_id.as_deref(), &start, false, whose, so).await {
         return Err(Box::new(cannot_resume(reason)));
+    }
+    // Again too: a tab may have started the conversation since the look-up (its own Resume, or the harness by hand).
+    if !fork && st.registry().runs_conversation(&agent_name, &meta.session_id) {
+        return Err(Box::new(cannot_resume(RUNNING_IN_A_TAB)));
     }
     let mut created = start_session(
         &st,

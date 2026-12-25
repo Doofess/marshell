@@ -1954,16 +1954,18 @@ impl Registry {
     /// only one succeeds. Returns how to start it, the state it had (for `set_state` if the start
     /// fails) and the generation of the process to start.
     pub fn begin_resume(&self, tab_id: &str) -> Result<(Relaunch, SessionState, u64), ResumeRefusal> {
-        self.begin_resume_starting(tab_id, true)
+        self.begin_resume_starting(tab_id, true, None)
     }
 
     /// `begin_resume`, where `launched` says whether the new process runs what the tab was launched as. A launched
     /// harness's tab whose harness had returned to its shell when it stopped starts its shell (#410): it is a shell row
-    /// from the start, as it was when it stopped.
+    /// from the start, as it was when it stopped. `conversation` is the one it starts, by its harness and id: it runs in
+    /// the tab from here on (#647).
     pub fn begin_resume_starting(
         &self,
         tab_id: &str,
         launched: bool,
+        conversation: Option<(&str, &str)>,
     ) -> Result<(Relaunch, SessionState, u64), ResumeRefusal> {
         let mut state = self.state.lock().unwrap();
         let generation = state.next_generation();
@@ -2003,6 +2005,7 @@ impl Registry {
         entry.info.turns = Default::default();
         entry.turn_state = Default::default();
         let relaunch = entry.spec.clone();
+        state.conversation_started(tab_id, conversation);
         self.tx.send_replace(state.snapshot());
         Ok((relaunch, previous, generation))
     }
@@ -2016,7 +2019,16 @@ impl Registry {
         tab_id: &str,
         mode: impl Into<Option<SessionMode>>,
     ) -> Result<(Relaunch, u64), ResumeRefusal> {
-        let mode = mode.into();
+        self.begin_restart_starting(tab_id, mode.into(), None)
+    }
+
+    /// `begin_restart`, where `conversation` is the one it starts, as `begin_resume_starting` takes it.
+    pub fn begin_restart_starting(
+        &self,
+        tab_id: &str,
+        mode: Option<SessionMode>,
+        conversation: Option<(&str, &str)>,
+    ) -> Result<(Relaunch, u64), ResumeRefusal> {
         let mut state = self.state.lock().unwrap();
         let generation = state.next_generation();
         let entry = state
@@ -2051,6 +2063,7 @@ impl Registry {
         entry.info.turns = Default::default();
         entry.turn_state = Default::default();
         let relaunch = entry.spec.clone();
+        state.conversation_started(tab_id, conversation);
         self.tx.send_replace(state.snapshot());
         Ok((relaunch, generation))
     }
@@ -2291,7 +2304,7 @@ impl Registry {
                 entry.harness_left_front(&gone);
             }
             if started == Started::Nothing {
-                entry.nothing_in_front();
+                entry.nothing_read_in_front();
             }
         }
         if entry.info.foreground != foreground {
@@ -2807,7 +2820,7 @@ impl Registry {
             if let Some(agent) = entry.info.foreground.as_ref().and_then(|f| f.agent.clone()) {
                 entry.harness_left_front(&agent);
             }
-            entry.nothing_in_front();
+            entry.back_at_the_prompt();
         }
         let hook_agent_cleared = command_ended && entry.drop_hook_agent();
         let mut cleared = (command_ended && entry.info.foreground.take().is_some()) | hook_agent_cleared;
@@ -5304,7 +5317,7 @@ mod tests {
         let first = reg.reserve("l", launched);
         reg.set_harness_exited("l", first);
         reg.mark_exited("l", first, 0);
-        let (_, second, generation) = reg.begin_resume_starting("l", false).unwrap();
+        let (_, second, generation) = reg.begin_resume_starting("l", false, None).unwrap();
         assert_ne!(second, SessionState::Running);
         reg.process_started_in("l", generation, Some("C:/work/sub"));
         let resumed = row(&reg, "l");
@@ -5327,7 +5340,7 @@ mod tests {
         reg.process_started("l", first);
         assert_eq!(row(&reg, "l").harness.as_deref(), Some("claude"));
         reg.mark_exited("l", first, 0);
-        let (_, _, generation) = reg.begin_resume_starting("l", false).unwrap();
+        let (_, _, generation) = reg.begin_resume_starting("l", false, None).unwrap();
         reg.mark_exited("l", generation, 0);
         reg.process_started_in("l", generation, Some("C:/work/sub"));
         let resumed = row(&reg, "l");
