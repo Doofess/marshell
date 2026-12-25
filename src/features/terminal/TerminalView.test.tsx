@@ -63,6 +63,20 @@ describe("TerminalView: the key handler", () => {
   });
 });
 
+describe("TerminalView: a paste", () => {
+  const src = readFileSync(new URL("./TerminalView.tsx", import.meta.url), "utf8");
+  const onPaste = /const onPaste = \(e: ClipboardEvent\) => \{([\s\S]*?)\n    \};/.exec(src)?.[1] ?? "";
+  it("asks PowerShell's prompt to hold several lines whenever it isn't an image, also in a terminal that takes no images", () => {
+    expect(onPaste).toMatch(/if \(!handler \|\| !file\) \{\s*takeHeldPaste\(e, term, heldLines\);\s*return;/);
+    // Before xterm hears the event: the capture phase, for every way of pasting.
+    expect(src).toContain('el.addEventListener("paste", onPaste, true);');
+  });
+  it("forgets the prompt when the core sends the screen anew, and with the terminal", () => {
+    expect(/onReset: [\s\S]*?\n      \},/.exec(src)?.[0]).toContain("heldLines.reset();");
+    expect(/const subs = \[([\s\S]*?)\];/.exec(src)?.[1]).toMatch(/\bheldLines,/);
+  });
+});
+
 describe("TerminalView: the last line", () => {
   const src = readFileSync(new URL("./TerminalView.tsx", import.meta.url), "utf8");
   it("registers the terminal with its last-line state and the scroll there, and reports each change", () => {
