@@ -1264,6 +1264,52 @@ fn bash_takes_its_nonce_from_fd_9_and_closes_it() {
     }
 }
 
+/// #674: a bash whose `$PWD` is a drive path (`C:/x`, as Git Bash's launcher hands one on) reports it with the `/` a
+/// `file://` path starts with, in the attested mark and in OSC 7, at the prompt's start and where a prompt hook moved. Every
+/// other form is reported as it always was.
+#[test]
+fn bash_reports_a_drive_path_with_its_leading_slash_and_every_other_folder_as_it_is() {
+    let folders = [
+        ("C:/a b", "/C%3A/a%20b"),
+        ("c:/x", "/c%3A/x"),
+        ("C:/", "/C%3A/"),
+        (r"C:\a/b", "/C%3A%5Ca/b"),
+        ("/c/a b", "/c/a%20b"),
+        ("/tmp/100%20", "/tmp/100%2520"),
+        ("/mnt/c/é日", "/mnt/c/%C3%A9%E6%97%A5"),
+        ("/home/c:/x", "/home/c%3A/x"),
+        ("//server/share", "//server/share"),
+        ("/usr/bin", "/usr/bin"),
+        ("/", "/"),
+    ];
+    // Each folder at a prompt's start, then as the one the person's hook moves to.
+    let mut body = String::from("at() { PWD=$1; to=$2; eval \"$PROMPT_COMMAND\"; }\n");
+    for (folder, _) in folders {
+        let folder = bash_literal(folder);
+        body.push_str(&format!("at {folder} /moved\nat /moved {folder}\n"));
+    }
+    for nonce in [true, false] {
+        let set = if nonce { "MARSHELL_NONCE=0123abcd\n" } else { "" };
+        let before = format!("{set}HOSTNAME=pc\nPROMPT_COMMAND='PWD=$to'");
+        let Some(out) = bash_sourcing(&before, &body) else {
+            return skipped("bash");
+        };
+        let reports: Vec<&str> = out
+            .split('\u{1b}')
+            .filter(|part| part.starts_with("]633;P;Cwd=") || part.starts_with("]7;"))
+            .collect();
+        let want: Vec<String> = folders
+            .iter()
+            .flat_map(|&(_, url)| [url, "/moved", "/moved", url])
+            .flat_map(|url| {
+                let attested = nonce.then(|| format!("]633;P;Cwd={url};0123abcd"));
+                attested.into_iter().chain([format!("]7;file://pc{url}")])
+            })
+            .collect();
+        assert_eq!(reports, want, "nonce {nonce}");
+    }
+}
+
 /// What WSL's `/bin/sh -c` script (`script`, a WSL tab's or a launched harness's, `shell.rs`) hands the bash it starts on
 /// fd 9, run here by Git Bash's `sh`. No `wsl.exe` runs: a `wslpath` function stands in for the distro's, giving the path
 /// with forward slashes, and Marshell's bash script is replaced by a probe that prints what fd 9 holds and the
