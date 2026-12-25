@@ -92,3 +92,16 @@ Run 2026-12-25 from about 13:40 local, on `current-directory-400` at `37a05029`,
 | 13 refused bar rechecked from the palette, 960 px, a browser page in the pane (`127.0.0.1:9`) | pass: the pane hidden (said), toast, the sentence, then the note, nothing started |
 | 9 and "Also for item 9", Command Prompt, note | pass: press during `ping` gave the toast "A program runs in the terminal."; at the next prompt the plan came back and the note was said once |
 | 9 PowerShell, no note | **fail** (finding 4), twice |
+
+### Part 2: Git Bash, Command Prompt and several commands at once
+
+The window had been reduced to 144 px wide from outside the check during part of this (no step did it), so from then on the page's size was fixed at 1200x780 by CDP emulation.
+
+| Check | Result |
+|---|---|
+| 1 ten Enters at a Git Bash prompt | pass: ten prompt numbers (15 to 24), ten plan requests, all 200 in about 40 ms; the bar never changed, nothing said |
+| 2 five harness exits, Git Bash tab selected | pass (no expected answer): each came up "Checking what Resume will run." then the plan within 0.1 s, never refused |
+| 3 150-line `ping` batch, echo on, two runs | pass: 17 and 19 plan requests (answered 200 and 409), 0 changes to the bar, nothing said, right plan at the end |
+| 4 Git Bash, `ping -n 30` | pass: bar unchanged while it ran; a press read "The shell isn't at its prompt." and started nothing |
+| 4 Command Prompt | pass with a batch of one `ping -n 30` line, echo on: refused bar 0.6 s after the prompt's ask, "A program runs in the terminal." said once 16 s after it, then the note at the end. A `ping` typed by hand asks nothing while it runs, so shows no refusal |
+| 5 three `ping -n 5` lines into PowerShell, switch away, return in the second | **not as the checklist reads** (finding 5): the plan stayed and Resume stayed enabled. The lines went as terminal input, not a paste |
