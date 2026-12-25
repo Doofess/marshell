@@ -34,7 +34,10 @@ describe("Palette: empty", () => {
     expect(options(h)).toBe(COMMANDS.length);
   });
   it("shows commands that have no shortcut without a gap or a dash", () => {
-    expect(h).toContain("Open Doctor");
+    expect(h).toContain("Open Instructions");
+  });
+  it("finds nothing for a search for doctor", () => {
+    expect(html("doctor")).toContain("No command matches");
   });
 });
 
@@ -231,9 +234,9 @@ describe("Palette: commands", () => {
     const h = renderToStaticMarkup(<Palette view={{ query: "", activeIndex: 0 }} commands={some} os="windows" />);
     expect(options(h)).toBe(2);
     expect(h).toContain("Shell profiles");
-    expect(h).not.toContain("Open Doctor");
+    expect(h).not.toContain("Open Departures board");
     // A search only finds among them.
-    expect(renderToStaticMarkup(<Palette view={{ query: "doctor", activeIndex: 0 }} commands={some} os="windows" />)).toContain("No command matches");
+    expect(renderToStaticMarkup(<Palette view={{ query: "departures", activeIndex: 0 }} commands={some} os="windows" />)).toContain("No command matches");
   });
   it("lists every command when none are given", () => {
     expect(options(html())).toBe(COMMANDS.length);
