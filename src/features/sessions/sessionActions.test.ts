@@ -6,6 +6,7 @@ import type { SessionInfo } from "../../generated/SessionInfo";
 import { ApiError } from "../../lib/api/client";
 import type { ResumePlanAnswer } from "../../lib/api/sessions";
 import { fetchSessionCommand } from "./resumeCommand";
+import { resumeKeysDrawn } from "./ResumeBar";
 import { resumeBarOnScreen } from "./resumeState";
 import { BYPASS_ACK_TEXT, PAUSE_UNAVAILABLE, RESUME_HOLD_MS, RESUME_RETRY_MS, SessionActions, TOAST_MS, closeBarText, needsBypassAck, closeBarStale, needsCloseConfirm, pauseBarStale, pauseBarText, reopenBarText, restartBarStale, restartBarText } from "./sessionActions";
 
@@ -1017,8 +1018,11 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     const flush = () => vi.advanceTimersByTimeAsync(0);
     /** What LiveApp gives the bar, `drawn` being MainWindow's word on its terminal. */
     const onScreen = (drawn: boolean) => resumeBarOnScreen({ shown: drawn, tabId: "a", focusedId: context.selectedId, terminalsHidden: context.terminalsHidden });
-    /** The window draws no terminal for an Ended tab, so its bar is told whether it is drawn, for the keyboard. */
-    const keysDrawn = (drawn: boolean) => (context.infos[0]!.state.kind === "ended" ? drawn : undefined);
+    /** A link that has shown a tab holds the keys back from it until it is picked. */
+    const link = { held: false };
+    /** The window draws no terminal for an Ended tab, so its bar is told what LiveApp gives it for the keyboard. */
+    const keysDrawn = (drawn: boolean) =>
+      context.infos[0]!.state.kind === "ended" ? resumeKeysDrawn({ visible: drawn, selected: context.selectedId === "a" && !link.held, blocked: false, token: 0 }) : undefined;
     /** The bar coming up, as LiveApp's effects do it. */
     const up = async (command: SessionInfo["command"] = unknown) => {
       void actions.loadResumePlan("a");
@@ -1047,7 +1051,7 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     };
     const shown = () => actions.getState().resumePlans.a;
     logs.set(actions, aloud);
-    return { actions, context, keys, popup, speech, aloud, resumePlan, recheckPlan, resume, restart, close, select, ask, flush, up, see, render, shown };
+    return { actions, context, keys, popup, link, speech, aloud, resumePlan, recheckPlan, resume, restart, close, select, ask, flush, up, see, render, shown };
   }
   /** What each `barSetup`'s actions were asked to say aloud. */
   const logs = new WeakMap<SessionActions, string[]>();
@@ -2305,6 +2309,53 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     s.context.terminalsHidden = false;
     await s.see(unknown);
     expect(s.aloud).toEqual(heard);
+  });
+
+  /** A tab with no terminal, rechecked from a menu while it was away: its note hasn't been said. */
+  const rechecked = async () => {
+    const s = await onRefusal({ state: { kind: "ended" } } as Partial<SessionInfo>);
+    s.context.selectedId = "b";
+    await s.see(unknown, false);
+    await s.actions.resume("a");
+    await vi.advanceTimersByTimeAsync(0);
+    return s;
+  };
+
+  it("says a rechecked note to a tab a link has shown, where Resume has no keys to be read with", async () => {
+    const s = await rechecked();
+    s.link.held = true;
+    s.context.selectedId = "a";
+    await s.see(unknown);
+    expect(s.aloud).toEqual([note]);
+  });
+
+  it("counts it heard where the link's hold ends and Resume takes the keys, before its turn", async () => {
+    const s = await rechecked();
+    s.speech.busy = true;
+    s.link.held = true;
+    s.context.selectedId = "a";
+    await s.see(unknown);
+    s.link.held = false;
+    await s.see(unknown);
+    s.speech.turns();
+    expect(s.aloud).toEqual([]);
+    await s.actions.resume("a", false, true);
+    expect(s.resume).toHaveBeenCalledTimes(1);
+  });
+
+  // The bar was drawn again once already: that is not this time, when a sheet goes and no keys move.
+  it("doesn't lose a note rechecked under a sheet on a tab that had been left and come back to", async () => {
+    const s = await onRefusal({ state: { kind: "ended" } } as Partial<SessionInfo>);
+    s.context.selectedId = "b";
+    await s.see(unknown, false);
+    s.context.selectedId = "a";
+    await s.see(unknown);
+    s.context.terminalsHidden = true;
+    await s.see(unknown);
+    await s.actions.recheckResumePlan("a");
+    s.context.terminalsHidden = false;
+    await s.see(unknown);
+    expect(s.aloud).toEqual([note]);
   });
 
   it.each([

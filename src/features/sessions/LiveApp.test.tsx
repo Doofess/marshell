@@ -1061,7 +1061,7 @@ describe("LiveApp: Resume that only shows a tab's bar (#541)", () => {
     const body = bar.slice(0, bar.indexOf("\n}"));
     expect(body).toMatch(/useEffect\(\(\) => actions\.seeResumeBar\(info\.tab_id, info\.command, onScreen, keysDrawn\), \[[^\]]*info\.command\.kind[^\]]*lastExit[^\]]*onScreen[^\]]*held[^\]]*keysDrawn\]\);/);
     // The window's own word on the terminal: `renderTerminal` gives the bar the keyboard only where there is none (#555).
-    expect(body).toContain("const keysDrawn = props.keyboard?.visible;");
+    expect(body).toContain("const keysDrawn = resumeKeysDrawn(props.keyboard);");
     // After the effect that loads, so the bar is up when the first look comes.
     expect(body.indexOf("actions.seeResumeBar(")).toBeGreaterThan(body.indexOf("actions.loadResumePlan("));
     const draw = source.slice(source.indexOf("  const renderTerminal = "));

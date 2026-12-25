@@ -23,6 +23,12 @@ export function resumeTakesKeyboard(k: { selected: boolean; blocked: boolean; vi
   return k !== undefined && k.visible && focusOnChange({ selected: k.selected, blocked: k.blocked });
 }
 
+/**
+ * Whether a bar with no terminal is drawn as the selected tab's, which is when it takes the keyboard. Not while a link
+ * holds the keys. An overlay leaves it true: the keys go back where they were when it closes. None with a terminal.
+ */
+export const resumeKeysDrawn = (k: ResumeKeyboard | undefined): boolean | undefined => k && k.visible && k.selected;
+
 /** What Resume will do, as the core's plan says it. */
 function PlanLine({ start, directory }: { start: ResumeStart; directory?: string }) {
   if (start.kind === "types") {
