@@ -950,7 +950,7 @@ mod tests {
         {
             let shouted = PathBuf::from(root.to_string_lossy().to_uppercase());
             save(home.path(), &update(&shouted, true, vec![alias("a", "src/a.rs")])).unwrap();
-            assert_eq!(ids(), [id.clone()], "the same root in other case");
+            assert_eq!(ids(), std::slice::from_ref(id), "the same root in other case");
         }
         let (_other_dir, other) = checkout();
         save(home.path(), &update(&other, true, vec![alias("a", "src/a.rs")])).unwrap();
