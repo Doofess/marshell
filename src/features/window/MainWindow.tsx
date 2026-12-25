@@ -392,7 +392,10 @@ export function MainWindow({
   // once the window is drawn, since it is the document's and a render can't know it.
   const [rtl, setRtl] = useState(false);
   useEffect(() => {
-    if (mainRef.current) setRtl(getComputedStyle(mainRef.current).direction === "rtl");
+    if (!mainRef.current) return;
+    const next = getComputedStyle(mainRef.current).direction === "rtl";
+    // Set only when it turns (#558): this runs after every render, and a set that changes nothing still schedules one.
+    if (next !== rtl) setRtl(next);
   });
   const paneBlocked = viewing || (empty && !paneAlone);
   const layoutValue = useMemo<Layout>(
