@@ -2,8 +2,7 @@
 //! message is a text frame: `{"type":"sessions","data":SessionsSnapshot}` and
 //! `{"type":"permissions","data":[PermissionView]}` (oldest request first) and
 //! `{"type":"opens","data":[PaneOpen]}` (what `marshell open` asked for and the app has not answered, oldest first).
-//! Each kind is sent once on connect (in that order), then once per change. `{"type":"typed","data":TypedNotice}` goes once for each line Marshell types into a tab while the socket
-//! is open ("Allow Marshell to Input", ADR 0007), and never on connect.
+//! Each kind is sent once on connect (in that order), then once per change.
 //! The UI sends nothing; whatever text it does send is ignored.
 
 use super::AppState;
@@ -12,7 +11,7 @@ use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::response::Response;
 use futures_util::SinkExt;
 use futures_util::StreamExt;
-use marshell_protocol::api::{PaneOpen, SessionsSnapshot, TypedNotice};
+use marshell_protocol::api::{PaneOpen, SessionsSnapshot};
 use marshell_protocol::brand;
 use marshell_protocol::hook::PermissionView;
 use std::time::Duration;
@@ -24,10 +23,9 @@ pub async fn handler(State(st): State<AppState>, ws: WebSocketUpgrade) -> Respon
     let rx = st.0.registry.subscribe();
     let holds = st.holds().subscribe();
     let opens = st.opens().subscribe();
-    let typed = st.typed_notices();
     // Echo our subprotocol, or browsers drop the connection.
     ws.protocols([brand::WS_SUBPROTOCOL])
-        .on_upgrade(move |socket| run(socket, st, rx, (holds, opens), typed))
+        .on_upgrade(move |socket| run(socket, st, rx, (holds, opens)))
 }
 
 fn event(snapshot: &SessionsSnapshot) -> Message {
@@ -42,12 +40,6 @@ fn permissions_event(views: &[PermissionView]) -> Message {
 
 fn opens_event(waiting: &[PaneOpen]) -> Message {
     let json = serde_json::json!({ "type": "opens", "data": waiting });
-    Message::Text(json.to_string().into())
-}
-
-/// A line Marshell typed into a tab ("Allow Marshell to Input", ADR 0007), for the tab's notice.
-fn typed_event(notice: &TypedNotice) -> Message {
-    let json = serde_json::json!({ "type": "typed", "data": notice });
     Message::Text(json.to_string().into())
 }
 
@@ -70,7 +62,6 @@ async fn run(
     st: AppState,
     mut rx: watch::Receiver<SessionsSnapshot>,
     (mut holds, mut opens): Watched,
-    mut typed: tokio::sync::broadcast::Receiver<TypedNotice>,
 ) {
     let (mut tx, mut incoming) = socket.split();
     // The first send covers the state at connect; `borrow_and_update` marks it as seen.
@@ -123,16 +114,6 @@ async fn run(
                     break;
                 }
             }
-            notice = typed.recv() => match notice {
-                Ok(notice) => {
-                    if !send(&mut tx, typed_event(&notice)).await {
-                        break;
-                    }
-                }
-                // More lines than the channel holds came while this socket was slow: the log keeps each one.
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-            },
             msg = incoming.next() => match msg {
                 Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
                 Some(Ok(_)) => {}
@@ -173,26 +154,6 @@ mod tests {
         };
         let json: serde_json::Value = serde_json::from_str(text.as_str()).unwrap();
         json["type"].as_str().unwrap().to_string()
-    }
-
-    #[test]
-    fn a_typed_line_goes_out_as_a_typed_frame() {
-        let notice = TypedNotice {
-            tab_id: "t1".into(),
-            feature: marshell_protocol::api::InputFeature::ResumeHarness,
-            line: "claude --resume 0123".into(),
-        };
-        let Message::Text(text) = typed_event(&notice) else {
-            panic!("not a text frame")
-        };
-        let json: serde_json::Value = serde_json::from_str(text.as_str()).unwrap();
-        assert_eq!(
-            json,
-            serde_json::json!({
-                "type": "typed",
-                "data": { "tab_id": "t1", "feature": "resume_harness", "line": "claude --resume 0123" },
-            })
-        );
     }
 
     #[test]

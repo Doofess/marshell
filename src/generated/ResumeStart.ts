@@ -7,7 +7,6 @@ import type { SessionMode } from "./SessionMode";
  */
 export type ResumeStart = { "kind": "harness", harness: string, command: string, form: ResumeForm, 
 /**
- * The mode it starts in, absent when none. For Resume's Restart of a live tab (#410, the owner's ruling 36),
- * the mode the window sends as `RestartRequest::mode`, absent there too when absent here.
+ * The mode it starts in, absent when none.
  */
-mode?: SessionMode, } | { "kind": "shell", profile: string, } | { "kind": "types", harness: string, line: string, };
+mode?: SessionMode, } | { "kind": "shell", profile: string, };

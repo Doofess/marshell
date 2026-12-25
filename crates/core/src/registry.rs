@@ -389,10 +389,6 @@ pub struct Entry {
     /// The session of the row's harness that the tab follows, and the directory it reported: the current directory while
     /// that harness is the row's (`follow_dir`). Not serialized.
     harness_session: Option<HarnessSession>,
-    /// The harness and the directory it last reported while it was the row's harness, in this process (#411, the
-    /// owner's ruling 17): where Resume types its line to go. Unlike `harness_session`, kept after the harness leaves;
-    /// a new process (`process_started`) drops it. Not serialized.
-    harness_dir: Option<(String, String)>,
     /// While the launched harness runs, the session of another harness that reported before the watcher named it the
     /// row's (`displaced_by`): it becomes the followed session, its directory with it, once the row names its harness.
     /// Gone with that session's end, a new process or the launched harness's return to its shell. Not serialized.
@@ -403,26 +399,9 @@ pub struct Entry {
     /// each one's path as recorded (#410, the owner's rulings 33 and 41). A directory the tab reports again drops its
     /// own; a new process and a close drop them all. Not serialized.
     click_found: std::collections::HashMap<String, ClickFound>,
-    /// Whether the process of this generation was handed the file Marshell's typed line comes in (`set_line_file`). None
-    /// for one whose start didn't say. Not serialized.
-    line_file: Option<(u64, LineFile)>,
-    /// Why this process's shell takes no line of Marshell's, as it told a Resume click, up to "so Resume restarts the
-    /// tab" (#540, `typing::Refusal::lasts`), with the shell's epoch then (`Session::command_epoch`): the person may have
-    /// changed the shell's settings by its next prompt. Dropped where `click_found` is. Not serialized.
-    line_refused: Option<(u64, String)>,
     /// The background the tab's last shell started with (`set_background`, #344). Saved with the tab as
     /// `terminal_background`.
     background: Option<String>,
-}
-
-/// Whether a tab's process was handed the one-shot file Marshell's typed line comes in (#450), and why not.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum LineFile {
-    Handed,
-    /// "Allow Marshell to Input" was off as it started.
-    SwitchOff,
-    /// Its shell runs no script of Marshell's that takes the line.
-    NoScript,
 }
 
 /// What a Resume click found of a directory or a conversation file of a tab that the Resume bar can't read (a WSL
@@ -558,12 +537,9 @@ impl Entry {
             own_program: None,
             shell_dir: String::new(),
             harness_session: None,
-            harness_dir: None,
             displacing_session: None,
             ssh: Default::default(),
             click_found: Default::default(),
-            line_file: None,
-            line_refused: None,
             background: None,
         };
         entry.follow_shell(&current);
@@ -764,11 +740,7 @@ impl Entry {
                     in_turn: false,
                 },
             };
-            // Kept under the row's harness: an own agent's, whose program's hooks report for it (#410, the owner's ruling
-            // of 2026-12-11), is read back under the own agent's id.
             if let Some(dir) = dir {
-                let by = self.info.harness.clone().unwrap_or_else(|| agent.to_string());
-                self.harness_dir = Some((by, dir.to_string()));
                 // The harness works in it: whatever a Resume click found of it no longer holds (#410).
                 self.click_found.remove(dir);
             }
@@ -1459,17 +1431,6 @@ impl Registry {
         }
     }
 
-    /// What `set_own_program` set for the open tab's process `generation`, or None (#516: the start reads it back rather
-    /// than look the program up again).
-    pub(crate) fn own_program_of(&self, tab_id: &str, generation: u64) -> Option<String> {
-        let state = self.state.lock().unwrap();
-        state
-            .open
-            .iter()
-            .find(|e| e.info.tab_id == tab_id && e.generation == generation)
-            .and_then(|e| e.own_program.clone())
-    }
-
     /// Whether the open tab was launched as a harness that still runs in front: it has not returned to its shell. False
     /// for a shell tab, the Sidebar Shell's (it has no open row) and an unknown tab.
     pub fn launched_in_front(&self, tab_id: &str) -> bool {
@@ -1580,18 +1541,6 @@ impl Registry {
         self.tx.send_replace(state.snapshot());
     }
 
-    /// The directory `agent` last reported in the tab's current process, while it ran as the row's harness (#411, the
-    /// owner's ruling 17): where its conversation lives, kept after it exits, until the tab starts a new process.
-    pub fn harness_dir(&self, tab_id: &str, agent: &str) -> Option<String> {
-        let state = self.state.lock().unwrap();
-        let entry = state.open.iter().find(|e| e.info.tab_id == tab_id)?;
-        entry
-            .harness_dir
-            .as_ref()
-            .filter(|(reported_by, _)| reported_by == agent)
-            .map(|(_, dir)| dir.clone())
-    }
-
     /// What a Resume click found of `what`, a directory or a conversation file of the open tab `tab_id`, as recorded
     /// (`ClickFound`).
     pub(crate) fn click_found(&self, tab_id: &str, what: &str) -> Option<ClickFound> {
@@ -1612,54 +1561,12 @@ impl Registry {
         };
     }
 
-    /// Drops everything a Resume click found for the open tab `tab_id`, its shell's refusal too (the owner's ruling 46 on
-    /// #410: "Check again").
+    /// Drops everything a Resume click found for the open tab `tab_id` (the owner's ruling 46 on #410: "Check again").
     pub(crate) fn forget_click_found(&self, tab_id: &str) {
         let mut state = self.state.lock().unwrap();
         if let Some(entry) = state.open.iter_mut().find(|e| e.info.tab_id == tab_id) {
             entry.click_found.clear();
-            entry.line_refused = None;
         }
-    }
-
-    /// Keeps whether the open tab's process `generation` is handed the file Marshell's typed line comes in, as its start
-    /// decides it (#540).
-    pub(crate) fn set_line_file(&self, tab_id: &str, generation: u64, file: LineFile) {
-        let mut state = self.state.lock().unwrap();
-        if let Some(entry) = state.open.iter_mut().find(|e| e.info.tab_id == tab_id) {
-            entry.line_file = Some((generation, file));
-        }
-    }
-
-    /// What `set_line_file` kept for the process the open tab runs now, or None.
-    pub(crate) fn line_file(&self, tab_id: &str) -> Option<LineFile> {
-        let state = self.state.lock().unwrap();
-        let entry = state.open.iter().find(|e| e.info.tab_id == tab_id)?;
-        entry
-            .line_file
-            .filter(|(generation, _)| *generation == entry.generation)
-            .map(|(_, file)| file)
-    }
-
-    /// Keeps why the shell of the open tab's process `generation` takes no line of Marshell's, as it told a Resume click
-    /// at `epoch` (#540). A process the tab no longer runs says nothing of the one it does.
-    pub(crate) fn keep_line_refused(&self, tab_id: &str, generation: u64, epoch: u64, why: String) {
-        let mut state = self.state.lock().unwrap();
-        if let Some(entry) = state
-            .open
-            .iter_mut()
-            .find(|e| e.info.tab_id == tab_id && e.generation == generation)
-        {
-            entry.line_refused = Some((epoch, why));
-        }
-    }
-
-    /// What `keep_line_refused` kept for the open tab, or None once its shell's `epoch` has moved on.
-    pub(crate) fn line_refused(&self, tab_id: &str, epoch: u64) -> Option<String> {
-        let state = self.state.lock().unwrap();
-        let entry = state.open.iter().find(|e| e.info.tab_id == tab_id)?;
-        let (at, why) = entry.line_refused.as_ref()?;
-        (*at == epoch).then(|| why.clone())
     }
 
     /// The tab's current directory: its row's, or the shell panel's entry's while `tab_id` is the panel's shell.
@@ -1717,11 +1624,9 @@ impl Registry {
         }
         // Where the old process's harness worked is not where the new one does.
         entry.harness_session = None;
-        entry.harness_dir = None;
         entry.displacing_session = None;
         // Nor does what a Resume click found before it started still hold (#410).
         entry.click_found.clear();
-        entry.line_refused = None;
         // Even when the process has exited already: its exit can come before this call, and the row (and layout.json)
         // must not keep the old process's harness, which the next Resume would bring back (#410, marshell-reviewer's
         // Minor on `ab98c3ff`).
@@ -1928,12 +1833,9 @@ impl Registry {
                 own_program: None,
                 shell_dir: String::new(),
                 harness_session: None,
-                harness_dir: None,
                 displacing_session: None,
                 ssh: Default::default(),
                 click_found: Default::default(),
-                line_file: None,
-                line_refused: None,
                 background: tab.terminal_background.clone(),
             };
             // The tab comes back where it was, not where it started.
@@ -2904,8 +2806,7 @@ impl Registry {
             | Mark::Progress(_)
             | Mark::Bell
             | Mark::HarnessEnd(_)
-            | Mark::Attested
-            | Mark::InputReply { .. } => return,
+            | Mark::Attested => return,
         };
         let changed = entry.info.command != next;
         if changed {
@@ -3286,7 +3187,6 @@ impl Registry {
         entry.clear_live();
         // A reopened tab is a new process: nothing a Resume click found is kept for it (#410).
         entry.click_found.clear();
-        entry.line_refused = None;
         let spec = entry.spec.clone();
         state.closed.push_front(entry);
         state.closed.truncate(MAX_CLOSED);
@@ -4069,41 +3969,36 @@ mod tests {
         assert!(reg.state.lock().unwrap().closed[0].click_found.is_empty());
     }
 
-    /// #540: whether a process was handed the line's file is that process's alone, and what its shell told a click goes
-    /// with it, with its next prompt (a later epoch), with "Check again" and with the tab.
+    /// #410, marshell-reviewer's Minor on `9bc7a698`, for the harness's own reports: the directory it says it works in is
+    /// there, whatever a click found, and a session it reports has its conversation file again. What was found of any
+    /// other directory stays.
     #[test]
-    fn what_a_tabs_shell_says_of_a_typed_line_holds_for_its_process_alone() {
-        const AT: u64 = 7;
+    fn a_harnesss_report_drops_what_a_click_found_gone_of_its_directory_and_missing_of_its_file() {
         let reg = Registry::new();
-        let first = reg.reserve("a", relaunch("A"));
-        assert_eq!(reg.line_file("a"), None);
-        reg.set_line_file("a", first, LineFile::SwitchOff);
-        assert_eq!(reg.line_file("a"), Some(LineFile::SwitchOff));
-        reg.keep_line_refused("a", first + 1, AT, "Another process's reason".into());
-        assert_eq!(reg.line_refused("a", AT), None);
-        reg.keep_line_refused("a", first, AT, "PSReadLine isn't loaded".into());
-        assert_eq!(reg.line_refused("a", AT).as_deref(), Some("PSReadLine isn't loaded"));
-        assert_eq!(reg.line_refused("a", AT + 1), None, "the shell has moved on");
-        // "Check again" reads the shell anew, and what its start was handed stays true.
-        reg.forget_click_found("a");
-        assert_eq!(reg.line_refused("a", AT), None);
-        assert_eq!(reg.line_file("a"), Some(LineFile::SwitchOff));
-
-        reg.keep_line_refused("a", first, AT, "PSReadLine isn't loaded".into());
-        reg.mark_exited("a", first, 0);
-        let (_, _, second) = reg.begin_resume("a").unwrap();
-        assert_eq!(reg.line_file("a"), None, "the start of the new process hasn't said yet");
-        reg.set_line_file("a", second, LineFile::Handed);
-        reg.process_started_in("a", second, None);
-        assert_eq!(reg.line_file("a"), Some(LineFile::Handed));
-        assert_eq!(reg.line_refused("a", AT), None);
-        // A click on the process before this one, answered late.
-        reg.keep_line_refused("a", first, AT, "PSReadLine isn't loaded".into());
-        assert_eq!(reg.line_refused("a", AT), None);
-
-        reg.keep_line_refused("a", second, AT, "PSReadLine isn't loaded".into());
-        reg.close("a");
-        assert_eq!(reg.state.lock().unwrap().closed[0].line_refused, None);
+        reg.reserve(
+            "a",
+            Relaunch {
+                agent: Some("codex".into()),
+                ..relaunch("A")
+            },
+        );
+        let (tree, file, other) = ("/home/u/tree", "/home/u/rollout-410.jsonl", "/home/u/other");
+        reg.keep_click_found("a", tree, Some(ClickFound::Gone));
+        reg.keep_click_found("a", file, Some(ClickFound::Missing));
+        reg.keep_click_found("a", other, Some(ClickFound::Gone));
+        // It names its directory and no session: nothing is said of the file.
+        assert!(reg.report_harness("a", running_report("codex", tree)));
+        assert_eq!(reg.click_found("a", tree), None, "the directory it works in");
+        assert_eq!(reg.click_found("a", file), Some(ClickFound::Missing));
+        assert_eq!(reg.click_found("a", other), Some(ClickFound::Gone));
+        let session = HarnessReport::Running {
+            agent: "codex",
+            session_id: Some("s1"),
+            dir: None,
+        };
+        reg.report_harness("a", session);
+        assert_eq!(reg.click_found("a", file), None, "the file of the session it runs");
+        assert_eq!(reg.click_found("a", other), Some(ClickFound::Gone));
     }
 
     fn dir(reg: &Registry) -> String {
@@ -5333,44 +5228,6 @@ mod tests {
         assert_eq!(dir_of(&reg), "C:/work");
     }
 
-    /// #411, the owner's ruling 17: Resume's typed line goes to the directory the harness last ran in, where its
-    /// conversation lives. That directory outlives the harness's run, as the tab's current directory doesn't, until the
-    /// tab starts a new process; only the row's harness's own report sets it.
-    #[test]
-    fn the_harnesss_last_directory_outlives_its_run_until_a_new_process() {
-        let reg = Registry::new();
-        let launched = Relaunch {
-            agent: Some("claude".into()),
-            ..relaunch("L")
-        };
-        let first = reg.reserve("l", launched);
-        assert_eq!(reg.harness_dir("l", "claude"), None);
-        reg.report_harness("l", running_report("codex", "C:/other"));
-        reg.report_harness("l", running_report("claude", "C:/work/wt"));
-        reg.report_harness("l", running_report("claude", "C:/work/wt/sub"));
-        reg.set_harness_exited("l", first);
-        assert_eq!(row(&reg, "l").current_dir.as_deref(), Some("C:/work"));
-        assert_eq!(reg.harness_dir("l", "claude").as_deref(), Some("C:/work/wt/sub"));
-        assert_eq!(reg.harness_dir("l", "codex"), None);
-        assert_eq!(reg.harness_dir("other", "claude"), None);
-        let (_, second) = reg.begin_restart("l", SessionMode::Plan).unwrap();
-        assert_eq!(reg.harness_dir("l", "claude").as_deref(), Some("C:/work/wt/sub"));
-        reg.process_started("l", second);
-        assert_eq!(reg.harness_dir("l", "claude"), None);
-    }
-
-    /// #410, the owner's ruling of 2026-12-11: a tab launched as an own agent whose program is Codex's hears from Codex's
-    /// hooks, and the directory they report is kept under the own agent's id, which Resume's typed line reads it by
-    /// (`typing::resume_line`). Kept under "codex", the own agent's live Resume would have no directory.
-    #[test]
-    fn an_own_agent_running_codex_keeps_its_directory_under_its_own_id() {
-        let reg = Registry::new();
-        own_agent_row(&reg, "codex");
-        reg.report_harness("a", running_report("codex", "C:/work/own"));
-        assert_eq!(reg.harness_dir("a", "stand-in").as_deref(), Some("C:/work/own"));
-        assert_eq!(reg.harness_dir("a", "codex"), None);
-    }
-
     /// #410: a Resume starts its process where the plan says (a harness in its conversation's folder, a shell in its last
     /// current directory), and the tab is there from the start; its launch directory never changes. A launched
     /// harness's tab whose harness had returned to its shell starts as a shell row.
@@ -5543,6 +5400,16 @@ mod tests {
             own: Some("Stand in".into()),
         };
         reg.reserve_script("a", launched, None, None, naming, Some(hooks.into()))
+    }
+
+    /// #410, the owner's ruling of 2026-12-11: a tab launched as an own agent whose program is Codex's hears from Codex's
+    /// hooks, and the tab is in the directory they report.
+    #[test]
+    fn an_own_agent_running_codex_moves_its_tab_to_the_directory_codex_reports() {
+        let reg = Registry::new();
+        own_agent_row(&reg, "codex");
+        reg.report_harness("a", running_report("codex", "C:/work/own"));
+        assert_eq!(row(&reg, "a").current_dir.as_deref(), Some("C:/work/own"));
     }
 
     /// A report of `agent`'s, from tab "a", naming no session.
