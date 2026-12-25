@@ -1,9 +1,17 @@
 import { describe, expect, it } from "vitest";
 import { ADDRESS_BOX } from "../browser/address";
 import type { SessionInfo } from "../../generated/SessionInfo";
-import { APP_KEYS_BOX, keepsOwnKeys, reviewAgentName } from "./reviewOpen";
+import type { Task } from "../../generated/Task";
+import { APP_KEYS_BOX, keepsOwnKeys, reviewAgentName, reviewTarget } from "./reviewOpen";
 
 const tab = (patch: Partial<SessionInfo>) => ({ tab_id: "t1", name: "one", agent: null, profile_id: "p", cwd: "C:\\dev\\app", project: "C:\\dev\\app", state: { kind: "running" }, ...patch }) as unknown as SessionInfo;
+
+describe("reviewTarget", () => {
+  it("opens the review of the task's folder for a tab in a folder inside it", () => {
+    const task: Task = { id: "a", name: "a", branch: "marshell/a", base_branch: "main", repo_root: "C:\\dev\\app", path: "C:\\dev\\worktrees\\a", created_ms: 1, folder_missing: false };
+    expect(reviewTarget([tab({ current_dir: "C:\\dev\\worktrees\\a\\src" })], "t1", [task])).toEqual({ kind: "open", tabId: "t1", task });
+  });
+});
 
 describe("reviewAgentName", () => {
   it("names the harness running now, so a shell with Claude Code typed in front is asked, as the core would accept", () => {

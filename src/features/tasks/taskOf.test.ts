@@ -18,9 +18,23 @@ describe("taskOf", () => {
   it("treats / and \\ as the same separator", () => {
     expect(taskOf(session("C:/Users/Home Office/.marshell/worktrees/app/x-2/"), TASKS)?.id).toBe("b");
   });
-  it("does not match a folder inside the task, or a sibling with the same prefix", () => {
-    expect(taskOf(session("C:\\Users\\Home Office\\.marshell\\worktrees\\app\\x\\src"), TASKS)).toBeUndefined();
+  it("matches a folder inside the task", () => {
+    expect(taskOf(session("C:\\Users\\Home Office\\.marshell\\worktrees\\app\\x\\src"), TASKS)?.id).toBe("a");
+    expect(taskOf(session("C:\\Users\\Home Office\\.marshell\\worktrees\\app\\x-2\\src\\lib"), TASKS)?.id).toBe("b");
+  });
+  it("does not match a sibling whose name starts the same, or the folder above", () => {
+    expect(taskOf(session("C:\\Users\\Home Office\\.marshell\\worktrees\\app\\x-3"), TASKS)).toBeUndefined();
+    expect(taskOf(session("C:\\Users\\Home Office\\.marshell\\worktrees\\app\\x-3\\src"), TASKS)).toBeUndefined();
     expect(taskOf(session("C:\\Users\\Home Office\\.marshell\\worktrees\\app"), TASKS)).toBeUndefined();
+  });
+  it("takes the deeper task where one task's folder is inside another's, in either order", () => {
+    const outer = TASKS[0]!;
+    const inner = task("c", `${outer.path}\\nested`);
+    for (const tasks of [[outer, inner], [inner, outer]]) {
+      expect(taskOf(session(`${inner.path}\\src`), tasks)?.id).toBe("c");
+      expect(taskOf(session(inner.path), tasks)?.id).toBe("c");
+      expect(taskOf(session(`${outer.path}\\other`), tasks)?.id).toBe("a");
+    }
   });
   it("finds nothing for no tasks", () => {
     expect(taskOf(session("C:\\dev\\app"), [])).toBeUndefined();
@@ -35,7 +49,9 @@ describe("taskOf follows the current directory", () => {
   });
   it("is no task once the shell has left its folder, though it started there", () => {
     expect(taskOf(at(X, { current_dir: "C:\\dev\\app" }), TASKS)).toBeUndefined();
-    expect(taskOf(at(X, { current_dir: `${X}\\src` }), TASKS)).toBeUndefined();
+  });
+  it("is the task's tab after moving into a folder inside it", () => {
+    expect(taskOf(at(X, { current_dir: `${X}\\src` }), TASKS)?.id).toBe("a");
   });
   it("reads the launch folder while the core reports no directory", () => {
     expect(taskOf(at(X, {}), TASKS)?.id).toBe("a");
@@ -46,8 +62,27 @@ describe("taskOf follows the current directory", () => {
     expect(taskOf(at("C:\\dev\\app", { current_dir: "/mnt/c/Users/Home Office/.marshell/worktrees/app/x-2/" }), TASKS)?.id).toBe("b");
     expect(taskOf(at(X, { current_dir: "/home/me" }), TASKS)).toBeUndefined();
   });
+  it.each([
+    ["another case", "c:\\users\\home office\\.MARSHELL\\worktrees\\app\\X\\SRC"],
+    ["forward slashes", "C:/Users/Home Office/.marshell/worktrees/app/x/src/lib"],
+    ["a trailing separator", `${X}\\src\\`],
+    ["Git Bash's form", "/c/Users/Home Office/.marshell/worktrees/app/x/src"],
+    ["WSL's form, with a trailing separator", "/mnt/c/Users/Home Office/.marshell/worktrees/app/x/src/"],
+  ])("takes a folder inside the task in %s", (_, current_dir) => {
+    expect(taskOf(at("C:\\dev\\app", { current_dir }), TASKS)?.id).toBe("a");
+  });
+  it("keeps a sibling with the same prefix apart in a Git Bash shell's form", () => {
+    expect(taskOf(at(X, { current_dir: "/c/Users/Home Office/.marshell/worktrees/app/x-2/src" }), TASKS)?.id).toBe("b");
+    expect(taskOf(at(X, { current_dir: "/c/Users/Home Office/.marshell/worktrees/app/x-3/src" }), TASKS)).toBeUndefined();
+  });
+  it("takes a folder inside a task on a path that is not a Windows path, case and all", () => {
+    const posix = [task("p", "/home/me/.marshell/worktrees/app/x/")];
+    expect(taskOf(at("/home/me", { current_dir: "/home/me/.marshell/worktrees/app/x/src" }), posix)?.id).toBe("p");
+    expect(taskOf(at("/home/me", { current_dir: "/home/me/.marshell/worktrees/app/X/src" }), posix)).toBeUndefined();
+  });
   it("is no task while the tab is on another machine over SSH", () => {
     expect(taskOf(at(X, { ssh: { target: { user: "me", host: "box" } } }), TASKS)).toBeUndefined();
+    expect(taskOf(at(X, { current_dir: `${X}\\src`, ssh: { target: { user: "me", host: "box" } } }), TASKS)).toBeUndefined();
   });
 });
 
