@@ -88,7 +88,8 @@ pub struct LevelState {
 pub enum Pick {
     /// Every out-of-date, missing and extra copy.
     Review,
-    /// The Doctor's ticked fixes: Review's edits when `update` is true, and the named changed-outside copies put back.
+    /// Review's edits when `update` is true, and the named changed-outside copies put back. Only the Doctor's fixes
+    /// asked for it, so nothing does now (#571).
     Fixes {
         update: bool,
         put_back: Vec<(String, &'static str)>,

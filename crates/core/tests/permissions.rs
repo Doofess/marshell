@@ -796,7 +796,7 @@ async fn next_permissions(ws: &mut Ws) -> Vec<serde_json::Value> {
             return frame["data"].as_array().unwrap().clone();
         }
         let kind = frame["type"].as_str().unwrap_or_default();
-        assert!(["sessions", "doctor", "opens"].contains(&kind), "{frame}");
+        assert!(["sessions", "opens"].contains(&kind), "{frame}");
     }
 }
 
@@ -821,7 +821,6 @@ async fn events_socket_sends_permissions_on_open_and_change() {
     let second = next_frame(&mut ws).await;
     assert_eq!(second["type"], "permissions");
     assert_eq!(second["data"], serde_json::json!([]));
-    assert_eq!(next_frame(&mut ws).await["type"], "doctor");
 
     let hook = spawn_hook_on(port, &app, Some("t1"), bash_request());
     let views = loop {
@@ -866,7 +865,6 @@ async fn decision_sends_sessions_before_permissions() {
     let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
     assert_eq!(next_frame(&mut ws).await["type"], "sessions");
     assert_eq!(next_frame(&mut ws).await["type"], "permissions");
-    assert_eq!(next_frame(&mut ws).await["type"], "doctor");
     assert_eq!(next_frame(&mut ws).await["type"], "opens");
 
     // Both channels can be ready together; exercise that choice across repeated decisions.

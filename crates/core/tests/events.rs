@@ -22,7 +22,6 @@ async fn core() -> (RunningCore, tempfile::TempDir) {
         window_hidden: Default::default(),
         in_front: None,
         import: None,
-        doctor_on_start: false,
         default_folder: None,
         dev_build: false,
         dev_scratch_home: false,
@@ -102,11 +101,9 @@ async fn events_send_snapshot_on_connect_and_change() {
     assert_eq!(second["type"], "permissions");
     assert_eq!(second["data"], serde_json::json!([]));
 
-    // The Doctor's summary follows the permissions.
+    // What `marshell open` asked for comes last, nothing yet.
     let third = next_event(&mut ws).await;
-    assert_eq!(third["type"], "doctor");
-    assert!(third["data"]["running"].is_boolean(), "{third}");
-    assert!(third["data"]["issues"].is_u64(), "{third}");
+    assert_eq!(third, serde_json::json!({ "type": "opens", "data": [] }));
 
     create(&core).await;
     // The session may publish more than one change (reserve, then ready); read until it shows up.
@@ -127,7 +124,6 @@ async fn events_sends_the_queue_at_connect_and_on_change() {
     let mut ws = connect(&core).await;
     assert_eq!(next_event(&mut ws).await["type"], "sessions");
     assert_eq!(next_event(&mut ws).await["type"], "permissions");
-    assert_eq!(next_event(&mut ws).await["type"], "doctor");
     // Nothing waits yet.
     assert_eq!(
         next_event(&mut ws).await,
@@ -148,7 +144,7 @@ async fn events_sends_the_queue_at_connect_and_on_change() {
 
     // A window that connects while a request waits (a reload) is shown it at once.
     let mut second = connect(&core).await;
-    for kind in ["sessions", "permissions", "doctor"] {
+    for kind in ["sessions", "permissions"] {
         assert_eq!(next_event(&mut second).await["type"], kind);
     }
     assert_eq!(next_event(&mut second).await, event);
@@ -175,19 +171,4 @@ async fn events_close_when_the_client_closes() {
     })
     .await;
     assert!(closed.is_ok(), "socket stayed open after the client's Close");
-}
-
-#[tokio::test]
-async fn the_events_socket_sends_the_doctor_summary() {
-    // The test config leaves `doctor_on_start` off, so no run reads the real CLI folders: the summary that follows the
-    // permissions is the idle one, before any run.
-    let (core, _home) = core().await;
-    let mut ws = connect(&core).await;
-    assert_eq!(next_event(&mut ws).await["type"], "sessions");
-    assert_eq!(next_event(&mut ws).await["type"], "permissions");
-    let event = next_event(&mut ws).await;
-    assert_eq!(event["type"], "doctor", "{event}");
-    assert_eq!(event["data"]["running"], false, "{event}");
-    assert_eq!(event["data"]["issues"], 0, "{event}");
-    assert!(event["data"]["checked_at_ms"].is_null(), "{event}");
 }
