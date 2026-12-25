@@ -113,9 +113,11 @@ fn delete_counter(project: &Path) -> io::Result<()> {
 /// Deletes the files of these names in `folder`, which the caller holds. One that fails doesn't keep the next, and the
 /// first error is returned.
 fn delete_files(folder: &Path, names: &[&str]) -> io::Result<()> {
-    names
-        .iter()
-        .fold(Ok(()), |done, name| done.and(delete_file(&folder.join(name))))
+    let mut result = Ok(());
+    for name in names {
+        result = result.and(delete_file(&folder.join(name)));
+    }
+    result
 }
 
 /// A folder with the file's name is not the file, so it stays.

@@ -278,10 +278,12 @@ fn link_folder(target: &Path, link: &Path) {
     std::fs::create_dir_all(link.parent().unwrap()).unwrap();
     #[cfg(windows)]
     {
+        // `mklink` takes what follows a forward slash for a switch, unless the path has a space and so gets quotes.
+        let backslashes = |path: &Path| path.components().collect::<PathBuf>();
         let out = std::process::Command::new("cmd")
             .args(["/C", "mklink", "/J"])
-            .arg(link)
-            .arg(target)
+            .arg(backslashes(link))
+            .arg(backslashes(target))
             .output()
             .unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
