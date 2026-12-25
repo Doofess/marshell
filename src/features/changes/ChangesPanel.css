@@ -406,8 +406,12 @@
   align-items: center;
   gap: var(--space-1) var(--space-3);
 }
+/* On the paper, not the box's fill, where red words are under 4.5:1 in dark. */
 .changes__box-error {
   margin: 0;
+  padding-inline: var(--space-2);
+  border-radius: var(--radius);
+  background: var(--bg-work);
   color: var(--error);
   font-size: var(--text-12);
   overflow-wrap: anywhere;

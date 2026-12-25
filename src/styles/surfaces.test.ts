@@ -62,7 +62,7 @@ const WORK: Record<string, string[]> = {
   "features/pane/SidePane.css": [".side-pane"],
   "features/browser/BrowserTab.css": [".browser-tab", ".url-bar", ".url-bar__status", ".browser-tab__slot", ".browser-tab__fill"],
   "features/files/FilesBody.css": [".files-body__tree"],
-  "features/changes/ChangesPanel.css": [".changes__thread .changes__thread-body", ".changes__talk .changes__thread-body"],
+  "features/changes/ChangesPanel.css": [".changes__thread .changes__thread-body", ".changes__talk .changes__thread-body", ".changes__box-error"],
   "features/preview/Preview.css": [".preview__header", ".preview__notice", ".text-tab__notice", ".text-tab__status", ".changed-bar", ".web-link"],
   "features/preview/pdf/PdfView.css": [".pdf__bar", ".pdf-sidebar"],
   "features/editor/Editor.css": [".editor .cm-panels", ".editor-footer"],

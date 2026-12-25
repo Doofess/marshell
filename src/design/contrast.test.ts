@@ -143,6 +143,12 @@ describe("tints over the side pane's paper", () => {
       for (const n of [...code, "--text-1"])
         expect(contrast(tokens[n]![theme], bg), n).toBeGreaterThanOrEqual(Math.min(4.5, contrast(tokens[n]![theme], old)));
     });
+  // The reply box is filled, and an error on that fill is under 4.5:1 on the dark paper, so the sentence has the paper under it.
+  for (const theme of THEMES)
+    it(`a refused reply's sentence is at least 4.5:1 on what it stands on (${theme})`, () => {
+      expect(changes).toMatch(/\.changes__box-error\s*\{[^}]*background:\s*var\(--bg-work\)/);
+      expect(contrast(tokens["--error"]![theme], paper(theme))).toBeGreaterThanOrEqual(4.5);
+    });
   // An error or a warning written inside a card: not 4.5 before this either, and no lower after it.
   it("error and caution words on a filled card are no fainter than before (light)", () => {
     const card = overlay(tokens["--text-1"]!.light, tokens["--bg-frame"]!.light, 0.08);
