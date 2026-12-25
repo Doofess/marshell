@@ -199,6 +199,12 @@ export const RESUME_RETRY_MS: readonly number[] = [500, 1000, 2000, 4000, 8000];
 export const RESUME_HOLD_MS = Math.max(1000, ANNOUNCE_INTERVAL_MS + 100);
 
 /**
+ * How long an ask of a bar's own may be out and still hold the next prompt's ask back: a request has no timeout of its
+ * own, so one that never ends would leave a numbered tab's bar unasked until it is made again (#557).
+ */
+export const RESUME_ASK_WAIT_MS = 10_000;
+
+/**
  * How long the keys must stay on a bar's Resume before its note counts as read with it: a command may take them on within
  * a frame, to the panel it shows, before a word is said (#556).
  */
@@ -240,7 +246,7 @@ type Bar = {
   /** An ask of the bar's own waits for "Check again", or for one still out (`numbered`): why it is made. */
   owed?: BarAsk;
   /** The bar's own ask now out, loads and "Check again" aside, and whether it was the owed one, whose answer lands. */
-  ask?: { lands: boolean };
+  ask?: { lands: boolean; at: number };
   /** The tab's shell numbers its prompts (#554), so they can come faster than the core answers. */
   numbered?: boolean;
   /** The handover of a rechecked plan's note, after the toast that comes before it. */
@@ -561,8 +567,8 @@ export class SessionActions {
     // Guard: a batch file can bring thousands of prompts a second, so a numbered tab's bar asks one at a time, with one
     // owed (#557). The one out was asked before this prompt, so its answer goes unused, as where a later ask overtakes it.
     // The owed one's answer lands all the same: voided too, a stream of prompts would leave the bar with nothing new.
-    // A load is no ask of the bar's own: it goes at once, and holds none back.
-    if (why !== "load" && bar.numbered && bar.ask) {
+    // A load is no ask of the bar's own: it goes at once, and holds none back. Nor does an ask out too long.
+    if (why !== "load" && bar.numbered && bar.ask && Date.now() - bar.ask.at <= RESUME_ASK_WAIT_MS) {
       // A prompt owed stays one: it alone drops what a click was refused for, whatever the answer.
       if (bar.owed !== "prompt") bar.owed = why;
       if (!bar.ask.lands) this.planRequests.set(tabId, (this.planRequests.get(tabId) ?? 0) + 1);
@@ -573,8 +579,10 @@ export class SessionActions {
     if (why !== "retry") bar.tried = 0;
     // A request that failed says nothing of the tab: unasked, it leaves what the bar shows, if it shows anything yet.
     let answered = false;
-    const mine = why === "load" ? undefined : { lands: wasOwed };
+    const mine = why === "load" ? undefined : { lands: wasOwed, at: Date.now() };
     if (mine) bar.ask = mine;
+    // A prompt's ask covers all that is owed: what a stuck one was owed isn't asked again after it.
+    if (why === "prompt") bar.owed = undefined;
     await this.keepPlan(
       tabId,
       async (endpoint) => {

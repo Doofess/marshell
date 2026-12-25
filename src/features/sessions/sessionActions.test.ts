@@ -9,7 +9,7 @@ import { fetchSessionCommand } from "./resumeCommand";
 import { dispatchPage } from "../browser/pageStore";
 import { barButtonHasKeys, resumeTakesKeyboard } from "./ResumeBar";
 import { resumeBarOnScreen } from "./resumeState";
-import { BYPASS_ACK_TEXT, PAUSE_UNAVAILABLE, RESUME_HOLD_MS, RESUME_KEYS_STAY_MS, RESUME_RETRY_MS,SessionActions, TOAST_MS, closeBarText, needsBypassAck, closeBarStale, needsCloseConfirm, pauseBarStale, pauseBarText, reopenBarText, restartBarStale, restartBarText } from "./sessionActions";
+import { BYPASS_ACK_TEXT, PAUSE_UNAVAILABLE, RESUME_ASK_WAIT_MS, RESUME_HOLD_MS,RESUME_KEYS_STAY_MS, RESUME_RETRY_MS,SessionActions, TOAST_MS, closeBarText, needsBypassAck, closeBarStale, needsCloseConfirm, pauseBarStale, pauseBarText, reopenBarText, restartBarStale, restartBarText } from "./sessionActions";
 
 const endpoint = { port: 1, token: "t", platform: "windows" } as Endpoint;
 const info = (tab_id: string): SessionInfo => ({ tab_id, name: tab_id, agent: null, profile_id: "pwsh", cwd: "C:/x", project: "C:/x", state: { kind: "running" } }) as SessionInfo;
@@ -1318,6 +1318,53 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     expect(s.resumePlan).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(1);
     expect(s.resumePlan).toHaveBeenCalledTimes(2);
+  });
+
+  /** A bar that has seen prompt 1, with prompt 2's ask out for good unless it is answered by hand. */
+  const hung = async () => {
+    const s = barSetup([plan(types)]);
+    await s.up();
+    await s.see(at(1));
+    const answers = holdEach(s);
+    await s.see(at(2));
+    return { ...s, answers };
+  };
+
+  // A request has no timeout of its own.
+  it("stops holding a prompt back for an ask out longer than ten seconds, whose answer then goes unused (#557)", async () => {
+    const s = await hung();
+    expect(RESUME_ASK_WAIT_MS).toBe(10_000);
+    await vi.advanceTimersByTimeAsync(5000);
+    await s.see(at(3));
+    await vi.advanceTimersByTimeAsync(RESUME_ASK_WAIT_MS - 5000);
+    await s.see(at(4));
+    expect(s.answers).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await s.see(at(5));
+    expect(s.answers).toHaveLength(2);
+    s.answers[1]!(plan(restarts));
+    await s.flush();
+    expect(s.shown()).toEqual(plan(restarts));
+    s.answers[0]!(plan(elsewhere));
+    await s.flush();
+    expect(s.shown()).toEqual(plan(restarts));
+    // The new ask covered what was owed to the stuck one.
+    expect(s.answers).toHaveLength(2);
+  });
+
+  it("releases nothing for the ask that took a stuck one's place, when the stuck one's answer comes (#557)", async () => {
+    const s = await hung();
+    await vi.advanceTimersByTimeAsync(RESUME_ASK_WAIT_MS + 1);
+    await s.see(at(3));
+    expect(s.answers).toHaveLength(2);
+    s.answers[0]!(plan(elsewhere));
+    await s.flush();
+    await s.see(at(4));
+    expect(s.shown()).toEqual(plan(types));
+    expect(s.answers).toHaveLength(2);
+    s.answers[1]!(plan(types));
+    await s.flush();
+    expect(s.answers).toHaveLength(3);
   });
 
   // A tab with no number has no shell integration: nothing of its asking changes.
