@@ -1022,11 +1022,19 @@ fn type_ahead(sh: &mut Shell, sleep: &str, keys: &[u8]) {
 fn type_ahead_each(sh: &mut Shell, sleep: &str, writes: &[&[u8]]) {
     sh.type_line(sleep);
     sh.expect(Mark::Executed);
+    let before = sh.output.len();
     for keys in writes {
         sh.session.write_input(keys.to_vec());
         std::thread::sleep(Duration::from_millis(150));
     }
     sh.expect(Mark::PromptStart);
+    // The plain A is in the prompt's own text, which bash draws only once PS1's git is done: under load that takes longer
+    // than `settle` waits, and the shell isn't at its prompt until then.
+    let deadline = Instant::now() + TIMEOUT;
+    while !String::from_utf8_lossy(&sh.output[before..]).contains("\x1b]133;A") {
+        assert!(Instant::now() < deadline, "no prompt drawn: {}", sh.text());
+        sh.read_some();
+    }
     sh.settle();
 }
 
@@ -2621,6 +2629,179 @@ fn bash_with_its_own_debug_trap_reports_running_commands() {
     real_commands_only(&mut sh);
     sh.type_line("trap -p DEBUG\r");
     sh.expect_text("': user trap' DEBUG");
+}
+
+/// #538: a shell that marks its commands says so at its first prompt, before it has run any, and one that may send no
+/// mark (bash on the DEBUG trap or whose PS0 isn't Marshell's, PowerShell without PSReadLine or with its reader replaced,
+/// zsh or fish with Marshell's hook gone) doesn't: a program that runs in it would else never be shown.
+#[test]
+fn a_shell_says_at_its_first_prompt_whether_it_marks_its_commands() {
+    let mut wrong = Vec::new();
+    let mut check = |sh: &mut Shell, marks: bool, case: String| {
+        sh.expect(Mark::PromptStart);
+        assert!(!sh.session.ever_executed(), "{case}: {}", sh.text());
+        if sh.session.marks_commands() != marks {
+            wrong.push(format!("{case}: said {}", !marks));
+        }
+        if marks {
+            // No command ends with an empty Enter, a Ctrl+C at the prompt or a prompt drawn again (Ctrl+L): the shell is
+            // still believed after each, before its first command. Each key goes in once the prompt is drawn, which its
+            // plain A says: bash prints that only once its prompt text's own programs are done.
+            let drawn = |sh: &mut Shell, from: usize| {
+                let deadline = Instant::now() + TIMEOUT;
+                while !String::from_utf8_lossy(&sh.output[from..]).contains("\x1b]133;A") {
+                    assert!(Instant::now() < deadline, "no prompt drawn: {}", sh.text());
+                    sh.read_some();
+                }
+                sh.settle();
+            };
+            drawn(sh, 0);
+            for (keys, new_prompt) in [("\r", true), ("\x03", true), ("\x0c", false)] {
+                let from = sh.output.len();
+                sh.type_line(keys);
+                // Not its attested A: the shell whose PROMPT_COMMAND is gone sends no second one.
+                if new_prompt {
+                    drawn(sh, from);
+                }
+                sh.settle();
+                if !sh.session.marks_commands() {
+                    wrong.push(format!("{case}: no longer believed after {keys:?}"));
+                }
+            }
+            // And its promise is kept.
+            sh.type_line("echo kept\r");
+            sh.expect(Mark::Executed);
+        }
+    };
+    for (rc, marks) in [
+        ("", true),
+        // PROMPT_COMMAND as an array, which Marshell's hook ends as an element of its own.
+        ("PROMPT_COMMAND=(:)\nPROMPT_COMMAND+=(:)\n", true),
+        ("shopt -u promptvars\n", false),
+        ("shopt -u promptvars\ntrap ':' DEBUG\n", false),
+        ("PROMPT_COMMAND='shopt -u promptvars'\n", false),
+        // A PS0 of the person's that Marshell can't write its part into.
+        ("readonly PS0='mine '\n", false),
+        // A hook that puts another after Marshell's at the first prompt, as bash-preexec does, and one that runs once and
+        // takes PROMPT_COMMAND away, under `set -u`: PS0 still marks.
+        ("PROMPT_COMMAND=('PROMPT_COMMAND+=(:)')\n", true),
+        ("set -u\nPROMPT_COMMAND='unset PROMPT_COMMAND'\n", true),
+        // bash prints PS0 to its stderr, and the prompt's marks to its stdout.
+        ("exec 2>/dev/null\n", false),
+    ] {
+        let Some(mut sh) = bash_with_rc(rc) else {
+            break;
+        };
+        check(&mut sh, marks, format!("bash, {rc:?}"));
+    }
+    for name in powershells() {
+        for (profile, marks) in [
+            ("", true),
+            ("Remove-Module PSReadLine\n", false),
+            // A restricted language mode set after Marshell's script loaded: its functions keep their own mode, C included.
+            // Set once: a prompt that sets it again as Ctrl+L draws it would do so inside Marshell's own reader, and the C
+            // of that one line never comes.
+            (
+                "function global:prompt { if (-not $global:limited) { $global:limited = 1; \
+                 $ExecutionContext.SessionState.LanguageMode = 'ConstrainedLanguage' }; '> ' }\n",
+                true,
+            ),
+            // A prompt whose own text replaces the reader, as a late theme or tool does: the very prompt it is drawn at.
+            (
+                "function global:prompt { function global:PSConsoleHostReadLine { [Console]::ReadLine() }; '> ' }\n",
+                false,
+            ),
+        ] {
+            let mut sh = pwsh_with_profile(name, profile);
+            check(&mut sh, marks, format!("{name}, {profile:?}"));
+        }
+    }
+    // zsh and fish, as they come and with a hook of the person's that takes Marshell's off (skipped where not installed).
+    for (name, rc, text, marks) in [
+        ("zsh", ".zshrc", "", true),
+        (
+            "zsh",
+            ".zshrc",
+            "unhook() { preexec_functions=(); }\nprecmd_functions+=(unhook)\n",
+            false,
+        ),
+        // A hook of the person's beside Marshell's changes nothing.
+        ("zsh", ".zshrc", "mine() { :; }\npreexec_functions+=(mine)\n", true),
+        ("fish", ".config/fish/config.fish", "", true),
+        (
+            "fish",
+            ".config/fish/config.fish",
+            "function unhook --on-event fish_prompt; functions -e __marshell_preexec; end\n",
+            false,
+        ),
+    ] {
+        if !command_on_path(name) {
+            skipped(name);
+            continue;
+        }
+        let mut sh = Shell::start(profile(name, ShellFamily::Posix), |home| {
+            let rc = home.join(rc);
+            std::fs::create_dir_all(rc.parent().unwrap()).unwrap();
+            std::fs::write(rc, text).unwrap();
+        });
+        check(&mut sh, marks, format!("{name}, {text:?}"));
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// #538, review round 2: when the reader fails, PowerShell reads the line itself, past Marshell's wrapper, and no mark
+/// comes. The shell takes its promise back at that prompt, before the first command runs, and makes none at the next.
+#[test]
+fn a_powershell_whose_reader_fails_takes_its_promise_back() {
+    for name in powershells() {
+        let mut sh = pwsh_with_profile(name, "function global:PSConsoleHostReadLine { throw 'no reader' }\n");
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        let first = sh.session.marks_commands();
+        sh.type_line("'ran-' + 'it'\r");
+        sh.expect_text("ran-it");
+        sh.settle();
+        let text = sh.text();
+        assert!(
+            !sh.session.ever_executed(),
+            "{name} marked it, so this tests nothing: {text}"
+        );
+        assert!(!first, "{name}, at its first prompt: {text}");
+        assert!(!sh.session.marks_commands(), "{name}, after a command: {text}");
+    }
+}
+
+/// #538, the owner's answer of 2026-12-25: a PowerShell whose profile sends `[Console]::Out` elsewhere promises a mark that
+/// never comes, at every prompt. Its first command's end, with no start seen, ends the belief for the shell's life: no
+/// later prompt's promise, an empty Enter's included, brings it back.
+#[test]
+fn a_powershell_whose_marks_never_come_is_no_longer_believed_once_a_command_ends() {
+    for name in powershells() {
+        let mut sh = pwsh_with_profile(name, "[Console]::SetOut([IO.TextWriter]::Null)\n");
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        assert!(
+            sh.session.marks_commands(),
+            "{name}: it promised nothing: {}",
+            sh.text()
+        );
+        let mut believed = Vec::new();
+        for (keys, code) in [("$null\r", Some(0)), ("\r", None), ("$null\r", Some(0))] {
+            sh.type_line(keys);
+            sh.expect(Mark::Finished(code));
+            sh.expect(Mark::PromptStart);
+            sh.settle();
+            if sh.session.marks_commands() {
+                believed.push(keys);
+            }
+        }
+        assert!(
+            !sh.session.ever_executed(),
+            "{name} marked a command, so this tests nothing: {}",
+            sh.text()
+        );
+        assert_eq!(believed, [""; 0], "{name}: still believed after these: {}", sh.text());
+    }
 }
 
 #[test]

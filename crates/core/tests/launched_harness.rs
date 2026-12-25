@@ -2662,3 +2662,416 @@ async fn an_esc_a_harness_read_leaves_git_bashs_next_prompt_open_to_marshells_li
     drop(reapers);
     drop(dir);
 }
+
+/// How a tab of #538's test came to its Git Bash prompt.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Came {
+    New,
+    /// By Resume on a row a core before it left ("Ended last time").
+    Resumed,
+    /// The shell of a launch line whose harness has exited.
+    LeftBehind,
+}
+
+/// Every program the tab's row showed in front while the row was at its prompt, read every 10 ms from the moment it was
+/// made, so a program named for one pass of the watcher is seen too.
+struct AtPrompt {
+    seen: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    reader: tokio::task::JoinHandle<()>,
+}
+
+impl AtPrompt {
+    /// `marked`: only while the row's marks put it at its prompt. Without integration it has none, so every row counts.
+    fn watch(state: &AppState, tab: &str, marked: bool) -> Self {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (state, tab, into) = (state.clone(), tab.to_string(), seen.clone());
+        let reader = tokio::spawn(async move {
+            loop {
+                if let Some(row) = state.registry().row(&tab)
+                    && (!marked || matches!(row.command, marshell_protocol::api::CommandState::Prompt { .. }))
+                    && let Some(foreground) = row.foreground
+                {
+                    let mut seen = into.lock().unwrap();
+                    if seen.last() != Some(&foreground.program) {
+                        seen.push(foreground.program);
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        });
+        Self { seen, reader }
+    }
+
+    /// What it saw, three more passes of the watcher (it reads every second) from now.
+    async fn programs(self) -> Vec<String> {
+        tokio::time::sleep(Duration::from_millis(3300)).await;
+        self.reader.abort();
+        self.seen.lock().unwrap().clone()
+    }
+}
+
+/// Waits up to 20 s for the tab's row to show `program` in front.
+async fn shows_program(f: &Fixture, tab: &str, program: &str) -> bool {
+    wait_until(&f.state, tab, |st, tab| {
+        st.registry()
+            .row(tab)
+            .is_some_and(|row| row.foreground.as_ref().is_some_and(|f| f.program == program))
+    })
+    .await
+}
+
+/// A program that is no agent of Marshell's, as the watcher names it (`plain_program`).
+const PLAIN: &str = "plain-marshell-test";
+
+/// `PLAIN` in the fixture's folder, as Git Bash writes its path, and what stops it. A Windows program, whose parent is
+/// the shell that ran it: one of Git Bash's own (`sleep`) leaves the shell's process tree as Cygwin starts it.
+fn plain_program(f: &Fixture) -> (String, StandInReaper) {
+    let exe = f._dir.path().join(format!("{PLAIN}.exe"));
+    std::fs::copy(env!("CARGO_BIN_EXE_fake-agent"), &exe).unwrap();
+    (exe.to_string_lossy().replace('\\', "/"), StandInReaper::new(&exe))
+}
+
+/// A program a `.bash_profile` of these tests can start by `"$HOME/prompt-marshell-test.exe"`: the stand-in, copied there.
+const IN_PROMPT: &str = "prompt-marshell-test";
+
+/// A Git Bash tab that came to its prompt as `came` says, with `bash_profile` as its home's `.bash_profile` and Marshell's
+/// integration on or off, its fixture, and what its row showed at its prompt from the tab's start on (without integration,
+/// which has no mark to tell the prompt by, from a second and a half after its prompt was drawn on). Its folder is a git
+/// checkout, so Git Bash's own prompt text runs `git`. `None` where Git Bash isn't installed.
+async fn git_bash_at_its_first_prompt(
+    came: Came,
+    integration: bool,
+    bash_profile: &str,
+) -> Option<(Fixture, String, AtPrompt)> {
+    if !integrated_shells(&std::env::temp_dir())
+        .iter()
+        .any(|p| p.id == "git-bash")
+    {
+        eprintln!("skipped Git Bash: not installed");
+        return None;
+    }
+    let (mut f, profiles) = leftover_fixture(|home| {
+        std::fs::write(home.join(".bash_profile"), bash_profile).unwrap();
+        std::fs::copy(env!("CARGO_BIN_EXE_fake-agent"), home.join(format!("{IN_PROMPT}.exe"))).unwrap();
+        let init = std::process::Command::new("git")
+            .args(["init", "-q", "-b", "main"])
+            .current_dir(home)
+            .status()
+            .unwrap();
+        assert!(init.success(), "no checkout");
+        integrated_shells(home)
+            .into_iter()
+            .filter(|p| p.id == "git-bash")
+            .map(|p| Profile {
+                shell_integration: integration,
+                ..p
+            })
+            .collect()
+    });
+    let tab = match came {
+        Came::New | Came::LeftBehind => {
+            f.state.typist_for_tests().set_allow_input(true).unwrap();
+            match came {
+                // With integration, the harness prints plain marks of its own, which are none of the shell's. Without it
+                // they would read as the shell's, so it prints none, as a real one does.
+                Came::LeftBehind => {
+                    let mode = if integration { "auto-edit" } else { "manual" };
+                    create(&f, "git-bash", mode, serde_json::json!({})).await
+                }
+                _ => start_tab(&f.app, "git-bash", f.work.path(), None).await,
+            }
+        }
+        Came::Resumed => {
+            let work = f.work.path().to_string_lossy().into_owned();
+            let layout = marshell_protocol::api::LayoutDoc {
+                tabs: vec![marshell_protocol::api::SavedTab {
+                    tab_id: "t-resumed".into(),
+                    name: "Git Bash".into(),
+                    agent: None,
+                    profile_id: "git-bash".into(),
+                    cwd: work.clone(),
+                    current_dir: Some(work),
+                    mode: None,
+                    muted: false,
+                    elevated: false,
+                    preset: None,
+                    harness: Some(None),
+                    named: None,
+                }],
+                ..Default::default()
+            };
+            marshell_core::layout::save(f._home.path(), &layout).unwrap();
+            // The core after the restart: it reads the layout as it starts.
+            f.state = state_in(f._home.path(), profiles);
+            f.state.typist_for_tests().set_allow_input(true).unwrap();
+            f.app = router(f.state.clone());
+            assert_eq!(row(&f.app, "t-resumed").await["state"]["kind"], "ended");
+            let res = f
+                .app
+                .clone()
+                .oneshot(api(
+                    "POST",
+                    "/v1/sessions/t-resumed/resume",
+                    Some(serde_json::json!({ "cols": 80, "rows": 24 })),
+                ))
+                .await
+                .unwrap();
+            let status = res.status();
+            assert_eq!(status, StatusCode::OK, "{}", json_of(res).await);
+            "t-resumed".to_string()
+        }
+    };
+    let mut shown = AtPrompt::watch(&f.state, &tab, integration);
+    if came == Came::LeftBehind {
+        let (_, exited) = follow(&f.state, &tab, Duration::from_secs(20)).await;
+        assert!(exited, "the harness never read as exited: {}", screen(&f.state, &tab));
+    }
+    let prompt = wait_until(&f.state, &tab, |st, tab| {
+        let attested = st.session(tab).and_then(|s| s.shell_state());
+        // Without integration only the screen says it: Git Bash's own prompt ends in a line of `$`.
+        (!integration || attested == Some(marshell_core::pty::ShellState::Prompt))
+            && screen(st, tab).trim_end().ends_with('$')
+    })
+    .await;
+    assert!(prompt, "no first prompt: {:?}", screen(&f.state, &tab));
+    if !integration {
+        // No mark tells this tab's prompt from its login script, or when its prompt text is drawn.
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        shown.reader.abort();
+        shown = AtPrompt::watch(&f.state, &tab, false);
+    }
+    Some((f, tab, shown))
+}
+
+/// #538: Git Bash's own start (the launcher's `usr\bin\bash.exe`, and the two more a launched harness's line leaves) is
+/// no program in front of its shell. A Git Bash at its prompt that has run nothing shows none, whether the tab is new,
+/// resumed after a restart or left behind by the harness it was launched as, with Marshell's integration on or off. A
+/// program it then runs is shown, so the watcher did read the tab. The guarded write never read this foreground: where
+/// integration is on, Marshell's line goes in at that prompt.
+#[tokio::test]
+async fn a_git_bash_that_has_run_nothing_shows_no_program_in_front() {
+    let mut failures = Vec::new();
+    for (came, integration) in [
+        (Came::New, true),
+        (Came::Resumed, true),
+        (Came::LeftBehind, true),
+        (Came::New, false),
+        (Came::LeftBehind, false),
+    ] {
+        let case = format!("{came:?}, integration {integration}");
+        let Some((f, tab, shown)) = git_bash_at_its_first_prompt(came, integration, "").await else {
+            return;
+        };
+        let session = f.state.session(&tab).unwrap();
+        let shown = shown.programs().await;
+        let chain = session.foreground_chain();
+        eprintln!("{case}: chain {chain:?}, deepest {:?}", session.foreground_argv());
+        let typed = match integration {
+            true => {
+                let typed = resume_types(&f.state, &tab, "echo marker-$((500+38))").await;
+                let ran = wait_until(&f.state, &tab, |st, tab| screen(st, tab).contains("marker-538")).await;
+                Some((typed, ran))
+            }
+            false => None,
+        };
+        eprintln!("{case}: Marshell's line {typed:?}");
+        let (program, _reaper) = plain_program(&f);
+        session.write_input(format!("'{program}' sleep\r").into_bytes());
+        let named = shows_program(&f, &tab, PLAIN).await;
+        let text = screen(&f.state, &tab);
+        stop(&f.state, &tab);
+        // The launcher's own bash runs: the row shows nothing because it is told apart, not because it isn't there.
+        assert!(chain.is_some_and(|c| !c.is_empty()), "{case}: {text}");
+        if !shown.is_empty() {
+            failures.push(format!("{case}: at its first prompt the row showed {shown:?}"));
+        }
+        if typed.is_some_and(|typed| typed != (Ok(()), true)) {
+            failures.push(format!("{case}: Marshell's line didn't go in: {text}"));
+        }
+        if !named {
+            failures.push(format!("{case}: the row never showed the program it ran: {text}"));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// #538, review round 1: a program Git Bash's prompt itself starts runs while the row is at its prompt: one its prompt
+/// text runs (as its own `__git_ps1` runs `git`) after the prompt's mark, which wakes the watcher, and one a
+/// `PROMPT_COMMAND` hook runs after an empty line, before the next mark. The row never shows it, before the shell's first
+/// command either, and shows the program the person then runs. Each runs for two seconds here, longer than a pass.
+#[tokio::test]
+async fn a_program_git_bashs_prompt_starts_is_never_shown_in_front() {
+    let mut failures = Vec::new();
+    for (case, rc) in [
+        (
+            "its prompt text",
+            format!("PS1='$(\"$HOME/{IN_PROMPT}.exe\" sleep-then-exit 2)$ '\n"),
+        ),
+        (
+            "a prompt hook",
+            format!("PS1='$ '\nPROMPT_COMMAND='\"$HOME/{IN_PROMPT}.exe\" sleep-then-exit 2'\n"),
+        ),
+    ] {
+        let Some((f, tab, first)) = git_bash_at_its_first_prompt(Came::New, true, &rc).await else {
+            return;
+        };
+        let session = f.state.session(&tab).unwrap();
+        let first = first.programs().await;
+        let later = AtPrompt::watch(&f.state, &tab, true);
+        let before = epoch(&f.state, &tab);
+        session.write_input(b"\r".to_vec());
+        let ran_in_prompt = wait_until(&f.state, &tab, |st, tab| {
+            st.session(tab)
+                .and_then(|s| s.foreground_chain())
+                .is_some_and(|c| c.iter().any(|p| p == IN_PROMPT))
+        })
+        .await;
+        let next = wait_until(&f.state, &tab, |st, tab| epoch(st, tab) > before).await;
+        let later = later.programs().await;
+        let (program, _reaper) = plain_program(&f);
+        session.write_input(format!("'{program}' sleep\r").into_bytes());
+        let named = shows_program(&f, &tab, PLAIN).await;
+        let text = screen(&f.state, &tab);
+        stop(&f.state, &tab);
+        assert!(ran_in_prompt, "{case} never ran its program: {text}");
+        assert!(next, "{case}: no second prompt: {text}");
+        if !first.is_empty() {
+            failures.push(format!("{case}: at its first prompt the row showed {first:?}"));
+        }
+        if !later.is_empty() {
+            failures.push(format!("{case}: at its second prompt the row showed {later:?}"));
+        }
+        if !named {
+            failures.push(format!(
+                "{case}: the row never showed the program the person ran: {text}"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// #538 with #478's shell: a Git Bash that sends no Executed mark (`promptvars` off and a DEBUG trap of the person's) is
+/// at its prompt for all Marshell can tell. It shows no program there, before its first command and after one, and the
+/// program that really runs in it is shown, a `bash` the person started included.
+#[tokio::test]
+async fn a_git_bash_that_sends_no_executed_mark_shows_the_program_it_runs_and_never_its_own_start() {
+    let rc = "shopt -u promptvars\ntrap ':' DEBUG\n";
+    let Some((f, tab, first)) = git_bash_at_its_first_prompt(Came::New, true, rc).await else {
+        return;
+    };
+    let launcher = integrated_shells(f.work.path())
+        .into_iter()
+        .find(|p| p.id == "git-bash")
+        .map(|p| p.command[0].replace('\\', "/"))
+        .unwrap();
+    let session = f.state.session(&tab).unwrap();
+    let first = first.programs().await;
+    let before = epoch(&f.state, &tab);
+    let (program, _reaper) = plain_program(&f);
+    session.write_input(format!("'{program}' sleep-then-exit 4\r").into_bytes());
+    let named = shows_program(&f, &tab, PLAIN).await;
+    // Its next prompt's marks, which take the program off the row.
+    let left = wait_until(&f.state, &tab, |st, tab| {
+        epoch(st, tab) > before && st.registry().row(tab).is_some_and(|row| row.foreground.is_none())
+    })
+    .await;
+    let later = AtPrompt::watch(&f.state, &tab, true).programs().await;
+    // The person's own: the launcher by its full path, which is Git Bash's own start in name and folder but not in place.
+    session.write_input(format!("'{launcher}' --norc\r").into_bytes());
+    let bash = shows_program(&f, &tab, "bash").await;
+    let ran = session.marks_commands();
+    let text = screen(&f.state, &tab);
+    stop(&f.state, &tab);
+    assert!(!ran, "it sent an Executed mark, so this tests another shell: {text}");
+    assert!(named, "the row never showed the program it ran: {text}");
+    assert!(left, "the program never ended: {text}");
+    assert!(bash, "the row never showed the person's own bash: {text}");
+    assert_eq!(first, [""; 0], "at its first prompt: {text}");
+    assert_eq!(later, [""; 0], "at its prompt after a command: {text}");
+}
+
+/// #538, the owner's answer of 2026-12-25: a PowerShell whose profile sends `[Console]::Out` elsewhere says at each prompt
+/// that it will mark the next command, and never does. The harness it runs as its first command may go unnamed; the
+/// command's end, with no start seen, ends the belief, and the harness it runs next is named, and so is the one after
+/// an empty Enter. The guarded write is refused with a harness in front, and at such a shell's prompt, whose answers to
+/// Marshell's input keys go where its marks do. In Windows PowerShell 5.1 and PowerShell 7.
+#[tokio::test]
+async fn a_harness_in_a_powershell_whose_marks_never_come_is_named_from_its_second_command_on() {
+    let dir = stand_in_dir();
+    let codex = dir.path().join(CODEX_COPY);
+    std::fs::copy(env!("CARGO_BIN_EXE_fake-agent"), &codex).unwrap();
+    // After `dir`, so on an unwind it drops first: the stand-in is stopped by its PID before its folder goes.
+    let reaper = StandInReaper::new(&codex);
+    let path = std::env::var("PATH").unwrap_or_default();
+    for id in integrated_powershells() {
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let (state, app) = typing_core(home.path(), &id, &path);
+        // The person's profile, which this test can't put where PowerShell looks for it (the real Documents folder): its
+        // lines go before the installed script's own, which PowerShell runs right after the profile.
+        let script = marshell_core::paths::shell_dir(home.path()).join("marshell.ps1");
+        let history = home.path().join("history.txt").to_string_lossy().replace('\'', "''");
+        let own = std::fs::read_to_string(&script).unwrap();
+        std::fs::write(
+            &script,
+            format!(
+                "Set-PSReadLineOption -HistorySavePath '{history}'\n[Console]::SetOut([IO.TextWriter]::Null)\n{own}"
+            ),
+        )
+        .unwrap();
+        let tab = start_tab(&app, &id, work.path(), None).await;
+        assert!(fresh_prompt(&state, &tab, 0).await, "{id}: no first prompt");
+        let session = state.session(&tab).unwrap();
+        let promised = session.marks_commands();
+        let names = |st: &AppState, tab: &str| {
+            st.registry()
+                .row(tab)
+                .is_some_and(|row| row.harness.as_deref() == Some("codex"))
+        };
+        let run = |how: &str| format!("& '{}' {how}\r", codex.display()).into_bytes();
+
+        let before = epoch(&state, &tab);
+        session.write_input(run("sleep-then-exit 3"));
+        // No C came, so the end's D and the next prompt's A are the only two marks.
+        let mut ended = fresh_prompt(&state, &tab, before + 1).await;
+        let mut named = Vec::new();
+        let mut refused = Vec::new();
+        for enter_first in [false, true] {
+            if enter_first {
+                let before = epoch(&state, &tab);
+                session.write_input(b"\r".to_vec());
+                ended &= fresh_prompt(&state, &tab, before + 1).await;
+            }
+            let before = epoch(&state, &tab);
+            session.write_input(run("sleep"));
+            named.push(wait_until(&state, &tab, names).await);
+            refused.push(resume_types(&state, &tab, "Write-Output 'marker-538'").await.is_err());
+            reaper.stop();
+            ended &= fresh_prompt(&state, &tab, before + 1).await;
+        }
+        let left = wait_until(&state, &tab, |st, tab| !names(st, tab)).await;
+        let at_prompt = resume_types(&state, &tab, "Write-Output 'marker-538'").await;
+        let marked = session.ever_executed();
+        let text = screen(&state, &tab);
+        stop(&state, &tab);
+        assert!(
+            promised,
+            "{id}: it promised nothing, so this tests another shell: {text}"
+        );
+        assert!(
+            !marked,
+            "{id}: it marked a command, so this tests another shell: {text}"
+        );
+        assert!(ended, "{id}: a command or an empty Enter brought no new prompt: {text}");
+        assert_eq!(named, [true, true], "{id}: the row's harness, by command: {text}");
+        assert_eq!(refused, [true, true], "{id}: Marshell typed at the harness: {text}");
+        assert!(left, "{id}: the harness that ended stayed on the row: {text}");
+        assert!(
+            at_prompt.is_err(),
+            "{id}: Marshell typed into it: {at_prompt:?}: {text}"
+        );
+        assert!(!text.contains("marker-538"), "{id}: {text}");
+    }
+    drop(reaper);
+    drop(dir);
+}
