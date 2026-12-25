@@ -540,8 +540,11 @@ export class SessionActions {
         // The first answer to land is what the bar showed from the start, whichever ask it was: nothing has changed yet.
         // A later load says nothing either, unless a refused click brought it: it can turn the bar to a Restart, whose
         // note nothing else says. The window's own load can overtake the refusal's, so this goes by the bar.
-        // Guard: nor one off screen or over an unheard sentence, which it must not count as heard (#548).
-        const silent = why === "load" && !bar.refused && !unheard && this.onScreen(tabId);
+        // Guard: nor one off screen or over an unheard sentence, which it must not count as heard (#548). A stopped tab's
+        // counts off screen too: coming to it puts the keys on Resume, which is read with the note, and a menu resumes it
+        // from another tab.
+        const stopped = this.deps.context().infos.find((i) => i.tab_id === tabId)?.state.kind !== "running";
+        const silent = why === "load" && !bar.refused && !unheard && (stopped || this.onScreen(tabId));
         if (bar.told === undefined || silent) bar.told = answer;
         else if (!again) this.settle(tabId, bar, answer, keysMove);
         bar.refused = false;

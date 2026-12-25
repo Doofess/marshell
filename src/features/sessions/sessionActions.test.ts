@@ -2085,6 +2085,29 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     expect(s.aloud).toEqual([note]);
   });
 
+  // A stopped tab has no terminal: coming to it puts the keys on Resume, whose description reads the note, and a menu
+  // resumes it from another tab. Its plan changes only by the window's own load.
+  it.each([
+    ["the bar, once the tab is back", true],
+    ["a menu, from another tab", false],
+  ])("runs a stopped tab's Resume at one press after a load off screen brought a note: %s", async (_name, fromBar) => {
+    const shell: ResumePlan = { start: { kind: "shell", profile: "PowerShell" }, directory: "C:\\x" };
+    const lost = "Claude Code no longer has this conversation, so Resume opens the shell.";
+    const { actions, context, up, see, resume, aloud } = barSetup([plan(shell), plan({ ...shell, note: lost })], { state: { kind: "ended" } } as Partial<SessionInfo>);
+    await up();
+    context.selectedId = "b";
+    await see(unknown, false);
+    await actions.loadResumePlan("a");
+    if (fromBar) {
+      context.selectedId = "a";
+      await see(unknown);
+    }
+    await vi.advanceTimersByTimeAsync(RESUME_HOLD_MS);
+    await actions.resume("a", false, fromBar);
+    expect(aloud).toEqual([]);
+    expect(resume).toHaveBeenCalledTimes(1);
+  });
+
   it("never lets an older answer that lands last replace the newer one", async () => {
     const { actions, up, see, shown, resumePlan, flush } = barSetup([plan(types)]);
     await up();

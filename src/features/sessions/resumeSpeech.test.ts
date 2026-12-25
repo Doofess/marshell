@@ -217,6 +217,35 @@ describe("the bar's note beside what answers the person (#548)", () => {
     expect(w.restart).not.toHaveBeenCalled();
   });
 
+  // Round 5's row: the plan of coming up lands after the close, so the wait is on too.
+  it("ignores a press in the wait after the closed tab's bar changes, says the note at the next, and runs the one after", async () => {
+    const w = await behindTabB();
+    await closeTabB(w, 30);
+    await w.run(700);
+    w.heard.length = 0;
+    w.press();
+    await w.run(50);
+    expect(w.heard).toEqual([]);
+    await w.run(865);
+    await saysThenRuns(w);
+  });
+
+  it("says the note of a plan that took 2 s to land at a press after the wait", async () => {
+    const w = await behindTabB();
+    w.core.planLag = 2000;
+    w.select("a");
+    await w.run(1900);
+    // Sentences the person's own actions bring keep the note waiting.
+    let n = 0;
+    const talk = () => w.actions.notify(`Merged ${n++}.`);
+    talk();
+    const busy = setInterval(talk, 1000);
+    await w.run(100 + RESUME_HOLD_MS);
+    expect(w.heard).not.toContain(NOTE);
+    await saysThenRuns(w);
+    clearInterval(busy);
+  });
+
   it("runs at once a press made after the note has started", async () => {
     const w = await window();
     w.core.plan = ok(restarts);
