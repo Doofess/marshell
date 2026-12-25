@@ -1776,6 +1776,7 @@ mod tests {
             classify: None,
             initial_command: None,
             nonce: None,
+            wslenv: vec![],
         };
         st.insert_session(crate::pty::Session::spawn("a".into(), spec).unwrap());
         let stop_of = |id: &str| {

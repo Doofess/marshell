@@ -53,6 +53,7 @@ async fn create(core: &RunningCore, shell: Vec<String>, cwd: Option<String>) -> 
         mode: None,
         setup: None,
         color_scheme: None,
+        terminal_background: None,
         preset: None,
         cli_task: None,
     };

@@ -46,4 +46,9 @@ harness?: string | null,
  * never follows the harness running in the tab. A layout.json from before this field existed has none: its tab
  * counts as named unless its name is the one Marshell would have given it.
  */
-named?: boolean, };
+named?: boolean, 
+/**
+ * The background its last shell started with (`TERMINAL_BACKGROUND`, #344), for a next start that is told none.
+ * Absent when that shell had none, and in a layout.json from before this field existed.
+ */
+terminal_background?: string, };

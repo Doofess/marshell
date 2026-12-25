@@ -2248,6 +2248,7 @@ async fn a_cleanup_keeps_the_images_of_a_tab_restored_from_the_last_run() {
         preset: None,
         harness: None,
         named: None,
+        terminal_background: None,
     };
     env.state.registry().seed_ended(
         &[saved],

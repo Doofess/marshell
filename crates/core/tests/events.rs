@@ -74,6 +74,7 @@ async fn create(core: &RunningCore) {
         mode: None,
         setup: None,
         color_scheme: None,
+        terminal_background: None,
         preset: None,
         cli_task: None,
     };
