@@ -47,7 +47,6 @@ You read the prompt and press Enter. Marshell can paste text into an agent's pro
 ## Which harnesses
 
 - **Supported – Claude Code, Codex CLI, Antigravity.** Live Status, Resume and settings with undo.
-- **Preset – DeepSeek.** Runs on Claude Code with your `DEEPSEEK_API_KEY`. Support for DeepSeek's own harness, the fourth in focus, is not built yet.
 - **Recognised – Copilot CLI, Qwen Code, Cursor CLI, opencode, Amp, Grok Build, Kimi Code CLI, Aider, Crush.** Marshell shows the name and mark, starts them from the Launcher and tells you when one stops. It does not hook them or touch their config.
 - **Anything else** runs as a shell tab.
 
