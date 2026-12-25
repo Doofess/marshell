@@ -606,8 +606,9 @@ export class SessionActions {
   /**
    * The bar isn't a live region, so a sentence its own asking changed is said, once, and only when no further try follows:
    * a prompt still running its programs refuses in passing. Where the keys move to Resume (`keysMove`), its description is
-   * what says it, if they stay there (`readIfKeysStay`). The bar shows the sentence already, so it takes no toast: there is one toast, and it is for what the
-   * person did ("Closed A." and its Reopen). It waits its turn at the announcer too, behind what answers the person.
+   * what says it, if they stay there (`readIfKeysStay`). The bar shows the sentence already, so it takes no toast: there
+   * is one toast, and it is for what the person did ("Closed A." and its Reopen). It waits its turn at the announcer too,
+   * behind what answers the person.
    */
   private settle(tabId: string, bar: Bar, answer: ResumePlanAnswer, keysMove: boolean): void {
     const sentence = barSentence(answer);
