@@ -2358,6 +2358,16 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     expect(s.aloud).toEqual([note]);
   });
 
+  it("says a rechecked note to a tab drawn again under a popup, which keeps the keys from Resume", async () => {
+    const s = await rechecked();
+    s.popup.open = true;
+    s.context.selectedId = "a";
+    await s.see(unknown);
+    expect(s.aloud).toEqual([note]);
+    await s.actions.resume("a");
+    expect(s.resume).not.toHaveBeenCalled();
+  });
+
   it("counts it heard where the link's hold ends and Resume takes the keys, before its turn", async () => {
     const s = await rechecked();
     s.speech.busy = true;

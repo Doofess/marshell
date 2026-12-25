@@ -673,8 +673,9 @@ export class SessionActions {
     bar.onScreen = onScreen;
     // A bar with no terminal that is drawn again as the selected tab's takes the keys, and Resume is read with its plan's
     // note: that is hearing it, so it isn't said beside it. One that stayed drawn under a sheet moved no keys (#555).
+    // Guard: under a popup the keys don't stay on Resume, so nothing reads the note there.
     const plan = this.state.resumePlans[tabId];
-    if (bar.keysDrawn === false && keysDrawn && plan?.ok) bar.told = plan;
+    if (bar.keysDrawn === false && keysDrawn && plan?.ok && this.deps.popupHoldsKeys?.() !== true) bar.told = plan;
     bar.keysDrawn = keysDrawn;
     const back = wasOff && bar.onScreen;
     if (!bar.onScreen || command.kind === "running") clearTimeout(bar.retry);

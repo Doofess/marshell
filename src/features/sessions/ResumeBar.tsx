@@ -24,8 +24,9 @@ export function resumeTakesKeyboard(k: { selected: boolean; blocked: boolean; vi
 }
 
 /**
- * Whether a bar with no terminal is drawn as the selected tab's, which is when it takes the keyboard. Not while a link
- * holds the keys. An overlay leaves it true: the keys go back where they were when it closes. None with a terminal.
+ * Whether a bar with no terminal is drawn as the selected tab's, with no link holding the keys: as this turns true the bar
+ * takes the keyboard, unless a popup holds it. An overlay leaves it true, so opening and closing one is no new drawing.
+ * None with a terminal.
  */
 export const resumeKeysDrawn = (k: ResumeKeyboard | undefined): boolean | undefined => k && k.visible && k.selected;
 
