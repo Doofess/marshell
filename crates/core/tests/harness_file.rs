@@ -398,7 +398,7 @@ impl Rig {
     }
 
     fn forget(&self) {
-        let _ = std::fs::remove_file(&self.log);
+        common::forget_log(&self.log);
     }
 
     /// What was logged, in order.

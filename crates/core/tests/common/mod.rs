@@ -180,6 +180,30 @@ pub async fn capturing_with(
     panic!("the program never turned bracketed paste on");
 }
 
+/// Deletes `log`, if there is one, and returns once it is gone. The process that wrote its last line can still have it
+/// open, and Windows deletes no file that is open that way: a delete that failed unseen would leave the line for the next
+/// start's (#673). Fails the test with the error when the log can't be deleted for 15 seconds.
+#[allow(dead_code)]
+pub fn forget_log(log: &std::path::Path) {
+    if let Err(err) = delete_within(log, std::time::Duration::from_secs(15)) {
+        panic!("{} can't be deleted: {err}", log.display());
+    }
+}
+
+/// Deletes `file`, if there is one, trying again for `wait`: the last try's error. It deletes once, so a line that a
+/// second start writes after that stays, and the test that finds it fails.
+#[allow(dead_code)]
+pub fn delete_within(file: &std::path::Path, wait: std::time::Duration) -> std::io::Result<()> {
+    let start = std::time::Instant::now();
+    loop {
+        match std::fs::remove_file(file) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(_) if start.elapsed() < wait => std::thread::sleep(std::time::Duration::from_millis(10)),
+            done => return done,
+        }
+    }
+}
+
 /// What the program of `capturing_in` was typed, once at least `at_least` bytes came or the wait ran out.
 #[allow(dead_code)]
 pub async fn typed(log: &std::path::Path, at_least: usize) -> Vec<u8> {

@@ -575,7 +575,7 @@ fn opened(work: &Path) -> bool {
 }
 
 fn forget_opened(work: &Path) {
-    let _ = std::fs::remove_file(work.join("opened.txt"));
+    common::forget_log(&work.join("opened.txt"));
 }
 
 fn resume_body() -> Value {
@@ -2285,7 +2285,7 @@ async fn open_outside_on_command_prompt_never_puts_the_folder_in_the_line() {
         let id = format!("cmd-bad-{i}");
         let cwd = format!("{}{tail}", work.display());
         let transcript = work.join(format!("{id}.jsonl"));
-        std::fs::remove_file(work.join("opened.txt")).unwrap_or_default();
+        forget_opened(&work);
         note(&st, "claude", "ghost", &id, &transcript, Path::new(&cwd), true);
         let (status, body) = post(&app, &format!("/v1/history/claude/{id}/open-outside")).await;
         assert_eq!(status, StatusCode::CONFLICT, "{cwd}: {body}");

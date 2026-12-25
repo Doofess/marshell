@@ -57,8 +57,14 @@ fi
 # The folder as the path of a file:// URI: each byte but a letter, a digit and - . _ ~ / is percent-encoded, so Marshell
 # reads it back exactly and a folder name can't end the sequence early. Byte by byte (LC_ALL=C), into __marshell_url,
 # in bash itself: a command substitution would fork at every prompt, which is slow in Git Bash.
+# #674: a drive path gets the `/` a URI's path starts with (`/C:/x`), without which Marshell drops the report. Git Bash's
+# bin\bash.exe is a Windows program, so one started from bash (the shell a harness leaves behind) gets PWD as `C:/x`, and
+# bash keeps that form through each relative cd.
 __marshell_urlencode() {
     local LC_ALL=C s=$1 c i
+    case $s in
+        [a-zA-Z]:[/\\]*) s=/$s ;;
+    esac
     __marshell_url=
     case $s in
         *[!a-zA-Z0-9/._~-]*) ;;

@@ -1999,6 +1999,50 @@ async fn a_git_bash_that_sends_no_executed_mark_shows_the_program_it_runs_and_ne
     assert_eq!(later, [""; 0], "at its prompt after a command: {text}");
 }
 
+/// #674: the Git Bash a launched harness leaves behind starts with a drive path as its `$PWD` (`C:/x`), and a relative `cd`
+/// keeps that form. The tab's directory follows each one, and an absolute `cd`, which ends the form, too.
+#[tokio::test]
+async fn a_git_bash_left_behind_on_a_drive_path_is_followed_through_each_cd() {
+    let Some((f, tab, first)) = git_bash_at_its_first_prompt(Came::LeftBehind, true, "").await else {
+        return;
+    };
+    first.reader.abort();
+    let work = f.work.path();
+    std::fs::create_dir(work.join("sub")).unwrap();
+    // The folder the row says the tab is in, as the disk spells it: the launch folder until a report reaches it.
+    let reported = || {
+        let dir = f.state.registry().row(&tab).unwrap().current_dir?;
+        let dir = match dir.strip_prefix("/c/") {
+            Some(rest) => format!("C:/{rest}"),
+            None => dir,
+        };
+        Some(std::fs::canonicalize(&dir).unwrap_or_else(|e| panic!("{dir}: {e}")))
+    };
+    let on_disk = |dir: &Path| Some(std::fs::canonicalize(dir).unwrap());
+    let session = f.state.session(&tab).unwrap();
+    let mut wrong = Vec::new();
+    // The absolute one last: from there on `$PWD` is no drive path.
+    for (line, want) in [
+        ("cd sub", work.join("sub")),
+        ("cd ..", work.to_path_buf()),
+        ("cd ..", work.parent().unwrap().to_path_buf()),
+        ("cd /c/Windows", PathBuf::from(r"C:\Windows")),
+    ] {
+        let before = epoch(&f.state, &tab);
+        session.write_input(line.as_bytes().to_vec());
+        let typed = wait_until(&f.state, &tab, |st, tab| screen(st, tab).trim_end().ends_with(line)).await;
+        session.write_input(b"\r".to_vec());
+        let prompt = fresh_prompt(&f.state, &tab, before + 1).await;
+        assert!(typed && prompt, "{line}: never ran: {}", screen(&f.state, &tab));
+        if reported() != on_disk(&want) {
+            wrong.push(format!("{line}: {:?}, not {want:?}", reported()));
+        }
+    }
+    let text = screen(&f.state, &tab);
+    stop(&f.state, &tab);
+    assert!(wrong.is_empty(), "{wrong:#?}\n{text}");
+}
+
 /// Whether the tab's row comes to name no program, and names none for two and a half seconds on end, while its command
 /// runs, with every program it named before that. The watcher reads the tab every second, so a name one reading caught
 /// of a process there for a moment is gone at the next and only makes this wait, while a name for what runs comes back
