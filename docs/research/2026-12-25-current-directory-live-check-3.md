@@ -17,13 +17,14 @@ Live check 2 set "Allow Marshell to Input" from the page's console, not through 
 | Check | Result |
 |---|---|
 | 10 font picker | pass as far as run; persistence over a restart and a new tab not run |
-| 11 Ctrl+V, text, Ctrl+Shift+V, image | pass |
+| 11 Ctrl+V, text and image | pass |
+| 11 Ctrl+Shift+V does nothing | pass in PowerShell, Claude Code and Codex; the Sidebar Shell not run |
 | 11 Ctrl+V, several lines, Claude Code and Codex | pass |
 | 11 Ctrl+V, several lines, PowerShell and Sidebar Shell | **fail** as the checklist reads ("no Enter"); for the owner to judge (finding 1) |
-| 12 recent files that are gone | pass |
+| 12 recent files that are gone | pass; a locked file in the + menu not run |
 | 14 menus and palette offer no Doctor | pass |
-| 14 onboarding card | pass for a read-only file; a file that does not parse gets other wording (finding 3) |
-| 14 Instructions differences, apply, undo | pass |
+| 14 onboarding card | pass for a read-only file; **fail** for a file that does not parse (finding 3); a file that cannot be opened not run |
+| 14 Instructions differences, apply, undo | pass; the toast's look not compared |
 | 1 to 9, 13 | not run |
 
 ## 10. The font picker
@@ -46,7 +47,7 @@ The clipboard was put back after each step. Times are from the key to the text o
 | Tab | Text | Several lines | Image | Ctrl+Shift+V |
 |---|---|---|---|---|
 | PowerShell | 30 ms | arrived whole | 65 ms, the attachment's quoted path | nothing |
-| Sidebar Shell | 34 ms | 24 ms | 53 ms, the path | not tried |
+| Sidebar Shell | 34 ms | 24 ms to the first line | 53 ms, the path | not tried |
 | Claude Code | 32 ms | 21 ms | 64 ms, shown as `[Image #1]` | nothing |
 | Codex | 97 ms | 109 ms | 229 ms, shown as `[Image #1]` | nothing |
 
@@ -54,7 +55,7 @@ Each text arrived once, with no `^V`, warning or dialog. An image's arrival was 
 
 ## 12. Recent files that are gone
 
-A deleted file left both the empty Files panel and the + menu, and came back when restored. With focus on the middle row, deleting it moved focus to the next row; with all gone, focus was on "Go to file…". In the open + menu, focus stayed in the menu (on the next item) and the menu stayed inside the window. A file held open with no sharing stayed listed in both.
+A deleted file left both the empty Files panel and the + menu, and came back when restored. With focus on the middle row, deleting it moved focus to the next row; with all gone, focus was on "Go to file…". In the open + menu, focus stayed in the menu (on the next item) and the menu stayed inside the window. A file held open with no sharing stayed listed in the empty panel; the + menu was not opened while it was locked.
 
 ## 14. The window without the Doctor
 
@@ -64,13 +65,13 @@ A deleted file left both the empty Files panel and the + menu, and came back whe
 
 ## Findings
 
-1. **Several pasted lines run in PowerShell** (11). Steps: in a PowerShell tab or the Sidebar Shell, copy three lines, press Ctrl+V. Marshell sends `first\rsecond\rthird` (pwsh had bracketed paste off), so the first two lines run at once and the third waits. Marshell adds no Enter of its own after the last line. Ctrl+Shift+V and Windows Terminal paste this way by default; PSReadLine's own Ctrl+V, which the keystroke reached before #421, would have held the lines. Claude Code and Codex get a bracketed paste and run nothing.
+1. **Several pasted lines run in PowerShell** (11). Steps: in a PowerShell tab or the Sidebar Shell, copy three lines, press Ctrl+V. Marshell sends `first\rsecond\rthird` (pwsh had bracketed paste off), so the first two lines run at once and the third waits. Marshell adds no Enter of its own after the last line. Claude Code and Codex get a bracketed paste and run nothing. How `main`, the old Ctrl+V or Windows Terminal handle the same paste was not tried.
 2. **A font name that does not exist is accepted silently** (10). Steps: Settings > Terminal, "Another font…", type `No Such Font 9000`, Enter.
 3. **A file that does not parse gets no "Fix the file" card** (14). With `hooks.json` holding `{ not json` when onboarding opens, Detected says "Its settings file does not parse (line 1), so Marshell will not edit it." and there is no consent card; with nothing else to set up, Continue ended onboarding at once. Broken between Detected and Continue, the card shows the error in red with its switches and no "Fix the file, then set it up…" sentence. Not compared with `main`.
 
 ## Console
 
-No CSP or uncaught error. 404 lines while recent files were missing and one 422 from the broken-file preview.
+No CSP or uncaught error seen; the last listing covers only the last three navigations. 404 lines showed during check 12 (also while the three files existed and one was locked) and one 422 from the broken-file preview.
 
 ## Outside the scratch
 
