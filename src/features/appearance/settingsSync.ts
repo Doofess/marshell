@@ -1,5 +1,4 @@
 import type { Appearance } from "../../generated/Appearance";
-import { setAllowInput } from "../../lib/api/elevated";
 import type { BrowserSettings } from "../../generated/BrowserSettings";
 import type { Endpoint } from "../../generated/Endpoint";
 import type { ChangesSettings } from "../../generated/ChangesSettings";
@@ -99,37 +98,16 @@ export class SettingsSync {
   private listeners = new Set<() => void>();
   /** The appearance the core last stored, which a pause-warning write sends back unchanged. */
   private appearance: Appearance | null = null;
-  /** "Allow Marshell to Input" (ADR 0007): no PUT carries it, since the core keeps its own saved value. */
-  private allow = false;
-  /** How many times the window's command has set it, so a read that was out meanwhile doesn't put the old value back. */
-  private allowSets = 0;
 
   constructor(
     private api: SettingsApi,
     private getEndpoint: () => Promise<Endpoint>,
-    private allowCommand: (on: boolean) => Promise<boolean> = setAllowInput,
   ) {}
-
-  /** Whether Marshell may type into a shell, as of the last read or set: null until a read has worked. */
-  get allowInput(): boolean | null {
-    return this.hasRead ? this.allow : null;
-  }
-
-  /** Sets it through the window's command, the only way it can be set. A failed command rejects and changes nothing. */
-  setAllowInput(on: boolean): Promise<void> {
-    return this.queued(async () => {
-      const saved = await this.allowCommand(on);
-      this.allowSets++;
-      this.allow = saved;
-      this.emit();
-    });
-  }
 
   /** Reads the settings from the core. Rejects if it can't be reached. */
   async load(): Promise<Appearance> {
     // Asked each time: a restarted core listens on a new endpoint.
     let s: Settings;
-    const sets = this.allowSets;
     try {
       s = await this.api.get(await this.getEndpoint());
     } catch (e) {
@@ -153,7 +131,6 @@ export class SettingsSync {
     this.setBrowserValue(s.browser);
     this.setFilesValue(s.files);
     this.setChangesValue(s.changes);
-    if (sets === this.allowSets) this.allow = s.allow_input === true;
     this.appearance = s.appearance;
     this.emit();
     return s.appearance;

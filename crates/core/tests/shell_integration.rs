@@ -1022,11 +1022,19 @@ fn type_ahead(sh: &mut Shell, sleep: &str, keys: &[u8]) {
 fn type_ahead_each(sh: &mut Shell, sleep: &str, writes: &[&[u8]]) {
     sh.type_line(sleep);
     sh.expect(Mark::Executed);
+    let before = sh.output.len();
     for keys in writes {
         sh.session.write_input(keys.to_vec());
         std::thread::sleep(Duration::from_millis(150));
     }
     sh.expect(Mark::PromptStart);
+    // The plain A is in the prompt's own text, which bash draws only once PS1's git is done: under load that takes longer
+    // than `settle` waits, and the shell isn't at its prompt until then.
+    let deadline = Instant::now() + TIMEOUT;
+    while !String::from_utf8_lossy(&sh.output[before..]).contains("\x1b]133;A") {
+        assert!(Instant::now() < deadline, "no prompt drawn: {}", sh.text());
+        sh.read_some();
+    }
     sh.settle();
 }
 
@@ -1228,6 +1236,16 @@ fn input_bash(rc: &str, after: Option<&str>) -> Option<(Shell, marshell_core::se
     Some((sh, st, home))
 }
 
+/// Waits until Git Bash's prompt has run its own programs (#588, `common::prompts_programs_end`): for each fresh prompt
+/// of `sh`, the tab `t` of `st`, before Marshell first types there, a write the test wants refused included, since "A
+/// program runs in the terminal." comes before every other refusal of the shell's.
+#[cfg(windows)]
+fn prompts_programs_end(sh: &mut Shell, st: &marshell_core::server::AppState) {
+    if let Err(why) = common::prompts_programs_end(st, "t", || sh.read_some()) {
+        panic!("{why}");
+    }
+}
+
 /// A bash line whose output (`marker-<word>-450`) differs from its own text, so the output proves the line ran.
 #[cfg(windows)]
 fn bash_marker(word: &str) -> (String, String) {
@@ -1253,6 +1271,7 @@ fn git_bash_runs_the_line_marshell_types_at_its_prompt() {
         sh.settle();
         sh.session.write_input(b"\x1b[I".to_vec());
         sh.session.write_input(b"\x1b[O".to_vec());
+        prompts_programs_end(&mut sh, &st);
         let (line, out) = bash_marker(word);
         assert_eq!(resume_types(&st, &line), Ok(()), "{word}: {}", sh.text());
         sh.expect_text(&out);
@@ -1295,6 +1314,7 @@ fn bashs_resume_line_runs_in_git_bash_past_its_shadows() {
     };
     sh.expect(Mark::PromptStart);
     sh.settle();
+    prompts_programs_end(&mut sh, &st);
     let before = sh.output.len();
     assert_eq!(resume_types(&st, &line), Ok(()), "{}", sh.text());
     // The typed line shows the folder as `it'\''s`: only the harness prints `it's !! $HOME`.
@@ -1328,6 +1348,7 @@ fn bashs_resume_line_runs_in_the_git_bash_a_harness_left() {
     sh.type_line("exit\r");
     sh.expect(Mark::PromptStart);
     sh.settle();
+    prompts_programs_end(&mut sh, &st);
     assert_eq!(resume_types(&st, &line), Ok(()), "{}", sh.text());
     sh.expect_text(&name);
 }
@@ -1347,6 +1368,7 @@ fn bash_refuses_while_text_waits_on_its_line_or_its_command_goes_on() {
     sh.expect(Mark::PromptStart);
     sh.settle();
     type_ahead(&mut sh, "sleep 1.5\r", b"abc");
+    prompts_programs_end(&mut sh, &st);
     let (line, out) = bash_marker("typed");
     assert_eq!(resume_types(&st, &line), Err(TypingRefusal::Typed), "{}", sh.text());
     // Backspace three times clears the line: typed at this prompt.
@@ -1361,6 +1383,7 @@ fn bash_refuses_while_text_waits_on_its_line_or_its_command_goes_on() {
     sh.session.write_input(b"\x03".to_vec());
     sh.expect(Mark::PromptStart);
     sh.settle();
+    prompts_programs_end(&mut sh, &st);
     assert_eq!(resume_types(&st, &line), Ok(()), "{}", sh.text());
     sh.expect_text(&out);
     sh.expect(Mark::PromptStart);
@@ -1377,6 +1400,7 @@ fn bash_refuses_while_text_waits_on_its_line_or_its_command_goes_on() {
     sh.expect(Mark::PromptStart);
     sh.settle();
     assert!(String::from_utf8_lossy(&sh.output[before..]).contains("marker-typed-450"));
+    prompts_programs_end(&mut sh, &st);
     assert_eq!(
         resume_types(&st, &bash_marker("prefilled").0),
         Err(TypingRefusal::Typed),
@@ -1387,6 +1411,7 @@ fn bash_refuses_while_text_waits_on_its_line_or_its_command_goes_on() {
     sh.expect(Mark::PromptStart);
     sh.settle();
     type_ahead(&mut sh, "sleep 1.5\r", b"echo 'open\r");
+    prompts_programs_end(&mut sh, &st);
     assert_eq!(
         resume_types(&st, &bash_marker("continued").0),
         Err(TypingRefusal::NotReady("no-cont".into())),
@@ -1410,6 +1435,7 @@ fn bash_refuses_in_vi_command_mode() {
     sh.expect(Mark::PromptStart);
     sh.settle();
     type_ahead_each(&mut sh, "sleep 1.5\r", &[b"\x1b", b"h"]);
+    prompts_programs_end(&mut sh, &st);
     let (line, out) = bash_marker("vi");
     assert_eq!(
         resume_types(&st, &line),
@@ -1428,6 +1454,7 @@ fn bash_refuses_in_vi_command_mode() {
     sh.session.write_input(b"\x03".to_vec());
     sh.expect(Mark::PromptStart);
     sh.settle();
+    prompts_programs_end(&mut sh, &st);
     assert_eq!(resume_types(&st, &line), Ok(()), "{}", sh.text());
     sh.expect_text(&out);
 }
@@ -1447,6 +1474,7 @@ fn bash_refuses_after_a_key_left_half_typed_until_ctrl_c() {
         sh.expect(Mark::PromptStart);
         sh.settle();
         type_ahead(&mut sh, "sleep 1.5\r", key);
+        prompts_programs_end(&mut sh, &st);
         let (line, out) = bash_marker("half");
         for _ in 1..presses {
             assert_eq!(
@@ -1467,6 +1495,7 @@ fn bash_refuses_after_a_key_left_half_typed_until_ctrl_c() {
         sh.session.write_input(b"\x03".to_vec());
         sh.expect(Mark::PromptStart);
         sh.settle();
+        prompts_programs_end(&mut sh, &st);
         assert_eq!(resume_types(&st, &line), Ok(()), "{key:?}: {}", sh.text());
         sh.expect_text(&out);
     }
@@ -1483,6 +1512,7 @@ fn bash_takes_marshells_line_after_a_complete_key_typed_during_a_command() {
     sh.expect(Mark::PromptStart);
     sh.settle();
     type_ahead(&mut sh, "sleep 1.5\r", b"\x1b[C");
+    prompts_programs_end(&mut sh, &st);
     let (line, out) = bash_marker("arrow");
     assert_eq!(resume_types(&st, &line), Ok(()), "{}", sh.text());
     sh.expect_text(&out);
@@ -1505,6 +1535,7 @@ fn bash_refuses_a_shadowed_builtin_cdspell_and_changed_history_characters() {
         };
         sh.expect(Mark::PromptStart);
         sh.settle();
+        prompts_programs_end(&mut sh, &st);
         assert_eq!(
             resume_types(&st, &bash_marker("shadowed").0),
             Err(TypingRefusal::NotReady(why.into())),
@@ -1531,6 +1562,7 @@ fn bash_leaves_the_persons_own_keys_and_offers_none() {
     };
     sh.expect(Mark::PromptStart);
     sh.settle();
+    prompts_programs_end(&mut sh, &st);
     assert_eq!(resume_types(&st, &bash_marker("taken").0), taken(), "{}", sh.text());
     sh.session.write_input(b"\x1b[24;6~".to_vec());
     let log = sh._home.path().join("mine.log");
@@ -1548,6 +1580,7 @@ fn bash_leaves_the_persons_own_keys_and_offers_none() {
         };
         sh.expect(Mark::PromptStart);
         sh.settle();
+        prompts_programs_end(&mut sh, &st);
         let (line, out) = bash_marker("free");
         assert_eq!(resume_types(&st, &line), Ok(()), "{}", sh.text());
         sh.expect_text(&out);
@@ -1555,6 +1588,7 @@ fn bash_leaves_the_persons_own_keys_and_offers_none() {
         sh.type_line(later);
         sh.expect(Mark::PromptStart);
         sh.settle();
+        prompts_programs_end(&mut sh, &st);
         assert_eq!(
             resume_types(&st, &bash_marker("later").0),
             taken(),
@@ -1575,6 +1609,7 @@ fn bash_offers_its_keys_past_an_echo_function() {
     for word in ["first", "second"] {
         sh.expect(Mark::PromptStart);
         sh.settle();
+        prompts_programs_end(&mut sh, &st);
         let (line, out) = bash_marker(word);
         assert_eq!(resume_types(&st, &line), Ok(()), "{word}: {}", sh.text());
         sh.expect_text(&out);
@@ -1603,6 +1638,7 @@ fn bash_without_line_editing_gets_no_key() {
             .filter(|m| matches!(m, Mark::InputReply { .. }))
             .count()
     };
+    prompts_programs_end(&mut sh, &st);
     let before = replies(&sh);
     let refused = resume_types(&st, &bash_marker("lost").0);
     assert_eq!(
@@ -1947,6 +1983,7 @@ fn bash_without_promptvars_offers_no_keys() {
     };
     sh.expect(Mark::PromptStart);
     sh.settle();
+    prompts_programs_end(&mut sh, &st);
     assert_eq!(
         resume_types(&st, &bash_marker("promptvars").0),
         Err(TypingRefusal::NoInput(Some("no-promptvars".into()))),
@@ -2621,6 +2658,187 @@ fn bash_with_its_own_debug_trap_reports_running_commands() {
     real_commands_only(&mut sh);
     sh.type_line("trap -p DEBUG\r");
     sh.expect_text("': user trap' DEBUG");
+}
+
+/// #538: a shell that marks its commands says so at its first prompt, before it has run any, and one that may send no
+/// mark (bash on the DEBUG trap or whose PS0 isn't Marshell's, PowerShell without PSReadLine or with its reader replaced,
+/// zsh or fish with Marshell's hook gone) doesn't: a program that runs in it would else never be shown.
+#[test]
+fn a_shell_says_at_its_first_prompt_whether_it_marks_its_commands() {
+    let mut wrong = Vec::new();
+    let mut check = |sh: &mut Shell, marks: bool, case: String| {
+        sh.expect(Mark::PromptStart);
+        assert!(!sh.session.ever_executed(), "{case}: {}", sh.text());
+        if sh.session.marks_commands() != marks {
+            wrong.push(format!("{case}: said {}", !marks));
+        }
+        if marks {
+            // No command ends with an empty Enter, a Ctrl+C at the prompt or a prompt drawn again (Ctrl+L): the shell is
+            // still believed after each, before its first command. Each key goes in once the prompt is drawn, which its
+            // plain A says: bash prints that only once its prompt text's own programs are done.
+            let drawn = |sh: &mut Shell, from: usize| {
+                let deadline = Instant::now() + TIMEOUT;
+                while !String::from_utf8_lossy(&sh.output[from..]).contains("\x1b]133;A") {
+                    assert!(Instant::now() < deadline, "no prompt drawn: {}", sh.text());
+                    sh.read_some();
+                }
+                sh.settle();
+            };
+            drawn(sh, 0);
+            for (keys, new_prompt) in [("\r", true), ("\x03", true), ("\x0c", false)] {
+                let from = sh.output.len();
+                sh.type_line(keys);
+                // Not its attested A: the shell whose PROMPT_COMMAND is gone sends no second one.
+                if new_prompt {
+                    drawn(sh, from);
+                }
+                sh.settle();
+                if !sh.session.marks_commands() {
+                    wrong.push(format!("{case}: no longer believed after {keys:?}"));
+                }
+            }
+            // And its promise is kept.
+            sh.type_line("echo kept\r");
+            sh.expect(Mark::Executed);
+        }
+    };
+    for (rc, marks) in [
+        ("", true),
+        // PROMPT_COMMAND as an array, which Marshell's hook ends as an element of its own.
+        ("PROMPT_COMMAND=(:)\nPROMPT_COMMAND+=(:)\n", true),
+        ("shopt -u promptvars\n", false),
+        ("shopt -u promptvars\ntrap ':' DEBUG\n", false),
+        ("PROMPT_COMMAND='shopt -u promptvars'\n", false),
+        // A PS0 of the person's that Marshell can't write its part into.
+        ("readonly PS0='mine '\n", false),
+        // A hook that puts another after Marshell's at the first prompt, as bash-preexec does, and one that runs once and
+        // takes PROMPT_COMMAND away, under `set -u`: PS0 still marks.
+        ("PROMPT_COMMAND=('PROMPT_COMMAND+=(:)')\n", true),
+        ("set -u\nPROMPT_COMMAND='unset PROMPT_COMMAND'\n", true),
+        // bash prints PS0 to its stderr, and the prompt's marks to its stdout.
+        ("exec 2>/dev/null\n", false),
+    ] {
+        let Some(mut sh) = bash_with_rc(rc) else {
+            break;
+        };
+        check(&mut sh, marks, format!("bash, {rc:?}"));
+    }
+    for name in powershells() {
+        for (profile, marks) in [
+            ("", true),
+            ("Remove-Module PSReadLine\n", false),
+            // A restricted language mode set after Marshell's script loaded: its functions keep their own mode, C included.
+            // Set once: a prompt that sets it again as Ctrl+L draws it would do so inside Marshell's own reader, and the C
+            // of that one line never comes.
+            (
+                "function global:prompt { if (-not $global:limited) { $global:limited = 1; \
+                 $ExecutionContext.SessionState.LanguageMode = 'ConstrainedLanguage' }; '> ' }\n",
+                true,
+            ),
+            // A prompt whose own text replaces the reader, as a late theme or tool does: the very prompt it is drawn at.
+            (
+                "function global:prompt { function global:PSConsoleHostReadLine { [Console]::ReadLine() }; '> ' }\n",
+                false,
+            ),
+        ] {
+            let mut sh = pwsh_with_profile(name, profile);
+            check(&mut sh, marks, format!("{name}, {profile:?}"));
+        }
+    }
+    // zsh and fish, as they come and with a hook of the person's that takes Marshell's off (skipped where not installed).
+    for (name, rc, text, marks) in [
+        ("zsh", ".zshrc", "", true),
+        (
+            "zsh",
+            ".zshrc",
+            "unhook() { preexec_functions=(); }\nprecmd_functions+=(unhook)\n",
+            false,
+        ),
+        // A hook of the person's beside Marshell's changes nothing.
+        ("zsh", ".zshrc", "mine() { :; }\npreexec_functions+=(mine)\n", true),
+        ("fish", ".config/fish/config.fish", "", true),
+        (
+            "fish",
+            ".config/fish/config.fish",
+            "function unhook --on-event fish_prompt; functions -e __marshell_preexec; end\n",
+            false,
+        ),
+    ] {
+        if !command_on_path(name) {
+            skipped(name);
+            continue;
+        }
+        let mut sh = Shell::start(profile(name, ShellFamily::Posix), |home| {
+            let rc = home.join(rc);
+            std::fs::create_dir_all(rc.parent().unwrap()).unwrap();
+            std::fs::write(rc, text).unwrap();
+        });
+        check(&mut sh, marks, format!("{name}, {text:?}"));
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// #538, review round 2: when the reader fails, PowerShell reads the line itself, past Marshell's wrapper, and no mark
+/// comes. The shell takes its promise back at that prompt, before the first command runs, and makes none at the next.
+#[test]
+fn a_powershell_whose_reader_fails_takes_its_promise_back() {
+    for name in powershells() {
+        let mut sh = pwsh_with_profile(name, "function global:PSConsoleHostReadLine { throw 'no reader' }\n");
+        sh.expect(Mark::PromptStart);
+        // The reader fails only once the prompt is drawn, which can be a while after it on a busy PC. Nothing is typed yet.
+        let deadline = Instant::now() + TIMEOUT;
+        while sh.session.marks_commands() {
+            assert!(
+                Instant::now() < deadline,
+                "{name} never took its first prompt's promise back: {}",
+                sh.text()
+            );
+            sh.read_some();
+        }
+        sh.settle();
+        sh.type_line("'ran-' + 'it'\r");
+        sh.expect_text("ran-it");
+        sh.settle();
+        let text = sh.text();
+        assert!(
+            !sh.session.ever_executed(),
+            "{name} marked it, so this tests nothing: {text}"
+        );
+        assert!(!sh.session.marks_commands(), "{name}, after a command: {text}");
+    }
+}
+
+/// #538, the owner's answer of 2026-12-25: a PowerShell whose profile sends `[Console]::Out` elsewhere promises a mark that
+/// never comes, at every prompt. Its first command's end, with no start seen, ends the belief for the shell's life: no
+/// later prompt's promise, an empty Enter's included, brings it back.
+#[test]
+fn a_powershell_whose_marks_never_come_is_no_longer_believed_once_a_command_ends() {
+    for name in powershells() {
+        let mut sh = pwsh_with_profile(name, "[Console]::SetOut([IO.TextWriter]::Null)\n");
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        assert!(
+            sh.session.marks_commands(),
+            "{name}: it promised nothing: {}",
+            sh.text()
+        );
+        let mut believed = Vec::new();
+        for (keys, code) in [("$null\r", Some(0)), ("\r", None), ("$null\r", Some(0))] {
+            sh.type_line(keys);
+            sh.expect(Mark::Finished(code));
+            sh.expect(Mark::PromptStart);
+            sh.settle();
+            if sh.session.marks_commands() {
+                believed.push(keys);
+            }
+        }
+        assert!(
+            !sh.session.ever_executed(),
+            "{name} marked a command, so this tests nothing: {}",
+            sh.text()
+        );
+        assert_eq!(believed, [""; 0], "{name}: still believed after these: {}", sh.text());
+    }
 }
 
 #[test]

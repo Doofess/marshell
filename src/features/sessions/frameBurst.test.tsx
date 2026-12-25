@@ -80,7 +80,7 @@ const WAITING: SessionInfo["live"] = {
  */
 const frame = (number: number, name = "First tab"): SessionsSnapshot => ({
   sessions: [
-    tab({ name, agent: "claude", command: { kind: "prompt", last_exit: 0, number } }),
+    tab({ name, agent: "claude", state: { kind: "exited", code: 0 }, command: { kind: "prompt", last_exit: 0, number } }),
     tab({ tab_id: "t2", name: "Second tab", agent: "claude", harness: "claude" }),
     tab({ tab_id: "t3", name: "Third tab", agent: "claude", harness: "claude", live: WAITING }),
   ],
@@ -158,7 +158,7 @@ describe("a burst of sessions frames (#558)", () => {
     await settle();
     // The window the burst below runs over: the held request's card, and the selected tab's Resume bar.
     expect(shown.textContent).toContain("npm test");
-    expect(shown.textContent).toContain("has exited. Its shell is still running.");
+    expect(shown.textContent).toContain("Exited with code 0.");
   }, SLOW_MS);
   afterAll(closeWindow);
 

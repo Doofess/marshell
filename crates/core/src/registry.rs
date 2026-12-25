@@ -1664,6 +1664,14 @@ impl Registry {
         state.reported_mut(tab_id)?.info.current_dir.clone()
     }
 
+    /// The process (generation) that put `current_dir` where it is (`Entry::dir_generation`). A Restart or Resume moves
+    /// `generation` on before its process has started, while the tab is still in the old one's directory. None for a tab
+    /// restored or made in it, and for one that isn't open.
+    pub(crate) fn dir_generation(&self, tab_id: &str) -> Option<u64> {
+        let mut state = self.state.lock().unwrap();
+        state.reported_mut(tab_id)?.dir_generation
+    }
+
     /// A directory the tab's process `generation` reported: the tab's current directory from now on (the shell panel's
     /// shell's too), unless an `ssh` runs in front of its shell, whose remote shell it then came from. Where the
     /// foreground watcher reads the row, the report waits for its next reading to say which (`registry::ssh`). A report

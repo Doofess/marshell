@@ -16,34 +16,37 @@ vi.mock("react", async () => ({ ...await vi.importActual("react"), ...(await imp
 beforeEach(() => void vi.useFakeTimers());
 afterEach(() => void vi.useRealTimers());
 
-const NOTE = "This shell doesn't offer Marshell a way to type its line, so Resume restarts the tab with this command.";
-const REFUSED = "PSReadLine isn't loaded in this PowerShell.";
-const types: ResumePlan = { start: { kind: "types", harness: "claude", line: "claude --resume a1" } };
-const restarts: ResumePlan = { start: { kind: "harness", harness: "claude", command: "claude --resume a1", form: "by_id", mode: "plan" }, directory: "C:/x", note: NOTE };
+const NOTE = "Claude Code recorded no conversation here, so Resume starts a new one.";
+const REFUSED = "Its shell profile was removed.";
+const plain: ResumePlan = { start: { kind: "harness", harness: "claude", command: "claude --continue", form: "by_id", mode: "plan" }, directory: "C:/x" };
+const noted: ResumePlan = { start: { kind: "harness", harness: "claude", command: "claude --resume a1", form: "by_id", mode: "plan" }, directory: "C:/x", note: NOTE };
+/** The same words about another command: a plan that changed, whose note did not. */
+const renoted: ResumePlan = { ...noted, start: { kind: "harness", harness: "claude", command: "claude --resume a2", form: "by_id", mode: "plan" } };
 const ok = (plan: ResumePlan): ResumePlanAnswer => ({ ok: true, plan });
-const tab = (tab_id: string): SessionInfo => ({ tab_id, name: tab_id, agent: tab_id === "a" ? "claude" : null, mode: "plan", profile_id: "pwsh", cwd: "C:/x", project: "C:/x", state: { kind: "running" }, command: { kind: "unknown" } }) as SessionInfo;
+/** Tab a has stopped with its terminal kept; tab b is a plain shell. */
+const tab = (tab_id: string): SessionInfo => ({ tab_id, name: tab_id, agent: tab_id === "a" ? "claude" : null, mode: "plan", profile_id: "pwsh", cwd: "C:/x", project: "C:/x", state: tab_id === "a" ? { kind: "exited", code: 0 } : { kind: "running" }, command: { kind: "unknown" } }) as SessionInfo;
 const row = (id: string): RowModel => ({ ...SCENARIO_ROWS[0]!, id, name: id, status: "idle" });
 const switchTo = (id: string) => switchAnnouncement(row(id));
 
 /** Tab a has a Resume bar, up and on screen; tab b is a plain shell. */
-async function window() {
-  const context = { endpoint: { port: 1, token: "t", platform: "windows" } as Endpoint, infos: [tab("a"), tab("b")], selectedId: "a", terminalsHidden: false };
-  const core: { plan: ResumePlanAnswer; planLag: number; closeLag: number } = { plan: ok(types), planLag: 8, closeLag: 4 };
+async function window({ elevated = false } = {}) {
+  const context = { endpoint: { port: 1, token: "t", platform: "windows" } as Endpoint, infos: [{ ...tab("a"), elevated }, tab("b")], selectedId: "a", terminalsHidden: false };
+  const core: { plan: ResumePlanAnswer; planLag: number; closeLag: number; refusal?: string } = { plan: ok(plain), planLag: 8, closeLag: 4 };
   const keys = { onCheckAgain: false, onResume: false };
   const later = <T>(ms: number, value: () => T) => new Promise<T>((done, fail) => setTimeout(() => { try { done(value()); } catch (e) { fail(e); } }, ms));
-  const restart = vi.fn(() => later(5, () => ({ ok: true })));
-  const typed = { answer: (): void => undefined };
+  const resume = vi.fn(() => later(5, () => (core.refusal === undefined ? { ok: true } : { ok: false, reason: core.refusal })));
+  const ask = vi.fn(() => later(5, () => undefined));
   const sayRef: { current: ((...args: any[]) => void) | null } = { current: null };
   const actions = new SessionActions({
-    api: { close: () => later(core.closeLag, () => undefined), resumePlan: () => later(core.planLag, () => core.plan), recheckPlan: () => later(core.planLag, () => core.plan), restart, resume: vi.fn(), reopen: vi.fn(), rename: vi.fn(), reorder: vi.fn(), pause: vi.fn(), cont: vi.fn() } as any,
+    api: { close: () => later(core.closeLag, () => undefined), resumePlan: () => later(core.planLag, () => core.plan), recheckPlan: () => later(core.planLag, () => core.plan), restart: vi.fn(), resume, reopen: vi.fn(), rename: vi.fn(), reorder: vi.fn(), pause: vi.fn(), cont: vi.fn() } as any,
     context: () => context,
     // As LiveApp's `reveal`: the tab is chosen, and the window draws it with whatever else the press changed.
     select: (id: string) => {
       context.selectedId = id;
       queueMicrotask(() => redraw());
     },
-    settings: { pauseWarned: true, markPauseWarned: async () => {}, allowInput: true },
-    ask: (() => later(5, typed.answer)) as any,
+    settings: { pauseWarned: true, markPauseWarned: async () => {} },
+    ask: ask as any,
     say: (...args: any[]) => sayRef.current?.(...args),
     checkAgainHasKeys: () => keys.onCheckAgain,
     resumeHasKeys: () => keys.onResume,
@@ -75,31 +78,29 @@ async function window() {
       read();
     }
   };
-  /** The bar sees tab a's shell, as its effect does. */
-  const see = (command: SessionInfo["command"] = context.infos[0]!.command) => {
-    context.infos = context.infos.map((info) => (info.tab_id === "a" ? { ...info, command } : info));
-    actions.seeResumeBar("a", command, context.selectedId === "a");
-  };
+  /** The bar says whether tab a is on screen, as its effect does. */
+  const see = () => actions.seeResumeBar("a", context.selectedId === "a");
   const select = (id: string) => {
     context.selectedId = id;
     redraw();
     see();
   };
-  const prompt = (last_exit: number | null = null) => see({ kind: "prompt", last_exit });
-  void actions.loadResumePlan("a");
+  /** Tab a's bar asks again, as its effect does when the tab or the core changes. */
+  const reload = () => void actions.loadResumePlan("a");
+  reload();
   see();
   await run(2000);
   /** A press on the bar's Resume: one that counts is done only once time has passed, so it isn't waited for. */
   const press = () => void actions.resume("a", false, true);
-  return { actions, context, core, keys, typed, restart, heard, run, see, select, prompt, press };
+  return { actions, context, core, keys, ask, resume, heard, run, see, select, reload, press };
 }
 
-/** Tab b is in front, and tab a's shell has reached a prompt behind it, where Resume restarts. */
+/** Tab b is in front, and tab a's bar has had a plan with a note behind it. */
 async function behindTabB() {
   const w = await window();
   w.select("b");
-  w.core.plan = ok(restarts);
-  w.prompt();
+  w.core.plan = ok(noted);
+  w.reload();
   await w.run(3000);
   w.heard.length = 0;
   return w;
@@ -135,10 +136,8 @@ describe("the bar's note beside what answers the person (#548)", () => {
     w.heard.length = 0;
     w.select("a");
     await w.run(700);
-    w.typed.answer = () => {
-      throw { kind: "not_ready", message: REFUSED };
-    };
-    w.core.plan = ok(restarts);
+    w.core.refusal = REFUSED;
+    w.core.plan = ok(noted);
     w.press();
     await w.run(6000);
     expect(w.heard).toEqual([switchTo("a"), REFUSED, NOTE]);
@@ -150,23 +149,23 @@ describe("the bar's note beside what answers the person (#548)", () => {
     w.press();
     await w.run(50);
     expect(w.heard).toEqual([NOTE]);
-    expect(w.restart).not.toHaveBeenCalled();
+    expect(w.resume).not.toHaveBeenCalled();
     // A double-click's second press, or a held Enter's.
     w.press();
     await w.run(RESUME_HOLD_MS);
-    expect(w.restart).not.toHaveBeenCalled();
+    expect(w.resume).not.toHaveBeenCalled();
     w.press();
     await w.run(100);
-    expect(w.restart).toHaveBeenCalledTimes(1);
+    expect(w.resume).toHaveBeenCalledTimes(1);
   }
 
-  /** Tab a's bar turned to a Restart, and the person left for tab b before the note's turn. */
+  /** Tab a's bar turned to a plan with a note, and the person left for tab b before the note's turn. */
   async function leftUnheard() {
     const w = await window();
     w.actions.notify("Merged.");
     await w.run(10);
-    w.core.plan = ok(restarts);
-    w.prompt();
+    w.core.plan = ok(noted);
+    w.reload();
     await w.run(400);
     w.select("b");
     await w.run(6000);
@@ -174,7 +173,7 @@ describe("the bar's note beside what answers the person (#548)", () => {
     return w;
   }
 
-  it.each([700, 1615, 2500])("says the note at a press %i ms after the front tab closes and it comes back, and restarts at the next one", async (after) => {
+  it.each([700, 1615, 2500])("says the note at a press %i ms after the front tab closes and it comes back, and resumes at the next one", async (after) => {
     const w = await leftUnheard();
     await closeTabB(w, 30);
     await w.run(after);
@@ -208,8 +207,8 @@ describe("the bar's note beside what answers the person (#548)", () => {
     const talk = () => w.actions.notify(`Merged ${n++}.`);
     talk();
     const busy = setInterval(talk, 1000);
-    w.core.plan = ok(restarts);
-    w.prompt();
+    w.core.plan = ok(noted);
+    w.reload();
     await w.run(6000);
     expect(w.heard).not.toContain(NOTE);
     await saysThenRuns(w);
@@ -220,26 +219,26 @@ describe("the bar's note beside what answers the person (#548)", () => {
     const w = await window();
     w.actions.notify("Merged.");
     await w.run(10);
-    w.core.plan = ok(restarts);
-    w.prompt();
+    w.core.plan = ok(noted);
+    w.reload();
     await w.run(100);
     w.heard.length = 0;
     w.press();
     await w.run(50);
     expect(w.heard).toEqual([]);
-    expect(w.restart).not.toHaveBeenCalled();
+    expect(w.resume).not.toHaveBeenCalled();
   });
 
   const PRESS_AGAIN = "Press Resume to run what the bar shows.";
 
-  /** Tab a's bar shows a refusal that has been said, and the core has a Restart for the next look. */
+  /** Tab a's bar shows a refusal that has been said, and the core has a plan with a note for the next look. */
   async function refusedBar() {
     const w = await window();
     w.core.plan = { ok: false, reason: REFUSED };
-    w.prompt();
+    w.reload();
     await w.run(20_000);
     expect(w.heard).toEqual([REFUSED]);
-    w.core.plan = ok(restarts);
+    w.core.plan = ok(noted);
     w.heard.length = 0;
     return w;
   }
@@ -250,15 +249,16 @@ describe("the bar's note beside what answers the person (#548)", () => {
     void w.actions.resume("a");
     await w.run(4000);
     expect(w.heard).toEqual([PRESS_AGAIN, NOTE]);
-    expect(w.restart).not.toHaveBeenCalled();
+    expect(w.resume).not.toHaveBeenCalled();
   });
 
-  // The second live check's row (#559): the tab's bar had never been on screen.
+  // The second live check's row (#559): the tab's bar had never been on screen. An administrator tab is the one whose
+  // menu Resume only shows its bar.
   it("says the tab, the toast and then the note for a menu's Resume of a tab whose bar never loaded", async () => {
-    const w = await window();
+    const w = await window({ elevated: true });
     w.select("b");
     w.actions.forgetResumePlan("a");
-    w.core.plan = ok(restarts);
+    w.core.plan = ok(noted);
     await w.run(3000);
     w.heard.length = 0;
     void w.actions.resume("a");
@@ -266,13 +266,13 @@ describe("the bar's note beside what answers the person (#548)", () => {
     w.see();
     await w.run(4000);
     expect(w.heard).toEqual([switchTo("a"), PRESS_AGAIN, NOTE]);
-    expect(w.restart).not.toHaveBeenCalled();
+    expect(w.ask).not.toHaveBeenCalled();
   });
 
   it("says the tab, the toast and then the note again for a menu's Resume of a bar that had loaded", async () => {
-    const w = await window();
-    w.core.plan = ok(restarts);
-    w.prompt();
+    const w = await window({ elevated: true });
+    w.core.plan = ok(noted);
+    w.reload();
     await w.run(3000);
     w.select("b");
     await w.run(3000);
@@ -285,10 +285,10 @@ describe("the bar's note beside what answers the person (#548)", () => {
 
   // The switch line is long said by then, so nothing but the bar's own turn keeps the note behind the toast.
   it("says the toast ahead of the note where the plan lands after the switch line is said", async () => {
-    const w = await window();
+    const w = await window({ elevated: true });
     w.select("b");
     w.actions.forgetResumePlan("a");
-    w.core.plan = ok(restarts);
+    w.core.plan = ok(noted);
     w.core.planLag = 2000;
     await w.run(3000);
     w.heard.length = 0;
@@ -300,7 +300,7 @@ describe("the bar's note beside what answers the person (#548)", () => {
   });
 
   it("says the tab and the reason, and no toast, for a menu's Resume of a tab whose first answer is a refusal", async () => {
-    const w = await window();
+    const w = await window({ elevated: true });
     w.select("b");
     w.actions.forgetResumePlan("a");
     w.core.plan = { ok: false, reason: REFUSED };
@@ -321,10 +321,10 @@ describe("the bar's note beside what answers the person (#548)", () => {
     await saysThenRuns(w);
   });
 
-  /** Tab a's refusal has been said, and the next prompt finds it gone, with no note to say. */
+  /** Tab a's refusal has been said, and the next look finds it gone, with no note to say. */
   async function clears() {
     const w = await refusedBar();
-    w.core.plan = ok(types);
+    w.core.plan = ok(plain);
     return w;
   }
 
@@ -332,15 +332,15 @@ describe("the bar's note beside what answers the person (#548)", () => {
     const w = await clears();
     w.actions.notify("Merged.");
     await w.run(10);
-    w.prompt(1);
+    w.reload();
     await w.run(6000);
     expect(w.heard).toEqual(["Merged.", PRESS_AGAIN]);
   });
 
-  it("says it once across a stream of prompts that find the refusal gone", async () => {
+  it("says it once, however often the bar asks again after the refusal is gone", async () => {
     const w = await clears();
     for (let n = 1; n < 20; n++) {
-      w.prompt(n);
+      w.reload();
       await w.run(200);
     }
     await w.run(6000);
@@ -351,7 +351,7 @@ describe("the bar's note beside what answers the person (#548)", () => {
     const w = await clears();
     w.actions.notify("Merged.");
     await w.run(10);
-    w.prompt(1);
+    w.reload();
     await w.run(100);
     w.select("b");
     await w.run(5000);
@@ -373,6 +373,7 @@ describe("the bar's note beside what answers the person (#548)", () => {
   // Round 5's row: the plan of coming up lands after the close, so the wait is on too.
   it("ignores a press in the wait after the closed tab's bar changes, says the note at the next, and runs the one after", async () => {
     const w = await behindTabB();
+    w.core.plan = ok(renoted);
     await closeTabB(w, 30);
     await w.run(700);
     w.heard.length = 0;
@@ -385,6 +386,7 @@ describe("the bar's note beside what answers the person (#548)", () => {
 
   it("says the note of a plan that took 2 s to land at a press after the wait", async () => {
     const w = await behindTabB();
+    w.core.plan = ok(renoted);
     w.core.planLag = 2000;
     w.select("a");
     await w.run(1900);
@@ -409,22 +411,22 @@ describe("the bar's note beside what answers the person (#548)", () => {
     await w.run(100);
     w.press();
     await w.run(50);
-    expect(w.restart).not.toHaveBeenCalled();
+    expect(w.resume).not.toHaveBeenCalled();
     await w.run(RESUME_HOLD_MS);
     w.press();
     await w.run(100);
-    expect(w.restart).toHaveBeenCalledTimes(1);
+    expect(w.resume).toHaveBeenCalledTimes(1);
   });
 
   it("runs a press made once the wait from the note's start is over", async () => {
     const w = await window();
-    w.core.plan = ok(restarts);
-    w.prompt();
+    w.core.plan = ok(noted);
+    w.reload();
     await w.run(RESUME_HOLD_MS + 50);
     expect(w.heard).toContain(NOTE);
     w.press();
     await w.run(100);
-    expect(w.restart).toHaveBeenCalledTimes(1);
+    expect(w.resume).toHaveBeenCalledTimes(1);
   });
 
   /** The note waits: a toast has just been said. */
@@ -432,8 +434,8 @@ describe("the bar's note beside what answers the person (#548)", () => {
     const w = await window();
     w.actions.notify("Merged.");
     await w.run(10);
-    w.core.plan = ok(restarts);
-    w.prompt();
+    w.core.plan = ok(noted);
+    w.reload();
     await w.run(100);
     expect(w.heard).not.toContain(NOTE);
     return w;
@@ -441,16 +443,16 @@ describe("the bar's note beside what answers the person (#548)", () => {
 
   // The note comes back and takes the keys to Resume, whose description is that note.
   it.each([
-    ["a retry", () => undefined],
+    ["a reload", (actions: SessionActions) => void actions.loadResumePlan("a")],
     ["Check again", (actions: SessionActions) => void actions.recheckResumePlan("a")],
-  ])("doesn't say a waiting note once %s has moved the keys to Resume", async (_name, ask) => {
+  ])("doesn't say a waiting note once %s has moved the keys to Resume", async (_name, askAgain) => {
     const w = await noteWaiting();
-    w.core.plan = { ok: false, reason: "A program runs in the terminal." };
-    w.prompt(1);
+    w.core.plan = { ok: false, reason: REFUSED };
+    w.reload();
     await w.run(100);
     w.keys.onCheckAgain = true;
-    w.core.plan = ok(restarts);
-    ask(w.actions);
+    w.core.plan = ok(noted);
+    askAgain(w.actions);
     await w.run(5000);
     expect(w.heard).not.toContain(NOTE);
   });
@@ -458,12 +460,12 @@ describe("the bar's note beside what answers the person (#548)", () => {
   // Nobody heard the note a newer one replaced, so it isn't what was last said.
   it("says a note that was replaced while it waited, when the bar brings it back", async () => {
     const w = await noteWaiting();
-    w.core.plan = ok({ ...restarts, note: "Another note." });
-    w.prompt(1);
+    w.core.plan = ok({ ...noted, note: "Another note." });
+    w.reload();
     await w.run(100);
     w.select("b");
     await w.run(5000);
-    w.core.plan = ok(restarts);
+    w.core.plan = ok(noted);
     w.select("a");
     await w.run(5000);
     expect(w.heard.filter((text) => text === NOTE)).toEqual([NOTE]);
@@ -471,17 +473,19 @@ describe("the bar's note beside what answers the person (#548)", () => {
 
   it("says each of two tabs' notes once, though they are the same words", async () => {
     const w = await window();
-    const seeB = (command: SessionInfo["command"]) => w.actions.seeResumeBar("b", command, w.context.selectedId === "b");
+    w.context.infos = w.context.infos.map((info) => ({ ...info, state: { kind: "exited", code: 0 } }));
+    const seeB = () => w.actions.seeResumeBar("b", w.context.selectedId === "b");
     void w.actions.loadResumePlan("b");
-    seeB({ kind: "unknown" });
+    seeB();
     await w.run(100);
     w.actions.notify("Merged.");
     await w.run(10);
-    w.core.plan = ok(restarts);
-    w.prompt();
+    w.core.plan = ok(noted);
+    w.reload();
     await w.run(100);
     w.select("b");
-    seeB({ kind: "prompt", last_exit: null });
+    seeB();
+    void w.actions.loadResumePlan("b");
     await w.run(6000);
     w.select("a");
     await w.run(6000);
@@ -497,8 +501,8 @@ describe("the bar's note beside what answers the person (#548)", () => {
 
   it("doesn't say a waiting note once the plan has changed again", async () => {
     const w = await noteWaiting();
-    w.core.plan = ok(types);
-    w.prompt(1);
+    w.core.plan = ok(plain);
+    w.reload();
     await w.run(5000);
     expect(w.heard).not.toContain(NOTE);
   });

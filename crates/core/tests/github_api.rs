@@ -93,6 +93,23 @@ fn canon(path: &Path) -> PathBuf {
     PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(&text))
 }
 
+/// How a program ended, in hex too on Windows, whose own codes read only there: `0xC0000142` never started. Code 1 with
+/// nothing on stderr can mean that another process ended it (#604).
+fn how_it_ended(status: std::process::ExitStatus) -> String {
+    match status.code() {
+        Some(code) if cfg!(windows) => format!("exit code {code} ({:#010X})", code as u32),
+        _ => status.to_string(),
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_failed_programs_exit_code_reads_in_hex_too() {
+    use std::os::windows::process::ExitStatusExt;
+    let status = std::process::ExitStatus::from_raw(0xC000_0142);
+    assert_eq!(how_it_ended(status), "exit code -1073741502 (0xC0000142)");
+}
+
 /// A temp folder holding a Marshell `home/`, an empty git config and a repository `repo/` on `main` with one
 /// commit, whose `origin` is `origin` (in the repository's own config only).
 struct Scratch {
@@ -165,13 +182,15 @@ impl Scratch {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
         let mut child = cmd.spawn().expect("git runs");
+        let pid = child.id();
         let mut stdin = child.stdin.take().unwrap();
         stdin.write_all(input.as_bytes()).unwrap();
         drop(stdin);
         let out = child.wait_with_output().unwrap();
         assert!(
             out.status.success(),
-            "git {args:?} failed: {}",
+            "git {args:?} (pid {pid}) failed, {}: {}",
+            how_it_ended(out.status),
             String::from_utf8_lossy(&out.stderr)
         );
         String::from_utf8_lossy(&out.stdout).trim().to_string()
@@ -1206,33 +1225,53 @@ async fn push_runs_the_hook_and_streams_its_output() {
     assert_eq!(rig.scratch.status_calls(), 2);
 }
 
-/// Whether Windows lists a process with this id.
+/// The shell that runs a push's hook, held by its handle: while that is open, Windows gives its pid to no other process.
+/// By its pid alone, a hook that ended reads as running again once another process has that pid, another test's `git`
+/// say, and a `taskkill` meant for the hook ends that one (#604).
 #[cfg(windows)]
-fn process_is_running(pid: u32) -> bool {
-    let out = std::process::Command::new("tasklist")
-        .args(["/FI", &format!("PID eq {pid}"), "/NH"])
-        .output()
-        .unwrap();
-    String::from_utf8_lossy(&out.stdout)
-        .split_whitespace()
-        .any(|word| word == pid.to_string())
+struct HookShell(windows_sys::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+impl HookShell {
+    /// Call while the hook still runs, so `pid` is its own.
+    fn open(pid: u32) -> HookShell {
+        use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE};
+        // SAFETY: plain call; the result is checked, and `Drop` closes the handle.
+        let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, 0, pid) };
+        let why = std::io::Error::last_os_error();
+        assert!(!handle.is_null(), "the hook's shell could not be opened: {why}");
+        HookShell(handle)
+    }
+
+    /// Whether it has ended, waiting up to `time` for that.
+    fn ends_within(&self, time: Duration) -> bool {
+        use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+        use windows_sys::Win32::System::Threading::WaitForSingleObject;
+        // SAFETY: the handle is open while `self` lives, and has PROCESS_SYNCHRONIZE.
+        unsafe { WaitForSingleObject(self.0, time.as_millis() as u32) == WAIT_OBJECT_0 }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for HookShell {
+    /// Ends the shell if a failed test left it running. Its `sleep` ends by itself, or with the test run's job.
+    fn drop(&mut self) {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::TerminateProcess;
+        let ended = self.ends_within(Duration::ZERO);
+        // SAFETY: the handle is open, has PROCESS_TERMINATE, and is closed only here.
+        unsafe {
+            if !ended {
+                TerminateProcess(self.0, 1);
+            }
+            CloseHandle(self.0);
+        }
+    }
 }
 
 #[cfg(windows)]
 #[tokio::test]
 async fn push_cancel_ends_the_hook_and_moves_nothing() {
-    /// Ends exactly the process with this id, if the test left it running.
-    struct EndProcess(u32);
-    impl Drop for EndProcess {
-        fn drop(&mut self) {
-            if process_is_running(self.0) {
-                let _ = std::process::Command::new("taskkill")
-                    .args(["/PID", &self.0.to_string(), "/F", "/T"])
-                    .output();
-            }
-        }
-    }
-
     let rig = Rig::new();
     // GitHub's branch (the bare repository's) is at `base`; the push would move it to `head`.
     rig.scratch.git(&[
@@ -1257,8 +1296,8 @@ async fn push_cancel_ends_the_hook_and_moves_nothing() {
         assert!(started.elapsed() < Duration::from_secs(30), "the hook never started");
         tokio::time::sleep(Duration::from_millis(50)).await;
     };
-    let _end = EndProcess(pid);
-    assert!(process_is_running(pid), "the hook's shell is not running");
+    let hook = HookShell::open(pid);
+    assert!(!hook.ends_within(Duration::ZERO), "the hook's shell is not running");
 
     let (status, _) = call(&app, "POST", &format!("/v1/pushes/{id}/cancel"), None).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
@@ -1266,14 +1305,10 @@ async fn push_cancel_ends_the_hook_and_moves_nothing() {
     assert_eq!(done["state"], "cancelled", "{done}");
     assert_eq!(done["reason"], Value::Null);
 
-    let waited = Instant::now();
-    while process_is_running(pid) {
-        assert!(
-            waited.elapsed() < Duration::from_secs(5),
-            "the hook outlived the cancelled push"
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    assert!(
+        hook.ends_within(Duration::from_secs(5)),
+        "the hook outlived the cancelled push"
+    );
     assert_eq!(rig.bare_ref("feat/login"), rig.base, "the branch did not move");
     // Cancelling an ended push changes nothing.
     let (status, _) = call(&app, "POST", &format!("/v1/pushes/{id}/cancel"), None).await;

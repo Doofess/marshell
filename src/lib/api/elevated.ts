@@ -5,8 +5,6 @@ import type { PermissionDecision } from "../../generated/PermissionDecision";
 import type { RestartRequest } from "../../generated/RestartRequest";
 import type { ResumePlan } from "../../generated/ResumePlan";
 import type { SessionMode } from "../../generated/SessionMode";
-import type { TypedRefusal } from "../../generated/TypedRefusal";
-import type { TypedRefusalKind } from "../../generated/TypedRefusalKind";
 import { ApiError } from "./client";
 
 /** Tauri's `invoke`, injectable so tests run without a window. */
@@ -103,46 +101,18 @@ export async function resumeSession(elevated: boolean, tabId: string, size: Size
   return startedOf(() => callFor("elevated_resume", { tabId, ...size, ...(shown === undefined ? {} : { shown }) }, ask));
 }
 
-/** `shown` marks the Restart that Resume makes; the mode bar's sends none. A plan with no mode sends none. */
 export async function restartSession(
   elevated: boolean,
   tabId: string,
-  mode: SessionMode | undefined,
+  mode: SessionMode,
   size: Size,
   viaApi: () => Promise<Started>,
   ask: Invoke = invoke,
-  shown?: ResumePlan,
 ): Promise<Started> {
   if (!elevated) return viaApi();
-  const req: RestartRequest = { ...(mode === undefined ? {} : { mode }), ...size, ...(shown === undefined ? {} : { shown }) };
+  const req: RestartRequest = { mode, ...size };
   return startedOf(() => callFor("elevated_restart", { tabId, req }, ask));
 }
-
-/** What the window's typed Resume comes to. `kind` is absent when the command itself failed, not the core's gate. */
-export type Typed = { ok: true } | { ok: false; kind?: TypedRefusalKind; reason: string };
-
-/**
- * Types the Resume line `shown` names into the tab's shell (ADR 0007). The window's door alone: a refusal comes back as the
- * core's kind, to branch on, and its own sentence, to show.
- */
-export async function typeResume(tabId: string, shown: ResumePlan, ask: Invoke = invoke): Promise<Typed> {
-  try {
-    await ask("type_resume", { tabId, shown });
-    return { ok: true };
-  } catch (e) {
-    if (typeof e === "object" && e !== null && "kind" in e && "message" in e) {
-      const refusal = e as TypedRefusal;
-      return { ok: false, kind: refusal.kind, reason: refusal.message };
-    }
-    return { ok: false, reason: sentenceOf(e) };
-  }
-}
-
-/**
- * Turns "Allow Marshell to Input" on or off (ADR 0007), answering the value the core saved. The window's door alone:
- * `PUT /v1/settings` keeps the saved value whatever its body says.
- */
-export const setAllowInput = (on: boolean, ask: Invoke = invoke): Promise<boolean> => callFor<boolean>("set_allow_input", { on }, ask);
 
 /** "Check again" for an administrator tab: the token route refuses it, so the window asks the core itself. */
 export async function recheckElevated(tabId: string, ask: Invoke = invoke): Promise<{ ok: true; plan: ResumePlan } | { ok: false; reason: string }> {
