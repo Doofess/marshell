@@ -1636,9 +1636,9 @@ async fn a_git_bash_that_has_run_nothing_shows_no_program_in_front() {
 }
 
 /// #538, review round 1: a program Git Bash's prompt itself starts runs while the row is at its prompt: one its prompt
-/// text runs (as its own `__git_ps1` runs `git`) after the prompt's mark, which wakes the watcher, and one a
-/// `PROMPT_COMMAND` hook runs after an empty line, before the next mark. The row never shows it, before the shell's first
-/// command either, and shows the program the person then runs. Each runs for two seconds here, longer than a pass.
+/// text runs (as its own `__git_ps1` runs `git`) and one a `PROMPT_COMMAND` hook runs, both after the prompt's mark, which
+/// wakes the watcher. The row never shows it, before the shell's first command either, and shows the program the person then
+/// runs. Each runs for two seconds here, longer than a pass.
 #[tokio::test]
 async fn a_program_git_bashs_prompt_starts_is_never_shown_in_front() {
     let mut failures = Vec::new();
@@ -1651,36 +1651,45 @@ async fn a_program_git_bashs_prompt_starts_is_never_shown_in_front() {
             "a prompt hook",
             format!("PS1='$ '\nPROMPT_COMMAND='\"$HOME/{IN_PROMPT}.exe\" sleep-then-exit 2'\n"),
         ),
+        // Marshell's marks come before the hook, so what they say of PS0 was said of the one the hook then replaces (#651).
+        (
+            "a prompt hook that replaces PS0",
+            format!("PS1='$ '\nPROMPT_COMMAND='PS0=mine; \"$HOME/{IN_PROMPT}.exe\" sleep-then-exit 2'\n"),
+        ),
     ] {
         let Some((f, tab, first)) = git_bash_at_its_first_prompt(Came::New, true, &rc).await else {
             return;
         };
         let session = f.state.session(&tab).unwrap();
         let first = first.programs().await;
-        let later = AtPrompt::watch(&f.state, &tab, true);
-        let before = epoch(&f.state, &tab);
-        session.write_input(b"\r".to_vec());
-        let ran_in_prompt = wait_until(&f.state, &tab, |st, tab| {
-            st.session(tab)
-                .and_then(|s| s.foreground_chain())
-                .is_some_and(|c| c.iter().any(|p| p == IN_PROMPT))
-        })
-        .await;
-        let next = wait_until(&f.state, &tab, |st, tab| epoch(st, tab) > before).await;
-        let later = later.programs().await;
+        if !first.is_empty() {
+            failures.push(format!("{case}: at its first prompt the row showed {first:?}"));
+        }
+        // After an empty line, and after a command (#651: the row is back at its prompt while the hook still runs).
+        for keys in ["\r", "true\r"] {
+            let later = AtPrompt::watch(&f.state, &tab, true);
+            let before = epoch(&f.state, &tab);
+            session.write_input(keys.as_bytes().to_vec());
+            let ran_in_prompt = wait_until(&f.state, &tab, |st, tab| {
+                st.session(tab)
+                    .and_then(|s| s.foreground_chain())
+                    .is_some_and(|c| c.iter().any(|p| p == IN_PROMPT))
+            })
+            .await;
+            let next = wait_until(&f.state, &tab, |st, tab| epoch(st, tab) > before).await;
+            let later = later.programs().await;
+            let text = screen(&f.state, &tab);
+            assert!(ran_in_prompt, "{case}, {keys:?}: it never ran its program: {text}");
+            assert!(next, "{case}, {keys:?}: no next prompt: {text}");
+            if !later.is_empty() {
+                failures.push(format!("{case}: at its prompt after {keys:?} the row showed {later:?}"));
+            }
+        }
         let (program, _reaper) = plain_program(&f);
         session.write_input(format!("'{program}' sleep\r").into_bytes());
         let named = shows_program(&f, &tab, PLAIN).await;
         let text = screen(&f.state, &tab);
         stop(&f.state, &tab);
-        assert!(ran_in_prompt, "{case} never ran its program: {text}");
-        assert!(next, "{case}: no second prompt: {text}");
-        if !first.is_empty() {
-            failures.push(format!("{case}: at its first prompt the row showed {first:?}"));
-        }
-        if !later.is_empty() {
-            failures.push(format!("{case}: at its second prompt the row showed {later:?}"));
-        }
         if !named {
             failures.push(format!(
                 "{case}: the row never showed the program the person ran: {text}"

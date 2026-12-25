@@ -53,6 +53,17 @@ impl Shell {
 
     /// Like `start`, and `tweak` may change the integrated argv (given the temp home) before the shell starts.
     fn start_with(profile: Profile, setup: impl FnOnce(&Path), tweak: impl FnOnce(&mut Vec<String>, &Path)) -> Shell {
+        Shell::start_attesting(profile, setup, tweak, true)
+    }
+
+    /// Like `start_with`; without `attests` neither the shell nor the session's scanner gets a nonce, so the plain marks
+    /// count.
+    fn start_attesting(
+        profile: Profile,
+        setup: impl FnOnce(&Path),
+        tweak: impl FnOnce(&mut Vec<String>, &Path),
+        attests: bool,
+    ) -> Shell {
         common::tie_children_to_test();
         let home = tempfile::tempdir().unwrap();
         setup(home.path());
@@ -71,7 +82,7 @@ impl Shell {
         env.extend(profile.env.iter().cloned());
         env.extend(applied.env);
         // Last, as Marshell sets it; a WSL tab's `WSLENV` entry goes on at the spawn.
-        let spawn_nonce = applied.nonce.map(|nonce| {
+        let spawn_nonce = applied.nonce.filter(|_| attests).map(|nonce| {
             env.extend(nonce.env);
             SpawnNonce {
                 value: nonce.value,
@@ -1430,6 +1441,99 @@ fn bash_prompt_command_overwriting_ps1_keeps_marks() {
     sh.expect(Mark::PromptStart);
 }
 
+/// The two shapes a person's `PROMPT_COMMAND` runs `hook` in, each with and without a nonce, and what to call them.
+fn bash_with_hook(rc: &'static str) -> Vec<(String, Shell)> {
+    let Some(bash) = bash() else {
+        skipped("bash");
+        return Vec::new();
+    };
+    let mut shells = Vec::new();
+    for prompt_command in ["PROMPT_COMMAND=hook\n", "PROMPT_COMMAND=(hook)\n"] {
+        for attests in [true, false] {
+            let setup = |home: &Path| std::fs::write(home.join(".bashrc"), format!("{rc}{prompt_command}")).unwrap();
+            let sh = Shell::start_attesting(profile(&bash, ShellFamily::Posix), setup, |_, _| {}, attests);
+            shells.push((format!("{}, nonce {attests}", prompt_command.trim_end()), sh));
+        }
+    }
+    shells
+}
+
+/// The last folder of each directory the shell reported from its mark `from` on.
+fn folders_from(sh: &Shell, from: usize) -> Vec<String> {
+    let marks = sh.marks.lock().unwrap();
+    marks[from..]
+        .iter()
+        .filter_map(|mark| match mark {
+            Mark::Cwd(dir) => Some(dir.rsplit(['/', '\\']).next().unwrap().to_string()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// #651, the owner's ruling 32 of 2026-12-09: a command's end, its exit code and the folder it left the shell in are known
+/// while a slow hook of the person's `PROMPT_COMMAND` still runs. The hook here runs until the test removes a file. It sees
+/// the command's own `$?`, and nothing is reported twice once it ends.
+#[test]
+fn bash_reports_a_commands_end_before_the_persons_prompt_hooks_end() {
+    let hook = "hook() {\n    local code=$?\n    [ -e \"$HOME/hold\" ] || return 0\n    echo \"hook-saw-$code\"\n    \
+                while [ -e \"$HOME/hold\" ]; do sleep 0.1; done\n    echo hook-ended\n}\n";
+    let mut wrong = Vec::new();
+    for (case, mut sh) in bash_with_hook(hook) {
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        let from = sh.marks.lock().unwrap().len();
+        sh.type_line("mkdir sub; cd sub; touch \"$HOME/hold\"; (exit 3)\r");
+        sh.expect_text("hook-saw-3");
+        let known = |sh: &Shell| {
+            sh.marks.lock().unwrap()[from..].contains(&Mark::Finished(Some(3))) && folders_from(sh, from) == ["sub"]
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !known(&sh) && Instant::now() < deadline {
+            sh.read_some();
+        }
+        if !known(&sh) {
+            let marks = sh.marks.lock().unwrap()[from..].to_vec();
+            wrong.push(format!("{case}: while the hook ran, only {marks:?}"));
+        }
+        assert!(!sh.text().contains("hook-ended"), "{case}: the hook didn't wait");
+        std::fs::remove_file(sh._home.path().join("hold")).unwrap();
+        sh.expect_text("hook-ended");
+        sh.settle();
+        let shape = shape_marks(&sh);
+        let want = [Mark::Executed, Mark::Finished(Some(3)), Mark::PromptStart];
+        if !shape.ends_with(&want) || folders_from(&sh, from) != ["sub"] {
+            wrong.push(format!("{case}: after the hook, {shape:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// #651: a hook that changes the folder itself still leaves the tab where the shell is, though the folder the command left
+/// it in was reported before the hook ran. It is the same prompt, and the same command's end.
+#[test]
+fn bash_reports_the_folder_a_prompt_hook_moves_to() {
+    let mut wrong = Vec::new();
+    for (case, mut sh) in bash_with_hook("hook() { case $PWD in */there) cd ../final ;; esac; }\n") {
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        let from = sh.marks.lock().unwrap().len();
+        let shape_from = shape_marks(&sh).len();
+        sh.type_line("mkdir there final; cd there; (exit 3)\r");
+        sh.expect(Mark::Finished(Some(3)));
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        let (folders, shape) = (folders_from(&sh, from), shape_marks(&sh)[shape_from..].to_vec());
+        let now = sh.session.current_cwd().unwrap();
+        if folders != ["there", "final"]
+            || !now.ends_with("final")
+            || shape != [Mark::Executed, Mark::Finished(Some(3)), Mark::PromptStart]
+        {
+            wrong.push(format!("{case}: {folders:?}, the tab in {now:?}, {shape:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// The numbers of the prompts the window hears of (`CommandState::Prompt`, #554) as a tab's row folds `marks`: one for
 /// each frame that shows a prompt.
 #[cfg(windows)]
@@ -1682,6 +1786,12 @@ fn a_shell_says_at_its_first_prompt_whether_it_marks_its_commands() {
     let mut wrong = Vec::new();
     let mut check = |sh: &mut Shell, marks: bool, case: String| {
         sh.expect(Mark::PromptStart);
+        // bash says it before the person's prompt hooks run (#651), and takes it back once they have, when one broke it.
+        let deadline = Instant::now() + TIMEOUT;
+        while sh.session.marks_commands() != marks && Instant::now() < deadline {
+            sh.read_some();
+        }
+        sh.settle();
         assert!(!sh.session.ever_executed(), "{case}: {}", sh.text());
         if sh.session.marks_commands() != marks {
             wrong.push(format!("{case}: said {}", !marks));
@@ -1723,6 +1833,11 @@ fn a_shell_says_at_its_first_prompt_whether_it_marks_its_commands() {
         ("shopt -u promptvars\n", false),
         ("shopt -u promptvars\ntrap ':' DEBUG\n", false),
         ("PROMPT_COMMAND='shopt -u promptvars'\n", false),
+        // Hooks that change what the mark goes through at the prompt itself (#651): a PS0 of the hook's own gets
+        // Marshell's part again, one it makes readonly can't, and a redirected stderr shows no PS0.
+        ("PROMPT_COMMAND='PS0=mine'\n", true),
+        ("PROMPT_COMMAND='[[ ${PS0@a} == *r* ]] || readonly PS0=mine'\n", false),
+        ("PROMPT_COMMAND='exec 2>/dev/null'\n", false),
         // A PS0 of the person's that Marshell can't write its part into.
         ("readonly PS0='mine '\n", false),
         // A hook that puts another after Marshell's at the first prompt, as bash-preexec does, and one that runs once and
@@ -1920,6 +2035,19 @@ fn each_shell_clears_its_nonce_from_the_environment() {
         sh.expect_text("n=0");
         sh.expect(Mark::PromptStart);
     }
+}
+
+/// #651: an rc that turns on `set -a` exports every variable set after it, Marshell's own at each prompt too: none of
+/// them holds the nonce.
+#[test]
+fn bash_that_exports_every_variable_still_exports_no_nonce() {
+    let Some(mut sh) = bash_with_rc("set -a\n") else {
+        return;
+    };
+    sh.expect(Mark::PromptStart);
+    let nonce = nonce_of(&sh);
+    sh.type_line(&posix_nonce_count(&nonce));
+    sh.expect_text("n=0");
 }
 
 /// Review amendment (a): with an rc that exports `PS1`, a nested `bash -i` inherits the prompt Marshell's script put
