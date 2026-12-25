@@ -3974,7 +3974,7 @@ describe("reopening a closed administrator row when Antigravity may bypass", () 
   it.each([false, true])("defers the window command until acknowledgement (failed: %s)", async (failed) => {
     const { actions, ask, reopen } = reopenSetup(failed);
     await actions.reopenLast();
-    expect(reopen).toHaveBeenCalledWith(endpoint);
+    expect(reopen).toHaveBeenCalledWith(endpoint, undefined, undefined);
     expect(actions.getState().reopening).toEqual({ tabId: undefined });
     expect(ask).not.toHaveBeenCalled();
     await actions.confirmReopen();
@@ -4110,5 +4110,86 @@ describe("a terminal named in a bar is named as its row is (#413)", () => {
     const moved = { ...info("a"), cwd: "C:/x", project: "C:/x", current_dir: "C:/dev/claude-setup" } as SessionInfo;
     expect(pauseBarText(moved)).toContain("Pause claude-setup · a?");
     expect(restartBarText({ ...moved, agent: "claude" } as SessionInfo, "plan", false, false, "claude --continue")).toContain("Restart claude-setup · a in Plan?");
+  });
+});
+
+describe("every start says the background its terminal is drawn with (#344)", () => {
+  const plan: ResumePlan = { start: { kind: "harness", harness: "claude", command: "claude --resume a1", form: "by_id" } };
+  const refusal = () => new ApiError(409, "This session runs as administrator, so only Marshell's own window can start it.");
+  /** A tab of a profile with a theme of its own, and one that follows the app. */
+  const row = (tab_id: string, profile_id: string, elevated = false) =>
+    ({ ...info(tab_id), profile_id, agent: "claude", mode: "manual", elevated, state: { kind: "ended" } }) as SessionInfo;
+  const background = (profileId: string | undefined) => (profileId === "solar" ? "#002b36" : "#242424");
+  function drawnSetup({ infos = [] as SessionInfo[], closed = [] as SessionInfo[], antigravityUnread = false } = {}) {
+    const restart = vi.fn().mockResolvedValue({ ok: true });
+    const resume = vi.fn().mockResolvedValue({ ok: true });
+    const reopen = vi.fn().mockResolvedValue({ tab_id: "n" });
+    const ask = vi.fn().mockResolvedValue({ tab_id: "n" });
+    const actions = new SessionActions({
+      api: { close: vi.fn(), reopen, rename: vi.fn(), reorder: vi.fn(), resume, restart, pause: vi.fn(), cont: vi.fn(), resumePlan: vi.fn().mockResolvedValue({ ok: true, plan }), recheckPlan: vi.fn() },
+      context: () => ({ endpoint, infos, closed, selectedId: "a", ...(antigravityUnread ? { detectionFailed: new Set(["antigravity"]), detections: [] } : { detections: [{ cli: "antigravity", installed: false, configPath: "settings.json", configState: "missing" }] }) }),
+      select: vi.fn(),
+      size: () => ({ cols: 100, rows: 40 }),
+      background,
+      ask,
+    });
+    return { actions, restart, resume, reopen, ask };
+  }
+
+  it("Restart sends its own tab's profile's", async () => {
+    const { actions, restart } = drawnSetup({ infos: [row("a", "solar")] });
+    actions.askRestart("a", "plan");
+    await actions.confirmRestart();
+    expect(restart).toHaveBeenCalledWith(endpoint, "a", "plan", { cols: 100, rows: 40, terminal_background: "#002b36" });
+  });
+  it("an administrator Restart carries it inside the request", async () => {
+    const { actions, ask } = drawnSetup({ infos: [row("a", "solar", true)] });
+    actions.askRestart("a", "plan");
+    await actions.confirmRestart();
+    expect(ask).toHaveBeenCalledWith("elevated_restart", { tabId: "a", req: { mode: "plan", cols: 100, rows: 40, terminal_background: "#002b36" } });
+  });
+  it("Resume sends its own tab's profile's", async () => {
+    const { actions, resume } = drawnSetup({ infos: [row("a", "solar")] });
+    await actions.resume("a");
+    expect(resume).toHaveBeenCalledWith(endpoint, "a", { cols: 100, rows: 40, terminal_background: "#002b36" }, plan);
+  });
+  it("an administrator Resume takes it as a flat argument", async () => {
+    const { actions, ask } = drawnSetup({ infos: [row("a", "solar", true)] });
+    await actions.loadResumePlan("a");
+    await actions.resume("a");
+    expect(ask).toHaveBeenCalledWith("elevated_resume", { tabId: "a", cols: 100, rows: 40, terminalBackground: "#002b36", shown: plan });
+  });
+  it("Reopen of the latest sends the newest closed row's profile's", async () => {
+    const { actions, reopen } = drawnSetup({ closed: [row("x", "solar"), row("y", "pwsh")] });
+    await actions.reopenLast();
+    expect(reopen.mock.calls).toEqual([[endpoint, undefined, "#002b36"]]);
+  });
+  it("Reopen from the toast sends that row's, and nothing for a row the window doesn't know", async () => {
+    const known = drawnSetup({ infos: [info("a")], closed: [row("x", "pwsh"), row("a", "solar")] });
+    await known.actions.requestClose("a");
+    await known.actions.confirmClose();
+    await known.actions.reopenFromToast();
+    expect(known.reopen.mock.calls).toEqual([[endpoint, "a", "#002b36"]]);
+    const unknown = drawnSetup({ infos: [info("a")], closed: [row("x", "solar")] });
+    await unknown.actions.requestClose("a");
+    await unknown.actions.confirmClose();
+    await unknown.actions.reopenFromToast();
+    expect(unknown.reopen.mock.calls).toEqual([[endpoint, "a", undefined]]);
+  });
+  it("an administrator Reopen takes it as a flat argument", async () => {
+    const { actions, reopen, ask } = drawnSetup({ closed: [row("x", "solar", true)] });
+    reopen.mockRejectedValueOnce(refusal());
+    await actions.reopenLast();
+    expect(ask).toHaveBeenCalledWith("elevated_reopen", { tabId: null, terminalBackground: "#002b36" });
+  });
+  it("so does one that waited for the Bypass acknowledgement", async () => {
+    const { actions, reopen, ask } = drawnSetup({ closed: [{ ...row("x", "solar", true), agent: "antigravity" } as SessionInfo], antigravityUnread: true });
+    reopen.mockRejectedValueOnce(refusal());
+    // Antigravity's settings weren't read, so the question comes first.
+    await actions.reopenLast();
+    expect(actions.getState().reopening).toEqual({ tabId: undefined });
+    expect(ask).not.toHaveBeenCalled();
+    await actions.confirmReopen(true);
+    expect(ask).toHaveBeenCalledExactlyOnceWith("elevated_reopen", { tabId: null, terminalBackground: "#002b36" });
   });
 });

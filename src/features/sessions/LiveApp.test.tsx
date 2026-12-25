@@ -165,7 +165,7 @@ describe("LiveApp: reopen", () => {
     const { api, actions } = setup([info(1)]);
     await actions.requestClose();
     await actions.reopenFromToast();
-    expect(api.reopen).toHaveBeenCalledWith(ep, "t1");
+    expect(api.reopen).toHaveBeenCalledWith(ep, "t1", undefined);
     expect(actions.getState().toast).toBeNull();
   });
 
@@ -173,7 +173,7 @@ describe("LiveApp: reopen", () => {
     const { api, actions } = setup([info(1)]);
     await actions.reopenLast();
     expect(api.reopen).toHaveBeenCalledTimes(1);
-    expect(api.reopen.mock.calls[0]).toEqual([ep]);
+    expect(api.reopen.mock.calls[0]).toEqual([ep, undefined, undefined]);
     expect(actions.getState().toast).toBeNull();
   });
 
