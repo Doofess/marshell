@@ -29,6 +29,7 @@
 //!   ssh-marshell-test <ssh args>   a copy under that name stands in for `ssh` (see `fake_ssh`)
 //!   codex-versioned-marshell-test --version  a copy under that name prints "codex-cli 0.163.0", as a preset's own
 //!                                  Codex program would; any other copy prints nothing for `--version`
+//!   fake-agent --no-daemon <mode>  as <mode> alone: the flag Marshell starts a Codex with
 //!   fake-agent hidden <program> <args>  run <program> on a console of its own with no window (Windows'
 //!                                  CREATE_NO_WINDOW), as `Start-Process` runs one in another window; wait for it
 use std::io::{BufRead, Read, Write};
@@ -164,6 +165,12 @@ fn main() {
         writeln!(out, "codex-cli 0.163.0").unwrap();
         return;
     }
+    // Marshell starts a Codex that takes it with `--no-daemon` before the mode's flags. A stand-in for Codex takes it
+    // too: one that exited on it would leave its tab at the shell while a test posts the hooks of a running harness.
+    let args = match args.split_first() {
+        Some((first, rest)) if first == "--no-daemon" => rest,
+        _ => &args[..],
+    };
     match args.first().map(String::as_str) {
         Some("print") => writeln!(out, "{}", args[1..].join(" ")).unwrap(),
         Some("hidden") => {
