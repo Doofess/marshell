@@ -2416,16 +2416,40 @@ fn prompts_heard(marks: &[Mark]) -> Vec<u32> {
     heard
 }
 
-/// Every key press or line of `prompts` brings `sh` to one new prompt, which the window hears of once, and those of
-/// `redraws` and a resize bring none (#554). `sh` has just started.
+/// Types `text` at the prompt as a person does, and waits until the shell has drawn it on its line and is quiet again.
+/// Read off the screen, since ConPTY may put escape sequences between the characters.
 #[cfg(windows)]
-fn hears_each_prompt_once(name: &str, sh: &mut Shell, prompts: &[&str], redraws: &[&str]) {
+fn type_and_see(sh: &mut Shell, text: &str) {
+    sh.session.write_input(text.as_bytes().to_vec());
+    let deadline = Instant::now() + TIMEOUT;
+    let drawn = |sh: &Shell| {
+        let rows = sh.session.peek(30);
+        rows.iter()
+            .rfind(|row| !row.trim().is_empty())
+            .is_some_and(|row| row.trim_end().ends_with(text))
+    };
+    while !drawn(sh) {
+        assert!(Instant::now() < deadline, "{text:?} was never drawn: {}", sh.text());
+        sh.read_some();
+    }
+    sh.settle();
+}
+
+/// Every entry of `prompts` (key presses or a line) brings `sh` to one new prompt, which the window hears of once, and
+/// those of `redraws` and a resize bring none (#554). An entry is what is written, in one write or in several: each but
+/// the last is on the shell's line before the next goes. `sh` has just started.
+#[cfg(windows)]
+fn hears_each_prompt_once(name: &str, sh: &mut Shell, prompts: &[&[&str]], redraws: &[&str]) {
     sh.expect(Mark::PromptStart);
     sh.settle();
     let mut want: Vec<u32> = vec![1];
     assert_eq!(prompts_heard(&shape_marks(sh)), want, "{name}: the first prompt");
     for keys in prompts {
-        sh.session.write_input(keys.as_bytes().to_vec());
+        let (last, typed) = keys.split_last().unwrap();
+        for text in typed {
+            type_and_see(sh, text);
+        }
+        sh.session.write_input(last.as_bytes().to_vec());
         sh.expect(Mark::PromptStart);
         sh.settle();
         want.push(want.len() as u32 + 1);
@@ -2460,13 +2484,19 @@ fn hears_each_prompt_once(name: &str, sh: &mut Shell, prompts: &[&str], redraws:
 fn git_bash_and_cmd_reach_a_new_prompt_for_each_enter_and_ctrl_c() {
     if let Some(bash) = bash() {
         let mut sh = Shell::start(profile(&bash, ShellFamily::Posix), |_| {});
-        let prompts = ["\r", "\x03", "abc\x03", "true\r", "true\r", "clear\r"];
+        // "abc" and Ctrl+C are two writes on purpose: never join them. Git for Windows 2.56.1 (MSYS2 runtime 3.6.12, a
+        // console-input regression since MSYS2's 3.6.10-4) half loses a Ctrl+C that comes within about 10 ms of a typed
+        // key: bash prints `^C` and no new prompt comes. 2.55.0 (runtime 3.6.9) doesn't, and no person types that fast
+        // (#583).
+        let half_typed = ["abc", "\x03"];
+        let prompts: [&[&str]; 6] = [&["\r"], &["\x03"], &half_typed, &["true\r"], &["true\r"], &["clear\r"]];
         hears_each_prompt_once("bash", &mut sh, &prompts, &["\x0c"]);
     } else {
         skipped("bash");
     }
     let mut sh = Shell::start(profile("cmd.exe", ShellFamily::Cmd), |_| {});
-    hears_each_prompt_once("cmd", &mut sh, &["\r", "\x03", "abc\x03", "rem\r", "cls\r"], &[]);
+    let prompts: [&[&str]; 5] = [&["\r"], &["\x03"], &["abc\x03"], &["rem\r"], &["cls\r"]];
+    hears_each_prompt_once("cmd", &mut sh, &prompts, &[]);
 }
 
 /// #554: the same in PowerShell 7 and Windows PowerShell 5.1. A prompt drawn again inside the same ReadLine runs the
@@ -2479,7 +2509,14 @@ fn powershell_reaches_a_new_prompt_for_each_enter_and_ctrl_c_and_none_when_it_is
                   -ScriptBlock { [Microsoft.PowerShell.PSConsoleReadLine]::InvokePrompt() }\n";
     for name in powershells() {
         let mut sh = pwsh_with_profile(name, redraw);
-        let prompts = ["\r", "\x03", "abc\x03", "$null\r", "$null\r", "clear\r"];
+        let prompts: [&[&str]; 6] = [
+            &["\r"],
+            &["\x03"],
+            &["abc\x03"],
+            &["$null\r"],
+            &["$null\r"],
+            &["clear\r"],
+        ];
         hears_each_prompt_once(name, &mut sh, &prompts, &["\x0c", "\x1b[19;6~"]);
         // The line after a redraw is a new prompt again.
         let before = prompts_heard(&shape_marks(&sh)).len();
