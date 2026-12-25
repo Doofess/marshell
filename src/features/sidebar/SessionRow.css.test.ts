@@ -39,7 +39,7 @@ describe("SessionRow.css (blocked rows)", () => {
   it("tints every blocked row with the vendor's own colour, so a list stays one family of colours", () => {
     expect(rule(".session-row[data-blocked]")).toContain("var(--signal-tint)");
     expect(css).not.toContain("var(--accent-tint)");
-    expect(css).not.toMatch(/color-mix\(in oklch, var\(--error\)/);
+    expect(css).not.toMatch(/color-mix\(in oklch, var\(--(?:wash-)?error\)/);
   });
   it("derives the tint and the flash from the vendor signal, falling back to the accent", () => {
     const r = rule(".session-row");

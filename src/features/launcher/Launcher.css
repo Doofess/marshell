@@ -57,7 +57,7 @@
   padding: var(--space-4);
   border-radius: 10px;
   background: var(--bg-frame);
-  box-shadow: var(--float-edge), 0 12px 40px color-mix(in oklch, var(--text-1) 22%, transparent);
+  box-shadow: var(--float-edge), 0 8px 28px color-mix(in oklch, var(--text-1) 10%, transparent);
 }
 
 .launcher__sentence {
@@ -133,7 +133,7 @@
   inline-size: max-content;
   border-radius: var(--radius);
   background: var(--bg-frame);
-  box-shadow: var(--float-edge), 0 6px 24px color-mix(in oklch, var(--text-1) 22%, transparent);
+  box-shadow: var(--float-edge), 0 8px 28px color-mix(in oklch, var(--text-1) 10%, transparent);
   transform-origin: bottom left;
 }
 /*

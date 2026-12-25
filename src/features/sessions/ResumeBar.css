@@ -1,6 +1,6 @@
 /*
  * The Resume strip of an Ended or Exited tab. It sits under the old terminal (Exited) or alone in the pane (Ended), in the
- * raised surface with a hairline above it, never a box. The pane holding it is a column: terminal above, strip below.
+ * darker shade with a hairline above it, never a box. The pane holding it is a column: terminal above, strip below.
  */
 .resume-pane {
   display: flex;

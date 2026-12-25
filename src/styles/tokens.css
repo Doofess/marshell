@@ -24,13 +24,16 @@
   --selected: color-mix(in oklch, var(--text-1) 7%, transparent);
 
   /* Status. Caution is yellow (dark) and olive (light), and ΔE ≥ 15 from the app accent. */
-  --error: light-dark(oklch(53% 0.22 27), oklch(67% 0.21 29));
-  --ok: light-dark(oklch(55% 0.14 147), oklch(76.5% 0.19 147));
-  --caution: light-dark(oklch(49% 0.11 100), oklch(90% 0.17 100));
-  /* The hues a side pane lays over its paper as a tint (a diff's added and removed rows, a find match, a bracket with no
-     partner). Apart from the status colours, which are text too and had to move to hold 4.5:1: a tint that darkened with them
-     would take contrast from the code on it. In light they are the hues the tints already had; in dark a darker shade of each,
-     because the bright ones lift the paper until code on it reads under 4.5:1 (design/contrast.test.ts). */
+  --error: light-dark(oklch(50% 0.2 27), oklch(67% 0.21 29));
+  --ok: light-dark(oklch(46% 0.15 143), oklch(76.5% 0.19 147));
+  --caution: light-dark(oklch(47.5% 0.095 100), oklch(90% 0.17 100));
+  /* The hues tints are mixed from, apart from the status colours: those are text too and moved to hold 4.5:1, and a tint that
+     darkened with them would take contrast from the words on it (design/contrast.test.ts). */
+  --wash-ok: light-dark(oklch(55% 0.14 147), oklch(76.5% 0.19 147));
+  --wash-error: light-dark(oklch(56% 0.22 27), oklch(67% 0.21 29));
+  --wash-caution: light-dark(oklch(52% 0.11 100), oklch(90% 0.17 100));
+  /* The same over a side pane's paper (a diff's added and removed rows, a find match, a bracket with no partner): in dark a
+     darker shade of each, because the bright ones lift the paper until code on it reads under 4.5:1. */
   --wash-add: light-dark(oklch(55% 0.14 147), oklch(50% 0.19 147));
   --wash-del: light-dark(oklch(56% 0.22 27), oklch(55% 0.21 29));
   --wash-find: light-dark(oklch(52% 0.11 100), oklch(65% 0.17 100));

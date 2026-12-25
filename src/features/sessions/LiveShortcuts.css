@@ -20,7 +20,7 @@
   /* The one scroller here, with its scrollbar visible: the sheet can be longer than a short window (noScrollInMainWindow.test.ts). */
   overflow-y: auto;
   border-radius: 10px;
-  box-shadow: var(--float-edge), 0 12px 40px color-mix(in oklch, var(--text-1) 22%, transparent);
+  box-shadow: var(--float-edge), 0 8px 28px color-mix(in oklch, var(--text-1) 10%, transparent);
 }
 .live-shortcuts__sheet:focus-visible {
   outline: 2px solid var(--accent);

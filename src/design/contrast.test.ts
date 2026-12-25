@@ -1,7 +1,7 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { parseTokens } from "./cssTokens";
-import { contrast, deltaE, minOnSurfaces, overlay } from "./contrast";
+import { contrast, deltaE, minOnSurfaces, overlay, SURFACES } from "./contrast";
 
 const THEMES = ["dark", "light"] as const;
 const SURFACE_NAMES = ["--bg-work", "--bg-frame"] as const;
@@ -149,20 +149,43 @@ describe("tints over the side pane's paper", () => {
       expect(changes).toMatch(/\.changes__box-error\s*\{[^}]*background:\s*var\(--bg-work\)/);
       expect(contrast(tokens["--error"]![theme], paper(theme))).toBeGreaterThanOrEqual(4.5);
     });
-  // An error or a warning written inside a card: not 4.5 before this either, and no lower after it.
-  it("error and caution words on a filled card are no fainter than before (light)", () => {
-    const card = overlay(tokens["--text-1"]!.light, tokens["--bg-frame"]!.light, 0.08);
-    expect(contrast(tokens["--error"]!.light, card)).toBeGreaterThanOrEqual(3.98);
-    expect(contrast(tokens["--caution"]!.light, card)).toBeGreaterThanOrEqual(4.19);
-  });
 });
 
-// On High contrast's true black nothing is lifted far enough to cost text its contrast, so its tints stay the status colours.
-it("High contrast tints the side pane's paper with the status colours themselves", () => {
-  const appearance = readFileSync(new URL("../styles/appearance.css", import.meta.url), "utf8");
-  const block = /:root\[data-contrast="more"\]\s*\{([^}]*)\}/.exec(appearance)![1];
-  for (const [wash, status] of [["add", "ok"], ["del", "error"], ["find", "caution"], ["find-current", "caution"]])
-    expect(block, wash).toContain(`--wash-${wash}: var(--${status});`);
+// A status word stands on either shade and inside a filled card or bar, which in light is darker than the shade under it.
+describe("status words in light", () => {
+  for (const status of ["--ok", "--error", "--caution"])
+    for (const shade of SURFACES) {
+      it(`${status} is at least 4.5:1 on ${shade}`, () => {
+        expect(contrast(tokens[status]!.light, tokens[shade]!.light)).toBeGreaterThanOrEqual(4.5);
+      });
+      it(`${status} is at least 4.5:1 on a filled card over ${shade}`, () => {
+        const card = overlay(tokens["--text-1"]!.light, tokens[shade]!.light, 0.08);
+        expect(contrast(tokens[status]!.light, card)).toBeGreaterThanOrEqual(4.5);
+      });
+    }
+});
+
+// The status colours are text, and moved to hold their contrast; a tint that moved with them would take it from the words on it.
+describe("status tints", () => {
+  const src = new URL("../", import.meta.url);
+  const sheets = (readdirSync(src, { recursive: true }) as string[]).filter((f) => f.endsWith(".css"));
+  it("no stylesheet mixes a tint from a status colour itself", () => {
+    expect(sheets.length).toBeGreaterThan(50);
+    const mixing = sheets.filter((f) => /color-mix\([^;]*var\(--(ok|error|caution)\)/.test(readFileSync(new URL(f.replaceAll("\\", "/"), src), "utf8")));
+    expect(mixing).toEqual([]);
+  });
+  it("the plain tints are the hues they were", () => {
+    expect(tokens["--wash-ok"]).toEqual({ light: "oklch(55% 0.14 147)", dark: "oklch(76.5% 0.19 147)" });
+    expect(tokens["--wash-error"]).toEqual({ light: "oklch(56% 0.22 27)", dark: "oklch(67% 0.21 29)" });
+    expect(tokens["--wash-caution"]).toEqual({ light: "oklch(52% 0.11 100)", dark: "oklch(90% 0.17 100)" });
+  });
+  // On High contrast's true black nothing is lifted far enough to cost text its contrast, so the paper takes the plain tints.
+  it("High contrast tints the side pane's paper with the plain tints", () => {
+    const appearance = readFileSync(new URL("styles/appearance.css", src), "utf8");
+    const block = /:root\[data-contrast="more"\]\s*\{([^}]*)\}/.exec(appearance)![1];
+    for (const [paper, plain] of [["add", "ok"], ["del", "error"], ["find", "caution"], ["find-current", "caution"]])
+      expect(block, paper).toContain(`--wash-${paper}: var(--wash-${plain});`);
+  });
 });
 
 describe("paper tints in a PDF", () => {

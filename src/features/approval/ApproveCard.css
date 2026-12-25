@@ -19,7 +19,7 @@
 .approve-card[data-risk="risky"] {
   position: relative;
   overflow: clip;
-  background: color-mix(in oklch, var(--error) 9%, var(--bg-frame));
+  background: color-mix(in oklch, var(--wash-error) 9%, var(--bg-frame));
 }
 .approve-card[data-risk="risky"]::before {
   content: "";
@@ -98,10 +98,10 @@
   font: inherit;
 }
 .approve-card__line[data-kind="add"] {
-  background: color-mix(in oklch, var(--ok) 16%, transparent);
+  background: color-mix(in oklch, var(--wash-ok) 16%, transparent);
 }
 .approve-card__line[data-kind="del"] {
-  background: color-mix(in oklch, var(--error) 16%, transparent);
+  background: color-mix(in oklch, var(--wash-error) 16%, transparent);
 }
 
 .approve-card__question {
