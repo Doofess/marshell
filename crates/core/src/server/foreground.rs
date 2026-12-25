@@ -14,7 +14,9 @@ use super::AppState;
 use super::shell_panel::{PANEL_GENERATION, take_and_adopt};
 use crate::agents::manifest::Agents;
 use crate::profiles::detect::{agent_in_files, agent_in_for_typing, program_of};
-use crate::pty::{Session, ShellState, image_path, own_start_len, own_tools_len, process_argv};
+use crate::pty::{
+    Session, ShellState, image_path, on_git_runtime, own_start_len, own_tools_len, process_argv, process_gone,
+};
 use crate::registry::{SshWatch, Started};
 use crate::ssh::{SshProcess, first_ssh};
 use crate::watch::{Watch, watch_for, watch_for_argv};
@@ -503,12 +505,18 @@ fn read(agents: &Agents, session: &Session, is_ssh: &dyn Fn(&str) -> bool, at_pr
     };
     // A standalone or npm Qwen Code, an npm Claude Code or another npm agent runs as `node`, `bun` or `deno`, which name no
     // agent: the script or package it runs, in that process's own words, does.
-    // A program's file, read only for a name an install folder tells apart (`agent`).
+    // A program's file, read only for a name an install folder tells apart (`agent`), and past Git Bash's own start.
     let file_at = |at: usize| pids.as_ref()?.get(at).and_then(|(pid, _)| image_path(*pid));
+    let gone_at = |at: usize| {
+        pids.as_ref()
+            .and_then(|c| c.get(at))
+            .is_some_and(|(pid, _)| process_gone(*pid))
+    };
     let root = session.pid();
-    // The shell's own start is no program in front of it, at its prompt (#538) or while a command runs (#542): a WSL
-    // tab's Linux program and a Cygwin one in Git Bash are not in the chain, and bash reports no command line, so nothing
-    // names that command. Its marks still say it runs.
+    // The shell's own start is no program in front of it, at its prompt (#538) or while a command runs (#542), when Git
+    // Bash's own tools are none either: a WSL tab's Linux program is not in the chain, one of those tools is there for a
+    // moment, or as long as it runs where the shell `exec`s it, and is left out, and bash reports no command line. So
+    // nothing names that command. Its marks still say it runs.
     let runs = command_runs(session.shell_state(), session.command_running());
     let shell = root.and_then(image_path);
     let reading = foreground_past_own_start(
@@ -518,7 +526,11 @@ fn read(agents: &Agents, session: &Session, is_ssh: &dyn Fn(&str) -> bool, at_pr
         chain.as_deref(),
         session.command_line(),
         &mut argv_at,
-        file_at,
+        Files {
+            at: &file_at,
+            gone: &gone_at,
+            on_git_runtime: &on_git_runtime,
+        },
     );
     // The tab's own program is on its console by definition; any other is asked.
     let on_tabs = |pid: u32| match root {
@@ -625,6 +637,16 @@ fn watch_in_front(reading: &Reading, runs: bool, argv: Option<&[String]>, chain:
     }
 }
 
+/// How `foreground_past_own_start` reads the program files of a chain, each process by its place.
+struct Files<'a> {
+    /// The program file, `None` where it can't be read.
+    at: &'a dyn Fn(usize) -> Option<PathBuf>,
+    /// Whether the process has ended, asked where its file couldn't be read.
+    gone: &'a dyn Fn(usize) -> bool,
+    /// `pty::on_git_runtime`.
+    on_git_runtime: &'a dyn Fn(&Path) -> bool,
+}
+
 /// `foreground_of`, past the shell's own start (`own_start_len`), where the shell runs the program file `shell`, and,
 /// while a command `runs`, past what Git Bash starts of its own under it (`own_tools_len`). Where nothing else is in
 /// front, the shell's reported line names the program, if it reports one (bash doesn't): `Some(None)` where nothing
@@ -636,13 +658,13 @@ fn foreground_past_own_start(
     chain: Option<&[String]>,
     command_line: Option<String>,
     mut argv: impl FnMut(usize) -> Option<Vec<String>>,
-    file: impl Fn(usize) -> Option<PathBuf>,
+    files: Files,
 ) -> Reading {
     let own = match (shell, chain) {
         (Some(shell), Some(chain)) => {
-            let start = own_start_len(shell, chain, &file, &mut argv);
+            let start = own_start_len(shell, chain, files.at, &mut argv);
             let tools = if runs {
-                own_tools_len(shell, start, chain.len(), &file)
+                own_tools_len(shell, start, chain.len(), files.at, files.gone, files.on_git_runtime)
             } else {
                 0
             };
@@ -655,7 +677,7 @@ fn foreground_past_own_start(
         chain.map(|chain| &chain[own..]),
         command_line,
         |at| argv(at + own),
-        |at| file(at + own),
+        |at| (files.at)(at + own),
     );
     // In a command the chain was read, so a line that names nothing leaves the row unnamed, not unread: what the shell
     // started, which the hooks are judged by, is applied with the reading.
@@ -1146,9 +1168,12 @@ mod tests {
     }
 
     /// What `foreground_past_own_start` names for a chain of program files, outermost first, in a shell that runs `shell`,
-    /// with each process's words, `runs` a command or not, whose reported line is `line`.
+    /// with each process's words, `runs` a command or not, whose reported line is `line`. A file that starts with `GONE` is
+    /// that of a process that ended before it could be read, and one that starts with `UNREAD` that of one that runs and
+    /// can't be opened. On Git's own runtime are `bash.exe` and `sleep.exe`, and no other.
     fn in_front_with(shell: &str, runs: bool, files: &[&str], words: &[&str], line: Option<&str>) -> Reading {
         let chain: Vec<String> = files.iter().map(|f| crate::profiles::detect::program_name(f)).collect();
+        let unread = |f: &str| f.starts_with(GONE) || f.starts_with(UNREAD);
         foreground_past_own_start(
             &Agents::shipped(),
             Some(Path::new(shell)),
@@ -1156,7 +1181,11 @@ mod tests {
             Some(chain.as_slice()),
             line.map(String::from),
             |at| words.get(at).map(|w| w.split(' ').map(String::from).collect()),
-            |at| files.get(at).map(PathBuf::from),
+            Files {
+                at: &|at| files.get(at).filter(|f| !unread(f)).map(PathBuf::from),
+                gone: &|at| files.get(at).is_some_and(|f| f.starts_with(GONE)),
+                on_git_runtime: &|file| file.ends_with("bash.exe") || file.ends_with("sleep.exe"),
+            },
         )
     }
 
@@ -1170,6 +1199,8 @@ mod tests {
         in_front(shell, runs, files, &[first]).map(|f| f.program)
     }
 
+    const GONE: &str = r"gone\";
+    const UNREAD: &str = r"unread\";
     const GIT_BASH: &str = r"C:\Program Files\Git\bin\bash.exe";
     const GIT_BASHS_OWN: &str = r"C:\Program Files\Git\usr\bin\bash.exe";
     const WINDOWS_WSL: &str = r"C:\Windows\System32\wsl.exe";
@@ -1201,8 +1232,8 @@ mod tests {
 
     /// #542: while a command runs in Git Bash, its own start is no program, nor is what it starts of its own install
     /// under it: the copy of itself each command begins as, which stays while a subshell or a Windows program runs, and
-    /// a tool of its own (`sleep`) until it leaves the shell's tree a moment later. A Windows program or a harness past
-    /// them is named by its own words. So is a Git Bash the person started by its launcher.
+    /// a tool of its own (`sleep`), which leaves the shell's tree a moment later unless the shell `exec`s it. A Windows
+    /// program or a harness past them is named by its own words. So is a Git Bash the person started by its launcher.
     #[test]
     fn a_git_bash_that_runs_its_own_tool_names_no_program() {
         const OWN: &str = GIT_BASHS_OWN;
@@ -1245,6 +1276,54 @@ mod tests {
         assert_eq!(front(OWN, true, &[OWN], plain).as_deref(), Some("bash"));
         // At the prompt of a shell that sends no Executed mark, only its own start is left out, as before.
         assert_eq!(front(GIT_BASH, false, &[OWN, OWN], plain).as_deref(), Some("bash"));
+    }
+
+    /// #542, review round 1: a native Windows program that lies in Git's own `usr\bin` (one the person put there, such as
+    /// `make`) keeps its name while it runs, and a harness there its status: only a program on Git's own runtime is left
+    /// out, and one whose process can't be read isn't known to be one.
+    #[test]
+    fn a_native_program_in_git_bashs_own_folder_is_named() {
+        const OWN: &str = GIT_BASHS_OWN;
+        const NATIVE: &str = r"C:\Program Files\Git\usr\bin\make.exe";
+        const SLEEP: &str = r"C:\Program Files\Git\usr\bin\sleep.exe";
+        let plain = "bash --init-file marshell.bash -i";
+        for (files, program) in [
+            (vec![OWN, OWN, NATIVE], "make"),
+            (vec![OWN, NATIVE], "make"),
+            // What it runs itself is not the shell's, a tool of Git's included.
+            (vec![OWN, OWN, NATIVE, SLEEP], "sleep"),
+            (vec![OWN, OWN, r"unread\sleep.exe"], "sleep"),
+            (vec![OWN, OWN, r"unread\make.exe", SLEEP], "sleep"),
+        ] {
+            assert_eq!(
+                front(GIT_BASH, true, &files, plain).as_deref(),
+                Some(program),
+                "{files:?}"
+            );
+        }
+        let codex = r"node C:\npm\node_modules\@openai\codex\bin\codex.js";
+        let node = r"C:\Program Files\Git\usr\bin\node.exe";
+        let harness = in_front(GIT_BASH, true, &[OWN, OWN, node], &[plain, plain, codex]);
+        assert_eq!(harness.and_then(|f| f.agent).as_deref(), Some("codex"));
+    }
+
+    /// #542, review round 1: a process that ended before its program file could be read, as the shell's copy often does
+    /// between the two readings, says nothing and hides nothing: what is past it is judged by itself.
+    #[test]
+    fn a_process_gone_before_its_file_was_read_is_passed_over() {
+        const OWN: &str = GIT_BASHS_OWN;
+        const SLEEP: &str = r"C:\Program Files\Git\usr\bin\sleep.exe";
+        const GONE_BASH: &str = r"gone\bash.exe";
+        let plain = "bash --init-file marshell.bash -i";
+        for (files, program) in [
+            (vec![OWN, GONE_BASH], None),
+            (vec![OWN, GONE_BASH, SLEEP], None),
+            (vec![OWN, OWN, GONE_BASH, GONE_BASH, SLEEP], None),
+            (vec![OWN, GONE_BASH, r"C:\Windows\notepad.exe"], Some("notepad")),
+            (vec![OWN, GONE_BASH, r"unread\node.exe"], Some("node")),
+        ] {
+            assert_eq!(front(GIT_BASH, true, &files, plain).as_deref(), program, "{files:?}");
+        }
     }
 
     /// #542: a shell that reports its command line still has it shown, with the program it names, where only the shell's

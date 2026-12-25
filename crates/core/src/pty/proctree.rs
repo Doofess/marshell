@@ -415,6 +415,24 @@ pub(super) fn same_console(root: u32, pid: u32) -> Option<bool> {
     })
 }
 
+/// Whether process `pid` has ended: its pid opens nothing, or a process with an exit code, which someone still holds a
+/// handle to. One that can't be opened or asked runs, for all that is known. Blocking.
+pub(super) fn gone(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::STILL_ACTIVE;
+    use windows_sys::Win32::System::Threading::GetExitCodeProcess;
+
+    // SAFETY: the result is checked; the handle is closed by `Owned` on every path.
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle.is_null() {
+        return std::io::Error::last_os_error().raw_os_error() != Some(ERROR_ACCESS_DENIED as i32);
+    }
+    let handle = Owned(handle);
+    let mut code: u32 = 0;
+    // SAFETY: `handle` is a valid process handle; `code` is a valid u32.
+    let asked = unsafe { GetExitCodeProcess(handle.0, &mut code) } != 0;
+    asked && code != STILL_ACTIVE as u32
+}
+
 /// The program file process `pid` runs, or `None` if it is gone or cannot be opened. Blocking.
 pub(super) fn image_path(pid: u32) -> Option<std::path::PathBuf> {
     use std::os::windows::ffi::OsStringExt;
@@ -511,6 +529,19 @@ mod tests {
             "{argv:?} does not start with {name}"
         );
         assert_eq!(command_line(u32::MAX - 1), None);
+    }
+
+    /// A process that has ended is gone, though someone still holds a handle to it (as the shell that started it does),
+    /// which keeps its pid openable. One that runs isn't, whether or not this process may read it (pid 4 is Windows' own).
+    #[test]
+    fn a_process_that_has_ended_is_gone_though_its_handle_is_held() {
+        let mut ended = std::process::Command::new("cmd").args(["/c", "exit"]).spawn().unwrap();
+        ended.wait().unwrap();
+        assert_eq!(image_path(ended.id()), None);
+        assert!(gone(ended.id()));
+        assert!(gone(u32::MAX - 1));
+        assert!(!gone(std::process::id()));
+        assert!(!gone(4));
     }
 
     #[test]

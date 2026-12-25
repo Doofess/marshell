@@ -1757,14 +1757,21 @@ pub(crate) fn own_start_len(
 /// How many programs from place `own` of a chain of `len`, right under Git Bash's own start (`own_start_len`, which ends
 /// there), are that install's own, where the shell runs `root_image`: while a command runs, none of them says what the
 /// person ran (#542). Read on Git for Windows: each command begins as a copy of the shell, which waits under it while a
-/// subshell or a Windows program runs, and a tool of `usr\bin` (`sleep`) leaves the shell's process tree within a moment
-/// of its start, so it could be named for one reading at most. A Windows program stays below that copy, and is named.
-/// Nothing for any other shell.
+/// subshell or a Windows program runs. A tool of `usr\bin` (`sleep`) leaves the shell's process tree within a moment of
+/// its start, but stays for as long as it runs where the person has the shell `exec` it (`exec vim`): it goes unnamed
+/// both ways, by the owner's ruling on Git Bash's own tools. A Windows program stays below that copy, and is named.
+///
+/// Git's own is a program in `usr\bin` that runs on Git's runtime (`on_git_runtime`): a native one a person put there
+/// (`make`) is named, and so is one whose file can't be read. A process that ended before its file could be read
+/// (`gone`), as the shell's copy often has, is passed over: what is past it is judged by itself. Nothing for any other
+/// shell.
 pub(crate) fn own_tools_len(
     root_image: &Path,
     own: usize,
     len: usize,
     image_of: impl Fn(usize) -> Option<PathBuf>,
+    gone: impl Fn(usize) -> bool,
+    on_git_runtime: impl Fn(&Path) -> bool,
 ) -> usize {
     let Some(install) = git_bash_install(root_image).filter(|_| own > 0) else {
         return 0;
@@ -1772,10 +1779,11 @@ pub(crate) fn own_tools_len(
     let tools = format!(r"{install}\usr\bin\");
     (own..len)
         .take_while(|at| {
-            image_of(*at).is_some_and(|image| {
-                let image = image.to_string_lossy().replace('/', "\\").to_lowercase();
-                image.starts_with(&tools)
-            })
+            let Some(image) = image_of(*at) else {
+                return gone(*at);
+            };
+            let path = image.to_string_lossy().replace('/', "\\").to_lowercase();
+            path.starts_with(&tools) && on_git_runtime(&image)
         })
         .count()
 }

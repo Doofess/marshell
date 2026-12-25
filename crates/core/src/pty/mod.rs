@@ -3,6 +3,7 @@ pub mod dsr;
 pub mod elevated;
 mod freeze;
 pub mod input;
+mod msys;
 pub mod osc133;
 #[cfg(windows)]
 mod proctree;
@@ -13,6 +14,7 @@ pub(crate) mod this_pc;
 pub use buffer::{FLUSH_BYTES, MAX_UNACKED, SCROLLBACK_BYTES};
 pub use freeze::FreezeError;
 pub use input::{InputRefusal, Spent, TypingFault};
+pub(crate) use msys::on_git_runtime;
 pub use osc133::{Mark, RemoteReport, RemoteSource, ShellState};
 pub use session::{
     Classifier, HOST_TERMINAL_MARKERS, MarkCallback, OwnStart, PromptReading, PtyParts, Pull, Session, ShellTree,
@@ -192,6 +194,20 @@ pub(crate) fn same_console(root: u32, pid: u32) -> Option<bool> {
     {
         let _ = (root, pid);
         Some(true)
+    }
+}
+
+/// Whether process `pid` has ended, asked where its program file couldn't be read (`image_path`): one that runs and can't
+/// be opened hasn't. Always false off Windows. Blocking.
+pub(crate) fn process_gone(pid: u32) -> bool {
+    #[cfg(windows)]
+    {
+        proctree::gone(pid)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = pid;
+        false
     }
 }
 
