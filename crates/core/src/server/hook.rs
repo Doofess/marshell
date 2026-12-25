@@ -4185,25 +4185,28 @@ mod tests {
     }
 
     /// #551: a conversation imported before its tab reported it is in the distro that tab ran in, A here, while Resume's
-    /// check looks for its directory in the one the tab's last process ran in, B. Marshell can't tell which it is, so "Open
-    /// in system terminal" says so and reads neither share.
+    /// check looks for its directory in the one the tab's last process ran in: B, or one that can't be told. Marshell can't
+    /// tell which it is, so "Open in system terminal" says so and reads no share.
     #[cfg(windows)]
     #[tokio::test]
     async fn an_imported_directory_opens_nothing_once_its_tab_ran_in_another_distro() {
-        static NOW: std::sync::Mutex<&str> = std::sync::Mutex::new(A);
-        let (home, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let st = bare_wsl(home.path(), || Some(A.into()), || Some(NOW.lock().unwrap().to_string()));
-        let tab = start_claude(&st, "wsl", work.path()).await;
-        imports(&st, work.path(), "s1").await;
-        reports(&st, &tab, None, work.path(), "s1", "/home/u").await;
-        *NOW.lock().unwrap() = B;
-        restart_wsl(&st, &tab).await;
-        stop(&st, &tab);
-        *NOW.lock().unwrap() = A;
-        let open = call(&st, "POST", &format!("/v1/sessions/{tab}/open-outside")).await;
+        for next in [Some(B), None] {
+            static NOW: std::sync::Mutex<Option<&str>> = std::sync::Mutex::new(None);
+            *NOW.lock().unwrap() = Some(A);
+            let (home, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let st = bare_wsl(home.path(), || Some(A.into()), || NOW.lock().unwrap().map(String::from));
+            let tab = start_claude(&st, "wsl", work.path()).await;
+            imports(&st, work.path(), "s1").await;
+            reports(&st, &tab, None, work.path(), "s1", "/home/u").await;
+            *NOW.lock().unwrap() = next;
+            restart_wsl(&st, &tab).await;
+            stop(&st, &tab);
+            *NOW.lock().unwrap() = Some(A);
+            let open = call(&st, "POST", &format!("/v1/sessions/{tab}/open-outside")).await;
 
-        assert_eq!(recorded(&st, "s1"), ("/home/u".into(), Some(A.into())));
-        assert_guess_not_opened(&open, "this tab");
+            assert_eq!(recorded(&st, "s1"), ("/home/u".into(), Some(A.into())), "{next:?}");
+            assert_guess_not_opened(&open, "this tab");
+        }
     }
 
     /// #547: the guess is the directory's, not the tab's: a conversation a later process of the tab starts, whose distro is

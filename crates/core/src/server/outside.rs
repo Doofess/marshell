@@ -220,7 +220,7 @@ fn open_plan(st: &AppState, info: &SessionInfo, ask: Ask) -> Result<Plan, String
     // Where the recorded directory is gone, `pick` looks at the one the tab was launched in, where nothing opens. One in
     // another distro is left out, since the look would start that distro (#551).
     let launch = in_another_distro(st, Some(&info.profile_id), &info.cwd, false, Whose::Tab, NOT_OPENED);
-    let without_launch = launch.map(|_| SessionInfo {
+    let without_launch = launch.as_ref().map(|_| SessionInfo {
         cwd: String::new(),
         ..info.clone()
     });
@@ -240,6 +240,11 @@ fn open_plan(st: &AppState, info: &SessionInfo, ask: Ask) -> Result<Plan, String
     }
     if let Some(unusable) = place.instead_of {
         return Err(unusable.sentence());
+    }
+    // With no directory but the one left out, the harness would start in the profile's own folder: the default distro
+    // changed after `unread_in_another_distro` let that directory through.
+    if let (None, Some(reason)) = (&place.dir, launch) {
+        return Err(reason);
     }
     // The mode goes with the harness the tab was launched as, as Resume's does (`resume_plan::resolve_plan`).
     let launched = info.agent.as_deref() == Some(agent.as_str());
@@ -343,6 +348,12 @@ async fn history_plan(st: &AppState, agent: &str, session_id: &str, purpose: Pur
         .await
         .map_err(|err| Box::new((StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response()))?
     };
+    // Again, right before the folder is read: the default distro may have changed while the transcript was looked for.
+    if purpose == Purpose::Open
+        && let Some(reason) = opens_elsewhere(st, profile_id.as_deref(), &meta.cwd, guessed, Whose::Conversation).await
+    {
+        return Err(Box::new(cannot_resume(reason)));
+    }
     // The folder came from a hook: it goes through the side pane's guard before anything touches it. A copied command
     // only names it.
     if purpose == Purpose::Open
@@ -658,10 +669,10 @@ pub(super) fn unread_in_another_distro(st: &AppState, info: &SessionInfo, so: &s
     }
     let opened = opened_as(st, info, &recorded);
     // `place::place_of` has no place for a Linux one of a distro that can't be told (#553), and `pick` would only say that
-    // Marshell can't tell where it is: it is refused as any other guess, which names the distro as the reason. One on a
-    // drive is the same from any distro, so it opens.
-    let untold = guessed || opened == Err(Why::NoDistro);
-    if untold && is_linux(&dir) && crate::wsl::to_windows("", &dir).is_none() {
+    // Marshell can't tell where it is, after it looked for the conversation's file: it is refused as any other guess, which
+    // names the distro as the reason. One on a drive is the same from any distro, so it opens.
+    let guessed_linux = guessed && is_linux(&dir) && crate::wsl::to_windows("", &dir).is_none();
+    if guessed_linux || opened == Err(Why::NoDistro) {
         return Some(guess_refusal(Whose::Tab, so));
     }
     // Where that is known, `pick` looks for it on the share of the distro the tab's process started in, whatever the profile
@@ -1581,6 +1592,28 @@ mod tests {
             // What a click finds of a share it reads is kept for the tab's next bar.
             assert!(st.registry().click_found("t1", IN_6K).is_none(), "{command:?}");
         }
+    }
+
+    /// #551: a default distro that changes while Marshell checks is a refusal, never a console in another directory: here the
+    /// tab's directory, the one it was launched in, is the default's at the first look and another's from then on.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_default_that_changes_between_the_checks_opens_nothing() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static READS: AtomicUsize = AtomicUsize::new(0);
+        let home = tempfile::tempdir().unwrap();
+        let st = stopped_in_wsl(home.path(), &["wsl.exe"], (Some("claude"), "claude"), IN_6K, None)
+            .with_default_distro_now(|| {
+                let first = READS.fetch_add(1, Ordering::SeqCst) == 0;
+                Some(if first { "NoSuchDistro6k" } else { "NoSuchDistro7k" }.into())
+            });
+        // A tab that never said where it stands. A restored one stands where it was launched.
+        let mut info = st.registry().row("t1").unwrap();
+        info.current_dir = None;
+        let plan = tokio::task::spawn_blocking(move || open_plan(&st, &info, Ask::Distro))
+            .await
+            .unwrap();
+        assert_eq!(plan.map(|plan| plan.cwd), Err(not_in_default("NoSuchDistro6k").1));
     }
 
     /// #551: an own agent with no resume command is refused with that sentence before its directory is read, when that is in
