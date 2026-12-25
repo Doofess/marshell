@@ -815,7 +815,9 @@ export class SessionActions {
       if (note && bar) bar.due = setTimeout(note, 0);
       return;
     }
-    const unseen = needsBar && (!shown || offScreen);
+    // Guard: a sentence still unheard is not said at a tab nobody can see, where the press would show nothing for it: the
+    // press shows the bar, whatever the tab's state (#555).
+    const unseen = (needsBar && (!shown || offScreen)) || (offScreen && this.unheard(tabId) !== undefined);
     if ((this.resumeNeedsAck(tabId) && !acknowledged) || unseen) {
       this.showBar(tabId);
       return;
