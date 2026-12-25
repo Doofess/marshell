@@ -628,6 +628,40 @@ describe("Resume sends what the bar showed", () => {
     expect(ask).not.toHaveBeenCalled();
   });
 
+  describe("a Resume in one press says the note no bar has shown (#669)", () => {
+    const note = "Its directory C:\\gone no longer exists, so Resume opens the shell in the directory it started in.";
+    const noted: ResumePlan = { ...shellPlan, note };
+    const ordinary = { ...stopped, agent: null, harness: undefined } as SessionInfo;
+
+    it("says it with Resumed, and still resumes in that one press", async () => {
+      const { actions, resume } = planSetup(ordinary, noted, undefined, "other");
+      await actions.resume("a");
+      expect(resume).toHaveBeenCalledTimes(1);
+      expect(actions.getState().toast?.text).toBe(`Resumed. ${note}`);
+    });
+
+    it("says it where a bar is up and its plan is still on the way", async () => {
+      const { actions, resumePlan } = planSetup(ordinary, noted);
+      resumePlan.mockReturnValueOnce(new Promise(() => {}));
+      void actions.loadResumePlan("a");
+      await actions.resume("a");
+      expect(actions.getState().toast?.text).toBe(`Resumed. ${note}`);
+    });
+
+    it("says Resumed alone for a plan with no note", async () => {
+      const { actions } = planSetup(ordinary, shellPlan);
+      await actions.resume("a");
+      expect(actions.getState().toast?.text).toBe("Resumed");
+    });
+
+    it("doesn't repeat a note that was on the bar", async () => {
+      const { actions } = planSetup(ordinary, noted);
+      await actions.loadResumePlan("a");
+      await actions.resume("a", false, true);
+      expect(actions.getState().toast?.text).toBe("Resumed");
+    });
+  });
+
   describe("a stopped administrator tab shows its bar before it starts (#541)", () => {
     const admin = { ...stopped, elevated: true } as SessionInfo;
 

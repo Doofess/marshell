@@ -994,7 +994,9 @@ export class SessionActions {
       // An administrator row starts only through the window: the API refuses it.
       const result = await resumeSession(info.elevated === true, tabId, size, () => this.deps.api.resume(endpoint, tabId, size, answer.plan), this.deps.ask, answer.plan);
       if (!result.ok) return this.refuseResume(tabId, result.reason);
-      this.endResume(tabId, { toast: "Resumed", started: true });
+      // A plan no bar has had (#669): the toast is the only word of its note. One a bar had was shown or said there.
+      const note = shown ? undefined : answer.plan.note;
+      this.endResume(tabId, { toast: note === undefined ? "Resumed" : `Resumed. ${note}`, started: true });
     } catch (e) {
       this.endResume(tabId, { toast: `Couldn't resume the session: ${reason(e)}` });
       // The ask this click overtook is made again, as an unasked one: failing too, it leaves the bar as it was.

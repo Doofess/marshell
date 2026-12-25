@@ -1,8 +1,11 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import type { ResumePlan } from "../../generated/ResumePlan";
+import type { ResumePlanAnswer } from "../../lib/api/sessions";
+import { installFakeDom } from "../../test/fakeDom";
+import { dispatchPage, focusedPage } from "../browser/pageStore";
 import type { RowModel } from "../sidebar/types";
 import { ResumeBar, resumeTakesKeyboard } from "./ResumeBar";
 import { ENDED_PHRASE } from "./toRow";
@@ -113,17 +116,71 @@ describe("the Resume button takes the keyboard", () => {
     expect(at).toBeGreaterThan(0);
     expect(source.slice(Math.max(0, at - 600), at)).toContain("focusOnUnblock(");
   });
-  it("a Check again that finds a plan hands the keys to Resume, since its own button goes", () => {
-    const at = source.indexOf("[answer]");
-    expect(at).toBeGreaterThan(0);
-    expect(source.slice(Math.max(0, at - 300), at)).toMatch(/checking\.current[^]*answer\?\.ok[^]*button\.current\?\.focus\(\)/);
+});
+
+// The bar mounted by React, so that its effect on the answer runs: where the keys are is the document's `activeElement`.
+describe("an answer that takes Check again away", () => {
+  let doc: any;
+  beforeAll(() => void (doc = installFakeDom()));
+
+  const refused: ResumePlanAnswer = { ok: false, reason: "Its directory no longer exists: C:\\gone" };
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 30));
+  const find = (node: any, attribute: string): any =>
+    node.getAttribute?.(attribute) === "t1" ? node : node.childNodes.map((child: any) => find(child, attribute)).find(Boolean);
+  /** React keeps an element's props on its node, which is how a press reaches it with no events. */
+  const click = (node: any) => node[Object.keys(node).find((key) => key.startsWith("__reactProps"))!].onClick();
+
+  /** A refused bar is up. `keys` are moved to where the test says they are as the good answer lands. */
+  async function answered(keys: (checkAgain: unknown) => unknown, { press = true } = {}) {
+    const { createRoot } = await import("react-dom/client");
+    const container = doc.createElement("div");
+    const root = createRoot(container);
+    const draw = async (next: ResumePlanAnswer) => {
+      root.render(<ResumeBar row={row()} answer={next} onResume={() => {}} onCheckAgain={() => {}} />);
+      await settle();
+    };
+    await draw(refused);
+    const checkAgain = find(container, "data-check-again");
+    const focus = vi.spyOn(find(container, "data-resume"), "focus");
+    doc.activeElement = checkAgain;
+    if (press) click(checkAgain);
+    doc.activeElement = keys(checkAgain);
+    await draw(answer(harness));
+    root.unmount();
+    doc.activeElement = doc.body;
+    return focus;
+  }
+
+  it("gives Resume the keys where Check again still has them", async () => {
+    expect(await answered((checkAgain) => checkAgain)).toHaveBeenCalledTimes(1);
   });
+
+  it.each([
+    ["the body", () => doc.body],
+    ["no element", () => null],
+  ])("gives Resume the keys where a press left them on %s", async (_name, keys) => {
+    expect(await answered(keys)).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves the keys where the person has moved on to (#669)", async () => {
+    expect(await answered(() => doc.createElement("textarea"))).not.toHaveBeenCalled();
+  });
+
+  // A page is a webview of its own: the document goes on naming the button, and the keys aren't there (#556).
+  it("leaves the keys in a browser page (#669)", async () => {
+    dispatchPage({ type: "opening", key: "p1" });
+    dispatchPage({ type: "focus", key: "p1", focused: true });
+    try {
+      expect(focusedPage()).toBe("p1");
+      expect(await answered((checkAgain) => checkAgain)).not.toHaveBeenCalled();
+    } finally {
+      dispatchPage({ type: "closed", key: "p1" });
+    }
+  });
+
   // The bar asks again by itself (#548), so "Check again" can go while it holds the keys though nobody pressed it.
-  it("hands the keys to Resume where Check again goes while it has them, and only then", () => {
-    expect(source).toMatch(/return \(\) => \{\s*dropped\.current = document\.activeElement === node;\s*\};/);
-    expect(source).toMatch(/if \(\(checking\.current \|\| dropped\.current\) && answer\?\.ok\) button\.current\?\.focus\(\);/);
-    expect(source).toContain("dropped.current = false;");
-    const check = source.slice(source.lastIndexOf("<button", source.indexOf("Check again\n")), source.indexOf("Check again\n"));
-    expect(check).toContain("ref={checkButton}");
+  it("hands the keys to Resume where Check again goes with them unpressed, and only then", async () => {
+    expect(await answered((checkAgain) => checkAgain, { press: false })).toHaveBeenCalledTimes(1);
+    expect(await answered(() => doc.body, { press: false })).not.toHaveBeenCalled();
   });
 });
