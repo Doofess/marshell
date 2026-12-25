@@ -86,14 +86,17 @@ App under test: this branch with the local `train-400-9` merged (`7c02809c`, fix
 | #674, re-check of part A's failure | pass | Git Bash tab opened with Claude Code, `/exit`, then `cd ..`, a `cd` into a sub-folder and an absolute `cd`: row, header and Files followed each one. |
 | #671 | pass | A PowerShell tab that `cd`'d into a task's worktree was counted on Remove ("Closes 1 terminal running in this worktree.") and closed with it. The other tab stayed. |
 | #672 | not run | Covered by tests. |
-| The two shades, computed | pass | Dark: terminals, Sidebar Shell terminal and side pane panels `#242424`; title bar, sidebar, bottom bar, menu, Settings, peek and Instructions `#191919`. History `#242424` with its list row `#191919`. Light: `#f6f5f3` and `#ebe9e6` for the surfaces read (terminals, panels, title bar, sidebar, bottom bar). |
-| Looks (#617) | for the owner | Screenshots in dark and light of the panels, Settings, History, menus, dialogs and toast; peek and the editor's find match in dark only. Terminal scrollback search did not open from synthetic keys, so a find match in the terminal is left to the lead. |
+| The two shades, computed | pass | Dark: terminals, Sidebar Shell terminal and side pane panels `#242424`; title bar, sidebar, bottom bar, app menu, Settings, History (list and detail), Instructions, the close-window dialog and peek `#191919`. Light: terminals and panels `#f6f5f3`; title bar, sidebar, bottom bar, app menu, Settings, History, Instructions and the close-window dialog `#ebe9e6`. |
+| Looks (#617) | for the owner | Screenshots in dark and light of the panels, Settings, History, menus, dialogs and toast; peek and the editor's find match in dark only. There is no find match in a terminal to judge: "Search in scrollback" (Ctrl+Shift+F) did nothing, the source has no terminal search handler or add-on, and `main` has no add-on either. |
 | #655 contrast, dark and light | pass | Folder names, hunk headers, a deleted file's name, the Files filter and Browser address placeholders and the blocked row: lowest 4.55 in dark, 5.12 in light. |
 | #655, high contrast | fail in light | Surfaces are `#000000` or `#ffffff` and dark ratios are at least 4.74. In light, a deleted file's name and its count on a filled Changes title row are `#b02b27` on `#cccccc`, 4.06 to 1. Measured twice. |
 | Forced colors | pass, one observation | System colours, focus and selection visible. The terminal areas are still painted `#242424` inside the black surfaces; not compared with an earlier build. |
-| #652 | pass | After `cd` into another project, in PowerShell and in Git Bash, Instructions and "Edit this project's references" picked it, and the Files filter placeholder changed at once from "search in repository" to "search in files". |
+| #652 | pass | After `cd` into another project, in PowerShell and in Git Bash, Instructions and "Edit this project's references" picked it. In PowerShell the Files filter placeholder changed from "search in repository" to "search in files" 196 ms after Enter. |
+| #652, the Browser menu's note names the running harness | not proved | Claude Code and then Codex typed into a shell tab showed no note, which is right if their hooks are set up. Not checked further. |
 | #652, "Browse…" and "Open HTML file…" | left to the lead | They open system file dialogs. |
 
 Also seen: in a Git Bash tab the Changes panel names the folder as `/c/...` ("isn't in a git checkout"), where PowerShell tabs show `C:\...`. The header, the row and Files are right.
 
-Still left to the lead from part C: the two system dialogs above, the terminal find match, and whether the looks are right by eye on the real screen.
+Also seen: with a peek open, the close-window question dimmed everything but the peek, which stayed bright above the backdrop.
+
+Still left to the lead from part C: the two system dialogs above, the seam between the window buttons and the title bar on the real window (#617), and whether the looks are right by eye on the real screen.
