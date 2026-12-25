@@ -7,10 +7,9 @@
 
 use super::copy::{Disk, Judged, Unwanted, copy_body, file_copy, judge_file, judge_unwanted, read_disk, source_of};
 use super::doc::{self, CLIS, Doc};
-use super::roots::Roots;
+use super::roots::{Roots, display};
 use crate::agents::codex::library as codex;
 use crate::agents::{antigravity, claude};
-use crate::doctor::instructions::display;
 use marshell_protocol::config::{Applies, ChangeSet, ConfigScope, EditOp, FileEdit};
 use marshell_protocol::instructions::{CopyRow, CopyState, DocScope};
 use std::path::{Path, PathBuf};

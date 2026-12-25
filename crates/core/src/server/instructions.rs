@@ -5,9 +5,8 @@
 
 use super::AppState;
 use super::agents::found_agents;
-use super::doctor::{managed_entries, partition_managed_distros};
-use super::doctor_ext::windows_roots;
 use crate::agents::codex::library::{Trust, project_trust, user_sets_developer_instructions};
+use crate::config::managed::{self, ManagedEntry};
 use crate::config::service::ApplyError;
 use crate::instructions::copy::{Disk, first_marker, read_disk};
 use crate::instructions::doc::{self, CLIS, Doc};
@@ -15,7 +14,7 @@ use crate::instructions::library::{
     CantTake, Level, LevelState, Notes, Place, delete_plan, level_state, put_back_plan, review_plan, save_plan,
     shares_user_folders, stays_inside, take_copy_plan,
 };
-use crate::instructions::roots::Roots;
+use crate::instructions::roots::{ExtRoots, Roots};
 use crate::projects;
 use axum::Json;
 use axum::extract::{Query, State};
@@ -101,6 +100,73 @@ where
 }
 
 // ---- where things are ----
+
+/// Every CLI folder at its default under `home`. `claude_settings` is the pinned file, else `<home>/.claude/`.
+pub(super) fn roots_under(home: &Path, claude_settings: Option<PathBuf>) -> ExtRoots {
+    let mut roots = ExtRoots::under(home);
+    if let Some(settings) = claude_settings {
+        roots.claude_settings = settings;
+    }
+    roots
+}
+
+/// Windows roots. With `ext_home` set by a test, every CLI folder is at its default under it and the environment isn't
+/// read; `claude_settings` is the pinned `claude_settings` when set, else `<ext_home>/.claude/settings.json`.
+/// Otherwise the user home with CLAUDE_CONFIG_DIR, CODEX_HOME and `claude_settings_path`. The Doctor checks only the
+/// supported harnesses (#353), so no recognised harness's variable is read.
+/// A unit test that names no home gets none, so no test reads the developer's.
+pub(crate) fn windows_roots(st: &AppState) -> Option<ExtRoots> {
+    if let Some(home) = &st.0.ext_home {
+        return Some(roots_under(home, st.0.claude_settings.clone()));
+    }
+    if cfg!(test) {
+        return None;
+    }
+    let home = super::files::home_dir()?;
+    let env = |key: &str| std::env::var(key).ok().filter(|v| !v.trim().is_empty());
+    let (claude_dir, claude_json) = match env("CLAUDE_CONFIG_DIR").map(PathBuf::from) {
+        Some(dir) => {
+            let json = dir.join(".claude.json");
+            (dir, json)
+        }
+        None => (home.join(".claude"), home.join(".claude.json")),
+    };
+    Some(ExtRoots {
+        claude_tool_search: env("ENABLE_TOOL_SEARCH"),
+        claude_settings: st.claude_settings_path(&home),
+        codex_home: env("CODEX_HOME").map_or_else(|| home.join(".codex"), PathBuf::from),
+        claude_dir,
+        claude_json,
+        ..ExtRoots::under(&home)
+    })
+}
+
+pub(crate) fn managed_entries(st: &AppState) -> Vec<ManagedEntry> {
+    managed::list(&st.0.home).unwrap_or_else(|e| {
+        tracing::warn!("the doctor could not read managed.json: {e:#}");
+        Vec::new()
+    })
+}
+
+/// The distros Marshell set up: the detected ones that hold a path of `managed.json`. This reads no distro's file.
+fn managed_distros(st: &AppState, entries: &[ManagedEntry]) -> Vec<String> {
+    if entries.is_empty() {
+        return Vec::new();
+    }
+    st.distros_of_paths(entries.iter().map(|e| Path::new(&e.path)))
+}
+
+/// The managed distros that are running, and those that aren't. `wsl.exe` is asked what runs only when there is a
+/// managed distro.
+pub(crate) fn partition_managed_distros(st: &AppState, entries: &[ManagedEntry]) -> (Vec<String>, Vec<String>) {
+    let managed = managed_distros(st, entries);
+    if managed.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    let running = (st.0.running_distros)();
+    let is_running = |d: &String| running.iter().any(|r| r.to_lowercase() == d.to_lowercase());
+    managed.into_iter().partition(is_running)
+}
 
 /// The running managed distros with their homes, the managed distros that are not running, and the running ones
 /// `wsl.exe` gave no home for. A stopped distro is never asked for anything, since asking would start it. Runs
@@ -1209,6 +1275,59 @@ mod tests {
                 ["MarshellTestDistro isn't running, so its copies wait."]
             );
         }
+    }
+
+    #[tokio::test]
+    async fn of_two_managed_distros_only_the_running_one_is_asked() {
+        const STOPPED: &str = "MarshellStoppedDistro";
+        let dir = tempfile::tempdir().unwrap();
+        let dhome = canonical(dir.path()).join("distro-home");
+        std::fs::create_dir_all(&dhome).unwrap();
+        let target = DistroTarget {
+            home: dhome.clone(),
+            bridge: "/mnt/c/marshell-hook.exe".into(),
+        };
+        let stopped = Profile {
+            id: "stopped-distro".into(),
+            name: STOPPED.into(),
+            command: vec!["wsl.exe".into(), "-d".into(), STOPPED.into()],
+            ..wsl_profile()
+        };
+        let r = rig_with(vec![stopped, wsl_profile()], |st| {
+            st.with_running_distros(|| vec![DISTRO.to_string()])
+                .with_distro_target(Some(target))
+                .with_distro_which(|distro, words| {
+                    assert_eq!(distro, DISTRO, "a stopped distro was asked for its CLIs");
+                    Some(words.to_vec())
+                })
+        });
+        let entry = |distro: &str| ManagedEntry {
+            path: format!(r"\\wsl.localhost\{distro}\home\u\.claude\settings.json"),
+            pointer: Some("/hooks/Stop/-".into()),
+            changeset_id: "c".into(),
+            applied_ms: 1,
+        };
+        managed::save(&r.home, &[entry(STOPPED), entry(DISTRO)]).unwrap();
+        write(
+            &r.home.join("instructions").join("security.md"),
+            &doc_text("s", "Be careful.\n"),
+        );
+        let (homes, stopped, unanswered) = super::library_distros(&r.st);
+        assert_eq!(homes, [(DISTRO.to_string(), dhome)]);
+        assert_eq!(stopped, [STOPPED]);
+        assert!(unanswered.is_empty(), "{unanswered:?}");
+        let v = view_ok(&r.st, None).await;
+        let waiting: Vec<_> = v.user_docs[0]
+            .rows
+            .iter()
+            .filter(|x| x.state == CopyState::Waiting)
+            .collect();
+        assert_eq!(waiting.len(), 1, "{:?}", v.user_docs[0].rows);
+        assert_eq!(waiting[0].distro.as_deref(), Some(STOPPED));
+        assert_eq!(
+            waiting[0].notes,
+            ["MarshellStoppedDistro isn't running, so its copies wait."]
+        );
     }
 
     #[tokio::test]

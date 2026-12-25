@@ -7,42 +7,10 @@ use marshell_protocol::doctor::{DoctorGroup, DoctorItem};
 
 use super::checks::display_name;
 use crate::config::hash::hash_bytes;
+pub use crate::instructions::roots::ExtRoots;
 
 const ORDER: [&str; 3] = ["claude", "codex", "antigravity"];
 const FIX_NOTE: &str = " The fix turns it off and doesn't delete it.";
-
-/// Where the CLI's files are, as the server resolved them. A reader never reads the environment.
-pub struct ExtRoots {
-    /// The user home (UNC in a distro).
-    pub home: PathBuf,
-    /// CLAUDE_CONFIG_DIR or `<home>/.claude`.
-    pub claude_dir: PathBuf,
-    /// `<CLAUDE_CONFIG_DIR>/.claude.json` or `<home>/.claude.json`.
-    pub claude_json: PathBuf,
-    /// AppState's claude_settings_path.
-    pub claude_settings: PathBuf,
-    /// CODEX_HOME or `<home>/.codex`.
-    pub codex_home: PathBuf,
-    /// Marshell's own `ENABLE_TOOL_SEARCH`, which Claude Code reads when the user settings don't set it.
-    pub claude_tool_search: Option<String>,
-    /// `<home>/.gemini`.
-    pub gemini_dir: PathBuf,
-}
-
-impl ExtRoots {
-    /// Every CLI folder at its default under `home`, with no environment read.
-    pub fn under(home: &Path) -> ExtRoots {
-        ExtRoots {
-            home: home.to_path_buf(),
-            claude_dir: home.join(".claude"),
-            claude_json: home.join(".claude.json"),
-            claude_settings: home.join(".claude").join("settings.json"),
-            codex_home: home.join(".codex"),
-            claude_tool_search: None,
-            gemini_dir: home.join(".gemini"),
-        }
-    }
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Origin {

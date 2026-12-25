@@ -1,6 +1,5 @@
 //! Where each CLI keeps its files, for one level (a user home, or a distro's).
 
-use crate::doctor::ext::ExtRoots;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -44,6 +43,73 @@ impl Roots {
             home: r.home.clone(),
         }
     }
+}
+
+/// Where the CLI's files are, as the server resolved them. A reader never reads the environment.
+pub struct ExtRoots {
+    /// The user home (UNC in a distro).
+    pub home: PathBuf,
+    /// CLAUDE_CONFIG_DIR or `<home>/.claude`.
+    pub claude_dir: PathBuf,
+    /// `<CLAUDE_CONFIG_DIR>/.claude.json` or `<home>/.claude.json`.
+    pub claude_json: PathBuf,
+    /// AppState's claude_settings_path.
+    pub claude_settings: PathBuf,
+    /// CODEX_HOME or `<home>/.codex`.
+    pub codex_home: PathBuf,
+    /// Marshell's own `ENABLE_TOOL_SEARCH`, which Claude Code reads when the user settings don't set it.
+    pub claude_tool_search: Option<String>,
+    /// `<home>/.gemini`.
+    pub gemini_dir: PathBuf,
+}
+
+impl ExtRoots {
+    /// Every CLI folder at its default under `home`, with no environment read.
+    pub fn under(home: &Path) -> ExtRoots {
+        ExtRoots {
+            home: home.to_path_buf(),
+            claude_dir: home.join(".claude"),
+            claude_json: home.join(".claude.json"),
+            claude_settings: home.join(".claude").join("settings.json"),
+            codex_home: home.join(".codex"),
+            claude_tool_search: None,
+            gemini_dir: home.join(".gemini"),
+        }
+    }
+}
+
+/// A path as one comparable text: forward slashes, no trailing slash, ASCII-lowercased on Windows.
+pub(crate) fn path_key(path: &Path) -> String {
+    let text = path.to_string_lossy().replace('\\', "/");
+    let text = text.trim_end_matches('/');
+    if cfg!(windows) {
+        text.to_ascii_lowercase()
+    } else {
+        text.to_string()
+    }
+}
+
+/// `path` under `base` as a forward-slash text with the path's own case.
+fn relative_to(path: &Path, base: &Path) -> Option<String> {
+    let text = path.to_string_lossy().replace('\\', "/");
+    let (key, base_key) = (path_key(path), path_key(base));
+    // `path_key` only lowercases ASCII and trims a trailing slash, so byte offsets agree with `text`.
+    let rest = key.strip_prefix(&base_key)?.strip_prefix('/')?;
+    if rest.is_empty() {
+        return None;
+    }
+    Some(text.get(text.len() - rest.len()..)?.to_string())
+}
+
+/// A path as the expansion shows it: project-relative, `~/…` under the home, else in full.
+pub fn display(path: &Path, project: Option<&Path>, home: &Path) -> String {
+    if let Some(rel) = project.and_then(|p| relative_to(path, p)) {
+        return rel;
+    }
+    if let Some(rel) = relative_to(path, home) {
+        return format!("~/{rel}");
+    }
+    path.display().to_string()
 }
 
 #[cfg(test)]

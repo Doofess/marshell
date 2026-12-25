@@ -1155,6 +1155,15 @@ pub struct FileStat {
     pub read_only: Option<String>,
 }
 
+/// GET /v1/files/stat's 404 body: there is no file to open at the path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct FileMissing {
+    /// The file is known to be gone. False when it may be there and only couldn't be opened: locked, not permitted, or
+    /// on a drive or share that isn't there.
+    pub gone: bool,
+}
+
 /// PUT /v1/files/content and POST /v1/files/unsave reply: the file as the write left it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
