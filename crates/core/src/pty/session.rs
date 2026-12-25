@@ -949,6 +949,13 @@ impl Session {
         self.command.lock().unwrap().ever_executed
     }
 
+    /// Whether a shell that attests its marks can be believed at its attested prompt: it has sent a C (`ever_executed`), or
+    /// it said at this prompt that it sends one for each command (`Osc133Scanner::marks_runs`, #538). One that does
+    /// neither (pwsh without PSReadLine, bash whose DEBUG trap is the person's) stays at that prompt while a program runs.
+    pub fn marks_commands(&self) -> bool {
+        self.ever_executed() || self.output.lock().unwrap().marks.marks_runs()
+    }
+
     /// How many C, D and A marks the shell has sent. A reading taken at one value is stale at another.
     pub fn command_epoch(&self) -> u64 {
         self.command.lock().unwrap().epoch
@@ -1689,14 +1696,7 @@ fn leftover_chain(
     };
     let shell_at_prompt =
         |pid: u32| argv_of(pid).is_some_and(|argv| argv.len() == 4 && argv[1] == "--init-file" && argv[3] == "-i");
-    let runs_a_line = argv_of(own).is_some_and(|argv| {
-        argv.iter().skip(1).position(|a| a == "-c").is_some_and(|at| {
-            argv[1..=at]
-                .iter()
-                .all(|a| matches!(a.as_str(), "-l" | "--login" | "-i"))
-        })
-    });
-    if !runs_a_line {
+    if !argv_of(own).is_some_and(|argv| runs_a_line(&argv)) {
         return None;
     }
     let launcher = only_child(own)?;
@@ -1709,6 +1709,64 @@ fn leftover_chain(
         return None;
     }
     Some([(launcher.pid, launcher.started?), (shell.pid, shell.started?)])
+}
+
+/// How many of the first programs of `chain` (the names in front of the shell, outermost first) are the shell's own start,
+/// where the shell runs `root_image`: what the person's shell is, never what it runs (#538). `image_of` reads the program
+/// file of a place in the chain and `argv_of` its words.
+///
+/// Git Bash's launcher: the same install's `usr\bin\bash.exe` it starts (`starts_git_bash`), and, only where that runs a
+/// launched harness's `-c` line (`runs_a_line`), the launcher and the shell that line leaves under it. The places alone
+/// tell them, with no pin (`OwnStart`) and no `--init-file`: the row is read before the first attested mark, and with the
+/// integration off, too. So this is for what the row shows, and the guarded write keeps its own, stricter rule
+/// (`own_start_in`).
+///
+/// `wsl.exe`: Windows's own only starts the installed one, which starts a `wslhost.exe` with every interactive shell, for
+/// the Windows programs that shell runs. Those are the installed one's later children, so the chain, which takes the
+/// newest child, goes past `wslhost` to them. Nothing for any other shell.
+pub(crate) fn own_start_len(
+    root_image: &Path,
+    chain: &[String],
+    image_of: impl Fn(usize) -> Option<PathBuf>,
+    mut argv_of: impl FnMut(usize) -> Option<Vec<String>>,
+) -> usize {
+    let named = |at: usize, name: &str| chain.get(at).is_some_and(|n| n == name);
+    if crate::profiles::detect::program_name(&root_image.to_string_lossy()) == "wsl" {
+        // A `wsl` the person runs from inside is Windows's own again, so it is never taken for the installed one.
+        let installed =
+            windows_own_wsl(root_image) && named(0, "wsl") && image_of(0).is_some_and(|image| !windows_own_wsl(&image));
+        let own = usize::from(installed);
+        return own + usize::from(named(own, "wslhost"));
+    }
+    let Some(install) = git_bash_install(root_image) else {
+        return 0;
+    };
+    let bash = |at: usize| named(at, "bash").then(|| image_of(at)).flatten();
+    let real = |at: usize| bash(at).is_some_and(|image| starts_git_bash(root_image, &image));
+    let launcher = |at: usize| bash(at).and_then(|image| git_bash_install(&image)).as_ref() == Some(&install);
+    if !real(0) {
+        0
+    } else if launcher(1) && argv_of(0).is_some_and(|argv| runs_a_line(&argv)) {
+        if real(2) { 3 } else { 2 }
+    } else {
+        1
+    }
+}
+
+/// Whether `image` is the `wsl.exe` in Windows's own folder, not the one WSL installs.
+fn windows_own_wsl(image: &Path) -> bool {
+    let image = image.to_string_lossy().replace('/', "\\").to_lowercase();
+    image.ends_with(r"\system32\wsl.exe")
+}
+
+/// Whether Git Bash's own start, whose words are `argv`, runs a `-c` line after only Git Bash's login and interactive
+/// flags, as a launched harness's does (`shell::integrate_after`).
+fn runs_a_line(argv: &[String]) -> bool {
+    argv.iter().skip(1).position(|a| a == "-c").is_some_and(|at| {
+        argv[1..=at]
+            .iter()
+            .all(|a| matches!(a.as_str(), "-l" | "--login" | "-i"))
+    })
 }
 
 /// The install folder of Git Bash's launcher, `<install>\bin\bash.exe`, lowercased, or `None` for any other program.
