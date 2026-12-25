@@ -1754,6 +1754,32 @@ pub(crate) fn own_start_len(
     }
 }
 
+/// How many programs from place `own` of a chain of `len`, right under Git Bash's own start (`own_start_len`, which ends
+/// there), are that install's own, where the shell runs `root_image`: while a command runs, none of them says what the
+/// person ran (#542). Read on Git for Windows: each command begins as a copy of the shell, which waits under it while a
+/// subshell or a Windows program runs, and a tool of `usr\bin` (`sleep`) leaves the shell's process tree within a moment
+/// of its start, so it could be named for one reading at most. A Windows program stays below that copy, and is named.
+/// Nothing for any other shell.
+pub(crate) fn own_tools_len(
+    root_image: &Path,
+    own: usize,
+    len: usize,
+    image_of: impl Fn(usize) -> Option<PathBuf>,
+) -> usize {
+    let Some(install) = git_bash_install(root_image).filter(|_| own > 0) else {
+        return 0;
+    };
+    let tools = format!(r"{install}\usr\bin\");
+    (own..len)
+        .take_while(|at| {
+            image_of(*at).is_some_and(|image| {
+                let image = image.to_string_lossy().replace('/', "\\").to_lowercase();
+                image.starts_with(&tools)
+            })
+        })
+        .count()
+}
+
 /// Whether `image` is the `wsl.exe` in Windows's own folder, not the one WSL installs.
 fn windows_own_wsl(image: &Path) -> bool {
     let image = image.to_string_lossy().replace('/', "\\").to_lowercase();
