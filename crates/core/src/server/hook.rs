@@ -3782,6 +3782,28 @@ mod tests {
         assert!(answer.1.contains(&sentence), "{}", answer.1);
     }
 
+    /// Fails unless `answer` refuses the copied line for a guessed directory (#567) of `whose`, "this tab" or "this
+    /// conversation".
+    #[cfg(windows)]
+    #[track_caller]
+    fn assert_no_line_for_a_guess(answer: &(StatusCode, String), whose: &str) {
+        assert_eq!(answer.0, StatusCode::CONFLICT, "{}", answer.1);
+        let sentence =
+            format!("Marshell can't tell which WSL distro {whose}'s directory is in, so there is no command to copy.");
+        assert!(answer.1.contains(&sentence), "{}", answer.1);
+    }
+
+    /// `assert_no_line_for_a_guess` for "Open in system terminal".
+    #[cfg(windows)]
+    #[track_caller]
+    fn assert_guess_not_opened(answer: &(StatusCode, String), whose: &str) {
+        assert_eq!(answer.0, StatusCode::CONFLICT, "{}", answer.1);
+        let sentence = format!(
+            "Marshell can't tell which WSL distro {whose}'s directory is in, so Open in system terminal doesn't open it."
+        );
+        assert!(answer.1.contains(&sentence), "{}", answer.1);
+    }
+
     /// Stops the tab's process, as its exit does.
     #[cfg(windows)]
     fn stop(st: &AppState, tab: &str) {
@@ -3823,8 +3845,8 @@ mod tests {
         }
 
         for (copy, open) in copies.iter().zip(&opens) {
-            assert_no_line(copy, A);
-            assert_not_opened(open, A);
+            assert_no_line_for_a_guess(copy, "this tab");
+            assert_guess_not_opened(open, "this tab");
         }
     }
 
@@ -3862,8 +3884,8 @@ mod tests {
             stop(&st, &tab);
 
             assert_eq!(recorded(&st, "s1"), (home_in(A), Some(A.into())), "{command:?}");
-            assert_no_line(&refused, A);
-            assert_no_line(&kept, A);
+            assert_no_line_for_a_guess(&refused, "this tab");
+            assert_no_line_for_a_guess(&kept, "this tab");
             if let Some(named) = named {
                 assert_eq!(recorded(&st, "s2"), (home_in(named), Some(named.into())));
                 assert_eq!(next.0, StatusCode::OK, "{command:?}: {}", next.1);
@@ -3890,7 +3912,7 @@ mod tests {
 
             assert_eq!(recorded(&st, "s1"), (home_in(C), Some(C.into())), "{started_in:?}");
             if guess {
-                assert_no_line(&answer, C);
+                assert_no_line_for_a_guess(&answer, "this tab");
             } else {
                 assert_eq!(answer.0, StatusCode::OK, "{}", answer.1);
             }
@@ -3929,7 +3951,7 @@ mod tests {
         stop(&st, &next);
 
         assert_eq!(recorded(&st, "s1"), (home_in(A), Some(B.into())));
-        assert_no_line(&refused, A);
+        assert_no_line_for_a_guess(&refused, "this tab");
     }
 
     /// Imports Claude Code's session `id` from its transcript in `work`, as the History importer does: it names the
@@ -4007,27 +4029,29 @@ mod tests {
             let history_copy = call(&st, "GET", &format!("{in_history}/resume-command")).await;
             let history_open = call(&st, "POST", &format!("{in_history}/open-outside")).await;
 
-            assert_no_line(&copy, A);
-            assert_not_opened(&open, A);
-            assert_no_line(&history_copy, A);
-            assert_not_opened(&history_open, A);
+            assert_no_line_for_a_guess(&copy, "this tab");
+            assert_guess_not_opened(&open, "this tab");
+            assert_no_line_for_a_guess(&history_copy, "this conversation");
+            assert_guess_not_opened(&history_open, "this conversation");
         }
     }
 
     /// #544's rule stays through an import: a tab whose profile names no distro and starts B now gets no line and no
     /// console for a conversation recorded in A. One imported before any tab held it is where the tab that reported it
-    /// ran: in A here, so its line comes once A is the default.
+    /// ran: in A here, so its line comes once A is the default, with two leading slashes too.
     #[cfg(windows)]
     #[tokio::test]
     async fn an_import_leaves_a_known_directory_in_its_distro() {
-        for import_first in [false, true] {
+        for (import_first, imported) in [(false, "/home/u"), (true, "/home/u"), (true, "//home/u")] {
+            // Shown when it fails: the case the assertions below are about.
+            eprintln!("import first: {import_first}, {imported}");
             static NOW: std::sync::Mutex<&str> = std::sync::Mutex::new(A);
             *NOW.lock().unwrap() = A;
             let (home, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
             let st = bare_wsl(home.path(), || Some(B.into()), || Some(NOW.lock().unwrap().to_string()));
             let mut tab = start_claude(&st, "wsl", work.path()).await;
             if import_first {
-                imports(&st, work.path(), "s1").await;
+                imports_in(&st, work.path(), "s1", imported).await;
             }
             reports(&st, &tab, None, work.path(), "s1", "/home/u").await;
             *NOW.lock().unwrap() = B;
@@ -4036,7 +4060,7 @@ mod tests {
                 stop(&st, &tab);
                 tab = start_claude(&st, "wsl", work.path()).await;
                 reports(&st, &tab, None, work.path(), "s1", "/home/u").await;
-                imports(&st, work.path(), "s1").await;
+                imports_in(&st, work.path(), "s1", imported).await;
             }
             let refused = copied(&st, &tab).await;
             *NOW.lock().unwrap() = A;
@@ -4146,7 +4170,7 @@ mod tests {
             *NOW.lock().unwrap() = Some(A);
             stop(&st, &tab);
             let open = call(&st, "POST", &format!("/v1/sessions/{tab}/open-outside")).await;
-            assert_not_opened(&open, A);
+            assert_guess_not_opened(&open, "this tab");
         }
     }
 
@@ -4198,15 +4222,15 @@ mod tests {
             let tab = start_claude(&st, profile, work.path()).await;
             reports(&st, &tab, None, work.path(), id, "/home/u").await;
             if id == "s1" {
-                assert_no_line(&copied(&st, &tab).await, A);
+                assert_no_line_for_a_guess(&copied(&st, &tab).await, "this tab");
             }
             stop(&st, &tab);
         }
         let known = call(&st, "GET", "/v1/history/claude/s2/resume-command").await;
 
         assert_eq!(recorded(&st, "s1"), (home_in(A), Some(A.into())));
-        assert_no_line(&copy, A);
-        assert_not_opened(&open, A);
+        assert_no_line_for_a_guess(&copy, "this conversation");
+        assert_guess_not_opened(&open, "this conversation");
         assert_eq!(known.0, StatusCode::OK, "{}", known.1);
     }
 }
