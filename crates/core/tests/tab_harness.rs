@@ -120,6 +120,27 @@ async fn until_row(
     }
 }
 
+/// Waits until `program`, as the process list names it without its ending, runs in the tab: a harness runs before its
+/// hooks do. Read from the processes, since the row of a tab launched as a harness shows no program in front. Where it
+/// never runs, fails with the row and the tab's screen, which holds what the shell said of a start that failed.
+async fn until_runs(st: &AppState, tab: &str, program: &str) {
+    let start = Instant::now();
+    loop {
+        let session = st.session(tab);
+        let chain = session.as_ref().and_then(|s| s.foreground_chain());
+        if chain.iter().flatten().any(|name| name == program) {
+            return;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(15),
+            "{program} never ran: chain {chain:?}, row {:?}, screen {:?}",
+            st.registry().row(tab),
+            session.map(|s| s.peek(24)),
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
 fn stop(st: &AppState, tab: &str) {
     if let Some(session) = st.remove_session(tab) {
         session.force_kill();
@@ -642,6 +663,7 @@ async fn an_own_agent_running_a_harness_program_shows_that_harnesss_status() {
         ),
     ] {
         let tab = open(&app, "cmd", work.path(), extra).await;
+        until_runs(&st, &tab, "codex-marshell-test").await;
         codex_hook(&app, "event", &tab, START, MAIN).await;
         codex_hook(&app, "event", &tab, PROMPT, MAIN).await;
         let working = live(&tab);
@@ -820,6 +842,7 @@ async fn only_the_launched_program_gives_an_own_agent_its_harnesss_status() {
         serde_json::json!({ "agent": "stand-in", "mode": "full-auto" }),
     )
     .await;
+    until_runs(&st, &tab, "stand-in-marshell-test").await;
     let before = row(&app, &tab).await;
     codex_hook(&app, "event", &tab, START, INNER).await;
     codex_hook(&app, "event", &tab, PROMPT, INNER).await;
@@ -871,6 +894,7 @@ async fn an_own_agents_status_is_gated_by_its_own_programs_version() {
         serde_json::json!({ "agent": "stand-in", "mode": "full-auto" }),
     )
     .await;
+    until_runs(&st, &tab, "codex-versioned-marshell-test").await;
     codex_hook(&app, "event", &tab, PROMPT, MAIN).await;
     let after = row(&app, &tab).await;
     stop(&st, &tab);
@@ -929,6 +953,9 @@ async fn an_own_agent_running_a_harness_program_shows_its_status_after_a_restart
             .and_then(|s| s.live)
             .map(|l| l.state)
     };
+    // Asserted before the wait, which a refused Resume would never end.
+    assert!(resumed_status.is_success(), "{resumed_status}");
+    until_runs(&second, &tab, "codex-marshell-test").await;
     codex_hook(&app, "event", &tab, PROMPT, MAIN).await;
     let working = live();
     codex_hook(&app, "event", &tab, STOP, MAIN).await;
@@ -937,7 +964,6 @@ async fn an_own_agent_running_a_harness_program_shows_its_status_after_a_restart
     stop(&second, &tab);
     remove(dir).await;
     use marshell_protocol::api::LiveState;
-    assert!(resumed_status.is_success(), "{resumed_status}");
     assert_eq!(working, Some(LiveState::Working));
     assert_eq!(done, Some(LiveState::Done));
     assert_eq!(after["harness"], "stand-in", "{after}");
