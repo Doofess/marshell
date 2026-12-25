@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { holdFocus, tabbable, type GuardDom, type GuardNode } from "./focusGuard";
+import { holdFocus, popupHoldsKeys, tabbable, type GuardDom, type GuardNode } from "./focusGuard";
 
 const OPEN_FOR_TEST = (): object[] => [];
 
@@ -59,6 +59,22 @@ function page() {
   const press = (on: Node) => [...presses].forEach((h) => h(on));
   return { node, dom, move, frame, press, log, layers, winFocus: () => winFocus.forEach((h) => h()), active: () => active, pending: () => frames.length };
 }
+
+describe("popupHoldsKeys: whether an open popup would take the keys back", () => {
+  it("is true from a popup's opening to the last one's closing", () => {
+    const p = page();
+    const open = OPEN_FOR_TEST();
+    const menu = p.node("menu");
+    const sheet = p.node("sheet");
+    expect(popupHoldsKeys(open)).toBe(false);
+    const closeMenu = holdFocus(menu, p.dom(menu), () => null, open);
+    const closeSheet = holdFocus(sheet, p.dom(sheet), () => null, open);
+    closeSheet();
+    expect(popupHoldsKeys(open)).toBe(true);
+    closeMenu();
+    expect(popupHoldsKeys(open)).toBe(false);
+  });
+});
 
 describe("holdFocus: an open popup keeps the focus", () => {
   it("takes the focus back, a frame later, when something outside it is focused", () => {

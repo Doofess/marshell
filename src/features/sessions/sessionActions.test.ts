@@ -992,6 +992,8 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     const ask = vi.fn().mockResolvedValue(undefined);
     /** Whether the keyboard is on the bar's "Check again", which is there only while the bar shows a refusal. */
     const keys = { onCheckAgain: false };
+    /** Whether a popup (the palette, a menu, a dialog, a sheet) holds the keys. */
+    const popup = { open: false };
     const close = vi.fn().mockResolvedValue(undefined);
     const aloud: string[] = [];
     // `busy` keeps a sentence waiting for its turn, which `turns` then gives it.
@@ -1009,6 +1011,7 @@ describe("a Resume bar asks for its plan again (#548)", () => {
       settings: { pauseWarned: true, markPauseWarned: vi.fn(), allowInput },
       ask,
       checkAgainHasKeys: (tabId) => keys.onCheckAgain && actions.getState().resumePlans[tabId]?.ok === false,
+      popupHoldsKeys: () => popup.open,
     });
     const flush = () => vi.advanceTimersByTimeAsync(0);
     /** What LiveApp gives the bar, `drawn` being MainWindow's word on its terminal. */
@@ -1043,7 +1046,7 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     };
     const shown = () => actions.getState().resumePlans.a;
     logs.set(actions, aloud);
-    return { actions, context, keys, speech, aloud, resumePlan, recheckPlan, resume, restart, close, ask, flush, up, see, render, shown };
+    return { actions, context, keys, popup, speech, aloud, resumePlan, recheckPlan, resume, restart, close, ask, flush, up, see, render, shown };
   }
   /** What each `barSetup`'s actions were asked to say aloud. */
   const logs = new WeakMap<SessionActions, string[]>();
@@ -2151,6 +2154,25 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     expect(log).toEqual(heard);
     await s.actions.resume("a", false, true);
     expect(s.restart).toHaveBeenCalledTimes(1);
+  });
+
+  // A popup over the bar takes the keys straight back from Resume, so its description is not what says the note.
+  it.each([
+    ["its turn has come", false, note],
+    ["it still waits", true, `at once: ${note}`],
+  ])("says the note and restarts nothing where a popup holds the keys as Check again is answered: %s", async (_name, busy, heard) => {
+    const s = await onRefusal();
+    s.speech.busy = busy;
+    let answer: (a: ResumePlanAnswer) => void = () => {};
+    s.recheckPlan.mockReturnValueOnce(new Promise<ResumePlanAnswer>((done) => (answer = done)));
+    const checked = s.actions.recheckResumePlan("a", true);
+    s.popup.open = true;
+    answer(plan(restarts));
+    await checked;
+    s.popup.open = false;
+    await s.actions.resume("a");
+    expect(s.aloud).toEqual([heard]);
+    expect(s.restart).not.toHaveBeenCalled();
   });
 
   // The bar showed a refusal since, so what it shows now is news, though its words were heard before.

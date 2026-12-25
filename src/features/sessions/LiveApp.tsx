@@ -48,6 +48,7 @@ import { opensApi } from "../../lib/api/opens";
 import { tasksApi } from "../../lib/api/tasks";
 import { findCommand } from "../../lib/bindings";
 import { cancelsCloseBar, commandShortcut, sessionShortcut, waitsForPalette, type SessionShortcut } from "../../lib/appShortcuts";
+import { popupHoldsKeys } from "../../lib/focusGuard";
 import { nextUnread, nextWaiting } from "../lane/laneLayout";
 import { focusPendingCard } from "../approval/focusPendingCard";
 import { commandById, MOVED_COMMANDS, osOfPlatform, shortcutLabel } from "../../lib/keymap";
@@ -543,7 +544,7 @@ export function LiveApp() {
   const toTerminalFromPaneRef = useRef<() => void>(() => {});
   // The window's announcer fills it (`SessionAnnouncer`), for what is said past the toast and the notice.
   const sayRef = useRef<SayInTurn | null>(null);
-  const actions = useMemo(() => new SessionActions({ api: sessions, context: () => ({ ...context.current, terminalsHidden: terminalsHiddenRef.current }), select: (id) => pickRef.current(id), reveal: (id) => revealRef.current(id), size: () => size.current, settings: sync ?? undefined, checkAgainHasKeys: (id) => document.activeElement?.getAttribute("data-check-again") === id, say: (key, text, turn, atOnce) => void (sayRef.current ? sayRef.current(key, text, turn, atOnce) : turn()) }), []);
+  const actions = useMemo(() => new SessionActions({ api: sessions, context: () => ({ ...context.current, terminalsHidden: terminalsHiddenRef.current }), select: (id) => pickRef.current(id), reveal: (id) => revealRef.current(id), size: () => size.current, settings: sync ?? undefined, checkAgainHasKeys: (id) => document.activeElement?.getAttribute("data-check-again") === id, popupHoldsKeys, say: (key, text, turn, atOnce) => void (sayRef.current ? sayRef.current(key, text, turn, atOnce) : turn()) }), []);
 
   const answerRequest = useCallback(
     (r: ApprovalRequest, a: Answer) => {

@@ -1083,6 +1083,8 @@ describe("LiveApp: Resume that only shows a tab's bar (#541)", () => {
   it("tells the actions whether the keyboard is on a tab's Check again", () => {
     const at = source.indexOf("const actions = useMemo(");
     expect(source.slice(at, source.indexOf("\n", at))).toContain(`checkAgainHasKeys: (id) => document.activeElement?.getAttribute("data-check-again") === id`);
+    // The focus guard's own list of open popups, which is what would take the keys back from Resume (#555).
+    expect(source.slice(at, source.indexOf("\n", at))).toContain("popupHoldsKeys, say: ");
   });
   it("brings a bar into view by selecting the tab and, once drawn, leaving a pane that covers the terminals", () => {
     const at = source.indexOf("const actions = useMemo(");
