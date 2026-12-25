@@ -1296,22 +1296,20 @@ export class SessionActions {
     if (this.restartNeedsAck() && !acknowledged) return;
     this.set({ restarting: null, focusToken: this.refocus() });
     if (!endpoint) return;
-    await this.sendRestart(endpoint, ask.id, ask.mode, infos.find((i) => i.tab_id === ask.id)?.elevated === true, true);
+    await this.sendRestart(endpoint, ask.id, ask.mode, infos.find((i) => i.tab_id === ask.id)?.elevated === true);
   }
 
-  private async sendRestart(endpoint: Endpoint, id: string, mode: Mode, elevated: boolean, refocus: boolean): Promise<boolean> {
+  private async sendRestart(endpoint: Endpoint, id: string, mode: Mode, elevated: boolean): Promise<void> {
     try {
       const size = this.deps.size?.() ?? DEFAULT_SIZE;
       const result = await restartSession(elevated, id, mode, size, () => this.deps.api.restart(endpoint, id, mode, size), this.deps.ask);
       if (!result.ok) {
         this.showToast(result.reason);
-        return false;
+        return;
       }
-      this.set({ resumed: { ...this.state.resumed, [id]: (this.state.resumed[id] ?? 0) + 1 }, ...(refocus ? { focusToken: this.refocus() } : {}) });
-      return true;
+      this.set({ resumed: { ...this.state.resumed, [id]: (this.state.resumed[id] ?? 0) + 1 }, focusToken: this.refocus() });
     } catch (e) {
       this.showToast(`Couldn't restart the terminal: ${reason(e)}`);
-      return false;
     }
   }
 
