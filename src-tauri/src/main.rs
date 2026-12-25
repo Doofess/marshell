@@ -77,8 +77,7 @@ async fn elevated_restart(
     elevated_restart_with(&core.0, &tab_id, req).await
 }
 
-/// The core refuses a Restart with neither a mode nor a plan (`shown`). One that names a mode without `shown` is taken as
-/// the mode bar's (the owner's ruling 45 on #410), even if it came from Resume, whose plan here names Manual.
+/// The row menu's Restart, which names the mode it restarts in. The core refuses one with no mode.
 async fn elevated_restart_with(
     core: &Supervisor,
     tab_id: &str,
@@ -131,55 +130,6 @@ async fn recheck_with(core: &Supervisor, tab_id: &str) -> Result<marshell_protoc
         .ok_or_else(|| CORE_DOWN.to_string())?
         .recheck(tab_id)
         .await
-}
-
-/// Resume (b) on a live tab whose launched harness has exited: Marshell types the tab's Resume line at its shell's
-/// prompt and runs it (ADR 0007, #411's guarded write). It is the window's door alone: no route of the token API, the CLI
-/// or a skill reaches it, and only the main webview's capability grants it. `shown` is the plan the bar showed, exactly
-/// as `GET .../resume-plan` answered it, which the core compares with the line it works out again (the owner's rulings
-/// 22 and 45). A refusal is a `TypedRefusal`: its kind, which the window branches on, and the gate's own sentence.
-#[tauri::command]
-async fn type_resume(
-    core: tauri::State<'_, CoreHandle>,
-    tab_id: String,
-    shown: marshell_protocol::api::ResumePlan,
-) -> Result<(), marshell_protocol::api::TypedRefusal> {
-    type_resume_with(&core.0, &tab_id, shown).await
-}
-
-async fn type_resume_with(
-    core: &Supervisor,
-    tab_id: &str,
-    shown: marshell_protocol::api::ResumePlan,
-) -> Result<(), marshell_protocol::api::TypedRefusal> {
-    use marshell_protocol::api::{TypedRefusal, TypedRefusalKind};
-    let typist = core.typist().ok_or_else(|| TypedRefusal {
-        kind: TypedRefusalKind::CoreDown,
-        message: CORE_DOWN.to_string(),
-    })?;
-    // `shown` goes on as it came, and the gate's refusal comes back as its kind and its own sentence.
-    typist
-        .resume_live_shown(tab_id, shown)
-        .await
-        .map_err(|refusal| refusal.typed())
-}
-
-/// Turns "Allow Marshell to Input" on or off, and saves it with the settings (ADR 0007, the owner's ruling 58 on #443).
-/// The window's alone: `PUT /v1/settings` keeps the saved value whatever its body says, so no token route, the CLI or a
-/// skill can set it, and only the main webview's capability grants this. It answers the value now saved, or the core's
-/// own sentence.
-#[tauri::command]
-async fn set_allow_input(core: tauri::State<'_, CoreHandle>, on: bool) -> Result<bool, String> {
-    set_allow_input_with(&core.0, on).await
-}
-
-async fn set_allow_input_with(core: &Supervisor, on: bool) -> Result<bool, String> {
-    let typist = core.typist().ok_or_else(|| CORE_DOWN.to_string())?;
-    // Saving writes the settings file, so it runs off the thread that draws the window.
-    tauri::async_runtime::spawn_blocking(move || typist.set_allow_input(on))
-        .await
-        .map_err(|e| e.to_string())??;
-    Ok(on)
 }
 
 #[tauri::command]
@@ -640,8 +590,6 @@ fn main() {
             elevated_restart,
             elevated_resume,
             elevated_recheck,
-            type_resume,
-            set_allow_input,
             elevated_reopen,
             elevated_decide,
             close_once,
@@ -770,11 +718,11 @@ mod tests {
         assert_eq!(granted, handlers, "the capability and generate_handler! differ");
     }
 
-    /// #443 and the owner's ruling 50: the typed Resume's command and the administrator recheck are each granted once,
-    /// to the main webview. A browser page, a second webview in the main window, is named by no capability
-    /// (`every_command_is_granted_to_the_main_webview_only`), so Tauri refuses each of these calls from it.
+    /// #443 and the owner's ruling 50: the administrator recheck is granted once, to the main webview. A browser page, a
+    /// second webview in the main window, is named by no capability
+    /// (`every_command_is_granted_to_the_main_webview_only`), so Tauri refuses this call from it.
     #[test]
-    fn the_typing_recheck_and_allow_input_commands_are_granted_to_the_main_webview_by_three_entries() {
+    fn the_recheck_command_is_granted_to_the_main_webview_by_one_entry() {
         let caps: serde_json::Value = serde_json::from_str(include_str!("../capabilities/default.json")).unwrap();
         let granted: Vec<&str> = caps["permissions"]
             .as_array()
@@ -782,19 +730,12 @@ mod tests {
             .iter()
             .filter_map(|p| p.as_str())
             .collect();
-        // The capability names the main webview alone and no window, so a browser page gets none of the three.
+        // The capability names the main webview alone and no window, so a browser page doesn't get it.
         assert_eq!(caps["webviews"], serde_json::json!(["main"]));
         assert!(caps.get("windows").is_none());
-        for entry in ["allow-type-resume", "allow-elevated-recheck", "allow-set-allow-input"] {
-            assert_eq!(granted.iter().filter(|p| **p == entry).count(), 1, "{entry}");
-        }
+        assert_eq!(granted.iter().filter(|p| **p == "allow-elevated-recheck").count(), 1);
         let manifest = quoted_between(include_str!("../build.rs"), "const COMMANDS: &[&str] = &[", "];");
-        for command in ["type_resume", "elevated_recheck", "set_allow_input"] {
-            assert!(
-                manifest.iter().any(|c| c == command),
-                "{command} is not in the app manifest"
-            );
-        }
+        assert!(manifest.iter().any(|c| c == "elevated_recheck"), "{manifest:?}");
     }
 
     /// A core on a scratch home `name` in the temp folder, as the app starts one, but reading no real folder and starting
@@ -816,120 +757,6 @@ mod tests {
         };
         let core = tauri::async_runtime::block_on(marshell_core::supervisor::Supervisor::start(cfg, |_| {})).unwrap();
         (home, core)
-    }
-
-    /// A typed Resume's plan, as the bar shows one.
-    fn types_plan() -> marshell_protocol::api::ResumePlan {
-        marshell_protocol::api::ResumePlan {
-            start: marshell_protocol::api::ResumeStart::Types {
-                harness: "codex".into(),
-                line: "codex resume".into(),
-            },
-            directory: None,
-            gone: None,
-            note: None,
-        }
-    }
-
-    /// #443: the typed Resume's command hands the gate's refusal to the window as its kind and the gate's own sentence
-    /// (never reworded, wrapped or replaced): first "Allow Marshell to Input" is off, as it is by default; then it is on,
-    /// and the tab isn't there.
-    #[test]
-    fn the_typed_resume_command_returns_the_gates_refusal_as_it_is() {
-        use marshell_protocol::api::{TypedRefusal, TypedRefusalKind};
-        let (home, core) = scratch_core("refusal");
-        let off = tauri::async_runtime::block_on(super::type_resume_with(&core, "t1", types_plan()));
-        let refused = |kind, message: &str| {
-            Err(TypedRefusal {
-                kind,
-                message: message.to_string(),
-            })
-        };
-        assert_eq!(off, refused(TypedRefusalKind::Off, "Allow Marshell to Input is off."));
-        core.typist().unwrap().set_allow_input(true).unwrap();
-        let none = tauri::async_runtime::block_on(super::type_resume_with(&core, "t1", types_plan()));
-        assert_eq!(none, refused(TypedRefusalKind::NoTerminal, "No such terminal."));
-        core.shutdown();
-        let _ = std::fs::remove_dir_all(home);
-    }
-
-    /// #443: with no core running there is no door to type through, and the window is told so, as `elevated_*` tell it.
-    #[test]
-    fn the_typed_resume_command_types_nothing_while_no_core_runs() {
-        let (home, core) = scratch_core("down-type");
-        core.shutdown();
-        let answer = tauri::async_runtime::block_on(super::type_resume_with(&core, "t1", types_plan()));
-        let down = marshell_protocol::api::TypedRefusal {
-            kind: marshell_protocol::api::TypedRefusalKind::CoreDown,
-            message: "Marshell's core isn't running.".to_string(),
-        };
-        assert_eq!(answer, Err(down));
-        let _ = std::fs::remove_dir_all(home);
-    }
-
-    /// `method path` with `body` on the core's own local API, as a token holder sends it: the answer's JSON.
-    fn api(core: &marshell_core::supervisor::Supervisor, method: &str, path: &str, body: &str) -> serde_json::Value {
-        use std::io::{Read, Write};
-        let endpoint = core.endpoint().unwrap();
-        let mut stream = std::net::TcpStream::connect(("127.0.0.1", endpoint.port)).unwrap();
-        write!(
-            stream,
-            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\n\
-             Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            endpoint.port,
-            endpoint.token,
-            body.len()
-        )
-        .unwrap();
-        let mut raw = String::new();
-        stream.read_to_string(&mut raw).unwrap();
-        let (head, text) = raw.split_once("\r\n\r\n").expect("an HTTP answer");
-        assert!(head.starts_with("HTTP/1.1 200"), "{head}\n{text}");
-        serde_json::from_str(text.trim()).unwrap()
-    }
-
-    /// Whether the settings the token API answers have "Allow Marshell to Input" on.
-    fn input_on(core: &marshell_core::supervisor::Supervisor) -> bool {
-        api(core, "GET", "/v1/settings", "")["allow_input"]
-            .as_bool()
-            .unwrap_or(false)
-    }
-
-    /// #443, the owner's ruling 58: the window's command turns "Allow Marshell to Input" on and off, answers the value
-    /// now saved, and the token API's `GET /v1/settings` reflects it.
-    #[test]
-    fn the_allow_input_command_sets_the_value_and_get_reflects_it() {
-        let (home, core) = scratch_core("allow-input");
-        assert!(!input_on(&core), "off by default");
-        let on = tauri::async_runtime::block_on(super::set_allow_input_with(&core, true));
-        assert_eq!(on, Ok(true));
-        assert!(input_on(&core));
-        let off = tauri::async_runtime::block_on(super::set_allow_input_with(&core, false));
-        assert_eq!(off, Ok(false));
-        assert!(!input_on(&core));
-        core.shutdown();
-        let down = tauri::async_runtime::block_on(super::set_allow_input_with(&core, true));
-        assert_eq!(down, Err("Marshell's core isn't running.".to_string()));
-        let _ = std::fs::remove_dir_all(home);
-    }
-
-    /// #443, ADR 0007: the token API can't set it. `PUT /v1/settings` keeps the saved value whatever its body says,
-    /// whether the body asks for it on while it is off, or leaves it out while the window turned it on.
-    #[test]
-    fn put_settings_cannot_set_allow_input() {
-        let (home, core) = scratch_core("put-allow-input");
-        let mut body = api(&core, "GET", "/v1/settings", "");
-        body["allow_input"] = serde_json::Value::Bool(true);
-        api(&core, "PUT", "/v1/settings", &body.to_string());
-        assert!(!input_on(&core), "a PUT asking for it on changed nothing");
-        let on = tauri::async_runtime::block_on(super::set_allow_input_with(&core, true));
-        assert_eq!(on, Ok(true));
-        let mut body = api(&core, "GET", "/v1/settings", "");
-        body["allow_input"] = serde_json::Value::Bool(false);
-        api(&core, "PUT", "/v1/settings", &body.to_string());
-        assert!(input_on(&core), "a PUT asking for it off changed nothing either");
-        core.shutdown();
-        let _ = std::fs::remove_dir_all(home);
     }
 
     /// #443, ruling 50: the recheck command answers what the core does, a sentence as it is, and refuses nothing of its
@@ -977,28 +804,32 @@ mod tests {
         let _ = std::fs::remove_dir_all(home);
     }
 
-    /// #533: the window's Restart command, sent each body `restartSession` (`src/lib/api/elevated.ts`) can build. With
-    /// neither a plan nor a mode it is refused, since only Resume's Restart can lack both; the mode bar's, a mode and no
-    /// plan, and Resume's, its plan with or without a mode, go on to the core, which here has no such tab.
+    /// #533 and #607: the window's Restart command takes the row menu's body, a mode and the terminal's size, on to the
+    /// core, which here has no such tab. With no mode it is refused. A body that still carries the plan a live tab's bar
+    /// once showed, as Resume's Restart sent it, is no request at all: Tauri reads the command's argument with this same
+    /// `Deserialize`, so such a call never reaches the core.
     #[test]
-    fn the_restart_command_refuses_a_resume_without_its_plan_and_takes_the_mode_bars() {
+    fn the_restart_command_takes_the_row_menus_and_no_live_bars_plan() {
         let (home, core) = scratch_core("restart-door");
         let restart = |body: serde_json::Value| {
-            let req = serde_json::from_value(body).unwrap();
+            let req = serde_json::from_value(body).map_err(|e| e.to_string())?;
             tauri::async_runtime::block_on(super::elevated_restart_with(&core, "t1", req)).map(|_| ())
         };
-        let no_tab = || Err("No such terminal.".to_string());
         let plan = serde_json::to_value(harness_plan()).unwrap();
         assert_eq!(
             restart(serde_json::json!({ "cols": 80, "rows": 24 })),
             Err(NO_PLAN.to_string())
         );
+        assert_eq!(
+            restart(serde_json::json!({ "mode": "bypass", "cols": 80, "rows": 24 })),
+            Err("No such terminal.".to_string())
+        );
         for body in [
-            serde_json::json!({ "mode": "bypass", "cols": 80, "rows": 24 }),
             serde_json::json!({ "mode": "manual", "cols": 80, "rows": 24, "shown": plan }),
             serde_json::json!({ "cols": 80, "rows": 24, "shown": plan }),
         ] {
-            assert_eq!(restart(body.clone()), no_tab(), "{body}");
+            let refused = restart(body.clone()).unwrap_err();
+            assert!(refused.contains("unknown field `shown`"), "{body}: {refused}");
         }
         core.shutdown();
         let _ = std::fs::remove_dir_all(home);
@@ -1028,23 +859,6 @@ mod tests {
         let code: String = code.split_whitespace().collect();
         assert!(code.contains(".plugin(tauri_plugin_opener::Builder::new().open_js_links_on_click(false).build(),)"));
         assert!(!code.contains("tauri_plugin_opener::init()"));
-    }
-
-    /// #443, review round 2, Minor: the window's typed Resume holds the click to the plan its bar showed, through
-    /// `resume_live_shown`, which takes the plan itself. `resume_live` takes it as an `Option` and stays public for the
-    /// core's tests, so a call to it here would pass every other test with the plan check left out.
-    #[test]
-    fn the_typed_resume_hands_the_core_the_plan_the_bar_showed() {
-        // The code above this module, without its whitespace: rustfmt decides the line breaks.
-        let code = include_str!("main.rs").split("#[cfg(test)]").next().unwrap();
-        let code: String = code.split_whitespace().collect();
-        let body = code
-            .split("asyncfntype_resume_with(")
-            .nth(1)
-            .and_then(|rest| rest.split("#[tauri::command]").next())
-            .expect("type_resume_with");
-        assert!(body.contains(".resume_live_shown(tab_id,shown)"), "{body}");
-        assert!(!body.contains(".resume_live("), "{body}");
     }
 
     /// A window saved while it still had the system frame must not get it back: the config decides the frame.

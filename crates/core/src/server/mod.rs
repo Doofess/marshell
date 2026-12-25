@@ -48,10 +48,7 @@ mod settings;
 mod shell_panel;
 mod tasks;
 mod tree;
-mod typing;
 mod view;
-
-pub use typing::{Refusal as TypingRefusal, Typist};
 
 // A transcript path that leads to `/mnt/<drive>` in a distro is checked for a mapped network drive with it.
 pub(crate) use attachments::drive_is_remote;
@@ -334,11 +331,6 @@ struct Inner {
     ssh_program: String,
     /// The fresh reading a write to a shell tab is judged by right before it is made (`delivery::harness_read_now`).
     foreground_reader: ForegroundReader,
-    /// A test's stand-in shell's program name, which the guarded write takes as a POSIX shell's beside
-    /// `typing::POSIX_SHELLS`. `None` outside tests.
-    test_shell: Option<String>,
-    /// How long the shell has to answer each of Marshell's input keys (`typing::ANSWER_TIMEOUT`). Tests shorten it.
-    answer_timeout: std::time::Duration,
     /// Asks a WSL distro (`None`: the default one) for its own host name. Tests swap it.
     wsl_host: fn(Option<&str>) -> Option<String>,
     /// Opens "Open in system terminal"'s console (`outside::open_console`). Tests swap it, so none opens a window.
@@ -388,9 +380,6 @@ struct Inner {
     done_settle: Duration,
     /// What `marshell open` asked for and the app has not answered yet.
     opens: opens::Opens,
-    /// Each line Marshell typed into a tab (`typing::type_line`), for the tab's notice on `/v1/events`. A broadcast, so
-    /// two writes close together each reach the window.
-    typed: tokio::sync::broadcast::Sender<marshell_protocol::api::TypedNotice>,
     /// How long the open route waits for the app's answer.
     open_wait: Duration,
     /// Previews and applies changes to the CLIs' config files.
@@ -629,8 +618,6 @@ impl AppState {
             tab_path: crate::profiles::detect::tab_path,
             ssh_program: "ssh".into(),
             foreground_reader: foreground::harness_in_front_now,
-            test_shell: None,
-            answer_timeout: typing::ANSWER_TIMEOUT,
             wsl_host: crate::wsl::distro_host,
             open_console: crate::outside::open_console,
             consoles: crate::outside::Consoles::default(),
@@ -653,7 +640,6 @@ impl AppState {
             subagent_wait: DEFAULT_SUBAGENT_WAIT,
             done_settle: DEFAULT_DONE_SETTLE,
             opens: opens::Opens::default(),
-            typed: tokio::sync::broadcast::channel(32).0,
             open_wait: opens::DEFAULT_WAIT,
             config,
             history,
@@ -719,50 +705,6 @@ impl AppState {
     #[doc(hidden)]
     pub fn trusted_for_tests(&self) -> Trusted {
         Trusted(self.clone())
-    }
-    /// The window's own door to typing (see `Typist`). The supervisor hands it out; this is for tests.
-    #[doc(hidden)]
-    pub fn typist_for_tests(&self) -> Typist {
-        Typist::new(self.clone())
-    }
-    /// `typing::type_line`, for tests of the gate on any line and feature. Production never calls this: the window's
-    /// door (`Typist`) types only what the core builds.
-    #[doc(hidden)]
-    pub fn type_line_for_tests(
-        &self,
-        tab: &str,
-        feature: marshell_protocol::api::InputFeature,
-        line: &str,
-    ) -> Result<(), TypingRefusal> {
-        typing::type_line(self, tab, feature, line)
-    }
-    /// `typing::shell_check`: what the gate reads of `tab`'s shell and the programs in front of it, with nothing typed,
-    /// for tests that wait until a prompt's own programs are gone (#588).
-    #[doc(hidden)]
-    pub fn shell_check_for_tests(&self, tab: &str) -> Result<(), TypingRefusal> {
-        typing::shell_check(self, tab)
-    }
-    /// `typing::typed_line`: the line Resume (b) types for `profile`'s shell, built from its parts, for tests that run it
-    /// in a real shell.
-    #[doc(hidden)]
-    pub fn typed_line_for_tests(
-        profile: &marshell_protocol::api::Profile,
-        dir: &str,
-        program: &std::path::Path,
-        words: &[String],
-    ) -> Result<String, TypingRefusal> {
-        let shell = typing::line_shell(profile.family, profile.command.first().map(String::as_str))?;
-        Ok(typing::typed_line(shell, dir, program, words))
-    }
-    /// The line Resume (b) would type into `tab` (`Typist::resume_live`), without typing it, for tests of where it goes.
-    #[doc(hidden)]
-    pub async fn resume_line_for_tests(&self, tab: &str) -> Result<String, TypingRefusal> {
-        let info = self.registry().row(tab).ok_or(TypingRefusal::NoTerminal)?;
-        typing::resume_line(self, &info, sessions::Ask::Distro).await
-    }
-    /// The lines Marshell types into tabs from now on (`typing::type_line`), for `/v1/events`.
-    pub fn typed_notices(&self) -> tokio::sync::broadcast::Receiver<marshell_protocol::api::TypedNotice> {
-        self.0.typed.subscribe()
     }
     /// Names where the focus route sends a tab, in place of answering 503. Call it before the state is cloned.
     pub fn with_focus(mut self, sink: FocusSink) -> Self {
@@ -891,24 +833,6 @@ impl AppState {
         Arc::get_mut(&mut self.0)
             .expect("with_foreground_reader runs before the state is shared")
             .foreground_reader = read;
-        self
-    }
-    /// Names a test's stand-in shell (a stand-in's name, never a real shell's), which the guarded write then takes as a
-    /// POSIX shell's program (`typing::POSIX_SHELLS`). For tests only. Call it before the state is cloned.
-    #[doc(hidden)]
-    pub fn with_test_shell(mut self, program: &str) -> Self {
-        Arc::get_mut(&mut self.0)
-            .expect("with_test_shell runs before the state is shared")
-            .test_shell = Some(program.to_string());
-        self
-    }
-    /// Shortens how long the shell has to answer each of Marshell's input keys, so a test of a missing answer doesn't
-    /// wait the full time. For tests only. Call it before the state is cloned.
-    #[doc(hidden)]
-    pub fn with_answer_timeout(mut self, timeout: std::time::Duration) -> Self {
-        Arc::get_mut(&mut self.0)
-            .expect("with_answer_timeout runs before the state is shared")
-            .answer_timeout = timeout;
         self
     }
     /// Swaps how a WSL distro is asked for its own host name. Call it before the state is cloned.
@@ -1712,18 +1636,15 @@ impl Trusted {
         sessions::create_as(&self.0, req, true).await.map_err(|(_, text)| text)
     }
 
-    /// Starts an administrator agent row again: the mode bar's Restart in `req.mode` (its Bypass bar), and Resume's
-    /// Restart as the plan in `req.shown` says. The API refuses both. A request with neither starts nothing (the
-    /// owner's rulings 37 and 45 on #410).
+    /// Starts an administrator agent row again: the mode bar's Restart in `req.mode` (its Bypass bar). The API refuses it.
+    /// A request with no mode starts nothing (the owner's rulings 37 and 45 on #410).
     pub async fn restart(
         &self,
         tab: &str,
         req: marshell_protocol::api::RestartRequest,
     ) -> Result<marshell_protocol::api::CreateSessionResponse, String> {
-        // This catches only a Restart with neither a mode nor a plan, which the mode bar and the Doctor never send. One
-        // that names a mode without `shown` is taken as the mode bar's (ruling 45), so a Resume's Restart that lost its
-        // plan isn't caught: an administrator tab's plan names Manual, and the click sends that mode.
-        if req.shown.is_none() && req.mode.is_none() {
+        // The mode bar and the Doctor always name one, so this isn't a click either of them sent.
+        if req.mode.is_none() {
             return Err(sessions::NO_PLAN.to_string());
         }
         sessions::restart_as(&self.0, tab.to_string(), req, true)

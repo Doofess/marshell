@@ -265,8 +265,7 @@ fn look(st: &AppState, info: &SessionInfo, text: &str, exact: bool, ask: Ask) ->
 }
 
 /// Keeps what a click found of the tab's directory `dir` (None: it opens as recorded), when it is one the bar can't
-/// read (`unread`), for the tab's next bar (the owner's rulings 33, 41 and 43). Resume's click, its typed line and its
-/// Restart all keep it.
+/// read (`unread`), for the tab's next bar (the owner's rulings 33, 41 and 43). Resume's click and a Restart keep it.
 pub(super) fn found_by_click(st: &AppState, info: &SessionInfo, dir: &str, found: Option<ClickFound>) {
     if !dir.is_empty() && unread(st, info, dir) {
         st.registry().keep_click_found(&info.tab_id, dir, found);
@@ -415,9 +414,9 @@ fn filed_under(st: &AppState, info: &SessionInfo, agent: &str) -> Option<&'stati
 }
 
 /// The directory of the tab `info`'s latest conversation of `agent` (a supported harness, or an own agent by the
-/// harness its program is), as the history recorder keeps it (the owner's ruling 48): where Resume starts it, and where
-/// #450's typed line goes. None when the index knows none. Blocking: it reads the History index, and for an own agent
-/// searches for its program (`filed_under`).
+/// harness its program is), as the history recorder keeps it (the owner's ruling 48): where Resume starts it. None when
+/// the index knows none. Blocking: it reads the History index, and for an own agent searches for its program
+/// (`filed_under`).
 pub(super) fn conversation_folder(st: &AppState, info: &SessionInfo, agent: &str) -> Option<String> {
     conversation(st, info, agent).map(|meta| meta.cwd)
 }
@@ -575,7 +574,6 @@ pub(super) fn pick(st: &AppState, info: &SessionInfo, ask: Ask) -> Result<Pick, 
 /// Whether `dir` shows as recorded, unchecked: what only shows the command (`Ask::IfRunning`) never reads a WSL
 /// distro's share nor asks WSL (ruling 1 of issuecomment-7624903659 on #437), so a directory on a share, or any
 /// directory of a WSL tab, is shown as it was recorded, and the click (`Ask::Distro`) checks it before anything starts.
-/// The typed line's bar (`typing::resume_line`) asks it too.
 pub(super) fn quiet(st: &AppState, info: &SessionInfo, dir: &str, ask: Ask) -> bool {
     let wsl_tab = || {
         st.profiles_snapshot()
@@ -679,48 +677,12 @@ pub(super) fn shown(
     }
 }
 
-/// What the bar says first when Resume restarts a live tab because Allow Marshell to Input is off (the owner's ruling
-/// 36).
-pub(super) const RESTARTS: &str = "Allow Marshell to Input is off, so Resume restarts the tab with this command.";
-
-/// Why an administrator tab's Resume restarts it, whatever "Allow Marshell to Input" says (the owner's ruling 42).
-pub(super) const RESTARTS_ELEVATED: &str =
-    "Marshell never types into an administrator tab, so Resume restarts it with this command.";
-
-/// What the bar shows for Resume's Restart of the live tab `info` (the owner's ruling 36), started as `run`: `agent`
-/// again with `session` in `mode`, in the launch directory, where a Restart starts. The bar's plan
-/// (`typing::typed_plan`) and the Restart click (`sessions::restart_as`), which compares it with what the bar showed
-/// (ruling 17), both build it here. The mode is the one the window sends with the click. `note` says why the tab
-/// restarts.
-pub(super) fn restarted(
-    info: &SessionInfo,
-    agent: &str,
-    session: &Resume,
-    mode: Option<marshell_protocol::api::SessionMode>,
-    run: &super::sessions::Resolved,
-    note: Option<String>,
-) -> Result<marshell_protocol::api::ResumePlan, String> {
-    use marshell_protocol::api::{ResumePlan, ResumeStart};
-    let command = run
-        .bare_command()
-        .ok_or_else(|| "A plain terminal has no resume command.".to_string())?
-        .to_string();
-    Ok(ResumePlan {
-        start: ResumeStart::Harness {
-            harness: agent.to_string(),
-            command,
-            form: form_of(session),
-            mode,
-        },
-        directory: Some(info.cwd.clone()).filter(|cwd| !cwd.is_empty()),
-        gone: None,
-        note,
-    })
-}
+/// What a live tab's Resume plan says, whatever runs in it: it has none (the owner's decision of 2026-12-25, #607).
+const LIVE: &str = "This terminal is still running, so resume a conversation from History instead.";
 
 /// `GET /v1/sessions/{tab}/resume-plan`: what Resume on the tab will run, for the bar to show before the click. A WSL
 /// distro is asked about a transcript's path only while it runs, as for every shown command (`Ask::IfRunning`). A live
-/// tab has a plan only while Resume would type into its shell; else the answer is why there is none.
+/// tab has no plan (`LIVE`).
 pub async fn resume_plan(
     axum::extract::State(st): axum::extract::State<AppState>,
     axum::extract::Path(tab): axum::extract::Path<String>,
@@ -782,9 +744,7 @@ async fn plan_of(
         return Err(Refusal::not_found());
     };
     if info.state == SessionState::Running {
-        return super::typing::typed_plan_as(&st, &info, ask)
-            .await
-            .map_err(Refusal::reason);
+        return Err(Refusal::reason(LIVE));
     }
     if let Some(reason) = super::sessions::profile_removed(&st, &info) {
         return Err(Refusal::reason(reason));

@@ -1,6 +1,5 @@
 //! Windows process tree helpers over Toolhelp: who a session's processes are, and what runs in front.
 
-use super::{ShellTree, TreeProcess};
 use crate::profiles::detect::program_name;
 use std::collections::HashMap;
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, FILETIME, HANDLE, INVALID_HANDLE_VALUE};
@@ -126,45 +125,6 @@ impl Processes {
     pub(super) fn outermost(&self, root: u32) -> Option<u32> {
         chain_in(&self.0, root)?.first().map(|(pid, _, _)| *pid)
     }
-}
-
-/// `root`'s program and every process it started, and every process those started (`descendants`, `root` left out),
-/// each with its parent and when it started, read in the same query that placed it in the tree. `None` when the tree
-/// can't be read whole. Blocking.
-pub(super) fn shell_tree(root: u32) -> Option<ShellTree> {
-    let procs = processes()?;
-    let tree = tree_in(&procs, root)?;
-    let root_exe = procs.iter().find(|(pid, _, _)| *pid == root)?.2.clone();
-    let root_started = tree.get(&root).and_then(|born| system_time(*born));
-    // A process whose parent has exited (`cmd /c start /b ssh box`) drops out of the tree but still reads the console.
-    // One that can't be opened can't be placed, and counts as on another console: a system process would otherwise
-    // refuse every write. So does one that has joined no console: every GUI program would. That leaves out a program
-    // still joining this one, if the tree lost it too: it can't be told from one that joins right after this read.
-    let others_on_console = console_host(root).map(|host| {
-        procs
-            .iter()
-            .filter(|(pid, _, _)| *pid != root && *pid != host && !tree.contains_key(pid))
-            .filter(|(pid, _, _)| console_host(*pid) == Some(host))
-            .count()
-    });
-    let processes = procs
-        .into_iter()
-        .filter(|(pid, _, _)| *pid != root)
-        .filter_map(|(pid, parent, exe)| {
-            tree.get(&pid).map(|born| TreeProcess {
-                pid,
-                parent,
-                exe,
-                started: system_time(*born),
-            })
-        })
-        .collect();
-    Some(ShellTree {
-        root_exe,
-        root_started,
-        processes,
-        others_on_console,
-    })
 }
 
 fn descendants_in(procs: &[(u32, u32, String)], root: u32) -> Option<Vec<u32>> {
@@ -348,8 +308,8 @@ enum Console {
 /// number too large to be a pid. Read on Windows 11 build 26300 alone, and by the sources
 /// `docs/research/2026-12-24-console-host-process.md` lists.
 fn console_of(value: usize) -> Option<Console> {
-    // Without this check an unrelated GUI program whose creator had the pid of a tab's console host counts as on that
-    // tab's console, and every guarded write there is refused (#536).
+    // Without this check an unrelated program whose creator had the pid of a tab's console host counts as on that tab's
+    // console (#536).
     if value & 1 == 0 {
         return Some(Console::NotJoined);
     }
@@ -357,15 +317,6 @@ fn console_of(value: usize) -> Option<Console> {
         0 => Console::Left,
         host => Console::Host(host),
     })
-}
-
-/// The console host (conhost or OpenConsole) of the console process `pid` is attached to, by its pid: two processes on
-/// one console have the same. `None` if it is gone, cannot be opened, or is on no console (`console_of`). Blocking.
-pub(super) fn console_host(pid: u32) -> Option<u32> {
-    match console(pid)? {
-        Console::Host(host) => Some(host),
-        Console::Left | Console::NotJoined => None,
-    }
 }
 
 /// What Windows records of process `pid` and its console. `None` if it is gone or cannot be opened. Blocking.
@@ -534,45 +485,10 @@ mod tests {
         assert_eq!(started_at(u32::MAX - 1), None);
     }
 
-    /// #411: a process this one starts is among its descendants, with its parent and its start on the system clock; the
-    /// root is not, but its program is named.
-    #[test]
-    fn shell_tree_lists_each_child_with_its_parent_and_start() {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let before = std::time::SystemTime::now();
-        // A child that starts none of its own: killing it leaves no orphan whose parent pid a later process could reuse,
-        // which `console_host_tells_a_process_on_another_console` would take for its own child's.
-        let mut child = std::process::Command::new("ping.exe")
-            .args(["-n", "4", "127.0.0.1"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .unwrap();
-        let me = std::process::id();
-        let tree = shell_tree(me).expect("this process's tree");
-        let _ = child.kill();
-        let _ = child.wait();
-        let exe = std::env::current_exe().unwrap();
-        assert!(
-            tree.root_exe
-                .eq_ignore_ascii_case(&exe.file_name().unwrap().to_string_lossy())
-        );
-        assert!(tree.processes.iter().all(|p| p.pid != me));
-        let found = tree.processes.iter().find(|p| p.pid == child.id()).expect("the child");
-        assert_eq!(found.exe.to_lowercase(), "ping.exe");
-        assert_eq!(found.parent, me);
-        // Windows may stamp a start at its timer's tick, a little before it really began.
-        let started = found.started.expect("the child's start");
-        assert!(started + std::time::Duration::from_millis(100) >= before);
-    }
-
     /// A program started on a console of its own (here a hidden one, `CREATE_NO_WINDOW`, so no window opens; a
     /// `Start-Process` gets a visible one) is on another console than its parent's, and what it runs shares its console.
     #[test]
-    fn console_host_tells_a_process_on_another_console() {
+    fn a_process_on_another_console_is_told_from_one_that_shares_it() {
         use std::os::windows::process::CommandExt;
         use windows_sys::Win32::System::Threading::{PROCESS_TERMINATE, TerminateProcess};
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -607,7 +523,7 @@ mod tests {
                 let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE, 0, pid) };
                 if !handle.is_null() {
                     let held = Owned(handle);
-                    if console_host(pid).is_some() {
+                    if matches!(console(pid), Some(Console::Host(_))) {
                         break (pid, Ends(held));
                     }
                 }
@@ -615,19 +531,19 @@ mod tests {
             assert!(start.elapsed() < std::time::Duration::from_secs(10), "no ping");
             std::thread::sleep(std::time::Duration::from_millis(20));
         };
-        let own = console_host(child.id());
-        let ping_host = console_host(ping);
-        let mine = console_host(std::process::id());
+        let own = console(child.id());
+        let ping_host = console(ping);
+        let mine = console(std::process::id());
         let shared = same_console(child.id(), ping);
         drop(ends);
         let _ = child.kill();
         let _ = child.wait();
-        assert!(own.is_some());
+        assert!(matches!(own, Some(Console::Host(_))), "{own:?}");
         assert_eq!(ping_host, own, "a child shares its parent's console");
         assert_eq!(shared, Some(true));
         // This test's own console, if it has one, is another.
         assert_ne!(mine, own);
-        assert_eq!(console_host(u32::MAX - 1), None);
+        assert_eq!(console(u32::MAX - 1), None);
     }
 
     /// #536: the number is a console host's only with bit 0 set. The values are the ones read on Windows 11 build 26300
@@ -699,19 +615,15 @@ mod tests {
     #[test]
     fn a_program_on_no_console_has_no_console_host() {
         let starting = Ping::start(CREATE_SUSPENDED | CREATE_NO_WINDOW);
-        assert_eq!(console_host(starting.0.id()), None);
-        // Who else is on the console of a shell that has not joined its own can't be told: the guarded write refuses.
-        let tree = shell_tree(starting.0.id()).expect("its tree");
-        assert_eq!(tree.others_on_console, None);
+        assert_eq!(console(starting.0.id()), Some(Console::NotJoined));
 
         let detached = Ping::start(DETACHED_PROCESS);
         detached.reaches(|c| c == Console::Left);
-        assert_eq!(console_host(detached.0.id()), None);
     }
 
     /// #536's review: a process known to be on no console shares none, whichever of the two it is, so an `ssh` in a
     /// window of its own is never taken for that of a tab whose own program is a GUI one. Only a process that can't be
-    /// read leaves it open. (Two processes on one console: `console_host_tells_a_process_on_another_console`.)
+    /// read leaves it open. (Two processes on one console: `a_process_on_another_console_is_told_from_one_that_shares_it`.)
     #[test]
     fn same_console_is_told_for_every_pair() {
         let on_a_console = |ping: &Ping| ping.reaches(|c| matches!(c, Console::Host(_)));

@@ -370,230 +370,6 @@ async fn a_restart_in_another_mode_starts_the_harness_again() {
     }
 }
 
-/// #411, Resume (b): with "Allow Marshell to Input" off the window's door refuses, and the tab restarts as before. With
-/// it on, a launched tab's leftover shell is still refused: the launch line runs no shell integration, so its shell
-/// never attests a prompt (#434's nonce), and the old rules are never typed into. The token route's Resume refuses a
-/// live tab either way.
-///
-/// The owner's ruling 17: the line goes to the folder the harness last reported, where its conversation lives, not the
-/// launch folder; once that folder is gone the Resume is refused with the reason, never typed for another folder.
-#[tokio::test]
-async fn resume_into_a_launched_tabs_leftover_shell_needs_an_attested_prompt() {
-    let f = fixture(vec![cmd()]);
-    // The stand-in gets a resume command, so the refusal is the gate's and not "no resume command".
-    let agents = f._home.path().join("agents.json");
-    let mut doc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&agents).unwrap()).unwrap();
-    doc["agents"][0]["continue"] = serde_json::json!(["exit", "0"]);
-    std::fs::write(&agents, doc.to_string()).unwrap();
-    // Plan mode runs the stand-in a moment: long enough for it to report where it works, as a harness's hook does.
-    let tab = create(&f, "cmd", "plan", serde_json::json!({})).await;
-    let worked = f.work.path().join("worktree");
-    std::fs::create_dir(&worked).unwrap();
-    let worked_text = worked.to_string_lossy().into_owned();
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while f.state.registry().harness_running(&tab) != Some(true) {
-        assert!(Instant::now() < deadline, "the harness never ran");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    f.state.registry().report_harness(
-        &tab,
-        marshell_core::registry::HarnessReport::Running {
-            agent: "stand-in",
-            session_id: None,
-            dir: Some(&worked_text),
-        },
-    );
-    let (_, exited) = follow(&f.state, &tab, Duration::from_secs(20)).await;
-    assert!(exited, "the harness never read as exited");
-    let typist = f.state.typist_for_tests();
-
-    let off = typist.resume_live(&tab, None).await;
-    let body = serde_json::json!({ "cols": 80, "rows": 24 });
-    let token_resume = f
-        .app
-        .clone()
-        .oneshot(api("POST", &format!("/v1/sessions/{tab}/resume"), Some(body)))
-        .await
-        .unwrap()
-        .status();
-    typist.set_allow_input(true).unwrap();
-    let line = f.state.resume_line_for_tests(&tab).await;
-    let on = typist.resume_live(&tab, None).await;
-    std::fs::remove_dir(&worked).unwrap();
-    let gone = typist.resume_live(&tab, None).await;
-    let still_exited = f.state.registry().harness_running(&tab);
-    // Off again, the window restarts the tab as before.
-    typist.set_allow_input(false).unwrap();
-    let body = serde_json::json!({ "mode": "plan", "cols": 80, "rows": 24 });
-    let restart = f
-        .app
-        .clone()
-        .oneshot(api("POST", &format!("/v1/sessions/{tab}/restart"), Some(body)))
-        .await
-        .unwrap()
-        .status();
-    let restarted = f.state.registry().harness_running(&tab);
-    stop(&f.state, &tab);
-    assert_eq!(off, Err(marshell_core::server::TypingRefusal::Off));
-    assert_eq!(token_resume, StatusCode::CONFLICT);
-    // #450: Command Prompt has no input keys, so Resume has no line for it, and says so by name (the owner's ruling 4).
-    assert_eq!(line, Err(marshell_core::server::TypingRefusal::CommandPrompt));
-    assert_eq!(on, Err(marshell_core::server::TypingRefusal::CommandPrompt));
-    assert_eq!(
-        gone,
-        Err(marshell_core::server::TypingRefusal::Folder(format!(
-            "Its folder no longer exists: {worked_text}"
-        )))
-    );
-    assert_eq!(still_exited, Some(false), "a refused Resume started nothing");
-    assert_eq!(restart, StatusCode::OK);
-    assert_eq!(restarted, Some(true));
-}
-
-/// #450, review Minor 2 of the stage 1 fix round: a Command Prompt tab is refused as Command Prompt (the owner's ruling
-/// 4) before the harness's program is looked up, so a program Marshell's PATH lacks (one an AutoRun script put on the
-/// shell's own PATH) never shows "isn't on PATH", which would say fixing PATH lets Marshell type.
-#[tokio::test]
-async fn resume_in_command_prompt_says_command_prompt_before_the_programs_path() {
-    let f = fixture(vec![cmd()]);
-    let agents = f._home.path().join("agents.json");
-    let mut doc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&agents).unwrap()).unwrap();
-    doc["agents"][0]["continue"] = serde_json::json!(["exit", "0"]);
-    std::fs::write(&agents, doc.to_string()).unwrap();
-    let tab = create(&f, "cmd", "plan", serde_json::json!({})).await;
-    let worked = f.work.path().join("worktree");
-    std::fs::create_dir(&worked).unwrap();
-    let worked_text = worked.to_string_lossy().into_owned();
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while f.state.registry().harness_running(&tab) != Some(true) {
-        assert!(Instant::now() < deadline, "the harness never ran");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    f.state.registry().report_harness(
-        &tab,
-        marshell_core::registry::HarnessReport::Running {
-            agent: "stand-in",
-            session_id: None,
-            dir: Some(&worked_text),
-        },
-    );
-    let (_, exited) = follow(&f.state, &tab, Duration::from_secs(20)).await;
-    // Once it has exited, the harness's command becomes a bare word on no PATH: a name no real program uses.
-    doc["agents"][0]["commands"] = serde_json::json!(["marshell-absent-450"]);
-    std::fs::write(&agents, doc.to_string()).unwrap();
-    f.state.typist_for_tests().set_allow_input(true).unwrap();
-    let line = f.state.resume_line_for_tests(&tab).await;
-    stop(&f.state, &tab);
-    assert!(exited, "the harness never read as exited");
-    assert_eq!(line, Err(marshell_core::server::TypingRefusal::CommandPrompt));
-}
-
-/// #410, the owner's ruling 22: the typed Resume types only the line its bar showed. The tab is one Resume can type
-/// into: Windows PowerShell with integration on, started with "Allow Marshell to Input" on, at the prompt its harness
-/// left. The bar reads the plan (`GET .../resume-plan`); the harness's resume command changes after that, so the line
-/// worked out at the click differs, and the click is refused with ruling 17's sentence, nothing typed. The plan as it
-/// is now is typed: its resume words run the stand-in as `fake-agent cwd`, which prints the folder it runs in.
-#[tokio::test]
-async fn the_typed_resume_refuses_a_line_that_changed_since_the_bar_showed_it() {
-    // PSReadLine keeps its history under APPDATA or USERPROFILE: both point into the temp folder, so the line typed
-    // here never joins the developer's own history (as in the test below).
-    let (f, profiles) = leftover_fixture(|home| {
-        integrated_shells(home)
-            .into_iter()
-            .filter(|p| p.id == "powershell")
-            .map(|mut p| {
-                let roaming = home.join("AppData").join("Roaming");
-                p.env.push(("APPDATA".into(), roaming.to_string_lossy().into_owned()));
-                p.env.push(("USERPROFILE".into(), home.to_string_lossy().into_owned()));
-                p
-            })
-            .collect()
-    });
-    let profile = profiles.first().expect("Windows PowerShell is always there").clone();
-    let agents = f._home.path().join("agents.json");
-    let mut doc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&agents).unwrap()).unwrap();
-    doc["agents"][0]["continue"] = serde_json::json!(["exit", "0"]);
-    std::fs::write(&agents, doc.to_string()).unwrap();
-    let typist = f.state.typist_for_tests();
-    typist.set_allow_input(true).unwrap();
-    let tab = create(&f, &profile.id, "plan", serde_json::json!({})).await;
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while f.state.registry().harness_running(&tab) != Some(true) {
-        assert!(Instant::now() < deadline, "the harness never ran");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    // A `'` in its name: the typed line doubles it, so only the stand-in's own output shows the name as it is.
-    let worked = f.work.path().join("it's 410");
-    std::fs::create_dir(&worked).unwrap();
-    let worked_text = worked.to_string_lossy().into_owned();
-    f.state.registry().report_harness(
-        &tab,
-        marshell_core::registry::HarnessReport::Running {
-            agent: "stand-in",
-            session_id: None,
-            dir: Some(&worked_text),
-        },
-    );
-    let (_, exited) = follow(&f.state, &tab, Duration::from_secs(20)).await;
-    let prompt = leftover_prompt(&f, &profile, &tab).await;
-    // The prompt drawn and PSReadLine reading, then the window's focus moves to the Resume button and back.
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    let session = f.state.session(&tab).unwrap();
-    session.write_input(b"\x1b[O".to_vec());
-    session.write_input(b"\x1b[I".to_vec());
-    let plan_now = || async {
-        let res = f
-            .app
-            .clone()
-            .oneshot(api("GET", &format!("/v1/sessions/{tab}/resume-plan"), None))
-            .await
-            .unwrap();
-        (res.status(), json_of(res).await)
-    };
-    let (status, bar) = plan_now().await;
-    // The harness's resume command changes once the bar has shown its line.
-    doc["agents"][0]["continue"] = serde_json::json!(["cwd"]);
-    std::fs::write(&agents, doc.to_string()).unwrap();
-    let shown: Option<marshell_protocol::api::ResumePlan> = serde_json::from_value(bar.clone()).ok();
-    let changed = typist.resume_live(&tab, shown).await;
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    let after_refusal = screen(&f.state, &tab);
-    let (_, now) = plan_now().await;
-    let current = typist.resume_live(&tab, serde_json::from_value(now.clone()).ok()).await;
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while current.is_ok() && !screen(&f.state, &tab).contains("it's 410") && Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    let text = screen(&f.state, &tab);
-    stop(&f.state, &tab);
-    assert!(exited, "the harness never read as exited; {text:?}");
-    assert!(prompt, "no prompt after the harness; {text:?}");
-    assert_eq!(status, StatusCode::OK, "{bar}");
-    assert_eq!(bar["start"]["kind"], "types", "{bar}");
-    assert!(
-        bar["start"]["line"].as_str().is_some_and(|l| l.contains("'exit' '0'")),
-        "{bar}"
-    );
-    assert_eq!(
-        changed,
-        Err(marshell_core::server::TypingRefusal::PlanChanged),
-        "{after_refusal}"
-    );
-    assert_eq!(
-        changed.unwrap_err().text(),
-        "The Resume command changed. Check the bar and try again."
-    );
-    assert!(
-        !after_refusal.contains("Set-Location"),
-        "a refused Resume typed its line: {after_refusal}"
-    );
-    assert_eq!(current, Ok(()), "{now}: {text}");
-    assert!(
-        text.contains("it's 410"),
-        "the line the bar shows now never ran: {text}"
-    );
-}
-
 /// Stands in for "Open in system terminal"'s console: no window opens in a test.
 fn no_console(
     _: &[String],
@@ -640,60 +416,14 @@ async fn open_outside_of_a_tab_whose_launched_harness_exited_opens_nothing() {
     );
 }
 
-/// #410, the owner's ruling 36: with "Allow Marshell to Input" off, Resume on a live tab whose launched harness exited
-/// restarts the tab (`Refusal::Off`, and the window's Restart). The bar's plan says so: the harness, by the command the
-/// Restart runs (`?for=restart` in the tab's mode), in the launch directory, never "It is already running.".
-#[tokio::test]
-async fn the_plan_of_a_live_tab_with_input_off_is_the_restart() {
-    let f = fixture(vec![cmd()]);
-    let agents = f._home.path().join("agents.json");
-    let mut doc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&agents).unwrap()).unwrap();
-    doc["agents"][0]["continue"] = serde_json::json!(["exit", "0"]);
-    std::fs::write(&agents, doc.to_string()).unwrap();
-    let tab = create(&f, "cmd", "plan", serde_json::json!({})).await;
-    let (_, exited) = follow(&f.state, &tab, Duration::from_secs(20)).await;
-    let app = f.app.clone();
-    let get = |path: String| {
-        let app = app.clone();
-        async move {
-            let res = app.oneshot(api("GET", &path, None)).await.unwrap();
-            (res.status(), json_of(res).await)
-        }
-    };
-    let (status, plan) = get(format!("/v1/sessions/{tab}/resume-plan")).await;
-    let (_, restart) = get(format!("/v1/sessions/{tab}/resume-command?for=restart&mode=plan")).await;
-    stop(&f.state, &tab);
-    assert!(exited, "the harness never read as exited");
-    assert_eq!(status, StatusCode::OK, "{plan}");
-    assert_eq!(plan["start"]["kind"], "harness", "{plan}");
-    assert_eq!(plan["start"]["harness"], "stand-in", "{plan}");
-    assert_eq!(plan["start"]["command"], restart["command"], "{plan} {restart}");
-    assert_eq!(plan["directory"], f.work.path().to_string_lossy().as_ref(), "{plan}");
-    assert_eq!(
-        plan["note"], "Allow Marshell to Input is off, so Resume restarts the tab with this command.",
-        "{plan}"
-    );
-}
-
-/// The bar's plan for `tab` (`GET .../resume-plan`): its status and its answer.
-async fn bar_plan(f: &Fixture, tab: &str) -> (StatusCode, serde_json::Value) {
-    let res = f
-        .app
-        .clone()
-        .oneshot(api("GET", &format!("/v1/sessions/{tab}/resume-plan"), None))
-        .await
-        .unwrap();
-    (res.status(), json_of(res).await)
-}
-
-/// `POST .../restart` with `body`: its status and its answer, as JSON, or as text when it isn't.
-async fn restart_with(f: &Fixture, tab: &str, body: serde_json::Value) -> (StatusCode, serde_json::Value) {
-    let res = f
-        .app
-        .clone()
-        .oneshot(api("POST", &format!("/v1/sessions/{tab}/restart"), Some(body)))
-        .await
-        .unwrap();
+/// `method path` with `body`: its status and its answer, as JSON, or as text when it isn't.
+async fn ask(
+    f: &Fixture,
+    method: &str,
+    path: &str,
+    body: Option<serde_json::Value>,
+) -> (StatusCode, serde_json::Value) {
+    let res = f.app.clone().oneshot(api(method, path, body)).await.unwrap();
     let status = res.status();
     let bytes = axum::body::to_bytes(res.into_body(), 64 * 1024).await.unwrap();
     let answer = serde_json::from_slice(&bytes)
@@ -701,689 +431,91 @@ async fn restart_with(f: &Fixture, tab: &str, body: serde_json::Value) -> (Statu
     (status, answer)
 }
 
-/// Waits until nothing but the shell of the tab, a Command Prompt, runs in it, as the core reads that for "A program
-/// runs in the terminal." Call it once `follow` says the harness exited: a second cmd draws the end mark as its prompt
-/// and ends after it (`detect::line_with_end`), and until it has, the bar and the click refuse rightly (#604). The
-/// line starts nothing after that cmd, so one clear reading is enough. `Err` says what still ran, for the test to
-/// assert once it stopped its tab.
-async fn only_the_command_prompt_runs(state: &AppState, tab: &str) -> Result<(), String> {
-    const BOUND: Duration = Duration::from_secs(20);
-    let deadline = Instant::now() + BOUND;
-    loop {
-        let tree = state.session(tab).and_then(|s| s.shell_tree());
-        if tree
-            .as_ref()
-            .is_some_and(|t| t.processes.is_empty() && t.others_on_console == Some(0))
-        {
-            return Ok(());
-        }
-        if Instant::now() > deadline {
-            return Err(format!(
-                "something besides the shell still ran after {BOUND:?}: {tree:#?}\nscreen: {}",
-                screen(state, tab)
-            ));
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-}
-
-/// #410, the owner's rulings 17 and 36: Resume's Restart of a live tab whose launched harness exited (Allow Marshell to
-/// Input off) starts only what the bar showed. The bar reads the plan; the harness's resume command changes after that,
-/// so the Restart worked out at the click differs, and the click is refused with ruling 17's sentence, nothing
-/// restarted. The plan as it is now restarts the tab.
-#[tokio::test]
-async fn the_restart_click_refuses_a_restart_that_changed_since_the_bar_showed_it() {
+/// A Command Prompt tab whose harness, the stand-in, ran for `LIFE` seconds and has resume words of its own.
+async fn tab_with_a_resume_command() -> (Fixture, String) {
     let f = fixture(vec![cmd()]);
     let agents = f._home.path().join("agents.json");
     let mut doc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&agents).unwrap()).unwrap();
     doc["agents"][0]["continue"] = serde_json::json!(["exit", "0"]);
     std::fs::write(&agents, doc.to_string()).unwrap();
     let tab = create(&f, "cmd", "plan", serde_json::json!({})).await;
-    let (_, exited) = follow(&f.state, &tab, Duration::from_secs(20)).await;
-    let alone = only_the_command_prompt_runs(&f.state, &tab).await;
-    let (status, bar) = bar_plan(&f, &tab).await;
-    // The harness's resume command changes once the bar has shown it.
-    doc["agents"][0]["continue"] = serde_json::json!(["cwd"]);
-    std::fs::write(&agents, doc.to_string()).unwrap();
-    let send =
-        |shown: &serde_json::Value| serde_json::json!({ "mode": "plan", "cols": 80, "rows": 24, "shown": shown });
-    let (changed_status, changed) = restart_with(&f, &tab, send(&bar)).await;
-    let untouched = f.state.registry().harness_running(&tab);
-    let (_, now) = bar_plan(&f, &tab).await;
-    let (now_status, started) = restart_with(&f, &tab, send(&now)).await;
-    stop(&f.state, &tab);
-    assert!(exited, "the harness never read as exited");
-    assert_eq!(alone, Ok(()));
-    assert_eq!(status, StatusCode::OK, "{bar}");
-    assert_eq!(bar["start"]["kind"], "harness", "{bar}");
-    assert_eq!(changed_status, StatusCode::CONFLICT, "{changed}");
-    assert_eq!(
-        changed["reason"], "The Resume command changed. Check the bar and try again.",
-        "{changed}"
-    );
-    assert_eq!(untouched, Some(false), "a refused Restart started nothing");
-    assert_ne!(now, bar, "the plan shows the new command");
-    assert_eq!(now_status, StatusCode::OK, "{now}: {started}");
-}
-
-/// #540: Marshell types into no Command Prompt, so with Allow Marshell to Input on, the bar of a tab whose harness
-/// exited there offers a Restart that says why, and the click that sends that plan restarts the tab. Resume's typed line
-/// stays refused.
-#[tokio::test]
-async fn a_command_prompt_tabs_resume_with_input_on_is_a_restart_whose_click_works() {
-    let f = fixture(vec![cmd()]);
-    let agents = f._home.path().join("agents.json");
-    let mut doc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&agents).unwrap()).unwrap();
-    doc["agents"][0]["continue"] = serde_json::json!(["exit", "0"]);
-    std::fs::write(&agents, doc.to_string()).unwrap();
-    let typist = f.state.typist_for_tests();
-    typist.set_allow_input(true).unwrap();
-    let tab = create(&f, "cmd", "plan", serde_json::json!({})).await;
-    let (_, exited) = follow(&f.state, &tab, Duration::from_secs(20)).await;
-    // Before the bar too: its Restart is refused while a program runs, as the click is.
-    let alone = only_the_command_prompt_runs(&f.state, &tab).await;
-    let (status, bar) = bar_plan(&f, &tab).await;
-    let typed = typist.resume_live(&tab, None).await;
-    let before = f.state.registry().generation(&tab);
-    let send = serde_json::json!({ "mode": "plan", "cols": 80, "rows": 24, "shown": bar });
-    let (clicked, started) = restart_with(&f, &tab, send).await;
-    let after = f.state.registry().generation(&tab);
-    stop(&f.state, &tab);
-    assert!(exited, "the harness never read as exited");
-    assert_eq!(alone, Ok(()));
-    assert_eq!(status, StatusCode::OK, "{bar}");
-    assert_eq!(bar["start"]["kind"], "harness", "{bar}");
-    assert_eq!(
-        bar["note"],
-        "Command Prompt has no safe way to take Marshell's line, so Resume restarts the tab with this command.",
-        "{bar}"
-    );
-    assert!(typed.is_err(), "nothing is typed");
-    assert_eq!(clicked, StatusCode::OK, "{started}");
-    assert_ne!(after, before, "the click started a new process");
-}
-
-/// A Windows PowerShell tab with Marshell's script where `integration` says so, started with Allow Marshell to Input
-/// `input`: its harness, the stand-in, ran for `LIFE` seconds, reported the work folder and returned to the shell. Its
-/// resume words run the stand-in as long again.
-async fn powershell_after_its_harness(integration: bool, input: bool) -> (Fixture, String) {
-    shell_after_its_harness("powershell", integration, input).await
-}
-
-/// Whether Git Bash is installed: a test that needs it says it skipped where it isn't.
-fn has_git_bash() -> bool {
-    let found = integrated_shells(&std::env::temp_dir())
-        .iter()
-        .any(|p| p.id == "git-bash");
-    if !found {
-        eprintln!("skipped Git Bash: not installed");
-    }
-    found
-}
-
-/// A person's own profile that runs a shell of Git for Windows, by its id: the shell's program in the install. The
-/// launchers in `bin` start `usr\bin\bash.exe`; the shells in `usr\bin` have none before them.
-fn own_shell(id: &str) -> Option<&'static str> {
-    match id {
-        "own-bash" => Some(r"usr\bin\bash.exe"),
-        "own-git-bash" => Some(r"bin\bash.exe"),
-        "own-sh" => Some(r"usr\bin\sh.exe"),
-        "own-git-sh" => Some(r"bin\sh.exe"),
-        _ => None,
-    }
-}
-
-/// `powershell_after_its_harness` for the shell `id` of `integrated_shells`, or of `own_shell`.
-async fn shell_after_its_harness(id: &str, integration: bool, input: bool) -> (Fixture, String) {
-    let own = own_shell(id);
-    let (f, profiles) = leftover_fixture(|home| {
-        let stock = if own.is_some() { "git-bash" } else { id };
-        let mut profile = integrated_shells(home).into_iter().find(|p| p.id == stock).unwrap();
-        if let Some(program) = own {
-            profile.id = id.into();
-            // From the launcher's `<Git>\bin\bash.exe`.
-            let git = Path::new(&profile.command[0]).parent().and_then(Path::parent).unwrap();
-            profile.command[0] = git.join(program).to_string_lossy().into_owned();
-            // What the line leaves in such a profile's tab. The same as bash sets where nothing did, whatever shell this
-            // test run was started from.
-            profile.env.push(("SHELL".into(), "/usr/bin/bash".into()));
-        }
-        profile.shell_integration = integration;
-        // PSReadLine's history goes to the temp folder, never the developer's own.
-        let roaming = home.join("AppData").join("Roaming");
-        profile
-            .env
-            .push(("APPDATA".into(), roaming.to_string_lossy().into_owned()));
-        profile
-            .env
-            .push(("USERPROFILE".into(), home.to_string_lossy().into_owned()));
-        vec![profile]
-    });
-    let agents = f._home.path().join("agents.json");
-    let mut doc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&agents).unwrap()).unwrap();
-    doc["agents"][0]["continue"] = serde_json::json!(["sleep-then-exit", LIFE]);
-    std::fs::write(&agents, doc.to_string()).unwrap();
-    f.state.typist_for_tests().set_allow_input(input).unwrap();
-    let tab = create(&f, id, "plan", serde_json::json!({})).await;
-    harness_returns(&f, &tab).await;
-    // Marshell has no script for `sh`.
-    if integration && !id.ends_with("-sh") {
-        assert!(leftover_prompt(&f, &profiles[0], &tab).await, "no prompt");
-    }
     (f, tab)
 }
 
-/// #540, review round 3: in a tab of a person's own bash or sh, the shell that ran the harness's line waits above the one
-/// it left at the prompt, and neither is a program of the person's: an idle tab gets its Restart, whether or not its
-/// shell attests its prompt, and its click works. The trees are Git for Windows's own.
+/// #607, the owner's decision of 2026-12-25: a live tab has no Resume, whether its harness runs or has exited while its
+/// shell stays. The plan's route and "Check again" answer one sentence, and no plan.
 #[tokio::test]
-async fn an_idle_tab_of_a_persons_own_posix_shell_offers_a_restart_whose_click_works() {
-    if !has_git_bash() {
-        return;
-    }
-    const STARTED_OFF: &str = "This tab started before Allow Marshell to Input was on";
-    const NO_WAY: &str = "This shell doesn't offer Marshell a way to type its line";
-    const NOT_YET: &str = "Marshell can't type into zsh, fish or a WSL tab yet";
-    // The shell, whether Marshell's script loads, whether it started with the switch on, and why the bar restarts it.
-    for (id, integration, input, why) in [
-        ("own-bash", true, false, STARTED_OFF),
-        ("own-git-bash", true, false, STARTED_OFF),
-        ("own-git-bash", false, true, NO_WAY),
-        ("own-sh", false, true, NOT_YET),
-        ("own-git-sh", true, true, NOT_YET),
-    ] {
-        let case = format!("{id}, integration {integration}, input {input}");
-        let (f, tab) = shell_after_its_harness(id, integration, input).await;
-        f.state.typist_for_tests().set_allow_input(true).unwrap();
-        let bar = idle_bar(&f, &tab).await;
-        let tree = f.state.session(&tab).and_then(|s| s.shell_tree());
-        let before = f.state.registry().generation(&tab);
-        let (clicked, answer) = restart_with(&f, &tab, restart_click(&bar)).await;
-        let after = f.state.registry().generation(&tab);
-        stop(&f.state, &tab);
-        assert_eq!(bar["start"]["kind"], "harness", "{case}: {bar} {tree:?}");
-        assert_eq!(
-            bar["note"],
-            format!("{why}, so Resume restarts the tab with this command."),
-            "{case}: {bar}"
-        );
-        assert_eq!(clicked, StatusCode::OK, "{case}: {answer}");
-        assert_ne!(after, before, "{case}: the click started a new process");
-    }
-}
-
-/// #540, review round 3: in a tab of a person's own bash profile the harness's line leaves a shell the write pins for
-/// Git Bash's own profile alone, so every click on a typed line is refused, at an idle prompt too. The bar offers the
-/// Restart from the start instead, and nothing is typed.
-#[tokio::test]
-async fn a_persons_own_bash_that_takes_no_line_after_its_harness_offers_a_restart() {
-    if !has_git_bash() {
-        return;
-    }
-    for id in ["own-bash", "own-git-bash"] {
-        let (f, tab) = shell_after_its_harness(id, true, true).await;
-        let mut notices = f.state.typed_notices();
-        let bar = idle_bar(&f, &tab).await;
-        let typed = f.state.typist_for_tests().resume_live(&tab, None).await;
-        let (clicked, answer) = restart_with(&f, &tab, restart_click(&bar)).await;
-        stop(&f.state, &tab);
-        assert_eq!(
-            typed,
-            Err(marshell_core::server::TypingRefusal::Started),
-            "{id}: the write refuses an idle prompt"
-        );
-        assert!(notices.try_recv().is_err(), "{id}: nothing was typed");
-        assert_eq!(bar["start"]["kind"], "harness", "{id}: {bar}");
-        assert_eq!(
-            bar["note"],
-            "This shell doesn't offer Marshell a way to type its line, so Resume restarts the tab with this command.",
-            "{id}: {bar}"
-        );
-        assert_eq!(clicked, StatusCode::OK, "{id}: {answer}");
-    }
-}
-
-/// The bar of a tab nobody uses: the first plan, whatever it starts, that is still given a second later. Until then the
-/// shell may be running its profile's or its prompt's own programs (Git Bash's prompt runs `git`), one after another,
-/// which are programs in front.
-async fn idle_bar(f: &Fixture, tab: &str) -> serde_json::Value {
-    let seen = std::cell::RefCell::new((serde_json::Value::Null, Instant::now()));
-    bar_until(f, tab, |bar| {
-        let mut seen = seen.borrow_mut();
-        if seen.0 != *bar {
-            *seen = (bar.clone(), Instant::now());
-        }
-        !bar["start"].is_null() && seen.1.elapsed() > Duration::from_secs(1)
-    })
-    .await
-}
-
-/// Asks for the tab's plan until `ok` holds of it, for up to 20 s, and gives the last answer.
-async fn bar_until(f: &Fixture, tab: &str, ok: impl Fn(&serde_json::Value) -> bool) -> serde_json::Value {
-    bar_within(f, tab, Duration::from_secs(20), ok).await
-}
-
-/// `bar_until`, for up to `time`.
-async fn bar_within(
-    f: &Fixture,
-    tab: &str,
-    time: Duration,
-    ok: impl Fn(&serde_json::Value) -> bool,
-) -> serde_json::Value {
-    let deadline = Instant::now() + time;
-    loop {
-        let (_, bar) = bar_plan(f, tab).await;
-        if ok(&bar) || Instant::now() > deadline {
-            return bar;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-}
-
-/// Waits until the tab's Git Bash prompt has run its own programs (#588, `common::prompts_programs_end`), off the
-/// runtime's thread. `Err` says what still ran, for the test to assert once it stopped its tab.
-async fn prompts_programs_end(state: &AppState, tab: &str) -> Result<(), String> {
-    let (state, tab) = (state.clone(), tab.to_string());
-    tokio::task::spawn_blocking(move || common::prompts_programs_end(&state, &tab, || {}))
-        .await
-        .unwrap()
-}
-
-/// Runs `line` at the tab's prompt and waits for the prompt after it.
-async fn run_line(f: &Fixture, tab: &str, line: &str) {
-    let since = epoch(&f.state, tab);
-    let session = f.state.session(tab).unwrap();
-    session.write_input(format!("{line}\r").into_bytes());
-    // The line's C and D, then the A.
-    assert!(
-        fresh_prompt(&f.state, tab, since + 2).await,
-        "no prompt after {line}: {}",
-        screen(&f.state, tab)
-    );
-}
-
-/// The body of Resume's Restart click on a bar that showed `shown`.
-fn restart_click(shown: &serde_json::Value) -> serde_json::Value {
-    serde_json::json!({ "mode": "plan", "cols": 80, "rows": 24, "shown": shown })
-}
-
-/// #540, review round 1: a program in front is the person's to end, so it wins over whatever makes Resume a Restart.
-/// While one runs the bar refuses, "Check again" too, and a click on the Restart the bar showed before it started is
-/// refused with the program still running. In a tab started before the switch was on, in Command Prompt, and in shells
-/// with no script of Marshell's, where only the process list tells. In a PowerShell whose PSReadLine is gone (review
-/// round 2), which marks no command and whose cmdlet starts no process, only the typing since its prompt tells.
-#[tokio::test]
-async fn a_program_in_front_is_never_killed_by_the_restart_a_lasting_refusal_offers() {
-    // Each case's Ctrl+C has to reach its program, whatever started this test run.
-    common::allow_ctrl_c_in_children();
-    const AWAY: &str = "The shell isn't at its prompt.";
-    const RUNS: &str = "A program runs in the terminal.";
-    const TYPED: &str = "You've typed in this tab since its prompt. Press Ctrl+C for a fresh prompt, then try again.";
-    // A program that isn't the tab's harness, whose own refusal comes first.
-    const PING: &str = "ping -n 60 127.0.0.1";
-    const SUBSHELL: &str = "( echo runs-$((500+40)); read -t 60 waits )";
-    const UNTOLD: &str = "Marshell can't tell what runs in the terminal.";
-    // The program and words the harness's line leaves its shell with. The fork that started it is gone, as with any
-    // Cygwin program run from a prompt, so it is on the console and not in the tree.
-    const NESTED: &str = "PROMPT_COMMAND='echo runs-$((500+40))' bash -l";
-    // Left running at a fresh prompt of the shell's, where its marks say nothing runs.
-    const BEHIND: &str = "ping -n 60 127.0.0.1 > /dev/null & sleep 1; echo runs-$((500+40))";
-    // As in a PowerShell that never loaded it: the script's wrapper, which marks each command, is gone with it.
-    const NO_READLINE: &str = "Remove-Module PSReadLine -Force; Remove-Item Function:\\PSConsoleHostReadLine";
-    // The shell, whether Marshell's script loads, whether it started with the switch on, a line run before the bar is
-    // read, the line that then runs in front, and what the bar says of it.
-    let mut cases = vec![
-        ("powershell", true, false, "", "Start-Sleep 60", AWAY),
-        ("powershell", true, false, "", PING, AWAY),
-        ("powershell", true, true, NO_READLINE, "Start-Sleep 60", TYPED),
-        ("powershell", true, true, NO_READLINE, PING, RUNS),
-        ("cmd", true, true, "", PING, RUNS),
-        ("powershell", false, true, "", PING, RUNS),
-    ];
-    if has_git_bash() {
-        cases.extend([
-            ("git-bash", true, false, "", "read -t 60 waits", AWAY),
-            ("git-bash", false, true, "", PING, RUNS),
-            ("own-bash", false, true, "", PING, RUNS),
-            // A subshell of the person's is a bash too, one step below the shell at the prompt.
-            ("own-bash", false, true, "", SUBSHELL, RUNS),
-            ("own-git-sh", false, true, "", NESTED, UNTOLD),
-            ("own-bash", true, false, "", PING, AWAY),
-            ("own-bash", true, false, "", BEHIND, RUNS),
-            ("own-git-bash", true, true, "", BEHIND, RUNS),
-        ]);
-    }
-    for (id, integration, input, first, line, said) in cases {
-        let case = format!("{id}, integration {integration}, input {input}, {first:?}, {line:?}");
-        let (f, tab) = shell_after_its_harness(id, integration, input).await;
-        f.state.typist_for_tests().set_allow_input(true).unwrap();
-        if !first.is_empty() {
-            run_line(&f, &tab, first).await;
-        }
-        let bar = bar_until(&f, &tab, |bar| bar["start"]["kind"] == "harness").await;
-        assert_eq!(bar["start"]["kind"], "harness", "{case}: {bar}");
-        let session = f.state.session(&tab).unwrap();
-        session.write_input(format!("{line}\r").into_bytes());
-        // Until the program itself runs: a shell without Marshell's script may still be running its profile's own
-        // programs, which the bar says too, with the line only typed ahead. A builtin shows nothing, and the marks tell.
-        let shows = match line {
-            PING => "TTL=",
-            SUBSHELL | NESTED | BEHIND => "runs-540",
-            _ => "",
-        };
-        // How the person ends it.
-        let end = match line {
-            NESTED => "exit\r",
-            BEHIND => "kill %1\r",
-            _ => "\x03",
-        };
-        let started = wait_until(&f.state, &tab, |st, tab| screen(st, tab).contains(shows)).await;
-        assert!(started, "{case}: {}", screen(&f.state, &tab));
-        let busy = bar_until(&f, &tab, |bar| bar["reason"] == said).await;
-        let recheck = f
-            .app
-            .clone()
-            .oneshot(api("POST", &format!("/v1/sessions/{tab}/resume-plan/recheck"), None))
-            .await
-            .unwrap();
-        let recheck = (recheck.status(), json_of(recheck).await);
-        let before = f.state.registry().generation(&tab);
-        let (clicked, answer) = restart_with(&f, &tab, restart_click(&bar)).await;
-        let after = f.state.registry().generation(&tab);
-        let alive = !session.has_exited();
-        // Ended by the person, the same Restart is offered again. They press Ctrl+C again if the first one came too soon
-        // to reach a builtin, which nothing shows has started.
-        let mut idle = serde_json::Value::Null;
-        for _ in 0..3 {
-            session.write_input(end.as_bytes().to_vec());
-            idle = bar_within(&f, &tab, Duration::from_secs(6), |now| now == &bar).await;
-            if idle == bar {
-                break;
-            }
-        }
-        let text = screen(&f.state, &tab);
-        stop(&f.state, &tab);
-        assert_eq!(busy["reason"], said, "{case}: {busy} {text}");
-        assert_eq!(recheck, (StatusCode::CONFLICT, busy.clone()), "{case}");
-        assert_eq!(clicked, StatusCode::CONFLICT, "{case}: {answer}");
-        assert_eq!(answer["reason"], said, "{case}: {answer}");
-        assert_eq!(after, before, "{case}: nothing restarted");
-        assert!(alive, "{case}: the shell still runs");
-        assert_eq!(idle, bar, "{case}: {text}");
-    }
-}
-
-/// #540, review round 1: what a click learned of the shell's settings holds only until its next prompt, since the person
-/// may have changed them there. Once they have, the bar shows the typed line again, and a click on the Restart it showed
-/// before is refused, nothing restarted.
-#[tokio::test]
-async fn a_setting_the_person_cleared_since_the_click_brings_the_typed_line_back() {
-    if !has_git_bash() {
-        return;
-    }
-    let (f, tab) = shell_after_its_harness("git-bash", true, true).await;
-    let typist = f.state.typist_for_tests();
-    run_line(&f, &tab, "shopt -s cdspell").await;
-    let (_, first) = bar_plan(&f, &tab).await;
-    let idle = prompts_programs_end(&f.state, &tab).await;
-    let refused = typist.resume_live(&tab, None).await;
-    let (_, bar) = bar_plan(&f, &tab).await;
-    run_line(&f, &tab, "shopt -u cdspell").await;
-    let (_, cleared) = bar_plan(&f, &tab).await;
-    let before = f.state.registry().generation(&tab);
-    let (clicked, answer) = restart_with(&f, &tab, restart_click(&bar)).await;
-    let after = f.state.registry().generation(&tab);
-    let text = screen(&f.state, &tab);
+async fn a_live_tabs_plan_is_one_sentence_and_no_plan() {
+    const LIVE: &str = "This terminal is still running, so resume a conversation from History instead.";
+    let (f, tab) = tab_with_a_resume_command().await;
+    let plan = format!("/v1/sessions/{tab}/resume-plan");
+    let recheck = format!("{plan}/recheck");
+    let running = ask(&f, "GET", &plan, None).await;
+    let (_, exited) = follow(&f.state, &tab, Duration::from_secs(20)).await;
+    let left = ask(&f, "GET", &plan, None).await;
+    let checked = ask(&f, "POST", &recheck, None).await;
     stop(&f.state, &tab);
-    assert_eq!(first["start"]["kind"], "types", "{first}");
-    assert_eq!(idle, Ok(()));
-    assert_eq!(
-        refused,
-        Err(marshell_core::server::TypingRefusal::NotReady("no-cdspell".into())),
-        "{text}"
-    );
-    assert_eq!(
-        bar["note"], "Your bash has cdspell on, so Resume restarts the tab with this command.",
-        "{bar}"
-    );
-    assert_eq!(cleared, first);
-    assert_eq!(clicked, StatusCode::CONFLICT, "{answer}");
-    assert_eq!(
-        answer["reason"],
-        "The Resume command changed. Check the bar and try again."
-    );
-    assert_eq!(after, before, "nothing restarted");
-}
-
-/// #540, review round 1: a Git Bash too old for the line says so at its prompt, so its first bar is the Restart, with no
-/// click before it. No old bash is at hand, so this one's own version check is made to fail: the report still comes from
-/// Marshell's script at a real prompt, with the tab's nonce. The same for line editing turned off, which bash alone says
-/// that way.
-#[tokio::test]
-async fn the_first_bar_says_why_a_shell_that_told_its_prompt_takes_no_line() {
-    if !has_git_bash() {
-        return;
-    }
-    for (line, why) in [
-        (
-            "__marshell_input_new_enough() { return 1; }",
-            "This bash is older than 5.1, the oldest bash Marshell types into",
-        ),
-        ("set +o emacs +o vi", "Line editing is off in this bash"),
-    ] {
-        let (f, tab) = shell_after_its_harness("git-bash", true, true).await;
-        run_line(&f, &tab, line).await;
-        // Before the bar too: its Restart is refused while a program runs, as the click is.
-        let idle = prompts_programs_end(&f.state, &tab).await;
-        let (status, bar) = bar_plan(&f, &tab).await;
-        let click = f.state.typist_for_tests().resume_live(&tab, None).await;
-        let text = screen(&f.state, &tab);
-        stop(&f.state, &tab);
-        assert_eq!(idle, Ok(()), "{line}");
-        assert_eq!(status, StatusCode::OK, "{line}: {bar} {text}");
-        assert_eq!(bar["start"]["kind"], "harness", "{line}: {bar} {text}");
-        assert_eq!(
-            bar["note"],
-            format!("{why}, so Resume restarts the tab with this command."),
-            "{line}: {bar}"
-        );
-        if why.starts_with("Line editing") {
-            assert_eq!(click.unwrap_err().typed().message, "Line editing is off in this bash.");
-        }
-    }
-}
-
-/// #540, review round 1: a Restart is sent with why its bar said it restarts, the note included: a plan without one is a
-/// stopped tab's, and one with another reason is another bar's.
-#[tokio::test]
-async fn a_restart_click_without_the_note_its_bar_showed_is_refused() {
-    let (f, tab) = shell_after_its_harness("cmd", true, true).await;
-    let bar = bar_until(&f, &tab, |bar| bar["start"]["kind"] == "harness").await;
-    let before = f.state.registry().generation(&tab);
-    let mut stripped = bar.clone();
-    stripped.as_object_mut().unwrap().remove("note");
-    let mut other = bar.clone();
-    other["note"] = serde_json::json!("Allow Marshell to Input is off, so Resume restarts the tab with this command.");
-    let mut answers = Vec::new();
-    for shown in [&stripped, &other] {
-        answers.push(restart_with(&f, &tab, restart_click(shown)).await);
-    }
-    // With the switch off the same two are refused: no note, and the reason of a bar shown while it was on.
-    f.state.typist_for_tests().set_allow_input(false).unwrap();
-    let (_, off) = bar_plan(&f, &tab).await;
-    for shown in [&stripped, &bar] {
-        answers.push(restart_with(&f, &tab, restart_click(shown)).await);
-    }
-    let after = f.state.registry().generation(&tab);
-    stop(&f.state, &tab);
-    assert!(bar["note"].is_string(), "{bar}");
-    assert_eq!(
-        off["note"], other["note"],
-        "the switch-off bar, whose click the cases above stand in for"
-    );
-    for (status, answer) in answers {
-        assert_eq!(status, StatusCode::CONFLICT, "{answer}");
-        assert_eq!(
-            answer["reason"],
-            "The Resume command changed. Check the bar and try again."
-        );
-    }
-    assert_eq!(after, before, "nothing restarted");
-}
-
-/// The tab's running harness reports the work folder, and then returns to its shell.
-async fn harness_returns(f: &Fixture, tab: &str) {
-    f.state.registry().report_harness(
-        tab,
-        marshell_core::registry::HarnessReport::Running {
-            agent: "stand-in",
-            session_id: None,
-            dir: Some(&f.work.path().to_string_lossy()),
-        },
-    );
-    let (_, exited) = follow(&f.state, tab, Duration::from_secs(20)).await;
     assert!(exited, "the harness never read as exited");
+    for (what, answer) in [("its harness runs", running), ("exited", left), ("checked", checked)] {
+        let sentence = serde_json::json!({ "reason": LIVE });
+        assert_eq!(answer, (StatusCode::CONFLICT, sentence), "{what}");
+    }
 }
 
-/// #540: a tab started while Allow Marshell to Input was off has no file for Marshell's line, so every click on a typed
-/// Resume would refuse. Once the switch is on, its bar offers a Restart that says so, before any click. The process that
-/// Restart starts gets the file, so the tab's next bar shows the typed line.
+/// #607: a click that still sends the plan a live tab's bar once showed starts nothing. That plan named the tab's harness
+/// with its resume command in the launch directory, so taken as the row menu's Restart, which sends none, it would end
+/// the person's shell. Resume refuses a live tab whatever it is sent.
 #[tokio::test]
-async fn a_tab_started_before_input_was_on_restarts_and_then_takes_the_line() {
-    let (f, tab) = powershell_after_its_harness(true, false).await;
-    f.state.typist_for_tests().set_allow_input(true).unwrap();
-    let (status, bar) = bar_plan(&f, &tab).await;
-    let send = serde_json::json!({ "mode": "plan", "cols": 80, "rows": 24, "shown": bar });
-    let (clicked, started) = restart_with(&f, &tab, send).await;
-    harness_returns(&f, &tab).await;
-    let (_, after) = bar_plan(&f, &tab).await;
+async fn a_click_with_a_live_tabs_older_plan_starts_nothing() {
+    let (f, tab) = tab_with_a_resume_command().await;
+    let (_, exited) = follow(&f.state, &tab, Duration::from_secs(20)).await;
+    let path = format!("/v1/sessions/{tab}");
+    let command = format!("{path}/resume-command?for=restart&mode=plan");
+    let (_, command) = ask(&f, "GET", &command, None).await;
+    let older = serde_json::json!({
+        "start": {
+            "kind": "harness", "harness": "stand-in", "command": command["command"], "form": command["form"],
+            "mode": "plan",
+        },
+        "directory": f.work.path().to_string_lossy(),
+        "note": "Allow Marshell to Input is off, so Resume restarts the tab with this command.",
+    });
+    let before = f.state.registry().generation(&tab);
+    let click = serde_json::json!({ "mode": "plan", "cols": 80, "rows": 24, "shown": older });
+    let restart = ask(&f, "POST", &format!("{path}/restart"), Some(click)).await;
+    let click = serde_json::json!({ "cols": 80, "rows": 24, "shown": older });
+    let resume = ask(&f, "POST", &format!("{path}/resume"), Some(click)).await;
+    let after = f.state.registry().generation(&tab);
+    let shell_lives = f.state.session(&tab).is_some_and(|s| !s.has_exited());
+    // The row menu's own Restart, with no plan, stays.
+    let own = serde_json::json!({ "mode": "plan", "cols": 80, "rows": 24 });
+    let menu = ask(&f, "POST", &format!("{path}/restart"), Some(own)).await;
     stop(&f.state, &tab);
-    assert_eq!(status, StatusCode::OK, "{bar}");
-    assert_eq!(bar["start"]["kind"], "harness", "{bar}");
-    assert_eq!(
-        bar["note"],
-        "This tab started before Allow Marshell to Input was on, so Resume restarts the tab with this command.",
-        "{bar}"
-    );
-    assert_eq!(clicked, StatusCode::OK, "{started}");
-    assert_eq!(after["start"]["kind"], "types", "{after}");
+    assert!(exited, "the harness never read as exited");
+    assert!(restart.0.is_client_error(), "{restart:?}");
+    assert_eq!(resume.0, StatusCode::CONFLICT, "{resume:?}");
+    assert_eq!(after, before, "nothing started");
+    assert!(shell_lives, "the person's shell ended");
+    assert_eq!(menu.0, StatusCode::OK, "{menu:?}");
 }
 
-/// #540: a shell started without Marshell's script never offers its input keys, so the bar offers a Restart that says so.
+/// #410: a Restart of a tab launched with no mode, sent with none, adds none.
 #[tokio::test]
-async fn a_tab_whose_shell_has_no_script_offers_a_restart_that_says_so() {
-    let (f, tab) = powershell_after_its_harness(false, true).await;
-    let (status, bar) = bar_plan(&f, &tab).await;
-    stop(&f.state, &tab);
-    assert_eq!(status, StatusCode::OK, "{bar}");
-    assert_eq!(bar["start"]["kind"], "harness", "{bar}");
-    assert_eq!(
-        bar["note"],
-        "This shell doesn't offer Marshell a way to type its line, so Resume restarts the tab with this command.",
-        "{bar}"
-    );
-}
-
-/// #540: what only the shell can say, a click learns. A half-typed line is the person's to clear, so the bar keeps the
-/// typed line. A shell whose PSReadLine is gone takes no line at any prompt, so the tab's next bar offers the Restart
-/// with the shell's reason, and nothing was typed. "Check again" forgets what the click learned, and the shell's own
-/// prompt still says it.
-#[tokio::test]
-async fn the_bar_after_a_click_the_shell_refused_for_good_offers_a_restart() {
-    let (f, tab) = powershell_after_its_harness(true, true).await;
-    let typist = f.state.typist_for_tests();
-    let mut notices = f.state.typed_notices();
-    let session = f.state.session(&tab).unwrap();
-    let (_, first) = bar_plan(&f, &tab).await;
-    session.write_input(b"$half".to_vec());
-    let half = typist.resume_live(&tab, None).await;
-    let (_, after_half) = bar_plan(&f, &tab).await;
-    session.write_input(b" = 1; Remove-Module PSReadLine -Force; 'gone-540'.ToUpper()\r".to_vec());
-    let deadline = Instant::now() + Duration::from_secs(20);
-    let gone = loop {
-        let answer = typist.resume_live(&tab, None).await;
-        if answer
-            == Err(marshell_core::server::TypingRefusal::NoInput(Some(
-                "no-psreadline".into(),
-            )))
-            || Instant::now() > deadline
-        {
-            break answer;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    };
-    let (status, bar) = bar_plan(&f, &tab).await;
-    let recheck = f
-        .app
-        .clone()
-        .oneshot(api("POST", &format!("/v1/sessions/{tab}/resume-plan/recheck"), None))
-        .await
-        .unwrap();
-    let rechecked = json_of(recheck).await;
-    let text = screen(&f.state, &tab);
-    stop(&f.state, &tab);
-    assert_eq!(first["start"]["kind"], "types", "{first}");
-    assert!(half.is_err(), "{half:?}");
-    assert_eq!(
-        after_half, first,
-        "a refusal the person can clear changes no plan: {half:?}"
-    );
-    assert_eq!(
-        gone,
-        Err(marshell_core::server::TypingRefusal::NoInput(Some(
-            "no-psreadline".into()
-        ))),
-        "{text}"
-    );
-    assert_eq!(status, StatusCode::OK, "{bar}");
-    assert_eq!(bar["start"]["kind"], "harness", "{bar}");
-    assert_eq!(
-        bar["note"], "PSReadLine isn't loaded in this PowerShell, so Resume restarts the tab with this command.",
-        "{bar}"
-    );
-    assert!(notices.try_recv().is_err(), "nothing was typed: {text}");
-    assert_eq!(rechecked, bar);
-}
-
-/// #410, ruling 36 for a tab launched with no mode: the bar's plan carries the mode its Restart is sent with, none
-/// here, so the click restarts the command the bar showed, with no mode's flags added. (Before, the Restart needed a
-/// mode, and any mode sent changed the command.) A tab launched in a mode carries that mode.
-#[tokio::test]
-async fn the_restart_plan_carries_the_mode_its_click_sends_none_for_a_tab_with_no_mode() {
+async fn a_restart_with_no_mode_leaves_a_tab_launched_with_none_as_it_was() {
     let f = fixture(vec![cmd()]);
-    let agents = f._home.path().join("agents.json");
-    let mut doc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&agents).unwrap()).unwrap();
-    doc["agents"][0]["continue"] = serde_json::json!(["exit", "0"]);
-    std::fs::write(&agents, doc.to_string()).unwrap();
-    let plain = create(&f, "cmd", "plan", serde_json::json!({ "mode": null })).await;
-    let moded = create(&f, "cmd", "plan", serde_json::json!({})).await;
-    let (_, plain_exited) = follow(&f.state, &plain, Duration::from_secs(20)).await;
-    let (_, moded_exited) = follow(&f.state, &moded, Duration::from_secs(20)).await;
-    let (status, bar) = bar_plan(&f, &plain).await;
-    let (_, moded_bar) = bar_plan(&f, &moded).await;
-    let send = serde_json::json!({ "cols": 80, "rows": 24, "shown": bar });
-    let (clicked, started) = restart_with(&f, &plain, send).await;
-    let after = row(&f.app, &plain).await;
-    stop(&f.state, &plain);
-    stop(&f.state, &moded);
-    assert!(plain_exited && moded_exited, "a harness never read as exited");
-    assert_eq!(status, StatusCode::OK, "{bar}");
-    assert_eq!(bar["start"]["kind"], "harness", "{bar}");
-    assert!(bar["start"]["mode"].is_null(), "{bar}");
-    assert_eq!(moded_bar["start"]["mode"], "plan", "{moded_bar}");
-    assert_eq!(clicked, StatusCode::OK, "{started}");
+    let tab = create(&f, "cmd", "plan", serde_json::json!({ "mode": null })).await;
+    let size = serde_json::json!({ "cols": 80, "rows": 24 });
+    let (status, answer) = ask(&f, "POST", &format!("/v1/sessions/{tab}/restart"), Some(size)).await;
+    let after = row(&f.app, &tab).await;
+    stop(&f.state, &tab);
+    assert_eq!(status, StatusCode::OK, "{answer}");
     assert!(after["mode"].is_null(), "{after}");
 }
 
-/// #410, ruling 36 beside the Restart's own check: the live tab's launch directory, where a Restart starts, is gone. The
-/// bar shows the refusal the Restart click gives, never a restart the click then refuses.
+/// The live tab's launch directory, where a Restart starts, is gone: the Restart is refused with a sentence that names it.
 #[tokio::test]
-async fn the_restart_plan_of_a_tab_whose_launch_directory_is_gone_is_the_clicks_refusal() {
+async fn a_restart_of_a_tab_whose_launch_directory_is_gone_is_refused() {
     let f = fixture(vec![cmd()]);
-    let agents = f._home.path().join("agents.json");
-    let mut doc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&agents).unwrap()).unwrap();
-    doc["agents"][0]["continue"] = serde_json::json!(["exit", "0"]);
-    std::fs::write(&agents, doc.to_string()).unwrap();
     let launch = f.work.path().join("launch");
     std::fs::create_dir(&launch).unwrap();
     let tab = create(
@@ -1401,148 +533,14 @@ async fn the_restart_plan_of_a_tab_whose_launch_directory_is_gone_is_the_clicks_
     while std::fs::remove_dir(&launch).is_err() && Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    let (status, bar) = bar_plan(&f, &tab).await;
-    let (clicked, refusal) =
-        restart_with(&f, &tab, serde_json::json!({ "mode": "plan", "cols": 80, "rows": 24 })).await;
+    let size = serde_json::json!({ "mode": "plan", "cols": 80, "rows": 24 });
+    let (clicked, refusal) = ask(&f, "POST", &format!("/v1/sessions/{tab}/restart"), Some(size)).await;
     stop(&f.state, &tab);
     let gone = format!("Its folder no longer exists: {}", launch.display());
     assert!(exited, "the harness never read as exited");
     assert!(!launch.exists(), "the launch directory never went");
     assert_eq!(clicked, StatusCode::CONFLICT, "{refusal}");
     assert_eq!(refusal["reason"], gone.as_str(), "{refusal}");
-    assert_eq!(status, StatusCode::CONFLICT, "{bar}");
-    assert_eq!(bar["reason"], gone.as_str(), "{bar}");
-}
-
-/// #450, the owner-level criterion: Resume types its line into the shell a supported harness left behind, after a
-/// session in which the person typed into the harness, in Windows PowerShell 5.1 and PowerShell 7 (WSL bash comes with
-/// #450's bash stage). The harness is the stand-in, launched in a tab started with "Allow Marshell to Input" on: in Plan
-/// it reads the person's lines (`fake-agent echo`) until they type `exit`. It reports a folder whose name holds a space,
-/// a `'` and a `‘`, as a harness's hook does. Resume (`Typist::resume_live`) then builds its line and types it: its
-/// resume words run the stand-in by its absolute path as `fake-agent cwd`, which prints the folder it runs in.
-#[tokio::test]
-async fn resume_types_its_line_into_the_powershell_a_harness_left_after_the_person_typed_into_it() {
-    let shells: Vec<Profile> = integrated_shells(&std::env::temp_dir())
-        .into_iter()
-        .filter(|p| p.family == ShellFamily::PowerShell)
-        .collect();
-    assert!(!shells.is_empty(), "Windows PowerShell is always there");
-    for profile in shells {
-        // PSReadLine keeps its history under APPDATA (pwsh 7) or USERPROFILE (Windows PowerShell 5.1): both point into
-        // the temp folder, so the lines this test runs never join the developer's own history (review Minor 9).
-        let (f, _) = leftover_fixture(|home| {
-            integrated_shells(home)
-                .into_iter()
-                .filter(|p| p.id == profile.id)
-                .map(|mut p| {
-                    let roaming = home.join("AppData").join("Roaming");
-                    p.env.push(("APPDATA".into(), roaming.to_string_lossy().into_owned()));
-                    p.env.push(("USERPROFILE".into(), home.to_string_lossy().into_owned()));
-                    p
-                })
-                .collect()
-        });
-        let history = f
-            .work
-            .path()
-            .join(r"AppData\Roaming\Microsoft\Windows\PowerShell\PSReadLine\ConsoleHost_history.txt");
-        let agents = f._home.path().join("agents.json");
-        let mut doc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&agents).unwrap()).unwrap();
-        doc["agents"][0]["modes"]["plan"] = serde_json::json!(["echo"]);
-        doc["agents"][0]["continue"] = serde_json::json!(["cwd"]);
-        std::fs::write(&agents, doc.to_string()).unwrap();
-        let typist = f.state.typist_for_tests();
-        typist.set_allow_input(true).unwrap();
-        let tab = create(&f, &profile.id, "plan", serde_json::json!({})).await;
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while f.state.registry().harness_running(&tab) != Some(true) {
-            assert!(Instant::now() < deadline, "{}: the harness never ran", profile.id);
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        let worked = f.work.path().join("it's a \u{2018}dir\u{2019}");
-        std::fs::create_dir(&worked).unwrap();
-        let worked_text = worked.to_string_lossy().into_owned();
-        f.state.registry().report_harness(
-            &tab,
-            marshell_core::registry::HarnessReport::Running {
-                agent: "stand-in",
-                session_id: None,
-                dir: Some(&worked_text),
-            },
-        );
-        let session = f.state.session(&tab).unwrap();
-        session.write_input(b"hello harness\r".to_vec());
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while !screen(&f.state, &tab).contains("got:hello harness") {
-            assert!(
-                Instant::now() < deadline,
-                "{}: the harness never read the person's line: {}",
-                profile.id,
-                screen(&f.state, &tab)
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        session.write_input(b"exit\r".to_vec());
-        let (_, exited) = follow(&f.state, &tab, Duration::from_secs(20)).await;
-        let prompt = leftover_prompt(&f, &profile, &tab).await;
-        // The prompt drawn and PSReadLine reading, then the window's focus moves to the Resume button and back.
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        session.write_input(b"\x1b[O".to_vec());
-        session.write_input(b"\x1b[I".to_vec());
-        let resumed = typist.resume_live(&tab, None).await;
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while resumed.is_ok() && !screen(&f.state, &tab).contains("it's a ") && Instant::now() < deadline {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let in_history = loop {
-            let found = std::fs::read_to_string(&history).is_ok_and(|text| text.contains("Set-Location -LiteralPath"));
-            if found || resumed.is_err() || Instant::now() > deadline {
-                break found;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        };
-        let text = screen(&f.state, &tab);
-        stop(&f.state, &tab);
-        assert!(exited, "{}: the harness never read as exited; {text:?}", profile.id);
-        assert!(prompt, "{}: no prompt after the harness; {text:?}", profile.id);
-        assert_eq!(resumed, Ok(()), "{}: {text}", profile.id);
-        assert!(
-            text.contains("it's a "),
-            "{}: Resume's line never ran in the harness's folder: {text}",
-            profile.id
-        );
-        assert!(
-            in_history,
-            "{}: Resume's line isn't in the temp history {}",
-            profile.id,
-            history.display()
-        );
-    }
-}
-
-/// #411, the owner's ruling 17: a harness that never reported where it worked leaves no folder its conversation is
-/// known to live in, so Resume into its shell is refused, never typed for the launch folder.
-#[tokio::test]
-async fn resume_into_a_shell_whose_harness_never_reported_its_folder_is_refused() {
-    let f = fixture(vec![cmd()]);
-    let agents = f._home.path().join("agents.json");
-    let mut doc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&agents).unwrap()).unwrap();
-    doc["agents"][0]["continue"] = serde_json::json!(["exit", "0"]);
-    std::fs::write(&agents, doc.to_string()).unwrap();
-    let tab = create(&f, "cmd", "manual", serde_json::json!({})).await;
-    let (_, exited) = follow(&f.state, &tab, Duration::from_secs(20)).await;
-    assert!(exited, "the harness never read as exited");
-    let typist = f.state.typist_for_tests();
-    typist.set_allow_input(true).unwrap();
-    let line = f.state.resume_line_for_tests(&tab).await;
-    let resumed = typist.resume_live(&tab, None).await;
-    stop(&f.state, &tab);
-    assert!(
-        matches!(line, Err(marshell_core::server::TypingRefusal::Folder(_))),
-        "{line:?}"
-    );
-    assert_eq!(resumed, line.map(|_| ()));
 }
 
 #[tokio::test]
@@ -2342,52 +1340,6 @@ async fn a_wsl_launch_leaves_a_shell_that_attests_while_its_harness_never_gets_t
     assert_ne!(shown["command"]["last_exit"], 7, "{shown}");
 }
 
-/// Where `aider`, the recognised harness's command, leads in #516's launched test: a batch file that runs the stand-in as
-/// `fake-agent read-keys`. Read by `find_key_reader`, a plain function.
-static KEY_READER: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-
-fn find_key_reader(command: &str) -> Option<PathBuf> {
-    match command {
-        "aider" => KEY_READER.get().cloned(),
-        other => Some(PathBuf::from(other)),
-    }
-}
-
-/// How long the key-reading stand-in (`fake-agent read-keys`) runs on once it read the Esc, in seconds, before it exits
-/// on its own. Until the Esc it waits, however long the test takes to send it.
-const READS_FOR: &str = "6";
-
-/// #535: the key-reading stand-in says it read the Esc while it still runs, not as it exits: its reader once waited for
-/// a stdout its main thread held for all its life, so whether the line came at all was a race with the process's end.
-#[test]
-fn the_key_reading_stand_in_says_it_read_an_esc_while_it_still_runs() {
-    use std::io::{BufRead, Write};
-    common::tie_children_to_test();
-    let mut stand_in = std::process::Command::new(env!("CARGO_BIN_EXE_fake-agent"))
-        .args(["read-keys", "60"])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut keys = stand_in.stdin.take().unwrap();
-    let out = std::io::BufReader::new(stand_in.stdout.take().unwrap());
-    let (said, lines) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        for line in out.lines().map_while(Result::ok) {
-            let _ = said.send(line);
-        }
-    });
-    let ready = lines.recv_timeout(Duration::from_secs(20));
-    keys.write_all(b"\x1b").unwrap();
-    let read = lines.recv_timeout(Duration::from_secs(20));
-    let runs = stand_in.try_wait().unwrap().is_none();
-    stand_in.kill().unwrap();
-    stand_in.wait().unwrap();
-    assert_eq!(ready.as_deref(), Ok("keys-ready"));
-    assert_eq!(read.as_deref(), Ok("read:1"), "it never said it read the Esc");
-    assert!(runs, "it had exited by the time it said so");
-}
-
 /// A copy of the stand-in that the watcher reads as Codex (the `codex-` prefix), under a name no real program uses.
 /// Never `codex.exe`: the person's own Codex runs on this machine.
 const CODEX_COPY: &str = "codex-marshell-test.exe";
@@ -2402,10 +1354,10 @@ fn integrated_powershells() -> Vec<String> {
         .collect()
 }
 
-/// A core with "Allow Marshell to Input" on, whose one profile is the integrated PowerShell `id` with `path` as its tabs'
-/// PATH, and its router. PSReadLine keeps its history under APPDATA (pwsh 7) or USERPROFILE (Windows PowerShell 5.1):
-/// both point into `home`, so the lines these tests type never join the developer's own history.
-fn typing_core(home: &Path, id: &str, path: &str) -> (AppState, axum::Router) {
+/// A core whose one profile is the integrated PowerShell `id` with `path` as its tabs' PATH, and its router. PSReadLine
+/// keeps its history under APPDATA (pwsh 7) or USERPROFILE (Windows PowerShell 5.1): both point into `home`, so the
+/// lines these tests type never join the developer's own history.
+fn powershell_core(home: &Path, id: &str, path: &str) -> (AppState, axum::Router) {
     let profiles: Vec<Profile> = integrated_shells(home)
         .into_iter()
         .filter(|p| p.id == id)
@@ -2417,23 +1369,16 @@ fn typing_core(home: &Path, id: &str, path: &str) -> (AppState, axum::Router) {
             p
         })
         .collect();
-    let state = state_in(home, profiles).with_agent_path(find_key_reader);
-    state.typist_for_tests().set_allow_input(true).unwrap();
+    let state = state_in(home, profiles);
     let app = router(state.clone());
     (state, app)
 }
 
-/// Starts a tab of `profile` in `work`, launched as `agent` (in `mode`, where one is given) where one is given.
-async fn start_tab(app: &axum::Router, profile: &str, work: &Path, agent: Option<(&str, Option<&str>)>) -> String {
-    let mut body = serde_json::json!({
+/// Starts a plain tab of `profile` in `work`.
+async fn start_tab(app: &axum::Router, profile: &str, work: &Path) -> String {
+    let body = serde_json::json!({
         "cols": 80, "rows": 24, "profile_id": profile, "cwd": work.to_string_lossy(),
     });
-    if let Some((agent, mode)) = agent {
-        body["agent"] = serde_json::json!(agent);
-        if let Some(mode) = mode {
-            body["mode"] = serde_json::json!(mode);
-        }
-    }
     let res = app
         .clone()
         .oneshot(api("POST", "/v1/sessions", Some(body)))
@@ -2473,242 +1418,6 @@ async fn fresh_prompt(state: &AppState, tab: &str, since: u64) -> bool {
 /// The tab's command epoch now.
 fn epoch(state: &AppState, tab: &str) -> u64 {
     state.session(tab).map_or(0, |s| s.command_epoch())
-}
-
-/// The guarded write as Resume (b) calls it (`typing::type_line`), into `tab`, off the runtime's thread: it waits for the
-/// shell's answers.
-async fn resume_types(state: &AppState, tab: &str, line: &str) -> Result<(), marshell_core::server::TypingRefusal> {
-    let (state, tab, line) = (state.clone(), tab.to_string(), line.to_string());
-    tokio::task::spawn_blocking(move || {
-        state.type_line_for_tests(&tab, marshell_protocol::api::InputFeature::ResumeHarness, &line)
-    })
-    .await
-    .unwrap()
-}
-
-/// A PowerShell line whose output (`marker-<word>-516`) differs from its own text, so the output proves the line ran.
-fn marker_line(word: &str) -> (String, String) {
-    (
-        format!("Write-Output ('marker-{word}-' + (500+16))"),
-        format!("marker-{word}-516"),
-    )
-}
-
-/// #516, the owner's ruling of 2026-12-12 (question 14): an Esc the person pressed in the harness the tab was launched as
-/// (the recognised one, `aider`, whose batch file runs a stand-in that reads its keys raw, as a harness does, and exits
-/// on its own) was that harness's to read. Once it returns to its shell, Marshell's line goes in at the shell's next
-/// attested prompt as Resume types it, with no Ctrl+C first. In Windows PowerShell 5.1 and PowerShell 7.
-#[tokio::test]
-async fn an_esc_a_launched_harness_read_leaves_the_shell_it_returns_to_open_to_marshells_line() {
-    let dir = stand_in_dir();
-    let exe = dir.path().join(STAND_IN);
-    // After `dir`, so on an unwind it drops first: the stand-in is stopped by its PID before its folder goes.
-    let reaper = StandInReaper::new(&exe);
-    let wrapper = dir.path().join("aider.cmd");
-    std::fs::write(
-        &wrapper,
-        format!("@echo off\r\n\"{}\" read-keys {READS_FOR} %*\r\n", exe.display()),
-    )
-    .unwrap();
-    KEY_READER.set(wrapper).unwrap();
-    // The launch line runs the harness by its command word, `aider`, which the shell looks up on its PATH: the folder of
-    // the batch file goes first on the tab's, and on no other.
-    let path = format!("{};{}", dir.path().display(), std::env::var("PATH").unwrap_or_default());
-    for id in integrated_powershells() {
-        let home = tempfile::tempdir().unwrap();
-        let work = tempfile::tempdir().unwrap();
-        let (state, app) = typing_core(home.path(), &id, &path);
-        let tab = start_tab(&app, &id, work.path(), Some(("aider", None))).await;
-        let ready = wait_until(&state, &tab, |st, tab| screen(st, tab).contains("keys-ready")).await;
-        let session = state.session(&tab).unwrap();
-        session.write_input(b"\x1b".to_vec());
-        let read = wait_until(&state, &tab, |st, tab| screen(st, tab).contains("read:")).await;
-        let (_, exited) = follow(&state, &tab, Duration::from_secs(30)).await;
-        let prompt = fresh_prompt(&state, &tab, 0).await;
-        let (line, out) = marker_line("launched");
-        let typed = resume_types(&state, &tab, &line).await;
-        let ran = typed.is_ok() && wait_until(&state, &tab, |st, tab| screen(st, tab).contains(&out)).await;
-        let text = screen(&state, &tab);
-        stop(&state, &tab);
-        assert!(ready, "{id}: the harness never read its keys: {text}");
-        assert!(read, "{id}: the harness never read the Esc: {text}");
-        assert!(exited, "{id}: the harness never read as exited: {text}");
-        assert!(prompt, "{id}: no attested prompt after the harness: {text}");
-        assert_eq!(typed, Ok(()), "{id}: {text}");
-        assert!(ran, "{id}: Marshell's line never ran: {text}");
-    }
-    drop(reaper);
-    drop(dir);
-}
-
-/// #516: the same for a supported harness the watcher names in front of the shell, typed at its prompt (Codex, by a copy
-/// of the stand-in the watcher reads as Codex's, run by its full path): the Esc it read leaves the shell's next attested
-/// prompt open to Marshell's line. A program the watcher names no harness for (the stand-in under its plain name)
-/// reading the same Esc leaves it the shell's, as #513 has it: Marshell's line is refused with the typed-since sentence
-/// until Ctrl+C gives a fresh prompt, where it goes in.
-#[tokio::test]
-async fn an_esc_a_harness_in_front_of_the_shell_read_leaves_its_next_prompt_open_to_marshells_line() {
-    use marshell_core::server::TypingRefusal;
-    let dir = stand_in_dir();
-    let plain = dir.path().join(STAND_IN);
-    let codex = dir.path().join(CODEX_COPY);
-    std::fs::copy(env!("CARGO_BIN_EXE_fake-agent"), &codex).unwrap();
-    // After `dir`, so on an unwind they drop first: each copy is stopped by its PID before the folder goes.
-    let reapers = [StandInReaper::new(&plain), StandInReaper::new(&codex)];
-    let path = std::env::var("PATH").unwrap_or_default();
-    for id in integrated_powershells() {
-        for (exe, harness) in [(&codex, Some("codex")), (&plain, None)] {
-            let case = format!("{id}, {}", exe.display());
-            let home = tempfile::tempdir().unwrap();
-            let work = tempfile::tempdir().unwrap();
-            let (state, app) = typing_core(home.path(), &id, &path);
-            let tab = start_tab(&app, &id, work.path(), None).await;
-            assert!(fresh_prompt(&state, &tab, 0).await, "{case}: no first prompt");
-            let session = state.session(&tab).unwrap();
-            let before = epoch(&state, &tab);
-            session.write_input(format!("& '{}' read-keys {READS_FOR}\r", exe.display()).into_bytes());
-            let ready = wait_until(&state, &tab, |st, tab| screen(st, tab).contains("keys-ready")).await;
-            // The watcher has read it in front: as the harness it is, or as a plain program.
-            let program = exe.file_stem().unwrap().to_string_lossy().into_owned();
-            let named = wait_until(&state, &tab, |st, tab| {
-                st.registry().row(tab).is_some_and(|row| {
-                    row.harness.as_deref() == harness && row.foreground.as_ref().is_some_and(|f| f.program == program)
-                })
-            })
-            .await;
-            session.write_input(b"\x1b".to_vec());
-            let read = wait_until(&state, &tab, |st, tab| screen(st, tab).contains("read:")).await;
-            let prompt = fresh_prompt(&state, &tab, before + 1).await;
-            let (line, out) = marker_line("front");
-            let first = resume_types(&state, &tab, &line).await;
-            // Where it was refused, Ctrl+C gives a fresh prompt, where it goes in.
-            let typed = match &first {
-                Ok(()) => Ok(()),
-                Err(_) => {
-                    let at = epoch(&state, &tab);
-                    session.write_input(b"\x03".to_vec());
-                    fresh_prompt(&state, &tab, at).await;
-                    resume_types(&state, &tab, &line).await
-                }
-            };
-            let ran = typed.is_ok() && wait_until(&state, &tab, |st, tab| screen(st, tab).contains(&out)).await;
-            let text = screen(&state, &tab);
-            stop(&state, &tab);
-            assert!(ready, "{case}: it never read its keys: {text}");
-            assert!(named, "{case}: the watcher never read it in front: {text}");
-            assert!(read, "{case}: it never read the Esc: {text}");
-            assert!(prompt, "{case}: no attested prompt after it: {text}");
-            match harness {
-                Some(_) => assert_eq!(first, Ok(()), "{case}: {text}"),
-                None => assert_eq!(first, Err(TypingRefusal::TypedSince), "{case}: {text}"),
-            }
-            assert_eq!(typed, Ok(()), "{case}: {text}");
-            assert!(ran, "{case}: Marshell's line never ran: {text}");
-        }
-    }
-    drop(reapers);
-    drop(dir);
-}
-
-/// #516 in Git Bash (review finding 4), whose leftover shell a launch reaches by `exec` (`shell::integrate_after`) and
-/// whose readline would read a leaked Esc and Marshell's query key as one key. An Esc read by the harness the tab was
-/// launched as (an own agent whose program, the Codex copy run by its full path, is Codex's, as the delivery seam judges
-/// it), or by Codex typed at the shell's prompt, leaves the shell's next attested prompt open to Marshell's line. The
-/// same Esc read by a program the watcher names no harness for leaves it the shell's: refused until Ctrl+C.
-#[tokio::test]
-async fn an_esc_a_harness_read_leaves_git_bashs_next_prompt_open_to_marshells_line() {
-    use marshell_core::server::TypingRefusal;
-    if !integrated_shells(&std::env::temp_dir())
-        .iter()
-        .any(|p| p.id == "git-bash")
-    {
-        eprintln!("skipped Git Bash: not installed");
-        return;
-    }
-    let dir = stand_in_dir();
-    let plain = dir.path().join(STAND_IN);
-    let codex = dir.path().join(CODEX_COPY);
-    std::fs::copy(env!("CARGO_BIN_EXE_fake-agent"), &codex).unwrap();
-    // After `dir`, so on an unwind they drop first: each copy is stopped by its PID before the folder goes.
-    let reapers = [StandInReaper::new(&plain), StandInReaper::new(&codex)];
-    let path = std::env::var("PATH").unwrap_or_default();
-    let bash_path = |exe: &Path| exe.to_string_lossy().replace('\\', "/");
-    // Launched as the own agent, or typed at the prompt; and the harness the row names while it runs.
-    let cases = [
-        ("launched", &codex, true, Some("stand-in")),
-        ("typed", &codex, false, Some("codex")),
-        ("typed", &plain, false, None),
-    ];
-    for (how, exe, launched, harness) in cases {
-        let case = format!("git-bash, {how}, {}", exe.display());
-        let home = tempfile::tempdir().unwrap();
-        let work = tempfile::tempdir().unwrap();
-        let own = serde_json::json!({
-            "id": "stand-in", "name": "Stand in", "cli": "Stand in", "mark": "copilot",
-            "commands": [codex.to_string_lossy()], "exe_names": ["codex-marshell-test"],
-            "prompt": {"style": "flag", "flag": "--prompt"}, "continue": null,
-            "modes": {"plan": ["read-keys", READS_FOR]},
-        });
-        std::fs::write(
-            home.path().join("agents.json"),
-            serde_json::json!({"version": 1, "agents": [own]}).to_string(),
-        )
-        .unwrap();
-        let (state, app) = typing_core(home.path(), "git-bash", &path);
-        let agent = launched.then_some(("stand-in", Some("plan")));
-        let tab = start_tab(&app, "git-bash", work.path(), agent).await;
-        let session = state.session(&tab).unwrap();
-        let before = if launched {
-            0
-        } else {
-            assert!(fresh_prompt(&state, &tab, 0).await, "{case}: no first prompt");
-            let before = epoch(&state, &tab);
-            session.write_input(format!("'{}' read-keys {READS_FOR}\r", bash_path(exe)).into_bytes());
-            before + 1
-        };
-        let ready = wait_until(&state, &tab, |st, tab| screen(st, tab).contains("keys-ready")).await;
-        let named = launched
-            || wait_until(&state, &tab, |st, tab| {
-                st.registry()
-                    .row(tab)
-                    .is_some_and(|row| row.harness.as_deref() == harness && row.foreground.is_some())
-            })
-            .await;
-        session.write_input(b"\x1b".to_vec());
-        let read = wait_until(&state, &tab, |st, tab| screen(st, tab).contains("read:")).await;
-        let exited = !launched || follow(&state, &tab, Duration::from_secs(30)).await.1;
-        let prompt = fresh_prompt(&state, &tab, before).await;
-        let (line, out) = ("echo marker-bash-$((500+16))", "marker-bash-516");
-        let mut idle = prompts_programs_end(&state, &tab).await;
-        let first = resume_types(&state, &tab, line).await;
-        let typed = match &first {
-            Ok(()) => Ok(()),
-            Err(_) => {
-                let at = epoch(&state, &tab);
-                session.write_input(b"\x03".to_vec());
-                fresh_prompt(&state, &tab, at).await;
-                idle = idle.and(prompts_programs_end(&state, &tab).await);
-                resume_types(&state, &tab, line).await
-            }
-        };
-        let ran = typed.is_ok() && wait_until(&state, &tab, |st, tab| screen(st, tab).contains(out)).await;
-        let text = screen(&state, &tab);
-        stop(&state, &tab);
-        assert!(ready, "{case}: it never read its keys: {text}");
-        assert!(named, "{case}: the watcher never read it in front: {text}");
-        assert!(read, "{case}: it never read the Esc: {text}");
-        assert!(exited, "{case}: the harness never read as exited: {text}");
-        assert!(prompt, "{case}: no attested prompt after it: {text}");
-        assert_eq!(idle, Ok(()), "{case}");
-        match harness {
-            Some(_) => assert_eq!(first, Ok(()), "{case}: {text}"),
-            None => assert_eq!(first, Err(TypingRefusal::TypedSince), "{case}: {text}"),
-        }
-        assert_eq!(typed, Ok(()), "{case}: {text}");
-        assert!(ran, "{case}: Marshell's line never ran: {text}");
-    }
-    drop(reapers);
-    drop(dir);
 }
 
 /// How a tab of #538's test came to its Git Bash prompt.
@@ -2817,17 +1526,12 @@ async fn git_bash_at_its_first_prompt(
             .collect()
     });
     let tab = match came {
-        Came::New | Came::LeftBehind => {
-            f.state.typist_for_tests().set_allow_input(true).unwrap();
-            match came {
-                // With integration, the harness prints plain marks of its own, which are none of the shell's. Without it
-                // they would read as the shell's, so it prints none, as a real one does.
-                Came::LeftBehind => {
-                    let mode = if integration { "auto-edit" } else { "manual" };
-                    create(&f, "git-bash", mode, serde_json::json!({})).await
-                }
-                _ => start_tab(&f.app, "git-bash", f.work.path(), None).await,
-            }
+        Came::New => start_tab(&f.app, "git-bash", f.work.path()).await,
+        // With integration, the harness prints plain marks of its own, which are none of the shell's. Without it they
+        // would read as the shell's, so it prints none, as a real one does.
+        Came::LeftBehind => {
+            let mode = if integration { "auto-edit" } else { "manual" };
+            create(&f, "git-bash", mode, serde_json::json!({})).await
         }
         Came::Resumed => {
             let work = f.work.path().to_string_lossy().into_owned();
@@ -2851,7 +1555,6 @@ async fn git_bash_at_its_first_prompt(
             marshell_core::layout::save(f._home.path(), &layout).unwrap();
             // The core after the restart: it reads the layout as it starts.
             f.state = state_in(f._home.path(), profiles);
-            f.state.typist_for_tests().set_allow_input(true).unwrap();
             f.app = router(f.state.clone());
             assert_eq!(row(&f.app, "t-resumed").await["state"]["kind"], "ended");
             let res = f
@@ -2894,8 +1597,7 @@ async fn git_bash_at_its_first_prompt(
 /// #538: Git Bash's own start (the launcher's `usr\bin\bash.exe`, and the two more a launched harness's line leaves) is
 /// no program in front of its shell. A Git Bash at its prompt that has run nothing shows none, whether the tab is new,
 /// resumed after a restart or left behind by the harness it was launched as, with Marshell's integration on or off. A
-/// program it then runs is shown, so the watcher did read the tab. The guarded write never read this foreground: where
-/// integration is on, Marshell's line goes in at that prompt.
+/// program it then runs is shown, so the watcher did read the tab.
 #[tokio::test]
 async fn a_git_bash_that_has_run_nothing_shows_no_program_in_front() {
     let mut failures = Vec::new();
@@ -2914,15 +1616,6 @@ async fn a_git_bash_that_has_run_nothing_shows_no_program_in_front() {
         let shown = shown.programs().await;
         let chain = session.foreground_chain();
         eprintln!("{case}: chain {chain:?}, deepest {:?}", session.foreground_argv());
-        let typed = match integration {
-            true => {
-                let typed = resume_types(&f.state, &tab, "echo marker-$((500+38))").await;
-                let ran = wait_until(&f.state, &tab, |st, tab| screen(st, tab).contains("marker-538")).await;
-                Some((typed, ran))
-            }
-            false => None,
-        };
-        eprintln!("{case}: Marshell's line {typed:?}");
         let (program, _reaper) = plain_program(&f);
         session.write_input(format!("'{program}' sleep\r").into_bytes());
         let named = shows_program(&f, &tab, PLAIN).await;
@@ -2932,9 +1625,6 @@ async fn a_git_bash_that_has_run_nothing_shows_no_program_in_front() {
         assert!(chain.is_some_and(|c| !c.is_empty()), "{case}: {text}");
         if !shown.is_empty() {
             failures.push(format!("{case}: at its first prompt the row showed {shown:?}"));
-        }
-        if typed.is_some_and(|typed| typed != (Ok(()), true)) {
-            failures.push(format!("{case}: Marshell's line didn't go in: {text}"));
         }
         if !named {
             failures.push(format!("{case}: the row never showed the program it ran: {text}"));
@@ -3041,8 +1731,7 @@ async fn a_git_bash_that_sends_no_executed_mark_shows_the_program_it_runs_and_ne
 /// #538, the owner's answer of 2026-12-25: a PowerShell whose profile sends `[Console]::Out` elsewhere says at each prompt
 /// that it will mark the next command, and never does. The harness it runs as its first command may go unnamed; the
 /// command's end, with no start seen, ends the belief, and the harness it runs next is named, and so is the one after
-/// an empty Enter. The guarded write is refused with a harness in front, and at such a shell's prompt, whose answers to
-/// Marshell's input keys go where its marks do. In Windows PowerShell 5.1 and PowerShell 7.
+/// an empty Enter. In Windows PowerShell 5.1 and PowerShell 7.
 #[tokio::test]
 async fn a_harness_in_a_powershell_whose_marks_never_come_is_named_from_its_second_command_on() {
     let dir = stand_in_dir();
@@ -3054,7 +1743,7 @@ async fn a_harness_in_a_powershell_whose_marks_never_come_is_named_from_its_seco
     for id in integrated_powershells() {
         let home = tempfile::tempdir().unwrap();
         let work = tempfile::tempdir().unwrap();
-        let (state, app) = typing_core(home.path(), &id, &path);
+        let (state, app) = powershell_core(home.path(), &id, &path);
         // The person's profile, which this test can't put where PowerShell looks for it (the real Documents folder): its
         // lines go before the installed script's own, which PowerShell runs right after the profile.
         let script = marshell_core::paths::shell_dir(home.path()).join("marshell.ps1");
@@ -3067,7 +1756,7 @@ async fn a_harness_in_a_powershell_whose_marks_never_come_is_named_from_its_seco
             ),
         )
         .unwrap();
-        let tab = start_tab(&app, &id, work.path(), None).await;
+        let tab = start_tab(&app, &id, work.path()).await;
         assert!(fresh_prompt(&state, &tab, 0).await, "{id}: no first prompt");
         let session = state.session(&tab).unwrap();
         let promised = session.marks_commands();
@@ -3083,7 +1772,6 @@ async fn a_harness_in_a_powershell_whose_marks_never_come_is_named_from_its_seco
         // No C came, so the end's D and the next prompt's A are the only two marks.
         let mut ended = fresh_prompt(&state, &tab, before + 1).await;
         let mut named = Vec::new();
-        let mut refused = Vec::new();
         for enter_first in [false, true] {
             if enter_first {
                 let before = epoch(&state, &tab);
@@ -3093,12 +1781,10 @@ async fn a_harness_in_a_powershell_whose_marks_never_come_is_named_from_its_seco
             let before = epoch(&state, &tab);
             session.write_input(run("sleep"));
             named.push(wait_until(&state, &tab, names).await);
-            refused.push(resume_types(&state, &tab, "Write-Output 'marker-538'").await.is_err());
             reaper.stop();
             ended &= fresh_prompt(&state, &tab, before + 1).await;
         }
         let left = wait_until(&state, &tab, |st, tab| !names(st, tab)).await;
-        let at_prompt = resume_types(&state, &tab, "Write-Output 'marker-538'").await;
         let marked = session.ever_executed();
         let text = screen(&state, &tab);
         stop(&state, &tab);
@@ -3112,13 +1798,7 @@ async fn a_harness_in_a_powershell_whose_marks_never_come_is_named_from_its_seco
         );
         assert!(ended, "{id}: a command or an empty Enter brought no new prompt: {text}");
         assert_eq!(named, [true, true], "{id}: the row's harness, by command: {text}");
-        assert_eq!(refused, [true, true], "{id}: Marshell typed at the harness: {text}");
         assert!(left, "{id}: the harness that ended stayed on the row: {text}");
-        assert!(
-            at_prompt.is_err(),
-            "{id}: Marshell typed into it: {at_prompt:?}: {text}"
-        );
-        assert!(!text.contains("marker-538"), "{id}: {text}");
     }
     drop(reaper);
     drop(dir);

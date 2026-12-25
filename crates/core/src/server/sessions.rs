@@ -1034,19 +1034,9 @@ pub(super) async fn spawn_into_map(
         ("TERM".into(), "xterm-256color".into()),
         ("COLORTERM".into(), "truecolor".into()),
     ]);
-    // #516: the person's keys are the launched harness's to read until its launch line's end mark, where it is a supported
-    // or recognised one, or an own agent whose program is one (`own_agent_program`, as the delivery seam judges it). The
-    // program's harness is the one `launch` looked up and set for this process, read back, not looked up again.
-    let launched_reads_keys = run.end.is_some()
-        && (super::delivery::reads_its_own_keys(&agent)
-            || st
-                .0
-                .registry
-                .own_program_of(tab_id, generation)
-                .is_some_and(|harness| super::delivery::reads_its_own_keys(&harness)));
     // An agent runs the argv that writes the end mark, and only this process's secret ends its harness. Where its shell
     // has integration, that shell's variables and nonce come with it (#423).
-    let (mut argv, end_secret, end_nonce, leftover) = match run.end {
+    let (argv, end_secret, end_nonce, leftover) = match run.end {
         Some(EndMarked {
             argv,
             secret,
@@ -1063,34 +1053,18 @@ pub(super) async fn spawn_into_map(
     // Last, so nothing replaces it: the shell's script reads it before anything else runs and clears it (#434). Only a
     // start that runs the script gets it.
     // A WSL tab's entry for `WSLENV` goes on at the spawn, after the person's own value (`SpawnNonce::wslenv`).
-    let mut line_file = crate::registry::LineFile::NoScript;
     let nonce = match run.nonce.filter(|_| run.marks).or(end_nonce) {
         Some(crate::shell::Nonce {
             value,
             env: carry,
             wslenv,
-            input,
+            ..
         }) => {
             env.extend(carry);
-            let allows = crate::settings::allows_input(&st.0.settings.lock().unwrap());
-            let input_file = gets_input_file(input, allows, elevated)
-                .then(|| crate::paths::input_file(&st.0.home, &auth::random_hex(16)));
-            if let Some(file) = &input_file {
-                hand_input_file(file, wslenv.is_some(), &mut argv, &mut env);
-                line_file = crate::registry::LineFile::Handed;
-            } else if input && !allows {
-                line_file = crate::registry::LineFile::SwitchOff;
-            }
-            Some(crate::pty::SpawnNonce {
-                value,
-                wslenv,
-                input_file,
-            })
+            Some(crate::pty::SpawnNonce { value, wslenv })
         }
         None => None,
     };
-    // For the tab's Resume bar, which offers a Restart where this process never takes a typed line (#540).
-    st.0.registry.set_line_file(tab_id, generation, line_file);
     let attests = nonce.is_some();
     let registry = st.0.registry.clone();
     let exited_tab = tab_id.to_string();
@@ -1126,7 +1100,7 @@ pub(super) async fn spawn_into_map(
                 }
                 return;
             }
-            // An answer to Marshell's input keys (#450) is the guarded write's alone (`Session::type_at_prompt`).
+            // An answer to the scripts' input keys (#450) is none of the tab's prompt marks: nothing reads one.
             if matches!(mark, crate::pty::Mark::InputReply { .. }) {
                 return;
             }
@@ -1255,11 +1229,6 @@ pub(super) async fn spawn_into_map(
             Some(wsl) => wsl.run(start)?,
             None => start()?,
         };
-        // Before the session is in the map, which the person's keys reach it through. A key that came before would count,
-        // and a harness that ended already is never put in front (`Session::set_launched_harness`).
-        if launched_reads_keys {
-            session.set_launched_harness();
-        }
         if record_project && !project.is_empty() {
             // The folder the process really started in. `record` skips the user's home folder.
             let now_ms = std::time::SystemTime::now()
@@ -1290,28 +1259,6 @@ fn spawn_failure(error: &anyhow::Error) -> ApiError {
         Some(crate::pty::elevated::ElevatedError::Declined) => (StatusCode::CONFLICT, error.to_string()),
         Some(other) => (StatusCode::INTERNAL_SERVER_ERROR, other.to_string()),
         None => (StatusCode::INTERNAL_SERVER_ERROR, format!("{error:#}")),
-    }
-}
-
-/// Whether a tab's shell gets the one-shot file Marshell's typed line comes in (#450, `MARSHELL_INPUT_FILE`): only while
-/// "Allow Marshell to Input" is on at the start (`allows`), so a person who never turns it on keeps Ctrl+Shift+F9 to F12.
-/// Only a shell whose script reads and clears it, as it does the nonce (`shell::Nonce::input`: PowerShell's, bash's, and
-/// a WSL tab's bash): one whose script doesn't would hand the path to every program it starts. Never in an
-/// administrator tab (review Minor 8): Marshell never types there (`typing::check_shell`, `typing::check_tab`), so that
-/// shell gets no path into a folder a medium-integrity process can write, and binds no key.
-fn gets_input_file(reads_it: bool, allows: bool, elevated: bool) -> bool {
-    reads_it && allows && !elevated
-}
-
-/// Hands a tab's shell the one-shot file's path (#450). A WSL tab's `/bin/sh -c` script takes it as its argument
-/// (`shell::wsl_input_file_args`) and hands it to bash on fd 9 (the owner's ruling 2 of 2026-12-11): never in the
-/// environment, which only `WSLENV` carries into the distro and which `wsl.exe` hands every Windows program the distro
-/// starts. Any other shell's script reads `MARSHELL_INPUT_FILE`, and clears it.
-fn hand_input_file(file: &std::path::Path, wsl: bool, argv: &mut Vec<String>, env: &mut Vec<(String, String)>) {
-    if wsl {
-        argv.extend(crate::shell::wsl_input_file_args(file));
-    } else {
-        env.push((brand::env_var("INPUT_FILE"), file.to_string_lossy().into_owned()));
     }
 }
 
@@ -2205,21 +2152,12 @@ pub async fn restart(State(st): State<AppState>, Path(tab): Path<String>, Json(r
 
 /// The mode a Restart of the tab `info` starts in, asked for `requested`: none for a recognised harness, whose bar's is
 /// dropped as it starts again as its plain command; else the one asked, and none when none is, as the tab was launched
-/// with none; but an administrator agent asked for none starts in Manual (slice 6j2 decision 2). Resume's Restart plan
-/// (`typing::restart_plan`) asks it for the tab's own mode.
+/// with none; but an administrator agent asked for none starts in Manual (slice 6j2 decision 2).
 pub(super) fn restart_mode(info: &SessionInfo, requested: Option<SessionMode>) -> Option<SessionMode> {
     if recognised(info.agent.as_deref()).is_some() {
         return None;
     }
     requested.or_else(|| (info.elevated && info.agent.is_some()).then_some(SessionMode::Manual))
-}
-
-/// The mode Resume's Restart of the tab `info` starts its harness in (the owner's ruling 36 on #410), asked for
-/// `requested`: as `launch_mode` starts any Resume, so an administrator agent starts in Manual, Bypass included (slice
-/// 6j2 decision 10); else as `restart_mode` restarts it. The bar's plan (`typing::restart_plan`) asks it for the tab's
-/// own mode, and the click that sends that plan (`restart_as` with `shown`) for the mode it is sent with.
-pub(super) fn resume_restart_mode(info: &SessionInfo, requested: Option<SessionMode>) -> Option<SessionMode> {
-    restart_mode(info, launch_mode(info.elevated, info.agent.as_deref(), requested))
 }
 
 pub(super) async fn restart_as(
@@ -2251,13 +2189,8 @@ pub(super) async fn restart_as(
     let session = resume_session_blocking(st, Ask::Distro, &tab, info.agent.as_deref())
         .await
         .map_err(Refusal::reason)?;
-    // A click that sends what Resume's bar showed is Resume's Restart: an administrator agent starts in Manual. The mode
-    // bar's Restart sends no plan and keeps the mode it asks for, Bypass after its own confirmation (slice 6j2).
-    let mode = if req.shown.is_some() {
-        resume_restart_mode(&info, req.mode)
-    } else {
-        restart_mode(&info, req.mode)
-    };
+    // The mode bar's Restart keeps the mode it asks for, Bypass after its own confirmation (slice 6j2).
+    let mode = restart_mode(&info, req.mode);
     check_before_command_prompt(st, Some(&info.profile_id), info.agent.as_deref())
         .map_err(|(_, message)| Refusal::reason(message))?;
     let run = resolve_with(
@@ -2272,33 +2205,10 @@ pub(super) async fn restart_as(
         info.elevated,
     )
     .await?;
-    // Resume's Restart starts only what its bar showed (the owner's rulings 17 and 36). With Allow Marshell to Input on,
-    // why the tab restarts is asked again below (#540), so only what starts is compared here.
-    let on = !info.elevated && crate::settings::allows_input(&st.0.settings.lock().unwrap());
-    let note = |shown: &marshell_protocol::api::ResumePlan| match (on, info.elevated) {
-        (true, _) => shown.note.clone(),
-        (_, true) => Some(super::resume_plan::RESTARTS_ELEVATED.into()),
-        _ => Some(super::resume_plan::RESTARTS.into()),
-    };
-    if let (Some(shown), Some(agent)) = (&req.shown, info.agent.as_deref())
-        && super::resume_plan::restarted(&info, agent, &session, mode, &run, note(shown)).as_ref() != Ok(shown)
-    {
-        return Err(Refusal::reason(PLAN_CHANGED));
-    }
     check_agent_installed(st, &run, info.agent.as_deref()).map_err(|(_, message)| Refusal::reason(message))?;
     let folder = start_folder(&run, Some(info.cwd.clone()), None);
     if super::outside::in_console(st, info.agent.as_deref(), &session, &folder) {
         return Err(Refusal::reason(super::outside::OPEN_IN_TERMINAL));
-    }
-    // The Restart a lasting refusal offered (#540) goes ahead only while the bar would still offer it, for the same
-    // reason: a program the person started since, or a line the shell takes again, refuses it, and nothing is stopped.
-    if let Some(shown) = req.shown.as_ref().filter(|_| on) {
-        let now = super::typing::typed_plan_as(st, &info, Ask::IfRunning)
-            .await
-            .map_err(Refusal::reason)?;
-        if now != *shown {
-            return Err(Refusal::reason(PLAN_CHANGED));
-        }
     }
     // From here the restart goes ahead. The row takes the new mode and a new generation first, so the
     // old process's exit (which the kill below causes) no longer touches it.
@@ -2436,48 +2346,6 @@ mod tests {
                 "{file:?}"
             );
         }
-    }
-
-    /// #450: only a tab whose script reads it, started with "Allow Marshell to Input" on, gets the one-shot file, a WSL
-    /// tab's among them (the owner's ruling 2 of 2026-12-11); an administrator tab never does (review Minor 8): Marshell
-    /// never types there, so its shell gets no path to read a line from and keeps the person's Ctrl+Shift+F9 to F12 free.
-    #[test]
-    fn only_a_plain_tab_whose_script_reads_it_started_with_the_toggle_on_gets_the_input_file() {
-        assert!(gets_input_file(true, true, false));
-        assert!(!gets_input_file(true, true, true), "elevated");
-        assert!(!gets_input_file(true, false, false), "toggle off");
-        assert!(!gets_input_file(false, true, false), "a script that doesn't read it");
-    }
-
-    /// The owner's ruling 2 of 2026-12-11: a WSL tab's script takes the one-shot file's path as its argument, never from
-    /// the environment, which `WSLENV` would carry into the distro and `wsl.exe` hands every Windows program the distro
-    /// starts. Any other shell's script reads `MARSHELL_INPUT_FILE`.
-    #[test]
-    fn a_wsl_tab_gets_the_input_files_path_as_its_scripts_argument() {
-        let file = std::path::Path::new(r"C:\Users\me\.marshell\run\input-1");
-        let script = || {
-            vec![
-                "wsl.exe".to_string(),
-                "--exec".into(),
-                "/bin/sh".into(),
-                "-c".into(),
-                "s".into(),
-            ]
-        };
-        let (mut argv, mut env) = (script(), Vec::new());
-        hand_input_file(file, true, &mut argv, &mut env);
-        assert_eq!(argv[5..], ["sh", r"C:\Users\me\.marshell\run\input-1"]);
-        assert!(env.is_empty(), "{env:?}");
-        let (mut argv, mut env) = (vec!["pwsh.exe".to_string()], Vec::new());
-        hand_input_file(file, false, &mut argv, &mut env);
-        assert_eq!(argv, ["pwsh.exe"]);
-        assert_eq!(
-            env,
-            [(
-                brand::env_var("INPUT_FILE"),
-                r"C:\Users\me\.marshell\run\input-1".to_string()
-            )]
-        );
     }
 
     #[test]

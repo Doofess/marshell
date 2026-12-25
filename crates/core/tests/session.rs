@@ -1,5 +1,7 @@
 mod common;
 
+#[cfg(windows)]
+use marshell_core::pty::same_console_for_tests;
 use marshell_core::pty::{FreezeError, MAX_UNACKED, Mark, Pull, RemoteReport, RemoteSource, Session, SpawnSpec};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -799,39 +801,40 @@ impl Drop for Gui {
 #[test]
 fn a_gui_program_counts_on_the_console_only_while_attached() {
     let s = Session::spawn("t-gui-attach".into(), fake(&["sleep"])).unwrap();
-    let others = || s.shell_tree().and_then(|tree| tree.others_on_console);
-    assert!(
-        wait_until(Duration::from_secs(10), || others() == Some(0)),
-        "{:?}",
-        others()
-    );
     let root = s.pid().unwrap();
+    let shares = |pid: u32| same_console_for_tests(root, pid);
+    assert!(
+        wait_until(Duration::from_secs(10), || shares(root) == Some(true)),
+        "the tab never joined its console: {:?}",
+        shares(root)
+    );
     let mut gui = Gui::start();
-    assert_eq!(others(), Some(0), "a GUI program on no console");
+    let pid = gui.child.id();
+    assert_eq!(shares(pid), Some(false), "a GUI program on no console");
     let on_console = gui.ask(&format!("attach {root}"));
     assert!(
-        on_console.contains(&root) && on_console.contains(&gui.child.id()),
+        on_console.contains(&root) && on_console.contains(&pid),
         "{on_console:?}"
     );
-    assert_eq!(others(), Some(1), "attached");
+    assert_eq!(shares(pid), Some(true), "attached");
     assert_eq!(gui.ask("free"), Vec::<u32>::new());
-    assert_eq!(others(), Some(0), "after it left");
+    assert_eq!(shares(pid), Some(false), "after it left");
     s.kill();
 }
 
 /// #536: what Windows records for a GUI program that joined no console is the process that created it, never a console
-/// they share. Here a tab's own program and another GUI program have one creator, this test: the tab is on no console, so
-/// who else is on it can't be told, and a guarded write refuses.
+/// they share. Here a tab's own program and another GUI program have one creator, this test: neither is on the other's
+/// console.
 #[cfg(windows)]
 #[test]
 fn gui_programs_of_one_creator_share_no_console() {
-    let _gui = Gui::start();
+    let gui = Gui::start();
     let mut spec = fake(&[]);
     spec.argv = vec![env!("CARGO_BIN_EXE_gui-marshell-test").into(), "sleep".into()];
     let s = Session::spawn("t-gui-root".into(), spec).unwrap();
-    let tree = s.shell_tree().expect("the tab's tree");
+    let shared = same_console_for_tests(s.pid().unwrap(), gui.child.id());
     s.kill();
-    assert_eq!(tree.others_on_console, None);
+    assert_eq!(shared, Some(false));
 }
 
 /// What `set` (or `env`) prints for a session spawned from `spec`.

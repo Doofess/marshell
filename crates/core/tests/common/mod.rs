@@ -25,44 +25,6 @@ pub fn allow_ctrl_c_in_children() {
     }
 }
 
-/// Waits until the programs Git Bash's prompt itself runs are gone, as the core reads them for "A program runs in the
-/// terminal." (`AppState::shell_check_for_tests`, which types nothing). Call it at a fresh prompt, before the one time
-/// the test has Marshell type: the prompt's mark comes before bash runs the `git` of its PS1, for up to about a second,
-/// and until that ends the core refuses rightly (#588). `step` runs between two readings. `Err` says what still ran.
-#[cfg(windows)]
-#[allow(dead_code)]
-pub fn prompts_programs_end(
-    state: &marshell_core::server::AppState,
-    tab: &str,
-    mut step: impl FnMut(),
-) -> Result<(), String> {
-    use std::time::{Duration, Instant};
-    const BOUND: Duration = Duration::from_secs(20);
-    // One reading isn't enough: right after the mark the `git` may not have started yet.
-    const STEADY: Duration = Duration::from_millis(300);
-    let deadline = Instant::now() + BOUND;
-    let mut clear_since = None;
-    loop {
-        match state.shell_check_for_tests(tab) {
-            Ok(()) if clear_since.get_or_insert_with(Instant::now).elapsed() >= STEADY => return Ok(()),
-            Ok(()) => {}
-            Err(_) if Instant::now() < deadline => clear_since = None,
-            Err(refusal) => {
-                let session = state.session(tab);
-                return Err(format!(
-                    "the prompt's own programs didn't end in {BOUND:?}, so the core still refuses to type: {refusal:?} \
-                     ({})\nunder the shell: {:#?}\nscreen: {:#?}",
-                    refusal.text(),
-                    session.as_ref().and_then(|s| s.shell_tree()),
-                    session.map(|s| s.peek(30)),
-                ));
-            }
-        }
-        step();
-        std::thread::sleep(Duration::from_millis(50));
-    }
-}
-
 /// A stand-in for the fresh read of a tab's processes (`ForegroundReader`) that, on its `nth` call once armed, has a
 /// permission request held for the tab while it runs, as a `PermissionRequest` that comes in during the read would be.
 /// It finds no harness in front. A test keeps one in a `static` of its own (tests run side by side) and hands the

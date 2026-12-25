@@ -2,7 +2,6 @@ pub mod buffer;
 pub mod dsr;
 pub mod elevated;
 mod freeze;
-pub mod input;
 pub mod osc133;
 #[cfg(windows)]
 mod proctree;
@@ -12,12 +11,8 @@ pub(crate) mod this_pc;
 
 pub use buffer::{FLUSH_BYTES, MAX_UNACKED, SCROLLBACK_BYTES};
 pub use freeze::FreezeError;
-pub use input::{InputRefusal, Spent, TypingFault};
 pub use osc133::{Mark, RemoteReport, RemoteSource, ShellState};
-pub use session::{
-    Classifier, HOST_TERMINAL_MARKERS, MarkCallback, OwnStart, PromptReading, PtyParts, Pull, Session, ShellTree,
-    SpawnNonce, SpawnSpec, TreeProcess,
-};
+pub use session::{Classifier, HOST_TERMINAL_MARKERS, MarkCallback, PtyParts, Pull, Session, SpawnNonce, SpawnSpec};
 pub(crate) use session::{force_kill_tree, own_start_len};
 
 /// `root` and every process it started, for reading their memory and CPU. `None` where the platform has no way to
@@ -193,6 +188,12 @@ pub(crate) fn same_console(root: u32, pid: u32) -> Option<bool> {
         let _ = (root, pid);
         Some(true)
     }
+}
+
+/// `same_console`, for the tests that need a real GUI program (`tests/session.rs`), which a unit test has no path to.
+#[doc(hidden)]
+pub fn same_console_for_tests(root: u32, pid: u32) -> Option<bool> {
+    same_console(root, pid)
 }
 
 /// The program file process `pid` runs, or `None` where it cannot be read (the process is gone, runs as another user,

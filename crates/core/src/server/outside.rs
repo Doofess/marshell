@@ -12,7 +12,7 @@ use super::sessions::{
 use crate::agents::presets;
 use crate::outside::{ConversationKey, console_env, copy_line, lookup_path};
 use crate::profiles::detect::{
-    Program, agent_command, build_line, in_shell, resume_words, session_base_env, tab_pathext, tab_program,
+    Program, agent_command, build_line, in_shell, session_base_env, tab_pathext, tab_program,
 };
 use axum::Json;
 use axum::extract::{Path, Query, State};
@@ -249,17 +249,6 @@ fn open_plan(st: &AppState, info: &SessionInfo, ask: Ask) -> Result<Plan, String
         program: None,
         note: None,
     })
-}
-
-/// The program word and the words after it of the line "Copy resume command" copies for the tab's conversation: Resume
-/// on a live tab whose harness exited quotes each for the shell and types them at its prompt (`typing::resume_line`,
-/// #411, #450). Blocking: it reads the History index. A Resume click on a live tab, whose distro runs already, may ask
-/// the distro about a Linux link (`Ask::Distro`, ruling 3 of 2026-12-11 on #437); the bar's plan for it never reads a
-/// distro's share (`Ask::IfRunning`, #410's ruling 38).
-pub(super) fn tab_resume_words(st: &AppState, info: &SessionInfo, ask: Ask) -> Result<(String, Vec<String>), String> {
-    let plan = tab_plan(st, info, Purpose::Copy, ask)?;
-    let words = resume_words(&st.agents(), &plan.agent, plan.mode, plan.resume.target_in(&plan.cwd))?;
-    Ok((program_word(st, &plan.agent), words))
 }
 
 async fn history_plan(st: &AppState, agent: &str, session_id: &str, purpose: Purpose) -> Result<Plan, Box<Response>> {
@@ -1719,7 +1708,6 @@ mod tests {
             mode: Some(SessionMode::Manual),
             cols: 80,
             rows: 24,
-            shown: None,
         };
         let refusal = match crate::server::sessions::restart_as(&st, "t1".into(), req, false).await {
             Ok(_) => panic!("Restart started the tab"),
@@ -1743,8 +1731,8 @@ mod tests {
         assert_eq!(fake::asked("open-route"), 1);
     }
 
-    /// Ruling 2 of issuecomment-7630560519 on #437: Resume, Restart, "Open in system terminal" and the typed resume
-    /// line, each a click, refuse with the distro's own sentence when it doesn't answer within the click's wait.
+    /// Ruling 2 of issuecomment-7630560519 on #437: Resume, Restart and "Open in system terminal", each a click, refuse
+    /// with the distro's own sentence when it doesn't answer within the click's wait.
     #[tokio::test]
     async fn every_click_refuses_a_distro_that_doesnt_answer_in_time() {
         use crate::history::follow::fake;
@@ -1763,7 +1751,6 @@ mod tests {
             mode: Some(SessionMode::Manual),
             cols: 80,
             rows: 24,
-            shown: None,
         };
         match crate::server::sessions::restart_as(&st, "t1".into(), req, false).await {
             Ok(_) => panic!("Restart started the tab"),
@@ -1774,42 +1761,19 @@ mod tests {
         let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
         let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(body["reason"], LATE);
-        let info = st.registry().row("t1").unwrap();
-        assert_eq!(tab_resume_words(&st, &info, Ask::Distro), Err(LATE.to_string()));
     }
 
-    /// The same for the words Resume types on a live tab whose harness exited (`typing::resume_line`): it is a Resume
-    /// click, so it asks the distro whether or not it is listed as running.
-    #[test]
-    fn the_typed_resume_line_asks_the_distro_and_refuses_a_link_to_a_network_mount() {
-        use crate::history::follow::fake;
-        let (st, _home, _work) = ended_tab_on_a_share("typed-route", none_runs);
-        let info = st.registry().row("t1").unwrap();
-        assert_eq!(tab_resume_words(&st, &info, Ask::Distro), Err(TO_NETWORK.to_string()));
-        assert_eq!(fake::asked("typed-route"), 1);
-    }
-
-    /// #410, the owner's ruling 38: the Resume bar's plan for a live tab whose harness exited shows the line Resume types,
-    /// and a shown command never reads a distro's share: with the conversation's distro stopped, the bar asks it nothing,
-    /// while the click (above) asks it.
+    /// #410, the owner's ruling 38: a shown command never reads a distro's share: with the conversation's distro stopped,
+    /// the Resume bar's plan asks it nothing, while the click (above) asks it.
     #[tokio::test]
-    async fn the_typed_resume_plan_never_asks_a_stopped_distro() {
+    async fn the_resume_plan_never_asks_a_stopped_distro() {
         use crate::history::follow::fake;
-        let (st, _home, work) = ended_tab_on_a_share("typed-bar", none_runs);
-        // The conversation's own folder is a Windows one the tab's PowerShell can go to.
-        let body = serde_json::json!({
-            "hook_event_name": "SessionStart",
-            "session_id": "abc-2",
-            "transcript_path": fake::transcript("typed-bar", "abc-2"),
-            "cwd": work.path().to_string_lossy(),
-        });
-        st.history()
-            .note_event("claude", "t1", None, &body, 2, Some(fake::DISTRO));
-        st.0.settings.lock().unwrap().allow_input = Some(true);
-        let info = st.registry().row("t1").unwrap();
-        let shown = crate::server::typing::typed_plan(&st, &info).await;
-        assert_eq!(fake::asked("typed-bar"), 0, "{shown:?}");
-        assert_ne!(shown, Err(TO_NETWORK.to_string()));
+        let (st, _home, _work) = ended_tab_on_a_share("plan-bar", none_runs);
+        let resp = crate::server::resume_plan::resume_plan(State(st.clone()), Path("t1".into())).await;
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(fake::asked("plan-bar"), 0, "{body}");
+        assert_ne!(body["reason"], TO_NETWORK);
     }
 
     /// Ruling 1 of issuecomment-7624903659 on #437: while the conversation's distro already runs, reading its share
@@ -1992,8 +1956,7 @@ mod tests {
     }
 
     /// Ruling 3 of issuecomment-7624903659 on #437: a conversation file stored straight on a network mount, with no
-    /// link on its way, is refused with its own sentence by Resume, Restart, "Open in system terminal" and the typed
-    /// resume line alike.
+    /// link on its way, is refused with its own sentence by Resume, Restart and "Open in system terminal" alike.
     #[tokio::test]
     async fn a_file_on_a_network_mount_with_no_link_is_refused_with_its_own_sentence() {
         use crate::history::follow::fake;
@@ -2013,7 +1976,6 @@ mod tests {
             mode: Some(SessionMode::Manual),
             cols: 80,
             rows: 24,
-            shown: None,
         };
         match crate::server::sessions::restart_as(&st, "t1".into(), req, false).await {
             Ok(_) => panic!("Restart started the tab"),
@@ -2024,8 +1986,6 @@ mod tests {
         let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
         let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(body["reason"], ON_A_SHARE);
-        let info = st.registry().row("t1").unwrap();
-        assert_eq!(tab_resume_words(&st, &info, Ask::Distro), Err(ON_A_SHARE.to_string()));
         // The resume command, its distro running (`ended_tab_in_the_fake_distro`).
         let query = CommandQuery {
             purpose: Some(CommandPurpose::Resume),
