@@ -235,9 +235,10 @@ type Bar = {
   told?: ResumePlanAnswer;
   /** The core refused a click, and the reload that follows hasn't landed. */
   refused?: boolean;
-  /** "Check again" is out, and whether an ask of the bar's own waits for it, or for one still out (`numbered`). */
+  /** "Check again" is out. */
   checking?: boolean;
-  owed?: boolean;
+  /** An ask of the bar's own waits for "Check again", or for one still out (`numbered`): why it is made. */
+  owed?: BarAsk;
   /** The core's plan requests still out for the bar, "Check again" aside. */
   out: number;
   /** The tab's shell numbers its prompts (#554), so they can come faster than the core answers. */
@@ -356,7 +357,7 @@ export class SessionActions {
       clearTimeout(bar.due);
       this.endStay(bar);
       // No ask goes out from a window that has gone.
-      bar.owed = false;
+      bar.owed = undefined;
     }
   }
 
@@ -551,13 +552,14 @@ export class SessionActions {
     }
     // "Check again" reads more than this does, so its answer lands first.
     if (bar.checking && why !== "load") {
-      bar.owed = true;
+      bar.owed = "prompt";
       return;
     }
     // Guard: a batch file can bring thousands of prompts a second, so a numbered tab's bar asks one at a time, with one
     // owed. The one out was asked before this prompt, so its answer goes unused, as where a later ask overtakes it (#557).
     if (why !== "load" && bar.numbered && bar.out > 0) {
-      bar.owed = true;
+      // A prompt owed stays one: it alone drops what a click was refused for, whatever the answer.
+      if (bar.owed !== "prompt") bar.owed = why;
       this.planRequests.set(tabId, (this.planRequests.get(tabId) ?? 0) + 1);
       return;
     }
@@ -597,9 +599,10 @@ export class SessionActions {
       },
     ).finally(() => bar.out--);
     // "Check again" asks what is owed itself, and a bar that has gone owes nothing.
-    if (bar.out > 0 || !bar.owed || bar.checking || this.bars.get(tabId) !== bar) return;
-    bar.owed = false;
-    void this.askBar(tabId, "prompt");
+    const owed = bar.owed;
+    if (bar.out > 0 || !owed || bar.checking || this.bars.get(tabId) !== bar) return;
+    bar.owed = undefined;
+    void this.askBar(tabId, owed);
   }
 
   /** Puts an answer on the tab's bar. An unasked one that changes nothing sets nothing, so nothing redraws or moves. */
@@ -862,7 +865,7 @@ export class SessionActions {
     if (!bar) return;
     bar.checking = false;
     if (bar.owed) {
-      bar.owed = false;
+      bar.owed = undefined;
       void this.askBar(tabId, "prompt");
     }
     return note;
@@ -931,8 +934,9 @@ export class SessionActions {
       return;
     }
     // An earlier refusal's reload, still out, goes unused: the next load isn't taken for it. Nor is an owed ask made: it
-    // would replace what was pressed on, and drop what this click may be refused for. The end of Resume loads again.
-    if (bar) Object.assign(bar, { refused: false, owed: false });
+    // would replace what was pressed on, and drop what this click may be refused for. What follows asks for itself: a
+    // refusal and a request that threw ask again, a restart takes the bar away, and a typed line brings its own prompt.
+    if (bar) Object.assign(bar, { refused: false, owed: undefined });
     this.set({ resuming: [...this.state.resuming, tabId], resumeRefusals: without(this.state.resumeRefusals, tabId) });
     // An ask of the bar's still out would replace what was just pressed on: its answer goes unused.
     if (shown) this.planRequests.set(tabId, (this.planRequests.get(tabId) ?? 0) + 1);

@@ -1174,6 +1174,30 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     expect(s.shown()).toEqual(plan(types));
   });
 
+  // A retry is no new prompt: owed, it must not drop what the click was refused for.
+  it("makes an owed retry as a retry, which leaves a click's refusal on the bar (#557)", async () => {
+    const s = barSetup([plan(types)]);
+    await s.up();
+    await s.see(at(1));
+    const answers: ((answer: ResumePlanAnswer) => void)[] = [];
+    s.resumePlan.mockImplementation(() => new Promise<ResumePlanAnswer>((done) => answers.push(done)));
+    const why = "PSReadLine isn't loaded in this PowerShell.";
+    s.ask.mockRejectedValue({ kind: "not_ready", message: why });
+    // The prompt's ask, which stays out.
+    await s.see(at(2));
+    await s.actions.resume("a", false, true);
+    // The reload after the refusal lands first, and its retry falls due.
+    answers[1]!(refused(busy));
+    await vi.advanceTimersByTimeAsync(RESUME_RETRY_MS[0]!);
+    expect(answers).toHaveLength(2);
+    answers[0]!(plan(types));
+    await s.flush();
+    expect(answers).toHaveLength(3);
+    answers[2]!(refused(busy));
+    await s.flush();
+    expect(s.actions.getState().resumeRefusals).toEqual({ a: why });
+  });
+
   it("asks nothing at a new number while Resume is out (#557)", async () => {
     const s = barSetup([plan(types)]);
     await s.up();
