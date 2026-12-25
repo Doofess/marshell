@@ -2833,6 +2833,8 @@ impl Registry {
         // #554: a shell's prompt hook sends D, then A, so D is where the prompt is reached and takes its number, and the A
         // after it is the same prompt. An A with no D is one drawn again (a PS1 that marks itself, PowerShell's Ctrl+L),
         // unless the row wasn't at a prompt yet.
+        // cmd prints its prompt before each echoed batch line, so each counts as a prompt; kept, because the last one is
+        // the real prompt and marks can't tell them apart (#554's review).
         let mut reached = || {
             state.last_prompt = state.last_prompt.wrapping_add(1);
             Some(state.last_prompt)
