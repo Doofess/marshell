@@ -2317,6 +2317,56 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     });
   });
 
+  // A refusal has no note for the keys to read, so nothing waits on them.
+  it("asks again for a refused ended tab that comes back on screen, where the keys land on Resume", async () => {
+    const s = barSetup([refused(busy)], { state: { kind: "ended" } } as Partial<SessionInfo>);
+    await s.up();
+    // No prompt is reached in between, which would ask by itself.
+    s.context.selectedId = "b";
+    await s.see(unknown, false);
+    s.context.selectedId = "a";
+    await s.see(unknown);
+    expect(s.resumePlan).toHaveBeenCalledTimes(2);
+  });
+
+  // The new bar's own note waits its turn under the same key: a turn the old bar asked for would take its place.
+  it("asks nothing of the keys for a bar that has gone, though another has come", async () => {
+    const s = await onRefusal();
+    await s.actions.recheckResumePlan("a", true);
+    s.speech.busy = true;
+    s.actions.forgetResumePlan("a");
+    await s.actions.loadResumePlan("a");
+    await vi.advanceTimersByTimeAsync(RESUME_KEYS_STAY_MS);
+    expect(s.speech.waiting).toEqual([]);
+  });
+
+  it("asks after the keys from their last landing, not an earlier one", async () => {
+    const s = await onRefusal({ state: { kind: "ended" } } as Partial<SessionInfo>);
+    let answer: (a: ResumePlanAnswer) => void = () => {};
+    s.recheckPlan.mockReturnValueOnce(new Promise<ResumePlanAnswer>((done) => (answer = done)));
+    const checked = s.actions.recheckResumePlan("a", true);
+    /** An overlay goes up, and as it goes the keys come back to Resume. */
+    const land = async () => {
+      s.overlay.blocked = true;
+      await s.see(unknown);
+      s.overlay.blocked = false;
+      await s.see(unknown);
+    };
+    s.overlay.blocked = true;
+    await s.see(unknown);
+    answer(plan(restarts));
+    await checked;
+    s.overlay.blocked = false;
+    await s.see(unknown);
+    await vi.advanceTimersByTimeAsync(100);
+    await land();
+    // The first landing's time is up, and the keys are there.
+    await vi.advanceTimersByTimeAsync(RESUME_KEYS_STAY_MS - 50);
+    s.keys.onResume = false;
+    await vi.advanceTimersByTimeAsync(50);
+    expect(s.aloud).toEqual([note]);
+  });
+
   // Its note waits for the keys' timer, so the bar has no reason to ask the core again.
   it("asks the core nothing more on coming back to a tab whose keys land on Resume", async () => {
     const s = barSetup([plan(types), plan(restarts)], { state: { kind: "ended" } } as Partial<SessionInfo>);
