@@ -145,7 +145,7 @@
   font-weight: 600;
 }
 .editor .cm-nonmatchingBracket {
-  background: color-mix(in oklch, var(--error) 22%, transparent);
+  background: color-mix(in oklch, var(--wash-del) 22%, transparent);
 }
 .editor .cm-searchMatch {
   background: color-mix(in oklch, var(--wash-find) 24%, transparent);

@@ -119,6 +119,30 @@ describe("tints over the side pane's paper", () => {
     const bg = overlay(tokens["--wash-find-current"]!.dark, paper("dark"), alphaOf(editor, "cm-searchMatch\\.cm-searchMatch-selected", "--wash-find-current"));
     expect(contrast(tokens["--text-1"]!.dark, bg)).toBeGreaterThanOrEqual(3.7);
   });
+  // What the tints and their paper were before the two shades. The light paper is the same colour as it was.
+  const before = {
+    paper: { light: "oklch(97% 0.003 85)", dark: "oklch(18% 0 none)" },
+    error: { light: "oklch(56% 0.22 27)", dark: "oklch(67% 0.21 29)" },
+    caution: "oklch(52% 0.11 100)",
+  };
+  for (const [name, selector, share] of [
+    ["a find match", "cm-searchMatch", 0.24],
+    ["the current find match", "cm-searchMatch\\.cm-searchMatch-selected", 0.52],
+  ] as const)
+    it(`${name} is no harder to read than before (light)`, () => {
+      const wash = share === 0.24 ? "--wash-find" : "--wash-find-current";
+      expect(alphaOf(editor, selector, wash)).toBe(share);
+      const bg = overlay(tokens[wash]!.light, paper("light"), share);
+      const old = overlay(before.caution, before.paper.light, share);
+      for (const n of [...code, "--text-1"]) expect(contrast(tokens[n]!.light, bg), n).toBeGreaterThanOrEqual(contrast(tokens[n]!.light, old));
+    });
+  for (const theme of THEMES)
+    it(`code on a bracket with no partner is no harder to read than before, or 4.5:1 (${theme})`, () => {
+      const bg = overlay(tokens["--wash-del"]![theme], paper(theme), alphaOf(editor, "cm-nonmatchingBracket", "--wash-del"));
+      const old = overlay(before.error[theme], before.paper[theme], 0.22);
+      for (const n of [...code, "--text-1"])
+        expect(contrast(tokens[n]![theme], bg), n).toBeGreaterThanOrEqual(Math.min(4.5, contrast(tokens[n]![theme], old)));
+    });
   // An error or a warning written inside a card: not 4.5 before this either, and no lower after it.
   it("error and caution words on a filled card are no fainter than before (light)", () => {
     const card = overlay(tokens["--text-1"]!.light, tokens["--bg-frame"]!.light, 0.08);
