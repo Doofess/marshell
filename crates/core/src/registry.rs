@@ -410,6 +410,9 @@ pub struct Entry {
     /// tab" (#540, `typing::Refusal::lasts`), with the shell's epoch then (`Session::command_epoch`): the person may have
     /// changed the shell's settings by its next prompt. Dropped where `click_found` is. Not serialized.
     line_refused: Option<(u64, String)>,
+    /// The background the tab's last shell started with (`set_background`, #344). Saved with the tab as
+    /// `terminal_background`.
+    background: Option<String>,
 }
 
 /// Whether a tab's process was handed the one-shot file Marshell's typed line comes in (#450), and why not.
@@ -561,6 +564,7 @@ impl Entry {
             click_found: Default::default(),
             line_file: None,
             line_refused: None,
+            background: None,
         };
         entry.follow_shell(&current);
         entry.follow_harness();
@@ -1735,6 +1739,39 @@ impl Registry {
         self.started.notify_one();
     }
 
+    /// Keeps the background the tab's process `generation` started with (#344), None for one that was told none: what
+    /// `background_of` answers and layout.json saves. Call it once the process has started, so a start that fails leaves
+    /// the tab's last. A tab closed meanwhile keeps it for its reopen.
+    pub(crate) fn set_background(&self, tab_id: &str, generation: u64, background: Option<&str>) {
+        let mut guard = self.state.lock().unwrap();
+        let state = &mut *guard;
+        let Some(entry) = state
+            .open
+            .iter_mut()
+            .chain(state.closed.iter_mut())
+            .find(|e| e.info.tab_id == tab_id && e.generation == generation)
+        else {
+            return;
+        };
+        if entry.background.as_deref() == background {
+            return;
+        }
+        entry.background = background.map(str::to_string);
+        // No row shows it: the broadcast is what has layout.json saved.
+        self.tx.send_replace(state.snapshot());
+    }
+
+    /// The background the last shell of the tab started with, whether the tab is open or among the recently closed.
+    pub(crate) fn background_of(&self, tab_id: &str) -> Option<String> {
+        let state = self.state.lock().unwrap();
+        state
+            .open
+            .iter()
+            .chain(state.closed.iter())
+            .find(|e| e.info.tab_id == tab_id)
+            .and_then(|e| e.background.clone())
+    }
+
     /// The shell panel no longer holds the shell `tab_id` (it exited, or the panel let it go): its turns go with it.
     /// Broadcasts on a change.
     pub fn drop_panel(&self, tab_id: &str) {
@@ -1897,6 +1934,7 @@ impl Registry {
                 click_found: Default::default(),
                 line_file: None,
                 line_refused: None,
+                background: tab.terminal_background.clone(),
             };
             // The tab comes back where it was, not where it started.
             entry.follow_shell(tab.current_dir.as_deref().unwrap_or(&tab.cwd));
@@ -1996,6 +2034,7 @@ impl Registry {
                 preset: e.spec.preset.clone(),
                 harness: Some(e.info.harness.clone()),
                 named: Some(e.naming == Naming::Kept),
+                terminal_background: e.background.clone(),
             })
             .collect()
     }
@@ -4335,6 +4374,7 @@ mod tests {
             preset: None,
             harness: None,
             named: None,
+            terminal_background: None,
         }
     }
 

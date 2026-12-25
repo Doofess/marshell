@@ -51,6 +51,8 @@ pub fn create_request(
         setup: None,
         preset: None,
         color_scheme: None,
+        // The command line can't know what the window draws, and a guess could be wrong (#344).
+        terminal_background: None,
         cli_task: None,
     }
 }

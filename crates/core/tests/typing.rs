@@ -159,6 +159,7 @@ fn tab_answering_within(
             wslenv: wslenv.map(str::to_string),
             input_file: Some(input_file),
         }),
+        wslenv: vec![],
     };
     let session = if elevated {
         Session::spawn_marked_elevated_for_tests("t1".into(), spec).unwrap()

@@ -28,8 +28,9 @@ describe("scripts api", () => {
 
     const run = respond({ tab_id: "t1" });
     vi.stubGlobal("fetch", run);
-    await expect(runScript(endpoint, { cwd: "C:/a", script: "run", hash: "h1" })).resolves.toEqual({ tab_id: "t1" });
-    expect(call(run)).toMatchObject({ url: "http://127.0.0.1:9/v1/scripts/run", method: "POST", body: { cwd: "C:/a", script: "run", hash: "h1" } });
+    const req = { cwd: "C:/a", script: "run" as const, hash: "h1", terminal_background: "#242424" };
+    await expect(runScript(endpoint, req)).resolves.toEqual({ tab_id: "t1" });
+    expect(call(run)).toMatchObject({ url: "http://127.0.0.1:9/v1/scripts/run", method: "POST", body: req });
   });
 
   it("rejects a refusal with an ApiError", async () => {

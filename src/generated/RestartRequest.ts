@@ -17,4 +17,9 @@ mode?: SessionMode, cols: number, rows: number,
  * 36). The click works the plan out again and refuses when it differs (ruling 17). Absent for a Restart no bar
  * showed (the mode bar's): it starts as it is now.
  */
-shown?: ResumePlan, };
+shown?: ResumePlan, 
+/**
+ * The background the terminal draws right now (`CreateSessionRequest::terminal_background`). Absent: the one the
+ * tab's last shell started with.
+ */
+terminal_background?: string, };

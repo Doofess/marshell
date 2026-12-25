@@ -88,7 +88,7 @@ describe("LiveHistory: search effect", () => {
 describe("LiveHistory: the core's note is seen, not only heard", () => {
   const src = readFileSync(new URL("./LiveHistory.tsx", import.meta.url), "utf8");
   it("gives all four actions the window's receipt", () => {
-    expect(src).toMatch(/await run\(endpoint, target, size\(\), \{\s*onResumed,\s*onNote,/);
+    expect(src).toMatch(/await run\(endpoint, target, \{ \.\.\.size\(\), terminal_background: background\(\) \}, \{\s*onResumed,\s*onNote,/);
     expect(src).toMatch(/copyResumeCommand\(.*, announce, onNote\);/);
     expect(src).toMatch(/openInSystemTerminal\(.*, announce, onNote\);/);
   });

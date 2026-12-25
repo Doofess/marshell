@@ -13,7 +13,7 @@ import type { RecordingPart } from "../../generated/RecordingPart";
 import type { SearchHit } from "../../generated/SearchHit";
 import type { ExportFormat } from "../exportName";
 import { ApiError, api, coreFetch } from "./client";
-import { reasonOf, refusable, resumeCommandOf, type ResumeCommandResult } from "./sessions";
+import { reasonOf, refusable, resumeCommandOf, type ResumeCommandResult, type StartSize } from "./sessions";
 
 const conversation = (agent: string, id: string) =>
   `/v1/history/${encodeURIComponent(agent)}/${encodeURIComponent(id)}`;
@@ -53,9 +53,7 @@ async function refused<T extends object>(request: () => Promise<T>): Promise<({ 
   }
 }
 
-type Size = { cols: number; rows: number };
-
-async function startAgain(ep: Endpoint, path: string, size: Size): Promise<Resumed> {
+async function startAgain(ep: Endpoint, path: string, size: StartSize): Promise<Resumed> {
   let created: CreateSessionResponse | undefined;
   const started = await refusable(async () => {
     created = await api<CreateSessionResponse>(ep, "POST", path, size);
@@ -97,7 +95,7 @@ export const history = {
       return {};
     }),
   /** Starts the conversation again in a new tab. A 409 comes back as `{ ok: false, reason }`, as for `sessions.resume`. */
-  resume: (ep: Endpoint, agent: string, id: string, size: Size): Promise<Resumed> =>
+  resume: (ep: Endpoint, agent: string, id: string, size: StartSize): Promise<Resumed> =>
     startAgain(ep, `${conversation(agent, id)}/resume`, size),
   /** The line that starts the conversation's CLI again, to paste into a terminal. A 409 comes back as `{ ok: false, reason }`. */
   resumeCommand: (ep: Endpoint, agent: string, id: string): Promise<ResumeCommandResult> =>
@@ -111,7 +109,7 @@ export const history = {
     return started.ok && opened ? { ok: true, note: opened.note } : started;
   },
   /** Like `resume`, but Claude starts a new conversation from this one. */
-  fork: (ep: Endpoint, agent: string, id: string, size: Size): Promise<Resumed> =>
+  fork: (ep: Endpoint, agent: string, id: string, size: StartSize): Promise<Resumed> =>
     startAgain(ep, `${conversation(agent, id)}/fork`, size),
   /** The recording files the conversation ran in, in time order. Empty when it has none. */
   recordingParts: (ep: Endpoint, agent: string, id: string) => api<RecordingPart[]>(ep, "GET", `${conversation(agent, id)}/recordings`),
