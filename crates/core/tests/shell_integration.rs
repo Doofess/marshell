@@ -2644,10 +2644,31 @@ fn a_shell_says_at_its_first_prompt_whether_it_marks_its_commands() {
             wrong.push(format!("{case}: said {}", !marks));
         }
         if marks {
-            // The promise is kept, after a Ctrl+C at the prompt too.
-            sh.settle();
-            sh.type_line("\x03");
-            sh.settle();
+            // No command ends with an empty Enter, a Ctrl+C at the prompt or a prompt drawn again (Ctrl+L): the shell is
+            // still believed after each, before its first command. Each key goes in once the prompt is drawn, which its
+            // plain A says: bash prints that only once its prompt text's own programs are done.
+            let drawn = |sh: &mut Shell, from: usize| {
+                let deadline = Instant::now() + TIMEOUT;
+                while !String::from_utf8_lossy(&sh.output[from..]).contains("\x1b]133;A") {
+                    assert!(Instant::now() < deadline, "no prompt drawn: {}", sh.text());
+                    sh.read_some();
+                }
+                sh.settle();
+            };
+            drawn(sh, 0);
+            for (keys, new_prompt) in [("\r", true), ("\x03", true), ("\x0c", false)] {
+                let from = sh.output.len();
+                sh.type_line(keys);
+                // Not its attested A: the shell whose PROMPT_COMMAND is gone sends no second one.
+                if new_prompt {
+                    drawn(sh, from);
+                }
+                sh.settle();
+                if !sh.session.marks_commands() {
+                    wrong.push(format!("{case}: no longer believed after {keys:?}"));
+                }
+            }
+            // And its promise is kept.
             sh.type_line("echo kept\r");
             sh.expect(Mark::Executed);
         }
@@ -2678,8 +2699,11 @@ fn a_shell_says_at_its_first_prompt_whether_it_marks_its_commands() {
             ("", true),
             ("Remove-Module PSReadLine\n", false),
             // A restricted language mode set after Marshell's script loaded: its functions keep their own mode, C included.
+            // Set once: a prompt that sets it again as Ctrl+L draws it would do so inside Marshell's own reader, and the C
+            // of that one line never comes.
             (
-                "function global:prompt { $ExecutionContext.SessionState.LanguageMode = 'ConstrainedLanguage'; '> ' }\n",
+                "function global:prompt { if (-not $global:limited) { $global:limited = 1; \
+                 $ExecutionContext.SessionState.LanguageMode = 'ConstrainedLanguage' }; '> ' }\n",
                 true,
             ),
             // A prompt whose own text replaces the reader, as a late theme or tool does: the very prompt it is drawn at.
@@ -2744,6 +2768,39 @@ fn a_powershell_whose_reader_fails_takes_its_promise_back() {
         );
         assert!(!first, "{name}, at its first prompt: {text}");
         assert!(!sh.session.marks_commands(), "{name}, after a command: {text}");
+    }
+}
+
+/// #538, the owner's answer of 2026-12-25: a PowerShell whose profile sends `[Console]::Out` elsewhere promises a mark that
+/// never comes, at every prompt. Its first command's end, with no start seen, ends the belief for the shell's life: no
+/// later prompt's promise, an empty Enter's included, brings it back.
+#[test]
+fn a_powershell_whose_marks_never_come_is_no_longer_believed_once_a_command_ends() {
+    for name in powershells() {
+        let mut sh = pwsh_with_profile(name, "[Console]::SetOut([IO.TextWriter]::Null)\n");
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        assert!(
+            sh.session.marks_commands(),
+            "{name}: it promised nothing: {}",
+            sh.text()
+        );
+        let mut believed = Vec::new();
+        for (keys, code) in [("$null\r", Some(0)), ("\r", None), ("$null\r", Some(0))] {
+            sh.type_line(keys);
+            sh.expect(Mark::Finished(code));
+            sh.expect(Mark::PromptStart);
+            sh.settle();
+            if sh.session.marks_commands() {
+                believed.push(keys);
+            }
+        }
+        assert!(
+            !sh.session.ever_executed(),
+            "{name} marked a command, so this tests nothing: {}",
+            sh.text()
+        );
+        assert_eq!(believed, [""; 0], "{name}: still believed after these: {}", sh.text());
     }
 }
 

@@ -135,9 +135,9 @@ enum Look {
 }
 
 /// Whether a shell that attests its marks is at a prompt the watcher may trust: an attested one, of a shell that marks its
-/// commands (`ran`, `Session::marks_commands`): it has sent an attested C, or said at this prompt that it will. So what
-/// the prompt itself runs (Git Bash's own runs `git` after its A) is never in front, before the first command either
-/// (#538). A shell that never sends a C (pwsh without PSReadLine, bash whose DEBUG trap is the person's) stays at its
+/// commands (`ran`, `Session::marks_commands`): it has sent an attested C, or said at this prompt that it will, which is
+/// believed until a command of its ends with no C. So what the prompt itself runs (Git Bash's own runs `git` after its A)
+/// is never in front, before the first command either (#538). A shell that never sends a C (pwsh without PSReadLine, bash whose DEBUG trap is the person's) stays at its
 /// attested prompt while a program runs, so that prompt says nothing; the old `at_prompt` asked for a C too (review
 /// finding 2 of #434).
 fn trusted_prompt(shell: ShellState, ran: bool) -> bool {

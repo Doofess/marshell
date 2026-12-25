@@ -2989,3 +2989,89 @@ async fn a_git_bash_that_sends_no_executed_mark_shows_the_program_it_runs_and_ne
     assert_eq!(first, [""; 0], "at its first prompt: {text}");
     assert_eq!(later, [""; 0], "at its prompt after a command: {text}");
 }
+
+/// #538, the owner's answer of 2026-12-25: a PowerShell whose profile sends `[Console]::Out` elsewhere says at each prompt
+/// that it will mark the next command, and never does. The harness it runs as its first command may go unnamed; the
+/// command's end, with no start seen, ends the belief, and the harness it runs next is named, and so is the one after
+/// an empty Enter. The guarded write is refused with a harness in front, and at such a shell's prompt, whose answers to
+/// Marshell's input keys go where its marks do. In Windows PowerShell 5.1 and PowerShell 7.
+#[tokio::test]
+async fn a_harness_in_a_powershell_whose_marks_never_come_is_named_from_its_second_command_on() {
+    let dir = stand_in_dir();
+    let codex = dir.path().join(CODEX_COPY);
+    std::fs::copy(env!("CARGO_BIN_EXE_fake-agent"), &codex).unwrap();
+    // After `dir`, so on an unwind it drops first: the stand-in is stopped by its PID before its folder goes.
+    let reaper = StandInReaper::new(&codex);
+    let path = std::env::var("PATH").unwrap_or_default();
+    for id in integrated_powershells() {
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let (state, app) = typing_core(home.path(), &id, &path);
+        // The person's profile, which this test can't put where PowerShell looks for it (the real Documents folder): its
+        // lines go before the installed script's own, which PowerShell runs right after the profile.
+        let script = marshell_core::paths::shell_dir(home.path()).join("marshell.ps1");
+        let history = home.path().join("history.txt").to_string_lossy().replace('\'', "''");
+        let own = std::fs::read_to_string(&script).unwrap();
+        std::fs::write(
+            &script,
+            format!(
+                "Set-PSReadLineOption -HistorySavePath '{history}'\n[Console]::SetOut([IO.TextWriter]::Null)\n{own}"
+            ),
+        )
+        .unwrap();
+        let tab = start_tab(&app, &id, work.path(), None).await;
+        assert!(fresh_prompt(&state, &tab, 0).await, "{id}: no first prompt");
+        let session = state.session(&tab).unwrap();
+        let promised = session.marks_commands();
+        let names = |st: &AppState, tab: &str| {
+            st.registry()
+                .row(tab)
+                .is_some_and(|row| row.harness.as_deref() == Some("codex"))
+        };
+        let run = |how: &str| format!("& '{}' {how}\r", codex.display()).into_bytes();
+
+        let before = epoch(&state, &tab);
+        session.write_input(run("sleep-then-exit 3"));
+        // No C came, so the end's D and the next prompt's A are the only two marks.
+        let mut ended = fresh_prompt(&state, &tab, before + 1).await;
+        let mut named = Vec::new();
+        let mut refused = Vec::new();
+        for enter_first in [false, true] {
+            if enter_first {
+                let before = epoch(&state, &tab);
+                session.write_input(b"\r".to_vec());
+                ended &= fresh_prompt(&state, &tab, before + 1).await;
+            }
+            let before = epoch(&state, &tab);
+            session.write_input(run("sleep"));
+            named.push(wait_until(&state, &tab, names).await);
+            refused.push(resume_types(&state, &tab, "Write-Output 'marker-538'").await.is_err());
+            reaper.stop();
+            ended &= fresh_prompt(&state, &tab, before + 1).await;
+        }
+        let left = wait_until(&state, &tab, |st, tab| !names(st, tab)).await;
+        let at_prompt = resume_types(&state, &tab, "Write-Output 'marker-538'").await;
+        let marked = session.ever_executed();
+        let text = screen(&state, &tab);
+        stop(&state, &tab);
+        assert!(
+            promised,
+            "{id}: it promised nothing, so this tests another shell: {text}"
+        );
+        assert!(
+            !marked,
+            "{id}: it marked a command, so this tests another shell: {text}"
+        );
+        assert!(ended, "{id}: a command or an empty Enter brought no new prompt: {text}");
+        assert_eq!(named, [true, true], "{id}: the row's harness, by command: {text}");
+        assert_eq!(refused, [true, true], "{id}: Marshell typed at the harness: {text}");
+        assert!(left, "{id}: the harness that ended stayed on the row: {text}");
+        assert!(
+            at_prompt.is_err(),
+            "{id}: Marshell typed into it: {at_prompt:?}: {text}"
+        );
+        assert!(!text.contains("marker-538"), "{id}: {text}");
+    }
+    drop(reaper);
+    drop(dir);
+}
