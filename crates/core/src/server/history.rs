@@ -906,6 +906,12 @@ async fn open_in_new_tab(
     )
     .await
     .map_err(boxed)?;
+    // The new tab holds the conversation before its harness reports it, and where it never does (no hooks): a second
+    // Resume would start a second harness on it (#647). A fork's is a new one, whose id only its own report tells.
+    if !fork {
+        st.registry()
+            .conversation_recorded(&created.tab_id, &agent_name, &meta.session_id);
+    }
     // The conversation Claude starts in that tab takes the same name.
     if tab_name.is_some() {
         st.history().name_tab(&created.tab_id, tab_name.as_deref());

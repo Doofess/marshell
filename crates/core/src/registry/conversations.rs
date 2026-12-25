@@ -215,7 +215,8 @@ impl Registry {
             .any(|c| c.agent == agent && c.session_id == id)
     }
 
-    /// The history recorded conversation `id` of `agent` for the open tab `tab_id`, now or in an earlier run of the app.
+    /// The history recorded conversation `id` of `agent` for the open tab `tab_id`, now or in an earlier run of the app,
+    /// or its Resume started the tab on it.
     /// Broadcasts when the conversations that run changed.
     pub(crate) fn conversation_recorded(&self, tab_id: &str, agent: &str, id: &str) {
         let mut state = self.state.lock().unwrap();
@@ -239,7 +240,6 @@ impl Registry {
 #[cfg(test)]
 mod tests {
     use super::super::*;
-    use crate::registry::{HarnessReport, Relaunch, Start};
 
     const SUPPORTED: [&str; 3] = ["claude", "codex", "antigravity"];
 

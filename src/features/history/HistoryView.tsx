@@ -211,7 +211,7 @@ export function HistoryView(p: HistoryViewProps) {
   };
 
   const shown = p.conversation;
-  const live = (c: Conversation) => (c.tab_id ? p.liveTabFor(c) : null);
+  const live = (c: Conversation) => p.liveTabFor(c);
   const shownConversation = typeof shown === "object" && shown !== null && "session_id" in shown ? shown : null;
   const scrollToTurn = selected?.kind === "hit" && shownConversation?.session_id === selected.hit.session_id ? selected.hit.turn : undefined;
 
