@@ -218,6 +218,7 @@ Session state per tab: session number, agent (or, for a manual CLI, the program)
 
 ### 5.4 Doctor
 
+- *Amendment (2026-12-24, the owner's word):* the Doctor is removed (#571); this section records what it was.
 - Runs entirely locally with zero tokens, in the background, never blocking the UI. Each adapter contributes checks. Also run each CLI's own doctor command (for example `claude doctor`) and fold its output in.
 - **Broken:** hook script missing or not executable (the CLI treats this as a non-blocking error, so a safety hook can silently stop working), MCP server failing to connect or auth expired, config that does not parse, skill frontmatter missing or malformed, the same MCP server defined in two scopes, outdated CLI version, hooks configured in a CLI whose hook engine is off (Claude Code's `disableAllHooks`), our status line chain broken, a CLI sending its own desktop notifications in addition to ours.
 - **Waste:** MCP servers and skills unused in the last 30 days (scan transcripts: MCP tool calls carry the server name, skill use appears as Skill tool calls), token cost estimate per server (tool definition characters divided by 4, adjusted for whether that CLI loads tool definitions lazily, so the number is not exaggerated), skill descriptions that are too long (suggest shortening rather than removing), scope too broad (a user-level server used in one project only).
