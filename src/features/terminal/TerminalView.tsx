@@ -5,7 +5,7 @@ import { useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef
 import { focusOnChange, focusOnUnblock } from "./terminalFocus";
 import type { Endpoint } from "../../generated/Endpoint";
 import { osOfPlatform } from "../../lib/keymap";
-import { shortcutOwner } from "./terminalKeys";
+import { shortcutOwner, takePasteKey } from "./terminalKeys";
 import { trackLastLine } from "./lastLine";
 import { onCoreEvent } from "../../lib/api/coreEvents";
 import { claimsKey } from "../sessions/useNavigation";
@@ -77,7 +77,7 @@ type Props = {
   theme?: TerminalThemeProp;
   /** The resolved terminal font (terminalFont.ts). A change applies at once. Default: the bundled font at 13 px. */
   font?: { family: string; size: number; wtFamily?: string };
-  /** Hears an image-only paste (Ctrl+Shift+V with an image on the clipboard). Any other paste goes to the terminal as before. */
+  /** Hears an image-only paste (Ctrl+V, or ⌘V on macOS, with an image on the clipboard). Any other paste goes to the terminal as before. */
   onImagePaste?: (image: Blob) => void;
   /** The process behind this terminal ended (the core's exit frame), after the line saying so is written. Read through a ref. */
   onExited?: (code: number) => void;
@@ -256,6 +256,8 @@ export function TerminalView({ endpoint, tabId, elevated = false, placeholder, o
         e.stopPropagation();
         return true;
       }
+      // Ctrl+V runs the browser's own paste, which arrives as the paste event below; Ctrl+Shift+V does nothing (terminalKeys.ts).
+      if (takePasteKey(e, osOfPlatform(endpoint.platform))) return false;
       // So do the navigation chords once navigation has started (Ctrl+Shift+arrow selects a word until then).
       if (e.type === "keydown" && claimsKey(e, osOfPlatform(endpoint.platform), "terminal")) return false;
       return true;

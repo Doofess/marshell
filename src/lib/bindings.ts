@@ -1,8 +1,11 @@
 import { COMMANDS, type Binding, type Command, type Os } from "./keymap";
 import { DEFAULT_NAV_MODIFIER, type NavModifier } from "./navigation/modifier";
 
-/** The part of a KeyboardEvent shortcut matching reads. Matching uses `code`, the physical key, never `key`, the character it types. */
-export type KeyEventLike = { code: string; ctrlKey: boolean; shiftKey: boolean; altKey: boolean; metaKey: boolean };
+/**
+ * The part of a KeyboardEvent shortcut matching reads. Matching uses `code`, the physical key, never `key`, the character it types.
+ * One exception: the terminal's Paste goes by the letter (`takePasteKey` in terminalKeys.ts), and reads `key` and `keyCode` for it.
+ */
+export type KeyEventLike = { code: string; key?: string; keyCode?: number; ctrlKey: boolean; shiftKey: boolean; altKey: boolean; metaKey: boolean };
 export type Chord = { code: string; ctrl: boolean; shift: boolean; alt: boolean; meta: boolean };
 
 const NAV_KEYS: Record<NavModifier, Pick<Chord, "ctrl" | "shift" | "alt">> = {
@@ -62,7 +65,10 @@ export const RESERVED: Reserved[] = [
   { os: "windows", chord: { code: "KeyZ", ...ctrlShift }, reason: "Ctrl+Shift+Z is Redo in a text box." },
   { os: "linux", chord: { code: "KeyZ", ...ctrlShift }, reason: "Ctrl+Shift+Z is Redo in a text box." },
   { os: "all", chord: { code: "KeyC", ...ctrlShift }, reason: "Ctrl+Shift+C is how a terminal copies; terminals never use plain Ctrl+C for that." },
-  { os: "all", chord: { code: "KeyV", ...ctrlShift }, reason: "Ctrl+Shift+V is how a terminal pastes." },
+  { os: "windows", chord: { code: "KeyV", ...bare, ctrl: true }, reason: "Ctrl+V is how a terminal pastes." },
+  { os: "linux", chord: { code: "KeyV", ...bare, ctrl: true }, reason: "Ctrl+V is how a terminal pastes." },
+  // Does nothing by default. Paste itself may be bound to it once the Keybindings screen ships (#457); no other command may.
+  { os: "all", chord: { code: "KeyV", ...ctrlShift }, reason: "Ctrl+Shift+V is kept free for a terminal's Paste." },
   { os: "windows", chord: { code: "KeyJ", ...ctrlShift }, reason: "Ctrl+Shift+J opens the webview's developer console in a development build." },
   { os: "linux", chord: { code: "KeyJ", ...ctrlShift }, reason: "Ctrl+Shift+J opens the webview's developer console in a development build." },
   { os: "linux", chord: { code: "KeyU", ...ctrlShift }, reason: "Ctrl+Shift+U starts Unicode entry in GTK and IBus." },
