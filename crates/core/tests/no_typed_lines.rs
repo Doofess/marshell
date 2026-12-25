@@ -1,9 +1,10 @@
-//! #607: Marshell writes no command line and Enter of its own into a running shell. `SCOPE.md` and ADR 0007 say why: a
-//! line typed for the person runs in whatever is at the prompt by then, and whoever holds the API's token could run one.
+//! #607: Marshell writes no command line and Enter of its own into a running shell. `SCOPE.md` and ADR 0009 say why: a
+//! line typed for the person runs in whatever is at the prompt by then.
 //!
 //! The first test holds the list of every place that writes to a terminal, by its line of source: a new one, or a changed
-//! one, fails it until someone has read it against the rule. The second presses the token's own routes, and the third
-//! sends the settings route the switch that once allowed such a line.
+//! one, fails it until someone has read it against the rule. It reads that line alone, so it can't see a line break put
+//! into the bytes before a listed call, or a writer imported under another name. The second sends the token's text routes
+//! an Enter, and the third sends the settings route the switch that once allowed such a line.
 
 mod common;
 
@@ -107,11 +108,13 @@ fn every_write_to_a_terminal_is_one_of_the_known_ones() {
         let after = tests.split_once("\n}\n").map_or("", |(_, after)| after);
         assert_eq!(after.trim(), "", "{name}: code after its tests");
         for line in code.lines().map(str::trim).filter(|line| !line.starts_with("//")) {
-            // `.input(` is `Trusted::input` in the core and the window; the host's is the pipe the core writes to.
-            let call = ["write_input(", "type_in(", ".input("]
+            // `.input(` is `Trusted::input` in the core and the window; the host's is the pipe the core writes to. The
+            // names count without their bracket too, since a writer handed over as a function writes all the same.
+            let named = ["write_input", "type_in", ".input(", "Trusted::input"]
                 .iter()
                 .any(|f| line.contains(*f));
-            let writes = call && !line.contains("fn ") && !name.starts_with("host/");
+            let declared = line.contains("fn ") || line.starts_with("use ");
+            let writes = named && !declared && !name.starts_with("host/");
             // `Session::input` is private to its file.
             if writes || (name.ends_with("pty/session.rs") && line.contains("self.input")) {
                 found.push((name.clone(), line.to_string()));
@@ -127,12 +130,14 @@ fn every_write_to_a_terminal_is_one_of_the_known_ones() {
     found.sort();
     assert_eq!(
         found, known,
-        "a new or changed write to a terminal: it must never be a command line and an Enter (ADR 0007)"
+        "a new or changed write to a terminal: it must never be a command line and an Enter (ADR 0009)"
     );
 }
 
-/// Whoever holds the token can't press Enter: `/input`, `/fill` and `/send` (which the CLI and the skill call) refuse a
-/// line break and every key sequence, and nothing of the text reaches the terminal.
+/// The token's text routes press no Enter: `/input`, `/fill` and `/send` (which the CLI and the skill call) refuse a line
+/// break and every key sequence, and nothing of the text reaches the terminal. The token's holder can still press one:
+/// the pty WebSocket takes the same token and carries the person's own keys, Enter among them, into any terminal but an
+/// administrator's (`pty_ws.rs`). That is a person's key from the window, never a line of Marshell's own.
 #[tokio::test]
 async fn the_token_routes_never_press_enter() {
     let (cwd, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());

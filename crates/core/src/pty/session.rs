@@ -801,7 +801,7 @@ impl Session {
     }
 
     /// Every write to the terminal comes here: keys from the window, the token routes, and the core's own answer to a
-    /// cursor query. Nothing of Marshell's own is a command line with an Enter: `SCOPE.md` and ADR 0007 say why, and
+    /// cursor query. Nothing of Marshell's own is a command line with an Enter: `SCOPE.md` and ADR 0009 say why, and
     /// `tests/no_typed_lines.rs` lists the callers.
     pub fn write_input(&self, bytes: Vec<u8>) {
         let _ = self.input.send(bytes);
