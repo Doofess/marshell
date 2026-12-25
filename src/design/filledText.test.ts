@@ -392,12 +392,12 @@ describe("text on filled rows and boxes", () => {
 // The rule tokens.css states: which text tiers each plain wash takes, on either shade.
 describe("every text tier on the washes it may stand on", () => {
   const takes = { "--fill": ["--text-1", "--text-2", "--text-3"], "--fill-strong": ["--text-1", "--text-2"] };
-  for (const theme of THEMES)
+  for (const look of LOOKS)
     for (const surface of ["--bg-work", "--bg-frame"])
       for (const [wash, tiers] of Object.entries(takes))
-        it(`${tiers.join(", ")} on ${wash} over ${surface} (${theme})`, () => {
-          const bg = background({ name: "", under: [surface, wash], text: {} }, { theme, tokens, washes });
-          for (const t of tiers) expect(contrast(tokens[t]![theme], bg), t).toBeGreaterThanOrEqual(4.5);
+        it(`${tiers.join(", ")} on ${wash} over ${surface} (${look.name})`, () => {
+          const bg = background({ name: "", under: [surface, wash], text: {} }, look);
+          for (const t of tiers) expect(contrast(look.tokens[t]![look.theme], bg), t).toBeGreaterThanOrEqual(4.5);
         });
 });
 
@@ -413,11 +413,11 @@ describe("no rule writes a tier on a wash that cannot take it", () => {
     }),
   );
   it("finds the rules it is meant to check", () => expect(pairs.length).toBeGreaterThan(50));
-  for (const theme of THEMES)
+  for (const look of LOOKS)
     for (const surface of ["--bg-work", "--bg-frame"])
-      it(`over ${surface} (${theme})`, () => {
+      it(`over ${surface} (${look.name})`, () => {
         const low = pairs.flatMap(({ where, wash, tier }) => {
-          const ratio = contrast(tokens[tier]![theme], background({ name: "", under: [surface, wash], text: {} }, { theme, tokens, washes }));
+          const ratio = contrast(look.tokens[tier]![look.theme], background({ name: "", under: [surface, wash], text: {} }, look));
           return ratio < 4.5 ? [`${where}: ${tier} on ${wash} ${ratio.toFixed(2)}`] : [];
         });
         expect(low, low.join("; ")).toEqual([]);
