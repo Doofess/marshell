@@ -324,6 +324,8 @@ function global:__MarshellInputTaken {
 function global:__MarshellAddLineOffer {
     Set-StrictMode -Off
     if (-not $global:__MarshellNonce -or $env:OS -ne 'Windows_NT') { return '' }
+    # Guard: the question below would load a PSReadLine you removed again, over Marshell's own PSConsoleHostReadLine.
+    if (-not (Get-Module PSReadLine)) { return '' }
     $e = [char]27
     # -Bound alone, since Windows PowerShell 5.1's PSReadLine 2.0 has no -Chord. Vi command mode's key reads `<Shift+Enter>`.
     foreach ($h in @(Get-PSReadLineKeyHandler -Bound -ErrorAction Ignore)) {

@@ -481,6 +481,27 @@ fn powershell_gets_the_pasted_lines_whole() {
     }
 }
 
+/// #603: asking PSReadLine for its keys doesn't load it again for a person who removed it at the prompt: it stays gone, each
+/// command is still marked, and nothing is offered.
+#[cfg(windows)]
+#[test]
+fn powershell_leaves_a_psreadline_the_person_removed_unloaded() {
+    for name in powershells() {
+        let mut sh = pwsh_with_profile(name, "");
+        sh.expect(Mark::PromptStart);
+        sh.type_line("Remove-Module PSReadLine\r");
+        sh.expect(Mark::Finished(Some(0)));
+        for _ in 0..2 {
+            sh.settle();
+            assert!(!holds_lines(&sh), "{name}");
+            sh.type_line("Write-Output ('loaded-' + [bool](Get-Module PSReadLine))\r");
+            sh.expect(Mark::Executed);
+            sh.expect(Mark::Finished(Some(0)));
+        }
+        assert!(!sh.text().contains("loaded-True"), "{name}: {}", sh.text());
+    }
+}
+
 /// #603: the shell offers nothing without PSReadLine, or where the person bound Shift+Enter to something else, so the
 /// window pastes there as it always did. While a command runs the offer is over, and the next prompt makes it again.
 #[cfg(windows)]
