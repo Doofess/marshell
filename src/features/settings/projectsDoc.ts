@@ -1,6 +1,7 @@
 import type { Alias } from "../../generated/Alias";
 import type { AliasInfo } from "../../generated/AliasInfo";
 import type { ProjectInfo } from "../../generated/ProjectInfo";
+import type { StartDir } from "../pane/place";
 
 /** One alias row as edited. `exists` is what the core found when it was read; editing the path forgets it. */
 export type Row = { name: string; path: string; exists?: boolean };
@@ -67,13 +68,17 @@ const holds = (project: string, cwd: string) => {
 const leaf = (p: string) => p.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || p;
 
 /**
- * The picker's options and the one preselected. The routed cwd's project is the listed project holding it (the longest match);
- * when none does, the cwd itself is offered first, so the palette command always lands on the focused session's folder.
- * With no cwd the first project is selected.
+ * The picker's options and the one preselected. A launch folder's project is the listed project holding it (the longest
+ * match). A project the core named (`startDirOf`, for a tab that moved) is that project alone: a listed project that only
+ * holds it is another one. Either way, a folder no listed project answers for is offered first, so the palette command
+ * always lands on the focused session's folder. With no tab the first project is selected, and with no project to name
+ * (null), none.
  */
-export function pickProject(projects: ProjectInfo[], cwd: string | undefined): { options: ProjectInfo[]; selected: string | null } {
-  if (cwd === undefined) return { options: projects, selected: projects[0]?.path ?? null };
-  const holder = projects.filter((p) => holds(p.path, cwd)).sort((a, b) => b.path.length - a.path.length)[0];
-  if (holder) return { options: projects, selected: holder.path };
-  return { options: [{ path: cwd, name: leaf(cwd), branch: null, last_used_ms: 0 }, ...projects], selected: cwd };
+export function pickProject(projects: ProjectInfo[], start: StartDir): { options: ProjectInfo[]; selected: string | null } {
+  if (start === undefined) return { options: projects, selected: projects[0]?.path ?? null };
+  if (start === null) return { options: projects, selected: null };
+  const dir = typeof start === "string" ? start : start.project;
+  const match = typeof start === "string" ? projects.filter((p) => holds(p.path, dir)).sort((a, b) => b.path.length - a.path.length)[0] : projects.find((p) => norm(p.path) === norm(dir));
+  if (match) return { options: projects, selected: match.path };
+  return { options: [{ path: dir, name: leaf(dir), branch: null, last_used_ms: 0 }, ...projects], selected: dir };
 }

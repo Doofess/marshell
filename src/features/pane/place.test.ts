@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SessionInfo } from "../../generated/SessionInfo";
-import { copiesOnlyOf, currentDirOf, placeKeyOf, placeMoved, scriptsDirOf, sshNameOf, typedAgentOf } from "./place";
+import { copiesOnlyOf, currentDirOf, pickerStartOf, placeKeyOf, placeMoved, scriptsDirOf, sshNameOf, startDirOf, typedAgentOf } from "./place";
 
 const info = (patch: Partial<SessionInfo> = {}): SessionInfo =>
   ({ tab_id: "t1", name: "one", agent: null, profile_id: "p", cwd: "C:\\dev\\app", project: "C:\\dev\\app", subfolder: "", state: { kind: "running" }, ...patch }) as unknown as SessionInfo;
@@ -91,6 +91,35 @@ describe("typedAgentOf", () => {
   });
   it("is null with no tab", () => {
     expect(typedAgentOf(undefined)).toBeNull();
+  });
+});
+
+describe("startDirOf", () => {
+  it("is the project the core found for the current directory of a tab that moved (#652)", () => {
+    const moved = info({ current_dir: "C:\\dev\\b\\src", current_project: "C:\\dev\\b" });
+    expect(startDirOf(moved)).toEqual({ project: "C:\\dev\\b" });
+    expect(pickerStartOf(startDirOf(moved))).toBe("C:\\dev\\b");
+  });
+  it("is the launch directory of a tab that hasn't moved, even inside a checkout", () => {
+    expect(startDirOf(info({ current_project: "C:\\dev" }))).toBe("C:\\dev\\app");
+    expect(startDirOf(info({ current_dir: "C:\\dev\\app", current_project: "C:\\dev" }))).toBe("C:\\dev\\app");
+    expect(pickerStartOf("C:\\dev\\app")).toBe("C:\\dev\\app");
+  });
+  it("knows its launch directory however the shell writes it: Git Bash, WSL, case and a trailing slash", () => {
+    for (const current_dir of ["/c/dev/app", "/mnt/c/dev/app", "c:/dev/APP/"]) {
+      expect(startDirOf(info({ current_dir, current_project: "C:\\dev" })), current_dir).toBe("C:\\dev\\app");
+      // With no project named (an ssh in front, an ended WSL tab), it still starts where it was launched.
+      expect(startDirOf(info({ current_dir })), current_dir).toBe("C:\\dev\\app");
+    }
+  });
+  it("is none for a tab that moved where the core names no project: never the reported directory (ADR 0008)", () => {
+    expect(startDirOf(info({ current_dir: "/c/dev/b" }))).toBeNull();
+    expect(startDirOf(info({ current_dir: "\\\\evil\\share" }))).toBeNull();
+    expect(pickerStartOf(null)).toBeNull();
+  });
+  it("is nothing to say with no tab", () => {
+    expect(startDirOf(undefined)).toBeUndefined();
+    expect(pickerStartOf(undefined)).toBeNull();
   });
 });
 
