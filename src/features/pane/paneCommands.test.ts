@@ -223,6 +223,14 @@ describe("recentProjectOf", () => {
     expect(recentProjectOf([tab("s1", "C:\\work\\api", { current_dir: "\\\\server\\share" })], "s1")).toBe("");
     expect(recentProjectOf([tab("s1", "C:\\work\\api", { ssh: { target: { host: "box" } } })], "s1")).toBe("");
   });
+  it("knows the launch directory as a shell may spell it, and gives the launch project, never the report (#672)", () => {
+    const at = (current_dir: string, patch: Partial<SessionInfo> = {}) =>
+      recentProjectOf([tab("s1", "Z:\\proj\\src", { project: "Z:\\proj", current_dir, ...patch })], "s1");
+    expect(at("/z/proj/src")).toBe("Z:\\proj");
+    expect(at("/mnt/z/proj/src")).toBe("Z:\\proj");
+    expect(at("/z/proj")).toBe("");
+    expect(at("/z/proj/src", { ssh: { target: { host: "box" } } })).toBe("");
+  });
   it("is empty with no session on screen", () => {
     expect(recentProjectOf(infos, undefined)).toBe("");
     expect(recentProjectOf(infos, "gone")).toBe("");

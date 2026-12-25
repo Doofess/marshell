@@ -13,6 +13,14 @@ export function currentDirOf(info: SessionInfo): string {
 }
 
 /**
+ * Whether the tab is still in its launch directory, compared as a shell may spell it (Git Bash reports `/c/…` for the launch
+ * directory itself). For deciding only: what is handed on is `cwd` or `project`, never the reported text (ADR 0008).
+ */
+export function inLaunchDir(info: SessionInfo): boolean {
+  return namesDir(currentDirOf(info), info.cwd);
+}
+
+/**
  * The directory the repo scripts are read from, and none with no tab: the project the core found for the tab's current
  * directory (`current_project`). Never the reported directory itself: the scripts route reads what it is given, and a report
  * can name a network path, which must never be opened (ADR 0008). The core names no project for one. While it names none,
@@ -21,7 +29,7 @@ export function currentDirOf(info: SessionInfo): string {
 export function scriptsDirOf(info: SessionInfo | undefined): string | undefined {
   if (info === undefined) return undefined;
   if (info.current_project !== undefined) return info.current_project;
-  return currentDirOf(info) === info.cwd ? info.cwd : undefined;
+  return inLaunchDir(info) ? info.cwd : undefined;
 }
 
 /**
@@ -33,8 +41,7 @@ export type StartDir = string | { project: string } | null | undefined;
 
 export function startDirOf(info: SessionInfo | undefined): StartDir {
   if (info === undefined) return undefined;
-  // Compared as a shell may spell it (Git Bash reports `/c/…` for the launch directory itself); only `cwd` is handed on.
-  if (namesDir(currentDirOf(info), info.cwd)) return info.cwd;
+  if (inLaunchDir(info)) return info.cwd;
   const project = scriptsDirOf(info);
   return project === undefined ? null : { project };
 }
