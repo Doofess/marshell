@@ -1137,20 +1137,49 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     expect(core.most).toBe(1);
   });
 
-  // The window's own load is never held back, and a prompt waits for it as for any other ask.
-  it("counts a load still out: a prompt's ask waits for it, and no load waits (#557)", async () => {
+  /** From here each of the core's answers is held, and given in any order by hand: one entry per request. */
+  const holdEach = (s: ReturnType<typeof barSetup>) => {
+    const answers: ((answer: ResumePlanAnswer) => void)[] = [];
+    s.resumePlan.mockImplementation(() => new Promise<ResumePlanAnswer>((done) => answers.push(done)));
+    return answers;
+  };
+
+  // A harness exits: its bar comes up with a load, and the shell's prompt follows before the answer.
+  it("asks at once at a prompt while the load is out, and shows that answer as it comes (#557)", async () => {
     const s = barSetup([plan(types)]);
-    const core = holdAnswers(s);
-    await s.up(at(1));
-    await s.see(at(2));
-    expect(s.resumePlan).toHaveBeenCalledTimes(1);
-    void s.actions.loadResumePlan("a");
+    const answers = holdEach(s);
+    await s.up({ kind: "running" });
+    await s.see(at(1));
+    expect(answers).toHaveLength(2);
+    answers[1]!(plan(restarts));
     await s.flush();
-    expect(s.resumePlan).toHaveBeenCalledTimes(2);
-    await core.answer(plan(types));
-    expect(s.resumePlan).toHaveBeenCalledTimes(2);
-    await core.answer(plan(types));
-    expect(s.resumePlan).toHaveBeenCalledTimes(3);
+    expect(s.shown()).toEqual(plan(restarts));
+    answers[0]!(plan(types));
+    await s.flush();
+    expect(s.shown()).toEqual(plan(restarts));
+    expect(answers).toHaveLength(2);
+  });
+
+  // A bar that comes up while a batch file streams its prompts would otherwise stay empty until the file ends.
+  it("shows a plan on a bar that comes up while the numbers stream, before they stop (#557)", async () => {
+    const s = barSetup([plan(types)]);
+    const answers = holdEach(s);
+    await s.up(at(10));
+    await s.see(at(11));
+    await s.see(at(12));
+    expect(answers).toHaveLength(2);
+    // Both asked before the latest prompt.
+    answers[0]!(plan(elsewhere));
+    answers[1]!(plan(elsewhere));
+    await s.flush();
+    expect(s.shown()).toBeUndefined();
+    expect(answers).toHaveLength(3);
+    // The owed ask's answer lands though another prompt has come, which owes one more.
+    await s.see(at(13));
+    answers[2]!(plan(restarts));
+    await s.flush();
+    expect(s.shown()).toEqual(plan(restarts));
+    expect(answers).toHaveLength(4);
   });
 
   /** A bar that has seen prompt 1, now with an ask out for prompt 2 and one owed for prompt 3. */

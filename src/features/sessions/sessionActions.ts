@@ -239,8 +239,8 @@ type Bar = {
   checking?: boolean;
   /** An ask of the bar's own waits for "Check again", or for one still out (`numbered`): why it is made. */
   owed?: BarAsk;
-  /** The core's plan requests still out for the bar, "Check again" aside. */
-  out: number;
+  /** The bar's own ask now out, loads and "Check again" aside, and whether it was the owed one, whose answer lands. */
+  ask?: { lands: boolean };
   /** The tab's shell numbers its prompts (#554), so they can come faster than the core answers. */
   numbered?: boolean;
   /** The handover of a rechecked plan's note, after the toast that comes before it. */
@@ -537,12 +537,15 @@ export class SessionActions {
 
   /** Asks the core what Resume on the tab will run, for its bar to show. */
   async loadResumePlan(tabId: string): Promise<void> {
-    if (!this.bars.has(tabId)) this.bars.set(tabId, { tried: 0, out: 0 });
+    if (!this.bars.has(tabId)) this.bars.set(tabId, { tried: 0 });
     await this.askBar(tabId, "load");
   }
 
-  /** Asks the core for the plan of a tab whose bar is up, and keeps trying a refusal that can clear. Nothing starts. */
-  private async askBar(tabId: string, why: BarAsk): Promise<void> {
+  /**
+   * Asks the core for the plan of a tab whose bar is up, and keeps trying a refusal that can clear. Nothing starts.
+   * `wasOwed`: this is the ask that was owed to an earlier one or to "Check again".
+   */
+  private async askBar(tabId: string, why: BarAsk, wasOwed = false): Promise<void> {
     const bar = this.bars.get(tabId);
     if (!bar) return;
     // A tab off screen asks nothing on the bar's own account.
@@ -556,11 +559,13 @@ export class SessionActions {
       return;
     }
     // Guard: a batch file can bring thousands of prompts a second, so a numbered tab's bar asks one at a time, with one
-    // owed. The one out was asked before this prompt, so its answer goes unused, as where a later ask overtakes it (#557).
-    if (why !== "load" && bar.numbered && bar.out > 0) {
+    // owed (#557). The one out was asked before this prompt, so its answer goes unused, as where a later ask overtakes it.
+    // The owed one's answer lands all the same: voided too, a stream of prompts would leave the bar with nothing new.
+    // A load is no ask of the bar's own: it goes at once, and holds none back.
+    if (why !== "load" && bar.numbered && bar.ask) {
       // A prompt owed stays one: it alone drops what a click was refused for, whatever the answer.
       if (bar.owed !== "prompt") bar.owed = why;
-      this.planRequests.set(tabId, (this.planRequests.get(tabId) ?? 0) + 1);
+      if (!bar.ask.lands) this.planRequests.set(tabId, (this.planRequests.get(tabId) ?? 0) + 1);
       return;
     }
     clearTimeout(bar.retry);
@@ -568,7 +573,8 @@ export class SessionActions {
     if (why !== "retry") bar.tried = 0;
     // A request that failed says nothing of the tab: unasked, it leaves what the bar shows, if it shows anything yet.
     let answered = false;
-    bar.out++;
+    const mine = why === "load" ? undefined : { lands: wasOwed };
+    if (mine) bar.ask = mine;
     await this.keepPlan(
       tabId,
       async (endpoint) => {
@@ -597,12 +603,14 @@ export class SessionActions {
         else if (answered && !again) this.settle(tabId, bar, answer, keysMove);
         bar.refused = false;
       },
-    ).finally(() => bar.out--);
-    // "Check again" asks what is owed itself, and a bar that has gone owes nothing.
+    );
+    // A load owes nothing. Then "Check again" asks what is owed itself, and a bar that has gone owes nothing.
+    if (!mine || bar.ask !== mine) return;
+    bar.ask = undefined;
     const owed = bar.owed;
-    if (bar.out > 0 || !owed || bar.checking || this.bars.get(tabId) !== bar) return;
+    if (!owed || bar.checking || this.bars.get(tabId) !== bar) return;
     bar.owed = undefined;
-    void this.askBar(tabId, owed);
+    void this.askBar(tabId, owed, true);
   }
 
   /** Puts an answer on the tab's bar. An unasked one that changes nothing sets nothing, so nothing redraws or moves. */
@@ -866,7 +874,7 @@ export class SessionActions {
     bar.checking = false;
     if (bar.owed) {
       bar.owed = undefined;
-      void this.askBar(tabId, "prompt");
+      void this.askBar(tabId, "prompt", true);
     }
     return note;
   }
