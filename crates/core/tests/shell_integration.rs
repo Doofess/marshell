@@ -13,6 +13,10 @@ use std::time::{Duration, Instant};
 
 const TIMEOUT: Duration = Duration::from_secs(20);
 
+/// How long a shell may take from its start to its first prompt. The tests start several shells side by side, and on a
+/// busy machine Windows PowerShell once had no prompt after 20 s (#620). Only a shell that never prompts gets there.
+const FIRST_PROMPT: Duration = Duration::from_secs(60);
+
 fn profile(command: &str, family: ShellFamily) -> Profile {
     Profile {
         id: "test".into(),
@@ -161,9 +165,14 @@ impl Shell {
         String::from_utf8_lossy(&self.output).into_owned()
     }
 
+    /// When a wait that starts now gives up: a shell none of whose marks were matched may still be starting.
+    fn deadline(&self) -> Instant {
+        Instant::now() + if self.seen == 0 { FIRST_PROMPT } else { TIMEOUT }
+    }
+
     /// Waits for the next mark after the ones already seen that equals `want`.
     fn expect(&mut self, want: Mark) {
-        let deadline = Instant::now() + TIMEOUT;
+        let deadline = self.deadline();
         loop {
             {
                 let marks = self.marks.lock().unwrap();
@@ -185,7 +194,7 @@ impl Shell {
     /// Waits for the next end mark after the ones already seen, whatever its code, and returns the code. Unlike
     /// `expect`, it never steps over an end mark with the wrong code.
     fn next_finished(&mut self) -> Option<i32> {
-        let deadline = Instant::now() + TIMEOUT;
+        let deadline = self.deadline();
         loop {
             {
                 let marks = self.marks.lock().unwrap();
@@ -225,7 +234,7 @@ impl Shell {
     }
 
     fn expect_text(&mut self, want: &str) {
-        let deadline = Instant::now() + TIMEOUT;
+        let deadline = self.deadline();
         while !self.text().contains(want) {
             assert!(Instant::now() < deadline, "no {want:?} in output: {}", self.text());
             self.read_some();
@@ -404,6 +413,278 @@ fn conpty_turns_marshells_input_keys_into_the_chords_psreadline_binds() {
             sh.session.write_input(key.as_bytes().to_vec());
             sh.expect_text(want);
         }
+    }
+}
+
+/// A line break of a paste PSReadLine holds, `ADD_LINE` in `src/features/terminal/heldPaste.ts`: the character `marshell.ps1`
+/// binds to PSReadLine's AddLine.
+#[cfg(windows)]
+const ADD_LINE: &str = "\u{fdd0}";
+
+/// #603: whether the shell says its line editor reads now and `ADD_LINE` adds a line there, as the window reads it: the
+/// offer with the tab's nonce, and no attested C or D since.
+#[cfg(windows)]
+fn holds_lines(sh: &Shell) -> bool {
+    let (text, nonce) = (sh.text(), nonce_of(sh));
+    let Some(at) = text.rfind(&format!("\x1b]633;P;MarshellAddLine=1;{nonce}\x1b\\")) else {
+        return false;
+    };
+    !text[at..].contains("\x1b]633;C;") && !text[at..].contains("\x1b]633;D;")
+}
+
+/// Pastes `lines` as the window does: with `ADD_LINE` between them where the shell offers it, else with Enter.
+#[cfg(windows)]
+fn paste_lines(sh: &mut Shell, lines: &str) {
+    sh.settle();
+    let line_break = if holds_lines(sh) { ADD_LINE } else { "\r" };
+    sh.session.write_input(lines.replace('\n', line_break).into_bytes());
+    sh.settle();
+}
+
+/// #603: three lines pasted at the prompt stand on the input line, and the person's Enter runs them.
+#[cfg(windows)]
+#[test]
+fn powershell_holds_pasted_lines_until_enter() {
+    for name in powershells() {
+        let mut sh = pwsh_with_profile(name, "");
+        sh.expect(Mark::PromptStart);
+        paste_lines(
+            &mut sh,
+            "Write-Output ('ran-' + 'one')\nWrite-Output ('ran-' + 'two')\nWrite-Output ('ran-' + 'three')",
+        );
+        let ran = sh.text().matches("ran-one").count() + sh.text().matches("ran-two").count();
+        assert_eq!(ran, 0, "{name}: a pasted line ran by itself: {}", sh.text());
+        sh.type_line("\r");
+        for want in ["ran-one", "ran-two", "ran-three"] {
+            sh.expect_text(want);
+        }
+    }
+}
+
+/// #603: the text arrives whole and in order: blank lines, indentation, quotes, a trailing line break, non-ASCII text and
+/// 200 lines. The pasted command writes a here-string to a file, so what PowerShell got is read back exactly.
+#[cfg(windows)]
+#[test]
+fn powershell_gets_the_pasted_lines_whole() {
+    for name in powershells() {
+        let mut sh = pwsh_with_profile(name, "");
+        sh.expect(Mark::PromptStart);
+        let file = sh._home.path().join("pasted.txt");
+        let mut body = String::from("first \"a 'b'\" $x `n\n\n    indented 'c \"d\"'\n\n");
+        body.push_str("שלום é ü 日本 😀 €\n");
+        for i in 0..200 {
+            body.push_str(&format!("{}line {i} {{[(\n", " ".repeat(i % 9)));
+        }
+        body.push_str("last");
+        let path = file.to_string_lossy().replace('\'', "''");
+        paste_lines(
+            &mut sh,
+            &format!("$pasted = @'\n{body}\n'@\n[IO.File]::WriteAllText('{path}', $pasted)\n"),
+        );
+        assert!(!file.exists(), "{name}: the paste ran by itself");
+        sh.type_line("\r");
+        sh.expect(Mark::Executed);
+        sh.expect(Mark::PromptStart);
+        let got = std::fs::read_to_string(&file).unwrap().replace("\r\n", "\n");
+        assert_eq!(got, body, "{name}");
+    }
+}
+
+/// #603, review 1: ConPTY reads its input 4096 bytes at a time, and ends a key sequence cut after its ESC or its `ESC [`
+/// there, as an Esc and text. So a line break that is such a sequence arrives broken at some lengths of the text before
+/// it, and Esc takes that text away. Here the first line break falls on every byte around that edge, in a shell's first
+/// paste and in its second.
+#[cfg(windows)]
+#[test]
+fn powershell_gets_a_held_paste_whole_wherever_conptys_reads_cut_it() {
+    for name in powershells() {
+        for first in 4093..=4096 {
+            let mut sh = pwsh_with_profile(name, "");
+            sh.expect(Mark::PromptStart);
+            for round in 1..=2 {
+                let file = sh._home.path().join(format!("pasted-{round}.txt"));
+                let path = file.to_string_lossy().replace('\'', "''");
+                let body = format!("{}\n  two\n\nfour", "a".repeat(first - "$pasted = '".len()));
+                paste_lines(
+                    &mut sh,
+                    &format!("$pasted = '{body}'\n[IO.File]::WriteAllText('{path}', $pasted)"),
+                );
+                assert!(!file.exists(), "{name}, {first}, paste {round}: it ran by itself");
+                sh.type_line("\r");
+                sh.expect(Mark::Executed);
+                sh.expect(Mark::PromptStart);
+                let got = std::fs::read_to_string(&file).unwrap_or_default().replace("\r\n", "\n");
+                assert!(
+                    got == body,
+                    "{name}, first line {first}, paste {round}: got {} of {} bytes, ending {:?}",
+                    got.len(),
+                    body.len(),
+                    &got[got.len().saturating_sub(60)..]
+                );
+            }
+        }
+    }
+}
+
+/// The command lines the shell reported so far, each cut to its first line.
+#[cfg(windows)]
+fn command_lines(sh: &Shell) -> Vec<String> {
+    let marks = sh.marks.lock().unwrap();
+    marks
+        .iter()
+        .filter_map(|m| match m {
+            Mark::CommandLine(line) => Some(line.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// #603, review 1: Esc after a held paste clears the line at the prompt, as before any paste. ConPTY holds back a lone Esc
+/// for good once it has read a win32-input-mode key record, so a paste must never type one.
+#[cfg(windows)]
+#[test]
+fn powershell_clears_a_held_paste_on_esc() {
+    for name in powershells() {
+        let mut sh = pwsh_with_profile(name, "");
+        sh.expect(Mark::PromptStart);
+        paste_lines(&mut sh, "'one'\n'two'\n'three'");
+        sh.session.write_input(b"\x1b".to_vec());
+        sh.settle();
+        sh.type_line("$null = 'clean'\r");
+        sh.expect(Mark::Executed);
+        assert_eq!(command_lines(&sh), ["$null = 'clean'"], "{name}: {}", sh.text());
+    }
+}
+
+/// #603, review 1: a program started after a held paste, in the same tab, gets Esc and then a letter as those two keys:
+/// not nothing, and then the letter with Alt.
+#[cfg(windows)]
+#[test]
+fn a_program_started_after_a_held_paste_gets_esc() {
+    // Each key as its character and its modifiers, up to a `q`, so a key that never came can't leave the test waiting.
+    let keys = "[Console]::WriteLine('reads' + ' keys')\n$got = @()\ndo { $k = [Console]::ReadKey($true); $got += \"$([int]$k.KeyChar):$([int]$k.Modifiers)\" } until ($k.KeyChar -eq 'q')\n[Console]::WriteLine('got ' + ($got -join ','))\n";
+    for name in powershells() {
+        let mut sh = pwsh_with_profile(name, "");
+        sh.expect(Mark::PromptStart);
+        paste_lines(&mut sh, "$null = 'one'\n$null = 'two'\n$null = 'three'");
+        assert!(holds_lines(&sh), "{name}: the paste wasn't held: {}", sh.text());
+        sh.type_line("\r");
+        sh.expect(Mark::Executed);
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        let file = sh._home.path().join("keys.ps1");
+        std::fs::write(&file, keys).unwrap();
+        let path = file.to_string_lossy().replace('\'', "''");
+        sh.type_line(&format!("{name} -NoProfile -ExecutionPolicy Bypass -File '{path}'\r"));
+        sh.expect_text("reads keys");
+        for key in ["\x1b", "x", "q"] {
+            sh.settle();
+            sh.session.write_input(key.as_bytes().to_vec());
+        }
+        sh.expect_text("got ");
+        sh.settle();
+        assert!(sh.text().contains("got 27:0,120:0,113:0"), "{name}: {}", sh.text());
+    }
+}
+
+/// #603: asking PSReadLine for its keys doesn't load it again for a person who removed it at the prompt: it stays gone, each
+/// command is still marked, and nothing is offered.
+#[cfg(windows)]
+#[test]
+fn powershell_leaves_a_psreadline_the_person_removed_unloaded() {
+    for name in powershells() {
+        let mut sh = pwsh_with_profile(name, "");
+        sh.expect(Mark::PromptStart);
+        sh.type_line("Remove-Module PSReadLine\r");
+        sh.expect(Mark::Finished(Some(0)));
+        for _ in 0..2 {
+            sh.settle();
+            assert!(!holds_lines(&sh), "{name}");
+            sh.type_line("Write-Output ('loaded-' + [bool](Get-Module PSReadLine))\r");
+            sh.expect(Mark::Executed);
+            sh.expect(Mark::Finished(Some(0)));
+        }
+        assert!(!sh.text().contains("loaded-True"), "{name}: {}", sh.text());
+    }
+}
+
+/// #603: a change of edit mode clears every binding, so the shell binds its character again at the next prompt, in the mode
+/// then in use: pasted lines wait for Enter there too.
+#[cfg(windows)]
+#[test]
+fn powershell_holds_pasted_lines_in_each_edit_mode() {
+    for name in powershells() {
+        let mut sh = pwsh_with_profile(name, "");
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        for mode in ["Emacs", "Vi", "Windows"] {
+            sh.type_line(&format!("Set-PSReadLineOption -EditMode {mode}\r"));
+            sh.expect(Mark::Executed);
+            sh.expect(Mark::PromptStart);
+            sh.settle();
+            assert!(holds_lines(&sh), "{name}, {mode}: {}", sh.text());
+            paste_lines(
+                &mut sh,
+                &format!("Write-Output ('{mode}-' + 'one')\nWrite-Output ('{mode}-' + 'two')"),
+            );
+            assert!(
+                !sh.text().contains(&format!("{mode}-one")),
+                "{name}, {mode}: it ran by itself"
+            );
+            sh.type_line("\r");
+            sh.expect_text(&format!("{mode}-one"));
+            sh.expect_text(&format!("{mode}-two"));
+            sh.expect(Mark::PromptStart);
+            sh.settle();
+        }
+    }
+}
+
+/// #603: the shell offers nothing without PSReadLine, or where the person bound its character to something else, in any
+/// table or as the start of a chord, so the window pastes there as it always did, and their binding stays. Their own
+/// Shift+Enter has no part in it. While a command runs the offer is over, and the next prompt makes it again.
+#[cfg(windows)]
+#[test]
+fn powershell_offers_to_hold_lines_only_where_its_character_adds_one() {
+    for name in powershells() {
+        for (body, theirs) in [
+            ("Remove-Module PSReadLine\n", ""),
+            (
+                "Set-PSReadLineKeyHandler -Chord ([string][char]0xFDD0) -Function AcceptLine\n",
+                "AcceptLine",
+            ),
+            (
+                "Set-PSReadLineKeyHandler -Chord ([string][char]0xFDD0 + ',x') -Function Undo\n",
+                "Undo",
+            ),
+            (
+                "Set-PSReadLineOption -EditMode Vi\nSet-PSReadLineKeyHandler -ViMode Command -Chord ([string][char]0xFDD0) -Function ViAppendLine\n",
+                "ViAppendLine",
+            ),
+        ] {
+            let mut sh = pwsh_with_profile(name, body);
+            sh.expect(Mark::PromptStart);
+            sh.settle();
+            assert!(!holds_lines(&sh), "{name}: {body}");
+            if !theirs.is_empty() {
+                sh.type_line("Write-Output ('bound-' + (@(Get-PSReadLineKeyHandler -Bound | Where-Object { $_.Key.IndexOf([char]0xFDD0) -ge 0 } | ForEach-Object Function) -join '+') + '.')\r");
+                sh.expect_text(&format!("bound-{theirs}."));
+            }
+        }
+        let mut sh = pwsh_with_profile(
+            name,
+            "Set-PSReadLineKeyHandler -Chord 'Shift+Enter' -Function AcceptLine\n",
+        );
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        assert!(holds_lines(&sh), "{name}: {}", sh.text());
+        sh.type_line("$null = Read-Host ('in' + 'front')\r");
+        sh.expect_text("infront");
+        assert!(!holds_lines(&sh), "{name}: a program is in front");
+        sh.type_line("\r");
+        sh.expect(Mark::Finished(Some(0)));
+        sh.settle();
+        assert!(holds_lines(&sh), "{name}: {}", sh.text());
     }
 }
 
@@ -607,7 +888,7 @@ fn pwsh_reports_its_folder_after_cd() {
         std::fs::create_dir(sh._home.path().join("sub")).unwrap();
         sh.expect(Mark::PromptStart);
         sh.type_line("cd sub\r");
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + TIMEOUT;
         loop {
             let cwd = sh.session.current_cwd();
             if cwd.as_deref().is_some_and(|p| p.ends_with("sub")) {
