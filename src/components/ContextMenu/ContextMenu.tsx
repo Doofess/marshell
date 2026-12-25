@@ -163,7 +163,7 @@ export function ContextMenu({ items, label, anchor, onRun, onClose }: Props) {
     setActive(menuRowAfter(seen, items, active));
   }
 
-  const openRow =openId === null ? undefined : items.find((i): i is MenuRow => isAction(i) && i.id === openId);
+  const openRow = openId === null ? undefined : items.find((i): i is MenuRow => isAction(i) && i.id === openId);
   const subItems = openRow?.rows;
 
   // Measure once laid out, then pull the menu back inside the window; again when its rows change, since a new one can be wider.
