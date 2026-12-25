@@ -330,6 +330,81 @@ async fn an_undo_of_hooks_off_puts_the_records_of_what_is_marshells_back() {
     assert_eq!(records(&e), off);
 }
 
+// Found in the 7a final review: with the person's own hooks in an event, a repair (Set up again, over a file whose
+// Marshell entries went by hand) removes Marshell's entries and appends them again, and undoing it dropped the setup's
+// records while the file still held the entries. Antigravity is left out: its repair sets the one `marshell` hook whole.
+#[tokio::test]
+async fn an_undone_repair_beside_the_persons_own_hooks_keeps_the_setups_records_after_a_restart() {
+    use marshell_core::agents::{claude, codex};
+    for (agent, events) in [
+        ("claude", claude::hooks::STATUS_EVENTS.to_vec()),
+        ("codex", codex::hooks::STATUS_EVENTS.to_vec()),
+    ] {
+        let (e, codex_hooks) = codex_env();
+        let file = if agent == "claude" { &e.settings } else { &codex_hooks };
+        let own = |event: &str| format!("my-{event}");
+        let mine: serde_json::Map<String, Value> = events
+            .iter()
+            .map(|event| {
+                let group = json!([{"hooks": [{"type": "command", "command": own(event)}]}]);
+                (event.to_string(), group)
+            })
+            .collect();
+        std::fs::write(file, json!({ "hooks": mine }).to_string()).unwrap();
+        let plan = format!("/v1/agents/{agent}/hooks/plan");
+        let set_up = |app: axum::Router| {
+            let plan = plan.clone();
+            async move {
+                let (status, preview) = post(&app, &plan, WANT()).await;
+                assert_eq!(status, StatusCode::OK, "{preview}");
+                let (status, applied) = post(&app, "/v1/config/apply", shown(&preview)).await;
+                assert_eq!(status, StatusCode::OK, "{applied}");
+                applied["snapshot_id"].as_str().unwrap().to_string()
+            }
+        };
+        set_up(e.app.clone()).await;
+        let set_up_records = records(&e);
+        assert!(!set_up_records.is_empty(), "{agent}: set-up recorded nothing");
+
+        // Marshell's group in one event gone by hand; the person's own group there stays.
+        let mut hooks: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+        let (event, groups) = hooks["hooks"]
+            .as_object_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|(_, groups)| groups.as_array().is_some_and(|g| g.len() == 2))
+            .unwrap_or_else(|| panic!("{agent}: no event with the person's group and Marshell's"));
+        let mine = own(event);
+        groups
+            .as_array_mut()
+            .unwrap()
+            .retain(|group| group.to_string().contains(&mine));
+        assert_eq!(groups.as_array().unwrap().len(), 1, "{agent}: {groups}");
+        std::fs::write(file, hooks.to_string()).unwrap();
+        let broken = std::fs::read(file).unwrap();
+
+        let snapshot = set_up(e.app.clone()).await;
+        assert_ne!(std::fs::read(file).unwrap(), broken, "{agent}: nothing was repaired");
+
+        // The app is started again on the same folders before the person undoes the repair.
+        let again = router(
+            AppState::new(TOKEN.into(), PORT, Vec::new(), e.home.clone(), Vec::new())
+                .with_claude_settings(e.settings.clone())
+                .with_codex_hooks(codex_hooks.clone())
+                .with_codex_version(Some("0.163.0".into()))
+                .with_agent_path(|_| None),
+        );
+        let (status, undone) = post(&again, &format!("/v1/snapshots/{snapshot}/undo"), json!({})).await;
+        assert_eq!(status, StatusCode::OK, "{agent}: {undone}");
+        assert_eq!(std::fs::read(file).unwrap(), broken, "{agent}: as before the repair");
+        assert_eq!(
+            records(&e),
+            set_up_records,
+            "{agent}: managed.json is as before the repair"
+        );
+    }
+}
+
 #[tokio::test]
 async fn an_undo_after_the_file_was_deleted_is_refused_and_writes_nothing() {
     let (e, chain, _, _, _) = claude_set_up().await;

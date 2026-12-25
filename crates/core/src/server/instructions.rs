@@ -1202,6 +1202,95 @@ mod tests {
         }
     }
 
+    /// The project's doc `security` with its copies written, and Antigravity's copy then edited by hand. Answers the
+    /// doc's path, the copy's and what the copy held before the edit.
+    async fn changed_copy(r: &Rig) -> (PathBuf, PathBuf, String) {
+        let doc = r.project.join(".marshell").join("instructions").join("security.md");
+        write(
+            &doc,
+            "---\ndescription: 'd'\nclis: [claude, antigravity]\nglobs: []\n---\nBe careful.\n",
+        );
+        let (status, body) = post(&r.st, "review", &serde_json::json!({"project": r.project})).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        apply(&r.st, &serde_json::from_str(&body).unwrap());
+        let copy = r.project.join(".agents").join("rules").join("marshell-security.md");
+        let original = fs::read_to_string(&copy).unwrap();
+        assert!(original.contains("Be careful."), "{original}");
+        fs::write(&copy, original.replace("Be careful.", "Mine.")).unwrap();
+        (doc, copy, original)
+    }
+
+    /// Previews a fix of Antigravity's copy and applies it. Answers the snapshot's id.
+    async fn fix_and_apply(r: &Rig, take_copy: bool) -> String {
+        let req = serde_json::json!({
+            "scope": "project", "project": r.project, "name": "security", "cli": "antigravity", "take_copy": take_copy,
+        });
+        let (status, body) = post(&r.st, "copy", &req).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        apply(&r.st, &serde_json::from_str(&body).unwrap());
+        r.st.0.config.snapshots().list(None).unwrap()[0].id.clone()
+    }
+
+    async fn undo(st: &AppState, snapshot: &str) {
+        let uri = format!("/v1/snapshots/{snapshot}/undo");
+        let (status, body) = call(st, "POST", &uri, Some(serde_json::json!({})), true).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    #[tokio::test]
+    async fn a_changed_copy_is_put_back_and_that_can_be_undone() {
+        let r = rig();
+        let (doc, copy, original) = changed_copy(&r).await;
+        let (doc_before, edited) = (fs::read(&doc).unwrap(), fs::read(&copy).unwrap());
+        assert_eq!(view_ok(&r.st, Some(&r.project)).await.changed_outside, 1);
+
+        let snapshot = fix_and_apply(&r, false).await;
+        assert_eq!(fs::read_to_string(&copy).unwrap(), original);
+        assert_eq!(fs::read(&doc).unwrap(), doc_before, "the doc is left alone");
+        assert_eq!(view_ok(&r.st, Some(&r.project)).await.changed_outside, 0);
+        assert!(managed::list(&r.home).unwrap().is_empty());
+
+        undo(&r.st, &snapshot).await;
+        assert_eq!(fs::read(&copy).unwrap(), edited);
+    }
+
+    #[tokio::test]
+    async fn a_changed_copys_text_is_taken_into_the_doc_and_that_can_be_undone() {
+        let r = rig();
+        let (doc, copy, _) = changed_copy(&r).await;
+        let (doc_before, edited) = (fs::read(&doc).unwrap(), fs::read(&copy).unwrap());
+
+        let snapshot = fix_and_apply(&r, true).await;
+        let text = fs::read_to_string(&doc).unwrap();
+        assert!(text.contains("Mine.") && !text.contains("Be careful."), "{text}");
+        assert!(text.contains("clis: [claude, antigravity]"), "{text}");
+        assert!(fs::read_to_string(&copy).unwrap().contains("Mine."));
+        // The other harness's copy is now behind the doc, and Review brings it up.
+        let v = view_ok(&r.st, Some(&r.project)).await;
+        assert_eq!((v.changed_outside, v.out_of_date), (0, 1), "{v:?}");
+        let claude = r.project.join(".claude").join("rules").join("marshell-security.md");
+        assert!(fs::read_to_string(claude).unwrap().contains("Be careful."));
+        assert!(managed::list(&r.home).unwrap().is_empty());
+
+        undo(&r.st, &snapshot).await;
+        assert_eq!(fs::read(&doc).unwrap(), doc_before);
+        assert_eq!(fs::read(&copy).unwrap(), edited);
+    }
+
+    #[tokio::test]
+    async fn without_a_managed_distro_wsl_is_not_asked_what_runs() {
+        let r = rig_with(vec![wsl_profile()], |st| {
+            st.with_running_distros(|| panic!("asked which distros run"))
+        });
+        // Marshell set up a harness on Windows only.
+        managed_in(&r, &r.ext.join(".claude").join("settings.json").to_string_lossy());
+        write(
+            &r.home.join("instructions").join("security.md"),
+            &doc_text("s", "Be careful.\n"),
+        );
+        assert_eq!(view_ok(&r.st, None).await.user_docs.len(), 1);
+    }
+
     fn stopped_project(r: &Rig) -> String {
         let share = format!(r"\\wsl.localhost\{DISTRO}\home\u\repo");
         record(&r.home, Path::new(&share), 2).unwrap();
