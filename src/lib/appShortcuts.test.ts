@@ -133,7 +133,6 @@ describe("commandShortcut", () => {
     expect(commandShortcut("nav-none")).toEqual({ kind: "nonePane" });
     expect(commandShortcut("focus-mode")).toEqual({ kind: "focusMode" });
     expect(commandShortcut("sidebar")).toEqual({ kind: "sidebar" });
-    expect(commandShortcut("doctor")).toBeNull();
     expect(commandShortcut("profiles")).toBeNull();
   });
 });

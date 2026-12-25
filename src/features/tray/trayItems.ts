@@ -7,7 +7,7 @@ import { inSentence } from "../sessions/phraseCase";
 export type { Os };
 
 export type TraySession = { id: string; project: string; projectKey: string; subfolder?: string; name: string; status: GlyphKind; phrase: string; agent: SessionKind };
-export type TrayState = { os: Os; sessions: TraySession[]; paused: boolean; doctorIssues: number | null; departures: boolean };
+export type TrayState = { os: Os; sessions: TraySession[]; paused: boolean; departures: boolean };
 export type TrayItem = { id: string; label: string; kind: "item" | "session" | "separator"; shortcut?: string; disabled?: boolean };
 
 const WAITING = new Set<GlyphKind>(["needs-permission", "needs-question"]);
@@ -16,8 +16,8 @@ const sep = (n: number): TrayItem => ({ id: `sep-${n}`, label: "", kind: "separa
 
 /**
  * The tray menu: open the window, open Departures, who needs you (at most five, by project and name, then how many more),
- * go to the oldest waiting, then pause, the doctor, Settings, and quit last. Only sessions that wait on the user are listed.
- * The live app opens Departures; `doctorIssues: null` leaves out the Doctor until it is available. The design stories show both.
+ * go to the oldest waiting, then pause, Settings, and quit last. Only sessions that wait on the user are listed.
+ * `departures` offers Open Departures, in the live app and in the design stories.
  */
 export function trayItems(s: TrayState): TrayItem[] {
   const waiting = s.sessions.filter((x) => WAITING.has(x.status));
@@ -34,7 +34,6 @@ export function trayItems(s: TrayState): TrayItem[] {
     sep(2),
     { id: "pause", label: s.paused ? "Resume notifications" : "Pause notifications", kind: "item" },
   );
-  if (s.doctorIssues !== null) items.push({ id: "doctor", label: s.doctorIssues === 0 ? "Doctor: all clear" : `Doctor: ${s.doctorIssues} ${s.doctorIssues === 1 ? "issue" : "issues"}`, kind: "item" });
   items.push({ id: "settings", label: "Settings…", kind: "item" }, sep(3), { id: "quit", label: "Quit Marshell", kind: "item" });
   return items;
 }

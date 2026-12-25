@@ -1,22 +1,16 @@
 import { describe, expect, it } from "vitest";
 import { menuKey } from "../../components/ContextMenu/menuKeys";
-import { appMenuItems, appMenuKey, doctorItemLabel, isMenuTrigger, leavesAppMenu, menuAnchor, menuKeyCloses, menuPlace, pressMenuButton, SETTINGS_ITEMS, toggleMenu, type MenuState } from "./appMenu";
+import { appMenuItems, appMenuKey, isMenuTrigger, leavesAppMenu, menuAnchor, menuKeyCloses, menuPlace, pressMenuButton, SETTINGS_ITEMS, toggleMenu, type MenuState } from "./appMenu";
 
 describe("appMenu", () => {
-  it("the_menu_lists_settings_history_doctor_instructions_departures", () => {
+  it("the_menu_lists_settings_history_instructions_departures", () => {
     const items = appMenuItems("windows");
-    expect(items.map((i) => ("label" in i ? i.label : "-"))).toEqual(["Settings", "History", "Doctor", "Instructions", "Departures"]);
+    expect(items.map((i) => ("label" in i ? i.label : "-"))).toEqual(["Settings", "History", "Instructions", "Departures"]);
     expect(items[0]).toMatchObject({ submenu: true });
     expect(items[1]).toMatchObject({ shortcut: "Ctrl+Shift+Y" });
   });
   it("settings_lists_its_six_sections", () => {
     expect(SETTINGS_ITEMS.map((s) => s.label)).toEqual(["Appearance", "Agents", "Shell profiles", "Notifications", "History settings", "Diagnostics"]);
-  });
-  it("doctor_reads_its_count_and_no_number_before_a_check", () => {
-    expect(doctorItemLabel(undefined)).toBe("Doctor");
-    expect(doctorItemLabel(0)).toBe("Doctor, no issues");
-    expect(doctorItemLabel(1)).toBe("Doctor, 1 issue");
-    expect(doctorItemLabel(3)).toBe("Doctor, 3 issues");
   });
   it("a_menu_with_no_anchor_opens_at_the_bottom_left", () => {
     expect(menuPlace(null, { w: 200, h: 160 }, { w: 1200, h: 800 })).toEqual({ x: 8, y: 632 });
