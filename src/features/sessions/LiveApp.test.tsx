@@ -895,6 +895,21 @@ describe("LiveApp: the Files panel's wiring", () => {
   });
 });
 
+describe("LiveApp: the current directory (#652)", () => {
+  const source = readFileSync(join(__dirname, "LiveApp.tsx"), "utf8");
+  it("starts Browse…, Open HTML file… and Instructions where the tab is", () => {
+    expect(source).toContain("return o.shell ? panelTab?.cwd : startDirOf(stateRef.current.infos.find((i) => i.tab_id === o.key));");
+    expect(source.split("pickFile(pickerStartOf(dialogDir())")).toHaveLength(3);
+    expect(source).toContain("folder={dialogDir()}");
+  });
+  it("opens Edit references where the tab is", () => {
+    expect(source).toContain('setSettingsCwd(id === "edit-references" ? startDirOf(focusedInfo) : undefined);');
+  });
+  it("gives the Browser menu's note the harness that runs", () => {
+    expect(source).toContain("autoNote: autoOpenNoteOf(focusedInfo, hooks)");
+  });
+});
+
 describe("LiveApp: collapse through the saved tree", () => {
   it("a collapse through the saved tree announces Collapsed all folders.", () => {
     const source = readFileSync(join(__dirname, "LiveApp.tsx"), "utf8");

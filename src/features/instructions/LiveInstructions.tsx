@@ -14,6 +14,7 @@ import { useCoverPage } from "../browser/pageCover";
 import { SaveDialog, type SaveChoice } from "../editor/SaveDialog";
 import { isSaveKey } from "../editor/TextTab";
 import type { EditorPrefs } from "../editor/editorPrefs";
+import type { StartDir } from "../pane/place";
 import { CopiesReview } from "./CopiesReview";
 import { InstructionsPage } from "./InstructionsPage";
 import { copyFixOf, toSave } from "./instructionsModel";
@@ -25,8 +26,8 @@ const message = (e: unknown) => (e instanceof ApiError ? e.message : e instanceo
 
 export type LiveInstructionsProps = {
   endpoint: Endpoint | null;
-  /** The focused session's folder, else the shell panel's: the first project is the one holding it. */
-  folder: string | null;
+  /** Where the focused tab or the shell panel is (`startDirOf`): it picks the first project. */
+  folder: StartDir;
   prefs: EditorPrefs;
   announce: (text: string) => void;
   onClose: () => void;
@@ -60,7 +61,7 @@ export function LiveInstructions({ endpoint, folder, prefs, announce, onClose }:
     if (s.closed) onClose();
   }, [s.closed, onClose]);
 
-  // The known projects; the first project is the one holding the folder, once they are read.
+  // The known projects; the first project is the one the folder picks (`initialState`), once they are read.
   useEffect(() => {
     if (!endpoint) return;
     let live = true;

@@ -21,6 +21,14 @@ describe("the Instructions page's reducer", () => {
     expect(initialState(projects, "C:/dev/app/src").project).toBe("C:/dev/app");
     expect(initialState(projects, "C:/elsewhere").project).toBeNull();
   });
+  it("starts on the project the core named, and on none where it names none or Marshell doesn't know it (#652)", () => {
+    const two: ProjectInfo[] = [...projects, { path: "C:/dev/b", name: "b", branch: null, last_used_ms: 0 }];
+    expect(initialState(two, { project: "C:\\dev\\b" }).project).toBe("C:/dev/b");
+    expect(initialState(two, null).project).toBeNull();
+    // Inside a listed project but not that project: its instructions are another project's.
+    expect(initialState(two, { project: "C:/dev/app/inner" }).project).toBeNull();
+    expect(initialState(two, undefined).project).toBe("C:/dev/app");
+  });
   it("drops a view read for another project than the page's, so a slow first read can't hide the project's docs", () => {
     // The page reads the view before the projects are known (no project), then again on the first project; slice 8a's live
     // check saw the first answer come in last and leave the project showing "No docs yet".

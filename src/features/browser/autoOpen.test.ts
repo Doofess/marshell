@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { autoOpenList, autoOpenNote, AUTO_OPEN_OK } from "./autoOpen";
+import type { SessionInfo } from "../../generated/SessionInfo";
+import { autoOpenList, autoOpenNote, autoOpenNoteOf, AUTO_OPEN_OK } from "./autoOpen";
 
 describe("autoOpenNote", () => {
   it("says nothing for a plain shell or a CLI whose hooks are in", () => {
@@ -18,6 +19,18 @@ describe("autoOpenNote", () => {
     expect(autoOpenList(["qwen"], {})).toEqual([{ agent: "qwen", label: "Qwen Code", text: "Reports no file writes" }]);
   });
 
+});
+
+describe("autoOpenNoteOf", () => {
+  const info = (patch: Partial<SessionInfo>) => ({ agent: null, ...patch }) as SessionInfo;
+  it("names the harness that runs in the tab, never the one it was launched as (#652)", () => {
+    expect(autoOpenNoteOf(info({ agent: "claude", harness: "codex" }), {})).toBe("Not in this terminal: Codex's hooks aren't set up.");
+    expect(autoOpenNoteOf(info({ harness: "qwen" }), {})).toBe("Not in this terminal: Qwen Code reports no file writes.");
+  });
+  it("says nothing for a launched harness back at its shell, and no tab", () => {
+    expect(autoOpenNoteOf(info({ agent: "codex" }), {})).toBeNull();
+    expect(autoOpenNoteOf(undefined, {})).toBeNull();
+  });
 });
 
 describe("autoOpenList", () => {

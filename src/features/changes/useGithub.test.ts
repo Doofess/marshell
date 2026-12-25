@@ -1,5 +1,52 @@
-import { describe, expect, it } from "vitest";
-import { askedAt, countsAsAsk, githubSchedule, recountKey } from "./useGithub";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mountHook } from "../../test/hooks";
+import { askedAt, countsAsAsk, githubSchedule, recountKey, useGithub } from "./useGithub";
+
+vi.mock("react", async () => ({ ...await vi.importActual("react"), ...(await import("../../test/hooks")).hooks }));
+const readGithub = vi.hoisted(() => vi.fn());
+vi.mock("./githubApi", () => ({ readGithub }));
+
+describe("useGithub when the tab's place changes (#652)", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.stubGlobal("window", Object.assign(new EventTarget(), { setInterval, clearInterval }));
+    readGithub.mockReset().mockResolvedValue({ repo: "a/b", next_ms: 30_000 });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+  const mount = (place: { now: string }) => mountHook(() => useGithub("t1", true, null, true, place.now));
+
+  it("asks again at once, not at the next timed ask", async () => {
+    const place = { now: "dir:C:\\a" };
+    const h = mount(place);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(readGithub).toHaveBeenCalledTimes(1);
+    place.now = "dir:C:\\b";
+    h.rerender();
+    await vi.advanceTimersByTimeAsync(250);
+    expect(readGithub).toHaveBeenCalledTimes(2);
+    h.rerender();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(readGithub).toHaveBeenCalledTimes(2);
+    h.unmount();
+  });
+  it("asks again after the request that was out when the place changed", async () => {
+    let answer = (_: unknown) => {};
+    readGithub.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    const place = { now: "dir:C:\\a" };
+    const h = mount(place);
+    place.now = "dir:C:\\b";
+    h.rerender();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(readGithub).toHaveBeenCalledTimes(1);
+    answer({ repo: "a/b", next_ms: 30_000 });
+    await vi.advanceTimersByTimeAsync(250);
+    expect(readGithub).toHaveBeenCalledTimes(2);
+    h.unmount();
+  });
+});
 
 const base = { inFlight: false, shown: true, focused: true, on: true, lastAsk: 0, nextMs: 30_000, now: 0, headMoved: false, asked: true };
 

@@ -24,6 +24,12 @@ describe("ProjectsView", () => {
     expect(h).toContain("Open a terminal in a folder first; its project shows here.");
     expect(h).not.toContain("Add alias");
   });
+  it("offers the picker with nothing chosen when there are projects and none is selected (#652)", () => {
+    const h = html(state({ selected: null, phase: "idle" }));
+    expect(h).toMatch(/<select[^>]*>\s*<option[^>]*value=""[^>]*selected=""[^>]*>Choose a project<\/option>/);
+    expect(h).not.toContain("Open a terminal in a folder first");
+    expect(h).not.toContain("Add alias");
+  });
   it("shows the broken line beside a path that was not found", () => {
     const h = html(state({ rows: [{ name: "a", path: "x", exists: false }, { name: "b", path: "y", exists: true }] }));
     expect(h.split("Not found in the project, so it isn&#x27;t sent.").length - 1).toBe(1);

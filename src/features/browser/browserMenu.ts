@@ -39,7 +39,7 @@ export type BrowserMenuState = {
   viewport: ViewportId | null;
   /** `shotReason(...)`: why no picture can be taken now. */
   shot: string | null;
-  /** `autoOpenNote(...)` for the session on screen. */
+  /** `autoOpenNoteOf(...)` for the session on screen. */
   autoNote: string | null;
 };
 
