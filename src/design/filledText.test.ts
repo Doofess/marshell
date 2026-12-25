@@ -317,11 +317,12 @@ place({
 });
 // A field inside a filled box stacks two fills, and a placeholder with no rule of its own has a grey nothing here measures.
 const invalid = own(".own-agents__input", '.own-agents__input[aria-invalid="true"]');
-for (const [state, box, ref] of [
-  ["", own(".own-agents__input"), own(".own-agents__input::placeholder")],
-  [" that is refused", invalid, own(".own-agents__input::placeholder", '.own-agents__input[aria-invalid="true"]::placeholder')],
+// Refused or not, the placeholder stays quieter than a typed value: in the primary text it reads as one.
+for (const [state, box] of [
+  ["", own(".own-agents__input")],
+  [" that is refused", invalid],
 ] as const)
-  place({ name: `an empty field of your own agent${state}`, under: ["--bg-frame", own(".own-agents"), box], text: { placeholder: ref } });
+  place({ name: `an empty field of your own agent${state}`, under: ["--bg-frame", own(".own-agents"), box], text: { placeholder: own(".own-agents__input::placeholder") } });
 const fieldOn = own(".own-agents__input");
 const fieldOff = own(".own-agents__input", ".own-agents__input:disabled");
 place({ name: "a field of your own agent that is off", under: ["--bg-frame", own(".own-agents"), fieldOff], text: { value: fieldOff } });
