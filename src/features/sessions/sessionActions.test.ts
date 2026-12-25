@@ -6,6 +6,7 @@ import type { SessionInfo } from "../../generated/SessionInfo";
 import { ApiError } from "../../lib/api/client";
 import type { ResumePlanAnswer } from "../../lib/api/sessions";
 import { fetchSessionCommand } from "./resumeCommand";
+import { resumeKeysDrawn } from "./ResumeBar";
 import { resumeBarOnScreen } from "./resumeState";
 import { BYPASS_ACK_TEXT, PAUSE_UNAVAILABLE, RESUME_HOLD_MS, RESUME_RETRY_MS, SessionActions, TOAST_MS, closeBarText, needsBypassAck, closeBarStale, needsCloseConfirm, pauseBarStale, pauseBarText, reopenBarText, restartBarStale, restartBarText } from "./sessionActions";
 
@@ -992,7 +993,10 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     const ask = vi.fn().mockResolvedValue(undefined);
     /** Whether the keyboard is on the bar's "Check again", which is there only while the bar shows a refusal. */
     const keys = { onCheckAgain: false };
+    /** Whether a popup (the palette, a menu, a dialog, a sheet) holds the keys. */
+    const popup = { open: false };
     const close = vi.fn().mockResolvedValue(undefined);
+    const select = vi.fn();
     const aloud: string[] = [];
     // `busy` keeps a sentence waiting for its turn, which `turns` then gives it.
     const speech = { busy: false, waiting: [] as (() => void)[], turns: () => speech.waiting.splice(0).forEach((turn) => turn()) };
@@ -1005,24 +1009,30 @@ describe("a Resume bar asks for its plan again (#548)", () => {
       },
       api: { close, reopen: vi.fn(), rename: vi.fn(), reorder: vi.fn(), resume, restart, pause: vi.fn(), cont: vi.fn(), resumePlan, recheckPlan },
       context: () => context,
-      select: vi.fn(),
+      select,
       settings: { pauseWarned: true, markPauseWarned: vi.fn(), allowInput },
       ask,
       checkAgainHasKeys: (tabId) => keys.onCheckAgain && actions.getState().resumePlans[tabId]?.ok === false,
+      popupHoldsKeys: () => popup.open,
     });
     const flush = () => vi.advanceTimersByTimeAsync(0);
     /** What LiveApp gives the bar, `drawn` being MainWindow's word on its terminal. */
     const onScreen = (drawn: boolean) => resumeBarOnScreen({ shown: drawn, tabId: "a", focusedId: context.selectedId, terminalsHidden: context.terminalsHidden });
+    /** A link that has shown a tab holds the keys back from it until it is picked. */
+    const link = { held: false };
+    /** The window draws no terminal for an Ended tab, so its bar is told what LiveApp gives it for the keyboard. */
+    const keysDrawn = (drawn: boolean) =>
+      context.infos[0]!.state.kind === "ended" ? resumeKeysDrawn({ visible: drawn, selected: context.selectedId === "a" && !link.held, blocked: false, token: 0 }) : undefined;
     /** The bar coming up, as LiveApp's effects do it. */
     const up = async (command: SessionInfo["command"] = unknown) => {
       void actions.loadResumePlan("a");
-      actions.seeResumeBar("a", command, onScreen(true));
+      actions.seeResumeBar("a", command, onScreen(true), keysDrawn(true));
       await flush();
     };
     /** `drawn` can be ahead of the context: MainWindow draws first what the window's own count says later. */
     const see = async (command: SessionInfo["command"], drawn = true) => {
       context.infos = [{ ...context.infos[0]!, command }];
-      actions.seeResumeBar("a", command, onScreen(drawn));
+      actions.seeResumeBar("a", command, onScreen(drawn), keysDrawn(drawn));
       await flush();
     };
     /**
@@ -1041,7 +1051,7 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     };
     const shown = () => actions.getState().resumePlans.a;
     logs.set(actions, aloud);
-    return { actions, context, keys, speech, aloud, resumePlan, recheckPlan, resume, restart, close, ask, flush, up, see, render, shown };
+    return { actions, context, keys, popup, link, speech, aloud, resumePlan, recheckPlan, resume, restart, close, select, ask, flush, up, see, render, shown };
   }
   /** What each `barSetup`'s actions were asked to say aloud. */
   const logs = new WeakMap<SessionActions, string[]>();
@@ -1117,7 +1127,7 @@ describe("a Resume bar asks for its plan again (#548)", () => {
   it.each([
     ["the first plan", [plan(restarts)]],
     ["the same plan again", [plan(restarts), plan(restarts)]],
-    ["only its note changed", [plan(restarts), plan({ ...restarts, note: "Another note." })]],
+    ["only its note went", [plan(restarts), plan({ ...restarts, note: undefined })]],
   ])("takes a press at once where what Resume does didn't change: %s", async (_name, answers) => {
     const { actions, up, see, restart } = barSetup(answers);
     await up();
@@ -1126,13 +1136,26 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     expect(restart).toHaveBeenCalledTimes(1);
   });
 
+  // The change itself arms no wait, so a press before the note's turn isn't swallowed: it says the note. The wait a note
+  // arms is from its start (#555).
+  it("arms no wait at a change of the note alone, whose press says it", async () => {
+    const { actions, up, see, speech, aloud, restart } = barSetup([plan(restarts), plan({ ...restarts, note: "Another note." })]);
+    await up();
+    speech.busy = true;
+    await see(atPrompt);
+    await actions.resume("a", false, true);
+    expect(aloud).toEqual(["at once: Another note."]);
+    expect(restart).not.toHaveBeenCalled();
+  });
+
   it.each([
     ["Check again", (actions: SessionActions) => actions.recheckResumePlan("a")],
     ["a menu's Resume of a refused bar", (actions: SessionActions) => actions.resume("a")],
   ])("takes a press at once after a change the person asked for: %s", async (_name, asked) => {
     const { actions, up, restart, recheckPlan } = barSetup([refused(busy)]);
     await up();
-    recheckPlan.mockResolvedValue(plan(restarts));
+    // With no note: one the announcer starts arms the wait from its start (#555).
+    recheckPlan.mockResolvedValue(plan({ ...restarts, note: undefined }));
     await asked(actions);
     await actions.resume("a", false, true);
     expect(restart).toHaveBeenCalledTimes(1);
@@ -1144,7 +1167,7 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     await see(atPrompt);
     await see({ kind: "running" });
     await see(atPrompt);
-    recheckPlan.mockResolvedValue(plan(restarts));
+    recheckPlan.mockResolvedValue(plan({ ...restarts, note: undefined }));
     await actions.recheckResumePlan("a");
     await actions.resume("a", false, true);
     expect(restart).toHaveBeenCalledTimes(1);
@@ -1408,6 +1431,28 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     void actions.loadResumePlan("a");
     await vi.advanceTimersByTimeAsync(60_000);
     expect(resumePlan).toHaveBeenCalledTimes(2);
+  });
+
+  // A load the window makes is nobody's press: its own failure isn't news to say (#555).
+  it("says nothing for a load that fails on a live tab, nor repeats the note at the good load after it", async () => {
+    const { actions, up, resumePlan, shown, aloud } = barSetup([plan(restarts)]);
+    await up();
+    resumePlan.mockRejectedValueOnce(new Error("offline"));
+    await actions.loadResumePlan("a");
+    expect(shown()).toEqual(refused("Couldn't resume the session: Error: offline"));
+    expect(aloud).toEqual([]);
+    await actions.loadResumePlan("a");
+    expect(shown()).toEqual(plan(restarts));
+    expect(aloud).toEqual([]);
+  });
+
+  it("says a refusal the core gives at a live tab's load, which is no failed load", async () => {
+    const gone = "Its directory no longer exists: C:\\gone";
+    const { actions, up, resumePlan, aloud } = barSetup([plan(restarts)], { elevated: true });
+    await up();
+    resumePlan.mockResolvedValueOnce(refused(gone));
+    await actions.loadResumePlan("a");
+    expect(aloud).toEqual([gone]);
   });
 
   it("sets nothing when an unasked answer is the one the bar shows", async () => {
@@ -1891,6 +1936,20 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     await s.see(atPrompt);
   };
 
+  it("waits from the start of a note said in its turn, as from a press that says it", async () => {
+    const s = barSetup([plan(types), plan(restarts)]);
+    await waiting(s);
+    // The wait of the change itself is over.
+    await vi.advanceTimersByTimeAsync(RESUME_HOLD_MS);
+    s.speech.turns();
+    await vi.advanceTimersByTimeAsync(RESUME_HOLD_MS - 1);
+    await s.actions.resume("a", false, true);
+    expect(s.restart).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await s.actions.resume("a", false, true);
+    expect(s.restart).toHaveBeenCalledTimes(1);
+  });
+
   // Each row: what happened to the sentence of the bar's plan, and whether a press after it says it first or runs.
   it.each<[string, "says" | "runs", ResumePlanAnswer[], (s: Setup) => Promise<unknown>]>([
     ["a prompt's ask brought it, and it waits its turn", "says", [plan(types), plan(restarts)], waiting],
@@ -2007,8 +2066,8 @@ describe("a Resume bar asks for its plan again (#548)", () => {
       },
     ],
     [
-      "Check again brought it",
-      "runs",
+      "Check again brought it, with the keys elsewhere",
+      "says",
       [plan(types), refused(busy)],
       async (s) => {
         await waiting(s);
@@ -2018,7 +2077,7 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     ],
     [
       "a menu's Resume of the refused bar brought it",
-      "runs",
+      "says",
       [plan(types), refused(busy)],
       async (s) => {
         await waiting(s);
@@ -2061,6 +2120,348 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     expect(runs()).toBe(before + 1);
   });
 
+  const pressAgain = "toast: Press Resume to run what the bar shows.";
+  const checkAgain = (s: Setup) => s.actions.recheckResumePlan("a");
+  const menuResume = (s: Setup) => s.actions.resume("a");
+
+  /** Tab a's bar is up on a refusal, and the next look brings the Restart. */
+  const onRefusal = async (row: Partial<SessionInfo> = {}) => {
+    const s = barSetup([refused(busy)], row);
+    await s.up();
+    s.recheckPlan.mockResolvedValue(plan(restarts));
+    s.resumePlan.mockResolvedValue(plan(restarts));
+    return s;
+  };
+
+  it.each([
+    ["Check again with the keys elsewhere", checkAgain, [note]],
+    ["a menu's Resume, after its toast", menuResume, [pressAgain, note]],
+  ])("says a rechecked plan's note once, in its turn: %s", async (_name, ask, heard) => {
+    const s = await onRefusal();
+    const log = said(s.actions);
+    await ask(s);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(log).toEqual(heard);
+    // Heard, so a later load of the same plan adds nothing.
+    await s.actions.loadResumePlan("a");
+    expect(log).toEqual(heard);
+  });
+
+  it.each([
+    ["the bar's own Check again", false, (s: Setup) => s.actions.recheckResumePlan("a", true), []],
+    ["a menu's Resume with the keys on Check again", true, menuResume, [pressAgain]],
+  ])("says no rechecked note where the keys move to Resume, and the next press runs: %s", async (_name, onCheckAgain, ask, heard) => {
+    const s = await onRefusal();
+    const log = said(s.actions);
+    s.keys.onCheckAgain = onCheckAgain;
+    await ask(s);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(log).toEqual(heard);
+    await s.actions.resume("a", false, true);
+    expect(s.restart).toHaveBeenCalledTimes(1);
+  });
+
+  it("says a rechecked refusal in its toast only, though the retries that follow end with it", async () => {
+    const s = barSetup([refused(busy)]);
+    await s.up();
+    const log = said(s.actions);
+    s.recheckPlan.mockResolvedValue(refused(notReady));
+    s.resumePlan.mockResolvedValue(refused(notReady));
+    s.resumePlan.mockClear();
+    await s.actions.recheckResumePlan("a");
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(s.resumePlan.mock.calls.length).toBeGreaterThan(0);
+    expect(log).toEqual([`toast: ${notReady}`]);
+  });
+
+  // The ask that waited for the recheck can land before the handover: a refusal in passing, with a try to follow.
+  it("hands over nothing where the bar has gone back to a refusal that will be tried again", async () => {
+    const s = barSetup([refused(busy)]);
+    await s.up();
+    let answer: (a: ResumePlanAnswer) => void = () => {};
+    s.recheckPlan.mockReturnValueOnce(new Promise<ResumePlanAnswer>((done) => (answer = done)));
+    const pressed = s.actions.resume("a");
+    await s.see(atPrompt);
+    s.resumePlan.mockResolvedValue(refused(notReady));
+    answer(plan(restarts));
+    await pressed;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(s.shown()).toEqual(refused(notReady));
+    expect(s.aloud).toEqual([]);
+  });
+
+  // A popup over the bar takes the keys straight back from Resume, so its description is not what says the note.
+  it.each([
+    ["its turn has come", false, note],
+    ["it still waits", true, `at once: ${note}`],
+  ])("says the note and restarts nothing where a popup holds the keys as Check again is answered: %s", async (_name, busy, heard) => {
+    const s = await onRefusal();
+    s.speech.busy = busy;
+    let answer: (a: ResumePlanAnswer) => void = () => {};
+    s.recheckPlan.mockReturnValueOnce(new Promise<ResumePlanAnswer>((done) => (answer = done)));
+    const checked = s.actions.recheckResumePlan("a", true);
+    s.popup.open = true;
+    answer(plan(restarts));
+    await checked;
+    s.popup.open = false;
+    await s.actions.resume("a");
+    expect(s.aloud).toEqual([heard]);
+    expect(s.restart).not.toHaveBeenCalled();
+  });
+
+  // The bar showed a refusal since, so what it shows now is news, though its words were heard before.
+  it("says the note of a rechecked plan though it was heard before the refusal", async () => {
+    const s = barSetup([plan(restarts), refused(busy)]);
+    const log = said(s.actions);
+    await s.up();
+    await s.see(atPrompt);
+    s.recheckPlan.mockResolvedValue(plan(restarts));
+    await s.actions.resume("a");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(log).toEqual([pressAgain, note]);
+  });
+
+  it("says the note at a press made before the recheck has handed it over, and hands over nothing more", async () => {
+    const s = await onRefusal();
+    await s.actions.resume("a");
+    await s.actions.resume("a", false, true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(s.aloud).toEqual([`at once: ${note}`]);
+    expect(s.restart).not.toHaveBeenCalled();
+  });
+
+  // The window loads again once a Resume is no longer out.
+  it.each([
+    ["a live tab", {} as Partial<SessionInfo>],
+    ["a tab with no terminal", { state: { kind: "ended" } } as Partial<SessionInfo>],
+  ])("says a rechecked plan's note once where a load follows before its turn: %s", async (_name, row) => {
+    const s = await onRefusal(row);
+    s.speech.busy = true;
+    await s.actions.resume("a");
+    await s.actions.loadResumePlan("a");
+    await vi.advanceTimersByTimeAsync(0);
+    s.speech.turns();
+    expect(s.aloud).toEqual([note]);
+  });
+
+  it("says a menu's rechecked note to a tab off screen once it is back, where the tab keeps its terminal", async () => {
+    const s = await onRefusal(exited);
+    s.context.selectedId = "b";
+    await s.see(unknown, false);
+    await s.actions.resume("a");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(s.aloud).toEqual([]);
+    s.context.selectedId = "a";
+    await s.see(unknown);
+    expect(s.aloud).toEqual([note]);
+  });
+
+  it("leaves it to Resume's description where coming to the tab puts the keys there", async () => {
+    const s = await onRefusal({ state: { kind: "ended" } } as Partial<SessionInfo>);
+    s.context.selectedId = "b";
+    await s.see(unknown, false);
+    await s.actions.resume("a");
+    await vi.advanceTimersByTimeAsync(0);
+    s.context.selectedId = "a";
+    await s.see(unknown);
+    expect(s.aloud).toEqual([]);
+    await s.actions.resume("a", false, true);
+    expect(s.resume).toHaveBeenCalledTimes(1);
+  });
+
+  // A press from a menu or the palette that only spoke would show nothing of the tab (#541, #555).
+  describe("Resume from a menu, on a tab whose bar is off screen with its sentence unheard, shows the bar", () => {
+    const leaves = async (s: Setup) => {
+      s.context.selectedId = "b";
+      await s.see(unknown, false);
+    };
+    const comes = async (s: Setup) => {
+      s.context.selectedId = "a";
+      await s.see(unknown);
+    };
+    const nothingYet = (s: Setup) => {
+      expect(s.select).toHaveBeenCalledExactlyOnceWith("a");
+      expect(s.aloud).toEqual([]);
+      expect(s.resume).not.toHaveBeenCalled();
+      expect(s.actions.getState().resuming).toEqual([]);
+    };
+
+    it.each([
+      ["once its turn and the wait are over", false],
+      ["saying it first where its turn has not come", true],
+    ])("on an exited tab a load has brought a note, whose next press there runs %s", async (_name, busy) => {
+      const s = barSetup([plan(stoppedShell), plan(noted)], exited);
+      await s.up();
+      await leaves(s);
+      await s.actions.loadResumePlan("a");
+      await s.actions.resume("a");
+      nothingYet(s);
+      s.speech.busy = busy;
+      await comes(s);
+      expect(s.aloud).toEqual(busy ? [] : [noted.note]);
+      await vi.advanceTimersByTimeAsync(RESUME_HOLD_MS);
+      if (busy) {
+        await s.actions.resume("a", false, true);
+        expect(s.aloud).toEqual([`at once: ${noted.note}`]);
+        expect(s.resume).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(RESUME_HOLD_MS);
+      }
+      await s.actions.resume("a", false, true);
+      expect(s.resume).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  // Its toast is about that tab, and "Press Resume to run what the bar shows." is only true of a bar in sight (#555).
+  describe("Resume from a menu, on a refused bar off screen, shows the bar at that press", () => {
+    /** A tab with no terminal, refused, with another tab in front of it. */
+    const elsewhere = async () => {
+      const s = await onRefusal({ state: { kind: "ended" } } as Partial<SessionInfo>);
+      s.context.selectedId = "b";
+      await s.see(unknown, false);
+      return s;
+    };
+    const comes = async (s: Setup) => {
+      s.context.selectedId = "a";
+      await s.see(unknown);
+    };
+
+    it("checks and starts nothing, and Resume read with the plan that landed first runs at the next press", async () => {
+      const s = await elsewhere();
+      const log = said(s.actions);
+      await s.actions.resume("a");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(s.select).toHaveBeenCalledExactlyOnceWith("a");
+      expect(s.recheckPlan).toHaveBeenCalledTimes(1);
+      expect(s.resume).not.toHaveBeenCalled();
+      await comes(s);
+      expect(log).toEqual([pressAgain]);
+      await s.actions.resume("a", false, true);
+      expect(s.resume).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ["said in its turn", false, note],
+      ["said by a press made before its turn, which runs nothing", true, `at once: ${note}`],
+    ])("says the plan's note where the bar is drawn before the plan lands: %s", async (_name, busy, heard) => {
+      const s = await elsewhere();
+      let answer: (a: ResumePlanAnswer) => void = () => {};
+      s.recheckPlan.mockReturnValueOnce(new Promise<ResumePlanAnswer>((done) => (answer = done)));
+      const pressed = s.actions.resume("a");
+      expect(s.select).toHaveBeenCalledExactlyOnceWith("a");
+      await comes(s);
+      s.speech.busy = busy;
+      answer(plan(restarts));
+      await pressed;
+      await vi.advanceTimersByTimeAsync(RESUME_HOLD_MS);
+      if (busy) {
+        await s.actions.resume("a", false, true);
+        expect(s.resume).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(RESUME_HOLD_MS);
+      }
+      expect(s.aloud).toEqual([heard]);
+      await s.actions.resume("a", false, true);
+      expect(s.resume).toHaveBeenCalledTimes(1);
+    });
+
+    it("with the refusal's toast where the check refuses again", async () => {
+      const s = await elsewhere();
+      s.recheckPlan.mockResolvedValue(refused(busy));
+      await s.actions.resume("a");
+      expect(s.select).toHaveBeenCalledExactlyOnceWith("a");
+      expect(s.actions.getState().toast?.text).toBe(busy);
+      expect(s.resume).not.toHaveBeenCalled();
+    });
+  });
+
+  // The window gives Resume the keys as it draws the tab again: after a covering pane or History as after another tab. A
+  // full-window sheet leaves it drawn, so its going moves nothing and nothing was read.
+  it.each([
+    ["a covering pane or History, which stops drawing it", false, []],
+    ["a full-window sheet, which leaves it drawn", true, [note]],
+  ])("says a rechecked note on coming back only where the keys don't come to Resume: %s", async (_name, drawn, heard) => {
+    const s = await onRefusal({ state: { kind: "ended" } } as Partial<SessionInfo>);
+    s.context.terminalsHidden = true;
+    await s.see(unknown, drawn);
+    await s.actions.resume("a");
+    await vi.advanceTimersByTimeAsync(0);
+    s.context.terminalsHidden = false;
+    await s.see(unknown);
+    expect(s.aloud).toEqual(heard);
+  });
+
+  /** A tab with no terminal, rechecked from a menu while it was away: its note hasn't been said. */
+  const rechecked = async () => {
+    const s = await onRefusal({ state: { kind: "ended" } } as Partial<SessionInfo>);
+    s.context.selectedId = "b";
+    await s.see(unknown, false);
+    await s.actions.resume("a");
+    await vi.advanceTimersByTimeAsync(0);
+    return s;
+  };
+
+  it("says a rechecked note to a tab a link has shown, where Resume has no keys to be read with", async () => {
+    const s = await rechecked();
+    s.link.held = true;
+    s.context.selectedId = "a";
+    await s.see(unknown);
+    expect(s.aloud).toEqual([note]);
+  });
+
+  it("says a rechecked note to a tab drawn again under a popup, which keeps the keys from Resume", async () => {
+    const s = await rechecked();
+    s.popup.open = true;
+    s.context.selectedId = "a";
+    await s.see(unknown);
+    expect(s.aloud).toEqual([note]);
+    await s.actions.resume("a");
+    expect(s.resume).not.toHaveBeenCalled();
+  });
+
+  it("counts it heard where the link's hold ends and Resume takes the keys, before its turn", async () => {
+    const s = await rechecked();
+    s.speech.busy = true;
+    s.link.held = true;
+    s.context.selectedId = "a";
+    await s.see(unknown);
+    s.link.held = false;
+    await s.see(unknown);
+    s.speech.turns();
+    expect(s.aloud).toEqual([]);
+    await s.actions.resume("a", false, true);
+    expect(s.resume).toHaveBeenCalledTimes(1);
+  });
+
+  // The bar was drawn again once already: that is not this time, when a sheet goes and no keys move.
+  it("doesn't lose a note rechecked under a sheet on a tab that had been left and come back to", async () => {
+    const s = await onRefusal({ state: { kind: "ended" } } as Partial<SessionInfo>);
+    // The refusal stays through the leaving and the coming back, whose own ask would otherwise bring the plan.
+    s.resumePlan.mockResolvedValue(refused(busy));
+    s.context.selectedId = "b";
+    await s.see(unknown, false);
+    s.context.selectedId = "a";
+    await s.see(unknown);
+    s.context.terminalsHidden = true;
+    await s.see(unknown);
+    await s.actions.recheckResumePlan("a");
+    s.resumePlan.mockResolvedValue(plan(restarts));
+    expect(s.aloud).toEqual([]);
+    s.context.terminalsHidden = false;
+    await s.see(unknown);
+    expect(s.aloud).toEqual([note]);
+  });
+
+  it.each([
+    ["the window goes away", (s: Setup) => s.actions.dispose()],
+    ["its bar goes", (s: Setup) => s.actions.forgetResumePlan("a")],
+  ])("leaves no timer of that handover when %s", async (_name, go) => {
+    const s = await onRefusal();
+    await s.actions.resume("a");
+    s.actions.dismissToast();
+    expect(vi.getTimerCount()).toBe(1);
+    go(s);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("says an unheard note at a press from a menu or the palette, and runs at the next", async () => {
     const s = barSetup([plan(types), plan(restarts)]);
     await waiting(s);
@@ -2093,7 +2494,34 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     expect(s.aloud).toEqual([note, note]);
   });
 
-  // A load the window makes (the core reconnecting) can turn a typed line into a Restart, as a prompt can.
+  const exited = { state: { kind: "exited", code: 1 } } as Partial<SessionInfo>;
+
+  // An exited tab keeps its terminal, so coming to it never puts the keys on Resume: only the announcer says its note (#555).
+  it.each([
+    ["on screen", (s: Setup) => s.actions.loadResumePlan("a")],
+    ["off screen, once it is back", (s: Setup) => away(s, () => s.actions.loadResumePlan("a"))],
+  ])("says once, in its turn, the note a later load brings an exited tab %s", async (_name, load) => {
+    const s = barSetup([plan(stoppedShell), plan(noted)], exited);
+    await s.up();
+    s.speech.busy = true;
+    await load(s);
+    expect(s.aloud).toEqual([]);
+    s.speech.turns();
+    await s.actions.loadResumePlan("a");
+    s.speech.turns();
+    expect(s.aloud).toEqual([noted.note]);
+  });
+
+  it("says nothing for a later load's note on a tab with no terminal, whose one press still resumes it", async () => {
+    const s = barSetup([plan(stoppedShell), plan(noted)], { state: { kind: "ended" } } as Partial<SessionInfo>);
+    await s.up();
+    await away(s, () => s.actions.loadResumePlan("a"));
+    await s.actions.resume("a", false, true);
+    expect(s.aloud).toEqual([]);
+    expect(s.resume).toHaveBeenCalledTimes(1);
+  });
+
+  // Turning "Allow Marshell to Input" off turns a typed line into a Restart, as a prompt can turn one.
   it("says once, in its turn, the note a load brings a live tab on screen, and nothing for the same one again", async () => {
     const s = barSetup([plan(types), plan(restarts)]);
     await s.up();

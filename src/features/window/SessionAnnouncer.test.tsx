@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ANNOUNCE_INTERVAL_MS } from "../../components/a11y/announce-policy";
 import { mountHook } from "../../test/hooks";
 import type { RowModel } from "../sidebar/types";
-import { switchAnnouncement, type Notice, type SayInTurn } from "./announce";
+import { laneAnnouncement, statusSentence, switchAnnouncement, type Notice, type SayInTurn } from "./announce";
 import { SCENARIO_ROWS } from "./scenario";
 import { SessionAnnouncer } from "./SessionAnnouncer";
 
@@ -17,14 +17,14 @@ const closed: Notice = { id: 1, text: "Closed front." };
 /** The window's live region, and the way in the app says a sentence through it (#548). */
 function mount(first: { row?: RowModel | null; notice?: Notice | null; needsYou?: number } = {}) {
   const sayRef: { current: SayInTurn | null } = { current: null };
-  let props = { row: null as RowModel | null, notice: null as Notice | null, needsYou: 0, ...first, sayRef };
+  let props = { row: null as RowModel | null, notice: null as Notice | null, needsYou: 0, statusRequest: 0, ...first, sayRef };
   const h = mountHook(() => SessionAnnouncer(props));
   const read = () => (h.flush() as { props: { message: { text: string; seq: number } } }).props.message;
   return {
     say: (text: string, key = "a", turn = () => true) => sayRef.current?.(key, text, turn),
     sayAtOnce: (text: string, key = "a") => sayRef.current?.(key, text, () => true, true),
     sayRef,
-    show(next: { row?: RowModel | null; notice?: Notice | null; needsYou?: number }) {
+    show(next: { row?: RowModel | null; notice?: Notice | null; needsYou?: number; statusRequest?: number }) {
       props = { ...props, ...next };
       h.rerender();
     },
@@ -157,6 +157,24 @@ describe("a sentence said past the toast and the notice (#548)", () => {
       expect(w.heard()).toBe(NOTE);
       vi.advanceTimersByTime(1);
       expect(w.heard()).toBe(closed.text);
+    });
+
+    // Each of the announcer's own lines can be the one it holds, and each must come back (#555).
+    it.each<[string, () => { show: (w: ReturnType<typeof mount>) => void; line: string; first?: Parameters<typeof mount>[0] }]>([
+      ["a switch line", () => ({ first: { row: from }, show: (w) => w.show({ row: to }), line: switchAnnouncement(to) })],
+      ["a lane line", () => ({ show: (w) => w.show({ needsYou: 2 }), line: laneAnnouncement(0, 2) })],
+      ["a status line", () => ({ first: { row: from }, show: (w) => w.show({ statusRequest: 1 }), line: statusSentence(from) })],
+    ])("doesn't lose %s it was holding", (_name, make) => {
+      const { first, show, line } = make();
+      const w = mount(first);
+      vi.advanceTimersByTime(ANNOUNCE_INTERVAL_MS);
+      w.show({ notice: closed });
+      show(w);
+      expect(w.heard()).toBe(closed.text);
+      w.sayAtOnce(NOTE);
+      expect(w.heard()).toBe(NOTE);
+      vi.advanceTimersByTime(ANNOUNCE_INTERVAL_MS);
+      expect(w.heard()).toBe(line);
     });
 
     it("doesn't bring back a held sentence that has been said since", () => {

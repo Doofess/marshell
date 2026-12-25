@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { ResumePlan } from "../../generated/ResumePlan";
 import type { RowModel } from "../sidebar/types";
-import { ResumeBar, resumeTakesKeyboard } from "./ResumeBar";
+import { ResumeBar, resumeKeysDrawn, resumeTakesKeyboard } from "./ResumeBar";
 import { ENDED_PHRASE } from "./toRow";
 
 const row = (patch: Partial<RowModel> = {}): RowModel => ({ id: "t1", name: "Claude Code", project: "billing", projectKey: "billing", agent: "claude", status: "ended", phrase: ENDED_PHRASE, ...patch });
@@ -100,13 +100,21 @@ describe("ResumeBar: an administrator row", () => {
 });
 
 describe("the Resume button takes the keyboard", () => {
-  const k = { selected: true, blocked: false, visible: true };
+  const k = { selected: true, blocked: false, visible: true, token: 0 };
   it("resumeTakesKeyboard follows the terminal's rule", () => {
     expect(resumeTakesKeyboard(undefined)).toBe(false);
     expect(resumeTakesKeyboard(k)).toBe(true);
     expect(resumeTakesKeyboard({ ...k, visible: false })).toBe(false);
     expect(resumeTakesKeyboard({ ...k, blocked: true })).toBe(false);
     expect(resumeTakesKeyboard({ ...k, selected: false })).toBe(false);
+  });
+  // Its turning true is when the bar takes the keys, so its sentence is read with Resume (#555).
+  it("resumeKeysDrawn is true for the selected tab's drawn bar, under an overlay too, and not while a link holds the keys", () => {
+    expect(resumeKeysDrawn(undefined)).toBeUndefined();
+    expect(resumeKeysDrawn(k)).toBe(true);
+    expect(resumeKeysDrawn({ ...k, blocked: true })).toBe(true);
+    expect(resumeKeysDrawn({ ...k, visible: false })).toBe(false);
+    expect(resumeKeysDrawn({ ...k, selected: false })).toBe(false);
   });
   const source = readFileSync(join(__dirname, "ResumeBar.tsx"), "utf8");
   it("the first effect focuses the button when the keyboard is free", () => {

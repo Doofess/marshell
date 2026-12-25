@@ -26,6 +26,9 @@ type Focusable = { focus(): void; isConnected?: boolean };
 /** The open guards, newest last. Only the newest acts, so two open popups never pull the focus between them. */
 const OPEN: object[] = [];
 
+/** Whether a popup is open now, so focus moved to anything behind it comes straight back. */
+export const popupHoldsKeys = (open: object[] = OPEN): boolean => open.length > 0;
+
 /**
  * One open of a popup (a menu, a sheet, a dialog): while it is open the focus stays inside it. Focus that lands outside (a
  * terminal focused by a timer, the page after Tab, nothing after the window lost focus) comes back on the next frame to the
