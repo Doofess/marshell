@@ -221,6 +221,44 @@ describe("the bar's note beside what answers the person (#548)", () => {
     expect(w.restart).not.toHaveBeenCalled();
   });
 
+  const PRESS_AGAIN = "Press Resume to run what the bar shows.";
+
+  /** Tab a's bar shows a refusal that has been said, and the core has a Restart for the next look. */
+  async function refusedBar() {
+    const w = await window();
+    w.core.plan = { ok: false, reason: REFUSED };
+    w.prompt();
+    await w.run(20_000);
+    expect(w.heard).toEqual([REFUSED]);
+    w.core.plan = ok(restarts);
+    w.heard.length = 0;
+    return w;
+  }
+
+  // The announcer is idle, so a note handed over with the toast still unsaid would start ahead of it (#555).
+  it("says the note after the toast of a palette Resume on a refused bar", async () => {
+    const w = await refusedBar();
+    void w.actions.resume("a");
+    await w.run(4000);
+    expect(w.heard).toEqual([PRESS_AGAIN, NOTE]);
+    expect(w.restart).not.toHaveBeenCalled();
+  });
+
+  it("says that note at a press made before its turn, and not again", async () => {
+    const w = await refusedBar();
+    void w.actions.resume("a");
+    await w.run(100);
+    expect(w.heard).toEqual([PRESS_AGAIN]);
+    await saysThenRuns(w);
+  });
+
+  it("says no note after Check again, whose Resume takes the keys and is read with it", async () => {
+    const w = await refusedBar();
+    void w.actions.recheckResumePlan("a", true);
+    await w.run(4000);
+    expect(w.heard).toEqual([]);
+  });
+
   // Round 5's row: the plan of coming up lands after the close, so the wait is on too.
   it("ignores a press in the wait after the closed tab's bar changes, says the note at the next, and runs the one after", async () => {
     const w = await behindTabB();

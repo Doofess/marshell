@@ -221,7 +221,7 @@ function SessionResumeBar({ actions, endpoint, info, held, onScreen, ...props }:
   // MainWindow gives the bar the keyboard only where it draws no terminal for the tab.
   const hasTerminal = props.keyboard === undefined;
   useEffect(() => actions.seeResumeBar(info.tab_id, info.command, onScreen, hasTerminal), [actions, info.tab_id, info.command.kind, lastExit, onScreen, held, hasTerminal]);
-  return <ResumeBar {...props} answer={resumePlans[info.tab_id]} refusal={resumeRefusals[info.tab_id]} needsAck={actions.resumeNeedsAck(info.tab_id)} onCheckAgain={() => void actions.recheckResumePlan(info.tab_id)} />;
+  return <ResumeBar {...props} answer={resumePlans[info.tab_id]} refusal={resumeRefusals[info.tab_id]} needsAck={actions.resumeNeedsAck(info.tab_id)} onCheckAgain={() => void actions.recheckResumePlan(info.tab_id, true)} />;
 }
 
 /** What the announcer calls a pane tab: a browser tab's title, a file tab's name. */

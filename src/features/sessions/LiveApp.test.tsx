@@ -1075,6 +1075,10 @@ describe("LiveApp: Resume that only shows a tab's bar (#541)", () => {
     expect(source).toContain("sayRef={sayRef}");
     expect(frame).toContain("<SessionAnnouncer row={selected} needsYou={waiting} notice={notice} sayRef={sayRef} />");
   });
+  // The bar gives Resume the keys once its own "Check again" brings a plan, so that note is read there and not said (#555).
+  it("tells the actions a recheck is the bar's own button", () => {
+    expect(source).toContain("onCheckAgain={() => void actions.recheckResumePlan(info.tab_id, true)}");
+  });
   // Where a reload moves the keys from "Check again" to Resume, its description says the note and nothing else does (#548).
   it("tells the actions whether the keyboard is on a tab's Check again", () => {
     const at = source.indexOf("const actions = useMemo(");
