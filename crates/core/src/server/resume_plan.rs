@@ -1186,15 +1186,22 @@ mod tests {
         let launch = work.path().to_string_lossy().into_owned();
         let note = "Marshell can't tell where /home/u/proj is on this PC, so the shell opens where the tab started.";
         let offered = Ok((true, Some(launch.clone()), Some(note.to_string())));
-        for (case, agent, recorded) in [
+        let cases = [
             ("a shell", None, false),
             ("a recognised harness", Some("aider"), false),
             ("a harness with no conversation recorded", Some("claude"), false),
             ("a harness with one", Some("claude"), true),
-        ] {
-            let plans = plans_after_a_restart(&["wsl.exe"], agent, recorded, &launch).await;
-            assert_eq!(plans, [offered.clone(), offered.clone()], "{case}: the bar, the click");
+        ];
+        // All of them at once, so a failure shows what each one gave.
+        let mut given = Vec::new();
+        for (case, agent, recorded) in cases {
+            given.push((
+                case,
+                plans_after_a_restart(&["wsl.exe"], agent, recorded, &launch).await,
+            ));
         }
+        let bar_and_click = || vec![offered.clone(), offered.clone()];
+        assert_eq!(given, cases.map(|(case, ..)| (case, bar_and_click())));
     }
 
     /// The same tab on a profile that names its distro is resumed in its directory, which the bar shows unread.
