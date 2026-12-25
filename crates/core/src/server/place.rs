@@ -15,6 +15,7 @@
 use super::AppState;
 use super::files::{Installed, installed_distros, links_refused, off_limits_with, wsl_distro};
 use super::shell_panel::PANEL_GENERATION;
+use crate::projects::trim_separators;
 use crate::wsl::RanIn;
 use marshell_protocol::api::{Profile, SessionInfo, ShellFamily, SshTarget};
 use std::path::{Path, PathBuf};
@@ -270,9 +271,25 @@ impl Reading<'_> {
     }
 }
 
-/// Whether `reported`, a directory a tab reported, is its launch directory `launch`.
+/// Whether `reported`, a directory a tab reported, is its launch directory `launch`, as the window's `namesDir` has it
+/// (`src/features/pane/dirs.ts`). Two Linux paths are one letter for letter; a Windows path ignores case, the separator's
+/// kind and a trailing one, and is also named as a Git Bash (`/c/…`) or WSL (`/mnt/c/…`) shell spells it. By text alone:
+/// a report is never read here (ADR 0008).
 pub(super) fn is_launch_dir(reported: &str, launch: &str) -> bool {
-    reported.eq_ignore_ascii_case(launch)
+    // Two leading separators are a share, not a Linux path.
+    let is_linux = |path: &str| path.starts_with('/') && !path[1..].starts_with(['/', '\\']);
+    let same_windows = |path: &str| {
+        let (path, launch) = (path.replace('/', r"\"), launch.replace('/', r"\"));
+        trim_separators(&path).eq_ignore_ascii_case(trim_separators(&launch))
+    };
+    match (is_linux(reported), is_linux(launch)) {
+        (true, true) => reported == launch,
+        (false, true) => false,
+        (false, false) => same_windows(reported),
+        (true, false) => crate::wsl::to_windows("", reported)
+            .or_else(|| crate::wsl::to_windows("", &format!("/mnt{reported}")))
+            .is_some_and(|windows| same_windows(&windows.to_string_lossy())),
+    }
 }
 
 /// The place the tab `row` is in. Blocking: it reads the disk, and asks WSL for its distros when the tab is in one.

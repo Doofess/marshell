@@ -30,7 +30,7 @@ fn file(home: &Path) -> PathBuf {
 }
 
 /// Drops trailing `/` and `\`, but keeps a root: `/`, `C:\` and `C:/` stay as they are.
-fn trim_separators(path: &str) -> &str {
+pub(crate) fn trim_separators(path: &str) -> &str {
     let trimmed = path.trim_end_matches(['/', '\\']);
     if trimmed.len() == path.len() {
         return path;
