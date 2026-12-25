@@ -4697,21 +4697,55 @@ describe("a Resume bar asks for its plan again (#548)", () => {
       expect(log).toEqual([canPress]);
     });
 
-    // #559's round 1: the press's answer is the busy shell's, gone before its turn, so nobody heard a refusal.
-    it("says nothing of a refusal a press's answer brought that went before its turn", async () => {
+    /** A menu's press from another tab, then its tab, whose bar gets `answer` while a sentence has to wait its turn. */
+    const pressedInto = async (answer: Promise<ResumePlanAnswer>) => {
       const s = barSetup([plan(types)]);
       const log = said(s.actions);
       s.context.selectedId = "b";
       await s.actions.resume("a");
       s.context.selectedId = "a";
       s.speech.busy = true;
-      s.resumePlan.mockResolvedValueOnce(refused(busy));
+      s.resumePlan.mockReturnValueOnce(answer);
       await s.up();
-      await s.see(at(1));
-      await s.see(at(2));
+      return { s, log };
+    };
+    const comeTurns = async (s: Setup) => {
       s.speech.turns();
       await settled();
       s.speech.turns();
+    };
+
+    // Whoever pressed has heard only the tab's name: without this, nothing tells them Resume is there again.
+    it("says it where the refusal that answered a menu's press went before anything of it was said", async () => {
+      const { s, log } = await pressedInto(Promise.resolve(refused(busy)));
+      await s.see(at(1));
+      await s.see(at(2));
+      await comeTurns(s);
+      await s.see(at(3));
+      await comeTurns(s);
+      expect(log).toEqual([canPress]);
+      expect(s.actions.getState().toast).toBeNull();
+    });
+
+    it("says nothing where what answered the press was a failed request, gone before its turn", async () => {
+      const { s, log } = await pressedInto(Promise.reject(new Error("offline")));
+      await s.see(at(1));
+      await comeTurns(s);
+      expect(s.shown()).toEqual(plan(types));
+      expect(log).toEqual([]);
+    });
+
+    it("clears in silence where nobody pressed and the refusal's turn never came", async () => {
+      const s = barSetup([plan(types), refused(gone)]);
+      const log = said(s.actions);
+      await s.up();
+      s.speech.busy = true;
+      await s.see(at(1));
+      await settled();
+      expect(s.speech.waiting.length).toBeGreaterThan(0);
+      s.resumePlan.mockResolvedValue(plan(types));
+      await s.see(at(2));
+      await comeTurns(s);
       expect(log).toEqual([]);
     });
   });

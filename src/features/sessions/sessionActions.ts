@@ -248,10 +248,11 @@ type Bar = {
    */
   told?: ResumePlanAnswer;
   /**
-   * The core's refusal has reached the person, and nothing since has told them it is over: a plan with no note then says
-   * so (`cleared`, #568). `told` can't say it, which counts refusals nobody heard.
+   * The person is owed word that a refusal of the core's is over: it has reached them, or it answered their press, and
+   * nothing since has told them. A plan with no note then says so (`cleared`, #568). `told` can't say it, which counts
+   * refusals nobody heard.
    */
-  heardRefusal?: boolean;
+  clearingOwed?: boolean;
   /** The core refused a click, and the reload that follows hasn't landed. */
   refused?: boolean;
   /** "Check again" is out. */
@@ -642,7 +643,7 @@ export class SessionActions {
         const busy = !pressed && why === "prompt" && bar.numbered && bar.seen !== "running" && answered && !answer.ok && answer.reason === PROGRAM_RUNS;
         if (busy && this.state.resumePlans[tabId] !== undefined) return this.waitOutBusy(tabId, bar);
         // A click's toast has said this one (`refuseResume`), though the retries keep it from the region (#568).
-        if (bar.refused && !answer.ok && answer.reason === this.state.resumeRefusals[tabId]) bar.heardRefusal = true;
+        if (bar.refused && !answer.ok && answer.reason === this.state.resumeRefusals[tabId]) bar.clearingOwed = true;
         // A plan takes "Check again" away, and the bar gives its keys to Resume. Read before the bar is redrawn.
         const keysMove = answer.ok && this.deps.checkAgainHasKeys?.(tabId) === true;
         // Read before the plan it is about is replaced. Nothing told and no plan: a press whose tab left before the bar's
@@ -687,7 +688,7 @@ export class SessionActions {
     // Guard: the note is unheard until said in answer to this press, so keys that came to Resume have read nothing.
     // Not one waiting for a popup to go either: it would be said ahead of the toast. Nor is a refusal that had gone
     // said beside that toast, whose words are its own (#568).
-    Object.assign(bar, { told: NOTHING_TOLD, held: false, heardRefusal: false });
+    Object.assign(bar, { told: NOTHING_TOLD, held: false, clearingOwed: false });
     // Guard: the answer to an ask made before the press would be taken for the one it waits for.
     this.planRequests.set(tabId, (this.planRequests.get(tabId) ?? 0) + 1);
   }
@@ -702,9 +703,12 @@ export class SessionActions {
     const toast = answer.ok && this.onScreen(tabId) && !this.resumeNeedsAck(tabId);
     if (toast) {
       // The toast's words are all a refusal that has gone would be given (#568).
-      bar.heardRefusal = false;
+      bar.clearingOwed = false;
       this.showToast(PRESS_RESUME);
     }
+    // Whoever pressed asked about this refusal: where it goes before they hear it, they are still told (#568). A request
+    // that failed is no refusal.
+    if (!answer.ok && !this.failed.has(answer)) bar.clearingOwed = true;
     // A bar with no answer before this has heard nothing. A press made meanwhile may have said the note: not said again.
     bar.told ??= NOTHING_TOLD;
     if (!toast) return this.settle(tabId, bar, answer, false);
@@ -803,7 +807,7 @@ export class SessionActions {
       }
       const now = this.state.resumePlans[tabId]!;
       this.tell(bar, now);
-      if (!now.ok && !this.failed.has(now)) bar.heardRefusal = true;
+      if (!now.ok && !this.failed.has(now)) bar.clearingOwed = true;
       // Guard: its words have only begun, so a press already on its way must not run what nobody has heard yet (#555).
       if (!cleared) this.holdPresses(bar);
       return true;
@@ -813,7 +817,7 @@ export class SessionActions {
   /** The person has `answer`, or there is nothing in it to hear. A plan's means any refusal they heard is over. */
   private tell(bar: Bar, answer: ResumePlanAnswer): void {
     bar.told = answer;
-    if (answer.ok) bar.heardRefusal = false;
+    if (answer.ok) bar.clearingOwed = false;
   }
 
   /**
@@ -822,7 +826,7 @@ export class SessionActions {
    * checkbox. Not while "Check again" is out: the press that asked has words of its own (#555).
    */
   private cleared(tabId: string, bar: Bar, answer: ResumePlanAnswer | undefined): boolean {
-    if (bar.heardRefusal !== true || bar.checking || answer?.ok !== true || answer.plan.note !== undefined) return false;
+    if (bar.clearingOwed !== true || bar.checking || answer?.ok !== true || answer.plan.note !== undefined) return false;
     const { infos, profiles = [] } = this.deps.context();
     const info = infos.find((i) => i.tab_id === tabId);
     return info !== undefined && resumeBlockedReason(info.profile_id, profiles) === undefined && !this.resumeNeedsAck(tabId);
@@ -1016,13 +1020,13 @@ export class SessionActions {
           // The toast below says it. A request that failed is no refusal, and leaves what one before it started (#568).
           bar.told = fresh;
           if (answered) {
-            bar.heardRefusal = true;
+            bar.clearingOwed = true;
             this.retryLater(tabId, bar);
           }
           return;
         }
         // The press that asked keeps what it gives (#555), so a refusal gone by it is no news of the bar's own (#568).
-        bar.heardRefusal = false;
+        bar.clearingOwed = false;
         // The bar showed a refusal until now, so this plan's note is news, whatever was heard before it: a press says
         // it until it has been said (#555).
         if (shown?.ok === false) bar.told = shown;
@@ -1126,7 +1130,7 @@ export class SessionActions {
     if (bar) {
       clearTimeout(bar.retry);
       // The person has pressed Resume, so a refusal that has gone is no news to them now (#568).
-      Object.assign(bar, { refused: false, owed: undefined, waiting: false, heardRefusal: false });
+      Object.assign(bar, { refused: false, owed: undefined, waiting: false, clearingOwed: false });
     }
     // Guard: nothing is told to an earlier press while a Resume is out (#559).
     this.shownByPress.delete(tabId);
