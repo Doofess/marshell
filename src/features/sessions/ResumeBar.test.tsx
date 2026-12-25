@@ -100,7 +100,7 @@ describe("ResumeBar: an administrator row", () => {
 });
 
 describe("the Resume button takes the keyboard", () => {
-  const k = { selected: true, blocked: false, visible: true };
+  const k = { selected: true, blocked: false, visible: true, token: 0 };
   it("resumeTakesKeyboard follows the terminal's rule", () => {
     expect(resumeTakesKeyboard(undefined)).toBe(false);
     expect(resumeTakesKeyboard(k)).toBe(true);
