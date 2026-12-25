@@ -736,6 +736,12 @@ impl AppState {
     ) -> Result<(), TypingRefusal> {
         typing::type_line(self, tab, feature, line)
     }
+    /// `typing::shell_check`: what the gate reads of `tab`'s shell and the programs in front of it, with nothing typed,
+    /// for tests that wait until a prompt's own programs are gone (#588).
+    #[doc(hidden)]
+    pub fn shell_check_for_tests(&self, tab: &str) -> Result<(), TypingRefusal> {
+        typing::shell_check(self, tab)
+    }
     /// `typing::typed_line`: the line Resume (b) types for `profile`'s shell, built from its parts, for tests that run it
     /// in a real shell.
     #[doc(hidden)]
