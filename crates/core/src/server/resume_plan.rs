@@ -27,7 +27,7 @@
 
 use super::AppState;
 use super::outside::{NOT_RESUMED, Whose, guessed_start, in_another_distro, unread_in_another_distro};
-use super::place::{Place, Why, in_untold_distro, opened_as, place_of};
+use super::place::{Place, Why, in_untold_distro, is_launch_dir, opened_as, place_of};
 use super::sessions::{Ask, NO_CONVERSATION, Resume, agent_display_name, recognised, resume_session};
 use crate::registry::ClickFound;
 use marshell_protocol::api::{SessionInfo, ShellFamily};
@@ -339,7 +339,7 @@ fn look_launch(st: &AppState, info: &SessionInfo, ask: Ask) -> Checked {
 /// Where a start that wants the recorded directory `wanted` goes (`exact` as `check` takes it): there, when it can be
 /// opened; else, when it is gone, a network location or nowhere on this PC (`Unusable`), the launch directory, and why. Err is the sentence the bar shows
 /// when neither can be used, or when the place refuses the directory for any other reason. An empty `wanted`, or one that
-/// is the launch directory's text, is the launch directory itself (the owner's ruling 47). Blocking: it reads the disk, and may ask WSL for its distros.
+/// is the launch directory (`place::is_launch_dir`), is the launch directory itself (the owner's ruling 47). Blocking: it reads the disk, and may ask WSL for its distros.
 pub(super) fn starts_in(
     st: &AppState,
     info: &SessionInfo,
@@ -360,7 +360,7 @@ pub(super) fn starts_in(
     }
     // The launch directory itself, as a tab that never moved reports it (a restored tab's current directory is its
     // launch directory): the person's choice, read as a Restart reads it (the owner's ruling 47).
-    if wanted.is_empty() || launch.eq_ignore_ascii_case(wanted) {
+    if wanted.is_empty() || is_launch_dir(wanted, launch) {
         let shown = if wanted.is_empty() { launch } else { wanted };
         return match look_launch(st, info, ask) {
             Checked::Open(dir) => Ok(here(dir, shown)),
@@ -1115,6 +1115,116 @@ mod tests {
         let offered = Ok((true, Some(launch), Some(note)));
         assert_eq!(bar, offered, "the bar");
         assert_eq!(click, offered, "the click");
+    }
+
+    /// A state with the stopped shell tab `t1` of a profile of `family` that runs `command`, launched in `launch` and last
+    /// in `current`.
+    fn stopped_shell(
+        home: &std::path::Path,
+        family: ShellFamily,
+        command: &[&str],
+        launch: &str,
+        current: &str,
+    ) -> AppState {
+        let tab = SavedTab {
+            tab_id: "t1".into(),
+            name: "Shell".into(),
+            agent: None,
+            profile_id: "sh".into(),
+            cwd: launch.into(),
+            current_dir: Some(current.into()),
+            mode: None,
+            muted: false,
+            elevated: false,
+            preset: None,
+            harness: None,
+            named: None,
+            terminal_background: None,
+        };
+        let layout = LayoutDoc {
+            tabs: vec![tab],
+            ..Default::default()
+        };
+        crate::layout::save(home, &layout).unwrap();
+        let sh = Profile {
+            id: "sh".into(),
+            name: "Shell".into(),
+            command: command.iter().map(|word| word.to_string()).collect(),
+            family,
+            cwd: None,
+            env: Vec::new(),
+            shell_integration: true,
+            terminal_theme: None,
+            detected: true,
+        };
+        AppState::new("t".into(), 1, Vec::new(), home.to_path_buf(), vec![sh])
+    }
+
+    /// `dir` as a Git Bash (`/c/…`) and a WSL shell (`/mnt/c/…`) spell it, each with its family.
+    #[cfg(windows)]
+    fn spellings(dir: &std::path::Path) -> [(ShellFamily, String); 2] {
+        let text = dir.to_string_lossy().replace('\\', "/");
+        let (drive, rest) = text.split_once(":/").unwrap();
+        let drive = drive.to_ascii_lowercase();
+        [
+            (ShellFamily::Posix, format!("/{drive}/{rest}")),
+            (ShellFamily::Wsl, format!("/mnt/{drive}/{rest}")),
+        ]
+    }
+
+    /// #677: `App` and `app` are two directories in a WSL distro, so a tab launched in the first that stopped in the second
+    /// resumes in the second, the one its bar shows: a distro's own at the bar, which reads neither, and one on a drive at
+    /// the click, which opens it there.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_linux_directory_that_differs_from_the_launch_one_in_case_is_where_resume_goes() {
+        const NO_SHELL: &str = "marshell-no-such-shell-677.exe";
+        let home = tempfile::tempdir().unwrap();
+        let command = ["wsl.exe", "-d", "NoSuchDistro677"];
+        let st = stopped_shell(home.path(), ShellFamily::Wsl, &command, "/home/u/App", "/home/u/app");
+        let info = st.registry().row("t1").unwrap();
+        let bar = plan_blocking(&st, &info, Ask::IfRunning).await.map(|plan| plan.dir);
+        let app = (PathBuf::from("/home/u/app"), "/home/u/app".to_string());
+        assert_eq!(bar, Ok(Some(app)), "the bar");
+
+        let (home, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let dir = work.path().join("app");
+        std::fs::create_dir(&dir).unwrap();
+        let [_, (family, reported)] = spellings(&dir);
+        let launch = reported.strip_suffix("app").unwrap().to_string() + "App";
+        let st = stopped_shell(home.path(), family, &[NO_SHELL], &launch, &reported);
+        let info = st.registry().row("t1").unwrap();
+        let click = plan_blocking(&st, &info, Ask::Distro).await.map(|plan| plan.dir);
+        assert_eq!(click, Ok(Some((dir, reported))), "the click");
+    }
+
+    /// #677, the owner's ruling 47: the launch directory as Git Bash or WSL spells it is the person's choice too. A tab that
+    /// never left it resumes there from a mapped network drive, the bar and the click alike, with nothing to say, and once
+    /// it is gone the click names it once. The path opened is the launch directory's own.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn the_launch_directory_in_a_shells_own_spelling_is_the_launch_directory() {
+        let work = tempfile::tempdir().unwrap();
+        let launch = work.path().join("launch");
+        for (family, reported) in spellings(&launch) {
+            std::fs::create_dir(&launch).unwrap();
+            let home = tempfile::tempdir().unwrap();
+            let command = ["marshell-no-such-shell-677.exe"];
+            let st = stopped_shell(home.path(), family, &command, launch.to_str().unwrap(), &reported)
+                .with_drive_is_remote(super::temp_drive_is_remote);
+            let info = st.registry().row("t1").unwrap();
+            for (place, ask) in [("the bar", Ask::IfRunning), ("the click", Ask::Distro)] {
+                let plan = plan_blocking(&st, &info, ask).await;
+                assert_eq!(
+                    plan.map(|plan| (plan.dir, plan.note)),
+                    Ok((Some((launch.clone(), reported.clone())), None)),
+                    "{place}: {reported}"
+                );
+            }
+            std::fs::remove_dir(&launch).unwrap();
+            let gone = plan_blocking(&st, &info, Ask::Distro).await.map(|plan| plan.dir);
+            assert_eq!(gone, Err(format!("Its directory no longer exists: {reported}")));
+        }
     }
 
     /// #553: after Marshell restarts, the tab of a WSL profile that names no distro (`command`) stopped in `/home/u/proj`:

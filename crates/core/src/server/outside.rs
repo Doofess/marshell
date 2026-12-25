@@ -5,6 +5,7 @@
 use super::AppState;
 use super::files::{after_two_separators, wsl_distro};
 use super::history::{Found, folder_refusal, gone, look_up, starting_agent, wsl_profile_of};
+use super::place::is_launch_dir;
 use super::sessions::{
     Ask, CUSTOM_PROFILE, Resume, cannot_resume, check_agent_installed, check_before_command_prompt, find_program,
     profile_removed, recognised, resolve_with, resume_args_of, resume_session, resume_session_blocking, start_folder,
@@ -240,7 +241,7 @@ fn open_plan(st: &AppState, info: &SessionInfo, ask: Ask) -> Result<Plan, String
     let recorded = harness
         .and_then(|agent| super::resume_plan::conversation_folder(st, info, agent))
         .or_else(|| info.current_dir.clone())
-        .filter(|dir| !dir.is_empty() && !dir.eq_ignore_ascii_case(&info.cwd));
+        .filter(|dir| !dir.is_empty() && !is_launch_dir(dir, &info.cwd));
     let other_shell = || copy_profile(st, Some(&info.profile_id)).is_ok_and(|p| p.family != ShellFamily::Wsl);
     let left_out = recorded.is_some() && (launch_elsewhere || (distro_share_of(&info.cwd).is_some() && other_shell()));
     let without_launch = left_out.then(|| SessionInfo {
@@ -736,7 +737,7 @@ fn guessed_folder(st: &AppState, info: &SessionInfo, agent: &str) -> bool {
 /// launch directory's came from a Resume. Which conversation it was isn't kept, so any guess of that distro counts.
 pub(super) fn guessed_start(st: &AppState, info: &SessionInfo) -> Option<String> {
     let dir = info.current_dir.as_deref()?;
-    let share = distro_share_of(dir).filter(|_| !dir.eq_ignore_ascii_case(&info.cwd))?;
+    let share = distro_share_of(dir).filter(|_| !is_launch_dir(dir, &info.cwd))?;
     let guessed = st.tab_distros().any_guess(&info.tab_id, share);
     guessed.then(|| share.to_string())
 }
@@ -1700,6 +1701,75 @@ mod tests {
                 assert_eq!(read, !elsewhere, "{family:?}");
             }
         }
+    }
+
+    /// #677: the launch directory on a distro's share, reported with the other separator and a trailing one, is still the
+    /// tab's own, so "Open in system terminal" opens it: here it reads it, and finds it gone.
+    #[cfg(windows)]
+    #[test]
+    fn a_launch_directory_on_a_share_in_another_spelling_is_read_to_open_it() {
+        let home = tempfile::tempdir().unwrap();
+        let reported = IN_6K.replace('\\', "/") + "/";
+        let launched = (Some("claude"), "claude");
+        let st = stopped_in_wsl(home.path(), &["wsl.exe"], launched, IN_6K, Some(&reported))
+            .with_agent_path(|command| Some(PathBuf::from(command)));
+        let shell = profile("wsl", ShellFamily::PowerShell, &["marshell-no-such-shell-677.exe"]);
+        st.0.profiles.lock().unwrap().profiles[0] = shell;
+        let answer =
+            with_no_distros(async { refusal_of(tab_open_outside(State(st.clone()), Path("t1".into())).await).await });
+        let sentence = format!("Its directory no longer exists: {reported}");
+        assert_eq!(answer, (StatusCode::CONFLICT, sentence));
+        assert!(st.registry().click_found("t1", IN_6K).is_some());
+    }
+
+    /// #677: the share a tab was launched on is no guess in any spelling of it: no Resume put the tab there.
+    #[cfg(windows)]
+    #[test]
+    fn a_launch_directory_on_a_share_in_another_spelling_is_no_guess() {
+        let home = tempfile::tempdir().unwrap();
+        let st = stopped_in_wsl(home.path(), &["wsl.exe"], (None, "claude"), IN_6K, None);
+        st.tab_distros().starting("t1", 1, None);
+        st.tab_distros().started("t1", 1, None);
+        st.tab_distros()
+            .guess(&ConversationKey::by_id("claude", "other"), "NoSuchDistro6k");
+        let mut info = st.registry().row("t1").unwrap();
+        info.current_dir = Some(IN_6K.replace('\\', "/") + "/");
+        assert_eq!(guessed_start(&st, &info), None);
+        info.current_dir = Some(IN_6K.to_string() + r"\proj");
+        assert_eq!(guessed_start(&st, &info).as_deref(), Some("NoSuchDistro6k"));
+    }
+
+    /// #677: the line copied for a WSL tab launched in `App` whose conversation was in `app` goes to `app`.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_linux_directory_that_differs_from_the_launch_one_in_case_is_the_one_copied() {
+        let (home, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let command = ["wsl.exe", "-d", "NoSuchDistro7k"];
+        let launched = (Some("claude"), "claude");
+        let st = stopped_in_wsl(home.path(), &command, launched, "/home/u/App", None);
+        converses(&st, work.path(), "/home/u/app");
+        let info = st.registry().row("t1").unwrap();
+        let copied = tab_plan(&st, &info, Purpose::Copy, COMMAND_ASKS).and_then(|plan| command_of(&st, &plan));
+        let line = "cd '/home/u/app' && claude --resume abc-1";
+        assert_eq!(copied.map(|copied| copied.command), Ok(line.to_string()));
+    }
+
+    /// #677: "Open in system terminal" opens such a tab in `app` too, the directory its Resume bar shows. Here it is on a
+    /// drive, so no distro is asked for it.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_linux_directory_that_differs_from_the_launch_one_in_case_is_the_one_opened() {
+        let (home, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let dir = work.path().join("app");
+        std::fs::create_dir(&dir).unwrap();
+        let linux = crate::wsl::to_linux("", &dir).unwrap();
+        let launch = linux.strip_suffix("app").unwrap().to_string() + "App";
+        let command = ["wsl.exe", "-d", "NoSuchDistro7k"];
+        let launched = (Some("claude"), "claude");
+        let st = stopped_in_wsl(home.path(), &command, launched, &launch, Some(&linux));
+        let info = st.registry().row("t1").unwrap();
+        let opened = open_plan(&st, &info, Ask::Distro).map(|plan| plan.cwd);
+        assert_eq!(opened, Ok(dir.to_string_lossy().into_owned()));
     }
 
     /// #551: a default distro that changes while Marshell checks is a refusal, never a console in another directory, and

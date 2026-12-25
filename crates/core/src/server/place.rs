@@ -15,6 +15,7 @@
 use super::AppState;
 use super::files::{Installed, installed_distros, links_refused, off_limits_with, wsl_distro};
 use super::shell_panel::PANEL_GENERATION;
+use crate::projects::trim_separators;
 use crate::wsl::RanIn;
 use marshell_protocol::api::{Profile, SessionInfo, ShellFamily, SshTarget};
 use std::path::{Path, PathBuf};
@@ -252,7 +253,7 @@ impl Reading<'_> {
             // The folder the tab started in is gone as well: both are said, with the reported one first, unless they
             // are one folder.
             return match reported {
-                Some(shown) if !shown.eq_ignore_ascii_case(&row.cwd) => Place::Unopenable {
+                Some(shown) if !is_launch_dir(shown, &row.cwd) => Place::Unopenable {
                     shown: shown.to_string(),
                     why: Why::GoneWithLaunch,
                 },
@@ -267,6 +268,27 @@ impl Reading<'_> {
             shown: row.cwd.clone(),
             fell_back: reported.map(str::to_string),
         }
+    }
+}
+
+/// Whether `reported`, a directory a tab reported, is its launch directory `launch`, as the window's `namesDir` has it
+/// (`src/features/pane/dirs.ts`). Two Linux paths are one letter for letter; a Windows path ignores case, the separator's
+/// kind and a trailing one, and is also named as a Git Bash (`/c/…`) or WSL (`/mnt/c/…`) shell spells it. By text alone:
+/// a report is never read here (ADR 0008).
+pub(super) fn is_launch_dir(reported: &str, launch: &str) -> bool {
+    // Two leading separators are a share, not a Linux path.
+    let is_linux = |path: &str| path.starts_with('/') && !path[1..].starts_with(['/', '\\']);
+    let same_windows = |path: &str| {
+        let (path, launch) = (path.replace('/', r"\"), launch.replace('/', r"\"));
+        trim_separators(&path).eq_ignore_ascii_case(trim_separators(&launch))
+    };
+    match (is_linux(reported), is_linux(launch)) {
+        (true, true) => reported == launch,
+        (false, true) => false,
+        (false, false) => same_windows(reported),
+        (true, false) => crate::wsl::to_windows("", reported)
+            .or_else(|| crate::wsl::to_windows("", &format!("/mnt{reported}")))
+            .is_some_and(|windows| same_windows(&windows.to_string_lossy())),
     }
 }
 
@@ -964,6 +986,60 @@ mod tests {
         for (reported, opened) in [("/c/dev/repoB", r"C:\dev\repoB"), ("/d", r"D:\"), ("/D/x y", r"D:\x y")] {
             let tab = row(r"C:\work", Some(reported));
             assert_eq!(Pc::windows().place(&tab), open(opened, reported), "{reported}");
+        }
+    }
+
+    /// #677: Git Bash and WSL spell the launch folder `C:\work` their own way. When it is gone, it is named once.
+    #[test]
+    fn a_gone_launch_folder_in_a_shells_own_spelling_is_named_once() {
+        for reported in ["/c/work", "/C/Work", "/mnt/c/work"] {
+            let tab = row(r"C:\work", Some(reported));
+            let pc = if reported.starts_with("/mnt/") {
+                Pc::windows().wsl(None)
+            } else {
+                Pc::windows()
+            };
+            let place = pc.folders(&[]).place(&tab);
+            assert_eq!(place, unopenable(reported, Why::Gone), "{reported}");
+            assert_eq!(place.sentence("Files"), format!("{reported} no longer exists."));
+        }
+    }
+
+    /// #677: two Linux folders whose names differ in case alone are two folders, so both are named.
+    #[test]
+    fn two_gone_linux_folders_that_differ_in_case_are_both_named() {
+        let mut pc = Pc::windows().folders(&[]);
+        pc.windows = false;
+        let place = pc.place(&row("/home/me/App", Some("/home/me/app")));
+        assert_eq!(place, unopenable("/home/me/app", Why::GoneWithLaunch));
+    }
+
+    /// #677: a reported directory is the launch directory as the window's `namesDir` has it (`src/features/pane/dirs.ts`):
+    /// a Linux path letter for letter, a Windows one in any case and with either separator, and a drive's as a Git Bash or
+    /// WSL shell spells it. By its text alone: none of these is on this PC.
+    #[test]
+    fn a_reported_directory_is_the_launch_one_as_its_file_system_compares_them() {
+        for (reported, launch, same) in [
+            ("/home/me/app", "/home/me/app", true),
+            ("/home/me/app", "/home/me/App", false),
+            ("/mnt/c/work", "/mnt/c/Work", false),
+            (r"c:\WORK", r"C:\work", true),
+            ("C:/work/", r"C:\work", true),
+            (r"C:\", "c:/", true),
+            (r"C:\work", r"C:\work2", false),
+            ("//Server/share/x", r"\\server\share\x\", true),
+            ("/c/Work", r"C:\work", true),
+            ("/mnt/c/Work/", "c:/work", true),
+            ("/c", r"C:\", true),
+            ("/c/work/src", r"C:\work", false),
+            ("/d/work", r"C:\work", false),
+            ("/c/other/../work", r"C:\work", false),
+            ("/home/me", r"C:\home\me", false),
+            // A network path, whatever it would be with one slash less.
+            ("//c/work", r"C:\work", false),
+            ("/tmp", "", false),
+        ] {
+            assert_eq!(is_launch_dir(reported, launch), same, "{reported} and {launch}");
         }
     }
 
