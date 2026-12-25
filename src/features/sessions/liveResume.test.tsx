@@ -54,7 +54,13 @@ vi.mock("../terminal/TerminalView", async () => {
     },
   };
 });
-vi.mock("@tauri-apps/api/core", () => ({ invoke: () => new Promise(() => {}), convertFileSrc: (path: string) => path }));
+// The core, for the one test that presses Resume: `plan` makes its routes answer, and each start waits in `started`.
+const answer = vi.hoisted(() => ({ plan: false, started: [] as (() => void)[] }));
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: (command: string) =>
+    command === "elevated_resume" ? new Promise<void>((resolve) => answer.started.push(() => resolve())) : new Promise(() => {}),
+  convertFileSrc: (path: string) => path,
+}));
 vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {}, emit: async () => {} }));
 vi.mock("@tauri-apps/api/path", () => ({ homeDir: () => new Promise(() => {}) }));
 vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => new Proxy({}, { get: () => async () => () => {} }) }));
@@ -95,7 +101,12 @@ let doc: any;
 beforeAll(async () => {
   doc = installFakeDom();
   vi.stubGlobal("fetch", (url: unknown) => {
-    fetched.push(String(url));
+    const path = String(url);
+    fetched.push(path);
+    if (answer.plan && path.endsWith("/resume-plan"))
+      return Promise.resolve(Response.json({ start: { kind: "shell", profile: "PowerShell 7" }, directory: "C:\\dev\\app" }));
+    if (answer.plan && path.endsWith("/resume"))
+      return new Promise((resolve) => answer.started.push(() => resolve(Response.json({ tab_id: "a" }))));
     return Promise.reject(new Error("no core"));
   });
   vi.spyOn(console, "error").mockImplementation(() => {});
@@ -107,8 +118,8 @@ async function frame(...sessions: SessionInfo[]): Promise<void> {
   await settle();
 }
 
-/** Mounts the window over `first`, runs `body` and takes the window down. */
-async function withWindow(first: SessionInfo[], body: (shown: { textContent: string }) => Promise<void>): Promise<void> {
+/** Mounts the window over `first`, runs `body` and takes the window down. With `plan`, the core answers for Resume. */
+async function withWindow(first: SessionInfo[], body: (shown: { textContent: string }) => Promise<void>, { plan = false } = {}): Promise<void> {
   const { createRoot } = await import("react-dom/client");
   const { LiveApp } = await import("./LiveApp");
   const container = doc.createElement("div");
@@ -117,6 +128,7 @@ async function withWindow(first: SessionInfo[], body: (shown: { textContent: str
   Object.assign(seen, { window: undefined, hidden: undefined, mounts: [] });
   seen.terminals.clear();
   fetched.length = 0;
+  Object.assign(answer, { plan, started: [] });
   socket.sessions = undefined;
   root.render(createElement(LiveApp));
   try {
@@ -202,6 +214,26 @@ describe.each([
         await select("a");
         expect(await paletteResume()).toBe(false);
       }),
+    SLOW_MS,
+  );
+
+  // A tab on hold: the bar keeps the row it had when Resume was pressed until the tab is seen to have moved on.
+  it(
+    "keeps the bar while its Resume is out, and drops it where the new shell's harness has already gone by the answer",
+    () =>
+      withWindow([stopped("a"), tab("b")], async (shown) => {
+        seen.window!.onMenuRun!("a", "resume", { x: 0, y: 0 });
+        await settle();
+        expect(answer.started).toHaveLength(1);
+        await frame(exited("a"), tab("b"));
+        expect(shown.textContent).toContain("Resume starts");
+        answer.started[0]!();
+        await settle();
+        // The bar's plan line, not every "Resume": the toast still says "Resumed".
+        expect(shown.textContent).not.toMatch(/Resume starts|has exited/);
+        expect(menuResume("a")).toBe(false);
+        expect(await paletteResume()).toBe(false);
+      }, { plan: true }),
     SLOW_MS,
   );
 

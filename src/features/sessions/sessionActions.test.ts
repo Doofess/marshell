@@ -757,10 +757,10 @@ describe("resuming an administrator Antigravity session", () => {
 describe("a Resume bar asks for its plan again (#548)", () => {
   /** A plan with nothing to hear: it says no note. */
   const plain: ResumePlan = { start: { kind: "harness", harness: "claude", command: "claude --resume a1", form: "by_id", mode: "plan" }, directory: "C:\\x" };
-  const note = "This shell doesn't offer Marshell a way to type its line, so Resume restarts the tab with this command.";
+  const note = "Its directory C:\\gone no longer exists, so Resume opens the shell in the directory it started in.";
   /** The same command, with a note that has to be heard. */
   const restarts: ResumePlan = { ...plain, note };
-  const busy = "A program runs in the terminal.";
+  const noDirectory = "Its directory no longer exists: D:\\work";
   const plan = (p: ResumePlan): ResumePlanAnswer => ({ ok: true, plan: p });
   const refused = (reason: string): ResumePlanAnswer => ({ ok: false, reason });
 
@@ -876,10 +876,10 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     ["a load", async (s: ReturnType<typeof barSetup>) => void (await s.actions.loadResumePlan("a"))],
     ["Check again", (s: ReturnType<typeof barSetup>) => s.actions.recheckResumePlan("a")],
   ])("shows at once the refusal that answers %s", async (_name, asked) => {
-    const s = barSetup([plan(plain), refused(busy)]);
+    const s = barSetup([plan(plain), refused(noDirectory)]);
     await s.up();
     await asked(s);
-    expect(s.shown()).toEqual(refused(busy));
+    expect(s.shown()).toEqual(refused(noDirectory));
   });
 
   /** From here each of the core's answers is held, and given in any order by hand: one entry per request. */
@@ -891,7 +891,7 @@ describe("a Resume bar asks for its plan again (#548)", () => {
 
   /** Tab a's bar is refused, "Check again" is out, and the tab has left and come back: the bar's own ask is owed to the check. */
   const oneOwed = async () => {
-    const s = barSetup([refused(busy)]);
+    const s = barSetup([refused(noDirectory)]);
     await s.up();
     let answer: (a: ResumePlanAnswer) => void = () => {};
     s.recheckPlan.mockReturnValueOnce(new Promise<ResumePlanAnswer>((done) => (answer = done)));
@@ -967,7 +967,7 @@ describe("a Resume bar asks for its plan again (#548)", () => {
   const elsewhere: ResumePlan = { ...restarts, directory: "C:\\y" };
 
   it.each([
-    ["a refusal to a plan", refused(busy), restarts],
+    ["a refusal to a plan", refused(noDirectory), restarts],
     ["a shell to a harness", plan({ start: { kind: "shell", profile: "PowerShell" }, directory: "C:\\x" }), restarts],
     ["one command to another", plan(plain), otherLine],
     ["one folder to another", plan(restarts), elsewhere],
@@ -1022,7 +1022,7 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     ["Check again", (actions: SessionActions) => actions.recheckResumePlan("a")],
     ["a menu's Resume of a refused bar", (actions: SessionActions) => actions.resume("a")],
   ])("takes a press at once after a change the person asked for: %s", async (_name, asked) => {
-    const { actions, up, resume, recheckPlan } = barSetup([refused(busy)]);
+    const { actions, up, resume, recheckPlan } = barSetup([refused(noDirectory)]);
     await up();
     // With no note: one the announcer starts arms the wait from its start (#555).
     recheckPlan.mockResolvedValue(plan(plain));
@@ -1032,7 +1032,7 @@ describe("a Resume bar asks for its plan again (#548)", () => {
   });
 
   it("ends the wait at Check again, whose answer the person asked for", async () => {
-    const { actions, up, reload, resume, recheckPlan } = barSetup([plan(plain), plan(otherLine), refused(busy)]);
+    const { actions, up, reload, resume, recheckPlan } = barSetup([plan(plain), plan(otherLine), refused(noDirectory)]);
     await up();
     await reload();
     await reload();
@@ -1064,7 +1064,7 @@ describe("a Resume bar asks for its plan again (#548)", () => {
   });
 
   it("keeps what the bar shows where an automatic ask fails, and asks no more", async () => {
-    const { context, up, see, shown, resumePlan } = barSetup([refused(busy)]);
+    const { context, up, see, shown, resumePlan } = barSetup([refused(noDirectory)]);
     await up();
     resumePlan.mockRejectedValue(new Error("offline"));
     context.selectedId = "b";
@@ -1072,7 +1072,7 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     context.selectedId = "a";
     await see();
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(shown()).toEqual(refused(busy));
+    expect(shown()).toEqual(refused(noDirectory));
     expect(resumePlan).toHaveBeenCalledTimes(2);
   });
 
@@ -1080,7 +1080,7 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     ["another tab is selected", { selectedId: "b" }],
     ["the terminals are hidden", { terminalsHidden: true }],
   ])("asks nothing again while %s, and asks afresh when the tab comes back", async (_name, away) => {
-    const { context, up, see, resumePlan } = barSetup([refused(busy)]);
+    const { context, up, see, resumePlan } = barSetup([refused(noDirectory)]);
     await up();
     Object.assign(context, away);
     await see();
@@ -1093,7 +1093,7 @@ describe("a Resume bar asks for its plan again (#548)", () => {
 
   // With reduced motion the bar hears a pane covers it, and uncovers it, before the window's own count does.
   it("asks again on coming back from under a pane the window still counted as drawn", async () => {
-    const { context, up, see, shown, resumePlan } = barSetup([refused(busy), plan(restarts)]);
+    const { context, up, see, shown, resumePlan } = barSetup([refused(noDirectory), plan(restarts)]);
     await up();
     await see(false);
     context.terminalsHidden = true;
@@ -1106,7 +1106,7 @@ describe("a Resume bar asks for its plan again (#548)", () => {
   });
 
   it("asks again on coming on screen for a bar that was refused off screen, and only for a refused one", async () => {
-    const hidden = barSetup([refused(busy)]);
+    const hidden = barSetup([refused(noDirectory)]);
     hidden.context.selectedId = "b";
     await hidden.up();
     await vi.advanceTimersByTimeAsync(60_000);
@@ -1126,7 +1126,7 @@ describe("a Resume bar asks for its plan again (#548)", () => {
 
   // Tabs a and front: closing the front one draws a, the first of the list, a render before the window's focus says so.
   it("asks once, on coming up, for a bar that closing the front tab brings up refused", async () => {
-    const { actions, render, shown, resumePlan } = barSetup([refused(busy)]);
+    const { actions, render, shown, resumePlan } = barSetup([refused(noDirectory)]);
     void actions.loadResumePlan("a");
     await render(["a", "front"], "a");
     await render(["a", "front"], "front");
@@ -1134,11 +1134,11 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     await render(["a"], "front");
     await render(["a"], "a");
     expect(resumePlan).toHaveBeenCalledTimes(2);
-    expect(shown()).toEqual(refused(busy));
+    expect(shown()).toEqual(refused(noDirectory));
   });
 
   it("asks nothing for a tab with no bar, nor for one whose bar has gone", async () => {
-    const { actions, context, up, see, resumePlan } = barSetup([refused(busy)]);
+    const { actions, context, up, see, resumePlan } = barSetup([refused(noDirectory)]);
     await see();
     expect(resumePlan).not.toHaveBeenCalled();
     await up();
@@ -1153,7 +1153,7 @@ describe("a Resume bar asks for its plan again (#548)", () => {
 
   // The window loads again during a Resume (the harness it started is seen): the bar asks nothing more of its own.
   it("asks nothing on coming back while a Resume is out", async () => {
-    const { actions, context, up, see, reload, resume, resumePlan } = barSetup([plan(plain), refused(busy)]);
+    const { actions, context, up, see, reload, resume, resumePlan } = barSetup([plan(plain), refused(noDirectory)]);
     await up();
     resume.mockReturnValue(new Promise(() => {}));
     void actions.resume("a", false, true);
@@ -1188,8 +1188,8 @@ describe("a Resume bar asks for its plan again (#548)", () => {
   });
 
   it("sets nothing when an unasked answer is the one the bar shows", async () => {
-    const s = barSetup([refused(busy)]);
-    s.resumePlan.mockImplementation(async () => structuredClone(refused(busy)));
+    const s = barSetup([refused(noDirectory)]);
+    s.resumePlan.mockImplementation(async () => structuredClone(refused(noDirectory)));
     await s.up();
     const before = s.actions.getState();
     const listener = vi.fn();
@@ -1210,7 +1210,7 @@ describe("a Resume bar asks for its plan again (#548)", () => {
   };
 
   it("drops what a click was refused for at the ask that had to wait, though that one refuses too", async () => {
-    const s = barSetup([plan(plain), plan(plain), refused(busy)]);
+    const s = barSetup([plan(plain), plan(plain), refused(noDirectory)]);
     const why = "Its shell profile was removed.";
     s.resume.mockResolvedValueOnce({ ok: false, reason: why });
     await s.up();
@@ -1226,12 +1226,12 @@ describe("a Resume bar asks for its plan again (#548)", () => {
   });
 
   it("drops a click's refusal once an ask of the bar's own finds it cleared", async () => {
-    const s = barSetup([plan(plain), refused(busy), plan(plain)]);
-    s.resume.mockResolvedValueOnce({ ok: false, reason: busy });
+    const s = barSetup([plan(plain), refused(noDirectory), plan(plain)]);
+    s.resume.mockResolvedValueOnce({ ok: false, reason: noDirectory });
     await s.up();
     await s.actions.resume("a", false, true);
     await s.flush();
-    expect(s.actions.getState().resumeRefusals).toEqual({ a: busy });
+    expect(s.actions.getState().resumeRefusals).toEqual({ a: noDirectory });
     await leaveAndReturn(s);
     expect(s.actions.getState().resumeRefusals).toEqual({});
   });
@@ -1240,7 +1240,7 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     ["Check again", (actions: SessionActions) => actions.recheckResumePlan("a")],
     ["a menu's Resume of the refused bar", (actions: SessionActions) => actions.resume("a")],
   ])("lets %s finish before the bar's own ask", async (_name, press) => {
-    const s = barSetup([refused(busy), plan(restarts)]);
+    const s = barSetup([refused(noDirectory), plan(restarts)]);
     await s.up();
     let answer: (a: ResumePlanAnswer) => void = () => {};
     s.recheckPlan.mockReturnValueOnce(new Promise<ResumePlanAnswer>((done) => (answer = done)));
@@ -1279,7 +1279,7 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     ["on Check again, which goes: Resume is read with the note", true, []],
     ["elsewhere: the note is said once", false, [note]],
   ])("says a later load's note once, with the keys %s", async (_name, onCheckAgain, heard) => {
-    const { actions, keys, up, reload, shown } = barSetup([refused(busy), plan(restarts)]);
+    const { actions, keys, up, reload, shown } = barSetup([refused(noDirectory), plan(restarts)]);
     const log = said(actions);
     await up();
     keys.onCheckAgain = onCheckAgain;
@@ -1293,12 +1293,12 @@ describe("a Resume bar asks for its plan again (#548)", () => {
   });
 
   it("says a refusal a later load brings though the keys are on Check again, which stays", async () => {
-    const { actions, keys, up, reload } = barSetup([plan(plain), refused(busy)]);
+    const { actions, keys, up, reload } = barSetup([plan(plain), refused(noDirectory)]);
     const log = said(actions);
     await up();
     keys.onCheckAgain = true;
     await reload();
-    expect(log).toEqual([busy]);
+    expect(log).toEqual([noDirectory]);
   });
 
   it("doesn't repeat a note because a refusal landed once the tab had left", async () => {
@@ -1310,7 +1310,7 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     void actions.loadResumePlan("a");
     context.selectedId = "b";
     await see(false);
-    answer(refused(busy));
+    answer(refused(noDirectory));
     await flush();
     context.selectedId = "a";
     await see();
@@ -1444,7 +1444,7 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     expect(actions.getState().toast).toBeNull();
   });
 
-  const notReady = "PSReadLine isn't loaded in this PowerShell.";
+  const notReady = "The Resume command changed. Check the bar and try again.";
 
   // The window loads again when a Resume ends, and that ask overtakes the one the refusal made.
   it.each([
@@ -1478,37 +1478,37 @@ describe("a Resume bar asks for its plan again (#548)", () => {
   });
 
   it("doesn't say a refusal again that the refused click's toast has just said", async () => {
-    const { actions, up, resume, flush } = barSetup([plan(plain), refused(busy)]);
-    resume.mockResolvedValue({ ok: false, reason: busy });
+    const { actions, up, resume, flush } = barSetup([plan(plain), refused(noDirectory)]);
+    resume.mockResolvedValue({ ok: false, reason: noDirectory });
     await up();
     const log = said(actions);
     await actions.resume("a", false, true);
     await flush();
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(log).toEqual([`toast: ${busy}`]);
+    expect(log).toEqual([`toast: ${noDirectory}`]);
   });
 
   // The click's toast said the refusal, so the person has heard it, and that it is over is news to them (#568).
   it("says the note again once the refusal a click's toast said has cleared", async () => {
-    const s = barSetup([plan(restarts), refused(busy), plan(restarts)]);
-    s.resume.mockResolvedValue({ ok: false, reason: busy });
+    const s = barSetup([plan(restarts), refused(noDirectory), plan(restarts)]);
+    s.resume.mockResolvedValue({ ok: false, reason: noDirectory });
     await s.up();
     const log = said(s.actions);
     await s.actions.resume("a", false, true);
     await s.flush();
     await leaveAndReturn(s);
     expect(s.shown()).toEqual(plan(restarts));
-    expect(log).toEqual([`toast: ${busy}`, note]);
+    expect(log).toEqual([`toast: ${noDirectory}`, note]);
   });
 
   it("says once a refusal other than the one the click's toast said", async () => {
-    const { actions, up, resume, flush } = barSetup([plan(plain), refused(busy)]);
+    const { actions, up, resume, flush } = barSetup([plan(plain), refused(noDirectory)]);
     resume.mockResolvedValue({ ok: false, reason: notReady });
     await up();
     const log = said(actions);
     await actions.resume("a", false, true);
     await flush();
-    expect(log).toEqual([`toast: ${notReady}`, busy]);
+    expect(log).toEqual([`toast: ${notReady}`, noDirectory]);
   });
 
   // An Exited tab keeps its terminal, so a later load says what it changed; an Ended tab's is silent, unless a refused
@@ -1587,7 +1587,7 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     [
       "a load after a refusal brought it",
       "says",
-      [plan(plain), refused(busy), plan(restarts)],
+      [plan(plain), refused(noDirectory), plan(restarts)],
       async (s) => {
         await waiting(s);
         await s.reload();
@@ -1689,7 +1689,7 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     [
       "the keys moved to Resume",
       "runs",
-      [plan(plain), refused(busy), plan(restarts)],
+      [plan(plain), refused(noDirectory), plan(restarts)],
       async (s) => {
         await waiting(s);
         s.keys.onCheckAgain = true;
@@ -1701,7 +1701,7 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     [
       "Check again brought it, with the keys elsewhere",
       "says",
-      [plan(plain), refused(busy)],
+      [plan(plain), refused(noDirectory)],
       async (s) => {
         await waiting(s);
         s.recheckPlan.mockResolvedValue(plan(restarts));
@@ -1711,7 +1711,7 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     [
       "a menu's Resume of the refused bar brought it",
       "says",
-      [plan(plain), refused(busy)],
+      [plan(plain), refused(noDirectory)],
       async (s) => {
         await waiting(s);
         s.recheckPlan.mockResolvedValue(plan(restarts));
@@ -1757,9 +1757,9 @@ describe("a Resume bar asks for its plan again (#548)", () => {
   const checkAgain = (s: Setup) => s.actions.recheckResumePlan("a");
   const menuResume = (s: Setup) => s.actions.resume("a");
 
-  /** Tab a's bar is up on a refusal, and the next look brings the Restart. */
+  /** Tab a's bar is up on a refusal, and the next look brings a plan with a note. */
   const onRefusal = async (row: Partial<SessionInfo> = {}) => {
-    const s = barSetup([refused(busy)], row);
+    const s = barSetup([refused(noDirectory)], row);
     await s.up();
     s.recheckPlan.mockResolvedValue(plan(restarts));
     s.resumePlan.mockResolvedValue(plan(restarts));
@@ -1889,7 +1889,7 @@ describe("a Resume bar asks for its plan again (#548)", () => {
 
   // The keys' time on Resume is the sentence's that was on the bar: once the plan says something else, it counts for nothing.
   describe("a plan that changes while the keys are still to be asked after", () => {
-    /** "Check again" brought a Restart with its note, and the keys moved to Resume and stay there. */
+    /** "Check again" brought a plan with a note, and the keys moved to Resume and stay there. */
     const moved = async (row: Partial<SessionInfo> = {}) => {
       const s = await onRefusal(row);
       await s.actions.recheckResumePlan("a", true);
@@ -1914,15 +1914,15 @@ describe("a Resume bar asks for its plan again (#548)", () => {
       ["an exited tab", {} as Partial<SessionInfo>],
     ])("says the refusal the bar showed before, as a refusal is said: %s", async (_name, row) => {
       const s = await moved(row);
-      await load(s, refused(busy));
+      await load(s, refused(noDirectory));
       await vi.advanceTimersByTimeAsync(60_000);
-      expect(s.aloud).toEqual([busy]);
+      expect(s.aloud).toEqual([noDirectory]);
     });
   });
 
   // A refusal has no note for the keys to read, so nothing waits on them.
   it("asks again for a refused ended tab that comes back on screen, where the keys land on Resume", async () => {
-    const s = barSetup([refused(busy)], { state: { kind: "ended" } } as Partial<SessionInfo>);
+    const s = barSetup([refused(noDirectory)], { state: { kind: "ended" } } as Partial<SessionInfo>);
     await s.up();
     s.context.selectedId = "b";
     await s.see(false);
@@ -1981,7 +1981,7 @@ describe("a Resume bar asks for its plan again (#548)", () => {
   });
 
   it("says a rechecked refusal in its toast only, though a load that follows brings it again", async () => {
-    const s = barSetup([refused(busy)]);
+    const s = barSetup([refused(noDirectory)]);
     await s.up();
     const log = said(s.actions);
     s.recheckPlan.mockResolvedValue(refused(notReady));
@@ -1993,7 +1993,7 @@ describe("a Resume bar asks for its plan again (#548)", () => {
 
   // The ask that waited for the recheck can land before the handover, with a refusal: the plan's note is gone by then.
   it("hands over nothing where the bar has gone back to a refusal", async () => {
-    const s = barSetup([refused(busy)]);
+    const s = barSetup([refused(noDirectory)]);
     await s.up();
     let answer: (a: ResumePlanAnswer) => void = () => {};
     s.recheckPlan.mockReturnValueOnce(new Promise<ResumePlanAnswer>((done) => (answer = done)));
@@ -2164,7 +2164,7 @@ describe("a Resume bar asks for its plan again (#548)", () => {
 
   // The bar showed a refusal since, so what it shows now is news, though its words were heard before.
   it("says the note of a rechecked plan though it was heard before the refusal", async () => {
-    const s = barSetup([plan(restarts), refused(busy)]);
+    const s = barSetup([plan(restarts), refused(noDirectory)]);
     const log = said(s.actions);
     await s.up();
     await s.reload();
@@ -2323,10 +2323,10 @@ describe("a Resume bar asks for its plan again (#548)", () => {
 
     it("with the refusal's toast where the check refuses again", async () => {
       const s = await elsewhere();
-      s.recheckPlan.mockResolvedValue(refused(busy));
+      s.recheckPlan.mockResolvedValue(refused(noDirectory));
       await s.actions.resume("a");
       expect(s.select).toHaveBeenCalledExactlyOnceWith("a");
-      expect(s.actions.getState().toast?.text).toBe(busy);
+      expect(s.actions.getState().toast?.text).toBe(noDirectory);
       expect(s.resume).not.toHaveBeenCalled();
     });
   });
@@ -2462,7 +2462,7 @@ describe("a Resume bar asks for its plan again (#548)", () => {
   it("doesn't lose a note rechecked under a sheet on a tab that had been left and come back to", async () => {
     const s = await onRefusal({ state: { kind: "ended" } } as Partial<SessionInfo>);
     // The refusal stays through the leaving and the coming back, whose own ask would otherwise bring the plan.
-    s.resumePlan.mockResolvedValue(refused(busy));
+    s.resumePlan.mockResolvedValue(refused(noDirectory));
     s.context.selectedId = "b";
     await s.see(false);
     s.context.selectedId = "a";
@@ -3355,7 +3355,7 @@ describe("a Resume bar asks for its plan again (#548)", () => {
 
   describe("a bar whose refusal clears by itself says Resume can be pressed (#568)", () => {
     const canPress = "Press Resume to run what the bar shows.";
-    const gone = "PSReadLine isn't loaded in this PowerShell.";
+    const gone = "Its directory no longer exists: C:\\gone";
     /** Time enough for anything a timer still holds to be said. */
     const settled = () => vi.advanceTimersByTimeAsync(20_000);
     /** The bar up with a plan, then refused by a later load, and that refusal said. */
@@ -3386,15 +3386,15 @@ describe("a Resume bar asks for its plan again (#548)", () => {
       const log = said(s.actions);
       await s.up();
       // The first answer is never said, so the refusal of a later load is what the person hears.
-      s.resumePlan.mockResolvedValue(refused(busy));
+      s.resumePlan.mockResolvedValue(refused(noDirectory));
       await s.reload();
       await settled();
-      expect(log).toEqual([busy]);
-      s.resumePlan.mockResolvedValueOnce(refused(busy)).mockResolvedValue(plan(plain));
+      expect(log).toEqual([noDirectory]);
+      s.resumePlan.mockResolvedValueOnce(refused(noDirectory)).mockResolvedValue(plan(plain));
       await s.reload();
       await s.reload();
       await settled();
-      expect(log).toEqual([busy, canPress]);
+      expect(log).toEqual([noDirectory, canPress]);
     });
 
     it("says the note only where the clearing brings one", async () => {
@@ -3476,14 +3476,14 @@ describe("a Resume bar asks for its plan again (#548)", () => {
       const s = barSetup([plan(plain)]);
       const log = said(s.actions);
       await s.up();
-      s.resume.mockResolvedValueOnce({ ok: false, reason: "The shell is not ready." });
+      s.resume.mockResolvedValueOnce({ ok: false, reason: "The Resume command changed. Check the bar and try again." });
       s.resumePlan.mockResolvedValueOnce(refused(gone));
       await s.actions.resume("a", false, true);
       await s.flush();
       await s.reload();
       await settled();
       expect(s.shown()).toEqual(plan(plain));
-      expect(log).toEqual(["toast: The shell is not ready.", gone, canPress]);
+      expect(log).toEqual(["toast: The Resume command changed. Check the bar and try again.", gone, canPress]);
     });
 
     // The click was refused in other words than the refusal before it, which is then news again as it comes back.
@@ -3494,12 +3494,12 @@ describe("a Resume bar asks for its plan again (#548)", () => {
       await s.reload();
       s.speech.busy = false;
       await vi.advanceTimersByTimeAsync(RESUME_HOLD_MS);
-      s.resume.mockResolvedValueOnce({ ok: false, reason: "The shell is not ready." });
+      s.resume.mockResolvedValueOnce({ ok: false, reason: "The Resume command changed. Check the bar and try again." });
       s.resumePlan.mockResolvedValue(refused(gone));
       await s.actions.resume("a", false, true);
       s.speech.turns();
       await settled();
-      expect(log).toEqual(["toast: The shell is not ready.", gone]);
+      expect(log).toEqual(["toast: The Resume command changed. Check the bar and try again.", gone]);
     });
 
     // As above, but the click's reload brings a plan with a note, whose sentence is still waiting as the refusal is back.
@@ -3508,7 +3508,7 @@ describe("a Resume bar asks for its plan again (#548)", () => {
       s.speech.busy = true;
       await s.reload();
       await vi.advanceTimersByTimeAsync(RESUME_HOLD_MS);
-      s.resume.mockResolvedValueOnce({ ok: false, reason: "The shell is not ready." });
+      s.resume.mockResolvedValueOnce({ ok: false, reason: "The Resume command changed. Check the bar and try again." });
       s.resumePlan.mockResolvedValue(plan(restarts));
       await s.actions.resume("a", false, true);
       await s.flush();
@@ -3518,7 +3518,7 @@ describe("a Resume bar asks for its plan again (#548)", () => {
       s.speech.busy = false;
       s.speech.turns();
       await settled();
-      expect(log).toEqual(["toast: The shell is not ready.", gone]);
+      expect(log).toEqual(["toast: The Resume command changed. Check the bar and try again.", gone]);
     });
 
     it("says it where Check again's toast said the refusal a later load then clears", async () => {
@@ -3844,7 +3844,7 @@ describe("a Resume bar asks for its plan again (#548)", () => {
 
     // Whoever pressed has heard only the tab's name: without this, nothing tells them Resume is there again.
     it("says it where the refusal that answered a menu's press went before anything of it was said", async () => {
-      const { s, log } = await pressedInto(Promise.resolve(refused(busy)));
+      const { s, log } = await pressedInto(Promise.resolve(refused(noDirectory)));
       await s.reload();
       await s.reload();
       await comeTurns(s);
@@ -3856,7 +3856,7 @@ describe("a Resume bar asks for its plan again (#548)", () => {
 
     // As the press's toast goes once another tab is selected (#559).
     it("owes a press nothing once another tab is selected", async () => {
-      const { s, log } = await pressedInto(Promise.resolve(refused(busy)));
+      const { s, log } = await pressedInto(Promise.resolve(refused(noDirectory)));
       s.context.selectedId = "b";
       await s.see(false);
       s.context.selectedId = "a";
@@ -3883,7 +3883,7 @@ describe("a Resume bar asks for its plan again (#548)", () => {
       await s.see();
       await vi.advanceTimersByTimeAsync(RESUME_HOLD_MS);
       await s.actions.resume("a");
-      answer(refused(busy));
+      answer(refused(noDirectory));
       await s.flush();
       s.context.selectedId = "b";
       await s.see(false);

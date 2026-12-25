@@ -40,7 +40,7 @@ describe("ResumeBar", () => {
     expect(text(h).indexOf(note)).toBeLessThan(text(h).indexOf("Resume starts"));
   });
   it("shows the core's sentence where there is no plan, Resume disabled and Check again offered", () => {
-    const sentence = "Marshell can't type into zsh, fish or a WSL tab yet, only into PowerShell and bash.";
+    const sentence = "Its directory no longer exists: C:\\gone";
     const h = bar({ answer: { ok: false, reason: sentence } });
     expect(described(h)).toBe(sentence);
     expect(disabled(h)).toBe(true);
@@ -49,7 +49,7 @@ describe("ResumeBar", () => {
   });
   // The window finds the keys on this button by it (`checkAgainHasKeys`, #548).
   it("marks Check again with its tab", () => {
-    expect(bar({ answer: { ok: false, reason: "A program runs in the terminal." } })).toMatch(/<button[^>]*data-check-again="t1"[^>]*>Check again<\/button>/);
+    expect(bar({ answer: { ok: false, reason: "Its shell profile was removed." } })).toMatch(/<button[^>]*data-check-again="t1"[^>]*>Check again<\/button>/);
   });
   it("is up before the answer, with nothing to send yet", () => {
     const h = bar({ answer: undefined });
