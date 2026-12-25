@@ -195,15 +195,7 @@ export const RESUME_RETRY_MS: readonly number[] = [500, 1000, 2000, 4000, 8000];
  * The core's words where a program its shell started still runs (`Refusal::Started`). The plan answer carries no kind,
  * only the sentence.
  */
-const PROGRAM_RUNS = "A program runs in the terminal.";
-
-/**
- * How long a new prompt's ask that found a program running waits before it asks again, with the bar left as it is (#562):
- * a prompt may still be drawing as its mark arrives (the live check saw the answer clear 0.1 s after Enter), and a batch
- * file's next prompt starts the wait over. It is the ladder's first gap, so no ask follows a prompt's refusal sooner
- * than one followed it before (#557). A program that stays is said this much later.
- */
-export const RESUME_BUSY_WAIT_MS = 500;
+export const PROGRAM_RUNS = "A program runs in the terminal.";
 
 /**
  * How long a press on Resume is ignored after an ask nobody made has changed what it does: a press already on its way, at
@@ -246,13 +238,8 @@ type Bar = {
   /** The retries made since the last ask that wasn't one, and the timer of the next. */
   tried: number;
   retry?: ReturnType<typeof setTimeout>;
-  /** A new prompt's ask found a program running, and `retry` is the wait before the next: the bar doesn't show it yet. */
+  /** A new prompt's ask found a program running, and no answer has landed since: the bar doesn't show it yet. */
   waiting?: boolean;
-  /**
-   * The asks now made follow such a wait. Only a core with its switch on says a program runs, so the window's copy of
-   * "Allow Marshell to Input", which can be behind, doesn't end them (#562).
-   */
-  busy?: boolean;
   /**
    * The answer whose sentence counts as heard: a sentence of the plan on the bar that differs from it hasn't been
    * (`unheard`). It moves when a sentence is said, when there is nothing to hear, and where the keys reading it have stayed
@@ -288,10 +275,9 @@ const sameResume = (a: ResumePlan, b: ResumePlan): boolean => JSON.stringify([a.
 
 /**
  * Why a bar asks: it came up or what it depends on changed, its shell reached a prompt, a refused one came back on
- * screen, a refusal that can clear is tried again, or a prompt's ask found a program running and its wait is over
- * (`after-wait`). All but the first are the bar's own doing, unasked.
+ * screen, or a refusal that can clear is tried again. All but the first are the bar's own doing, unasked.
  */
-type BarAsk = "load" | "prompt" | "return" | "retry" | "after-wait";
+type BarAsk = "load" | "prompt" | "return" | "retry";
 
 /**
  * A command state as a bar compares it: the last exit is in it, so a command the window never saw run still shows. So is
@@ -597,11 +583,10 @@ export class SessionActions {
       return;
     }
     clearTimeout(bar.retry);
-    bar.waiting = false;
     bar.missed = false;
-    if (why !== "retry" && why !== "after-wait") {
+    if (why !== "retry") {
       bar.tried = 0;
-      bar.busy = false;
+      bar.waiting = false;
     }
     // A request that failed says nothing of the tab: unasked, it leaves what the bar shows, if it shows anything yet.
     let answered = false;
@@ -617,10 +602,17 @@ export class SessionActions {
         return answer;
       },
       (answer) => {
-        if (why !== "load" && !answered && this.state.resumePlans[tabId] !== undefined) return;
-        // A prompt still being drawn runs programs of its own, so the bar keeps what it shows and asks again (#562). Every
-        // prompt of this app's core has a number (#554), as #557's bound above takes it.
-        if (why === "prompt" && bar.numbered && answered && !answer.ok && answer.reason === PROGRAM_RUNS) return this.waitOutBusy(tabId, bar);
+        if (why !== "load" && !answered && this.state.resumePlans[tabId] !== undefined) {
+          // Nor does it say the program has gone, so where the bar is still waiting one out the ladder goes on (#562).
+          if (bar.waiting) this.retryLater(tabId, bar);
+          return;
+        }
+        bar.waiting = false;
+        // A prompt still being drawn runs programs of its own, so the bar keeps what it shows and asks again (#562). A bar
+        // that shows nothing yet has nothing to keep. Every prompt of this app's core has a number (#554), as #557's bound
+        // above takes it.
+        const busy = why === "prompt" && bar.numbered && answered && !answer.ok && answer.reason === PROGRAM_RUNS;
+        if (busy && this.state.resumePlans[tabId] !== undefined) return this.waitOutBusy(tabId, bar);
         // A plan takes "Check again" away, and the bar gives its keys to Resume. Read before the bar is redrawn.
         const keysMove = answer.ok && this.deps.checkAgainHasKeys?.(tabId) === true;
         // Read before the plan it is about is replaced.
@@ -637,9 +629,7 @@ export class SessionActions {
         const silent = why === "load" && bar.takesKeys !== undefined && !bar.refused && !unheard;
         if (bar.told === undefined || silent) bar.told = answer;
         // Guard: a request that failed says nothing, whoever's load it was; a refusal the core gives is said (#555).
-        // A program still running after the wait is said then, though the ladder goes on, unless the person's own command
-        // has started since, whose end brings a prompt (#562).
-        else if (answered && (!again || (why === "after-wait" && bar.seen !== "running" && barSentence(answer) === PROGRAM_RUNS))) this.settle(tabId, bar, answer, keysMove);
+        else if (answered && !again) this.settle(tabId, bar, answer, keysMove);
         bar.refused = false;
       },
     );
@@ -653,24 +643,25 @@ export class SessionActions {
   }
 
   /**
-   * A new prompt's ask found a program running. Nothing the bar shows or says changes, and it asks again after
-   * `RESUME_BUSY_WAIT_MS`, then along the ladder. The prompt still drops what a click was refused for.
+   * A new prompt's ask found a program running. Nothing the bar shows or says changes: the ask after the ladder's first
+   * gap is its first try, so what still stands then is shown, and said when the ladder ends, as any refusal is. The prompt
+   * still drops what a click was refused for.
    */
   private waitOutBusy(tabId: string, bar: Bar): void {
     if (tabId in this.state.resumeRefusals) this.set({ resumeRefusals: without(this.state.resumeRefusals, tabId) });
     bar.refused = false;
     // The person's own command has started since the ask went out: nothing to wait for, as its end brings a prompt.
     if (bar.seen === "running") return;
-    bar.busy = true;
     bar.waiting = true;
     bar.retry = setTimeout(() => {
-      bar.waiting = false;
       if (!this.onScreen(tabId)) {
         bar.missed = true;
         return;
       }
-      if (!this.state.resuming.includes(tabId)) void this.askBar(tabId, "after-wait");
-    }, RESUME_BUSY_WAIT_MS);
+      if (this.state.resuming.includes(tabId)) return;
+      bar.tried++;
+      void this.askBar(tabId, "retry");
+    }, RESUME_RETRY_MS[0]);
   }
 
   /** Puts an answer on the tab's bar. An unasked one that changes nothing sets nothing, so nothing redraws or moves. */
@@ -799,8 +790,7 @@ export class SessionActions {
     // While a command runs there is nothing to try and nothing to say: its end brings a prompt, which asks again.
     if (info?.state.kind === "running" && bar.seen === "running") return true;
     const gap = RESUME_RETRY_MS[bar.tried];
-    const off = this.deps.settings?.allowInput === false && !bar.busy;
-    if (gap === undefined || !this.onScreen(tabId) || info?.state.kind !== "running" || info.elevated || off) return false;
+    if (gap === undefined || !this.onScreen(tabId) || info?.state.kind !== "running" || info.elevated || this.deps.settings?.allowInput === false) return false;
     bar.retry = setTimeout(() => {
       // The tab may have left the screen, or a Resume gone out, since.
       if (!this.onScreen(tabId) || this.state.resuming.includes(tabId)) return;
@@ -898,7 +888,6 @@ export class SessionActions {
       clearTimeout(bar.hold);
       bar.hold = undefined;
       bar.tried = 0;
-      bar.busy = false;
       bar.waiting = false;
       bar.checking = true;
       bar.refused = false;
