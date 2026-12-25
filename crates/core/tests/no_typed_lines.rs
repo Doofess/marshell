@@ -116,9 +116,10 @@ fn every_write_to_a_terminal_is_one_of_the_known_ones() {
             if writes || (name.ends_with("pty/session.rs") && line.contains("self.input")) {
                 found.push((name.clone(), line.to_string()));
             }
-            // The script's own keys (Ctrl+Shift+F9 to F12) put a line on a shell's prompt and run it.
+            // The keys by which a development build's shell scripts put a line on the prompt and ran it (#450,
+            // Ctrl+Shift+F9 to F12). No script answers them now (#608), and nothing sends them.
             for key in ["[20;6~", "[21;6~", "[23;6~", "[24;6~"] {
-                assert!(!line.contains(key), "{name} sends a shell script's input key: {line}");
+                assert!(!line.contains(key), "{name} sends an input key: {line}");
             }
         }
     }

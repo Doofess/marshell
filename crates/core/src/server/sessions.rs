@@ -1100,10 +1100,6 @@ pub(super) async fn spawn_into_map(
                 }
                 return;
             }
-            // An answer to the scripts' input keys (#450) is none of the tab's prompt marks: nothing reads one.
-            if matches!(mark, crate::pty::Mark::InputReply { .. }) {
-                return;
-            }
             if mark == crate::pty::Mark::Attested {
                 attested.store(true, std::sync::atomic::Ordering::Relaxed);
                 registry.shell_attests(&tab, generation);

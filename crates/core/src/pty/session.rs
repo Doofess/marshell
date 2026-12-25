@@ -642,9 +642,8 @@ impl Session {
                     track.ever_executed = false;
                     track.epoch += 1;
                 }
-                // `server::sessions` reads the launched harness's end. Nothing waits for a script's answer to an input
-                // key: the core sends those keys no more (#607).
-                Mark::HarnessEnd(_) | Mark::InputReply { .. } => {}
+                // `server::sessions` reads the launched harness's end.
+                Mark::HarnessEnd(_) => {}
                 // A remote shell's directory is not this PC's: it never becomes the current one.
                 Mark::Notify(_) | Mark::Progress(_) | Mark::Bell | Mark::Remote(_) => {}
                 Mark::Cwd(path) => *self.cwd.lock().unwrap() = Some(PathBuf::from(path)),
@@ -1527,8 +1526,8 @@ mod tests {
         assert_eq!(plain.shell_state(), None);
     }
 
-    /// #607: a line's leftovers in a tab started by a shell script that still answers input keys (`MarshellInput`,
-    /// `Q;<seq>;<state>`) move nothing: the tab's state is its marks' alone, and nothing goes back to the shell.
+    /// #607: what a development build's shell script said of its input keys (`MarshellInput`, `Q;<seq>;<state>`), which no
+    /// script of Marshell's has since #608, moves nothing: the tab's state is its marks' alone, and nothing goes back to the shell.
     #[test]
     fn a_scripts_answer_to_an_input_key_moves_nothing_and_gets_no_key() {
         const NONCE: &str = "0123456789abcdef0123456789abcdef";

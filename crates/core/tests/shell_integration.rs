@@ -53,17 +53,6 @@ impl Shell {
 
     /// Like `start`, and `tweak` may change the integrated argv (given the temp home) before the shell starts.
     fn start_with(profile: Profile, setup: impl FnOnce(&Path), tweak: impl FnOnce(&mut Vec<String>, &Path)) -> Shell {
-        Shell::start_as(profile, setup, tweak, false)
-    }
-
-    /// `start_with`, and with `input` the shell gets the one-shot file the script's input keys read a line from (#450,
-    /// `MARSHELL_INPUT_FILE`), which no tab of Marshell's gets any more (#607).
-    fn start_as(
-        profile: Profile,
-        setup: impl FnOnce(&Path),
-        tweak: impl FnOnce(&mut Vec<String>, &Path),
-        input: bool,
-    ) -> Shell {
         common::tie_children_to_test();
         let home = tempfile::tempdir().unwrap();
         setup(home.path());
@@ -71,7 +60,6 @@ impl Shell {
         let outer = |k: &str| std::env::var(k).ok();
         let mut applied = shell::integrate(&profile, &dir, &outer).unwrap();
         tweak(&mut applied.argv, home.path());
-        let input_file = input.then(|| home.path().join(".marshell").join("run").join("input-test"));
         let home_str = home.path().to_string_lossy().into_owned();
         // The temp home first, so the runner's own rc files don't load; integration env after.
         let mut env = vec![
@@ -85,9 +73,6 @@ impl Shell {
         // Last, as Marshell sets it; a WSL tab's `WSLENV` entry goes on at the spawn.
         let spawn_nonce = applied.nonce.map(|nonce| {
             env.extend(nonce.env);
-            if let Some(file) = &input_file {
-                env.push(("MARSHELL_INPUT_FILE".into(), file.to_string_lossy().into_owned()));
-            }
             SpawnNonce {
                 value: nonce.value,
                 wslenv: nonce.wslenv,
@@ -254,12 +239,6 @@ impl Shell {
         }
     }
 
-    /// The one-shot file a shell started with `input` reads Marshell's line from (`start_as`).
-    #[cfg(windows)]
-    fn input_file(&self) -> PathBuf {
-        self._home.path().join(".marshell").join("run").join("input-test")
-    }
-
     /// Reads until the shell has printed nothing for a moment.
     fn settle(&mut self) {
         let quiet = Duration::from_millis(300);
@@ -341,17 +320,12 @@ fn powershells() -> Vec<&'static str> {
 }
 
 /// PowerShell's profile lives in the Documents folder, which a temp HOME does not move. So the test skips the real
-/// profile and loads `profile.ps1` from the temp home the way PowerShell would: before Marshell's script.
+/// profile and loads `profile.ps1` from the temp home the way PowerShell would: before Marshell's script. PSReadLine's
+/// history goes to the temp home's `history.txt` (review Minor 9 of #450): a temp HOME doesn't move its default path, so
+/// without this every line a test types would join the developer's own PowerShell history.
 fn pwsh_with_profile(name: &str, body: &str) -> Shell {
-    pwsh_with_profile_as(name, body, false)
-}
-
-/// `pwsh_with_profile`, and `input` as `Shell::start_as` takes it. PSReadLine's history goes to the temp
-/// home's `history.txt` (review Minor 9 of #450): a temp HOME doesn't move its default path, so without this every line
-/// a test types would join the developer's own PowerShell history.
-fn pwsh_with_profile_as(name: &str, body: &str, input: bool) -> Shell {
     let body = body.to_string();
-    Shell::start_as(
+    Shell::start_with(
         profile(name, ShellFamily::PowerShell),
         |home| {
             let history = home.join("history.txt").to_string_lossy().replace('\'', "''");
@@ -367,7 +341,6 @@ fn pwsh_with_profile_as(name: &str, body: &str, input: bool) -> Shell {
                 ". ([scriptblock]::Create([IO.File]::ReadAllText('{path}'))); {load}"
             ));
         },
-        input,
     )
 }
 
@@ -384,27 +357,6 @@ fn a_powershell_tests_history_stays_in_its_temp_home() {
         while !std::fs::read_to_string(&history).is_ok_and(|text| text.contains("('hist-' + 'probe')")) {
             assert!(Instant::now() < deadline, "{name}: no line in {}", history.display());
             sh.read_some();
-        }
-    }
-}
-
-/// #450: ConPTY turns the VT bytes of Marshell's input keys (`ESC[20;6~`, `ESC[21;6~`, `ESC[23;6~`, `ESC[24;6~`) into
-/// Ctrl+Shift+F9 to F12, the chords PSReadLine binds, in pwsh 7 and Windows PowerShell 5.1.
-#[test]
-fn conpty_turns_marshells_input_keys_into_the_chords_psreadline_binds() {
-    for name in powershells() {
-        let body = "foreach ($k in 9,10,11,12) { Set-PSReadLineKeyHandler -Chord \"Ctrl+Shift+F$k\" -ScriptBlock ([scriptblock]::Create(\"[Console]::Write('<got-F$k>')\")) }\n";
-        let mut sh = pwsh_with_profile(name, body);
-        sh.expect(Mark::PromptStart);
-        sh.settle();
-        for (key, want) in [
-            ("\x1b[20;6~", "<got-F9>"),
-            ("\x1b[21;6~", "<got-F10>"),
-            ("\x1b[23;6~", "<got-F11>"),
-            ("\x1b[24;6~", "<got-F12>"),
-        ] {
-            sh.session.write_input(key.as_bytes().to_vec());
-            sh.expect_text(want);
         }
     }
 }
@@ -1158,121 +1110,99 @@ fn bash_reports_prompt_running_and_exit() {
     exit_code_cycle(sh, "false\r", 1);
 }
 
-/// A PowerShell `name` whose script has the one-shot file its input keys read (#450), its profile `body` loaded first.
-#[cfg(windows)]
-fn input_pwsh(name: &str, body: &str) -> Shell {
-    pwsh_with_profile_as(name, body, true)
-}
-
-/// A line whose output (`marker-<word>-450`) differs from its own text, so the output proves the line ran.
-#[cfg(windows)]
-fn marker_line(word: &str) -> (String, String) {
-    (
-        format!("Write-Output ('marker-{word}-' + (400+50))"),
-        format!("marker-{word}-450"),
-    )
-}
-
-/// Git Bash whose script has the one-shot file its input keys read (#450 stage 2), with `rc` as its `~/.bashrc` (its
-/// history kept in the temp home). `None` where Git Bash isn't on this PC.
-#[cfg(windows)]
-fn input_bash(rc: &str) -> Option<Shell> {
-    let bash = bash().or_else(|| (skipped("bash"), None).1)?;
-    let rc = format!("HISTFILE=~/.bash_history_test\n{rc}");
-    let mut git = profile(&bash, ShellFamily::Posix);
-    // As detection names it: a launch then leaves Git Bash's own bash, not `$SHELL` (`shell::integrate_after`).
-    git.id = "git-bash".into();
-    Some(Shell::start_as(
-        git,
-        |home| std::fs::write(home.join(".bashrc"), rc).unwrap(),
-        |_, _| {},
-        true,
-    ))
-}
-
-/// A bash line whose output (`marker-<word>-450`) differs from its own text, so the output proves the line ran.
-#[cfg(windows)]
-fn bash_marker(word: &str) -> (String, String) {
-    (
-        format!("printf 'marker-%s-%s\\n' {word} $((400+50))"),
-        format!("marker-{word}-450"),
-    )
-}
-
-/// The note's section 6, case 10, on bash's handlers: a stray accept key with nothing armed does nothing; an armed line
-/// that changed is not run, and the accept takes it out (no abort key follows an accept); abort with nothing armed does
-/// nothing; a one-shot file whose seq isn't the answer's own is deleted and never inserted.
-#[cfg(windows)]
+/// #608: the scripts leave the person's keys and bash's PS2 as their own startup files made them. The one key added is the
+/// character #603's paste breaks its lines with, in PowerShell on Windows. `MARSHELL_INPUT_FILE` is what a development
+/// build named its typed line's file in, and had the scripts bind keys: it means nothing now.
 #[test]
-fn bashs_accept_key_runs_only_the_armed_line_unchanged() {
-    const QUERY: &[u8] = b"\x1b[20;6~";
-    const INSERT: &[u8] = b"\x1b[21;6~";
-    const ACCEPT: &[u8] = b"\x1b[23;6~";
-    const ABORT: &[u8] = b"\x1b[24;6~";
-    let reply = |seq: u64, state: &str| Mark::InputReply {
-        seq,
-        state: state.into(),
+fn the_scripts_bind_no_key_but_the_pastes() {
+    const KEYS: &str = "@(Get-PSReadLineKeyHandler -Bound | ForEach-Object { \"$($_.Key)=$($_.Function)\" })";
+    let added = if cfg!(windows) { 1 } else { 0 };
+    for name in powershells() {
+        let body = format!("$env:MARSHELL_INPUT_FILE = 'line'\n$global:keys = {KEYS}\n");
+        let mut sh = pwsh_with_profile(name, &body);
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        assert!(!sh.text().contains("MarshellInput"), "{name}: {}", sh.text());
+        sh.type_line(&format!(
+            "$now = {KEYS}; 'added-' + @($now | Where-Object {{ $keys -cnotcontains $_ }}).Count + \
+             ' gone-' + @($keys | Where-Object {{ $now -cnotcontains $_ }}).Count + \
+             ' functions-' + @(Get-Command '__Marshell*Input*' -ErrorAction Ignore).Count\r"
+        ));
+        sh.expect_text(&format!("added-{added} gone-0 functions-0"));
+    }
+    let Some(bash) = bash() else {
+        return skipped("bash");
     };
-    let Some(mut sh) = input_bash("") else {
-        return;
-    };
+    let mut bash = profile(&bash, ShellFamily::Posix);
+    bash.env.push(("MARSHELL_INPUT_FILE".into(), "line".into()));
+    // What `bind` lists of the person's commands and macros, and whatever is bound to a function key with Ctrl+Shift.
+    let rc = "keys() { for m in emacs vi-insert vi-command; do bind -m $m -X; bind -m $m -s; bind -m $m -p | grep ';6~'; done; }\n\
+              before=$(keys) ps2=$PS2\n";
+    let mut sh = Shell::start(bash, |home| std::fs::write(home.join(".bashrc"), rc).unwrap());
     sh.expect(Mark::PromptStart);
     sh.settle();
-    let file = sh.input_file();
-    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-    let (armed, out) = bash_marker("armed");
-    sh.session.write_input(ACCEPT.to_vec());
-    sh.expect(reply(1, "no-armed"));
-    sh.session.write_input(QUERY.to_vec());
-    sh.expect(reply(2, "ready"));
-    std::fs::write(&file, format!("9\n{armed}")).unwrap();
-    sh.session.write_input(INSERT.to_vec());
-    sh.expect(reply(3, "no-file"));
-    assert!(!file.exists(), "a stale file is deleted unread");
-    std::fs::write(&file, format!("4\n{armed}")).unwrap();
-    sh.session.write_input(INSERT.to_vec());
-    sh.expect(reply(4, "inserted"));
-    assert!(!file.exists(), "the file is deleted as it is read");
-    sh.session.write_input(b"x".to_vec());
-    sh.session.write_input(ACCEPT.to_vec());
-    sh.expect(reply(5, "no-changed"));
-    sh.session.write_input(QUERY.to_vec());
-    sh.expect(reply(6, "ready"));
-    sh.session.write_input(ABORT.to_vec());
-    sh.expect(reply(7, "no-armed"));
-    // The hidden key alone, as anyone could send it, only redraws the line.
-    sh.session.write_input(b"\x1b[34;6~".to_vec());
-    sh.settle();
-    assert!(!sh.text().contains(&out), "{}", sh.text());
+    assert!(!sh.text().contains("MarshellInput"), "{}", sh.text());
+    sh.type_line(
+        "[ \"$(keys)\" = \"$before\" ] && k=same; [ \"$PS2\" = \"$ps2\" ] && p=same; \
+         echo \"keys-$k ps2-$p functions-$(declare -F | grep -c __marshell_input)\"\r",
+    );
+    sh.expect_text("keys-same ps2-same functions-0");
 }
 
-/// The owner's ruling 2 of 2026-12-10, in bash: the script binds its keys only while each is unbound or its own, so a key
-/// the person's rc binds stays theirs.
+/// A nested prompt, whether `$Host.EnterNestedPrompt()` opened it or a breakpoint stopped at it, is the shell's own: it is
+/// marked as any other, and so is what runs there. Then the line it came from goes on.
 #[cfg(windows)]
 #[test]
-fn bash_leaves_the_persons_own_keys() {
-    let mine = "__mine() { echo \"mine-$1\" >> ~/mine.log; }\nbind -x '\"\\e[24;6~\": \"__mine F12\"'\n";
-    let Some(mut sh) = input_bash(mine) else {
-        return;
-    };
-    sh.expect(Mark::PromptStart);
-    sh.settle();
-    sh.session.write_input(b"\x1b[24;6~".to_vec());
-    let log = sh._home.path().join("mine.log");
-    let deadline = Instant::now() + TIMEOUT;
-    while !std::fs::read_to_string(&log).is_ok_and(|t| t.contains("mine-F12")) {
-        assert!(Instant::now() < deadline, "the person's key stayed theirs");
-        sh.read_some();
+fn powershell_marks_a_nested_prompt_and_what_runs_there() {
+    let stop =
+        "function global:Stop-Here { 'past-' + 'the-stop' }; $null = Set-PSBreakpoint -Command Stop-Here; Stop-Here\r";
+    for name in powershells() {
+        for (enter, leave, after) in [
+            (
+                "$Host.EnterNestedPrompt(); 'past-' + 'the-prompt'\r",
+                "exit\r",
+                "past-the-prompt",
+            ),
+            (stop, "c\r", "past-the-stop"),
+        ] {
+            let mut sh = pwsh_with_profile(name, "");
+            sh.expect(Mark::PromptStart);
+            sh.settle();
+            sh.type_line(enter);
+            sh.expect(Mark::Executed);
+            sh.expect(Mark::PromptStart);
+            sh.settle();
+            assert!(!sh.text().contains(after), "{name}: no nested prompt: {}", sh.text());
+            assert!(!sh.session.command_running(), "{name}: {}", sh.text());
+            assert!(holds_lines(&sh), "{name}: {}", sh.text());
+            sh.type_line("'nested-' + 'line'\r");
+            sh.expect(Mark::Executed);
+            sh.expect_text("nested-line");
+            sh.expect(Mark::PromptStart);
+            sh.type_line(leave);
+            sh.expect(Mark::Executed);
+            sh.expect_text(after);
+            sh.expect(Mark::PromptStart);
+        }
     }
 }
 
-/// What `body` prints, run by bash with Marshell's script sourced first, outside any terminal: in a temp home, with no
-/// variable of Marshell's from the runner's own environment. `None` where bash isn't on this PC.
-fn bash_with_script(body: &str) -> Option<String> {
-    bash_sourcing("", body)
+/// bash marks its prompts and commands the same with its line editing off and with vi's keys, turned on at a prompt.
+#[test]
+fn bash_marks_its_commands_without_line_editing_and_with_vis_keys() {
+    for change in ["set +o emacs\r", "set -o vi\r"] {
+        let Some(mut sh) = bash_with_rc("") else {
+            return;
+        };
+        sh.expect(Mark::PromptStart);
+        sh.type_line(change);
+        sh.expect(Mark::Finished(Some(0)));
+        exit_code_cycle(sh, "false\r", 1);
+    }
 }
 
-/// `bash_with_script`, with `before` run ahead of the script.
+/// What `body` prints, run by bash with `before` and then Marshell's script sourced first, outside any terminal: in a temp
+/// home, with no variable of Marshell's from the runner's own environment. `None` where bash isn't on this PC.
 fn bash_sourcing(before: &str, body: &str) -> Option<String> {
     let bash = bash()?;
     let home = tempfile::tempdir().unwrap();
@@ -1294,7 +1224,6 @@ fn bash_sourcing(before: &str, body: &str) -> Option<String> {
         "MARSHELL_SHELL_INTEGRATION",
         "MARSHELL_NONCE",
         "MARSHELL_NONCE_FD",
-        "MARSHELL_INPUT_FILE",
         "MARSHELL_BASH_LOGIN",
     ] {
         cmd.env_remove(name);
@@ -1303,84 +1232,30 @@ fn bash_sourcing(before: &str, body: &str) -> Option<String> {
     Some(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// The owner's ruling 1 of 2026-12-12: `bind -X` prints a key's command as `"<key>" "<command>"` in bash 5.3 and as
-/// `"<key>": "<command>"` (readline's macro dumper) in 5.1 and 5.2, and Marshell reads both. Each line is read in its own
-/// section (`-X`, `-s`, `-p`), so a macro of the person's that types the text of Marshell's command, which `bind -s`
-/// prints in the 5.1 form, is never taken for Marshell's binding. The dumps are fixed text: this PC has bash 5.3 alone.
+/// In WSL the nonce comes on fd 9 (review 4.3, #434): the script takes it, closes fd 9 and leaves neither the descriptor's
+/// flag nor a nonce of the environment's there for what the shell starts. A second line on it, as a development build
+/// wrote one, is nothing to it.
 #[test]
-fn bash_reads_both_forms_bind_x_prints() {
-    let own_53 = "@X\n\"\\e[20;6~\" \"__marshell_input_query\"\n\"\\e[21;6~\" \"__marshell_input_insert\"\n\
-                  \"\\e[33;6~\" \"__marshell_input_accept\"\n\"\\e[24;6~\" \"__marshell_input_abort\"\n\
-                  @s\n\"\\e[23;6~\": \"\\e[33;6~\\e[34;6~\"\n@p\n\"\\e[6~\": end-of-history\n\
-                  \"\\e[34;6~\": redraw-current-line\n\
-                  @X\n\"\\e[20;6~\" \"__marshell_input_vicmd\"\n\"\\e[34;6~\" \"__marshell_input_vicmd\"\n@s\n@p\n";
-    let own_52 = "@X\n\"\\e[20;6~\": \"__marshell_input_query\"\n\"\\e[21;6~\": \"__marshell_input_insert\"\n\
-                  \"\\e[33;6~\": \"__marshell_input_accept\"\n\"\\e[24;6~\": \"__marshell_input_abort\"\n\
-                  @s\n\"\\e[23;6~\": \"\\e[33;6~\\e[34;6~\"\n@p\n\"\\e[34;6~\": accept-line\n\
-                  @X\n\"\\e[23;6~\": \"__marshell_input_vicmd\"\n@s\n@p\n";
-    let mine_52 = "@X\n\"\\e[20;6~\": \"__marshell_input_query\"\n\"\\e[24;6~\": \"__mine F12\"\n@s\n@p\n";
-    let mine_53 = "@X\n\"\\e[24;6~\" \"__mine F12\"\n@s\n@p\n";
-    let macro_like_ours = "@X\n@s\n\"\\e[20;6~\": \"__marshell_input_query\"\n@p\n";
-    let function_like_ours = "@X\n@s\n@p\n\"\\e[21;6~\": kill-whole-line\n";
-    let longer_key = "@X\n\"\\e[20;6~x\" \"__mine\"\n@s\n@p\n";
-    let mut body = String::new();
-    for (name, dump) in [
-        ("own_53", own_53),
-        ("own_52", own_52),
-        ("mine_52", mine_52),
-        ("mine_53", mine_53),
-        ("macro_like_ours", macro_like_ours),
-        ("function_like_ours", function_like_ours),
-        ("longer_key", longer_key),
-    ] {
-        let quoted = dump.replace('\'', r"'\''");
-        body.push_str(&format!(
-            "__marshell_input_why=; __marshell_input_taken_in <<<'{quoted}'; echo \"{name}=$?:$__marshell_input_why\"\n"
-        ));
+fn bash_takes_its_nonce_from_fd_9_and_closes_it() {
+    for (case, lines) in [("alone", "0123abcd"), ("with a second line", "0123abcd\n/mnt/c/line")] {
+        let before = format!("exec 9<<'EOF'\n{lines}\nEOF\nexport MARSHELL_NONCE_FD=9 MARSHELL_NONCE=wrong");
+        let body = "echo \"n=$__marshell_nonce left=$(env | grep -c ^MARSHELL_NONCE)\"\n\
+                    { : <&9; } 2>/dev/null && echo fd9-open || echo fd9-closed";
+        let Some(out) = bash_sourcing(&before, body) else {
+            return skipped("bash");
+        };
+        assert_eq!(
+            out.lines().collect::<Vec<_>>(),
+            ["n=0123abcd left=0", "fd9-closed"],
+            "{case}: {out}"
+        );
     }
-    let Some(out) = bash_with_script(&body) else {
-        return skipped("bash");
-    };
-    for want in [
-        "own_53=0:",
-        "own_52=0:",
-        "mine_52=1:no-taken",
-        "mine_53=1:no-taken",
-        "macro_like_ours=1:no-taken",
-        "function_like_ours=1:no-taken",
-        "longer_key=1:no-taken",
-    ] {
-        assert!(out.lines().any(|l| l == want), "{want} in {out}");
-    }
-}
-
-/// The owner's ruling 2 of 2026-12-11: in WSL the one-shot file's path comes on fd 9, as the line after the nonce, in
-/// the distro's own form (`wslpath`), never through the environment; the script takes both and closes fd 9, and an
-/// environment variable of that name doesn't override the line.
-#[test]
-fn bash_takes_the_input_file_from_the_line_after_the_nonce_on_fd_9() {
-    let before = "exec 9<<'EOF'\n0123abcd\n/mnt/c/Users/me/.marshell/run/input-1\nEOF\n\
-                  export MARSHELL_NONCE_FD=9 MARSHELL_INPUT_FILE='C:\\wrong'";
-    let body = "echo \"n=$__marshell_nonce f=$__marshell_input_file env=${MARSHELL_INPUT_FILE-unset}\"\n\
-                { : <&9; } 2>/dev/null && echo fd9-open || echo fd9-closed";
-    let Some(out) = bash_sourcing(before, body) else {
-        return skipped("bash");
-    };
-    assert_eq!(
-        out.lines().collect::<Vec<_>>(),
-        [
-            "n=0123abcd f=/mnt/c/Users/me/.marshell/run/input-1 env=unset",
-            "fd9-closed"
-        ],
-        "{out}"
-    );
 }
 
 /// What WSL's `/bin/sh -c` script (`script`, a WSL tab's or a launched harness's, `shell.rs`) hands the bash it starts on
-/// fd 9, run here by Git Bash's `sh` with the one-shot file's Windows path as its argument, as the spawn passes it
-/// (`shell::wsl_input_file_args`). No `wsl.exe` runs: a `wslpath` function stands in for the distro's, giving the path
-/// with forward slashes, and Marshell's bash script is replaced by a probe that prints both lines of fd 9 and the
-/// environment's variable. `setup` writes into the temp home. `None` where Git Bash isn't on this PC.
+/// fd 9, run here by Git Bash's `sh`. No `wsl.exe` runs: a `wslpath` function stands in for the distro's, giving the path
+/// with forward slashes, and Marshell's bash script is replaced by a probe that prints what fd 9 holds and the
+/// environment's nonce. `setup` writes into the temp home. `None` where Git Bash isn't on this PC.
 ///
 /// The script starts a bare `bash`, so PATH is Git's `usr\bin` alone: from PowerShell the runner's own PATH leads to
 /// `WindowsApps\bash.exe`, WSL's launcher, which starts the PC's real distro (#550). Each bash the script starts prints
@@ -1402,17 +1277,13 @@ fn wsl_script_hands_over(
     std::fs::write(
         dir.join("marshell.bash"),
         format!(
-            "IFS= read -r a <&9; IFS= read -r b <&9\n\
-             printf 'probe n=%s f=%s env=%s\\n' \"$a\" \"$b\" \"${{MARSHELL_INPUT_FILE-unset}}\"\n\
+            "printf 'probe fd9=%s env=%s\\n' \"$(tr '\\n' '|' <&9)\" \"${{MARSHELL_NONCE-unset}}\"\n\
              {SAYS_ITS_PROGRAM}exit 0\n"
         ),
     )
     .unwrap();
     let stub = "wslpath() { [ \"$1\" = -u ] && printf '%s\\n' \"$2\" | tr '\\\\' /; }";
-    let mut args = vec!["-c".to_string(), format!("{stub}\n{}", script(&dir))];
-    args.extend(shell::wsl_input_file_args(Path::new(
-        r"C:\Users\me\.marshell\run\input-1",
-    )));
+    let args = ["-c".to_string(), format!("{stub}\n{}", script(&dir))];
     let run = |args: &[String]| {
         let mut cmd = std::process::Command::new(&sh);
         cmd.args(args)
@@ -1426,7 +1297,6 @@ fn wsl_script_hands_over(
         for name in [
             "MARSHELL_SHELL_INTEGRATION",
             "MARSHELL_NONCE_FD",
-            "MARSHELL_INPUT_FILE",
             // Git's `/etc/profile`, which the login bash runs, builds its PATH from these too.
             "ORIGINAL_PATH",
             "MSYS2_PATH_TYPE",
@@ -1454,15 +1324,14 @@ fn wsl_script_hands_over(
 #[cfg(windows)]
 const SAYS_ITS_PROGRAM: &str = "IFS= read -r program </proc/$$/winexename; printf 'program=%s\\n' \"$program\"\n";
 
-/// The owner's ruling 2 of 2026-12-11: a WSL tab's script, and a launched harness's in WSL, hand the bash they start the
-/// nonce and then the one-shot file's path as the distro sees it, both on fd 9 and never in the environment. The
-/// harness's line runs with fd 9 closed.
+/// A WSL tab's script, and a launched harness's in WSL, hand the bash they start the nonce, alone on fd 9 and never in the
+/// environment. The harness's line runs with fd 9 closed.
 #[cfg(windows)]
 #[test]
-fn wsl_hands_bash_the_input_files_path_on_fd_9_after_the_nonce() {
+fn wsl_hands_bash_the_nonce_alone_on_fd_9() {
     let wsl = profile("wsl.exe", ShellFamily::Wsl);
     let outer = |k: &str| std::env::var(k).ok();
-    let want = "probe n=abc f=C:/Users/me/.marshell/run/input-1 env=unset";
+    let want = "probe fd9=abc| env=unset";
     let Some(tab) = wsl_script_hands_over(
         |dir| shell::integrate(&wsl, dir, &outer).unwrap().argv.pop().unwrap(),
         |_| {},
@@ -1495,213 +1364,6 @@ fn wsl_hands_bash_the_input_files_path_on_fd_9_after_the_nonce() {
     };
     assert!(launched.lines().any(|l| l == "harness-closed"), "{launched}");
     assert!(launched.lines().any(|l| l == want), "{launched}");
-}
-
-/// The owner's ruling 1 of 2026-12-12: bash before 5.1 keeps one `bind -x` command per key for every keymap, so its vi
-/// command keymap's binding would replace the query in emacs mode. Marshell's keys need 5.1 or later.
-#[test]
-fn bashs_input_keys_need_bash_5_1() {
-    let body = "for v in '3 2' '4 4' '5 0' '5 1' '5 2' '5 3' '6 0'; do __marshell_input_new_enough $v && echo \"ok $v\" || echo \"old $v\"; done";
-    let Some(out) = bash_with_script(body) else {
-        return skipped("bash");
-    };
-    assert_eq!(
-        out.lines().collect::<Vec<_>>(),
-        ["old 3 2", "old 4 4", "old 5 0", "ok 5 1", "ok 5 2", "ok 5 3", "ok 6 0"],
-        "{out}"
-    );
-}
-
-/// Review Important 3 of stage 2, `no-pending`: the readiness check refuses while a line waits on the terminal unread.
-/// It runs here from a command line, while the person's `x` and Enter, typed during the `sleep`, wait on the terminal:
-/// on the key path readline reads ahead everything that came with the query key before it runs the handler (seen on
-/// this PC's Git Bash 5.3 under ConPTY, 2026-12-12), so a byte sent behind the query never waits there. With no line
-/// waiting, the same check is ready.
-#[cfg(windows)]
-#[test]
-fn bashs_readiness_check_refuses_while_input_waits_on_the_terminal() {
-    let Some(mut sh) = input_bash("") else {
-        return;
-    };
-    let check = "__marshell_input_ready; echo \"why-$__marshell_input_why-end\"";
-    sh.expect(Mark::PromptStart);
-    sh.settle();
-    sh.type_line(&format!("{check}\r"));
-    sh.expect_text("why--end");
-    sh.expect(Mark::PromptStart);
-    sh.settle();
-    sh.type_line(&format!("sleep 1.5; {check}\r"));
-    sh.expect(Mark::Executed);
-    sh.session.write_input(b"x\r".to_vec());
-    sh.expect_text("why-no-pending-end");
-}
-
-/// The note's section 6, case 9 (review Important 3): entered into another PowerShell of the same kind
-/// (Enter-PSHostProcess, no WinRM), the script's query key answers `no-pushed`. The other PowerShell is started with
-/// -NoNewWindow, on this test's own console, so no window opens, and is stopped by its pid.
-#[cfg(windows)]
-#[test]
-fn powershell_refuses_in_a_pushed_runspace() {
-    for name in powershells() {
-        let mut sh = input_pwsh(name, "");
-        sh.expect(Mark::PromptStart);
-        sh.settle();
-        sh.type_line(
-            "$p = Start-Process (Get-Process -Id $PID).Path -ArgumentList '-NoProfile','-NonInteractive','-Command',\
-             'Start-Sleep 60' -PassThru -NoNewWindow; $t = [Diagnostics.Stopwatch]::StartNew(); \
-             while (-not (Get-PSHostProcessInfo -Id $p.Id -ErrorAction Ignore) -and $t.Elapsed.TotalSeconds -lt 15) \
-             { Start-Sleep -Milliseconds 100 }; Enter-PSHostProcess -Id $p.Id\r",
-        );
-        sh.expect(Mark::Executed);
-        sh.expect_text("[Process:");
-        sh.settle();
-        sh.session.write_input(b"\x1b[20;6~".to_vec());
-        sh.expect(Mark::InputReply {
-            seq: 1,
-            state: "no-pushed".into(),
-        });
-        sh.type_line("exit\r");
-        sh.expect(Mark::PromptStart);
-        sh.type_line("Stop-Process -Id $p.Id\r");
-        sh.expect(Mark::PromptStart);
-    }
-}
-
-/// The owner's ruling 2 of 2026-12-10 (review Important 2): the script binds Ctrl+Shift+F9 to F12 only while each is
-/// unbound or already its own. A chord the person's profile binds stays theirs at every prompt, one they bind at a later
-/// prompt too, and one of two keys whose first is the script's (`Shift+Ctrl+F12,x`, as PSReadLine lists it).
-#[cfg(windows)]
-#[test]
-fn powershell_leaves_the_persons_own_chords() {
-    let write = |chord: &str, tail: &str| {
-        format!("Set-PSReadLineKeyHandler -Chord '{chord}' -ScriptBlock {{ [Console]::Write('<mine-' + '{tail}>') }}")
-    };
-    let (f12, f9, two) = (
-        write("Ctrl+Shift+F12", "F12"),
-        write("Ctrl+Shift+F9", "F9"),
-        write("Ctrl+Shift+F12,x", "chord"),
-    );
-    // (the profile, the line typed at the first prompt, the keys, what the person's own handler prints)
-    let cases: [(&str, &str, &[&[u8]], &str); 3] = [
-        (
-            &f12,
-            "Write-Output ('second-' + 'prompt')",
-            &[b"\x1b[24;6~"],
-            "<mine-F12>",
-        ),
-        ("", &f9, &[b"\x1b[20;6~"], "<mine-F9>"),
-        (&two, "Write-Output 'x'", &[b"\x1b[24;6~", b"x"], "<mine-chord>"),
-    ];
-    for name in powershells() {
-        for (body, line, keys, want) in cases {
-            let mut sh = input_pwsh(name, &format!("{body}\n"));
-            sh.expect(Mark::PromptStart);
-            sh.settle();
-            sh.type_line(&format!("{line}\r"));
-            sh.expect(Mark::PromptStart);
-            sh.settle();
-            for key in keys {
-                sh.session.write_input(key.to_vec());
-            }
-            sh.expect_text(want);
-        }
-    }
-}
-
-/// The note's section 6, case 10, on the handlers themselves: a stray accept key with nothing armed does nothing; an
-/// armed line that changed is not run, and the accept takes it out, since no abort key follows an accept (the owner's
-/// ruling 5, review Minor 4); abort with nothing armed does nothing; a one-shot file whose seq isn't the answer's own is
-/// deleted and never inserted.
-#[cfg(windows)]
-#[test]
-fn powershells_accept_key_runs_only_the_armed_line_unchanged() {
-    const QUERY: &[u8] = b"\x1b[20;6~";
-    const INSERT: &[u8] = b"\x1b[21;6~";
-    const ACCEPT: &[u8] = b"\x1b[23;6~";
-    const ABORT: &[u8] = b"\x1b[24;6~";
-    let reply = |seq: u64, state: &str| Mark::InputReply {
-        seq,
-        state: state.into(),
-    };
-    for name in powershells() {
-        let mut sh = input_pwsh(name, "");
-        sh.expect(Mark::PromptStart);
-        sh.settle();
-        let file = sh.input_file();
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        let armed = "Write-Output ('armed-' + (400+50))";
-        sh.session.write_input(ACCEPT.to_vec());
-        sh.expect(reply(1, "no-armed"));
-        sh.session.write_input(QUERY.to_vec());
-        sh.expect(reply(2, "ready"));
-        // A file left for another answer: deleted unread.
-        std::fs::write(&file, format!("9\n{armed}")).unwrap();
-        sh.session.write_input(INSERT.to_vec());
-        sh.expect(reply(3, "no-file"));
-        assert!(!file.exists(), "{name}: a stale file is deleted unread");
-        // The seq the insert's answer will carry, as Marshell writes it.
-        std::fs::write(&file, format!("4\n{armed}")).unwrap();
-        sh.session.write_input(INSERT.to_vec());
-        sh.expect(reply(4, "inserted"));
-        assert!(!file.exists(), "{name}: the file is deleted as it is read");
-        // Something changes the armed line: accept runs nothing, takes the line out, and nothing stays armed.
-        sh.session.write_input(b"x".to_vec());
-        sh.session.write_input(ACCEPT.to_vec());
-        sh.expect(reply(5, "no-changed"));
-        sh.session.write_input(QUERY.to_vec());
-        sh.expect(reply(6, "ready"));
-        sh.session.write_input(ABORT.to_vec());
-        sh.expect(reply(7, "no-armed"));
-        sh.settle();
-        assert!(!sh.text().contains("armed-450"), "{name}: {}", sh.text());
-    }
-}
-
-/// Review round 3, Minor 1: a prompt drawn again inside the same ReadLine (`InvokePrompt`, as a profile's clock prompt
-/// does on `OnIdle`) between Marshell's insert and its accept or abort keeps the armed line: the accept runs it, and the
-/// abort takes it out. Dropping it there left Marshell's line on the prompt for the person's held keys to join. The
-/// redraw is bound to Ctrl+Shift+F8 here, so it comes exactly between the keys.
-#[cfg(windows)]
-#[test]
-fn powershell_keeps_the_armed_line_when_its_prompt_is_drawn_again() {
-    const INSERT: &[u8] = b"\x1b[21;6~";
-    const ACCEPT: &[u8] = b"\x1b[23;6~";
-    const ABORT: &[u8] = b"\x1b[24;6~";
-    const REDRAW: &[u8] = b"\x1b[19;6~";
-    let reply = |seq: u64, state: &str| Mark::InputReply {
-        seq,
-        state: state.into(),
-    };
-    let redraw = "Set-PSReadLineKeyHandler -Chord 'Ctrl+Shift+F8' \
-                  -ScriptBlock { [Microsoft.PowerShell.PSConsoleReadLine]::InvokePrompt() }\n";
-    for name in powershells() {
-        let mut sh = input_pwsh(name, redraw);
-        sh.expect(Mark::PromptStart);
-        sh.settle();
-        let file = sh.input_file();
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        // Insert, the prompt drawn again, then abort: the line is taken out.
-        let (line, out) = marker_line("aborted");
-        std::fs::write(&file, format!("1\n{line}")).unwrap();
-        sh.session.write_input(INSERT.to_vec());
-        sh.expect(reply(1, "inserted"));
-        sh.session.write_input(REDRAW.to_vec());
-        sh.expect(Mark::PromptStart);
-        sh.session.write_input(ABORT.to_vec());
-        sh.expect(reply(2, "aborted"));
-        // Insert, the prompt drawn again, then accept: the line runs.
-        let (line, ran) = marker_line("redrawn");
-        std::fs::write(&file, format!("3\n{line}")).unwrap();
-        sh.session.write_input(INSERT.to_vec());
-        sh.expect(reply(3, "inserted"));
-        sh.session.write_input(REDRAW.to_vec());
-        sh.expect(Mark::PromptStart);
-        sh.session.write_input(ACCEPT.to_vec());
-        sh.expect(reply(4, "accepted"));
-        sh.expect_text(&ran);
-        sh.settle();
-        assert!(!sh.text().contains(&out), "{name}: {}", sh.text());
-    }
 }
 
 #[test]
