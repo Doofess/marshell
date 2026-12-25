@@ -514,6 +514,22 @@ pub struct SessionsSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub shell_panel: Option<ShellPanelTurns>,
+    /// The conversations that still run in an open tab, as far as the core can tell (#647). History offers "Go to
+    /// terminal" for one of them, and the core refuses to resume it. Beside the rows, since it says more than a row: a
+    /// tab can run several, and one that runs behind the shell changes nothing on the row. Absent when none runs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<TabConversation>>")]
+    pub conversations: Vec<TabConversation>,
+}
+
+/// A conversation of a supported harness that runs in a tab.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct TabConversation {
+    /// The harness's id, as History names it: "claude", never an own agent's.
+    pub agent: String,
+    pub session_id: String,
+    pub tab_id: String,
 }
 
 /// The shell panel's terminal and its turns, counted and seen as a row's are. Adopting it as a tab carries them over.

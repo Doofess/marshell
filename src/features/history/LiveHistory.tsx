@@ -7,6 +7,7 @@ import type { ImportStatus } from "../../generated/ImportStatus";
 import type { SearchHit } from "../../generated/SearchHit";
 import type { HistoryPatch } from "../../generated/HistoryPatch";
 import type { RecordingPart } from "../../generated/RecordingPart";
+import type { TabConversation } from "../../generated/TabConversation";
 import { history, saveConversation } from "../../lib/api/history";
 import { ApiError } from "../../lib/api/client";
 import { commandById, shortcutLabel, type Os } from "../../lib/keymap";
@@ -52,11 +53,11 @@ export function playableTurns(parts: Pick<RecordingPart, "started_ms" | "ended_m
   return out;
 }
 
-/** The tab that holds an entry's session right now: a row of that tab whose state isn't Ended (an Ended tab has no session to go to). */
+/** The tab a conversation still runs in, by the core's own list, which its Resume is refused by too. A tab whose harness left its shell runs none. */
 export const liveTabFor =
-  (rows: RowModel[]) =>
-  (e: Pick<HistoryEntry, "tab_id">): string | null =>
-    rows.find((r) => r.id === e.tab_id && r.status !== "ended")?.id ?? null;
+  (conversations: TabConversation[]) =>
+  (e: Pick<HistoryEntry, "agent" | "session_id">): string | null =>
+    conversations.find((c) => c.agent === e.agent && c.session_id === e.session_id)?.tab_id ?? null;
 
 /** What the conversation pane says when a conversation can't be shown. A 404 with the no-archive message gets the view's own copy. */
 export function conversationFailure(e: unknown): string {
@@ -73,8 +74,10 @@ type Link = Parameters<NonNullable<HistoryViewProps["onLink"]>>[0];
 
 export type LiveHistoryProps = {
   endpoint: Endpoint;
-  /** The window's terminals: an entry whose terminal is a live row among them offers "Go to terminal". */
+  /** The window's terminals: a conversation shares its terminal's name, so a renamed one is read again. */
   rows: RowModel[];
+  /** The conversations the core says still run in a tab: each offers "Go to terminal" instead of Resume. */
+  conversations: TabConversation[];
   os: Os;
   /** The size a resumed session starts at. */
   size: () => { cols: number; rows: number };
@@ -100,7 +103,7 @@ export type LiveHistoryProps = {
 };
 
 /** The History view wired to the core: it fetches the list on open and on each filter change, searches 150 ms after the last keystroke, opens a conversation on Enter or a click, and resumes it. */
-export function LiveHistory({ endpoint, rows, os, size, background, announce, onGoTo, onResumed, onNote, agents, onOpenFile, onClose, onSettings, theme, font }: LiveHistoryProps) {
+export function LiveHistory({ endpoint, rows, conversations, os, size, background, announce, onGoTo, onResumed, onNote, agents, onOpenFile, onClose, onSettings, theme, font }: LiveHistoryProps) {
   const [filters, setFilters] = useState<HistoryFilters>({ when: "any", bookmarked: false, archived: false, place: "any", headless: false });
   const [importState, setImportState] = useState<ImportStatus | null>(null);
   const [listed, setListed] = useState<Listed>({ entries: [], now: Date.now(), loaded: false, error: null });
@@ -430,7 +433,7 @@ export function LiveHistory({ endpoint, rows, os, size, background, announce, on
       hits={hits}
       selectedId={selectedId}
       conversation={conversation}
-      liveTabFor={liveTabFor(rows)}
+      liveTabFor={liveTabFor(conversations)}
       now={listed.now}
       os={os}
       onQuery={setQuery}
