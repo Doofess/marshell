@@ -2284,6 +2284,39 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     });
   });
 
+  // The keys' time on Resume is the sentence's that was on the bar: once the plan says something else, it counts for nothing.
+  describe("a plan that changes while the keys are still to be asked after", () => {
+    /** "Check again" brought a Restart with its note, and the keys moved to Resume and stay there. */
+    const moved = async (row: Partial<SessionInfo> = {}) => {
+      const s = await onRefusal(row);
+      await s.actions.recheckResumePlan("a", true);
+      s.keys.onResume = true;
+      return s;
+    };
+    const load = async (s: Setup, answer: ResumePlanAnswer) => {
+      s.resumePlan.mockResolvedValue(answer);
+      await s.actions.loadResumePlan("a");
+    };
+
+    it("says the note again where it comes back after another, and no press runs it after the other was last heard", async () => {
+      const s = await moved();
+      await load(s, plan(other));
+      await load(s, plan(restarts));
+      await vi.advanceTimersByTimeAsync(RESUME_KEYS_STAY_MS);
+      expect(s.aloud).toEqual([other.note, note]);
+    });
+
+    it.each([
+      ["a tab with no terminal", { state: { kind: "ended" } } as Partial<SessionInfo>],
+      ["a live tab, once its retries are over", {} as Partial<SessionInfo>],
+    ])("says the refusal the bar showed before, as a refusal is said: %s", async (_name, row) => {
+      const s = await moved(row);
+      await load(s, refused(busy));
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(s.aloud).toEqual([busy]);
+    });
+  });
+
   // Its note waits for the keys' timer, so the bar has no reason to ask the core again.
   it("asks the core nothing more on coming back to a tab whose keys land on Resume", async () => {
     const s = barSetup([plan(types), plan(restarts)], { state: { kind: "ended" } } as Partial<SessionInfo>);

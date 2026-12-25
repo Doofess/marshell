@@ -242,6 +242,9 @@ type Bar = {
   due?: ReturnType<typeof setTimeout>;
 };
 
+/** A `told` whose sentence no bar says, so whatever one says next is news. */
+const NOTHING_TOLD: ResumePlanAnswer = { ok: false, reason: "" };
+
 /** The sentence a bar says of its tab: why there is no plan, or why Resume restarts it. */
 const barSentence = (answer: ResumePlanAnswer | undefined): string | undefined => (answer?.ok === false ? answer.reason : answer?.plan.note);
 
@@ -584,6 +587,7 @@ export class SessionActions {
     const before = this.state.resumePlans[tabId];
     if (why === "load" || !sameAnswer(before, answer)) patch.resumePlans = { ...this.state.resumePlans, [tabId]: answer };
     const bar = this.bars.get(tabId);
+    if (bar) this.endStaleStay(bar, answer);
     if (bar && before && answer.ok && !(before.ok && sameResume(before.plan, answer.plan))) this.holdPresses(bar);
     // What a click was refused for goes at the next prompt, as the core drops what it learned, and once an ask finds it cleared.
     if (tabId in this.state.resumeRefusals && (why === "prompt" || (why !== "load" && answer.ok))) patch.resumeRefusals = without(this.state.resumeRefusals, tabId);
@@ -654,9 +658,9 @@ export class SessionActions {
     this.endStay(bar);
     const timer = setTimeout(() => {
       bar.stay = undefined;
+      // A stay ends with its bar and with its sentence (`endStaleStay`), so this is the plan the keys came to.
       const now = this.state.resumePlans[tabId];
-      // Guard: the plan says something else since, so the time the keys spent there is nothing to it.
-      if (!now?.ok || barSentence(now) !== sentence) return;
+      if (!now) return;
       if (this.deps.resumeHasKeys?.(tabId) === true) bar.told = now;
       else this.settle(tabId, bar, now, false);
     }, RESUME_KEYS_STAY_MS);
@@ -666,6 +670,17 @@ export class SessionActions {
   private endStay(bar: Bar): void {
     clearTimeout(bar.stay?.timer);
     bar.stay = undefined;
+  }
+
+  /**
+   * A stay belongs to the sentence on the bar: an answer that says something else ends it before the old one counted.
+   * Where that one hadn't been heard, nothing the bar says from here is a repeat, the refusal before it included (#556).
+   */
+  private endStaleStay(bar: Bar, answer: ResumePlanAnswer): void {
+    const stay = bar.stay;
+    if (!stay || barSentence(answer) === stay.sentence) return;
+    this.endStay(bar);
+    if (barSentence(bar.told) !== stay.sentence) bar.told = NOTHING_TOLD;
   }
 
   /**
