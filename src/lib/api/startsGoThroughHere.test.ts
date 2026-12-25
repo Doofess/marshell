@@ -10,14 +10,19 @@ const sources = (readdirSync(src, { recursive: true }) as string[])
   .map((f) => f.replaceAll("\\", "/"))
   .filter((f) => /\.tsx?$/.test(f) && !/\.(test|stories)\.tsx?$/.test(f) && !/^(generated|test|lib\/api)\//.test(f));
 
-/** A route that starts a terminal, or the window's own command for one, written out as a call would write it. */
-const START = /invoke(?:<[^>]*>)?\(\s*["'`]elevated_(?:create|restart|resume|reopen)\b|\bapi(?:<[^>]*>)?\([^)]*["'`]\/v1\/(?:sessions(?:["'`]|\/reopen|[^"'`]*\/(?:resume|restart)["'`])|history\/[^"'`]*\/(?:resume|fork)["'`]|shell-panel["'`]|scripts\/run)/;
+/**
+ * A route that starts a terminal, or the window's own command for one, written out as a call would write it. The command
+ * counts as any callee's first argument, since `invoke` is passed about (`(ask ?? invoke)("elevated_reopen", …)`).
+ */
+const START = /\(\s*["'`]elevated_(?:create|restart|resume|reopen)\b|\b(?:api|coreFetch)(?:<[^>]*>)?\([^)]*["'`]\/v1\/(?:sessions(?:["'`]|\/reopen|[^"'`]*\/(?:resume|restart)["'`])|history\/[^"'`]*\/(?:resume|fork)["'`]|shell-panel["'`]|scripts\/run)/;
 
 describe("a start of a terminal goes through lib/api", () => {
   it("the pattern catches each way of starting one", () => {
     for (const line of [
       `invoke("elevated_create", { req })`,
       `invoke<CreateSessionResponse>("elevated_reopen", { tabId })`,
+      `await (this.deps.ask ?? invoke)("elevated_reopen", { tabId: null })`,
+      `ask("elevated_restart", { tabId, req })`,
       `api(ep, "POST", "/v1/sessions", req)`,
       `api<CreateSessionResponse>(ep, "POST", "/v1/sessions/reopen")`,
       "api(ep, \"POST\", `/v1/sessions/${id}/resume`, size)",

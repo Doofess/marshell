@@ -124,13 +124,13 @@ const SLOW_MS = 30_000;
 type Sent = { path: string; body: Record<string, unknown> };
 const posted: Sent[] = [];
 /** How long the settings take to be read, and whether they can be. */
-const settings = { delay: 0, fails: false };
+const settings = { delay: 0, fails: false, contrast: DEFAULT_APPEARANCE.contrast };
 const settle = (ms = 30) => new Promise((resolve) => setTimeout(resolve, ms));
 let doc: any;
 
 function answer(path: string): unknown {
   if (path === "/v1/settings")
-    return { appearance, pause_warned: true, onboarded: true, close_to_tray: false, status_off: [], notifications: {}, history_import: false, history_limit_gb: 0, history_limit_days: 0, history_backup_dir: null, default_folder: null, default_folder_asked: true, browser: {}, files: {}, changes: {} };
+    return { appearance: { ...appearance, contrast: settings.contrast }, pause_warned: true, onboarded: true, close_to_tray: false, status_off: [], notifications: {}, history_import: false, history_limit_gb: 0, history_limit_days: 0, history_backup_dir: null, default_folder: null, default_folder_asked: true, browser: {}, files: {}, changes: {} };
   if (path === "/v1/profiles") return PROFILES;
   if (path === "/v1/projects") return [{ path: "C:\\dev\\repo", name: "repo", branch: "main", last_used_ms: 1 }];
   if (path === "/v1/shell-panel") return { tab_id: "panel", cwd: "C:\\dev\\repo" };
@@ -169,7 +169,7 @@ async function frame(...sessions: SessionInfo[]): Promise<void> {
 }
 
 /** Mounts the window over `first`, runs `body` and takes the window down. */
-async function withWindow(first: SessionInfo[], body: () => Promise<void>, { delay = 0, fails = false } = {}): Promise<void> {
+async function withWindow(first: SessionInfo[], body: () => Promise<void>, { delay = 0, fails = false, contrast = DEFAULT_APPEARANCE.contrast } = {}): Promise<void> {
   const { createRoot } = await import("react-dom/client");
   const { LiveApp } = await import("./LiveApp");
   const { AppearanceProvider } = await import("../appearance/AppearanceProvider");
@@ -179,7 +179,7 @@ async function withWindow(first: SessionInfo[], body: () => Promise<void>, { del
   Object.assign(seen, { window: undefined, palette: undefined, launcher: undefined, history: undefined, signIn: undefined });
   seen.themes.clear();
   posted.length = 0;
-  Object.assign(settings, { delay, fails });
+  Object.assign(settings, { delay, fails, contrast });
   socket.sessions = undefined;
   root.render(createElement(AppearanceProvider, null, createElement(LiveApp)));
   try {
@@ -240,6 +240,20 @@ describe("each start from the window says the background its terminal is drawn w
           expect(body).toMatchObject({ terminal_background: DEFAULT_PROFILE });
         },
         { fails: true },
+      ),
+    SLOW_MS,
+  );
+
+  it(
+    "with High contrast on, the High contrast theme's",
+    () =>
+      withWindow(
+        [tab("a")],
+        async () => {
+          const [body] = await sentTo("/v1/shell-panel");
+          expect(body).toMatchObject({ terminal_background: "#000000" });
+        },
+        { contrast: "on" },
       ),
     SLOW_MS,
   );
