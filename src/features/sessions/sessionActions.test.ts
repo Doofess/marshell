@@ -1328,6 +1328,26 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     expect(core.most).toBe(1);
   });
 
+  // The ask owed to the check is an owed one too: in a stream of prompts its answer lands.
+  it("lands the answer of the ask owed to Check again, though a prompt comes while it is out (#557)", async () => {
+    const s = barSetup([refused(busy)]);
+    await s.up();
+    await s.see(at(1));
+    const answers = holdEach(s);
+    let checked: (a: ResumePlanAnswer) => void = () => {};
+    s.recheckPlan.mockReturnValueOnce(new Promise<ResumePlanAnswer>((done) => (checked = done)));
+    void s.actions.recheckResumePlan("a");
+    await s.see(at(2));
+    checked(plan(types));
+    await s.flush();
+    expect(answers).toHaveLength(1);
+    await s.see(at(3));
+    answers[0]!(plan(restarts));
+    await s.flush();
+    expect(s.shown()).toEqual(plan(restarts));
+    expect(answers).toHaveLength(2);
+  });
+
   // A new prompt is a new ask, which ends the retries.
   it("asks at once at a new number while a retry is scheduled, and starts its retries over (#557)", async () => {
     const s = barSetup([refused(busy)]);
