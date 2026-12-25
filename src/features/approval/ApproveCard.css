@@ -148,6 +148,10 @@
   font-size: var(--text-11);
   overflow-wrap: anywhere;
 }
+/* The risky tint under the card's fill takes the third text colour under 4.5:1. */
+.approve-card[data-risk="risky"] .approve-card__cwd {
+  color: var(--text-2);
+}
 
 .approve-card__risk {
   display: flex;

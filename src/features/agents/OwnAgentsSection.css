@@ -47,7 +47,8 @@
   gap: var(--space-2) var(--space-3);
   padding: var(--space-2) var(--space-3);
   border-radius: var(--radius);
-  background: var(--fill-strong);
+  /* The darker shade inside the box, not a second fill: the command and a problem's colour need it for 4.5:1. */
+  background: var(--bg-frame);
 }
 .own-agents__summary {
   display: grid;

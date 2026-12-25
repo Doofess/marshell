@@ -49,7 +49,8 @@
   outline: 2px solid var(--focus, var(--accent));
   outline-offset: -2px;
 }
-.tray-menu__item:active {
+/* A line that is off takes no press fill, which would take its third-colour text under 4.5:1. */
+.tray-menu__item:active:where(:not([aria-disabled="true"])) {
   background: var(--fill-strong);
 }
 @media (hover: hover) and (pointer: fine) {

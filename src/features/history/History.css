@@ -194,7 +194,7 @@
 .history__snippet mark {
   border-radius: 2px;
   background: var(--fill-strong);
-  color: inherit;
+  color: var(--text-1);
   font-weight: 700;
   text-decoration: underline;
   text-underline-offset: 2px;
