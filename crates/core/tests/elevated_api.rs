@@ -747,11 +747,26 @@ async fn trusted_restart_takes_the_bar_mode_and_refuses_an_ordinary_row() {
         .with_elevated_spawner(marked_spawner(calls.clone()));
     let app = router(st.clone());
     elevated_agent_row(&st, "te", SessionMode::Manual);
+    // With no mode it is no Restart of the bar's or the row menu's, so it starts nothing (#533, #607).
+    let bare = RestartRequest {
+        mode: None,
+        cols: 80,
+        rows: 24,
+        terminal_background: None,
+    };
+    let before = rows(&app).await[0].clone();
+    let refused = st
+        .trusted_for_tests()
+        .restart("te", bare)
+        .await
+        .map(|started| started.tab_id);
+    assert_eq!(refused, Err(NO_PLAN.to_string()));
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(rows(&app).await[0], before);
     let bypass = || RestartRequest {
         mode: Some(SessionMode::Bypass),
         cols: 80,
         rows: 24,
-        shown: None,
         terminal_background: None,
     };
     st.trusted_for_tests().restart("te", bypass()).await.unwrap();
@@ -782,6 +797,67 @@ async fn bar_plan(app: &axum::Router, tab: &str) -> marshell_protocol::api::Resu
     let (status, body) = send(app, api("GET", &format!("/v1/sessions/{tab}/resume-plan"), None)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     serde_json::from_str(&body).unwrap()
+}
+
+/// #607: a live tab has no Resume plan, a plain shell's and an administrator agent's as any other's
+/// (`a_live_tabs_plan_is_one_sentence_and_no_plan` in `launched_harness.rs`). The window's "Check again" says the same of
+/// the administrator tab, and the token's stays refused at its door.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_live_plain_or_administrator_tab_has_no_plan() {
+    use marshell_protocol::api::SessionMode;
+    const LIVE: &str = "This terminal is still running, so resume a conversation from History instead.";
+    let home = tempfile::tempdir().unwrap();
+    let st = state_in(home.path()).with_agent_check(|_| true);
+    let app = router(st.clone());
+    elevated_agent_row(&st, "te", SessionMode::Manual);
+    plain_row(&st, "tp", "sleep");
+    let sentence = serde_json::json!({ "reason": LIVE }).to_string();
+    let recheck = |tab: &str| api("POST", &format!("/v1/sessions/{tab}/resume-plan/recheck"), None);
+    for tab in ["te", "tp"] {
+        let shown = send(&app, api("GET", &format!("/v1/sessions/{tab}/resume-plan"), None)).await;
+        assert_eq!(shown, (StatusCode::CONFLICT, sentence.clone()), "{tab}");
+    }
+    assert_eq!(send(&app, recheck("tp")).await, (StatusCode::CONFLICT, sentence));
+    let window = st.trusted_for_tests().recheck("te").await;
+    assert_eq!(window, Err(LIVE.to_string()));
+    let (status, refused) = send(&app, recheck("te")).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert!(refused.contains(START_AGAIN), "{refused}");
+    for tab in ["te", "tp"] {
+        st.remove_session(tab).unwrap().force_kill();
+    }
+}
+
+/// #443: the window's "Check again" on a stopped administrator tab answers the plan its bar shows, in Manual (PLAN 6j2
+/// decision 10), while the token's route refuses the tab at its door. An ordinary tab keeps its one path, the token's
+/// route, and a tab that isn't there is "No such terminal."
+#[cfg(windows)]
+#[tokio::test]
+async fn the_windows_recheck_answers_a_stopped_administrator_tabs_plan_and_no_other_tabs() {
+    use marshell_protocol::api::{ResumeStart, SessionMode};
+    let home = tempfile::tempdir().unwrap();
+    let st = state_in(home.path()).with_agent_check(|_| true);
+    let app = router(st.clone());
+    elevated_agent_row(&st, "te", SessionMode::Bypass);
+    plain_row(&st, "tp", "sleep");
+    for tab in ["te", "tp"] {
+        st.remove_session(tab).unwrap().force_kill();
+        st.registry()
+            .mark_exited(tab, st.registry().generation(tab).unwrap(), 0);
+    }
+    let trusted = st.trusted_for_tests();
+    let shown = bar_plan(&app, "te").await;
+    assert_eq!(trusted.recheck("te").await, Ok(shown.clone()));
+    let ResumeStart::Harness { mode, .. } = shown.start else {
+        panic!("{shown:?}");
+    };
+    assert_eq!(mode, Some(SessionMode::Manual));
+    let (status, refused) = send(&app, api("POST", "/v1/sessions/te/resume-plan/recheck", None)).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert!(refused.contains(START_AGAIN), "{refused}");
+    assert_eq!(trusted.recheck("tp").await, Err(NOT_ELEVATED.to_string()));
+    assert_eq!(trusted.recheck("nope").await, Err("No such terminal.".to_string()));
 }
 
 /// #533, the owner's rulings 37 and 45 on #410: the window's Resume must send the plan its bar showed. Without it the

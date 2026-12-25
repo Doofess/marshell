@@ -875,13 +875,13 @@ pub struct OpenedOutside {
 }
 
 /// GET /v1/sessions/{tab}/resume-plan reply: what Resume on the tab will run, exactly, for the bar to show before the
-/// click (#410). Every tab has one, a shell tab's included. The core decides it; the bar shows it.
+/// click (#410). Every stopped tab has one, a shell tab's included. The core decides it; the bar shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct ResumePlan {
     pub start: ResumeStart,
     /// The directory it starts in, as it was recorded (a WSL or Git Bash path as its shell wrote it). Absent when the tab
-    /// has none, and for a line typed into a live tab, which says its own folder.
+    /// has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub directory: Option<String>,
@@ -910,8 +910,7 @@ pub enum ResumeStart {
         harness: String,
         command: String,
         form: ResumeForm,
-        /// The mode it starts in, absent when none. For Resume's Restart of a live tab (#410, the owner's ruling 36),
-        /// the mode the window sends as `RestartRequest::mode`, absent there too when absent here.
+        /// The mode it starts in, absent when none.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         mode: Option<SessionMode>,
@@ -919,29 +918,23 @@ pub enum ResumeStart {
     /// The tab's shell, started again: no harness ran when it stopped, or a recognised one, whose conversations Marshell
     /// doesn't keep. `profile` is the shell profile's name.
     Shell { profile: String },
-    /// A live tab whose launched harness returned to its shell, with "Allow Marshell to Input" on: Resume types `line`
-    /// at the shell's prompt (ADR 0007).
-    Types { harness: String, line: String },
 }
 
 /// POST /v1/sessions/{tab}/restart body: start an agent session again in another mode.
+///
+/// An unknown field is refused, because a click that still sends the plan a live tab's Resume bar once showed (`shown`,
+/// gone with #607) asked for that plan: read as a plain Restart, it would end the tab's shell unasked.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
 #[ts(export)]
 pub struct RestartRequest {
-    /// The mode it starts again in. Absent: none, as for a tab launched with none, whose Resume plan carries no mode
-    /// (`ResumeStart::Harness::mode`, #410); an administrator agent then starts in Manual (slice 6j2 decision 2).
+    /// The mode it starts again in. Absent: none, as for a tab launched with none; an administrator agent then starts in
+    /// Manual (slice 6j2 decision 2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub mode: Option<SessionMode>,
     pub cols: u16,
     pub rows: u16,
-    /// What the tab's Resume bar showed (`GET .../resume-plan`), exactly as the route answered it, when the Restart is
-    /// Resume's on a live tab whose launched harness exited with "Allow Marshell to Input" off (#410, the owner's ruling
-    /// 36). The click works the plan out again and refuses when it differs (ruling 17). Absent for a Restart no bar
-    /// showed (the mode bar's): it starts as it is now.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub shown: Option<ResumePlan>,
     /// The background the terminal draws right now (`CreateSessionRequest::terminal_background`). Absent: the one the
     /// tab's last shell started with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2415,102 +2408,6 @@ pub struct Settings {
     pub files: FilesSettings,
     /// The Changes panel's settings.
     pub changes: ChangesSettings,
-    /// "Allow Marshell to Input" (ADR 0007): `Some(true)` lets Marshell type a line and press Enter in a plain shell at
-    /// its own prompt, for the features on the core's allow list (`InputFeature`). None or false is off, the default.
-    /// Only Marshell's own window changes it: `PUT /v1/settings` keeps the saved value whatever its body says.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub allow_input: Option<bool>,
-}
-
-/// A feature that may type into a tab when "Allow Marshell to Input" is on (ADR 0007). The core's allow list holds each
-/// one by name; a new feature needs its own entry and the owner's word.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "snake_case")]
-#[ts(export)]
-pub enum InputFeature {
-    /// Resume on a live tab whose harness exited types the resume command at the shell's prompt.
-    ResumeHarness,
-}
-
-/// Why Marshell didn't type a line the window asked for (#443): the gate's refusal, by the name the window branches on.
-/// One per refusal of the core's `typing::Refusal`, which `type_resume` hands the window as a `TypedRefusal`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "snake_case")]
-#[ts(export)]
-pub enum TypedRefusalKind {
-    /// "Allow Marshell to Input" is off: the window restarts the tab instead, as its bar shows.
-    Off,
-    NotListed,
-    /// The line is empty, holds a control character or is too long.
-    Text,
-    NoTerminal,
-    /// An administrator tab, which Marshell never types into: the window restarts it instead.
-    Elevated,
-    Paused,
-    Ended,
-    /// A permission request, a question or a harness's own prompt waits on the person.
-    Held,
-    /// A harness runs in the tab.
-    Harness,
-    NotAtPrompt,
-    /// The shell offers Marshell no way to type its line.
-    NoInput,
-    CommandPrompt,
-    NotYet,
-    StartedOff,
-    /// Text is on the shell's line.
-    Typed,
-    /// The person typed into the tab since its shell's last prompt.
-    TypedSince,
-    Pending,
-    Unanswered,
-    NotRun,
-    NotReady,
-    NoAnswer,
-    /// The shell didn't answer Marshell's accept key: the line may have run.
-    MayHaveRun,
-    /// The shell's prompt changed before it answered: the line may have run.
-    PromptMoved,
-    File,
-    Unreadable,
-    /// A program the shell started still runs.
-    Started,
-    Ssh,
-    /// The tab is starting again.
-    Starting,
-    /// Its harness still runs, or its shell has ended.
-    NotLive,
-    /// Resume has no command for the tab.
-    NoCommand,
-    /// Resume has no folder to type its line for.
-    Folder,
-    /// The plan the Resume bar showed is not the line the click worked out: the bar is stale.
-    Changed,
-    /// Marshell failed before any key went, so nothing was typed.
-    Failed,
-    /// Marshell's core isn't running.
-    CoreDown,
-}
-
-/// A refusal to type, as the window's command answers it (#443): the kind to branch on, and the core's own sentence.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export)]
-pub struct TypedRefusal {
-    pub kind: TypedRefusalKind,
-    /// The sentence the window shows, as the core wrote it.
-    pub message: String,
-}
-
-/// `{"type":"typed","data":TypedNotice}` on `/v1/events`: Marshell typed a line into a tab and pressed Enter, for the
-/// tab's notice.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export)]
-pub struct TypedNotice {
-    pub tab_id: String,
-    pub feature: InputFeature,
-    /// The line as it was typed, without the Enter.
-    pub line: String,
 }
 
 /// The Changes panel's settings, in `settings.json` under `changes`.
@@ -2591,7 +2488,6 @@ impl Default for Settings {
             browser: BrowserSettings::default(),
             files: FilesSettings::default(),
             changes: ChangesSettings::default(),
-            allow_input: None,
         }
     }
 }

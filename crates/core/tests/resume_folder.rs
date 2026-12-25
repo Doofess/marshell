@@ -1,6 +1,6 @@
 //! #410, the owner's rulings 47 to 51: each supported harness's Resume starts in the conversation's own folder, which
 //! the history recorder stores, never the folder the harness's last hook reported. History's "Copy resume command",
-//! the tab's Resume and #450's typed line all read that one folder.
+//! and the tab's Resume read that one folder.
 //!
 //! Each test opens a tab, posts the hook bodies a harness sends through the hook route, and reads the folder the
 //! conversation's resume command goes to (`GET /v1/history/{agent}/{id}/resume-command`).
@@ -1386,6 +1386,52 @@ async fn a_gone_launch_directory_the_bar_cant_read_is_remembered_too() {
     assert_eq!(why["reason"], both.as_str(), "{why}");
     assert_eq!(second_status, StatusCode::CONFLICT, "{second}");
     assert_eq!(second["reason"], both.as_str(), "{second}");
+}
+
+/// Ruling 33 for a Restart, the row menu's: a WSL tab's Restart that finds the launch directory gone refuses, and once the
+/// tab has stopped its bar shows that refusal, still unread, never a start every click refuses.
+#[tokio::test]
+async fn a_launch_directory_a_restart_found_gone_is_the_next_bars_refusal() {
+    let home = tempfile::tempdir().unwrap();
+    let base = tempfile::tempdir().unwrap();
+    let launch = base.path().join("launch");
+    std::fs::create_dir(&launch).unwrap();
+    let st = wsl_state(home.path());
+    let app = router(st.clone());
+    let tab = open_as(&app, "wsl", Some("codex"), &launch).await;
+    st.session(&tab).unwrap().force_kill();
+    until("the tab stopped", || {
+        st.registry()
+            .row(&tab)
+            .is_some_and(|r| r.state != marshell_protocol::api::SessionState::Running)
+    })
+    .await;
+    std::fs::remove_dir(&launch).unwrap();
+
+    let (before_status, before) = plan_answer(&app, &tab).await;
+    let res = app
+        .clone()
+        .oneshot(
+            request("POST", &format!("/v1/sessions/{tab}/restart"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"mode":"manual","cols":80,"rows":24}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let click = (res.status(), json_of(res).await);
+    let (after_status, after) = plan_answer(&app, &tab).await;
+    stop(&st, &tab);
+    let gone = |what: &str| format!("Its {what} no longer exists: {}", launch.display());
+    assert_eq!(
+        before_status,
+        StatusCode::OK,
+        "the bar reads no WSL tab's directory: {before}"
+    );
+    assert_eq!(click.0, StatusCode::CONFLICT, "{}", click.1);
+    assert_eq!(click.1["reason"], gone("folder").as_str(), "{}", click.1);
+    assert_eq!(after_status, StatusCode::CONFLICT, "{after}");
+    assert_eq!(after["reason"], gone("directory").as_str(), "{after}");
 }
 
 /// The owner's ruling 35 on #410: in a shell tab, a recorded conversation whose file is gone (a Codex rollout, a Claude

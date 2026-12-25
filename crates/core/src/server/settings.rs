@@ -55,7 +55,7 @@ pub async fn put(
 ) -> Result<Json<Settings>, (StatusCode, String)> {
     crate::settings::validate(&settings).map_err(|msg| (StatusCode::BAD_REQUEST, msg))?;
     let state = st.clone();
-    let mut to_save = settings;
+    let to_save = settings;
     // Saving touches the disk: keep it off the async worker threads. The settings lock is held from
     // before the file is written until the copy in memory is replaced, so two saves at once happen
     // one after the other and the file and the memory always hold the same settings.
@@ -87,9 +87,6 @@ pub async fn put(
         }
         let back_to_builtin = saved_default.is_some() && to_save.default_folder.is_none();
         let mut current = state.0.settings.lock().unwrap();
-        // "Allow Marshell to Input" changes only through Marshell's own window (`typing::Typist`, ADR 0007): whoever
-        // holds the token keeps the saved value. Read under the lock the window's change takes too.
-        to_save.allow_input = current.allow_input;
         let backup_changed = current.history_backup_dir != to_save.history_backup_dir;
         crate::settings::save(&state.0.home, &to_save)?;
         let import = to_save.history_import;
@@ -123,7 +120,6 @@ pub async fn put(
     .await
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
-    // What was saved: the body, with the saved "Allow Marshell to Input".
     saved.map(Json).map_err(|message| (StatusCode::BAD_REQUEST, message))
 }
 
@@ -233,26 +229,5 @@ mod tests {
         assert_eq!(saved.appearance.theme, AppTheme::Dark);
         assert_eq!(saved.default_folder.as_deref(), Some(dir.as_str()));
         assert!(!gone.exists());
-    }
-
-    /// ADR 0007: whoever holds the token can't turn "Allow Marshell to Input" on, nor off, through the token route. The
-    /// saved value stands in memory, in the file and in the answer, and the rest of the body is saved.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn put_keeps_the_saved_allow_input_whatever_the_body_says() {
-        let home = tempfile::tempdir().unwrap();
-        let st = AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), Vec::new());
-        for (saved, asked) in [(None, Some(true)), (Some(true), Some(false)), (Some(true), None)] {
-            st.0.settings.lock().unwrap().allow_input = saved;
-            let mut settings = Settings {
-                allow_input: asked,
-                ..Settings::default()
-            };
-            settings.appearance.theme = AppTheme::Dark;
-            let Json(answer) = put(State(st.clone()), Json(settings)).await.unwrap();
-            assert_eq!(answer.allow_input, saved);
-            assert_eq!(answer.appearance.theme, AppTheme::Dark);
-            assert_eq!(st.0.settings.lock().unwrap().allow_input, saved);
-            assert_eq!(crate::settings::load(home.path()).allow_input, saved);
-        }
     }
 }
