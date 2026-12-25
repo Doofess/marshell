@@ -894,8 +894,13 @@ async fn open_in_new_tab(
     )
     .await
     .map_err(boxed)?;
-    // And right before the start.
+    // And right before the start, the folder it starts in too: the profile's, for a conversation recorded with none.
     starts_something(&st, &meta, so).await?;
+    let start = super::sessions::start_folder(&run, Some(folder.clone()), None);
+    let whose = super::outside::Whose::Conversation;
+    if let Some(reason) = super::outside::starts_elsewhere(&st, profile_id.as_deref(), &start, false, whose, so).await {
+        return Err(Box::new(cannot_resume(reason)));
+    }
     let mut created = start_session(
         &st,
         run,

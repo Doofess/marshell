@@ -2294,6 +2294,21 @@ mod tests {
         }
     }
 
+    /// #552: a conversation recorded with no directory starts in its profile's Folder, which is judged as its directory is.
+    #[cfg(windows)]
+    #[test]
+    fn historys_resume_and_fork_start_nothing_in_a_profiles_folder_in_another_distro() {
+        let (home, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        // No program on this PC, so a start that a refusal missed starts nothing.
+        let command = ["marshell-no-such-shell-552.exe", "-d", "NoSuchDistro7k"];
+        let st = stopped_in_wsl(home.path(), &command, (Some("claude"), "claude"), r"C:\", None);
+        st.0.profiles.lock().unwrap().profiles[0].cwd = Some(IN_6K.into());
+        converses(&st, work.path(), "");
+        let sentence = "Its directory is in the WSL distro NoSuchDistro6k and its profile names NoSuchDistro7k, so {action} \
+                        doesn't open it.";
+        assert_eq!(with_no_distros(resume_and_fork(&st, "abc-1")), both_refused(sentence));
+    }
+
     /// #552: the default distro changes while the conversation's file is looked for: History's Resume and Fork refuse, before
     /// they read the directory, which was in the default distro at the first check.
     #[cfg(windows)]

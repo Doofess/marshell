@@ -2105,10 +2105,11 @@ pub(super) async fn resume_as(
         return Err(Refusal::reason(super::outside::OPEN_IN_TERMINAL));
     }
     // Again, right before the start: the default distro may have changed since the plan was made (#552).
-    if let Some((dir, _)) = &plan.dir {
+    // The folder it starts in, which is the profile's where the plan has none.
+    {
         use super::outside::{NOT_RESUMED, Whose, starts_elsewhere};
-        let (profile, dir) = (Some(info.profile_id.as_str()), dir.to_string_lossy());
-        if let Some(reason) = starts_elsewhere(st, profile, &dir, false, Whose::Tab, NOT_RESUMED).await {
+        let profile = Some(info.profile_id.as_str());
+        if let Some(reason) = starts_elsewhere(st, profile, &folder, false, Whose::Tab, NOT_RESUMED).await {
             return Err(Refusal::reason(reason));
         }
     }
