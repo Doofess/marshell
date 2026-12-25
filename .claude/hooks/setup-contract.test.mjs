@@ -148,7 +148,7 @@ describe('project settings (#251)', () => {
     for (const [name, text] of Object.entries(texts)) {
       assert.ok(text.includes('"Ran beside"'), name);
       assert.ok(text.includes('MARSHELL_CARGO_ALONE=1'), name);
-      if (name !== 'merger') assert.ok(text.includes('"built, waiting to run the tests"'), name);
+      assert.ok(text.includes('"built, waiting to run the tests"'), name);
     }
     assert.match(loopSkill(), /`AGENTS\.md`'s Commands/);
     // The switch is the lead's alone.
