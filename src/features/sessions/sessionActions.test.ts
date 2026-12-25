@@ -1119,13 +1119,25 @@ describe("a Resume bar asks for its plan again (#548)", () => {
   it.each([
     ["the first plan", [plan(restarts)]],
     ["the same plan again", [plan(restarts), plan(restarts)]],
-    ["only its note changed", [plan(restarts), plan({ ...restarts, note: "Another note." })]],
+    ["only its note went", [plan(restarts), plan({ ...restarts, note: undefined })]],
   ])("takes a press at once where what Resume does didn't change: %s", async (_name, answers) => {
     const { actions, up, see, restart } = barSetup(answers);
     await up();
     if (answers.length > 1) await see(atPrompt);
     await actions.resume("a", false, true);
     expect(restart).toHaveBeenCalledTimes(1);
+  });
+
+  // The change itself arms no wait, so a press before the note's turn isn't swallowed: it says the note. The wait a note
+  // arms is from its start (#555).
+  it("arms no wait at a change of the note alone, whose press says it", async () => {
+    const { actions, up, see, speech, aloud, restart } = barSetup([plan(restarts), plan({ ...restarts, note: "Another note." })]);
+    await up();
+    speech.busy = true;
+    await see(atPrompt);
+    await actions.resume("a", false, true);
+    expect(aloud).toEqual(["at once: Another note."]);
+    expect(restart).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -1914,6 +1926,20 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     await s.see({ kind: "running" });
     await s.see(atPrompt);
   };
+
+  it("waits from the start of a note said in its turn, as from a press that says it", async () => {
+    const s = barSetup([plan(types), plan(restarts)]);
+    await waiting(s);
+    // The wait of the change itself is over.
+    await vi.advanceTimersByTimeAsync(RESUME_HOLD_MS);
+    s.speech.turns();
+    await vi.advanceTimersByTimeAsync(RESUME_HOLD_MS - 1);
+    await s.actions.resume("a", false, true);
+    expect(s.restart).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await s.actions.resume("a", false, true);
+    expect(s.restart).toHaveBeenCalledTimes(1);
+  });
 
   // Each row: what happened to the sentence of the bar's plan, and whether a press after it says it first or runs.
   it.each<[string, "says" | "runs", ResumePlanAnswer[], (s: Setup) => Promise<unknown>]>([

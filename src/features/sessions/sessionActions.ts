@@ -606,6 +606,8 @@ export class SessionActions {
       // Its bar has gone or left the screen since, the plan says something else, or it has been heard another way.
       if (this.bars.get(tabId) !== bar || !this.onScreen(tabId) || this.unheard(tabId) !== sentence) return false;
       bar.told = this.state.resumePlans[tabId];
+      // Guard: its words have only begun, so a press already on its way must not run what nobody has heard yet (#555).
+      this.holdPresses(bar);
       return true;
     });
   }

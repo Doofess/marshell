@@ -250,7 +250,24 @@ describe("the bar's note beside what answers the person (#548)", () => {
     clearInterval(busy);
   });
 
-  it("runs at once a press made after the note has started", async () => {
+  // The note's words have only begun: a press already on its way was aimed at what the bar said before (#555).
+  it("ignores a press 100 ms into a note that started in its turn, and runs one after the wait", async () => {
+    // Left unheard and come back to, so the wait from the change itself is long over.
+    const w = await leftUnheard();
+    w.select("a");
+    for (let i = 0; i < 100 && !w.heard.includes(NOTE); i++) await w.run(50);
+    expect(w.heard).toContain(NOTE);
+    await w.run(100);
+    w.press();
+    await w.run(50);
+    expect(w.restart).not.toHaveBeenCalled();
+    await w.run(RESUME_HOLD_MS);
+    w.press();
+    await w.run(100);
+    expect(w.restart).toHaveBeenCalledTimes(1);
+  });
+
+  it("runs a press made once the wait from the note's start is over", async () => {
     const w = await window();
     w.core.plan = ok(restarts);
     w.prompt();
