@@ -3936,13 +3936,19 @@ mod tests {
     /// directory as the distro does, `/home/u`, and no distro.
     #[cfg(windows)]
     async fn imports(st: &AppState, work: &std::path::Path, id: &str) {
+        imports_in(st, work, id, "/home/u").await;
+    }
+
+    /// `imports`, from a transcript that names the directory `cwd`.
+    #[cfg(windows)]
+    async fn imports_in(st: &AppState, work: &std::path::Path, id: &str, cwd: &str) {
         let source = work.join(format!("{id}.jsonl"));
         std::fs::write(&source, "{}\n").unwrap();
         let meta = crate::history::SessionMeta {
             agent: "claude".into(),
             session_id: id.into(),
             tab_id: String::new(),
-            cwd: "/home/u".into(),
+            cwd: cwd.into(),
             transcript_path: source.to_string_lossy().into_owned(),
             started_ms: 1,
             updated_ms: 2,
@@ -3969,11 +3975,17 @@ mod tests {
     }
 
     /// #547: History's import of a conversation whose directory is a guess, before the tab reports it or after, takes no
-    /// refusal away: not the tab's copied line's or console's, nor History's.
+    /// refusal away: not the tab's copied line's or console's, nor History's. Two leading slashes spell a Linux directory
+    /// too, though Windows takes `//wsl.localhost/B` for B's share.
     #[cfg(windows)]
     #[tokio::test]
     async fn an_import_leaves_a_guess_a_guess() {
-        for import_first in [false, true] {
+        let in_b = format!("//wsl.localhost/{B}/home/u");
+        let spelled = ["/home/u", "//home/u", in_b.as_str()];
+        let cases = [false, true].map(|first| spelled.map(|dir| (first, dir)));
+        for (import_first, imported) in cases.into_iter().flatten() {
+            // Shown when it fails: the case the assertions below are about.
+            eprintln!("import first: {import_first}, {imported}");
             static NOW: std::sync::Mutex<Option<&str>> = std::sync::Mutex::new(None);
             *NOW.lock().unwrap() = None;
             let (home, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -3981,11 +3993,11 @@ mod tests {
             add_named(&st);
             let tab = start_claude(&st, "wsl", work.path()).await;
             if import_first {
-                imports(&st, work.path(), "s1").await;
+                imports_in(&st, work.path(), "s1", imported).await;
             }
             reports(&st, &tab, None, work.path(), "s1", "/home/u").await;
             if !import_first {
-                imports(&st, work.path(), "s1").await;
+                imports_in(&st, work.path(), "s1", imported).await;
             }
             *NOW.lock().unwrap() = Some(A);
             let copy = copied(&st, &tab).await;

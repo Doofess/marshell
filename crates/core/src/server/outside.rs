@@ -410,11 +410,14 @@ fn folder_of(st: &AppState, conversation: &crate::history::SessionMeta) -> (Stri
         Some(path) => path.to_string_lossy().into_owned(),
         None => format!(r"\\wsl.localhost\{distro}{}", dir.replace('/', r"\")),
     };
-    if !is_linux(dir) {
+    let guess = st.tab_distros().guess_of(&key);
+    // Two leading slashes are a Linux directory too, as they are to a distro. `//wsl.localhost/A` is A's share to Windows, so
+    // it stays that one's, whose distro reading it would start, unless the conversation has a guess: no spelling frees one.
+    let linux = dir.starts_with('/') && (guess.is_some() || distro_share_of(dir).is_none());
+    if !linux {
         let guessed = distro_share_of(dir).is_some_and(|share| st.tab_distros().guessed(&key, share));
         return (dir.clone(), guessed);
     }
-    let guess = st.tab_distros().guess_of(&key);
     let recorded = || {
         let record = crate::history::archive::read_meta(st.home(), &conversation.agent, &conversation.session_id);
         record.ok().flatten()?.distro

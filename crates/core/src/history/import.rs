@@ -852,15 +852,33 @@ fn prepare(kind: Kind, path: &Path, text: &str, md: &std::fs::Metadata) -> Prepa
 }
 
 /// The folder a record of the conversation keeps when `meta` is written over it: the `stored` one, when that is on a WSL
-/// distro's share and `meta` has none, or one as a distro names it (#547). That one comes from an import, or from a copy
-/// a hook asked for after it: the transcript doesn't say which distro it is in, and the hooks that recorded the share did.
+/// distro's share and `meta`'s isn't on a Windows drive or a share (`says_where_it_is`, #547). A transcript names its folder
+/// as the distro does and not the distro, which the hooks that recorded the share did. The rule names what may replace a
+/// share, not what may not, so a spelling nobody thought of can't take the distro away, and a guess with it.
 pub(super) fn kept_folder<'a>(stored: &'a str, meta: &'a SessionMeta) -> &'a str {
-    let names_no_distro = meta.cwd.is_empty() || (meta.cwd.starts_with('/') && !meta.cwd.starts_with("//"));
-    if names_no_distro && crate::wsl::share_distro(stored).is_some() {
+    if crate::wsl::share_distro(stored).is_some() && !says_where_it_is(&meta.cwd) {
         stored
     } else {
         &meta.cwd
     }
+}
+
+/// Whether `folder` is a full Windows path: on a drive (`C:\x`, `C:/x`), or on a share with its server and its name
+/// (`\\server\share\x`), each also behind `\\?\`. One with two leading slashes (`//home/u`) is a Linux path. Reads the text
+/// only.
+fn says_where_it_is(folder: &str) -> bool {
+    let sep = ['\\', '/'];
+    let on_share = |rest: &str| {
+        let mut parts = rest.split(sep);
+        let mut named = || parts.next().is_some_and(|part| !matches!(part, "" | "?" | "."));
+        named() && named()
+    };
+    if let Some(rest) = folder.strip_prefix(r"\\?\UNC\") {
+        return on_share(rest);
+    }
+    let path = folder.strip_prefix(r"\\?\").unwrap_or(folder);
+    let on_drive = matches!(path.as_bytes(), [drive, b':', b'\\' | b'/', ..] if drive.is_ascii_alphabetic());
+    on_drive || folder.strip_prefix(r"\\").is_some_and(on_share)
 }
 
 fn claude_client(entrypoint: &str) -> Client {
@@ -1429,11 +1447,66 @@ mod tests {
         let Prepared::Copy(mut meta) = prepare(Kind::Codex, &path, &text, &md) else {
             panic!("the file should be copyable");
         };
-        for (imported, kept) in [("", share), (r"C:\work", r"C:\work")] {
+        // On no drive and on no share, so each may be a Linux folder or the text of none.
+        for imported in [
+            "",
+            "/work/demo",
+            "//work/demo",
+            "//server/share/demo",
+            r"/\work/demo",
+            r"\/work/demo",
+            r"\\",
+            r"\\work",
+            r"\\?\work\demo",
+            r"\work",
+            "C:",
+            "C:work",
+            "work",
+        ] {
             meta.cwd = imported.into();
             assert!(rig.history.import(&meta, &path).unwrap());
-            assert_eq!(folders(), both(kept), "{imported:?}");
+            assert_eq!(folders(), both(share), "{imported:?}");
         }
+        for imported in [
+            r"C:\work",
+            "C:/work",
+            r"\\?\C:\work",
+            r"\\server\share\work",
+            r"\\?\UNC\server\share\work",
+            r"\\wsl.localhost\NoSuchDistro547b\work",
+        ] {
+            for folder in [share, imported] {
+                meta.cwd = folder.into();
+                assert!(rig.history.import(&meta, &path).unwrap());
+                assert_eq!(folders(), both(folder), "{imported:?}");
+            }
+        }
+    }
+
+    /// #547: a conversation recorded on a distro's share and then resumed in a PowerShell tab that shares Codex's home: its
+    /// rollout names the folder as the distro does. The index keeps the share as the sidecar does, so History's Resume
+    /// has it without a rebuild.
+    #[test]
+    fn a_hook_from_another_shell_keeps_the_share_in_the_index_as_in_the_sidecar() {
+        let rig = rig();
+        let path = write_codex(&rig, CODEX_A, "user", "2026-10-21T09:00:00.000Z", false);
+        let hook = |cwd: &str| {
+            json!({
+                "hook_event_name": "SessionStart", "session_id": CODEX_A, "cwd": cwd,
+                "transcript_path": path.to_string_lossy(),
+            })
+        };
+        let note = |tab: &str, cwd: &str, at_ms: u64, distro: Option<&str>| {
+            rig.history.note_event("codex", tab, None, &hook(cwd), at_ms, distro);
+        };
+        note("t1", "/work/demo", 1000, Some("NoSuchDistro547a"));
+        note("t2", r"C:\work", 2000, None);
+
+        let row = rig.history.get("codex", CODEX_A).unwrap().unwrap();
+        let sidecar = rig.sidecar("codex", CODEX_A).unwrap();
+        let share = r"\\wsl.localhost\NoSuchDistro547a\work\demo";
+        assert_eq!((row.tab_id.as_str(), row.cwd.as_str()), ("t2", share));
+        assert_eq!((sidecar.tab_id.as_str(), sidecar.cwd.as_str()), ("t2", share));
     }
 
     /// Copies the Claude file the way a hook would, with the importer never having seen it.

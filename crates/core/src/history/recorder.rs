@@ -375,6 +375,7 @@ impl History {
         };
         // The folder and the transcript recorded before, by any tab: what stays when this event can't say better.
         let recorded = row.as_ref().map(|row| (row.cwd.clone(), row.transcript_path.clone()));
+        let stored_cwd = row.as_ref().map(|row| row.cwd.clone());
         let (cwd, transcript_path) = match (own_folder, recorded) {
             (_, Some((cwd, transcript))) if resumed_start => (cwd, transcript),
             (Some(own), _) => (own, transcript_path),
@@ -447,7 +448,13 @@ impl History {
                 .flatten()
                 .is_some_and(|latest| latest.session_id != session_id);
         if is_new || returned || ends_turn || (!by_first_event && event == "SessionStart") {
-            if let Err(err) = index.upsert(&meta) {
+            let mut row = meta.clone();
+            if let Some(stored) = &stored_cwd {
+                // As `write_meta` keeps it: a tab of another shell that shares the harness's home reads the folder as the
+                // distro names it, and the index would say another folder than the sidecar until a rebuild (#547).
+                row.cwd = super::import::kept_folder(stored, &meta).to_string();
+            }
+            if let Err(err) = index.upsert(&row) {
                 tracing::warn!("history index write failed: {err:#}");
             }
             if let Err(err) = archive::write_meta(&self.home, &meta) {
