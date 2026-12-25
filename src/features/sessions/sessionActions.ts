@@ -9,7 +9,7 @@ import type { SessionInfo } from "../../generated/SessionInfo";
 import { ApiError } from "../../lib/api/client";
 import { type Invoke, recheckElevated, reopenSession, restartSession, resumeSession, typeResume } from "../../lib/api/elevated";
 import { type ResumePlanAnswer, sessions } from "../../lib/api/sessions";
-import { offersLiveResume, planHarness, resumeStepOf } from "./resumeState";
+import { offersLiveResume, planHarness, resumeBlockedReason, resumeStepOf } from "./resumeState";
 import type { SessionShortcut } from "../../lib/appShortcuts";
 import { BYPASS_ACK_TEXT, PAUSE_UNAVAILABLE } from "../../lib/adminCopy";
 import type { Detection } from "../onboarding/types";
@@ -247,6 +247,12 @@ type Bar = {
    * before the first answer.
    */
   told?: ResumePlanAnswer;
+  /**
+   * The person is owed word that a refusal of the core's is over: it has reached them, or it answered their press, and
+   * nothing since has told them. A plan with no note then says so (`cleared`, #568). `told` can't say it, which counts
+   * refusals nobody heard.
+   */
+  clearingOwed?: boolean;
   /** The core refused a click, and the reload that follows hasn't landed. */
   refused?: boolean;
   /** "Check again" is out. */
@@ -264,7 +270,10 @@ type Bar = {
 /** A `told` whose sentence no bar says, so whatever one says next is news. */
 const NOTHING_TOLD: ResumePlanAnswer = { ok: false, reason: "" };
 
-/** The toast of a press from a menu or the palette that ran nothing and put the tab's bar in sight (#555, #559). */
+/**
+ * The toast of a press from a menu or the palette that ran nothing and put the tab's bar in sight (#555, #559), and,
+ * with no toast, a bar's sentence where a refusal the person heard has cleared by itself (#568).
+ */
 const PRESS_RESUME = "Press Resume to run what the bar shows.";
 
 /** Whether the tab is there and offers Resume: stopped, or back at its shell. */
@@ -314,6 +323,8 @@ export class SessionActions {
    * next answer, which is what the press is told (`answerPress`), or until the tab leaves the screen.
    */
   private shownByPress = new Set<string>();
+  /** The answers made up here for a request that failed: no refusal of the core's (#559 ruling 8). */
+  private failed = new WeakSet<ResumePlanAnswer>();
   private listeners = new Set<() => void>();
   private timer: ReturnType<typeof setTimeout> | undefined;
   private toastId = 0;
@@ -539,7 +550,9 @@ export class SessionActions {
     try {
       return await request(endpoint);
     } catch (e) {
-      return { ok: false, reason: `Couldn't resume the session: ${reason(e)}` };
+      const failure: ResumePlanAnswer = { ok: false, reason: `Couldn't resume the session: ${reason(e)}` };
+      this.failed.add(failure);
+      return failure;
     }
   }
 
@@ -622,6 +635,14 @@ export class SessionActions {
           return;
         }
         bar.waiting = false;
+        // A click's toast has said its sentence (`refuseResume`), though the retries keep it from the region: it is what the
+        // person heard last, and a refusal they are owed the end of, whatever reason the reload gives (#568). Taken as an
+        // answer lands, not at the click, where a note already heard would hold the next press back.
+        const toasted = bar.refused ? this.state.resumeRefusals[tabId] : undefined;
+        if (toasted !== undefined && !answer.ok) {
+          bar.told = { ok: false, reason: toasted };
+          bar.clearingOwed = true;
+        }
         // A prompt still being drawn runs programs of its own, so the bar keeps what it shows and asks again (#562). A bar
         // that shows nothing yet has nothing to keep. Every prompt of this app's core has a number (#554), as #557's bound
         // above takes it.
@@ -633,7 +654,7 @@ export class SessionActions {
         const keysMove = answer.ok && this.deps.checkAgainHasKeys?.(tabId) === true;
         // Read before the plan it is about is replaced. Nothing told and no plan: a press whose tab left before the bar's
         // first answer (`seeResumeBar`), so what comes is unheard too (#559).
-        const unheard = this.unheard(tabId) !== undefined || (this.state.resumePlans[tabId] === undefined && bar.told === NOTHING_TOLD);
+        const unheard = this.unheard(tabId) !== undefined || this.cleared(tabId, bar, this.state.resumePlans[tabId]) || (this.state.resumePlans[tabId] === undefined && bar.told === NOTHING_TOLD);
         this.showPlan(tabId, answer, why);
         const again = answered && !answer.ok && this.retryLater(tabId, bar);
         // The first answer to land is what the bar showed from the start, whichever ask it was: nothing has changed yet.
@@ -645,7 +666,7 @@ export class SessionActions {
         // Guard: nor is a sentence still unheard counted as heard by such a load (#548).
         const silent = why === "load" && bar.takesKeys !== undefined && !bar.refused && !unheard;
         if (pressed) this.answerPress(tabId, bar, answer);
-        else if (bar.told === undefined || silent) bar.told = answer;
+        else if (bar.told === undefined || silent) this.tell(bar, answer);
         // Guard: a request that failed says nothing, whoever's load it was; a refusal the core gives is said (#555).
         else if (answered && !again) this.settle(tabId, bar, answer, keysMove);
         bar.refused = false;
@@ -671,8 +692,9 @@ export class SessionActions {
     const bar = this.bars.get(tabId);
     if (!bar) return;
     // Guard: the note is unheard until said in answer to this press, so keys that came to Resume have read nothing.
-    // Not one waiting for a popup to go either: it would be said ahead of the toast.
-    Object.assign(bar, { told: NOTHING_TOLD, held: false });
+    // Not one waiting for a popup to go either: it would be said ahead of the toast. Nor is a refusal that had gone
+    // said beside that toast, whose words are its own (#568).
+    Object.assign(bar, { told: NOTHING_TOLD, held: false, clearingOwed: false });
     // Guard: the answer to an ask made before the press would be taken for the one it waits for.
     this.planRequests.set(tabId, (this.planRequests.get(tabId) ?? 0) + 1);
   }
@@ -685,7 +707,14 @@ export class SessionActions {
   private answerPress(tabId: string, bar: Bar, answer: ResumePlanAnswer): void {
     // Only while its tab is still the selected one, and where Resume doesn't wait for the administrator checkbox.
     const toast = answer.ok && this.deps.context().selectedId === tabId && !this.resumeNeedsAck(tabId);
-    if (toast) this.showToast(PRESS_RESUME);
+    if (toast) {
+      // The toast's words are all a refusal that has gone would be given (#568).
+      bar.clearingOwed = false;
+      this.showToast(PRESS_RESUME);
+    }
+    // Whoever pressed asked about this refusal: where it goes before they hear it, they are still told (#568). A request
+    // that failed is no refusal.
+    if (!answer.ok && !this.failed.has(answer)) bar.clearingOwed = true;
     // A bar with no answer before this has heard nothing. A press made meanwhile may have said the note: not said again.
     bar.told ??= NOTHING_TOLD;
     if (!toast) return this.settle(tabId, bar, answer, false);
@@ -751,7 +780,9 @@ export class SessionActions {
    * behind what answers the person.
    */
   private settle(tabId: string, bar: Bar, answer: ResumePlanAnswer, keysMove: boolean): void {
-    const sentence = barSentence(answer);
+    // A refusal that has gone is no note: it is said as one, but holds no press back (`unheard`).
+    const cleared = this.cleared(tabId, bar, answer);
+    const sentence = cleared ? PRESS_RESUME : barSentence(answer);
     // A refused click's toast has just said this one.
     const toasted = sentence !== undefined && sentence === this.state.resumeRefusals[tabId];
     const changed = !toasted && sentence !== barSentence(bar.told);
@@ -762,14 +793,16 @@ export class SessionActions {
       return;
     }
     if (sentence === undefined || !changed || !this.deps.say) {
-      bar.told = answer;
+      this.tell(bar, answer);
       return;
     }
-    // Guard: not said twice, as a note and again as the description of the button the keys land on (#548).
-    if (keysMove) return this.readIfKeysStay(tabId, bar, sentence);
+    // Guard: not said twice, as a note and again as the description of the button the keys land on (#548). That of a
+    // refusal gone isn't the plan's, so its stay has no sentence.
+    if (keysMove) return this.readIfKeysStay(tabId, bar, cleared ? undefined : sentence);
     this.deps.say(tabId, sentence, () => {
       // Its bar has gone or left the screen since, the plan says something else, or it has been heard another way.
-      if (this.bars.get(tabId) !== bar || !this.onScreen(tabId) || this.unheard(tabId) !== sentence) return false;
+      if (this.bars.get(tabId) !== bar || !this.onScreen(tabId)) return false;
+      if (cleared ? !this.cleared(tabId, bar, this.state.resumePlans[tabId]) || bar.stay !== undefined : this.unheard(tabId) !== sentence) return false;
       // Guard: the keys are on Resume, whose description is this: the timer says it if they don't stay (#556).
       if (bar.stay?.sentence === sentence) return false;
       // Guard: the popup gives the keys back to Resume as it goes, where the note is read: said now too, it is heard
@@ -778,11 +811,31 @@ export class SessionActions {
         bar.held = true;
         return false;
       }
-      bar.told = this.state.resumePlans[tabId];
+      const now = this.state.resumePlans[tabId]!;
+      this.tell(bar, now);
+      if (!now.ok && !this.failed.has(now)) bar.clearingOwed = true;
       // Guard: its words have only begun, so a press already on its way must not run what nobody has heard yet (#555).
-      this.holdPresses(bar);
+      if (!cleared) this.holdPresses(bar);
       return true;
     });
+  }
+
+  /** The person has `answer`, or there is nothing in it to hear. A plan's means any refusal they heard is over. */
+  private tell(bar: Bar, answer: ResumePlanAnswer): void {
+    bar.told = answer;
+    if (answer.ok) bar.clearingOwed = false;
+  }
+
+  /**
+   * Whether all there is to say of `answer` is that a refusal the person heard has gone (#568): a plan with no note, on a
+   * bar whose Resume can be pressed, so one whose shell profile is there and which doesn't wait for the administrator
+   * checkbox. Not while "Check again" is out: the press that asked has words of its own (#555).
+   */
+  private cleared(tabId: string, bar: Bar, answer: ResumePlanAnswer | undefined): boolean {
+    if (bar.clearingOwed !== true || bar.checking || answer?.ok !== true || answer.plan.note !== undefined) return false;
+    const { infos, profiles = [] } = this.deps.context();
+    const info = infos.find((i) => i.tab_id === tabId);
+    return info !== undefined && resumeBlockedReason(info.profile_id, profiles) === undefined && !this.resumeNeedsAck(tabId);
   }
 
   /**
@@ -797,7 +850,7 @@ export class SessionActions {
       // A stay ends with its bar and with its sentence (`endStaleStay`), so this is the plan the keys came to.
       const now = this.state.resumePlans[tabId];
       if (!now) return;
-      if (this.deps.resumeHasKeys?.(tabId) === true) bar.told = now;
+      if (this.deps.resumeHasKeys?.(tabId) === true) this.tell(bar, now);
       else this.settle(tabId, bar, now, false);
     }, RESUME_KEYS_STAY_MS);
     bar.stay = { sentence, timer };
@@ -872,7 +925,11 @@ export class SessionActions {
     bar.onScreen = onScreen;
     // Guard: a press is told of nothing once another tab is selected (#559): a later look is no answer to it. A cover
     // over its own tab isn't leaving. The note stays unheard.
-    if (!onScreen && this.deps.context().selectedId !== tabId && this.shownByPress.delete(tabId)) bar.told ??= NOTHING_TOLD;
+    const left = !onScreen && this.deps.context().selectedId !== tabId;
+    if (left && this.shownByPress.delete(tabId)) bar.told ??= NOTHING_TOLD;
+    // Nor is a press that was answered owed anything more: the end of a refusal it never heard. A refusal heard is what
+    // was last told; a note there is one a second press said before the answer came (#568).
+    if (left && (bar.told === NOTHING_TOLD || bar.told?.ok)) bar.clearingOwed = false;
     // Where the window gives a bar with no terminal the keys, Resume is read with its plan's note: that is hearing it, so
     // it isn't said beside it. The bar's own effects have run by now, so this asks where the keys are: an overlay that
     // goes may leave them elsewhere (#555, #556).
@@ -901,7 +958,8 @@ export class SessionActions {
     if (this.state.resuming.includes(tabId) && !bar.checking) return;
     if (reached || (back && bar.missed)) void this.askBar(tabId, "prompt");
     // A note the keys are on their way to reading asks nothing more: its timer says it or counts it.
-    else if (back && !bar.stay && (awaited || this.state.resumePlans[tabId]?.ok === false || this.unheard(tabId) !== undefined)) void this.askBar(tabId, "return");
+    // A refusal gone, whose turn came while the tab was away, is still to be said (#568).
+    else if (back && !bar.stay && (awaited || this.state.resumePlans[tabId]?.ok === false || this.unheard(tabId) !== undefined || this.cleared(tabId, bar, this.state.resumePlans[tabId]))) void this.askBar(tabId, "return");
   }
 
   /**
@@ -969,11 +1027,16 @@ export class SessionActions {
         this.set({ resumePlans: { ...this.state.resumePlans, [tabId]: fresh } });
         if (!bar) return;
         if (!fresh.ok) {
-          // The toast below says it.
+          // The toast below says it. A request that failed is no refusal, and leaves what one before it started (#568).
           bar.told = fresh;
-          if (answered) this.retryLater(tabId, bar);
+          if (answered) {
+            bar.clearingOwed = true;
+            this.retryLater(tabId, bar);
+          }
           return;
         }
+        // The press that asked keeps what it gives (#555), so a refusal gone by it is no news of the bar's own (#568).
+        bar.clearingOwed = false;
         // The bar showed a refusal until now, so this plan's note is news, whatever was heard before it: a press says
         // it until it has been said (#555).
         if (shown?.ok === false) bar.told = shown;
@@ -1042,10 +1105,14 @@ export class SessionActions {
       const note = await this.recheck(tabId, false);
       // Guard: that toast says to press Resume, so not once another tab is selected, and not while the administrator checkbox
       // holds it (#559). Read anew, not by what is on screen: the press may still be uncovering its own tab.
-      this.endResume(tabId, this.state.resumePlans[tabId]?.ok && this.deps.context().selectedId === tabId && !this.resumeNeedsAck(tabId) ? { toast: PRESS_RESUME } : {});
+      const toast = this.state.resumePlans[tabId]?.ok && this.deps.context().selectedId === tabId && !this.resumeNeedsAck(tabId);
+      this.endResume(tabId, toast ? { toast: PRESS_RESUME } : {});
+      const bar = this.bars.get(tabId);
+      // The toast's words are all a refusal that has gone would be given (#568), though a load that overtook this check's
+      // answer is what cleared it, off screen, and left the sentence owed.
+      if (toast && bar) bar.clearingOwed = false;
       // Guard: the window says that toast in the effect after its redraw, so a note handed over now would be said ahead of
       // it. A turn later it waits behind (#555).
-      const bar = this.bars.get(tabId);
       if (note && bar) bar.due = setTimeout(note, 0);
       return;
     }
@@ -1065,7 +1132,7 @@ export class SessionActions {
     // next one runs it (#548).
     const unheard = this.unheard(tabId);
     if (bar && unheard !== undefined) {
-      bar.told = shown;
+      this.tell(bar, shown!);
       // Guard: a double-click's second press, or a held Enter, must not run what this one only says (#548).
       this.holdPresses(bar);
       this.deps.say?.(tabId, unheard, () => true, true);
@@ -1076,7 +1143,10 @@ export class SessionActions {
     // refusal and a request that threw ask again, a restart takes the bar away, and a typed line brings its own prompt.
     if (bar) {
       clearTimeout(bar.retry);
-      Object.assign(bar, { refused: false, owed: undefined, waiting: false });
+      // The person has pressed Resume, so a refusal that has gone is no news to them now (#568).
+      Object.assign(bar, { refused: false, owed: undefined, waiting: false, clearingOwed: false });
+      // What was pressed on is what was last told from here: a refusal that had gone unsaid is news if it is back (#568).
+      if (shown) bar.told = shown;
     }
     // Guard: nothing is told to an earlier press while a Resume is out (#559).
     this.shownByPress.delete(tabId);
@@ -1226,22 +1296,20 @@ export class SessionActions {
     if (this.restartNeedsAck() && !acknowledged) return;
     this.set({ restarting: null, focusToken: this.refocus() });
     if (!endpoint) return;
-    await this.sendRestart(endpoint, ask.id, ask.mode, infos.find((i) => i.tab_id === ask.id)?.elevated === true, true);
+    await this.sendRestart(endpoint, ask.id, ask.mode, infos.find((i) => i.tab_id === ask.id)?.elevated === true);
   }
 
-  private async sendRestart(endpoint: Endpoint, id: string, mode: Mode, elevated: boolean, refocus: boolean): Promise<boolean> {
+  private async sendRestart(endpoint: Endpoint, id: string, mode: Mode, elevated: boolean): Promise<void> {
     try {
       const size = this.deps.size?.() ?? DEFAULT_SIZE;
       const result = await restartSession(elevated, id, mode, size, () => this.deps.api.restart(endpoint, id, mode, size), this.deps.ask);
       if (!result.ok) {
         this.showToast(result.reason);
-        return false;
+        return;
       }
-      this.set({ resumed: { ...this.state.resumed, [id]: (this.state.resumed[id] ?? 0) + 1 }, ...(refocus ? { focusToken: this.refocus() } : {}) });
-      return true;
+      this.set({ resumed: { ...this.state.resumed, [id]: (this.state.resumed[id] ?? 0) + 1 }, focusToken: this.refocus() });
     } catch (e) {
       this.showToast(`Couldn't restart the terminal: ${reason(e)}`);
-      return false;
     }
   }
 
