@@ -928,7 +928,7 @@ pub struct RestartRequest {
     /// What the tab's Resume bar showed (`GET .../resume-plan`), exactly as the route answered it, when the Restart is
     /// Resume's on a live tab whose launched harness exited with "Allow Marshell to Input" off (#410, the owner's ruling
     /// 36). The click works the plan out again and refuses when it differs (ruling 17). Absent for a Restart no bar
-    /// showed (the mode bar's, the Doctor's): it starts as it is now.
+    /// showed (the mode bar's): it starts as it is now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub shown: Option<ResumePlan>,
