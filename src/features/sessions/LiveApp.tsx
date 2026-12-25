@@ -177,7 +177,7 @@ import { LivePalette } from "./LivePalette";
 import { recordsRecent, sessionRowTarget } from "../palette/paletteList";
 import { cannotRun } from "../palette/runnable";
 import { LiveShortcuts } from "./LiveShortcuts";
-import { ResumeBar, resumeKeysDrawn } from "./ResumeBar";
+import { ResumeBar, resumeTakesKeyboard } from "./ResumeBar";
 import { recordSetupDetection, type SetupDetections } from "./setupDetections";
 import { holdsResume, offersModeChange, resumeBarFor, resumeBarOnScreen, resumeBlockedReason, resumeStateOf, sessionRunning } from "./resumeState";
 import { PAUSED_TYPING_TEXT, agentLabel, SessionActions, closeBarStale, closeBarText, needsCloseConfirm, pauseBarStale, pauseBarText, reopenBarText, restartBarStale, restartBarText } from "./sessionActions";
@@ -220,8 +220,8 @@ function SessionResumeBar({ actions, endpoint, info, held, onScreen, ...props }:
   // Each snapshot carries a new command object, so its parts are what is watched.
   const lastExit = info.command.kind === "prompt" ? info.command.last_exit : undefined;
   // `renderTerminal` gives the bar the keyboard only where it draws no terminal for the tab.
-  const keysDrawn = resumeKeysDrawn(props.keyboard);
-  useEffect(() => actions.seeResumeBar(info.tab_id, info.command, onScreen, keysDrawn), [actions, info.tab_id, info.command.kind, lastExit, onScreen, held, keysDrawn]);
+  const takesKeys = props.keyboard && resumeTakesKeyboard(props.keyboard);
+  useEffect(() => actions.seeResumeBar(info.tab_id, info.command, onScreen, takesKeys), [actions, info.tab_id, info.command.kind, lastExit, onScreen, held, takesKeys]);
   return <ResumeBar {...props} answer={resumePlans[info.tab_id]} refusal={resumeRefusals[info.tab_id]} needsAck={actions.resumeNeedsAck(info.tab_id)} onCheckAgain={() => void actions.recheckResumePlan(info.tab_id, true)} />;
 }
 

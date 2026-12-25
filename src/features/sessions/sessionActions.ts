@@ -207,10 +207,10 @@ type Bar = {
   /** Whether the tab was on screen then. */
   onScreen?: boolean;
   /**
-   * For a tab the window draws no terminal for, `resumeKeysDrawn`: the bar takes the keys as this turns true. None for a
-   * tab with a terminal.
+   * For a tab the window draws no terminal for, `resumeTakesKeyboard`: the window gives Resume the keys as this turns
+   * true. None for a tab with a terminal.
    */
-  keysDrawn?: boolean;
+  takesKeys?: boolean;
   /** An ask came due off screen: it is made when the tab comes back. */
   missed?: boolean;
   /** The retries made since the last ask that wasn't one, and the timer of the next. */
@@ -558,7 +558,7 @@ export class SessionActions {
         // terminal, so its note is said (#555). A refused click's reload says it all the same, and the window's own load
         // can overtake that one, so this goes by the bar.
         // Guard: nor is a sentence still unheard counted as heard by such a load (#548).
-        const silent = why === "load" && bar.keysDrawn !== undefined && !bar.refused && !unheard;
+        const silent = why === "load" && bar.takesKeys !== undefined && !bar.refused && !unheard;
         if (bar.told === undefined || silent) bar.told = answer;
         // Guard: a request that failed says nothing, whoever's load it was; a refusal the core gives is said (#555).
         else if (answered && !again) this.settle(tabId, bar, answer, keysMove);
@@ -660,11 +660,11 @@ export class SessionActions {
 
   /**
    * What the tab's Resume bar sees now: its shell's command state, whether it is on screen (`resumeBarOnScreen`), and
-   * for a tab with no terminal `resumeKeysDrawn` (`keysDrawn`, left out for one with a terminal). A shell that
+   * for a tab with no terminal `resumeTakesKeyboard` (`takesKeys`, left out for one with a terminal). A shell that
    * reaches a prompt may have a new plan for Resume (the core reads it then), and a refused bar that comes back on screen
    * may be stale, so the bar asks again. It only replaces what the bar shows, and starts nothing.
    */
-  seeResumeBar(tabId: string, command: CommandState, onScreen: boolean, keysDrawn?: boolean): void {
+  seeResumeBar(tabId: string, command: CommandState, onScreen: boolean, takesKeys?: boolean): void {
     const bar = this.bars.get(tabId);
     if (!bar) return;
     const seen = promptOf(command);
@@ -673,12 +673,13 @@ export class SessionActions {
     bar.seen = seen;
     // Only what the bar was given: its effect runs when that changes, so nothing stored here can be left behind.
     bar.onScreen = onScreen;
-    // A bar with no terminal that is drawn again as the selected tab's takes the keys, and Resume is read with its plan's
-    // note: that is hearing it, so it isn't said beside it. One that stayed drawn under a sheet moved no keys (#555).
+    // Where the window gives a bar with no terminal the keys, Resume is read with its plan's note: that is hearing it, so
+    // it isn't said beside it. The bar's own effects have run by now, so this asks where the keys are: an overlay that
+    // goes may leave them elsewhere (#555, #556).
     // Guard: under a popup the keys don't stay on Resume, so nothing reads the note there.
     const plan = this.state.resumePlans[tabId];
-    if (bar.keysDrawn === false && keysDrawn && plan?.ok && this.deps.popupHoldsKeys?.() !== true) bar.told = plan;
-    bar.keysDrawn = keysDrawn;
+    if (bar.takesKeys === false && takesKeys && plan?.ok && this.deps.popupHoldsKeys?.() !== true && this.deps.resumeHasKeys?.(tabId) === true) bar.told = plan;
+    bar.takesKeys = takesKeys;
     const back = wasOff && bar.onScreen;
     if (!bar.onScreen || command.kind === "running") clearTimeout(bar.retry);
     // While Resume is out what the bar shows stays. A menu's Resume of a refused bar is a "Check again", though, which
