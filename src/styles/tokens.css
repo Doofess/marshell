@@ -81,7 +81,7 @@
   /* Inserted, deleted and changed follow --ok, --error and --caution, held to 4.5:1 for text. */
   --code-token-inserted: light-dark(oklch(47% 0.12 147), oklch(76% 0.17 147));
   /* A changed file's name and counts on its title row, whose fill needs them a little nearer the text colour
-     (src/design/filledText.test.ts). High contrast keeps the plain code colours (appearance.css). */
+     (src/design/filledText.test.ts). High contrast has its own (appearance.css). */
   --title-inserted: color-mix(in oklch, var(--code-token-inserted) 95%, var(--text-1));
   --title-deleted: color-mix(in oklch, var(--code-token-deleted) 82%, var(--text-1));
   --title-changed: color-mix(in oklch, var(--code-token-changed) 95%, var(--text-1));
