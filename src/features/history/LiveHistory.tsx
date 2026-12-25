@@ -81,6 +81,8 @@ export type LiveHistoryProps = {
   os: Os;
   /** The size a resumed session starts at. */
   size: () => { cols: number; rows: number };
+  /** The background its terminal will be drawn on (#344), read when Resume or Fork is pressed. */
+  background: () => string | undefined;
   /** Says something through the window's announcer. */
   announce: (text: string) => void;
   onGoTo: (tabId: string) => void;
@@ -101,7 +103,7 @@ export type LiveHistoryProps = {
 };
 
 /** The History view wired to the core: it fetches the list on open and on each filter change, searches 150 ms after the last keystroke, opens a conversation on Enter or a click, and resumes it. */
-export function LiveHistory({ endpoint, rows, conversations, os, size, announce, onGoTo, onResumed, onNote, agents, onOpenFile, onClose, onSettings, theme, font }: LiveHistoryProps) {
+export function LiveHistory({ endpoint, rows, conversations, os, size, background, announce, onGoTo, onResumed, onNote, agents, onOpenFile, onClose, onSettings, theme, font }: LiveHistoryProps) {
   const [filters, setFilters] = useState<HistoryFilters>({ when: "any", bookmarked: false, archived: false, place: "any", headless: false });
   const [importState, setImportState] = useState<ImportStatus | null>(null);
   const [listed, setListed] = useState<Listed>({ entries: [], now: Date.now(), loaded: false, error: null });
@@ -283,7 +285,7 @@ export function LiveHistory({ endpoint, rows, conversations, os, size, announce,
     resuming.current = true;
     setRefusal(null);
     try {
-      await run(endpoint, target, size(), {
+      await run(endpoint, target, { ...size(), terminal_background: background() }, {
         onResumed,
         onNote,
         refuse: (text) => {

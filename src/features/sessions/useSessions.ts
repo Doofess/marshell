@@ -21,6 +21,8 @@ import { ageTick, dropGoneSetupTabs, toRow } from "./toRow";
 export type SessionsState = {
   endpoint: Endpoint | null;
   profiles: Profile[];
+  /** The profile a start that names none gets. "" until the profiles are read. */
+  defaultProfileId: string;
   /** Open sessions in tab order. */
   infos: SessionInfo[];
   /** Recently closed sessions. Never shown as live rows: an entry can carry a stale state or number. */
@@ -41,7 +43,7 @@ export type SessionsState = {
   error: string | null;
 };
 
-const EMPTY: SessionsState = { endpoint: null, profiles: [], infos: [], closed: [], conversations: [], shellPanel: null, permissions: [], opens: [], selectedId: undefined, loaded: false, restarts: 0, error: null };
+const EMPTY: SessionsState = { endpoint: null, profiles: [], defaultProfileId: "", infos: [], closed: [], conversations: [], shellPanel: null, permissions: [], opens: [], selectedId: undefined, loaded: false, restarts: 0, error: null };
 const FAILED_TEXT = "Marshell's core stopped and could not restart. Restart Marshell to continue.";
 
 /** Which session is selected after the list changed: the newest one, else the same one, else its neighbour. */
@@ -96,7 +98,7 @@ export class SessionsStore {
     const gen = this.generation;
     if (!endpoint) return;
     const doc = await profilesApi.get(endpoint).catch(() => null);
-    if (doc && gen === this.generation) this.set({ profiles: doc.profiles });
+    if (doc && gen === this.generation) this.set({ profiles: doc.profiles, defaultProfileId: doc.default_id });
   };
 
   /** Connects, and listens for core restarts. Returns the function that stops both. */
@@ -140,7 +142,7 @@ export class SessionsStore {
       const doc = await profilesApi.get(endpoint).catch(() => null);
       if (gen !== this.generation) return;
       this.socket = new EventSocket(endpoint, (snapshot) => gen === this.generation && this.apply(snapshot), (permissions) => gen === this.generation && this.set({ permissions }), (opens) => gen === this.generation && this.set({ opens }));
-      this.set({ endpoint, profiles: doc?.profiles ?? [], error: null });
+      this.set({ endpoint, profiles: doc?.profiles ?? [], defaultProfileId: doc?.default_id ?? "", error: null });
     } catch (e) {
       if (gen === this.generation) this.set({ error: `Couldn't reach the core: ${String(e)}` });
     }
@@ -157,6 +159,7 @@ export class SessionsStore {
 export function useSessions(setup?: Partial<Record<HookAgent, HookInstall>>, detections?: Detection[]): {
   endpoint: Endpoint | null;
   profiles: Profile[];
+  defaultProfileId: string;
   rows: RowModel[];
   infos: SessionInfo[];
   closed: SessionInfo[];

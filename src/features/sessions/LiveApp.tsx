@@ -144,7 +144,7 @@ import { scrollToLastLine } from "../terminal/terminals";
 import { anyUnread, canMarkUnread, goToNextUnread, isUnread, runMark } from "./unread";
 import { useViewReport } from "../notifications/useViewReport";
 import { focusTarget, linkFocusSelector } from "../notifications/notificationLink";
-import { terminalThemeOf, wtFont } from "../appearance/terminalSettings";
+import { historyBackground, terminalColors, terminalThemeOf, withTerminalColors, wtFont } from "../appearance/terminalSettings";
 import { changesFor, keepsOwnKeys, keyBlocked, markTasks, missingTask, paletteHidden, resolveTarget, reviewAgentName, reviewKeyDown, reviewTarget, taskRefresher, type ReviewTarget } from "../tasks/reviewOpen";
 import { ReviewSheet } from "../tasks/ReviewSheet";
 import { askAgentText } from "../tasks/reviewAsk";
@@ -254,7 +254,7 @@ export function LiveApp() {
   // Each hook agent's (Claude Code, Codex, Antigravity) hook state, read when the window opens and again after each change in the Agents dialog or the onboarding. Never polled.
   const [{ detections, detectionFailed }, setSetupDetections] = useState<SetupDetections>(() => ({ detections: [], detectionFailed: new Set() }));
   const [hooks, setHooks] = useState<Partial<Record<HookAgent, HookInstall>>>({});
-  const { endpoint, profiles, rows: unmarkedRows, infos, closed, conversations, shellPanel, permissions, opens, now, selectedId, loaded, select, reloadProfiles, error } = useSessions(hooks, detections);
+  const { endpoint, profiles, defaultProfileId, rows: unmarkedRows, infos, closed, conversations, shellPanel, permissions, opens, now, selectedId, loaded, select, reloadProfiles, error } = useSessions(hooks, detections);
   // A row whose unread check came from Mark unread says so (`marked`), so no glyph draws that check in as if a cycle had finished.
   const rows = useMarkedRows(unmarkedRows);
   // The company CLIs found on this machine: Settings lists Accounts and a section for each. Read with the hooks.
@@ -321,7 +321,7 @@ export function LiveApp() {
     [dispatch],
   );
   const { ref, width, height } = useElementSize();
-  const { appearance, wtFiles, sync } = useAppearance();
+  const { appearance, ready: appearanceReady, wtFiles, sync } = useAppearance();
   // A session's theme is the setting with its profile's override. One object per override, kept until the setting changes,
   // so a terminal restyles only when its theme really does (the session list updates far more often).
   const themeFor = useMemo(() => {
@@ -486,6 +486,10 @@ export function LiveApp() {
   const groupedRows = view.grouped && sidebarExpanded ? rows : undefined;
   const context = useRef({ endpoint, infos, closed, selectedId: focusedId, sidebarExpanded, groupedRows, detections, detectionFailed, profiles });
   context.current = { endpoint, infos, closed, selectedId: focusedId, sidebarExpanded, groupedRows, detections, detectionFailed, profiles };
+  // What a start says its terminal will be drawn on (#344), read through a ref: `SessionActions` is built once.
+  const drawnFrom = useRef({ appearance, profiles });
+  drawnFrom.current = { appearance, profiles };
+  const backgroundOf = useCallback((profileId: string | undefined) => terminalColors(drawnFrom.current.appearance, drawnFrom.current.profiles, profileId).terminal_background, []);
   // Set further down, once everything that can lie over the terminals is known.
   const terminalsHiddenRef = useRef(false);
   const pickRef = useRef(pick);
@@ -541,7 +545,7 @@ export function LiveApp() {
   const toTerminalFromPaneRef = useRef<() => void>(() => {});
   // The window's announcer fills it (`SessionAnnouncer`), for what is said past the toast and the notice.
   const sayRef = useRef<SayInTurn | null>(null);
-  const actions = useMemo(() => new SessionActions({ api: sessions, context: () => ({ ...context.current, terminalsHidden: terminalsHiddenRef.current }), select: (id) => pickRef.current(id), reveal: (id) => revealRef.current(id), size: () => size.current, settings: sync ?? undefined, checkAgainHasKeys: (id) => barButtonHasKeys("data-check-again", id), resumeHasKeys: (id) => barButtonHasKeys("data-resume", id), popupHoldsKeys, say: (key, text, turn, atOnce) => void (sayRef.current ? sayRef.current(key, text, turn, atOnce) : turn()) }), []);
+  const actions = useMemo(() => new SessionActions({ api: sessions, context: () => ({ ...context.current, terminalsHidden: terminalsHiddenRef.current }), select: (id) => pickRef.current(id), reveal: (id) => revealRef.current(id), size: () => size.current, background: backgroundOf, settings: sync ?? undefined, checkAgainHasKeys: (id) => barButtonHasKeys("data-check-again", id), resumeHasKeys: (id) => barButtonHasKeys("data-resume", id), popupHoldsKeys, say: (key, text, turn, atOnce) => void (sayRef.current ? sayRef.current(key, text, turn, atOnce) : turn()) }), []);
 
   const answerRequest = useCallback(
     (r: ApprovalRequest, a: Answer) => {
@@ -692,7 +696,8 @@ export function LiveApp() {
   const startRun = async (scripts: RepoScripts, retried = false): Promise<void> => {
     if (!endpoint || scripts.hash === null) return;
     try {
-      const created = await runScript(endpoint, { cwd: scripts.root, script: "run", hash: scripts.hash, ...size.current });
+      // The core starts a repo's script in the default profile.
+      const created = await runScript(endpoint, { cwd: scripts.root, script: "run", hash: scripts.hash, ...size.current, terminal_background: backgroundOf(defaultProfileId) });
       setRunAsk(null);
       pick(created.tab_id);
     } catch (e) {
@@ -761,7 +766,7 @@ export function LiveApp() {
       const entry = pending.get(tabId);
       if (!entry) continue;
       pending.delete(tabId);
-      const after = { ...entry.request, setup: { tab_id: tabId, outcome } };
+      const after = withTerminalColors({ ...entry.request, setup: { tab_id: tabId, outcome } }, profiles, appearance);
       createSession(after, () => sessions.create(endpoint, after)).then(
         (created) => {
           setStartingTexts((t) => ({ ...t, [created.tab_id]: entry.text }));
@@ -1661,12 +1666,13 @@ export function LiveApp() {
   const exitsRef = useRef<number[]>([]);
   useEffect(() => {
     const ask = shellAskRef.current;
-    if (!endpoint || ask === null || panel?.endpoint === endpoint || asking.current === endpoint || failedFor === endpoint) return;
+    // Not before the settings are read: the shell keeps the colour it starts with for as long as it lives (#344).
+    if (!endpoint || !appearanceReady || ask === null || panel?.endpoint === endpoint || asking.current === endpoint || failedFor === endpoint) return;
     const ep = endpoint;
     asking.current = ep;
     setFailedFor(null);
     sessions
-      .shellPanel(ep, ask.cwd, size.current, ask.tabId)
+      .shellPanel(ep, ask.cwd, { ...size.current, terminal_background: backgroundOf(undefined) }, ask.tabId)
       .then((res) => setPanel({ endpoint: ep, tabId: res.tabId, cwd: res.cwd, profileName: res.profileName }))
       .catch((e: unknown) => {
         // Said once, here: the failure stands until the person asks again (Try again).
@@ -1677,7 +1683,7 @@ export function LiveApp() {
       .finally(() => {
         if (asking.current === ep) asking.current = null;
       });
-  }, [endpoint, shellAskKind, panel, attempt, failedFor, announce]);
+  }, [endpoint, shellAskKind, panel, attempt, failedFor, announce, appearanceReady]);
   const shellFailed = failedFor !== null && failedFor === endpoint && !panelTab;
   const retryShell = useCallback(() => {
     exitsRef.current = [];
@@ -2517,7 +2523,7 @@ export function LiveApp() {
     openingTask.current = true;
     try {
       const before = kind === "update" ? await getInstall(endpoint, agent, false).then((i) => i.version, () => null) : null;
-      const created = await sessions.create(endpoint, cliTaskRequest(agent, kind, size.current));
+      const created = await sessions.create(endpoint, { ...cliTaskRequest(agent, kind, size.current), terminal_background: backgroundOf(undefined) });
       pendingTasks.current.set(created.tab_id, { tabId: created.tab_id, agent, kind });
       if (kind === "update") versionBefore.current.set(created.tab_id, before);
       started(created, kind === "sign_in" ? `Starting sign-in to ${COMPANY_NAMES[agent]}…` : `Starting the update of ${COMPANY_NAMES[agent]}…`);
@@ -2908,6 +2914,7 @@ export function LiveApp() {
                 theme={themeFor(undefined)}
                 font={terminalFont}
                 size={() => size.current}
+                background={() => historyBackground(appearance, profiles, defaultProfileId)}
                 announce={announce}
                 onGoTo={(tabId) => {
                   setOverlay((o) => (jumpCloses(o) ? null : o));

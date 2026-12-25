@@ -27,7 +27,7 @@ import { sessions as sessionsApi } from "../../lib/api/sessions";
 import { tasksApi } from "../../lib/api/tasks";
 import { pickFolder } from "../../lib/folderPicker";
 import { useAppearance } from "../appearance/AppearanceProvider";
-import { withColorScheme } from "../appearance/terminalSettings";
+import { terminalColors, withTerminalColors } from "../appearance/terminalSettings";
 import type { Project } from "../launcher/filter";
 import { Launcher, type TaskConfirm } from "../launcher/Launcher";
 import { typedPath, type PathCheck } from "../launcher/folderRows";
@@ -36,7 +36,6 @@ import { browseStart, startFolderName } from "../launcher/startFolder";
 import { effectiveAgent, firstAgent, offerFor } from "../launcher/shellAgents";
 import { offeredMode } from "../modes/sessionModes";
 import { taskNameFor } from "../tasks/taskName";
-import { appScheme } from "../terminal/terminalTheme";
 import { adminChip, defaultSessionName, MODES, programById, sessionNameFor, startingText, WAITING_FOR_ADMIN, type LauncherChoice } from "../launcher/launchChoice";
 import type { Os } from "../../lib/keymap";
 import { browseFolder, checkState, chooseFolder, countsAsPick, latestOnly, createRequest, createThenLaunch, focusStateOf, initialFocus, launchRequest, lostFocus, progressText, refocus, rememberTasks, replansAfter, type FocusState, liveAgents, liveShells, nameSource, preselect, preselectMode, startFailure, startProblem, taskRequest, toLauncherProject, wantsTask } from "./launchPrograms";
@@ -341,9 +340,10 @@ export function LiveLauncher({ detections, detectionFailed, endpoint, initialEle
     setStarting(false);
   };
 
-  /** Starts the agent session now, with the request built for this task. */
+  /** Starts the session now, saying the colours its profile is drawn with at this moment (#344). */
   const startAgent = async (request: CreateSessionRequest, text: string) => {
-    const created = await createSession(request, () => sessionsApi.create(endpoint!, request));
+    const sent = withTerminalColors(request, loaded!.doc.profiles, appearance);
+    const created = await createSession(sent, () => sessionsApi.create(endpoint!, sent));
     onStarted(created, text);
   };
 
@@ -360,7 +360,9 @@ export function LiveLauncher({ detections, detectionFailed, endpoint, initialEle
    */
   const launchSetup = async (task: Task, hash: string, request: CreateSessionRequest, text: string): Promise<void> => {
     try {
-      const setup = await runScript(endpoint!, { cwd: task.path, script: "setup", hash, ...size() });
+      // The core starts a repo's script in the default profile.
+      const { terminal_background } = terminalColors(appearance, loaded!.doc.profiles, loaded!.doc.default_id);
+      const setup = await runScript(endpoint!, { cwd: task.path, script: "setup", hash, ...size(), terminal_background });
       onSetupStarted({ tabId: setup.tab_id, request, text });
       onStarted(setup, `Running setup in ${task.name}…`);
     } catch (e) {
@@ -411,7 +413,7 @@ export function LiveLauncher({ detections, detectionFailed, endpoint, initialEle
       const task = await tasks.get(req, () => tasksApi.create(endpoint, req));
       made = true;
       setPhase("starting");
-      const request = withColorScheme(launchRequest(shown, prompt, programs, loaded.doc, projects, size(), task.path, elevated, sessionNameFor(sessionName, taskName)), loaded.doc.profiles, appearance, appScheme());
+      const request = launchRequest(shown, prompt, programs, loaded.doc, projects, size(), task.path, elevated, sessionNameFor(sessionName, taskName));
       const folder = startFolderName(projects.find((p) => p.id === shown.projectId)?.name, loaded.doc.profiles.find((x) => x.id === shown.shell)?.cwd, defaultFolder);
       const text = startText(folder);
       if (!setupWanted) return await startAgent(request, text);
@@ -471,10 +473,8 @@ export function LiveLauncher({ detections, detectionFailed, endpoint, initialEle
     setError(undefined);
     try {
       const request = launchRequest(shown, prompt, programs, loaded.doc, projects, size(), undefined, elevated, sessionName);
-      const sent = withColorScheme(request, loaded.doc.profiles, appearance, appScheme());
-      const created = await createSession(sent, () => sessionsApi.create(endpoint, sent));
       const folder = startFolderName(projects.find((p) => p.id === shown.projectId)?.name, loaded.doc.profiles.find((x) => x.id === shown.shell)?.cwd, defaultFolder);
-      onStarted(created, startText(folder));
+      await startAgent(request, startText(folder));
     } catch (e) {
       setError(startFailure(e));
       inFlight.current = false;
