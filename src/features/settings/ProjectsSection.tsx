@@ -4,6 +4,7 @@ import type { Endpoint } from "../../generated/Endpoint";
 import type { ProjectInfo } from "../../generated/ProjectInfo";
 import { projects as projectsApi } from "../../lib/api/projects";
 import { getReferences, putReferences } from "../../lib/api/references";
+import type { StartDir } from "../pane/place";
 import { addRow, firstProblem, forSave, patchRow, pickProject, projectsDirty, removeRow, rowsOf, sameProject, type RefsDoc, type Row } from "./projectsDoc";
 import "./Settings.css";
 import "./ProjectsSection.css";
@@ -48,7 +49,8 @@ const takeFocus = (el: HTMLParagraphElement | null) => el?.focus();
 
 /** The project's references: the picker, the switch, the alias rows and Save. Presentational; ProjectsSection owns the state. */
 export function ProjectsView({ projects, state, handlers }: { projects: ProjectInfo[]; state: ProjectsState; handlers: ProjectsHandlers }) {
-  if (state.selected === null) {
+  // With projects listed and none selected (a tab that moved where the core names no project), the person chooses one.
+  if (state.selected === null && projects.length === 0) {
     return (
       <div className="projects">
         <p className="field__help">{NO_PROJECTS}</p>
@@ -62,16 +64,23 @@ export function ProjectsView({ projects, state, handlers }: { projects: ProjectI
         <label className="field__label" htmlFor="projects-picker">
           Project
         </label>
-        <select id="projects-picker" className="field__control" disabled={state.dirty || state.saving || undefined} value={state.selected} onChange={(e) => handlers.onSelect(e.target.value)}>
+        <select id="projects-picker" className="field__control" disabled={state.dirty || state.saving || undefined} value={state.selected ?? ""} onChange={(e) => handlers.onSelect(e.target.value)}>
+          {state.selected === null && (
+            <option value="" disabled>
+              Choose a project
+            </option>
+          )}
           {projects.map((p) => (
             <option key={p.path} value={p.path}>
               {p.name}
             </option>
           ))}
         </select>
-        <p className="field__help projects__path" dir="ltr">
-          {chosen?.path ?? state.selected}
-        </p>
+        {state.selected !== null && (
+          <p className="field__help projects__path" dir="ltr">
+            {chosen?.path ?? state.selected}
+          </p>
+        )}
       </div>
       {state.phase === "loading" && <p className="field__help">Loading the references…</p>}
       {state.phase === "failed" && state.error && <p className="field__why">{state.error}</p>}
@@ -140,10 +149,10 @@ const IDLE: ProjectsState = { phase: "idle", selected: null, enabled: false, row
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /**
- * Settings → Projects, on the core. Mounted when first shown; `initialCwd` (the focused session's folder, from the palette) picks
- * the project, and a folder no recent project holds is offered as a project of its own.
+ * Settings → Projects, on the core. Mounted when first shown; `initialCwd` (where the focused tab is, from the palette: see
+ * `startDirOf`) picks the project, and a folder no recent project answers for is offered as a project of its own.
  */
-export function ProjectsSection({ endpoint, announce, initialCwd, onCanClose }: { endpoint: Endpoint; announce?: (text: string) => void; initialCwd?: string; onCanClose?: (can: boolean) => void }) {
+export function ProjectsSection({ endpoint, announce, initialCwd, onCanClose }: { endpoint: Endpoint; announce?: (text: string) => void; initialCwd?: StartDir; onCanClose?: (can: boolean) => void }) {
   const [projects, setProjects] = useState<ProjectInfo[]>([]);
   const [state, setState] = useState<ProjectsState>(IDLE);
   const root = useRef<HTMLDivElement>(null);

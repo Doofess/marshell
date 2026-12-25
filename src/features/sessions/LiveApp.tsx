@@ -40,7 +40,7 @@ import { deliveryTo, type DropTarget } from "../drop/dropTarget";
 import { useFileDrop } from "../drop/useFileDrop";
 import { statFile } from "../preview/previewApi";
 import { forgetFileList } from "../preview/quickFiles";
-import { copiesOnlyOf, placeKeyOf, placeMoved, scriptsDirOf, typedAgentOf } from "../pane/place";
+import { copiesOnlyOf, pickerStartOf, placeKeyOf, placeMoved, scriptsDirOf, startDirOf, typedAgentOf, type StartDir } from "../pane/place";
 import { inMenu } from "../../components/ContextMenu/menuKeys";
 import { canPeek, focusAfterMenu, menuFacts, modeOfItem, runResumeItem } from "./sessionMenuRun";
 import { ContextMenu } from "../../components/ContextMenu/ContextMenu";
@@ -95,7 +95,7 @@ import { browserTabs } from "../browser/available";
 import { browserMenuChoice, browserMenuItems, menuTarget, toggledText } from "../browser/browserMenu";
 import { useBrowserSettings } from "../browser/browserSettings";
 import { viewportReturn } from "../browser/viewportFocus";
-import { autoOpenNote } from "../browser/autoOpen";
+import { autoOpenNoteOf } from "../browser/autoOpen";
 import { cookiesSaid, needsReload } from "../browser/cookies";
 import { saveShot, shotReason, type ShotTarget } from "../browser/screenshot";
 import { nextPaint } from "../browser/usePageSlot";
@@ -360,7 +360,7 @@ export function LiveApp() {
   const [settingsSection, setSettingsSection] = useState<SettingsSection>("appearance");
   const lastSettingsSection = useRef<SettingsSection | null>(null);
   // The folder the Projects section opens on, set when the palette routes there from the focused session.
-  const [settingsCwd, setSettingsCwd] = useState<string | undefined>(undefined);
+  const [settingsCwd, setSettingsCwd] = useState<StartDir>(undefined);
   // `null` opens the section shown last in this run, else Appearance. A CLI's section is checked against a fresh read of the CLIs first,
   // since the CLI may have been uninstalled while the page was closed.
   const openSettings = (section: SettingsSection | null) => {
@@ -1235,15 +1235,16 @@ export function LiveApp() {
     setClearData(null);
   };
   // "Browse…": the system's file dialog, to pick any file for the side pane. The command, the + menu's row and the empty pane's
-  // button all call it. The dialog starts in the session's folder and is modal to the window, so the session it was asked from is
+  // button all call it. The dialog starts where the session is and is modal to the window, so the session it was asked from is
   // the one the file opens in. A file the core refuses to read shows the viewer's own message in its tab.
-  // The folder the file dialogs start in: the shell panel's, or the focused session's.
-  const dialogFolder = (): string | null => {
+  // Where the file dialogs and Instructions start (`startDirOf`). The shell panel's is the directory it started in: the core
+  // sends nothing of where it is now.
+  const dialogDir = (): StartDir => {
     const o = ownerRef.current;
-    return (o.shell ? panelTab?.cwd : stateRef.current.infos.find((i) => i.tab_id === o.key)?.cwd) ?? null;
+    return o.shell ? panelTab?.cwd : startDirOf(stateRef.current.infos.find((i) => i.tab_id === o.key));
   };
   const browseFile = (): void => {
-    pickFile(dialogFolder()).then(
+    pickFile(pickerStartOf(dialogDir())).then(
       (path) => {
         if (path !== null) openInPaneRef.current({ path });
       },
@@ -1252,7 +1253,7 @@ export function LiveApp() {
   };
   // "Open HTML file…": the same dialog as Browse…, filtered to HTML files; the file opens in the Browser panel's viewer.
   const openHtmlFile = (): void => {
-    pickFile(dialogFolder(), "html").then(
+    pickFile(pickerStartOf(dialogDir()), "html").then(
       (path) => {
         if (path !== null) openInPaneRef.current({ path });
       },
@@ -2333,7 +2334,7 @@ export function LiveApp() {
   // A palette row: a session to go to, the profiles page, or a command the window runs (LivePalette lists only those).
   const runFromPalette = (id: string) => {
     if (recordsRecent(id)) dispatch({ type: "ranCommand", id });
-    setSettingsCwd(id === "edit-references" ? focusedInfo?.cwd : undefined);
+    setSettingsCwd(id === "edit-references" ? startDirOf(focusedInfo) : undefined);
     const section = paletteSection(id);
     if (section) return openSettings(section);
     setOverlay(id === "departures" || id === "instructions" ? id : id === "cheatsheet" ? "shortcuts" : null);
@@ -3029,7 +3030,7 @@ export function LiveApp() {
       {browserMenu && (
         <ContextMenu
           label="Browser menu"
-          items={browserMenuItems(menuTarget(frontTab), { pages: browserTabs(os), settings: browserSettings, failed: browserSettingsFailed, viewport: viewportOf(frontTab), shot: shotWhy(), autoNote: autoOpenNote(focusedInfo?.agent ?? null, hooks) })}
+          items={browserMenuItems(menuTarget(frontTab), { pages: browserTabs(os), settings: browserSettings, failed: browserSettingsFailed, viewport: viewportOf(frontTab), shot: shotWhy(), autoNote: autoOpenNoteOf(focusedInfo, hooks) })}
           anchor={browserMenu.anchor}
           onRun={(itemId) => {
             const { opener } = browserMenu;
@@ -3228,7 +3229,7 @@ export function LiveApp() {
       {overlay === "instructions" && (
         <LiveInstructions
           endpoint={endpoint}
-          folder={dialogFolder()}
+          folder={dialogDir()}
           prefs={filesPrefs}
           announce={announce}
           onClose={() => {

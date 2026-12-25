@@ -37,8 +37,11 @@ type State = { tab: string | null; reply: GithubReply | null; asked: number };
  * null; a new tab clears the reply at once, and an answer for an earlier tab is dropped. `refresh()` asks GitHub now.
  * `asked` counts the answers to an ask (not a local recount) since the tab or the setting changed.
  */
-/** `head` is `recountKey` of what the panel lists: a change in it recounts at once. */
-export function useGithub(tab: string | null, shown: boolean, head: string | null, on: boolean): { reply: GithubReply | null; asked: number; refresh: () => void } {
+/**
+ * `head` is `recountKey` of what the panel lists: a change in it recounts at once. `place` is where the tab is
+ * (`placeKeyOf`), from a caller that doesn't `refresh()` itself: a change in it asks GitHub at once.
+ */
+export function useGithub(tab: string | null, shown: boolean, head: string | null, on: boolean, place?: string | null): { reply: GithubReply | null; asked: number; refresh: () => void } {
   const [state, setState] = useState<State>({ tab, reply: null, asked: 0 });
   const live = useRef({ tab, shown, head, on });
   live.current = { tab, shown, head, on };
@@ -94,6 +97,14 @@ export function useGithub(tab: string | null, shown: boolean, head: string | nul
   const refresh = useCallback(() => {
     run.current.urgent = true;
   }, []);
+
+  // Not on mount, which asks anyway.
+  const placeSeen = useRef(place);
+  useEffect(() => {
+    if (placeSeen.current === place) return;
+    placeSeen.current = place;
+    refresh();
+  }, [place, refresh]);
 
   const mine = on && tab !== null && state.tab === tab;
   return { reply: mine ? state.reply : null, asked: mine ? state.asked : 0, refresh };

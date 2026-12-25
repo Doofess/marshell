@@ -23,6 +23,25 @@ export function scriptsDirOf(info: SessionInfo | undefined): string | undefined 
   return currentDirOf(info) === info.cwd ? info.cwd : undefined;
 }
 
+/**
+ * Where a tab's file dialogs, Instructions page and references start: its launch directory (a string) while it hasn't
+ * moved, and then the project the core found for its current directory (`scriptsDirOf`, so never the reported directory).
+ * Null: it moved and the core names no project, so Marshell picks none. Undefined: there is no tab.
+ */
+export type StartDir = string | { project: string } | null | undefined;
+
+export function startDirOf(info: SessionInfo | undefined): StartDir {
+  if (info === undefined) return undefined;
+  if (currentDirOf(info) === info.cwd) return info.cwd;
+  const project = scriptsDirOf(info);
+  return project === undefined ? null : { project };
+}
+
+/** The folder a file dialog is asked to start in; null leaves the choice to the system. */
+export function pickerStartOf(start: StartDir): string | null {
+  return typeof start === "string" ? start : (start?.project ?? null);
+}
+
 /** The machine an `ssh` tab is on, as the core's sentences say it: `user@host`, the host alone, or "another machine". */
 export function sshNameOf(ssh: SshInfo): string {
   const target = ssh.target;
