@@ -1739,44 +1739,34 @@ mod tests {
         assert_eq!(guessed_start(&st, &info).as_deref(), Some("NoSuchDistro6k"));
     }
 
-    /// #677: a WSL tab launched in `App` whose harness was last in `app` is copied and opened in `app`, the directory its
-    /// Resume bar shows. Codex's command names it. The one opened is on a drive, so no distro is asked for it.
+    /// #677: the line copied for a WSL tab launched in `App` whose conversation was in `app` goes to `app`.
     #[cfg(windows)]
     #[tokio::test]
-    async fn a_linux_directory_that_differs_from_the_launch_one_in_case_is_copied_and_opened() {
+    async fn a_linux_directory_that_differs_from_the_launch_one_in_case_is_the_one_copied() {
         let (home, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let command = ["wsl.exe", "-d", "NoSuchDistro7k"];
-        let codex = (Some("codex"), "codex");
-        let st = stopped_in_wsl(home.path(), &command, codex, "/home/u/App", None);
-        let rollout = work.path().join("rollout-2026-01-01T00-00-00-cdx-677.jsonl");
-        std::fs::write(&rollout, "{}\n").unwrap();
-        let body = serde_json::json!({
-            "hook_event_name": "SessionStart", "session_id": "cdx-677", "transcript_path": rollout.to_string_lossy(),
-            "cwd": "/home/u/app",
-        });
-        st.history().note_event("codex", "t1", None, &body, 1, None);
-        for purpose in [None, Some(CommandPurpose::Resume)] {
-            let what = if purpose.is_some() {
-                "the bar's"
-            } else {
-                "the copied line"
-            };
-            let query = Query(CommandQuery { purpose, mode: None });
-            let answer = tab_resume_command(State(st.clone()), Path("t1".into()), query).await;
-            let bytes = axum::body::to_bytes(answer.into_body(), usize::MAX).await.unwrap();
-            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-            let line = body["command"].as_str().unwrap_or_default();
-            assert!(line.contains("/home/u/app"), "{what}: {body}");
-            assert!(!line.contains("/home/u/App"), "{what}: {body}");
-        }
+        let launched = (Some("claude"), "claude");
+        let st = stopped_in_wsl(home.path(), &command, launched, "/home/u/App", None);
+        converses(&st, work.path(), "/home/u/app");
+        let info = st.registry().row("t1").unwrap();
+        let copied = tab_plan(&st, &info, Purpose::Copy, COMMAND_ASKS).and_then(|plan| command_of(&st, &plan));
+        let line = "cd '/home/u/app' && claude --resume abc-1";
+        assert_eq!(copied.map(|copied| copied.command), Ok(line.to_string()));
+    }
 
-        let home = tempfile::tempdir().unwrap();
+    /// #677: "Open in system terminal" opens such a tab in `app` too, the directory its Resume bar shows. Here it is on a
+    /// drive, so no distro is asked for it.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_linux_directory_that_differs_from_the_launch_one_in_case_is_the_one_opened() {
+        let (home, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let dir = work.path().join("app");
         std::fs::create_dir(&dir).unwrap();
         let linux = crate::wsl::to_linux("", &dir).unwrap();
         let launch = linux.strip_suffix("app").unwrap().to_string() + "App";
-        let claude = (Some("claude"), "claude");
-        let st = stopped_in_wsl(home.path(), &command, claude, &launch, Some(&linux));
+        let command = ["wsl.exe", "-d", "NoSuchDistro7k"];
+        let launched = (Some("claude"), "claude");
+        let st = stopped_in_wsl(home.path(), &command, launched, &launch, Some(&linux));
         let info = st.registry().row("t1").unwrap();
         let opened = open_plan(&st, &info, Ask::Distro).map(|plan| plan.cwd);
         assert_eq!(opened, Ok(dir.to_string_lossy().into_owned()));
