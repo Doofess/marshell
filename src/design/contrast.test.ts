@@ -152,17 +152,27 @@ describe("tints over the side pane's paper", () => {
 });
 
 // A status word stands on either shade and inside a filled card or bar, which in light is darker than the shade under it.
-describe("status words in light", () => {
-  for (const status of ["--ok", "--error", "--caution"])
-    for (const shade of SURFACES) {
-      it(`${status} is at least 4.5:1 on ${shade}`, () => {
-        expect(contrast(tokens[status]!.light, tokens[shade]!.light)).toBeGreaterThanOrEqual(4.5);
-      });
-      it(`${status} is at least 4.5:1 on a filled card over ${shade}`, () => {
-        const card = overlay(tokens["--text-1"]!.light, tokens[shade]!.light, 0.08);
-        expect(contrast(tokens[status]!.light, card)).toBeGreaterThanOrEqual(4.5);
-      });
-    }
+describe("status words", () => {
+  for (const theme of THEMES)
+    for (const status of ["--ok", "--error", "--caution"])
+      for (const shade of SURFACES) {
+        const card = () => overlay(tokens["--text-1"]![theme], tokens[shade]![theme], 0.08);
+        it(`${status} is at least 4.5:1 on ${shade} (${theme})`, () => {
+          expect(contrast(tokens[status]![theme], tokens[shade]![theme])).toBeGreaterThanOrEqual(4.5);
+        });
+        // In dark the only red on a filled block over the brighter shade is the pull request bar's glyph for a failed check, a mark
+        // beside its word, so it needs 3:1. A red bright enough for 4.5:1 there is a coral, and stays clear of Claude's terracotta
+        // only with its hue turned too, which would repaint every red in the dark theme.
+        const floor = theme === "dark" && status === "--error" && shade === "--bg-work" ? 3 : 4.5;
+        it(`${status} is at least ${floor}:1 on a filled card over ${shade} (${theme})`, () => {
+          expect(contrast(tokens[status]![theme], card())).toBeGreaterThanOrEqual(floor);
+        });
+        // The pointer adds its wash to a row inside a filled block: the pull request bar's checks, on the brighter shade.
+        if (shade === "--bg-work")
+          it(`${status} is at least ${floor}:1 on a hovered row of that card (${theme})`, () => {
+            expect(contrast(tokens[status]![theme], overlay(tokens["--text-1"]![theme], card(), 0.04))).toBeGreaterThanOrEqual(floor);
+          });
+      }
 });
 
 // The status colours are text, and moved to hold their contrast; a tint that moved with them would take it from the words on it.
