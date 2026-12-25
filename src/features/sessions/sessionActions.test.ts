@@ -4667,6 +4667,22 @@ describe("a Resume bar asks for its plan again (#548)", () => {
       expect(log).toEqual([`toast: ${canPress}`]);
     });
 
+    // The same from another tab, the load landing before the bar says it is drawn: the check's toast is all the press gets.
+    it("gives a menu's Resume its toast only where a load clears the refusal before the bar is drawn", async () => {
+      const { s, log } = await refusedAloud();
+      let answer: (a: ResumePlanAnswer) => void = () => {};
+      s.recheckPlan.mockReturnValue(new Promise<ResumePlanAnswer>((done) => (answer = done)));
+      s.context.selectedId = "b";
+      await s.see(at(1), false);
+      void s.actions.resume("a");
+      s.context.selectedId = "a";
+      await s.actions.loadResumePlan("a");
+      await s.see(at(1));
+      answer(plan(types));
+      await settled();
+      expect(log).toEqual([`toast: ${canPress}`]);
+    });
+
     // Its refusal clears on the tab's return, with no prompt to come.
     it("says it for a tab with no terminal once a popup that keeps the keys from Resume has gone", async () => {
       const s = barSetup([refused(gone)], { state: { kind: "ended" } });

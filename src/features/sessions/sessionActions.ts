@@ -1095,10 +1095,14 @@ export class SessionActions {
       const note = await this.recheck(tabId, false);
       // Guard: that toast says to press Resume, so only to a tab still in sight, and not while the administrator checkbox
       // holds it (#559). By the window's count: the answer can land before the bar says it has been drawn again.
-      this.endResume(tabId, this.state.resumePlans[tabId]?.ok && this.inFront(tabId) && !this.resumeNeedsAck(tabId) ? { toast: PRESS_RESUME } : {});
+      const toast = this.state.resumePlans[tabId]?.ok && this.inFront(tabId) && !this.resumeNeedsAck(tabId);
+      this.endResume(tabId, toast ? { toast: PRESS_RESUME } : {});
+      const bar = this.bars.get(tabId);
+      // The toast's words are all a refusal that has gone would be given (#568), though a load that overtook this check's
+      // answer is what cleared it, off screen, and left the sentence owed.
+      if (toast && bar) bar.clearingOwed = false;
       // Guard: the window says that toast in the effect after its redraw, so a note handed over now would be said ahead of
       // it. A turn later it waits behind (#555).
-      const bar = this.bars.get(tabId);
       if (note && bar) bar.due = setTimeout(note, 0);
       return;
     }
