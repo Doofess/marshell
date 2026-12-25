@@ -2,6 +2,7 @@ pub mod buffer;
 pub mod dsr;
 pub mod elevated;
 mod freeze;
+mod msys;
 pub mod osc133;
 #[cfg(windows)]
 mod proctree;
@@ -11,9 +12,10 @@ pub(crate) mod this_pc;
 
 pub use buffer::{FLUSH_BYTES, MAX_UNACKED, SCROLLBACK_BYTES};
 pub use freeze::FreezeError;
+pub(crate) use msys::on_git_runtime;
 pub use osc133::{Mark, RemoteReport, RemoteSource, ShellState};
 pub use session::{Classifier, HOST_TERMINAL_MARKERS, MarkCallback, PtyParts, Pull, Session, SpawnNonce, SpawnSpec};
-pub(crate) use session::{force_kill_tree, own_start_len};
+pub(crate) use session::{force_kill_tree, own_start_len, own_tools_len};
 
 /// `root` and every process it started, for reading their memory and CPU. `None` where the platform has no way to
 /// list them or `root` is gone.
@@ -194,6 +196,20 @@ pub(crate) fn same_console(root: u32, pid: u32) -> Option<bool> {
 #[doc(hidden)]
 pub fn same_console_for_tests(root: u32, pid: u32) -> Option<bool> {
     same_console(root, pid)
+}
+
+/// Whether process `pid` has ended, asked where its program file couldn't be read (`image_path`): one that runs and can't
+/// be opened hasn't. Always false off Windows. Blocking.
+pub(crate) fn process_gone(pid: u32) -> bool {
+    #[cfg(windows)]
+    {
+        proctree::gone(pid)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = pid;
+        false
+    }
 }
 
 /// The program file process `pid` runs, or `None` where it cannot be read (the process is gone, runs as another user,
