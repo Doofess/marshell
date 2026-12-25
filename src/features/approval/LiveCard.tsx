@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useReducer, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState, type ReactNode } from "react";
 import { ApproveCard } from "./ApproveCard";
 import type { CardAction } from "./arming";
 import type { ApprovalRequest } from "./types";
@@ -132,7 +132,10 @@ export function useCards(entries: ApprovalRequest[], onNotice?: (text: string) =
   const sending = useRef(new Set<string>());
   const notice = useRef(onNotice);
   notice.current = onNotice;
-  useEffect(() => dispatch({ type: "sync", entries }), [entries]);
+  // In the commit that has the new entries, not after it (#558). The entries are new with every frame, and what a passive
+  // effect sets waits for a later turn of the event loop: a burst leaves it waiting on each frame, which ends in React's
+  // update-depth error.
+  useLayoutEffect(() => dispatch({ type: "sync", entries }), [entries]);
 
   const timers = useRef(new Map<string, { phase: string; handle: ReturnType<typeof setTimeout> }>());
   useEffect(() => {
