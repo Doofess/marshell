@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { resetEndpoint } from "../../lib/api/client";
-import { IMAGE_CAP, PDF_CAP, TEXT_CAP, fetchContent, listFiles, resolvePaths, statFile } from "./previewApi";
+import { IMAGE_CAP, PDF_CAP, TEXT_CAP, fetchContent, fileGone, listFiles, resolvePaths, statFile } from "./previewApi";
 
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
@@ -44,6 +44,25 @@ describe("statFile", () => {
   it("throws on a refusal", async () => {
     arrange(new Response("outside", { status: 400 }));
     await expect(statFile("x")).rejects.toMatchObject({ status: 400 });
+  });
+});
+
+describe("fileGone", () => {
+  it("is what the core's 404 says, asked of the stat route", async () => {
+    arrange(new Response(JSON.stringify({ gone: true }), { status: 404 }));
+    expect(await fileGone("C:\\dev\\a b.rs")).toBe(true);
+    expect(urlOf().pathname).toBe("/v1/files/stat");
+    expect(urlOf().searchParams.get("path")).toBe("C:\\dev\\a b.rs");
+  });
+  it("is false for a file that is there, one that can't be opened, and one that may not be read", async () => {
+    for (const res of [
+      new Response(JSON.stringify({ size: 1, modified_ms: 1 }), { status: 200 }),
+      new Response(JSON.stringify({ gone: false }), { status: 404 }),
+      new Response("outside", { status: 400 }),
+    ]) {
+      arrange(res);
+      expect(await fileGone("x")).toBe(false);
+    }
   });
 });
 
