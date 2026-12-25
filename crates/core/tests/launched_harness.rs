@@ -883,7 +883,8 @@ async fn an_idle_tab_of_a_persons_own_posix_shell_offers_a_restart_whose_click_w
 
 /// #540, review round 3: in a tab of a person's own bash profile the harness's line leaves a shell the write pins for
 /// Git Bash's own profile alone, so every click on a typed line is refused, at an idle prompt too. The bar offers the
-/// Restart from the start instead, and nothing is typed.
+/// Restart from the start instead, and nothing is typed. Such a shell does offer Marshell a way to type its line, so the
+/// bar says what Marshell can't tell of it (#566).
 #[tokio::test]
 async fn a_persons_own_bash_that_takes_no_line_after_its_harness_offers_a_restart() {
     if !has_git_bash() {
@@ -905,7 +906,7 @@ async fn a_persons_own_bash_that_takes_no_line_after_its_harness_offers_a_restar
         assert_eq!(bar["start"]["kind"], "harness", "{id}: {bar}");
         assert_eq!(
             bar["note"],
-            "This shell doesn't offer Marshell a way to type its line, so Resume restarts the tab with this command.",
+            "Marshell can't tell this shell from a program in the tab, so Resume restarts the tab with this command.",
             "{id}: {bar}"
         );
         assert_eq!(clicked, StatusCode::OK, "{id}: {answer}");

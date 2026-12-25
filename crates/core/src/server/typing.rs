@@ -1046,10 +1046,11 @@ fn shell_refuses(st: &AppState, info: &SessionInfo) -> Option<String> {
     said.or_else(|| st.registry().line_refused(&info.tab_id, session.command_epoch()))
 }
 
-/// Why a bash tab whose shell offers Marshell's keys never takes its line all the same (`Refusal::lasts`): the write
-/// passes only the shells pinned at the shell's first attested prompt (`is_own_start`), which are Git Bash's own
-/// profile's, so any other shell the harness's line left refuses at every prompt as a program would. None before that
-/// prompt, when a stock Git Bash may be halfway through the `exec`s that lead to it. Blocking: it reads the process list.
+/// Why a bash tab whose shell offers Marshell's keys never takes its line all the same: the write passes only the shells
+/// pinned at the shell's first attested prompt (`is_own_start`), which are Git Bash's own profile's, so any other shell
+/// the harness's line left refuses at every prompt as a program would. In words of its own, not `Refusal::NoInput`'s,
+/// since such a shell does offer a way to type (#566). None before that prompt, when a stock Git Bash may be halfway
+/// through the `exec`s that lead to it. Blocking: it reads the process list.
 fn shell_unpinned(st: &AppState, info: &SessionInfo) -> Option<String> {
     if line_shell_of(st, info) != Ok(LineShell::Bash) {
         return None;
@@ -1071,7 +1072,7 @@ fn shell_unpinned(st: &AppState, info: &SessionInfo) -> Option<String> {
     tree.processes
         .iter()
         .any(unpinned)
-        .then(|| Refusal::NoInput(None).lasts())?
+        .then(|| "Marshell can't tell this shell from a program in the tab".into())
 }
 
 /// Why Resume has no line to type for a tab.
