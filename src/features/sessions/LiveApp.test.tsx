@@ -1070,6 +1070,10 @@ describe("LiveApp: Resume that only shows a tab's bar (#541)", () => {
     // All three facts go into the one value the effect watches, so a change of any of them runs it.
     expect(draw.slice(0, draw.indexOf("\n  );"))).toContain("onScreen={resumeBarOnScreen({ shown, tabId: row.id, focusedId, terminalsHidden: terminalsHiddenRef.current })}");
   });
+  // #559: a press waits for a bar's answer only while its tab offers that Resume, and a bar may never have been drawn.
+  it("tells the actions as the tabs change, so a press's wait can end", () => {
+    expect(source).toContain("useEffect(() => actions.endPresses(), [actions, infos]);");
+  });
   // A bar's own changed sentence goes to the window's announcer, not through the toast or the notice (#548).
   it("gives the actions a way to the window's announcer, past the toast", () => {
     const at = source.indexOf("const actions = useMemo(");

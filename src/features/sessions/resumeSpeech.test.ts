@@ -283,6 +283,22 @@ describe("the bar's note beside what answers the person (#548)", () => {
     expect(w.heard).toEqual([switchTo("a"), PRESS_AGAIN, NOTE]);
   });
 
+  // The switch line is long said by then, so nothing but the bar's own turn keeps the note behind the toast.
+  it("says the toast ahead of the note where the plan lands after the switch line is said", async () => {
+    const w = await window();
+    w.select("b");
+    w.actions.forgetResumePlan("a");
+    w.core.plan = ok(restarts);
+    w.core.planLag = 2000;
+    await w.run(3000);
+    w.heard.length = 0;
+    void w.actions.resume("a");
+    void w.actions.loadResumePlan("a");
+    w.see();
+    await w.run(5000);
+    expect(w.heard).toEqual([switchTo("a"), PRESS_AGAIN, NOTE]);
+  });
+
   it("says the tab and the reason, and no toast, for a menu's Resume of a tab whose first answer is a refusal", async () => {
     const w = await window();
     w.select("b");
