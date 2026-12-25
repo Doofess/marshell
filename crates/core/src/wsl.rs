@@ -249,6 +249,14 @@ impl TabDistros {
         distro.clone().map_or(RanIn::Unknown, RanIn::Distro)
     }
 
+    /// What is known of the distro the process `generation` of `tab` runs in.
+    pub(crate) fn ran_in(&self, tab: &str, generation: u64) -> RanIn {
+        match self.started.get(tab).and_then(|processes| processes.get(&generation)) {
+            Some(distro) => distro.clone().map_or(RanIn::Unknown, RanIn::Distro),
+            None => RanIn::NoProcess,
+        }
+    }
+
     /// The distro the last process of `tab` started in. None when it can't be told, and when Marshell started none.
     pub(crate) fn last(&self, tab: &str) -> Option<String> {
         self.started.get(tab)?.last_key_value()?.1.clone()

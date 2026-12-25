@@ -9,12 +9,14 @@
 //! unopenable for every panel alike.
 //!
 //! On Windows a reported Linux path is made a path this PC opens: `/mnt/<drive>/…` and a Git Bash's `/<drive>/…` go
-//! through their drive, and any other path of a WSL tab through its distro's share. Elsewhere a `/…` path is a local
-//! path as it always was.
+//! through their drive, and any other path of a WSL tab through the share of the distro the tab itself runs in
+//! (`distro_of`), never through a guess at it. Elsewhere a `/…` path is a local path as it always was.
 
 use super::AppState;
 use super::files::{Installed, installed_distros, links_refused, off_limits_with, wsl_distro};
-use marshell_protocol::api::{SessionInfo, SshTarget};
+use super::shell_panel::PANEL_GENERATION;
+use crate::wsl::RanIn;
+use marshell_protocol::api::{Profile, SessionInfo, ShellFamily, SshTarget};
 use std::path::{Path, PathBuf};
 
 /// Why a reported directory can't be opened.
@@ -270,36 +272,27 @@ impl Reading<'_> {
 
 /// The place the tab `row` is in. Blocking: it reads the disk, and asks WSL for its distros when the tab is in one.
 pub(super) fn place_of(st: &AppState, row: &SessionInfo) -> Place {
-    // The default distro through the state's own seam (`wsl::default_distro`), so a test can stand in for it.
-    let default_distro = st.0.default_distro;
-    place_with(st, row, &installed_distros, &default_distro)
+    place_with(st, row, &installed_distros)
 }
 
-/// `place_of` for a reader with a time budget (the reference note): a WSL tab's distros are the ones WSL last named
-/// (`files::remembered_distros`, `wsl::remembered_default_distro`), so it never waits for `wsl.exe`, which is asked on
-/// a thread of its own when they are missing or old. Until WSL first answered, a path in its share has no place.
-/// Blocking: it reads the disk.
+/// `place_of` for a reader with a time budget (the reference note): the installed distros are the ones WSL last listed
+/// (`files::remembered_distros`), so it never waits for `wsl.exe`, which is asked on a thread of its own when the list
+/// is missing or old. Until WSL first answered, a path in its share has no place. Blocking: it reads the disk.
 pub(super) fn remembered_place_of(st: &AppState, row: &SessionInfo) -> Place {
-    place_with(
-        st,
-        row,
-        &super::files::remembered_distros,
-        &crate::wsl::remembered_default_distro,
-    )
+    place_with(st, row, &super::files::remembered_distros)
 }
 
 /// `place_of` for background work, which never starts a WSL distro (#437's ruling 4): the distros whose shares it may
-/// read are `installed` (the caller's, never WSL's own list), and a WSL tab whose profile names no distro has none, so
-/// `wsl.exe` is never asked for its default one. Blocking: it reads the disk.
+/// read are `installed` (the caller's, never WSL's own list). Blocking: it reads the disk.
 pub(super) fn quiet_place_of(st: &AppState, row: &SessionInfo, installed: Installed) -> Place {
-    place_with(st, row, installed, &|| None)
+    place_with(st, row, installed)
 }
 
 /// `quiet_place_of` without the launch directory, which it reads nothing of: None where the place falls back to it
 /// (the tab reported no directory, or the one it reported is gone), so a caller judges that folder first (#524).
 /// Blocking: it reads the disk.
 pub(super) fn quiet_current_place_of(st: &AppState, row: &SessionInfo, installed: Installed) -> Option<Place> {
-    read_with(st, row, installed, &|| None, |reading| reading.current_place(row).ok())
+    read_with(st, row, installed, |reading| reading.current_place(row).ok())
 }
 
 /// Whether `text`, a directory the tab `row` reported, is on a mapped network drive (`AppState::drive_is_remote_fn`), by
@@ -325,13 +318,16 @@ pub(super) fn on_network_drive(st: &AppState, row: &SessionInfo, text: &str) -> 
 }
 
 /// The WSL distros that reading the place of `row` (`place_of`) reaches into, which that read would start if one were
-/// stopped: the distro of a WSL tab's profile, and the distro of a share the tab's current or launch directory names.
-/// None for a WSL tab whose profile names no distro: only the default one could be asked for it, which starts it. An
-/// automatic start (the Sidebar Shell's) reads a place only while every one of them runs (the owner's ruling 53 on #412).
+/// stopped: the distro a WSL tab is in (`distro_of`), and the distro of a share the tab's current or launch directory
+/// names. None for a WSL tab whose profile names no distro, or whose distro can't be told: the caller reads nothing of it.
+/// An automatic start (the Sidebar Shell's) reads a place only while every one of them runs (the owner's ruling 53 on
+/// #412).
 pub(super) fn distros_reached(st: &AppState, row: &SessionInfo) -> Option<Vec<String>> {
     let mut distros = Vec::new();
     if let Some(profile) = wsl_profile(st, row) {
-        distros.push(crate::wsl::distro_of_argv(&profile.command)?);
+        crate::wsl::distro_of_argv(&profile.command)?;
+        // Not the one the profile names: the place reads the share of the distro the tab is in, which must run.
+        distros.push(distro_of(st, row, &profile)?);
     }
     for dir in [row.current_dir.as_deref(), Some(row.cwd.as_str())]
         .into_iter()
@@ -346,38 +342,40 @@ pub(super) fn distros_reached(st: &AppState, row: &SessionInfo) -> Option<Vec<St
 }
 
 /// The tab `row`'s profile, when it is a WSL one.
-fn wsl_profile(st: &AppState, row: &SessionInfo) -> Option<marshell_protocol::api::Profile> {
+fn wsl_profile(st: &AppState, row: &SessionInfo) -> Option<Profile> {
     st.profiles_snapshot()
         .profiles
         .into_iter()
         .find(|p| p.id == row.profile_id)
-        .filter(|p| matches!(p.family, marshell_protocol::api::ShellFamily::Wsl))
+        .filter(|p| p.family == ShellFamily::Wsl)
 }
 
-/// `place_of` with the installed distros from `installed` and the default distro from `default_distro`.
-fn place_with(
-    st: &AppState,
-    row: &SessionInfo,
-    installed: Installed,
-    default_distro: &dyn Fn() -> Option<String>,
-) -> Place {
-    read_with(st, row, installed, default_distro, |reading| reading.place(row))
+/// The distro the Linux directory of the WSL tab `row`, of the profile `profile`, is in (#553): the one the process that
+/// put the tab there started in (`AppState::tab_distros`), whatever the default distro or the profile became since. Where
+/// no process Marshell started did (a tab restored there, a row made for a folder alone), the one the profile names. None
+/// when it can't be told: the default distro is never taken for it, since reading a directory on the share of the wrong
+/// distro starts that one. Asks WSL nothing.
+fn distro_of(st: &AppState, row: &SessionInfo, profile: &Profile) -> Option<String> {
+    // The panel's shell is the only process the registry isn't told the start of (`Registry::process_started`), so a
+    // directory it was adopted in, or its harness reported, has no generation there.
+    let process = st.registry().dir_generation(&row.tab_id).unwrap_or(PANEL_GENERATION);
+    let ran_in = st.tab_distros().ran_in(&row.tab_id, process);
+    match ran_in {
+        RanIn::Distro(distro) => Some(distro),
+        RanIn::Unknown => None,
+        RanIn::NoProcess => crate::wsl::distro_of_argv(&profile.command),
+    }
 }
 
-/// What `read` makes of the tab `row` with the disk's reading, the installed distros from `installed` and the default
-/// distro from `default_distro`.
-fn read_with<T>(
-    st: &AppState,
-    row: &SessionInfo,
-    installed: Installed,
-    default_distro: &dyn Fn() -> Option<String>,
-    read: impl FnOnce(&Reading) -> T,
-) -> T {
+/// `place_of` with the installed distros from `installed`.
+fn place_with(st: &AppState, row: &SessionInfo, installed: Installed) -> Place {
+    read_with(st, row, installed, |reading| reading.place(row))
+}
+
+/// What `read` makes of the tab `row` with the disk's reading and the installed distros from `installed`.
+fn read_with<T>(st: &AppState, row: &SessionInfo, installed: Installed, read: impl FnOnce(&Reading) -> T) -> T {
     let profile = wsl_profile(st, row);
-    let distro = || {
-        let profile = profile.as_ref()?;
-        crate::wsl::distro_of_argv(&profile.command).or_else(default_distro)
-    };
+    let distro = || distro_of(st, row, profile.as_ref()?);
     read(&Reading {
         windows: cfg!(windows),
         wsl: profile.as_ref().map(|_| &distro as &dyn Fn() -> Option<String>),
@@ -390,6 +388,8 @@ fn read_with<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    use marshell_protocol::api::SessionMode;
     use marshell_protocol::api::{CommandState, SessionState};
 
     fn row(cwd: &str, current: Option<&str>) -> SessionInfo {
@@ -658,6 +658,220 @@ mod tests {
             place.sentence("Files"),
             "Files can't tell which WSL distro /home/me/proj is in."
         );
+    }
+
+    /// Distros no PC has. Nothing below reads a share of one.
+    #[cfg(windows)]
+    const A: &str = "NoSuchDistro553a";
+    #[cfg(windows)]
+    const B: &str = "NoSuchDistro553b";
+    #[cfg(windows)]
+    const C: &str = "NoSuchDistro553c";
+
+    /// A state with the WSL profile "wsl" that runs `command`, where A is both the default distro Marshell remembers and
+    /// the one WSL's registry key names.
+    #[cfg(windows)]
+    fn wsl_state(home: &Path, command: &[&str]) -> AppState {
+        let st = AppState::new("t".into(), 1, Vec::new(), home.to_path_buf(), Vec::new())
+            .with_tab_path(|| None)
+            .with_running_distros(Vec::new)
+            .with_default_distro(|| Some(A.into()))
+            .with_default_distro_now(|| Some(A.into()));
+        profile_is(&st, ShellFamily::Wsl, command);
+        st
+    }
+
+    /// The profile "wsl" is of `family` and runs `command` from now on.
+    #[cfg(windows)]
+    fn profile_is(st: &AppState, family: ShellFamily, command: &[&str]) {
+        st.0.profiles.lock().unwrap().profiles = vec![Profile {
+            id: "wsl".into(),
+            name: "WSL".into(),
+            command: command.iter().map(|word| word.to_string()).collect(),
+            family,
+            cwd: None,
+            env: Vec::new(),
+            shell_integration: true,
+            terminal_theme: None,
+            detected: false,
+        }];
+    }
+
+    #[cfg(windows)]
+    fn relaunch() -> crate::registry::Relaunch {
+        crate::registry::Relaunch {
+            elevated: false,
+            profile_id: "wsl".into(),
+            agent: None,
+            cwd: r"C:\work".into(),
+            mode: None,
+            name: "WSL".into(),
+            preset: None,
+        }
+    }
+
+    /// The process `generation` of the tab `tab` starts in `distro` (None: Marshell can't tell which).
+    #[cfg(windows)]
+    fn starts(st: &AppState, tab: &str, generation: u64, distro: Option<&str>) {
+        let distro = distro.map(String::from);
+        st.tab_distros().starting(tab, generation, distro.clone());
+        st.tab_distros().started(tab, generation, distro);
+        st.registry().process_started(tab, generation);
+    }
+
+    /// A tab "t1" whose process started in `distro` and reported `/home/u`: its process's generation.
+    #[cfg(windows)]
+    fn tab_in(st: &AppState, distro: Option<&str>) -> u64 {
+        let generation = st.registry().reserve("t1", relaunch());
+        starts(st, "t1", generation, distro);
+        st.registry().report_dir("t1", generation, "/home/u");
+        generation
+    }
+
+    /// The path this PC opens for the directory the tab `tab` is in, as every reader of its place maps it. It reads
+    /// nothing.
+    #[cfg(windows)]
+    fn opened(st: &AppState, tab: &str) -> Result<PathBuf, Why> {
+        opened_for(st, &super::super::files::row_of(st, tab).unwrap())
+    }
+
+    #[cfg(windows)]
+    fn opened_for(st: &AppState, row: &SessionInfo) -> Result<PathBuf, Why> {
+        read_with(st, row, &Vec::new, |reading| {
+            reading.local_form(row.current_dir.as_deref().unwrap())
+        })
+    }
+
+    #[cfg(windows)]
+    fn home_in(distro: &str) -> Result<PathBuf, Why> {
+        Ok(PathBuf::from(format!(r"\\wsl.localhost\{distro}\home\u")))
+    }
+
+    /// #553: a tab's Linux directory is on the share of the distro the tab started in, though the default distro, the one
+    /// Marshell remembers and the one its profile names since are others.
+    #[cfg(windows)]
+    #[test]
+    fn a_linux_directory_is_in_the_distro_its_tab_started_in() {
+        let home = tempfile::tempdir().unwrap();
+        let st = wsl_state(home.path(), &["wsl.exe"]);
+        tab_in(&st, Some(B));
+        assert_eq!(opened(&st, "t1"), home_in(B));
+        profile_is(&st, ShellFamily::Wsl, &["wsl.exe", "-d", C]);
+        assert_eq!(opened(&st, "t1"), home_in(B));
+    }
+
+    /// #553: the directory is the one of the process that reported it. While a Restart starts the next one, which may wait
+    /// for the person's yes, the tab is still where the old one was, and a start that fails leaves it there.
+    #[cfg(windows)]
+    #[test]
+    fn a_linux_directory_stays_in_its_process_distro_until_the_next_one_started() {
+        let home = tempfile::tempdir().unwrap();
+        let st = wsl_state(home.path(), &["wsl.exe"]);
+        tab_in(&st, Some(B));
+        let (_, failed) = st.registry().begin_restart("t1", None::<SessionMode>).unwrap();
+        st.tab_distros().starting("t1", failed, Some(C.into()));
+        assert_eq!(opened(&st, "t1"), home_in(B), "while it starts");
+        st.tab_distros().not_started("t1", failed);
+        assert_eq!(opened(&st, "t1"), home_in(B), "it failed");
+        let (_, next) = st.registry().begin_restart("t1", None::<SessionMode>).unwrap();
+        starts(&st, "t1", next, Some(C));
+        st.registry().report_dir("t1", next, "/home/u");
+        assert_eq!(opened(&st, "t1"), home_in(C));
+    }
+
+    /// #553: the shell panel's shell has a distro of its own too, which the tab it becomes keeps.
+    #[cfg(windows)]
+    #[test]
+    fn the_panels_linux_directory_is_in_the_distro_its_shell_started_in() {
+        let home = tempfile::tempdir().unwrap();
+        let st = wsl_state(home.path(), &["wsl.exe"]);
+        starts(&st, "p", PANEL_GENERATION, Some(B));
+        let at_start = || Some("/home/u".to_string());
+        let project = String::new();
+        (st.registry()).open_panel("p", relaunch(), project.clone(), PANEL_GENERATION, at_start);
+        let mut row = row(r"C:\work", st.registry().current_dir("p").as_deref());
+        row.tab_id = "p".into();
+        row.profile_id = "wsl".into();
+        assert_eq!(opened_for(&st, &row), home_in(B), "in the panel");
+        (st.registry()).adopt("p", relaunch(), project, PANEL_GENERATION, || None);
+        assert_eq!(opened(&st, "p"), home_in(B), "as a tab");
+    }
+
+    /// #553: where the distro a tab started in can't be told, its Linux directory is nowhere, never on the share of the
+    /// default distro nor of the one its profile names since. Its place on a drive needs no distro.
+    #[cfg(windows)]
+    #[test]
+    fn a_tab_whose_distro_cant_be_told_has_no_place_for_a_linux_directory() {
+        use super::super::files::fake_wsl;
+        let home = tempfile::tempdir().unwrap();
+        let st = wsl_state(home.path(), &["wsl.exe"]);
+        let generation = tab_in(&st, None);
+        for command in [&["wsl.exe"][..], &["wsl.exe", "-d", A]] {
+            profile_is(&st, ShellFamily::Wsl, command);
+            let tab = st.registry().row("t1").unwrap();
+            // Every reader's own way in, with a WSL that lists no distro, so no share is read.
+            fake_wsl::with(
+                |_| None,
+                || {
+                    let nowhere = unopenable("/home/u", Why::NoDistro);
+                    assert_eq!(place_of(&st, &tab), nowhere, "{command:?}");
+                    assert_eq!(quiet_place_of(&st, &tab, &Vec::new), nowhere, "{command:?}");
+                    assert_eq!(remembered_place_of(&st, &tab), nowhere, "{command:?}");
+                },
+            );
+        }
+        st.registry().report_dir("t1", generation, "/mnt/d/src");
+        assert_eq!(opened(&st, "t1"), Ok(PathBuf::from(r"D:\src")));
+    }
+
+    /// #553: a directory no process of the tab put it in (a tab a saved layout brought back, a conversation's folder with
+    /// no tab) is in the distro its profile names, as before, and nowhere when that names none.
+    #[cfg(windows)]
+    #[test]
+    fn a_directory_no_process_reported_is_in_the_distro_its_profile_names() {
+        let home = tempfile::tempdir().unwrap();
+        let st = wsl_state(home.path(), &["wsl.exe", "-d", C]);
+        for tab in ["", "restored"] {
+            let mut row = row("", Some("/home/u"));
+            row.tab_id = tab.into();
+            row.profile_id = "wsl".into();
+            profile_is(&st, ShellFamily::Wsl, &["wsl.exe", "-d", C]);
+            assert_eq!(opened_for(&st, &row), home_in(C), "{tab:?}");
+            profile_is(&st, ShellFamily::Wsl, &["wsl.exe"]);
+            assert_eq!(opened_for(&st, &row), Err(Why::NoDistro), "{tab:?}");
+        }
+    }
+
+    /// A tab that isn't WSL has no distro, whatever the default is: Git Bash's directories go through their drive.
+    #[cfg(windows)]
+    #[test]
+    fn a_tab_that_is_not_wsl_has_no_distro() {
+        let home = tempfile::tempdir().unwrap();
+        let st = wsl_state(home.path(), &["wsl.exe"]);
+        profile_is(&st, ShellFamily::Posix, &["bash.exe"]);
+        let generation = st.registry().reserve("t1", relaunch());
+        st.registry().process_started("t1", generation);
+        for (reported, opens) in [("/home/u", Err(Why::NotHere)), ("/c/dev", Ok(PathBuf::from(r"C:\dev")))] {
+            st.registry().report_dir("t1", generation, reported);
+            assert_eq!(opened(&st, "t1"), opens, "{reported}");
+        }
+    }
+
+    /// #553: an automatic start asks whether the distro the place reads runs, not the one the profile names since: reading
+    /// a stopped one's share starts it (the owner's ruling 53 on #412). A tab whose distro can't be told, or whose profile
+    /// names none, is not read.
+    #[cfg(windows)]
+    #[test]
+    fn the_distro_a_place_reaches_into_is_the_one_its_tab_started_in() {
+        for (started_in, reached) in [(Some(B), Some(vec![B.to_string()])), (None, None)] {
+            let home = tempfile::tempdir().unwrap();
+            let st = wsl_state(home.path(), &["wsl.exe"]);
+            tab_in(&st, started_in);
+            let tab = st.registry().row("t1").unwrap();
+            assert_eq!(distros_reached(&st, &tab), None, "{started_in:?}, none named");
+            profile_is(&st, ShellFamily::Wsl, &["wsl.exe", "-d", C]);
+            assert_eq!(distros_reached(&st, &tab), reached, "{started_in:?}, C named");
+        }
     }
 
     #[test]
