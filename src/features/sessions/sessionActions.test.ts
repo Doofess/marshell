@@ -2393,6 +2393,18 @@ describe("a Resume bar asks for its plan again (#548)", () => {
       expect(s.aloud).toEqual([other.note]);
     });
 
+    // A request that failed says nothing (#555), and the popup's going is no press.
+    it("says nothing as the popup goes where a load has failed while the note waited", async () => {
+      const s = await underPopup(false);
+      s.resumePlan.mockRejectedValueOnce(new Error("offline"));
+      await s.actions.loadResumePlan("a");
+      s.keys.elsewhere = true;
+      await goes(s);
+      await vi.advanceTimersByTimeAsync(RESUME_KEYS_STAY_MS);
+      expect(s.shown()).toEqual(refused("Couldn't resume the session: Error: offline"));
+      expect(s.aloud).toEqual([]);
+    });
+
     it("says it at a press made while the popup is up, which starts nothing", async () => {
       const s = await underPopup(false);
       await s.actions.resume("a");

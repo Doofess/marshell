@@ -726,7 +726,9 @@ export class SessionActions {
     // A bar off screen has no keys to keep.
     if (!onScreen) this.endStay(bar);
     if (landed) this.readIfKeysStay(tabId, bar, barSentence(plan));
-    else if (bar.held && takesKeys && plan) this.settle(tabId, bar, plan, false);
+    // Guard: only a plan's note. A load may have failed while it waited, and that says nothing; a refusal the core gives
+    // was said as it came (#555).
+    else if (bar.held && takesKeys && plan?.ok) this.settle(tabId, bar, plan, false);
     if (takesKeys) bar.held = false;
     const back = wasOff && bar.onScreen;
     if (!bar.onScreen || command.kind === "running") clearTimeout(bar.retry);
