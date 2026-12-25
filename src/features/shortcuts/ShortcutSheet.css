@@ -4,7 +4,7 @@
   padding: var(--space-6);
   max-inline-size: 560px;
   border-radius: var(--radius);
-  background: var(--bg-overlay);
+  background: var(--bg-frame);
   color: var(--text-1);
   font-size: var(--text-13);
 }

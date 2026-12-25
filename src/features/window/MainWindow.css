@@ -7,7 +7,7 @@
   /* The window's own edge (what the OS draws around a real window), not a control outline. */
   border-radius: 8px;
   box-shadow: 0 0 0 1px var(--hairline);
-  background: var(--bg-base);
+  background: var(--bg-frame);
   color: var(--text-1);
   overflow: clip;
 }
@@ -25,7 +25,7 @@
   align-items: center;
   block-size: 40px;
   border-block-end: 1px solid var(--hairline);
-  background: var(--bg-raised);
+  background: var(--bg-frame);
 }
 /* The rail's column is not 52 px: it holds the logo, the icon-only palette button and the sidebar button, and sizes to them. */
 .window[data-mode="rail"] .window__bar {
@@ -219,7 +219,7 @@
   .window__control--close[data-look="hover"],
   .window__control--close:hover {
     background: var(--error);
-    color: var(--bg-base);
+    color: var(--bg-work);
   }
 }
 
@@ -256,6 +256,8 @@
   flex: 1 1 0;
   min-inline-size: 0;
   min-block-size: 0;
+  /* The terminal area's shade, so the pane's see-through divider lies on it and not on the frame's. */
+  background: var(--bg-work);
 }
 /*
  * With the side pane open the main area is the session, a hairline divider and the pane (the columns are pixels, inline, from
@@ -355,7 +357,7 @@
   block-size: 24px;
   margin: 0;
   padding-inline: var(--space-3);
-  background: var(--bg-raised);
+  background: var(--bg-frame);
   box-shadow: inset 0 1px 0 var(--hairline);
   color: var(--text-2);
   font-size: var(--text-12);
@@ -378,7 +380,7 @@
   display: grid;
   place-content: center;
   padding: var(--space-4);
-  background: var(--bg-base);
+  background: var(--bg-work);
   color: var(--text-2);
   font-size: var(--text-20);
   font-weight: 600;
@@ -396,7 +398,7 @@
   padding-inline: var(--space-3);
   border: 0;
   border-radius: 999px;
-  background: var(--bg-overlay);
+  background: var(--bg-frame);
   box-shadow: var(--shadow-pill);
   color: var(--text-1);
   font: inherit;
@@ -421,7 +423,7 @@
   align-content: start;
   padding: var(--space-3);
   overflow-y: auto;
-  background: var(--bg-raised);
+  background: var(--bg-frame);
   border-inline-start: 1px solid var(--hairline);
 }
 .drawer[data-placement="overlay"] {

@@ -4,8 +4,8 @@ import { describe, expect, it } from "vitest";
 const css = readFileSync(new URL("./OsBanner.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
 
 describe("OsBanner.css", () => {
-  it("is a raised fill with the menu shadow and no border", () => {
-    expect(css).toMatch(/\.os-banner\s*\{[^}]*background:\s*var\(--bg-overlay\)/);
+  it("is on the frame shade with the menu shadow and no border", () => {
+    expect(css).toMatch(/\.os-banner\s*\{[^}]*background:\s*var\(--bg-frame\)/);
     expect(css).toMatch(/\.os-banner\s*\{[^}]*box-shadow:\s*var\(--shadow-menu\)/);
     expect(css).not.toMatch(/border(?!-radius)/);
   });

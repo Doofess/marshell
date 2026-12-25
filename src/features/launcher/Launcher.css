@@ -44,7 +44,7 @@
 .launcher__backdrop {
   position: absolute;
   inset: 0;
-  background: color-mix(in oklch, var(--bg-base) 55%, transparent);
+  background: color-mix(in oklch, var(--bg-frame) 55%, transparent);
 }
 .launcher__sheet {
   position: absolute;
@@ -56,8 +56,8 @@
   gap: var(--space-3);
   padding: var(--space-4);
   border-radius: 10px;
-  background: var(--bg-overlay);
-  box-shadow: 0 12px 40px color-mix(in oklch, var(--text-1) 22%, transparent);
+  background: var(--bg-frame);
+  box-shadow: var(--float-edge), 0 12px 40px color-mix(in oklch, var(--text-1) 22%, transparent);
 }
 
 .launcher__sentence {
@@ -132,8 +132,8 @@
   max-inline-size: 22rem;
   inline-size: max-content;
   border-radius: var(--radius);
-  background: var(--bg-raised);
-  box-shadow: 0 6px 24px color-mix(in oklch, var(--text-1) 22%, transparent);
+  background: var(--bg-frame);
+  box-shadow: var(--float-edge), 0 6px 24px color-mix(in oklch, var(--text-1) 22%, transparent);
   transform-origin: bottom left;
 }
 /*
@@ -156,7 +156,7 @@
   }
   to {
     clip-path: inset(0 0 0 0 round var(--radius));
-    background-color: var(--bg-raised);
+    background-color: var(--bg-frame);
   }
 }
 @keyframes launcher-drop-open-down {
@@ -166,7 +166,7 @@
   }
   to {
     clip-path: inset(0 0 0 0 round var(--radius));
-    background-color: var(--bg-raised);
+    background-color: var(--bg-frame);
   }
 }
 @keyframes launcher-drop-items {
@@ -339,7 +339,7 @@
   padding-block: var(--space-2);
   padding-inline: var(--space-3);
   border-block-start: 2px solid var(--hairline);
-  background: var(--bg-base);
+  background: var(--bg-work);
 }
 .launcher__glyph {
   flex: none;
@@ -555,7 +555,7 @@
 /* A locked chip shows where focus is without the accent fill an open choice gets. */
 .launcher__chip[aria-disabled="true"]:focus-visible {
   outline-color: transparent;
-  background: color-mix(in oklch, var(--accent) 14%, var(--bg-base));
+  background: color-mix(in oklch, var(--accent) 14%, var(--bg-work));
   color: var(--text-2);
 }
 /* What sits in a focused chip takes its ink, so a vendor mark or a caution sign never vanishes into the accent fill. */
@@ -581,10 +581,10 @@
 .launcher__task-input:focus-visible,
 .launcher__name-input:focus-visible {
   outline-color: transparent;
-  background: color-mix(in oklch, var(--accent) 14%, var(--bg-base));
+  background: color-mix(in oklch, var(--accent) 14%, var(--bg-work));
 }
 .launcher__line:focus-within {
-  background: color-mix(in oklch, var(--accent) 14%, var(--bg-base));
+  background: color-mix(in oklch, var(--accent) 14%, var(--bg-work));
 }
 /* The prompt's focus is its line's tint; its own ring would box the text inside the bar. */
 .launcher__prompt:focus-visible {

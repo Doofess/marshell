@@ -146,14 +146,14 @@
   display: block;
 }
 
-/* A selected note's own toolbar: delete, colour and comment, on the raised surface with a menu's shadow. */
+/* A selected note's own toolbar: delete, colour and comment, on the frame shade with a menu's shadow. */
 .annotationEditorLayer .editToolbar {
   position: absolute;
   z-index: 2;
   display: flex;
   padding: 2px;
   border-radius: var(--radius);
-  background: var(--bg-raised);
+  background: var(--bg-frame);
   color: var(--text-2);
   box-shadow: var(--shadow-menu);
   cursor: default;
@@ -220,7 +220,7 @@
   position: absolute;
   inline-size: var(--comment-button-dim);
   block-size: var(--comment-button-dim);
-  background: var(--bg-raised);
+  background: var(--bg-frame);
   color: var(--text-1);
   box-shadow: var(--shadow-menu);
 }
@@ -246,7 +246,7 @@
   gap: 2px;
   padding: 2px;
   border-radius: var(--radius);
-  background: var(--bg-raised);
+  background: var(--bg-frame);
   box-shadow: var(--shadow-menu);
 }
 .annotationEditorLayer .colorPicker .dropdown.hidden {
@@ -333,7 +333,7 @@
 
 /*
  * The selection bar: Highlight, the colour menu and Comment, in the page's box under the end of a selection. It lies over the
- * pages as the sidebar does, on the raised surface with the menu's shadow. Nothing moves or fades.
+ * pages as the sidebar does, on the frame shade with the menu's shadow. Nothing moves or fades.
  */
 /* The page is always light; the bar, its colour menu and the comment popup are the app's, so they take its scheme back. */
 .pdf-selbar,
@@ -350,7 +350,7 @@
   block-size: 28px;
   padding: 2px;
   border-radius: calc(var(--radius) + 2px);
-  background: var(--bg-raised);
+  background: var(--bg-frame);
   box-shadow: var(--shadow-menu);
   color: var(--text-1);
   font-size: var(--text-12);
@@ -400,7 +400,7 @@
   min-inline-size: 100%;
   padding: 2px;
   border-radius: calc(var(--radius) + 2px);
-  background: var(--bg-raised);
+  background: var(--bg-frame);
   box-shadow: var(--shadow-menu);
 }
 .pdf-colors__item {
@@ -453,7 +453,7 @@
 
 /*
  * The comment popup: a note's comment in a textarea, in the page's box beside the note (CommentPopup.tsx places it). It lies over
- * the pages on the raised surface with the menu's shadow, as the selection bar does. Nothing moves or fades.
+ * the pages on the frame shade with the menu's shadow, as the selection bar does. Nothing moves or fades.
  */
 .pdf-comment {
   position: absolute;
@@ -465,7 +465,7 @@
   inline-size: min(280px, calc(100% - 16px));
   padding: var(--space-2);
   border-radius: calc(var(--radius) + 2px);
-  background: var(--bg-raised);
+  background: var(--bg-frame);
   box-shadow: var(--shadow-menu);
   color: var(--text-1);
   font-size: var(--text-12);

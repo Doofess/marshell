@@ -12,7 +12,7 @@
 .close-dialog__backdrop {
   position: absolute;
   inset: 0;
-  background: color-mix(in oklch, var(--bg-base) 55%, transparent);
+  background: color-mix(in oklch, var(--bg-frame) 55%, transparent);
 }
 .close-dialog__sheet {
   position: relative;
@@ -22,7 +22,7 @@
   max-block-size: 100%;
   padding: var(--space-4);
   border-radius: var(--radius);
-  background: var(--bg-overlay);
+  background: var(--bg-frame);
   box-shadow: var(--shadow-menu);
 }
 .close-dialog__title {

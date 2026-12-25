@@ -8,7 +8,7 @@
   color-scheme: dark;
   /* Resolved here, above any row's vendor accent, so every session that needs you is marked the same colour. */
   --board-attention: var(--accent);
-  background: var(--bg-base);
+  background: var(--bg-frame);
   color: var(--text-1);
   container-type: inline-size;
   font-size: var(--text-13);
@@ -76,7 +76,7 @@
 }
 /* A session that needs you has a start-edge bar and a tint, never a box. */
 .board__row[data-gate="true"] {
-  background: color-mix(in oklch, var(--board-attention) 8%, var(--bg-base));
+  background: color-mix(in oklch, var(--board-attention) 8%, var(--bg-frame));
 }
 .board__row[data-gate="true"]::after {
   content: "";
@@ -112,7 +112,7 @@
   padding-inline: var(--space-2);
   block-size: 32px;
   border-radius: 3px;
-  background-color: var(--bg-raised);
+  background-color: var(--fill);
   background-image: linear-gradient(to bottom, transparent calc(50% - 0.5px), var(--hairline) calc(50% - 0.5px) calc(50% + 0.5px), transparent calc(50% + 0.5px));
   font-family: var(--font-mono);
   font-size: var(--text-12);

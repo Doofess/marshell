@@ -12,8 +12,8 @@ describe("ContextMenu.css", () => {
   it("is vendor-neutral: it never reads the agent signal", () => {
     expect(bare).not.toContain("--agent");
   });
-  it("sits on the overlay fill", () => {
-    expect(rule(".context-menu")).toContain("var(--bg-overlay)");
+  it("sits on the frame shade", () => {
+    expect(rule(".context-menu")).toContain("var(--bg-frame)");
   });
   it("marks the active item with the app accent", () => {
     expect(rule('.context-menu [role^="menuitem"]:focus')).toContain("var(--accent)");

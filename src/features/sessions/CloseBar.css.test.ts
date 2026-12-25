@@ -20,7 +20,7 @@ describe("CloseBar.css: the administrator acknowledgement", () => {
   });
   it("covers terminal text with an opaque caution surface and a bottom edge", () => {
     const r = rule(".close-bar--ack");
-    expect(r).toContain("background: color-mix(in oklch, var(--caution) 10%, var(--bg-raised))");
+    expect(r).toContain("background: color-mix(in oklch, var(--caution) 10%, var(--bg-frame))");
     expect(r).toContain("border-block-end: 1px solid var(--hairline)");
   });
   it("uses the system canvas and a visible border in forced colours", () => {

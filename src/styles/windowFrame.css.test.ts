@@ -16,7 +16,7 @@ describe("window frame", () => {
   });
   for (const theme of ["light", "dark"] as const)
     it(`close glyph on the red hover is readable in ${theme} (>= 4.5:1)`, () => {
-      expect(css).toMatch(/\.window__control--close:hover\s*\{[^}]*color:\s*var\(--bg-base\)/);
-      expect(contrast(tokens["--error"]![theme], tokens["--bg-base"]![theme])).toBeGreaterThanOrEqual(4.5);
+      expect(css).toMatch(/\.window__control--close:hover\s*\{[^}]*color:\s*var\(--bg-work\)/);
+      expect(contrast(tokens["--error"]![theme], tokens["--bg-work"]![theme])).toBeGreaterThanOrEqual(4.5);
     });
 });

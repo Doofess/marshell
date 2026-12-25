@@ -203,7 +203,7 @@
 
 /* The find bar and the go-to-line box, at the top. Fields and buttons are told apart by a fill, never a box. */
 .editor .cm-panels {
-  background: var(--bg-raised);
+  background: var(--bg-work);
   color: var(--text-1);
   font-family: var(--font-ui);
   font-size: var(--text-12);
@@ -289,7 +289,7 @@
   padding-inline: var(--space-3);
   block-size: 24px;
   border-block-start: 1px solid var(--hairline);
-  background: var(--bg-raised);
+  background: var(--bg-work);
   color: var(--text-2);
   font-size: var(--text-12);
   font-variant-numeric: tabular-nums;

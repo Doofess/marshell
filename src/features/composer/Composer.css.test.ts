@@ -16,7 +16,7 @@ describe("Composer.css: a command line, not a floating card", () => {
     expect(rule(".composer")).not.toContain("border-radius");
     expect(css).not.toContain("box-shadow: 0");
     expect(rule(".composer")).not.toMatch(/margin/);
-    expect(rule(".composer")).not.toContain("background: var(--bg-overlay)");
+    expect(rule(".composer")).toContain("background: var(--bg-work)");
   });
   it("marks the prompt in focus with a 2 px edge on top in the vendor colour, and keeps it on a hairline of the same height otherwise", () => {
     const bar = rule(".composer");

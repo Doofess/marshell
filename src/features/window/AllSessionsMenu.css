@@ -4,7 +4,7 @@
   inline-size: 360px;
   max-block-size: 420px;
   border-radius: 10px;
-  background: var(--bg-overlay);
+  background: var(--bg-frame);
   box-shadow: var(--shadow-menu);
   color: var(--text-1);
   font-size: var(--text-12);

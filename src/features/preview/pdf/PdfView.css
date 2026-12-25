@@ -23,7 +23,7 @@
   flex-direction: column;
   min-block-size: 28px;
   border-block-end: 1px solid var(--hairline);
-  background: var(--bg-raised);
+  background: var(--bg-work);
   color: var(--text-2);
   font-size: var(--text-12);
   white-space: nowrap;
@@ -227,7 +227,7 @@
   inline-size: var(--pdf-sidebar-w);
   block-size: max(0px, calc(var(--pdf-view, 100%) - var(--pdf-top)));
   border-inline-end: 1px solid var(--hairline);
-  background: var(--bg-raised);
+  background: var(--bg-work);
   color: var(--text-1);
   font-size: var(--text-12);
   white-space: normal;

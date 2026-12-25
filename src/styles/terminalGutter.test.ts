@@ -14,7 +14,7 @@ describe("terminal gutter", () => {
     expect(block(".terminal-host .xterm .xterm-viewport")).toContain("background-color: transparent");
   });
   it("paints the gutter with the terminal theme's background", () => {
-    expect(block(".terminal-host .xterm")).toMatch(/background:\s*var\(--terminal-bg, var\(--bg-base\)\)/);
+    expect(block(".terminal-host .xterm")).toMatch(/background:\s*var\(--terminal-bg, var\(--bg-work\)\)/);
     expect(view).toContain('"--terminal-bg"');
   });
 });

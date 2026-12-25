@@ -8,7 +8,7 @@
   flex-direction: column;
   min-inline-size: 0;
   min-block-size: 0;
-  background: var(--bg-base);
+  background: var(--bg-work);
   color: var(--text-1);
   font-size: var(--text-13);
 }
@@ -20,7 +20,7 @@
   gap: var(--space-1);
   min-inline-size: 0;
   padding: var(--space-1) var(--space-2);
-  background: var(--bg-raised);
+  background: var(--bg-work);
 }
 .url-bar__button {
   display: grid;
@@ -59,7 +59,7 @@
   flex: none;
   margin: 0;
   padding: var(--space-1) var(--space-3);
-  background: var(--bg-raised);
+  background: var(--bg-work);
   color: var(--text-2);
   font-size: var(--text-12);
   overflow-wrap: break-word;
@@ -73,7 +73,7 @@
   overflow: clip;
   /* The page sits PAGE_GUTTER (usePageSlot) inside the slot, the room its focus ring is drawn in. */
   padding: 2px;
-  background: var(--bg-base);
+  background: var(--bg-work);
 }
 /*
  * The page's box, in the slot's one cell: the whole content box, or the narrower one (inline-size and margin-inline-start from
@@ -97,7 +97,7 @@
   object-fit: fill;
 }
 .browser-tab__fill {
-  background: var(--bg-base);
+  background: var(--bg-work);
 }
 /* The region's layer shares that cell, over the picture and the picture's size: the box and the drag surface are positioned in it. */
 .browser-tab__region {

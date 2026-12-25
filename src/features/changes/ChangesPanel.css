@@ -330,7 +330,7 @@
 .changes__thread .changes__thread-body,
 .changes__talk .changes__thread-body {
   --ink: var(--text-1);
-  --paper: var(--bg-base);
+  --paper: var(--bg-work);
   max-inline-size: none;
   min-inline-size: 0;
   padding: 0;
