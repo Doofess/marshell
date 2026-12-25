@@ -901,6 +901,7 @@ mod tests {
             sessions: rows,
             closed: Vec::new(),
             shell_panel: None,
+            conversations: Vec::new(),
         }
     }
 

@@ -222,7 +222,9 @@ describe("HistoryView conversation pane", () => {
     const out = html({ entries: [], conversation: { ...conv, tab_id: "t9" }, liveTabFor: (e) => (e.tab_id === "t9" ? "t9" : null) });
     expect(out).toContain("Go to terminal");
     expect(out).not.toContain(">Resume<");
-    expect(html({ entries: [], conversation: { ...conv, tab_id: "" }, liveTabFor: () => "t9" })).toContain(">Resume<");
+    // One recorded in no terminal (an imported one) is live once the core says a terminal runs it (#647).
+    expect(html({ entries: [], conversation: { ...conv, tab_id: "" } })).toContain(">Resume<");
+    expect(html({ entries: [], conversation: { ...conv, tab_id: "" }, liveTabFor: () => "t9" })).toContain("Go to terminal");
   });
 
   it("shows loading, a failure and the no-archive copy as text; the window's one live region (the Announcer) says them", () => {

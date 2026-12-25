@@ -235,7 +235,23 @@ impl History {
         }
     }
 
+    /// Tells `registry` which conversations its restored tabs ran, the last one last (#647): the last may move to
+    /// another tab, and the one before it is then the tab's latest. Blocking.
     pub(crate) fn with_registry(mut self, registry: Arc<Registry>) -> Self {
+        for tab in registry.snapshot().sessions {
+            let ran = match self.index.lock().unwrap().as_ref() {
+                Some(index) => index.newest_of_tab(&tab.tab_id, crate::registry::CONVERSATIONS_KEPT),
+                None => break,
+            };
+            match ran {
+                Ok(ran) => {
+                    for (agent, id) in ran {
+                        registry.conversation_recorded(&tab.tab_id, &agent, &id);
+                    }
+                }
+                Err(err) => tracing::warn!("reading a tab's conversations failed: {err:#}"),
+            }
+        }
         self.registry = Some(registry);
         self
     }
@@ -456,6 +472,9 @@ impl History {
             }
             if let Err(err) = index.upsert(&row) {
                 tracing::warn!("history index write failed: {err:#}");
+            }
+            if let Some(registry) = &self.registry {
+                registry.conversation_recorded(tab_id, agent, session_id);
             }
             if let Err(err) = archive::write_meta(&self.home, &meta) {
                 tracing::warn!("history sidecar write failed: {err:#}");
@@ -1362,6 +1381,63 @@ mod tests {
         let decoded = zstd::decode_all(std::fs::File::open(&archive).unwrap()).unwrap();
         assert_eq!(decoded, std::fs::read(&transcript).unwrap());
         assert!(String::from_utf8(decoded).unwrap().contains("{\"n\":2}"));
+    }
+
+    /// #647: a tab of the last run of the app that starts its harness again holds its conversation before any report of
+    /// it, and with no hooks at all: History never resumes it a second time meanwhile.
+    #[test]
+    fn a_tab_restored_after_a_restart_of_the_app_holds_its_conversation_once_it_runs() {
+        let home = tempfile::tempdir().unwrap();
+        History::open(home.path()).note_event("claude", "t1", None, &body(STOP, home.path(), ID), 1000, None);
+        let registry = Arc::new(Registry::new());
+        registry.reserve(
+            "t1",
+            crate::registry::Relaunch {
+                elevated: false,
+                profile_id: "pwsh".into(),
+                agent: Some("claude".into()),
+                cwd: "C:/work".into(),
+                mode: None,
+                name: "Claude Code".into(),
+                preset: None,
+            },
+        );
+        registry.set_state("t1", marshell_protocol::api::SessionState::Ended);
+        let _history = History::open(home.path()).with_registry(registry.clone());
+        assert!(!registry.runs_conversation("claude", ID));
+        registry.begin_resume("t1").unwrap();
+        assert!(registry.runs_conversation("claude", ID));
+    }
+
+    /// #647: the restored tab's last conversation since went on in another tab, so the one before it is the tab's latest
+    /// again, though nothing in this run of the app reported it.
+    #[test]
+    fn a_restored_tab_holds_the_conversation_before_the_one_that_moved_to_another_tab() {
+        const LATER: &str = "00000000-0000-4000-8000-000000000002";
+        let home = tempfile::tempdir().unwrap();
+        let last_run = History::open(home.path());
+        for (id, at_ms) in [(ID, 1000), (LATER, 2000)] {
+            last_run.note_event("claude", "t1", None, &body(STOP, home.path(), id), at_ms, None);
+        }
+        drop(last_run);
+        let registry = Arc::new(Registry::new());
+        let claude = || crate::registry::Relaunch {
+            elevated: false,
+            profile_id: "pwsh".into(),
+            agent: Some("claude".into()),
+            cwd: "C:/work".into(),
+            mode: None,
+            name: "Claude Code".into(),
+            preset: None,
+        };
+        registry.reserve("t1", claude());
+        registry.set_state("t1", marshell_protocol::api::SessionState::Ended);
+        let history = History::open(home.path()).with_registry(registry.clone());
+        registry.reserve("t2", claude());
+        history.note_event("claude", "t2", None, &body(STOP, home.path(), LATER), 3000, None);
+        assert_eq!(history.latest_for_tab("t1").unwrap().session_id, ID);
+        registry.begin_resume("t1").unwrap();
+        assert!(registry.runs_conversation("claude", ID));
     }
 
     #[tokio::test]

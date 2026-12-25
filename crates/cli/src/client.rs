@@ -251,6 +251,7 @@ mod tests {
             ],
             closed: vec![sample("web", "tab-closed", SessionState::Ended)],
             shell_panel: None,
+            conversations: vec![],
         };
         assert_eq!(resolve(&snapshot, "tab-a").unwrap().name, "api");
         assert_eq!(resolve(&snapshot, "TAB-A").unwrap().name, "api");

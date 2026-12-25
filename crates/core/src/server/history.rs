@@ -536,9 +536,10 @@ fn fork_name(name: &str) -> Option<String> {
 }
 
 /// Finds the conversation a Resume, a Fork, a copied command or an outside terminal starts from: its sidecar, the
-/// preset it ran with and the name its tab opens under. `refuse_running` answers `RunningInATab` when a live tab holds
-/// it as its latest conversation. `Gone` is a transcript that fails the id and path check or is no longer a file, and
-/// `Refused` one Marshell won't open, with why. `ask` says whether a WSL distro may be asked about the transcript's path,
+/// preset it ran with and the name its tab opens under. `refuse_running` answers `RunningInATab` when it still runs in
+/// a tab, as far as Marshell can tell (`Registry::runs_conversation`). `Gone` is a transcript that fails the id and
+/// path check or is no longer a file, and `Refused` one Marshell won't open, with why.
+/// `ask` says whether a WSL distro may be asked about the transcript's path,
 /// as for the tab's Resume (`sessions::follow_transcript`): a click asks it, and what only shows a command asks only a
 /// running one and otherwise takes the conversation as there, so it shows the by-id command the click will check.
 /// `refuse` says why nothing starts from it whatever its transcript is, and is asked before that is looked for: the look
@@ -556,14 +557,6 @@ pub(super) async fn look_up(
     let history = st.history();
     let asker = st.clone();
     let (id, agent) = (session_id.to_string(), agent.to_string());
-    let running_tabs: Vec<String> = st
-        .registry()
-        .snapshot()
-        .sessions
-        .into_iter()
-        .filter(|s| s.running())
-        .map(|s| s.tab_id)
-        .collect();
     let home = st.home().to_path_buf();
     blocking(move || {
         let mut meta = session_meta(&history, &agent, &id)?;
@@ -571,12 +564,9 @@ pub(super) async fn look_up(
         let stored = crate::history::archive::read_meta(&home, &agent, &id).ok().flatten();
         meta.preset = stored.as_ref().and_then(|stored| stored.preset.clone());
         meta.distro = stored.and_then(|stored| stored.distro);
-        let in_tab = refuse_running
-            && running_tabs.contains(&meta.tab_id)
-            && history
-                .latest_for_tab(&meta.tab_id)
-                .is_some_and(|latest| latest.session_id == meta.session_id);
-        if in_tab {
+        // The answer the window shows "Go to terminal" by (`SessionsSnapshot::conversations`), not `SessionInfo::running`:
+        // a tab whose harness left its shell runs on without the conversation (#647).
+        if refuse_running && asker.registry().runs_conversation(&meta.agent, &meta.session_id) {
             return Ok(Found::RunningInATab);
         }
         // The row lives in the Marshell home: its path is checked again before a file call.
@@ -807,6 +797,15 @@ async fn open_in_new_tab(
     if fork && agent != "claude" {
         return Err(Box::new(cannot_resume(FORK_CLAUDE_ONLY)));
     }
+    // Held from before the look-up, which can wait on a distro that is starting, until the new tab holds the
+    // conversation: of two Resumes at once, one starts it. Every way out lets it go. A fork takes none: it starts a new
+    // conversation, so two of them, or one beside a Resume, never run one twice.
+    let _claim = if fork {
+        None
+    } else {
+        let claim = st.claim_conversation(&agent, &session_id);
+        Some(claim.ok_or_else(|| Box::new(cannot_resume("It is already starting.")))?)
+    };
     let agent_name = agent.clone();
     let so = if fork {
         super::outside::NOT_FORKED
@@ -902,6 +901,10 @@ async fn open_in_new_tab(
     if let Some(reason) = super::outside::starts_elsewhere(&st, profile_id.as_deref(), &start, false, whose, so).await {
         return Err(Box::new(cannot_resume(reason)));
     }
+    // Again too: a tab may have started the conversation since the look-up (its own Resume, or the harness by hand).
+    if !fork && st.registry().runs_conversation(&agent_name, &meta.session_id) {
+        return Err(Box::new(cannot_resume(RUNNING_IN_A_TAB)));
+    }
     let mut created = start_session(
         &st,
         run,
@@ -916,6 +919,12 @@ async fn open_in_new_tab(
     )
     .await
     .map_err(boxed)?;
+    // The new tab holds the conversation before its harness reports it, and where it never does (no hooks): a second
+    // Resume would start a second harness on it (#647). A fork's is a new one, whose id only its own report tells.
+    if !fork {
+        st.registry()
+            .conversation_resumed(&created.tab_id, &agent_name, &meta.session_id);
+    }
     // The conversation Claude starts in that tab takes the same name.
     if tab_name.is_some() {
         st.history().name_tab(&created.tab_id, tab_name.as_deref());

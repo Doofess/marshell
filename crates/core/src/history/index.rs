@@ -233,6 +233,18 @@ impl Index {
         Ok(self.conn.query_row(&sql, params![tab_id, agent], read_row).optional()?)
     }
 
+    /// The tab's `limit` newest sessions, by their agent and id, the newest last.
+    pub fn newest_of_tab(&self, tab_id: &str, limit: usize) -> anyhow::Result<Vec<(String, String)>> {
+        let mut statement = self.conn.prepare(
+            "SELECT agent, session_id FROM sessions WHERE tab_id = ?1 ORDER BY updated_ms DESC, rowid DESC LIMIT ?2",
+        )?;
+        let mut newest = statement
+            .query_map(params![tab_id, limit as i64], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        newest.reverse();
+        Ok(newest)
+    }
+
     /// Replaces the session's full-text rows and conversation fields in one transaction. The session's row is
     /// made from `meta` when it isn't there yet; an existing row keeps its own tab and times.
     /// `indexed_len` is the length of the archive file the conversation was read from.
