@@ -8,7 +8,7 @@
   padding: var(--space-4);
   border: 1px solid var(--hairline);
   border-radius: var(--radius);
-  background: var(--bg-base);
+  background: var(--bg-frame);
   color: var(--text-1);
 }
 

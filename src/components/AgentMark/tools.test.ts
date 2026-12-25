@@ -13,7 +13,7 @@ const read = (p: string) => readFileSync(new URL(p, import.meta.url), "utf8");
 const colors = read("./agent-colors.css");
 const tokens = parseTokens(read("../../styles/tokens.css"), ":root");
 const THEMES = ["dark", "light"] as const;
-const SURFACES = ["--bg-base", "--bg-raised", "--bg-overlay"] as const;
+const SURFACES = ["--bg-work", "--bg-frame"] as const;
 const signalToken = (id: string) => colors.match(new RegExp(String.raw`\[data-agent="${id}"\][^{]*\{[^}]*--agent-signal:\s*var\((--[\w-]+)\)`))![1]!;
 
 describe("manual CLI marks", () => {

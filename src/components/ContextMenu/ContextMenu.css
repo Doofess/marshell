@@ -11,7 +11,7 @@
   padding: var(--space-1);
   list-style: none;
   border-radius: var(--radius);
-  background: var(--bg-overlay);
+  background: var(--bg-frame);
   box-shadow: var(--shadow-pill);
   color: var(--text-1);
   font-size: var(--text-13);

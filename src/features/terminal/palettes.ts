@@ -5,15 +5,15 @@ export type Scheme = "dark" | "light";
 export const MIN_CONTRAST = 4.5;
 
 /**
- * The default themes follow the window: each background is the base surface (--bg-base in tokens.css) as sRGB bytes, so no seam
- * shows between the terminal and the window. palettes.test.ts ties them to the CSS.
+ * The default themes follow the window: each background is the work shade (--bg-work in tokens.css) as sRGB bytes, so no seam
+ * shows between the terminal and what surrounds it. palettes.test.ts ties them to the CSS.
  */
 export const PALETTES: Record<Scheme, ITheme> = {
   dark: {
-    background: "#121212",
+    background: "#242424",
     foreground: "#e5e5e5",
     cursor: "#e5e5e5",
-    cursorAccent: "#121212",
+    cursorAccent: "#242424",
     selectionBackground: "#3a3a3a",
     scrollbarSliderBackground: "#00000000",
     scrollbarSliderHoverBackground: "#00000000",
@@ -26,7 +26,7 @@ export const PALETTES: Record<Scheme, ITheme> = {
     magenta: "#d28bff",
     cyan: "#4fd1d1",
     white: "#c9c9c9",
-    brightBlack: "#8a8a8a",
+    brightBlack: "#8b8b8b",
     brightRed: "#ff8a8a",
     brightGreen: "#7ee89a",
     brightYellow: "#ffd866",

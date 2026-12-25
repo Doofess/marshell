@@ -30,7 +30,7 @@
   gap: var(--space-2);
   padding: var(--space-3) var(--space-4);
   border-radius: var(--radius);
-  background: var(--bg-overlay);
+  background: var(--bg-frame);
   color: var(--text-1);
   box-shadow: var(--shadow-pill);
 }

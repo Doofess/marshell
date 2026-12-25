@@ -47,7 +47,7 @@ const shapes: Record<DrawnKind, ReactNode> = {
   error: (
     <>
       <circle className="g-error-disc" cx="8" cy="8" r="6.5" fill="currentColor" />
-      <path className="g-cut" d="M5.9 5.9l4.2 4.2M10.1 5.9l-4.2 4.2" fill="none" stroke="var(--bg-base)" strokeWidth="1.6" strokeLinecap="round" />
+      <path className="g-cut" d="M5.9 5.9l4.2 4.2M10.1 5.9l-4.2 4.2" fill="none" stroke="var(--bg-frame)" strokeWidth="1.6" strokeLinecap="round" />
     </>
   ),
   stuck: <circle cx="8" cy="8" r="5.25" fill="none" stroke="currentColor" strokeWidth="1.5" strokeDasharray="2.2 2" />,
@@ -96,8 +96,8 @@ const aux: Record<AuxKind, ReactNode> = {
   caution: (
     <>
       <path d="M8 2l6.25 11H1.75L8 2z" fill="currentColor" />
-      <path className="g-cut" d="M8 6.25v3" stroke="var(--bg-base)" strokeWidth="1.5" strokeLinecap="round" />
-      <circle className="g-cut g-cut--fill" cx="8" cy="11.1" r="0.85" fill="var(--bg-base)" />
+      <path className="g-cut" d="M8 6.25v3" stroke="var(--bg-frame)" strokeWidth="1.5" strokeLinecap="round" />
+      <circle className="g-cut g-cut--fill" cx="8" cy="11.1" r="0.85" fill="var(--bg-frame)" />
     </>
   ),
 };

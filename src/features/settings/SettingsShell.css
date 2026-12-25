@@ -19,7 +19,7 @@
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
-  background: var(--bg-base);
+  background: var(--bg-frame);
 }
 /* The page body has a definite height (the Page grid's 1fr row), so it can be asked for: 100cqb above is its scrollport height. */
 .settings-shell .page__body {
