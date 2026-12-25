@@ -10,11 +10,12 @@ A Terminal made for running harnesses. Claude Code, Codex CLI and Antigravity ea
 
 **[Download the alpha for Windows 11](https://github.com/Doofess/marshell/releases)**. Free, open source, no administrator rights.
 
-<!-- SCREENSHOT: main window, dark theme. Four or five tabs in the sidebar with different states (one Needs you, one working, one done, one shell tab running npm run dev), a Claude Code tab on screen and the side pane open on Files. Save as docs/images/main-window.png, then replace this comment with the two lines below.
+Five Claude Code sessions in the sidebar, one at work with its subagents, and the Side Pane on its files:
 
-Four tabs in the sidebar, a Claude Code tab on screen and the side pane on its files:
-
-![Marshell with four tabs in the sidebar, a Claude Code tab on screen and the side pane open on its files](docs/images/main-window.png) -->
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/main-window-dark.png">
+  <img src="docs/images/main-window-light.png" alt="Marshell with five Claude Code sessions in the sidebar, four done and one waiting for its subagents. The Side Pane shows the file tree with main.rs open.">
+</picture>
 
 **The problem.** Run three harnesses side by side and you get a pile of terminal windows. One has been waiting on your answer for ten minutes, and nothing told you. A vendor's desktop app helps, but it is built around that vendor's agent.
 
