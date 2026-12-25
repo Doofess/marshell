@@ -2346,6 +2346,8 @@ describe("a Resume bar asks for its plan again (#548)", () => {
   // The bar was drawn again once already: that is not this time, when a sheet goes and no keys move.
   it("doesn't lose a note rechecked under a sheet on a tab that had been left and come back to", async () => {
     const s = await onRefusal({ state: { kind: "ended" } } as Partial<SessionInfo>);
+    // The refusal stays through the leaving and the coming back, whose own ask would otherwise bring the plan.
+    s.resumePlan.mockResolvedValue(refused(busy));
     s.context.selectedId = "b";
     await s.see(unknown, false);
     s.context.selectedId = "a";
@@ -2353,6 +2355,8 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     s.context.terminalsHidden = true;
     await s.see(unknown);
     await s.actions.recheckResumePlan("a");
+    s.resumePlan.mockResolvedValue(plan(restarts));
+    expect(s.aloud).toEqual([]);
     s.context.terminalsHidden = false;
     await s.see(unknown);
     expect(s.aloud).toEqual([note]);
