@@ -322,6 +322,9 @@ for (const [state, box, ref] of [
   [" that is refused", invalid, own(".own-agents__input::placeholder", '.own-agents__input[aria-invalid="true"]::placeholder')],
 ] as const)
   place({ name: `an empty field of your own agent${state}`, under: ["--bg-frame", own(".own-agents"), box], text: { placeholder: ref } });
+const fieldOn = own(".own-agents__input");
+const fieldOff = own(".own-agents__input", ".own-agents__input:disabled");
+place({ name: "a field of your own agent that is off", under: ["--bg-frame", own(".own-agents"), fieldOff], text: { value: fieldOff } });
 place({
   name: "an unset Settings field",
   under: ["--bg-frame", settings(".field"), settings(".field__control")],
@@ -404,6 +407,22 @@ describe("no rule writes a tier on a wash that cannot take it", () => {
           return ratio < 4.5 ? [`${where}: ${tier} on ${wash} ${ratio.toFixed(2)}`] : [];
         });
         expect(low, low.join("; ")).toEqual([]);
+      });
+});
+
+// The fill is all that tells the two apart: an emptied field that is off has no text to dim.
+describe("a field that is off does not look like one that is on", () => {
+  const box = { name: "", under: ["--bg-frame", own(".own-agents")], text: {} };
+  const more = rules("styles/appearance.css", ':root[data-contrast="more"]');
+  const shades: [string, Env][] = [
+    ["as shipped", {}],
+    ["in high contrast", { "--fill": more["--fill"]!, "--fill-strong": more["--fill-strong"]!, "--hover": more["--hover"]! }],
+  ];
+  for (const theme of THEMES)
+    for (const [when, set] of shades)
+      it(`${when} (${theme})`, () => {
+        const [on, off] = [fieldOn, fieldOff].map((field) => background({ ...box, under: [...box.under, field], env: set }, theme));
+        expect(off).not.toBe(on);
       });
 });
 
