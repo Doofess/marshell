@@ -145,7 +145,7 @@ fn kind(profile: &Profile) -> Result<Kind, String> {
 
 /// On Windows, whether `exe` may be WSL's `bash.exe` launcher, which can't read a Windows script path.
 /// A bare `bash` usually is: System32 comes early on PATH. Git Bash is detected by its full path.
-fn may_be_wsl_launcher(exe: &str) -> bool {
+pub(crate) fn may_be_wsl_launcher(exe: &str) -> bool {
     let path = exe.replace('/', "\\").to_lowercase();
     let full = path.as_bytes().get(1..3) == Some(b":\\".as_slice()) || path.starts_with("\\\\");
     !full
