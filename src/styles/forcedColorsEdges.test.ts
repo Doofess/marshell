@@ -12,7 +12,6 @@ const EDGES: Record<string, string[]> = {
   "components/EmptyState/EmptyState.css": [".empty-state__action"],
   "components/Switch/Switch.css": [".switch__track"],
   "features/settings/Settings.css": [".scope-badge", ".field", ".settings__banner", ".settings__btn", ".settings__nav-item", ".change-bar", ".field__control", ".raw-editor__text"],
-  "features/doctor/Doctor.css": [".doctor__row", ".doctor__failed", ".doctor__btn", ".doctor__link", ".toast", ".toast__btn"],
   "features/instructions/instructionsSheet.css": [".instructions-sheet", ".instructions-sheet__btn", ".instructions-sheet__conflict"],
   "features/sessions/CloseBar.css": [".close-bar__btn"],
   "features/sessions/Toast.css": [".window-toast", ".window-toast__btn"],

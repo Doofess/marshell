@@ -93,7 +93,7 @@ describe("the main window never scrolls", () => {
     expect(hidden?.body).toMatch(/display:\s*none/);
   });
 
-  it("lets the page body (Doctor, Settings, the diff sheet) scroll, with the scrollbar visible: not the live window, and the exception cannot spread", () => {
+  it("lets the page body (Instructions, Settings, the Review sheet) scroll, with the scrollbar visible: not the live window, and the exception cannot spread", () => {
     const css = read("components/Page/Page.css");
     const r = rules(css).find((x) => x.selectors.includes(".page__body"))!;
     expect(r.body).toMatch(/overflow-y:\s*auto/);
