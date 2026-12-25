@@ -1227,6 +1227,30 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     expect(s.actions.getState().resumeRefusals).toEqual({ a: why });
   });
 
+  // The prompt was reached after the click, so its refusal goes, though a retry fell due behind it.
+  it("keeps a prompt owed as a prompt's when a retry falls due, so its answer clears a click's refusal (#557)", async () => {
+    const s = barSetup([plan(types)]);
+    await s.up();
+    await s.see(at(1));
+    const answers = holdEach(s);
+    const why = "PSReadLine isn't loaded in this PowerShell.";
+    s.ask.mockRejectedValue({ kind: "not_ready", message: why });
+    await s.see(at(2));
+    await s.actions.resume("a", false, true);
+    // The reload after the refusal arms a retry, and a prompt comes before it.
+    answers[1]!(refused(busy));
+    await s.flush();
+    await s.see(at(3));
+    await vi.advanceTimersByTimeAsync(RESUME_RETRY_MS[0]!);
+    expect(s.actions.getState().resumeRefusals).toEqual({ a: why });
+    answers[0]!(plan(types));
+    await s.flush();
+    expect(answers).toHaveLength(3);
+    answers[2]!(refused(busy));
+    await s.flush();
+    expect(s.actions.getState().resumeRefusals).toEqual({});
+  });
+
   it("asks nothing at a new number while Resume is out (#557)", async () => {
     const s = barSetup([plan(types)]);
     await s.up();
