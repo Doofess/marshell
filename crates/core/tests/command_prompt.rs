@@ -207,7 +207,7 @@ impl Rig {
     }
 
     fn forget(&self) {
-        let _ = std::fs::remove_file(&self.log);
+        common::forget_log(&self.log);
     }
 
     /// Runs `line` in a Command Prompt as a paste does, as a line on the shell's input. What the shell printed.
@@ -459,6 +459,36 @@ async fn an_own_agent_named_with_its_folder_runs_the_file_found_for_it() {
         stop(&st, &tab);
         assert_eq!(ran, [INSTALLED], "{command}");
     }
+}
+
+/// #673: the script host can still have the log open once its line is there. A delete fails then and leaves the line, so
+/// `forget` waits until the log is gone.
+#[test]
+fn a_log_that_is_still_open_is_forgotten_once_it_is_closed() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ: u32 = 1;
+    const FILE_SHARE_WRITE: u32 = 2;
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    let rig = Rig::new("plain");
+    rig.forget();
+    std::fs::write(&rig.log, format!("{INSTALLED}\r\n")).unwrap();
+    // Others may read and write it but not delete it, as while the script host has it open.
+    let held = std::fs::OpenOptions::new()
+        .append(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .open(&rig.log)
+        .unwrap();
+    assert!(std::fs::remove_file(&rig.log).is_err(), "deleted while it was open");
+    assert_eq!(rig.ran(), [INSTALLED], "one delete leaves the line");
+    let kept_open = common::delete_within(&rig.log, Duration::from_millis(50)).unwrap_err();
+    assert_eq!(kept_open.raw_os_error(), Some(ERROR_SHARING_VIOLATION), "{kept_open}");
+    let closes = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        drop(held);
+    });
+    rig.forget();
+    assert!(!rig.log.try_exists().unwrap(), "the log is still there");
+    closes.join().unwrap();
 }
 
 /// An own agent's command can name a file Windows opens with another program, by its ending. Command Prompt starts it.
