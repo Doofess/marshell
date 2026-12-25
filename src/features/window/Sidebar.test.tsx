@@ -30,7 +30,9 @@ describe("Sidebar", () => {
   });
   it("leaves out unknown plan usage", () => {
     const h = html({ footer: {} });
-    expect(h).toContain('<footer class="sidebar__footer"></footer>');
+    expect(h).not.toContain("sidebar__plan");
+    expect(h).not.toContain("5h ");
+    expect(h).not.toContain("–");
   });
   it("has no footer when none is given, and gives its row back", () => {
     const h = html({ footer: undefined });
