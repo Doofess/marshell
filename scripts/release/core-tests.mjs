@@ -25,7 +25,6 @@ const SECONDS = {
   command_prompt: 29,
   hook: 26,
   changes_api: 25,
-  doctor_api: 22,
   server: 21,
   typing: 19,
   tab_harness: 18,

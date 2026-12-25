@@ -4,6 +4,7 @@ import type { DocScope } from "../../generated/DocScope";
 import type { LibraryDoc } from "../../generated/LibraryDoc";
 import type { LibraryView } from "../../generated/LibraryView";
 import type { ProjectInfo } from "../../generated/ProjectInfo";
+import type { StartDir } from "../pane/place";
 import { pickProject } from "../settings/projectsDoc";
 import type { FormErrors } from "./DocForm";
 import type { OpenDoc } from "./DocList";
@@ -54,9 +55,9 @@ export type Action =
   | { type: "applied"; snapshot: string }
   | { type: "undone" };
 
-/** The first project is the one holding the folder, when it is a known project; the picker changes it. */
-export function initialState(projects: ProjectInfo[], folder: string | null): State {
-  const { selected } = pickProject(projects, folder ?? undefined);
+/** The first project is the one `folder` picks (`pickProject`), when it is a known project; the picker changes it. */
+export function initialState(projects: ProjectInfo[], folder: StartDir): State {
+  const { selected } = pickProject(projects, folder);
   const known = selected !== null && projects.some((p) => p.path === selected);
   return { project: known ? selected : null, view: null, open: null, draft: null, errors: {}, busy: false, status: null, asking: null, conflict: null, closed: false, review: null, textRev: 0 };
 }

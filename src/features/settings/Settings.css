@@ -122,7 +122,12 @@
   font: inherit;
   font-size: var(--text-13);
 }
+/* The dash of an unset field, in the value's own colour: the browser's grey is unreadable on the control's fill. */
+.field__control::placeholder {
+  color: var(--text-1);
+}
 .field__control:disabled {
+  background: var(--fill);
   color: var(--text-2);
 }
 
@@ -239,8 +244,10 @@
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
+/* Off reads by its thinner fill and the second text colour: the third is under 4.5:1 on any fill inside a field. */
 .settings__btn:disabled {
-  color: var(--text-3);
+  background: var(--fill);
+  color: var(--text-2);
 }
 .settings__btn[data-primary] {
   background: var(--accent);

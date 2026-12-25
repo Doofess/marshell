@@ -201,14 +201,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn copy_state_and_action_serialize() {
+    fn copy_state_and_row_serialize() {
         assert_eq!(
             serde_json::to_string(&CopyState::ChangedOutside).unwrap(),
             "\"changed_outside\""
-        );
-        assert_eq!(
-            serde_json::to_string(&crate::doctor::DoctorAction::UseCopy).unwrap(),
-            "\"useCopy\""
         );
         let row = CopyRow {
             cli: None,

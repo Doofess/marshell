@@ -57,8 +57,6 @@ pub struct ExtRoots {
     pub claude_settings: PathBuf,
     /// CODEX_HOME or `<home>/.codex`.
     pub codex_home: PathBuf,
-    /// Marshell's own `ENABLE_TOOL_SEARCH`, which Claude Code reads when the user settings don't set it.
-    pub claude_tool_search: Option<String>,
     /// `<home>/.gemini`.
     pub gemini_dir: PathBuf,
 }
@@ -72,7 +70,6 @@ impl ExtRoots {
             claude_json: home.join(".claude.json"),
             claude_settings: home.join(".claude").join("settings.json"),
             codex_home: home.join(".codex"),
-            claude_tool_search: None,
             gemini_dir: home.join(".gemini"),
         }
     }
@@ -101,7 +98,7 @@ fn relative_to(path: &Path, base: &Path) -> Option<String> {
     Some(text.get(text.len() - rest.len()..)?.to_string())
 }
 
-/// A path as the expansion shows it: project-relative, `~/…` under the home, else in full.
+/// A path as the instruction library shows it: project-relative, `~/…` under the home, else in full.
 pub fn display(path: &Path, project: Option<&Path>, home: &Path) -> String {
     if let Some(rel) = project.and_then(|p| relative_to(path, p)) {
         return rel;
@@ -115,6 +112,23 @@ pub fn display(path: &Path, project: Option<&Path>, home: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_path_is_shown_from_the_project_then_from_the_home_then_in_full() {
+        let (home, project) = (Path::new("/h/me"), Path::new("/h/me/repo"));
+        let shown = |path: &str, project: Option<&Path>| display(Path::new(path), project, home);
+        assert_eq!(shown("/h/me/repo/docs/A.md", Some(project)), "docs/A.md");
+        assert_eq!(shown("/h/me/repo/docs/A.md", None), "~/repo/docs/A.md");
+        assert_eq!(shown("/h/me/Notes/A.md", Some(project)), "~/Notes/A.md");
+        // A folder whose name only starts as the project's or the home's is not in it, and neither is in itself.
+        assert_eq!(shown("/h/me/repo2/A.md", Some(project)), "~/repo2/A.md");
+        assert_eq!(shown("/h/me2/A.md", Some(project)), "/h/me2/A.md");
+        assert_eq!(shown("/h/me/repo", Some(project)), "~/repo");
+        // Windows' two separators and its case are one path, shown in the path's own case.
+        if cfg!(windows) {
+            assert_eq!(shown(r"\H\Me\Repo\Docs\A.md", Some(project)), "Docs/A.md");
+        }
+    }
 
     #[test]
     fn roots_from_env() {

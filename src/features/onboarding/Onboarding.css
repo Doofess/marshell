@@ -59,6 +59,10 @@
 .consent[data-blocked] {
   border-inline-start: 3px solid var(--caution);
 }
+/* A diff's lines are sunk into the card, not filled a second time: two fills on the work shade take line numbers under 4.5:1. */
+.consent .diff__lines {
+  background: var(--bg-frame);
+}
 .consent__head {
   display: flex;
   align-items: center;
@@ -96,8 +100,12 @@
   overflow-wrap: anywhere;
   text-wrap: pretty;
 }
+/* On the darker shade, not the card's fill, where red words are under 4.5:1 in dark. */
 .consent__error {
   margin: 0;
+  padding-inline: var(--space-2);
+  border-radius: var(--radius);
+  background: var(--bg-frame);
   font-size: var(--text-12);
   color: var(--error);
   overflow-wrap: anywhere;
@@ -260,7 +268,8 @@
   .notify-step__play:hover {
     background: var(--selected, var(--fill-strong));
   }
-  .onboarding__primary:hover {
+  /* A button that is off keeps its fill: its second-colour text is unreadable on the accent. */
+  .onboarding__primary:hover:where(:not(:disabled)) {
     background: color-mix(in oklch, var(--accent) 88%, var(--text-1));
   }
 }

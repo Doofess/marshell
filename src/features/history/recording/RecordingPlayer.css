@@ -100,7 +100,7 @@
 }
 .recording__button[aria-disabled="true"],
 .player__button[aria-disabled="true"] {
-  color: var(--text-3);
+  color: var(--text-2);
 }
 
 .recording__button:focus-visible,

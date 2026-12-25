@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { contrast, deltaE, overlay } from "../../design/contrast";
+import { contrast, deltaE, mixed, overlay } from "../../design/contrast";
 import { parseTokens } from "../../design/cssTokens";
 
 const css = readFileSync(new URL("./ApproveCard.css", import.meta.url), "utf8");
@@ -28,7 +28,8 @@ describe("ApproveCard.css: the command block is recessed into the card", () => {
     it(`tells the payload from the card by at least ΔE 3, and from the risky tint too (${theme})`, () => {
       const payload = tokens[fillOf(".approve-card__payload")!]![theme];
       expect(deltaE(payload, washed(tokens["--bg-frame"]![theme], theme))).toBeGreaterThanOrEqual(3);
-      const risky = washed(overlay(tokens["--error"]![theme], tokens["--bg-frame"]![theme], 0.09), theme);
+      // Opaque colours mixed in oklch, so not an overlay.
+      const risky = washed(mixed(tokens["--wash-error"]![theme], tokens["--bg-frame"]![theme], 0.09), theme);
       expect(deltaE(payload, risky)).toBeGreaterThanOrEqual(3);
     });
     it(`keeps the command readable on it at 7:1 (${theme})`, () => {

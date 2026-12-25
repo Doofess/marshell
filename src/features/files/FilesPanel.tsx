@@ -130,7 +130,7 @@ export function FilesPanel(p: FilesPanelProps) {
   const tree = useTree({ session, source, saved: p.saved, drawn: shown, place: p.place, onSaved: p.onSaved });
   // Whether the checkout's origin is on GitHub, by the Changes panel's own detection, for the filter box's placeholder.
   const { settings } = useChangesSettings();
-  const github = useGithub(session, shown, null, settings?.pull_requests ?? false);
+  const github = useGithub(session, shown, null, settings?.pull_requests ?? false, p.place);
   const root = tree.root;
 
   const mode = filterMode(text);
