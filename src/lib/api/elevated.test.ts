@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { PermissionDecision } from "../../generated/PermissionDecision";
 import type { ResumePlan } from "../../generated/ResumePlan";
 import { ApiError } from "./client";
-import { createSession, decide, recheckElevated, reopenSession, restartSession, resize, resumeSession, sendInput, setAllowInput, trustedSink, typeResume, typeText } from "./elevated";
+import { createSession, decide, recheckElevated, reopenSession, restartSession, resize, resumeSession, sendInput, trustedSink, typeText } from "./elevated";
 
 const allow: PermissionDecision = { behavior: "allow", scope: "once", message: null };
 
@@ -101,34 +101,10 @@ describe("the window's trusted path", () => {
 
   const plan: ResumePlan = { start: { kind: "harness", harness: "claude", command: "claude --resume a1", form: "by_id" }, directory: "C:\\dev\\billing" };
 
-  it("sends what the Resume bar showed, untouched, with an administrator row's Resume and Restart", async () => {
+  it("sends what the Resume bar showed, untouched, with an administrator row's Resume", async () => {
     const ask = vi.fn().mockResolvedValue(started);
     await resumeSession(true, "t1", size, vi.fn(), ask, plan);
     expect(ask).toHaveBeenLastCalledWith("elevated_resume", { tabId: "t1", ...size, shown: plan });
-    await restartSession(true, "t1", "manual", size, vi.fn(), ask, plan);
-    expect(ask).toHaveBeenLastCalledWith("elevated_restart", { tabId: "t1", req: { mode: "manual", ...size, shown: plan } });
-    // A plan with no mode sends none.
-    await restartSession(true, "t1", undefined, size, vi.fn(), ask, plan);
-    expect(ask.mock.lastCall![1]).toEqual({ tabId: "t1", req: { ...size, shown: plan } });
-    expect("mode" in (ask.mock.lastCall![1] as { req: object }).req).toBe(false);
-  });
-
-  it("types the Resume line through the window's command, and keeps a refusal's kind and the core's sentence", async () => {
-    const types: ResumePlan = { start: { kind: "types", harness: "claude", line: "claude --resume a1" } };
-    const ask = vi.fn().mockResolvedValue(undefined);
-    expect(await typeResume("t1", types, ask)).toEqual({ ok: true });
-    expect(ask).toHaveBeenCalledWith("type_resume", { tabId: "t1", shown: types });
-    const refusal = { kind: "failed", message: "Marshell failed before it typed anything, so nothing was typed." };
-    expect(await typeResume("t1", types, vi.fn().mockRejectedValue(refusal))).toEqual({ ok: false, kind: "failed", reason: refusal.message });
-    // A command that never reached the core is no refusal of its own: its text is shown, and it is no kind to branch on.
-    expect(await typeResume("t1", types, vi.fn().mockRejectedValue("not allowed"))).toEqual({ ok: false, reason: "not allowed" });
-  });
-
-  it("sets Allow Marshell to Input through the window's command, answering the saved value or the core's sentence", async () => {
-    const ask = vi.fn().mockResolvedValue(true);
-    expect(await setAllowInput(true, ask)).toBe(true);
-    expect(ask).toHaveBeenCalledWith("set_allow_input", { on: true });
-    await expect(setAllowInput(false, vi.fn().mockRejectedValue("Marshell's core isn't running."))).rejects.toThrow("Marshell's core isn't running.");
   });
 
   it("checks an administrator tab again through the window, the fresh plan or the core's sentence coming back", async () => {

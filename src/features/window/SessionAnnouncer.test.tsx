@@ -11,7 +11,7 @@ vi.mock("react", async () => ({ ...await vi.importActual("react"), ...(await imp
 beforeEach(() => void vi.useFakeTimers());
 afterEach(() => void vi.useRealTimers());
 
-const NOTE = "This shell doesn't offer Marshell a way to type its line, so Resume restarts the tab with this command.";
+const NOTE = "Its directory C:\\gone no longer exists, so Resume opens the shell in the directory it started in.";
 const closed: Notice = { id: 1, text: "Closed front." };
 
 /** The window's live region, and the way in the app says a sentence through it (#548). */

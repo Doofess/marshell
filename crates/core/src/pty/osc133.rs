@@ -108,6 +108,8 @@ const START_ATTESTED_PROMPT: &[u8] = b"633;A;";
 const START_ATTESTED_RUN: &[u8] = b"633;C;";
 const START_ATTESTED_DONE: &[u8] = b"633;D;";
 const START_ATTESTED_CWD: &[u8] = b"633;P;Cwd=";
+/// What the shell's next prompt says of its C mark (#538): `1` when it will send one for the next command it runs.
+const START_RUNS: &[u8] = b"633;P;MarshellRuns=";
 /// What the shell's next prompt says of Marshell's input keys (#450), and its answer to one of them.
 const START_INPUT: &[u8] = b"633;P;MarshellInput=";
 const START_INPUT_SEQ: &[u8] = b"633;P;MarshellInputSeq=";
@@ -147,9 +149,18 @@ pub struct Osc133Scanner {
     attests: bool,
     /// What the attested marks say the shell is doing.
     state: ShellState,
-    /// The shell has sent an attested C: only then is its attested prompt to be trusted, since a shell that never sends
-    /// one (pwsh without PSReadLine, bash whose DEBUG trap is someone else's) would stay at it while a program runs.
+    /// The shell has sent an attested C: its attested prompt is to be trusted then, or when it came with `marks_runs`,
+    /// since a shell that never sends one (pwsh without PSReadLine, bash whose DEBUG trap is someone else's) would stay at
+    /// it while a program runs.
     ran: bool,
+    /// The `MarshellRuns` property read since the last attested A, which the next attested A takes (#538).
+    runs_next: bool,
+    /// The latest attested A came with `MarshellRuns=1`.
+    marks_runs: bool,
+    /// A command ended whose start never came: at an attested prompt with no C since, an attested D gave an exit code
+    /// (#538, the owner's answer of 2026-12-25). From then on no `MarshellRuns` is believed, for the scanner's life, which
+    /// is its shell's: each shell a tab starts has a scanner of its own.
+    unseen_start: bool,
     /// The code of an attested D, which the attested A that follows reports: `Some(None)` for a D with no code.
     ended: Option<Option<i32>>,
     /// The parameter and intermediate bytes of the CSI sequence being read, `None` outside one. Only DECSET and DECRST
@@ -189,9 +200,17 @@ impl Osc133Scanner {
         self.state
     }
 
-    /// Whether the shell has sent an attested C: its attested prompt is trusted only then.
+    /// Whether the shell has sent an attested C: its attested prompt is trusted then, or by `marks_runs`.
     pub fn ran(&self) -> bool {
         self.ran
+    }
+
+    /// Whether the shell said, in the properties before its latest attested A, that it will send a C for the next command
+    /// it runs (`MarshellRuns=1`, #538): that prompt is trusted before the shell's first C. Never again once a command
+    /// ended whose C didn't come (`unseen_start`), as in a PowerShell whose profile calls `[Console]::SetOut`: such a
+    /// shell is then judged by `ran` alone, as one that never said it.
+    pub fn marks_runs(&self) -> bool {
+        self.marks_runs && !self.unseen_start
     }
 
     /// Whether the program asked for bracketed paste (DECSET 2004) after the shell's latest attested A, in the order
@@ -346,10 +365,16 @@ impl Osc133Scanner {
         let nonce = self.nonce.as_deref().unwrap_or_default().as_bytes();
         if start == START_ATTESTED_PROMPT {
             if carry == nonce {
+                // Only a D with a code ends a command: an empty Enter or a Ctrl+C sends one without, and a prompt drawn
+                // again none. One ahead of the first prompt ends nothing typed there, though PowerShell's has a code.
+                if self.state == ShellState::Prompt && matches!(self.ended, Some(Some(_))) {
+                    self.unseen_start = true;
+                }
                 self.state = ShellState::Prompt;
                 self.paste = false;
                 // The properties since the last A or C are this prompt's; an A without them offers nothing.
                 self.input = std::mem::take(&mut self.input_next);
+                self.marks_runs = std::mem::take(&mut self.runs_next);
                 if let Some(code) = self.ended.take() {
                     marks.push(Mark::Finished(code));
                 }
@@ -364,6 +389,10 @@ impl Osc133Scanner {
                 self.input = InputOffer::default();
                 self.input_next = InputOffer::default();
                 marks.push(Mark::Executed);
+            }
+        } else if start == START_RUNS {
+            if let Some(value) = without_nonce(carry, nonce) {
+                self.runs_next = value == b"1";
             }
         } else if start == START_INPUT || start == START_INPUT_SEQ || start == START_INPUT_WHY {
             // #450: what the shell's next prompt says of Marshell's input keys. A malformed one leaves no offer.
@@ -490,6 +519,7 @@ impl OscBody {
                     START_ATTESTED_RUN,
                     START_ATTESTED_DONE,
                     START_ATTESTED_CWD,
+                    START_RUNS,
                     START_INPUT,
                     START_INPUT_SEQ,
                     START_INPUT_WHY,
@@ -516,6 +546,7 @@ impl OscBody {
                     START_ATTESTED_PROMPT,
                     START_ATTESTED_RUN,
                     START_ATTESTED_DONE,
+                    START_RUNS,
                     START_INPUT,
                     START_INPUT_SEQ,
                     START_INPUT_WHY,
@@ -1936,6 +1967,74 @@ mod tests {
         let mut plain = Osc133Scanner::default();
         assert!(plain.scan(offering(2).as_bytes()).is_empty());
         assert_eq!(plain.input_offer(), None);
+    }
+
+    /// #538: a shell says before each prompt's attested A whether it will mark the next command. It counts for that prompt
+    /// alone, and only with the tab's nonce: a program can't have a prompt trusted. It is no mark, and no C.
+    #[test]
+    fn a_shell_says_at_each_prompt_whether_it_marks_its_commands() {
+        let mut s = switched();
+        s.scan(mark("A").as_bytes());
+        assert!(!s.marks_runs());
+        let says = format!("{}{}", mark("P;MarshellRuns=1"), mark("A"));
+        assert_split_attested(says.as_bytes(), &[Mark::PromptStart]);
+        s.scan(says.as_bytes());
+        assert!(s.marks_runs());
+        assert!(!s.ran());
+        // The next prompt says nothing, or that it won't.
+        s.scan(mark("A").as_bytes());
+        assert!(!s.marks_runs());
+        s.scan(format!("{}{}", mark("P;MarshellRuns=0"), mark("A")).as_bytes());
+        assert!(!s.marks_runs());
+        for forged in [
+            "\x1b]633;P;MarshellRuns=1\x1b\\",
+            "\x1b]633;P;MarshellRuns=1;deadbeef\x1b\\",
+            "\x1b]633;P;MarshellRuns=1;\x1b\\",
+        ] {
+            s.scan(format!("{forged}{}", mark("A")).as_bytes());
+            assert!(!s.marks_runs(), "{forged:?}");
+        }
+        // A tab without a nonce never hears it.
+        let mut plain = Osc133Scanner::default();
+        assert!(plain.scan(says.as_bytes()).is_empty());
+        assert!(!plain.marks_runs());
+    }
+
+    /// #538, the owner's answer of 2026-12-25: a command's end (a D with an exit code) at a prompt whose C never came ends
+    /// the belief in the shell's `MarshellRuns`, from the A it comes with on and for the shell's life. A D with no code (an
+    /// empty Enter, a Ctrl+C), a prompt drawn again (no D), and an end whose C came don't; nor does one without the nonce,
+    /// or one ahead of the shell's first prompt, where nothing was typed: PowerShell's first prompt says `D;0`, for the
+    /// `-Command` that loaded Marshell's script.
+    #[test]
+    fn an_end_without_its_start_ends_the_belief_in_the_shells_promise() {
+        let says = format!("{}{}", mark("P;MarshellRuns=1"), mark("A"));
+        let prompt = |done: &str| format!("{}{says}", mark(done));
+        for (case, bytes, believed) in [
+            ("an empty Enter or a Ctrl+C", prompt("D;"), true),
+            ("a prompt drawn again", says.clone(), true),
+            ("a command", format!("{}{}", mark("C"), prompt("D;0")), true),
+            ("a forged end", format!("\x1b]633;D;0;deadbeef\x1b\\{says}"), true),
+            ("a plain end", format!("\x1b]133;D;0\x1b\\{says}"), true),
+            ("an end with no start", prompt("D;0"), false),
+            ("a failed one", prompt("D;1"), false),
+        ] {
+            let mut s = switched();
+            s.scan(prompt("D;").as_bytes());
+            assert!(s.marks_runs(), "{case}: the first prompt");
+            s.scan(bytes.as_bytes());
+            assert_eq!(s.marks_runs(), believed, "{case}");
+        }
+
+        let mut s = switched();
+        s.scan(prompt("D;0").as_bytes());
+        assert!(s.marks_runs(), "ahead of the first prompt");
+        s.scan(prompt("D;0").as_bytes());
+        // No later promise is believed, not after a command the shell did mark either, which `ran` then says.
+        for bytes in [prompt("D;"), says.clone(), format!("{}{}", mark("C"), prompt("D;0"))] {
+            assert!(!s.marks_runs() && !s.ran());
+            s.scan(bytes.as_bytes());
+        }
+        assert!(!s.marks_runs() && s.ran());
     }
 
     /// The shell's answer to an input key: `633;Q;<seq>;<state>;<nonce>`, at every cut. A reply without the nonce, or

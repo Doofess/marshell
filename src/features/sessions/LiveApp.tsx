@@ -191,7 +191,6 @@ import { focusShellTerminal, shellAutoFolded, shellTerminalFocused } from "./she
 import { shellPanelAsk } from "./shellPanelAsk";
 import { shellRespawn } from "./shellRespawn";
 import { ENDED_PHRASE, lastSegment, nameAgents, planRing } from "./toRow";
-import { TypedBar, typedHidden } from "./TypedBar";
 import { useSessions } from "./useSessions";
 
 /** The size a new session starts at until a terminal has been measured. */
@@ -206,8 +205,8 @@ const MENU_BUTTONS = ".sidebar__menu, .rail__menu";
 
 /**
  * A tab's Resume bar over the core's plan: asked for as the bar comes up and as the tab or the core changes, and forgotten
- * when the bar goes. `held`: Resume is out, so what the bar shows stays. `onScreen`: `resumeBarOnScreen`. What the shell's
- * next prompt and a return to the screen mean for the plan is the actions' (`seeResumeBar`).
+ * when the bar goes. `held`: Resume is out, so what the bar shows stays. `onScreen`: `resumeBarOnScreen`. What a return to
+ * the screen means for the plan is the actions' (`seeResumeBar`).
  */
 function SessionResumeBar({ actions, endpoint, info, held, onScreen, ...props }: Omit<ComponentProps<typeof ResumeBar>, "answer" | "refusal" | "needsAck" | "onCheckAgain"> & { actions: SessionActions; endpoint: Endpoint; info: SessionInfo; held: boolean; onScreen: boolean }) {
   const { resumePlans, resumeRefusals } = useSyncExternalStore(actions.subscribe, actions.getState);
@@ -215,12 +214,9 @@ function SessionResumeBar({ actions, endpoint, info, held, onScreen, ...props }:
     if (!held) void actions.loadResumePlan(info.tab_id);
   }, [endpoint, info.tab_id, info.state.kind, info.harness, held]);
   useEffect(() => () => actions.forgetResumePlan(info.tab_id), [actions, info.tab_id]);
-  // Each snapshot carries a new command object, so its parts are what is watched.
-  const lastExit = info.command.kind === "prompt" ? info.command.last_exit : undefined;
-  const promptNumber = info.command.kind === "prompt" ? info.command.number : undefined;
   // `renderTerminal` gives the bar the keyboard only where it draws no terminal for the tab.
   const takesKeys = props.keyboard && resumeTakesKeyboard(props.keyboard);
-  useEffect(() => actions.seeResumeBar(info.tab_id, info.command, onScreen, takesKeys), [actions, info.tab_id, info.command.kind, lastExit, promptNumber, onScreen, held, takesKeys]);
+  useEffect(() => actions.seeResumeBar(info.tab_id, onScreen, takesKeys), [actions, info.tab_id, onScreen, held, takesKeys]);
   return <ResumeBar {...props} answer={resumePlans[info.tab_id]} refusal={resumeRefusals[info.tab_id]} needsAck={actions.resumeNeedsAck(info.tab_id)} onCheckAgain={() => void actions.recheckResumePlan(info.tab_id, true)} />;
 }
 
@@ -258,7 +254,7 @@ export function LiveApp() {
   // Each hook agent's (Claude Code, Codex, Antigravity) hook state, read when the window opens and again after each change in the Agents dialog or the onboarding. Never polled.
   const [{ detections, detectionFailed }, setSetupDetections] = useState<SetupDetections>(() => ({ detections: [], detectionFailed: new Set() }));
   const [hooks, setHooks] = useState<Partial<Record<HookAgent, HookInstall>>>({});
-  const { endpoint, profiles, rows: unmarkedRows, infos, closed, shellPanel, permissions, opens, typed, dismissTyped, now, selectedId, loaded, select, reloadProfiles, error } = useSessions(hooks, detections);
+  const { endpoint, profiles, rows: unmarkedRows, infos, closed, shellPanel, permissions, opens, now, selectedId, loaded, select, reloadProfiles, error } = useSessions(hooks, detections);
   // A row whose unread check came from Mark unread says so (`marked`), so no glyph draws that check in as if a cycle had finished.
   const rows = useMarkedRows(unmarkedRows);
   // The company CLIs found on this machine: Settings lists Accounts and a section for each. Read with the hooks.
@@ -589,8 +585,6 @@ export function LiveApp() {
     if (settled && loaded && fillsEmptyPane(view.panes, selectedId)) dispatch({ type: "select", tabId: selectedId! });
   }, [settled, loaded, selectedId, view.panes, dispatch]);
   useEffect(() => () => actions.dispose(), [actions]);
-  useEffect(() => actions.followAllowInput(), [actions]);
-  useEffect(() => actions.sayTypings(typed), [actions, typed]);
   useEffect(() => actions.endPresses(), [actions, infos]);
   const { toast, closing, restarting, restartLoading, reopening, pauseBar, renaming, focusToken, resuming, resumed } = useSyncExternalStore(actions.subscribe, actions.getState);
   // Empty windows open the launcher after onboarding, except while Reopen needs the checkbox and the keyboard.
@@ -907,7 +901,7 @@ export function LiveApp() {
     shellPanel: sidebarExpanded,
     sidebarToggle: sidebarToggleFor(sidebarPref, sidebarMode(width, sidebarPref)) !== null,
   });
-  const hiddenCommands = useMemo(() => [...baseHidden, ...idle, ...(adminCommandHidden(os) ? ["new-session-admin"] : []), ...(browserTabs(os) ? [] : ["new-browser-tab", "open-url", "clear-browser-data", "save-screenshot", "save-full-screenshot"]), ...(scriptControl?.kind === "run" ? [] : ["run-script"]), ...(scriptControl?.kind === "stop" ? [] : ["stop-script"]), ...typedHidden(typed, focusedId)], [baseHidden, idle, scriptControl?.kind, os, typed, focusedId]);
+  const hiddenCommands = useMemo(() => [...baseHidden, ...idle, ...(adminCommandHidden(os) ? ["new-session-admin"] : []), ...(browserTabs(os) ? [] : ["new-browser-tab", "open-url", "clear-browser-data", "save-screenshot", "save-full-screenshot"]), ...(scriptControl?.kind === "run" ? [] : ["run-script"]), ...(scriptControl?.kind === "stop" ? [] : ["stop-script"])], [baseHidden, idle, scriptControl?.kind, os]);
   // An Ended administrator row's Resume reads "Reopen as administrator" in the palette too.
   const liveLabels = useMemo(() => (focusedRow?.elevated ? { ...paletteLabels, resume: REOPEN_AS_ADMIN } : paletteLabels), [paletteLabels, focusedRow?.elevated]);
 
@@ -2360,7 +2354,6 @@ export function LiveApp() {
     if (id === "run-script") return void setTimeout(runRepoScript, 0);
     if (id === "stop-script") return void stopRepoScript();
     if (id === "copy-recording-path") return void (endpoint && focusedId && copyRecordingPath(endpoint, focusedId, announce));
-    if (id === "dismiss-typed-notice") return void (focusedId !== undefined && dismissTyped(focusedId));
     // After the palette has given focus back, so the sheet takes it from the right place and returns it there.
     if (id === "review-task") return void setTimeout(() => reviewSession(focusedId), 0);
     // A task whose folder is gone has no session: its sheet (only the remove step) opens for no tab.
@@ -2577,8 +2570,8 @@ export function LiveApp() {
   }, [infos, overlay]);
 
   // One tab's content, in the window: its terminal, and under it the Resume strip while it is Ended or
-  // Exited, or its harness has exited into its shell. An Ended tab has no terminal at all. The wrapper is the same for every state,
-  // so a session that exits keeps its terminal (and its scrollback) mounted when the strip appears.
+  // Exited. An Ended tab has no terminal at all. The wrapper is the same for every state, so a session that exits keeps its
+  // terminal (and its scrollback) mounted when the strip appears.
   const renderTerminal = useCallback(
     (row: RowModel, shown = true) => {
       if (!endpoint) return null;
@@ -2587,7 +2580,7 @@ export function LiveApp() {
       const info = infos.find((i) => i.tab_id === row.id);
       // While Resume is out the core already says Running, but the strip stays and the terminal waits (see `resuming` in sessionActions).
       const held = heldRow(row);
-      const { bar, live = false } = resumeBarFor(row, info, held) ?? {};
+      const bar = resumeBarFor(row, info, held);
       const hasTerminal = bar === undefined || bar.phrase !== ENDED_PHRASE;
       const profileGone = info && resumeBlockedReason(info.profile_id, profiles);
       const focus = terminalFocusProps({ selected: row.id === focusedId, linkHeld, overlayUp: launcherOpen || reopening !== null || overlay !== null || review !== null });
@@ -2626,26 +2619,15 @@ export function LiveApp() {
               info={info}
               held={held !== undefined}
               onScreen={resumeBarOnScreen({ shown, tabId: row.id, focusedId, terminalsHidden: terminalsHiddenRef.current })}
-              exited={live && info.agent !== null ? agentLabel(info.agent) : undefined}
               disabledReason={profileGone}
               keyboard={hasTerminal ? undefined : { selected: focus.autoFocus, blocked: focus.focusBlocked, visible: shown, token: focusToken }}
               onResume={(acknowledged) => startResume(bar, acknowledged, true)}
             />
           )}
-          {row.id in typed && (
-            <TypedBar
-              line={typed[row.id]!.line}
-              at={typed[row.id]!.at}
-              onDismiss={() => {
-                dismissTyped(row.id);
-                actions.focusTerminal();
-              }}
-            />
-          )}
         </div>
       );
     },
-    [endpoint, panelTab?.tabId, heldRow, resumed, infos, profiles, detections, detectionFailed, startResume, startingTexts, onSize, launcherOpen, reopening, overlay, review, focusedId, focusToken, linkHeld, promptJump, onPromptJump, themeFor, overrideOf, terminalFont, typed],
+    [endpoint, panelTab?.tabId, heldRow, resumed, infos, profiles, detections, detectionFailed, startResume, startingTexts, onSize, launcherOpen, reopening, overlay, review, focusedId, focusToken, linkHeld, promptJump, onPromptJump, themeFor, overrideOf, terminalFont],
   );
 
   if (error) {

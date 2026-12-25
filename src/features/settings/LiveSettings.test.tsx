@@ -2,8 +2,7 @@ import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { SETTINGS_SECTIONS, type CompanyAgent, type SettingsSection } from "./settingsSections";
-import type { SettingsSync } from "../appearance/settingsSync";
-import { LiveSettings, SettingsPanels } from "./LiveSettings";
+import { SettingsPanels } from "./LiveSettings";
 import { holdFocus, type GuardDom } from "../../lib/focusGuard";
 import { closeOrRefuse, firstRefusing, closesSettings, focusSettingsHeading, freshSettingsStart, isTextEntry, mountedWith, paletteSection, settingsFocusFallback, settingsStart, settingsTabTarget, visibleControls } from "./settingsRouting";
 
@@ -86,15 +85,6 @@ describe("mountedWith", () => {
   it("keeps one that is already mounted, and returns the same list so a render sets no state", () => {
     const mounted: SettingsSection[] = ["terminal", "agents"];
     expect(mountedWith(mounted, "terminal")).toBe(mounted);
-  });
-});
-
-describe("LiveSettings: the Terminal section", () => {
-  it("holds Allow Marshell to Input, off by default", () => {
-    const sync = { allowInput: false, readFailed: false, subscribe: () => () => {}, load: vi.fn() } as unknown as SettingsSync;
-    const h = renderToStaticMarkup(<LiveSettings sync={sync} section="terminal" onSection={vi.fn()} announce={vi.fn()} onNotifications={vi.fn()} onClose={vi.fn()} />);
-    expect(h).toContain("Allow Marshell to Input");
-    expect(h).toMatch(/<input[^>]*role="switch"/);
   });
 });
 

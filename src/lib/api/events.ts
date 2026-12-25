@@ -3,7 +3,6 @@ import type { Endpoint } from "../../generated/Endpoint";
 import type { PaneOpen } from "../../generated/PaneOpen";
 import type { PermissionView } from "../../generated/PermissionView";
 import type { SessionsSnapshot } from "../../generated/SessionsSnapshot";
-import type { TypedNotice } from "../../generated/TypedNotice";
 
 const RETRY_BASE_MS = 250;
 const RETRY_MAX_MS = 5000;
@@ -23,7 +22,6 @@ export class EventSocket {
     private readonly onSnapshot: (s: SessionsSnapshot) => void,
     private readonly onPermissions?: (p: PermissionView[]) => void,
     private readonly onOpens?: (opens: PaneOpen[]) => void,
-    private readonly onTyped?: (notice: TypedNotice) => void,
   ) {
     this.connect();
   }
@@ -41,7 +39,6 @@ export class EventSocket {
       if (event?.type === "sessions") this.onSnapshot(event.data);
       else if (event?.type === "permissions") this.onPermissions?.(event.data);
       else if (event?.type === "opens") this.onOpens?.(event.data);
-      else if (event?.type === "typed") this.onTyped?.(event.data);
     };
     ws.onclose = () => {
       this.ws = null;
@@ -66,14 +63,7 @@ export class EventSocket {
 export type CoreEvent =
   | { type: "sessions"; data: SessionsSnapshot }
   | { type: "permissions"; data: PermissionView[] }
-  | { type: "opens"; data: PaneOpen[] }
-  | { type: "typed"; data: TypedNotice };
-
-/** A notice that Marshell typed a line into a tab, with each field the app reads. */
-function isTyped(data: unknown): data is TypedNotice {
-  const d = data as Partial<TypedNotice> | null | undefined;
-  return typeof d === "object" && d !== null && typeof d.tab_id === "string" && typeof d.feature === "string" && typeof d.line === "string";
-}
+  | { type: "opens"; data: PaneOpen[] };
 
 /** A list of open requests, each with the fields the app reads. */
 function isOpens(data: unknown): data is PaneOpen[] {
@@ -91,7 +81,6 @@ export function parseEvent(data: unknown): CoreEvent | null {
     if (msg.type === "sessions" && msg.data) return { type: "sessions", data: msg.data as SessionsSnapshot };
     if (msg.type === "permissions" && Array.isArray(msg.data)) return { type: "permissions", data: msg.data as PermissionView[] };
     if (msg.type === "opens" && isOpens(msg.data)) return { type: "opens", data: msg.data };
-    if (msg.type === "typed" && isTyped(msg.data)) return { type: "typed", data: msg.data };
     return null;
   } catch {
     return null;

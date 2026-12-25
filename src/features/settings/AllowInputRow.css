@@ -1,4 +1,0 @@
-/* The row sits under the Terminal section's fields. */
-.allow-input {
-  margin-block-start: var(--space-4);
-}
