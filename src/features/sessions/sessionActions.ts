@@ -801,7 +801,9 @@ export class SessionActions {
     const offScreen = !fromBar && (selectedId !== tabId || terminalsHidden === true);
     // The bar shows a refusal: Resume from the palette or a menu is the keyboard's "Check again", and starts nothing unseen.
     if (shown?.ok === false) {
-      if (needsBar && offScreen) this.showBar(tabId);
+      // Guard: whatever the tab's state, its toast is about that tab, and "Press Resume to run what the bar shows." is only
+      // true of a bar in sight (#555).
+      if (offScreen) this.showBar(tabId);
       // Held meanwhile, so a second press waits and the window's hold on the row ends with it.
       this.set({ resuming: [...this.state.resuming, tabId] });
       const note = await this.recheck(tabId, false);

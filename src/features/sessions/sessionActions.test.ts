@@ -2309,18 +2309,67 @@ describe("a Resume bar asks for its plan again (#548)", () => {
       await s.actions.resume("a", false, true);
       expect(s.resume).toHaveBeenCalledTimes(1);
     });
+  });
 
-    it("on a rechecked tab with no terminal, whose Resume is then read with it", async () => {
+  // Its toast is about that tab, and "Press Resume to run what the bar shows." is only true of a bar in sight (#555).
+  describe("Resume from a menu, on a refused bar off screen, shows the bar at that press", () => {
+    /** A tab with no terminal, refused, with another tab in front of it. */
+    const elsewhere = async () => {
       const s = await onRefusal({ state: { kind: "ended" } } as Partial<SessionInfo>);
-      await leaves(s);
+      s.context.selectedId = "b";
+      await s.see(unknown, false);
+      return s;
+    };
+    const comes = async (s: Setup) => {
+      s.context.selectedId = "a";
+      await s.see(unknown);
+    };
+
+    it("checks and starts nothing, and Resume read with the plan that landed first runs at the next press", async () => {
+      const s = await elsewhere();
+      const log = said(s.actions);
       await s.actions.resume("a");
       await vi.advanceTimersByTimeAsync(0);
-      await s.actions.resume("a");
-      nothingYet(s);
+      expect(s.select).toHaveBeenCalledExactlyOnceWith("a");
+      expect(s.recheckPlan).toHaveBeenCalledTimes(1);
+      expect(s.resume).not.toHaveBeenCalled();
       await comes(s);
-      expect(s.aloud).toEqual([]);
+      expect(log).toEqual([pressAgain]);
       await s.actions.resume("a", false, true);
       expect(s.resume).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ["said in its turn", false, note],
+      ["said by a press made before its turn, which runs nothing", true, `at once: ${note}`],
+    ])("says the plan's note where the bar is drawn before the plan lands: %s", async (_name, busy, heard) => {
+      const s = await elsewhere();
+      let answer: (a: ResumePlanAnswer) => void = () => {};
+      s.recheckPlan.mockReturnValueOnce(new Promise<ResumePlanAnswer>((done) => (answer = done)));
+      const pressed = s.actions.resume("a");
+      expect(s.select).toHaveBeenCalledExactlyOnceWith("a");
+      await comes(s);
+      s.speech.busy = busy;
+      answer(plan(restarts));
+      await pressed;
+      await vi.advanceTimersByTimeAsync(RESUME_HOLD_MS);
+      if (busy) {
+        await s.actions.resume("a", false, true);
+        expect(s.resume).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(RESUME_HOLD_MS);
+      }
+      expect(s.aloud).toEqual([heard]);
+      await s.actions.resume("a", false, true);
+      expect(s.resume).toHaveBeenCalledTimes(1);
+    });
+
+    it("with the refusal's toast where the check refuses again", async () => {
+      const s = await elsewhere();
+      s.recheckPlan.mockResolvedValue(refused(busy));
+      await s.actions.resume("a");
+      expect(s.select).toHaveBeenCalledExactlyOnceWith("a");
+      expect(s.actions.getState().toast?.text).toBe(busy);
+      expect(s.resume).not.toHaveBeenCalled();
     });
   });
 
