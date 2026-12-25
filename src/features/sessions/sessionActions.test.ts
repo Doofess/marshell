@@ -1013,16 +1013,18 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     const flush = () => vi.advanceTimersByTimeAsync(0);
     /** What LiveApp gives the bar, `drawn` being MainWindow's word on its terminal. */
     const onScreen = (drawn: boolean) => resumeBarOnScreen({ shown: drawn, tabId: "a", focusedId: context.selectedId, terminalsHidden: context.terminalsHidden });
+    /** The window draws no terminal for an Ended tab. */
+    const hasTerminal = () => context.infos[0]!.state.kind !== "ended";
     /** The bar coming up, as LiveApp's effects do it. */
     const up = async (command: SessionInfo["command"] = unknown) => {
       void actions.loadResumePlan("a");
-      actions.seeResumeBar("a", command, onScreen(true));
+      actions.seeResumeBar("a", command, onScreen(true), hasTerminal());
       await flush();
     };
     /** `drawn` can be ahead of the context: MainWindow draws first what the window's own count says later. */
     const see = async (command: SessionInfo["command"], drawn = true) => {
       context.infos = [{ ...context.infos[0]!, command }];
-      actions.seeResumeBar("a", command, onScreen(drawn));
+      actions.seeResumeBar("a", command, onScreen(drawn), hasTerminal());
       await flush();
     };
     /**
@@ -2115,7 +2117,34 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     expect(s.aloud).toEqual([note, note]);
   });
 
-  // A load the window makes (the core reconnecting) can turn a typed line into a Restart, as a prompt can.
+  const exited = { state: { kind: "exited", code: 1 } } as Partial<SessionInfo>;
+
+  // An exited tab keeps its terminal, so coming to it never puts the keys on Resume: only the announcer says its note (#555).
+  it.each([
+    ["on screen", (s: Setup) => s.actions.loadResumePlan("a")],
+    ["off screen, once it is back", (s: Setup) => away(s, () => s.actions.loadResumePlan("a"))],
+  ])("says once, in its turn, the note a later load brings an exited tab %s", async (_name, load) => {
+    const s = barSetup([plan(stoppedShell), plan(noted)], exited);
+    await s.up();
+    s.speech.busy = true;
+    await load(s);
+    expect(s.aloud).toEqual([]);
+    s.speech.turns();
+    await s.actions.loadResumePlan("a");
+    s.speech.turns();
+    expect(s.aloud).toEqual([noted.note]);
+  });
+
+  it("says nothing for a later load's note on a tab with no terminal, whose one press still resumes it", async () => {
+    const s = barSetup([plan(stoppedShell), plan(noted)], { state: { kind: "ended" } } as Partial<SessionInfo>);
+    await s.up();
+    await away(s, () => s.actions.loadResumePlan("a"));
+    await s.actions.resume("a", false, true);
+    expect(s.aloud).toEqual([]);
+    expect(s.resume).toHaveBeenCalledTimes(1);
+  });
+
+  // Turning "Allow Marshell to Input" off turns a typed line into a Restart, as a prompt can turn one.
   it("says once, in its turn, the note a load brings a live tab on screen, and nothing for the same one again", async () => {
     const s = barSetup([plan(types), plan(restarts)]);
     await s.up();

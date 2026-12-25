@@ -202,6 +202,8 @@ type Bar = {
   seen?: string;
   /** Whether the tab was on screen then. */
   onScreen?: boolean;
+  /** Whether the window draws a terminal for the tab. Without one, coming to it puts the keys on Resume. */
+  hasTerminal?: boolean;
   /** An ask came due off screen: it is made when the tab comes back. */
   missed?: boolean;
   /** The retries made since the last ask that wasn't one, and the timer of the next. */
@@ -538,13 +540,13 @@ export class SessionActions {
         this.showPlan(tabId, answer, why);
         const again = answered && !answer.ok && this.retryLater(tabId, bar);
         // The first answer to land is what the bar showed from the start, whichever ask it was: nothing has changed yet.
-        // A live tab's later load is an unasked change like any other (a reconnect can turn a typed line into a Restart).
-        // A stopped tab's says nothing, on screen or off: coming to it puts the keys on Resume, which is read with the
-        // note, and a menu resumes it from another tab. A refused click's reload says it all the same, and the window's
-        // own load can overtake that one, so this goes by the bar.
+        // A later load is an unasked change like any other (turning "Allow Marshell to Input" off turns a typed line
+        // into a Restart). Where the tab has no terminal it says nothing, on screen or off: coming to it puts the keys
+        // on Resume, which is read with the note, and a menu resumes it from another tab. An exited tab keeps its
+        // terminal, so its note is said (#555). A refused click's reload says it all the same, and the window's own load
+        // can overtake that one, so this goes by the bar.
         // Guard: nor is a sentence still unheard counted as heard by such a load (#548).
-        const stopped = this.deps.context().infos.find((i) => i.tab_id === tabId)?.state.kind !== "running";
-        const silent = why === "load" && stopped && !bar.refused && !unheard;
+        const silent = why === "load" && bar.hasTerminal === false && !bar.refused && !unheard;
         if (bar.told === undefined || silent) bar.told = answer;
         // Guard: a request that failed says nothing, whoever's load it was; a refusal the core gives is said (#555).
         else if (answered && !again) this.settle(tabId, bar, answer, keysMove);
@@ -643,11 +645,12 @@ export class SessionActions {
   }
 
   /**
-   * What the tab's Resume bar sees now: its shell's command state, and whether it is on screen (`resumeBarOnScreen`). A
-   * shell that reaches a prompt may have a new plan for Resume (the core reads it then), and a refused bar that comes back
-   * on screen may be stale, so the bar asks again. It only replaces what the bar shows, and starts nothing.
+   * What the tab's Resume bar sees now: its shell's command state, whether it is on screen (`resumeBarOnScreen`), and
+   * whether the window draws the tab a terminal. A shell that reaches a prompt may have a new plan for Resume (the core
+   * reads it then), and a refused bar that comes back on screen may be stale, so the bar asks again. It only replaces
+   * what the bar shows, and starts nothing.
    */
-  seeResumeBar(tabId: string, command: CommandState, onScreen: boolean): void {
+  seeResumeBar(tabId: string, command: CommandState, onScreen: boolean, hasTerminal = true): void {
     const bar = this.bars.get(tabId);
     if (!bar) return;
     const seen = promptOf(command);
@@ -656,6 +659,7 @@ export class SessionActions {
     bar.seen = seen;
     // Only what the bar was given: its effect runs when that changes, so nothing stored here can be left behind.
     bar.onScreen = onScreen;
+    bar.hasTerminal = hasTerminal;
     const back = wasOff && bar.onScreen;
     if (!bar.onScreen || command.kind === "running") clearTimeout(bar.retry);
     // While Resume is out what the bar shows stays. A menu's Resume of a refused bar is a "Check again", though, which
