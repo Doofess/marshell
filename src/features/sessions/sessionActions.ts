@@ -175,6 +175,8 @@ type Deps = {
   settings?: { readonly pauseWarned: boolean; markPauseWarned(): Promise<void>; readonly allowInput?: boolean | null; subscribe?(listener: () => void): () => void };
   /** Whether the keyboard is on the "Check again" of the tab's Resume bar now. Left out means it never is. */
   checkAgainHasKeys?: (tabId: string) => boolean;
+  /** Whether the keyboard is on the Resume of the tab's bar now. Left out means it never is. */
+  resumeHasKeys?: (tabId: string) => boolean;
   /** Whether a popup holds the keys now, so a move to a bar's Resume wouldn't stay. Left out means none does. */
   popupHoldsKeys?: () => boolean;
   /** Says a bar's sentence in its turn at the window's announcer: no toast. Left out means nothing is said. */
@@ -712,7 +714,8 @@ export class SessionActions {
   /**
    * "Check again" on a bar the core refused: it drops what earlier clicks found and checks afresh. An administrator tab asks
    * through the window. The bar is no live region, so a reason that stays is said, and so is a new plan's note
-   * unless the keys move to Resume, as they do for the bar's own button (`fromButton`) with no popup up.
+   * unless the keys move to Resume, as they do for the bar's own button (`fromButton`) with no popup up. Keys already
+   * there don't move, so the note is said (#556).
    */
   async recheckResumePlan(tabId: string, fromButton = false): Promise<void> {
     (await this.recheck(tabId, fromButton))?.();
@@ -743,7 +746,8 @@ export class SessionActions {
       (fresh) => {
         // Read before the bar is redrawn.
         // Guard: a popup takes the keys straight back from Resume, so nothing reads the note there (#555).
-        const keysMove = fresh.ok && this.deps.popupHoldsKeys?.() !== true && (fromButton || this.deps.checkAgainHasKeys?.(tabId) === true);
+        // Guard: nor does anything where the keys are on Resume already, since focus doesn't move (#556).
+        const keysMove = fresh.ok && this.deps.popupHoldsKeys?.() !== true && this.deps.resumeHasKeys?.(tabId) !== true && (fromButton || this.deps.checkAgainHasKeys?.(tabId) === true);
         const shown = this.state.resumePlans[tabId];
         this.set({ resumePlans: { ...this.state.resumePlans, [tabId]: fresh } });
         if (!bar) return;

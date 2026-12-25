@@ -991,8 +991,11 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     const resume = vi.fn().mockResolvedValue({ ok: true });
     const restart = vi.fn().mockResolvedValue({ ok: true });
     const ask = vi.fn().mockResolvedValue(undefined);
-    /** Whether the keyboard is on the bar's "Check again", which is there only while the bar shows a refusal. */
-    const keys = { onCheckAgain: false };
+    /**
+     * Whether the keyboard is on the bar's "Check again", which is there only while the bar shows a refusal, and whether it
+     * is on its Resume.
+     */
+    const keys = { onCheckAgain: false, onResume: false };
     /** Whether a popup (the palette, a menu, a dialog, a sheet) holds the keys. */
     const popup = { open: false };
     const close = vi.fn().mockResolvedValue(undefined);
@@ -1014,6 +1017,7 @@ describe("a Resume bar asks for its plan again (#548)", () => {
       ask,
       checkAgainHasKeys: (tabId) => keys.onCheckAgain && actions.getState().resumePlans[tabId]?.ok === false,
       popupHoldsKeys: () => popup.open,
+      resumeHasKeys: () => keys.onResume,
     });
     const flush = () => vi.advanceTimersByTimeAsync(0);
     /** What LiveApp gives the bar, `drawn` being MainWindow's word on its terminal. */
@@ -2207,6 +2211,21 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     await s.actions.resume("a");
     expect(s.aloud).toEqual([heard]);
     expect(s.restart).not.toHaveBeenCalled();
+  });
+
+  // Focus doesn't move onto a button that has it, so nothing reads the note it now describes (#556).
+  it.each([
+    ["a live tab", {} as Partial<SessionInfo>],
+    ["a tab with no terminal", { state: { kind: "ended" } } as Partial<SessionInfo>],
+  ])("says the note of the bar's own Check again where the keys are already on Resume as it is answered: %s", async (_name, row) => {
+    const s = await onRefusal(row);
+    let answer: (a: ResumePlanAnswer) => void = () => {};
+    s.recheckPlan.mockReturnValueOnce(new Promise<ResumePlanAnswer>((done) => (answer = done)));
+    const checked = s.actions.recheckResumePlan("a", true);
+    s.keys.onResume = true;
+    answer(plan(restarts));
+    await checked;
+    expect(s.aloud).toEqual([note]);
   });
 
   // The bar showed a refusal since, so what it shows now is news, though its words were heard before.

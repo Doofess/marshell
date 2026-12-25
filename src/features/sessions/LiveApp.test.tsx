@@ -1083,6 +1083,9 @@ describe("LiveApp: Resume that only shows a tab's bar (#541)", () => {
   it("tells the actions whether the keyboard is on a tab's Check again", () => {
     const at = source.indexOf("const actions = useMemo(");
     expect(source.slice(at, source.indexOf("\n", at))).toContain(`checkAgainHasKeys: (id) => document.activeElement?.getAttribute("data-check-again") === id`);
+    // Focus already on Resume doesn't move there, so nothing reads a new note (#556): the bar marks its button.
+    expect(source.slice(at, source.indexOf("\n", at))).toContain(`resumeHasKeys: (id) => document.activeElement?.getAttribute("data-resume") === id`);
+    expect(readFileSync(join(__dirname, "ResumeBar.tsx"), "utf8")).toContain("data-resume={row.id}");
     // The focus guard's own list of open popups, which is what would take the keys back from Resume (#555).
     expect(source.slice(at, source.indexOf("\n", at))).toContain("popupHoldsKeys, say: ");
   });

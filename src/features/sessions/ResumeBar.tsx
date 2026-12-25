@@ -169,6 +169,7 @@ export function ResumeBar({
           type="button"
           className="resume-bar__btn"
           data-primary
+          data-resume={row.id}
           ref={button}
           aria-describedby={describedBy}
           aria-disabled={allowed ? undefined : true}
