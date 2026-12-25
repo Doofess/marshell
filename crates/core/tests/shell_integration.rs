@@ -2379,6 +2379,119 @@ fn bash_prompt_command_overwriting_ps1_keeps_marks() {
     sh.expect(Mark::PromptStart);
 }
 
+/// The numbers of the prompts the window hears of (`CommandState::Prompt`, #554) as a tab's row folds `marks`: one for
+/// each frame that shows a prompt.
+#[cfg(windows)]
+fn prompts_heard(marks: &[Mark]) -> Vec<u32> {
+    let reg = marshell_core::registry::Registry::new();
+    reg.reserve(
+        "t",
+        marshell_core::registry::Relaunch {
+            profile_id: "test".into(),
+            agent: None,
+            cwd: String::new(),
+            mode: None,
+            name: "Test".into(),
+            preset: None,
+            elevated: false,
+        },
+    );
+    let view = marshell_protocol::api::UiView {
+        window_focused: false,
+        visible_tabs: Vec::new(),
+        main_tab: None,
+    };
+    let mut frames = reg.subscribe();
+    frames.borrow_and_update();
+    let mut heard = Vec::new();
+    for mark in marks {
+        reg.mark("t", mark.clone(), &view);
+        if frames.has_changed().unwrap()
+            && let marshell_protocol::api::CommandState::Prompt { number, .. } =
+                &frames.borrow_and_update().sessions[0].command
+        {
+            heard.push(number.expect("a prompt has its number"));
+        }
+    }
+    heard
+}
+
+/// Every key press or line of `prompts` brings `sh` to one new prompt, which the window hears of once, and those of
+/// `redraws` and a resize bring none (#554). `sh` has just started.
+#[cfg(windows)]
+fn hears_each_prompt_once(name: &str, sh: &mut Shell, prompts: &[&str], redraws: &[&str]) {
+    sh.expect(Mark::PromptStart);
+    sh.settle();
+    let mut want: Vec<u32> = vec![1];
+    assert_eq!(prompts_heard(&shape_marks(sh)), want, "{name}: the first prompt");
+    for keys in prompts {
+        sh.session.write_input(keys.as_bytes().to_vec());
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        want.push(want.len() as u32 + 1);
+        let marks = shape_marks(sh);
+        assert_eq!(prompts_heard(&marks), want, "{name}: {keys:?} in {marks:?}");
+    }
+    for keys in redraws {
+        let before = sh.output.len();
+        sh.session.write_input(keys.as_bytes().to_vec());
+        let deadline = Instant::now() + TIMEOUT;
+        while sh.output.len() == before {
+            assert!(Instant::now() < deadline, "{name}: {keys:?} drew nothing");
+            sh.read_some();
+        }
+        sh.settle();
+        let marks = shape_marks(sh);
+        assert_eq!(prompts_heard(&marks), want, "{name}: {keys:?} in {marks:?}");
+    }
+    sh.session.resize(60, 20).unwrap();
+    sh.settle();
+    sh.session.resize(120, 40).unwrap();
+    sh.settle();
+    let marks = shape_marks(sh);
+    assert_eq!(prompts_heard(&marks), want, "{name}: a resize in {marks:?}");
+}
+
+/// #554: an empty Enter, a Ctrl+C at an empty prompt and on a half-typed line, a command that ends at once and one that
+/// clears the screen each bring Git Bash and cmd to one new prompt. Ctrl+L in bash draws the prompt again: its PS1's
+/// plain A comes with no D. In cmd Ctrl+L is a character on the line.
+#[cfg(windows)]
+#[test]
+fn git_bash_and_cmd_reach_a_new_prompt_for_each_enter_and_ctrl_c() {
+    if let Some(bash) = bash() {
+        let mut sh = Shell::start(profile(&bash, ShellFamily::Posix), |_| {});
+        let prompts = ["\r", "\x03", "abc\x03", "true\r", "true\r", "clear\r"];
+        hears_each_prompt_once("bash", &mut sh, &prompts, &["\x0c"]);
+    } else {
+        skipped("bash");
+    }
+    let mut sh = Shell::start(profile("cmd.exe", ShellFamily::Cmd), |_| {});
+    hears_each_prompt_once("cmd", &mut sh, &["\r", "\x03", "abc\x03", "rem\r", "cls\r"], &[]);
+}
+
+/// #554: the same in PowerShell 7 and Windows PowerShell 5.1. A prompt drawn again inside the same ReadLine runs the
+/// `prompt` function too (Ctrl+L, and `InvokePrompt`, as a clock prompt calls it on `OnIdle`): it is the same line's,
+/// so it sends its A with no D, and the window hears of no new prompt.
+#[cfg(windows)]
+#[test]
+fn powershell_reaches_a_new_prompt_for_each_enter_and_ctrl_c_and_none_when_it_is_drawn_again() {
+    let redraw = "Set-PSReadLineKeyHandler -Chord 'Ctrl+Shift+F8' \
+                  -ScriptBlock { [Microsoft.PowerShell.PSConsoleReadLine]::InvokePrompt() }\n";
+    for name in powershells() {
+        let mut sh = pwsh_with_profile(name, redraw);
+        let prompts = ["\r", "\x03", "abc\x03", "$null\r", "$null\r", "clear\r"];
+        hears_each_prompt_once(name, &mut sh, &prompts, &["\x0c", "\x1b[19;6~"]);
+        // The line after a redraw is a new prompt again.
+        let before = prompts_heard(&shape_marks(&sh)).len();
+        sh.settle();
+        sh.seen = sh.marks.lock().unwrap().len();
+        sh.session.write_input(b"\r".to_vec());
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        assert_eq!(prompts_heard(&shape_marks(&sh)).len(), before + 1, "{name}");
+    }
+}
+
 /// The marks that say where a prompt and a command begin and end, without the folder and command-line ones.
 fn shape_marks(sh: &Shell) -> Vec<Mark> {
     sh.marks

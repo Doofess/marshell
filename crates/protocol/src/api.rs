@@ -483,7 +483,15 @@ pub enum CommandState {
     /// No prompt mark seen: no integration, or the shell hasn't drawn its first prompt.
     Unknown,
     /// At the prompt. `last_exit` is the most recent finished command's code, if the shell reports one.
-    Prompt { last_exit: Option<i32> },
+    Prompt {
+        last_exit: Option<i32>,
+        /// Which prompt this is (#554): each prompt a shell reaches takes the app's next number, whatever its tab or
+        /// process, so an empty Enter or a Ctrl+C that leaves `last_exit` as it was still changes it. Only whether it
+        /// changed means anything. A prompt drawn again keeps its number. Absent only from an app from before it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        number: Option<u32>,
+    },
     /// A command is running (an OSC 133 C mark arrived).
     Running,
 }
@@ -3143,8 +3151,16 @@ mod tests {
 
     #[test]
     fn command_state_serializes_tagged() {
-        let json = serde_json::to_string(&CommandState::Prompt { last_exit: Some(1) }).unwrap();
-        assert_eq!(json, r#"{"kind":"prompt","last_exit":1}"#);
+        let at = |number| CommandState::Prompt {
+            last_exit: Some(1),
+            number,
+        };
+        let json = serde_json::to_string(&at(Some(7))).unwrap();
+        assert_eq!(json, r#"{"kind":"prompt","last_exit":1,"number":7}"#);
+        // An app from before the number (#554) sends none, and one that has none sends what it did.
+        let old = r#"{"kind":"prompt","last_exit":1}"#;
+        assert_eq!(serde_json::from_str::<CommandState>(old).unwrap(), at(None));
+        assert_eq!(serde_json::to_string(&at(None)).unwrap(), old);
         let json = serde_json::to_string(&CommandState::Running).unwrap();
         assert_eq!(json, r#"{"kind":"running"}"#);
     }

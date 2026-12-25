@@ -1262,6 +1262,10 @@ struct State {
     open: Vec<Entry>,
     /// The last generation handed out.
     last_generation: u64,
+    /// The last prompt number handed out (`CommandState::Prompt`, #554). One for every tab and process, never reset: a
+    /// new process's first prompt never repeats a number the window saw before a Restart, though the watch channel may
+    /// skip the frame between them. Not saved.
+    last_prompt: u32,
     /// Newest first.
     closed: VecDeque<Entry>,
     /// The tab the main area drew at the last view report (`UiView::main_tab`), for Mark unread's hold.
@@ -1355,6 +1359,7 @@ impl Registry {
         let state = State {
             open: Vec::new(),
             last_generation: 0,
+            last_prompt: 0,
             closed: VecDeque::new(),
             main_tab: None,
             panel: None,
@@ -2744,10 +2749,15 @@ impl Registry {
 
     /// Folds a shell-integration mark into the tab's command state, and a terminal program's notification
     /// or bell into its attention, unless `view` already shows the tab in a focused window: attention the person
-    /// can see is seen. Marks for an exited or unknown tab are ignored. Broadcasts only on a change. A directory report
-    /// is not folded here: it goes to `report_dir` with the generation of the process that sent it.
-    pub fn mark(&self, tab_id: &str, mark: Mark, view: &UiView) {
-        let mut state = self.state.lock().unwrap();
+    /// can see is seen. Marks for an exited or unknown tab are ignored, and so is a prompt or command mark (C, D, A) of
+    /// a process the tab no longer runs (`Reporter`). Broadcasts only on a change; each prompt the shell reaches is one
+    /// (#554). A directory report is not folded here: it goes to `report_dir` with the generation of the process that
+    /// sent it.
+    pub fn mark<'a>(&self, by: impl Into<Reporter<'a>>, mark: Mark, view: &UiView) {
+        let by = by.into();
+        let tab_id = by.tab_id;
+        let mut guard = self.state.lock().unwrap();
+        let state = &mut *guard;
         let Some(entry) = state.open.iter_mut().find(|e| e.info.tab_id == tab_id) else {
             return;
         };
@@ -2786,9 +2796,14 @@ impl Registry {
             }
             return;
         }
-        let last_exit = match entry.info.command {
-            CommandState::Prompt { last_exit } => last_exit,
-            _ => None,
+        // Guard: a Restart kills the old process after the row moved on to the new one, so the old shell's last C, D or A
+        // can come late, and would read as the new shell's prompt (#554). Compared under the lock, as `report_dir` does.
+        if !by.sent(entry) {
+            return;
+        }
+        let (last_exit, number) = match entry.info.command {
+            CommandState::Prompt { last_exit, number } => (last_exit, number),
+            _ => (None, None),
         };
         // The command is over or the prompt is back: whatever ran is gone.
         let command_ended = matches!(mark, Mark::Finished(_) | Mark::PromptStart);
@@ -2815,10 +2830,23 @@ impl Registry {
             entry.started = Started::Unread;
             entry.resuming = None;
         }
+        // #554: a shell's prompt hook sends D, then A, so D is where the prompt is reached and takes its number, and the A
+        // after it is the same prompt. An A with no D is one drawn again (a PS1 that marks itself, PowerShell's Ctrl+L),
+        // unless the row wasn't at a prompt yet.
+        let mut reached = || {
+            state.last_prompt = state.last_prompt.wrapping_add(1);
+            Some(state.last_prompt)
+        };
         let next = match mark {
             Mark::Executed => CommandState::Running,
-            Mark::Finished(Some(code)) => CommandState::Prompt { last_exit: Some(code) },
-            Mark::Finished(None) | Mark::PromptStart => CommandState::Prompt { last_exit },
+            Mark::Finished(code) => CommandState::Prompt {
+                last_exit: code.or(last_exit),
+                number: reached(),
+            },
+            Mark::PromptStart => CommandState::Prompt {
+                last_exit,
+                number: number.or_else(reached),
+            },
             Mark::CommandStart
             | Mark::CommandLine(_)
             | Mark::Cwd(_)
@@ -4098,24 +4126,28 @@ mod tests {
         let reg = Registry::new();
         reg.reserve("a", relaunch("A"));
         assert_eq!(command(&reg), CommandState::Unknown);
+        let at = |last_exit, number| CommandState::Prompt {
+            last_exit,
+            number: Some(number),
+        };
         reg.mark("a", Mark::Finished(None), &away());
-        assert_eq!(command(&reg), CommandState::Prompt { last_exit: None });
+        assert_eq!(command(&reg), at(None, 1));
         reg.mark("a", Mark::PromptStart, &away());
-        assert_eq!(command(&reg), CommandState::Prompt { last_exit: None });
+        assert_eq!(command(&reg), at(None, 1));
         reg.mark("a", Mark::CommandStart, &away());
-        assert_eq!(command(&reg), CommandState::Prompt { last_exit: None });
+        assert_eq!(command(&reg), at(None, 1));
         reg.mark("a", Mark::Executed, &away());
         assert_eq!(command(&reg), CommandState::Running);
         reg.mark("a", Mark::Finished(Some(2)), &away());
-        assert_eq!(command(&reg), CommandState::Prompt { last_exit: Some(2) });
+        assert_eq!(command(&reg), at(Some(2), 2));
         reg.mark("a", Mark::PromptStart, &away());
-        assert_eq!(command(&reg), CommandState::Prompt { last_exit: Some(2) });
-        // An empty Enter (D without a code) keeps the last code.
+        assert_eq!(command(&reg), at(Some(2), 2));
+        // An empty Enter (D without a code) keeps the last code, at a new prompt.
         reg.mark("a", Mark::Finished(None), &away());
-        assert_eq!(command(&reg), CommandState::Prompt { last_exit: Some(2) });
+        assert_eq!(command(&reg), at(Some(2), 3));
         reg.mark("a", Mark::Executed, &away());
         reg.mark("a", Mark::Finished(Some(0)), &away());
-        assert_eq!(command(&reg), CommandState::Prompt { last_exit: Some(0) });
+        assert_eq!(command(&reg), at(Some(0), 4));
     }
 
     #[test]
@@ -4137,10 +4169,77 @@ mod tests {
         reg.mark("a", Mark::PromptStart, &away());
         assert!(rx.has_changed().unwrap());
         rx.borrow_and_update();
+        // An A with no D is the prompt drawn again: a PS1 that marks itself, PowerShell's Ctrl+L.
         reg.mark("a", Mark::PromptStart, &away());
         reg.mark("a", Mark::CommandStart, &away());
-        reg.mark("a", Mark::Finished(None), &away());
+        // What output brings besides, a folder report and progress, is no prompt.
+        reg.mark("a", Mark::Cwd("/w".into()), &away());
+        reg.mark("a", Mark::Progress(1), &away());
         assert!(!rx.has_changed().unwrap());
+    }
+
+    /// #554: an empty Enter and a Ctrl+C at the prompt each run the shell's prompt hook, which sends D without a code
+    /// and then A. The state's value is the same, so the prompt's number is what tells the window: one frame each.
+    #[test]
+    fn a_repeated_prompt_reaches_the_window_once() {
+        let reg = Registry::new();
+        reg.reserve("a", relaunch("A"));
+        reg.mark("a", Mark::Finished(None), &away());
+        reg.mark("a", Mark::PromptStart, &away());
+        let mut rx = reg.subscribe();
+        for _ in 0..2 {
+            let before = command(&reg);
+            rx.borrow_and_update();
+            reg.mark("a", Mark::Finished(None), &away());
+            assert!(rx.has_changed().unwrap(), "no frame for a repeated prompt");
+            assert_ne!(rx.borrow_and_update().sessions[0].command, before);
+            reg.mark("a", Mark::PromptStart, &away());
+            assert!(!rx.has_changed().unwrap(), "a second frame for one prompt");
+        }
+    }
+
+    /// #554: a command so quick that the window sees none of it running, with the code the last one had, still leaves
+    /// the state changed.
+    #[test]
+    fn a_quick_commands_prompt_shows_in_the_state_alone() {
+        let reg = Registry::new();
+        reg.reserve("a", relaunch("A"));
+        let run = || {
+            reg.mark("a", Mark::Executed, &away());
+            reg.mark("a", Mark::Finished(Some(0)), &away());
+            reg.mark("a", Mark::PromptStart, &away());
+            command(&reg)
+        };
+        assert_ne!(run(), run());
+    }
+
+    /// #554: a Restart kills the old process after the row took its new generation, so the old shell's last marks can
+    /// still come: they are no prompt of the new one. Its first prompt has a number no earlier one had.
+    #[test]
+    fn a_replaced_processs_marks_reach_no_prompt_of_the_new_one() {
+        let reg = Registry::new();
+        reg.reserve("a", relaunch("A"));
+        let old = generation_of(&reg, "a");
+        let from = |generation| Reporter {
+            generation: Some(generation),
+            ..Reporter::from("a")
+        };
+        reg.mark(from(old), Mark::Finished(None), &away());
+        reg.mark(from(old), Mark::PromptStart, &away());
+        let before = command(&reg);
+        assert!(matches!(before, CommandState::Prompt { .. }));
+        let (_, new) = reg.begin_restart("a", None).unwrap();
+        assert_eq!(command(&reg), CommandState::Unknown);
+        let rx = reg.subscribe();
+        for mark in [Mark::Executed, Mark::Finished(Some(1)), Mark::PromptStart] {
+            reg.mark(from(old), mark.clone(), &away());
+            assert!(!rx.has_changed().unwrap(), "a frame for the old process's {mark:?}");
+            assert_eq!(command(&reg), CommandState::Unknown, "{mark:?}");
+        }
+        reg.mark(from(new), Mark::Finished(None), &away());
+        reg.mark(from(new), Mark::PromptStart, &away());
+        assert!(matches!(command(&reg), CommandState::Prompt { .. }));
+        assert_ne!(command(&reg), before);
     }
 
     #[test]
