@@ -73,7 +73,9 @@ fn links(file: &Path, dll: &str) -> io::Result<bool> {
     // Where in the file lies what is loaded at `address`, by the section that holds it.
     let place = |address: u32| {
         headers[optional..]
-            .chunks_exact(40)
+            .as_chunks::<40>()
+            .0
+            .iter()
             .find_map(|section| {
                 let into = address.checked_sub(u32_at(section, 12))?;
                 (into < u32_at(section, 16)).then(|| u64::from(u32_at(section, 20)) + u64::from(into))
