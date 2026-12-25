@@ -1030,11 +1030,17 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     const keyboard = (drawn: boolean) =>
       context.infos[0]!.state.kind === "ended" ? { visible: drawn, selected: context.selectedId === "a" && !link.held, blocked: overlay.blocked, token: 0 } : undefined;
     let taking: boolean | undefined;
-    /** ResumeBar's own effects, which run before the one that tells the actions: the keys land as the window gives them. */
+    /**
+     * ResumeBar's own effects, which run before the one that tells the actions: the keys land as the window gives them.
+     * Under a popup they land all the same, and its focus guard takes them back on the next frame.
+     */
     const giveKeys = (drawn: boolean) => {
       const k = keyboard(drawn);
       const now = k && resumeTakesKeyboard(k);
-      if (now && taking === false) keys.onResume = !popup.open && !keys.elsewhere;
+      if (now && taking === false) {
+        keys.onResume = !keys.elsewhere;
+        if (popup.open) setTimeout(() => (keys.onResume = false), 16);
+      }
       if (now === false) keys.onResume = false;
       taking = now;
     };
@@ -2303,6 +2309,18 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     s.keys.onResume = true;
     answer(plan(restarts));
     await checked;
+    expect(s.aloud).toEqual([note]);
+  });
+
+  // The keys didn't come to Resume just now, so seeing the bar again reads nothing with them.
+  it("says a note that waited its turn where the bar is seen again with the keys already on Resume", async () => {
+    const s = await onRefusal({ state: { kind: "ended" } } as Partial<SessionInfo>);
+    s.speech.busy = true;
+    s.keys.onResume = true;
+    await s.actions.recheckResumePlan("a", true);
+    await s.see(unknown);
+    await vi.advanceTimersByTimeAsync(RESUME_KEYS_STAY_MS);
+    s.speech.turns();
     expect(s.aloud).toEqual([note]);
   });
 
