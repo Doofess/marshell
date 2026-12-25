@@ -149,8 +149,7 @@
   color: var(--text-1);
 }
 .doctor__file code,
-.doctor__load-files code,
-.fix-sheet code {
+.doctor__load-files code {
   font-family: var(--font-mono);
   overflow-wrap: anywhere;
 }
@@ -208,16 +207,14 @@
 /* Buttons are plain fills; the primary one takes the accent. */
 .doctor__btn,
 .doctor__link,
-.toast__btn,
-.fix-sheet__btn {
+.toast__btn {
   padding: var(--space-1) var(--space-3);
   border-radius: var(--radius);
   background: var(--fill-strong);
   color: var(--text-1);
   font-size: var(--text-13);
 }
-.doctor__btn[data-primary],
-.fix-sheet__btn[data-primary] {
+.doctor__btn[data-primary] {
   background: var(--accent);
   color: var(--accent-ink);
   font-weight: 600;
@@ -235,8 +232,6 @@
 .doctor__link:focus-visible,
 .doctor__loads summary:focus-visible,
 .toast__btn:focus-visible,
-.fix-sheet__btn:focus-visible,
-.fix-sheet__title:focus-visible,
 .doctor__summary:focus-visible,
 .doctor__status:focus-visible {
   outline: 2px solid var(--focus, var(--accent));
@@ -244,15 +239,13 @@
 }
 .doctor__btn:active,
 .doctor__link:active,
-.toast__btn:active,
-.fix-sheet__btn:active {
+.toast__btn:active {
   background: var(--selected, var(--fill-strong));
 }
 @media (hover: hover) and (pointer: fine) {
   .doctor__btn:not([data-primary]):hover,
   .doctor__link:hover,
-  .toast__btn:hover,
-  .fix-sheet__btn:not([data-primary]):hover {
+  .toast__btn:hover {
     background: var(--selected, var(--fill-strong));
   }
 }
@@ -305,73 +298,9 @@
   }
 }
 
-/* The fix sheet: a dialog drawn on the page, with the combined diff per file. */
-.fix-sheet {
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr) auto;
-  max-block-size: 100%;
-  gap: var(--space-3);
-  padding: var(--space-4);
-  max-inline-size: 760px;
-  border-radius: var(--radius);
-  background: var(--bg-overlay);
-  color: var(--text-1);
-  box-shadow: var(--shadow-menu);
-}
-.fix-sheet__title {
-  margin: 0;
-  font-size: var(--text-15);
-  font-weight: 600;
-}
-/* The changes scroll here, with a visible themed scrollbar; the actions are the last row and never leave the sheet. */
-.fix-sheet__body {
-  display: grid;
-  gap: var(--space-3);
-  align-content: start;
-  min-block-size: 0;
-  overflow-y: auto;
-  scrollbar-gutter: stable;
-}
-/* The body takes focus (it is how the keyboard scrolls it); its ring sits inside, where the sheet cannot clip it. */
-.fix-sheet__body:focus-visible {
-  outline-offset: -2px;
-}
-.fix-sheet__groups {
-  display: grid;
-  gap: var(--space-3);
-}
-.fix-sheet__group {
-  display: grid;
-  gap: var(--space-1);
-}
-.fix-sheet__file,
-.fix-sheet__note {
-  margin: 0;
-  font-size: var(--text-12);
-  color: var(--text-2);
-  overflow-wrap: anywhere;
-  text-wrap: pretty;
-}
-.fix-sheet__conflict {
-  margin: 0;
-  padding: var(--space-3);
-  border-radius: var(--radius);
-  background: var(--fill);
-  border-inline-start: 3px solid var(--caution);
-  font-size: var(--text-13);
-  color: var(--text-1);
-  text-wrap: pretty;
-}
-.fix-sheet__foot {
-  display: flex;
-  justify-content: flex-end;
-  gap: var(--space-2);
-}
-
 @media (forced-colors: active) {
   .doctor__row,
-  .doctor__failed,
-  .fix-sheet__conflict {
+  .doctor__failed {
     outline: 1px solid CanvasText;
   }
   .doctor__row[data-state="fixed"] {
@@ -396,9 +325,7 @@
   .doctor__btn,
   .doctor__link,
   .toast__btn,
-  .fix-sheet__btn,
-  .toast,
-  .fix-sheet {
+  .toast {
     outline: 1px solid CanvasText;
   }
   /* A button that is off (read-only while a check runs or a fix is written) shows as unavailable: --text-2 is replaced here. */

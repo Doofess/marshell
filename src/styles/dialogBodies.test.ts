@@ -7,12 +7,12 @@ const read = (f: string) => readFileSync(join(SRC, f), "utf8").replace(/\/\*[\s\
 const rule = (css: string, selector: string) => [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].find((m) => m[1]!.split(",").map((s) => s.trim()).includes(selector))?.[2];
 
 /**
- * The fix sheet and the onboarding frame can hold a change of any length (three consent cards, a 40-line diff), and the
+ * The Instructions sheet and the onboarding frame can hold a change of any length (three consent cards, a 40-line diff), and the
  * window is at least 720 by 480. Their body scrolls with a visible themed scrollbar (like the drawer and the page body) and
  * the actions are a last grid row outside it, so Cancel, the fix and "Allow these changes" are always reachable.
  */
 const DIALOGS: Array<{ name: string; file: string; root: string; body: string; foot: string }> = [
-  { name: "the fix sheet", file: "features/doctor/Doctor.css", root: ".fix-sheet", body: ".fix-sheet__body", foot: ".fix-sheet__foot" },
+  { name: "the Instructions sheet", file: "features/instructions/instructionsSheet.css", root: ".instructions-sheet", body: ".instructions-sheet__body", foot: ".instructions-sheet__foot" },
   { name: "the onboarding frame", file: "features/onboarding/Onboarding.css", root: ".onboarding", body: ".onboarding__body", foot: ".onboarding__foot" },
   { name: "the pull request sheets", file: "features/changes/PullSheets.css", root: ".close-dialog__sheet.pull-sheet", body: ".pull-sheet__body", foot: ".pull-sheet__foot" },
 ];
@@ -53,7 +53,7 @@ describe("dialog bodies", () => {
   });
   it("lists both bodies in the no-scroll allowlist, with a reason", () => {
     const test = readFileSync(join(SRC, "styles/noScrollInMainWindow.test.ts"), "utf8");
-    expect(test).toContain("fix-sheet__body");
+    expect(test).toContain("instructions-sheet__body");
     expect(test).toContain("onboarding__body");
   });
 });
