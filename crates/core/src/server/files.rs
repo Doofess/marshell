@@ -1489,10 +1489,14 @@ fn walk_listed(
 /// The files of a project folder, sorted, and whether the list was cut short. In a checkout git's
 /// index gives the tracked files and the walk, with the checkout's ignore rules, the rest; where git
 /// can't run the walk gives them all. Git runs only for `Root::Checkout`.
-fn list_root(root: &Root, tracked: &dyn Fn(&FsPath, Instant) -> Option<Arc<Tracked>>) -> (Vec<String>, bool) {
-    let deadline = Instant::now() + LIST_BUDGET;
+fn list_root(
+    root: &Root,
+    limit: Duration,
+    tracked: &dyn Fn(&FsPath, Instant) -> Option<Arc<Tracked>>,
+) -> (Vec<String>, bool) {
+    let deadline = Instant::now() + limit;
     let (mut files, truncated) = match root {
-        Root::Plain(root) => walk_files(root),
+        Root::Plain(root) => walk_files(root, deadline),
         Root::InCheckout { root, checkout } => walk_listed(
             &mut Ignores::new(checkout, root),
             root,
@@ -1533,8 +1537,7 @@ fn list_root(root: &Root, tracked: &dyn Fn(&FsPath, Instant) -> Option<Arc<Track
 }
 /// The files under `root` outside a repo. Symlinked and junctioned folders are not entered, and a
 /// linked file is listed only when its target passes `links_refused` and is a file.
-fn walk_files(root: &std::path::Path) -> (Vec<String>, bool) {
-    let started = Instant::now();
+fn walk_files(root: &std::path::Path, deadline: Instant) -> (Vec<String>, bool) {
     let mut files = Vec::new();
     let mut folders = vec![root.to_path_buf()];
     while let Some(folder) = folders.pop() {
@@ -1542,7 +1545,7 @@ fn walk_files(root: &std::path::Path) -> (Vec<String>, bool) {
             continue;
         };
         for entry in entries.flatten() {
-            if files.len() >= MAX_LIST_FILES || started.elapsed() > LIST_BUDGET {
+            if files.len() >= MAX_LIST_FILES || Instant::now() >= deadline {
                 files.sort();
                 return (files, true);
             }
@@ -1630,7 +1633,7 @@ pub async fn list(State(st): State<AppState>, Path(tab): Path<String>) -> Respon
             return Err(place.sentence("Files"));
         };
         let root = found.path().to_path_buf();
-        let (files, truncated) = list_root(&found, &git_tracked);
+        let (files, truncated) = list_root(&found, LIST_BUDGET, &git_tracked);
         Ok((root, files, truncated, place))
     })
     .await;
@@ -1859,6 +1862,35 @@ mod tests {
         Instant::now() + Duration::from_secs(60)
     }
 
+    /// The whole list, under a time limit no machine reaches: a person's 2 s can pass before git answers
+    /// on a busy machine (#634). A cut list is named before a test looks at what it holds.
+    #[track_caller]
+    fn whole_list(root: &Root, tracked: &dyn Fn(&FsPath, Instant) -> Option<Arc<Tracked>>) -> Vec<String> {
+        let (files, truncated) = list_root(root, Duration::from_secs(600), tracked);
+        assert!(!truncated, "the list was cut short, in a folder this small by time");
+        files
+    }
+
+    #[test]
+    fn a_list_out_of_time_is_cut_and_says_so() {
+        let (_tmp, root) = fake_repo();
+        put(&root, "a.txt", "");
+        let kinds = [
+            Root::Plain(root.clone()),
+            Root::Checkout(root.clone()),
+            Root::InCheckout {
+                root: root.clone(),
+                checkout: root,
+            },
+        ];
+        for (kind, root) in kinds.iter().enumerate() {
+            // No time at all: every machine is too slow for it.
+            let (files, truncated) = list_root(root, Duration::ZERO, &|_, _| None);
+            assert!(truncated, "kind {kind}");
+            assert!(files.is_empty(), "kind {kind}: {files:?}");
+        }
+    }
+
     #[test]
     fn in_a_checkout_untracked_files_follow_gitignore() {
         let (_tmp, root) = repo();
@@ -1867,9 +1899,8 @@ mod tests {
         put(&root, ".gitignore", "*.log\n");
         put(&root, "a.log", "");
         put(&root, "b.txt", "");
-        let (files, truncated) = list_root(&Root::Checkout(root), &git_tracked);
+        let files = whole_list(&Root::Checkout(root), &git_tracked);
         assert_eq!(files, [".gitignore", "b.txt", "keep.log"]);
-        assert!(!truncated);
     }
 
     #[cfg(windows)]
@@ -1885,9 +1916,8 @@ mod tests {
             eprintln!("skipped: this OS refused the link");
             return;
         }
-        let (files, truncated) = list_root(&Root::Checkout(root), &git_tracked);
+        let files = whole_list(&Root::Checkout(root), &git_tracked);
         assert_eq!(files, ["new/real.txt"]);
-        assert!(!truncated);
     }
 
     #[test]
@@ -1901,9 +1931,8 @@ mod tests {
             root: repo.join("sub"),
             checkout: repo,
         };
-        let (files, truncated) = list_root(&root, &|_, _| panic!("git ran"));
+        let files = whole_list(&root, &|_, _| panic!("git ran"));
         assert_eq!(files, ["a.txt"]);
-        assert!(!truncated);
     }
 
     #[test]
@@ -2064,9 +2093,8 @@ mod tests {
         put(&root, ".gitignore", "*.log\n");
         put(&root, "a.log", "");
         put(&root, "b.txt", "");
-        let (files, truncated) = list_root(&Root::Checkout(root), &|_, _| None);
+        let files = whole_list(&Root::Checkout(root), &|_, _| None);
         assert_eq!(files, [".gitignore", "b.txt"]);
-        assert!(!truncated);
     }
 
     #[test]
@@ -2095,9 +2123,8 @@ mod tests {
                 false,
             )))
         };
-        let (files, truncated) = list_root(&Root::Checkout(root), &tracked);
+        let files = whole_list(&Root::Checkout(root), &tracked);
         assert_eq!(files, ["Readme.md", "Src/a.rs", "new.txt"]);
-        assert!(!truncated);
     }
 
     #[test]
