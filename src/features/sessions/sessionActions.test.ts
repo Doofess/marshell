@@ -3687,6 +3687,141 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     expect(shown()).toEqual(plan(types));
     expect(log).toEqual([]);
   });
+
+  // The second live check's row (#559): a harness launched in a tab that was never in front, left, then Resume from its row's menu.
+  describe("Resume from a menu, on a live tab off screen whose bar never loaded, shows the bar and says so (#559)", () => {
+    /** The press made with tab b in front, which shows the tab. Its bar is not up yet. */
+    const press = async (s: Setup) => {
+      s.context.selectedId = "b";
+      await s.actions.resume("a");
+      s.context.selectedId = "a";
+    };
+    const startsNothing = (s: Setup) => {
+      expect(s.resume).not.toHaveBeenCalled();
+      expect(s.restart).not.toHaveBeenCalled();
+      expect(s.ask).not.toHaveBeenCalled();
+    };
+
+    it("shows the tab, starts nothing, and says the note once, in its turn, after the toast", async () => {
+      const s = barSetup([plan(restarts)]);
+      const log = said(s.actions);
+      await press(s);
+      expect(s.select).toHaveBeenCalledExactlyOnceWith("a");
+      startsNothing(s);
+      s.speech.busy = true;
+      await s.up();
+      expect(log).toEqual([pressAgain]);
+      s.speech.turns();
+      await s.actions.loadResumePlan("a");
+      s.speech.turns();
+      expect(log).toEqual([pressAgain, note]);
+    });
+
+    it("says the note at a press made before its turn, which runs nothing, and runs at the next", async () => {
+      const s = barSetup([plan(restarts)]);
+      await press(s);
+      s.speech.busy = true;
+      await s.up();
+      await s.actions.resume("a", false, true);
+      expect(s.aloud).toEqual([`at once: ${note}`]);
+      startsNothing(s);
+      await vi.advanceTimersByTimeAsync(RESUME_HOLD_MS);
+      await s.actions.resume("a", false, true);
+      expect(s.restart).toHaveBeenCalledTimes(1);
+    });
+
+    it("runs at the next press where the plan has no note", async () => {
+      const s = barSetup([plan(types)]);
+      const log = said(s.actions);
+      await press(s);
+      await s.up();
+      await s.actions.resume("a", false, true);
+      expect(s.ask).toHaveBeenCalledTimes(1);
+      expect(log).toEqual([pressAgain, "toast: Resumed"]);
+    });
+
+    // React's StrictMode, and a bar keyed on a fact that changes, put the bar up, take it down and put it up again.
+    it("says the note though the bar is made again before its plan lands", async () => {
+      const s = barSetup([plan(restarts)]);
+      await press(s);
+      void s.actions.loadResumePlan("a");
+      s.actions.forgetResumePlan("a");
+      await s.up();
+      expect(s.aloud).toEqual([note]);
+    });
+
+    it("says the note on return where the tab leaves before the plan lands", async () => {
+      const s = barSetup([plan(restarts)]);
+      await press(s);
+      void s.actions.loadResumePlan("a");
+      s.context.selectedId = "b";
+      await s.see(unknown, false);
+      expect(s.aloud).toEqual([]);
+      s.context.selectedId = "a";
+      await s.see(unknown);
+      expect(s.aloud).toEqual([note]);
+    });
+
+    it("says a first answer that is a refusal once the retries end", async () => {
+      const s = barSetup([refused(notReady)]);
+      await press(s);
+      await s.up();
+      expect(s.aloud).toEqual([]);
+      await vi.advanceTimersByTimeAsync(RESUME_RETRY_MS.reduce((sum, gap) => sum + gap, 0));
+      expect(s.aloud).toEqual([notReady]);
+    });
+
+    // The mark is for the bar that press brought up, not for one of a later harness.
+    it("says nothing for a later bar where the harness started again before the plan landed", async () => {
+      const s = barSetup([plan(restarts)]);
+      await press(s);
+      const stopped = s.context.infos[0]!;
+      void s.actions.loadResumePlan("a");
+      s.context.infos = [{ ...stopped, harness: "claude" }];
+      s.actions.forgetResumePlan("a");
+      s.context.infos = [stopped];
+      await s.up();
+      expect(s.aloud).toEqual([]);
+      await s.actions.resume("a", false, true);
+      expect(s.restart).toHaveBeenCalledTimes(1);
+    });
+
+    // Its bar loaded while the person was looking: the note counts as heard.
+    it("says so too for a bar that was loaded and left, whose note was heard with it", async () => {
+      const s = barSetup([plan(restarts)]);
+      const log = said(s.actions);
+      await s.up();
+      s.context.selectedId = "b";
+      await s.see(unknown, false);
+      await s.actions.resume("a");
+      expect(log).toEqual([pressAgain]);
+      startsNothing(s);
+      s.context.selectedId = "a";
+      await s.see(unknown);
+      await s.actions.resume("a", false, true);
+      expect(s.restart).toHaveBeenCalledTimes(1);
+    });
+
+    it("says nothing for a press on a tab on screen whose plan is still out, nor for the plan", async () => {
+      const s = barSetup([plan(restarts)]);
+      const log = said(s.actions);
+      void s.actions.loadResumePlan("a");
+      await s.actions.resume("a");
+      await s.up();
+      expect(log).toEqual([]);
+    });
+
+    it("says nothing where the tab is come to by a click", async () => {
+      const s = barSetup([plan(restarts)]);
+      const log = said(s.actions);
+      s.context.selectedId = "b";
+      s.context.selectedId = "a";
+      await s.up();
+      await s.actions.resume("a", false, true);
+      expect(log).toEqual(["toast: Resumed"]);
+      expect(s.restart).toHaveBeenCalledTimes(1);
+    });
+  });
 });
 
 describe("reopening a closed administrator row when Antigravity may bypass", () => {
