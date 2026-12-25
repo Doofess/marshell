@@ -1117,8 +1117,67 @@ async fn a_line_copied_for_command_prompt_starts_the_harness_or_nothing_from_a_b
     }
 }
 
-/// Whatever options a person's Command Prompt has, a harness starts from its own file: launched, restarted, by a copied line
-/// and opened outside.
+/// A harness whose path has more than one `!` starts nothing in Command Prompt, whether it has delayed expansion on or not:
+/// copied, opened outside, launched or restarted, a sentence says why.
+#[tokio::test]
+async fn a_path_with_more_than_one_exclamation_mark_starts_nothing_in_command_prompt() {
+    const SENTENCE: &str = "Command Prompt can't start a program whose path has more than one !. Use PowerShell.";
+    const NAME: &str = "MARSHELL_TEST_NAME";
+    let refused = || (StatusCode::BAD_REQUEST, json!(SENTENCE));
+    for options in [&["/d", "/v:on"][..], &["/d"]] {
+        let shell = Shell {
+            id: "cmd",
+            command: [&["cmd.exe"], options].concat().into_iter().map(String::from).collect(),
+            family: ShellFamily::Cmd,
+            integration: false,
+        };
+        for folder in [format!("a!{NAME}!&b"), format!("a!{NAME}!b")] {
+            for how in [Installed::Exe, Installed::Cmd] {
+                let what = format!("{how:?} in {folder:?}, {options:?}");
+                let mut rig = Rig::new(&shell, &folder, how, &[], None);
+                rig.profile.env.push((NAME.into(), "near".into()));
+                let near = rig
+                    .installed
+                    .with_file_name(folder.replace(&format!("!{NAME}!"), "near"));
+                rig.install_beside(&near, how);
+                rig.continues(WORD, how, &["last"]);
+                let open = format!("/v1/sessions/{STOPPED}/open-outside");
+                let opened = send(&rig.state_with_a_stopped_tab(), "POST", &open, None).await;
+                let ran: Vec<_> = rig.logged().iter().map(|line| line["program"].clone()).collect();
+                assert_eq!((opened, ran), (refused(), vec![]), "opened, {what}");
+                let copied = (StatusCode::CONFLICT, json!({"reason": SENTENCE}));
+                assert_eq!(rig.copies().await, copied, "copied, {what}");
+
+                rig.commanded(WORD, how, &[]);
+                assert_eq!(
+                    rig.ask_to_start(&rig.state(), None).await,
+                    refused(),
+                    "launched, {what}"
+                );
+                assert_eq!(rig.logged(), [json!(null); 0], "{what}");
+
+                // Launched from another folder of PATH first, whose file is then gone.
+                let ending = if how == Installed::Exe { "exe" } else { "cmd" };
+                let first = rig.work.with_file_name("tools").join(format!("{WORD}.{ending}"));
+                std::fs::copy(rig.installed.join(first.file_name().unwrap()), &first).unwrap();
+                let st = rig.state();
+                let tab = rig.start(&st).await;
+                harness_returns(&st, &tab, &what).await;
+                std::fs::remove_file(&first).unwrap();
+                rig.forget();
+                let path = format!("/v1/sessions/{tab}/restart");
+                let size = json!({"cols": 200, "rows": 40, "mode": "manual"});
+                let restarted = send(&st, "POST", &path, Some(size)).await;
+                stop(&st, &tab);
+                assert_eq!(restarted, refused(), "restarted, {what}");
+                assert_eq!(rig.logged(), [json!(null); 0], "{what}");
+            }
+        }
+    }
+}
+
+/// With cmd's delayed expansion on, a harness starts from its own file too: launched, restarted, by a copied line and
+/// opened outside.
 #[tokio::test]
 async fn a_harness_starts_from_its_own_file_in_a_command_prompt_with_options() {
     const ARGS: [&str; 2] = ["--name=x.y", "last"];

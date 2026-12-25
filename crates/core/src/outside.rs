@@ -50,8 +50,8 @@ fn cmd_quote(path: &str) -> String {
 }
 
 /// What goes before a Command Prompt line that is for a prompt only: from a batch file nothing of the line runs then. No
-/// variable is named `=`: a batch file reads `%=%` as nothing, and a prompt leaves it as it is, whatever options that cmd
-/// has (#564).
+/// variable a person can set in cmd is named `=`: a batch file reads `%=%` as nothing, and a prompt leaves it as it is,
+/// whatever options that cmd has (#564).
 pub(crate) const AT_A_PROMPT: &str = r#"if not "%=%"=="" "#;
 
 /// Whether a Command Prompt line that goes to `cwd` and starts the file `harness` needs `AT_A_PROMPT`. A batch file has no

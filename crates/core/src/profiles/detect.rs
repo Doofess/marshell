@@ -1642,10 +1642,10 @@ pub(crate) fn cmd_cant_run(file: &Path) -> Option<String> {
         .then(|| format!("{shown}, and Command Prompt doesn't run a file with no ending such as .exe or .cmd"))
 }
 
-/// `program`, a full path, as Command Prompt's line names it: one word that runs that file, whatever its folders are
-/// named. A path with a space is in quotes: cmd hands the program the word as it is written, and only quotes keep the
-/// space from ending the program's own path and shifting its arguments (`cmd_words` brings the quotes to cmd). So is one
-/// with a `!` and another character cmd acts on, which only quotes keep whole under every option a person's cmd can have.
+/// `program`, a full path, as Command Prompt's line names it: one word that runs that file, or why no line can. A path
+/// with a space is in quotes: cmd hands the program the word as it is written, and only quotes keep the space from ending
+/// the program's own path and shifting its arguments (`cmd_words` brings the quotes to cmd). So is one with a `!` and
+/// another character cmd acts on, which only quotes keep whole whether the person's cmd has delayed expansion on or not.
 /// Any other is escaped (`cmd_escaped`).
 fn cmd_program(program: &str) -> Result<String, String> {
     let path = program.replace('/', "\\");
@@ -1662,22 +1662,26 @@ fn cmd_program(program: &str) -> Result<String, String> {
     let (space, bang) = (path.contains(' '), path.contains('!'));
     let percents = path.matches('%').count() > 1;
     // A guard: no line keeps such a path whole. Inside quotes nothing escapes a `%`, so the text between two could be read
-    // as a variable's name, and beside a `!` neither quotes nor an escape keeps one, or a `^`, under every option of cmd.
-    let both = match (space, bang) {
+    // as a variable's name, and beside a `!` neither quotes nor an escape keeps one, a `^` or another `!`, under every
+    // option of cmd.
+    let refused = match (space, bang) {
+        _ if path.matches('!').count() > 1 => Some("more than one !"),
         (true, _) if percents => Some("a space and more than one %"),
         (_, true) if percents => Some("a ! and more than one %"),
         (_, true) if path.contains('^') => Some("a ! and a ^"),
         _ => None,
     };
-    if let Some(both) = both {
-        // PowerShell hands a batch file's path to a cmd that reads the `%` too.
-        let instead = if percents && is_batch(Path::new(&path)) {
-            ""
+    if let Some(refused) = refused {
+        // PowerShell hands a batch file's path to a cmd that reads the `%` too, and starts none from a folder with `;;`. A
+        // program it looks up by its word, and it finds none in a folder of PATH with a `;`.
+        let powershell_cant = if is_batch(Path::new(&path)) {
+            percents || path.contains(";;")
         } else {
-            " Use PowerShell."
+            path.contains(';')
         };
+        let instead = if powershell_cant { "" } else { " Use PowerShell." };
         return Err(format!(
-            "Command Prompt can't start a program whose path has {both}.{instead}"
+            "Command Prompt can't start a program whose path has {refused}.{instead}"
         ));
     }
     if space || (bang && path.contains(['&', '(', ')', ',', ';', '='])) {
@@ -2807,7 +2811,7 @@ mod tests {
             (r"C:\a=b,c;d\claude.exe", r"C:\a^=b^,c^;d\claude.exe"),
             (r"\\server\share\claude.exe", r"\\server\share\claude.exe"),
             (r"C:\a!b\claude.exe", r"C:\a^!b\claude.exe"),
-            // A `!` with what cmd acts on: quotes hold whichever options the person's cmd has.
+            // A `!` with what cmd acts on: quotes hold whether the person's cmd has delayed expansion on or not.
             (r"C:\a!&b\claude.exe", r#""C:\a!&b\claude.exe""#),
             (r"C:\100%(!)\claude.exe", r#""C:\100%(!)\claude.exe""#),
         ] {
@@ -2846,6 +2850,17 @@ mod tests {
             (r"C:\%a%!\claude.cmd", "a ! and more than one %."),
             (r"C:\a^b!\claude.exe", "a ! and a ^. Use PowerShell."),
             (r"C:\a^b !\claude.cmd", "a ! and a ^. Use PowerShell."),
+            (r"C:\a!b!c\claude.exe", "more than one !. Use PowerShell."),
+            (r"C:\a!b!c\claude.cmd", "more than one !. Use PowerShell."),
+            (r"C:\a!\b!\claude.cmd", "more than one !. Use PowerShell."),
+            (r"C:\a & b!!\claude.exe", "more than one !. Use PowerShell."),
+            (r"C:\a^b;c!!\claude.cmd", "more than one !. Use PowerShell."),
+            (r"C:\%a%!!\claude.exe", "more than one !. Use PowerShell."),
+            // PowerShell starts none of these: it finds no program in a folder of PATH with a `;`, and the cmd that runs a
+            // batch file for it starts none from a folder with `;;`.
+            (r"C:\%a%!!\claude.cmd", "more than one !."),
+            (r"C:\a;b!!\claude.exe", "more than one !."),
+            (r"C:\a;;b!!\claude.cmd", "more than one !."),
         ] {
             assert_eq!(
                 line(program).unwrap_err(),
