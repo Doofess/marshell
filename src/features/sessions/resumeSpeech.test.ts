@@ -321,6 +321,47 @@ describe("the bar's note beside what answers the person (#548)", () => {
     await saysThenRuns(w);
   });
 
+  /** Tab a's refusal has been said, and the next prompt finds it gone, with no note to say. */
+  async function clears() {
+    const w = await refusedBar();
+    w.core.plan = ok(types);
+    return w;
+  }
+
+  it("says Resume can be pressed, after what answers the person, where the refusal has cleared by itself", async () => {
+    const w = await clears();
+    w.actions.notify("Merged.");
+    await w.run(10);
+    w.prompt(1);
+    await w.run(6000);
+    expect(w.heard).toEqual(["Merged.", PRESS_AGAIN]);
+  });
+
+  it("says it once across a stream of prompts that find the refusal gone", async () => {
+    const w = await clears();
+    for (let n = 1; n < 20; n++) {
+      w.prompt(n);
+      await w.run(200);
+    }
+    await w.run(6000);
+    expect(w.heard).toEqual([PRESS_AGAIN]);
+  });
+
+  it("says the tab and then that, to a tab that left before the clearing's turn", async () => {
+    const w = await clears();
+    w.actions.notify("Merged.");
+    await w.run(10);
+    w.prompt(1);
+    await w.run(100);
+    w.select("b");
+    await w.run(5000);
+    expect(w.heard).not.toContain(PRESS_AGAIN);
+    w.heard.length = 0;
+    w.select("a");
+    await w.run(5000);
+    expect(w.heard).toEqual([switchTo("a"), PRESS_AGAIN]);
+  });
+
   it("says no note after Check again, whose Resume takes the keys and is read with it", async () => {
     const w = await refusedBar();
     w.keys.onCheckAgain = true;

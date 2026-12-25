@@ -69,7 +69,7 @@ export const offersModeChange = (row: RowModel, info: SessionInfo | undefined): 
  * (useSessions falls back to an empty list), and "no profiles" must not read as "this one was removed": an empty list is unknown,
  * and the core's own refusal answers instead.
  */
-export function resumeDisabledReason(profileId: string, profiles: Profile[]): string | undefined {
+export function resumeDisabledReason(profileId: string, profiles: Pick<Profile, "id">[]): string | undefined {
   if (profiles.length === 0 || profiles.some((p) => p.id === profileId)) return undefined;
   return "Its shell profile was removed.";
 }
@@ -78,7 +78,7 @@ export function resumeDisabledReason(profileId: string, profiles: Profile[]): st
 export const CUSTOM_PROFILE = "custom";
 
 /** Why Resume is off for this session before the core is asked, or undefined: the Resume bar disables it on this, and the row menu leaves it out. */
-export const resumeBlockedReason = (profileId: string, profiles: Profile[]): string | undefined => (profileId === CUSTOM_PROFILE ? undefined : resumeDisabledReason(profileId, profiles));
+export const resumeBlockedReason = (profileId: string, profiles: Pick<Profile, "id">[]): string | undefined =>(profileId === CUSTOM_PROFILE ? undefined : resumeDisabledReason(profileId, profiles));
 
 /** Where Resume's request stands: out, answered ok, or refused (a 409, or a request that failed). */
 export type ResumeResponse = "pending" | "ok" | "refused";
