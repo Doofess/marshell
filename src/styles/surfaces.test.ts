@@ -80,7 +80,6 @@ const FRAME: Record<string, string[]> = {
   "features/pane/SidePane.css": [".side-pane__strip"],
   "features/composer/StatusBar.css": [".status-bar"],
   "features/sessions/ResumeBar.css": [".resume-bar"],
-  "features/sessions/TypedBar.css": [".typed-bar"],
   "features/sessions/CloseBar.css": [".close-bar--ack"],
   "components/Page/Page.css": [".page"],
   "features/history/History.css": [".history", ".history__refusal", ".conversation__input"],

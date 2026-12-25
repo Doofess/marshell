@@ -182,18 +182,6 @@ describe("EventSocket", () => {
     socket.close();
   });
 
-  it("a_typed_frame_reaches_its_handler_and_a_malformed_one_is_dropped", () => {
-    const notice = { tab_id: "t", feature: "resume_harness", line: "claude --resume a1" };
-    const onTyped = vi.fn();
-    const socket = new EventSocket(endpoint, vi.fn(), undefined, undefined, onTyped);
-    const ws = FakeWebSocket.instances[0]!;
-    ws.open();
-    ws.receive(JSON.stringify({ type: "typed", data: notice }));
-    for (const data of [undefined, null, {}, "x", { ...notice, tab_id: 1 }, { ...notice, line: 2 }, { ...notice, feature: null }]) ws.receive(JSON.stringify({ type: "typed", data }));
-    expect(onTyped.mock.calls).toEqual([[notice]]);
-    socket.close();
-  });
-
   it("does not reconnect after close()", () => {
     const socket = new EventSocket(endpoint, vi.fn());
     socket.close();

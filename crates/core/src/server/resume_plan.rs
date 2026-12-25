@@ -13,8 +13,9 @@
 //!   conversation recorded for the tab included: the shell, in its last current directory.
 //! - A supported harness whose conversation is gone, or that isn't installed: one sentence says so, and the shell starts
 //!   in the tab's last current directory (ruling 18).
-//! - A directory that no longer exists, or that is a network location (ruling 20), is said, and the shell starts in the
-//!   launch directory instead. A harness never starts anywhere else.
+//! - A directory that no longer exists, that is a network location (ruling 20), or that Marshell can't place on this PC
+//!   (ruling 32: it has no Windows form, or it is in a WSL distro Marshell can't tell, #553) is said, and the shell starts
+//!   in the launch directory instead. A harness never starts anywhere else.
 //!
 //! Every directory here but the launch directory was reported (ADR 0008): it goes through the side pane's place
 //! (`place::place_of`) before anything starts in it, so a network share or a remote path is never opened, and a mapped
@@ -23,7 +24,7 @@
 //! owner's ruling 47); the bar still never reads one there (ruling 43).
 
 use super::AppState;
-use super::place::{Place, Why, place_of};
+use super::place::{Place, Why, in_untold_distro, place_of};
 use super::sessions::{Ask, NO_CONVERSATION, Resume, agent_display_name, recognised, resume_session};
 use crate::registry::ClickFound;
 use marshell_protocol::api::{SessionInfo, ShellFamily};
@@ -85,7 +86,8 @@ pub(super) enum Unusable {
     Gone(String),
     /// It is a network location, or reached through a link to one (ADR 0008, the owner's ruling 20).
     Network(String),
-    /// It has no form this PC opens: a Git Bash or MSYS2 path such as `/tmp` or `/usr/bin` (the owner's ruling 32).
+    /// It has no form this PC opens: a Git Bash or MSYS2 path such as `/tmp` or `/usr/bin` (the owner's ruling 32), or a
+    /// Linux one of a WSL tab whose distro can't be told (#553).
     NoForm(String),
 }
 
@@ -239,6 +241,11 @@ impl Checked {
 /// (`quiet`) as recorded, unread, unless a click found otherwise (the owner's rulings 33 and 41): then it is what the
 /// click found, still unread. A click reads it, and keeps what it found of such a directory for the tab's next bar.
 fn look(st: &AppState, info: &SessionInfo, text: &str, exact: bool, ask: Ask) -> Checked {
+    // A Linux directory of a distro that can't be told is opened nowhere, as one with no Windows form (#553, the owner's
+    // ruling 32). It is known without a read, so the bar says it before any click, whatever an earlier one found.
+    if in_untold_distro(st, info, text) {
+        return Checked::Unusable(Unusable::NoForm(text.to_string()));
+    }
     if ask == Ask::IfRunning
         && let Some(found) = found_by_a_click(st, info, text)
     {
@@ -326,7 +333,7 @@ fn look_launch(st: &AppState, info: &SessionInfo, ask: Ask) -> Checked {
 }
 
 /// Where a start that wants the recorded directory `wanted` goes (`exact` as `check` takes it): there, when it can be
-/// opened; else, when it is gone or a network location, the launch directory, and why. Err is the sentence the bar shows
+/// opened; else, when it is gone, a network location or nowhere on this PC (`Unusable`), the launch directory, and why. Err is the sentence the bar shows
 /// when neither can be used, or when the place refuses the directory for any other reason. An empty `wanted`, or one that
 /// is the launch directory's text, is the launch directory itself (the owner's ruling 47). Blocking: it reads the disk, and may ask WSL for its distros.
 pub(super) fn starts_in(
@@ -1090,6 +1097,138 @@ mod tests {
         let offered = Ok((true, Some(launch), Some(note)));
         assert_eq!(bar, offered, "the bar");
         assert_eq!(click, offered, "the click");
+    }
+
+    /// #553: after Marshell restarts, the tab of a WSL profile that names no distro (`command`) stopped in `/home/u/proj`:
+    /// its plan at the bar, then at the click, as (the shell, where, the note), for a tab launched as `agent`, with a
+    /// conversation recorded in that directory when `recorded`.
+    async fn plans_after_a_restart(
+        command: &[&str],
+        agent: Option<&str>,
+        recorded: bool,
+        launch: &str,
+    ) -> Vec<Result<(bool, Option<String>, Option<String>), String>> {
+        const ID: &str = "abc-553";
+        let home = tempfile::tempdir().unwrap();
+        let claude_home = tempfile::tempdir().unwrap();
+        let tab = SavedTab {
+            tab_id: "t1".into(),
+            name: "WSL".into(),
+            agent: agent.map(str::to_string),
+            profile_id: "wsl".into(),
+            cwd: launch.into(),
+            current_dir: Some("/home/u/proj".into()),
+            mode: None,
+            muted: false,
+            elevated: false,
+            preset: None,
+            harness: Some(agent.map(str::to_string)),
+            named: None,
+        };
+        let layout = LayoutDoc {
+            tabs: vec![tab],
+            ..Default::default()
+        };
+        crate::layout::save(home.path(), &layout).unwrap();
+        let wsl = Profile {
+            id: "wsl".into(),
+            name: "WSL".into(),
+            command: command.iter().map(|word| word.to_string()).collect(),
+            family: ShellFamily::Wsl,
+            cwd: None,
+            env: Vec::new(),
+            shell_integration: true,
+            terminal_theme: None,
+            detected: false,
+        };
+        // A default distro is known, and is never taken for the tab's.
+        let st = AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), vec![wsl])
+            .with_agent_check(|_| true)
+            .with_tab_path(|| None)
+            .with_running_distros(Vec::new)
+            .with_default_distro(|| Some("NoSuchDistro553".into()))
+            .with_default_distro_now(|| Some("NoSuchDistro553".into()));
+        if recorded {
+            let folder = claude_home.path().join("projects").join("-home-u-proj");
+            std::fs::create_dir_all(&folder).unwrap();
+            let file = folder.join(format!("{ID}.jsonl"));
+            std::fs::write(&file, "{}\n").unwrap();
+            let body = serde_json::json!({
+                "hook_event_name": "SessionStart",
+                "session_id": ID,
+                "transcript_path": file.to_string_lossy(),
+                "cwd": "/home/u/proj",
+            });
+            st.history().note_event("claude", "t1", None, &body, 1, None);
+        }
+        let info = st.registry().row("t1").unwrap();
+        assert_eq!(info.current_dir.as_deref(), Some("/home/u/proj"));
+        let kept = agent.and_then(|agent| conversation_folder(&st, &info, agent));
+        assert_eq!(kept.as_deref(), recorded.then_some("/home/u/proj"));
+        let mut plans = Vec::new();
+        for ask in [Ask::IfRunning, Ask::Distro] {
+            let plan = plan_blocking(&st, &info, ask).await;
+            plans.push(plan.map(|plan| {
+                let shell = matches!(plan.starts, Starts::Shell);
+                (shell, plan.dir.map(|(_, shown)| shown), plan.note)
+            }));
+        }
+        plans
+    }
+
+    /// #553, as the owner's ruling 32 has it for a directory with no Windows form: a stopped tab in a directory of a distro
+    /// Marshell can't tell opens the shell where the tab started, and the bar says so before the click. A harness never
+    /// starts there in its place, neither its conversation nor its "continue the last one".
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_directory_of_a_distro_that_cant_be_told_gives_the_shell_where_the_tab_started() {
+        let work = tempfile::tempdir().unwrap();
+        let launch = work.path().to_string_lossy().into_owned();
+        let note = "Marshell can't tell where /home/u/proj is on this PC, so the shell opens where the tab started.";
+        let offered = Ok((true, Some(launch.clone()), Some(note.to_string())));
+        let cases = [
+            ("a shell", None, false),
+            ("a recognised harness", Some("aider"), false),
+            ("a harness with no conversation recorded", Some("claude"), false),
+            ("a harness with one", Some("claude"), true),
+        ];
+        // All of them at once, so a failure shows what each one gave.
+        let mut given = Vec::new();
+        for (case, agent, recorded) in cases {
+            given.push((
+                case,
+                plans_after_a_restart(&["wsl.exe"], agent, recorded, &launch).await,
+            ));
+        }
+        let bar_and_click = || vec![offered.clone(), offered.clone()];
+        assert_eq!(given, cases.map(|(case, ..)| (case, bar_and_click())));
+    }
+
+    /// The same tab on a profile that names its distro is resumed in its directory, which the bar shows unread.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_directory_of_the_distro_its_profile_names_is_where_the_bar_says_resume_goes() {
+        let work = tempfile::tempdir().unwrap();
+        let launch = work.path().to_string_lossy().into_owned();
+        let there = || Some("/home/u/proj".to_string());
+        // The click lists the installed distros: here WSL names none, so it reads no share.
+        let plans = |agent: Option<&'static str>| {
+            let launch = launch.clone();
+            super::super::files::fake_wsl::with(
+                |_| None,
+                move || {
+                    let command = ["wsl.exe", "-d", "NoSuchDistro553"];
+                    std::thread::spawn(move || {
+                        let runtime = tokio::runtime::Runtime::new().unwrap();
+                        runtime.block_on(plans_after_a_restart(&command, agent, false, &launch))
+                    })
+                    .join()
+                    .unwrap()
+                },
+            )
+        };
+        assert_eq!(plans(None)[0], Ok((true, there(), None)), "a shell");
+        assert_eq!(plans(Some("claude"))[0], Ok((false, there(), None)), "a harness");
     }
 
     /// #410, the owner's ruling 41 (marshell-reviewer's Important 2 on `9bc7a698`), the reboot case: a Claude Code

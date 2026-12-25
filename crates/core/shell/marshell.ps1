@@ -27,6 +27,7 @@ $global:__MarshellPrompt = $null
 $global:__MarshellOwnPrompt = $null
 $global:__MarshellPrompted = $false
 $global:__MarshellReadLine = $null
+$global:__MarshellReadFailed = $false
 $global:__MarshellLastId = -1
 if ($h = Get-History -Count 1) { $global:__MarshellLastId = $h.Id }
 $global:__MarshellLastError = if ($Error.Count -gt 0) { $Error[0] } else { $null }
@@ -70,7 +71,7 @@ function global:__MarshellCwdPath {
 # With a nonce, the attested marks that end a command and start the prompt (D with its code, the folder, A), which go
 # before the plain ones: the plain folder report then comes at the attested prompt, where Marshell drops it (before the
 # first command, or without PSReadLine, it knows it by the folder it names). `$code` is the exit code, or '' when none is
-# known. Nothing without a nonce.
+# known. The A comes from __MarshellAttestStart, once the prompt's text has run. Nothing without a nonce.
 function global:__MarshellAttestPrompt([string]$code) {
     Set-StrictMode -Off
     $n = $global:__MarshellNonce
@@ -82,7 +83,24 @@ function global:__MarshellAttestPrompt([string]$code) {
     $path = __MarshellCwdPath
     if ($null -ne $path) { $out += "$e]633;P;Cwd=$path;$n$e\" }
     # #450: what this prompt says of Marshell's input keys goes before its A, so it is this prompt's.
-    $out += __MarshellInputPrompt
+    $out + (__MarshellInputPrompt)
+}
+
+# The attested A, and before it (#538) whether the wrapped PSConsoleHostReadLine will mark the next command. Then Marshell
+# knows that what runs until that mark is the prompt's own (a theme's program). Nothing without PSReadLine, when something
+# replaced the wrapper, or once its reader failed: no mark may come then. Asked after your prompt's text has run, since
+# that text can replace the reader.
+function global:__MarshellAttestStart {
+    Set-StrictMode -Off
+    $n = $global:__MarshellNonce
+    if (-not $n) { return '' }
+    $e = [char]27
+    $out = ''
+    __MarshellWrapReadLine
+    if (-not $global:__MarshellReadFailed -and $global:__MarshellOwnReadLine -and
+        [object]::ReferenceEquals($function:PSConsoleHostReadLine, $global:__MarshellOwnReadLine)) {
+        $out = "$e]633;P;MarshellRuns=1;$n$e\"
+    }
     $out + "$e]633;A;$n$e\"
 }
 
@@ -331,7 +349,7 @@ function global:__MarshellWrapReadLine {
         # runspace's and the shell isn't at its own prompt: mark nothing, and wrap nothing.
         if (-not $global:__MarshellPrompted -and -not $Host.IsRunspacePushed) {
             $e = [char]27
-            [Console]::Write("$(__MarshellAttestPrompt '')$e]133;D$e\$(__MarshellCwd)$e]133;A$e\")
+            [Console]::Write("$(__MarshellAttestPrompt '')$(__MarshellAttestStart)$e]133;D$e\$(__MarshellCwd)$e]133;A$e\")
             # The command that ran before is over without a code: the next prompt reports only the ones after it.
             if ($h = Get-History -Count 1) { $global:__MarshellLastId = $h.Id }
             $global:__MarshellLastError = if ($Error.Count -gt 0) { $Error[0] } else { $null }
@@ -343,6 +361,14 @@ function global:__MarshellWrapReadLine {
         $global:__MarshellInReadLine = $true
         try {
             $line = & $global:__MarshellReadLine
+        } catch {
+            # #538: PowerShell now reads the line itself, past this function, so no mark comes for it. An A without the
+            # promise takes back this prompt's, and the next prompts make none. Nothing in a pushed runspace, as above.
+            $global:__MarshellReadFailed = $true
+            $n = $global:__MarshellNonce
+            $e = [char]27
+            if ($n -and -not $Host.IsRunspacePushed) { [Console]::Write("$e]633;A;$n$e\") }
+            throw
         } finally {
             $global:__MarshellInReadLine = $false
         }
@@ -395,10 +421,10 @@ function global:__MarshellInstallPrompt {
             $newError = $Error.Count -gt 0 -and -not [object]::ReferenceEquals($Error[0], $global:__MarshellLastError)
             $ranNative = -not [object]::ReferenceEquals($code, $global:__MarshellExitBefore)
             $exit = if ($ok) { 0 } elseif ($ranNative -and -not $newError -and $code -is [int] -and $code -ne 0) { $code } else { 1 }
-            $out += __MarshellAttestPrompt "$exit"
+            $attested = __MarshellAttestPrompt "$exit"
             $out += "$e]133;D;$exit$e\"
         } else {
-            $out += __MarshellAttestPrompt ''
+            $attested = __MarshellAttestPrompt ''
             $out += "$e]133;D$e\"
         }
         $out += __MarshellCwd
@@ -415,7 +441,7 @@ function global:__MarshellInstallPrompt {
         $global:__MarshellLastError = if ($Error.Count -gt 0) { $Error[0] } else { $null }
         # Also here, for a shell without PSReadLine, where the wrapper never runs.
         $global:__MarshellExitBefore = $global:LASTEXITCODE
-        $out + ($text -join '')
+        $attested + (__MarshellAttestStart) + $out + ($text -join '')
     }
     $global:__MarshellOwnPrompt = $function:prompt
 }

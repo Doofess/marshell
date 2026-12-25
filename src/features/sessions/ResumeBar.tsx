@@ -34,18 +34,10 @@ export function barButtonHasKeys(button: "data-resume" | "data-check-again", tab
 
 /** What Resume will do, as the core's plan says it. */
 function PlanLine({ start, directory }: { start: ResumeStart; directory?: string }) {
-  if (start.kind === "types") {
-    return (
-      <>
-        Resume types <code className="resume-bar__code">{start.line}</code> into this tab's shell
-      </>
-    );
-  }
   return (
     <>
-      {start.kind === "shell" ? (
-        `Resume starts ${start.profile}`
-      ) : (
+      {start.kind === "shell" && `Resume starts ${start.profile}`}
+      {start.kind === "harness" && (
         <>
           Resume starts {agentLabel(start.harness)} with <code className="resume-bar__code">{start.command}</code>
         </>
@@ -61,15 +53,14 @@ function PlanLine({ start, directory }: { start: ResumeStart; directory?: string
 }
 
 /**
- * The strip an Ended or Exited tab shows (under the old terminal for an Exited one), and a live one whose harness `exited`
- * into its shell: what happened, the core's plan for Resume (its note first), and the one button. Where the core has no plan
- * it shows the core's sentence and offers "Check again". It is not a live region: the result of pressing Resume goes through
+ * The strip an Ended or Exited tab shows (under the old terminal for an Exited one): what happened, the core's plan for
+ * Resume (its note first), and the one button. Where the core has no plan it shows the core's sentence and offers "Check
+ * again". It is not a live region: the result of pressing Resume goes through
  * the window's announcer. A refused Resume leaves the button where it is, so the keys stay on it; with nothing to send, or
  * with `disabledReason`, the button is aria-disabled (still focusable, so the reason can be read) and does nothing.
  */
 export function ResumeBar({
   row,
-  exited,
   answer,
   refusal,
   disabledReason,
@@ -79,7 +70,6 @@ export function ResumeBar({
   onCheckAgain,
 }: {
   row: RowModel;
-  exited?: string;
   answer: ResumePlanAnswer | undefined;
   refusal?: string;
   disabledReason?: string;
@@ -138,7 +128,7 @@ export function ResumeBar({
   return (
     <div className="resume-bar">
       <div className="resume-bar__text">
-        <p className="resume-bar__status">{exited === undefined ? resumeBarStatus(row) : `${exited} has exited. Its shell is still running.`}</p>
+        <p className="resume-bar__status">{resumeBarStatus(row)}</p>
         {plan?.note !== undefined && (
           <p className="resume-bar__note" id={noteId} dir="auto">
             {plan.note}
