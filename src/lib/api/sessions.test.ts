@@ -16,6 +16,10 @@ const call = (fetchMock: ReturnType<typeof vi.fn>) => {
 
 afterEach(() => vi.unstubAllGlobals());
 
+/** The terminal's background, as every start says it (#344). */
+const BG = "#242424";
+const none = { terminal_background: undefined };
+
 describe("sessions", () => {
   it("lists and creates", async () => {
     const list = respond({ sessions: [], closed: [] });
@@ -25,11 +29,11 @@ describe("sessions", () => {
 
     const create = respond({ tab_id: "t1" });
     vi.stubGlobal("fetch", create);
-    await expect(sessions.create(endpoint, { cols: 80, rows: 24, elevated: false })).resolves.toEqual({ tab_id: "t1" });
+    await expect(sessions.create(endpoint, { cols: 80, rows: 24, elevated: false, terminal_background: BG })).resolves.toEqual({ tab_id: "t1" });
     expect(call(create)).toMatchObject({
       url: "http://127.0.0.1:9/v1/sessions",
       method: "POST",
-      body: { cols: 80, rows: 24, elevated: false },
+      body: { cols: 80, rows: 24, elevated: false, terminal_background: BG },
     });
   });
 
@@ -61,17 +65,26 @@ describe("sessions", () => {
   it("reopens the latest, or a given tab, and surfaces 404", async () => {
     const latest = respond({ tab_id: "t2" });
     vi.stubGlobal("fetch", latest);
-    await sessions.reopen(endpoint);
+    await sessions.reopen(endpoint, undefined, undefined);
     expect(call(latest)).toMatchObject({ url: "http://127.0.0.1:9/v1/sessions/reopen", method: "POST" });
     expect(call(latest).body).toBeUndefined();
 
     const given = respond({ tab_id: "t3" });
     vi.stubGlobal("fetch", given);
-    await sessions.reopen(endpoint, "t3");
+    await sessions.reopen(endpoint, "t3", undefined);
     expect(call(given).body).toEqual({ tab_id: "t3" });
 
+    const drawn = respond({ tab_id: "t4" });
+    vi.stubGlobal("fetch", drawn);
+    await sessions.reopen(endpoint, "t3", BG);
+    expect(call(drawn).body).toEqual({ tab_id: "t3", terminal_background: BG });
+    const newest = respond({ tab_id: "t5" });
+    vi.stubGlobal("fetch", newest);
+    await sessions.reopen(endpoint, undefined, BG);
+    expect(call(newest).body).toEqual({ terminal_background: BG });
+
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("nothing to reopen", { status: 404 })));
-    const err = await sessions.reopen(endpoint).catch((e: unknown) => e);
+    const err = await sessions.reopen(endpoint, undefined, undefined).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ApiError);
     expect((err as ApiError).status).toBe(404);
   });
@@ -96,22 +109,22 @@ describe("sessions.resume", () => {
   it("posts the size and resolves ok", async () => {
     const ok = respond({ tab_id: "t 1" });
     vi.stubGlobal("fetch", ok);
-    await expect(sessions.resume(endpoint, "t 1", { cols: 90, rows: 30 })).resolves.toEqual({ ok: true });
+    await expect(sessions.resume(endpoint, "t 1", { cols: 90, rows: 30, terminal_background: BG })).resolves.toEqual({ ok: true });
     expect(call(ok)).toMatchObject({
       url: "http://127.0.0.1:9/v1/sessions/t%201/resume",
       method: "POST",
-      body: { cols: 90, rows: 30 },
+      body: { cols: 90, rows: 30, terminal_background: BG },
     });
   });
 
   it("returns the core's reason on a 409 and rejects on other errors", async () => {
     vi.stubGlobal("fetch", respond({ reason: "Its shell profile was removed." }, 409));
-    await expect(sessions.resume(endpoint, "t1", { cols: 80, rows: 24 })).resolves.toEqual({
+    await expect(sessions.resume(endpoint, "t1", { cols: 80, rows: 24, ...none })).resolves.toEqual({
       ok: false,
       reason: "Its shell profile was removed.",
     });
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("No such session.", { status: 404 })));
-    await expect(sessions.resume(endpoint, "t1", { cols: 80, rows: 24 })).rejects.toBeInstanceOf(ApiError);
+    await expect(sessions.resume(endpoint, "t1", { cols: 80, rows: 24, ...none })).rejects.toBeInstanceOf(ApiError);
   });
 });
 
@@ -136,7 +149,7 @@ describe("the Resume plan", () => {
   it("sends what the bar showed with Resume", async () => {
     const resume = respond({ tab_id: "t1" });
     vi.stubGlobal("fetch", resume);
-    await sessions.resume(endpoint, "t1", { cols: 90, rows: 30 }, plan);
+    await sessions.resume(endpoint, "t1", { cols: 90, rows: 30, ...none }, plan);
     expect(call(resume).body).toEqual({ cols: 90, rows: 30, shown: plan });
   });
 });
@@ -171,14 +184,14 @@ describe("sessions.restart", () => {
   it("posts the mode and size and resolves ok", async () => {
     const ok = respond({ tab_id: "t 1" });
     vi.stubGlobal("fetch", ok);
-    await expect(sessions.restart(endpoint, "t 1", "bypass", { cols: 90, rows: 30 })).resolves.toEqual({ ok: true });
-    expect(call(ok)).toMatchObject({ url: "http://127.0.0.1:9/v1/sessions/t%201/restart", method: "POST", body: { mode: "bypass", cols: 90, rows: 30 } });
+    await expect(sessions.restart(endpoint, "t 1", "bypass", { cols: 90, rows: 30, terminal_background: BG })).resolves.toEqual({ ok: true });
+    expect(call(ok)).toMatchObject({ url: "http://127.0.0.1:9/v1/sessions/t%201/restart", method: "POST", body: { mode: "bypass", cols: 90, rows: 30, terminal_background: BG } });
   });
   it("returns the core's reason on a 409 and rejects on other errors", async () => {
     vi.stubGlobal("fetch", respond({ reason: "Only an agent session has a mode." }, 409));
-    await expect(sessions.restart(endpoint, "t1", "plan", { cols: 80, rows: 24 })).resolves.toEqual({ ok: false, reason: "Only an agent session has a mode." });
+    await expect(sessions.restart(endpoint, "t1", "plan", { cols: 80, rows: 24, ...none })).resolves.toEqual({ ok: false, reason: "Only an agent session has a mode." });
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("No such session.", { status: 404 })));
-    await expect(sessions.restart(endpoint, "t1", "plan", { cols: 80, rows: 24 })).rejects.toBeInstanceOf(ApiError);
+    await expect(sessions.restart(endpoint, "t1", "plan", { cols: 80, rows: 24, ...none })).rejects.toBeInstanceOf(ApiError);
   });
 });
 
@@ -186,38 +199,38 @@ describe("the shell panel", () => {
   it("opens it with a folder and size, and returns the tab id and the folder", async () => {
     const open = respond({ tab_id: "p1", cwd: "C:\\work" });
     vi.stubGlobal("fetch", open);
-    await expect(sessions.shellPanel(endpoint, "C:\\work", { cols: 70, rows: 20 })).resolves.toEqual({
+    await expect(sessions.shellPanel(endpoint, "C:\\work", { cols: 70, rows: 20, terminal_background: BG })).resolves.toEqual({
       tabId: "p1",
       cwd: "C:\\work",
     });
     expect(call(open)).toMatchObject({
       url: "http://127.0.0.1:9/v1/shell-panel",
       method: "POST",
-      body: { cwd: "C:\\work", cols: 70, rows: 20 },
+      body: { cwd: "C:\\work", cols: 70, rows: 20, terminal_background: BG },
     });
   });
 
   it("sends the focused tab's id, so a fresh panel can start in its current directory", async () => {
     const open = respond({ tab_id: "p1", cwd: "C:\\work\\sub" });
     vi.stubGlobal("fetch", open);
-    await sessions.shellPanel(endpoint, "C:\\work", { cols: 70, rows: 20 }, "t1");
+    await sessions.shellPanel(endpoint, "C:\\work", { cols: 70, rows: 20, terminal_background: BG }, "t1");
     expect(call(open)).toMatchObject({ body: { cwd: "C:\\work", tab_id: "t1", cols: 70, rows: 20 } });
   });
 
   it("posts a null cwd with no session", async () => {
     const open = respond({ tab_id: "p1", cwd: "C:\\Users\\me\\Marshell" });
     vi.stubGlobal("fetch", open);
-    await expect(sessions.shellPanel(endpoint, null, { cols: 70, rows: 20 })).resolves.toEqual({
+    await expect(sessions.shellPanel(endpoint, null, { cols: 70, rows: 20, terminal_background: BG })).resolves.toEqual({
       tabId: "p1",
       cwd: "C:\\Users\\me\\Marshell",
     });
     // No tab, so no `tab_id` key at all.
-    expect(call(open).body).toEqual({ cwd: null, cols: 70, rows: 20 });
+    expect(call(open).body).toEqual({ cwd: null, cols: 70, rows: 20, terminal_background: BG });
   });
 
   it("returns the running shell's profile name, for the panel's header", async () => {
     vi.stubGlobal("fetch", respond({ tab_id: "p1", cwd: "C:\\work", profile_id: "pwsh", profile_name: "PowerShell 7" }));
-    await expect(sessions.shellPanel(endpoint, "C:\\work", { cols: 70, rows: 20 })).resolves.toMatchObject({ profileName: "PowerShell 7" });
+    await expect(sessions.shellPanel(endpoint, "C:\\work", { cols: 70, rows: 20, terminal_background: BG })).resolves.toMatchObject({ profileName: "PowerShell 7" });
   });
 
   it("adopts it and returns the tab id", async () => {

@@ -3,6 +3,7 @@ import type { HistoryEntry } from "../../generated/HistoryEntry";
 import type { HistoryPatch } from "../../generated/HistoryPatch";
 import { ApiError } from "../../lib/api/client";
 import { history, type Resumed } from "../../lib/api/history";
+import type { StartSize } from "../../lib/api/sessions";
 
 /** What a conversation with no title is called. */
 export const UNTITLED = "Untitled conversation";
@@ -36,7 +37,7 @@ function settle(r: Resumed, to: StartedTo): void {
 }
 
 /** Opens the conversation again in a new tab. A refusal or a failure goes to `refuse` in words. */
-export async function resumeConversation(endpoint: Endpoint, target: Target, size: { cols: number; rows: number }, to: StartedTo): Promise<void> {
+export async function resumeConversation(endpoint: Endpoint, target: Target, size: StartSize, to: StartedTo): Promise<void> {
   try {
     settle(await history.resume(endpoint, target.agent, target.session_id, size), to);
   } catch (e) {
@@ -45,7 +46,7 @@ export async function resumeConversation(endpoint: Endpoint, target: Target, siz
 }
 
 /** Starts a new Claude conversation from this one in a new tab. A refusal or a failure goes to `refuse` in words. */
-export async function forkConversation(endpoint: Endpoint, target: Target, size: { cols: number; rows: number }, to: StartedTo): Promise<void> {
+export async function forkConversation(endpoint: Endpoint, target: Target, size: StartSize, to: StartedTo): Promise<void> {
   try {
     settle(await history.fork(endpoint, target.agent, target.session_id, size), to);
   } catch (e) {
