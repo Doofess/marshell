@@ -465,7 +465,8 @@ describe("Resume sends what the bar showed", () => {
     const resumePlan = vi.fn().mockResolvedValue({ ok: true, plan });
     const recheckPlan = vi.fn().mockResolvedValue({ ok: true, plan });
     const ask = vi.fn().mockResolvedValue(undefined);
-    const select = vi.fn();
+    // The window puts the tab it is told to in front.
+    const select = vi.fn((tabId: string) => void (selectedId = tabId));
     const actions = new SessionActions({
       api: { close: vi.fn(), reopen: vi.fn(), rename: vi.fn(), reorder: vi.fn(), resume, restart, pause: vi.fn(), cont: vi.fn(), resumePlan, recheckPlan },
       context: () => ({ endpoint, infos: [row], selectedId, terminalsHidden, detections: [...detected] }),
@@ -3282,6 +3283,8 @@ describe("a Resume bar asks for its plan again (#548)", () => {
       const s = await onRefusal({ state: { kind: "ended" } } as Partial<SessionInfo>);
       s.context.selectedId = "b";
       await s.see(unknown, false);
+      // The window puts the tab it is told to in front, ahead of the bar being drawn.
+      s.select.mockImplementation(() => void (s.context.selectedId = "a"));
       return s;
     };
     const comes = async (s: Setup) => {
@@ -3768,6 +3771,99 @@ describe("a Resume bar asks for its plan again (#548)", () => {
       expect(log).toEqual([note]);
     });
 
+    // A press is told of nothing once its tab has left: a later look is no answer to it. The note stays unheard.
+    it.each([
+      ["with a note", restarts, [note]],
+      ["with none", types, []],
+    ])("says nothing of a press at a later look where its tab left before the answer, a plan %s", async (_name, loaded, heard) => {
+      const s = barSetup([plan(loaded)]);
+      const log = said(s.actions);
+      await s.up();
+      await s.see(at(1));
+      let old!: (answer: ResumePlanAnswer) => void;
+      s.resumePlan.mockReturnValueOnce(new Promise<ResumePlanAnswer>((done) => (old = done)));
+      await s.see(at(2));
+      s.context.selectedId = "b";
+      await s.see(at(2), false);
+      await s.actions.resume("a");
+      // The press's ask waits behind the one out, and the tab has left again by its turn (#557).
+      s.context.selectedId = "a";
+      await s.see(at(2));
+      s.context.selectedId = "b";
+      await s.see(at(2), false);
+      old(plan(loaded));
+      await s.flush();
+      s.context.selectedId = "a";
+      await s.see(at(2));
+      await vi.advanceTimersByTimeAsync(1);
+      expect(log).toEqual(heard);
+    });
+
+    // Only leaving ends it: a bar still behind when its shell says something has not been left.
+    it("keeps a press whose bar reports from behind before the window draws it", async () => {
+      const s = barSetup([plan(restarts)]);
+      const log = said(s.actions);
+      await s.up();
+      s.context.selectedId = "b";
+      await s.see(unknown, false);
+      await s.actions.resume("a");
+      await s.see(at(1), false);
+      s.context.selectedId = "a";
+      await s.see(at(1));
+      await vi.advanceTimersByTimeAsync(1);
+      expect(log).toEqual([pressAgain, note]);
+    });
+
+    it("gives no toast where the plan lands while the tab is still behind, and says the note on return", async () => {
+      const s = barSetup([plan(restarts)]);
+      const log = said(s.actions);
+      await s.up();
+      s.context.selectedId = "b";
+      await s.see(unknown, false);
+      await s.actions.resume("a");
+      await s.actions.loadResumePlan("a");
+      await vi.advanceTimersByTimeAsync(1);
+      expect(log).toEqual([]);
+      s.context.selectedId = "a";
+      await s.see(unknown);
+      expect(log).toEqual([note]);
+    });
+
+    // The bar's first plan lands behind: coming back to a tab with no terminal gives its keys nothing to read it from here.
+    it.each([
+      ["a live tab", {} as Partial<SessionInfo>],
+      ["a tab with no terminal", { state: { kind: "ended" }, elevated: true } as Partial<SessionInfo>],
+    ])("says the note on return where %s left before its bar's first plan came", async (_name, row) => {
+      const s = barSetup([plan(restarts)], row);
+      const log = said(s.actions);
+      await press(s);
+      let answer!: (answer: ResumePlanAnswer) => void;
+      s.resumePlan.mockReturnValueOnce(new Promise<ResumePlanAnswer>((done) => (answer = done)));
+      await s.up();
+      s.context.selectedId = "b";
+      await s.see(unknown, false);
+      answer(plan(restarts));
+      await s.flush();
+      expect(log).toEqual([]);
+      s.keys.elsewhere = true;
+      s.context.selectedId = "a";
+      await s.see(unknown);
+      expect(log).toEqual([note]);
+    });
+
+    // A request that failed is no refusal, but a bar with no plan has nothing else to show.
+    it("says a first request that failed, and no toast then or later", async () => {
+      const s = barSetup([plan(restarts)]);
+      s.resumePlan.mockRejectedValueOnce(new Error("offline"));
+      const log = said(s.actions);
+      await press(s);
+      await s.up();
+      expect(log).toEqual(["Couldn't resume the session: Error: offline"]);
+      await s.actions.loadResumePlan("a");
+      await s.flush();
+      expect(log.filter((line) => line === pressAgain)).toEqual([]);
+    });
+
     const ladder = () => vi.advanceTimersByTimeAsync(RESUME_RETRY_MS.reduce((sum, gap) => sum + gap, 0));
 
     // A refusal leaves Resume disabled, so nothing says to press it.
@@ -3954,17 +4050,21 @@ describe("a Resume bar asks for its plan again (#548)", () => {
         expect(log).toEqual([`at once: ${note}`, pressAgain]);
       });
 
-      // Whichever ask the answer is to, a press is waiting for it: a failed one says so and leaves nothing waiting.
-      it("says a fresh request that failed, and no toast then or later", async () => {
-        const s = barSetup([plan(restarts)]);
+      // A request that failed is no refusal: the plan on the bar stays, and it is what the press is told of.
+      it.each([
+        ["with a note", restarts, [pressAgain, note]],
+        ["with none", types, [pressAgain]],
+      ])("keeps a plan %s on the bar where the fresh request fails, and tells the press of it", async (_name, loaded, heard) => {
+        const s = barSetup([plan(loaded)]);
         const log = said(s.actions);
         await pressedAway(s, false);
         s.resumePlan.mockRejectedValueOnce(new Error("offline"));
         await comes(s);
-        expect(log).toEqual(["Couldn't resume the session: Error: offline"]);
-        await s.actions.loadResumePlan("a");
-        await s.flush();
-        expect(log.filter((line) => line === pressAgain)).toEqual([]);
+        expect(s.shown()).toEqual(plan(loaded));
+        expect(log).toEqual(heard);
+        await vi.advanceTimersByTimeAsync(RESUME_HOLD_MS);
+        await s.actions.resume("a", false, true);
+        expect(s.ask.mock.calls.length + s.restart.mock.calls.length).toBe(1);
       });
 
       // Nothing is given while a Resume is out.
@@ -4097,6 +4197,32 @@ describe("a Resume bar asks for its plan again (#548)", () => {
       expect(log).toEqual([pressAgain, noted.note]);
     });
 
+    // #555's recheck says to press Resume, which is only true of a tab in sight.
+    it("gives no toast for a recheck whose tab left before its answer, and says the note on return", async () => {
+      const s = barSetup([refused(notReady)]);
+      const log = said(s.actions);
+      await s.up();
+      log.length = 0;
+      let answer!: (answer: ResumePlanAnswer) => void;
+      s.recheckPlan.mockReturnValueOnce(new Promise<ResumePlanAnswer>((done) => (answer = done)));
+      // The core has the plan from here on.
+      s.resumePlan.mockResolvedValue(plan(restarts));
+      s.context.selectedId = "b";
+      await s.see(unknown, false);
+      const pressed = s.actions.resume("a");
+      s.context.selectedId = "a";
+      await s.see(unknown);
+      s.context.selectedId = "b";
+      await s.see(unknown, false);
+      answer(plan(restarts));
+      await pressed;
+      await vi.advanceTimersByTimeAsync(1);
+      expect(log).toEqual([]);
+      s.context.selectedId = "a";
+      await s.see(unknown);
+      expect(log).toEqual([note]);
+    });
+
     // #555's recheck: Resume can't run there until the box is ticked.
     it.each([
       ["behind another tab", true],
@@ -4109,6 +4235,7 @@ describe("a Resume bar asks for its plan again (#548)", () => {
       await s.up();
       log.length = 0;
       s.resumePlan.mockResolvedValue(plan(skips));
+      s.select.mockImplementation(() => void (s.context.selectedId = "a"));
       if (away) {
         s.context.selectedId = "b";
         await s.see(unknown, false);

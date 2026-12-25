@@ -311,7 +311,7 @@ export class SessionActions {
   private bars = new Map<string, Bar>();
   /**
    * The tabs whose bar a press from a menu or the palette has just put in sight, running nothing (#559), until that bar's
-   * next answer, which is what the press is told (`answerPress`).
+   * next answer, which is what the press is told (`answerPress`), or until the tab leaves the screen.
    */
   private shownByPress = new Set<string>();
   private listeners = new Set<() => void>();
@@ -612,6 +612,9 @@ export class SessionActions {
       (answer) => {
         // A press waits for this answer (#559), so it is shown and told as it comes, a failed one or a busy shell's too.
         const pressed = this.shownByPress.delete(tabId);
+        const kept = this.state.resumePlans[tabId];
+        // A request that failed is no refusal: a plan on the bar stays, and it is what the press is told of (#559).
+        if (pressed && !answered && kept?.ok) return this.answerPress(tabId, bar, kept);
         if (!pressed && why !== "load" && !answered && this.state.resumePlans[tabId] !== undefined) {
           // Nor does it say the program has gone, so where the bar is still waiting one out the ladder goes on (#562).
           if (bar.waiting) this.retryLater(tabId, bar);
@@ -627,8 +630,9 @@ export class SessionActions {
         if (busy && this.state.resumePlans[tabId] !== undefined) return this.waitOutBusy(tabId, bar);
         // A plan takes "Check again" away, and the bar gives its keys to Resume. Read before the bar is redrawn.
         const keysMove = answer.ok && this.deps.checkAgainHasKeys?.(tabId) === true;
-        // Read before the plan it is about is replaced.
-        const unheard = this.unheard(tabId) !== undefined;
+        // Read before the plan it is about is replaced. Nothing told and no plan: a press whose tab left before the bar's
+        // first answer (`seeResumeBar`), so what comes is unheard too (#559).
+        const unheard = this.unheard(tabId) !== undefined || (this.state.resumePlans[tabId] === undefined && bar.told === NOTHING_TOLD);
         this.showPlan(tabId, answer, why);
         const again = answered && !answer.ok && this.retryLater(tabId, bar);
         // The first answer to land is what the bar showed from the start, whichever ask it was: nothing has changed yet.
@@ -674,8 +678,8 @@ export class SessionActions {
 
   /**
    * The answer a press waited for (`awaitAnswer`). A plan gives the toast, then its note, on a tab with no terminal too:
-   * Resume may have had the keys before there was a note to read. A refusal, a failed request too, leaves Resume
-   * disabled, so it takes no toast: its reason is said as it lands, though a retry follows.
+   * Resume may have had the keys before there was a note to read. A refusal leaves Resume disabled, as a failed request
+   * does where the bar has no plan, so it takes no toast: its reason is said as it lands, though a retry follows.
    */
   private answerPress(tabId: string, bar: Bar, answer: ResumePlanAnswer): void {
     // Only for a bar still in sight, whose Resume doesn't wait for the administrator checkbox.
@@ -865,6 +869,9 @@ export class SessionActions {
     bar.numbered ||= command.kind === "prompt" && command.number !== undefined;
     // Only what the bar was given: its effect runs when that changes, so nothing stored here can be left behind.
     bar.onScreen = onScreen;
+    // Guard: a press is told of nothing once its tab has left the screen (#559): a later look is no answer to it. The
+    // note stays unheard.
+    if (!onScreen && !wasOff && this.shownByPress.delete(tabId)) bar.told ??= NOTHING_TOLD;
     // Where the window gives a bar with no terminal the keys, Resume is read with its plan's note: that is hearing it, so
     // it isn't said beside it. The bar's own effects have run by now, so this asks where the keys are: an overlay that
     // goes may leave them elsewhere (#555, #556).
@@ -1032,8 +1039,9 @@ export class SessionActions {
       // Held meanwhile, so a second press waits and the window's hold on the row ends with it.
       this.set({ resuming: [...this.state.resuming, tabId] });
       const note = await this.recheck(tabId, false);
-      // Guard: that toast says to press Resume, so not while the administrator checkbox still holds it (#559).
-      this.endResume(tabId, this.state.resumePlans[tabId]?.ok && !this.resumeNeedsAck(tabId) ? { toast: PRESS_RESUME } : {});
+      // Guard: that toast says to press Resume, so only to a tab still in sight, and not while the administrator checkbox
+      // holds it (#559). By the window's count: the answer can land before the bar says it has been drawn again.
+      this.endResume(tabId, this.state.resumePlans[tabId]?.ok && this.inFront(tabId) && !this.resumeNeedsAck(tabId) ? { toast: PRESS_RESUME } : {});
       // Guard: the window says that toast in the effect after its redraw, so a note handed over now would be said ahead of
       // it. A turn later it waits behind (#555).
       const bar = this.bars.get(tabId);
