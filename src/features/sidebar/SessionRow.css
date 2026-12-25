@@ -65,7 +65,7 @@
   outline: 2px solid var(--focus, var(--accent));
 }
 
-/* An ended row reads at --text-3 throughout, which passes AA on every surface (contrast.test.ts). */
+/* An ended row reads in the third text colour throughout, raised with --row-3 where a wash takes that under AA. */
 .session-row[data-ended] {
   color: var(--row-3, var(--text-3));
 }

@@ -77,8 +77,12 @@ function paint(value: string, env: Env, theme: Theme): Paint {
   if (mix) {
     const [, a, share, b] = mix;
     const first = paint(a!, env, theme).color;
-    if (b === "transparent") return { color: first, alpha: Number(share) / 100 };
-    return { color: mixed(first, paint(b!, env, theme).color, Number(share) / 100), alpha: 1 };
+    const s = Number(share) / 100;
+    if (b === "transparent") return { color: first, alpha: s };
+    // The second colour may be a wash itself: the browser mixes premultiplied, so its alpha weighs it.
+    const second = paint(b!, env, theme);
+    const alpha = s + (1 - s) * second.alpha;
+    return { color: mixed(first, second.color, s / alpha), alpha };
   }
   if (v === "inherit" && env.inherit) return paint(env.inherit, env, theme);
   throw new Error(`cannot read ${value}`);
@@ -311,6 +315,20 @@ place({
   under: ["--bg-frame", own(".own-agents"), own(".own-agents__item")],
   text: { command: own(".own-agents__command"), problem: own(".own-agents__problem") },
 });
+// A field inside a filled box stacks two fills, and a placeholder with no rule of its own has a grey nothing here measures.
+const invalid = own(".own-agents__input", '.own-agents__input[aria-invalid="true"]');
+for (const [state, box, ref] of [
+  ["", own(".own-agents__input"), own(".own-agents__input::placeholder")],
+  [" that is refused", invalid, own(".own-agents__input::placeholder", '.own-agents__input[aria-invalid="true"]::placeholder')],
+] as const)
+  place({ name: `an empty field of your own agent${state}`, under: ["--bg-frame", own(".own-agents"), box], text: { placeholder: ref } });
+place({
+  name: "an unset Settings field",
+  under: ["--bg-frame", settings(".field"), settings(".field__control")],
+  text: { dash: settings(".field__control::placeholder") },
+});
+const pdf = sheet("features/preview/pdf/PdfView.css");
+place({ name: "the PDF's find field", under: ["--bg-work", pdf(".pdf__findfield")], text: { placeholder: pdf(".pdf__findfield::placeholder") } });
 const approve = sheet("features/approval/ApproveCard.css");
 place({
   name: "a risky approve card",
