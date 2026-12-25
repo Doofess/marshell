@@ -635,6 +635,14 @@ export class SessionActions {
           return;
         }
         bar.waiting = false;
+        // A click's toast has said its sentence (`refuseResume`), though the retries keep it from the region: it is what the
+        // person heard last, and a refusal they are owed the end of (#568). Taken as an answer lands, not at the click,
+        // where a note already heard would hold the next press back.
+        const toasted = bar.refused ? this.state.resumeRefusals[tabId] : undefined;
+        if (toasted !== undefined && !answer.ok) {
+          bar.told = { ok: false, reason: toasted };
+          if (answer.reason === toasted) bar.clearingOwed = true;
+        }
         // A prompt still being drawn runs programs of its own, so the bar keeps what it shows and asks again (#562). A bar
         // that shows nothing yet has nothing to keep. Every prompt of this app's core has a number (#554), as #557's bound
         // above takes it.
@@ -642,8 +650,6 @@ export class SessionActions {
         // prompt, so the refusal is shown as any other.
         const busy = !pressed && why === "prompt" && bar.numbered && bar.seen !== "running" && answered && !answer.ok && answer.reason === PROGRAM_RUNS;
         if (busy && this.state.resumePlans[tabId] !== undefined) return this.waitOutBusy(tabId, bar);
-        // A click's toast has said this one (`refuseResume`), though the retries keep it from the region (#568).
-        if (bar.refused && !answer.ok && answer.reason === this.state.resumeRefusals[tabId]) bar.clearingOwed = true;
         // A plan takes "Check again" away, and the bar gives its keys to Resume. Read before the bar is redrawn.
         const keysMove = answer.ok && this.deps.checkAgainHasKeys?.(tabId) === true;
         // Read before the plan it is about is replaced. Nothing told and no plan: a press whose tab left before the bar's
@@ -919,7 +925,11 @@ export class SessionActions {
     bar.onScreen = onScreen;
     // Guard: a press is told of nothing once another tab is selected (#559): a later look is no answer to it. A cover
     // over its own tab isn't leaving. The note stays unheard.
-    if (!onScreen && this.deps.context().selectedId !== tabId && this.shownByPress.delete(tabId)) bar.told ??= NOTHING_TOLD;
+    const left = !onScreen && this.deps.context().selectedId !== tabId;
+    if (left && this.shownByPress.delete(tabId)) bar.told ??= NOTHING_TOLD;
+    // Nor is a press that was answered owed anything more: the end of a refusal it never heard. A refusal heard is what
+    // was last told; a note there is one a second press said before the answer came (#568).
+    if (left && (bar.told === NOTHING_TOLD || bar.told?.ok)) bar.clearingOwed = false;
     // Where the window gives a bar with no terminal the keys, Resume is read with its plan's note: that is hearing it, so
     // it isn't said beside it. The bar's own effects have run by now, so this asks where the keys are: an overlay that
     // goes may leave them elsewhere (#555, #556).

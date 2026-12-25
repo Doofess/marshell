@@ -2477,7 +2477,8 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     expect(log).toEqual([`toast: ${busy}`]);
   });
 
-  it("doesn't say the note again where the reload after a refused click was refused first", async () => {
+  // The click's toast said the refusal, so the person has heard it, and that it is over is news to them (#568).
+  it("says the note again once the refusal a click's toast said has cleared", async () => {
     const { actions, up, restart, flush, shown } = barSetup([plan(restarts), refused(busy), plan(restarts)]);
     restart.mockResolvedValue({ ok: false, reason: busy });
     await up();
@@ -2486,7 +2487,7 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     await flush();
     await vi.advanceTimersByTimeAsync(RESUME_RETRY_MS[0]!);
     expect(shown()).toEqual(plan(restarts));
-    expect(log).toEqual([`toast: ${busy}`]);
+    expect(log).toEqual([`toast: ${busy}`, note]);
   });
 
   it("says once, when the retries end, a refusal other than the one the click's toast said", async () => {
@@ -4552,6 +4553,22 @@ describe("a Resume bar asks for its plan again (#548)", () => {
       expect(log).toEqual([`toast: ${gone}`, canPress]);
     });
 
+    // The click was refused in other words than the refusal before it, which is then news again as it comes back.
+    it("says the refusal that comes back after a refused click said another", async () => {
+      const { s, log } = await refusedAloud();
+      s.speech.busy = true;
+      // Gone, its sentence still waiting its turn, so the refusal is the last the person heard.
+      await s.see(at(2));
+      s.speech.busy = false;
+      await vi.advanceTimersByTimeAsync(RESUME_HOLD_MS);
+      s.ask.mockRejectedValueOnce({ kind: "not_ready", message: "The shell is not ready." });
+      s.resumePlan.mockResolvedValue(refused(gone));
+      await s.actions.resume("a", false, true);
+      s.speech.turns();
+      await settled();
+      expect(log).toEqual(["toast: The shell is not ready.", gone]);
+    });
+
     it("says it where Check again's toast said the refusal the next prompt then clears", async () => {
       const s = barSetup([refused(gone)], { elevated: false });
       const log = said(s.actions);
@@ -4714,6 +4731,62 @@ describe("a Resume bar asks for its plan again (#548)", () => {
       expect(log).toEqual([]);
     });
 
+    it("leaves it there through a prompt that brings the same plan while the keys stay", async () => {
+      const { s, log } = await refusedAloud();
+      s.keys.onCheckAgain = true;
+      await s.see(at(2));
+      Object.assign(s.keys, { onCheckAgain: false, onResume: true });
+      await s.see(at(3));
+      await settled();
+      expect(log).toEqual([]);
+    });
+
+    // The sentence waits its turn, and the keys come to Resume first, as a popup over a tab with no terminal goes.
+    it("is dropped where the keys have just come to Resume as its turn comes", async () => {
+      const s = barSetup([refused(gone)], { state: { kind: "ended" } });
+      const log = said(s.actions);
+      await s.up();
+      await s.actions.recheckResumePlan("a", true);
+      s.context.selectedId = "b";
+      await s.see(unknown, false);
+      s.overlay.blocked = true;
+      s.speech.busy = true;
+      s.resumePlan.mockResolvedValue(plan(types));
+      s.context.selectedId = "a";
+      await s.see(unknown);
+      expect(s.speech.waiting.length).toBeGreaterThan(0);
+      s.overlay.blocked = false;
+      await s.see(unknown);
+      s.speech.turns();
+      await settled();
+      expect(log).toEqual([`toast: ${gone}`]);
+    });
+
+    // Its failure is what was said, which is no refusal.
+    it("owes nothing for a Check again whose request fails over a refusal nobody heard", async () => {
+      const s = barSetup([refused(gone), plan(types)]);
+      const log = said(s.actions);
+      await s.up();
+      s.recheckPlan.mockRejectedValueOnce(new Error("offline"));
+      await s.actions.recheckResumePlan("a", true);
+      await s.see(at(1));
+      await settled();
+      expect(s.shown()).toEqual(plan(types));
+      expect(log).toEqual(["toast: Couldn't resume the session: Error: offline"]);
+    });
+
+    it("owes nothing once a press has said the note the clearing brought", async () => {
+      const { s, log } = await refusedAloud([plan(restarts)]);
+      s.speech.busy = true;
+      await s.see(at(2));
+      await vi.advanceTimersByTimeAsync(RESUME_HOLD_MS);
+      await s.actions.resume("a", false, true);
+      await s.see(at(3));
+      await settled();
+      s.speech.turns();
+      expect(log).toEqual([`at once: ${note}`]);
+    });
+
     it("says it in its turn where those keys don't stay on Resume", async () => {
       const { s, log } = await refusedAloud();
       s.keys.onCheckAgain = true;
@@ -4835,6 +4908,48 @@ describe("a Resume bar asks for its plan again (#548)", () => {
       await comeTurns(s);
       expect(log).toEqual([canPress]);
       expect(s.actions.getState().toast).toBeNull();
+    });
+
+    // As the press's toast goes once another tab is selected (#559).
+    it("owes a press nothing once another tab is selected", async () => {
+      const { s, log } = await pressedInto(Promise.resolve(refused(busy)));
+      s.context.selectedId = "b";
+      await s.see(at(1), false);
+      s.context.selectedId = "a";
+      await s.see(at(2));
+      await comeTurns(s);
+      expect(s.shown()).toEqual(plan(types));
+      expect(log).toEqual([]);
+    });
+
+    // A second press there says the note the bar still shows, before the first one's answer is in.
+    it("owes it nothing either where a second press said the bar's note before that answer", async () => {
+      const s = barSetup([plan(restarts)]);
+      const log = said(s.actions);
+      await s.up();
+      s.speech.busy = true;
+      await s.see(atPrompt);
+      s.resumePlan.mockResolvedValue(plan(other));
+      await s.see(at(1));
+      s.context.selectedId = "b";
+      await s.see(at(1), false);
+      await s.actions.resume("a");
+      s.context.selectedId = "a";
+      let answer: (a: ResumePlanAnswer) => void = () => {};
+      s.resumePlan.mockReturnValueOnce(new Promise<ResumePlanAnswer>((done) => (answer = done)));
+      await s.see(at(1));
+      await vi.advanceTimersByTimeAsync(RESUME_HOLD_MS);
+      await s.actions.resume("a");
+      answer(refused(busy));
+      await s.flush();
+      s.context.selectedId = "b";
+      await s.see(at(1), false);
+      s.context.selectedId = "a";
+      s.resumePlan.mockResolvedValue(plan(types));
+      await s.see(at(2));
+      await comeTurns(s);
+      expect(s.shown()).toEqual(plan(types));
+      expect(log).not.toContain(canPress);
     });
 
     it("says nothing where what answered the press was a failed request, gone before its turn", async () => {
