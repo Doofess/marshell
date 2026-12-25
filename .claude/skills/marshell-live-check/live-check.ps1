@@ -71,7 +71,7 @@ $ErrorActionPreference = 'Stop'
 # copilot.exe stays: Copilot CLI is a recognised harness the launcher still starts (#353).
 $AgentNames = @('claude.exe', 'codex.exe', 'node_repl.exe', 'agy.exe', 'copilot.exe')
 # Why: the dev app's Rust build would run beside another agent's and run rustc out of memory (#259), and this script
-# starts it out of the routing hook's sight; the lock holds its slot until stop ends the tree.
+# starts it out of the routing hook's sight; the lock holds both its stages until stop ends the tree.
 $CargoLock = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\hooks\cargo-lock.mjs'))
 
 if (-not [System.IO.Path]::IsPathRooted($Scratch)) { throw "Scratch must be an absolute path: $Scratch" }
@@ -207,8 +207,8 @@ function Start-DevApp([string]$RepoPath, $Homes, [string]$LogName) {
             Write-Host "$name cleared"
         }
     }
-    # Through the cargo lock, which runs pnpm and frees its slot when stop ends the tree; it waits while another build
-    # holds the slot, and says so in the .err.log.
+    # Through the cargo lock, which runs pnpm alone, with both stages, until stop ends the tree; it waits its turn
+    # behind the commands that came first, and says so in the .err.log.
     $proc = Start-Process -FilePath 'node' -ArgumentList "`"$CargoLock`"", 'pnpm', 'tauri', 'dev' -WorkingDirectory $RepoPath `
         -NoNewWindow -PassThru -RedirectStandardOutput (Join-Path $Scratch "$LogName.out.log") `
         -RedirectStandardError (Join-Path $Scratch "$LogName.err.log")

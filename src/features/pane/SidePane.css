@@ -8,7 +8,7 @@
   grid-template-rows: 28px minmax(0, 1fr);
   min-inline-size: 0;
   min-block-size: 0;
-  background: var(--bg-base);
+  background: var(--bg-work);
   color: var(--text-1);
 }
 
@@ -18,7 +18,7 @@
   min-inline-size: 0;
   padding-inline: var(--space-1);
   border-block-end: 1px solid var(--hairline);
-  background: var(--bg-raised);
+  background: var(--bg-frame);
   font-size: var(--text-12);
 }
 .side-pane__tabs {

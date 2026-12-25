@@ -19,9 +19,9 @@ export function deltaE(a: string, b: string): number {
   return ciede(color(a), color(b));
 }
 
-export const SURFACES = ["--bg-base", "--bg-raised", "--bg-overlay"] as const;
+export const SURFACES = ["--bg-work", "--bg-frame"] as const;
 
-/** The lowest contrast of `c` against the three surfaces in one theme. */
+/** The lowest contrast of `c` against the two surfaces in one theme. */
 export function minOnSurfaces(c: string, tokens: Record<string, ThemeValue>, theme: "light" | "dark"): number {
   return Math.min(...SURFACES.map((s) => contrast(c, tokens[s]![theme])));
 }

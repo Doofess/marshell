@@ -7,7 +7,7 @@
   container: history / inline-size;
   block-size: 100%;
   min-block-size: 0;
-  background: var(--bg-base);
+  background: var(--bg-frame);
   color: var(--text-1);
   font-family: var(--font-ui);
   font-size: var(--text-13);
@@ -223,7 +223,8 @@
   margin: 0;
   padding: var(--space-3) var(--space-4);
   border-inline-start: 3px solid var(--error);
-  background: var(--bg-overlay);
+  background: var(--bg-frame);
+  border-block-end: 1px solid var(--hairline);
   text-wrap: pretty;
 }
 .conversation {
@@ -305,7 +306,7 @@
   box-sizing: border-box;
   padding: var(--space-2) var(--space-3);
   border-radius: var(--radius);
-  background: var(--bg-base);
+  background: var(--bg-frame);
   color: var(--text-1);
   font-size: var(--text-13);
 }

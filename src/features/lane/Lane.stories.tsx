@@ -7,7 +7,7 @@ const meta: Meta = { title: "Needs-you lane" };
 export default meta;
 
 const frame = (children: React.ReactNode) => (
-  <div style={{ inlineSize: 288, background: "var(--bg-raised)", borderInlineEnd: "1px solid var(--hairline)" }}>{children}</div>
+  <div style={{ inlineSize: 288, background: "var(--bg-frame)", borderInlineEnd: "1px solid var(--hairline)" }}>{children}</div>
 );
 
 export const OneWaiting: StoryObj = { render: () => <ThemePair label="One waiting">{frame(<Lane requests={[APPROVALS.safeBash]} sidebarHeight={800} />)}</ThemePair> };

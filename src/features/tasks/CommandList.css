@@ -1,5 +1,5 @@
 /*
- * The commands a sheet is about to run: numbered, one per row, set in the terminal's own face on a raised surface. A long
+ * The commands a sheet is about to run: numbered, one per row, set in the terminal's own face on a filled well. A long
  * command wraps instead of scrolling sideways, so nothing the user must read is hidden. The number is drawn text, so the
  * order does not depend on colour.
  */
@@ -11,7 +11,7 @@
   list-style: none;
   counter-reset: command;
   border-radius: var(--radius);
-  background: var(--bg-raised);
+  background: var(--fill);
 }
 .command-list__item {
   display: flex;

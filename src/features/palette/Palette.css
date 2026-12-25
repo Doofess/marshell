@@ -41,7 +41,7 @@
 .palette__backdrop {
   position: absolute;
   inset: 0;
-  background: color-mix(in oklch, var(--bg-base) 55%, transparent);
+  background: color-mix(in oklch, var(--bg-frame) 55%, transparent);
 }
 .palette__sheet {
   position: absolute;
@@ -53,8 +53,8 @@
   grid-template-rows: auto minmax(0, 1fr) auto;
   max-block-size: 70%;
   border-radius: 10px;
-  background: var(--bg-overlay);
-  box-shadow: 0 8px 28px color-mix(in oklch, var(--text-1) 10%, transparent);
+  background: var(--bg-frame);
+  box-shadow: var(--float-edge), 0 8px 28px color-mix(in oklch, var(--text-1) 10%, transparent);
   overflow: clip;
 }
 .palette__input {

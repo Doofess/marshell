@@ -198,7 +198,7 @@
   gap: var(--space-3);
   padding: var(--space-3);
   border-radius: var(--radius);
-  background: var(--bg-overlay);
+  background: var(--bg-frame);
   box-shadow: var(--shadow-menu);
   position: sticky;
   inset-block-end: var(--space-4);

@@ -64,7 +64,7 @@ export const StillNotMoving: StoryObj = {
 function Column({ ids, density }: { ids: string[]; density: "comfortable" | "expanded" }) {
   const rows = ids.map((id) => FIXTURES.find((f) => f.id === id)!);
   return (
-    <div role="listbox" aria-label="Terminals" style={{ inlineSize: 288, background: "var(--bg-raised)" }}>
+    <div role="listbox" aria-label="Terminals" style={{ inlineSize: 288, background: "var(--bg-frame)" }}>
       {rows.map((r, i) => (
         <SessionRow key={r.id} row={r} density={density} selected={r.id === "tool-docker"} tabStop={i === 0} />
       ))}

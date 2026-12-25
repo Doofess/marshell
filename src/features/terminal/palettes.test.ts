@@ -13,12 +13,12 @@ const hexOf = (css: string) => formatHex(parse(css))!;
 describe("default terminal backgrounds", () => {
   // The same colour as the window to the sRGB byte, or a seam shows between the terminal and the window.
   for (const scheme of ["dark", "light"] as const) {
-    it(`${scheme} is the base surface`, () => {
-      expect(PALETTES[scheme].background).toBe(hexOf(tokens["--bg-base"]![scheme]));
+    it(`${scheme} is the work shade`, () => {
+      expect(PALETTES[scheme].background).toBe(hexOf(tokens["--bg-work"]![scheme]));
       expect(PALETTES[scheme].cursorAccent).toBe(PALETTES[scheme].background);
     });
-    it(`high-contrast ${scheme} is the high-contrast base surface`, () => {
-      expect(HIGH_CONTRAST_PALETTES[scheme].background).toBe(hexOf(highContrast["--bg-base"]![scheme]));
+    it(`high-contrast ${scheme} is the high-contrast work shade`, () => {
+      expect(HIGH_CONTRAST_PALETTES[scheme].background).toBe(hexOf(highContrast["--bg-work"]![scheme]));
       expect(HIGH_CONTRAST_PALETTES[scheme].cursorAccent).toBe(HIGH_CONTRAST_PALETTES[scheme].background);
     });
   }

@@ -9,7 +9,7 @@ import { missingLine, type ShellOffer } from "./shellAgents";
 const meta: Meta = { title: "Launcher", parameters: { layout: "fullscreen" } };
 export default meta;
 
-const frameStyle = (height: number) => ({ blockSize: height, position: "relative" as const, background: "var(--bg-base)", borderRadius: 8, overflow: "clip" as const });
+const frameStyle = (height: number) => ({ blockSize: height, position: "relative" as const, background: "var(--bg-work)", borderRadius: 8, overflow: "clip" as const });
 const frame = (v: LauncherView, h: Partial<Parameters<typeof Launcher>[0]> = {}, height = 480) => (
   <div style={frameStyle(height)}>
     <Launcher view={v} {...h} />
