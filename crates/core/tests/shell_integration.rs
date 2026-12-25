@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 const TIMEOUT: Duration = Duration::from_secs(20);
 
 /// How long a shell may take from its start to its first prompt. The tests start several shells side by side, and on a
-/// busy machine Windows PowerShell once drew nothing for 20 s (#620). Only a shell that never prompts gets there.
+/// busy machine Windows PowerShell once had no prompt after 20 s (#620). Only a shell that never prompts gets there.
 const FIRST_PROMPT: Duration = Duration::from_secs(60);
 
 fn profile(command: &str, family: ShellFamily) -> Profile {
