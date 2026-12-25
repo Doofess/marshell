@@ -9,7 +9,7 @@ import { fetchSessionCommand } from "./resumeCommand";
 import { dispatchPage } from "../browser/pageStore";
 import { barButtonHasKeys, resumeTakesKeyboard } from "./ResumeBar";
 import { resumeBarOnScreen } from "./resumeState";
-import { BYPASS_ACK_TEXT, PAUSE_UNAVAILABLE, RESUME_ASK_WAIT_MS, RESUME_HOLD_MS,RESUME_KEYS_STAY_MS, RESUME_RETRY_MS,SessionActions, TOAST_MS, closeBarText, needsBypassAck, closeBarStale, needsCloseConfirm, pauseBarStale, pauseBarText, reopenBarText, restartBarStale, restartBarText } from "./sessionActions";
+import { BYPASS_ACK_TEXT, PAUSE_UNAVAILABLE, RESUME_ASK_WAIT_MS, RESUME_BUSY_WAIT_MS,RESUME_HOLD_MS,RESUME_KEYS_STAY_MS, RESUME_RETRY_MS,SessionActions, TOAST_MS, closeBarText, needsBypassAck, closeBarStale, needsCloseConfirm, pauseBarStale, pauseBarText, reopenBarText, restartBarStale, restartBarText } from "./sessionActions";
 
 const endpoint = { port: 1, token: "t", platform: "windows" } as Endpoint;
 const info = (tab_id: string): SessionInfo => ({ tab_id, name: tab_id, agent: null, profile_id: "pwsh", cwd: "C:/x", project: "C:/x", state: { kind: "running" } }) as SessionInfo;
@@ -1086,6 +1086,126 @@ describe("a Resume bar asks for its plan again (#548)", () => {
 
   /** A prompt as a shell with integration reports it (#554): each one it reaches has a new number. */
   const at = (number: number, last_exit: number | null = 0) => ({ kind: "prompt", last_exit, number }) as const;
+
+  /** Every answer the tab's bar is given from here, in order. */
+  const drawn = (actions: SessionActions) => {
+    const all: (ResumePlanAnswer | undefined)[] = [];
+    let last = actions.getState().resumePlans.a;
+    actions.subscribe(() => {
+      const now = actions.getState().resumePlans.a;
+      if (now !== last) all.push(now);
+      last = now;
+    });
+    return all;
+  };
+
+  /** From here the core is Git Bash's (the live check): an ask within 0.1 s of `prompt()` finds its prompt still drawing. */
+  const gitBash = (s: ReturnType<typeof barSetup>, after: ResumePlanAnswer = plan(types)) => {
+    let drawing = 0;
+    s.resumePlan.mockImplementation(async () => (Date.now() < drawing ? refused(busy) : after));
+    return { prompt: (n: number) => ((drawing = Date.now() + 100), s.see(at(n))) };
+  };
+
+  // The second live check of #400, finding 1: nothing asked again where the window's copy of the switch was behind the core's,
+  // which only gives this refusal with its own on.
+  it.each([
+    ["on", true],
+    ["off", false],
+  ])("stays on its plan where a new prompt's ask finds bash still drawing, with the window's switch %s (#562)", async (_name, allowInput) => {
+    const s = barSetup([plan(types)], {}, allowInput);
+    await s.up(at(8));
+    const core = gitBash(s);
+    const bar = drawn(s.actions);
+    await core.prompt(9);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(bar).toEqual([]);
+    expect(s.shown()).toEqual(plan(types));
+    expect(s.aloud).toEqual([]);
+    expect(s.resumePlan).toHaveBeenCalledTimes(3);
+  });
+
+  // The same check's finding 2: a batch file's prompts come faster than the wait.
+  it("changes the bar once for a stream of prompts that each find a program running, and ends on the last answer (#562)", async () => {
+    const s = barSetup([plan(types)]);
+    await s.up(at(1));
+    const core = gitBash(s, plan(restarts));
+    const bar = drawn(s.actions);
+    for (let n = 2; n <= 40; n++) {
+      await core.prompt(n);
+      await vi.advanceTimersByTimeAsync(50);
+    }
+    expect(bar).toEqual([]);
+    expect(s.aloud).toEqual([]);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(bar).toEqual([plan(restarts)]);
+    expect(s.aloud).toEqual([note]);
+  });
+
+  it("shows and says the refusal once where a program still runs after the wait, and keeps asking along the ladder (#562)", async () => {
+    const s = barSetup([plan(types), refused(busy)]);
+    await s.up(at(1));
+    await s.see(at(2));
+    await vi.advanceTimersByTimeAsync(RESUME_BUSY_WAIT_MS - 1);
+    expect(s.shown()).toEqual(plan(types));
+    expect(s.aloud).toEqual([]);
+    expect(s.resumePlan).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(s.shown()).toEqual(refused(busy));
+    expect(s.aloud).toEqual([busy]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(s.aloud).toEqual([busy]);
+    expect(s.resumePlan).toHaveBeenCalledTimes(3 + RESUME_RETRY_MS.length);
+  });
+
+  // The command's own end brings a prompt, which asks again.
+  it("says nothing of a program running where the person's command started while the ask after the wait was out (#562)", async () => {
+    const s = barSetup([plan(types), refused(busy)]);
+    await s.up(at(1));
+    await s.see(at(2));
+    const answers = holdEach(s);
+    await vi.advanceTimersByTimeAsync(RESUME_BUSY_WAIT_MS);
+    await s.see({ kind: "running" });
+    answers[0]!(refused(busy));
+    await s.flush();
+    expect(s.aloud).toEqual([]);
+  });
+
+  // The person asked for these, or nothing changed at the shell: the refusal is shown as before.
+  it.each([
+    ["a load", async (s: ReturnType<typeof barSetup>) => void (await s.actions.loadResumePlan("a"))],
+    ["Check again", (s: ReturnType<typeof barSetup>) => s.actions.recheckResumePlan("a")],
+  ])("shows at once the refusal that answers %s (#562)", async (_name, asked) => {
+    const s = barSetup([plan(types), refused(busy)]);
+    await s.up(at(1));
+    await asked(s);
+    expect(s.shown()).toEqual(refused(busy));
+  });
+
+  it("asks once more when a tab that left the screen in the wait comes back (#562)", async () => {
+    const s = barSetup([plan(types), refused(busy), plan(restarts)]);
+    await s.up(at(1));
+    await s.see(at(2));
+    s.context.selectedId = "b";
+    await s.see(at(2), false);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(s.resumePlan).toHaveBeenCalledTimes(2);
+    expect(s.shown()).toEqual(plan(types));
+    s.context.selectedId = "a";
+    await s.see(at(2));
+    expect(s.resumePlan).toHaveBeenCalledTimes(3);
+    expect(s.shown()).toEqual(plan(restarts));
+  });
+
+  it("types at a press on Resume in the wait, and makes no ask behind it (#562)", async () => {
+    const s = barSetup([plan(types), refused(busy)]);
+    await s.up(at(1));
+    await s.see(at(2));
+    await s.actions.resume("a", false, true);
+    expect(s.ask).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(s.resumePlan).toHaveBeenCalledTimes(2);
+    expect(s.shown()).toEqual(plan(types));
+  });
 
   it("asks again at an empty Enter, a new number with the same last exit, and not at a prompt drawn again (#557)", async () => {
     const { up, see, shown, resumePlan } = barSetup([plan(types), plan(types), plan(restarts)]);
