@@ -110,6 +110,9 @@ beforeAll(async () => {
   socket.permissions!([{ rid: "r1", tab: "t2", agent: "claude", at_ms: Date.now(), detail: { kind: "bash", command: "npm test", cwd: null }, risk: null, always_rule: null, deadline_ms: null }]);
   await settle();
   await settle();
+  // The window the burst below runs over: the held request's card, and the selected tab's Resume bar.
+  expect(shown.textContent).toContain("npm test");
+  expect(shown.textContent).toContain("has exited. Its shell is still running.");
 }, SLOW_MS);
 
 afterAll(async () => {
