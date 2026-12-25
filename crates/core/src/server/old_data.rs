@@ -1,5 +1,6 @@
 //! Deletes what an older Marshell's Doctor left in the Marshell home (#571, decision 4): the `doctor` folder, and in
-//! each project's folder its `reference-notes.json`, the count of the notes its references added.
+//! each project's folder its `reference-notes.json`, the count of the notes its references added, with that file's
+//! `.bak`. A `.reference-notes.json.*.tmp` that an interrupted write left stays: only exact names go, never a pattern.
 //!
 //! Not a leftover of the Doctor: this stays because a home last used by a version before it still holds that data.
 //!
@@ -15,6 +16,8 @@ use std::path::Path;
 const DOCTOR: &str = "doctor";
 const PROJECTS: &str = "projects";
 const COUNTER: &str = "reference-notes.json";
+/// The copy `store::write` kept of the counter before each change, with the same project path and names in it.
+const BACKUP: &str = "reference-notes.json.bak";
 
 /// Returns once it is done, off the async threads. A failure, a panic included, is one log line and never stops the
 /// start: the next start finds what is left. The line has no path in it.
@@ -58,26 +61,34 @@ fn delete_counters(projects: &Path) -> io::Result<()> {
         let project = project?;
         // From the listing itself, before any path through it is asked for: a link here may lead to a share that is
         // gone, and asking for a file behind it would hold up the start.
-        if project.file_type()?.is_dir() {
-            result = result.and(delete_counter(&project.path()));
-        }
+        result = result.and(match project.file_type() {
+            Ok(kind) if kind.is_dir() => delete_counter(&project.path()),
+            Ok(_) => Ok(()),
+            Err(e) => Err(e),
+        });
     }
     result
 }
 
-/// A folder named like the counter is not one, so it stays.
+/// Deletes a project's counter and its backup. One that fails doesn't keep the other, and the first error is returned.
 fn delete_counter(project: &Path) -> io::Result<()> {
-    let counter = project.join(COUNTER);
-    // Most projects have none, so the folder is held only for one that does.
-    if look(&counter)?.is_none() {
+    let files = [COUNTER, BACKUP].map(|name| project.join(name));
+    // Most projects have neither, so the folder is held only for one that does.
+    if files.iter().all(|file| matches!(look(file), Ok(None))) {
         return Ok(());
     }
     let Some(_held) = hold(project)? else {
         return Ok(());
     };
-    match look(&counter)? {
-        Some(kind) if kind.is_symlink() => remove_link(&counter),
-        Some(kind) if kind.is_file() => unless_gone(&counter, std::fs::remove_file(&counter)),
+    let [counter, backup] = files.map(|file| delete_file(&file));
+    counter.and(backup)
+}
+
+/// A folder with the file's name is not the file, so it stays.
+fn delete_file(file: &Path) -> io::Result<()> {
+    match look(file)? {
+        Some(kind) if kind.is_symlink() => remove_link(file),
+        Some(kind) if kind.is_file() => unless_gone(file, std::fs::remove_file(file)),
         _ => Ok(()),
     }
 }

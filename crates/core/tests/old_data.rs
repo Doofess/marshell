@@ -58,6 +58,10 @@ fn counter(home: &Path, project: &str) -> PathBuf {
     home.join(project).join("reference-notes.json")
 }
 
+fn backup(home: &Path, project: &str) -> PathBuf {
+    home.join(project).join("reference-notes.json.bak")
+}
+
 #[tokio::test]
 async fn the_doctors_folder_and_the_counters_go_and_everything_else_stays() {
     let tmp = tempfile::tempdir().unwrap();
@@ -98,6 +102,70 @@ async fn the_doctors_folder_and_the_counters_go_and_everything_else_stays() {
     assert_kept(&home, &kept);
 }
 
+/// The copy the old counter kept of itself holds the same project path and names, so it goes by the same rules.
+#[tokio::test]
+async fn the_counters_backup_goes_too_and_nothing_else_beside_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    seed(
+        &home,
+        &[
+            ("projects/0123456789abcdef/reference-notes.json", "{}"),
+            ("projects/0123456789abcdef/reference-notes.json.bak", "{}"),
+        ],
+    );
+    let kept = [
+        ("projects/0123456789abcdef/references.json", "{}"),
+        ("projects/0123456789abcdef/references.json.bak", "{ }"),
+        // What an interrupted write left: named by a pattern, so not one of the names that go.
+        ("projects/0123456789abcdef/.reference-notes.json.4242.0.tmp", "{"),
+        ("projects/0123456789abcdef/reference-notes.json.bak.bak", "a"),
+        ("projects/0123456789abcdef/reference-notes.bak", "b"),
+        ("projects/reference-notes.json.bak", "c"),
+        ("reference-notes.json.bak", "d"),
+    ];
+    seed(&home, &kept);
+
+    start_once(&home).await;
+
+    assert!(!is_there(&counter(&home, ONE)), "the counter is still there");
+    assert!(!is_there(&backup(&home, ONE)), "its backup is still there");
+    assert_kept(&home, &kept);
+}
+
+#[tokio::test]
+async fn a_backup_whose_counter_is_gone_goes_too() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    seed(&home, &[("projects/0123456789abcdef/reference-notes.json.bak", "{}")]);
+    let kept = [("projects/0123456789abcdef/references.json", "{}")];
+    seed(&home, &kept);
+
+    start_once(&home).await;
+
+    assert!(!is_there(&backup(&home, ONE)), "the backup is still there");
+    assert_kept(&home, &kept);
+}
+
+#[tokio::test]
+async fn a_link_in_a_backups_place_goes_and_a_folder_named_like_it_stays() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (home, own) = (tmp.path().join("home"), tmp.path().join("own"));
+    seed(&own, &OWN);
+    link_folder(&own, &backup(&home, ONE));
+    let kept = [(
+        "projects/fedcba9876543210/reference-notes.json.bak/inside.txt",
+        "a folder",
+    )];
+    seed(&home, &kept);
+
+    start_once(&home).await;
+
+    assert!(!is_there(&backup(&home, ONE)), "the link is still there");
+    assert_kept(&own, &OWN);
+    assert_kept(&home, &kept);
+}
+
 /// A folder link at `link` to `target`: a junction on Windows, which needs no privilege, so no test skips.
 fn link_folder(target: &Path, link: &Path) {
     std::fs::create_dir_all(link.parent().unwrap()).unwrap();
@@ -116,10 +184,11 @@ fn link_folder(target: &Path, link: &Path) {
 }
 
 /// The person's own files, in a folder a link leads to. The names are the ones the core deletes in the home.
-const OWN: [(&str, &str); 4] = [
+const OWN: [(&str, &str); 5] = [
     ("own.txt", "mine"),
     ("usage.json", "mine too"),
     ("reference-notes.json", "my notes"),
+    ("reference-notes.json.bak", "my older notes"),
     ("sub/reference-notes.json", "more notes"),
 ];
 
@@ -290,9 +359,14 @@ async fn a_file_that_is_held_open_is_left_for_the_next_start() {
         &[
             ("doctor/usage.json", "{}"),
             ("projects/0123456789abcdef/reference-notes.json", "{}"),
+            ("projects/0123456789abcdef/reference-notes.json.bak", "{}"),
             ("projects/fedcba9876543210/reference-notes.json", "{}"),
+            ("projects/fedcba9876543210/reference-notes.json.bak", "{}"),
+            ("projects/ffffffffffffffff/reference-notes.json", "{}"),
+            ("projects/ffffffffffffffff/reference-notes.json.bak", "{}"),
         ],
     );
+    const LAST: &str = "projects/ffffffffffffffff";
     let hold = |path: PathBuf| {
         std::fs::File::options()
             .read(true)
@@ -300,12 +374,25 @@ async fn a_file_that_is_held_open_is_left_for_the_next_start() {
             .open(path)
             .unwrap()
     };
-    let held = [hold(home.join("doctor/usage.json")), hold(counter(&home, ONE))];
+    // The counter in one project, the backup in the next, and neither in the last.
+    let held_paths = [home.join("doctor/usage.json"), counter(&home, ONE), backup(&home, TWO)];
+    let held = held_paths.clone().map(hold);
 
     start_once(&home).await;
 
-    assert!(is_there(&home.join("doctor/usage.json")) && is_there(&counter(&home, ONE)));
-    assert!(!is_there(&counter(&home, TWO)), "what isn't held goes all the same");
+    assert!(held_paths.iter().all(|path| is_there(path)), "a held file can't go");
+    for path in [
+        backup(&home, ONE),
+        counter(&home, TWO),
+        counter(&home, LAST),
+        backup(&home, LAST),
+    ] {
+        assert!(
+            !is_there(&path),
+            "what isn't held goes all the same: {}",
+            path.display()
+        );
+    }
     assert_eq!(
         log.of_the_deletion(),
         [
@@ -320,6 +407,7 @@ async fn a_file_that_is_held_open_is_left_for_the_next_start() {
 
     assert!(!is_there(&home.join("doctor")), "the next start left the folder");
     assert!(!is_there(&counter(&home, ONE)), "the next start left the counter");
+    assert!(!is_there(&backup(&home, TWO)), "the next start left the backup");
     assert_eq!(log.of_the_deletion().len(), 1, "a deletion that works says nothing");
 }
 
