@@ -36,7 +36,8 @@ fi
 __marshell_ran=
 __marshell_in_prompt=
 __marshell_url=
-__marshell_code=
+__marshell_pwd=
+__marshell_runs=
 # bash 4.4 and later with promptvars on: PS0 marks a command's start. Bash expands PS0 once per executed command
 # line and not for an empty, comment-only or syntax-error line. The subscript's arithmetic sets __marshell_ran in
 # the shell, the element is unset so it prints nothing, and `-` keeps it safe under `set -u`. Each mark ends in `\\\\`:
@@ -73,53 +74,78 @@ __marshell_urlencode() {
     done
 }
 
-# First in PROMPT_COMMAND: note how the last command ended, before another hook changes $?.
-__marshell_prompt_start() {
-    local code=$?
-    __marshell_in_prompt=1
-    __marshell_code=
-    [ -n "$__marshell_ran" ] && __marshell_code=$code
-    __marshell_ran=
-    return $code
+# #538: the attested A, and ahead of it whether PS0 will mark the next command (__marshell_runs). Marshell then knows that
+# what runs until that mark is the prompt's own (your hooks, your PS1's git).
+__marshell_attest_start() {
+    [ -n "$__marshell_runs" ] && printf '\033]633;P;MarshellRuns=1;%s\033\\' "$__marshell_nonce"
+    printf '\033]633;A;%s\033\\' "$__marshell_nonce"
 }
 
-# Last in PROMPT_COMMAND: report how the last command ended and the folder, and mark the prompt start. With a nonce the
-# attested marks go first (D, the folder, A), so the plain folder report after them comes at the attested prompt, where
-# Marshell drops it (before the first command, it knows it by the folder it names). The attested A is printed here, never
-# put in PS1: a PS1 your rc exported reaches a nested bash.
-# Then the plain prompt mark goes in PS1 again if something replaced PS1.
-__marshell_prompt_end() {
-    local code=$?
+# Whether PS0 will mark the next command, into __marshell_runs: 1 only while PS0 holds our mark (yours may be readonly)
+# and bash's stderr, where PS0 goes, is the terminal. With the DEBUG trap never: the trap may be replaced, and Marshell
+# trusts it once it has marked a command. Guard: the nonce never goes in a variable that outlives a function here, which
+# `set -a` in your rc would export.
+__marshell_promise() {
+    __marshell_runs=
+    if [[ -n $__marshell_use_ps0 && ${PS0-} == *"$__marshell_ps0"* && -t 2 ]] && shopt -q promptvars; then
+        __marshell_runs=1
+    fi
+}
+
+# First in PROMPT_COMMAND: report how the last command ended and the folder, and mark the prompt start, before your own
+# hooks run, which may be slow or change $?. With a nonce the attested marks go first (D, the folder, A), so the plain
+# folder report after them comes at the attested prompt, where Marshell drops it (before the first command, it knows it by
+# the folder it names). The attested A is printed here, never put in PS1: a PS1 your rc exported reaches a nested bash.
+__marshell_prompt_start() {
+    local code=$? ended=
+    __marshell_in_prompt=1
+    [ -n "$__marshell_ran" ] && ended=$code
+    __marshell_ran=
+    __marshell_pwd=$PWD
     __marshell_urlencode "$PWD"
     if [ -n "${__marshell_nonce-}" ]; then
-        # #538: whether PS0 will mark the next command, before the A. Then Marshell knows that what runs until that
-        # mark is the prompt's own (your PS1's git). It says so only while PS0 holds our mark (yours may be readonly) and
-        # bash's stderr, where PS0 goes, is the terminal. With the DEBUG trap it says nothing: the trap may be replaced, and
-        # Marshell trusts it once it has marked a command.
-        local runs=
-        if [[ -n $__marshell_use_ps0 && ${PS0-} == *"$__marshell_ps0"* && -t 2 ]] && shopt -q promptvars; then
-            printf -v runs '\033]633;P;MarshellRuns=1;%s\033\\' "$__marshell_nonce"
-        fi
-        printf '\033]633;D;%s;%s\033\\\033]633;P;Cwd=%s;%s\033\\%s\033]633;A;%s\033\\' \
-            "$__marshell_code" "$__marshell_nonce" "$__marshell_url" "$__marshell_nonce" "$runs" "$__marshell_nonce"
+        printf '\033]633;D;%s;%s\033\\\033]633;P;Cwd=%s;%s\033\\' \
+            "$ended" "$__marshell_nonce" "$__marshell_url" "$__marshell_nonce"
+        __marshell_promise
+        __marshell_attest_start
     fi
-    if [ -n "$__marshell_code" ]; then
-        printf '\033]133;D;%s\033\\' "$__marshell_code"
+    if [ -n "$ended" ]; then
+        printf '\033]133;D;%s\033\\' "$ended"
     else
         printf '\033]133;D\033\\'
     fi
     printf '\033]7;file://%s%s\033\\' "${HOSTNAME:-}" "$__marshell_url"
+    return $code
+}
+
+# Last in PROMPT_COMMAND: put right what your hooks changed since __marshell_prompt_start. Our mark goes in PS0 again if
+# something replaced PS0, the folder is reported again if a hook moved, and the plain prompt mark goes in PS1 again.
+__marshell_prompt_end() {
+    local code=$?
+    if [ -n "$__marshell_use_ps0" ]; then
+        # Our own C, not any 133;C: a theme's own would leave the attested one out. Guard: printf -v, since assigning to a
+        # PS0 a hook made readonly would end this function here, with the promise below still standing.
+        case "${PS0:-}" in
+            *"$__marshell_ps0"*) ;;
+            *) printf -v PS0 '%s' "$__marshell_ps0${PS0:-}" 2>/dev/null ;;
+        esac
+    fi
+    if [ "$PWD" != "$__marshell_pwd" ]; then
+        __marshell_urlencode "$PWD"
+        [ -n "${__marshell_nonce-}" ] && printf '\033]633;P;Cwd=%s;%s\033\\' "$__marshell_url" "$__marshell_nonce"
+        printf '\033]7;file://%s%s\033\\' "${HOSTNAME:-}" "$__marshell_url"
+    fi
+    if [ -n "${__marshell_nonce-}" ]; then
+        local promised=$__marshell_runs
+        __marshell_promise
+        # A hook broke the promise, or mended it: the attested A again, with it or without. Guard: never with a D, which
+        # would end the command a second time; an A alone is the same prompt's.
+        [ "$__marshell_runs" != "$promised" ] && __marshell_attest_start
+    fi
     case "$PS1" in
         *'133;A'*) ;;
         *) PS1='\[\033]133;A\033\\\]'"$PS1" ;;
     esac
-    if [ -n "$__marshell_use_ps0" ]; then
-        # Our own C, not any 133;C: a theme's own would leave the attested one out.
-        case "${PS0:-}" in
-            *"$__marshell_ps0"*) ;;
-            *) PS0="$__marshell_ps0${PS0:-}" ;;
-        esac
-    fi
     __marshell_in_prompt=
     return $code
 }
