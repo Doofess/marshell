@@ -2161,6 +2161,35 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     expect(s.restart).toHaveBeenCalledTimes(1);
   });
 
+  it("says a rechecked refusal in its toast only, though the retries that follow end with it", async () => {
+    const s = barSetup([refused(busy)]);
+    await s.up();
+    const log = said(s.actions);
+    s.recheckPlan.mockResolvedValue(refused(notReady));
+    s.resumePlan.mockResolvedValue(refused(notReady));
+    s.resumePlan.mockClear();
+    await s.actions.recheckResumePlan("a");
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(s.resumePlan.mock.calls.length).toBeGreaterThan(0);
+    expect(log).toEqual([`toast: ${notReady}`]);
+  });
+
+  // The ask that waited for the recheck can land before the handover: a refusal in passing, with a try to follow.
+  it("hands over nothing where the bar has gone back to a refusal that will be tried again", async () => {
+    const s = barSetup([refused(busy)]);
+    await s.up();
+    let answer: (a: ResumePlanAnswer) => void = () => {};
+    s.recheckPlan.mockReturnValueOnce(new Promise<ResumePlanAnswer>((done) => (answer = done)));
+    const pressed = s.actions.resume("a");
+    await s.see(atPrompt);
+    s.resumePlan.mockResolvedValue(refused(notReady));
+    answer(plan(restarts));
+    await pressed;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(s.shown()).toEqual(refused(notReady));
+    expect(s.aloud).toEqual([]);
+  });
+
   // A popup over the bar takes the keys straight back from Resume, so its description is not what says the note.
   it.each([
     ["its turn has come", false, note],
