@@ -1786,12 +1786,15 @@ fn a_shell_says_at_its_first_prompt_whether_it_marks_its_commands() {
     let mut wrong = Vec::new();
     let mut check = |sh: &mut Shell, marks: bool, case: String| {
         sh.expect(Mark::PromptStart);
-        // bash says it before the person's prompt hooks run (#651), and takes it back once they have, when one broke it.
-        let deadline = Instant::now() + TIMEOUT;
-        while sh.session.marks_commands() != marks && Instant::now() < deadline {
-            sh.read_some();
+        // bash alone says it before the person's prompt hooks run (#651), and takes it back once they have, when one broke
+        // it. The other shells' first word stands.
+        if case.starts_with("bash") {
+            let deadline = Instant::now() + TIMEOUT;
+            while sh.session.marks_commands() != marks && Instant::now() < deadline {
+                sh.read_some();
+            }
+            sh.settle();
         }
-        sh.settle();
         assert!(!sh.session.ever_executed(), "{case}: {}", sh.text());
         if sh.session.marks_commands() != marks {
             wrong.push(format!("{case}: said {}", !marks));
@@ -1836,6 +1839,8 @@ fn a_shell_says_at_its_first_prompt_whether_it_marks_its_commands() {
         // Hooks that change what the mark goes through at the prompt itself (#651): a PS0 of the hook's own gets
         // Marshell's part again, one it makes readonly can't, and a redirected stderr shows no PS0.
         ("PROMPT_COMMAND='PS0=mine'\n", true),
+        // A PS1 of the hook's own, which gets the plain A again: `drawn` waits for it, and only PS1 prints it.
+        ("PROMPT_COMMAND='PS1=\"x$ \"'\n", true),
         ("PROMPT_COMMAND='[[ ${PS0@a} == *r* ]] || readonly PS0=mine'\n", false),
         ("PROMPT_COMMAND='exec 2>/dev/null'\n", false),
         // A PS0 of the person's that Marshell can't write its part into.
