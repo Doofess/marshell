@@ -3259,28 +3259,32 @@ impl Registry {
         Some(spec)
     }
 
-    /// The open rows (any state) whose cwd `in_folder` accepts.
-    pub fn sessions_where(&self, in_folder: impl Fn(&str) -> bool) -> Vec<SessionInfo> {
+    /// The open rows (any state) that `in_folder` accepts.
+    pub fn sessions_where(&self, in_folder: impl Fn(&SessionInfo) -> bool) -> Vec<SessionInfo> {
         let state = self.state.lock().unwrap();
         state
             .open
             .iter()
-            .filter(|e| in_folder(&e.info.cwd))
+            .filter(|e| in_folder(&e.info))
             .map(|e| e.info.clone())
             .collect()
     }
 
-    /// Drops every row whose cwd `in_folder` accepts, Ended and Exited ones too, and the closed
-    /// entries (they could only reopen into a folder that is going away). Returns the tab ids of
-    /// the open rows dropped. Not added to the closed list.
-    pub fn drop_where(&self, in_folder: impl Fn(&str) -> bool) -> Vec<String> {
+    /// Drops every open row `in_folder` accepts, Ended and Exited ones too, and the closed entries whose launch
+    /// directory `reopens_in` accepts (they could only reopen into a folder that is going away: Reopen starts there,
+    /// wherever the tab was when it closed). Returns the tab ids of the open rows dropped. Not added to the closed list.
+    pub fn drop_where(
+        &self,
+        in_folder: impl Fn(&SessionInfo) -> bool,
+        reopens_in: impl Fn(&str) -> bool,
+    ) -> Vec<String> {
         let mut state = self.state.lock().unwrap();
         let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut state.open)
             .into_iter()
-            .partition(|e| in_folder(&e.info.cwd));
+            .partition(|e| in_folder(&e.info));
         state.open = kept;
         let closed_before = state.closed.len();
-        state.closed.retain(|e| !in_folder(&e.info.cwd));
+        state.closed.retain(|e| !reopens_in(&e.info.cwd));
         if !gone.is_empty() || state.closed.len() != closed_before {
             self.tx.send_replace(state.snapshot());
         }
@@ -3548,9 +3552,9 @@ mod tests {
         reg.close("d");
         reg.mark_exited("c", generation_of(&reg, "c"), 0);
 
-        assert_eq!(reg.sessions_where(|cwd| cwd == "/in").len(), 2);
+        assert_eq!(reg.sessions_where(|row| row.cwd == "/in").len(), 2);
         assert_eq!(
-            reg.drop_where(|cwd| cwd == "/in"),
+            reg.drop_where(|row| row.cwd == "/in", |cwd| cwd == "/in"),
             vec!["a".to_string(), "c".to_string()]
         );
         let snapshot = reg.snapshot();
