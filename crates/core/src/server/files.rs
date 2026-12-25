@@ -854,7 +854,7 @@ fn unc_of_verbatim(path: &std::path::Path) -> Option<String> {
 }
 
 /// The canonical path of `path` when it is a regular file (after following symlinks). Every network path is refused,
-/// an installed WSL distro's too: the config doctor and the compaction note read through it, and ADR 0008 admits the
+/// an installed WSL distro's too: the compaction window's settings files are read through it, and ADR 0008 admits the
 /// distro's share only to the side pane (`existing_file_in_side_pane`).
 pub(crate) fn existing_file(path: &str) -> Option<String> {
     existing_file_by(path, &refused)

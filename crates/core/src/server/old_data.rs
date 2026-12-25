@@ -86,7 +86,7 @@ fn delete_counters(projects: &Path) -> io::Result<()> {
     result
 }
 
-/// Whether `name` is one Marshell gives a project's folder (`references::project_id`). It wrote a counter in no other.
+/// Whether `name` is one Marshell gives a project's folder (`references::id_of`). It wrote a counter in no other.
 fn is_project_id(name: &OsStr) -> bool {
     name.len() == 16
         && name

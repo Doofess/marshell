@@ -13,7 +13,7 @@ paths:
 - Edit TOML with `toml_edit`, and Markdown only inside tagged `marshell:begin` / `marshell:end` blocks. (PLAN.md §6)
 - Tag hook entries with the bridge path plus `--tag mshl1`. `managed.json` is the uninstall source of truth. (PLAN.md §6)
 - `apply` hard-rejects managed and organization paths. Never run elevation commands. (PLAN.md §6)
-- Every apply is one snapshot, and "Undo last fix" restores it only if the file still matches the post-write hash. (PLAN.md §6)
+- Every apply is one snapshot, and its undo restores it only if the file still matches the post-write hash. (PLAN.md §6)
 - Keep one harness's conventions out of the others: Codex hook trust and `AGENTS.md` generation stay in Codex code, Claude Code's settings hooks stay in Claude Code code. (AGENTS.md)
 - Before Codex adapter, hook or instruction-file work, read `docs/research/codex-cli.md`. (AGENTS.md)
 - Codex hook installs end with a "trust these hooks in `/hooks`" step. (PLAN.md §6)

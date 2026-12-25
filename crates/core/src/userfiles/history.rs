@@ -1,7 +1,7 @@
 //! The files a text tab's save replaced: before a save writes, the old bytes are copied to
 //! `<home>/file-history/<id>.bin` and listed in `file-history/index.json`. The last `KEEP_PER_FILE`
 //! copies of each file are kept, and `KEEP_BYTES` in all. They are kept apart from the config
-//! service's snapshots, so the Doctor's undo list shows only config changes.
+//! service's snapshots, so a list of those shows only config changes.
 
 use crate::auth::new_id;
 use crate::projects::same_path;

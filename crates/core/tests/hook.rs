@@ -1694,11 +1694,14 @@ async fn a_disabled_project_or_unreadable_file_is_a_204() {
         submit(&app, "claude", Some(&tab), "fix the login button").await.0,
         StatusCode::OK
     );
-    let file = st
-        .home()
-        .join("projects")
-        .join(marshell_core::references::project_id(&p.repo))
-        .join(marshell_core::references::FILE_NAME);
+    let projects: Vec<_> = std::fs::read_dir(st.home().join("projects"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    let [project] = &projects[..] else {
+        panic!("one project was saved: {projects:?}");
+    };
+    let file = project.join(marshell_core::references::FILE_NAME);
     std::fs::write(&file, "{ this is not json").unwrap();
     // The `.bak` still holds a readable copy, which is the fallback and is meant: the prompt is still answered.
     assert!(

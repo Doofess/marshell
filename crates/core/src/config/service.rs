@@ -663,8 +663,8 @@ impl ConfigService {
                     // The person's own TOML keys and whole-text edits aren't Marshell's entries, so
                     // `managed.json` records nothing for them.
                     EditOp::TomlSet { .. } | EditOp::TomlRemove { .. } | EditOp::ReplaceText { .. } => continue,
-                    // A file the person creates, such as the Doctor turning a skill off in a Codex config.toml
-                    // that isn't there yet, is theirs too: an uninstall must never treat it as Marshell's.
+                    // A file the person creates, such as a new doc of the instruction library, is theirs too: an
+                    // uninstall must never treat it as Marshell's.
                     EditOp::JsonSet { .. } | EditOp::JsonRemove { .. } | EditOp::CreateFile { .. } if own => continue,
                     EditOp::JsonSet { pointer, .. } => Change::Set {
                         path: &file.target,
