@@ -129,13 +129,13 @@
 /* Conflict lines. Each tint is translucent, because the selection layer sits behind the line elements and an opaque line
    background would hide it. The percentages are the ones the contrast test blends (design/contrast.test.ts). */
 .editor .cm-line.editor__conflict--mine {
-  background: color-mix(in oklch, var(--code-conflict-mine) 16%, transparent);
+  background: color-mix(in oklch, var(--code-conflict-mine) 15%, transparent);
 }
 .editor .cm-line.editor__conflict--disk {
-  background: color-mix(in oklch, var(--code-conflict-disk) 16%, transparent);
+  background: color-mix(in oklch, var(--code-conflict-disk) 14%, transparent);
 }
 .editor .cm-line.editor__conflict--mark {
-  background: color-mix(in oklch, var(--code-conflict-mark) 24%, transparent);
+  background: color-mix(in oklch, var(--code-conflict-mark) 22%, transparent);
 }
 .editor .cm-line.editor__conflict--base {
   background: color-mix(in oklch, var(--code-conflict-mark) 12%, transparent);

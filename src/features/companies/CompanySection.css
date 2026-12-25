@@ -82,7 +82,8 @@
   overflow-wrap: anywhere;
 }
 .settings__btn[aria-disabled="true"] {
-  color: var(--text-3);
+  background: var(--fill);
+  color: var(--text-2);
 }
 .company__value {
   margin: 0;

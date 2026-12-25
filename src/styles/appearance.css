@@ -17,6 +17,10 @@
   --text-1: light-dark(oklch(0% 0 none), oklch(100% 0 none));
   --text-2: light-dark(oklch(22% 0.006 56), oklch(92% 0 none));
   --text-3: light-dark(oklch(26% 0.008 58), oklch(88% 0 none));
+  /* Nothing lifts on true black or pure white, so a title row's names keep the code colours themselves. */
+  --title-inserted: var(--code-token-inserted);
+  --title-deleted: var(--code-token-deleted);
+  --title-changed: var(--code-token-changed);
 
   --hairline: color-mix(in oklch, var(--text-1) 55%, transparent);
   --fill: color-mix(in oklch, var(--text-1) 20%, transparent);

@@ -111,17 +111,18 @@
 }
 .changes__file-head[data-status="added"] .changes__name,
 .changes__file-head[data-status="untracked"] .changes__name {
-  color: var(--code-token-inserted);
+  color: var(--title-inserted);
 }
 .changes__file-head[data-status="deleted"] .changes__name {
-  color: var(--code-token-deleted);
+  color: var(--title-deleted);
 }
 .changes__file-head[data-status="renamed"] .changes__name {
-  color: var(--code-token-changed);
+  color: var(--title-changed);
 }
+/* The second colour: on the title row's fill the third is under 4.5:1 once the row is hovered or selected. */
 .changes__dir {
   margin-inline-start: var(--space-2);
-  color: var(--text-3);
+  color: var(--text-2);
   font-weight: 400;
 }
 /* What happened to the file, in words, for forced colours: the name's colour is lost there. */
@@ -138,10 +139,10 @@
 }
 /* The sign keeps the meaning without the colour, so forced colours is as readable. */
 .changes__added {
-  color: var(--code-token-inserted);
+  color: var(--title-inserted);
 }
 .changes__removed {
-  color: var(--code-token-deleted);
+  color: var(--title-deleted);
 }
 
 /* A diff row: line number, sign, code. The sign column is always there. */
@@ -163,11 +164,18 @@
   background: color-mix(in oklch, var(--wash-add) 12%, transparent);
 }
 .changes__row[data-kind="del"] {
-  background: color-mix(in oklch, var(--wash-del) 12%, transparent);
+  background: color-mix(in oklch, var(--wash-del) 11%, transparent);
+}
+/* A selected row's tint is thinner, because the selection's wash lies over it and the two together take code under 4.5:1. */
+.changes__row[data-kind="add"]:where([aria-selected="true"]) {
+  background: color-mix(in oklch, var(--wash-add) 9%, transparent);
+}
+.changes__row[data-kind="del"]:where([aria-selected="true"]) {
+  background: color-mix(in oklch, var(--wash-del) 8%, transparent);
 }
 .changes__row[data-kind="hunk"] {
   background: var(--fill-strong);
-  color: var(--text-2);
+  color: var(--text-1);
 }
 /* A bar on the left edge of an added row (green) and a removed one (red), on top of the tints. A hunk's header, a comment and an
    unchanged row have none. The row is already positioned (SelectedMark), and the bar takes no room. */
@@ -248,7 +256,7 @@
 }
 .changes__thread,
 .changes__talk {
-  --github-tint: color-mix(in oklch, var(--code-token-function) 10%, transparent);
+  --github-tint: color-mix(in oklch, var(--code-token-function) 9%, transparent);
   padding-block: var(--space-2);
   background: var(--github-tint);
 }
@@ -448,7 +456,7 @@
 }
 .changes__send-button[aria-disabled="true"] {
   background: var(--hover);
-  color: var(--text-3);
+  color: var(--text-2);
   cursor: default;
 }
 .changes__send-button:focus-visible {
@@ -459,8 +467,9 @@
   scale: 0.97;
 }
 
+/* Not on a selected row: its own wash shows where it is, and a second one takes code under 4.5:1 in dark. */
 @media (hover: hover) and (pointer: fine) {
-  .changes__item:hover {
+  .changes__item:where(:not([aria-selected="true"])):hover {
     background-image: linear-gradient(var(--hover), var(--hover));
   }
 }
@@ -483,7 +492,9 @@
     --code-token-changed: initial;
   }
   .changes__row[data-kind="add"],
-  .changes__row[data-kind="del"] {
+  .changes__row[data-kind="del"],
+  .changes__row[data-kind="add"]:where([aria-selected="true"]),
+  .changes__row[data-kind="del"]:where([aria-selected="true"]) {
     forced-color-adjust: none;
     color: CanvasText;
     background: Canvas;

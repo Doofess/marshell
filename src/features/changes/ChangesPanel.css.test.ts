@@ -45,19 +45,21 @@ function plainRule(selector: string): string {
 
 describe("the file bar", () => {
   it("draws +N in the inserted colour and −N in the deleted one, both from tokens held to 4.5:1", () => {
-    expect(plainRule(".changes__added")).toContain("color: var(--code-token-inserted)");
-    expect(plainRule(".changes__removed")).toContain("color: var(--code-token-deleted)");
+    expect(plainRule(".changes__added")).toContain("color: var(--title-inserted)");
+    expect(plainRule(".changes__removed")).toContain("color: var(--title-deleted)");
+    // The title row's colours are the code scheme's, a little nearer the text colour.
+    for (const name of ["inserted", "deleted", "changed"]) expect(tokens).toMatch(new RegExp(`--title-${name}: color-mix\\(in oklch, var\\(--code-token-${name}\\) \\d+%, var\\(--text-1\\)\\);`));
   });
   it("draws a file's name by its status: added green, deleted red, renamed yellow, modified in the text colour", () => {
-    expect(plainRule('.changes__file-head[data-status="added"] .changes__name')).toContain("color: var(--code-token-inserted)");
-    expect(plainRule('.changes__file-head[data-status="untracked"] .changes__name')).toContain("color: var(--code-token-inserted)");
-    expect(plainRule('.changes__file-head[data-status="deleted"] .changes__name')).toContain("color: var(--code-token-deleted)");
-    expect(plainRule('.changes__file-head[data-status="renamed"] .changes__name')).toContain("color: var(--code-token-changed)");
+    expect(plainRule('.changes__file-head[data-status="added"] .changes__name')).toContain("color: var(--title-inserted)");
+    expect(plainRule('.changes__file-head[data-status="untracked"] .changes__name')).toContain("color: var(--title-inserted)");
+    expect(plainRule('.changes__file-head[data-status="deleted"] .changes__name')).toContain("color: var(--title-deleted)");
+    expect(plainRule('.changes__file-head[data-status="renamed"] .changes__name')).toContain("color: var(--title-changed)");
     expect(plainRule('.changes__file-head[data-status="modified"] .changes__name')).toBe("");
   });
   it("sets the name in semibold and the folder dimmed", () => {
     expect(plainRule(".changes__name")).toContain("font-weight: 600");
-    expect(plainRule(".changes__dir")).toContain("color: var(--text-3)");
+    expect(plainRule(".changes__dir")).toContain("color: var(--text-2)");
   });
   it("makes the title row 1.5 times a diff row", () => {
     expect(plainRule(".changes__file-head")).toContain("--changes-head: calc(1.5 * var(--changes-row))");
