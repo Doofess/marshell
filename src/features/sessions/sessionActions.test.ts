@@ -2244,6 +2244,59 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     expect(s.aloud).toEqual([note]);
   });
 
+  // The palette and Settings give the keys back to Resume as they go, where it is read with the note (#556).
+  describe("an ended tab's Check again answered under a popup that keeps the keys from Resume", () => {
+    /** Its button was pressed, and the popup was up before the answer. `hides`: it hides the terminals too. */
+    const underPopup = async (hides: boolean) => {
+      const s = await onRefusal({ state: { kind: "ended" } } as Partial<SessionInfo>);
+      let answer: (a: ResumePlanAnswer) => void = () => {};
+      s.recheckPlan.mockReturnValueOnce(new Promise<ResumePlanAnswer>((done) => (answer = done)));
+      const checked = s.actions.recheckResumePlan("a", true);
+      s.popup.open = true;
+      s.overlay.blocked = true;
+      s.context.terminalsHidden = hides;
+      await s.see(unknown);
+      answer(plan(restarts));
+      await checked;
+      return s;
+    };
+    const goes = async (s: Setup) => {
+      s.popup.open = false;
+      s.overlay.blocked = false;
+      s.context.terminalsHidden = false;
+      await s.see(unknown);
+    };
+
+    it.each([
+      ["the palette", false],
+      ["Settings, which hides the terminals", true],
+    ])("says nothing beside Resume read with it as the keys come back from %s", async (_name, hides) => {
+      const s = await underPopup(hides);
+      await goes(s);
+      expect(s.aloud).toEqual([]);
+      await s.actions.resume("a", false, true);
+      expect(s.resume).toHaveBeenCalledTimes(1);
+    });
+
+    it("says it once, in its turn, where the keys stay elsewhere as the popup goes", async () => {
+      const s = await underPopup(false);
+      expect(s.aloud).toEqual([]);
+      s.keys.elsewhere = true;
+      await goes(s);
+      await s.see(unknown);
+      expect(s.aloud).toEqual([note]);
+    });
+
+    it("says it at a press made while the popup is up, which starts nothing", async () => {
+      const s = await underPopup(false);
+      await s.actions.resume("a");
+      expect(s.aloud).toEqual([`at once: ${note}`]);
+      expect(s.resume).not.toHaveBeenCalled();
+      await goes(s);
+      expect(s.aloud).toEqual([`at once: ${note}`]);
+    });
+  });
+
   // The bar showed a refusal since, so what it shows now is news, though its words were heard before.
   it("says the note of a rechecked plan though it was heard before the refusal", async () => {
     const s = barSetup([plan(restarts), refused(busy)]);

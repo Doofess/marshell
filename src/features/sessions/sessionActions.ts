@@ -211,6 +211,8 @@ type Bar = {
    * true. None for a tab with a terminal.
    */
   takesKeys?: boolean;
+  /** A note's turn came under a popup that keeps the keys from Resume: it waits until the window can give them. */
+  held?: boolean;
   /** An ask came due off screen: it is made when the tab comes back. */
   missed?: boolean;
   /** The retries made since the last ask that wasn't one, and the timer of the next. */
@@ -617,6 +619,12 @@ export class SessionActions {
     this.deps.say(tabId, sentence, () => {
       // Its bar has gone or left the screen since, the plan says something else, or it has been heard another way.
       if (this.bars.get(tabId) !== bar || !this.onScreen(tabId) || this.unheard(tabId) !== sentence) return false;
+      // Guard: the popup gives the keys back to Resume as it goes, where the note is read: said now too, it is heard
+      // twice. `seeResumeBar` says it if they don't get there (#556).
+      if (bar.takesKeys === false && this.deps.popupHoldsKeys?.() === true && this.state.resumePlans[tabId]?.ok) {
+        bar.held = true;
+        return false;
+      }
       bar.told = this.state.resumePlans[tabId];
       // Guard: its words have only begun, so a press already on its way must not run what nobody has heard yet (#555).
       this.holdPresses(bar);
@@ -680,6 +688,11 @@ export class SessionActions {
     const plan = this.state.resumePlans[tabId];
     if (bar.takesKeys === false && takesKeys && plan?.ok && this.deps.popupHoldsKeys?.() !== true && this.deps.resumeHasKeys?.(tabId) === true) bar.told = plan;
     bar.takesKeys = takesKeys;
+    if (bar.held && takesKeys) {
+      bar.held = false;
+      // Counted above, it says nothing.
+      if (plan) this.settle(tabId, bar, plan, false);
+    }
     const back = wasOff && bar.onScreen;
     if (!bar.onScreen || command.kind === "running") clearTimeout(bar.retry);
     // While Resume is out what the bar shows stays. A menu's Resume of a refused bar is a "Check again", though, which
