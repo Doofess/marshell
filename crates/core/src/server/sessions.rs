@@ -31,7 +31,7 @@ use std::path::PathBuf;
 type ApiError = (StatusCode, String);
 
 /// The profile id of a session started from an explicit `shell` argv.
-const CUSTOM_PROFILE: &str = "custom";
+pub(super) const CUSTOM_PROFILE: &str = "custom";
 
 /// The name an agent session gets when the request names none, and the name a harness gives the row it runs in
 /// (`registry::harness_name`). None for any other id; callers validate the id first.
@@ -2080,6 +2080,14 @@ pub(super) async fn resume_as(
     if super::outside::in_console(st, plan.agent(), plan.resume(), &folder) {
         return Err(Refusal::reason(super::outside::OPEN_IN_TERMINAL));
     }
+    // Again, right before the start: the default distro may have changed since the plan was made (#552).
+    if let Some((dir, _)) = &plan.dir {
+        use super::outside::{NOT_RESUMED, Whose, starts_elsewhere};
+        let (profile, dir) = (Some(info.profile_id.as_str()), dir.to_string_lossy());
+        if let Some(reason) = starts_elsewhere(st, profile, &dir, false, Whose::Tab, NOT_RESUMED).await {
+            return Err(Refusal::reason(reason));
+        }
+    }
     // Whether the new process runs what the tab was launched as: a launched harness that had returned to its shell
     // starts its shell, a shell row from the start.
     let launched = plan.agent().is_some() && plan.agent() == info.agent.as_deref();
@@ -2218,6 +2226,10 @@ pub(super) async fn restart_as(
     if let Some(reason) = profile_removed(st, &info) {
         return Err(Refusal::reason(reason));
     }
+    // Before the directory is read, which would start the distro it is in (#552).
+    if let Some(reason) = super::outside::restarts_elsewhere(st, &info).await {
+        return Err(Refusal::reason(reason));
+    }
     let gone = launch_gone(&info);
     // What it found of a launch directory the bar can't read is kept for the tab's next bar (the owner's ruling 33).
     super::resume_plan::found_by_click(st, &info, &info.cwd, gone.then_some(crate::registry::ClickFound::Gone));
@@ -2275,6 +2287,11 @@ pub(super) async fn restart_as(
         if now != *shown {
             return Err(Refusal::reason(PLAN_CHANGED));
         }
+    }
+    // Again, right before the old process ends: the default distro may have changed since, and the look for the
+    // conversation can wait on a distro (#552).
+    if let Some(reason) = super::outside::restarts_elsewhere(st, &info).await {
+        return Err(Refusal::reason(reason));
     }
     // From here the restart goes ahead. The row takes the new mode and a new generation first, so the
     // old process's exit (which the kill below causes) no longer touches it.
