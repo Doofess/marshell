@@ -1072,14 +1072,19 @@ mod tests {
     }
 
     /// #458: the attested marks fish prints at its prompt (D, the folder, A) carry the nonce where the scanner reads it,
-    /// so a fish tab reaches its attested prompt with the last command's exit code and its folder.
+    /// so a fish tab reaches its attested prompt with the last command's exit code and its folder. Between them it says
+    /// that it will mark the next command (#538), in a printf of its own.
     #[test]
     fn fish_attests_its_prompt_with_the_nonce() {
         let nonce = "0123456789abcdef0123456789abcdef";
         let formats = fish_printf_formats(script("marshell.fish"));
-        let (line, format) = formats.iter().find(|(_, f)| f.contains("]633;A;")).unwrap();
-        let bytes = printf(format, &["1", nonce, "/tmp/a%20b", nonce, nonce])
-            .unwrap_or_else(|e| panic!("marshell.fish:{line}: {e}"));
+        let print = |holds: &str, args: &[&str]| {
+            let (line, format) = formats.iter().find(|(_, f)| f.contains(holds)).unwrap();
+            printf(format, args).unwrap_or_else(|e| panic!("marshell.fish:{line}: {e}"))
+        };
+        let mut bytes = print("]633;D;", &["1", nonce, "/tmp/a%20b", nonce]);
+        bytes.extend(print("]633;P;MarshellRuns=1;", &[nonce]));
+        bytes.extend(print("]633;A;", &[nonce]));
         let mut scanner = crate::pty::osc133::Osc133Scanner::with_nonce(Some(nonce.into()));
         assert_eq!(
             scanner.scan(&bytes),
@@ -1089,9 +1094,10 @@ mod tests {
                 crate::pty::Mark::Finished(Some(1)),
                 crate::pty::Mark::PromptStart,
             ],
-            "marshell.fish:{line}: {:?}",
+            "{:?}",
             String::from_utf8_lossy(&bytes)
         );
+        assert!(scanner.marks_runs());
     }
 
     #[test]
