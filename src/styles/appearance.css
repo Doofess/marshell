@@ -8,6 +8,11 @@
 :root[data-contrast="more"] {
   --bg-work: light-dark(oklch(100% 0 none), oklch(0% 0 none));
   --bg-frame: light-dark(oklch(100% 0 none), oklch(0% 0 none));
+  /* True black lifts no tint far enough to cost text its contrast, so the side pane tints with the status colours. */
+  --wash-add: var(--ok);
+  --wash-del: var(--error);
+  --wash-find: var(--caution);
+  --wash-find-current: var(--caution);
 
   --text-1: light-dark(oklch(0% 0 none), oklch(100% 0 none));
   --text-2: light-dark(oklch(22% 0.006 56), oklch(92% 0 none));

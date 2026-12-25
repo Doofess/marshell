@@ -75,6 +75,66 @@ describe("conflict tints in the editor", () => {
       });
 });
 
+// The dark side-pane paper is bright enough that a tint laid on it can push text under 4.5:1 (#617).
+describe("tints over the side pane's paper", () => {
+  const sheet = (f: string) => readFileSync(new URL(`../features/${f}`, import.meta.url), "utf8");
+  const changes = sheet("changes/ChangesPanel.css");
+  const editor = sheet("editor/Editor.css");
+  /** The share of `--wash-*` the rule ending in `selector` draws over the paper. */
+  const alphaOf = (css: string, selector: string, wash: string) => {
+    const m = new RegExp(`${selector}\\s*\\{[^}]*color-mix\\(in oklch, var\\(${wash}\\) (\\d+)%, transparent\\)`).exec(css);
+    expect(m, `${selector} draws ${wash}`).not.toBeNull();
+    return Number(m![1]) / 100;
+  };
+  const code = Object.keys(tokens).filter((n) => n.startsWith("--code-token-"));
+  const paper = (theme: (typeof THEMES)[number]) => tokens["--bg-work"]![theme];
+  const rows = [
+    ["added", "changes__row\\[data-kind=\"add\"\\]", "--wash-add"],
+    ["removed", "changes__row\\[data-kind=\"del\"\\]", "--wash-del"],
+  ] as const;
+  for (const theme of THEMES)
+    for (const [kind, selector, wash] of rows)
+      it(`code and line numbers are at least 4.5:1 on an ${kind} row (${theme})`, () => {
+        const bg = overlay(tokens[wash]![theme], paper(theme), alphaOf(changes, selector, wash));
+        for (const n of [...code, "--text-1", "--text-3"]) expect(contrast(tokens[n]![theme], bg), n).toBeGreaterThanOrEqual(4.5);
+      });
+  for (const [kind, selector, wash] of rows)
+    it(`code and line numbers are at least 4.5:1 on a selected ${kind} row (dark)`, () => {
+      // A selected row's line number is drawn in the second text colour.
+      expect(changes).toMatch(/\.changes__row\[aria-selected="true"\] \.changes__no\s*\{[^}]*color:\s*var\(--text-2\)/);
+      const tinted = overlay(tokens[wash]!.dark, paper("dark"), alphaOf(changes, selector, wash));
+      const bg = overlay(tokens["--text-1"]!.dark, tinted, 0.07);
+      for (const n of [...code, "--text-1", "--text-2"]) expect(contrast(tokens[n]!.dark, bg), n).toBeGreaterThanOrEqual(4.5);
+    });
+  for (const theme of THEMES)
+    it(`a hunk header is at least 4.5:1 on its fill (${theme})`, () => {
+      expect(contrast(tokens["--text-2"]![theme], overlay(tokens["--text-1"]![theme], paper(theme), 0.14))).toBeGreaterThanOrEqual(4.5);
+    });
+  it("a find match keeps code at 4.5:1 (dark)", () => {
+    const bg = overlay(tokens["--wash-find"]!.dark, paper("dark"), alphaOf(editor, "cm-searchMatch", "--wash-find"));
+    // The comment and the removed-line colours were under 4.5 on a match before this.
+    for (const n of [...code.filter((c) => !/comment|deleted/.test(c)), "--text-1"]) expect(contrast(tokens[n]!.dark, bg), n).toBeGreaterThanOrEqual(4.5);
+  });
+  it("the current find match is no harder to read than before (dark)", () => {
+    const bg = overlay(tokens["--wash-find-current"]!.dark, paper("dark"), alphaOf(editor, "cm-searchMatch\\.cm-searchMatch-selected", "--wash-find-current"));
+    expect(contrast(tokens["--text-1"]!.dark, bg)).toBeGreaterThanOrEqual(3.7);
+  });
+  // An error or a warning written inside a card: not 4.5 before this either, and no lower after it.
+  it("error and caution words on a filled card are no fainter than before (light)", () => {
+    const card = overlay(tokens["--text-1"]!.light, tokens["--bg-frame"]!.light, 0.08);
+    expect(contrast(tokens["--error"]!.light, card)).toBeGreaterThanOrEqual(3.98);
+    expect(contrast(tokens["--caution"]!.light, card)).toBeGreaterThanOrEqual(4.19);
+  });
+});
+
+// On High contrast's true black nothing is lifted far enough to cost text its contrast, so its tints stay the status colours.
+it("High contrast tints the side pane's paper with the status colours themselves", () => {
+  const appearance = readFileSync(new URL("../styles/appearance.css", import.meta.url), "utf8");
+  const block = /:root\[data-contrast="more"\]\s*\{([^}]*)\}/.exec(appearance)![1];
+  for (const [wash, status] of [["add", "ok"], ["del", "error"], ["find", "caution"], ["find-current", "caution"]])
+    expect(block, wash).toContain(`--wash-${wash}: var(--${status});`);
+});
+
 describe("paper tints in a PDF", () => {
   // A page is white paper in both themes; the tints are one value, drawn opaque with mix-blend-mode: multiply.
   for (const name of ["--paper-match", "--paper-match-current"])

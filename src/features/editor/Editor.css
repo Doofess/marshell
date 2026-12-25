@@ -148,10 +148,10 @@
   background: color-mix(in oklch, var(--error) 22%, transparent);
 }
 .editor .cm-searchMatch {
-  background: color-mix(in oklch, var(--caution) 24%, transparent);
+  background: color-mix(in oklch, var(--wash-find) 24%, transparent);
 }
 .editor .cm-searchMatch.cm-searchMatch-selected {
-  background: color-mix(in oklch, var(--caution) 52%, transparent);
+  background: color-mix(in oklch, var(--wash-find-current) 52%, transparent);
 }
 
 /* Syntax colours: one class for each token the highlighter names (preview/highlight.ts). */

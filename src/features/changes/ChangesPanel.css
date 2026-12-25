@@ -160,10 +160,10 @@
   overflow-wrap: anywhere;
 }
 .changes__row[data-kind="add"] {
-  background: color-mix(in oklch, var(--ok) 12%, transparent);
+  background: color-mix(in oklch, var(--wash-add) 12%, transparent);
 }
 .changes__row[data-kind="del"] {
-  background: color-mix(in oklch, var(--error) 12%, transparent);
+  background: color-mix(in oklch, var(--wash-del) 12%, transparent);
 }
 .changes__row[data-kind="hunk"] {
   background: var(--fill-strong);
@@ -191,6 +191,10 @@
   text-align: end;
   font-variant-numeric: tabular-nums;
   user-select: none;
+}
+/* The selection's wash leaves the third colour under 4.5:1 on a tinted row. */
+.changes__row[aria-selected="true"] .changes__no {
+  color: var(--text-2);
 }
 .changes__sign {
   user-select: none;
@@ -490,7 +494,8 @@
     background: Canvas;
   }
   .changes__sign,
-  .changes__no {
+  .changes__no,
+  .changes__row[aria-selected="true"] .changes__no {
     color: CanvasText;
   }
   /* The title row keeps its own colours too, so each colour of the name and the counts is set back to the system's text. The
