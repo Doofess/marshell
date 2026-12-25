@@ -613,11 +613,12 @@ export class SessionActions {
         // A press waits for this answer (#559), so it is shown and told as it comes, a failed one or a busy shell's too.
         const pressed = this.shownByPress.delete(tabId);
         const kept = this.state.resumePlans[tabId];
-        // A request that failed is no refusal: a plan on the bar stays, and it is what the press is told of (#559).
-        if (pressed && !answered && kept?.ok) return this.answerPress(tabId, bar, kept);
-        if (!pressed && why !== "load" && !answered && this.state.resumePlans[tabId] !== undefined) {
+        // A request that failed is no refusal: unasked, it leaves what the bar shows, and to a press it leaves a plan,
+        // which is what the press is told of (#559).
+        if (!answered && kept !== undefined && (pressed ? kept.ok : why !== "load")) {
           // Nor does it say the program has gone, so where the bar is still waiting one out the ladder goes on (#562).
           if (bar.waiting) this.retryLater(tabId, bar);
+          if (pressed) this.answerPress(tabId, bar, kept);
           return;
         }
         bar.waiting = false;

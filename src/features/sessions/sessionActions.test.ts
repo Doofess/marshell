@@ -4067,6 +4067,30 @@ describe("a Resume bar asks for its plan again (#548)", () => {
         expect(s.ask.mock.calls.length + s.restart.mock.calls.length).toBe(1);
       });
 
+      // The failure says nothing of the program the bar was waiting out, so its ladder goes on (#562).
+      it("keeps asking after a program where the press's request fails on the bar waiting one out", async () => {
+        const s = barSetup([plan(restarts)]);
+        const log = said(s.actions);
+        await s.up();
+        await s.see(at(1));
+        let answer!: (answer: ResumePlanAnswer) => void;
+        s.resumePlan.mockReturnValueOnce(new Promise<ResumePlanAnswer>((done) => (answer = done)));
+        await s.see(at(2));
+        // The tab has left by the time the prompt's ask finds the program, so the bar waits one out off screen.
+        s.context.selectedId = "b";
+        await s.see(at(2), false);
+        answer(refused(busy));
+        await s.flush();
+        await s.actions.resume("a");
+        s.resumePlan.mockRejectedValueOnce(new Error("offline"));
+        s.context.selectedId = "a";
+        await s.see(at(2));
+        const asked = s.resumePlan.mock.calls.length;
+        await vi.advanceTimersByTimeAsync(RESUME_RETRY_MS[0]!);
+        expect(s.resumePlan.mock.calls.length).toBe(asked + 1);
+        expect(log).toEqual([pressAgain, note]);
+      });
+
       // Nothing is given while a Resume is out.
       it("says nothing of the press where a Resume goes out before the fresh answer", async () => {
         const s = barSetup([plan(types)]);
