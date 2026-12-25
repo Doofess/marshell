@@ -1,6 +1,6 @@
 # ADR 0007: Marshell types into a shell only from its own window, behind a toggle
 
-- Status: accepted, amended 2026-12-11 by #450 (see "Amendment" below)
+- Status: superseded on 2026-12-25 by ADR 0009: Resume of a live tab lives in History, so the toggle had no use left and is gone. What it allows below is history. (Accepted 2026-12-08, amended 2026-12-11 by #450, see "Amendment" below.)
 - Date: 2026-12-08
 - Supersedes in part: ADR 0001, its line that Marshell never presses Enter on its own (the `/v1/sessions/{tab}/input` section)
 

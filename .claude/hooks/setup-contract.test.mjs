@@ -1482,30 +1482,38 @@ describe('probes and the pty input rule (#444)', () => {
     }
   });
 
-  test("pty.md's input line follows ADR 0007 and SCOPE.md's Never", () => {
-    // Why: ADR 0007 (2026-12-08) lets Marshell press Enter from its own window behind a toggle; the old line said it
-    // never does, so a builder on the pty code would refuse the spec #400 write path.
-    const rule = readFileSync(path.join(ROOT, '.claude', 'rules', 'pty.md'), 'utf8').replace(/\r\n/g, '\n');
-    const line = rule.split('\n').find((l) => l.includes('presses Enter'));
-    assert.ok(line, 'pty.md has no input line');
-    for (const part of ['only as ADR 0007 allows', 'its own window', '"Allow Marshell to Input"', 'plain shell', 'attested prompt', 'Never send input to an agent session the user is running']) {
-      assert.ok(line.includes(part), `the line lacks "${part}"`);
-    }
-    assert.doesNotMatch(line, /never presses Enter/);
-    const adr = path.join(ROOT, 'docs', 'adr', '0007-marshell-types-into-a-shell-only-from-its-window-behind-a-toggle.md');
-    assert.ok(readFileSync(adr, 'utf8').includes('"Allow Marshell to Input"'));
-    const scope = sectionOf(readFileSync(path.join(ROOT, 'SCOPE.md'), 'utf8').replace(/\r\n/g, '\n'), 'Never');
+  test('SCOPE.md, pty.md and marshell-reviewer say Marshell never presses Enter in a terminal (#609)', () => {
+    // Why: from 2026-12-08 to 2026-12-25 ADR 0007 allowed a typed line, and these three lines said so. ADR 0009 takes
+    // that back: an agent that reads the old wording would build, or pass in review, a write nobody may make.
+    const read = (...parts) => readFileSync(path.join(ROOT, ...parts), 'utf8').replace(/\r\n/g, '\n');
+    const inputLine = (text) => text.split('\n').find((l) => l.includes('presses Enter')) ?? '';
+    const scope = inputLine(sectionOf(read('SCOPE.md'), 'Never'));
+    const rule = inputLine(read('.claude', 'rules', 'pty.md'));
+    const reviewer = inputLine(sectionOf(readAgent('marshell-reviewer').body, 'Check every area the diff touches'));
+    // The owner's own words, agreed on 2026-12-25: this sentence ends the line.
+    assert.match(scope, / Marshell itself never presses Enter in a terminal\.$/);
     assert.ok(scope.includes("Don't send input to an agent session the user is running"));
-    assert.ok(scope.includes('only as ADR 0007 allows'));
+    assert.ok(rule.includes('Never send input to an agent session the user is running'));
+    for (const line of [rule, reviewer]) {
+      for (const part of ['Marshell never presses Enter in a terminal', 'ADR 0009', '`crates/core/tests/no_typed_lines.rs`']) {
+        assert.ok(line.includes(part), `"${line}" lacks "${part}"`);
+      }
+    }
+    assert.ok(existsSync(path.join(ROOT, 'crates', 'core', 'tests', 'no_typed_lines.rs')));
   });
 
-  test("marshell-reviewer judges Marshell's input by ADR 0007 and #411's gate, not by its Enter alone", () => {
-    // Why: the old checklist line said Marshell never presses Enter, so a review of spec #400's write path would flag
-    // the write ADR 0007 allows.
-    const pty = sectionOf(readAgent('marshell-reviewer').body, 'Check every area the diff touches');
-    const line = pty.split('\n').find((l) => l.includes('ADR 0007'));
-    assert.ok(line, "the reviewer's checklist doesn't name ADR 0007");
-    for (const part of ["#411's gate", 'not for pressing Enter', 'a session the user runs']) assert.ok(line.includes(part), `the line lacks "${part}"`);
-    assert.doesNotMatch(pty, /never presses Enter/);
+  test('no rule or agent file still allows the typed line, and ADR 0007 is marked superseded (#609)', () => {
+    // Why: code comments and old plans still point at ADR 0007, so its own top has to say it no longer holds.
+    const adrs = path.join(ROOT, 'docs', 'adr');
+    const adr = (number) => readFileSync(path.join(adrs, readdirSync(adrs).find((name) => name.startsWith(`${number}-`)) ?? number), 'utf8');
+    assert.match(adr('0007'), /^- Status: superseded on 2026-12-25 by ADR 0009/m);
+    assert.match(adr('0009'), /^- Supersedes: ADR 0007/m);
+    const files = ['SCOPE.md', 'AGENTS.md', 'CLAUDE.md'];
+    for (const folder of ['.claude/rules', '.claude/agents', '.claude/skills', 'docs/agents']) {
+      const names = readdirSync(path.join(ROOT, folder), { recursive: true }).filter((name) => name.endsWith('.md'));
+      files.push(...names.map((name) => path.join(folder, name)));
+    }
+    const allows = files.filter((file) => /ADR 0007|Allow Marshell to Input/.test(readFileSync(path.join(ROOT, file), 'utf8')));
+    assert.deepEqual(allows, []);
   });
 });
