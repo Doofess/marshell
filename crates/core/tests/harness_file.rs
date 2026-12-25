@@ -47,6 +47,8 @@ enum Installed {
     Exe,
     /// One batch file.
     Cmd,
+    /// One batch file that starts its program inside a block, the first of two or the second, as pnpm writes them.
+    Block { first: bool },
     /// The three files npm writes: a batch file, a PowerShell script and an sh script with no ending.
     Npm,
 }
@@ -127,6 +129,11 @@ impl Rig {
                 std::fs::copy(&rig.exe, rig.installed.join(format!("{WORD}.exe"))).unwrap();
             }
             Installed::Cmd => rig.write_starts(false),
+            Installed::Block { first } => write(
+                &rig.installed,
+                &format!("{WORD}.cmd"),
+                &format!("@IF {first}==true (\r\n  {HELPER} %*\r\n) ELSE (\r\n  @SET X=1\r\n  {HELPER} %*\r\n)\r\n"),
+            ),
             Installed::Npm => rig.write_starts(true),
         }
         let log = rig.log.display().to_string();
@@ -532,7 +539,9 @@ async fn launches_and_restarts(rig: &Rig, args: &[&str], what: &str) {
 
 #[tokio::test]
 async fn a_harness_in_powershell_starts_from_its_own_file() {
-    every_harness_starts(powershells(), &["--name=x.y", "two words", "last"]).await;
+    // Bare, PowerShell would split `-m.x` and `-m=x-5.1`, and a script would lose `--`.
+    let args = ["--name=x.y", "two words", "-m.x", "-m=x-5.1", "--", "last"];
+    every_harness_starts(powershells(), &args).await;
 }
 
 #[tokio::test]
@@ -545,14 +554,32 @@ async fn a_harness_in_git_bash_starts_from_its_own_file() {
     }
 }
 
-/// Texts a batch file gets as they are written in PowerShell and in Git Bash, though cmd reads some of them for itself
-/// where nothing keeps it from that.
-const ARRIVE: [&str; 22] = [
+/// Texts a batch file gets as they are written in PowerShell and in Git Bash, though cmd reads some of them for itself,
+/// and Git Bash makes another path of some that hold a `/`, where nothing keeps them from that.
+const ARRIVE: [&str; 40] = [
     "fix the bug",
     r"C:\a b&c",
     "x & y | z > w ^ v",
     "100% and 50% done",
     "%OS%",
+    r"C:\src\a&b",
+    r"C:\src\x(1)",
+    r"C:\src\x)",
+    "a&echo",
+    "a|b",
+    "a>b",
+    "a<b",
+    "a^b",
+    "^",
+    "/init",
+    "/review the code & more",
+    "/",
+    "C:/a/b",
+    "--p=/a:/b",
+    r"\\server\share\x",
+    r"a\\b",
+    r"a\\",
+    "a\\\\\"b\" c",
     "say %OS% twice",
     "%CD%",
     "50%",
@@ -572,43 +599,62 @@ const ARRIVE: [&str; 22] = [
     "last",
 ];
 
-/// Texts only PowerShell gets to a batch file. From Git Bash they reach cmd with that character outside quotes.
-const POWERSHELL_ONLY: [&str; 9] = [
-    r"C:\src\a&b",
-    "a&echo",
-    "a|b",
-    "a>b",
-    "a<b",
-    "a^b",
-    "say \"x & y\" now",
-    "x\" & echo \"y",
-    "x \"y & z",
+/// Texts only PowerShell gets to a batch file, each with the character that a quote of the text's own leaves outside
+/// quotes in Git Bash.
+const POWERSHELL_ONLY: [(&str, char); 7] = [
+    ("say \"x & y\" now", '&'),
+    ("x\" & echo \"y", '&'),
+    ("x \"y | z", '|'),
+    ("a \"<b>\" c", '<'),
+    ("a \"b>\" c", '>'),
+    ("a \"^\" b", '^'),
+    ("fix \"foo()\" now", ')'),
+];
+
+/// Every text PowerShell gets to a batch file.
+fn powershell_texts() -> Vec<&'static str> {
+    ARRIVE
+        .into_iter()
+        .chain(POWERSHELL_ONLY.map(|(text, _)| text))
+        .collect()
+}
+
+/// A batch file that starts its program at once, and one that does inside a block.
+const BATCH: [Installed; 3] = [
+    Installed::Cmd,
+    Installed::Block { first: true },
+    Installed::Block { first: false },
 ];
 
 #[tokio::test]
 async fn a_batch_file_in_powershell_gets_its_arguments_as_they_are_written() {
-    let texts = [&ARRIVE[..], &POWERSHELL_ONLY].concat();
-    for shell in powershells() {
-        for folder in [PLAIN, FOLDERS[0]] {
-            // As Resume names Codex its folder.
-            starts_its_own_file(&shell, folder, Installed::Cmd, &["resume", "-C", r"C:\src\a&b", "ID"]).await;
-            starts_its_own_file(&shell, folder, Installed::Cmd, &texts).await;
-        }
-    }
+    every_batch_file_gets(powershells(), &powershell_texts()).await;
 }
 
 #[tokio::test]
 async fn a_batch_file_in_git_bash_gets_its_arguments_as_they_are_written() {
-    for shell in git_bash() {
-        for folder in [PLAIN, FOLDERS[0]] {
-            starts_its_own_file(&shell, folder, Installed::Cmd, &ARRIVE).await;
+    every_batch_file_gets(git_bash(), &ARRIVE).await;
+}
+
+async fn every_batch_file_gets(shells: Vec<Shell>, texts: &[&str]) {
+    for shell in shells {
+        for (folder, how) in BATCH
+            .map(|how| (PLAIN, how))
+            .into_iter()
+            .chain([(FOLDERS[0], BATCH[0])])
+        {
+            // As Resume names Codex its folder.
+            for dir in [r"C:\src\a&b", r"C:\src\x(1)"] {
+                starts_its_own_file(&shell, folder, how, &["resume", "-C", dir, "ID"]).await;
+            }
+            starts_its_own_file(&shell, folder, how, texts).await;
         }
     }
 }
 
 #[tokio::test]
 async fn a_batch_file_in_powershell_gets_a_first_prompt_as_it_is_written() {
-    let texts = [&ARRIVE[..], &POWERSHELL_ONLY].concat();
+    let texts = powershell_texts();
     for shell in powershells().into_iter().filter(|shell| shell.integration) {
         a_batch_file_gets_each_prompt(&shell, PLAIN, &texts).await;
     }
@@ -645,8 +691,7 @@ async fn a_text_that_cant_reach_a_batch_file_starts_nothing() {
         }
     }
     for shell in git_bash() {
-        for prompt in POWERSHELL_ONLY {
-            let has = prompt.chars().find(|c| "&|<>^".contains(*c)).unwrap();
+        for (prompt, has) in POWERSHELL_ONLY {
             let sentence = format!(
                 "Git Bash can't pass the \"{has}\" in the first prompt to a batch file (.cmd or .bat). Use PowerShell."
             );
