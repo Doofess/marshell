@@ -219,9 +219,10 @@ function SessionResumeBar({ actions, endpoint, info, held, onScreen, ...props }:
   useEffect(() => () => actions.forgetResumePlan(info.tab_id), [actions, info.tab_id]);
   // Each snapshot carries a new command object, so its parts are what is watched.
   const lastExit = info.command.kind === "prompt" ? info.command.last_exit : undefined;
+  const promptNumber = info.command.kind === "prompt" ? info.command.number : undefined;
   // `renderTerminal` gives the bar the keyboard only where it draws no terminal for the tab.
   const takesKeys = props.keyboard && resumeTakesKeyboard(props.keyboard);
-  useEffect(() => actions.seeResumeBar(info.tab_id, info.command, onScreen, takesKeys), [actions, info.tab_id, info.command.kind, lastExit, onScreen, held, takesKeys]);
+  useEffect(() => actions.seeResumeBar(info.tab_id, info.command, onScreen, takesKeys), [actions, info.tab_id, info.command.kind, lastExit, promptNumber, onScreen, held, takesKeys]);
   return <ResumeBar {...props} answer={resumePlans[info.tab_id]} refusal={resumeRefusals[info.tab_id]} needsAck={actions.resumeNeedsAck(info.tab_id)} onCheckAgain={() => void actions.recheckResumePlan(info.tab_id, true)} />;
 }
 
