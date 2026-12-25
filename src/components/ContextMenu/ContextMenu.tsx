@@ -166,11 +166,12 @@ export function ContextMenu({ items, label, anchor, onRun, onClose }: Props) {
   const openRow =openId === null ? undefined : items.find((i): i is MenuRow => isAction(i) && i.id === openId);
   const subItems = openRow?.rows;
 
-  // Measure once laid out, then pull the menu back inside the window.
+  // Measure once laid out, then pull the menu back inside the window; again when its rows change, since a new one can be wider.
+  const names = rowNames(items);
   useLayoutEffect(() => {
     const r = top.current?.getBoundingClientRect();
     if (r) setPos(placeMenu(anchor, { w: r.width, h: r.height }, view()));
-  }, [anchor]);
+  }, [anchor, names]);
   // A submenu sits beside the menu, level with the row that opened it.
   useLayoutEffect(() => {
     if (!subItems || openRow === undefined) return;
