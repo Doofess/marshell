@@ -43,6 +43,10 @@ export const hooks = {
     s.deps = deps;
     host.effects.push(() => { s.cleanup?.(); s.cleanup = effect(); });
   },
+  /** This host paints nothing, so a layout effect differs from an effect only by its order among them, which is as declared. */
+  useLayoutEffect(effect: () => void | (() => void), deps?: readonly unknown[]) {
+    hooks.useEffect(effect, deps);
+  },
   useId() { return hooks.useMemo(() => "test-id", []); },
   /** Reads the snapshot on each render and renders again when the store tells of a change that moved it. */
   useSyncExternalStore(subscribe: (onChange: () => void) => () => void, getSnapshot: () => any) {

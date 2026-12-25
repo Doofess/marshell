@@ -475,7 +475,9 @@ export function LiveApp() {
 
   useEffect(() => {
     const current = new Set(rows.map((r) => r.id));
-    setStartingTexts((t) => pruneClosed(t, current, listed.current));
+    // Set only when a text goes (#558): the rows are new with every frame, a set that changes nothing still schedules a
+    // render, and one left waiting on each frame of a burst ends in React's update-depth error.
+    if (pruneClosed(startingTexts, current, listed.current) !== startingTexts) setStartingTexts((t) => pruneClosed(t, current, listed.current));
     current.forEach((id) => listed.current.add(id));
   }, [rows]);
 
@@ -1126,7 +1128,9 @@ export function LiveApp() {
   // A session that is gone from the list is forgotten (derived from `rows`; the core's closed list is a different thing).
   useEffect(() => {
     if (!loaded) return;
-    newsDispatch({ type: "only", sessions: new Set([...rows.map((r) => r.id), SHELL_OWNER]) });
+    const only = { type: "only", sessions: new Set([...rows.map((r) => r.id), SHELL_OWNER]) } as const;
+    // Sent only when it forgets something (#558), as for the starting texts.
+    if (newsReducer(paneNews, only) !== paneNews) newsDispatch(only);
   }, [rows, loaded, paneNews]);
   // A new tab, or the file's own tab; shows the pane and moves focus into it. False when it was refused (and said so).
   const openInPane = (target: OpenTarget): boolean => {
