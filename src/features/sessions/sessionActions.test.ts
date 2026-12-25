@@ -1193,6 +1193,17 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     expect(s.shown()).toEqual(refused(busy));
   });
 
+  it("goes on along the ladder where a new prompt in the wait gets no answer (#562)", async () => {
+    const s = barSetup([plan(types), refused(busy)]);
+    await s.up(at(1));
+    await s.see(at(2));
+    s.resumePlan.mockRejectedValueOnce(new Error("offline"));
+    await s.see(at(3));
+    expect(s.shown()).toEqual(plan(types));
+    await vi.advanceTimersByTimeAsync(RESUME_RETRY_MS[0]!);
+    expect(s.shown()).toEqual(refused(busy));
+  });
+
   // The bar follows each prompt's answer, and says nothing while the ladder still has a try left.
   it("says nothing of a program running through a slow stream of prompts, every other one still drawing (#562)", async () => {
     const s = barSetup([plan(types)]);

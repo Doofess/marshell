@@ -584,10 +584,7 @@ export class SessionActions {
     }
     clearTimeout(bar.retry);
     bar.missed = false;
-    if (why !== "retry") {
-      bar.tried = 0;
-      bar.waiting = false;
-    }
+    if (why !== "retry") bar.tried = 0;
     // A request that failed says nothing of the tab: unasked, it leaves what the bar shows, if it shows anything yet.
     let answered = false;
     const mine = why === "load" ? undefined : { lands: wasOwed, at: Date.now() };
