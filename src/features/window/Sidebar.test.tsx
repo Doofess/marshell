@@ -25,35 +25,16 @@ describe("Sidebar", () => {
     expect((h.match(/tabindex="0"/g) ?? []).length).toBeGreaterThanOrEqual(1);
     expect(h).toContain('aria-selected="true"');
   });
-  it("shows the plan ring, the 5h percentage and the doctor count in the footer", () => {
-    const h = html();
-    expect(h).toContain("5h 38%");
-    expect(h).toContain("Doctor: 3 issues");
+  it("shows the plan's use alone in the footer: the ring and the 5h percentage, then nothing", () => {
+    expect(html()).toMatch(/<span class="sidebar__plan" aria-hidden="true">5h 38%<\/span><\/footer>/);
   });
-  it("leaves out unknown plan usage, and shows a clean doctor as such", () => {
-    const h = html({ footer: { doctorIssues: 0 } });
-    expect(h).not.toContain("sidebar__plan");
-    expect(h).not.toContain("5h ");
-    expect(h).not.toContain("–");
-    expect(h).toContain("Doctor: no issues");
-  });
-  it("leaves out a doctor count it was not given, rather than calling it clean", () => {
-    const h = html({ footer: { planPct: 12, fiveHourPct: 12 } });
-    expect(h).toContain("5h 12%");
-    expect(h).not.toContain("sidebar__doctor");
-  });
-  it("makes the doctor count a button when the window can open the doctor", () => {
-    const h = html({ footer: { doctorIssues: 2 }, onOpenDoctor: () => {} });
-    expect(h).toMatch(/<button[^>]*class="sidebar__doctor"[^>]*aria-label="Doctor: 2 issues"/);
-    expect(html({ footer: { doctorIssues: 2 } })).not.toMatch(/<button[^>]*sidebar__doctor/);
-  });
-  it("names one doctor issue in the singular", () => {
-    expect(html({ footer: { doctorIssues: 1 }, onOpenDoctor: () => {} })).toContain('aria-label="Doctor: 1 issue"');
+  it("leaves out unknown plan usage", () => {
+    const h = html({ footer: {} });
+    expect(h).toContain('<footer class="sidebar__footer"></footer>');
   });
   it("has no footer when none is given, and gives its row back", () => {
     const h = html({ footer: undefined });
     expect(h).not.toContain("sidebar__footer");
-    expect(h).not.toContain("Doctor:");
     expect(h).toContain("--footer-h:0px");
     expect(html()).not.toContain("--footer-h");
   });
@@ -224,7 +205,7 @@ describe("Sidebar: grouped by project", () => {
 });
 
 describe("Sidebar: the plan ring from live status", () => {
-  it("shows the ring at its level and 5h N% for a known plan use, with no doctor number made up", () => {
+  it("shows the ring at its level and 5h N% for a known plan use", () => {
     const h = html({ footer: { planPct: 72, fiveHourPct: 72 } });
     expect(h).toContain("5h 72%");
     expect(h).toContain('data-tone="caution"');
@@ -247,9 +228,9 @@ describe("Sidebar: the plan ring from live status", () => {
     expect(html({ onOpenMenu: () => {}, menuOpen: true })).toContain('aria-expanded="true"');
     expect(html({ footer: undefined })).not.toContain("sidebar__footer");
   });
-  it("leaves the doctor button as it was beside the menu button", () => {
-    const h = html({ footer: { doctorIssues: 2 }, onOpenDoctor: () => {}, onOpenMenu: () => {} });
-    expect(h).toMatch(/<button[^>]*class="sidebar__doctor"[^>]*aria-label="Doctor: 2 issues"/);
-    expect(h.indexOf("sidebar__menu")).toBeLessThan(h.indexOf("sidebar__doctor"));
+  it("holds the menu button alone when there is no plan to show", () => {
+    const footer = html({ footer: undefined, onOpenMenu: () => {} }).split('<footer class="sidebar__footer">')[1];
+    expect(footer).toMatch(/^<button[^>]*class="sidebar__menu"[^>]*>.*<\/button><\/footer>/);
+    expect(footer).not.toContain("<span");
   });
 });

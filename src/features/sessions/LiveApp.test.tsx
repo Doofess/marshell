@@ -426,6 +426,11 @@ describe("LiveApp: resume", () => {
 });
 
 describe("Toast", () => {
+  it("draws the receipt with its own class names", () => {
+    expect(renderToStaticMarkup(<Toast text="Closed Shell 1." actionLabel="Reopen" onAction={() => {}} />)).toBe(
+      '<div class="window-toast" data-placement="window"><p class="window-toast__text">Closed Shell 1.</p><div class="window-toast__actions"><button type="button" class="window-toast__btn">Reopen</button></div></div>',
+    );
+  });
   it("shows the text and a Reopen button, and is not a live region (the window's announcer says it)", () => {
     const h = renderToStaticMarkup(<Toast text="Closed Shell 1." actionLabel="Reopen" onAction={() => {}} />);
     expect(h).toContain("Closed Shell 1.");

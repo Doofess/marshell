@@ -12,7 +12,7 @@ describe("dropCover", () => {
     expect(dropCover({ ...none, overlay: "settings" })).toBe("Settings");
   });
   it("calls any other overlay, the review sheet and the close bar the dialog", () => {
-    expect(dropCover({ ...none, overlay: "doctor" })).toBe("the dialog");
+    expect(dropCover({ ...none, overlay: "instructions" })).toBe("the dialog");
     expect(dropCover({ ...none, review: true })).toBe("the dialog");
     expect(dropCover({ ...none, closeAsk: true })).toBe("the dialog");
   });
