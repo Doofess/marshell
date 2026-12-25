@@ -70,8 +70,9 @@ async fn the_doctors_folder_and_the_counters_go_and_everything_else_stays() {
         &home,
         &[
             ("doctor/last-fix.json", r#"{"version":1}"#),
+            ("doctor/last-fix.json.bak", r#"{"version":1}"#),
             ("doctor/usage.json", r#"{"version":1}"#),
-            ("doctor/deep/er/file.txt", "x"),
+            ("doctor/usage.json.bak", r#"{"version":1}"#),
             ("projects/0123456789abcdef/reference-notes.json", r#"{"version":1}"#),
             ("projects/fedcba9876543210/reference-notes.json", r#"{"version":1}"#),
         ],
@@ -99,6 +100,112 @@ async fn the_doctors_folder_and_the_counters_go_and_everything_else_stays() {
     assert!(!is_there(&home.join("doctor")), "the Doctor's folder is still there");
     assert!(!is_there(&counter(&home, ONE)), "the first project's counter is there");
     assert!(!is_there(&counter(&home, TWO)), "the second project's counter is there");
+    assert_kept(&home, &kept);
+}
+
+/// Names the home that `starts_on_the_home_it_is_given` starts a core on.
+const CHILD_HOME: &str = "OLD_DATA_TEST_HOME";
+
+/// Not a test of its own: `start_in_a_process` runs it in a process of its own.
+#[tokio::test]
+#[ignore = "run by the tests that need a process of their own"]
+async fn starts_on_the_home_it_is_given() {
+    let Ok(home) = std::env::var(CHILD_HOME) else {
+        return;
+    };
+    let log = Log::all();
+    start_once(Path::new(&home)).await;
+    for line in log.of_the_deletion() {
+        println!("\ndeletion: {line}");
+    }
+}
+
+/// Starts a core on `home` in a process whose current folder is `folder`, and returns the deletion's log lines. A test
+/// never changes its own current folder: the others run beside it.
+fn start_in_a_process(folder: &Path, home: &str) -> Vec<String> {
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", "starts_on_the_home_it_is_given", "--nocapture"])
+        .current_dir(folder)
+        .env(CHILD_HOME, home)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(
+        out.status.success() && text.contains("1 passed"),
+        "{text}\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    text.lines()
+        .filter_map(|line| line.strip_prefix("deletion: "))
+        .map(str::to_string)
+        .collect()
+}
+
+/// A home that is no absolute path is looked for from the folder Marshell was started in, which can be any folder of
+/// the person's: nothing in it goes, whatever its name.
+#[test]
+fn a_home_that_is_no_absolute_path_loses_nothing() {
+    let own = [
+        ("doctor/usage.json", "mine"),
+        ("doctor/last-fix.json", "mine"),
+        ("projects/0123456789abcdef/reference-notes.json", "mine"),
+    ];
+    for (home, below) in [("", ""), (".", ""), ("work", "work")] {
+        let tmp = tempfile::tempdir().unwrap();
+        seed(&tmp.path().join(below), &own);
+
+        start_in_a_process(tmp.path(), home);
+
+        assert_kept(&tmp.path().join(below), &own);
+    }
+}
+
+/// Only what the Doctor wrote goes. A `doctor` folder that holds anything else is the person's too, so it stays, and
+/// that is no failure to log.
+#[test]
+fn a_persons_own_files_in_a_doctor_folder_stay_with_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let four = [
+        ("doctor/last-fix.json", "{}"),
+        ("doctor/last-fix.json.bak", "{}"),
+        ("doctor/usage.json", "{}"),
+        ("doctor/usage.json.bak", "{}"),
+    ];
+    seed(&home, &four);
+    let kept = [
+        ("doctor/visits.txt", "monday\r\n"),
+        ("doctor/usage.json.old", "x"),
+        ("doctor/2026/usage.json", "a folder below"),
+    ];
+    seed(&home, &kept);
+
+    let logged = start_in_a_process(tmp.path(), home.to_str().unwrap());
+
+    for (path, _) in four {
+        assert!(!is_there(&home.join(path)), "{path} is still there");
+    }
+    assert_kept(&home, &kept);
+    assert_eq!(logged, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_counter_in_a_folder_marshell_did_not_name_stays() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let kept = [
+        ("projects/website/reference-notes.json", "a"),
+        ("projects/website/reference-notes.json.bak", "b"),
+        ("projects/0123456789abcde/reference-notes.json", "15 characters"),
+        ("projects/0123456789abcdef0/reference-notes.json", "17 characters"),
+        ("projects/0123456789abcdeg/reference-notes.json", "not hex"),
+    ];
+    seed(&home, &kept);
+    seed(&home, &[("projects/fedcba9876543210/reference-notes.json", "{}")]);
+
+    start_once(&home).await;
+
+    assert!(!is_there(&counter(&home, TWO)), "Marshell's own is still there");
     assert_kept(&home, &kept);
 }
 
@@ -219,17 +326,22 @@ async fn a_link_that_leads_nowhere_goes_too() {
 }
 
 #[tokio::test]
-async fn a_link_inside_the_folder_goes_with_it_and_what_it_leads_to_stays() {
+async fn a_link_inside_the_folder_goes_only_from_the_place_of_one_of_its_files() {
     let tmp = tempfile::tempdir().unwrap();
     let (home, own) = (tmp.path().join("home"), tmp.path().join("own"));
     seed(&own, &OWN);
-    seed(&home, &[("doctor/usage.json", "{}"), ("doctor/deep/a.txt", "x")]);
+    seed(&home, &[("doctor/last-fix.json", "{}")]);
+    link_folder(&own, &home.join("doctor/usage.json"));
     link_folder(&own, &home.join("doctor/link"));
-    link_folder(&own, &home.join("doctor/deep/link"));
 
     start_once(&home).await;
 
-    assert!(!is_there(&home.join("doctor")), "the Doctor's folder is still there");
+    assert!(!is_there(&home.join("doctor/last-fix.json")), "the file is still there");
+    assert!(!is_there(&home.join("doctor/usage.json")), "the link is still there");
+    assert!(
+        is_there(&home.join("doctor/link")),
+        "a link of another name is the person's"
+    );
     assert_kept(&own, &OWN);
 }
 
@@ -289,7 +401,10 @@ async fn a_file_link_in_either_place_goes_and_what_it_leads_to_stays() {
         #[cfg(unix)]
         let made = std::os::unix::fs::symlink(own.join("own.txt"), &link);
         if let Err(e) = made {
-            eprintln!("skipped: cannot create a file symlink here: {e}");
+            // Straight to the process's stderr: the test harness keeps what `eprintln!` says in a test that passes, and a
+            // run where this one was skipped must say so.
+            let line = format!("skipped a_file_link_in_either_place: cannot create a file symlink here: {e}\n");
+            let _ = std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes());
             return;
         }
     }
