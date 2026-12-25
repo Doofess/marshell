@@ -76,3 +76,19 @@ No CSP or uncaught error seen; the last listing covers only the last three navig
 ## Outside the scratch
 
 `~/.claude/settings.json`'s modified time is unchanged, the PowerShell history file was last written before the app started, and `agy --version` stayed 1.6.4. All 33 recorded processes were stopped, the check's own Claude Code and Codex among them.
+
+## Second half
+
+Run 2026-12-25 from about 13:40 local, on `current-directory-400` at `37a05029`, under `pnpm tauri dev` on Windows 11 Pro (10.0.26300), in a new scratch folder with its own short `CODEX_HOME`. Claude Code got a dummy key and an unreachable base URL, seeded into the scratch `CLAUDE_CONFIG_DIR`. "Allow Marshell to Input" was turned on by a click on its switch in Settings and read "On". Tabs were made through the core's API from the page. Keys went to tabs off screen through a terminal socket of the check's own. Resume presses were DOM clicks; menu presses a synthesized `contextmenu` event and a click on the item.
+
+### Part 1: a menu's Resume, and a refusal that clears by itself
+
+| Check | Result |
+|---|---|
+| 7 menu Resume on a live bar never shown, no note (PowerShell) | pass: tab shown, nothing started, toast "Press Resume to run what the bar shows.", then the same said once; the next menu press typed the command |
+| 7 with a note (Command Prompt) | pass: toast, the sentence, then the note said once; a second menu Resume 700 ms after the first said the note and started nothing; the third restarted |
+| 13 another tab's Files panel expanded | pass: tab shown, toast, said once, nothing started |
+| 13 viewport 960 px, Files over the terminals | pass, the same, and the pane closed |
+| 13 refused bar rechecked from the palette, 960 px, a browser page in the pane (`127.0.0.1:9`) | pass: the pane hidden (said), toast, the sentence, then the note, nothing started |
+| 9 and "Also for item 9", Command Prompt, note | pass: press during `ping` gave the toast "A program runs in the terminal."; at the next prompt the plan came back and the note was said once |
+| 9 PowerShell, no note | **fail** (finding 4), twice |
