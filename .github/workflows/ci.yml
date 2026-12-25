@@ -4,25 +4,21 @@ on:
     branches: [main]
   pull_request:
 
+# The checks run in jobs side by side, and the last job, the one main's ruleset requires, passes only when all of them
+# did (#590). Together `rust` and `core-tests` run what `cargo test --workspace` runs.
+#
+# Windows only for now: macOS waits for a Mac, Linux for the Ubuntu test VM. A Linux job (ubuntu-24.04) first installs
+# Tauri's and the audio's packages: libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev
+# libayatana-appindicator3-dev librsvg2-dev libasound2-dev.
+#
+# rust-toolchain.toml pins the toolchain; rustup installs it on first use, which is in the rust-cache step. That step
+# keeps one cache per job name, so core-tests' parts, which build the same dependencies, share one.
 jobs:
-  build-test:
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        # Windows only for now: macOS waits for a Mac, Linux for the Ubuntu test VM.
-        # Add ubuntu-24.04 back here (and as a required check on main) when it is set up.
-        os: [windows-latest]
-    runs-on: ${{ matrix.os }}
+  rust:
+    runs-on: windows-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - name: Linux system packages (Tauri + audio)
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev \
-            libssl-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev
-      # rust-toolchain.toml pins the toolchain; rustup installs it on first use.
       - uses: Swatinem/rust-cache@v2
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
@@ -30,22 +26,90 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - name: Fetch ConPTY (Windows)
-        if: runner.os == 'Windows'
-        run: pnpm fetch:conpty
+      - run: pnpm fetch:conpty
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      # 11 to 13 minutes when it passes, with a warm cache. A test that never returns (issue #137) otherwise
-      # holds the job until its 60 minutes are up.
-      - run: cargo test --workspace
+      # About 5 minutes with a warm cache, estimated from run 51769522547. A test that never returns (issue #137)
+      # otherwise holds the job until its own limit.
+      - run: cargo test --workspace --exclude marshell-core
         timeout-minutes: 30
+      # After the tests above, in this job: marshell-protocol's write src/generated, and this only looks for a change.
       - run: pnpm check:generated
+
+  core-tests:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        # The crate's unit tests, and its test files in three shares of about the same time: core-tests.mjs.
+        part: [unit, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm fetch:conpty
+      # 9 to 10 minutes with a warm cache, the build included, estimated from the same run.
+      - run: node scripts/release/core-tests.mjs ${{ matrix.part }}
+        timeout-minutes: 30
+
+  frontend:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      # For the toolchain: test:claude's hook tests run cargo fmt, and skip that where there is no cargo.
+      - uses: Swatinem/rust-cache@v2
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
       - run: pnpm test
       - run: pnpm test:claude
       - run: pnpm build
+
+  release-build:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm fetch:conpty
       - run: pnpm tauri build --no-bundle
-      # Both S6 numbers, filtered by name: `--ignored` alone would run every ignored test in the file.
+      # Both S6 numbers, filtered by name: `--ignored` alone would run every ignored test in the file. After the build
+      # above, in this job: it puts the fetched ConPTY in target/release, which is the one they measure.
       - name: S6 raw pty throughput (release)
         run: cargo test -p marshell-core --release --test session -- --ignored --nocapture s6_raw_conpty_50mb
       - name: S6 pipeline throughput (release)
         run: cargo test -p marshell-core --release --test pty_ws -- --ignored --nocapture s6_throughput_50mb
+
+  # The one check main's ruleset requires, by this exact name.
+  build-test:
+    name: build-test (windows-latest)
+    needs: [rust, core-tests, frontend, release-build]
+    # Always, because GitHub counts a required job that was skipped as passed, and a failed `needs` skips this one.
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # Anything but success fails it: failure, cancelled, skipped, or no result at all.
+      - name: Every job succeeded
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          test -n "$RESULTS"
+          for result in $RESULTS; do test "$result" = success; done
