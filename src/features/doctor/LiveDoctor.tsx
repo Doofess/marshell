@@ -7,6 +7,7 @@ import { applyFix, doctorReport, lastFix, measureMcpServers, planFix, runCliDoct
 import { ApiError } from "../../lib/api/client";
 import { useDialogFocus } from "../../lib/useDialogFocus";
 import { useCoverPage } from "../browser/pageCover";
+import { undoRefusedAnnouncement } from "../instructions/instructionsState";
 import { needsBypassAck, type SessionActions } from "../sessions/sessionActions";
 import { DoctorPage } from "./DoctorPage";
 import { doctorReducer, INITIAL_DOCTOR } from "./doctorModel";
@@ -14,10 +15,11 @@ import { cliDoneAnnouncement } from "./cliDoctors";
 import { measureDoneAnnouncement } from "./measure";
 import { useClickRun } from "./useClickRun";
 import { planRestarts, skippedReceipt } from "./doctorRestart";
-import { checkDoneAnnouncement, fixAnnouncement, focusLost, onRunAnswer, onSummary, rowFocusGone, RUN_STOPPED, RUN_STOPPED_ANNOUNCEMENT, undoRefusedAnnouncement, watchFrom } from "./doctorUi";
+import { checkDoneAnnouncement, fixAnnouncement, focusLost, onRunAnswer, onSummary, rowFocusGone, RUN_STOPPED, RUN_STOPPED_ANNOUNCEMENT, watchFrom } from "./doctorUi";
 import { selectedFixable } from "./report";
 import type { DoctorItem, DoctorOpen } from "./types";
 import { DifferencesSheet, FixSheet } from "./FixSheet";
+import "../instructions/instructionsSheet.css";
 import "./LiveDoctor.css";
 
 const message = (e: unknown) => (e instanceof ApiError ? e.message : e instanceof Error ? e.message : String(e));
@@ -308,12 +310,12 @@ export function LiveDoctor({ endpoint, summary, infos, isWorking, actions, annou
         acting={acting}
       />
       {m.plan && (
-        <div className="live-doctor__sheet">
+        <div className="instructions-sheet-overlay">
           <FixSheet plan={m.plan} busy={m.phase === "fixing"} conflict={m.conflict} onConfirm={() => void confirm()} onCancel={() => dispatch({ type: "cancelPlan" })} onReload={() => void reload()} />
         </div>
       )}
       {diff && (
-        <div className="live-doctor__sheet">
+        <div className="instructions-sheet-overlay">
           <DifferencesSheet preview={diff} onClose={() => setDiff(null)} />
         </div>
       )}

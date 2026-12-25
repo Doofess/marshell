@@ -11,16 +11,14 @@ import { findCommand } from "../../lib/bindings";
 import { osOfPlatform } from "../../lib/keymap";
 import { useDialogFocus } from "../../lib/useDialogFocus";
 import { useCoverPage } from "../browser/pageCover";
-import { undoRefusedAnnouncement } from "../doctor/doctorUi";
 import { SaveDialog, type SaveChoice } from "../editor/SaveDialog";
 import { isSaveKey } from "../editor/TextTab";
 import type { EditorPrefs } from "../editor/editorPrefs";
 import { CopiesReview } from "./CopiesReview";
 import { InstructionsPage } from "./InstructionsPage";
 import { copyFixOf, toSave } from "./instructionsModel";
-import { conflictLine, findDoc, initialState, instructionsReducer, isDirtyNow, saveKeyActs, saveNeeded, sheetTitle } from "./instructionsState";
-import "../doctor/Doctor.css";
-import "../doctor/LiveDoctor.css";
+import { conflictLine, findDoc, initialState, instructionsReducer, isDirtyNow, saveKeyActs, saveNeeded, sheetTitle, undoRefusedAnnouncement } from "./instructionsState";
+import "./instructionsSheet.css";
 import "./LiveInstructions.css";
 
 const message = (e: unknown) => (e instanceof ApiError ? e.message : e instanceof Error ? e.message : String(e));
@@ -260,7 +258,7 @@ export function LiveInstructions({ endpoint, folder, prefs, announce, onClose }:
         </div>
       )}
       {s.review !== null && (
-        <div className="live-doctor__sheet">
+        <div className="instructions-sheet-overlay">
           <CopiesReview title={s.review.title} preview={s.review.preview} busy={s.review.busy} conflict={s.review.conflict} onApply={() => void apply()} onCancel={() => dispatch({ type: "reviewCancelled" })} onReload={() => void reloadSheet()} />
         </div>
       )}

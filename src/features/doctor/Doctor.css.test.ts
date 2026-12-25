@@ -21,9 +21,8 @@ describe("Doctor.css", () => {
     expect(css).toMatch(/@media \(prefers-reduced-motion: no-preference\)[\s\S]*?\.toast/);
     expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\)[\s\S]*?80ms/);
   });
-  it("scrolls nothing except the fix sheet's body (the page body does the rest; see dialogBodies.test.ts)", () => {
-    expect([...css.matchAll(/overflow(-x|-y)?:\s*(auto|scroll)/g)]).toHaveLength(1);
-    expect(css).toMatch(/\.fix-sheet__body\s*\{[^}]*overflow-y:\s*auto/);
+  it("scrolls nothing: the page body does, and the sheet's own body (instructionsSheet.css)", () => {
+    expect([...css.matchAll(/overflow(-x|-y)?:\s*(auto|scroll)/g)]).toHaveLength(0);
   });
   it("keeps the files disclosure's own marker, rings its summary on focus and names it in forced colours", () => {
     expect(css).toMatch(/\.doctor__loads summary:focus-visible[^{]*\{[^}]*outline:\s*2px/);
