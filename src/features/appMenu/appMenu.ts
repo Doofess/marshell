@@ -4,7 +4,7 @@ import type { KeyEventLike } from "../../lib/bindings";
 import { commandById, shortcutLabel, type Os } from "../../lib/keymap";
 import type { SettingsSection } from "../settings/settingsSections";
 
-export type AppMenuRun = "history" | "doctor" | "instructions" | "departures" | `settings:${SettingsSection}`;
+export type AppMenuRun = "history" | "instructions" | "departures" | `settings:${SettingsSection}`;
 
 export const SETTINGS_ITEMS: ReadonlyArray<{ section: SettingsSection; label: string }> = [
   { section: "appearance", label: "Appearance" },
@@ -21,17 +21,9 @@ export function appMenuItems(os: Os): MenuItem[] {
   return [
     { id: "settings", label: "Settings", submenu: true },
     { id: "history", label: "History", shortcut: binding ? shortcutLabel(binding, os) : undefined },
-    { id: "doctor", label: "Doctor" },
     { id: "instructions", label: "Instructions" },
     { id: "departures", label: "Departures" },
   ];
-}
-
-/** What a screen reader hears for Doctor. An unknown count says no number. */
-export function doctorItemLabel(issues: number | undefined): string {
-  if (issues === undefined) return "Doctor";
-  if (issues === 0) return "Doctor, no issues";
-  return `Doctor, ${issues} ${issues === 1 ? "issue" : "issues"}`;
 }
 
 type Size = { w: number; h: number };

@@ -77,7 +77,7 @@ describe("traySessions", () => {
   it("never counts or lists a recognised harness's row, which has no status: its name only helps a same-named twin tell itself apart", () => {
     const s = traySessions([], [row({ id: "g", name: "Grok Build", status: "none", phrase: "", agent: "grok" })]);
     expect(s).toHaveLength(1);
-    const m = trayModel({ os: "windows", sessions: s, paused: false, doctorIssues: null, departures: false });
+    const m = trayModel({ os: "windows", sessions: s, paused: false, departures: false });
     expect(m.waiting).toBe(0);
     expect(m.items.some((i) => i.kind === "session")).toBe(false);
     expect(m.tooltip).toBe("Marshell");
@@ -85,7 +85,7 @@ describe("traySessions", () => {
 });
 
 describe("trayModel", () => {
-  const base: TrayState = { os: "windows", sessions: [], paused: false, doctorIssues: null, departures: false };
+  const base: TrayState = { os: "windows", sessions: [], paused: false, departures: false };
   const wait = (n: number) => ({ id: `t${n}`, project: "p", projectKey: "C:/w/p", name: `s${n}`, status: "needs-permission" as const, phrase: "p", agent: "claude" as const });
   it("counts every waiting session, not only the five the menu lists", () => {
     const m = trayModel({ ...base, sessions: Array.from({ length: 8 }, (_, i) => wait(i + 1)) });
@@ -115,16 +115,13 @@ describe("actionFor", () => {
   it("opens the Departures board", () => {
     expect(actionFor("departures")).toEqual({ kind: "overlay", overlay: "departures" });
   });
-  it("opens the Doctor", () => {
-    expect(actionFor("doctor")).toEqual({ kind: "overlay", overlay: "doctor" });
-  });
   it("ignores anything else", () => {
     for (const id of ["open", "quit", "session-", "nope"]) expect(actionFor(id)).toBeNull();
   });
 });
 
 describe("useTray", () => {
-  const state = (over: Partial<TrayState> = {}): TrayState => ({ os: "windows", sessions: [], paused: false, doctorIssues: null, departures: false, ...over });
+  const state = (over: Partial<TrayState> = {}): TrayState => ({ os: "windows", sessions: [], paused: false, departures: false, ...over });
   it("sends the model once, and again only when it changes", () => {
     let s: TrayState | null = state();
     const h = mountHook(() => useTray(s));

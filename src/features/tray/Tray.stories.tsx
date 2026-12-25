@@ -19,7 +19,7 @@ const wait = (id: string, project: string, name: string, status: TraySession["st
   agent: "claude",
 });
 const TWO: TraySession[] = [wait("tab-a", "my-app", "api-server"), wait("tab-b", "terraform", "infra", "needs-question")];
-const state = (over: Partial<TrayState> = {}): TrayState => ({ os: "windows", sessions: TWO, paused: false, doctorIssues: 4, departures: true, ...over });
+const state = (over: Partial<TrayState> = {}): TrayState => ({ os: "windows", sessions: TWO, paused: false, departures: true, ...over });
 const menu = (s: TrayState) => <TrayMenu state={s} caption />;
 
 const panels = (children: (panel: "light" | "dark") => React.ReactNode) => (
@@ -49,7 +49,7 @@ export const IconSizes: StoryObj = {
     </ThemePair>
   ),
 };
-export const TrayMenuWindows: StoryObj = { render: () => <ThemePair label="Windows: who needs you, by project and name, then Departures, pause, the doctor, Settings and quit">{menu(state())}</ThemePair> };
+export const TrayMenuWindows: StoryObj = { render: () => <ThemePair label="Windows: who needs you, by project and name, then Departures, pause, Settings and quit">{menu(state())}</ThemePair> };
 export const TrayMenuNothing: StoryObj = { render: () => <ThemePair label="Nothing waiting: a disabled line says so">{menu(state({ sessions: [] }))}</ThemePair> };
 export const TrayMenuMany: StoryObj = { render: () => <ThemePair label="Eight waiting: five are listed and the rest are counted">{menu(state({ sessions: Array.from({ length: 8 }, (_, i) => wait(`t${i}`, "my-app", `terminal-${i + 1}`)) }))}</ThemePair> };
 export const TrayMenuPaused: StoryObj = { render: () => <ThemePair label="Paused: the item offers Resume, and the tooltip says so">{menu(state({ paused: true }))}</ThemePair> };

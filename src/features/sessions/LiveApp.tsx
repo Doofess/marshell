@@ -2336,7 +2336,7 @@ export function LiveApp() {
     setSettingsCwd(id === "edit-references" ? focusedInfo?.cwd : undefined);
     const section = paletteSection(id);
     if (section) return openSettings(section);
-    setOverlay(id === "departures" || id === "doctor" || id === "instructions" ? id : id === "cheatsheet" ? "shortcuts" : null);
+    setOverlay(id === "departures" || id === "instructions" ? id : id === "cheatsheet" ? "shortcuts" : null);
     // Its terminal takes the keyboard, also when the session is already on screen and the palette gave focus back to its opener.
     const session = sessionRowTarget(id);
     if (session !== null) {
@@ -2406,7 +2406,7 @@ export function LiveApp() {
       announce("Couldn't change the pause. Try again.");
     }
   }, [announce]);
-  const trayState = useMemo(() => (os ? { os, sessions: traySessions(entries, rows), paused, doctorIssues: shownIssues(doctor) ?? null, departures: true } : null), [os, entries, rows, paused, doctor]);
+  const trayState = useMemo(() => (os ? { os, sessions: traySessions(entries, rows), paused, departures: true } : null), [os, entries, rows, paused]);
   useTray(trayState);
   // A tray menu choice. The shell has already brought the window forward for the ones that need it.
   useTrayActions((action: TrayAction) => {
@@ -3170,7 +3170,6 @@ export function LiveApp() {
         <AppMenu
           os={os}
           anchor={menu.anchor}
-          doctorIssues={doctorIssues}
           isTrigger={isMenuTrigger}
           onRun={(item: AppMenuRun) => {
             const { back } = menu;
@@ -3180,7 +3179,7 @@ export function LiveApp() {
               if (mainViewRef.current === "history") return void (back?.isConnected ? back.focus() : actions.focusTerminal());
               return void setMainView("history");
             }
-            if (item === "doctor" || item === "instructions" || item === "departures") return void setOverlay(item);
+            if (item === "instructions" || item === "departures") return void setOverlay(item);
             openSettings(item.slice("settings:".length) as SettingsSection);
           }}
           onClose={({ refocus }) => {

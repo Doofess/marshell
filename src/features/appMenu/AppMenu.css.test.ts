@@ -12,9 +12,9 @@ describe("AppMenu.css", () => {
   it("draws over the terminal's layers", () => {
     expect(rule(".app-menu")).toContain("z-index: 20");
   });
-  it("reads the count and the arrow in the secondary ink, the item's own while focused", () => {
-    expect(rule(".app-menu__count,\n.app-menu__more")).toContain("var(--text-2)");
-    expect(bare).toMatch(/\[role="menuitem"\]:focus :is\(\.app-menu__count, \.app-menu__more\)\s*\{[^}]*color:\s*inherit/);
+  it("reads the arrow in the secondary ink, the item's own while focused", () => {
+    expect(rule(".app-menu__more")).toContain("var(--text-2)");
+    expect(bare).toMatch(/\[role="menuitem"\]:focus \.app-menu__more\s*\{[^}]*color:\s*inherit/);
   });
   it("uses tokens only", () => {
     expect(bare).not.toMatch(/#[0-9a-f]{3,8}\b|rgb\(/i);

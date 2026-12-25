@@ -1,20 +1,17 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { menuKey, type MenuItem } from "../../components/ContextMenu/menuKeys";
 import { submenuPlace } from "../../components/ContextMenu/submenuPlace";
-import { AuxGlyph, StatusGlyph } from "../../components/StatusGlyph/StatusGlyph";
 import { usePopupFocus } from "../../lib/usePopupFocus";
 import { useCoverPage } from "../browser/pageCover";
 import type { Os } from "../../lib/keymap";
 import "../../components/ContextMenu/ContextMenu.css";
 import "./AppMenu.css";
-import { appMenuItems, appMenuKey, doctorItemLabel, leavesAppMenu, menuKeyCloses, menuPlace, SETTINGS_ITEMS, type AppMenuRun, type MenuAnchor } from "./appMenu";
+import { appMenuItems, appMenuKey, leavesAppMenu, menuKeyCloses, menuPlace, SETTINGS_ITEMS, type AppMenuRun, type MenuAnchor } from "./appMenu";
 
 type Props = {
   os: Os;
   /** The menu button's top left, in viewport pixels (with its bottom, the menu opens under it); none opens at the window's bottom left. */
   anchor: MenuAnchor | null;
-  /** Unknown before the first check: no number shows. */
-  doctorIssues?: number;
   onRun: (r: AppMenuRun) => void;
   onClose: (o: { refocus: boolean }) => void;
   /** The button that toggles the menu: a press on it is left to its click, which closes the menu, so the press doesn't close it first. */
@@ -26,8 +23,8 @@ const NO_TRIGGER = () => false;
 const SUB_ITEMS: MenuItem[] = SETTINGS_ITEMS.map((s) => ({ id: s.section, label: s.label }));
 const view = () => ({ w: window.innerWidth, h: window.innerHeight });
 
-/** The app menu: Settings (a submenu), History, Doctor and Departures. Real focus roves through the items. */
-export function AppMenu({ os, anchor, doctorIssues, onRun, onClose, isTrigger = NO_TRIGGER }: Props) {
+/** The app menu: Settings (a submenu), History, Instructions and Departures. Real focus roves through the items. */
+export function AppMenu({ os, anchor, onRun, onClose, isTrigger = NO_TRIGGER }: Props) {
   const items = appMenuItems(os);
   const wrap = useRef<HTMLDivElement>(null);
   const top = useRef<HTMLUListElement>(null);
@@ -114,7 +111,6 @@ export function AppMenu({ os, anchor, doctorIssues, onRun, onClose, isTrigger = 
         {items.map((it, i) => {
           if ("separator" in it) return null;
           const isSettings = it.id === "settings";
-          const isDoctor = it.id === "doctor";
           return (
             <li
               key={it.id}
@@ -123,7 +119,6 @@ export function AppMenu({ os, anchor, doctorIssues, onRun, onClose, isTrigger = 
               aria-keyshortcuts={it.shortcut}
               aria-haspopup={isSettings ? "menu" : undefined}
               aria-expanded={isSettings ? subOpen : undefined}
-              aria-label={isDoctor && doctorIssues !== undefined ? doctorItemLabel(doctorIssues) : undefined}
               onClick={() => {
                 if (!isSettings) return onRun(it.id as AppMenuRun);
                 setActive(i);
@@ -135,12 +130,6 @@ export function AppMenu({ os, anchor, doctorIssues, onRun, onClose, isTrigger = 
               {isSettings && (
                 <span className="app-menu__more" aria-hidden="true">
                   ›
-                </span>
-              )}
-              {isDoctor && doctorIssues !== undefined && (
-                <span className="app-menu__count" aria-hidden="true">
-                  {doctorIssues > 0 ? <AuxGlyph kind="caution" /> : <StatusGlyph kind="done-seen" size={12} />}
-                  {doctorIssues}
                 </span>
               )}
               {it.shortcut && (
