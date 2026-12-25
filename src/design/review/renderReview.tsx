@@ -18,7 +18,7 @@ import * as Tray from "../../features/tray/Tray.stories";
 import * as ManualCli from "../../components/AgentMark/ManualCli.stories";
 import * as Launcher from "../../features/launcher/Launcher.stories";
 import * as Palette from "../../features/palette/Palette.stories";
-import * as Doctor from "../../features/doctor/Doctor.stories";
+import * as InstructionsSheet from "../../features/instructions/InstructionsSheet.stories";
 import * as Settings from "../../features/settings/Settings.stories";
 import * as Onboarding from "../../features/onboarding/Onboarding.stories";
 import * as EmptyStates from "../../features/onboarding/EmptyStates.stories";
@@ -62,16 +62,16 @@ const BATCHES: Record<UpTo, Array<[StoryModule, string]>> = {
   "3a": [
     [Onboarding, "Four screens, under 60 seconds: what was found, what Marshell may change (shown as the exact diff, with the backup and the way out), notifications with a preview of each sound, and the first terminal. Nothing is changed without a yes, and a file that does not parse is never edited."],
     [EmptyStates, "Every empty state says what is empty and how to start."],
-    [DiffStories, "The one diff view used for consent, the doctor's fixes and settings changes."],
+    [DiffStories, "The one diff view used for consent, instruction copies and settings changes."],
   ],
   "3b": [
-    [Doctor, "The report, the fix sheet with the combined diff grouped by file, the receipt toast with Restart them and Undo (10 seconds), and Undo last fix in the header afterwards. Problems Marshell cannot fix say why, and policy settings are listed, never changed."],
+    [InstructionsSheet, "The sheet before instruction copies change: the exact change to each file, with Cancel and Apply below it. When a file changed after the preview, only Reload and Cancel are offered."],
     [Settings, "Form and raw editing of each harness's settings, with a scope badge on every value (User, Project, Local, Policy, Marshell). Every change is shown as the exact diff, with the backup and the way to undo, before Apply. A file that does not parse, is read-only, or changed on disk is never overwritten."],
   ],
   "3c": [
     [Departures, "A sign, true black in both themes, with 44 px rows. Terminals that need you are Gate calls at the top, oldest waiting first. Only the status and waiting cells flip, like split-flap tiles (60 ms a character, 15 ms apart, 400 ms at most); with reduced motion they cross-fade instead. Rows never move while the pointer is over the board. The keyboard moves with the arrows, Enter jumps to the terminal, and Y or N opens the request inline; Enter never answers it. Press Replay animations to play the 10-second clip."],
     [Notifications, "Banners follow the plan: silent (Marshell plays its own sound), never raise the window, and a click only focuses the terminal. Buttons are only what the OS can really offer (Windows and macOS: Allow and Deny; Linux: Open). A risky request shows only Review and never the command. Requests within 3 seconds fold into one banner; a terminal in the foreground, a stuck terminal and a finished subagent stay quiet. The frames are neutral layouts, not copies of the system styling; macOS and Linux are design only."],
-    [Tray, "The tray icon is the mono marshalling wands in the current colour, at 16 and 32 px on a light and a dark panel, with an accent dot when something waits. The menu opens Marshell and Departures, lists who needs you by project and name (five at most, then how many more), and ends with pause, the doctor, settings and quit. Windows shows the count as an overlay icon (9+ at most), macOS as a dock badge; Linux's tray is menu-only. macOS and Linux are design only."],
+    [Tray, "The tray icon is the mono marshalling wands in the current colour, at 16 and 32 px on a light and a dark panel, with an accent dot when something waits. The menu opens Marshell and Departures, lists who needs you by project and name (five at most, then how many more), and ends with pause, settings and quit. Windows shows the count as an overlay icon (9+ at most), macOS as a dock badge; Linux's tray is menu-only. macOS and Linux are design only."],
   ],
 };
 

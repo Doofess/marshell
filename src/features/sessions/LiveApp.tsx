@@ -1513,7 +1513,7 @@ export function LiveApp() {
     announce(result.notice);
     if (result.done) focusDelivered(session, { name: delivery.name });
   };
-  // An image pasted into a terminal (Ctrl+Shift+V): saved, and its reference pasted into that session, agent or shell. Never Enter.
+  // An image pasted into a terminal (Ctrl+V): saved, and its reference pasted into that session, agent or shell. Never Enter.
   const addImage = async (tabId: string, image: Blob): Promise<void> => {
     const ep = endpointRef.current;
     const delivery = ep ? deliveryTo(tabId, stateRef.current.rows, panelIdRef.current) : null;
