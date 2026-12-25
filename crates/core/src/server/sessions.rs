@@ -287,9 +287,9 @@ pub(super) async fn resolve(
     resolve_with(st, profile_id, agent, prompt, resume, mode, preset, true, false).await
 }
 
-/// `resolve`, where `daemonless` says whether it is for a session Marshell starts. Its Codex gets `--no-daemon`, and its
-/// line names the file its shell starts (`start_line`). A console the person opens outside runs the plain command, as the
-/// copied line does.
+/// `resolve`, where `daemonless` says whether it is for a session Marshell starts, whose Codex gets `--no-daemon`. A
+/// console the person opens outside runs the command without it, as the copied line does. Either line names the file its
+/// shell starts (`start_line`; #563, #564).
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn resolve_with(
     st: &AppState,
@@ -385,13 +385,7 @@ pub(super) async fn resolve_with(
                     let prompt = if resume.is_some() { None } else { prompt };
                     let write =
                         |program: Program| build_line(&p, &agents, id, program, prompt, &extra, mode, no_daemon);
-                    let word = launched.0.as_str();
-                    // A tab's own start, and what its bars show, name the file its shell starts (#563).
-                    if daemonless {
-                        start_line(&p, word, file.as_deref(), write)
-                    } else {
-                        write(Program::of_command(word))
-                    }
+                    start_line(&p, &launched.0, file.as_deref(), write)
                 })
                 .transpose()
                 .map_err(|msg| (StatusCode::BAD_REQUEST, msg))?;

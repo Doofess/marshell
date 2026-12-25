@@ -1,5 +1,6 @@
 //! #563: the line that launches or restarts a harness names the file the tab's own shell starts for the harness's word,
-//! and a batch file gets its arguments as they are written, or there is no line and a sentence says why.
+//! and a batch file gets its arguments as they are written, or there is no line and a sentence says why. #564: so do the
+//! line "Copy resume command" copies and the one "Open in system terminal" runs.
 //!
 //! By SCOPE.md's exception of 2026-12-07: the harness is a made-up word, whose launcher scripts are in a temp folder of the
 //! test's own and start a second made-up word, a helper, on the terminal's own PATH. The helper's scripts run a stand-in
@@ -11,9 +12,11 @@ mod common;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use common::stand_in::{STAND_IN, StandInReaper};
+use marshell_core::outside::ConsoleProbe;
 use marshell_core::server::{AppState, router};
-use marshell_protocol::api::{Profile, ShellFamily};
+use marshell_protocol::api::{LayoutDoc, Profile, SavedTab, ShellFamily};
 use serde_json::{Value, json};
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use tower::ServiceExt;
@@ -34,6 +37,11 @@ const HELPER: &str = "helper-marshell-test";
 const ON_PATH: &str = "helper-on-path";
 const BESIDE: &str = "beside";
 const AFTER: &str = "after";
+
+/// The stopped tab a line is copied for, and that is opened outside.
+const STOPPED: &str = "t1";
+/// Names the line `run_console` gives the shell once the harness has returned.
+const THEN: &str = "MARSHELL_TEST_THEN";
 
 /// The folders a harness is installed in: a plain one, and two whose names hold what a shell acts on. One with a `;` is
 /// in quotes on PATH.
@@ -226,6 +234,171 @@ impl Rig {
         )
         .with_codex_version(None)
         .with_tab_path(|| None)
+        .with_console(run_console)
+    }
+
+    /// Makes `command` the harness's command, and gives the harness, installed as `how`, the arguments `args` to continue
+    /// its last conversation with.
+    fn continues(&self, command: &str, how: Installed, args: &[&str]) {
+        let mut log = self.log.display().to_string();
+        if self.profile.family == ShellFamily::Cmd {
+            // No harness's own arguments have a drive, whose `:` changes how a batch file reads the line. The harness runs
+            // on the log's drive.
+            log = log.split_off(2);
+        }
+        let own: &[&str] = if how == Installed::Exe {
+            &["logged", &log, ON_PATH]
+        } else {
+            &[]
+        };
+        let args = [own, args].concat();
+        let own = json!({
+            "id": ID, "name": "Mine", "cli": "Mine", "mark": "generic", "commands": [command],
+            "prompt": {"style": "none"}, "continue": args, "modes": {"manual": []},
+        });
+        let file = json!({"version": 1, "agents": [own]});
+        std::fs::write(self.home.path().join("agents.json"), file.to_string()).unwrap();
+    }
+
+    /// Gives the terminal the folder `name` instead, with the same files in it.
+    fn in_folder(&mut self, name: &str) {
+        self.work = self.work.with_file_name(name);
+        std::fs::create_dir_all(&self.work).unwrap();
+        for word in [WORD, HELPER] {
+            self.write_ends(&self.work, word, BESIDE);
+        }
+    }
+
+    /// A state with a stopped tab of the harness, `STOPPED`, in the terminal's folder.
+    fn state_with_a_stopped_tab(&self) -> AppState {
+        let tab = SavedTab {
+            tab_id: STOPPED.into(),
+            name: "Mine".into(),
+            agent: Some(ID.into()),
+            profile_id: self.profile.id.clone(),
+            cwd: self.work.to_string_lossy().into_owned(),
+            current_dir: None,
+            mode: None,
+            muted: false,
+            elevated: false,
+            preset: None,
+            harness: None,
+            named: None,
+            terminal_background: None,
+        };
+        let layout = LayoutDoc {
+            tabs: vec![tab],
+            ..Default::default()
+        };
+        marshell_core::layout::save(self.home.path(), &layout).unwrap();
+        self.state()
+    }
+
+    /// The answer to "Copy resume command".
+    async fn copies(&self) -> (StatusCode, Value) {
+        let path = format!("/v1/sessions/{STOPPED}/resume-command");
+        send(&self.state_with_a_stopped_tab(), "GET", &path, None).await
+    }
+
+    /// The line "Copy resume command" copies.
+    async fn copied(&self) -> String {
+        let (status, body) = self.copies().await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body["command"].as_str().unwrap().to_string()
+    }
+
+    /// Types `line` at the prompt of a terminal in another folder, as a paste and Enter do, and waits until it has started
+    /// something: the terminal's tab.
+    async fn type_line(&self, st: &AppState, line: &str, what: &str) -> String {
+        self.forget();
+        let body = json!({
+            "cols": 200, "rows": 40, "profile_id": self.profile.id, "cwd": self.home.path().to_string_lossy(),
+        });
+        let (status, body) = send(st, "POST", "/v1/sessions", Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{what}: {body}");
+        let tab = body["tab_id"].as_str().unwrap().to_string();
+        let session = st.session(&tab).unwrap();
+        // The shell draws its prompt before it takes a line.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        session.write_input(line.as_bytes().to_vec());
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        session.write_input(b"\r".to_vec());
+        logs(self, st, &tab, 1, &format!("{what}\n{line}")).await;
+        tab
+    }
+
+    /// `type_line`, for a harness that ends. What it logged, and then the shell's own `LOOKUP_VAR`.
+    async fn paste(&self, line: &str, what: &str) -> (Vec<Value>, Value) {
+        let st = self.state();
+        let tab = self.type_line(&st, line, what).await;
+        let own = lookup_of_the_shell(self, &st, &tab, what).await;
+        stop(&st, &tab);
+        let mut logged = self.logged();
+        logged.pop();
+        (logged, own)
+    }
+
+    /// Puts other files below the terminal's folder: none of them may run.
+    fn install_beside_parts(&self, how: Installed) {
+        let folder = self.installed.file_name().unwrap().to_str().unwrap();
+        for (at, c) in folder.char_indices().filter(|(_, c)| !c.is_alphanumeric()) {
+            let rest = folder[at + c.len_utf8()..].trim();
+            for part in [rest.to_string(), rest.replace('!', "")] {
+                if part.is_empty() {
+                    continue;
+                }
+                self.install_beside(&self.work.join(&part), how);
+                if let Some(word) = part.split([' ', '&', '!']).find(|word| !word.is_empty()) {
+                    write(
+                        &self.work,
+                        &format!("{word}.cmd"),
+                        &format!(
+                            "@\"{}\" logged \"{}\" {BESIDE} %*\r\n",
+                            self.exe.display(),
+                            self.log.display()
+                        ),
+                    );
+                }
+            }
+        }
+    }
+
+    /// Runs `line` from a batch file, which has an argument, in the folder `cwd`, after the line `before`. What it logged.
+    fn run_from_a_batch_file(&self, before: &str, line: &str, cwd: &Path) -> Vec<Value> {
+        self.forget();
+        write(
+            self.home.path(),
+            "pasted.bat",
+            &format!("@echo off\r\n{before}\r\n{line}\r\n"),
+        );
+        let file = self.home.path().join("pasted.bat").display().to_string();
+        let mut drives = ('E'..='Z').map(|drive| format!(r"{drive}:\"));
+        let missing = drives.find(|drive| !Path::new(drive).exists()).unwrap();
+        let argv = ["cmd.exe", "/d", "/c", &file, &missing].map(String::from);
+        let _ended = run_console(&argv, &self.profile.env, None, cwd).unwrap();
+        self.logged()
+    }
+
+    /// Opens the stopped tab outside. What it logged.
+    async fn opens(&self, what: &str) -> Vec<Value> {
+        self.forget();
+        let path = format!("/v1/sessions/{STOPPED}/open-outside");
+        let (status, body) = send(&self.state_with_a_stopped_tab(), "POST", &path, None).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{what}: {body}");
+        self.logged()
+    }
+
+    /// A line for the terminal's shell that logs `AFTER`.
+    fn after(&self) -> String {
+        let line = format!("{} logged {} {AFTER}", self.exe.display(), self.log.display());
+        match self.profile.family {
+            ShellFamily::Posix => line.replace('\\', "/"),
+            _ => line,
+        }
+    }
+
+    fn forget(&self) {
+        let _ = std::fs::remove_file(&self.log);
     }
 
     /// What was logged, in order.
@@ -252,6 +425,43 @@ impl Rig {
 
 fn write(dir: &Path, name: &str, text: &str) {
     std::fs::write(dir.join(name), text).unwrap();
+}
+
+/// Stands in for the console window: runs `argv` in `cwd` with no window and, once its line has returned, the line
+/// `THEN` names in `env`, which the shell reads from its input. It ends with that input.
+fn run_console(
+    argv: &[String],
+    env: &[(String, String)],
+    path: Option<&OsStr>,
+    cwd: &Path,
+) -> std::io::Result<ConsoleProbe> {
+    use std::io::Write;
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut command = std::process::Command::new(&argv[0]);
+    command
+        .args(&argv[1..])
+        .envs(env.iter().map(|(name, value)| (name, value)))
+        .current_dir(cwd)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW);
+    if let Some(path) = path {
+        command.env("PATH", path);
+    }
+    let mut child = command.spawn()?;
+    let then = env.iter().find(|(name, _)| name == THEN).map(|(_, line)| line.as_str());
+    let _ = writeln!(child.stdin.take().unwrap(), "{}\r", then.unwrap_or_default());
+    let start = Instant::now();
+    while child.try_wait()?.is_none() {
+        if start.elapsed() > Duration::from_secs(60) {
+            child.kill()?;
+            return Err(std::io::Error::other("the console never ended"));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Ok(Box::new(|| false))
 }
 
 /// A shell's program and arguments, with Marshell's shell integration or without.
@@ -388,13 +598,12 @@ async fn logs(rig: &Rig, st: &AppState, tab: &str, count: usize, what: &str) {
 }
 
 /// Stops the harness of `tab`, whose helper stays, with Ctrl+C as a person does: once it runs, on its own, and again
-/// only while something still runs below the shell. Where cmd asks whether to end the batch job, the answer is Y. Whether
-/// the shell is still there.
-async fn interrupt(st: &AppState, tab: &str, what: &str) -> bool {
+/// only while something still runs below the shell, until `returned`. Where cmd asks whether to end the batch job, the
+/// answer is Y. Whether the shell is still there.
+async fn interrupt(st: &AppState, tab: &str, what: &str, returned: impl Fn() -> bool) -> bool {
     const ASKS: &str = "Terminate batch job";
     let session = st.session(tab).unwrap();
     let runs = || session.foreground_chain().is_none_or(|chain| !chain.is_empty());
-    let returned = || st.registry().harness_running(tab) == Some(false);
     let (start, mut sent, mut answered) = (Instant::now(), None::<Instant>, 0);
     tokio::time::sleep(Duration::from_millis(500)).await;
     while !returned() && !session.has_exited() {
@@ -418,10 +627,7 @@ async fn interrupt(st: &AppState, tab: &str, what: &str) -> bool {
 /// The value of `LOOKUP_VAR` in the shell `tab` is left at, as a program typed there sees it: null for none.
 async fn lookup_of_the_shell(rig: &Rig, st: &AppState, tab: &str, what: &str) -> Value {
     let before = rig.logged().len();
-    let mut line = format!("{} logged {} {AFTER}", rig.exe.display(), rig.log.display());
-    if rig.profile.family == ShellFamily::Posix {
-        line = line.replace('\\', "/");
-    }
+    let line = rig.after();
     let session = st.session(tab).unwrap();
     // The shell's own prompt, which it draws once it has taken over from the launch line.
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -453,7 +659,7 @@ async fn only_the_harness_gets_the_variable(shells: Vec<Shell>) {
                 // Bash ends with a program that Ctrl+C stops, whichever file starts it: no shell is left then. A batch
                 // file's cmd ends by itself.
                 let ends_too = shell.family == ShellFamily::Posix && how != Installed::Cmd;
-                let left = interrupt(&st, &tab, &what).await;
+                let left = interrupt(&st, &tab, &what, || st.registry().harness_running(&tab) == Some(false)).await;
                 let after_ctrl_c = match left {
                     true => lookup_of_the_shell(&rig, &st, &tab, &what).await,
                     false => json!(preset),
@@ -774,4 +980,331 @@ async fn every_harness_starts(shells: Vec<Shell>, args: &[&str]) {
             }
         }
     }
+}
+
+/// Each shell of `shells` without Marshell's shell integration, as a terminal Marshell didn't open.
+fn plain(shells: Vec<Shell>) -> impl Iterator<Item = Shell> {
+    shells.into_iter().filter(|shell| !shell.integration)
+}
+
+/// What the harness logged when it ran once from its own file with the arguments `args`: the helper on PATH ran, and had
+/// `LOOKUP_VAR` only where the harness starts from a batch file (`preset` else).
+fn ran_once(rig: &Rig, logged: &[Value], how: Installed, args: &[&str], preset: Option<&str>, what: &str) {
+    let batch = how == Installed::Cmd || (how == Installed::Npm && rig.profile.family == ShellFamily::Cmd);
+    let lookup = if batch { Some("1") } else { preset };
+    let ran: Vec<_> = logged.iter().map(|l| [&l["who"], &l["args"], &l["lookup"]]).collect();
+    assert_eq!(ran, [[&json!(ON_PATH), &json!(args), &json!(lookup)]], "{what}");
+    let program = PathBuf::from(logged[0]["program"].as_str().unwrap());
+    assert!(
+        program == rig.exe || program.starts_with(&rig.installed),
+        "{what}: {program:?}"
+    );
+}
+
+/// The harness started in the folder of the terminal the line is for.
+fn starts_in_the_terminals_folder(rig: &Rig, logged: &[Value], what: &str) {
+    let started_in = |line: &Value| std::fs::canonicalize(line["folder"].as_str().unwrap()).unwrap();
+    let work = std::fs::canonicalize(&rig.work).unwrap();
+    assert!(logged.iter().all(|line| started_in(line) == work), "{what}: {logged:?}");
+}
+
+/// Every way a harness is installed, in folders a shell of `family` finds it in by its word.
+fn installed_in(family: ShellFamily) -> Vec<(&'static str, Installed)> {
+    [PLAIN]
+        .into_iter()
+        .chain(FOLDERS)
+        .flat_map(|folder| [Installed::Exe, Installed::Cmd, Installed::Npm].map(|how| (folder, how)))
+        // A program's line keeps the word, and not every shell reads quotes on PATH.
+        .filter(|(folder, how)| *how != Installed::Exe || !folder.contains(';') || family == ShellFamily::Cmd)
+        .collect()
+}
+
+/// The copied line starts the harness from its own file with its own arguments, typed at the prompt of a terminal in
+/// another folder, and that terminal keeps `LOOKUP_VAR` as it was.
+async fn a_copied_line_starts_the_harness(shells: Vec<Shell>, args: &[&str]) {
+    for shell in plain(shells) {
+        for (folder, how) in installed_in(shell.family) {
+            for preset in [None, Some("kept")] {
+                if preset.is_some() && folder != PLAIN {
+                    continue;
+                }
+                let rig = Rig::new(&shell, folder, how, &[], preset);
+                rig.continues(WORD, how, args);
+                let line = rig.copied().await;
+                let what = format!("{how:?} in {folder:?}, {preset:?}, {shell:?}\n{line}");
+                let (logged, own) = rig.paste(&line, &what).await;
+                starts_in_the_terminals_folder(&rig, &logged, &what);
+                ran_once(&rig, &logged, how, args, preset, &what);
+                assert_eq!(own, json!(preset), "{what}: the shell's own");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_line_copied_for_powershell_starts_the_harness_from_its_own_file() {
+    let args = ["--name=x.y", "two words", "-m.x", r"C:\src\a&b", "last"];
+    a_copied_line_starts_the_harness(powershells(), &args).await;
+}
+
+#[tokio::test]
+async fn a_line_copied_for_git_bash_starts_the_harness_from_its_own_file() {
+    let args = ["--name=x.y", "two words", "a!b", r"C:\src\a&b", "last"];
+    a_copied_line_starts_the_harness(git_bash(), &args).await;
+}
+
+#[tokio::test]
+async fn a_line_copied_for_command_prompt_starts_the_harness_from_its_own_file() {
+    a_copied_line_starts_the_harness(command_prompts(), &["--name=x.y", "last"]).await;
+}
+
+/// A line copied for Command Prompt starts the harness from a batch file as at a prompt, whatever the batch file did
+/// before it, or it is for a prompt only and starts nothing there.
+#[tokio::test]
+async fn a_line_copied_for_command_prompt_starts_the_harness_or_nothing_from_a_batch_file() {
+    const ARGS: [&str; 2] = ["--name=x.y", "last"];
+    const FOLDERS: [&str; 9] = [
+        PLAIN,
+        "A B",
+        "a&b",
+        "A & B",
+        "A & tool B",
+        "A 5% & tool B",
+        "100%&co",
+        "a&b!c",
+        "a!b",
+    ];
+    let shell = plain(command_prompts()).next().unwrap();
+    for how in [Installed::Exe, Installed::Cmd] {
+        for (folder, work) in FOLDERS
+            .iter()
+            .flat_map(|folder| ["work", "c & d", "50% off", "%OS%", "5% & tool x"].map(|work| (*folder, work)))
+        {
+            let mut rig = Rig::new(&shell, folder, how, &[], None);
+            rig.in_folder(work);
+            rig.install_beside_parts(how);
+            rig.continues(WORD, how, &ARGS);
+            let line = rig.copied().await;
+            let what = format!("{how:?} in {folder:?} for {work:?}\n{line}");
+            let harness_reads_otherwise = folder.contains(['%', '!']);
+            let for_a_prompt = match how {
+                Installed::Exe => {
+                    harness_reads_otherwise || (work.contains('%') && folder.contains(' ') && folder.contains('&'))
+                }
+                _ => harness_reads_otherwise || work.contains('%'),
+            };
+            // From a batch file a program's line finds no such folder, or goes to another: a known limit of ADR 0001.
+            let other_folder = how == Installed::Exe && work.contains('%');
+            let mut befores = vec!["", "shift", "setlocal enabledelayedexpansion"];
+            if for_a_prompt {
+                // Without extensions no line changes the folder.
+                befores.push("setlocal disableextensions");
+            }
+            for before in befores {
+                let what = format!("from a batch file, after {before:?}, {what}");
+                let logged = rig.run_from_a_batch_file(before, &line, &rig.work);
+                if for_a_prompt {
+                    assert_eq!(logged, [json!(null); 0], "{what}");
+                } else if !(other_folder && logged.is_empty()) {
+                    ran_once(&rig, &logged, how, &ARGS, None, &what);
+                }
+            }
+            if for_a_prompt && (folder.contains('&') || work == "work") {
+                let (logged, _) = rig.paste(&line, &what).await;
+                ran_once(&rig, &logged, how, &ARGS, None, &what);
+            }
+        }
+    }
+}
+
+/// Whatever options a person's Command Prompt has, a harness starts from its own file: launched, restarted, by a copied line
+/// and opened outside.
+#[tokio::test]
+async fn a_harness_starts_from_its_own_file_in_a_command_prompt_with_options() {
+    const ARGS: [&str; 2] = ["--name=x.y", "last"];
+    let shell = Shell {
+        id: "cmd",
+        command: ["cmd.exe", "/d", "/v:on"].map(String::from).to_vec(),
+        family: ShellFamily::Cmd,
+        integration: false,
+    };
+    for folder in [PLAIN, "a!b", "a&b!c", "a!b&c", "a(b),c=d;e!f", "A & B!"] {
+        for how in [Installed::Exe, Installed::Cmd] {
+            let what = format!("{how:?} in {folder:?}");
+            let rig = Rig::new(&shell, folder, how, &ARGS, None);
+            rig.install_beside_parts(how);
+            launches_and_restarts(&rig, &ARGS, &what).await;
+            rig.continues(WORD, how, &ARGS);
+            let line = rig.copied().await;
+            let what = format!("{what}\n{line}");
+            let (logged, _) = rig.paste(&line, &what).await;
+            ran_once(&rig, &logged, how, &ARGS, None, &what);
+            ran_once(
+                &rig,
+                &rig.opens(&what).await,
+                how,
+                &ARGS,
+                None,
+                &format!("opened, {what}"),
+            );
+        }
+    }
+}
+
+/// The line copied for one PowerShell starts the same file in the other, though only Windows PowerShell reads brackets in
+/// a path as a pattern.
+#[tokio::test]
+async fn a_line_copied_for_either_powershell_starts_the_same_file_in_both() {
+    let shells: Vec<Shell> = plain(powershells()).collect();
+    for shell in &shells {
+        for how in [Installed::Cmd, Installed::Npm] {
+            for (folder, matched) in [("n[1]m", "n1m"), ("n[ab", "nab")] {
+                let mut rig = Rig::new(shell, folder, how, &[], None);
+                rig.install_beside(&rig.installed.with_file_name(matched), how);
+                rig.continues(WORD, how, &["last"]);
+                let line = rig.copied().await;
+                for pasted_in in &shells {
+                    rig.profile.command = pasted_in.command.clone();
+                    let what = format!("{how:?} in {folder:?}, for {shell:?} in {pasted_in:?}\n{line}");
+                    let (logged, _) = rig.paste(&line, &what).await;
+                    ran_once(&rig, &logged, how, &["last"], None, &what);
+                }
+            }
+        }
+    }
+}
+
+/// An own agent's command can be a word with a folder, found below a folder of PATH: the copied line names its file. With
+/// no such file there is no line.
+#[tokio::test]
+async fn a_line_copied_for_a_word_with_a_folder_starts_the_file_found_on_path() {
+    const BELOW: &str = "below";
+    let word = format!(r"{BELOW}\{WORD}");
+    for shell in plain(powershells()).chain(plain(git_bash())) {
+        for how in [Installed::Exe, Installed::Cmd, Installed::Npm] {
+            let mut rig = Rig::new(&shell, &format!(r"on path\{BELOW}"), how, &[], None);
+            let on_path = rig.installed.parent().unwrap().display().to_string();
+            let (_, path) = rig.profile.env.iter_mut().find(|(name, _)| name == "PATH").unwrap();
+            *path = format!("{on_path};{path}");
+            rig.install_beside(&rig.work.join(BELOW), how);
+            rig.continues(&word, how, &["last"]);
+            let line = rig.copied().await;
+            let what = format!("{how:?}, {shell:?}\n{line}");
+            let (logged, _) = rig.paste(&line, &what).await;
+            ran_once(&rig, &logged, how, &["last"], None, &what);
+        }
+        let rig = Rig::new(&shell, PLAIN, Installed::Cmd, &[], None);
+        rig.install_beside(&rig.work.join(BELOW), Installed::Cmd);
+        rig.continues(&word, Installed::Cmd, &["last"]);
+        let sentence = format!(
+            "Marshell found no file for \"{word}\" that it can start by its full path. Give the agent's command as a \
+             program name on PATH, or a full path."
+        );
+        assert_eq!(rig.copies().await, (StatusCode::CONFLICT, json!({"reason": sentence})));
+    }
+}
+
+/// "Open in system terminal" starts the harness from its own file in the terminal's folder, with its own arguments, and
+/// the shell it leaves behind has `LOOKUP_VAR` as it was.
+async fn a_terminal_opened_outside_starts_the_harness(shells: Vec<Shell>, args: &[&str]) {
+    for shell in shells {
+        for (folder, how) in installed_in(shell.family) {
+            for preset in [None, Some("kept")] {
+                if preset.is_some() && folder != PLAIN {
+                    continue;
+                }
+                let mut rig = Rig::new(&shell, folder, how, &[], preset);
+                rig.continues(WORD, how, args);
+                rig.profile.env.push((THEN.into(), rig.after()));
+                let what = format!("{how:?} in {folder:?}, {preset:?}, {shell:?}");
+                let mut logged = rig.opens(&what).await;
+                let own = logged.pop().unwrap();
+                assert_eq!(own["who"], AFTER, "{what}: {own}");
+                assert_eq!(own["lookup"], json!(preset), "{what}: the shell's own");
+                starts_in_the_terminals_folder(&rig, &logged, &what);
+                ran_once(&rig, &logged, how, args, preset, &what);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_powershell_opened_outside_starts_the_harness_from_its_own_file() {
+    let args = ["--name=x.y", "two words", "-m.x", r"C:\src\a&b", "last"];
+    a_terminal_opened_outside_starts_the_harness(powershells(), &args).await;
+}
+
+#[tokio::test]
+async fn a_git_bash_opened_outside_starts_the_harness_from_its_own_file() {
+    let args = ["--name=x.y", "two words", "a!b", r"C:\src\a&b", "last"];
+    a_terminal_opened_outside_starts_the_harness(git_bash(), &args).await;
+}
+
+#[tokio::test]
+async fn a_command_prompt_opened_outside_starts_the_harness_from_its_own_file() {
+    a_terminal_opened_outside_starts_the_harness(command_prompts(), &["--name=x.y", "last"]).await;
+}
+
+/// Where Git Bash can't give a batch file a text as it is written, nothing is copied or opened, and the sentence a launch
+/// has says why.
+#[tokio::test]
+async fn a_text_that_cant_reach_a_batch_file_is_neither_copied_nor_opened() {
+    for shell in git_bash() {
+        let rig = Rig::new(&shell, PLAIN, Installed::Cmd, &[], None);
+        for (text, has) in POWERSHELL_ONLY {
+            rig.continues(WORD, Installed::Cmd, &[text]);
+            let sentence = format!(
+                "Git Bash can't pass the \"{has}\" in \"{text}\" to a batch file (.cmd or .bat). Use PowerShell."
+            );
+            assert_eq!(rig.copies().await, (StatusCode::CONFLICT, json!({"reason": sentence})));
+            let path = format!("/v1/sessions/{STOPPED}/open-outside");
+            let opened = send(&rig.state_with_a_stopped_tab(), "POST", &path, None).await;
+            assert_eq!(opened, (StatusCode::BAD_REQUEST, json!(sentence)));
+        }
+        assert_eq!(rig.logged(), [json!(null); 0]);
+    }
+}
+
+/// A copied line whose harness Ctrl+C stops leaves the shell it was pasted into with its own `LOOKUP_VAR`. A harness that is
+/// a batch file is the one whose line sets it.
+async fn ctrl_c_leaves_the_shell_as_it_was(shells: Vec<Shell>) {
+    common::allow_ctrl_c_in_children();
+    for shell in plain(shells) {
+        for preset in [None, Some("kept")] {
+            let rig = Rig::new(&shell, PLAIN, Installed::Cmd, &[], preset);
+            rig.continues(WORD, Installed::Cmd, &["stay"]);
+            let line = rig.copied().await;
+            let what = format!("{preset:?}, {shell:?}\n{line}");
+            let st = rig.state();
+            let tab = rig.type_line(&st, &line, &what).await;
+            let session = st.session(&tab).unwrap();
+            // Git Bash's own program starts the shell itself, one more `bash`.
+            let nothing_runs = || {
+                let chain = session.foreground_chain();
+                chain.is_some_and(|chain| chain.iter().all(|program| program == "bash"))
+            };
+            assert!(!nothing_runs(), "{what}: the harness stays");
+            let left = interrupt(&st, &tab, &what, nothing_runs).await;
+            assert!(left, "{what}: the shell after Ctrl+C\n{}", screen(&st, &tab));
+            let own = lookup_of_the_shell(&rig, &st, &tab, &what).await;
+            stop(&st, &tab);
+            assert_eq!(own, json!(preset), "{what}: the shell's own");
+            ran_once(&rig, &rig.logged()[..1], Installed::Cmd, &["stay"], preset, &what);
+        }
+    }
+}
+
+#[tokio::test]
+async fn ctrl_c_in_a_line_copied_for_powershell_leaves_the_shell_as_it_was() {
+    ctrl_c_leaves_the_shell_as_it_was(powershells()).await;
+}
+
+#[tokio::test]
+async fn ctrl_c_in_a_line_copied_for_git_bash_leaves_the_shell_as_it_was() {
+    ctrl_c_leaves_the_shell_as_it_was(git_bash()).await;
+}
+
+#[tokio::test]
+async fn ctrl_c_in_a_line_copied_for_command_prompt_leaves_the_shell_as_it_was() {
+    ctrl_c_leaves_the_shell_as_it_was(command_prompts()).await;
 }
