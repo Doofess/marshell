@@ -806,13 +806,28 @@ fn tree_of(session: &Session) -> Option<Tree> {
     })
 }
 
-/// The shell's checks and the write, through the shell's input keys (`Session::type_at_prompt`).
-fn write(st: &AppState, session: &Session, line: &str) -> Result<(), Refusal> {
-    let ssh_program = st.0.ssh_program.clone();
-    let is_ssh = move |name: &str| name == ssh_program;
+/// `check_shell` with what `st` says of the shells and of `ssh`. Takes no lock (`Session::type_at_prompt`).
+fn check_read(st: &AppState, reading: &PromptReading, tree: Option<&Tree>) -> Result<(), Refusal> {
+    let is_ssh = |name: &str| name == st.0.ssh_program;
     // A test's stand-in shell joins the list by its own name, never a real shell's (`AppState::with_test_shell`).
     let mut shells = INTEGRATED_SHELLS.to_vec();
     shells.extend(st.0.test_shell.as_deref());
+    check_shell(reading, &shells, tree, &|p| {
+        interactive_ssh(p, &is_ssh, &crate::pty::process_argv)
+    })
+}
+
+/// What `write` would find now before it sends any key: whether the shell of `tab` is at its attested prompt with
+/// nothing of the person's or the prompt's own running. For tests alone (`AppState::shell_check_for_tests`): it types
+/// nothing, and a write reads all of this again for itself. Blocking: it reads the process list.
+pub(super) fn shell_check(st: &AppState, tab: &str) -> Result<(), Refusal> {
+    let session = st.session(tab).ok_or(Refusal::NoTerminal)?;
+    let (reading, _) = session.prompt_reading();
+    check_read(st, &reading, tree_of(&session).as_ref())
+}
+
+/// The shell's checks and the write, through the shell's input keys (`Session::type_at_prompt`).
+fn write(st: &AppState, session: &Session, line: &str) -> Result<(), Refusal> {
     let shell = std::cell::OnceCell::new();
     session
         .type_at_prompt(
@@ -821,9 +836,7 @@ fn write(st: &AppState, session: &Session, line: &str) -> Result<(), Refusal> {
                 if let Some(tree) = &tree {
                     let _ = shell.set(tree.root_program.clone());
                 }
-                check_shell(reading, &shells, tree.as_ref(), &|p| {
-                    interactive_ssh(p, &is_ssh, &crate::pty::process_argv)
-                })
+                check_read(st, reading, tree.as_ref())
             },
             Refusal::from_input,
             line,
