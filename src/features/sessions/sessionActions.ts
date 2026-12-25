@@ -209,7 +209,7 @@ type Bar = {
   retry?: ReturnType<typeof setTimeout>;
   /**
    * The last answer whose sentence the person heard, or that had nothing to hear. It moves only then, so a sentence of
-   * the plan on the bar that differs from its one hasn't been heard (`unheard`). None before the first answer.
+   * the plan on the bar that differs from that answer's hasn't been heard (`unheard`). None before the first answer.
    */
   told?: ResumePlanAnswer;
   /** The core refused a click, and the reload that follows hasn't landed. */
