@@ -128,13 +128,25 @@ describe("scriptsDirOf", () => {
     expect(scriptsDirOf(info({ current_dir: "C:\\dev\\claude-setup\\docs", current_project: "C:\\dev\\claude-setup" }))).toBe("C:\\dev\\claude-setup");
   });
   it("never sends a reported directory the core has named no project for: a network path would be opened (ADR 0008)", () => {
-    for (const current_dir of ["\\\\evil\\share", "//evil/share", "Z:\\mapped", "/mnt/c/dev/app"]) {
+    for (const current_dir of ["\\\\evil\\share", "//evil/share", "Z:\\mapped", "/mnt/c/dev/b", "/c/dev/b"]) {
       expect(scriptsDirOf(info({ current_dir })), current_dir).toBeUndefined();
     }
+  });
+  it("knows its launch directory as a shell may spell it, and hands on only that (#672)", () => {
+    for (const current_dir of ["/c/dev/app", "/mnt/c/dev/app", "c:/dev/APP/"]) {
+      expect(scriptsDirOf(info({ current_dir })), current_dir).toBe("C:\\dev\\app");
+    }
+    // Git Bash on a mapped drive, where the core names no project.
+    expect(scriptsDirOf(info({ cwd: "Z:\\proj", current_dir: "/z/proj" }))).toBe("Z:\\proj");
   });
   it("is the launch directory while the tab is still there and the core has named no project yet", () => {
     expect(scriptsDirOf(info())).toBe("C:\\dev\\app");
     expect(scriptsDirOf(info({ current_dir: "C:\\dev\\app" }))).toBe("C:\\dev\\app");
+  });
+  it("is none over ssh while the core names no project, however the local shell writes the launch directory", () => {
+    for (const current_dir of ["C:\\dev\\app", "/c/dev/app"]) {
+      expect(scriptsDirOf(info({ current_dir, ssh: { target: { host: "box" } } })), current_dir).toBeUndefined();
+    }
   });
   it("is none for no tab", () => {
     expect(scriptsDirOf(undefined)).toBeUndefined();

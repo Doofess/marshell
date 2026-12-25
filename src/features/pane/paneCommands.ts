@@ -6,7 +6,7 @@ import { isPageUrl, pageTitle, shellRefuses } from "../browser/address";
 import { isUnsaved } from "../editor/drafts";
 import { SHELL_OWNER } from "./paneOwner";
 import { panelHasNews } from "./paneNews";
-import { currentDirOf } from "./place";
+import { inLaunchDir } from "./place";
 import { PANE_LIMITS, activeTab, openRefused, tabsOf } from "./paneState";
 import { PANELS, PANEL_LABEL, onScreen, panelOfPath, panelTabs, stackOf, type PanelId } from "./panels";
 import type { TabKind } from "./tabType";
@@ -201,7 +201,7 @@ export function recentProjectOf(infos: ReadonlyArray<SessionInfo>, session: stri
   const info = infos.find((i) => i.tab_id === session);
   if (info === undefined) return "";
   if (info.current_project !== undefined) return info.current_project;
-  return currentDirOf(info) === info.cwd && info.ssh === undefined ? info.project : "";
+  return inLaunchDir(info) && info.ssh === undefined ? info.project : "";
 }
 
 /** The tab "Close tab" closes: the selected one of the panel the command acts on. */
