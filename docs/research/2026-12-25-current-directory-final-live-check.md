@@ -43,3 +43,29 @@ A Git Bash tab opened with a harness, then `/exit`, then `cd ..`: the shell move
 ## Also seen
 
 - After Esc interrupts a Claude Code turn that had no reply, the row stayed "Thinking" until the harness exited (seen once).
+
+## Part B: WSL and old data
+
+Same build. One distro was used (Ubuntu; the only other one is Docker's, left stopped), with everything under a folder of the check's own in `/tmp`, removed at the end. The distro has none of the supported harnesses, so the only program launched in it was a stand-in set up as an own agent.
+
+| Point | Result |
+| --- | --- |
+| #538, a WSL tab at its first prompt, new, resumed and resumed after an app restart, and after a launched stand-in quit: no program named, no Working | pass |
+| #542, `sleep 15` in a WSL tab: the row reads "Running a Command", with Working | pass |
+| #552, a stopped WSL tab whose profile names another distro (a made-up one): the bar says why, its Resume starts nothing, and the restart request itself is refused; on a `wsl.exe` profile with no distro it resumes in the default distro | pass |
+| #553, a WSL tab's directory: the Files pane lists it and saves a file in it. A default distro changed while Marshell runs was not tried | pass for the first; the changed default not checked |
+| #608, a WSL tab's own commands: directory and exit code | pass |
+| #608, the stand-in launched in WSL: it starts in the tab's directory and leaves the shell at its prompt there. It exited 7; the shell's `$?` then read 0 and the row showed no failure | pass for the directory; exit code not judged, no ticket says which it should be |
+| #651, a WSL bash with `sleep 2` in `PROMPT_COMMAND`, as an array and as a string: the row shows the end, exit code and directory within 0.1 s of the command ending, the prompt follows 2 s later (timed in the string form) | pass |
+| #647, a harness started by hand in a WSL tab, and a WSL Sidebar Shell made a tab | not proved live: no supported harness in the distro; core tests only |
+| #344, `TERMINAL_BACKGROUND` equals the colour the terminal is drawn with: PowerShell and WSL tabs and the Sidebar Shell, dark `#242424` and light `#f6f5f3`; after an app restart (light) the Sidebar Shell and a resumed WSL tab | pass |
+| #344, after a theme change: a reopened PowerShell tab and a WSL tab resumed after its shell ended have the new value. A shell that keeps running keeps the old one | pass; Restart of a running harness tab not tried |
+| #344, a WSL profile with its own `WSLENV` (`TERMINAL_BACKGROUND/w` and a variable of its own): both values arrive | pass |
+| #344, forced colors and more contrast, emulated: `#000000`, the colour drawn | pass; a real High contrast theme not tried |
+| #344, administrator tab | left to the lead |
+| #580, a home seeded with `doctor\last-fix.json`, `usage.json`, their `.bak` files and two projects' `reference-notes.json` with `.bak`: after the start all are gone with the empty folder, `references.json` is byte for byte the same, no error logged | pass |
+| #571, on that home: the app menu, the palette ("doctor" finds nothing), the sidebar and Settings > Agents name no Doctor; Instructions saves a doc, shows a changed copy's difference, puts the text back and undoes that; a side pane save works | pass |
+| #571, a Claude Code prompt naming a reference: the note is added and no counter is written | pass |
+| #571, an MCP tool's name on a row, and the setup card's sentence | not checked |
+
+Claude Code in part B ran with the same dummy key as in part A.
