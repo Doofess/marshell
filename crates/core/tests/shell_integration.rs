@@ -407,6 +407,109 @@ fn conpty_turns_marshells_input_keys_into_the_chords_psreadline_binds() {
     }
 }
 
+/// A line break of a paste PSReadLine holds, byte for byte `SHIFT_ENTER` in `src/features/terminal/heldPaste.ts`: a press
+/// and a release of Shift+Enter as ConPTY's win32-input-mode records.
+#[cfg(windows)]
+const SHIFT_ENTER: &str = "\x1b[13;28;13;1;16;1_\x1b[13;28;13;0;16;1_";
+
+/// #603: whether the shell says its line editor reads now and Shift+Enter adds a line there, as the window reads it: the
+/// offer with the tab's nonce, and no attested C or D since.
+#[cfg(windows)]
+fn holds_lines(sh: &Shell) -> bool {
+    let (text, nonce) = (sh.text(), nonce_of(sh));
+    let Some(at) = text.rfind(&format!("\x1b]633;P;MarshellAddLine=1;{nonce}\x1b\\")) else {
+        return false;
+    };
+    !text[at..].contains("\x1b]633;C;") && !text[at..].contains("\x1b]633;D;")
+}
+
+/// Pastes `lines` as the window does: with Shift+Enter between them where the shell offers it, else with Enter.
+#[cfg(windows)]
+fn paste_lines(sh: &mut Shell, lines: &str) {
+    sh.settle();
+    let line_break = if holds_lines(sh) { SHIFT_ENTER } else { "\r" };
+    sh.session.write_input(lines.replace('\n', line_break).into_bytes());
+    sh.settle();
+}
+
+/// #603: three lines pasted at the prompt stand on the input line, and the person's Enter runs them.
+#[cfg(windows)]
+#[test]
+fn powershell_holds_pasted_lines_until_enter() {
+    for name in powershells() {
+        let mut sh = pwsh_with_profile(name, "");
+        sh.expect(Mark::PromptStart);
+        paste_lines(
+            &mut sh,
+            "Write-Output ('ran-' + 'one')\nWrite-Output ('ran-' + 'two')\nWrite-Output ('ran-' + 'three')",
+        );
+        let ran = sh.text().matches("ran-one").count() + sh.text().matches("ran-two").count();
+        assert_eq!(ran, 0, "{name}: a pasted line ran by itself: {}", sh.text());
+        sh.type_line("\r");
+        for want in ["ran-one", "ran-two", "ran-three"] {
+            sh.expect_text(want);
+        }
+    }
+}
+
+/// #603: the text arrives whole and in order: blank lines, indentation, quotes, a trailing line break, non-ASCII text and
+/// 200 lines. The pasted command writes a here-string to a file, so what PowerShell got is read back exactly.
+#[cfg(windows)]
+#[test]
+fn powershell_gets_the_pasted_lines_whole() {
+    for name in powershells() {
+        let mut sh = pwsh_with_profile(name, "");
+        sh.expect(Mark::PromptStart);
+        let file = sh._home.path().join("pasted.txt");
+        let mut body = String::from("first \"a 'b'\" $x `n\n\n    indented 'c \"d\"'\n\n");
+        body.push_str("שלום é ü 日本 😀 €\n");
+        for i in 0..200 {
+            body.push_str(&format!("{}line {i} {{[(\n", " ".repeat(i % 9)));
+        }
+        body.push_str("last");
+        let path = file.to_string_lossy().replace('\'', "''");
+        paste_lines(
+            &mut sh,
+            &format!("$pasted = @'\n{body}\n'@\n[IO.File]::WriteAllText('{path}', $pasted)\n"),
+        );
+        assert!(!file.exists(), "{name}: the paste ran by itself");
+        sh.type_line("\r");
+        sh.expect(Mark::Executed);
+        sh.expect(Mark::PromptStart);
+        let got = std::fs::read_to_string(&file).unwrap().replace("\r\n", "\n");
+        assert_eq!(got, body, "{name}");
+    }
+}
+
+/// #603: the shell offers nothing without PSReadLine, or where the person bound Shift+Enter to something else, so the
+/// window pastes there as it always did. While a command runs the offer is over, and the next prompt makes it again.
+#[cfg(windows)]
+#[test]
+fn powershell_offers_to_hold_lines_only_where_shift_enter_adds_one() {
+    for name in powershells() {
+        for body in [
+            "Remove-Module PSReadLine\n",
+            "Set-PSReadLineKeyHandler -Chord 'Shift+Enter' -Function AcceptLine\n",
+        ] {
+            let mut sh = pwsh_with_profile(name, body);
+            sh.expect(Mark::PromptStart);
+            sh.settle();
+            assert!(!holds_lines(&sh), "{name}: {body}");
+        }
+        let mut sh = pwsh_with_profile(name, "");
+        sh.expect(Mark::PromptStart);
+        sh.settle();
+        assert!(holds_lines(&sh), "{name}: {}", sh.text());
+        sh.type_line("$null = Read-Host ('in' + 'front')\r");
+        sh.expect_text("infront");
+        assert!(!holds_lines(&sh), "{name}: a program is in front");
+        sh.type_line("\r");
+        sh.expect(Mark::Finished(Some(0)));
+        sh.settle();
+        assert!(holds_lines(&sh), "{name}: {}", sh.text());
+    }
+}
+
 fn exit_3() -> &'static str {
     if cfg!(windows) {
         "cmd /c exit 3\r"

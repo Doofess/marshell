@@ -317,6 +317,23 @@ function global:__MarshellInputTaken {
     ''
 }
 
+# #603: what goes to the terminal as PSReadLine starts to read a line: that Shift+Enter adds a line to it. Marshell's window then
+# pastes several lines with Shift+Enter between them, so they wait for your Enter. The word holds until the next attested C or D.
+# Nothing when you bound Shift+Enter to something else (the paste is then the ordinary one), without a nonce, and off Windows,
+# where the terminal's keys for it aren't tried yet. It binds no key, and has nothing to do with Marshell's input keys above.
+function global:__MarshellAddLineOffer {
+    Set-StrictMode -Off
+    if (-not $global:__MarshellNonce -or $env:OS -ne 'Windows_NT') { return '' }
+    $e = [char]27
+    # -Bound alone, since Windows PowerShell 5.1's PSReadLine 2.0 has no -Chord. Vi command mode's key reads `<Shift+Enter>`.
+    foreach ($h in @(Get-PSReadLineKeyHandler -Bound -ErrorAction Ignore)) {
+        if ($h.Key -ceq 'Shift+Enter' -and $h.Function -ceq 'AddLine') {
+            return "$e]633;P;MarshellAddLine=1;$($global:__MarshellNonce)$e\"
+        }
+    }
+    ''
+}
+
 # Emits C once the user has entered a command line. PSReadLine can load after this script,
 # so the prompt below wraps it the first time it finds it.
 function global:__MarshellWrapReadLine {
@@ -338,6 +355,7 @@ function global:__MarshellWrapReadLine {
             __MarshellInstallPrompt
         }
         $global:__MarshellPrompted = $false
+        try { [Console]::Write((__MarshellAddLineOffer)) } catch { }
         # #450: a prompt drawn while this runs (InvokePrompt, a clock prompt on OnIdle) is the same line's, and keeps
         # Marshell's armed line (`__MarshellInputPrompt`).
         $global:__MarshellInReadLine = $true
