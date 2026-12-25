@@ -159,16 +159,22 @@ export function tabTitles(tabs: readonly PaneTab[]): Map<string, string> {
 }
 
 /**
- * The project's recent paths, newest first, without those open in the session and without any web address: at most 10. None for
- * a project that isn't known ("").
+ * Every recent path of the project the panel could list, newest first, without those open in the session and without any web
+ * address. None for a project that isn't known ("").
  */
-export function recentFor(s: PaneView, project: string, session: string): string[] {
+export function recentCandidates(s: PaneView, project: string, session: string): string[] {
   if (project === "") return [];
   const openPaths = tabsOf(s, session).tabs.filter((t) => !isBrowserTab(t)).map((t) => currentEntry(t).path);
   return s.recent
     .filter((r) => samePath(r.project, project) && !isPageUrl(r.path) && !openPaths.some((p) => samePath(p, r.path)))
-    .slice(0, PANE_LIMITS.shownRecent)
     .map((r) => r.path);
+}
+
+/** What the panel and the + menu list: at most 10 of `recentCandidates`, without the files known to be `gone`. */
+export function recentFor(s: PaneView, project: string, session: string, gone?: ReadonlySet<string>): string[] {
+  return recentCandidates(s, project, session)
+    .filter((path) => !gone?.has(path))
+    .slice(0, PANE_LIMITS.shownRecent);
 }
 
 /** The tab ids to keep loaded: `active` first, then the previous ones still open, at most 4. */

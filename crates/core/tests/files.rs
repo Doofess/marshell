@@ -452,6 +452,80 @@ async fn stat_and_content_agree_and_respect_the_caps() {
     assert_eq!(res.status(), StatusCode::BAD_REQUEST);
 }
 
+/// The status and the `gone` of a stat that found no file to open.
+async fn stat_miss(app: &axum::Router, path: &Path) -> (StatusCode, bool) {
+    let uri = format!("/v1/files/stat?path={}", enc(&path.to_string_lossy()));
+    let res = call(app, "GET", &uri, None).await;
+    let status = res.status();
+    let body = json_of(res).await;
+    (status, body["gone"].as_bool().unwrap())
+}
+
+/// Ticket #584: the 404 says whether the file is known to be gone, so a recent file that only can't be opened stays listed.
+#[tokio::test]
+async fn stat_says_a_deleted_file_is_gone() {
+    let s = setup("reported");
+    let root = PathBuf::from(canon(s.dir.path()));
+    write(&root.join("kept/a.md"), "a");
+    std::fs::remove_file(root.join("kept/a.md")).unwrap();
+    for gone in ["kept/a.md", "no-such-folder/deeper/a.md"] {
+        assert_eq!(
+            stat_miss(&s.app, &root.join(gone)).await,
+            (StatusCode::NOT_FOUND, true),
+            "{gone}"
+        );
+    }
+    // Something else is at the path now: not known to be gone.
+    assert_eq!(
+        stat_miss(&s.app, &root.join("kept")).await,
+        (StatusCode::NOT_FOUND, false)
+    );
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn stat_does_not_call_a_locked_file_or_one_on_a_missing_drive_gone() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let s = setup("reported");
+    let file = PathBuf::from(canon(s.dir.path())).join("locked.txt");
+    write(&file, "x");
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&file)
+        .unwrap();
+    assert_eq!(stat_miss(&s.app, &file).await, (StatusCode::NOT_FOUND, false));
+    drop(held);
+
+    let Some(letter) = ('D'..='Z').rev().find(|l| !Path::new(&format!(r"{l}:\")).exists()) else {
+        eprintln!("skipped: every drive letter is taken");
+        return;
+    };
+    let away = PathBuf::from(format!(r"{letter}:\project\a.md"));
+    assert_eq!(stat_miss(&s.app, &away).await, (StatusCode::NOT_FOUND, false));
+}
+
+/// A junction can lead to a drive that isn't plugged in, so a file behind one that leads nowhere isn't known to be gone.
+#[cfg(windows)]
+#[tokio::test]
+async fn stat_looks_at_where_a_link_on_the_way_leads() {
+    let s = setup("reported");
+    let root = PathBuf::from(canon(s.dir.path()));
+    std::fs::create_dir_all(root.join("there")).unwrap();
+    std::fs::create_dir_all(root.join("leaving")).unwrap();
+    junction(&root.join("there"), &root.join("to-there"));
+    junction(&root.join("leaving"), &root.join("to-nowhere"));
+    std::fs::remove_dir(root.join("leaving")).unwrap();
+    assert_eq!(
+        stat_miss(&s.app, &root.join(r"to-there\a.md")).await,
+        (StatusCode::NOT_FOUND, true)
+    );
+    assert_eq!(
+        stat_miss(&s.app, &root.join(r"to-nowhere\a.md")).await,
+        (StatusCode::NOT_FOUND, false)
+    );
+}
+
 #[tokio::test]
 async fn a_pdf_is_read_up_to_its_own_cap() {
     let s = setup("reported");

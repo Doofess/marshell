@@ -1,4 +1,5 @@
 import type { FileList } from "../../generated/FileList";
+import type { FileMissing } from "../../generated/FileMissing";
 import type { FileStat } from "../../generated/FileStat";
 import type { ResolveRequest } from "../../generated/ResolveRequest";
 import type { ResolveResponse } from "../../generated/ResolveResponse";
@@ -21,6 +22,13 @@ export async function statFile(path: string): Promise<StatResult> {
   const s = (await res.json()) as FileStat;
   const readOnly: ReadOnlyReason | null = s.read_only === "own" || s.read_only === "managed" || s.read_only === "attribute" ? s.read_only : null;
   return { kind: "ok", size: s.size, modified_ms: s.modified_ms, readOnly };
+}
+
+/** Whether the core knows there is no file at `path` any more. False for one it can't check: locked, not permitted, refused, or on a drive that isn't there. */
+export async function fileGone(path: string): Promise<boolean> {
+  const ep = await getEndpoint();
+  const res = await coreFetch(ep, "GET", `/v1/files/stat?path=${encodeURIComponent(path)}`);
+  return res.status === 404 && ((await res.json()) as FileMissing).gone;
 }
 
 export type Content =
