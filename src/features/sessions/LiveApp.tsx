@@ -154,7 +154,7 @@ import { jumpWords } from "../terminal/promptMarks";
 import { terminalFocusProps } from "../terminal/terminalFocus";
 import { fontStack, resolveTerminalFont } from "../terminal/terminalFont";
 import { TerminalView, type TerminalThemeProp } from "../terminal/TerminalView";
-import { arrivalAnnouncement, type Notice } from "../window/announce";
+import { arrivalAnnouncement, type Notice, type SayInTurn } from "../window/announce";
 import { sidebarMode } from "../window/layout";
 import { MainWindow } from "../window/MainWindow";
 import { useViewState } from "../window/useViewState";
@@ -178,7 +178,7 @@ import { cannotRun } from "../palette/runnable";
 import { LiveShortcuts } from "./LiveShortcuts";
 import { ResumeBar } from "./ResumeBar";
 import { recordSetupDetection, type SetupDetections } from "./setupDetections";
-import { holdsResume, offersModeChange, resumeBarFor, resumeBlockedReason, resumeStateOf, sessionRunning } from "./resumeState";
+import { holdsResume, offersModeChange, resumeBarFor, resumeBarOnScreen, resumeBlockedReason, resumeStateOf, sessionRunning } from "./resumeState";
 import { PAUSED_TYPING_TEXT, agentLabel, SessionActions, closeBarStale, closeBarText, needsCloseConfirm, pauseBarStale, pauseBarText, reopenBarText, restartBarStale, restartBarText } from "./sessionActions";
 import { navNames, topAction, useNavigation } from "./useNavigation";
 import type { NavEffect } from "../../lib/navigation/types";
@@ -207,14 +207,18 @@ const MENU_BUTTONS = ".sidebar__menu, .rail__menu";
 
 /**
  * A tab's Resume bar over the core's plan: asked for as the bar comes up and as the tab or the core changes, and forgotten
- * when the bar goes. `held`: Resume is out, so what the bar shows stays.
+ * when the bar goes. `held`: Resume is out, so what the bar shows stays. `onScreen`: `resumeBarOnScreen`. What the shell's
+ * next prompt and a return to the screen mean for the plan is the actions' (`seeResumeBar`).
  */
-function SessionResumeBar({ actions, endpoint, info, held, ...props }: Omit<ComponentProps<typeof ResumeBar>, "answer" | "refusal" | "needsAck" | "onCheckAgain"> & { actions: SessionActions; endpoint: Endpoint; info: SessionInfo; held: boolean }) {
+function SessionResumeBar({ actions, endpoint, info, held, onScreen, ...props }: Omit<ComponentProps<typeof ResumeBar>, "answer" | "refusal" | "needsAck" | "onCheckAgain"> & { actions: SessionActions; endpoint: Endpoint; info: SessionInfo; held: boolean; onScreen: boolean }) {
   const { resumePlans, resumeRefusals } = useSyncExternalStore(actions.subscribe, actions.getState);
   useEffect(() => {
     if (!held) void actions.loadResumePlan(info.tab_id);
   }, [endpoint, info.tab_id, info.state.kind, info.harness, held]);
   useEffect(() => () => actions.forgetResumePlan(info.tab_id), [actions, info.tab_id]);
+  // Each snapshot carries a new command object, so its parts are what is watched.
+  const lastExit = info.command.kind === "prompt" ? info.command.last_exit : undefined;
+  useEffect(() => actions.seeResumeBar(info.tab_id, info.command, onScreen), [actions, info.tab_id, info.command.kind, lastExit, onScreen, held]);
   return <ResumeBar {...props} answer={resumePlans[info.tab_id]} refusal={resumeRefusals[info.tab_id]} needsAck={actions.resumeNeedsAck(info.tab_id)} onCheckAgain={() => void actions.recheckResumePlan(info.tab_id)} />;
 }
 
@@ -535,7 +539,9 @@ export function LiveApp() {
   // Both set further down, where the side pane's commands are.
   const revealRef = useRef<(id: string) => void>(() => {});
   const toTerminalFromPaneRef = useRef<() => void>(() => {});
-  const actions = useMemo(() => new SessionActions({ api: sessions, context: () => ({ ...context.current, terminalsHidden: terminalsHiddenRef.current }), select: (id) => pickRef.current(id), reveal: (id) => revealRef.current(id), size: () => size.current, settings: sync ?? undefined }), []);
+  // The window's announcer fills it (`SessionAnnouncer`), for what is said past the toast and the notice.
+  const sayRef = useRef<SayInTurn | null>(null);
+  const actions = useMemo(() => new SessionActions({ api: sessions, context: () => ({ ...context.current, terminalsHidden: terminalsHiddenRef.current }), select: (id) => pickRef.current(id), reveal: (id) => revealRef.current(id), size: () => size.current, settings: sync ?? undefined, checkAgainHasKeys: (id) => document.activeElement?.getAttribute("data-check-again") === id, say: (key, text, turn, atOnce) => void (sayRef.current ? sayRef.current(key, text, turn, atOnce) : turn()) }), []);
 
   const answerRequest = useCallback(
     (r: ApprovalRequest, a: Answer) => {
@@ -2610,6 +2616,7 @@ export function LiveApp() {
               endpoint={endpoint}
               info={info}
               held={held !== undefined}
+              onScreen={resumeBarOnScreen({ shown, tabId: row.id, focusedId, terminalsHidden: terminalsHiddenRef.current })}
               exited={live && info.agent !== null ? agentLabel(info.agent) : undefined}
               disabledReason={profileGone}
               keyboard={hasTerminal ? undefined : { selected: focus.autoFocus, blocked: focus.focusBlocked, visible: shown, token: focusToken }}
@@ -2978,6 +2985,7 @@ export function LiveApp() {
             : closingInfo && <CloseBar text={closeBarText(closingInfo)} onCancel={actions.cancelClose.bind(actions)} onCloseNow={() => void actions.confirmClose()} />}
           toast={toast && <Toast text={toast.text} actionLabel={toast.reopenId ? "Reopen" : undefined} onAction={() => void actions.reopenFromToast()} />}
           notice={toast ? { id: toast.id, text: toast.text } : notice}
+          sayRef={sayRef}
           renamingId={renaming}
           onRename={(id, name) => void actions.commitRename(id, name)}
           onRenameCancel={(opts) => actions.cancelRename(opts)}

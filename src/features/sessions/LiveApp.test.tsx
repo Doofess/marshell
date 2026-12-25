@@ -1037,6 +1037,7 @@ describe("LiveApp: slice 6y's small faults", () => {
 
 describe("LiveApp: Resume that only shows a tab's bar (#541)", () => {
   const source = readFileSync(join(__dirname, "LiveApp.tsx"), "utf8");
+  const frame = readFileSync(join(__dirname, "../window/MainWindow.tsx"), "utf8");
   it("holds the row only once a request is out, so the bar's own press gets through", () => {
     const start = source.indexOf("  const startResume = ");
     expect(start).toBeGreaterThan(-1);
@@ -1053,6 +1054,29 @@ describe("LiveApp: Resume that only shows a tab's bar (#541)", () => {
     expect(bar.slice(0, bar.indexOf("\n}"))).toMatch(/useEffect\(\(\) => \{\s*if \(!held\) void actions\.loadResumePlan\(info\.tab_id\);\s*\}, \[[^\]]*info\.state\.kind[^\]]*\]\);/);
     const draw = source.slice(source.indexOf("  const renderTerminal = "));
     expect(draw.slice(0, draw.indexOf("\n  );"))).toMatch(/\{bar && info && \(\s*<SessionResumeBar/);
+  });
+  // #548: the actions decide what a prompt or a return to the screen means; the bar only says when it may have changed.
+  it("shows the actions the shell's command state as it changes, and the bar coming on or off screen", () => {
+    const bar = source.slice(source.indexOf("function SessionResumeBar("));
+    const body = bar.slice(0, bar.indexOf("\n}"));
+    expect(body).toMatch(/useEffect\(\(\) => actions\.seeResumeBar\(info\.tab_id, info\.command, onScreen\), \[[^\]]*info\.command\.kind[^\]]*lastExit[^\]]*onScreen[^\]]*held\]\);/);
+    // After the effect that loads, so the bar is up when the first look comes.
+    expect(body.indexOf("actions.seeResumeBar(")).toBeGreaterThan(body.indexOf("actions.loadResumePlan("));
+    const draw = source.slice(source.indexOf("  const renderTerminal = "));
+    // All three facts go into the one value the effect watches, so a change of any of them runs it.
+    expect(draw.slice(0, draw.indexOf("\n  );"))).toContain("onScreen={resumeBarOnScreen({ shown, tabId: row.id, focusedId, terminalsHidden: terminalsHiddenRef.current })}");
+  });
+  // A bar's own changed sentence goes to the window's announcer, not through the toast or the notice (#548).
+  it("gives the actions a way to the window's announcer, past the toast", () => {
+    const at = source.indexOf("const actions = useMemo(");
+    expect(source.slice(at, source.indexOf("\n", at))).toContain("say: (key, text, turn, atOnce) => void (sayRef.current ? sayRef.current(key, text, turn, atOnce) : turn())");
+    expect(source).toContain("sayRef={sayRef}");
+    expect(frame).toContain("<SessionAnnouncer row={selected} needsYou={waiting} notice={notice} sayRef={sayRef} />");
+  });
+  // Where a reload moves the keys from "Check again" to Resume, its description says the note and nothing else does (#548).
+  it("tells the actions whether the keyboard is on a tab's Check again", () => {
+    const at = source.indexOf("const actions = useMemo(");
+    expect(source.slice(at, source.indexOf("\n", at))).toContain(`checkAgainHasKeys: (id) => document.activeElement?.getAttribute("data-check-again") === id`);
   });
   it("brings a bar into view by selecting the tab and, once drawn, leaving a pane that covers the terminals", () => {
     const at = source.indexOf("const actions = useMemo(");

@@ -53,6 +53,10 @@ describe("ResumeBar", () => {
     expect(h).toMatch(/<button[^>]*>Check again<\/button>/);
     expect(bar()).not.toContain("Check again");
   });
+  // The window finds the keys on this button by it (`checkAgainHasKeys`, #548).
+  it("marks Check again with its tab", () => {
+    expect(bar({ answer: { ok: false, reason: "A program runs in the terminal." } })).toMatch(/<button[^>]*data-check-again="t1"[^>]*>Check again<\/button>/);
+  });
   it("is up before the answer, with nothing to send yet", () => {
     const h = bar({ answer: undefined });
     expect(described(h)).toBe("Checking what Resume will run.");
@@ -119,5 +123,13 @@ describe("the Resume button takes the keyboard", () => {
     const at = source.indexOf("[answer]");
     expect(at).toBeGreaterThan(0);
     expect(source.slice(Math.max(0, at - 300), at)).toMatch(/checking\.current[^]*answer\?\.ok[^]*button\.current\?\.focus\(\)/);
+  });
+  // The bar asks again by itself (#548), so "Check again" can go while it holds the keys though nobody pressed it.
+  it("hands the keys to Resume where Check again goes while it has them, and only then", () => {
+    expect(source).toMatch(/return \(\) => \{\s*dropped\.current = document\.activeElement === node;\s*\};/);
+    expect(source).toMatch(/if \(\(checking\.current \|\| dropped\.current\) && answer\?\.ok\) button\.current\?\.focus\(\);/);
+    expect(source).toContain("dropped.current = false;");
+    const check = source.slice(source.lastIndexOf("<button", source.indexOf("Check again\n")), source.indexOf("Check again\n"));
+    expect(check).toContain("ref={checkButton}");
   });
 });

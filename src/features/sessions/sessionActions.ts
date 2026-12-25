@@ -1,7 +1,10 @@
+import { ANNOUNCE_INTERVAL_MS } from "../../components/a11y/announce-policy";
 import { AGENT_NAMES, isAgentId } from "../../components/AgentMark/agents";
 import { invoke } from "@tauri-apps/api/core";
+import type { CommandState } from "../../generated/CommandState";
 import type { Endpoint } from "../../generated/Endpoint";
 import type { Profile } from "../../generated/Profile";
+import type { ResumePlan } from "../../generated/ResumePlan";
 import type { SessionInfo } from "../../generated/SessionInfo";
 import { ApiError } from "../../lib/api/client";
 import { type Invoke, recheckElevated, reopenSession, restartSession, resumeSession, typeResume } from "../../lib/api/elevated";
@@ -15,6 +18,7 @@ import { currentDirOf } from "../pane/place";
 import { moveWithinGroup } from "../sidebar/grouping";
 import { moveBy } from "../sidebar/reorder";
 import type { RowModel } from "../sidebar/types";
+import type { SayInTurn } from "../window/announce";
 import { modeLabel } from "../window/SessionHeader";
 import type { Mode } from "../sidebar/types";
 import { recognisedEntry } from "./recognised";
@@ -169,9 +173,69 @@ type Deps = {
    * "Allow Marshell to Input", which the Resume bars follow (`followAllowInput`).
    */
   settings?: { readonly pauseWarned: boolean; markPauseWarned(): Promise<void>; readonly allowInput?: boolean | null; subscribe?(listener: () => void): () => void };
+  /** Whether the keyboard is on the "Check again" of the tab's Resume bar now. Left out means it never is. */
+  checkAgainHasKeys?: (tabId: string) => boolean;
+  /** Says a bar's sentence in its turn at the window's announcer: no toast. Left out means nothing is said. */
+  say?: SayInTurn;
   /** Tauri's `invoke`, for starting an administrator session through the window (decision 10). Left out means the real one. */
   ask?: Invoke;
 };
+
+/**
+ * How long after the core refused a live tab's plan its bar asks again, one gap per try, and then it stops until the next
+ * prompt or "Check again". A prompt still running its programs is over within the first; the last ones are for a slow profile.
+ */
+export const RESUME_RETRY_MS: readonly number[] = [500, 1000, 2000, 4000, 8000];
+
+/**
+ * How long a press on Resume is ignored after an ask nobody made has changed what it does: a press already on its way, at
+ * the old button or at "Check again", must not type or restart something nobody has read. The same after a press that only
+ * said the bar's sentence. Never under a second, nor under the announcer's interval and a small margin for the redraw.
+ */
+export const RESUME_HOLD_MS = Math.max(1000, ANNOUNCE_INTERVAL_MS + 100);
+
+/** What a tab's Resume bar has been told, to see when it must ask again. */
+type Bar = {
+  /** A press is ignored while set (`RESUME_HOLD_MS` from a change, or from a press that only said the sentence). */
+  hold?: ReturnType<typeof setTimeout>;
+  /** The shell's command state as the bar last saw it (`promptOf`), none before the first look. */
+  seen?: string;
+  /** Whether the tab was on screen then. */
+  onScreen?: boolean;
+  /** An ask came due off screen: it is made when the tab comes back. */
+  missed?: boolean;
+  /** The retries made since the last ask that wasn't one, and the timer of the next. */
+  tried: number;
+  retry?: ReturnType<typeof setTimeout>;
+  /**
+   * The last answer whose sentence the person heard, or that had nothing to hear. It moves only then, so a sentence of
+   * the plan on the bar that differs from that answer's hasn't been heard (`unheard`). None before the first answer.
+   */
+  told?: ResumePlanAnswer;
+  /** The core refused a click, and the reload that follows hasn't landed. */
+  refused?: boolean;
+  /** "Check again" is out, and whether an ask of the bar's own waits for it. */
+  checking?: boolean;
+  owed?: boolean;
+};
+
+/** The sentence a bar says of its tab: why there is no plan, or why Resume restarts it. */
+const barSentence = (answer: ResumePlanAnswer | undefined): string | undefined => (answer?.ok === false ? answer.reason : answer?.plan.note);
+
+/** Two answers the bar would draw alike. The core writes a plan's fields in one order. */
+const sameAnswer = (a: ResumePlanAnswer | undefined, b: ResumePlanAnswer): boolean => JSON.stringify(a) === JSON.stringify(b);
+
+/** Whether Resume starts or types the same thing, and in the same place, by both plans. */
+const sameResume = (a: ResumePlan, b: ResumePlan): boolean => JSON.stringify([a.start, a.directory]) === JSON.stringify([b.start, b.directory]);
+
+/**
+ * Why a bar asks: it came up or what it depends on changed, its shell reached a prompt, a refused one came back on
+ * screen, or a refusal that can clear is tried again. All but the first are the bar's own doing, unasked.
+ */
+type BarAsk = "load" | "prompt" | "return" | "retry";
+
+/** A command state as a bar compares it: the last exit is in it, so a command the window never saw run still shows. */
+const promptOf = (command: CommandState): string => (command.kind === "prompt" ? `prompt:${command.last_exit}` : command.kind);
 
 /** The size a resumed session starts at until a terminal has been measured. */
 const DEFAULT_SIZE = { cols: 120, rows: 30 };
@@ -190,7 +254,7 @@ export class SessionActions {
   /** Per tab, the number of its latest plan request. */
   private planRequests = new Map<string, number>();
   /** The tabs whose Resume bar is up. */
-  private bars = new Set<string>();
+  private bars = new Map<string, Bar>();
   private listeners = new Set<() => void>();
   private timer: ReturnType<typeof setTimeout> | undefined;
   private toastId = 0;
@@ -253,6 +317,10 @@ export class SessionActions {
     this.restartRequest++;
     if (this.state.restartLoading !== null) this.set({ restartLoading: null });
     clearTimeout(this.timer);
+    for (const bar of this.bars.values()) {
+      clearTimeout(bar.retry);
+      clearTimeout(bar.hold);
+    }
   }
 
   private showToast(text: string, reopenId?: string): void {
@@ -413,11 +481,15 @@ export class SessionActions {
   }
 
   /** Keeps the answer for the tab's bar, unless a later request or the bar going has made it stale. */
-  private async keepPlan(tabId: string, request: (endpoint: Endpoint) => Promise<ResumePlanAnswer>): Promise<ResumePlanAnswer | undefined> {
+  private async keepPlan(
+    tabId: string,
+    request: (endpoint: Endpoint) => Promise<ResumePlanAnswer>,
+    keep = (answer: ResumePlanAnswer) => this.set({ resumePlans: { ...this.state.resumePlans, [tabId]: answer } }),
+  ): Promise<ResumePlanAnswer | undefined> {
     const seq = (this.planRequests.get(tabId) ?? 0) + 1;
     this.planRequests.set(tabId, seq);
     const answer = await this.askPlan(request);
-    if (answer && this.planRequests.get(tabId) === seq) this.set({ resumePlans: { ...this.state.resumePlans, [tabId]: answer } });
+    if (answer && this.planRequests.get(tabId) === seq) keep(answer);
     return answer;
   }
 
@@ -427,8 +499,169 @@ export class SessionActions {
 
   /** Asks the core what Resume on the tab will run, for its bar to show. */
   async loadResumePlan(tabId: string): Promise<void> {
-    this.bars.add(tabId);
-    await this.keepPlan(tabId, (endpoint) => this.fetchPlan(endpoint, tabId));
+    if (!this.bars.has(tabId)) this.bars.set(tabId, { tried: 0 });
+    await this.askBar(tabId, "load");
+  }
+
+  /** Asks the core for the plan of a tab whose bar is up, and keeps trying a refusal that can clear. Nothing starts. */
+  private async askBar(tabId: string, why: BarAsk): Promise<void> {
+    const bar = this.bars.get(tabId);
+    if (!bar) return;
+    // A tab off screen asks nothing on the bar's own account.
+    if (why !== "load" && !this.onScreen(tabId)) {
+      bar.missed = true;
+      return;
+    }
+    // "Check again" reads more than this does, so its answer lands first.
+    if (bar.checking && why !== "load") {
+      bar.owed = true;
+      return;
+    }
+    clearTimeout(bar.retry);
+    bar.missed = false;
+    if (why !== "retry") bar.tried = 0;
+    // A request that failed says nothing of the tab: unasked, it leaves what the bar shows, if it shows anything yet.
+    let answered = false;
+    await this.keepPlan(
+      tabId,
+      async (endpoint) => {
+        const answer = await this.fetchPlan(endpoint, tabId);
+        answered = true;
+        return answer;
+      },
+      (answer) => {
+        if (why !== "load" && !answered && this.state.resumePlans[tabId] !== undefined) return;
+        // A plan takes "Check again" away, and the bar gives its keys to Resume. Read before the bar is redrawn.
+        const keysMove = answer.ok && this.deps.checkAgainHasKeys?.(tabId) === true;
+        // Read before the plan it is about is replaced.
+        const unheard = this.unheard(tabId) !== undefined;
+        this.showPlan(tabId, answer, why);
+        const again = answered && !answer.ok && this.retryLater(tabId, bar);
+        // The first answer to land is what the bar showed from the start, whichever ask it was: nothing has changed yet.
+        // A live tab's later load is an unasked change like any other (a reconnect can turn a typed line into a Restart).
+        // A stopped tab's says nothing, on screen or off: coming to it puts the keys on Resume, which is read with the
+        // note, and a menu resumes it from another tab. A refused click's reload says it all the same, and the window's
+        // own load can overtake that one, so this goes by the bar.
+        // Guard: nor is a sentence still unheard counted as heard by such a load (#548).
+        const stopped = this.deps.context().infos.find((i) => i.tab_id === tabId)?.state.kind !== "running";
+        const silent = why === "load" && stopped && !bar.refused && !unheard;
+        if (bar.told === undefined || silent) bar.told = answer;
+        else if (!again) this.settle(tabId, bar, answer, keysMove);
+        bar.refused = false;
+      },
+    );
+  }
+
+  /** Puts an answer on the tab's bar. An unasked one that changes nothing sets nothing, so nothing redraws or moves. */
+  private showPlan(tabId: string, answer: ResumePlanAnswer, why: BarAsk): void {
+    const patch: Partial<ActionsState> = {};
+    const before = this.state.resumePlans[tabId];
+    if (why === "load" || !sameAnswer(before, answer)) patch.resumePlans = { ...this.state.resumePlans, [tabId]: answer };
+    const bar = this.bars.get(tabId);
+    if (bar && before && answer.ok && !(before.ok && sameResume(before.plan, answer.plan))) this.holdPresses(bar);
+    // What a click was refused for goes at the next prompt, as the core drops what it learned, and once an ask finds it cleared.
+    if (tabId in this.state.resumeRefusals && (why === "prompt" || (why !== "load" && answer.ok))) patch.resumeRefusals = without(this.state.resumeRefusals, tabId);
+    if (Object.keys(patch).length > 0) this.set(patch);
+  }
+
+  /** Ignores a press on the bar's Resume for `RESUME_HOLD_MS` from now: one already on its way. */
+  private holdPresses(bar: Bar): void {
+    clearTimeout(bar.hold);
+    bar.hold = setTimeout(() => (bar.hold = undefined), RESUME_HOLD_MS);
+  }
+
+  /** The sentence of the plan on the tab's bar that nobody has heard yet, if it is one: the one place that says so. */
+  private unheard(tabId: string): string | undefined {
+    const told = this.bars.get(tabId)?.told;
+    const sentence = barSentence(this.state.resumePlans[tabId]);
+    return told !== undefined && sentence !== barSentence(told) ? sentence : undefined;
+  }
+
+  /**
+   * The bar isn't a live region, so a sentence its own asking changed is said, once, and only when no further try follows:
+   * a prompt still running its programs refuses in passing. Where the keys move to Resume (`keysMove`), its description is
+   * what says it. The bar shows the sentence already, so it takes no toast: there is one toast, and it is for what the
+   * person did ("Closed A." and its Reopen). It waits its turn at the announcer too, behind what answers the person.
+   */
+  private settle(tabId: string, bar: Bar, answer: ResumePlanAnswer, keysMove: boolean): void {
+    const sentence = barSentence(answer);
+    // A refused click's toast has just said this one.
+    const toasted = sentence !== undefined && sentence === this.state.resumeRefusals[tabId];
+    const changed = !toasted && sentence !== barSentence(bar.told);
+    // Nobody was there to hear it: the bar asks again when the tab comes back. A sentence that went leaves nothing unheard
+    // to show for that, so the ask is noted.
+    if (!this.onScreen(tabId)) {
+      bar.missed ||= changed;
+      return;
+    }
+    // Guard: not said twice, as a note and again as the description of the button the keys land on (#548).
+    if (sentence === undefined || !changed || keysMove || !this.deps.say) {
+      bar.told = answer;
+      return;
+    }
+    this.deps.say(tabId, sentence, () => {
+      // Its bar has gone or left the screen since, the plan says something else, or it has been heard another way.
+      if (this.bars.get(tabId) !== bar || !this.onScreen(tabId) || this.unheard(tabId) !== sentence) return false;
+      bar.told = this.state.resumePlans[tabId];
+      return true;
+    });
+  }
+
+  /**
+   * The tab's Resume bar is on screen: as the bar last said, and by the window's count now, which a timer or an answer can
+   * reach before the bar's effect has run.
+   */
+  private onScreen(tabId: string): boolean {
+    return this.inFront(tabId) && this.bars.get(tabId)?.onScreen !== false;
+  }
+
+  /** The window's own count: the tab is the selected one and nothing hides the terminals. */
+  private inFront(tabId: string): boolean {
+    const { selectedId, terminalsHidden } = this.deps.context();
+    return selectedId === tabId && terminalsHidden !== true;
+  }
+
+  /**
+   * Asks again shortly after the core refused a live tab's plan: a shell marks its prompt before the prompt has finished,
+   * and some mark none. Only for a bar on screen, and not for an administrator tab, nor with "Allow Marshell to Input"
+   * off: their plan is a Restart, and a refusal of it stays.
+   */
+  private retryLater(tabId: string, bar: Bar): boolean {
+    const info = this.deps.context().infos.find((i) => i.tab_id === tabId);
+    // While a command runs there is nothing to try and nothing to say: its end brings a prompt, which asks again.
+    if (info?.state.kind === "running" && bar.seen === "running") return true;
+    const gap = RESUME_RETRY_MS[bar.tried];
+    if (gap === undefined || !this.onScreen(tabId) || info?.state.kind !== "running" || info.elevated || this.deps.settings?.allowInput === false) return false;
+    bar.retry = setTimeout(() => {
+      // The tab may have left the screen, or a Resume gone out, since.
+      if (!this.onScreen(tabId) || this.state.resuming.includes(tabId)) return;
+      bar.tried++;
+      void this.askBar(tabId, "retry");
+    }, gap);
+    return true;
+  }
+
+  /**
+   * What the tab's Resume bar sees now: its shell's command state, and whether it is on screen (`resumeBarOnScreen`). A
+   * shell that reaches a prompt may have a new plan for Resume (the core reads it then), and a refused bar that comes back
+   * on screen may be stale, so the bar asks again. It only replaces what the bar shows, and starts nothing.
+   */
+  seeResumeBar(tabId: string, command: CommandState, onScreen: boolean): void {
+    const bar = this.bars.get(tabId);
+    if (!bar) return;
+    const seen = promptOf(command);
+    const reached = bar.seen !== undefined && bar.seen !== seen && command.kind === "prompt";
+    const wasOff = bar.onScreen === false;
+    bar.seen = seen;
+    // Only what the bar was given: its effect runs when that changes, so nothing stored here can be left behind.
+    bar.onScreen = onScreen;
+    const back = wasOff && bar.onScreen;
+    if (!bar.onScreen || command.kind === "running") clearTimeout(bar.retry);
+    // While Resume is out what the bar shows stays. A menu's Resume of a refused bar is a "Check again", though, which
+    // holds the ask until its own answer is in.
+    if (this.state.resuming.includes(tabId) && !bar.checking) return;
+    if (reached || (back && bar.missed)) void this.askBar(tabId, "prompt");
+    else if (back && (this.state.resumePlans[tabId]?.ok === false || this.unheard(tabId) !== undefined)) void this.askBar(tabId, "return");
   }
 
   /**
@@ -446,7 +679,7 @@ export class SessionActions {
       const changed = last !== null;
       last = next;
       if (!changed) return;
-      for (const tabId of this.bars) {
+      for (const tabId of this.bars.keys()) {
         if (this.state.resuming.includes(tabId)) continue;
         this.set({ resumeRefusals: without(this.state.resumeRefusals, tabId) });
         void this.loadResumePlan(tabId);
@@ -460,13 +693,43 @@ export class SessionActions {
    */
   async recheckResumePlan(tabId: string): Promise<void> {
     const elevated = this.deps.context().infos.find((i) => i.tab_id === tabId)?.elevated === true;
+    const bar = this.bars.get(tabId);
+    if (bar) {
+      clearTimeout(bar.retry);
+      clearTimeout(bar.hold);
+      bar.hold = undefined;
+      bar.tried = 0;
+      bar.checking = true;
+      bar.refused = false;
+    }
     this.set({ resumeRefusals: without(this.state.resumeRefusals, tabId) });
-    const answer = await this.keepPlan(tabId, (endpoint) => (elevated ? recheckElevated(tabId, this.deps.ask) : (this.deps.api.recheckPlan ?? sessions.recheckPlan)(endpoint, tabId)));
+    let answered = false;
+    const answer = await this.keepPlan(
+      tabId,
+      async (endpoint) => {
+        const fresh = await (elevated ? recheckElevated(tabId, this.deps.ask) : (this.deps.api.recheckPlan ?? sessions.recheckPlan)(endpoint, tabId));
+        answered = true;
+        return fresh;
+      },
+      (fresh) => {
+        this.set({ resumePlans: { ...this.state.resumePlans, [tabId]: fresh } });
+        if (!bar) return;
+        bar.told = fresh;
+        if (answered && !fresh.ok) this.retryLater(tabId, bar);
+      },
+    );
     if (answer && !answer.ok) this.showToast(answer.reason);
+    if (!bar) return;
+    bar.checking = false;
+    if (bar.owed) {
+      bar.owed = false;
+      void this.askBar(tabId, "prompt");
+    }
   }
 
   /** The tab's bar went: its plan is no longer on screen, so no click may send it. */
   forgetResumePlan(tabId: string): void {
+    clearTimeout(this.bars.get(tabId)?.retry);
     this.bars.delete(tabId);
     this.planRequests.set(tabId, (this.planRequests.get(tabId) ?? 0) + 1);
     this.set({ resumePlans: without(this.state.resumePlans, tabId), resumeRefusals: without(this.state.resumeRefusals, tabId) });
@@ -502,7 +765,24 @@ export class SessionActions {
       this.showBar(tabId);
       return;
     }
+    const bar = this.bars.get(tabId);
+    // Guard: what Resume does has just changed by itself, so this press was aimed at something else (#548).
+    if (bar?.hold !== undefined) return;
+    // Guard: the bar's sentence about what Resume does hasn't been heard, so this press says it, now, and runs nothing: the
+    // next one runs it (#548).
+    const unheard = this.unheard(tabId);
+    if (bar && unheard !== undefined) {
+      bar.told = shown;
+      // Guard: a double-click's second press, or a held Enter, must not run what this one only says (#548).
+      this.holdPresses(bar);
+      this.deps.say?.(tabId, unheard, () => true, true);
+      return;
+    }
+    // An earlier refusal's reload, still out, goes unused: the next load isn't taken for it.
+    if (bar) bar.refused = false;
     this.set({ resuming: [...this.state.resuming, tabId], resumeRefusals: without(this.state.resumeRefusals, tabId) });
+    // An ask of the bar's still out would replace what was just pressed on: its answer goes unused.
+    if (shown) this.planRequests.set(tabId, (this.planRequests.get(tabId) ?? 0) + 1);
     const answer = shown ?? (await this.askPlan((ep) => this.fetchPlan(ep, tabId)));
     if (!answer?.ok) return this.endResume(tabId, answer ? { toast: answer.reason } : {});
     try {
@@ -537,6 +817,8 @@ export class SessionActions {
       this.endResume(tabId, { toast: "Resumed", started: true, focus: step === "restart" });
     } catch (e) {
       this.endResume(tabId, { toast: `Couldn't resume the session: ${reason(e)}` });
+      // The ask this click overtook is made again, as an unasked one: failing too, it leaves the bar as it was.
+      void this.askBar(tabId, "return");
     }
   }
 
@@ -548,7 +830,10 @@ export class SessionActions {
   private refuseResume(tabId: string, sentence: string): void {
     this.set({ resumeRefusals: { ...this.state.resumeRefusals, [tabId]: sentence } });
     this.endResume(tabId, { toast: sentence });
-    if (this.state.resumePlans[tabId]) void this.loadResumePlan(tabId);
+    const bar = this.bars.get(tabId);
+    if (!bar || !this.state.resumePlans[tabId]) return;
+    bar.refused = true;
+    void this.loadResumePlan(tabId);
   }
 
   /** One change frees the tab and, when it `started`, moves the key of its terminal: the terminal mounts after the response, never before. */
