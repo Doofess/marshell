@@ -1935,25 +1935,26 @@ mod tests {
         info
     }
 
+    /// The shell at its prompt, after a command that ended with `last_exit`.
+    fn prompt(last_exit: Option<i32>) -> CommandState {
+        CommandState::Prompt {
+            last_exit,
+            number: None,
+        }
+    }
+
     #[test]
     fn a_harness_typed_into_a_shell_is_stopped_when_the_prompt_is_back() {
         let mut h = H::new();
-        h.obs(0.0, vec![typed(None, CommandState::Prompt { last_exit: None })], &[]);
+        h.obs(0.0, vec![typed(None, prompt(None))], &[]);
         h.obs(1.0, vec![typed(Some("grok"), CommandState::Running)], &[]);
         assert!(
             h.obs(2.0, vec![typed(Some("grok"), CommandState::Running)], &[])
                 .is_empty()
         );
-        let req = only(h.obs(
-            3.0,
-            vec![typed(None, CommandState::Prompt { last_exit: Some(130) })],
-            &[],
-        ));
+        let req = only(h.obs(3.0, vec![typed(None, prompt(Some(130)))], &[]));
         assert_eq!(banner(&req).title, "app · s1 stopped");
-        assert!(
-            h.obs(4.0, vec![typed(None, CommandState::Prompt { last_exit: None })], &[])
-                .is_empty()
-        );
+        assert!(h.obs(4.0, vec![typed(None, prompt(None))], &[]).is_empty());
     }
 
     #[test]
@@ -1991,7 +1992,7 @@ mod tests {
 
     #[test]
     fn a_typed_harnesss_stop_that_comes_second_in_a_window_still_goes_out_in_the_batch() {
-        let prompt = || CommandState::Prompt { last_exit: Some(0) };
+        let prompt = || prompt(Some(0));
         let running = || typed_n(2, Some("grok"), CommandState::Running);
         let mut h = H::new();
         h.obs(
@@ -2020,7 +2021,7 @@ mod tests {
 
     #[test]
     fn a_foreground_that_goes_before_the_prompt_is_a_stop_once_the_prompt_is_back() {
-        let at_prompt = || typed(None, CommandState::Prompt { last_exit: Some(0) });
+        let at_prompt = || typed(None, prompt(Some(0)));
         let mut h = H::new();
         h.obs(0.0, vec![typed(Some("grok"), CommandState::Running)], &[]);
         // The watcher read the process tree before the shell drew its prompt.
@@ -2054,10 +2055,7 @@ mod tests {
         // Another harness's program, or a supported one, in front does not start a stop.
         let mut h = H::new();
         h.obs(0.0, vec![typed(Some("claude"), CommandState::Running)], &[]);
-        assert!(
-            h.obs(1.0, vec![typed(None, CommandState::Prompt { last_exit: Some(0) })], &[])
-                .is_empty()
-        );
+        assert!(h.obs(1.0, vec![typed(None, prompt(Some(0)))], &[]).is_empty());
     }
 
     #[test]

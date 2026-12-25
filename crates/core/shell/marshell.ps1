@@ -76,7 +76,9 @@ function global:__MarshellAttestPrompt([string]$code) {
     $n = $global:__MarshellNonce
     if (-not $n) { return '' }
     $e = [char]27
-    $out = "$e]633;D;$code;$n$e\"
+    # #554: a prompt drawn again inside the same ReadLine (Ctrl+L, InvokePrompt, a clock prompt) ends no command and
+    # starts no new line, so it sends no D: that is how Marshell tells it from the prompt an empty Enter brings.
+    $out = if ($global:__MarshellInReadLine) { '' } else { "$e]633;D;$code;$n$e\" }
     $path = __MarshellCwdPath
     if ($null -ne $path) { $out += "$e]633;P;Cwd=$path;$n$e\" }
     # #450: what this prompt says of Marshell's input keys goes before its A, so it is this prompt's.

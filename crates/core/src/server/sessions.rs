@@ -1160,8 +1160,13 @@ pub(super) async fn spawn_into_map(
                 mark,
                 crate::pty::Mark::Executed | crate::pty::Mark::Finished(_) | crate::pty::Mark::PromptStart
             );
-            // Read before the registry lock is taken.
-            registry.mark(&tab, mark, &view());
+            // This process's, so a prompt mark that comes once a Restart replaced it is not the new shell's (#554).
+            let by = crate::registry::Reporter {
+                generation: Some(generation),
+                ..(&tab).into()
+            };
+            // The view is read before the registry lock is taken.
+            registry.mark(by, mark, &view());
             // A command just started: look at what it runs now, not up to a second later. After the
             // registry knows the command runs, which is what lets a program be shown for the row. A prompt mark may
             // be a remote shell's, sent through an `ssh` the watcher hasn't seen yet: look for it now too.

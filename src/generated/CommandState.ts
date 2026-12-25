@@ -3,4 +3,10 @@
 /**
  * A shell session's command state, folded from OSC 133 marks.
  */
-export type CommandState = { "kind": "unknown" } | { "kind": "prompt", last_exit: number | null, } | { "kind": "running" };
+export type CommandState = { "kind": "unknown" } | { "kind": "prompt", last_exit: number | null, 
+/**
+ * Which prompt this is (#554): each prompt a shell reaches takes the app's next number, whatever its tab or
+ * process, so an empty Enter or a Ctrl+C that leaves `last_exit` as it was still changes it. Only whether it
+ * changed means anything. A prompt drawn again keeps its number. Absent only from an app from before it.
+ */
+number?: number, } | { "kind": "running" };
