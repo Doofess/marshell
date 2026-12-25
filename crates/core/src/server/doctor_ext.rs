@@ -3,6 +3,8 @@
 //! CLI's file rules live in its `agents/<cli>/extensions.rs`.
 
 use super::AppState;
+use super::instructions::roots_under;
+pub(crate) use super::instructions::windows_roots;
 use crate::agents::codex::extensions::same_path;
 use crate::config::hash::hash_bytes;
 use crate::config::jsonc::read_value;

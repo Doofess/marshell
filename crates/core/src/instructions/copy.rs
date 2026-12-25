@@ -169,7 +169,7 @@ pub fn quote(s: &str) -> String {
 /// Where a doc's text came from, as the marker shows it.
 pub fn source_of(doc: &Doc, project: Option<&Path>, user_home: &Path) -> String {
     let project = if doc.scope == DocScope::Project { project } else { None };
-    crate::doctor::instructions::display(&doc.path, project, user_home)
+    super::roots::display(&doc.path, project, user_home)
 }
 
 /// A copy file as it stands now.

@@ -1,6 +1,5 @@
 //! Where each CLI keeps its files, for one level (a user home, or a distro's).
 
-use crate::doctor::ext::ExtRoots;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq)]

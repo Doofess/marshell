@@ -11,12 +11,13 @@ use super::agents::{
 use super::doctor_ext;
 use super::doctor_instr;
 use super::doctor_usage;
+pub(crate) use super::instructions::{managed_entries, partition_managed_distros};
 use super::instructions::{project_place, user_home as library_home, user_places};
 use crate::agents::common::Gate;
 use crate::config::guard::unverbatim;
 use crate::config::hash::hash_bytes;
 use crate::config::jsonc::{parse_problem, read_value};
-use crate::config::managed::{self, ManagedEntry};
+use crate::config::managed::ManagedEntry;
 use crate::config::service::ApplyError;
 use crate::doctor::cli::{CLI_DOCTOR_TIMEOUT_SECS, Ran, claude_items, codex_items, no_doctor_item};
 use crate::doctor::ext::{self, Inventory, Switch};

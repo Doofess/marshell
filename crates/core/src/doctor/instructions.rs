@@ -16,6 +16,8 @@ use super::checks::{ORDER, display_name};
 use super::ext::{ExtRoots, tokens};
 use crate::config::hash::hash_bytes;
 use crate::config::preview::MAX_CONFIG_BYTES;
+pub use crate::instructions::roots::display;
+pub(crate) use crate::instructions::roots::path_key;
 use crate::references::project_id;
 use crate::server::{links_refused, local_file, refused};
 

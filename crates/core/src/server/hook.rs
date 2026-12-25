@@ -663,7 +663,7 @@ async fn fold_live_with(
         Some(distro) => (asker.agent_version_in(&distro, &which), Some(distro), None),
         None => {
             let server = mcp.and_then(|(tool, project)| {
-                let roots = super::doctor_ext::windows_roots(&asker)?;
+                let roots = super::instructions::windows_roots(&asker)?;
                 asker.0.mcp_names.name(&roots, project.as_deref(), &tool)
             });
             // A launched own agent's own program (a preset that runs a Codex of its own), else the harness sessions run.

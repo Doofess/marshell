@@ -7,6 +7,7 @@ use marshell_protocol::doctor::{DoctorGroup, DoctorItem};
 
 use super::checks::display_name;
 use crate::config::hash::hash_bytes;
+pub use crate::instructions::roots::ExtRoots;
 
 const ORDER: [&str; 3] = ["claude", "codex", "antigravity"];
 const FIX_NOTE: &str = " The fix turns it off and doesn't delete it.";

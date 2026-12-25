@@ -5,9 +5,8 @@
 
 use super::AppState;
 use super::agents::found_agents;
-use super::doctor::{managed_entries, partition_managed_distros};
-use super::doctor_ext::windows_roots;
 use crate::agents::codex::library::{Trust, project_trust, user_sets_developer_instructions};
+use crate::config::managed::{self, ManagedEntry};
 use crate::config::service::ApplyError;
 use crate::instructions::copy::{Disk, first_marker, read_disk};
 use crate::instructions::doc::{self, CLIS, Doc};
@@ -15,7 +14,7 @@ use crate::instructions::library::{
     CantTake, Level, LevelState, Notes, Place, delete_plan, level_state, put_back_plan, review_plan, save_plan,
     shares_user_folders, stays_inside, take_copy_plan,
 };
-use crate::instructions::roots::Roots;
+use crate::instructions::roots::{ExtRoots, Roots};
 use crate::projects;
 use axum::Json;
 use axum::extract::{Query, State};
@@ -103,7 +102,7 @@ where
 // ---- where things are ----
 
 /// Every CLI folder at its default under `home`. `claude_settings` is the pinned file, else `<home>/.claude/`.
-fn roots_under(home: &Path, claude_settings: Option<PathBuf>) -> ExtRoots {
+pub(super) fn roots_under(home: &Path, claude_settings: Option<PathBuf>) -> ExtRoots {
     let mut roots = ExtRoots::under(home);
     if let Some(settings) = claude_settings {
         roots.claude_settings = settings;
