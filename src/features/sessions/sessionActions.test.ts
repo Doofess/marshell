@@ -2399,6 +2399,17 @@ describe("a Resume bar asks for its plan again (#548)", () => {
     return s;
   };
 
+  // The guard is not only for exited tabs, which keep a terminal: an ended tab's press would start it unseen (#556).
+  it("shows the bar, and starts nothing, for a menu's Resume of an ended tab off screen with its plan unheard", async () => {
+    const s = await rechecked();
+    s.select.mockClear();
+    await s.actions.resume("a");
+    expect(s.select).toHaveBeenCalledExactlyOnceWith("a");
+    expect(s.aloud).toEqual([]);
+    expect(s.resume).not.toHaveBeenCalled();
+    expect(s.actions.getState().resuming).toEqual([]);
+  });
+
   it("says a rechecked note to a tab a link has shown, where Resume has no keys to be read with", async () => {
     const s = await rechecked();
     s.link.held = true;
