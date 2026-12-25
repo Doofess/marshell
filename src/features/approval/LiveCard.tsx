@@ -134,8 +134,7 @@ export function useCards(entries: ApprovalRequest[], onNotice?: (text: string) =
   notice.current = onNotice;
   // In the commit that has the new entries, not after it (#558). The entries are new with every frame, and what a passive
   // effect sets waits for a later turn of the event loop: a burst leaves it waiting on each frame, which ends in React's
-  // update-depth error. The render this one brings on also takes up what LiveApp's effects on `rows` set, so a sync that is
-  // passive again, or dispatched only on a change, brings the error back.
+  // update-depth error.
   useLayoutEffect(() => dispatch({ type: "sync", entries }), [entries]);
 
   const timers = useRef(new Map<string, { phase: string; handle: ReturnType<typeof setTimeout> }>());
