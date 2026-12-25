@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { focusOnChange, focusOnUnblock } from "../terminal/terminalFocus";
+import { focusedPage } from "../browser/pageStore";
 import { BYPASS_ACK_TEXT } from "../../lib/adminCopy";
 import type { ResumeStart } from "../../generated/ResumeStart";
 import type { ResumePlanAnswer } from "../../lib/api/sessions";
@@ -24,11 +25,12 @@ export function resumeTakesKeyboard(k: { selected: boolean; blocked: boolean; vi
 }
 
 /**
- * Whether a bar with no terminal is drawn as the selected tab's, with no link holding the keys: as this turns true the bar
- * takes the keyboard, unless a popup holds it. An overlay leaves it true, so opening and closing one is no new drawing.
- * None with a terminal.
+ * Whether the keyboard is on this button of the tab's bar. A browser page that has the keys is a webview of its own:
+ * `document.activeElement` goes on naming the button (S12 finding 8), and nothing reads it there (#556).
  */
-export const resumeKeysDrawn = (k: ResumeKeyboard | undefined): boolean | undefined => k && k.visible && k.selected;
+export function barButtonHasKeys(button: "data-resume" | "data-check-again", tabId: string): boolean {
+  return focusedPage() === null && document.activeElement?.getAttribute(button) === tabId;
+}
 
 /** What Resume will do, as the core's plan says it. */
 function PlanLine({ start, directory }: { start: ResumeStart; directory?: string }) {
@@ -169,6 +171,7 @@ export function ResumeBar({
           type="button"
           className="resume-bar__btn"
           data-primary
+          data-resume={row.id}
           ref={button}
           aria-describedby={describedBy}
           aria-disabled={allowed ? undefined : true}

@@ -1059,9 +1059,9 @@ describe("LiveApp: Resume that only shows a tab's bar (#541)", () => {
   it("shows the actions the shell's command state as it changes, and the bar coming on or off screen", () => {
     const bar = source.slice(source.indexOf("function SessionResumeBar("));
     const body = bar.slice(0, bar.indexOf("\n}"));
-    expect(body).toMatch(/useEffect\(\(\) => actions\.seeResumeBar\(info\.tab_id, info\.command, onScreen, keysDrawn\), \[[^\]]*info\.command\.kind[^\]]*lastExit[^\]]*onScreen[^\]]*held[^\]]*keysDrawn\]\);/);
-    // The window's own word on the terminal: `renderTerminal` gives the bar the keyboard only where there is none (#555).
-    expect(body).toContain("const keysDrawn = resumeKeysDrawn(props.keyboard);");
+    expect(body).toMatch(/useEffect\(\(\) => actions\.seeResumeBar\(info\.tab_id, info\.command, onScreen, takesKeys\), \[[^\]]*info\.command\.kind[^\]]*lastExit[^\]]*onScreen[^\]]*held[^\]]*takesKeys\]\);/);
+    // The window's own rule for who gets the keys, which `renderTerminal` gives the bar only where there is no terminal (#556).
+    expect(body).toContain("const takesKeys = props.keyboard && resumeTakesKeyboard(props.keyboard);");
     // After the effect that loads, so the bar is up when the first look comes.
     expect(body.indexOf("actions.seeResumeBar(")).toBeGreaterThan(body.indexOf("actions.loadResumePlan("));
     const draw = source.slice(source.indexOf("  const renderTerminal = "));
@@ -1082,7 +1082,10 @@ describe("LiveApp: Resume that only shows a tab's bar (#541)", () => {
   // Where a reload moves the keys from "Check again" to Resume, its description says the note and nothing else does (#548).
   it("tells the actions whether the keyboard is on a tab's Check again", () => {
     const at = source.indexOf("const actions = useMemo(");
-    expect(source.slice(at, source.indexOf("\n", at))).toContain(`checkAgainHasKeys: (id) => document.activeElement?.getAttribute("data-check-again") === id`);
+    expect(source.slice(at, source.indexOf("\n", at))).toContain(`checkAgainHasKeys: (id) => barButtonHasKeys("data-check-again", id)`);
+    // Focus already on Resume doesn't move there, so nothing reads a new note (#556): the bar marks its button.
+    expect(source.slice(at, source.indexOf("\n", at))).toContain(`resumeHasKeys: (id) => barButtonHasKeys("data-resume", id)`);
+    expect(readFileSync(join(__dirname, "ResumeBar.tsx"), "utf8")).toContain("data-resume={row.id}");
     // The focus guard's own list of open popups, which is what would take the keys back from Resume (#555).
     expect(source.slice(at, source.indexOf("\n", at))).toContain("popupHoldsKeys, say: ");
   });

@@ -175,6 +175,8 @@ type Deps = {
   settings?: { readonly pauseWarned: boolean; markPauseWarned(): Promise<void>; readonly allowInput?: boolean | null; subscribe?(listener: () => void): () => void };
   /** Whether the keyboard is on the "Check again" of the tab's Resume bar now. Left out means it never is. */
   checkAgainHasKeys?: (tabId: string) => boolean;
+  /** Whether the keyboard is on the Resume of the tab's bar now. Left out means it never is. */
+  resumeHasKeys?: (tabId: string) => boolean;
   /** Whether a popup holds the keys now, so a move to a bar's Resume wouldn't stay. Left out means none does. */
   popupHoldsKeys?: () => boolean;
   /** Says a bar's sentence in its turn at the window's announcer: no toast. Left out means nothing is said. */
@@ -196,6 +198,12 @@ export const RESUME_RETRY_MS: readonly number[] = [500, 1000, 2000, 4000, 8000];
  */
 export const RESUME_HOLD_MS = Math.max(1000, ANNOUNCE_INTERVAL_MS + 100);
 
+/**
+ * How long the keys must stay on a bar's Resume before its note counts as read with it: a command may take them on within
+ * a frame, to the panel it shows, before a word is said (#556).
+ */
+export const RESUME_KEYS_STAY_MS = 250;
+
 /** What a tab's Resume bar has been told, to see when it must ask again. */
 type Bar = {
   /** A press is ignored while set (`RESUME_HOLD_MS` from a change, or from a press that only said the sentence). */
@@ -205,10 +213,14 @@ type Bar = {
   /** Whether the tab was on screen then. */
   onScreen?: boolean;
   /**
-   * For a tab the window draws no terminal for, `resumeKeysDrawn`: the bar takes the keys as this turns true. None for a
-   * tab with a terminal.
+   * For a tab the window draws no terminal for, `resumeTakesKeyboard`: the window gives Resume the keys as this turns
+   * true. None for a tab with a terminal.
    */
-  keysDrawn?: boolean;
+  takesKeys?: boolean;
+  /** A note's turn came under a popup that keeps the keys from Resume: it waits until the window can give them. */
+  held?: boolean;
+  /** The keys came to Resume, read with `sentence`: whether they stayed is asked when `timer` ends (`readIfKeysStay`). */
+  stay?: { sentence: string | undefined; timer: ReturnType<typeof setTimeout> };
   /** An ask came due off screen: it is made when the tab comes back. */
   missed?: boolean;
   /** The retries made since the last ask that wasn't one, and the timer of the next. */
@@ -216,8 +228,8 @@ type Bar = {
   retry?: ReturnType<typeof setTimeout>;
   /**
    * The answer whose sentence counts as heard: a sentence of the plan on the bar that differs from it hasn't been
-   * (`unheard`). It moves when a sentence is said, when there is nothing to hear, and where the keys reading it are on
-   * Resume. A recheck of a refused bar sets it to that refusal, heard or not, so the new plan's note is unheard. None
+   * (`unheard`). It moves when a sentence is said, when there is nothing to hear, and where the keys reading it have stayed
+   * on Resume. A recheck of a refused bar sets it to that refusal, heard or not, so the new plan's note is unheard. None
    * before the first answer.
    */
   told?: ResumePlanAnswer;
@@ -229,6 +241,9 @@ type Bar = {
   /** The handover of a rechecked plan's note, after the toast that comes before it. */
   due?: ReturnType<typeof setTimeout>;
 };
+
+/** A `told` whose sentence no bar says, so whatever one says next is news. */
+const NOTHING_TOLD: ResumePlanAnswer = { ok: false, reason: "" };
 
 /** The sentence a bar says of its tab: why there is no plan, or why Resume restarts it. */
 const barSentence = (answer: ResumePlanAnswer | undefined): string | undefined => (answer?.ok === false ? answer.reason : answer?.plan.note);
@@ -332,6 +347,7 @@ export class SessionActions {
       clearTimeout(bar.retry);
       clearTimeout(bar.hold);
       clearTimeout(bar.due);
+      this.endStay(bar);
     }
   }
 
@@ -556,7 +572,7 @@ export class SessionActions {
         // terminal, so its note is said (#555). A refused click's reload says it all the same, and the window's own load
         // can overtake that one, so this goes by the bar.
         // Guard: nor is a sentence still unheard counted as heard by such a load (#548).
-        const silent = why === "load" && bar.keysDrawn !== undefined && !bar.refused && !unheard;
+        const silent = why === "load" && bar.takesKeys !== undefined && !bar.refused && !unheard;
         if (bar.told === undefined || silent) bar.told = answer;
         // Guard: a request that failed says nothing, whoever's load it was; a refusal the core gives is said (#555).
         else if (answered && !again) this.settle(tabId, bar, answer, keysMove);
@@ -571,6 +587,7 @@ export class SessionActions {
     const before = this.state.resumePlans[tabId];
     if (why === "load" || !sameAnswer(before, answer)) patch.resumePlans = { ...this.state.resumePlans, [tabId]: answer };
     const bar = this.bars.get(tabId);
+    if (bar) this.endStaleStay(bar, answer);
     if (bar && before && answer.ok && !(before.ok && sameResume(before.plan, answer.plan))) this.holdPresses(bar);
     // What a click was refused for goes at the next prompt, as the core drops what it learned, and once an ask finds it cleared.
     if (tabId in this.state.resumeRefusals && (why === "prompt" || (why !== "load" && answer.ok))) patch.resumeRefusals = without(this.state.resumeRefusals, tabId);
@@ -593,8 +610,9 @@ export class SessionActions {
   /**
    * The bar isn't a live region, so a sentence its own asking changed is said, once, and only when no further try follows:
    * a prompt still running its programs refuses in passing. Where the keys move to Resume (`keysMove`), its description is
-   * what says it. The bar shows the sentence already, so it takes no toast: there is one toast, and it is for what the
-   * person did ("Closed A." and its Reopen). It waits its turn at the announcer too, behind what answers the person.
+   * what says it, if they stay there (`readIfKeysStay`). The bar shows the sentence already, so it takes no toast: there
+   * is one toast, and it is for what the person did ("Closed A." and its Reopen). It waits its turn at the announcer too,
+   * behind what answers the person.
    */
   private settle(tabId: string, bar: Bar, answer: ResumePlanAnswer, keysMove: boolean): void {
     const sentence = barSentence(answer);
@@ -607,19 +625,62 @@ export class SessionActions {
       bar.missed ||= changed;
       return;
     }
-    // Guard: not said twice, as a note and again as the description of the button the keys land on (#548).
-    if (sentence === undefined || !changed || keysMove || !this.deps.say) {
+    if (sentence === undefined || !changed || !this.deps.say) {
       bar.told = answer;
       return;
     }
+    // Guard: not said twice, as a note and again as the description of the button the keys land on (#548).
+    if (keysMove) return this.readIfKeysStay(tabId, bar, sentence);
     this.deps.say(tabId, sentence, () => {
       // Its bar has gone or left the screen since, the plan says something else, or it has been heard another way.
       if (this.bars.get(tabId) !== bar || !this.onScreen(tabId) || this.unheard(tabId) !== sentence) return false;
+      // Guard: the keys are on Resume, whose description is this: the timer says it if they don't stay (#556).
+      if (bar.stay?.sentence === sentence) return false;
+      // Guard: the popup gives the keys back to Resume as it goes, where the note is read: said now too, it is heard
+      // twice. `seeResumeBar` says it if they don't get there (#556).
+      if (bar.takesKeys === false && this.deps.popupHoldsKeys?.() === true && this.state.resumePlans[tabId]?.ok) {
+        bar.held = true;
+        return false;
+      }
       bar.told = this.state.resumePlans[tabId];
       // Guard: its words have only begun, so a press already on its way must not run what nobody has heard yet (#555).
       this.holdPresses(bar);
       return true;
     });
+  }
+
+  /**
+   * The keys have come to Resume, whose description is `sentence`, the bar's. It counts as read only if they are still
+   * there `RESUME_KEYS_STAY_MS` later, and is said in its turn if they aren't. Until then it is unheard, so a press says
+   * it and runs nothing (#556).
+   */
+  private readIfKeysStay(tabId: string, bar: Bar, sentence: string | undefined): void {
+    this.endStay(bar);
+    const timer = setTimeout(() => {
+      bar.stay = undefined;
+      // A stay ends with its bar and with its sentence (`endStaleStay`), so this is the plan the keys came to.
+      const now = this.state.resumePlans[tabId];
+      if (!now) return;
+      if (this.deps.resumeHasKeys?.(tabId) === true) bar.told = now;
+      else this.settle(tabId, bar, now, false);
+    }, RESUME_KEYS_STAY_MS);
+    bar.stay = { sentence, timer };
+  }
+
+  private endStay(bar: Bar): void {
+    clearTimeout(bar.stay?.timer);
+    bar.stay = undefined;
+  }
+
+  /**
+   * A stay belongs to the sentence on the bar: an answer that says something else ends it before the old one counted.
+   * Where that one hadn't been heard, nothing the bar says from here is a repeat, the refusal before it included (#556).
+   */
+  private endStaleStay(bar: Bar, answer: ResumePlanAnswer): void {
+    const stay = bar.stay;
+    if (!stay || barSentence(answer) === stay.sentence) return;
+    this.endStay(bar);
+    if (barSentence(bar.told) !== stay.sentence) bar.told = NOTHING_TOLD;
   }
 
   /**
@@ -658,11 +719,11 @@ export class SessionActions {
 
   /**
    * What the tab's Resume bar sees now: its shell's command state, whether it is on screen (`resumeBarOnScreen`), and
-   * for a tab with no terminal `resumeKeysDrawn` (`keysDrawn`, left out for one with a terminal). A shell that
+   * for a tab with no terminal `resumeTakesKeyboard` (`takesKeys`, left out for one with a terminal). A shell that
    * reaches a prompt may have a new plan for Resume (the core reads it then), and a refused bar that comes back on screen
    * may be stale, so the bar asks again. It only replaces what the bar shows, and starts nothing.
    */
-  seeResumeBar(tabId: string, command: CommandState, onScreen: boolean, keysDrawn?: boolean): void {
+  seeResumeBar(tabId: string, command: CommandState, onScreen: boolean, takesKeys?: boolean): void {
     const bar = this.bars.get(tabId);
     if (!bar) return;
     const seen = promptOf(command);
@@ -671,19 +732,28 @@ export class SessionActions {
     bar.seen = seen;
     // Only what the bar was given: its effect runs when that changes, so nothing stored here can be left behind.
     bar.onScreen = onScreen;
-    // A bar with no terminal that is drawn again as the selected tab's takes the keys, and Resume is read with its plan's
-    // note: that is hearing it, so it isn't said beside it. One that stayed drawn under a sheet moved no keys (#555).
+    // Where the window gives a bar with no terminal the keys, Resume is read with its plan's note: that is hearing it, so
+    // it isn't said beside it. The bar's own effects have run by now, so this asks where the keys are: an overlay that
+    // goes may leave them elsewhere (#555, #556).
     // Guard: under a popup the keys don't stay on Resume, so nothing reads the note there.
     const plan = this.state.resumePlans[tabId];
-    if (bar.keysDrawn === false && keysDrawn && plan?.ok && this.deps.popupHoldsKeys?.() !== true) bar.told = plan;
-    bar.keysDrawn = keysDrawn;
+    const landed = bar.takesKeys === false && takesKeys && plan?.ok && this.deps.popupHoldsKeys?.() !== true && this.deps.resumeHasKeys?.(tabId) === true;
+    bar.takesKeys = takesKeys;
+    // A bar off screen has no keys to keep.
+    if (!onScreen) this.endStay(bar);
+    if (landed) this.readIfKeysStay(tabId, bar, barSentence(plan));
+    // Guard: only a plan's note. A load may have failed while it waited, and that says nothing; a refusal the core gives
+    // was said as it came (#555).
+    else if (bar.held && takesKeys && plan?.ok) this.settle(tabId, bar, plan, false);
+    if (takesKeys) bar.held = false;
     const back = wasOff && bar.onScreen;
     if (!bar.onScreen || command.kind === "running") clearTimeout(bar.retry);
     // While Resume is out what the bar shows stays. A menu's Resume of a refused bar is a "Check again", though, which
     // holds the ask until its own answer is in.
     if (this.state.resuming.includes(tabId) && !bar.checking) return;
     if (reached || (back && bar.missed)) void this.askBar(tabId, "prompt");
-    else if (back && (this.state.resumePlans[tabId]?.ok === false || this.unheard(tabId) !== undefined)) void this.askBar(tabId, "return");
+    // A note the keys are on their way to reading asks nothing more: its timer says it or counts it.
+    else if (back && !bar.stay && (this.state.resumePlans[tabId]?.ok === false || this.unheard(tabId) !== undefined)) void this.askBar(tabId, "return");
   }
 
   /**
@@ -712,7 +782,8 @@ export class SessionActions {
   /**
    * "Check again" on a bar the core refused: it drops what earlier clicks found and checks afresh. An administrator tab asks
    * through the window. The bar is no live region, so a reason that stays is said, and so is a new plan's note
-   * unless the keys move to Resume, as they do for the bar's own button (`fromButton`) with no popup up.
+   * unless the keys move to Resume and stay, as they do for the bar's own button (`fromButton`) with no popup up. Keys
+   * already there don't move, so the note is said (#556).
    */
   async recheckResumePlan(tabId: string, fromButton = false): Promise<void> {
     (await this.recheck(tabId, fromButton))?.();
@@ -743,7 +814,8 @@ export class SessionActions {
       (fresh) => {
         // Read before the bar is redrawn.
         // Guard: a popup takes the keys straight back from Resume, so nothing reads the note there (#555).
-        const keysMove = fresh.ok && this.deps.popupHoldsKeys?.() !== true && (fromButton || this.deps.checkAgainHasKeys?.(tabId) === true);
+        // Guard: nor does anything where the keys are on Resume already, since focus doesn't move (#556).
+        const keysMove = fresh.ok && this.deps.popupHoldsKeys?.() !== true && this.deps.resumeHasKeys?.(tabId) !== true && (fromButton || this.deps.checkAgainHasKeys?.(tabId) === true);
         const shown = this.state.resumePlans[tabId];
         this.set({ resumePlans: { ...this.state.resumePlans, [tabId]: fresh } });
         if (!bar) return;
@@ -777,6 +849,7 @@ export class SessionActions {
   forgetResumePlan(tabId: string): void {
     clearTimeout(this.bars.get(tabId)?.retry);
     clearTimeout(this.bars.get(tabId)?.due);
+    clearTimeout(this.bars.get(tabId)?.stay?.timer);
     this.bars.delete(tabId);
     this.planRequests.set(tabId, (this.planRequests.get(tabId) ?? 0) + 1);
     this.set({ resumePlans: without(this.state.resumePlans, tabId), resumeRefusals: without(this.state.resumeRefusals, tabId) });

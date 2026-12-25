@@ -177,7 +177,7 @@ import { LivePalette } from "./LivePalette";
 import { recordsRecent, sessionRowTarget } from "../palette/paletteList";
 import { cannotRun } from "../palette/runnable";
 import { LiveShortcuts } from "./LiveShortcuts";
-import { ResumeBar, resumeKeysDrawn } from "./ResumeBar";
+import { ResumeBar, barButtonHasKeys, resumeTakesKeyboard } from "./ResumeBar";
 import { recordSetupDetection, type SetupDetections } from "./setupDetections";
 import { holdsResume, offersModeChange, resumeBarFor, resumeBarOnScreen, resumeBlockedReason, resumeStateOf, sessionRunning } from "./resumeState";
 import { PAUSED_TYPING_TEXT, agentLabel, SessionActions, closeBarStale, closeBarText, needsCloseConfirm, pauseBarStale, pauseBarText, reopenBarText, restartBarStale, restartBarText } from "./sessionActions";
@@ -220,8 +220,8 @@ function SessionResumeBar({ actions, endpoint, info, held, onScreen, ...props }:
   // Each snapshot carries a new command object, so its parts are what is watched.
   const lastExit = info.command.kind === "prompt" ? info.command.last_exit : undefined;
   // `renderTerminal` gives the bar the keyboard only where it draws no terminal for the tab.
-  const keysDrawn = resumeKeysDrawn(props.keyboard);
-  useEffect(() => actions.seeResumeBar(info.tab_id, info.command, onScreen, keysDrawn), [actions, info.tab_id, info.command.kind, lastExit, onScreen, held, keysDrawn]);
+  const takesKeys = props.keyboard && resumeTakesKeyboard(props.keyboard);
+  useEffect(() => actions.seeResumeBar(info.tab_id, info.command, onScreen, takesKeys), [actions, info.tab_id, info.command.kind, lastExit, onScreen, held, takesKeys]);
   return <ResumeBar {...props} answer={resumePlans[info.tab_id]} refusal={resumeRefusals[info.tab_id]} needsAck={actions.resumeNeedsAck(info.tab_id)} onCheckAgain={() => void actions.recheckResumePlan(info.tab_id, true)} />;
 }
 
@@ -544,7 +544,7 @@ export function LiveApp() {
   const toTerminalFromPaneRef = useRef<() => void>(() => {});
   // The window's announcer fills it (`SessionAnnouncer`), for what is said past the toast and the notice.
   const sayRef = useRef<SayInTurn | null>(null);
-  const actions = useMemo(() => new SessionActions({ api: sessions, context: () => ({ ...context.current, terminalsHidden: terminalsHiddenRef.current }), select: (id) => pickRef.current(id), reveal: (id) => revealRef.current(id), size: () => size.current, settings: sync ?? undefined, checkAgainHasKeys: (id) => document.activeElement?.getAttribute("data-check-again") === id, popupHoldsKeys, say: (key, text, turn, atOnce) => void (sayRef.current ? sayRef.current(key, text, turn, atOnce) : turn()) }), []);
+  const actions = useMemo(() => new SessionActions({ api: sessions, context: () => ({ ...context.current, terminalsHidden: terminalsHiddenRef.current }), select: (id) => pickRef.current(id), reveal: (id) => revealRef.current(id), size: () => size.current, settings: sync ?? undefined, checkAgainHasKeys: (id) => barButtonHasKeys("data-check-again", id), resumeHasKeys: (id) => barButtonHasKeys("data-resume", id), popupHoldsKeys, say: (key, text, turn, atOnce) => void (sayRef.current ? sayRef.current(key, text, turn, atOnce) : turn()) }), []);
 
   const answerRequest = useCallback(
     (r: ApprovalRequest, a: Answer) => {
