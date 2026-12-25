@@ -622,8 +622,9 @@ fn unread_in_another_distro(st: &AppState, info: &SessionInfo) -> Option<String>
         let profile = copy_profile(st, Some(&info.profile_id));
         profile.is_ok_and(|profile| crate::wsl::distro_of_argv(&profile.command).is_none())
     };
-    // `place::place_of` has no place for a Linux one of a distro that can't be told (#553), and `pick` would say so in
-    // Resume's words: it is refused as any other guess. One on a drive is the same from any distro, so it opens.
+    // `place::place_of` has no place for a Linux one of a distro that can't be told (#553), and `pick` would only say that
+    // Marshell can't tell where it is: it is refused as any other guess, which names the distro as the reason. One on a
+    // drive is the same from any distro, so it opens.
     let untold = guessed || (started.is_none() && names_none());
     if untold && is_linux(&dir) && crate::wsl::to_windows("", &dir).is_none() {
         return Some(guess_refusal(Whose::Tab, Purpose::Open));

@@ -341,6 +341,24 @@ pub(super) fn distros_reached(st: &AppState, row: &SessionInfo) -> Option<Vec<St
     Some(distros)
 }
 
+/// Whether `text`, a directory the tab `row` reported, is a Linux one of a WSL tab whose distro can't be told
+/// (`Why::NoDistro`, #553). By its text and what Marshell knows of the tab alone: it reads nothing and asks WSL nothing, so
+/// what only shows a plan may ask it.
+pub(super) fn in_untold_distro(st: &AppState, row: &SessionInfo, text: &str) -> bool {
+    read_with(st, row, &Vec::new, |reading| reading.local_form(text)) == Err(Why::NoDistro)
+}
+
+/// `path`, one this PC opens, as what runs in the tab `row` names it: in a WSL tab as the distro the tab is in does
+/// (`distro_of`, #553), anywhere else as it is. None for a path that distro can't name, one on another's share among them.
+/// Where the distro can't be told, only a path on a drive has a name (no distro is called ""). A program in a distro opens
+/// no Windows spelling, so it is never given one. Reads the text only.
+pub(super) fn as_tab_names(st: &AppState, row: &SessionInfo, path: &Path) -> Option<String> {
+    match wsl_profile(st, row) {
+        Some(profile) => crate::wsl::to_linux(&distro_of(st, row, &profile).unwrap_or_default(), path),
+        None => Some(path.display().to_string()),
+    }
+}
+
 /// The tab `row`'s profile, when it is a WSL one.
 fn wsl_profile(st: &AppState, row: &SessionInfo) -> Option<Profile> {
     st.profiles_snapshot()
@@ -840,6 +858,54 @@ mod tests {
             profile_is(&st, ShellFamily::Wsl, &["wsl.exe"]);
             assert_eq!(opened_for(&st, &row), Err(Why::NoDistro), "{tab:?}");
         }
+    }
+
+    /// What the agent of the tab "t1" is told of `path`.
+    #[cfg(windows)]
+    fn named(st: &AppState, path: &str) -> Option<String> {
+        let row = super::super::files::row_of(st, "t1").unwrap();
+        as_tab_names(st, &row, Path::new(path))
+    }
+
+    /// #553: an agent in a WSL tab is told a path as the distro its tab started in names it, though Marshell remembers
+    /// another default. A path of another distro has no name there.
+    #[cfg(windows)]
+    #[test]
+    fn a_path_is_named_by_the_tabs_own_distro_while_another_default_is_remembered() {
+        let home = tempfile::tempdir().unwrap();
+        let st = wsl_state(home.path(), &["wsl.exe"]);
+        tab_in(&st, Some(B));
+        let file = |distro: &str| format!(r"\\wsl.localhost\{distro}\home\u\proj\login.rs");
+        assert_eq!(named(&st, &file(B)).as_deref(), Some("/home/u/proj/login.rs"));
+        assert_eq!(named(&st, r"C:\proj\login.rs").as_deref(), Some("/mnt/c/proj/login.rs"));
+        assert_eq!(named(&st, &file(A)), None);
+    }
+
+    /// #553: so it is while Marshell remembers no default, as at the first prompt: never by a Windows spelling, which no
+    /// program in a distro opens.
+    #[cfg(windows)]
+    #[test]
+    fn a_path_is_named_by_the_tabs_own_distro_while_no_default_is_remembered() {
+        let home = tempfile::tempdir().unwrap();
+        let st = wsl_state(home.path(), &["wsl.exe"]).with_default_distro(|| None);
+        tab_in(&st, Some(B));
+        let file = format!(r"\\wsl.localhost\{B}\home\u\proj\login.rs");
+        assert_eq!(named(&st, &file).as_deref(), Some("/home/u/proj/login.rs"));
+    }
+
+    /// #553: in a distro that can't be told, a path on a drive has a name (every distro has it there), and one on a
+    /// distro's share has none. A tab that isn't WSL is told the path as it is.
+    #[cfg(windows)]
+    #[test]
+    fn in_a_distro_that_cant_be_told_only_a_path_on_a_drive_has_a_name() {
+        let home = tempfile::tempdir().unwrap();
+        let st = wsl_state(home.path(), &["wsl.exe"]).with_default_distro(|| None);
+        tab_in(&st, None);
+        assert_eq!(named(&st, r"C:\proj\login.rs").as_deref(), Some("/mnt/c/proj/login.rs"));
+        let file = format!(r"\\wsl.localhost\{A}\home\u\proj\login.rs");
+        assert_eq!(named(&st, &file), None);
+        profile_is(&st, ShellFamily::PowerShell, &["pwsh.exe"]);
+        assert_eq!(named(&st, r"C:\proj\login.rs").as_deref(), Some(r"C:\proj\login.rs"));
     }
 
     /// A tab that isn't WSL has no distro, whatever the default is: Git Bash's directories go through their drive.
