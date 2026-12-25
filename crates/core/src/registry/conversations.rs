@@ -7,11 +7,12 @@
 //! mark, the session's own end, the shell's next prompt, or the watcher reading the harness gone. Where Marshell can't
 //! tell, it counts as running: a second harness on one conversation is worse than a Resume that waits.
 
-use super::{Behind, Entry, Registry, Started, State};
+use super::{Behind, Entry, HarnessReport, Registry, Reporter, Started, State};
+use crate::pty::Mark;
 use marshell_protocol::api::{CommandState, LiveState, SessionState, TabConversation};
 
 /// How many conversations a tab remembers. A loop that starts harnesses in the tab keeps no more than this.
-const KEPT: usize = 32;
+pub(crate) const KEPT: usize = 32;
 
 /// A conversation that ran in the tab, in this process or an earlier one.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -20,6 +21,11 @@ pub(super) struct Held {
     id: String,
     /// Marshell learned that its harness left, or never heard from it in this process.
     left: bool,
+    /// The tab's own Resume or Restart started its harness, and nothing said since that it is gone. It counts as running
+    /// while it is the latest of its harness, also on a shell row whose harness nobody has named: one that hasn't shown
+    /// up yet, or that the watcher can't see (WSL, an administrator shell). Set too for one that ran in the shell panel's
+    /// shell as it became a tab (`conversations_carried`): the watcher hasn't read its harness there either.
+    started: bool,
 }
 
 /// What runs in front of the tab's shell, as far as its conversations go.
@@ -68,34 +74,50 @@ impl Entry {
         }
     }
 
+    /// The tab's Resume or Restart starts `agent` on conversation `id`. Call it once the last process's are left
+    /// (`conversations_left`).
+    pub(super) fn conversation_started(&mut self, agent: &str, id: &str) {
+        self.conversations.retain(|c| c.agent != agent || c.id != id);
+        self.keep_conversation(agent, id, true);
+        if let Some(held) = self.conversations.last_mut().filter(|c| c.id == id) {
+            held.started = true;
+        }
+    }
+
+    /// This row is the shell panel's shell, whose entry was `panel`: its conversations go on here. No hook named the
+    /// harness on the row, so a first reading of nothing in front doesn't say that one which runs is gone.
+    pub(super) fn conversations_carried(&mut self, panel: &mut Entry) {
+        self.conversations = std::mem::take(&mut panel.conversations);
+        for held in &mut self.conversations {
+            held.started = !held.left;
+        }
+    }
+
     fn keep_conversation(&mut self, agent: &str, id: &str, left: bool) {
         // The id reaches the window: only one the history would record.
         if !supported(agent) || !crate::history::valid_session_id(id) {
             return;
         }
         if self.conversations.len() == KEPT {
-            let oldest = self.conversations.iter().position(|c| c.left).unwrap_or(0);
-            self.conversations.remove(oldest);
+            let oldest = self.conversations.iter().position(|c| c.left && !c.started);
+            self.conversations.remove(oldest.unwrap_or(0));
         }
         self.conversations.push(Held {
             agent: agent.to_string(),
             id: id.to_string(),
             left,
+            started: false,
         });
     }
 
     /// `agent`'s session `id` ended (None: a report that names none, so each of `agent`'s).
     pub(super) fn conversation_ended(&mut self, agent: &str, id: Option<&str>) {
-        for held in &mut self.conversations {
-            held.left |= held.agent == agent && id.is_none_or(|id| held.id == id);
-        }
+        self.leave(|_, held| held.agent == agent && id.is_none_or(|id| held.id == id));
     }
 
     /// The process that ran them is gone, or the harness the tab was launched as returned to its shell.
     pub(super) fn conversations_left(&mut self) {
-        for held in &mut self.conversations {
-            held.left = true;
-        }
+        self.leave(|_, _| true);
     }
 
     /// The harness `agent` left the front of the shell. One started at the shell's prompt never was in front.
@@ -103,10 +125,25 @@ impl Entry {
         self.leave(|entry, held| held.agent == agent && entry.behind_of(&held.id) != Some(Behind::Prompt));
     }
 
-    /// Nothing runs in front of the shell. A session whose hooks were refused as behind it (`behind_sessions`) may run
-    /// in the background, until its own end says otherwise.
-    pub(super) fn nothing_in_front(&mut self) {
-        self.leave(|entry, held| entry.behind_of(&held.id).is_none());
+    /// The watcher read nothing in front of the shell. A session whose hooks were refused as behind it
+    /// (`behind_sessions`) may run in the background, until its own end says otherwise. Nor is one the tab's own Resume
+    /// started gone: its harness may not have shown up yet, or be one the watcher can't see.
+    pub(super) fn nothing_read_in_front(&mut self) {
+        self.leave(|entry, held| !held.started && entry.behind_of(&held.id).is_none());
+    }
+
+    /// The shell is at its prompt: nothing runs in front of it, but for what may run behind it (as above). One the tab's
+    /// own Resume started ran in front, also where Marshell couldn't tell as it reported (`Behind::CantTell`): the shell
+    /// had marked no command yet.
+    pub(super) fn back_at_the_prompt(&mut self) {
+        self.leave(|entry, held| match entry.behind_of(&held.id) {
+            None => true,
+            Some(Behind::CantTell) => held.started,
+            Some(Behind::Prompt) => false,
+        });
+        for held in &mut self.conversations {
+            held.started = false;
+        }
     }
 
     /// Another harness than `agent` is gone from the front: `agent` took its place.
@@ -117,7 +154,10 @@ impl Entry {
     fn leave(&mut self, left: impl Fn(&Entry, &Held) -> bool) {
         let mut conversations = std::mem::take(&mut self.conversations);
         for held in &mut conversations {
-            held.left |= left(self, held);
+            if left(self, held) {
+                held.left = true;
+                held.started = false;
+            }
         }
         self.conversations = conversations;
     }
@@ -157,7 +197,8 @@ impl Entry {
     }
 
     /// The conversations that run in the tab now, as far as Marshell can tell. Beside those reported and not known to
-    /// have left, the latest one of the harness in front: a harness that reports nothing may have resumed it.
+    /// have left, the latest one of the harness in front, or of one the tab's own Resume started: a harness that reports
+    /// nothing may have resumed it.
     fn running_conversations(&self) -> Vec<TabConversation> {
         if self.info.state != SessionState::Running {
             return Vec::new();
@@ -169,7 +210,7 @@ impl Entry {
                 Front::Harness(harness) => held.agent == *harness,
                 Front::Unknown => true,
             };
-            in_front
+            (in_front || held.started)
                 && self.ended_session.as_deref() != Some(held.id.as_str())
                 && !self.conversations[at + 1..]
                     .iter()
@@ -188,18 +229,87 @@ impl Entry {
     }
 }
 
+impl<'a> HarnessReport<'a> {
+    /// The harness and the session (None: it names none) the report says run in the tab, and whether it says that the
+    /// session, or a turn of it, starts. None for a session's end.
+    pub(super) fn ran(&self) -> Option<(&'a str, Option<&'a str>, bool)> {
+        match *self {
+            HarnessReport::Started { agent, session_id, .. } => Some((agent, session_id, true)),
+            HarnessReport::Turn {
+                agent,
+                session_id,
+                starts,
+                ..
+            } => Some((agent, session_id, starts)),
+            HarnessReport::Running { agent, session_id, .. } => Some((agent, session_id, false)),
+            HarnessReport::Ended { .. } => None,
+        }
+    }
+}
+
 impl State {
     pub(super) fn conversations(&self) -> Vec<TabConversation> {
         self.open.iter().flat_map(Entry::running_conversations).collect()
     }
 
-    /// A conversation is one tab's, the last that ran it, as the history keeps it: a tab its harness left forgets it.
-    /// One where it still runs keeps it, since both tabs then run it.
+    /// The tab's Resume or Restart starts `conversation`, by its harness and id (None: one it can't name, or none).
+    pub(super) fn conversation_started(&mut self, tab_id: &str, conversation: Option<(&str, &str)>) {
+        let Some((agent, id)) = conversation else {
+            return;
+        };
+        if let Some(entry) = self.open.iter_mut().find(|e| e.info.tab_id == tab_id) {
+            entry.conversation_started(agent, id);
+        }
+        self.conversation_moved_to(tab_id, agent, id);
+    }
+
+    /// A harness in the shell panel's shell reported. The panel is no row, so nothing it runs is in `conversations`, but
+    /// its entry keeps which ones run for the row it may become (`Registry::adopt`).
+    pub(super) fn panel_reported(&mut self, by: Reporter<'_>, report: HarnessReport<'_>) {
+        let Some(panel) = self.panel_by_mut(by) else {
+            return;
+        };
+        match report.ran() {
+            Some((agent, id, starts)) => {
+                panel.conversation_reported(agent, id, starts);
+                if let Some(id) = id.filter(|_| starts) {
+                    self.conversation_moved_to(by.tab_id, agent, id);
+                }
+            }
+            None => {
+                if let HarnessReport::Ended { agent, session_id } = report {
+                    panel.conversation_ended(agent, session_id);
+                }
+            }
+        }
+    }
+
+    /// The shell panel's shell sent `mark`: back at its prompt, no harness runs in front of it.
+    pub(super) fn panel_marked(&mut self, by: Reporter<'_>, mark: &Mark) {
+        if matches!(mark, Mark::Finished(_) | Mark::PromptStart)
+            && let Some(panel) = self.panel_by_mut(by)
+        {
+            panel.back_at_the_prompt();
+        }
+    }
+
+    fn panel_by_mut(&mut self, by: Reporter<'_>) -> Option<&mut Entry> {
+        self.panel.as_mut().filter(|p| p.info.tab_id == by.tab_id && by.sent(p))
+    }
+
+    /// A conversation is one tab's, the last that ran it, as the history keeps it: a tab its harness left forgets it,
+    /// and so does the shell panel's shell, and one that only may run it (its harness never said so). One where it still
+    /// runs, by its harness's report or since the tab's own Resume started it, keeps it: both tabs then run it.
     pub(super) fn conversation_moved_to(&mut self, tab_id: &str, agent: &str, id: &str) {
-        for entry in self.open.iter_mut().filter(|e| e.info.tab_id != tab_id) {
+        let entries = self.open.iter_mut().chain(self.panel.iter_mut());
+        for entry in entries.filter(|e| e.info.tab_id != tab_id) {
+            let runs = entry
+                .running_conversations()
+                .iter()
+                .any(|c| c.agent == agent && c.session_id == id);
             entry
                 .conversations
-                .retain(|c| !c.left || c.agent != agent || c.id != id);
+                .retain(|c| c.agent != agent || c.id != id || (runs && (!c.left || c.started)));
         }
     }
 }
@@ -498,6 +608,194 @@ mod tests {
         let runs = reg.snapshot().conversations;
         assert_eq!(runs.len(), 1, "{runs:?}");
         assert_eq!(runs[0].tab_id, "b");
+    }
+
+    /// "a", a shell tab that stopped, whose own Resume starts `agent` on "s1": its new process's generation.
+    fn shell_tab_resumes(agent: &str) -> (Registry, u64) {
+        let (reg, old) = tab(None);
+        reg.mark_exited("a", old, 0);
+        let (_, _, generation) = reg.begin_resume_starting("a", true, Some((agent, "s1"))).unwrap();
+        assert_eq!(running(&reg), [format!("{agent} s1")], "before its process started");
+        reg.process_started("a", generation);
+        (reg, generation)
+    }
+
+    /// A shell tab's own Resume starts a harness the watcher can't see: what it reads of a WSL tab (nothing, or
+    /// `wsl.exe` alone) or of an administrator one (no chain at all) never says it is gone.
+    #[test]
+    fn a_conversation_a_shell_tab_resumed_runs_though_the_watcher_sees_no_harness() {
+        for agent in SUPPORTED {
+            for sees in [Started::Unread, Started::Nothing, Started::Program("wsl.exe".into())] {
+                let (reg, generation) = shell_tab_resumes(agent);
+                reg.set_read_foreground("a", generation, None, sees.clone());
+                assert_eq!(running(&reg), [format!("{agent} s1")], "{sees:?}");
+                // Its first report, and the watcher again.
+                starts(&reg, agent, "s1");
+                reg.set_read_foreground("a", generation, None, sees.clone());
+                assert_eq!(running(&reg), [format!("{agent} s1")], "{sees:?}, reported");
+            }
+        }
+    }
+
+    /// It runs until its own end, the shell's prompt, the process's exit, or the watcher reading its harness gone after
+    /// it read it there.
+    #[test]
+    fn a_conversation_a_shell_tab_resumed_runs_until_an_end_a_prompt_or_an_exit() {
+        type Leaves = fn(&Registry, u64, &str);
+        let ways: [(&str, Leaves); 5] = [
+            ("its end", |reg, _, agent| ends(reg, agent, "s1")),
+            ("the prompt", |reg, _, _| mark(reg, Mark::PromptStart)),
+            ("the exit", |reg, generation, _| reg.mark_exited("a", generation, 0)),
+            ("read gone", |reg, generation, agent| {
+                reads(reg, generation, agent, Some(agent));
+                assert_eq!(running(reg), [format!("{agent} s1")]);
+                reg.set_read_foreground("a", generation, None, Started::Nothing);
+            }),
+            // `/new` in Codex, which never reported the one it resumed.
+            ("another one of its harness", |reg, _, agent| {
+                starts(reg, agent, "s2");
+                assert_eq!(running(reg), [format!("{agent} s2")]);
+                ends(reg, agent, "s2");
+            }),
+        ];
+        for agent in SUPPORTED {
+            for (way, leaves) in ways {
+                let (reg, generation) = shell_tab_resumes(agent);
+                leaves(&reg, generation, agent);
+                assert_eq!(running(&reg), NONE, "{agent}, {way}");
+            }
+        }
+    }
+
+    /// review 2 of `1eaf887d`, finding 1: a shell that marks no prompt (integration off) still sends the launch line's
+    /// end mark, which only the process the tab runs now may send.
+    #[test]
+    fn the_end_mark_frees_a_conversation_a_shell_tab_resumed() {
+        for agent in SUPPORTED {
+            for reported in [false, true] {
+                let (reg, generation) = shell_tab_resumes(agent);
+                if reported {
+                    starts(&reg, agent, "s1");
+                }
+                reg.set_harness_exited("a", generation - 1);
+                assert_eq!(running(&reg), [format!("{agent} s1")], "an earlier process's");
+                let row = reg.row("a");
+                reg.set_harness_exited("a", generation);
+                assert_eq!(running(&reg), NONE, "{agent}, reported: {reported}");
+                assert_eq!(reg.row("a"), row);
+            }
+        }
+    }
+
+    /// The same review's finding 2: the harness of a shell tab's own Resume reports before the shell has marked any
+    /// command, so Marshell can't tell where it runs, and dies without a word. The shell's prompt frees its
+    /// conversation. One started behind that prompt (`&`) goes on.
+    #[test]
+    fn the_prompt_frees_a_conversation_a_shell_tab_resumed_that_reported() {
+        for agent in SUPPORTED {
+            let (reg, _) = shell_tab_resumes(agent);
+            starts(&reg, agent, "s1");
+            reports(&reg, agent, "s1");
+            assert_eq!(running(&reg), [format!("{agent} s1")]);
+            mark(&reg, Mark::Finished(Some(1)));
+            assert_eq!(running(&reg), NONE, "{agent}");
+
+            let (reg, _) = shell_tab_resumes(agent);
+            mark(&reg, Mark::Executed);
+            mark(&reg, Mark::Finished(Some(0)));
+            starts(&reg, agent, "s1");
+            mark(&reg, Mark::Finished(Some(0)));
+            assert_eq!(running(&reg), [format!("{agent} s1")], "behind the prompt");
+        }
+    }
+
+    /// The same review's finding 4: "a" ran s1 and now runs a command that may be any harness, or one of its harness that
+    /// reports nothing, so it counts as running s1 by a guess. Another tab that reports s1, or whose Resume starts it,
+    /// takes it. Where "a" itself reported it, both run it.
+    #[test]
+    fn a_tab_that_only_may_run_a_conversation_gives_it_to_the_tab_that_does() {
+        for agent in SUPPORTED {
+            for by_resume in [false, true] {
+                for (now, reported) in [("wsl.exe", false), (agent, false), (agent, true)] {
+                    let case = format!("{agent}, by resume: {by_resume}, {now}, reported: {reported}");
+                    let (reg, generation) = tab(None);
+                    mark(&reg, Mark::Executed);
+                    starts(&reg, agent, "s1");
+                    mark(&reg, Mark::Finished(Some(0)));
+                    mark(&reg, Mark::Executed);
+                    reads(&reg, generation, now, (now == agent).then_some(agent));
+                    if reported {
+                        starts(&reg, agent, "s1");
+                    }
+                    assert_eq!(running(&reg), [format!("{agent} s1")], "{case}");
+
+                    let second = reg.reserve("b", relaunch(Some(agent)));
+                    if by_resume {
+                        reg.mark_exited("b", second, 0);
+                        reg.begin_resume_starting("b", true, Some((agent, "s1"))).unwrap();
+                    } else {
+                        reg.process_started("b", second);
+                        reg.report_watched_harness(
+                            "b",
+                            HarnessReport::Started {
+                                agent,
+                                session_id: Some("s1"),
+                                dir: None,
+                                start: Start::Resumed,
+                            },
+                        );
+                    }
+                    let told = reg.snapshot().conversations;
+                    let tabs: Vec<_> = told.into_iter().map(|c| c.tab_id).collect();
+                    let both: &[&str] = if reported { &["a", "b"] } else { &["b"] };
+                    assert_eq!(tabs, both, "{case}");
+                }
+            }
+        }
+    }
+
+    /// One that reported in the shell panel's shell stays held once that shell is a tab, also where the watcher sees
+    /// nothing in front (a WSL shell), until its end, the prompt, the exit, or the watcher reading it there and then gone.
+    #[test]
+    fn a_conversation_carried_from_the_shell_panel_runs_though_the_watcher_sees_no_harness() {
+        type Leaves = fn(&Registry, &str);
+        let ways: [(&str, Leaves); 4] = [
+            ("its end", |reg, agent| ends(reg, agent, "s1")),
+            ("the prompt", |reg, _| mark(reg, Mark::PromptStart)),
+            ("the exit", |reg, _| reg.mark_exited("a", 0, 0)),
+            ("read gone", |reg, agent| {
+                reads(reg, 0, agent, Some(agent));
+                reg.set_read_foreground("a", 0, None, Started::Nothing);
+            }),
+        ];
+        for agent in SUPPORTED {
+            for (way, leaves) in ways {
+                let reg = Registry::new();
+                reg.open_panel("a", relaunch(None), "C:/work".into(), 0, || None);
+                starts(&reg, agent, "s1");
+                assert_eq!(running(&reg), NONE, "the panel is no tab");
+                reg.adopt("a", relaunch(None), "C:/work".into(), 0, || None);
+                reg.set_read_foreground("a", 0, None, Started::Nothing);
+                assert_eq!(running(&reg), [format!("{agent} s1")], "{way}");
+                leaves(&reg, agent);
+                assert_eq!(running(&reg), NONE, "{agent}, {way}");
+            }
+        }
+    }
+
+    /// One a tab's own Resume holds stays held there when another tab says it runs it too.
+    #[test]
+    fn a_conversation_a_tab_resumed_stays_its_own_when_another_tab_reports_it() {
+        let (reg, generation) = shell_tab_resumes("codex");
+        reg.reserve("b", relaunch(Some("codex")));
+        reg.conversation_recorded("b", "codex", "s1");
+        let tabs = |reg: &Registry| {
+            let told = reg.snapshot().conversations;
+            told.into_iter().map(|c| c.tab_id).collect::<Vec<_>>()
+        };
+        assert_eq!(tabs(&reg), ["a", "b"]);
+        reg.mark_exited("a", generation, 0);
+        assert_eq!(tabs(&reg), ["b"]);
     }
 
     /// One resumed by hand in a second tab while the first still runs it: the first holds it once the second's left.

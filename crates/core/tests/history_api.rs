@@ -695,6 +695,290 @@ async fn a_resumed_conversation_is_refused_while_its_harness_runs_and_reports_no
     }
 }
 
+/// Writes the transcript of `agent`'s conversation `id` and records it for `tab` at `at_ms`, as its SessionStart does,
+/// with no row of the tab.
+fn record(env: &Env, tab: &str, agent: &str, id: &str, at_ms: u64) {
+    let name = match agent {
+        "codex" => format!("rollout-2026-12-25T10-00-00-{id}.jsonl"),
+        _ => format!("{id}.jsonl"),
+    };
+    let transcript = env.work.path().join(name);
+    std::fs::write(&transcript, BASIC).unwrap();
+    let body = json!({
+        "hook_event_name": "SessionStart",
+        "session_id": id,
+        "transcript_path": transcript.to_string_lossy(),
+        "cwd": env.work.path().to_string_lossy(),
+    });
+    env.state.history().note_event(agent, tab, None, &body, at_ms, None);
+}
+
+/// A second run of the app on `env`'s home, whose last run left the tab "t1", launched as `agent` (None: a shell), with
+/// the harness `harness` running in it. Its programs wait on their input.
+fn next_run(env: Env, agent: Option<&str>, harness: &str) -> Env {
+    let Env { home, work, .. } = env;
+    let tab = marshell_protocol::api::SavedTab {
+        tab_id: "t1".into(),
+        name: "Tab".into(),
+        agent: agent.map(str::to_string),
+        profile_id: "printer".into(),
+        cwd: work.path().to_string_lossy().into_owned(),
+        current_dir: None,
+        mode: None,
+        muted: false,
+        elevated: false,
+        preset: None,
+        harness: Some(Some(harness.into())),
+        named: None,
+        terminal_background: None,
+    };
+    let layout = marshell_protocol::api::LayoutDoc {
+        tabs: vec![tab],
+        ..Default::default()
+    };
+    marshell_core::layout::save(home.path(), &layout).unwrap();
+    env_with(home, work, waiter())
+}
+
+/// marshell-reviewer's Important 1 on `38b6ee53` (#647): a shell tab of the last run whose harness was typed by hand
+/// brings it back with its own Resume. The row is a shell's (no `agent`), and nothing names the harness there before it
+/// reports: its conversation runs from the start all the same.
+#[tokio::test]
+async fn a_shell_tabs_own_resume_holds_the_conversation_it_starts() {
+    for agent in ["claude", "codex"] {
+        let env = env();
+        record(&env, "t1", agent, ID, 1000);
+        let env = next_run(env, None, agent);
+        let (status, text) = call(&env.app, req("POST", "/v1/sessions/t1/resume", Some(resume_body()))).await;
+        assert_eq!(status, StatusCode::OK, "{agent}: {text}");
+        let row = tab_row(&env.app, "t1").await;
+        let told = get_json(&env.app, "/v1/sessions").await.1["conversations"].clone();
+        let uri = format!("/v1/history/{agent}/{ID}/resume");
+        let (status, text) = call(&env.app, req("POST", &uri, Some(resume_body()))).await;
+        stop_tab(&env, "t1");
+        assert!(row["agent"].is_null(), "{agent}: {row}");
+        assert_eq!(status, StatusCode::CONFLICT, "{agent}: {text}");
+        assert_eq!(
+            told,
+            json!([{"agent": agent, "session_id": ID, "tab_id": "t1"}]),
+            "{agent}"
+        );
+        runs_none(&env, "t1").await;
+    }
+}
+
+/// The same finding's second case: the tab ran one conversation, then another, which since moved to a second tab. Its
+/// own Resume or Restart starts the first one, which this run of the app never heard of.
+#[tokio::test]
+async fn a_tabs_own_resume_or_restart_holds_a_conversation_the_app_had_not_seen_in_it() {
+    for (agent, start) in [
+        ("claude", "resume"),
+        ("claude", "restart"),
+        ("codex", "resume"),
+        ("codex", "restart"),
+    ] {
+        let case = format!("{agent}, {start}");
+        let env = env();
+        record(&env, "t1", agent, ID, 1000);
+        record(&env, "t1", agent, CODEX_ID, 2000);
+        let env = next_run(env, Some(agent), agent);
+        record(&env, "t2", agent, CODEX_ID, 3000);
+        let (status, text) = call(
+            &env.app,
+            req("POST", &format!("/v1/sessions/t1/{start}"), Some(resume_body())),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{case}: {text}");
+        let told = get_json(&env.app, "/v1/sessions").await.1["conversations"].clone();
+        let uri = format!("/v1/history/{agent}/{ID}/resume");
+        let (status, text) = call(&env.app, req("POST", &uri, Some(resume_body()))).await;
+        stop_tab(&env, "t1");
+        assert_eq!(status, StatusCode::CONFLICT, "{case}: {text}");
+        assert_eq!(
+            told,
+            json!([{"agent": agent, "session_id": ID, "tab_id": "t1"}]),
+            "{case}"
+        );
+        runs_none(&env, "t1").await;
+    }
+}
+
+/// #647: a conversation of an earlier tab, resumed by hand in the sidebar's shell, reports before that shell becomes a
+/// tab ("Open in a pane", or the watcher once it saw the harness twice). The tab keeps what was reported there: History
+/// refuses the conversation while the harness runs, and resumes it where its session ended, or its shell was back at the
+/// prompt, before the move.
+#[tokio::test]
+async fn a_conversation_resumed_in_the_sidebars_shell_is_refused_once_that_shell_is_a_tab() {
+    let away = marshell_protocol::api::UiView {
+        window_focused: false,
+        visible_tabs: Vec::new(),
+        main_tab: None,
+    };
+    for agent in ["claude", "codex"] {
+        for left_by in [None, Some("its end"), Some("the prompt")] {
+            let case = format!("{agent}, left by {left_by:?}");
+            let env = env_with(tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), waiter());
+            let name = match agent {
+                "codex" => format!("rollout-2026-12-25T10-00-00-{ID}.jsonl"),
+                _ => format!("{ID}.jsonl"),
+            };
+            let transcript = env.work.path().join(name);
+            record(&env, "t0", agent, ID, 1000);
+            let body = json!({ "cwd": env.work.path().to_string_lossy(), "cols": 80, "rows": 24 });
+            let (status, text) = call(&env.app, req("POST", "/v1/shell-panel", Some(body))).await;
+            assert_eq!(status, StatusCode::OK, "{case}: {text}");
+            let tab = tab_of(&text);
+
+            hook(&env, &tab, agent, "SessionStart", ID, &transcript).await;
+            match left_by {
+                Some("its end") => hook(&env, &tab, agent, "SessionEnd", ID, &transcript).await,
+                Some(_) => env
+                    .state
+                    .registry()
+                    .mark(tab.as_str(), marshell_core::pty::Mark::Finished(Some(0)), &away),
+                None => {}
+            }
+            let (adopted, text) = call(&env.app, req("POST", "/v1/shell-panel/adopt", None)).await;
+            let told = get_json(&env.app, "/v1/sessions").await.1["conversations"].clone();
+            let uri = format!("/v1/history/{agent}/{ID}/resume");
+            let (status, answer) = call(&env.app, req("POST", &uri, Some(resume_body()))).await;
+            stop_tab(&env, &tab);
+            if status == StatusCode::OK {
+                stop_tab(&env, &tab_of(&answer));
+            }
+
+            assert_eq!(adopted, StatusCode::OK, "{case}: {text}");
+            if left_by.is_some() {
+                assert_eq!(status, StatusCode::OK, "{case}: {answer}");
+                assert_eq!(told, Value::Null, "{case}");
+            } else {
+                assert_eq!(status, StatusCode::CONFLICT, "{case}: {answer}");
+                assert_eq!(
+                    told,
+                    json!([{"agent": agent, "session_id": ID, "tab_id": tab}]),
+                    "{case}"
+                );
+            }
+        }
+    }
+}
+
+/// How many look-ups for a conversation's transcript wait at `held_look_up`, and whether they may go on.
+static LOOK_UPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static LOOK_UPS_HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Stands in for how the look-up tells a network drive, which it asks for the transcript's path: no drive is one, and
+/// the answer waits while the look-ups are held, as one in a WSL distro that is starting does.
+fn held_look_up(_: char) -> bool {
+    use std::sync::atomic::Ordering::SeqCst;
+    if LOOK_UPS_HELD.load(SeqCst) {
+        LOOK_UPS.fetch_add(1, SeqCst);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while LOOK_UPS_HELD.load(SeqCst) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    false
+}
+
+/// marshell-reviewer's Important 2 on `38b6ee53` (#647): of two Resumes of one conversation at once, one starts it. The
+/// second finds it held though the first is still looking its transcript up. A conversation that starts running in a
+/// tab meanwhile stops the Resume too, and one that doesn't start is let go.
+#[tokio::test]
+async fn two_resumes_of_one_conversation_at_once_start_one_harness() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let held_env = || {
+        let (home, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        common::tie_children_to_test();
+        let state = AppState::new(
+            TOKEN.into(),
+            PORT,
+            vec!["http://tauri.localhost".into()],
+            home.path().to_path_buf(),
+            vec![waiter()],
+        )
+        .with_agent_check(|_| true)
+        .with_codex_version(None)
+        .with_drive_is_remote(held_look_up);
+        Env {
+            app: router(state.clone()),
+            state,
+            home,
+            work,
+        }
+    };
+    let looking = async |count: usize| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while LOOK_UPS.load(SeqCst) < count {
+            assert!(Instant::now() < deadline, "no look-up number {count}");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    for agent in ["claude", "codex"] {
+        let env = held_env();
+        record(&env, "t1", agent, ID, 1000);
+        let uri = format!("/v1/history/{agent}/{ID}/resume");
+        let press = || {
+            let (app, uri) = (env.app.clone(), uri.clone());
+            tokio::spawn(async move { call(&app, req("POST", &uri, Some(resume_body()))).await })
+        };
+
+        LOOK_UPS.store(0, SeqCst);
+        LOOK_UPS_HELD.store(true, SeqCst);
+        let first = press();
+        looking(1).await;
+        let second = press();
+        // The second either answers while the first is held, or waits at its own look-up.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !second.is_finished() && LOOK_UPS.load(SeqCst) < 2 {
+            assert!(Instant::now() < deadline, "{agent}: the second Resume did neither");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        LOOK_UPS_HELD.store(false, SeqCst);
+        let (first, second) = (first.await.unwrap(), second.await.unwrap());
+        for (status, text) in [&first, &second] {
+            if *status == StatusCode::OK {
+                stop_tab(&env, &tab_of(text));
+            }
+        }
+        assert_eq!(first.0, StatusCode::OK, "{agent}: {}", first.1);
+        assert_eq!(second.0, StatusCode::CONFLICT, "{agent}: {}", second.1);
+        assert!(second.1.contains("It is already starting."), "{agent}: {}", second.1);
+        runs_none(&env, &tab_of(&first.1)).await;
+
+        // While a Resume looks it up, the conversation starts in a tab by hand.
+        LOOK_UPS.store(0, SeqCst);
+        LOOK_UPS_HELD.store(true, SeqCst);
+        let late = press();
+        looking(1).await;
+        reserve_tab(&env, "t9", Some(agent));
+        env.state.registry().report_harness(
+            "t9",
+            marshell_core::registry::HarnessReport::Started {
+                agent,
+                session_id: Some(ID),
+                dir: None,
+                start: marshell_core::registry::Start::Conversation,
+            },
+        );
+        LOOK_UPS_HELD.store(false, SeqCst);
+        let (status, text) = late.await.unwrap();
+        if status == StatusCode::OK {
+            stop_tab(&env, &tab_of(&text));
+        }
+        assert_eq!(status, StatusCode::CONFLICT, "{agent}: {text}");
+        assert!(text.contains(RUNNING_IN_A_TAB), "{agent}: {text}");
+
+        // That Resume started nothing: the conversation is free again once the tab's harness is gone.
+        env.state
+            .registry()
+            .set_state("t9", marshell_protocol::api::SessionState::Ended);
+        let (status, text) = press().await.unwrap();
+        assert_eq!(status, StatusCode::OK, "{agent}: {text}");
+        stop_tab(&env, &tab_of(&text));
+    }
+}
+
 /// #647: two harnesses started by hand, one after the other, in one shell tab. The first one's conversation is refused
 /// while it runs and resumes once the shell is back at its prompt; then only the second one's runs in the tab. The
 /// window is told the same with the session list.
@@ -1295,9 +1579,10 @@ async fn name_conversation(env: &Env, name: &str) {
 #[tokio::test]
 async fn fork_starts_a_tab_with_fork_session_even_while_running() {
     let env = env();
-    seed(&env, ID);
-    // Tab t1 is Running and holds the conversation, so Resume refuses it.
+    // Tab t1 is Running and holds the conversation, so Resume refuses it. The tab is there before its harness's first
+    // report, as in the app.
     reserve_tab(&env, "t1", Some("claude"));
+    seed(&env, ID);
     name_conversation(&env, "Mine").await;
     let resume = format!("/v1/history/claude/{ID}/resume");
     let (status, _) = call(&env.app, req("POST", &resume, Some(resume_body()))).await;

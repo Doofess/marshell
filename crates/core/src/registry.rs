@@ -6,6 +6,7 @@ mod conversations;
 mod ssh;
 mod turns;
 
+pub(crate) use conversations::KEPT as CONVERSATIONS_KEPT;
 pub use ssh::SshWatch;
 
 use std::collections::VecDeque;
@@ -1271,7 +1272,8 @@ impl State {
     }
 
     /// Where an agent's report for the tab folds: its open row, else the shell panel's entry while `tab_id` is the
-    /// panel's shell. Only the live-status fold and the turns read the panel's entry; every other change is a row's.
+    /// panel's shell. Only the live-status fold and the turns read the panel's entry; every other change is a row's, but
+    /// for its conversations (`panel_reported`).
     fn reported_mut(&mut self, tab_id: &str) -> Option<&mut Entry> {
         self.open
             .iter_mut()
@@ -1467,7 +1469,7 @@ impl Registry {
     /// When the shell was the panel's (`open_panel`), its entry leaves the panel in the same critical section, so a
     /// report can't fall between the two. The row keeps what the panel's entry followed: the current directory, and what
     /// its agent reported there: the turns and the seen ones, the live status, a held Done and a wait for subagents, so a
-    /// turn that finishes across the move counts once. Without a panel entry, `reported` reads the directory the shell
+    /// turn that finishes across the move counts once, and the conversations that run there (#647). Without a panel entry, `reported` reads the directory the shell
     /// last reported; it is called under the registry's lock, so a report the shell sends meanwhile reaches the row.
     ///
     /// Nobody named the shell: the row's name follows what runs in it, and `relaunch`'s name, its profile's, is its
@@ -1503,7 +1505,8 @@ impl Registry {
             current.as_deref(),
             naming,
         );
-        if let Some(panel) = panel {
+        if let Some(mut panel) = panel {
+            entry.conversations_carried(&mut panel);
             entry.dir_generation = panel.dir_generation;
             entry.info.turns = panel.info.turns;
             entry.turn_state = panel.turn_state;
@@ -1954,16 +1957,18 @@ impl Registry {
     /// only one succeeds. Returns how to start it, the state it had (for `set_state` if the start
     /// fails) and the generation of the process to start.
     pub fn begin_resume(&self, tab_id: &str) -> Result<(Relaunch, SessionState, u64), ResumeRefusal> {
-        self.begin_resume_starting(tab_id, true)
+        self.begin_resume_starting(tab_id, true, None)
     }
 
     /// `begin_resume`, where `launched` says whether the new process runs what the tab was launched as. A launched
     /// harness's tab whose harness had returned to its shell when it stopped starts its shell (#410): it is a shell row
-    /// from the start, as it was when it stopped.
+    /// from the start, as it was when it stopped. `conversation` is the one it starts, by its harness and id: it runs in
+    /// the tab from here on (#647).
     pub fn begin_resume_starting(
         &self,
         tab_id: &str,
         launched: bool,
+        conversation: Option<(&str, &str)>,
     ) -> Result<(Relaunch, SessionState, u64), ResumeRefusal> {
         let mut state = self.state.lock().unwrap();
         let generation = state.next_generation();
@@ -2003,6 +2008,7 @@ impl Registry {
         entry.info.turns = Default::default();
         entry.turn_state = Default::default();
         let relaunch = entry.spec.clone();
+        state.conversation_started(tab_id, conversation);
         self.tx.send_replace(state.snapshot());
         Ok((relaunch, previous, generation))
     }
@@ -2016,7 +2022,16 @@ impl Registry {
         tab_id: &str,
         mode: impl Into<Option<SessionMode>>,
     ) -> Result<(Relaunch, u64), ResumeRefusal> {
-        let mode = mode.into();
+        self.begin_restart_starting(tab_id, mode.into(), None)
+    }
+
+    /// `begin_restart`, where `conversation` is the one it starts, as `begin_resume_starting` takes it.
+    pub fn begin_restart_starting(
+        &self,
+        tab_id: &str,
+        mode: Option<SessionMode>,
+        conversation: Option<(&str, &str)>,
+    ) -> Result<(Relaunch, u64), ResumeRefusal> {
         let mut state = self.state.lock().unwrap();
         let generation = state.next_generation();
         let entry = state
@@ -2051,6 +2066,7 @@ impl Registry {
         entry.info.turns = Default::default();
         entry.turn_state = Default::default();
         let relaunch = entry.spec.clone();
+        state.conversation_started(tab_id, conversation);
         self.tx.send_replace(state.snapshot());
         Ok((relaunch, generation))
     }
@@ -2291,7 +2307,7 @@ impl Registry {
                 entry.harness_left_front(&gone);
             }
             if started == Started::Nothing {
-                entry.nothing_in_front();
+                entry.nothing_read_in_front();
             }
         }
         if entry.info.foreground != foreground {
@@ -2417,6 +2433,9 @@ impl Registry {
         };
         let mut state = self.state.lock().unwrap();
         let Some(entry) = state.open_by_mut(by) else {
+            // The shell panel's shell is no row, but its conversations go with it when it becomes one (`adopt`).
+            state.panel_reported(by, report);
+            self.tell_conversations(&state);
             return false;
         };
         let changed = match report {
@@ -2453,18 +2472,7 @@ impl Registry {
             }
         };
         // After the fold: the end of the conversation a start takes the place of (`conversation_starts`) comes first.
-        let ran = match report {
-            HarnessReport::Started { agent, session_id, .. } => Some((agent, session_id, true)),
-            HarnessReport::Turn {
-                agent,
-                session_id,
-                starts,
-                ..
-            } => Some((agent, session_id, starts)),
-            HarnessReport::Running { agent, session_id, .. } => Some((agent, session_id, false)),
-            HarnessReport::Ended { .. } => None,
-        };
-        if let Some((agent, session_id, starts)) = ran {
+        if let Some((agent, session_id, starts)) = report.ran() {
             entry.conversation_reported(agent, session_id, starts);
             if let Some(id) = session_id.filter(|_| starts) {
                 state.conversation_moved_to(by.tab_id, agent, id);
@@ -2755,6 +2763,7 @@ impl Registry {
         let mut guard = self.state.lock().unwrap();
         let state = &mut *guard;
         let Some(entry) = state.open.iter_mut().find(|e| e.info.tab_id == tab_id) else {
+            state.panel_marked(by, &mark);
             return;
         };
         if entry.info.state != SessionState::Running {
@@ -2807,7 +2816,7 @@ impl Registry {
             if let Some(agent) = entry.info.foreground.as_ref().and_then(|f| f.agent.clone()) {
                 entry.harness_left_front(&agent);
             }
-            entry.nothing_in_front();
+            entry.back_at_the_prompt();
         }
         let hook_agent_cleared = command_ended && entry.drop_hook_agent();
         let mut cleared = (command_ended && entry.info.foreground.take().is_some()) | hook_agent_cleared;
@@ -2868,7 +2877,7 @@ impl Registry {
         if changed || cleared {
             self.tx.send_replace(state.snapshot());
         } else {
-            self.tell_conversations(&state);
+            self.tell_conversations(state);
         }
     }
 
@@ -3387,8 +3396,9 @@ impl Registry {
     }
 
     /// Records that the launched harness of the process of `generation` has returned to its shell: from now on the row is
-    /// a shell row, whose harness is whatever its shell runs in front. Ignored for an old `generation`, a row that is not
-    /// Running or one that was not launched as a harness. Broadcasts when the row changed.
+    /// a shell row, whose harness is whatever its shell runs in front. A row that was not launched as a harness (a shell
+    /// tab whose own Resume started one) only learns that its conversations left. Ignored for an old `generation` or a
+    /// row that is not Running. Broadcasts when the row, or the conversations that run, changed.
     pub(crate) fn set_harness_exited(&self, tab_id: &str, generation: u64) {
         let mut state = self.state.lock().unwrap();
         if let Some(entry) = state
@@ -3396,14 +3406,16 @@ impl Registry {
             .iter_mut()
             .find(|e| e.info.tab_id == tab_id && e.generation == generation)
             && entry.info.state == SessionState::Running
-            && entry.info.agent.is_some()
         {
-            entry.harness_exited = true;
-            // What the watcher said took the launched one's place was read as a launched row's: the shell's own
-            // readings start now.
-            entry.displaced_by = None;
             entry.conversations_left();
-            if entry.follow_harness() {
+            let launched = entry.info.agent.is_some();
+            if launched {
+                entry.harness_exited = true;
+                // What the watcher said took the launched one's place was read as a launched row's: the shell's own
+                // readings start now.
+                entry.displaced_by = None;
+            }
+            if launched && entry.follow_harness() {
                 self.tx.send_replace(state.snapshot());
             } else {
                 self.tell_conversations(&state);
@@ -5304,7 +5316,7 @@ mod tests {
         let first = reg.reserve("l", launched);
         reg.set_harness_exited("l", first);
         reg.mark_exited("l", first, 0);
-        let (_, second, generation) = reg.begin_resume_starting("l", false).unwrap();
+        let (_, second, generation) = reg.begin_resume_starting("l", false, None).unwrap();
         assert_ne!(second, SessionState::Running);
         reg.process_started_in("l", generation, Some("C:/work/sub"));
         let resumed = row(&reg, "l");
@@ -5327,7 +5339,7 @@ mod tests {
         reg.process_started("l", first);
         assert_eq!(row(&reg, "l").harness.as_deref(), Some("claude"));
         reg.mark_exited("l", first, 0);
-        let (_, _, generation) = reg.begin_resume_starting("l", false).unwrap();
+        let (_, _, generation) = reg.begin_resume_starting("l", false, None).unwrap();
         reg.mark_exited("l", generation, 0);
         reg.process_started_in("l", generation, Some("C:/work/sub"));
         let resumed = row(&reg, "l");

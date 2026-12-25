@@ -1078,6 +1078,149 @@ async fn a_conversation_whose_harness_left_its_shell_resumes_from_history() {
     drop(dir);
 }
 
+/// The folder of the launcher scripts of `a_shell_tabs_own_resume_holds_its_conversation_until_its_shells_prompt`, read by
+/// `find_resumed`, a plain function.
+static RESUMED_PROGRAMS: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+fn find_resumed(command: &str) -> Option<PathBuf> {
+    Some(RESUMED_PROGRAMS.get()?.join(format!("{command}.cmd")))
+}
+
+/// #647: a shell tab of the last run whose harness was typed by hand brings it back with its own Resume. Nothing names
+/// the harness on that row, so only the shell's marks say when it left: no shell may mark a prompt before it runs the
+/// line, and each marks one after it. One without integration marks none: there the line's own end mark says it. Meanwhile History refuses the conversation, and then it resumes.
+#[tokio::test]
+async fn a_shell_tabs_own_resume_holds_its_conversation_until_its_shells_prompt() {
+    const SESSION: &str = "00000000-0000-4000-8000-000000000648";
+    let dir = stand_in_dir();
+    let exe = dir.path().join(STAND_IN);
+    // After `dir`, so on an unwind it drops first: the stand-ins are stopped by their PIDs before their folder goes.
+    let reaper = StandInReaper::new(&exe);
+    for command in ["claude", "codex"] {
+        // For cmd and PowerShell, and for Git Bash.
+        std::fs::write(
+            dir.path().join(format!("{command}.cmd")),
+            format!("@echo off\r\n\"{}\" sleep-then-exit 4\r\n", exe.display()),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join(command),
+            format!(
+                "#!/bin/sh\n'{}' sleep-then-exit 4\n",
+                exe.display().to_string().replace('\\', "/")
+            ),
+        )
+        .unwrap();
+    }
+    RESUMED_PROGRAMS.set(dir.path().to_path_buf()).unwrap();
+    // The scripts' folder and Windows' own alone: no real harness can be found by its command word.
+    let windows = std::env::var("SystemRoot").unwrap();
+    let path = format!(
+        r"{};{windows}\System32;{windows};{windows}\System32\WindowsPowerShell\v1.0",
+        dir.path().display()
+    );
+    let bash_home = tempfile::tempdir().unwrap();
+    let mut shells = integrated_shells(bash_home.path());
+    let mut without = [cmd(), windows_powershell()];
+    without.iter_mut().for_each(|p| p.shell_integration = false);
+    shells.extend(without);
+    for (at, mut profile) in shells.into_iter().enumerate() {
+        let (agent, file) = match at % 2 {
+            0 => ("claude", format!("{SESSION}.jsonl")),
+            _ => ("codex", format!("rollout-2026-12-25T10-00-00-{SESSION}.jsonl")),
+        };
+        let case = format!("{agent} in {}, integration: {}", profile.id, profile.shell_integration);
+        if profile.id == "pwsh" {
+            // Not on the short PATH.
+            let found = std::process::Command::new("where.exe")
+                .arg("pwsh.exe")
+                .output()
+                .unwrap();
+            let found = String::from_utf8_lossy(&found.stdout).into_owned();
+            profile.command[0] = found.lines().next().unwrap().trim().to_string();
+        }
+        profile.env.push(("PATH".into(), path.clone()));
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let cwd = work.path().to_string_lossy().into_owned();
+        let layout = marshell_protocol::api::LayoutDoc {
+            tabs: vec![marshell_protocol::api::SavedTab {
+                tab_id: "t1".into(),
+                name: "Tab".into(),
+                agent: None,
+                profile_id: profile.id.clone(),
+                cwd: cwd.clone(),
+                current_dir: None,
+                mode: None,
+                muted: false,
+                elevated: false,
+                preset: None,
+                harness: Some(Some(agent.into())),
+                named: None,
+                terminal_background: None,
+            }],
+            ..Default::default()
+        };
+        marshell_core::layout::save(home.path(), &layout).unwrap();
+        let state = state_in(home.path(), vec![profile.clone()])
+            .with_claude_version(None)
+            .with_agent_path(find_resumed);
+        let transcript = work.path().join(&file);
+        std::fs::write(&transcript, "{}\n").unwrap();
+        let start = serde_json::json!({
+            "hook_event_name": "SessionStart", "session_id": SESSION, "cwd": cwd,
+            "transcript_path": transcript.to_string_lossy(),
+        });
+        state.history().note_event(agent, "t1", None, &start, 1000, None);
+        let app = router(state.clone());
+        let post = async |path: &str| {
+            let size = serde_json::json!({"cols": 160, "rows": 24});
+            let res = app.clone().oneshot(api("POST", path, Some(size))).await.unwrap();
+            let status = res.status();
+            (status, json_of(res).await)
+        };
+        let from_history = format!("/v1/history/{agent}/{SESSION}/resume");
+
+        let own = post("/v1/sessions/t1/resume").await;
+        let runs = || !state.registry().snapshot().conversations.is_empty();
+        let in_front = || {
+            let chain = state.session("t1").and_then(|s| s.foreground_chain());
+            chain.is_some_and(|c| c.iter().any(|p| p == "stand-in-marshell-test"))
+        };
+        // Held at every look from the click until the harness runs in front.
+        let (clicked, mut held) = (Instant::now(), true);
+        while !in_front() && clicked.elapsed() < Duration::from_secs(20) {
+            held &= runs();
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let refused = post(&from_history).await;
+        let ran = in_front();
+        let back = Instant::now();
+        while runs() && back.elapsed() < Duration::from_secs(20) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let (left, gone) = (!runs(), !in_front());
+        let text = screen(&state, "t1");
+        let resumed = post(&from_history).await;
+        stop(&state, "t1");
+        if let Some(tab) = resumed.1["tab_id"].as_str() {
+            stop(&state, tab);
+        }
+
+        assert_eq!(own.0, StatusCode::OK, "{case}: {}", own.1);
+        assert!(held, "{case}: let go before its harness ran; {text:?}");
+        assert!(
+            ran,
+            "{case}: the stand-in never ran, or left before Resume was asked; {text:?}"
+        );
+        assert_eq!(refused.0, StatusCode::CONFLICT, "{case}: {}", refused.1);
+        assert!(left && gone, "{case}: left {left}, gone {gone}; {text:?}");
+        assert_eq!(resumed.0, StatusCode::OK, "{case}: {}", resumed.1);
+    }
+    drop(reaper);
+    drop(dir);
+}
+
 /// SCOPE.md's exception of 2026-12-07: a stand-in a launcher script started is stopped by its PID, which the reaper
 /// finds by the stand-in's full path. One with the same name in another folder is not its to stop.
 #[test]
