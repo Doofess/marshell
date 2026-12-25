@@ -1225,135 +1225,9 @@ async fn push_runs_the_hook_and_streams_its_output() {
     assert_eq!(rig.scratch.status_calls(), 2);
 }
 
-/// Whether Windows lists a process with this id.
-#[cfg(windows)]
-fn process_is_running(pid: u32) -> bool {
-    let out = std::process::Command::new("tasklist")
-        .args(["/FI", &format!("PID eq {pid}"), "/NH"])
-        .output()
-        .unwrap();
-    String::from_utf8_lossy(&out.stdout)
-        .split_whitespace()
-        .any(|word| word == pid.to_string())
-}
-
-#[cfg(windows)]
-#[tokio::test]
-async fn push_cancel_ends_the_hook_and_moves_nothing() {
-    /// Ends exactly the process with this id, if the test left it running.
-    struct EndProcess(u32);
-    impl Drop for EndProcess {
-        fn drop(&mut self) {
-            if process_is_running(self.0) {
-                let ended = std::process::Command::new("taskkill")
-                    .args(["/PID", &self.0.to_string(), "/F", "/T"])
-                    .output();
-                if let Ok(out) = ended {
-                    let said = [out.stdout, out.stderr].concat();
-                    let said = String::from_utf8_lossy(&said).replace(['\r', '\n'], " ");
-                    log_past_capture(&format!("the hook's guard ended pid {}: {said}", self.0));
-                }
-            }
-        }
-    }
-
-    // #604, for one run on GitHub: past libtest's capture, which keeps back what a passing test prints.
-    fn log_past_capture(line: &str) {
-        use std::io::Write;
-        let _ = std::io::stderr().write_all(format!("\n#604: {line}\n").as_bytes());
-    }
-
-    // #604, for one run on GitHub: says when a process holds the dead hook's pid again, and which program it runs.
-    fn watch_for_reuse(pid: u32, dead_since: Instant) {
-        use windows_sys::Win32::Foundation::CloseHandle;
-        use windows_sys::Win32::System::Threading::{
-            OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
-            QueryFullProcessImageNameW, WaitForSingleObject,
-        };
-        while dead_since.elapsed() < Duration::from_secs(15) {
-            // SAFETY: the result is checked, and the handle is closed below.
-            let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, 0, pid) };
-            if !handle.is_null() {
-                let mut buf = [0u16; 1024];
-                let mut len = buf.len() as u32;
-                // SAFETY: the handle has both rights, `buf` holds `len` u16s, and the handle is closed once.
-                let (runs, named) = unsafe {
-                    let runs = WaitForSingleObject(handle, 0) != 0;
-                    let named = QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len);
-                    CloseHandle(handle);
-                    (runs, named != 0)
-                };
-                if runs {
-                    let image = if named {
-                        String::from_utf16_lossy(&buf[..len as usize])
-                    } else {
-                        "?".into()
-                    };
-                    let after = dead_since.elapsed();
-                    log_past_capture(&format!(
-                        "the dead hook's pid {pid} runs again after {after:?}: {image}"
-                    ));
-                    return;
-                }
-            }
-            std::thread::sleep(Duration::from_millis(2));
-        }
-        log_past_capture(&format!("the dead hook's pid {pid} wasn't given out again in 15 s"));
-    }
-
-    let rig = Rig::new();
-    // GitHub's branch (the bare repository's) is at `base`; the push would move it to `head`.
-    rig.scratch.git(&[
-        "push",
-        "-q",
-        &slash(&rig.bare),
-        &format!("{}:refs/heads/feat/login", rig.base),
-    ]);
-    let pid_file = rig.scratch.root.join("hook.pid");
-    // Git for Windows' shell: `$$` is its own number, and `winpid` is the one Windows has for it.
-    rig.hook(&format!("cat /proc/$$/winpid > \"{}\"\nsleep 60", slash(&pid_file)));
-    let (app, tab) = open(&rig.state(), &rig.scratch).await;
-    let id = start_push(&rig, &app, &tab).await;
-
-    let started = Instant::now();
-    let pid = loop {
-        if let Ok(text) = std::fs::read_to_string(&pid_file)
-            && let Ok(pid) = text.trim().parse::<u32>()
-        {
-            break pid;
-        }
-        assert!(started.elapsed() < Duration::from_secs(30), "the hook never started");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    };
-    let _end = EndProcess(pid);
-    assert!(process_is_running(pid), "the hook's shell is not running");
-
-    let (status, _) = call(&app, "POST", &format!("/v1/pushes/{id}/cancel"), None).await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
-    let done = finished(&app, &id).await;
-    assert_eq!(done["state"], "cancelled", "{done}");
-    assert_eq!(done["reason"], Value::Null);
-
-    let waited = Instant::now();
-    while process_is_running(pid) {
-        assert!(
-            waited.elapsed() < Duration::from_secs(5),
-            "the hook outlived the cancelled push"
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    let dead_since = Instant::now();
-    std::thread::spawn(move || watch_for_reuse(pid, dead_since));
-    assert_eq!(rig.bare_ref("feat/login"), rig.base, "the branch did not move");
-    // Cancelling an ended push changes nothing.
-    let (status, _) = call(&app, "POST", &format!("/v1/pushes/{id}/cancel"), None).await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
-    assert_eq!(github(&app, &tab, false).await["push"], Value::Null);
-}
-
 /// The shell that runs a push's hook, held by its handle: while that is open, Windows gives its pid to no other process.
-/// Held by its pid alone, a hook that had ended was taken for running once another test's `git` had that pid, and the
-/// `taskkill` meant for the hook ended that `git` (#604).
+/// By its pid alone, a hook that ended reads as running again once another process has that pid, another test's `git`
+/// say, and a `taskkill` meant for the hook ends that one (#604).
 #[cfg(windows)]
 struct HookShell(windows_sys::Win32::Foundation::HANDLE);
 
@@ -1397,7 +1271,7 @@ impl Drop for HookShell {
 
 #[cfg(windows)]
 #[tokio::test]
-async fn push_cancel_ends_the_hook_and_moves_nothing_held() {
+async fn push_cancel_ends_the_hook_and_moves_nothing() {
     let rig = Rig::new();
     // GitHub's branch (the bare repository's) is at `base`; the push would move it to `head`.
     rig.scratch.git(&[
