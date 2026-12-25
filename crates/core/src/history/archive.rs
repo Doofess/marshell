@@ -51,7 +51,12 @@ pub fn write_meta(home: &Path, meta: &SessionMeta) -> anyhow::Result<()> {
         .own_agent
         .clone()
         .or_else(|| stored.as_ref().and_then(|old| old.own_agent.clone()));
+    let cwd = stored
+        .as_ref()
+        .map_or(&*meta.cwd, |old| super::import::kept_folder(&old.cwd, meta))
+        .to_string();
     let mut out = SessionMeta {
+        cwd,
         recordings: merged,
         preset,
         distro,

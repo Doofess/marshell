@@ -461,9 +461,13 @@ struct Inner {
     wsl_mount_roots: Mutex<HashMap<String, TabMountRoot>>,
     /// The default WSL distro's name, for a tab whose profile names none. Tests swap it, so none asks `wsl.exe`.
     default_distro: fn() -> Option<String>,
-    /// The distro a bare `wsl.exe` starts at this moment (`wsl::default_distro_now`), for a copied line and "Open in system
-    /// terminal": read each time, with nothing started. Tests swap it, so none reads this PC's own.
+    /// The distro a bare `wsl.exe` starts at this moment (`wsl::default_distro_now`), for a copied line, "Open in system
+    /// terminal" and a WSL tab's start (`tab_distros`): read each time, with nothing started. Tests swap it, so none reads
+    /// this PC's own.
     default_distro_now: fn() -> Option<String>,
+    /// The distro each WSL tab's processes started in (#547). Not in the registry's row: the shell panel's shell has none
+    /// yet when it starts, and a Restart moves the row on while the old process can still report.
+    tab_distros: Mutex<crate::wsl::TabDistros>,
     /// Whether a drive letter names a mapped network drive (`GetDriveTypeW`). Tests swap it, so none needs a real one.
     drive_is_remote: fn(char) -> bool,
     /// How a hook-reported transcript path is checked and followed through a WSL distro's Linux links (#437). Tests
@@ -680,6 +684,7 @@ impl AppState {
             wsl_mount_roots: Mutex::new(HashMap::new()),
             default_distro: crate::wsl::default_distro,
             default_distro_now: crate::wsl::default_distro_now,
+            tab_distros: Mutex::default(),
             drive_is_remote: attachments::drive_is_remote,
             links: crate::history::follow::Links::DEFAULT,
             running_distros: running_distros_of_wsl,
@@ -1562,6 +1567,10 @@ impl AppState {
     /// shell's mark (#432).
     pub(crate) fn wsl_distro_of(&self, profile: &Profile) -> Option<String> {
         crate::wsl::distro_of_argv(&profile.command).or_else(self.0.default_distro)
+    }
+    /// The distro each WSL tab's processes started in (#547). Held for a moment, never across a read.
+    pub(crate) fn tab_distros(&self) -> std::sync::MutexGuard<'_, crate::wsl::TabDistros> {
+        self.0.tab_distros.lock().unwrap_or_else(|e| e.into_inner())
     }
     /// Where the WSL tab's distro mounts the Windows drives, from its `wsl.conf` (`attachments::automount_root`), read
     /// once per tab and distro, in at most 8 seconds. `/mnt` when the file is missing or sets no root. A file that can't
