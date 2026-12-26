@@ -21,7 +21,7 @@ describe("scripted session", () => {
     expect(SCRIPTED_SESSION).toMatch(/\x1b\[3[1-6]m/);
     expect(SCRIPTED_SESSION).toMatch(/\x1b\[9[0-7]m/);
   });
-  it("paints some 24-bit colours that fail 4.5:1 on a dark terminal and some on a light one (so protection has work to do)", () => {
+  it("paints some 24-bit colours that fail 4.5:1 on a dark terminal and some on a light one (so High contrast's lift has work to do)", () => {
     expect(rgbs.length).toBeGreaterThan(2);
     expect(rgbs.some((c) => contrast(c, PALETTES.dark.background!) < MIN_CONTRAST)).toBe(true);
     expect(rgbs.some((c) => contrast(c, PALETTES.light.background!) < MIN_CONTRAST)).toBe(true);

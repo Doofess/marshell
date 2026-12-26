@@ -1,5 +1,4 @@
 import { useEffect, useEffectEvent, useId, useMemo, useState, type KeyboardEvent, type ReactNode } from "react";
-import { Switch } from "../../components/Switch/Switch";
 import type { Appearance } from "../../generated/Appearance";
 import type { FoundFile } from "../../generated/FoundFile";
 import type { ImportedTheme } from "../../generated/ImportedTheme";
@@ -206,11 +205,6 @@ export function TerminalView({ state, handlers }: { state: AppearanceViewState; 
                 {state.size.reason}
               </p>
             )}
-          </div>
-
-          <div className="appearance__group">
-            <Switch label="Contrast protection" checked={a.contrast_protection} onChange={(contrast_protection) => set({ contrast_protection }, "terminal")} />
-            <p className="field__help">Lifts dim text so it stays readable on the terminal&apos;s background.</p>
           </div>
           <ErrorAt at="terminal" error={error} />
       </div>

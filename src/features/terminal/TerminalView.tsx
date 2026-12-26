@@ -39,7 +39,7 @@ import { useScreenScale } from "./useScreenScale";
 
 /** The terminal theme settings, without the app's scheme, which the terminal reads itself. */
 export type TerminalThemeProp = Omit<TerminalThemeInput, "app">;
-const FOLLOW_APP: TerminalThemeProp = { setting: "follow-app", imported: [], protection: true };
+const FOLLOW_APP: TerminalThemeProp = { setting: "follow-app", imported: [] };
 
 /** Whether a key press is turned into the "Paused. Continue to type." bar instead of being sent: a live session that is frozen. */
 export const blockedInput = (core: "live" | "ended" | "failed", paused: boolean): boolean => core === "live" && paused;

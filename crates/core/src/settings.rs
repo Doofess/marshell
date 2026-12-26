@@ -974,13 +974,12 @@ mod tests {
         let path = crate::paths::settings_file(home.path());
         std::fs::write(
             &path,
-            r#"{"version":1,"appearance":{"theme":"dark","contrast_protection":false,"terminal_font":{"family":"Fira Code","size":40}}}"#,
+            r#"{"version":1,"appearance":{"theme":"dark","terminal_font":{"family":"Fira Code","size":40}}}"#,
         )
         .unwrap();
         let a = load(home.path()).appearance;
         assert_eq!(a.terminal_font.size, 13);
         assert_eq!(a.theme, marshell_protocol::api::AppTheme::Dark);
-        assert!(!a.contrast_protection);
         assert_eq!(a.terminal_font.family.as_deref(), Some("Fira Code"));
         // What load returns can be saved again: it no longer fails validation.
         assert!(
@@ -990,6 +989,45 @@ mod tests {
             })
             .is_ok()
         );
+    }
+
+    /// A file from before #710 still holds `contrast_protection`. Set either way it is read past, every other setting
+    /// is as it was, and the next save leaves it out.
+    #[test]
+    fn an_old_contrast_protection_switch_is_read_past_and_every_other_setting_stays() {
+        let home = tempfile::tempdir().unwrap();
+        let file = crate::paths::settings_file(home.path());
+        let mut s = Settings {
+            onboarded: true,
+            pause_warned: true,
+            close_to_tray: Some(true),
+            status_off: vec!["codex".into()],
+            history_import: false,
+            default_folder_asked: true,
+            ..Settings::default()
+        };
+        s.appearance.theme = marshell_protocol::api::AppTheme::Dark;
+        s.appearance.contrast = marshell_protocol::api::ContrastMode::On;
+        s.appearance.terminal_font.size = 17;
+        s.appearance.imported_themes.push(theme("campbell"));
+        s.appearance.terminal_theme = "campbell".into();
+        s.browser.open_agent_html = !s.browser.open_agent_html;
+        s.files.word_wrap = !s.files.word_wrap;
+        save(home.path(), &s).unwrap();
+        let plain: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        for switch in [true, false] {
+            let mut old = plain.clone();
+            old["appearance"]["contrast_protection"] = serde_json::json!(switch);
+            write_settings(home.path(), &old.to_string());
+            assert_eq!(load(home.path()), s, "{switch}");
+            save(home.path(), &load(home.path())).unwrap();
+            let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+            assert!(
+                saved["appearance"].get("contrast_protection").is_none(),
+                "{switch}: {saved}"
+            );
+            assert_eq!(saved, plain, "{switch}");
+        }
     }
 
     #[test]

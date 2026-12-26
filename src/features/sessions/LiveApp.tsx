@@ -331,7 +331,7 @@ export function LiveApp() {
       return theme;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- only the terminal parts of the appearance count.
-  }, [appearance.terminal_theme, appearance.imported_themes, appearance.contrast_protection]);
+  }, [appearance.terminal_theme, appearance.imported_themes]);
   const overrideOf = useCallback(
     (tabId: string) => {
       const profileId = infos.find((i) => i.tab_id === tabId)?.profile_id;

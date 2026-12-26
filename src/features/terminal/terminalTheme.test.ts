@@ -27,9 +27,14 @@ describe("schemeFromComputed", () => {
 });
 
 describe("terminalOptions", () => {
-  it("returns the palette with contrast protection on", () => {
+  it("returns the palette, with colours drawn as sent", () => {
     const o = terminalOptions("light");
     expect(o.theme).toBe(PALETTES.light);
+    expect(o.minimumContrastRatio).toBe(1);
+  });
+  it("lifts dim text to 4.5:1 with High contrast on", () => {
+    const o = terminalOptions("dark", true);
+    expect(o.theme).toBe(HIGH_CONTRAST_PALETTES.dark);
     expect(o.minimumContrastRatio).toBe(MIN_CONTRAST);
   });
 });
@@ -44,7 +49,7 @@ const SOLAR = {
     ansi: Array.from({ length: 16 }, (_, i) => `#0000${i.toString(16).padStart(2, "0")}`),
   },
 };
-const base = { setting: "follow-app", imported: [SOLAR], app: "dark" as const, protection: true };
+const base = { setting: "follow-app", imported: [SOLAR], app: "dark" as const };
 
 describe("themeFromColors", () => {
   it("maps the 16 colours in xterm order", () => {
@@ -94,8 +99,11 @@ describe("resolveTerminalTheme", () => {
     expect(resolveTerminalTheme({ ...base, highContrast: true, app: "light" }).theme).toBe(HIGH_CONTRAST_PALETTES.light);
     expect(resolveTerminalTheme({ ...base, highContrast: true, setting: SOLAR.id }).theme.background).toBe(SOLAR.colors.background);
   });
-  it("contrast protection off gives ratio 1", () => {
-    expect(resolveTerminalTheme({ ...base, protection: false }).minimumContrastRatio).toBe(1);
-    expect(resolveTerminalTheme(base).minimumContrastRatio).toBe(MIN_CONTRAST);
+  const everyTheme = [{ app: "dark" as const }, { app: "light" as const }, { app: "dark" as const, setting: SOLAR.id }];
+  it("draws a program's colours unchanged, in both themes and with an imported one", () => {
+    for (const t of everyTheme) expect(resolveTerminalTheme({ ...base, ...t }).minimumContrastRatio).toBe(1);
+  });
+  it("lifts dim text to 4.5:1 with High contrast on, in both themes and with an imported one", () => {
+    for (const t of everyTheme) expect(resolveTerminalTheme({ ...base, ...t, highContrast: true }).minimumContrastRatio).toBe(4.5);
   });
 });

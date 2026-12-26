@@ -49,6 +49,11 @@ describe("SettingsPage: form mode", () => {
     const names = [...h.matchAll(/type="radio" name="([^"]+)"/g)].map((m) => m[1]);
     expect(new Set(names).size).toBe(2);
   });
+  it("offers no Contrast protection under Terminal", () => {
+    const h = renderToStaticMarkup(<SettingsPage {...base} category="terminal" />);
+    expect(h).toContain("Terminal theme");
+    expect(h).not.toContain("Contrast protection");
+  });
   it("says an empty category is empty, with a way forward", () => {
     const h = renderToStaticMarkup(<SettingsPage {...base} category="codex" />);
     expect(h).toContain("No coding agents found");

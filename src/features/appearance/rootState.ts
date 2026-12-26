@@ -7,7 +7,6 @@ export const DEFAULT_APPEARANCE: Appearance = {
   text_size: "default",
   terminal_theme: "follow-app",
   terminal_font: { family: null, size: 13 },
-  contrast_protection: true,
   imported_themes: [],
 };
 

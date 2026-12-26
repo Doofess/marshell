@@ -14,8 +14,7 @@
     const select = document.getElementById("terminal-theme");
     const setting = el.dataset.setting !== "follow-app" ? el.dataset.setting : select.value;
     const scheme = setting === "follow-app" ? schemeOf(el) : setting;
-    const protect = document.getElementById("terminal-contrast").checked;
-    return { theme: data.palettes[scheme], minimumContrastRatio: protect ? data.minContrast : 1 };
+    return { theme: data.palettes[scheme] };
   }
 
   function mount(el) {
@@ -38,13 +37,11 @@
     for (const { el, term } of mounted) {
       const o = options(el);
       term.options.theme = o.theme;
-      term.options.minimumContrastRatio = o.minimumContrastRatio;
       el.style.backgroundColor = o.theme.background;
     }
   }
 
   document.querySelectorAll(".scripted-terminal").forEach(mount);
   document.getElementById("terminal-theme").addEventListener("change", apply);
-  document.getElementById("terminal-contrast").addEventListener("change", apply);
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", apply);
 })();

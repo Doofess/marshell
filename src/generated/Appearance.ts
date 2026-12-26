@@ -12,8 +12,4 @@ export type Appearance = { theme: AppTheme, contrast: ContrastMode, text_size: T
 /**
  * "follow-app", "dark", "light" or the id of an imported theme.
  */
-terminal_theme: string, terminal_font: TerminalFont, 
-/**
- * Lift terminal text that would be hard to read against its background.
- */
-contrast_protection: boolean, imported_themes: Array<ImportedTheme>, };
+terminal_theme: string, terminal_font: TerminalFont, imported_themes: Array<ImportedTheme>, };
