@@ -107,7 +107,7 @@ describe("offersModeChange", () => {
   });
   it("hides Mode on a launched tab whose harness has gone while its shell runs: Restart would replace that shell (#413)", () => {
     const shellRow = info({ harness: undefined });
-    expect(toRow(shellRow, [])).toMatchObject({ agent: "program", status: "idle" });
+    expect(toRow(shellRow, [])).toMatchObject({ agent: "shell", status: "idle" });
     expect(offersModeChange(toRow(shellRow, []), shellRow)).toBe(false);
     // Another harness took the launched one's place: its mode is not the one Restart would set.
     const taken = info({ harness: "codex" });

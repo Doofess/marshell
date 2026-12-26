@@ -291,7 +291,7 @@ export function LiveLauncher({ detections, detectionFailed, endpoint, initialEle
 
   // With a task, an untouched Name takes the task's name and shows it as the default; else the core's default shows.
   const taskNamed = wantsTask(shown, projects) && taskName.trim() !== "";
-  const namePlaceholder = taskNamed ? taskName.trim() : defaultSessionName(shown.agent === null ? null : shown.agent, programs, shells.find((x) => x.id === shown.shell) ?? { id: shown.shell, label: shown.shell, kind: "program", family: "posix" });
+  const namePlaceholder = taskNamed ? taskName.trim() : defaultSessionName(shown.agent === null ? null : shown.agent, programs, shells.find((x) => x.id === shown.shell) ?? { id: shown.shell, label: shown.shell, kind: "shell", family: "posix" });
 
   // Back from the confirm view puts focus where Enter starts again.
   const wasConfirming = useRef(false);

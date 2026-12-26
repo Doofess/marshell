@@ -58,10 +58,20 @@
   --brand-deepseek: light-dark(oklch(42% 0.16 262), oklch(62% 0.16 258));
   --brand-violet: light-dark(oklch(50% 0.15 300), oklch(72% 0.13 300));
   --brand-generic: light-dark(oklch(52% 0.02 250), oklch(65% 0.02 250));
-  /* Manual CLIs (shells, dev tools, remote tools) are calm, low-chroma accents at the same lightness as the neutral generic mark. */
-  --tool-shell: light-dark(oklch(52% 0.03 250), oklch(65% 0.03 250));
-  --tool-dev: light-dark(oklch(52% 0.035 200), oklch(65% 0.035 200));
-  --tool-remote: light-dark(oklch(52% 0.035 300), oklch(65% 0.035 300));
+  /* A shell tab's mark and accent: the colour of its shell's logo, held to 4.5:1 under its ink and ΔE ≥ 15 from every
+     status colour (design/contrast.test.ts). */
+  /* PowerShell's blue. */
+  --tool-powershell: light-dark(oklch(52% 0.17 260), oklch(68% 0.16 260));
+  /* Command Prompt's black console: the neutral ink, greyer than the recognised harnesses' own. */
+  --tool-cmd: light-dark(oklch(42% 0 none), oklch(78% 0 none));
+  /* Git's red-orange, turned towards crimson to stay clear of --error and Claude. */
+  --tool-gitbash: light-dark(oklch(54% 0.16 8), oklch(68% 0.15 8));
+  /* GNU Bash's green, turned towards teal to stay clear of --ok. */
+  --tool-bash: light-dark(oklch(54% 0.1 170), oklch(70% 0.12 172));
+  /* Zsh's orange, browner in light to stay clear of --error and Claude. */
+  --tool-zsh: light-dark(oklch(48% 0.13 50), oklch(70% 0.17 55));
+  /* The gold of Linux's penguin, deeper in light. */
+  --tool-wsl: light-dark(oklch(57% 0.12 74), oklch(82% 0.15 76));
 
   /* Code. Marshell's own scheme, few hues at the chroma of the status and brand colours above. Every token is at least 4.5:1
      on every surface, and keyword, string, constant and function stay at least ΔE 15 apart (src/design/contrast.test.ts).
