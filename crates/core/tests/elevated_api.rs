@@ -60,7 +60,6 @@ fn spec(mode: &str) -> SpawnSpec {
         rows: 24,
         on_exit: None,
         on_mark: None,
-        record: None,
         classify: None,
         initial_command: None,
         nonce: None,
@@ -141,6 +140,19 @@ async fn trusted_create(
 
 fn create_body(profile_id: &str) -> serde_json::Value {
     serde_json::json!({ "cols": 80, "rows": 24, "profile_id": profile_id, "elevated": true })
+}
+
+/// #699: an administrator terminal is recorded nowhere, as no terminal is.
+#[cfg(windows)]
+#[tokio::test]
+async fn an_administrator_terminal_writes_no_recording() {
+    let home = tempfile::tempdir().unwrap();
+    let st = state_in(home.path()).with_elevated_spawner(marked_spawner(Default::default()));
+    let tab = trusted_create(&st, create_body("sleeper")).await.unwrap().tab_id;
+    let session = st.session(&tab).unwrap();
+    assert!(session.is_elevated());
+    assert!(!home.path().join("history").join("recordings").exists());
+    session.force_kill();
 }
 
 #[cfg(windows)]

@@ -20,7 +20,6 @@ fn fake(args: &[&str]) -> SpawnSpec {
         rows: 24,
         on_exit: None,
         on_mark: None,
-        record: None,
         classify: None,
         initial_command: None,
         nonce: None,
@@ -282,7 +281,6 @@ fn on_exit_callback_gets_the_code() {
             let _ = tx.send(code);
         })),
         on_mark: None,
-        record: None,
         classify: None,
         initial_command: None,
         nonce: None,
@@ -480,61 +478,6 @@ fn command_line_keeps_only_the_first_line_capped_at_200_chars() {
     assert_eq!(session.command_line(), Some("x".repeat(200)));
 }
 
-/// Polls the recording until `want` shows up: the writer thread flushes about once a second.
-fn wait_for_recording(path: &std::path::Path, want: &str) -> String {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        let text = std::fs::read_to_string(path).unwrap_or_default();
-        if text.contains(want) || Instant::now() > deadline {
-            return text;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-}
-
-#[test]
-fn session_records_its_output() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("t-1.cast");
-    let mut spec = fake(&["print", "hello"]);
-    spec.record = Some((path.clone(), None));
-    let s = Session::spawn("t-rec".into(), spec).unwrap();
-    assert_eq!(s.recording_path(), Some(path.clone()));
-    assert_eq!(drain(&s, Duration::from_secs(10)).1, Some(0));
-    let text = wait_for_recording(&path, "hello");
-    let hello = text.lines().skip(1).any(|line| {
-        let v: serde_json::Value = serde_json::from_str(line).unwrap();
-        v[1] == "o" && v[2].as_str().unwrap().contains("hello")
-    });
-    assert!(hello, "{text}");
-}
-
-#[test]
-fn session_records_prompt_marks() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("t-2.cast");
-    let mut spec = fake(&["osc133"]);
-    spec.record = Some((path.clone(), None));
-    let s = Session::spawn("t-rec-marks".into(), spec).unwrap();
-    drain(&s, Duration::from_secs(10));
-    let text = wait_for_recording(&path, "\"m\",\"prompt\"");
-    assert!(text.contains("\"m\",\"prompt\""), "{text}");
-}
-
-#[test]
-fn session_without_a_recordable_path_still_runs() {
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("plain-file");
-    std::fs::write(&file, b"x").unwrap();
-    let mut spec = fake(&["print", "still here"]);
-    spec.record = Some((file.join("under").join("t-3.cast"), None));
-    let s = Session::spawn("t-rec-bad".into(), spec).unwrap();
-    assert_eq!(s.recording_path(), None);
-    let (out, code) = drain(&s, Duration::from_secs(10));
-    assert!(String::from_utf8_lossy(&out).contains("still here"));
-    assert_eq!(code, Some(0));
-}
-
 fn printer(nested: bool) -> SpawnSpec {
     common::tie_children_to_test();
     let argv: Vec<String> = match (cfg!(windows), nested) {
@@ -557,7 +500,6 @@ fn printer(nested: bool) -> SpawnSpec {
         rows: 24,
         on_exit: None,
         on_mark: None,
-        record: None,
         classify: None,
         initial_command: None,
         nonce: None,
@@ -880,41 +822,55 @@ fn classify_with_watch_for() -> marshell_core::pty::Classifier {
     Arc::new(marshell_core::watch::watch_for)
 }
 
-#[test]
-fn a_secret_command_hides_its_output_from_the_recording() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("t-secret.cast");
-    let mut spec = fake(&["secret-run", "gh auth token", "gho_SECRET"]);
-    spec.record = Some((path.clone(), None));
+/// A mark, with whether the watch was on and the command line Marshell showed as it came.
+type SeenMark = (Mark, bool, Option<String>);
+
+/// Runs `line` in the fake shell, which prints `output` and then its prompt. Returns what the terminal got, and the marks.
+fn run_watched(id: &str, line: &str, output: &str) -> (String, Vec<SeenMark>) {
+    let mut spec = fake(&["secret-run", line, output]);
     spec.classify = Some(classify_with_watch_for());
-    let s = Session::spawn("t-rec-secret".into(), spec).unwrap();
+    // The marks can come before `spawn` returns: the callback, on the reader thread, waits for the session.
+    let session: Arc<std::sync::OnceLock<std::sync::Weak<Session>>> = Arc::default();
+    let seen: Arc<std::sync::Mutex<Vec<SeenMark>>> = Arc::default();
+    spec.on_mark = Some(Box::new({
+        let (session, seen) = (session.clone(), seen.clone());
+        move |mark| {
+            wait_until(Duration::from_secs(5), || session.get().is_some());
+            if let Some(s) = session.get().and_then(std::sync::Weak::upgrade) {
+                seen.lock().unwrap().push((mark, s.secret_now(), s.command_line()));
+            }
+        }
+    }));
+    let s = Session::spawn(id.into(), spec).unwrap();
+    session.set(Arc::downgrade(&s)).unwrap();
     let (out, code) = drain(&s, Duration::from_secs(10));
     assert_eq!(code, Some(0));
-    // The terminal gets the output; the recording does not.
-    assert!(String::from_utf8_lossy(&out).contains("gho_SECRET"));
-    let text = wait_for_recording(&path, "Output recorded again");
-    assert!(text.contains("Output hidden: gh auth token … prints secrets"), "{text}");
-    assert!(text.contains("Output recorded again"), "{text}");
-    assert!(!text.contains("gho_SECRET"), "{text}");
-    assert!(!text.contains("]633;"), "{text}");
-    let text = wait_for_recording(&path, "visible after");
-    assert!(text.contains("visible after"), "{text}");
-    assert_eq!(text.matches("Output hidden").count(), 1, "{text}");
-    assert_eq!(text.matches("Output recorded again").count(), 1, "{text}");
+    assert!(!s.secret_now(), "the watch outlived the command");
+    let seen = seen.lock().unwrap().clone();
+    (String::from_utf8_lossy(&out).into_owned(), seen)
 }
 
+/// The watch says a secret command's output is secret from its start to its end, and the terminal gets it all.
 #[test]
-fn a_secret_flag_in_the_command_line_never_reaches_the_cast_file() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("t-flag.cast");
-    let mut spec = fake(&["secret-run", "docker login -u me -p hunter2", "Login Succeeded"]);
-    spec.record = Some((path.clone(), None));
-    spec.classify = Some(classify_with_watch_for());
-    let s = Session::spawn("t-rec-flag".into(), spec).unwrap();
-    assert_eq!(drain(&s, Duration::from_secs(10)).1, Some(0));
-    let text = wait_for_recording(&path, "visible after");
-    assert!(text.contains("Login Succeeded"), "{text}");
-    assert!(!text.contains("hunter2"), "{text}");
-    assert!(!text.contains("]633;"), "{text}");
-    assert!(!text.contains("Output hidden"), "{text}");
+fn a_secret_command_is_watched_while_it_runs() {
+    let (out, seen) = run_watched("t-secret", "gh auth token", "gho_SECRET");
+    assert!(out.contains("gho_SECRET") && out.contains("visible after"), "{out}");
+    let started = seen.iter().find(|(mark, ..)| *mark == Mark::Executed);
+    assert!(started.is_some_and(|(_, secret, _)| *secret), "{seen:?}");
+    let prompt = seen.iter().find(|(mark, ..)| *mark == Mark::PromptStart);
+    assert!(prompt.is_some_and(|(_, secret, _)| !secret), "{seen:?}");
+}
+
+/// The value of a secret flag never reaches the command line Marshell shows, and such a command's output isn't secret.
+#[test]
+fn a_secret_flag_in_the_command_line_is_never_shown() {
+    let (out, seen) = run_watched("t-flag", "docker login -u me -p hunter2", "Login Succeeded");
+    assert!(out.contains("Login Succeeded"), "{out}");
+    let started = seen.iter().find(|(mark, ..)| *mark == Mark::Executed);
+    assert_eq!(
+        started.and_then(|(_, _, line)| line.as_deref()),
+        Some("docker login …"),
+        "{seen:?}"
+    );
+    assert!(seen.iter().all(|(_, secret, _)| !secret), "{seen:?}");
 }

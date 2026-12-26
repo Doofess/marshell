@@ -431,7 +431,7 @@ async fn a_tab_whose_harness_had_exited_resumes_its_shell_in_its_current_directo
         "cwd": work.path().to_string_lossy(),
     });
     let recorded = |st: &AppState| {
-        st.history().note_event("claude", "t-exited", None, &body, 1, None);
+        st.history().note_event("claude", "t-exited", &body, 1, None);
         assert!(st.history().latest_for_tab("t-exited").is_some());
     };
 

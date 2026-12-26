@@ -176,7 +176,7 @@ fn note(st: &AppState, agent: &str, tab: &str, session: &str, transcript: &Path,
         "transcript_path": transcript.to_string_lossy(),
         "cwd": cwd.to_string_lossy(),
     });
-    assert!(st.history().note_event(agent, tab, None, &body, 1, None).is_none());
+    assert!(st.history().note_event(agent, tab, &body, 1, None).is_none());
     assert!(st.history().latest_for_tab(tab).is_some(), "the row was not indexed");
 }
 
@@ -1004,8 +1004,7 @@ async fn an_own_agents_conversation_is_copied_and_opened_as_the_own_agent() {
         id: "my-codex".into(),
         name: "My Codex".into(),
     };
-    st.history()
-        .note_event_as("codex", "ghost", None, &body, 1, None, Some(&own));
+    st.history().note_event_as("codex", "ghost", &body, 1, None, Some(&own));
 
     let (status, copied) = get(&app, "/v1/history/codex/cdx-o/resume-command").await;
     assert_eq!(status, StatusCode::OK, "{copied}");
@@ -1095,8 +1094,7 @@ fn record_in_distro(
         id: id.into(),
         name: name.into(),
     });
-    st.history()
-        .note_event_as("codex", id, None, &body, 1, None, own.as_ref());
+    st.history().note_event_as("codex", id, &body, 1, None, own.as_ref());
     let mut meta = st.history().latest_for_tab(id).unwrap();
     meta.distro = Some(distro.into());
     marshell_core::history::archive::write_meta(home, &meta).unwrap();
@@ -1784,8 +1782,7 @@ async fn copied_after_a_distros_hook(default_now: fn() -> Option<String>) -> Vec
     });
     let mut answers = Vec::new();
     for profile in &profiles {
-        st.history()
-            .note_event("claude", &profile.id, None, &body, 1, Some(DISTRO));
+        st.history().note_event("claude", &profile.id, &body, 1, Some(DISTRO));
         let recorded = st.history().latest_for_tab(&profile.id).unwrap();
         assert_eq!(recorded.cwd, r"\\wsl.localhost\NoSuchDistro6k\home\u");
         answers.push(get(&app, &format!("/v1/sessions/{}/resume-command", profile.id)).await);

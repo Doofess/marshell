@@ -3,7 +3,7 @@
 
 use marshell_core::pty::elevated::PlainLaunch;
 use marshell_core::pty::{FreezeError, Session, SpawnSpec};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -15,7 +15,7 @@ fn plain() -> PlainLaunch {
     }
 }
 
-fn spec(record: Option<PathBuf>) -> SpawnSpec {
+fn spec() -> SpawnSpec {
     SpawnSpec {
         argv: ["cmd", "/d", "/q", "/k", "echo ready"].map(String::from).to_vec(),
         cwd: None,
@@ -26,7 +26,6 @@ fn spec(record: Option<PathBuf>) -> SpawnSpec {
         rows: 24,
         on_exit: None,
         on_mark: None,
-        record: record.map(|p| (p, None)),
         classify: None,
         initial_command: None,
         nonce: None,
@@ -34,8 +33,8 @@ fn spec(record: Option<PathBuf>) -> SpawnSpec {
     }
 }
 
-fn start(record: Option<PathBuf>) -> Arc<Session> {
-    Session::spawn_elevated("t-elevated".into(), spec(record), &plain(), Path::new(HOST)).expect("spawn_elevated")
+fn start() -> Arc<Session> {
+    Session::spawn_elevated("t-elevated".into(), spec(), &plain(), Path::new(HOST)).expect("spawn_elevated")
 }
 
 fn until(what: &str, mut ok: impl FnMut() -> bool) {
@@ -44,12 +43,6 @@ fn until(what: &str, mut ok: impl FnMut() -> bool) {
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
         std::thread::sleep(Duration::from_millis(25));
     }
-}
-
-fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("marshell-elevated-session-{}-{name}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
 }
 
 /// True when process `pid` has ended within `within`.
@@ -69,25 +62,19 @@ fn ended(pid: u32, within: Duration) -> bool {
 }
 
 #[test]
-fn an_elevated_session_answers_the_startup_dsr_and_records() {
-    let dir = scratch("dsr");
-    let cast = dir.join("t.cast");
-    let session = start(Some(cast.clone()));
+fn an_elevated_session_answers_the_startup_dsr() {
+    let session = start();
     assert!(session.is_elevated());
     until("ready on the screen", || {
         session.peek(24).iter().any(|l| l.contains("ready"))
     });
-    until("the recording to hold the output", || {
-        std::fs::read_to_string(&cast).is_ok_and(|t| t.contains("ready"))
-    });
     session.kill();
     until("the session to end", || session.has_exited());
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn killing_an_elevated_session_ends_its_shell() {
-    let session = start(None);
+    let session = start();
     let pid = session.pid().expect("the shell's pid");
     until("ready on the screen", || {
         session.peek(24).iter().any(|l| l.contains("ready"))
@@ -99,7 +86,7 @@ fn killing_an_elevated_session_ends_its_shell() {
 
 #[test]
 fn pause_on_an_elevated_session_is_refused_with_the_copy() {
-    let session = start(None);
+    let session = start();
     until("ready on the screen", || {
         session.peek(24).iter().any(|l| l.contains("ready"))
     });

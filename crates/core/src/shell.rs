@@ -1000,7 +1000,7 @@ mod tests {
     }
 
     /// #458: every mark the fish script prints arrives as one whole OSC sequence, so nothing it carries (the nonce
-    /// included) reaches the screen, the scrollback or the recording as text.
+    /// included) reaches the screen or the scrollback as text.
     #[test]
     fn fish_prints_each_mark_as_one_whole_sequence() {
         let formats = fish_printf_formats(script("marshell.fish"));

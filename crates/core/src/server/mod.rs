@@ -378,7 +378,7 @@ struct Inner {
     history: Arc<crate::history::recorder::History>,
     /// Copies conversations run outside Marshell; started once, after the backfill.
     importer: std::sync::OnceLock<Arc<crate::history::import::Importer>>,
-    /// Compresses finished recordings and keeps the history within its limits; started once, at startup.
+    /// Keeps the history within its limits and its backup folder up to date; started once, at startup.
     storage: std::sync::OnceLock<Arc<crate::history::storage::Storage>>,
     /// Claude Code's settings file when a test or a caller names one; None means
     /// `MARSHELL_CLAUDE_SETTINGS`, else `~/.claude/settings.json`.
@@ -1227,10 +1227,7 @@ impl AppState {
                     // (the sidebar's shell has no registry row). Each lock is released before the next.
                     let mut tabs: HashSet<String> = state.0.sessions.lock().unwrap().keys().cloned().collect();
                     tabs.extend(state.registry().saved_tabs().into_iter().map(|tab| tab.tab_id));
-                    crate::history::storage::Open {
-                        recordings: state.open_recordings(),
-                        tabs,
-                    }
+                    crate::history::storage::Open { tabs }
                 })
                 .unwrap_or_default()
         });
@@ -1362,11 +1359,6 @@ impl AppState {
     }
     pub fn session(&self, tab: &str) -> Option<Arc<crate::pty::Session>> {
         self.0.sessions.lock().unwrap().get(tab).cloned()
-    }
-    /// Files still held by session recording writers. Release the map lock before asking each session.
-    pub fn open_recordings(&self) -> HashSet<PathBuf> {
-        let sessions: Vec<_> = self.0.sessions.lock().unwrap().values().cloned().collect();
-        sessions.iter().filter_map(|s| s.open_recording()).collect()
     }
     /// How many sessions have a running process. Ended tabs have none.
     pub fn live_session_count(&self) -> usize {
@@ -1912,7 +1904,6 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/sessions/{tab}/resume-plan", get(resume_plan::resume_plan))
         .route("/v1/sessions/{tab}/resume-plan/recheck", post(resume_plan::recheck))
         .route("/v1/sessions/{tab}/open-outside", post(outside::tab_open_outside))
-        .route("/v1/sessions/{tab}/recording", get(sessions::recording))
         .route("/v1/sessions/{tab}/peek", get(sessions::peek))
         .route("/v1/sessions/{tab}/resolve", post(files::resolve))
         .route("/v1/sessions/{tab}/files", get(files::list))

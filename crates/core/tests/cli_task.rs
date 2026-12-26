@@ -1,5 +1,5 @@
-//! Sign-in and update tabs: the core builds the command, refuses what does not fit, keeps a sign-in tab out of the
-//! recordings and never remembers or repeats one. No test resolves a real CLI: the "installed" CLI is `fake-agent`.
+//! Sign-in and update tabs: the core builds the command, refuses what does not fit, keeps nothing of what a sign-in tab
+//! shows and never remembers or repeats one. No test resolves a real CLI: the "installed" CLI is `fake-agent`.
 
 mod common;
 
@@ -89,29 +89,6 @@ async fn sessions(app: &axum::Router) -> serde_json::Value {
     serde_json::from_str(&send(app, api("GET", "/v1/sessions", None)).await.1).unwrap()
 }
 
-fn casts_of(home: &Path, tab: &str) -> Vec<String> {
-    let dir = marshell_core::paths::recordings_dir(home);
-    std::fs::read_dir(dir)
-        .map(|rd| {
-            rd.filter_map(|e| e.ok())
-                .map(|e| e.file_name().to_string_lossy().into_owned())
-                .filter(|n| n.starts_with(&format!("{tab}-")))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-async fn wait_for<F: FnMut() -> bool>(mut done: F) -> bool {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while Instant::now() < deadline {
-        if done() {
-            return true;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    done()
-}
-
 #[tokio::test]
 async fn cli_task_with_anything_else_is_refused() {
     let home = tempfile::tempdir().unwrap();
@@ -198,18 +175,9 @@ async fn cli_task_refusals_from_the_command_start_nothing() {
 }
 
 #[tokio::test]
-async fn a_sign_in_tab_has_no_recording() {
+async fn a_sign_in_tab_is_named_for_its_cli_and_writes_no_recording() {
     let home = tempfile::tempdir().unwrap();
     let app = app_in(home.path(), fake_cli);
-
-    // A plain running session is recorded, so the 404 below is the sign-in tab's own doing.
-    let (status, control) = create(&app, serde_json::json!({ "profile_id": "sleeper" })).await;
-    assert_eq!(status, StatusCode::OK);
-    let control = tab_of(&control);
-    let path = format!("/v1/sessions/{control}/recording");
-    assert_eq!(send(&app, api("GET", &path, None)).await.0, StatusCode::OK);
-    assert!(wait_for(|| !casts_of(home.path(), &control).is_empty()).await);
-
     let (status, body) = create(
         &app,
         serde_json::json!({ "cli_task": { "agent": "claude", "kind": "sign_in" } }),
@@ -227,13 +195,7 @@ async fn a_sign_in_tab_has_no_recording() {
     assert_eq!(row["name"], "Sign in to Claude Code");
     assert_eq!(row["agent"], serde_json::Value::Null);
     assert_eq!(row["state"]["kind"], "running");
-    assert_eq!(
-        send(&app, api("GET", &format!("/v1/sessions/{tab}/recording"), None))
-            .await
-            .0,
-        StatusCode::NOT_FOUND
-    );
-    assert!(casts_of(home.path(), &tab).is_empty());
+    assert!(!marshell_core::paths::recordings_dir(home.path()).exists());
 }
 
 static COPILOT_SHIM: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
@@ -286,7 +248,7 @@ async fn a_cli_task_tab_is_not_remembered_and_reopens_as_a_shell() {
     let list = sessions(&app).await;
     assert_ne!(list["sessions"][0]["cwd"], folder.path().to_string_lossy().as_ref());
 
-    // Closed and reopened, the tab is the default shell, which is recorded; it does not sign in again.
+    // Closed and reopened, the tab is the default shell; it does not sign in again.
     send(&app, api("DELETE", &format!("/v1/sessions/{tab}"), None)).await;
     let (status, reopened) = send(&app, api("POST", "/v1/sessions/reopen", None)).await;
     assert_eq!(status, StatusCode::OK, "{reopened}");
@@ -301,7 +263,19 @@ async fn a_cli_task_tab_is_not_remembered_and_reopens_as_a_shell() {
     assert_eq!(row["profile_id"], "custom");
     assert_eq!(row["agent"], serde_json::Value::Null);
     assert_eq!(row["name"], "Sign in to Codex");
-    assert!(wait_for(|| !casts_of(home.path(), &reopened).is_empty()).await);
+    let peek = format!("/v1/sessions/{reopened}/peek?lines=5");
+    let start = Instant::now();
+    // The shell draws its prompt; the stand-in CLI prints nothing on its sign-in arguments.
+    loop {
+        let (_, shown) = send(&app, api("GET", &peek, None)).await;
+        let shown: serde_json::Value = serde_json::from_str(&shown).unwrap();
+        let rows = shown["rows"].as_array().unwrap();
+        if rows.iter().any(|row| !row.as_str().unwrap().trim().is_empty()) {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(20), "no prompt: {shown}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     // Close it so no shell outlives the test.
     send(&app, api("DELETE", &format!("/v1/sessions/{reopened}"), None)).await;
 }

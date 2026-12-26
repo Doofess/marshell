@@ -1312,7 +1312,7 @@ mod tests {
         });
         let meta = rig
             .history
-            .note_event("codex", "t1", Some("t1-1000.cast"), &hook, 1000, None)
+            .note_event("codex", "t1", &hook, 1000, None)
             .expect("a Codex Stop asks for a copy");
         crate::history::recorder::schedule_copy(rig.history.clone(), meta);
         wait_for("the hook copy", || {
@@ -1335,16 +1335,20 @@ mod tests {
     fn a_marshell_session_seen_by_the_importer_stays_marshell() {
         let rig = rig();
         let path = write_claude(&rig, CLAUDE_A, "cli", "2026-10-20T09:00:00.000Z");
-        // The hook path saw it first, in tab t1, with a recording.
+        // The hook path saw it first, in tab t1, and it has a link to a recording from before #699.
         let hook = json!({
             "hook_event_name": "SessionStart", "session_id": CLAUDE_A, "cwd": "C:/work/demo",
             "transcript_path": path.to_string_lossy(),
         });
-        rig.history
-            .note_event("claude", "t1", Some("t1-1000.cast"), &hook, 1000, None);
-        let before = rig.sidecar("claude", CLAUDE_A).unwrap();
+        rig.history.note_event("claude", "t1", &hook, 1000, None);
+        let mut before = rig.sidecar("claude", CLAUDE_A).unwrap();
         assert_eq!(before.tab_id, "t1");
-        assert_eq!(before.recordings.len(), 1);
+        before.recordings = vec![RecordingLink {
+            file: "t1-1000.cast".into(),
+            first_ms: 1000,
+            last_ms: 1000,
+        }];
+        archive::write_meta(rig.history.home(), &before).unwrap();
 
         let importer = rig.start(true, FAST);
         wait_for("the import", || rig.archived("claude", CLAUDE_A).is_some());
@@ -1374,7 +1378,7 @@ mod tests {
                 "transcript_path": path.to_string_lossy(),
             });
             let note = || {
-                assert!(rig.history.note_event("codex", "t1", None, &hook, 1000, None).is_none());
+                assert!(rig.history.note_event("codex", "t1", &hook, 1000, None).is_none());
             };
             if note_first {
                 note();
@@ -1427,7 +1431,7 @@ mod tests {
             "transcript_path": path.to_string_lossy(),
         });
         rig.history
-            .note_event("codex", "t1", None, &hook, 1000, Some("NoSuchDistro547a"));
+            .note_event("codex", "t1", &hook, 1000, Some("NoSuchDistro547a"));
         let folders = || {
             let row = rig.history.get("codex", CODEX_A).unwrap().unwrap();
             (row.cwd, rig.sidecar("codex", CODEX_A).unwrap().cwd)
@@ -1497,7 +1501,7 @@ mod tests {
             })
         };
         let note = |tab: &str, cwd: &str, at_ms: u64, distro: Option<&str>| {
-            rig.history.note_event("codex", tab, None, &hook(cwd), at_ms, distro);
+            rig.history.note_event("codex", tab, &hook(cwd), at_ms, distro);
         };
         note("t1", "/work/demo", 1000, Some("NoSuchDistro547a"));
         note("t2", r"C:\work", 2000, None);

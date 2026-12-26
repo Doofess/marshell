@@ -357,7 +357,6 @@ pub(super) fn idle_session(tab: &str, test: &str, cwd: &std::path::Path) -> std:
         rows: 24,
         on_exit: None,
         on_mark: None,
-        record: None,
         classify: None,
         initial_command: None,
         nonce: None,

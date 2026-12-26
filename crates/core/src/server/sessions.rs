@@ -648,7 +648,7 @@ const CLI_TASK_ONLY: &str = "A sign-in or update terminal takes nothing else.";
 
 /// Starts a sign-in or update tab. The core builds the command from the CLI it finds, and the tab runs it as a custom
 /// argv in the home folder. It is remembered for no folder, and a restart or a reopen starts the default shell, so an
-/// update never runs again by itself. A sign-in tab is not recorded: what is typed and printed there is a credential's.
+/// update never runs again by itself.
 async fn start_cli_task(
     st: &AppState,
     req: CreateSessionRequest,
@@ -691,7 +691,6 @@ async fn start_cli_task(
         Colours::sent(req.terminal_background.as_deref(), req.color_scheme),
         None,
         None,
-        task.kind != CliTaskKind::SignIn,
     )
     .await
 }
@@ -771,7 +770,7 @@ pub(super) async fn folder_for(st: &AppState, run: &Resolved, requested: Option<
     start_folder(run, requested, fallback)
 }
 
-/// Reserves the row, starts the process and records it. A failed spawn drops the row.
+/// Reserves the row, starts the process and stores its session. A failed spawn drops the row.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn start_session(
     st: &AppState,
@@ -783,10 +782,9 @@ pub(super) async fn start_session(
     colours: Colours,
     mode: Option<SessionMode>,
     preset: Option<String>,
-    record: bool,
 ) -> Result<CreateSessionResponse, ApiError> {
     start_session_as(
-        st, run, agent, name, cwd, size, colours, mode, preset, record, None, None, false,
+        st, run, agent, name, cwd, size, colours, mode, preset, None, None, false,
     )
     .await
 }
@@ -826,7 +824,6 @@ pub(super) async fn start_script(
         colours,
         None,
         None,
-        true,
         Some(script),
         None,
         false,
@@ -845,7 +842,6 @@ async fn start_session_as(
     colours: Colours,
     mode: Option<SessionMode>,
     preset: Option<String>,
-    record: bool,
     script: Option<ScriptKind>,
     setup: Option<SetupResult>,
     elevated: bool,
@@ -889,11 +885,7 @@ async fn start_session_as(
     })
     .await
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    if let Err(err) = launch(
-        st, &tab_id, generation, run, agent, cwd, size, colours, record, elevated,
-    )
-    .await
-    {
+    if let Err(err) = launch(st, &tab_id, generation, run, agent, cwd, size, colours, elevated).await {
         // A spawn failed, or the tab was closed while it started (then there is no open row to release).
         st.0.registry.release(&tab_id);
         return Err(err);
@@ -913,13 +905,9 @@ async fn launch(
     cwd: String,
     size: (u16, u16),
     colours: Colours,
-    record: bool,
     elevated: bool,
 ) -> Result<(), ApiError> {
-    launch_as(
-        st, tab_id, generation, run, agent, cwd, size, colours, record, elevated, None,
-    )
-    .await
+    launch_as(st, tab_id, generation, run, agent, cwd, size, colours, elevated, None).await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -932,7 +920,6 @@ async fn launch_as(
     cwd: String,
     size: (u16, u16),
     colours: Colours,
-    record: bool,
     elevated: bool,
     started_in: Option<String>,
 ) -> Result<(), ApiError> {
@@ -947,10 +934,7 @@ async fn launch_as(
         .and_then(|a| own_agent_program(&st.agents(), a, run.program.as_ref()));
     st.0.registry.set_own_program(tab_id, generation, own_program);
     let background = colours.background().map(str::to_string);
-    spawn_into_map(
-        st, tab_id, generation, run, agent, cwd, size, colours, record, elevated, true,
-    )
-    .await?;
+    spawn_into_map(st, tab_id, generation, run, agent, cwd, size, colours, elevated, true).await?;
     // What the tab's next start is given when nobody tells it the background (#344).
     st.0.registry.set_background(tab_id, generation, background.as_deref());
     // A close can land between reserve and insert, when the map has nothing to kill yet.
@@ -983,11 +967,10 @@ async fn launch_in(
     started_in: Option<String>,
     size: (u16, u16),
     colours: Colours,
-    record: bool,
     elevated: bool,
 ) -> Result<(), ApiError> {
     launch_as(
-        st, tab_id, generation, run, agent, cwd, size, colours, record, elevated, started_in,
+        st, tab_id, generation, run, agent, cwd, size, colours, elevated, started_in,
     )
     .await
 }
@@ -996,7 +979,6 @@ async fn launch_in(
 /// The exit and mark callbacks name the tab in the registry and do nothing while it has no row:
 /// the shell panel starts here and only gets a row when it is adopted. The exit callback carries
 /// `generation`, so a process that a restart replaced cannot mark its successor Exited.
-/// `record` is false for a tab whose output must not be kept (a sign-in tab); every other start passes true.
 /// `record_project` is false for a start whose folder the user didn't name (the shell panel in the default or the
 /// profile's folder), so that folder doesn't become a recent project; every other start passes true.
 #[allow(clippy::too_many_arguments)]
@@ -1009,7 +991,6 @@ pub(super) async fn spawn_into_map(
     cwd: String,
     size: (u16, u16),
     colours: Colours,
-    record: bool,
     elevated: bool,
     record_project: bool,
 ) -> Result<(), ApiError> {
@@ -1174,11 +1155,6 @@ pub(super) async fn spawn_into_map(
     // `spec` takes the cwd; the closure below records the same folder.
     let marshell_home = st.0.home.clone();
     let project = cwd.clone();
-    let unix_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis());
-    let recording = crate::paths::recordings_dir(&st.0.home).join(format!("{tab_id}-{unix_ms}.cast"));
-    let shell = argv.first().cloned();
     // The exit callback runs on the PTY wait thread; preserve the caller's subscriber there.
     let exit_dispatch = tracing::dispatcher::get_default(Clone::clone);
     let spec = SpawnSpec {
@@ -1206,7 +1182,6 @@ pub(super) async fn spawn_into_map(
             registry.mark_exited(&exited_tab, generation, code)
         })),
         on_mark,
-        record: record.then_some((recording, shell)),
         classify: Some(classify),
         initial_command: None,
         nonce,
@@ -1220,8 +1195,8 @@ pub(super) async fn spawn_into_map(
     let spawner = elevated.then(|| st.elevated_spawner());
     // The distro a WSL tab's process starts in is kept with it, for what its hooks report (#547).
     let wsl = (run.family == ShellFamily::Wsl).then(|| super::outside::WslStart::new(st, tab_id, generation, &spec));
-    // Spawning touches the OS (process creation, or the UAC prompt and the pipes) and recording writes a file:
-    // keep both off the async worker threads.
+    // Spawning touches the OS (process creation, or the UAC prompt and the pipes): keep it off the async worker
+    // threads.
     let spawned = tokio::task::spawn_blocking(move || {
         let start = || match spawner {
             Some(spawn) => spawn(id, spec),
@@ -1371,7 +1346,6 @@ pub(super) async fn create_as(
         Colours::sent(req.terminal_background.as_deref(), req.color_scheme),
         mode,
         req.preset.clone(),
-        true,
         None,
         req.setup,
         req.elevated,
@@ -1555,22 +1529,6 @@ pub async fn input(State(st): State<AppState>, Path(tab): Path<String>, Json(req
     StatusCode::NO_CONTENT.into_response()
 }
 
-/// Where the session's asciicast recording is: the plain file, or the compressed one the storage thread leaves
-/// after the program has exited. 404 for an unknown tab, and for one that has no recording.
-pub async fn recording(State(st): State<AppState>, Path(tab): Path<String>) -> Response {
-    match st.session(&tab).and_then(|s| s.recording_path()) {
-        Some(path) => {
-            let on_disk = path
-                .parent()
-                .zip(path.file_name().and_then(|name| name.to_str()))
-                .and_then(|(dir, name)| crate::history::cast::resolve(dir, name))
-                .unwrap_or(path);
-            Json(serde_json::json!({ "path": on_disk })).into_response()
-        }
-        None => (StatusCode::NOT_FOUND, "This terminal has no recording.").into_response(),
-    }
-}
-
 /// Always 204, also when the tab is already closed or unknown, so a retry is harmless.
 pub async fn close(State(st): State<AppState>, Path(tab): Path<String>) -> StatusCode {
     st.0.registry.close(&tab);
@@ -1643,7 +1601,6 @@ pub(super) async fn reopen_as(
         colours,
         mode,
         saved.preset,
-        true,
         None,
         None,
         saved.elevated,
@@ -2110,7 +2067,6 @@ pub(super) async fn resume_as(
         plan.dir.map(|(_, shown)| shown),
         (req.cols, req.rows),
         colours,
-        true,
         saved.elevated,
     )
     .await
@@ -2266,7 +2222,6 @@ pub(super) async fn restart_as(
         saved.cwd,
         (req.cols, req.rows),
         colours,
-        true,
         saved.elevated,
     )
     .await
@@ -2338,7 +2293,6 @@ mod tests {
                 Colours::default(),
                 None,
                 None,
-                false,
                 None,
                 None,
                 true,
@@ -2578,7 +2532,6 @@ mod tests {
             rows: 24,
             on_exit: None,
             on_mark: None,
-            record: None,
             classify: None,
             initial_command: None,
             nonce: None,
@@ -2758,7 +2711,7 @@ mod tests {
             "transcript_path": path.to_string_lossy(),
             "cwd": path.parent().unwrap().to_string_lossy(),
         });
-        assert!(st.history().note_event("claude", tab, None, &body, 1, None).is_none());
+        assert!(st.history().note_event("claude", tab, &body, 1, None).is_none());
     }
 
     #[test]
@@ -2818,7 +2771,7 @@ mod tests {
         });
         // A distro that doesn't exist: its share can't be placed, so it is never read and no real distro starts.
         st.history()
-            .note_event("claude", "t1", None, &body, 1, Some("NoSuchDistro6k"));
+            .note_event("claude", "t1", &body, 1, Some("NoSuchDistro6k"));
         assert_eq!(
             st.history().latest_for_tab("t1").unwrap().transcript_path,
             r"\\wsl.localhost\NoSuchDistro6k\home\u\.claude\projects\-home-u-proj\abc-1.jsonl"
@@ -2853,8 +2806,7 @@ mod tests {
             "transcript_path": fake::transcript("resumer", "abc-1"),
             "cwd": "/home/resumer/proj",
         });
-        st.history()
-            .note_event("claude", "t1", None, &body, 1, Some(fake::DISTRO));
+        st.history().note_event("claude", "t1", &body, 1, Some(fake::DISTRO));
         assert_eq!(
             resume_session(&st, Ask::IfRunning, "t1", Some("claude")),
             Ok(Resume::Session("abc-1".into()))
@@ -2894,8 +2846,7 @@ mod tests {
                 "transcript_path": fake::transcript(user, "abc-1"),
                 "cwd": format!("/home/{user}/proj"),
             });
-            st.history()
-                .note_event("claude", "t1", None, &body, 1, Some(fake::DISTRO));
+            st.history().note_event("claude", "t1", &body, 1, Some(fake::DISTRO));
             (st, home, work)
         };
         let (st, _home, _work) = tab_in("slow-starter", fake::slow());
@@ -2944,8 +2895,7 @@ mod tests {
             "transcript_path": fake::transcript("shown", "abc-1"),
             "cwd": "/home/shown/proj",
         });
-        st.history()
-            .note_event("claude", "t1", None, &body, 1, Some(fake::DISTRO));
+        st.history().note_event("claude", "t1", &body, 1, Some(fake::DISTRO));
         let start = Instant::now();
         assert_eq!(
             resume_session(&st, Ask::IfRunning, "t1", Some("claude")),
@@ -2976,8 +2926,7 @@ mod tests {
             "transcript_path": fake::transcript("on-share", "abc-1"),
             "cwd": "/home/on-share/proj",
         });
-        st.history()
-            .note_event("claude", "t1", None, &body, 1, Some(fake::DISTRO));
+        st.history().note_event("claude", "t1", &body, 1, Some(fake::DISTRO));
         assert_eq!(
             resume_session(&st, Ask::Distro, "t1", Some("claude")),
             Err(ON_A_SHARE.into())
@@ -3144,7 +3093,7 @@ mod tests {
         body["session_id"] = serde_json::json!(id);
         body["transcript_path"] = serde_json::json!(rollout.to_string_lossy());
         body["cwd"] = serde_json::json!(dir.to_string_lossy());
-        st.history().note_event("codex", tab, None, &body, at_ms, None);
+        st.history().note_event("codex", tab, &body, at_ms, None);
         rollout
     }
 
@@ -3281,7 +3230,7 @@ mod tests {
         body["hook_event_name"] = serde_json::json!("PreInvocation");
         body["conversationId"] = serde_json::json!(id);
         body["transcriptPath"] = serde_json::json!(transcript.to_string_lossy());
-        st.history().note_event("antigravity", tab, None, &body, at_ms, None);
+        st.history().note_event("antigravity", tab, &body, at_ms, None);
         transcript
     }
 

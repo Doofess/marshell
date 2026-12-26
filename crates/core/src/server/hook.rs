@@ -115,8 +115,8 @@ pub async fn post(
     st.hook_log().push(rec, |tab| st.session(tab).is_some());
     // A call from an earlier process of the tab (one a Restart replaced, sent before it and arriving after) is that
     // process's word, never the new one's (#423): it names nothing, folds nothing and holds nothing, and only the history
-    // notes it, without the tab's recording, which is the new process's. A generation that can't be read is no current
-    // process's. A bridge that sends none (an older one) is taken as before.
+    // notes it. A generation that can't be read is no current process's. A bridge that sends none (an older one) is
+    // taken as before.
     // None: no generation sent; Some(None): one that can't be read.
     let generation = header(&headers, HEADER_GENERATION).map(|g| g.parse::<u64>().ok());
     let stale = tab.as_deref().zip(generation).is_some_and(|(tab, generation)| {
@@ -545,9 +545,9 @@ fn distro_of_call(
 }
 
 /// Notes the event in the history. The index update is short, so it is awaited; the copy it may ask for
-/// runs on its own and the response does not wait for it. The conversation links the tab's recording only for a call of
-/// the process that recording is of (#423): `generation` is what the bridge sent, None when it sent none (an older
-/// bridge, taken as the current process's), `Some(None)` when it can't be read, which is no process's.
+/// runs on its own and the response does not wait for it. `generation` is what the bridge sent (#423), None when it sent
+/// none (an older bridge, taken as the current process's), `Some(None)` when it can't be read, which is no process's:
+/// only the tab's current process speaks for the own agent it was launched as.
 async fn record_history_of(
     st: &AppState,
     agent: &str,
@@ -557,15 +557,7 @@ async fn record_history_of(
     generation: Option<Option<u64>>,
 ) {
     let history = st.history();
-    // The session first, then the check: a Restart or a Resume moves the generation on before it takes out the old
-    // process's session (`begin_restart`, `begin_resume`), so a session read while the call's process was still current
-    // is that process's.
-    let session = st.session(tab);
     let current = generation.is_none_or(|g| g.is_some_and(|g| st.registry().is_current(tab, g)));
-    let recording = session
-        .filter(|_| current)
-        .and_then(|s| s.recording_path())
-        .and_then(|path| path.file_name().map(|name| name.to_string_lossy().into_owned()));
     let own = current
         .then(|| own_agent_of(st, agent, tab, session_of(agent, body)))
         .flatten();
@@ -575,15 +567,7 @@ async fn record_history_of(
     // isn't known, the first lookup of a profile without `-d` runs `wsl.exe`, so it sits in the blocking task).
     let meta = tokio::task::spawn_blocking(move || {
         let distro = distro_of_call(&asker, &agent, session_of(&agent, &body), &tab, generation);
-        noter.note_event_as(
-            &agent,
-            &tab,
-            recording.as_deref(),
-            &body,
-            at_ms,
-            distro.as_deref(),
-            own.as_ref(),
-        )
+        noter.note_event_as(&agent, &tab, &body, at_ms, distro.as_deref(), own.as_ref())
     })
     .await
     .unwrap_or(None);
@@ -1702,73 +1686,6 @@ mod tests {
         assert!(holds_for(st.registry(), "a", Some(new)), "the new process");
         assert!(holds_for(st.registry(), "a", None), "a bridge that sends no generation");
         assert!(!holds_for(st.registry(), "b", None), "a tab that isn't open");
-    }
-
-    /// #423: History's conversation links the tab's recording only for a call of the process that recording is of. A call
-    /// that was the current process's at the route's check, and whose fold a Restart overtook, is noted with no recording,
-    /// though the new process's session, which records, is in the map by then; a call of the new process lists it.
-    #[tokio::test]
-    async fn a_call_a_restart_overtook_in_the_fold_links_no_recording() {
-        const CHILD: &str = "MARSHELL_TEST_HOOK_RECORDING_CHILD";
-        if std::env::var_os(CHILD).is_some() {
-            println!("the new process");
-            return;
-        }
-        let home = tempfile::tempdir().unwrap();
-        let st = returned_to_shell(home.path(), "claude");
-        let old = st.registry().generation("a").unwrap();
-        let (_, new) = st.registry().begin_restart("a", None).unwrap();
-        // The new process, which records as a tab's process does: this test's own executable, which prints and exits.
-        // Named as a tab's recording is (`<tab>-<unix ms>.cast`), which is all History links.
-        let recording = "a-1700000000000.cast".to_string();
-        assert!(crate::history::cast::valid_recording_name(&recording));
-        let spec = crate::pty::SpawnSpec {
-            argv: vec![
-                std::env::current_exe().unwrap().to_string_lossy().into_owned(),
-                "--exact".into(),
-                "server::hook::tests::a_call_a_restart_overtook_in_the_fold_links_no_recording".into(),
-                "--nocapture".into(),
-            ],
-            cwd: Some(home.path().to_path_buf()),
-            env: vec![(CHILD.into(), "1".into())],
-            env_remove: vec![],
-            env_strip: None,
-            cols: 80,
-            rows: 24,
-            on_exit: None,
-            on_mark: None,
-            record: Some((home.path().join(&recording), None)),
-            classify: None,
-            initial_command: None,
-            nonce: None,
-            wslenv: vec![],
-        };
-        st.insert_session(crate::pty::Session::spawn("a".into(), spec).unwrap());
-        let stop_of = |id: &str| {
-            let transcript = home.path().join(format!("{id}.jsonl"));
-            std::fs::write(&transcript, b"{\"a\":1}\n").unwrap();
-            let mut body: serde_json::Value =
-                serde_json::from_str(include_str!("../../tests/fixtures/claude/2.1.302/Stop.json")).unwrap();
-            body["session_id"] = id.into();
-            body["transcript_path"] = transcript.to_string_lossy().into();
-            body
-        };
-        let listed = |id: &str| {
-            crate::history::archive::read_meta(home.path(), "claude", id)
-                .unwrap()
-                .map(|meta| meta.recordings.into_iter().map(|link| link.file).collect::<Vec<_>>())
-        };
-        let (earlier, current) = (
-            "00000000-0000-4000-8000-0000000000f1",
-            "00000000-0000-4000-8000-0000000000f2",
-        );
-        record_history_of(&st, "claude", "a", &stop_of(earlier), 10, Some(Some(old))).await;
-        record_history_of(&st, "claude", "a", &stop_of(current), 20, Some(Some(new))).await;
-        if let Some(session) = st.session("a") {
-            session.force_kill();
-        }
-        assert_eq!(listed(earlier), Some(Vec::new()), "the replaced process's call");
-        assert_eq!(listed(current), Some(vec![recording]), "the new process's call");
     }
 
     fn live_of(st: &AppState) -> Option<LiveState> {

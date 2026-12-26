@@ -72,7 +72,7 @@ pub enum ShellState {
 }
 
 /// What comes before the secret in a launch line's end mark: a VS Code style property (OSC 633;P), which the terminal
-/// ignores and the recording drops with every other 633.
+/// ignores, as it does every other 633.
 pub(crate) const HARNESS_END_PREFIX: &str = "633;P;MarshellEnd=";
 
 const START: &[u8] = b"133;";

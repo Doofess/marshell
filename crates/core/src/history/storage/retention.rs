@@ -10,7 +10,6 @@ use crate::history::{archive, marks};
 use crate::paths;
 use marshell_protocol::history::{CleanupRun, RetentionLimits};
 use std::collections::HashSet;
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -47,18 +46,13 @@ pub fn unix_ms(time: SystemTime) -> u64 {
     time.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
-/// Every recording (both forms) and every image that retention may remove, with the files of open recordings and
-/// open tabs and the ones modified within `settle` left out. `open` is asked after the folders are listed, so a
-/// recording that finishes in between reads as open and one that starts in between isn't listed.
+/// Every recording (both forms) and every image that retention may remove, with the images of open tabs and the files
+/// modified within `settle` left out. `open` is asked after the folders are listed, so an image added in between isn't
+/// a candidate.
 pub fn collect_with(home: &Path, open: &dyn Fn() -> Open, now: SystemTime, settle: Duration) -> Vec<Item> {
     let mut seen = list_recordings(home);
     seen.extend(list_attachments(home));
     let open = open();
-    let open_names: HashSet<OsString> = open
-        .recordings
-        .iter()
-        .filter_map(|p| p.file_name().map(OsString::from))
-        .collect();
     let guard = Protection::read(home);
     seen.into_iter()
         .filter_map(|file| {
@@ -67,12 +61,7 @@ pub fn collect_with(home: &Path, open: &dyn Fn() -> Open, now: SystemTime, settl
                 return None;
             }
             let protected = match &file.kind {
-                Kind::Recording(link) => {
-                    if open_names.contains(OsString::from(link).as_os_str()) {
-                        return None;
-                    }
-                    guard.recording(link)
-                }
+                Kind::Recording(link) => guard.recording(link),
                 Kind::Attachment(tab) => {
                     if open.tabs.contains(tab) {
                         return None;
@@ -90,16 +79,9 @@ pub fn collect_with(home: &Path, open: &dyn Fn() -> Open, now: SystemTime, settl
         .collect()
 }
 
-/// `collect_with` for sets already in hand.
-pub fn collect(
-    home: &Path,
-    open: &HashSet<PathBuf>,
-    open_tabs: &HashSet<String>,
-    now: SystemTime,
-    settle: Duration,
-) -> Vec<Item> {
+/// `collect_with` for a set already in hand.
+pub fn collect(home: &Path, open_tabs: &HashSet<String>, now: SystemTime, settle: Duration) -> Vec<Item> {
     let open = Open {
-        recordings: open.clone(),
         tabs: open_tabs.clone(),
     };
     collect_with(home, &move || open.clone(), now, settle)
@@ -442,13 +424,7 @@ mod tests {
         sidecar(home.path(), "s-none", "tn", &[]);
         mark(home.path(), "s-none", true, Vec::new());
 
-        let items = collect(
-            home.path(),
-            &HashSet::new(),
-            &HashSet::new(),
-            SystemTime::now(),
-            Duration::ZERO,
-        );
+        let items = collect(home.path(), &HashSet::new(), SystemTime::now(), Duration::ZERO);
         assert_eq!(items.len(), 6);
         assert!(by_name(&items, "tp-1000.cast").protected);
         assert!(by_name(&items, "tb-2000.cast.zst").protected);
@@ -475,13 +451,7 @@ mod tests {
         // A conversation with no marks file at all has nothing to protect it.
         sidecar(home.path(), "s-missing", "tm", &["tm-2000.cast"]);
 
-        let items = collect(
-            home.path(),
-            &HashSet::new(),
-            &HashSet::new(),
-            SystemTime::now(),
-            Duration::ZERO,
-        );
+        let items = collect(home.path(), &HashSet::new(), SystemTime::now(), Duration::ZERO);
         assert!(by_name(&items, "tx-1000.cast").protected);
         assert!(by_name(&items, "a.png").protected);
         assert!(!by_name(&items, "tm-2000.cast").protected);
@@ -541,13 +511,7 @@ mod tests {
         };
         marks::write(home.path(), "copilot", copilot, &bookmarked).unwrap();
 
-        let items = collect(
-            home.path(),
-            &HashSet::new(),
-            &HashSet::new(),
-            SystemTime::now(),
-            Duration::ZERO,
-        );
+        let items = collect(home.path(), &HashSet::new(), SystemTime::now(), Duration::ZERO);
         assert_eq!(items.len(), 4);
         assert!(items.iter().all(|i| i.protected), "{items:?}");
         let now = unix_ms(SystemTime::now()) + 400 * DAY_MS;
@@ -559,7 +523,6 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let rec = paths::recordings_dir(home.path());
         let att = paths::attachments_dir(home.path());
-        write_aged(&rec.join("t1-1000.cast"), b"open", HOUR);
         write_aged(&rec.join("t2-2000.cast"), b"old", HOUR);
         write_aged(&rec.join("t3-3000.cast"), b"recent", Duration::ZERO);
         write_aged(&rec.join("t4-4000.cast.zst.tmp"), b"half written", HOUR);
@@ -567,9 +530,8 @@ mod tests {
         write_aged(&att.join("open-tab").join("a.png"), b"png", HOUR);
         write_aged(&att.join("gone-tab").join("a.png"), b"png", HOUR);
         write_aged(&att.join("gone-tab").join("b.png"), b"png", Duration::ZERO);
-        let open: HashSet<PathBuf> = [rec.join("t1-1000.cast")].into();
         let tabs: HashSet<String> = ["open-tab".to_owned()].into();
-        let items = collect(home.path(), &open, &tabs, SystemTime::now(), Duration::from_secs(10));
+        let items = collect(home.path(), &tabs, SystemTime::now(), Duration::from_secs(10));
         let mut names: Vec<_> = items
             .iter()
             .map(|i| i.path.file_name().unwrap().to_string_lossy().into_owned())
@@ -612,13 +574,7 @@ mod tests {
         std::fs::create_dir_all(&rec).unwrap();
         std::os::unix::fs::symlink(outside.path().join("x.cast"), rec.join("t1-1000.cast")).unwrap();
         std::os::unix::fs::symlink(outside.path(), paths::attachments_dir(home.path()).join("tab")).ok();
-        let items = collect(
-            home.path(),
-            &HashSet::new(),
-            &HashSet::new(),
-            SystemTime::now(),
-            Duration::ZERO,
-        );
+        let items = collect(home.path(), &HashSet::new(), SystemTime::now(), Duration::ZERO);
         assert!(items.is_empty());
     }
 
@@ -632,13 +588,7 @@ mod tests {
         write_aged(&att.join("t2").join("a.png"), b"1", HOUR);
         write_aged(&rec.join("t3-1000.cast"), b"1234567", HOUR);
         write_aged(&rec.join("t4-2000.cast"), b"kept", HOUR);
-        let items = collect(
-            home.path(),
-            &HashSet::new(),
-            &HashSet::new(),
-            SystemTime::now(),
-            Duration::ZERO,
-        );
+        let items = collect(home.path(), &HashSet::new(), SystemTime::now(), Duration::ZERO);
         let index = |tab: &str, name: &str| {
             items
                 .iter()
@@ -673,13 +623,7 @@ mod tests {
         let att = paths::attachments_dir(home.path());
         write_aged(&att.join("t1").join("a.png"), b"1", HOUR);
         write_aged(&att.join("t1").join("b.png"), b"1", HOUR);
-        let items = collect(
-            home.path(),
-            &HashSet::new(),
-            &HashSet::new(),
-            SystemTime::now(),
-            Duration::ZERO,
-        );
+        let items = collect(home.path(), &HashSet::new(), SystemTime::now(), Duration::ZERO);
         let a = items.iter().position(|i| i.path.ends_with("a.png")).unwrap();
         let run = apply(&items, &[a]);
         assert_eq!(run.files, 1);
