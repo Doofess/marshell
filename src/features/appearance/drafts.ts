@@ -4,17 +4,15 @@ import type { Appearance } from "../../generated/Appearance";
 export type Draft = { text: string; reason: string | null };
 
 /** The text fields of the dialog. */
-export type Field = "font" | "size";
+export type Field = "size";
 
 export type Drafts = {
-  font: string;
   size: Draft;
 };
 
-/** The field text for settings that are saved: the font and the size. */
+/** The field text for settings that are saved: the size. */
 export function draftsOf(a: Appearance): Drafts {
   return {
-    font: a.terminal_font.family ?? "",
     size: { text: String(a.terminal_font.size), reason: null },
   };
 }
@@ -26,7 +24,6 @@ export function draftsOf(a: Appearance): Drafts {
 export function refill(prev: Drafts, a: Appearance, focused: Field | null): Drafts {
   const fresh = draftsOf(a);
   return {
-    font: focused === "font" ? prev.font : fresh.font,
     size: focused === "size" ? prev.size : fresh.size,
   };
 }

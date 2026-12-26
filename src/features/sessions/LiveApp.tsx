@@ -339,9 +339,9 @@ export function LiveApp() {
     },
     [infos, profiles],
   );
-  const wt = useMemo(() => (wtFiles ? wtFont(wtFiles) : null), [wtFiles]);
-  const font = resolveTerminalFont(appearance.terminal_font, wt);
-  const wtFamily = wt?.family?.trim() || undefined;
+  const font = resolveTerminalFont(appearance.terminal_font);
+  // Windows Terminal's font is only the last fallback, for icons the chosen font lacks.
+  const wtFamily = useMemo(() => wtFont(wtFiles ?? [])?.family?.trim() || undefined, [wtFiles]);
   const terminalFont = useMemo(() => ({ family: font.family, size: font.size, wtFamily }), [font.family, font.size, wtFamily]);
   // The side pane stops where the terminal would drop under 80 columns: the columns plus the host's padding and the scrollbar's gutter.
   // It is worked out again when the screen's scale changes or a font finishes loading (useTerminalFloor.ts).

@@ -7,19 +7,14 @@ const loaded = { ...DEFAULT_APPEARANCE, terminal_font: { family: "Cascadia Mono"
 describe("refill", () => {
   it("fields opened before the settings loaded pick up the loaded values", () => {
     const before = draftsOf(DEFAULT_APPEARANCE);
-    expect(before.font).toBe("");
     expect(before.size.text).toBe("13");
-    const after = refill(before, loaded, null);
-    expect(after.font).toBe("Cascadia Mono");
-    expect(after.size.text).toBe("16");
+    expect(refill(before, loaded, null).size.text).toBe("16");
   });
 
   it("leaves the field that has focus alone", () => {
-    const typing = { ...draftsOf(DEFAULT_APPEARANCE), font: "Fira" };
-    const after = refill(typing, loaded, "font");
-    expect(after.font).toBe("Fira");
-    expect(after.size.text).toBe("16");
+    const typing = { size: { text: "1", reason: null } };
+    expect(refill(typing, loaded, "size").size.text).toBe("1");
   });
 
-  it("holds only the font and the size", () => expect(Object.keys(draftsOf(DEFAULT_APPEARANCE)).sort()).toEqual(["font", "size"]));
+  it("holds only the size", () => expect(Object.keys(draftsOf(DEFAULT_APPEARANCE))).toEqual(["size"]));
 });
