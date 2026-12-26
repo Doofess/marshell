@@ -21,6 +21,9 @@ pub(super) struct Unreadable {
     agent: String,
     /// The sentence the row shows.
     note: String,
+    /// The sentence that live status is switched off for the harness, shown in place of `note` until an event comes with
+    /// it on again (`Registry::set_status_off`).
+    off: Option<String>,
 }
 
 impl Entry {
@@ -40,12 +43,39 @@ impl Entry {
             .unreadable
             .as_ref()
             .filter(|marked| self.reporting_harness() == Some(marked.agent.as_str()))
-            .map(|marked| marked.note.clone())
+            .map(|marked| marked.off.as_ref().unwrap_or(&marked.note).clone())
         else {
             return;
         };
         self.drop_folded_status();
         self.info.status_note = Some(note);
+    }
+
+    /// Live status is switched off for the marked harness (`off`: the sentence that says so), or on again (None): the
+    /// row shows the sentence that holds now. True when the row changed. Only for an entry a report is held back from.
+    fn switch_unreadable(&mut self, off: Option<String>) -> bool {
+        let Some(marked) = self.unreadable.as_mut().filter(|marked| marked.off != off) else {
+            return false;
+        };
+        marked.off = off;
+        let shown = self.info.status_note.clone();
+        self.show_unreadable();
+        self.info.status_note != shown
+    }
+
+    /// Puts `note`, why the row has no live status, on the row or takes it away (`Registry::set_status_note`). True when
+    /// the row changed.
+    fn take_status_note(&mut self, note: Option<String>) -> bool {
+        if self.info.status_note == note && (note.is_none() || self.info.live.is_none()) {
+            return false;
+        }
+        if note.is_some() {
+            self.info.live = None;
+            self.clear_stuck_outside_working();
+            self.pending_done = None;
+        }
+        self.info.status_note = note;
+        true
     }
 
     /// Takes what the marked process's events have put on the row, and what they left to show later: a held Done and a
@@ -178,12 +208,17 @@ impl Registry {
             return false;
         }
         if entry.unreadable.as_ref().is_some_and(|marked| marked.agent == agent) {
+            // Only events that come with live status on are judged, so it is on again if it was off.
+            if entry.switch_unreadable(None) {
+                self.tx.send_replace(state.snapshot());
+            }
             return true;
         }
         let before = entry.info.clone();
         entry.unreadable = Some(Unreadable {
             agent,
             note: note.to_string(),
+            off: None,
         });
         // The shell panel's entry names no harness, so it shows no sentence yet; its status goes all the same.
         entry.drop_folded_status();
@@ -192,6 +227,32 @@ impl Registry {
             self.tx.send_replace(state.snapshot());
         }
         true
+    }
+
+    /// Live status is switched off for the harness `by` came from: the row shows `note`, which says so, and no status.
+    /// It wins over the mark's sentence, since the person chose it, and leaves the mark: the next event with live status
+    /// on, whatever it is, brings that sentence back while the marked process runs (`set_status_note`, `set_unreadable`).
+    pub fn set_status_off<'a>(&self, by: impl Into<Reporter<'a>>, note: String) {
+        self.write_status_note(by.into(), Some(note), true);
+    }
+
+    /// `set_status_note`, or `set_status_off` where `off`. The mark is asked for and the note written under one lock.
+    pub(super) fn write_status_note(&self, by: Reporter<'_>, note: Option<String>, off: bool) {
+        let mut state = self.state.lock().unwrap();
+        let Some(entry) = state
+            .open_folding_mut(by)
+            .filter(|e| e.info.state == SessionState::Running)
+        else {
+            return;
+        };
+        let changed = if entry.holds_back(by.agent) {
+            entry.switch_unreadable(note.filter(|_| off))
+        } else {
+            entry.take_status_note(note)
+        };
+        if changed {
+            self.tx.send_replace(state.snapshot());
+        }
     }
 }
 
@@ -710,10 +771,52 @@ mod tests {
         let mut rx = reg.subscribe();
         rx.borrow_and_update();
         assert!(reg.set_unreadable(by("codex", "s1"), "another"));
-        reg.set_status_note(by("codex", "s1"), Some("off".into()));
+        reg.set_status_note(by("codex", "s1"), Some("another".into()));
         reg.set_status_note(by("codex", "s1"), None);
         assert!(!rx.has_changed().unwrap());
         assert_eq!(note(&reg).as_deref(), Some(NOTE));
+    }
+
+    /// Live status switched off: the row says so in place of the mark's sentence, told once, through the harness's next
+    /// conversations and the watcher's readings. The mark stands: no status folds, and the first write with live status
+    /// on brings its sentence back, unless the process has left.
+    #[test]
+    fn the_switched_off_sentence_stands_in_for_the_marks_until_live_status_is_on() {
+        type On = fn(&Registry, &str, &str);
+        let on: [On; 3] = [
+            |reg, agent, id| reg.set_status_note(by(agent, id), None),
+            |reg, agent, id| reg.set_status_note(by(agent, id), Some("another".into())),
+            |reg, agent, id| assert!(reg.set_unreadable(by(agent, id), "another")),
+        ];
+        for agent in SUPPORTED {
+            for on_again in on {
+                let (reg, generation) = tab(None);
+                mark(&reg, Mark::Executed);
+                reads(&reg, generation, agent, Some(agent));
+                report(&reg, true, turn(agent, "s1", true));
+                assert!(reg.set_unreadable(by(agent, "s1"), NOTE), "{agent}");
+                reg.set_status_off(by(agent, "s1"), "off".into());
+                assert_eq!(note(&reg).as_deref(), Some("off"), "{agent}");
+                let mut rx = reg.subscribe();
+                rx.borrow_and_update();
+                reg.set_status_off(by(agent, "s1"), "off".into());
+                reg.set_status_off(by(agent, "below"), "another".into());
+                assert!(!rx.has_changed().unwrap(), "{agent}");
+                reads(&reg, generation, agent, Some(agent));
+                report(&reg, true, turn(agent, "s1", false));
+                report(&reg, true, ends(agent, "s1"));
+                report(&reg, true, starts(agent, "s2", Start::Conversation));
+                assert_eq!(note(&reg).as_deref(), Some("off"), "{agent}, the next conversation");
+
+                on_again(&reg, agent, "s2");
+                assert_eq!(note(&reg).as_deref(), Some(NOTE), "{agent}, on again");
+                assert!(!folds(&reg, agent, "s2"), "{agent}");
+
+                reg.set_status_off(by(agent, "s2"), "off".into());
+                mark(&reg, Mark::Finished(Some(0)));
+                assert_eq!(note(&reg), None, "{agent}, the process left");
+            }
+        }
     }
 
     /// Events folded beside the mark land before it, and are taken off, or after it, and change nothing.

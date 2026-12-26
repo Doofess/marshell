@@ -1,7 +1,7 @@
 use super::AppState;
 use crate::agents::claude::compact;
 use crate::agents::claude::status::{fold_event_with, fold_statusline_with_window, mode_of};
-use crate::agents::common::Gate;
+use crate::agents::common::{Gate, NeededFields, readable};
 use crate::agents::{antigravity, codex};
 use crate::history::recorder::schedule_copy;
 use crate::hooks::holds::Outcome;
@@ -579,8 +579,10 @@ async fn record_history_of(
 }
 
 /// Folds what an agent (Claude Code, Codex or Antigravity) reported into the tab's live status. A permission
-/// request counts as an event (it folds to Needs permission). Without a known version, or with the switch off,
-/// the row gets a note saying why and keeps no status. Claude Code and Antigravity send a status line.
+/// request counts as an event (it folds to Needs permission). With a version older than the recorded ones, a pre-release
+/// or one that can't be read, or with the switch off, the row gets a note saying why and keeps no status; so it does from
+/// the first event of a newer version that lacks a field its fold needs (#690). Claude Code and Antigravity send a status
+/// line.
 #[cfg(test)]
 async fn fold_live(st: &AppState, agent: &str, role: HookRole, tab: &str, body: &serde_json::Value, at_ms: u64) {
     fold_live_with(st, agent, role, tab.into(), body, at_ms, false).await;
@@ -606,16 +608,21 @@ async fn fold_live_with(
     {
         return;
     }
-    let (name, gate): (&str, fn(Option<&str>) -> Gate) = match agent {
-        "claude" => ("Claude Code", crate::agents::claude::version_gate),
-        "codex" => ("Codex", codex::version_gate),
-        "antigravity" => ("Antigravity", antigravity::version_gate),
+    type VersionGate = fn(Option<&str>) -> Gate;
+    let (name, gate, needed): (&str, VersionGate, NeededFields) = match agent {
+        "claude" => (
+            "Claude Code",
+            crate::agents::claude::version_gate,
+            crate::agents::claude::status::NEEDED,
+        ),
+        "codex" => ("Codex", codex::version_gate, codex::status::NEEDED),
+        "antigravity" => ("Antigravity", antigravity::version_gate, antigravity::status::NEEDED),
         _ => return,
     };
     let off = st.0.settings.lock().unwrap().status_off.iter().any(|a| a == agent);
     if off {
         st.registry()
-            .set_status_note(by, Some(format!("Live status is off for {name}")));
+            .set_status_off(by, format!("Live status is off for {name}"));
         return;
     }
     // A Claude Code MCP tool's server is named as configured: its files are read in the same blocking call, before the
@@ -663,7 +670,17 @@ async fn fold_live_with(
             Some(format!("Can't read {name}'s version in {}", distro.unwrap_or_default())),
         ),
         Gate::Unknown(note) => st.registry().set_status_note(by, Some(note)),
-        Gate::Known if agent == "codex" => {
+        // This version's event lacks a field its fold needs (#690): the process shows no status from here on, and this
+        // event is not folded. Asked of each such event, since a mark taken off wrongly comes back with the next one
+        // (`registry::unreadable`); a false answer means the row takes no status from this call, so nothing is left to do.
+        //
+        // A status line is not checked, for either harness that sends one: it says neither Working nor Done, and a
+        // number or a model it leaves out is unknown on the row, never wrong. The one thing Antigravity's says of the
+        // turn, that its own prompt waits, is a flag that is absent whenever none does.
+        Gate::Newer(note) if role != HookRole::Statusline && !readable(needed, body) => {
+            st.registry().set_unreadable(by, &note);
+        }
+        Gate::Known | Gate::Newer(_) if agent == "codex" => {
             // No Done hold, subagent count or stuck check: those follow Claude Code's events.
             st.registry()
                 .update_live(by, |prev| codex::status::fold_event(prev, body, at_ms));
@@ -672,7 +689,7 @@ async fn fold_live_with(
             }
             st.registry().set_status_note(by, None);
         }
-        Gate::Known if agent == "antigravity" => {
+        Gate::Known | Gate::Newer(_) if agent == "antigravity" => {
             if role == HookRole::Statusline {
                 // The status line is folded first: a change to the status takes attention, so a prompt
                 // that is still showing is raised again after it.
@@ -689,7 +706,7 @@ async fn fold_live_with(
             }
             st.registry().set_status_note(by, None);
         }
-        Gate::Known => {
+        Gate::Known | Gate::Newer(_) => {
             if role == HookRole::Statusline {
                 // Read settings off the async workers and before taking the registry lock.
                 let paths =

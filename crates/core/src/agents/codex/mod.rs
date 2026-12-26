@@ -20,7 +20,7 @@ pub fn context_output(note: &str) -> serde_json::Value {
 /// One entry per minor line: its oldest recorded patch.
 pub const FIXTURE_VERSIONS: &[(u32, u32, u32)] = &[(0, 163, 0), (0, 174, 0)];
 
-/// Known: the same minor line as a recorded fixture set, and not older than its oldest patch.
+/// Known: the same minor line as a recorded fixture set, and not older than its oldest patch. Newer: see `common`.
 pub fn version_gate(version: Option<&str>) -> Gate {
     super::common::version_gate("Codex", FIXTURE_VERSIONS, version)
 }
@@ -109,11 +109,13 @@ mod tests {
     }
 
     #[test]
-    fn codex_0_170_is_not_recorded() {
-        assert_eq!(
-            version_gate(Some("0.170.0")),
-            Gate::Unknown("Codex 0.170.0 is not one Marshell has recorded yet".to_string())
-        );
+    fn codex_0_170_and_0_180_are_newer() {
+        for v in ["0.170.0", "0.180.0", "1.0.0"] {
+            assert_eq!(
+                version_gate(Some(v)),
+                Gate::Newer(format!("Codex {v} sends events Marshell can't read"))
+            );
+        }
     }
 
     #[test]

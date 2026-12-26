@@ -684,7 +684,10 @@ async fn a_held_permission_request_shows_needs_permission() {
 #[tokio::test]
 async fn an_unknown_version_leaves_no_status_and_says_why() {
     for (version, note) in [
-        (Some("2.2.0"), "Claude Code 2.2.0 is not one Marshell has recorded yet"),
+        (
+            Some("2.2.0-beta.1"),
+            "Claude Code 2.2.0-beta.1 is not one Marshell has recorded yet",
+        ),
         (None, "Claude Code's version could not be read"),
     ] {
         let st = state(version);

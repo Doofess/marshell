@@ -291,7 +291,7 @@ async fn a_codex_project_decision_is_409() {
 /// An unrecorded Codex version only limits the row's status note; the card and the answer still work.
 #[tokio::test]
 async fn a_codex_permission_is_answered_on_an_unrecorded_version() {
-    let (app, st) = app_with_codex(PORT, Duration::from_secs(30), "0.170.0");
+    let (app, st) = app_with_codex(PORT, Duration::from_secs(30), "0.170.0-alpha.1");
     let hook = spawn_agent_hook("codex", &app, Some("t1"), codex_request("Set-Content out.txt hi"));
     let entry = wait_one(&app).await;
     assert_eq!(
@@ -1095,7 +1095,7 @@ async fn two_antigravity_tabs_each_get_their_own_answer() {
 
 #[tokio::test]
 async fn an_antigravity_request_from_an_unrecorded_version_still_reaches_the_card() {
-    let (app, st) = agy_app(Duration::from_secs(30), "1.9.0");
+    let (app, st) = agy_app(Duration::from_secs(30), "1.9.0-rc.1");
     let hook = spawn_agent_hook("antigravity", &app, Some("a1"), agy_request(RISKY));
     let entry = wait_one(&app).await;
     assert_eq!(entry["tab"], "a1");
@@ -1104,7 +1104,7 @@ async fn an_antigravity_request_from_an_unrecorded_version_still_reaches_the_car
     let row = row_of(&st, "a1");
     assert_eq!(
         row.status_note.as_deref(),
-        Some("Antigravity 1.9.0 is not one Marshell has recorded yet")
+        Some("Antigravity 1.9.0-rc.1 is not one Marshell has recorded yet")
     );
     assert!(row.live.is_none());
     decide(&app, &rid_of(&entry), r#"{"behavior":"allow"}"#).await;

@@ -3216,22 +3216,10 @@ impl Registry {
     /// Sets why a Claude Code row has no live status (a gated version, or the switch is off), or
     /// takes the note away. A note also drops the live status, so a switch turned off mid-session
     /// leaves no stale status. Applied only to an open Running row, while it runs the process the report came from
-    /// (`Reporter`), and never over the sentence of a process whose events Marshell can't read (`set_unreadable`).
-    /// Broadcasts only on a change.
+    /// (`Reporter`), and never over the sentence of a process whose events Marshell can't read (`set_unreadable`), which
+    /// it brings back where the switched-off one stood (`set_status_off`). Broadcasts only on a change.
     pub fn set_status_note<'a>(&self, by: impl Into<Reporter<'a>>, note: Option<String>) {
-        let mut state = self.state.lock().unwrap();
-        if let Some(entry) = state.open_status_mut(by.into())
-            && entry.info.state == SessionState::Running
-            && (entry.info.status_note != note || (note.is_some() && entry.info.live.is_some()))
-        {
-            if note.is_some() {
-                entry.info.live = None;
-                entry.clear_stuck_outside_working();
-                entry.pending_done = None;
-            }
-            entry.info.status_note = note;
-            self.tx.send_replace(state.snapshot());
-        }
+        self.write_status_note(by.into(), note, false);
     }
 
     /// Trims the name; an empty name or an unknown tab returns false.
