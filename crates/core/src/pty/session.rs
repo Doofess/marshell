@@ -49,8 +49,8 @@ pub struct SpawnSpec {
     /// the shell's first mark that carries it, only those marks say what the shell is doing and where it is
     /// (`Osc133Scanner::with_nonce`).
     pub nonce: Option<SpawnNonce>,
-    /// For a WSL tab, the variables of `env` its distro gets too (`TERMINAL_BACKGROUND`, #344): `WSLENV` names them after
-    /// the person's own entries. Apart from the nonce's, since a tab whose shell runs no script of Marshell's has none.
+    /// For a WSL tab, the child's variables its distro gets too (`TERMINAL_BACKGROUND`, #344, and `HYPERLINKS`): `WSLENV`
+    /// names them after the person's own entries. Apart from the nonce's, since a tab whose shell runs no script of Marshell's has none.
     /// Empty for any other tab.
     pub wslenv: Vec<String>,
 }
@@ -119,9 +119,14 @@ impl PtyControl for LocalControl {
 /// takes it for one (Copilot CLI then offers to set Windows Terminal up).
 pub const HOST_TERMINAL_MARKERS: &[&str] = &["WT_SESSION", "WT_PROFILE_ID"];
 
+/// Tells every program in a tab that its terminal opens links (OSC 8), `1` unless the person has a value of their own:
+/// Claude Code and others don't know Marshell, and without it write a link's whole address after its label (#704).
+pub const HYPERLINKS: &str = "FORCE_HYPERLINK";
+
 /// Applies the spec's environment steps to `cmd`, in this order: `HOST_TERMINAL_MARKERS` and `env_remove`, then the
-/// inherited names `env_strip` accepts, then `env` (so a profile that sets one of those names itself keeps it), then a
-/// WSL tab's entries at the end of `WSLENV`: `SpawnSpec::wslenv`'s, and its nonce's last (`SpawnNonce::wslenv`).
+/// inherited names `env_strip` accepts, then `env` (so a profile that sets one of those names itself keeps it), then
+/// `HYPERLINKS`, then a WSL tab's entries at the end of `WSLENV`: `SpawnSpec::wslenv`'s, and its nonce's last
+/// (`SpawnNonce::wslenv`).
 fn apply_env(cmd: &mut CommandBuilder, spec: &SpawnSpec) {
     for k in HOST_TERMINAL_MARKERS {
         cmd.env_remove(k);
@@ -143,6 +148,10 @@ fn apply_env(cmd: &mut CommandBuilder, spec: &SpawnSpec) {
     for (k, v) in &spec.env {
         cmd.env(k, v);
     }
+    // The person's own, the profile's or else their Windows environment's as portable-pty reads it at each spawn, is set
+    // again under this spelling: Windows takes every case for one variable, but a WSL distro and Git Bash don't.
+    let own = cmd.get_env(HYPERLINKS).map(OsString::from);
+    cmd.env(HYPERLINKS, own.unwrap_or_else(|| "1".into()));
     for name in &spec.wslenv {
         // A name that isn't set would reach the distro as an empty variable, and one the person passes in is theirs.
         if cmd.get_env(name).is_some() && !passed_into_wsl(&wslenv_of(cmd), name) {
@@ -1256,6 +1265,45 @@ mod tests {
         let get = |name: &str| env.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str());
         assert_eq!(get("TERMINAL_BACKGROUND"), Some("#242424"));
         assert_eq!(get("WSLENV"), Some("MINE/u:TERMINAL_BACKGROUND/u:MARSHELL_NONCE/u"));
+    }
+
+    /// #704: the person's own value, in whichever case they wrote its name. Their Windows environment's is set on the
+    /// command here, as portable-pty does it, the registry's included. The child gets the name as programs look for it:
+    /// Windows takes every case for one variable, but a WSL distro and Git Bash don't.
+    #[test]
+    fn a_persons_own_hyperlink_value_wins_over_marshells() {
+        let spellings: &[&str] = if cfg!(windows) {
+            &["FORCE_HYPERLINK", "Force_Hyperlink", "force_hyperlink"]
+        } else {
+            &["FORCE_HYPERLINK"]
+        };
+        let child = |inherited: Option<(&str, &str)>, profile: Option<(&str, &str)>| {
+            let mut cmd = CommandBuilder::new("");
+            cmd.env_remove("FORCE_HYPERLINK");
+            if let Some((name, value)) = inherited {
+                cmd.env(name, value);
+            }
+            let env = profile.map(|(k, v)| (k.to_string(), v.to_string()));
+            apply_env(&mut cmd, &env_spec(env.into_iter().collect(), vec![], None));
+            cmd.iter_full_env_as_str()
+                .filter(|(k, _)| k.eq_ignore_ascii_case("FORCE_HYPERLINK"))
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(child(None, None), ["FORCE_HYPERLINK=1"]);
+        for &name in spellings {
+            // An empty value is the person's too.
+            for value in ["0", "", "2"] {
+                let theirs = [format!("FORCE_HYPERLINK={value}")];
+                assert_eq!(child(Some((name, value)), None), theirs, "Windows environment, {name}");
+                assert_eq!(child(None, Some((name, value))), theirs, "profile, {name}");
+            }
+            // The profile's wins over the Windows environment's, as each of its variables does.
+            assert_eq!(
+                child(Some(("FORCE_HYPERLINK", "1")), Some((name, "0"))),
+                ["FORCE_HYPERLINK=0"]
+            );
+        }
     }
 
     #[test]
