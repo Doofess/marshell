@@ -321,7 +321,7 @@ impl State {
             start,
             ..
         } = report
-            && panel.starts_afresh(agent, session_id, start)
+            && panel.starts_afresh(agent, session_id, start, watched)
         {
             panel.unreadable_left();
         }

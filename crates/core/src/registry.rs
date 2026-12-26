@@ -2465,7 +2465,7 @@ impl Registry {
                 dir,
                 start,
             } => {
-                let unmarked = entry.starts_afresh(agent, session_id, start) && entry.unreadable_left();
+                let unmarked = entry.starts_afresh(agent, session_id, start, watched) && entry.unreadable_left();
                 if start == Start::Resumed {
                     entry.resumes(agent, session_id, watched);
                 }

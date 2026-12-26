@@ -4,7 +4,8 @@
 //! The mark is the process's, not its session's: a `/clear` or a `/new` starts a session in the same process and keeps
 //! it. It goes when the process does, by what tells Marshell so: a new process of the tab (Restart, Resume, an exit),
 //! the launch line's end mark, the shell's next prompt, the watcher reading the harness gone, or a start that only a new
-//! process of the harness can send (`Entry::starts_afresh`).
+//! process of the harness can send. Where Marshell sees neither the prompt nor the harness, any conversation's start
+//! takes it too (`Entry::starts_afresh`).
 //!
 //! It holds back the status alone. Which conversation the tab follows, its directory, the conversations that run and
 //! the history go on, as they do for a version Marshell doesn't know (`Registry::set_status_note`).
@@ -90,7 +91,10 @@ impl Entry {
     /// Either the marked process is known to be gone while the row still names its harness (the end mark in a shell tab,
     /// `Held::gone`), or the start says it is a new process's (`Start::Process`) and no session of the marked one runs,
     /// so it is not one its Bash tool started (`claude -p`), nor the marked session's own start arriving late.
-    pub(super) fn starts_afresh(&self, agent: &str, session_id: Option<&str>, start: Start) -> bool {
+    ///
+    /// Or it is a conversation's start in a tab where nothing would tell a new process from the old one
+    /// (`process_unseen`). `watched`: the watcher reads the tab's processes.
+    pub(super) fn starts_afresh(&self, agent: &str, session_id: Option<&str>, start: Start, watched: bool) -> bool {
         if self.launched_running() || self.unreadable.as_ref().is_none_or(|marked| marked.agent != agent) {
             return false;
         }
@@ -99,6 +103,32 @@ impl Entry {
         }
         self.last_process_gone(agent)
             || (start == Start::Process && !self.runs_below(agent, session_id) && !self.runs_session_of(agent))
+            || (start != Start::Process && self.process_unseen(agent, session_id, watched))
+    }
+
+    /// Whether `agent`'s session `session_id` starts where only hooks speak for the harness: the watcher doesn't name it
+    /// (`wsl` typed in a PowerShell tab, a command it hasn't read yet, the shell panel) and a WSL shell marks no prompt.
+    ///
+    /// The two kinds of tab differ on purpose. Where Marshell sees the prompt or the harness, it learns that the marked
+    /// process left, so a start before that is a `/new` or `/clear` in it and the mark stays. Here it never learns it, and
+    /// a harness quit and started again sends the same start as a `/new`. So the start takes the mark: a wrong lift mends
+    /// itself, since the process's next event Marshell can't read marks the tab again, and a wrong stay would keep the
+    /// new process without status for as long as it runs.
+    ///
+    /// Not for a start in a turn of the session the tab follows, which its own tool ran (`codex exec`), nor for one the
+    /// row wouldn't take as in front (`hook_in_front`: a `bun` the watcher read, whose end the prompt tells).
+    fn process_unseen(&self, agent: &str, session_id: Option<&str>, watched: bool) -> bool {
+        let prompt_seen = !watched && self.executed_seen;
+        let in_followed_turn = self
+            .harness_session
+            .as_ref()
+            .is_some_and(|followed| followed.in_turn && followed.below(agent, session_id));
+        !prompt_seen
+            && !in_followed_turn
+            && !self.watcher_names(agent)
+            && session_id.is_none_or(|id| self.behind_of(id).is_none())
+            // Without the id: a resume runs the session again that ended last.
+            && self.hook_in_front_now(agent, None, watched).is_some()
     }
 
     /// Whether session `session_id` of `agent` ran in a process known to be gone: its late word is not the word of the
@@ -279,17 +309,24 @@ mod tests {
         reg.row("a").unwrap().live.is_some_and(|l| l.since_ms == before + 1)
     }
 
+    /// The kinds of tab in which nothing tells a new process of the harness from a new conversation in the old one: the
+    /// watcher hasn't read the command, it reads `wsl` and nothing inside, or it is a WSL shell that marks no prompt.
+    const BLIND: [&str; 3] = ["named by a hook", "in a typed wsl", "WSL that marks no prompt"];
+
     /// Session "s1" of `agent` runs in front of the tab "a" in each kind of tab, and its process is marked.
     fn each_marked_tab(agent: &str, check: impl Fn(&str, &Registry, u64, bool)) {
-        for kind in ["launched", "named by the watcher", "named by a hook", "WSL"] {
+        let seen = ["launched", "named by the watcher", "WSL that marks its prompt"];
+        for kind in seen.into_iter().chain(BLIND) {
             let case = format!("{agent}, {kind}");
-            let watched = kind != "WSL";
+            let watched = !kind.starts_with("WSL");
             let (reg, generation) = tab((kind == "launched").then_some(agent));
-            if kind != "launched" {
+            if !matches!(kind, "launched" | "WSL that marks no prompt") {
                 mark(&reg, Mark::Executed);
             }
-            if kind == "named by the watcher" {
-                reads(&reg, generation, agent, Some(agent));
+            match kind {
+                "named by the watcher" => reads(&reg, generation, agent, Some(agent)),
+                "in a typed wsl" => reads(&reg, generation, "wsl.exe", None),
+                _ => {}
             }
             report(&reg, watched, starts(agent, "s1", Start::Process));
             assert!(folds(&reg, agent, "s1"), "{case}");
@@ -303,6 +340,9 @@ mod tests {
 
     /// A new conversation in the same process, with an end of the old one (Claude Code's `/clear`) or without (Codex's
     /// `/new`), keeps the mark, also when the watcher looks between the two.
+    ///
+    /// But in a tab of the `BLIND` kinds, where a harness that was quit and started again sends the very same, it takes
+    /// the mark: the next event Marshell can't read marks the tab again.
     #[test]
     fn a_new_conversation_in_the_marked_process_keeps_the_mark() {
         for agent in SUPPORTED {
@@ -312,7 +352,14 @@ mod tests {
                 (false, Start::Conversation),
             ] {
                 each_marked_tab(agent, |case, reg, generation, watched| {
+                    let blind = BLIND.iter().any(|kind| case.ends_with(kind));
                     let case = format!("{case}, end: {end}, {start:?}");
+                    // Its next turn, and a harness of the same kind its own tool runs in it, are no new conversation.
+                    report(reg, watched, turn(agent, "s1", true));
+                    report(reg, watched, starts(agent, "s9", start));
+                    report(reg, watched, ends(agent, "s9"));
+                    assert_eq!(note(reg).as_deref(), Some(NOTE), "{case}: in the turn");
+                    report(reg, watched, turn(agent, "s1", false));
                     if end {
                         report(reg, watched, ends(agent, "s1"));
                         if !watched {
@@ -322,6 +369,13 @@ mod tests {
                     report(reg, watched, starts(agent, "s2", start));
                     let row = reg.row("a").unwrap();
                     assert_eq!(row.harness.as_deref(), Some(agent), "{case}");
+                    if blind {
+                        assert_eq!(note(reg), None, "{case}");
+                        assert!(folds(reg, agent, "s2"), "{case}");
+                        assert!(reg.set_unreadable(by(agent, "s2"), NOTE), "{case}");
+                        assert_eq!(note(reg).as_deref(), Some(NOTE), "{case}: marked again");
+                        return;
+                    }
                     assert_eq!(note(reg).as_deref(), Some(NOTE), "{case}");
                     assert!(!folds(reg, agent, "s2"), "{case}");
                     assert_eq!(note(reg).as_deref(), Some(NOTE), "{case}");
@@ -533,6 +587,47 @@ mod tests {
                 assert_eq!(note(&reg).is_some(), !prompt, "{case}");
                 assert_eq!(reg.row("a").unwrap().live.is_some(), prompt, "{case}");
             }
+        }
+    }
+
+    /// A harness the watcher reads as a `bun` keeps the mark over a `/new`: the row takes no such start as in front, and
+    /// the shell's prompt says when the harness is gone.
+    #[test]
+    fn a_new_conversation_of_a_harness_bun_runs_keeps_the_mark() {
+        let (reg, generation) = tab(None);
+        mark(&reg, Mark::Executed);
+        report(&reg, true, starts("codex", "s1", Start::Conversation));
+        reads(&reg, generation, "bun.exe", None);
+        assert!(reg.set_unreadable(by("codex", "s1"), NOTE));
+        report(&reg, true, starts("codex", "s2", Start::Conversation));
+        assert_eq!(note(&reg).as_deref(), Some(NOTE));
+    }
+
+    /// In the shell panel, where nobody reads what the shell runs, a harness quit and started again takes the mark,
+    /// whether or not the old one's session said it ended. A panel shell in WSL that marks its prompt says it by the
+    /// prompt.
+    #[test]
+    fn a_harness_started_afresh_in_the_shell_panel_starts_unmarked() {
+        for (agent, watched, end) in [
+            ("codex", true, true),
+            ("codex", false, true),
+            ("codex", true, false),
+            ("claude", true, true),
+        ] {
+            let case = format!("{agent}, watched: {watched}, end: {end}");
+            let reg = Registry::new();
+            reg.open_panel("a", relaunch(None), "C:/work".into(), 0, || None);
+            mark(&reg, Mark::Executed);
+            report(&reg, watched, starts(agent, "s1", Start::Conversation));
+            assert!(reg.set_unreadable(by(agent, "s1"), NOTE), "{case}");
+            if end {
+                report(&reg, watched, ends(agent, "s1"));
+            }
+            report(&reg, watched, starts(agent, "s2", Start::Conversation));
+            reg.update_live(by(agent, "s2"), |_| Some(live(LiveState::Working, 2)));
+            reg.update_live(by(agent, "s2"), |_| Some(live(LiveState::Done, 3)));
+            let turns = reg.snapshot().shell_panel.unwrap().turns.finished;
+            assert_eq!(turns, u32::from(watched), "{case}");
         }
     }
 
