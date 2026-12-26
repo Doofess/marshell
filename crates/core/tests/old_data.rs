@@ -161,22 +161,35 @@ fn a_persons_own_files_beside_the_recordings_stay() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("home");
     let recordings = [
-        ("history/recordings/t1-1000.cast", "a"),
-        ("history/recordings/t2-2000.cast.zst", "b"),
+        ("history/recordings/t000000000001-1792486800001.cast", "a"),
+        ("history/recordings/t000000000002-1792486800002.cast.zst", "b"),
     ];
     seed(&home, &recordings);
     let kept = [
         ("history/recordings/demo.cast", "my own asciicast"),
         ("history/recordings/my-demo.cast", "no time"),
-        ("history/recordings/t1-1000.cast.bak", "a copy"),
-        ("history/recordings/t1-1000.cast.txt", "notes"),
-        ("history/recordings/t1-1000.gif", "a picture"),
-        ("history/recordings/t1-1000", "no ending"),
-        ("history/recordings/t1-12345678901234567.cast", "17 digits"),
-        ("history/recordings/my_tab-1000.cast", "no tab id"),
-        ("history/recordings/-1000.cast", "no tab"),
-        ("history/recordings/best/t1-1000.cast", "a folder below"),
-        ("history/recordings/t3-3000.cast/inside.txt", "a folder named like one"),
+        ("history/recordings/demo-1.cast", "a name and a number"),
+        ("history/recordings/take-2.cast.zst", "another, packed"),
+        ("history/recordings/t000000000001-1792486800001.cast.bak", "a copy"),
+        ("history/recordings/t000000000001-1792486800001.cast.txt", "notes"),
+        ("history/recordings/t000000000001-1792486800001.gif", "a picture"),
+        ("history/recordings/t000000000001-1792486800001", "no ending"),
+        ("history/recordings/tab0000000001-17924868000010.cast", "14 digits"),
+        ("history/recordings/tab0000000001-179248680000.cast", "12 digits"),
+        ("history/recordings/tab000000001-1792486800001.cast", "a short tab id"),
+        ("history/recordings/tab00000000012-1792486800001.cast", "a long tab id"),
+        ("history/recordings/tAB0000000001-1792486800001.cast", "capitals"),
+        ("history/recordings/takeonetwoone-1792486800001.cast", "not hex"),
+        ("history/recordings/cab0000000001-1792486800001.cast", "not a tab's id"),
+        ("history/recordings/-1792486800001.cast", "no tab"),
+        (
+            "history/recordings/best/t000000000001-1792486800001.cast",
+            "a folder below",
+        ),
+        (
+            "history/recordings/t000000000003-1792486800003.cast/inside.txt",
+            "a folder named like one",
+        ),
     ];
     seed(&home, &kept);
 
@@ -207,7 +220,10 @@ async fn a_link_in_the_recordings_place_goes_and_what_it_leads_to_stays() {
 async fn nothing_behind_a_link_in_the_place_of_history_is_deleted() {
     let tmp = tempfile::tempdir().unwrap();
     let (home, own) = (tmp.path().join("home"), tmp.path().join("own"));
-    let kept = [("recordings/t1-1000.cast", "a"), ("recordings/t2-2000.cast.zst", "b")];
+    let kept = [
+        ("recordings/t000000000001-1792486800001.cast", "a"),
+        ("recordings/t000000000002-1792486800002.cast.zst", "b"),
+    ];
     seed(&own, &kept);
     link_folder(&own, &home.join("history"));
 
@@ -222,14 +238,18 @@ async fn a_link_beside_the_recordings_goes_only_from_the_place_of_one() {
     let tmp = tempfile::tempdir().unwrap();
     let (home, own) = (tmp.path().join("home"), tmp.path().join("own"));
     seed(&own, &OWN);
-    seed(&home, &[("history/recordings/t1-1000.cast", "a")]);
-    link_folder(&own, &home.join("history/recordings/t2-2000.cast"));
+    seed(&home, &[("history/recordings/t000000000001-1792486800001.cast", "a")]);
+    link_folder(&own, &home.join("history/recordings/t000000000002-1792486800002.cast"));
     link_folder(&own, &home.join("history/recordings/link"));
 
     start_once(&home).await;
 
-    assert!(!is_there(&home.join("history/recordings/t1-1000.cast")));
-    assert!(!is_there(&home.join("history/recordings/t2-2000.cast")));
+    assert!(!is_there(
+        &home.join("history/recordings/t000000000001-1792486800001.cast")
+    ));
+    assert!(!is_there(
+        &home.join("history/recordings/t000000000002-1792486800002.cast")
+    ));
     assert!(
         is_there(&home.join("history/recordings/link")),
         "a link of another name is the person's"
@@ -249,8 +269,14 @@ async fn the_recordings_go_from_the_backup_folder_too() {
     seed(
         &home,
         &[
-            ("history/recordings/t1-1000.cast.zst", "copied before"),
-            ("history/recordings/t2-2000.cast.zst", "not copied yet"),
+            (
+                "history/recordings/t000000000001-1792486800001.cast.zst",
+                "copied before",
+            ),
+            (
+                "history/recordings/t000000000002-1792486800002.cast.zst",
+                "not copied yet",
+            ),
         ],
     );
     let marker = format!(r#"{{"install_id":"{ID}"}}"#);
@@ -262,7 +288,10 @@ async fn the_recordings_go_from_the_backup_folder_too() {
     seed(&backup, &copies);
     seed(
         &backup,
-        &[("Marshell history/recordings/t1-1000.cast.zst", "copied before")],
+        &[(
+            "Marshell history/recordings/t000000000001-1792486800001.cast.zst",
+            "copied before",
+        )],
     );
     let settings = marshell_protocol::api::Settings {
         history_backup_dir: Some(backup.to_string_lossy().into_owned()),
@@ -332,7 +361,7 @@ fn a_home_that_is_no_absolute_path_loses_nothing() {
         ("doctor/usage.json", "mine"),
         ("doctor/last-fix.json", "mine"),
         ("projects/0123456789abcdef/reference-notes.json", "mine"),
-        ("history/recordings/t1-1000.cast", "mine"),
+        ("history/recordings/t000000000001-1792486800001.cast", "mine"),
     ];
     for (home, below) in [("", ""), (".", ""), ("work", "work")] {
         let tmp = tempfile::tempdir().unwrap();
@@ -479,8 +508,8 @@ fn link_folder(target: &Path, link: &Path) {
 /// The person's own files, in a folder a link leads to. The names are the ones the core deletes in the home.
 const OWN: [(&str, &str); 7] = [
     ("own.txt", "mine"),
-    ("t1-1000.cast", "my recording"),
-    ("t2-2000.cast.zst", "my packed recording"),
+    ("t000000000001-1792486800001.cast", "my recording"),
+    ("t000000000002-1792486800002.cast.zst", "my packed recording"),
     ("usage.json", "mine too"),
     ("reference-notes.json", "my notes"),
     ("reference-notes.json.bak", "my older notes"),
@@ -667,9 +696,9 @@ async fn a_file_that_is_held_open_is_left_for_the_next_start() {
             ("projects/fedcba9876543210/reference-notes.json.bak", "{}"),
             ("projects/ffffffffffffffff/reference-notes.json", "{}"),
             ("projects/ffffffffffffffff/reference-notes.json.bak", "{}"),
-            ("history/recordings/t1-1000.cast", "a"),
-            ("history/recordings/t2-2000.cast", "b"),
-            ("history/recordings/t3-3000.cast.zst", "c"),
+            ("history/recordings/t000000000001-1792486800001.cast", "a"),
+            ("history/recordings/t000000000002-1792486800002.cast", "b"),
+            ("history/recordings/t000000000003-1792486800003.cast.zst", "c"),
         ],
     );
     const LAST: &str = "projects/ffffffffffffffff";
@@ -685,7 +714,7 @@ async fn a_file_that_is_held_open_is_left_for_the_next_start() {
         home.join("doctor/usage.json"),
         counter(&home, ONE),
         backup(&home, TWO),
-        home.join("history/recordings/t2-2000.cast"),
+        home.join("history/recordings/t000000000002-1792486800002.cast"),
     ];
     let held = held_paths.clone().map(hold);
 
@@ -697,8 +726,8 @@ async fn a_file_that_is_held_open_is_left_for_the_next_start() {
         counter(&home, TWO),
         counter(&home, LAST),
         backup(&home, LAST),
-        home.join("history/recordings/t1-1000.cast"),
-        home.join("history/recordings/t3-3000.cast.zst"),
+        home.join("history/recordings/t000000000001-1792486800001.cast"),
+        home.join("history/recordings/t000000000003-1792486800003.cast.zst"),
     ] {
         assert!(
             !is_there(&path),
@@ -734,7 +763,7 @@ async fn a_read_only_file_goes_too() {
     let files = [
         ("doctor/usage.json", "{}"),
         ("projects/0123456789abcdef/reference-notes.json", "{}"),
-        ("history/recordings/t1-1000.cast", "a"),
+        ("history/recordings/t000000000001-1792486800001.cast", "a"),
     ];
     seed(&home, &files);
     for (path, _) in files {
@@ -790,7 +819,7 @@ async fn a_home_that_is_reached_through_a_link_is_cleaned() {
         &[
             ("doctor/usage.json", "{}"),
             ("projects/0123456789abcdef/reference-notes.json", "{}"),
-            ("history/recordings/t1-1000.cast", "a"),
+            ("history/recordings/t000000000001-1792486800001.cast", "a"),
         ],
     );
     let kept = [("projects/0123456789abcdef/references.json", "{}")];

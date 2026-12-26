@@ -85,7 +85,9 @@ fn delete_recordings(home: &Path) -> io::Result<()> {
 }
 
 /// Whether `name` is one only Marshell's recorder gave: `<tab id>-<unix ms>.cast`, `.cast.zst` once the storage thread had
-/// compressed it, and `.cast.zst.tmp` when that was cut short, which holds what a terminal showed as well.
+/// compressed it, and `.cast.zst.tmp` when that was cut short, which holds what a terminal showed as well. The tab id is
+/// `auth::new_id("t")`'s, a `t` and 12 lower-case hex digits, and the time has 13 digits. Any looser and a person's own
+/// `demo-1.cast` would go, for good.
 fn is_recording(name: &OsStr) -> bool {
     let Some(name) = name.to_str() else { return false };
     let Some((tab, rest)) = name.split_once('-') else {
@@ -94,9 +96,9 @@ fn is_recording(name: &OsStr) -> bool {
     let Some((ms, form)) = rest.split_once('.') else {
         return false;
     };
-    (1..=32).contains(&tab.len())
-        && tab.bytes().all(|b| b.is_ascii_alphanumeric())
-        && (1..=16).contains(&ms.len())
+    tab.strip_prefix('t')
+        .is_some_and(|id| id.len() == 12 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+        && ms.len() == 13
         && ms.bytes().all(|b| b.is_ascii_digit())
         && matches!(form, "cast" | "cast.zst" | "cast.zst.tmp")
 }

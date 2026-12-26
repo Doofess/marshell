@@ -2842,7 +2842,12 @@ async fn hook(env: &Env, tab: &str, agent: &str, event: &str, id: &str, transcri
 
 /// Posts `body` as `agent`'s hook from `tab` through the hook route, as its bridge does.
 async fn post_hook(env: &Env, tab: &str, agent: &str, body: &Value) {
-    let request = Request::builder()
+    post_hook_of(env, tab, agent, body, None).await;
+}
+
+/// `post_hook`, where the bridge names the tab's process `generation` it runs in (#423), or none, as an older bridge does.
+async fn post_hook_of(env: &Env, tab: &str, agent: &str, body: &Value, generation: Option<u64>) {
+    let mut request = Request::builder()
         .method("POST")
         .uri("/v1/hook")
         .header(header::HOST, format!("127.0.0.1:{PORT}"))
@@ -2851,9 +2856,11 @@ async fn post_hook(env: &Env, tab: &str, agent: &str, body: &Value) {
         .header("x-marshell-role", "event")
         .header("x-marshell-agent", agent)
         .header("x-marshell-tab", tab)
-        .header("x-marshell-version", "0.0.0")
-        .body(Body::from(body.to_string()))
-        .unwrap();
+        .header("x-marshell-version", "0.0.0");
+    if let Some(generation) = generation {
+        request = request.header("x-marshell-generation", generation.to_string());
+    }
+    let request = request.body(Body::from(body.to_string())).unwrap();
     let (status, text) = call(&env.app, request).await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{text}");
 }
@@ -2900,6 +2907,37 @@ async fn an_own_agents_conversation_carries_its_id_and_name() {
         conversation["own_agent"],
         json!({"id": "my-claude", "name": "My Claude"}),
         "{conversation}"
+    );
+}
+
+/// #423: after a Restart, a Stop the replaced process sent is noted in History, but only the tab's current process speaks
+/// for the own agent the tab was launched as.
+#[tokio::test]
+async fn a_stop_of_a_process_a_restart_replaced_carries_no_own_agent() {
+    const NEW: &str = "00000000-0000-4000-8000-000000000002";
+    let env = own_env();
+    reserve_own_tab(&env, "t1");
+    let old = env.state.registry().generation("t1").unwrap();
+    let (_, new) = env.state.registry().begin_restart("t1", None).unwrap();
+    for (id, generation) in [(ID, old), (NEW, new)] {
+        let transcript = env.work.path().join(format!("{id}.jsonl"));
+        std::fs::write(&transcript, BASIC).unwrap();
+        let stop = json!({
+            "hook_event_name": "Stop",
+            "session_id": id,
+            "transcript_path": transcript.to_string_lossy(),
+            "cwd": env.work.path().to_string_lossy(),
+        });
+        post_hook_of(&env, "t1", "claude", &stop, Some(generation)).await;
+    }
+
+    let replaced = listed(&env, ID).await;
+    assert!(replaced.get("own_agent").is_none(), "{replaced}");
+    let current = listed(&env, NEW).await;
+    assert_eq!(
+        current["own_agent"],
+        json!({"id": "my-claude", "name": "My Claude"}),
+        "{current}"
     );
 }
 

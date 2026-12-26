@@ -529,7 +529,10 @@ impl Session {
     }
 
     /// True while the watched command prints secrets. Nothing keeps a terminal's output since the recordings went (#699),
-    /// so only the tests ask: whatever keeps output next must ask it first.
+    /// so only the tests ask. Whatever keeps output next can't rely on asking this after a chunk: one read can hold the
+    /// end of a secret's output and the mark that ends the command, or a whole secret command, and the watch is off again
+    /// by then. The recorder dropped such a chunk whole: one the watch was on before, or that turned it on. `ingest` has
+    /// to do the same, asking before `track_command` folds the chunk's marks and hearing from it of a watch they started.
     pub fn secret_now(&self) -> bool {
         self.command.lock().unwrap().watch.secret
     }
