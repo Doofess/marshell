@@ -3824,7 +3824,6 @@ mod tests {
             started_ms: 1,
             updated_ms: 2,
             previous_in_tab: None,
-            recordings: Vec::new(),
             client: marshell_protocol::history::Client::Terminal,
             preset: None,
             distro: None,

@@ -4,6 +4,8 @@ use crate::{paths, store};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+/// A file an older version wrote has bookmarks too. They are not read, and each start takes them out of the file
+/// (`server::old_data`, #701).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Marks {
@@ -11,11 +13,11 @@ pub struct Marks {
     pub tags: Vec<String>,
     pub pinned: bool,
     pub archived: bool,
-    /// Sorted, unique times in milliseconds since the Unix epoch, oldest first.
-    pub bookmarks: Vec<u64>,
 }
 
 impl store::Versioned for Marks {
+    /// Not raised when the bookmarks went: a migration writes the file through `store::write`, which keeps the old one,
+    /// with its bookmarks, as the backup.
     const VERSION: u32 = 1;
 }
 
@@ -90,24 +92,6 @@ pub fn normalize_tags(input: &[String]) -> Result<Vec<String>, &'static str> {
     Ok(tags)
 }
 
-pub fn add_bookmark(marks: &mut Marks, at_ms: u64) {
-    marks.bookmarks.push(at_ms);
-    marks.bookmarks.sort_unstable();
-    marks.bookmarks.dedup();
-    let excess = marks.bookmarks.len().saturating_sub(200);
-    marks.bookmarks.drain(..excess);
-}
-
-/// The last turn that has started by this time; before the first prompt (or without turns), turn 0.
-pub fn turn_for(at_ms: u64, turns: &[(u32, u64)]) -> u32 {
-    turns
-        .iter()
-        .rev()
-        .find(|(_, at)| *at <= at_ms)
-        .map(|(turn, _)| *turn)
-        .unwrap_or(0)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -146,29 +130,6 @@ mod tests {
     }
 
     #[test]
-    fn bookmarks_stay_sorted_unique_and_capped_at_200() {
-        let mut marks = Marks::default();
-        for at in (0..201).rev() {
-            add_bookmark(&mut marks, at);
-            add_bookmark(&mut marks, at);
-        }
-        assert_eq!(marks.bookmarks, (1..=200).collect::<Vec<_>>());
-        add_bookmark(&mut marks, 300);
-        assert_eq!(marks.bookmarks.len(), 200);
-        assert_eq!(marks.bookmarks.first(), Some(&2));
-        assert_eq!(marks.bookmarks.last(), Some(&300));
-    }
-
-    #[test]
-    fn turn_for_table() {
-        let turns = [(0, 100), (1, 200), (2, 300)];
-        for (at, want) in [(50, 0), (100, 0), (250, 1), (999, 2)] {
-            assert_eq!(turn_for(at, &turns), want);
-        }
-        assert_eq!(turn_for(999, &[]), 0);
-    }
-
-    #[test]
     fn missing_or_broken_marks_read_as_default() {
         let home = tempfile::tempdir().unwrap();
         assert_eq!(read(home.path(), "claude", "a"), Marks::default());
@@ -188,7 +149,6 @@ mod tests {
             tags: vec!["Bug".into(), "ui".into()],
             pinned: true,
             archived: true,
-            bookmarks: vec![10, 20],
         };
         write(home.path(), "claude", "a", &marks).unwrap();
         let path = marks_path(home.path(), "claude", "a");

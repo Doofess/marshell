@@ -32,7 +32,7 @@ struct FileDoc {
     /// None is no size limit. A value off the list of choices reads as none.
     #[serde(default)]
     history_limit_gb: Option<u32>,
-    /// None keeps recordings and images forever. A value off the list of choices reads as none.
+    /// None keeps images forever. A value off the list of choices reads as none.
     #[serde(default)]
     history_limit_days: Option<u32>,
     /// None is no backup. The folder is checked when it is saved and again at every copy.
@@ -190,10 +190,10 @@ impl Versioned for FileDoc {
 /// Terminal themes that are always there; any other value must be an imported theme's id.
 const BUILT_IN_TERMINAL_THEMES: [&str; 3] = ["follow-app", "dark", "light"];
 
-/// The size limits on recordings and images, in GB. Anything else is refused.
+/// The size limits on images, in GB. Anything else is refused.
 pub const LIMIT_GB_CHOICES: [u32; 6] = [1, 2, 5, 10, 20, 50];
 
-/// The age limits on recordings and images, in days. Anything else is refused.
+/// The age limits on images, in days. Anything else is refused.
 pub const LIMIT_DAY_CHOICES: [u32; 4] = [30, 90, 180, 365];
 
 /// Checks a pair of retention limits against the choices the app offers.

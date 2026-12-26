@@ -20,7 +20,7 @@ const conv = (items: TurnItem[], over: Partial<Conversation> = {}, prompt = "Fix
   model: "opus",
   version: "2.1.300",
   limited: false,
-  marks: { tags: [], pinned: false, archived: false, bookmarked_turns: [] },
+  marks: { tags: [], pinned: false, archived: false },
   turns: [{ index: 0, at_ms: 0, prompt, items }],
   ...over,
 });
@@ -221,15 +221,15 @@ describe("ConversationView actions", () => {
 
   it("a name with HTML renders as text", () => {
     const hostile = "<img src=x onerror=alert(1)>";
-    const out = html(conv([], { title: hostile, marks: { name: hostile, tags: ["<b>x</b>"], pinned: false, archived: false, bookmarked_turns: [] } }), { editor: "rename" });
+    const out = html(conv([], { title: hostile, marks: { name: hostile, tags: ["<b>x</b>"], pinned: false, archived: false } }), { editor: "rename" });
     expect(out).toContain("&lt;img src=x onerror=alert(1)&gt;");
     expect(out).toContain("&lt;b&gt;x&lt;/b&gt;");
     expect(out).not.toContain("<img");
     expect(out).not.toContain("<b>");
   });
 
-  it("a turn has its time and no button of its own, also when the core still sends bookmarks (#697)", () => {
-    const c = conv([], { marks: { tags: [], pinned: false, archived: false, bookmarked_turns: [1] } });
+  it("a turn has its time and no button of its own (#697)", () => {
+    const c = conv([]);
     c.turns.push({ index: 1, at_ms: 2000, prompt: "again", items: [] });
     const turns = [...html(c).matchAll(/<section[^>]*data-turn[\s\S]*?<\/section>/g)].map((m) => m[0]);
     expect(turns).toHaveLength(2);

@@ -1233,7 +1233,7 @@ async fn patch_sets_name_tags_pin_and_archive() {
     assert_eq!(conversation["title"], "My work");
     assert_eq!(
         conversation["marks"],
-        json!({"name":"My work", "tags":["Bug","ui"], "pinned":true, "archived":true, "bookmarked_turns":[]})
+        json!({"name":"My work", "tags":["Bug","ui"], "pinned":true, "archived":true})
     );
     assert_eq!(get_json(&env.app, "/v1/history/search?q=retry").await.1, json!([]));
     let (_, hits) = get_json(&env.app, "/v1/history/search?q=retry&archived=true").await;
@@ -1298,28 +1298,31 @@ async fn renaming_a_tab_names_its_conversation_and_the_next_one() {
     }
 }
 
+/// #701: a marks file an older version wrote, before a start has taken its bookmarks out. They are not read, the rest is,
+/// and a change saved to the file leaves them out of it.
 #[tokio::test]
-async fn a_bookmark_saved_before_still_shows_in_its_conversation() {
-    use marshell_core::history::marks::Marks;
+async fn marks_an_older_version_wrote_open_without_their_bookmarks() {
     let env = env();
     seed(&env, ID);
-    let uri = format!("/v1/history/claude/{ID}");
-    let (_, c) = get_json(&env.app, &uri).await;
-    let at = c["turns"][0]["at_ms"].as_u64().unwrap();
-    // Two bookmarks within the first turn resolve to one turn.
-    marks::write(
-        env.home.path(),
-        "claude",
-        ID,
-        &Marks {
-            bookmarks: vec![at, at + 1],
-            ..Default::default()
-        },
+    let path = marks::marks_path(env.home.path(), "claude", ID);
+    std::fs::write(
+        &path,
+        r#"{"name":"My work","tags":["ui"],"pinned":true,"archived":false,"bookmarks":[1,2],"version":1}"#,
     )
     .unwrap();
+    let uri = format!("/v1/history/claude/{ID}");
+    let (status, c) = get_json(&env.app, &uri).await;
+    assert_eq!(status, StatusCode::OK, "{c}");
     assert_eq!(
-        get_json(&env.app, &uri).await.1["marks"]["bookmarked_turns"],
-        json!([0])
+        c["marks"],
+        json!({"name":"My work", "tags":["ui"], "pinned":true, "archived":false})
+    );
+    let (status, _) = call(&env.app, req("PATCH", &uri, Some(json!({"tags":["ui", "bug"]})))).await;
+    assert_eq!(status, StatusCode::OK);
+    let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(
+        saved,
+        json!({"name":"My work", "tags":["ui", "bug"], "pinned":true, "archived":false, "version":1})
     );
 }
 
@@ -1752,7 +1755,6 @@ fn seed_history_home() {
             started_ms: now - age - 60_000,
             updated_ms: now - age,
             previous_in_tab: None,
-            recordings: vec![],
             client: Default::default(),
             preset: None,
             distro: None,
@@ -1856,7 +1858,6 @@ fn seed_codex(env: &Env, dir: &Path) -> PathBuf {
         started_ms: 1_000,
         updated_ms: 2_000,
         previous_in_tab: None,
-        recordings: Vec::new(),
         client: marshell_protocol::history::Client::Terminal,
         preset: None,
         distro: None,
@@ -1910,7 +1911,6 @@ fn seed_qwen(env: &Env, dir: &Path) -> PathBuf {
         started_ms: 1_000,
         updated_ms: 2_000,
         previous_in_tab: None,
-        recordings: Vec::new(),
         client: marshell_protocol::history::Client::Terminal,
         preset: None,
         distro: None,
@@ -1948,7 +1948,6 @@ fn seed_copilot(env: &Env, dir: &Path) -> PathBuf {
         started_ms: 1_000,
         updated_ms: 2_000,
         previous_in_tab: None,
-        recordings: Vec::new(),
         client: marshell_protocol::history::Client::Terminal,
         preset: None,
         distro: None,
@@ -2229,12 +2228,15 @@ async fn the_settings_route_refuses_a_backup_folder_with_the_reason_and_does_not
 #[tokio::test]
 async fn a_saved_age_limit_removes_what_the_preview_listed_and_the_last_cleanup_says_so() {
     let env = env();
-    let rec = env.home.path().join("history/recordings");
-    write_aged(&rec.join("t1-1000.cast.zst"), b"12345", 40);
-    write_aged(&rec.join("t2-2000.cast.zst"), b"1234567", 60);
-    write_aged(&rec.join("t3-3000.cast.zst"), b"new", 1);
-    // A pinned conversation's recording is as old as the rest, and stays.
-    write_aged(&rec.join("t4-4000.cast.zst"), b"pinned", 100);
+    let image = |tab: &str| env.home.path().join("attachments").join(tab).join("a.png");
+    write_aged(&image("t1"), b"12345", 40);
+    write_aged(&image("t2"), b"1234567", 60);
+    write_aged(&image("t3"), b"new", 1);
+    // A pinned conversation's image is as old as the rest, and stays.
+    write_aged(&image("t4"), b"pinned", 100);
+    // The limits are for images alone (#701): an old file where recordings were is not Marshell's.
+    let theirs = env.home.path().join("history/recordings/demo-1000.cast");
+    write_aged(&theirs, b"theirs", 100);
     let transcript = env.work.path().join(format!("{ID}.jsonl"));
     std::fs::write(&transcript, BASIC).unwrap();
     let meta = marshell_core::history::SessionMeta {
@@ -2246,11 +2248,6 @@ async fn a_saved_age_limit_removes_what_the_preview_listed_and_the_last_cleanup_
         started_ms: 1,
         updated_ms: 2,
         previous_in_tab: None,
-        recordings: vec![marshell_core::history::RecordingLink {
-            file: "t4-4000.cast".into(),
-            first_ms: 1,
-            last_ms: 2,
-        }],
         client: Default::default(),
         preset: None,
         distro: None,
@@ -2281,7 +2278,7 @@ async fn a_saved_age_limit_removes_what_the_preview_listed_and_the_last_cleanup_
     let sixty_days_ago = now_ms - 60 * 86_400_000;
     assert!(oldest.abs_diff(sixty_days_ago) < 60_000, "{oldest} vs {sixty_days_ago}");
     // Previewing removes nothing.
-    assert!(rec.join("t1-1000.cast.zst").exists() && rec.join("t2-2000.cast.zst").exists());
+    assert!(image("t1").exists() && image("t2").exists());
     let storage = env.state.storage().unwrap();
     // The first tick found no limit saved.
     assert_eq!(storage.last_cleanup(), None);
@@ -2297,13 +2294,11 @@ async fn a_saved_age_limit_removes_what_the_preview_listed_and_the_last_cleanup_
     }
     let run = storage.last_cleanup().unwrap();
     assert_eq!((run.files, run.bytes), (2, 12));
-    assert!(!rec.join("t1-1000.cast.zst").exists());
-    assert!(!rec.join("t2-2000.cast.zst").exists());
-    assert!(rec.join("t3-3000.cast.zst").exists());
-    assert!(
-        rec.join("t4-4000.cast.zst").exists(),
-        "the pinned conversation's recording stays"
-    );
+    assert!(!image("t1").exists());
+    assert!(!image("t2").exists());
+    assert!(image("t3").exists());
+    assert!(image("t4").exists(), "the pinned conversation's image stays");
+    assert!(theirs.exists());
 }
 
 #[tokio::test]

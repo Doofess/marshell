@@ -18,7 +18,7 @@ const conv = (turns: ToolCard[][]): Conversation => ({
   title: "t",
   cwd: "C:/dev",
   limited: false,
-  marks: { tags: [], pinned: false, archived: false, bookmarked_turns: [] },
+  marks: { tags: [], pinned: false, archived: false },
   turns: turns.map((cards, index) => ({ index, at_ms: 0, prompt: "p", items: cards.map((c) => ({ kind: "tool" as const, card: c })) })),
 });
 const html = (c: Conversation) => renderToStaticMarkup(<FilesChanged conversation={c} onGoToTurn={() => {}} />);

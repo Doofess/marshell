@@ -8,17 +8,17 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 pub mod archive;
-pub mod cast;
 pub mod export;
 pub(crate) mod follow;
 pub mod import;
 pub mod index;
 pub mod marks;
 pub mod recorder;
-pub mod recordings;
 pub mod storage;
 
-/// What Marshell knows about one agent conversation. Stored as the `<id>.meta.json` sidecar.
+/// What Marshell knows about one agent conversation. Stored as the `<id>.meta.json` sidecar. A sidecar from before #699
+/// can also list `recordings`, the terminal recordings the conversation ran in: they are deleted, so the list is not
+/// read, and the next write of the sidecar leaves it out.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionMeta {
     pub agent: String,
@@ -30,9 +30,6 @@ pub struct SessionMeta {
     pub updated_ms: u64,
     /// The session this tab had before this one (after a /clear), if any.
     pub previous_in_tab: Option<String>,
-    /// The recordings (in `recordings/`) of the tabs this conversation ran in, oldest first.
-    #[serde(default)]
-    pub recordings: Vec<RecordingLink>,
     /// Where the conversation ran. Sidecars from before this field read as Marshell.
     #[serde(default)]
     pub client: Client,
@@ -50,17 +47,6 @@ pub struct SessionMeta {
     /// that doesn't know it keeps the stored one, as for the preset. Sidecars from before this field read as None.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub own_agent: Option<marshell_protocol::history::OwnAgentRef>,
-}
-
-/// One recording a conversation ran in, and when.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RecordingLink {
-    /// The file name in `recordings/`.
-    pub file: String,
-    /// The first hook event of this conversation in that recording, unix ms.
-    pub first_ms: u64,
-    /// The last hook event of this conversation in that recording, unix ms.
-    pub last_ms: u64,
 }
 
 impl store::Versioned for SessionMeta {

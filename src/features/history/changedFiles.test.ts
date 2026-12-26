@@ -19,7 +19,7 @@ const conv = (turns: Edit[][]): Conversation => ({
   title: "t",
   cwd: "C:/dev",
   limited: false,
-  marks: { tags: [], pinned: false, archived: false, bookmarked_turns: [] },
+  marks: { tags: [], pinned: false, archived: false },
   turns: turns.map((edits, index) => ({ index, at_ms: 0, prompt: "p", items: edits.map((e) => ({ kind: "tool" as const, card: card(e) })) })),
 });
 

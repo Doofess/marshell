@@ -104,7 +104,6 @@ fn meta(transcript: &Path) -> SessionMeta {
         started_ms: 1,
         updated_ms: 2,
         previous_in_tab: None,
-        recordings: vec![],
         client: Default::default(),
         preset: None,
         distro: None,
@@ -182,9 +181,8 @@ async fn hook_route_archives_on_stop() {
 }
 
 /// #423: after a Restart, a Stop the replaced process sent is still noted in History, as a Stop of the new process is.
-/// #699: neither links a recording to its conversation.
 #[tokio::test]
-async fn a_stop_of_a_process_a_restart_replaced_is_noted_and_no_stop_links_a_recording() {
+async fn a_stop_of_a_process_a_restart_replaced_is_noted() {
     common::tie_children_to_test();
     let home = tempfile::tempdir().unwrap();
     let state = AppState::new(
@@ -208,10 +206,10 @@ async fn a_stop_of_a_process_a_restart_replaced_is_noted_and_no_stop_links_a_rec
         v["transcript_path"] = transcript.to_string_lossy().into();
         serde_json::to_vec(&v).unwrap()
     };
-    let listed = |id: &str| {
+    let noted_in = |id: &str| {
         marshell_core::history::archive::read_meta(home.path(), "claude", id)
             .unwrap()
-            .map(|meta| meta.recordings.into_iter().map(|link| link.file).collect::<Vec<_>>())
+            .map(|meta| meta.tab_id)
     };
     let (earlier, current) = (
         "00000000-0000-4000-8000-0000000000e1",
@@ -236,8 +234,8 @@ async fn a_stop_of_a_process_a_restart_replaced_is_noted_and_no_stop_links_a_rec
         post(stop_of(current), new).await.unwrap().status(),
         StatusCode::NO_CONTENT
     );
-    assert_eq!(listed(earlier), Some(Vec::new()), "the replaced process's Stop");
-    assert_eq!(listed(current), Some(Vec::new()), "the new process's Stop");
+    assert_eq!(noted_in(earlier), Some(tab.clone()), "the replaced process's Stop");
+    assert_eq!(noted_in(current), Some(tab.clone()), "the new process's Stop");
 }
 
 #[tokio::test]
