@@ -3,8 +3,11 @@ import { Switch } from "../../components/Switch/Switch";
 import type { Appearance } from "../../generated/Appearance";
 import type { FoundFile } from "../../generated/FoundFile";
 import type { ImportedTheme } from "../../generated/ImportedTheme";
+import type { InstalledFonts } from "../../generated/InstalledFonts";
+import { getEndpoint } from "../../lib/api/client";
+import { settings as settingsApi } from "../../lib/api/settings";
 import { FontPicker } from "../terminal/FontPicker";
-import { fontChoiceOf, fontStack, resolveTerminalFont } from "../terminal/terminalFont";
+import { fontStack, resolveTerminalFont } from "../terminal/terminalFont";
 import { resolveTerminalTheme, type Scheme } from "../terminal/terminalTheme";
 import { useAppScheme } from "../terminal/useAppScheme";
 import { addImported, removeImported } from "./appearanceEdits";
@@ -26,6 +29,8 @@ export type AppearanceViewState = {
   /** Whether High contrast is on, which gives the terminals true black or pure white. */
   highContrast: boolean;
   wtFiles: FoundFile[] | null;
+  /** The fonts installed on this PC, for the font list; null while they are read. */
+  fonts: InstalledFonts | null;
   error: { at: ErrorPlace; text: string } | null;
   size: Draft;
   importError: string | null;
@@ -33,8 +38,10 @@ export type AppearanceViewState = {
 
 export type AppearanceHandlers = {
   save(next: Appearance, at: ErrorPlace): void;
-  /** The family to save for the terminal font: "" is Match my terminal. */
+  /** The family to save for the terminal font. */
   pickFont(family: string): void;
+  /** Says something through the window's announcer. */
+  say(text: string): void;
   onSizeText(text: string): void;
   commitSize(): void;
   importFile(file: File): void;
@@ -130,7 +137,7 @@ export function TerminalView({ state, handlers }: { state: AppearanceViewState; 
   const { appearance: a, error } = state;
   const ids = { themeHelp: useId(), size: useId(), sizeWhy: useId(), file: useId() };
   const preview = resolveTerminalTheme({ ...terminalThemeOf(a, null), app: state.app, highContrast: state.highContrast }).theme;
-  const font = resolveTerminalFont(a.terminal_font, wtFont(state.wtFiles ?? []));
+  const font = resolveTerminalFont(a.terminal_font);
   const { themes: found, note: skippedNote } = useMemo(() => schemesInFiles((state.wtFiles ?? []).map((f) => f.text)), [state.wtFiles]);
   const have = new Set(a.imported_themes.map((t) => t.id));
   const set = setter(a, handlers);
@@ -168,7 +175,7 @@ export function TerminalView({ state, handlers }: { state: AppearanceViewState; 
           </div>
 
           <div className="appearance__group">
-            <FontPicker family={a.terminal_font.family ?? ""} wtFamily={wtFont(state.wtFiles ?? [])?.family} onPick={handlers.pickFont} />
+            <FontPicker family={a.terminal_font.family} fonts={state.fonts} onPick={handlers.pickFont} announce={handlers.say} />
           </div>
 
           <div className="appearance__group">
@@ -295,7 +302,7 @@ function useAppearanceSection(announce: ((text: string) => void) | undefined, on
   });
   useEffect(() => {
     refillNow();
-  }, [appearance.terminal_font.family, appearance.terminal_font.size]);
+  }, [appearance.terminal_font.size]);
   // The window has one live region (its announcer): failures are said there and shown in words beside their section.
   const say = useEffectEvent((text: string) => announce?.(text));
   const mine = useEffectEvent(() => at !== null);
@@ -311,13 +318,12 @@ function useAppearanceSection(announce: ((text: string) => void) | undefined, on
       setAt(section);
       void save(next);
     },
-    pickFont(picked) {
-      const family = picked.trim() || null;
+    pickFont(family) {
       if (family === appearance.terminal_font.family) return;
       handlers.save({ ...appearance, terminal_font: { ...appearance.terminal_font, family } }, "terminal");
-      const choice = fontChoiceOf(family);
-      announce?.(`Terminal font: ${choice.kind === "match" ? "Match my terminal" : choice.family}`);
+      announce?.(`Terminal font: ${family}`);
     },
+    say: (text) => announce?.(text),
     onSizeText: (text) => setSize({ text, reason: null }),
     commitSize() {
       const n = Number(size.text);
@@ -341,8 +347,27 @@ function useAppearanceSection(announce: ((text: string) => void) | undefined, on
     onClose,
   };
 
-  const state: AppearanceViewState = { appearance, app: appearance.theme === "follow-system" ? scheme : appearance.theme, highContrast, wtFiles, error: error && at ? { at, text: error } : null, size, importError };
+  const state: AppearanceViewState = { appearance, app: appearance.theme === "follow-system" ? scheme : appearance.theme, highContrast, wtFiles, fonts: null, error: error && at ? { at, text: error } : null, size, importError };
   return { state, handlers };
+}
+
+/** The installed fonts, read when the Terminal section first opens (the core reads them at each request, which can take a second). */
+function useInstalledFonts(): InstalledFonts | null {
+  const [fonts, setFonts] = useState<InstalledFonts | null>(null);
+  useEffect(() => {
+    let live = true;
+    const unlisted = { listed: false, families: [] };
+    getEndpoint()
+      .then((ep) => settingsApi.fonts(ep))
+      .then(
+        (read) => live && setFonts(read),
+        () => live && setFonts(unlisted),
+      );
+    return () => {
+      live = false;
+    };
+  }, []);
+  return fonts;
 }
 
 /**
@@ -355,10 +380,11 @@ export function AppearanceSection({ announce }: { announce?: (text: string) => v
 }
 
 /**
- * The Terminal section: terminal theme and preview, font, font size and imported themes. The font picker's own field prevents
- * its Escape, so the page stays open (`settingsKey`); the theme import has no popup.
+ * The Terminal section: terminal theme and preview, font, font size and imported themes. The font list's search box prevents
+ * its Escape while it holds text, so the page stays open (`settingsKey`); the theme import has no popup.
  */
 export function TerminalSection({ announce }: { announce?: (text: string) => void }) {
   const { state, handlers } = useAppearanceSection(announce);
-  return <TerminalView state={state} handlers={handlers} />;
+  const fonts = useInstalledFonts();
+  return <TerminalView state={{ ...state, fonts }} handlers={handlers} />;
 }

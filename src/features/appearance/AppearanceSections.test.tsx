@@ -7,17 +7,15 @@ import { AppearanceView, TerminalView, type AppearanceHandlers, type AppearanceV
 import { DEFAULT_APPEARANCE } from "./rootState";
 
 const noop = () => {};
-const handlers: AppearanceHandlers = { save: noop, pickFont: noop, onSizeText: noop, commitSize: noop, importFile: noop };
-const STATE: AppearanceViewState = { appearance: DEFAULT_APPEARANCE, app: "dark", highContrast: false, wtFiles: [], error: null, size: { text: "13", reason: null }, importError: null };
+const handlers: AppearanceHandlers = { save: noop, pickFont: noop, say: noop, onSizeText: noop, commitSize: noop, importFile: noop };
+const FONTS = { listed: true, families: [{ name: "Consolas", other_names: [], fixed_width: true }] };
+const STATE: AppearanceViewState = { appearance: DEFAULT_APPEARANCE, app: "dark", highContrast: false, wtFiles: [], fonts: FONTS, error: null, size: { text: "13", reason: null }, importError: null };
 const appearanceHtml = (over: Partial<AppearanceViewState> = {}) => renderToStaticMarkup(<AppearanceView state={{ ...STATE, ...over }} handlers={handlers} />);
 const terminalHtml = (over: Partial<AppearanceViewState> = {}) => renderToStaticMarkup(<TerminalView state={{ ...STATE, ...over }} handlers={handlers} />);
 
 const ANSI = Array.from({ length: 16 }, (_, i) => `#${(i * 16).toString(16).padStart(2, "0")}0000`);
 const theme = (id: string, name = id): ImportedTheme => ({ id, name, source: "windows-terminal", colors: { foreground: "#ffffff", background: "#000000", cursor: "#ffffff", selection: "#333333", ansi: ANSI } });
 const WT = { path: "C:/Users/me/AppData/Local/Packages/WT/LocalState/settings.json", text: JSON.stringify({ schemes: [{ name: "Campbell", foreground: "#cccccc", background: "#0c0c0c", black: "#0c0c0c", red: "#c50f1f", green: "#13a10e", yellow: "#c19c00", blue: "#0037da", purple: "#881798", cyan: "#3a96dd", white: "#cccccc", brightBlack: "#767676", brightRed: "#e74856", brightGreen: "#16c60c", brightYellow: "#f9f1a5", brightBlue: "#3b78ff", brightPurple: "#b4009e", brightCyan: "#61d6d6", brightWhite: "#f2f2f2" }] }) };
-
-/** The radio input whose label says `name`. */
-const radio = (markup: string, name: string) => markup.match(new RegExp(`<label[^>]*>(?:(?!</label>).)*?<input[^>]*>(?:(?!</label>).)*?>${name}<`, "s"))?.[0] ?? "";
 
 /** What a section must not draw: the shell owns the dialog frame, the page, the h1, the Close button and the live region. */
 const noShell = (m: string) => {
@@ -96,14 +94,16 @@ describe("TerminalView (the Terminal section)", () => {
     expect(terminalHtml()).toContain("A running program may not notice the change until it redraws or restarts.");
   });
 
-  it("offers the font picker in place of the free-text field", () => {
+  it("offers the installed fonts in the font list, between the preview and the size", () => {
     const m = terminalHtml();
-    expect(m).toMatch(/<legend[^>]*>Terminal font<\/legend>/);
-    expect(radio(m, "Match my terminal")).toContain('checked=""');
-    expect(m).not.toContain('data-field="font"');
-    const other = terminalHtml({ appearance: { ...DEFAULT_APPEARANCE, terminal_font: { ...DEFAULT_APPEARANCE.terminal_font, family: "Fira Code" } } });
-    expect(radio(other, "Another font…")).toContain('checked=""');
-    expect(other).toContain('value="Fira Code"');
+    expect(m).toMatch(/>Terminal font<\/label>(?:(?!<h3).)*role="listbox"(?:(?!<h3).)*>Consolas<(?:(?!<h3).)*>Terminal font size</s);
+    expect(m.indexOf("appearance__preview")).toBeLessThan(m.indexOf('role="listbox"'));
+  });
+
+  it("draws the preview in the bundled font when none is saved, Windows Terminal's only as the last fallback", () => {
+    const wt = { path: "x", text: JSON.stringify({ profiles: { defaults: { font: { face: "Hack NF" } } } }) };
+    expect(terminalHtml({ wtFiles: [wt] })).toContain('class="appearance__preview" style="background:' );
+    expect(terminalHtml({ wtFiles: [wt] })).toContain("font-family:&quot;JetBrains Mono&quot;, monospace, &quot;Hack NF&quot;");
   });
 
   it("a failed save shows next to its section", () => {
