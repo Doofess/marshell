@@ -224,7 +224,8 @@ pub async fn post(
         let Some(tab) = tab.as_deref() else {
             return Ok(StatusCode::NO_CONTENT.into_response());
         };
-        // agy's `workspacePaths` is empty, so the risk rules judge paths against the tab's folder.
+        // agy 1.4 names no folder (no `cwd`, and `workspacePaths` is empty), so the risk rules judge its paths against
+        // the tab's. agy 1.6.4 sends its own `cwd`.
         if json.get("cwd").is_none()
             && let Some(cwd) = st.registry().cwd_of_tab(tab)
             && let Some(object) = json.as_object_mut()
@@ -308,8 +309,9 @@ fn holds_for(registry: &crate::registry::Registry, tab: &str, from: Option<u64>)
 /// - The session is the body's `session_id`; Antigravity's hook events name it `conversationId` (its status line says
 ///   `session_id`).
 /// - The directory is the body's `cwd`, exactly as the harness wrote it: Claude Code's and Codex's events and the status
-///   lines of Claude Code and Antigravity carry one. Antigravity's hook events carry none (`workspacePaths` is empty,
-///   `docs/research/2026-10-26-antigravity-hooks.md` A5), so its status line reports where it works.
+///   lines of Claude Code and Antigravity carry one, and so do Antigravity 1.6.4's hook events
+///   (`docs/research/2026-12-26-codex-antigravity-hook-events.md`). Antigravity 1.4's carry none, so there its status
+///   line alone reports where it works. Its `workspacePaths` (empty on 1.4, the project folder on 1.6.4) is never read.
 fn harness_report<'a>(agent: &'a str, role: HookRole, json: &'a serde_json::Value) -> Option<HarnessReport<'a>> {
     let text = |key: &str| json.get(key).and_then(serde_json::Value::as_str);
     let event = text("hook_event_name");
@@ -2988,7 +2990,7 @@ mod tests {
     /// Antigravity, which has no end hook), ends the old one and is the tab's: its directory is the tab's, its end gives
     /// the tab back to the shell, and the old one's late word moves nothing. Claude Code ends the old one first. One
     /// that starts in a turn runs below it (Claude Code's Bash tool running `claude -p`). Per harness, in a WSL tab, where
-    /// only hooks name the harness, and with a version Marshell has no status for (Codex 0.174.0), since the turns are
+    /// only hooks name the harness, and with a version Marshell has no status for (Codex 0.162.0), since the turns are
     /// read from the hooks' own events. A turn the person interrupted ends it as a `Stop` does: Codex sends `Interrupt` and
     /// no `Stop`, and Claude Code's failed turn sends `StopFailure`; neither then sends the old one's end.
     #[tokio::test]
@@ -2998,7 +3000,7 @@ mod tests {
             ("claude", "2.1.302", "StopFailure"),
             ("codex", "0.163.0", "Stop"),
             ("codex", "0.163.0", "Interrupt"),
-            ("codex", "0.174.0", "Stop"),
+            ("codex", "0.162.0", "Stop"),
             ("antigravity", "1.4.7", "Stop"),
         ] {
             let home = tempfile::tempdir().unwrap();
