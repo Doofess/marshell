@@ -5,6 +5,7 @@
 mod conversations;
 mod ssh;
 mod turns;
+mod unreadable;
 
 pub(crate) use conversations::KEPT as CONVERSATIONS_KEPT;
 pub use ssh::SshWatch;
@@ -368,6 +369,9 @@ pub struct Entry {
     /// front: `agent` and the session's id, for the watcher's next reading in this command to confirm (`resumes`). Not
     /// serialized.
     resuming: Option<(String, String)>,
+    /// The harness process in the tab whose events Marshell can't read, and the sentence its row shows while it runs
+    /// (#687, `registry::unreadable`). Not serialized.
+    unreadable: Option<unreadable::Unreadable>,
     /// Beside `info.turns`: when the last turn finished. Reset with the turns by a restart or resume. Not serialized.
     turn_state: turns::TurnState,
     /// The process (generation) that put `info.current_dir` where it is, by a report or by starting: None while it is
@@ -535,6 +539,7 @@ impl Entry {
             behind_sessions: VecDeque::new(),
             conversations: Vec::new(),
             resuming: None,
+            unreadable: None,
             turn_state: Default::default(),
             dir_generation: None,
             project_epoch: 0,
@@ -655,6 +660,9 @@ impl Entry {
                 self.harness_session = self.displacing_session.take();
                 self.follow_dir();
             }
+            // The marked process is named again: after its session's end took the name a hook gave (`/clear`), or in a
+            // row the shell panel's shell became.
+            self.show_unreadable();
         }
         if let Some(name) = name
             && self.info.name != name
@@ -1045,6 +1053,8 @@ impl Entry {
         {
             let before = self.info.clone();
             self.drop_harness_status();
+            // A session's end is not its process's (`/clear`).
+            self.show_unreadable();
             changed |= self.info != before;
         }
         if self.harness_session.as_ref().is_some_and(|s| s.agent == agent) {
@@ -1106,6 +1116,7 @@ impl Entry {
     /// Forgets what the old process reported: its live status, its output activity and the note
     /// that said why there was no status. A new process, or none, starts blank.
     fn clear_live(&mut self) {
+        self.unreadable = None;
         self.clear_agent_status();
         self.info.ports.clear();
         self.listen_pending.clear();
@@ -1515,6 +1526,8 @@ impl Registry {
             entry.pending_done = panel.pending_done;
             entry.waiting = panel.waiting;
             entry.running = panel.running;
+            // The row shows it once the watcher names the harness (`follow_harness`).
+            entry.unreadable = panel.unreadable;
         }
         state.open.push(entry);
         self.tx.send_replace(state.snapshot());
@@ -1837,6 +1850,7 @@ impl Registry {
                 behind_sessions: VecDeque::new(),
                 conversations: Vec::new(),
                 resuming: None,
+                unreadable: None,
                 turn_state: Default::default(),
                 dir_generation: None,
                 project_epoch: 0,
@@ -2303,7 +2317,12 @@ impl Registry {
         // The chain was read, and the harness it was read in before isn't in it.
         if started != Started::Unread {
             let agent = |f: &Option<Foreground>| f.as_ref().and_then(|f| f.agent.clone());
-            let before = agent(&entry.info.foreground).filter(|_| read_before);
+            let before = agent(&entry.info.foreground);
+            if before.is_some() {
+                // Also a name a hook gave: only a reading of another program in its place gets here.
+                entry.unreadable_unless(agent(&foreground).as_deref());
+            }
+            let before = before.filter(|_| read_before);
             if let Some(gone) = before.filter(|a| agent(&foreground).as_ref() != Some(a)) {
                 entry.harness_left_front(&gone);
             }
@@ -2446,6 +2465,7 @@ impl Registry {
                 dir,
                 start,
             } => {
+                let unmarked = entry.starts_afresh(agent, session_id, start) && entry.unreadable_left();
                 if start == Start::Resumed {
                     entry.resumes(agent, session_id, watched);
                 }
@@ -2453,7 +2473,7 @@ impl Registry {
                 // After `session_starts`, which forgets the last ended session: the one this start ends is refused from
                 // here on.
                 let ended = entry.conversation_starts(agent, session_id, start, watched);
-                entry.harness_runs(agent, session_id, dir, watched) | ended
+                entry.harness_runs(agent, session_id, dir, watched) | ended | unmarked
             }
             HarnessReport::Running { agent, session_id, dir } => entry.harness_runs(agent, session_id, dir, watched),
             HarnessReport::Ended { agent, session_id } => entry.harness_ended(agent, session_id).1,
@@ -2626,7 +2646,7 @@ impl Registry {
     /// Broadcasts only on a change. A report of a process the tab no longer runs changes nothing (`Reporter`).
     pub fn agent_prompt<'a>(&self, by: impl Into<Reporter<'a>>, pending: bool) {
         let mut state = self.state.lock().unwrap();
-        let Some(entry) = state.open_folding_mut(by.into()) else {
+        let Some(entry) = state.open_status_mut(by.into()) else {
             return;
         };
         if entry.info.state != SessionState::Running {
@@ -2818,6 +2838,8 @@ impl Registry {
                 entry.harness_left_front(&agent);
             }
             entry.back_at_the_prompt();
+            // Its row drops it with the harness's name below.
+            entry.unreadable = None;
         }
         let hook_agent_cleared = command_ended && entry.drop_hook_agent();
         let mut cleared = (command_ended && entry.info.foreground.take().is_some()) | hook_agent_cleared;
@@ -2904,7 +2926,7 @@ impl Registry {
     ) {
         let view = self.view_source();
         let mut state = self.state.lock().unwrap();
-        if let Some(entry) = state.folding_mut(by.into())
+        if let Some(entry) = state.status_mut(by.into())
             && entry.info.state == SessionState::Running
             && !entry.runs_recognised()
             && let Some(Fold {
@@ -2927,7 +2949,7 @@ impl Registry {
     /// from (`Reporter`).
     pub fn stuck_event<'a>(&self, by: impl Into<Reporter<'a>>, signal: StuckSignal, now_ms: u64) {
         let mut state = self.state.lock().unwrap();
-        if let Some(entry) = state.open_folding_mut(by.into())
+        if let Some(entry) = state.open_status_mut(by.into())
             && entry.info.state == SessionState::Running
         {
             let previous = entry.info.stuck.clone();
@@ -2977,7 +2999,7 @@ impl Registry {
         let mut state = self.state.lock().unwrap();
         // Claude Code's hooks carry the mode, and set only a Claude row's, while the launched Claude runs: once it has
         // returned to its shell, a Claude typed there is not what Restart starts. (Codex's `mode_of` is not applied yet.)
-        if let Some(entry) = state.open_folding_mut(by.into())
+        if let Some(entry) = state.open_status_mut(by.into())
             && entry.info.state == SessionState::Running
             && agent == "claude"
             && entry.launched_running()
@@ -3001,7 +3023,7 @@ impl Registry {
     /// nowhere (#478, the owner's ruling 6). Broadcasts once per change.
     pub fn update_subagents<'a>(&self, by: impl Into<Reporter<'a>>, body: &serde_json::Value) {
         let mut state = self.state.lock().unwrap();
-        if let Some(entry) = state.folding_mut(by.into())
+        if let Some(entry) = state.status_mut(by.into())
             && entry.info.state == SessionState::Running
             && matches!(entry.reporting_harness(), None | Some("claude"))
             && crate::agents::claude::status::fold_subagents(&mut entry.running, body)
@@ -3033,7 +3055,7 @@ impl Registry {
         use crate::agents::claude::status::{WAITING_PHRASE, running_subagents};
 
         let mut state = self.state.lock().unwrap();
-        if let Some(entry) = state.folding_mut(by.into())
+        if let Some(entry) = state.status_mut(by.into())
             && entry.info.state == SessionState::Running
             && matches!(entry.reporting_harness(), None | Some("claude"))
         {
@@ -3114,7 +3136,7 @@ impl Registry {
     /// (`Reporter`).
     pub fn hold_done<'a>(&self, by: impl Into<Reporter<'a>>, done: LiveStatus) -> bool {
         let mut state = self.state.lock().unwrap();
-        if let Some(entry) = state.folding_mut(by.into())
+        if let Some(entry) = state.status_mut(by.into())
             && entry.info.state == SessionState::Running
             && matches!(entry.reporting_harness(), None | Some("claude"))
         {
@@ -3173,10 +3195,11 @@ impl Registry {
     /// Sets why a Claude Code row has no live status (a gated version, or the switch is off), or
     /// takes the note away. A note also drops the live status, so a switch turned off mid-session
     /// leaves no stale status. Applied only to an open Running row, while it runs the process the report came from
-    /// (`Reporter`). Broadcasts only on a change.
+    /// (`Reporter`), and never over the sentence of a process whose events Marshell can't read (`set_unreadable`).
+    /// Broadcasts only on a change.
     pub fn set_status_note<'a>(&self, by: impl Into<Reporter<'a>>, note: Option<String>) {
         let mut state = self.state.lock().unwrap();
-        if let Some(entry) = state.open_folding_mut(by.into())
+        if let Some(entry) = state.open_status_mut(by.into())
             && entry.info.state == SessionState::Running
             && (entry.info.status_note != note || (note.is_some() && entry.info.live.is_some()))
         {
@@ -3380,7 +3403,11 @@ impl Registry {
             if let Some(agent) = entry.displaced_by.clone() {
                 entry.displaced_by_harness(&agent);
             }
-            if entry.follow_harness() {
+            let changed = entry.follow_harness();
+            // The harness that has the front now is another process than one marked before it took it, or lost it.
+            let in_front = entry.reporting_harness().map(str::to_string);
+            entry.unreadable_unless(in_front.as_deref());
+            if changed {
                 self.tx.send_replace(state.snapshot());
             } else {
                 self.tell_conversations(&state);
@@ -3415,6 +3442,9 @@ impl Registry {
             entry.conversations_left();
             let launched = entry.info.agent.is_some();
             if launched {
+                // In a shell tab, whose own Resume started the harness, the row names it until the prompt: the mark stays
+                // with the name, and the next start of the harness takes it (`Entry::starts_afresh`).
+                entry.unreadable = None;
                 entry.harness_exited = true;
                 // What the watcher said took the launched one's place was read as a launched row's: the shell's own
                 // readings start now.
