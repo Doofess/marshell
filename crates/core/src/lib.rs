@@ -6,6 +6,7 @@ pub mod config;
 pub mod crash;
 pub mod diagnostics;
 pub mod folders;
+pub mod fonts;
 pub mod git;
 pub mod gitbox;
 pub mod github;

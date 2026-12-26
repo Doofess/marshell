@@ -2,6 +2,7 @@ mod common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
+use marshell_core::fonts::SystemFont;
 use marshell_core::server::{AppState, router};
 use tower::ServiceExt;
 
@@ -190,6 +191,177 @@ async fn windows_terminal_import_lists_files_as_an_array() {
     for file in list.as_array().unwrap() {
         assert!(file["path"].is_string() && file["text"].is_string());
     }
+}
+
+#[tokio::test]
+async fn the_font_list_is_refused_without_the_bearer() {
+    let mut req = api("GET", "/v1/fonts", None);
+    req.headers_mut().remove(header::AUTHORIZATION);
+    assert_eq!(status_of(&app(), req).await, StatusCode::UNAUTHORIZED);
+}
+
+/// A core nobody gave a reader (another system, the command line's core, every test's) says it can't list fonts.
+#[tokio::test]
+async fn the_font_list_says_so_when_fonts_cant_be_listed() {
+    let res = app().oneshot(api("GET", "/v1/fonts", None)).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(
+        json_body(res).await,
+        serde_json::json!({ "listed": false, "families": [] })
+    );
+}
+
+/// A family with made-up widths: `width` says how wide each plain character is, None where the face lacks it.
+fn system_font(names: &[(&str, &str)], windows_names: &[&str], width: fn(char) -> Option<u32>) -> SystemFont {
+    SystemFont {
+        names: names.iter().map(|(l, n)| (l.to_string(), n.to_string())).collect(),
+        windows_names: windows_names.iter().map(|n| n.to_string()).collect(),
+        symbol: false,
+        widths: marshell_core::fonts::plain_characters().map(width).collect(),
+    }
+}
+
+fn even(_: char) -> Option<u32> {
+    Some(600)
+}
+
+async fn fonts_from(reader: marshell_core::fonts::FontReader) -> serde_json::Value {
+    let state =
+        AppState::new(TOKEN.into(), PORT, vec![ORIGIN.into()], temp_home(), Vec::new()).with_font_reader(reader);
+    let res = router(state).oneshot(api("GET", "/v1/fonts", None)).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    json_body(res).await
+}
+
+#[tokio::test]
+async fn the_font_list_names_each_family_as_people_know_it_in_name_order() {
+    let list = fonts_from(|| {
+        Ok(vec![
+            system_font(&[("zh-cn", "宋体"), ("zh-sg", "宋体")], &[], even),
+            system_font(
+                // A Nerd Font as Windows lists it: the short name first, the known one in English (US).
+                &[("en-gb", "JetBrainsMono NF"), ("en-us", "JetBrainsMono Nerd Font")],
+                &["JetBrainsMono NF"],
+                even,
+            ),
+            system_font(&[("en-us", "OCR A")], &["OCR A Extended"], even),
+            system_font(&[("en-us", "arial")], &["arial"], even),
+            system_font(&[], &["No Name"], even),
+        ])
+    })
+    .await;
+    assert_eq!(
+        list,
+        serde_json::json!({ "listed": true, "families": [
+            { "name": "arial", "other_names": [], "fixed_width": true },
+            { "name": "JetBrainsMono Nerd Font", "other_names": ["JetBrainsMono NF"], "fixed_width": true },
+            { "name": "OCR A", "other_names": ["OCR A Extended"], "fixed_width": true },
+            { "name": "宋体", "other_names": [], "fixed_width": true },
+        ] })
+    );
+}
+
+#[tokio::test]
+async fn a_family_is_fixed_width_only_when_every_plain_character_is_there_and_as_wide() {
+    let list = fonts_from(|| {
+        let symbols = SystemFont {
+            symbol: true,
+            ..system_font(&[("en-us", "Pictures")], &[], even)
+        };
+        Ok(vec![
+            system_font(&[("en-us", "One wide")], &[], |c| {
+                Some(if c == 'm' { 900 } else { 600 })
+            }),
+            system_font(&[("en-us", "No tilde")], &[], |c| (c != '~').then_some(600)),
+            system_font(&[("en-us", "No width")], &[], |_| Some(0)),
+            symbols,
+            system_font(&[("en-us", "Plain")], &[], even),
+        ])
+    })
+    .await;
+    let fixed: Vec<(&str, bool)> = list["families"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| (f["name"].as_str().unwrap(), f["fixed_width"].as_bool().unwrap()))
+        .collect();
+    assert_eq!(
+        fixed,
+        [
+            ("No tilde", false),
+            ("No width", false),
+            ("One wide", false),
+            ("Pictures", false),
+            ("Plain", true),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_font_installed_while_marshell_runs_is_in_the_next_answer() {
+    static READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let state =
+        AppState::new(TOKEN.into(), PORT, vec![ORIGIN.into()], temp_home(), Vec::new()).with_font_reader(|| {
+            let mut fonts = vec![system_font(&[("en-us", "Old")], &[], even)];
+            if READS.fetch_add(1, std::sync::atomic::Ordering::SeqCst) > 0 {
+                fonts.push(system_font(&[("en-us", "Newly installed")], &[], even));
+            }
+            Ok(fonts)
+        });
+    let app = router(state);
+    let mut counts = Vec::new();
+    for _ in 0..2 {
+        let res = app.clone().oneshot(api("GET", "/v1/fonts", None)).await.unwrap();
+        counts.push(json_body(res).await["families"].as_array().unwrap().len());
+    }
+    assert_eq!(counts, [1, 2]);
+}
+
+#[tokio::test]
+async fn a_font_listing_that_fails_says_so_and_nothing_else_breaks() {
+    for reader in [
+        (|| Err("DirectWrite is gone".to_string())) as marshell_core::fonts::FontReader,
+        || panic!("the reader panics"),
+    ] {
+        assert_eq!(
+            fonts_from(reader).await,
+            serde_json::json!({ "listed": false, "families": [] })
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_settings_save_keeps_the_font_mark_until_it_names_a_font() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(home.path().join("settings.json"), r#"{"version":1}"#).unwrap();
+    let app = app_in(home.path());
+    let get = |app: axum::Router| async { json_body(app.oneshot(settings_request("GET", None)).await.unwrap()).await };
+    let put = |app: axum::Router, body: serde_json::Value| async {
+        let res = app.oneshot(settings_request("PUT", Some(body))).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        json_body(res).await
+    };
+    let mut settings = get(app.clone()).await;
+    assert_eq!(settings["font_was_matching"], true);
+
+    // A save of something else, from a window that leaves the field out.
+    settings.as_object_mut().unwrap().remove("font_was_matching");
+    settings["appearance"]["theme"] = "dark".into();
+    assert_eq!(put(app.clone(), settings.clone()).await["font_was_matching"], true);
+    // The next run finds it again.
+    assert_eq!(get(app_in(home.path())).await["font_was_matching"], true);
+
+    settings["appearance"]["terminal_font"]["family"] = "JetBrains Mono".into();
+    settings["font_was_matching"] = true.into();
+    let saved = put(app.clone(), settings.clone()).await;
+    assert!(saved.get("font_was_matching").is_none(), "{saved}");
+    assert!(get(app.clone()).await.get("font_was_matching").is_none());
+
+    // No save brings it back.
+    settings["appearance"]["terminal_font"]["family"] = serde_json::Value::Null;
+    let saved = put(app, settings).await;
+    assert!(saved.get("font_was_matching").is_none(), "{saved}");
+    assert!(get(app_in(home.path())).await.get("font_was_matching").is_none());
 }
 
 #[tokio::test]

@@ -470,6 +470,9 @@ struct Inner {
     window_hidden: Arc<AtomicBool>,
     in_front: Option<InFront>,
     focus: Option<FocusSink>,
+    /// Reads the installed fonts: the app's reader (`fonts::set_system_reader`), None where it named none. Tests swap
+    /// it, so none reads this PC's fonts.
+    font_reader: Option<crate::fonts::FontReader>,
     /// Starts a session in the elevated helper. Tests swap it.
     elevated_spawner: ElevatedSpawner,
     /// The one merge of a text tab that may run at a time (`server/merge.rs`).
@@ -663,6 +666,7 @@ impl AppState {
             window_hidden,
             in_front: None,
             focus: None,
+            font_reader: crate::fonts::system_reader(),
             elevated_spawner: production_elevated_spawner(),
             merge_slot: Arc::new(tokio::sync::Semaphore::new(1)),
         }))
@@ -954,6 +958,13 @@ impl AppState {
         Arc::get_mut(&mut self.0)
             .expect("with_wsl_conf_timeout runs before the state is shared")
             .wsl_conf_timeout = timeout;
+        self
+    }
+    /// Swaps how the installed fonts are read, so a test needs none of this PC's. Call it before the state is cloned.
+    pub fn with_font_reader(mut self, reader: crate::fonts::FontReader) -> Self {
+        Arc::get_mut(&mut self.0)
+            .expect("with_font_reader runs before the state is shared")
+            .font_reader = Some(reader);
         self
     }
     /// Swaps how a drive letter is told to be a network drive, so a test needs no real mapped drive. Call it before the
@@ -1865,6 +1876,7 @@ pub fn router(state: AppState) -> Router {
             put(layout::put_view).layer(DefaultBodyLimit::max(8 * 1024 * 1024)),
         )
         .route("/v1/import/windows-terminal", get(settings::windows_terminal))
+        .route("/v1/fonts", get(settings::fonts))
         .route("/v1/projects", get(projects::get))
         .route("/v1/folders/check", get(folders::check))
         .route("/v1/references", get(references::get).put(references::put))
