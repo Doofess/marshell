@@ -17,7 +17,53 @@ const HARNESSES: [(&str, NeededFields); 3] = [
 
 /// Fields a fold reads and every recording has, which are not needed all the same. The list in the harness's own
 /// `status.rs` says why.
-const LEFT_OUT: [(&str, &str, &str); 1] = [("claude", "Stop", "/last_assistant_message")];
+const LEFT_OUT: [(&str, &str, &str); 3] = [
+    ("claude", "Stop", "/last_assistant_message"),
+    ("claude", "StopFailure", "/last_assistant_message"),
+    ("antigravity", "Stop", "/error"),
+];
+
+/// A field that is needed though no fold reads it. The list in the harness's own `status.rs` says why.
+const UNREAD: [(&str, &str, &str); 1] = [("antigravity", "Stop", "/terminationReason")];
+
+/// The field that names the session an event came from: the hook route reads it, for every event Marshell knows.
+fn session(agent: &str) -> &'static str {
+    match agent {
+        "antigravity" => "/conversationId",
+        _ => "/session_id",
+    }
+}
+
+/// The events of `agent` that Marshell knows: those it installs a hook for, and those a fold takes a status from.
+fn known(agent: &str) -> BTreeSet<&'static str> {
+    let (hooks, others): (&[&str], &[&str]) = match agent {
+        "claude" => (&claude::hooks::STATUS_EVENTS, &["PermissionRequest", "PostToolBatch"]),
+        "codex" => (&codex::hooks::STATUS_EVENTS, &["PermissionRequest"]),
+        _ => (&antigravity::hooks::STATUS_EVENTS, &["PreToolUse"]),
+    };
+    hooks.iter().chain(others).copied().collect()
+}
+
+/// #690: an event that doesn't name its session may be another run's, so every event Marshell knows needs it, and one
+/// the status takes nothing from needs nothing.
+#[test]
+fn every_event_marshell_knows_needs_its_session_and_no_other_event_needs_a_field() {
+    for (agent, list) in HARNESSES {
+        let listed: BTreeSet<&str> = list.iter().map(|(event, _)| *event).collect();
+        assert_eq!(listed, known(agent), "{agent}");
+        assert_eq!(listed.len(), list.len(), "{agent}: an event is listed twice");
+        for (event, fields) in list {
+            let named = fields.iter().any(|field| pointer(field) == session(agent));
+            assert!(named, "{agent} {event}");
+        }
+        for (event, bodies) in recordings(agent) {
+            for (file, body) in &bodies {
+                let folds = status_of(agent, body) != status_of(agent, &json!({}));
+                assert!(!folds || listed.contains(event.as_str()), "{}", file.display());
+            }
+        }
+    }
+}
 
 /// Every recorded hook event of `agent`, all its versions, by the event's name: the file and the body the core gets.
 fn recordings(agent: &str) -> BTreeMap<String, Vec<(PathBuf, Value)>> {
@@ -51,7 +97,8 @@ fn recordings(agent: &str) -> BTreeMap<String, Vec<(PathBuf, Value)>> {
 
 fn pointer(field: &Needed) -> &'static str {
     match field {
-        Needed::Value(at) | Needed::Nullable(at) => at,
+        // What a recording has, where Marshell reads another in its place.
+        Needed::Value(at) | Needed::Nullable(at) | Needed::Either(at, _) => at,
     }
 }
 
@@ -166,7 +213,7 @@ fn status_of(agent: &str, body: &Value) -> String {
 fn a_field_the_status_reads_and_every_recording_has_is_on_the_list() {
     let mut left_out = Vec::new();
     for (agent, list) in HARNESSES {
-        for (event, bodies) in recordings(agent) {
+        for (event, mut bodies) in recordings(agent) {
             // Every recording of the event has it.
             let mut common: Option<BTreeSet<String>> = None;
             for (_, body) in &bodies {
@@ -176,6 +223,12 @@ fn a_field_the_status_reads_and_every_recording_has_is_on_the_list() {
                     Some(common) => common.intersection(&fields).cloned().collect(),
                     None => fields,
                 });
+            }
+            // The recorded failure is one Marshell has a line for; one it hasn't is read by other fields.
+            if event == "StopFailure" {
+                let mut unknown = bodies[0].1.clone();
+                unknown["error"] = "something_new".into();
+                bodies.push((PathBuf::new(), unknown));
             }
             let needed = needed_of(list, &event);
             for at in common.unwrap() {
@@ -195,7 +248,12 @@ fn a_field_the_status_reads_and_every_recording_has_is_on_the_list() {
                     left_out.push((agent, event.clone(), at.clone()));
                 }
                 let on_the_list = needed.iter().any(|field| pointer(field) == at);
-                assert!(is_read || !on_the_list, "{agent} {event}: nothing reads {at}");
+                let read_elsewhere = at == session(agent) || UNREAD.contains(&(agent, event.as_str(), at.as_str()));
+                assert!(!(is_read && read_elsewhere), "{agent} {event}: a fold reads {at}");
+                assert!(
+                    is_read || read_elsewhere || !on_the_list,
+                    "{agent} {event}: nothing reads {at}"
+                );
             }
         }
     }

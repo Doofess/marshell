@@ -9,20 +9,29 @@ use serde_json::Value;
 ///
 /// Left out: a `Stop`'s `last_assistant_message`, though each recording has it. Claude Code documents it as optional
 /// (`last_assistant_message?`, https://code.claude.com/docs/en/agent-sdk/typescript, read 2026-12-26), and without it the
-/// row only keeps the recap it had. `background_tasks` is documented as optional too, and stays: without it a turn whose
-/// subagents still run would read Done.
+/// row only keeps the recap it had. A `StopFailure`'s is left out too: it is read where Marshell has no line for the
+/// `error`, and without it the row still reads Error, with "API Error" for the words. `background_tasks` is documented as
+/// optional as well, and stays: without it a turn whose subagents still run would read Done.
 pub const NEEDED: NeededFields = &[
+    ("SessionStart", &[SESSION]),
+    ("UserPromptSubmit", &[SESSION]),
     (
         "PreToolUse",
-        &[Needed::Value("/tool_name"), Needed::Value("/tool_input")],
+        &[SESSION, Needed::Value("/tool_name"), Needed::Value("/tool_input")],
     ),
-    ("PermissionRequest", &[Needed::Value("/tool_name")]),
-    ("Notification", &[Needed::Value("/notification_type")]),
-    ("Stop", &[Needed::Value("/background_tasks")]),
-    ("StopFailure", &[Needed::Value("/error")]),
-    ("SubagentStart", &[Needed::Value("/agent_id")]),
-    ("SubagentStop", &[Needed::Value("/agent_id")]),
+    ("PermissionRequest", &[SESSION, Needed::Value("/tool_name")]),
+    ("PostToolUse", &[SESSION]),
+    ("PostToolBatch", &[SESSION]),
+    ("Notification", &[SESSION, Needed::Value("/notification_type")]),
+    ("Stop", &[SESSION, Needed::Value("/background_tasks")]),
+    ("StopFailure", &[SESSION, Needed::Value("/error")]),
+    ("SubagentStart", &[SESSION, Needed::Value("/agent_id")]),
+    ("SubagentStop", &[SESSION, Needed::Value("/agent_id")]),
+    ("SessionEnd", &[SESSION]),
 ];
+
+/// The session an event came from.
+const SESSION: Needed = Needed::Value("/session_id");
 
 /// The main turn has stopped while background subagents are still running.
 pub const WAITING_PHRASE: &str = "Waiting for Subagents";

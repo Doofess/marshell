@@ -449,6 +449,18 @@ const NEWER: [(&str, &str, &str); 3] = [
 fn needed_fields(agent: &str) -> &'static [(&'static str, &'static str)] {
     match agent {
         "claude" => &[
+            ("2.1.302/SessionStart", "/session_id"),
+            ("2.1.302/UserPromptSubmit", "/session_id"),
+            ("2.1.302/PreToolUse", "/session_id"),
+            ("2.1.302/PermissionRequest", "/session_id"),
+            ("2.1.302/PostToolUse", "/session_id"),
+            ("2.1.302/PostToolBatch", "/session_id"),
+            ("2.1.302/Notification", "/session_id"),
+            ("2.1.302/Stop", "/session_id"),
+            ("2.1.309/StopFailure", "/session_id"),
+            ("2.1.305/SubagentStart", "/session_id"),
+            ("2.1.305/SubagentStop", "/session_id"),
+            ("2.1.302/SessionEnd", "/session_id"),
             ("2.1.302/UserPromptSubmit", "/hook_event_name"),
             ("2.1.302/PreToolUse", "/tool_name"),
             ("2.1.302/PreToolUse", "/tool_input"),
@@ -461,6 +473,14 @@ fn needed_fields(agent: &str) -> &'static [(&'static str, &'static str)] {
             ("2.1.305/SubagentStop", "/agent_id"),
         ],
         "codex" => &[
+            ("hooks/0.174.0/SessionStart", "/session_id"),
+            ("hooks/0.174.0/UserPromptSubmit", "/session_id"),
+            ("hooks/0.174.0/PreToolUse-shell", "/session_id"),
+            ("hooks/0.174.0/PermissionRequest-shell", "/session_id"),
+            ("hooks/0.174.0/PostToolUse", "/session_id"),
+            ("hooks/0.174.0/Stop-recap", "/session_id"),
+            ("hooks/0.174.0/Interrupt", "/session_id"),
+            ("hooks/0.174.0/SessionEnd", "/session_id"),
             ("hooks/0.174.0/UserPromptSubmit", "/hook_event_name"),
             ("hooks/0.174.0/PreToolUse-apply_patch", "/tool_name"),
             ("hooks/0.174.0/PermissionRequest-shell", "/tool_name"),
@@ -468,9 +488,15 @@ fn needed_fields(agent: &str) -> &'static [(&'static str, &'static str)] {
             ("hooks/0.174.0/Stop-recap", "/last_assistant_message"),
         ],
         _ => &[
+            ("hooks/1.6.4/SessionStart", "/conversationId"),
+            ("hooks/1.6.4/PreInvocation", "/conversationId"),
+            ("hooks/1.6.4/PostInvocation", "/conversationId"),
+            ("hooks/1.6.4/PreToolUse-run_command", "/conversationId"),
+            ("hooks/1.6.4/PostToolUse", "/conversationId"),
+            ("hooks/1.6.4/Stop", "/conversationId"),
             ("hooks/1.6.4/PreToolUse-run_command", "/toolCall"),
             ("hooks/1.6.4/PreToolUse-read_file", "/toolCall/name"),
-            ("hooks/1.6.4/Stop", "/error"),
+            ("hooks/1.6.4/Stop", "/terminationReason"),
         ],
     }
 }
@@ -543,8 +569,8 @@ async fn a_null_in_a_needed_field_limits_the_tab_where_no_recording_has_one() {
     }
 }
 
-/// #690: an event Marshell doesn't know, or takes no status from, is ignored whatever it holds. So is what a status line
-/// leaves out, which is unknown on the row.
+/// #690: an event Marshell doesn't know is ignored whatever it holds, without a session's id too, and one it takes no
+/// status from changes none. So is what a status line leaves out ignored, which is unknown on the row.
 #[tokio::test]
 async fn a_newer_versions_unknown_events_and_status_lines_are_no_reason_to_limit_the_tab() {
     for (agent, version, _) in NEWER {
@@ -552,7 +578,10 @@ async fn a_newer_versions_unknown_events_and_status_lines_are_no_reason_to_limit
         let st = at(state(home.path(), Some(agent)), agent, version);
         let process = generation(&st);
         post(&st, agent, process, prompt(agent, "s1")).await;
-        let mut others = vec![event(agent, "s1", "SomethingNew", json!({}))];
+        let mut others = vec![
+            event(agent, "s1", "SomethingNew", json!({})),
+            ("event", json!({ "hook_event_name": "SomethingNew" })),
+        ];
         let known: &[&str] = match agent {
             "claude" => &["2.1.302/InstructionsLoaded", "2.1.302/MessageDisplay"],
             "codex" => &[
@@ -617,8 +646,8 @@ async fn switch_off(st: &AppState, off: &[&str]) {
     assert_eq!(res.status(), StatusCode::OK);
 }
 
-/// An older version, a pre-release and one that can't be read keep their own sentences, whatever their events hold, and
-/// no event marks their process: the switched-off sentence, which a mark would refuse, takes its place.
+/// An older version, a pre-release and one that can't be read keep their own sentences, whatever their events hold. The
+/// switched-off sentence takes its place.
 #[tokio::test]
 async fn older_pre_release_and_unreadable_versions_read_as_before() {
     let names = [
@@ -686,6 +715,120 @@ async fn a_newer_version_with_live_status_off_reads_off_and_is_not_judged() {
     }
 }
 
+/// Live status switched off on a tab that is marked already: the row says that it is off, whatever the process sends.
+/// Switched on again, the process's next event brings its own sentence back, whether it can be read or not, and a
+/// process started since has its status.
+#[tokio::test]
+async fn live_status_switched_off_on_a_marked_tab_reads_off_until_it_is_on_again() {
+    for (agent, version, note) in NEWER {
+        let mut next = vec![
+            prompt(agent, "s1"),
+            unreadable(agent, "s1"),
+            event(agent, "s1", "SomethingNew", json!({})),
+        ];
+        if agent != "codex" {
+            next.push(("statusline", json!({ "session_id": "s1" })));
+        }
+        for on_again in next.clone() {
+            let case = format!("{agent}, on again at {}", on_again.1);
+            let home = tempfile::tempdir().unwrap();
+            let st = at(state(home.path(), Some(agent)), agent, version);
+            let process = generation(&st);
+            for call in [prompt(agent, "s1"), unreadable(agent, "s1")] {
+                post(&st, agent, process, call).await;
+            }
+            assert_eq!(limited_by(&st).as_deref(), Some(note), "{case}");
+            switch_off(&st, &[agent]).await;
+            let another = [stop(agent, "s1"), start(agent, "s2"), prompt(agent, "s2")];
+            for call in next.iter().chain(&another) {
+                post(&st, agent, process, call.clone()).await;
+                let off = limited_by(&st).unwrap();
+                assert!(off.starts_with("Live status is off for "), "{case}: {off}");
+            }
+            switch_off(&st, &[]).await;
+            let (role, mut body) = on_again;
+            for key in ["session_id", "conversationId"] {
+                if body.get(key).is_some() {
+                    body[key] = "s2".into();
+                }
+            }
+            post(&st, agent, process, (role, body)).await;
+            assert_eq!(limited_by(&st).as_deref(), Some(note), "{case}");
+
+            switch_off(&st, &[agent]).await;
+            post(&st, agent, process, prompt(agent, "s2")).await;
+            let (_, new) = st.registry().begin_restart("a", SessionMode::Manual).unwrap();
+            st.registry().process_started("a", new);
+            switch_off(&st, &[]).await;
+            post(&st, agent, new, prompt(agent, "s2")).await;
+            assert_eq!(
+                (state_of(&st), limited_by(&st)),
+                (Some(LiveState::Working), None),
+                "{case}"
+            );
+        }
+    }
+}
+
+/// The session's id says whose event it is. Another run of the harness below the tab's (its shell tool's `claude -p`)
+/// ends its turn and its session without a word on the row; with the ids gone Marshell can't tell the two apart, so the
+/// tab is limited and never shows the other run's Done.
+#[tokio::test]
+async fn an_event_that_doesnt_say_whose_it_is_limits_the_tab_and_shows_no_done() {
+    for (agent, version, note) in NEWER {
+        let mut ends = vec!["Stop"];
+        if agent != "antigravity" {
+            ends.push("SessionEnd");
+        }
+        for name in ends {
+            let case = format!("{agent}, {name}");
+            let (role, mut below) = stop_readable(agent, "s2");
+            below["hook_event_name"] = name.into();
+            let home = tempfile::tempdir().unwrap();
+            let st = at(state(home.path(), Some(agent)), agent, version);
+            let process = generation(&st);
+            post(&st, agent, process, prompt(agent, "s1")).await;
+            post(&st, agent, process, (role, below.clone())).await;
+            settle().await;
+            assert_eq!(state_of(&st), Some(LiveState::Working), "{case}");
+
+            let id = if agent == "antigravity" {
+                "/conversationId"
+            } else {
+                "/session_id"
+            };
+            post(&st, agent, process, (role, without(below, id))).await;
+            settle().await;
+            assert_eq!(limited_by(&st).as_deref(), Some(note), "{case}");
+            assert_eq!(row(&st).turns.finished, 0, "{case}");
+        }
+    }
+}
+
+/// Antigravity's id is read by either of its names, as its status line has the second.
+#[tokio::test]
+async fn an_antigravity_event_that_names_its_session_as_the_status_line_does_can_be_read() {
+    let home = tempfile::tempdir().unwrap();
+    let st = at(state(home.path(), Some("antigravity")), "antigravity", "1.7.0");
+    let (role, body) = recorded("antigravity", "hooks/1.6.4/PreInvocation");
+    let mut body = without(body, "/conversationId");
+    body["session_id"] = "s1".into();
+    post(&st, "antigravity", generation(&st), (role, body)).await;
+    assert_eq!((state_of(&st), limited_by(&st)), (Some(LiveState::Working), None));
+}
+
+/// Antigravity's `Stop` may leave `error` out where nothing failed: that is a good stop.
+#[tokio::test]
+async fn an_antigravity_stop_without_an_error_reads_done() {
+    let home = tempfile::tempdir().unwrap();
+    let st = at(state(home.path(), Some("antigravity")), "antigravity", "1.7.0");
+    let (role, body) = recorded("antigravity", "hooks/1.6.4/Stop");
+    post(&st, "antigravity", generation(&st), prompt("antigravity", "s1")).await;
+    let stop = (role, without(body, "/error"));
+    post(&st, "antigravity", generation(&st), stop).await;
+    assert_eq!((state_of(&st), limited_by(&st)), (Some(LiveState::Done), None));
+}
+
 /// The harness started again in the tab is judged by its own events, and an unreadable one of the process it replaced,
 /// which comes late, says nothing of it (#423).
 #[tokio::test]
@@ -712,7 +855,8 @@ async fn a_newer_harness_started_again_is_judged_afresh() {
 
 /// In a shell, where one process id covers them all, the late word of a harness that was quit says nothing of the one
 /// started after it. The registry is told of each call before the call is judged, and one that starts a turn tells it that
-/// the old harness runs again: no such event needs a field, so it can't put the sentence on the new one.
+/// the old harness runs again: such an event needs its session's id alone, so with it it can't put the sentence on the
+/// new one.
 #[tokio::test]
 async fn the_late_events_of_a_harness_that_was_quit_dont_limit_the_next_one() {
     let nobody = UiView {
@@ -756,6 +900,7 @@ async fn the_late_events_of_a_harness_that_was_quit_dont_limit_the_next_one() {
 fn stop_readable(agent: &str, session: &str) -> (&'static str, Value) {
     let (role, mut body) = stop(agent, session);
     body["background_tasks"] = json!([]);
+    body["terminationReason"] = "NO_TOOL_CALL".into();
     (role, body)
 }
 

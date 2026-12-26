@@ -8,12 +8,23 @@ use crate::agents::common::{DETAIL_MAX, Needed, NeededFields, WORKING, blank, wa
 use marshell_protocol::api::{LiveState, LiveStatus};
 use serde_json::Value;
 
-/// The fields the status needs of each hook event (`common::NeededFields`). A `Stop` that failed is told from one that
-/// didn't by its `error` alone, which is `""` in a good one.
+/// The fields the status needs of each hook event (`common::NeededFields`).
+///
+/// Left out: a `Stop`'s `error`, though each recording has it (`""` in a good one) and it alone tells a failed turn.
+/// Antigravity's own hook docs, inside its binary, say "Present if stopped due to error" (as #690's review read them), so
+/// a version that keeps to them would lose its status at the first good turn; a `Stop` without it reads as a good one. `terminationReason` is needed in
+/// its place, which nothing reads: every recording has it, and a `Stop` without it is not the event Marshell knows.
 pub const NEEDED: NeededFields = &[
-    ("PreToolUse", &[Needed::Value("/toolCall/name")]),
-    ("Stop", &[Needed::Value("/error")]),
+    ("SessionStart", &[SESSION]),
+    ("PreInvocation", &[SESSION]),
+    ("PostInvocation", &[SESSION]),
+    ("PreToolUse", &[SESSION, Needed::Value("/toolCall/name")]),
+    ("PostToolUse", &[SESSION]),
+    ("Stop", &[SESSION, Needed::Value("/terminationReason")]),
 ];
+
+/// The session an event came from, by either name the hook route reads it by (`server::hook`'s `session_of`).
+const SESSION: Needed = Needed::Either("/conversationId", "/session_id");
 
 /// The first non-empty line, trimmed, cut at `max` characters with an ellipsis.
 fn first_line(text: &str, max: usize) -> String {

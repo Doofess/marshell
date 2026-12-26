@@ -417,14 +417,18 @@ pub enum Needed {
     Value(&'static str),
     /// A recording has null there: the field must be there, not filled.
     Nullable(&'static str),
+    /// Every recording has a value at the first, and Marshell reads the second in its place: either will do.
+    Either(&'static str, &'static str),
 }
 
-/// A harness's events whose fold needs more than the event's name, and the fields each needs (#690).
+/// The events of a harness that Marshell knows, and the fields each needs beside its name (#690): those its hooks are
+/// installed for and those its fold reads.
 ///
 /// The rule: a field is needed when the fold of that event reads it, for the status the row shows, and every recording
-/// of that event has it. A harness's own list says which such field it leaves out, and why. One that only a permission
-/// mode or an approval card reads isn't needed. `tests/needed_fields.rs` holds each list to the folds and the
-/// recordings.
+/// of that event has it. The id of the session it came from is one, of every such event: it says whose event it is, and
+/// one of another run below the tab's (`claude -p` in its shell tool) would fold into the row without it. A harness's
+/// own list says where it departs from the rule, and why. A field that only a permission mode or an approval card reads
+/// isn't needed. `tests/needed_fields.rs` holds each list to the folds and the recordings.
 pub type NeededFields = &'static [(&'static str, &'static [Needed])];
 
 /// Whether hook event `body` has the fields its fold needs. It looks whether they are there, not at what they hold: a
@@ -435,11 +439,13 @@ pub fn readable(needed: NeededFields, body: &Value) -> bool {
     let Some(name) = body.get("hook_event_name").and_then(Value::as_str) else {
         return false;
     };
+    let filled = |at: &str| body.pointer(at).is_some_and(|value| !value.is_null());
     let fields = needed.iter().find(|(event, _)| *event == name);
     fields.is_none_or(|(_, fields)| {
         fields.iter().all(|field| match field {
-            Needed::Value(at) => body.pointer(at).is_some_and(|value| !value.is_null()),
+            Needed::Value(at) => filled(at),
             Needed::Nullable(at) => body.pointer(at).is_some(),
+            Needed::Either(at, or) => filled(at) || filled(or),
         })
     })
 }

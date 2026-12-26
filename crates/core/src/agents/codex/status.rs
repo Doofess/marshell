@@ -7,10 +7,18 @@ use serde_json::Value;
 /// The fields the status needs of each event (`common::NeededFields`). A `Stop` whose turn ended without a reply has a
 /// null `last_assistant_message`.
 pub const NEEDED: NeededFields = &[
-    ("PreToolUse", &[Needed::Value("/tool_name")]),
-    ("PermissionRequest", &[Needed::Value("/tool_name")]),
-    ("Stop", &[Needed::Nullable("/last_assistant_message")]),
+    ("SessionStart", &[SESSION]),
+    ("UserPromptSubmit", &[SESSION]),
+    ("PreToolUse", &[SESSION, Needed::Value("/tool_name")]),
+    ("PermissionRequest", &[SESSION, Needed::Value("/tool_name")]),
+    ("PostToolUse", &[SESSION]),
+    ("Stop", &[SESSION, Needed::Nullable("/last_assistant_message")]),
+    ("Interrupt", &[SESSION]),
+    ("SessionEnd", &[SESSION]),
 ];
+
+/// The session an event came from.
+const SESSION: Needed = Needed::Value("/session_id");
 
 /// The permission mode a hook body reports (`permission_mode`, one of the five Codex documents).
 /// None for a missing field (`SessionEnd` has none), a non-string or a value this build does not

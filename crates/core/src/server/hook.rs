@@ -622,7 +622,7 @@ async fn fold_live_with(
     let off = st.0.settings.lock().unwrap().status_off.iter().any(|a| a == agent);
     if off {
         st.registry()
-            .set_status_note(by, Some(format!("Live status is off for {name}")));
+            .set_status_off(by, format!("Live status is off for {name}"));
         return;
     }
     // A Claude Code MCP tool's server is named as configured: its files are read in the same blocking call, before the
