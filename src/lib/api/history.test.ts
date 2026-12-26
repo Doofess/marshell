@@ -5,7 +5,6 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 import type { Endpoint } from "../../generated/Endpoint";
 import { ApiError } from "./client";
 import { history, saveConversation } from "./history";
-import { sessions } from "./sessions";
 
 const endpoint: Endpoint = { port: 9, token: "t", platform: "windows" };
 const respond = (body: unknown, status = 200) =>
@@ -192,18 +191,6 @@ describe("history", () => {
     expect(command).toBe("save_conversation");
     expect(new TextDecoder().decode(bytes as Uint8Array)).toBe("héllo");
     expect(options).toEqual({ headers: { "x-file-name": "a-2026-10-23.md" } });
-  });
-
-  it("bookmarks a live session's current point, and returns the reason for a 409", async () => {
-    const f = respond({ title: "Fix it" });
-    vi.stubGlobal("fetch", f);
-    await expect(sessions.bookmark(endpoint, "t 1")).resolves.toEqual({ ok: true, title: "Fix it" });
-    expect(call(f)).toMatchObject({ url: "http://127.0.0.1:9/v1/sessions/t%201/bookmark", method: "POST" });
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("Bookmarks work in Claude Code sessions for now.", { status: 409 })));
-    await expect(sessions.bookmark(endpoint, "t")).resolves.toEqual({
-      ok: false,
-      reason: "Bookmarks work in Claude Code sessions for now.",
-    });
   });
 });
 

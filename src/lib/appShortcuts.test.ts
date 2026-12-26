@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { shortcutOwner } from "../features/terminal/terminalKeys";
 import { cancelsCloseBar, commandShortcut, sessionShortcut, waitsForPalette } from "./appShortcuts";
 import type { KeyEventLike } from "./bindings";
 import { DEFAULT_NAV_MODIFIER } from "./navigation/modifier";
@@ -152,10 +153,13 @@ describe("menu shortcut", () => {
   });
 });
 
-describe("bookmark shortcut", () => {
-  it("runs on Ctrl+Shift+B and from the palette", () => {
-    expect(sessionShortcut(ev("KeyB", cs), "windows")).toEqual({ kind: "bookmark" });
-    expect(commandShortcut("bookmark")).toEqual({ kind: "bookmark" });
+describe("Ctrl+Shift+B", () => {
+  it("is no Marshell shortcut on any system, so the terminal gets it", () => {
+    expect(sessionShortcut(ev("KeyB", cs), "windows")).toBeNull();
+    expect(sessionShortcut(ev("KeyB", cs), "linux")).toBeNull();
+    expect(sessionShortcut(ev("KeyB", { metaKey: true }), "mac")).toBeNull();
+    // What the terminal's own key handler asks before it lets the program have a key.
+    expect(shortcutOwner({ ...ev("KeyB", cs), type: "keydown" }, "windows")).toBeNull();
   });
 });
 

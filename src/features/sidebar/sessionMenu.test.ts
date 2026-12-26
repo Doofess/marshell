@@ -5,8 +5,8 @@ import { menuFacts } from "../sessions/sessionMenuRun";
 import { FIXTURES } from "./fixtures";
 import { modeMenuItems, resumeLabel, sessionMenuItems, type SessionMenuFacts } from "./sessionMenu";
 
-const all: SessionMenuFacts = { agent: true, modeChangeable: true, resumable: true, task: true, pausable: true, paused: false, muted: false, bookmarkable: true, setupOutput: false };
-const none: SessionMenuFacts = { agent: false, modeChangeable: true, resumable: false, task: false, pausable: false, paused: false, muted: false, bookmarkable: false, setupOutput: false };
+const all: SessionMenuFacts = { agent: true, modeChangeable: true, resumable: true, task: true, pausable: true, paused: false, muted: false, setupOutput: false };
+const none: SessionMenuFacts = { agent: false, modeChangeable: true, resumable: false, task: false, pausable: false, paused: false, muted: false, setupOutput: false };
 
 const ids = (facts: SessionMenuFacts) =>
   sessionMenuItems(facts, "windows").map((i) => ("separator" in i ? "-" : i.id));
@@ -14,7 +14,7 @@ const ids = (facts: SessionMenuFacts) =>
 describe("sessionMenuItems", () => {
   it("shows every item in order with its shortcut", () => {
     const items = sessionMenuItems(all, "windows");
-    expect(ids(all)).toEqual(["rename", "resume", "copy-resume", "open-outside", "mode", "pause", "bookmark", "mute", "review-task", "-", "close"]);
+    expect(ids(all)).toEqual(["rename", "resume", "copy-resume", "open-outside", "mode", "pause", "mute", "review-task", "-", "close"]);
     expect(items.map((i) => ("separator" in i ? undefined : i.shortcut))).toEqual([
       "F2",
       undefined,
@@ -22,7 +22,6 @@ describe("sessionMenuItems", () => {
       undefined,
       undefined,
       undefined,
-      "Ctrl+Shift+B",
       undefined,
       "Ctrl+Shift+R",
       undefined,
@@ -161,22 +160,6 @@ describe("Mark read and Mark unread", () => {
   it("has no key of its own", () => {
     const item = sessionMenuItems({ ...none, unread: true }, "windows").find((i) => "id" in i && i.id === "mark-read");
     expect(item).toEqual({ id: "mark-read", label: "Mark read" });
-  });
-});
-
-describe("Bookmark", () => {
-  it("the row menu shows Bookmark for a Claude tab only", () => {
-    expect(ids(all)).toContain("bookmark");
-    expect(ids({ ...all, bookmarkable: false })).not.toContain("bookmark");
-    expect(ids(none)).not.toContain("bookmark");
-  });
-  it("it carries the key it runs on and sits after Pause and before Mute", () => {
-    const items = sessionMenuItems(all, "windows");
-    const item = items.find((i) => "id" in i && i.id === "bookmark");
-    expect(item && "label" in item ? [item.label, item.shortcut] : null).toEqual(["Bookmark", "Ctrl+Shift+B"]);
-    const list = ids(all);
-    expect(list.indexOf("bookmark")).toBeGreaterThan(list.indexOf("pause"));
-    expect(list.indexOf("bookmark")).toBeLessThan(list.indexOf("mute"));
   });
 });
 
