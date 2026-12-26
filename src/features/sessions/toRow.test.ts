@@ -79,8 +79,12 @@ describe("toRow", () => {
   });
   it("an_antigravity_prompt_shows_over_its_live_status: agy's hooks keep the row live while its own prompt waits", () => {
     const live: LiveStatus = { state: "working", phrase: "Running `echo hi`", since_ms: 0, recap: null, model: null, effort: null, context_pct: null, five_hour_pct: null, five_hour_resets_at: null, seven_day_pct: null, subagents: 0 };
-    const row = toRow(info({ agent: "antigravity", live, attention: { message: "Waiting for you in the terminal", since_ms: 1000, limited: true } }), PROFILES);
-    expect(row).toMatchObject({ status: "needs-question", phrase: "Waiting for you in the terminal · Status Limited", note: "Status Limited" });
+    const row = toRow(info({ agent: "antigravity", live, attention: { message: "Waiting for You in the Terminal", since_ms: 1000, limited: true } }), PROFILES);
+    // The row's status is not limited, so it doesn't say it is (#711).
+    expect(row).toMatchObject({ status: "needs-question", phrase: "Waiting for You in the Terminal" });
+    expect(row).not.toHaveProperty("note");
+    expect(rowLabel(row)).not.toContain("Status Limited");
+    expect(rowTitle(row)).not.toContain("Status Limited");
     // A bell or a notification on a live row stays behind the live status, as before.
     const bell = toRow(info({ agent: "claude", live, attention: { message: null, since_ms: 1000 } }), PROFILES);
     expect(bell).toMatchObject({ status: "working" });
