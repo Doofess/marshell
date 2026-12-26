@@ -23,6 +23,7 @@ import { jumpFrom, promptTarget, trackPrompts, type Prompt } from "./promptMarks
 import "./PromptMarks.css";
 import { pathLinkProvider } from "./pathLinks";
 import { linkTarget, urlLinkProvider, webLinkHandler } from "./urlLinks";
+import { holdLinkClicks } from "./linkClick";
 import { useBrowserSettings } from "../browser/browserSettings";
 import { ReplayGate } from "./replayGate";
 import { takeHeldPaste, trackHeldLines } from "./heldPaste";
@@ -222,7 +223,9 @@ export function TerminalView({ endpoint, tabId, elevated = false, placeholder, o
       page(url);
       return Promise.resolve();
     };
-    const linkHandler = webLinkHandler(endpoint.platform, () => termRef.current?.element, openWeb, inPane);
+    // A Ctrl+click on a link is Marshell's alone: a program that reads the mouse would open it a second time (linkClick.ts).
+    const linkClicks = holdLinkClicks(endpoint.platform);
+    const linkHandler = linkClicks.handler(webLinkHandler(endpoint.platform, () => termRef.current?.element, openWeb, inPane));
     const term = new Terminal(terminalOptions({ fontFamily, fontSize, theme: first.theme, minimumContrastRatio: first.minimumContrastRatio, linkHandler }));
     const fit = new FitAddon();
     term.loadAddon(fit);
@@ -233,8 +236,10 @@ export function TerminalView({ endpoint, tabId, elevated = false, placeholder, o
     termRef.current = term;
     loadRenderer(term, endpoint.platform, setRenderer);
     // The providers are disposed with the terminal. The web address goes first, so xterm gives it a stretch both would claim.
-    term.registerLinkProvider(urlLinkProvider(term, endpoint.platform, openWeb, inPane));
-    term.registerLinkProvider(pathLinkProvider(term, tabId, endpoint.platform, (entry) => paneRef.current(entry)));
+    term.registerLinkProvider(linkClicks.provider(urlLinkProvider(term, endpoint.platform, openWeb, inPane)));
+    term.registerLinkProvider(linkClicks.provider(pathLinkProvider(term, tabId, endpoint.platform, (entry) => paneRef.current(entry))));
+    const screen = el.querySelector<HTMLElement>(".xterm-screen");
+    if (screen) linkClicks.attach(term, screen);
     // Whether the terminal shows its last line, for the on-screen report, and the scroll there, for Next unread's arrival.
     const lastLine = trackLastLine(term, () => registration.changed());
     const registration = registerTerminal(tabId, {
