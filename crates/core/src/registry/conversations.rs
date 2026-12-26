@@ -272,7 +272,8 @@ impl<'a> HarnessReport<'a> {
     /// session, or a turn of it, starts. None for a session's end.
     pub(super) fn ran(&self) -> Option<(&'a str, Option<&'a str>, bool)> {
         match *self {
-            HarnessReport::Started { agent, session_id, .. } => Some((agent, session_id, true)),
+            HarnessReport::Started { agent, session_id, .. }
+            | HarnessReport::UnannouncedTurn { agent, session_id, .. } => Some((agent, session_id, true)),
             HarnessReport::Turn {
                 agent,
                 session_id,
@@ -314,6 +315,7 @@ impl State {
                 start: Start::Resumed,
                 ..
             } | HarnessReport::Turn { resumes: true, .. }
+                | HarnessReport::UnannouncedTurn { .. }
         );
         if let HarnessReport::Started {
             agent,

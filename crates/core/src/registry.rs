@@ -5,6 +5,7 @@
 mod conversations;
 mod ssh;
 mod turns;
+mod unannounced;
 mod unreadable;
 
 pub(crate) use conversations::KEPT as CONVERSATIONS_KEPT;
@@ -238,6 +239,16 @@ pub enum HarnessReport<'a> {
         dir: Option<&'a str>,
         starts: bool,
         resumes: bool,
+    },
+    /// As a `Turn` that `starts` and `resumes`, for a harness that doesn't announce the conversation a person picks in
+    /// it: the turn is the first word of that conversation, so between the turns of the followed one it stands for the
+    /// conversation's start (`Entry::unannounced_turn`). Send it for the first report of a person's prompt alone, never
+    /// for a later one of the same turn, nor for a conversation the harness says another one started (a subagent): between
+    /// turns nothing here tells either from a pick.
+    UnannouncedTurn {
+        agent: &'a str,
+        session_id: Option<&'a str>,
+        dir: Option<&'a str>,
     },
 }
 
@@ -922,6 +933,8 @@ impl Entry {
     /// conversation the process in front switched to; not a session refused at the trusted prompt (`Behind::Prompt`);
     /// and on a shell row only where a hook of it may stand in front (`hook_in_front`) or the watcher's own reading names
     /// its harness there, which in cmd decides (the owner's ruling 4). A launched harness that runs is the one in front.
+    ///
+    /// A conversation picked in a harness that announces none starts so too, by its first turn (`unannounced_turn`).
     fn conversation_starts(&mut self, agent: &str, session_id: Option<&str>, start: Start, watched: bool) -> bool {
         let in_front = start != Start::Process
             && !self.behind_at_prompt(session_id)
@@ -2449,6 +2462,11 @@ impl Registry {
                 starts,
                 resumes,
             },
+            HarnessReport::UnannouncedTurn { agent, session_id, dir } => HarnessReport::UnannouncedTurn {
+                agent,
+                session_id,
+                dir: clean(dir),
+            },
             ended @ HarnessReport::Ended { .. } => ended,
         };
         let mut state = self.state.lock().unwrap();
@@ -2490,6 +2508,9 @@ impl Registry {
                 let changed = entry.harness_runs(agent, session_id, dir, watched);
                 entry.turn(agent, session_id, starts);
                 changed
+            }
+            HarnessReport::UnannouncedTurn { agent, session_id, dir } => {
+                entry.unannounced_turn(agent, session_id, dir, watched)
             }
         };
         // After the fold: the end of the conversation a start takes the place of (`conversation_starts`) comes first.
