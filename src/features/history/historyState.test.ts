@@ -13,7 +13,6 @@ const entry = (over: Partial<HistoryEntry>): HistoryEntry => ({
   tags: [],
   pinned: false,
   archived: false,
-  bookmarks: 0,
   named: false,
   client: "marshell",
   turns: 2,

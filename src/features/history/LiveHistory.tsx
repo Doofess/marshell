@@ -9,7 +9,6 @@ import type { HistoryPatch } from "../../generated/HistoryPatch";
 import type { TabConversation } from "../../generated/TabConversation";
 import { history, saveConversation } from "../../lib/api/history";
 import { ApiError } from "../../lib/api/client";
-import type { Os } from "../../lib/keymap";
 import { WebLinkBar } from "../preview/WebLinkBar";
 import type { RowModel } from "../sidebar/types";
 import { NO_ARCHIVE_COPY, type ConversationEditor, type ConversationTab } from "./ConversationView";
@@ -26,7 +25,6 @@ import {
 } from "./HistoryView";
 import { escapeAction, importEndLine, importLine, listQuery, resumeWarning, type KnownAgent } from "./historyState";
 import { copyResumeCommand, openInSystemTerminal } from "../sessions/resumeActions";
-import type { TerminalThemeProp } from "../terminal/TerminalView";
 
 /** How long the search waits after the last keystroke. */
 const SEARCH_DELAY_MS = 150;
@@ -84,10 +82,6 @@ export type LiveHistoryProps = {
   onClose: () => void;
   /** Opens the History settings dialog, which the window owns. */
   onSettings?: () => void;
-  /** Not read since #697: only the recording player and the bookmark key's label used them. They go once `LiveApp` stops passing them. */
-  os?: Os;
-  theme?: TerminalThemeProp;
-  font?: { family: string; size: number; wtFamily?: string };
 };
 
 /** The History view wired to the core: it fetches the list on open and on each filter change, searches 150 ms after the last keystroke, opens a conversation on Enter or a click, and resumes it. */

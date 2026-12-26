@@ -153,22 +153,12 @@ impl Storage {
     /// Links are skipped.
     pub fn usage(&self, limits: RetentionLimits) -> StorageReport {
         let home = &self.shared.home;
-        let index = paths::index_file(home);
-        let with = |suffix: &str| {
-            let mut name = index.clone().into_os_string();
-            name.push(suffix);
-            PathBuf::from(name)
-        };
         StorageReport {
             transcripts: folder_bytes(&paths::archive_root(home)),
-            recordings: folder_bytes(&paths::recordings_dir(home)),
             attachments: folder_bytes(&paths::attachments_dir(home)),
             snapshots: folder_bytes(&paths::snapshots_dir(home)),
             logs: folder_bytes(&paths::logs_dir(home)),
-            index: [index.clone(), with("-wal"), with("-shm")]
-                .iter()
-                .map(|f| file_bytes(f))
-                .sum(),
+            index: index_bytes(&paths::index_file(home)),
             limits,
             last_cleanup: self.last_cleanup(),
             backup: self.backup_status(),
@@ -210,6 +200,20 @@ fn file_bytes(path: &std::path::Path) -> u64 {
         Ok(meta) if meta.is_file() => meta.len(),
         _ => 0,
     }
+}
+
+/// The bytes of the index, its `-wal` and `-shm`, and the indexes a schema change moved aside, which are named after it.
+fn index_bytes(index: &std::path::Path) -> u64 {
+    let (Some(dir), Some(name)) = (index.parent(), index.file_name().and_then(|n| n.to_str())) else {
+        return 0;
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
+    entries
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with(name))
+        // Asked of the file, since a listing can give an old length for one that is open.
+        .map(|entry| file_bytes(&entry.path()))
+        .sum()
 }
 
 /// The bytes of every regular file under `dir`. A link (or junction) is not followed or counted.
@@ -403,7 +407,6 @@ mod tests {
         };
         put(paths::archive_dir(h, "claude").join("a.jsonl.zst"), 10);
         put(paths::archive_dir(h, "codex").join("b.jsonl.zst"), 5);
-        put(paths::recordings_dir(h).join("t-1.cast.zst"), 20);
         put(paths::attachments_dir(h).join("t1").join("i.png"), 30);
         put(paths::snapshots_dir(h).join("s1").join("f"), 40);
         put(paths::logs_dir(h).join("marshell.log"), 50);
@@ -411,6 +414,9 @@ mod tests {
         // Opening the history made the index; the side files are added after.
         put(h.join("history").join("index.sqlite-wal"), 7);
         put(h.join("history").join("index.sqlite-shm"), 3);
+        // The index an update moved aside is on the disk too (#701), and no other figure counts it.
+        put(h.join("history").join("index.sqlite.v5-1766700000000"), 400);
+        put(h.join("history").join("notes.txt"), 1000);
         let index_len = std::fs::metadata(paths::index_file(h)).unwrap().len();
         let limits = RetentionLimits {
             limit_gb: Some(5),
@@ -420,13 +426,12 @@ mod tests {
         assert_eq!(
             (
                 report.transcripts,
-                report.recordings,
                 report.attachments,
                 report.snapshots,
                 report.logs,
                 report.index
             ),
-            (15, 20, 30, 40, 50, index_len + 10)
+            (15, 30, 40, 50, index_len + 410)
         );
         assert_eq!(report.limits, limits);
         assert_eq!(report.last_cleanup, None);
@@ -506,13 +511,13 @@ mod tests {
         }
     }
 
-    /// Writes an old recording and a new one, and saves `limits` in the settings file.
+    /// Writes an old image and a new one, and saves `limits` in the settings file.
     fn seed_retention(home: &std::path::Path, limits: (Option<u32>, Option<u32>)) -> (PathBuf, PathBuf) {
-        let dir = paths::recordings_dir(home);
-        std::fs::create_dir_all(&dir).unwrap();
-        let (old, new) = (dir.join("t1-1000.cast.zst"), dir.join("t2-2000.cast.zst"));
+        let dir = paths::attachments_dir(home);
+        let (old, new) = (dir.join("t1").join("a.png"), dir.join("t2").join("a.png"));
         for (path, age_days) in [(&old, 40), (&new, 1)] {
-            std::fs::write(path, b"recording").unwrap();
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"png bytes").unwrap();
             File::options()
                 .write(true)
                 .open(path)

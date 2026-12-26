@@ -2898,9 +2898,6 @@ export function LiveApp() {
                 endpoint={endpoint}
                 rows={rows}
                 conversations={conversations}
-                os={os}
-                theme={themeFor(undefined)}
-                font={terminalFont}
                 size={() => size.current}
                 background={() => historyBackground(appearance, profiles, defaultProfileId)}
                 announce={announce}

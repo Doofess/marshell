@@ -3,20 +3,16 @@
 
 use super::index::{Index, Opened};
 use super::marks::{self, Marks};
-use super::recordings::CastCache;
 use super::{SessionMeta, archive, sidecar_allowed_in, transcript_allowed};
 use crate::registry::Registry;
 use marshell_protocol::api::SessionState;
-use marshell_protocol::history::{Bookmarked, ConversationMarks, HistoryEntry, HistoryPatch, HistoryQuery, SearchHit};
+use marshell_protocol::history::{ConversationMarks, HistoryEntry, HistoryPatch, HistoryQuery, SearchHit};
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-
-/// The agent whose hooks feed the history so far.
-const AGENT: &str = "claude";
 
 /// How long a transcript settles before it is copied: Claude writes the turn's last lines after the hook fires.
 const SETTLE: Duration = Duration::from_millis(1500);
@@ -85,55 +81,6 @@ fn read_capped(path: &Path, cap: u64) -> Option<Vec<u8>> {
 }
 
 #[derive(Debug)]
-pub enum BookmarkRefusal {
-    NothingYet,
-    AnotherAgent,
-    Failed(anyhow::Error),
-}
-
-impl From<anyhow::Error> for BookmarkRefusal {
-    fn from(err: anyhow::Error) -> Self {
-        Self::Failed(err)
-    }
-}
-
-impl std::fmt::Display for BookmarkRefusal {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::NothingYet => f.write_str("Nothing to bookmark yet: the conversation starts with its first prompt."),
-            Self::AnotherAgent => f.write_str("Bookmarks work in Claude Code terminals for now."),
-            Self::Failed(err) => write!(f, "{err:#}"),
-        }
-    }
-}
-
-#[derive(Debug)]
-pub enum BookmarkTurnRefusal {
-    /// The index has no time for this turn (0-based), so a bookmark could not be placed on it. Shown 1-based.
-    NotIndexed(u32),
-    Failed(anyhow::Error),
-}
-
-impl From<anyhow::Error> for BookmarkTurnRefusal {
-    fn from(err: anyhow::Error) -> Self {
-        Self::Failed(err)
-    }
-}
-
-impl std::fmt::Display for BookmarkTurnRefusal {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::NotIndexed(turn) => write!(
-                f,
-                "Marshell hasn't indexed turn {} of this conversation yet.",
-                u64::from(*turn) + 1
-            ),
-            Self::Failed(err) => write!(f, "{err:#}"),
-        }
-    }
-}
-
-#[derive(Debug)]
 pub enum DeleteRefusal {
     RunningInATab,
     Copying,
@@ -158,22 +105,19 @@ impl std::fmt::Display for DeleteRefusal {
     }
 }
 
-/// What the marks lock guards besides the files it serializes: tab names and in-run prompt knowledge.
+/// What the marks lock guards besides the files it serializes.
 #[derive(Default)]
 struct TabState {
     /// Tab names, inherited by the tab's next conversation.
     names: HashMap<String, String>,
-    /// Sessions that had a `UserPromptSubmit` in this run. After a restart the parsed turns say the same.
-    prompted: HashSet<String>,
 }
 
 pub struct History {
     home: PathBuf,
     /// None when the index could not be opened: history is off for this run.
     index: Mutex<Option<Index>>,
-    /// Serializes marks read-modify-write, delete, and hook name inheritance. Also holds tab names and the
-    /// sessions that have been prompted. Always take this before the index or copying lock; never wait on it
-    /// while holding either.
+    /// Serializes marks read-modify-write, delete, and hook name inheritance. Also holds tab names. Always take this
+    /// before the index or copying lock; never wait on it while holding either.
     marks: Mutex<TabState>,
     /// Shared with the server so live checks use the current registry, even inside the marks lock.
     registry: Option<Arc<Registry>>,
@@ -184,8 +128,6 @@ pub struct History {
     settle: Mutex<Duration>,
     /// Set by `flush`: every settle wait ends at once.
     hurry: AtomicBool,
-    /// Summaries of recordings already scanned, for the Recording tab.
-    casts: CastCache,
     /// How a transcript path a hook reported is checked and followed through a WSL distro's Linux links (#437). Tests
     /// swap it, so none asks a real distro.
     links: super::follow::Links,
@@ -229,7 +171,6 @@ impl History {
             copying: Mutex::new(HashMap::new()),
             settle: Mutex::new(SETTLE),
             hurry: AtomicBool::new(false),
-            casts: CastCache::default(),
             links: super::follow::Links::DEFAULT,
             running_distros: super::follow::running_by,
         }
@@ -283,8 +224,7 @@ impl History {
     /// (`copy_event` says no for it): its folder is the tab's and its `lastUserInput` is never read. `distro` is the WSL distro the tab's shell runs in: the Linux paths its
     /// agent reports (`transcript_path`, `cwd`) are read as Windows paths under that distro's share before anything
     /// checks, stores or copies them, and a path that won't translate records nothing. Any other agent, a recognised
-    /// harness among them, records nothing. Links to recordings a sidecar has from before #699 stay in it, and no event
-    /// adds one. Blocking: call inside spawn_blocking.
+    /// harness among them, records nothing. Blocking: call inside spawn_blocking.
     pub fn note_event(
         &self,
         agent: &str,
@@ -368,10 +308,7 @@ impl History {
             "codex" => self.rollout_folder(&transcript_path, session_id, distro),
             _ => self.antigravity_folder(&transcript_path, session_id, distro),
         };
-        let mut state = self.marks.lock().unwrap();
-        if event == "UserPromptSubmit" && !by_first_event {
-            state.prompted.insert(session_id.to_string());
-        }
+        let state = self.marks.lock().unwrap();
         let guard = self.index.lock().unwrap();
         let index = guard.as_ref()?;
 
@@ -428,7 +365,6 @@ impl History {
             started_ms,
             updated_ms: at_ms,
             previous_in_tab,
-            recordings: Vec::new(),
             client: Default::default(),
             // Only Claude Code tabs have a preset; the registry has the tab while it is open.
             preset: self
@@ -558,24 +494,6 @@ impl History {
         }
     }
 
-    /// The recording summaries cache.
-    pub fn casts(&self) -> &CastCache {
-        &self.casts
-    }
-
-    /// When the conversation's first prompt with a known time was sent, from the index. None when it has none
-    /// yet, and when history is off. Blocking.
-    pub fn first_prompt_ms(&self, agent: &str, session_id: &str) -> anyhow::Result<Option<u64>> {
-        match self.index.lock().unwrap().as_ref() {
-            Some(index) => Ok(index
-                .turn_times(agent, session_id)?
-                .into_iter()
-                .map(|(_, at_ms)| at_ms)
-                .find(|at_ms| *at_ms != 0)),
-            None => Ok(None),
-        }
-    }
-
     /// The session as the list shows it. None when the index doesn't have it, and when history is off. Blocking.
     pub fn entry(&self, agent: &str, session_id: &str) -> anyhow::Result<Option<HistoryEntry>> {
         match self.index.lock().unwrap().as_ref() {
@@ -596,13 +514,6 @@ impl History {
     pub fn search(&self, query: &str, include_archived: bool, headless: bool) -> anyhow::Result<Vec<SearchHit>> {
         match self.index.lock().unwrap().as_ref() {
             Some(index) => index.search(query, include_archived, headless),
-            None => Ok(Vec::new()),
-        }
-    }
-
-    pub fn bookmarks(&self, query: &HistoryQuery) -> anyhow::Result<Vec<SearchHit>> {
-        match self.index.lock().unwrap().as_ref() {
-            Some(index) => index.bookmarks(query),
             None => Ok(Vec::new()),
         }
     }
@@ -712,92 +623,14 @@ impl History {
         Ok(marks)
     }
 
-    pub fn bookmark_turn(&self, agent: &str, session_id: &str, turn: u32, on: bool) -> Result<(), BookmarkTurnRefusal> {
-        let _marks = self.marks.lock().unwrap();
-        let guard = self.index.lock().unwrap();
-        let index = guard
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("History is off for this run."))?;
-        if index.get(agent, session_id)?.is_none() {
-            return Err(anyhow::anyhow!("No such conversation.").into());
-        }
-        let turns = index.turn_times(agent, session_id)?;
-        let mut marks = marks::read(&self.home, agent, session_id);
-        if on {
-            let (_, at_ms) = turns
-                .iter()
-                .find(|(n, _)| *n == turn)
-                .ok_or(BookmarkTurnRefusal::NotIndexed(turn))?;
-            marks::add_bookmark(&mut marks, *at_ms);
-        } else {
-            marks.bookmarks.retain(|at| marks::turn_for(*at, &turns) != turn);
-        }
-        Ok(self.save_marks(index, agent, session_id, &marks)?)
-    }
-
-    pub fn bookmark_now(&self, tab_id: &str, at_ms: u64) -> Result<Bookmarked, BookmarkRefusal> {
-        let state = self.marks.lock().unwrap();
-        if let Some(registry) = &self.registry {
-            let tab = registry
-                .snapshot()
-                .sessions
-                .into_iter()
-                .find(|tab| tab.tab_id == tab_id)
-                .ok_or(BookmarkRefusal::NothingYet)?;
-            if tab.agent.as_deref() != Some(AGENT) {
-                return Err(BookmarkRefusal::AnotherAgent);
-            }
-        }
-        let guard = self.index.lock().unwrap();
-        let index = guard
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("History is off for this run."))?;
-        let meta = index.latest_for_tab(tab_id)?.ok_or(BookmarkRefusal::NothingYet)?;
-        if meta.agent != AGENT {
-            return Err(BookmarkRefusal::AnotherAgent);
-        }
-        // The row exists from SessionStart; the conversation starts with its first prompt.
-        if !state.prompted.contains(&meta.session_id) && index.turn_times(AGENT, &meta.session_id)?.is_empty() {
-            return Err(BookmarkRefusal::NothingYet);
-        }
-        let entry = index
-            .entry(AGENT, &meta.session_id)?
-            .ok_or(BookmarkRefusal::NothingYet)?;
-        let mut marks = marks::read(&self.home, AGENT, &meta.session_id);
-        marks::add_bookmark(&mut marks, at_ms);
-        self.save_marks(index, AGENT, &meta.session_id, &marks)?;
-        Ok(Bookmarked {
-            title: entry.title,
-            own_agent: entry.own_agent,
-        })
-    }
-
     pub fn marks(&self, agent: &str, session_id: &str) -> ConversationMarks {
         let _marks = self.marks.lock().unwrap();
         let marks = marks::read(&self.home, agent, session_id);
-        let turns = self
-            .index
-            .lock()
-            .unwrap()
-            .as_ref()
-            .map(|index| index.turn_times(agent, session_id));
-        let turns = match turns {
-            Some(Ok(turns)) => turns,
-            Some(Err(err)) => {
-                tracing::warn!("could not resolve bookmarks: {err:#}");
-                Vec::new()
-            }
-            None => Vec::new(),
-        };
-        let mut bookmarked_turns: Vec<_> = marks.bookmarks.iter().map(|at| marks::turn_for(*at, &turns)).collect();
-        bookmarked_turns.sort_unstable();
-        bookmarked_turns.dedup();
         ConversationMarks {
             name: marks.name,
             tags: marks.tags,
             pinned: marks.pinned,
             archived: marks.archived,
-            bookmarked_turns,
         }
     }
 
@@ -1229,7 +1062,6 @@ pub fn schedule_copy(history: Arc<History>, meta: SessionMeta) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::history::RecordingLink;
     use crate::paths;
     use marshell_protocol::history::Client;
     use serde_json::{Value, json};
@@ -1462,35 +1294,17 @@ mod tests {
         assert_eq!(history.latest_for_tab("t2"), None);
     }
 
-    /// #699: a conversation saved with links to recordings loads, keeps them as they are and gets no more, whatever its
-    /// tab reports; and an event that isn't a start or a turn's end writes nothing.
+    /// A conversation resumed in another tab is that tab's, and an event that isn't a start or a turn's end writes nothing.
     #[test]
-    fn events_keep_a_conversations_old_recording_links_and_add_none() {
+    fn a_resume_moves_a_conversation_and_other_events_write_nothing() {
         let home = tempfile::tempdir().unwrap();
         let history = History::open(home.path());
         history.note_event("claude", "ta", &body(START, home.path(), ID), 1000, None);
-        let mut saved = archive::read_meta(home.path(), "claude", ID).unwrap().unwrap();
-        assert_eq!(saved.recordings, []);
-        let old = vec![RecordingLink {
-            file: "ta-1000.cast".into(),
-            first_ms: 1000,
-            last_ms: 1500,
-        }];
-        saved.recordings = old.clone();
-        archive::write_meta(home.path(), &saved).unwrap();
-        let links = || {
-            archive::read_meta(home.path(), "claude", ID)
-                .unwrap()
-                .unwrap()
-                .recordings
-        };
-        assert_eq!(links(), old);
         history.note_event("claude", "ta", &body(STOP, home.path(), ID), 5000, None);
-        assert_eq!(links(), old);
+        assert_eq!(history.get("claude", ID).unwrap().unwrap().tab_id, "ta");
         // Resumed in tab B.
         history.note_event("claude", "tb", &body(START, home.path(), ID), 9000, None);
         history.note_event("claude", "tb", &body(STOP, home.path(), ID), 12_000, None);
-        assert_eq!(links(), old);
         assert_eq!(history.get("claude", ID).unwrap().unwrap().tab_id, "tb");
         let before = std::fs::metadata(sidecar(home.path(), ID)).unwrap().modified().unwrap();
         history.note_event("claude", "tb", &body(PRE_TOOL, home.path(), ID), 13_000, None);
@@ -1678,7 +1492,6 @@ mod tests {
             (meta.agent.as_str(), meta.tab_id.as_str(), meta.client),
             ("codex", "t1", Client::Marshell)
         );
-        assert_eq!(meta.recordings, []);
         assert_eq!(history.latest_for_tab("t1").unwrap().session_id, ID);
     }
 
@@ -1807,7 +1620,6 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!((meta.agent.as_str(), meta.tab_id.as_str()), ("antigravity", "t1"));
-        assert_eq!(meta.recordings, []);
         // Any event that names the conversation links it, `SessionStart` too.
         let other = agy_body(AGY_START, "SessionStart", home.path(), AGY_ID_2);
         assert_eq!(history.note_event("antigravity", "t1", &other, 2000, None), None);
@@ -2075,7 +1887,6 @@ mod tests {
                 ..Default::default()
             };
             assert!(history.list(&query).unwrap().is_empty());
-            assert!(history.bookmarks(&query).unwrap().is_empty());
         }
     }
 
@@ -2138,11 +1949,7 @@ mod tests {
         let history = History::open(home.path());
         history.set_settle(Duration::from_millis(20));
         let mut hook = stopped(&history, home.path(), ID, TOOLS, 2000);
-        hook.recordings.push(RecordingLink {
-            file: "t1-1.cast".into(),
-            first_ms: 1,
-            last_ms: 2,
-        });
+        hook.updated_ms = 9000;
         // An import holds the session, and a hook asks for a copy meanwhile: schedule_copy leaves it waiting.
         history.copying.lock().unwrap().insert(ID.into(), Some(hook));
         history.finish_copying(ID);
@@ -2150,7 +1957,7 @@ mod tests {
         let meta = crate::history::archive::read_meta(home.path(), "claude", ID)
             .unwrap()
             .unwrap();
-        assert_eq!(meta.recordings.len(), 1, "the waiting hook copy was dropped");
+        assert_eq!(meta.updated_ms, 9000, "the waiting hook copy was dropped");
         assert_eq!(history.search("typo", false, false).unwrap().len(), 1);
     }
 
@@ -2288,7 +2095,6 @@ mod tests {
             started_ms: 1000,
             updated_ms: 1000,
             previous_in_tab: None,
-            recordings: vec![],
             client: Default::default(),
             preset: None,
             distro: None,

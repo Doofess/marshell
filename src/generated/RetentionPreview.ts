@@ -5,7 +5,7 @@
  */
 export type RetentionPreview = { 
 /**
- * Recordings and images that would go.
+ * Images that would go.
  */
 files: number, bytes: number, 
 /**

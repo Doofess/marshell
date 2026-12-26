@@ -8,7 +8,6 @@ const NOW = new Date(2026, 9, 24, 12).getTime();
 const MIN = 60_000;
 const report = (over: Partial<StorageReport> = {}): StorageReport => ({
   transcripts: 3 * 1024 * 1024,
-  recordings: 512 * 1024,
   attachments: 1.3 * 1024 ** 3,
   snapshots: 0,
   logs: 2048,
@@ -33,10 +32,10 @@ describe("StorageSectionView", () => {
     expect(h).toContain("<dt>Total</dt><dd>1.3 GB</dd>");
     expect(h).toMatch(/<dl[^>]*>/);
   });
-  it("leaves the core's recordings figure out of the rows and the total, and says nothing of recordings or bookmarks (#697)", () => {
+  it("adds every row into the total, and says nothing of recordings or bookmarks (#697)", () => {
     const MB = 1024 * 1024;
     const pending = { limits: { limit_gb: 1, limit_days: null }, preview: { files: 2, bytes: 1024, oldest_ms: NOW } };
-    const h = view({ pending, report: report({ recordings: 400 * MB, transcripts: 3 * MB, attachments: 2 * MB, snapshots: 0, logs: 0, index: 10 * MB }) });
+    const h = view({ pending, report: report({ transcripts: 3 * MB, attachments: 2 * MB, snapshots: 0, logs: 0, index: 10 * MB }) });
     expect(h).toContain("<dt>Total</dt><dd>15.0 MB</dd>");
     expect(h).not.toMatch(/recording|bookmark/i);
   });

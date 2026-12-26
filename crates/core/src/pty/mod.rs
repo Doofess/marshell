@@ -6,7 +6,6 @@ mod msys;
 pub mod osc133;
 #[cfg(windows)]
 mod proctree;
-pub mod record;
 mod session;
 pub(crate) mod this_pc;
 

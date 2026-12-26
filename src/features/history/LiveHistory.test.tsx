@@ -20,7 +20,6 @@ const entry = (tab_id: string): HistoryEntry => ({
   tags: [],
   pinned: false,
   archived: false,
-  bookmarks: 0,
   named: false,
   client: "marshell",
   turns: 1,
@@ -46,7 +45,7 @@ describe("liveTabFor", () => {
     const conversation: Conversation = {
       ...entry("t1"),
       turns: [{ index: 0, at_ms: 0, prompt: "hello", items: [] }],
-      marks: { tags: [], pinned: false, archived: false, bookmarked_turns: [] },
+      marks: { tags: [], pinned: false, archived: false },
     };
     const noop = () => {};
     const html = (running: TabConversation[]) =>

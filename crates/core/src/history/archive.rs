@@ -14,27 +14,10 @@ pub fn archive_paths(home: &Path, agent: &str, session_id: &str) -> (PathBuf, Pa
     )
 }
 
-/// The most recording names a sidecar keeps; the oldest go first.
-pub const MAX_RECORDINGS: usize = 100;
-
-/// Writes the sidecar for a session. The recording links already in the file stay, in their order, and the
-/// new ones follow, so no writer (a copy running on old data included) drops a link. A recording listed twice
-/// is one link, from the earliest first event to the latest last one. A stored owner (a tab) and its client stay.
+/// Writes the sidecar for a session. A stored owner (a tab) and its client stay.
 pub fn write_meta(home: &Path, meta: &SessionMeta) -> anyhow::Result<()> {
     let (_, sidecar) = archive_paths(home, &meta.agent, &meta.session_id);
     let stored = store::read::<SessionMeta>(&sidecar).ok().flatten();
-    let mut merged = stored.as_ref().map(|old| old.recordings.clone()).unwrap_or_default();
-    for link in &meta.recordings {
-        match merged.iter_mut().find(|l| l.file == link.file) {
-            Some(known) => {
-                known.first_ms = known.first_ms.min(link.first_ms);
-                known.last_ms = known.last_ms.max(link.last_ms);
-            }
-            None => merged.push(link.clone()),
-        }
-    }
-    let excess = merged.len().saturating_sub(MAX_RECORDINGS);
-    merged.drain(..excess);
     // A writer that does not know the preset (the tab is gone, or an import) keeps the stored one.
     let preset = meta
         .preset
@@ -57,7 +40,6 @@ pub fn write_meta(home: &Path, meta: &SessionMeta) -> anyhow::Result<()> {
         .to_string();
     let mut out = SessionMeta {
         cwd,
-        recordings: merged,
         preset,
         distro,
         own_agent,
@@ -303,7 +285,7 @@ fn read_archive_capped(home: &Path, agent: &str, session_id: &str, cap: u64) -> 
 /// Every readable sidecar in the archive. One that can't be read, or whose id or transcript path fails
 /// `sidecar_allowed`, is skipped with a warning, so a rebuild never indexes it. A recognised harness's sidecar (an
 /// older Marshell recorded Qwen Code's and Copilot CLI's) needs only a valid id: Marshell reads none of its
-/// transcripts, but its pins and bookmarks still keep its files from retention, and History lists none of its rows.
+/// transcripts, but its pin still keeps its images from retention, and History lists none of its rows.
 pub fn read_all_meta(home: &Path) -> Vec<SessionMeta> {
     let mut found = Vec::new();
     let Ok(agents) = std::fs::read_dir(paths::history_dir(home).join("archive")) else {
@@ -344,7 +326,7 @@ pub fn read_all_meta(home: &Path) -> Vec<SessionMeta> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{RecordingLink, SessionMeta};
+    use super::super::SessionMeta;
     use super::*;
     use crate::store;
     use marshell_protocol::history::Client;
@@ -368,7 +350,6 @@ mod tests {
             started_ms: 1,
             updated_ms: 2,
             previous_in_tab: None,
-            recordings: vec![],
             client: Default::default(),
             preset: None,
             distro: None,
@@ -427,45 +408,33 @@ mod tests {
         assert!(!archive.exists() && !sidecar.exists());
     }
 
-    fn link(file: &str, first_ms: u64, last_ms: u64) -> RecordingLink {
-        RecordingLink {
-            file: file.into(),
-            first_ms,
-            last_ms,
-        }
-    }
-
-    fn files(listed: &[RecordingLink]) -> Vec<&str> {
-        listed.iter().map(|l| l.file.as_str()).collect()
-    }
-
+    /// #701: a sidecar from before #699 links the recordings its conversation ran in. It opens with all else it says, and
+    /// it isn't written for them alone; the next write leaves them out.
     #[test]
-    fn write_meta_keeps_recordings_already_listed() {
+    fn a_sidecar_with_links_to_recordings_opens_and_the_next_write_drops_them() {
         let home = tempfile::tempdir().unwrap();
-        let mut m = meta("s1", &home.path().join("s1.jsonl"));
-        assert_eq!(read_meta(home.path(), "claude", "s1").unwrap(), None);
-        m.recordings = vec![link("a-1.cast", 1, 1), link("b-2.cast", 2, 2)];
-        write_meta(home.path(), &m).unwrap();
-        // A writer that knows only the newest one, or none, drops nothing.
-        m.recordings = vec![link("c-3.cast", 3, 3), link("a-1.cast", 1, 1)];
-        write_meta(home.path(), &m).unwrap();
-        m.recordings = vec![];
-        write_meta(home.path(), &m).unwrap();
-        let listed = read_meta(home.path(), "claude", "s1").unwrap().unwrap().recordings;
-        assert_eq!(files(&listed), ["a-1.cast", "b-2.cast", "c-3.cast"]);
-    }
+        let (_, sidecar) = archive_paths(home.path(), "claude", "s1");
+        std::fs::create_dir_all(sidecar.parent().unwrap()).unwrap();
+        let old = r#"{"version":2,"agent":"claude","session_id":"s1","tab_id":"t1","cwd":"c","transcript_path":"p","started_ms":1,"updated_ms":2,"previous_in_tab":"s0","recordings":[{"file":"t1-1000.cast","first_ms":1000,"last_ms":2000}],"client":"marshell","preset":"deepseek","distro":"Ubuntu","own_agent":{"id":"my-claude","name":"My Claude"}}"#;
+        std::fs::write(&sidecar, old).unwrap();
+        let got = read_meta(home.path(), "claude", "s1").unwrap().unwrap();
+        let want = SessionMeta {
+            transcript_path: "p".into(),
+            previous_in_tab: Some("s0".into()),
+            preset: Some("deepseek".into()),
+            distro: Some("Ubuntu".into()),
+            own_agent: Some(marshell_protocol::history::OwnAgentRef {
+                id: "my-claude".into(),
+                name: "My Claude".into(),
+            }),
+            ..meta("s1", Path::new("p"))
+        };
+        assert_eq!(got, want);
+        assert_eq!(std::fs::read_to_string(&sidecar).unwrap(), old);
 
-    #[test]
-    fn write_meta_merges_links_by_file_with_the_widest_span() {
-        let home = tempfile::tempdir().unwrap();
-        let mut m = meta("s1", &home.path().join("s1.jsonl"));
-        m.recordings = vec![link("a-1.cast", 100, 200), link("b-2.cast", 300, 300)];
-        write_meta(home.path(), &m).unwrap();
-        // The same file again: one entry, the earliest first and the latest last; the order stays.
-        m.recordings = vec![link("b-2.cast", 250, 400), link("a-1.cast", 150, 900)];
-        write_meta(home.path(), &m).unwrap();
-        let listed = read_meta(home.path(), "claude", "s1").unwrap().unwrap().recordings;
-        assert_eq!(listed, [link("a-1.cast", 100, 900), link("b-2.cast", 250, 400)]);
+        write_meta(home.path(), &got).unwrap();
+        assert!(!std::fs::read_to_string(&sidecar).unwrap().contains("recordings"));
+        assert_eq!(read_meta(home.path(), "claude", "s1").unwrap(), Some(want));
     }
 
     #[test]
@@ -571,25 +540,7 @@ mod tests {
     }
 
     #[test]
-    fn write_meta_keeps_the_last_hundred_recordings() {
-        let home = tempfile::tempdir().unwrap();
-        let mut m = meta("s1", &home.path().join("s1.jsonl"));
-        m.recordings = (0..120).map(|n| link(&format!("t-{n}.cast"), n, n)).collect();
-        write_meta(home.path(), &m).unwrap();
-        let listed = read_meta(home.path(), "claude", "s1").unwrap().unwrap().recordings;
-        assert_eq!(listed.len(), MAX_RECORDINGS);
-        assert_eq!(listed.first().map(|l| l.file.as_str()), Some("t-20.cast"));
-        assert_eq!(listed.last().map(|l| l.file.as_str()), Some("t-119.cast"));
-        // One more drops the oldest.
-        m.recordings = vec![link("t-120.cast", 120, 120)];
-        write_meta(home.path(), &m).unwrap();
-        let listed = read_meta(home.path(), "claude", "s1").unwrap().unwrap().recordings;
-        assert_eq!(listed.len(), MAX_RECORDINGS);
-        assert_eq!(listed.first().map(|l| l.file.as_str()), Some("t-21.cast"));
-    }
-
-    #[test]
-    fn an_old_sidecar_without_a_list_reads_as_empty_and_is_upgraded() {
+    fn a_version_1_sidecar_is_read_and_upgraded() {
         let home = tempfile::tempdir().unwrap();
         let (_, sidecar) = archive_paths(home.path(), "claude", "s1");
         std::fs::create_dir_all(sidecar.parent().unwrap()).unwrap();
@@ -599,7 +550,7 @@ mod tests {
         )
         .unwrap();
         let got = read_meta(home.path(), "claude", "s1").unwrap().unwrap();
-        assert!(got.recordings.is_empty());
+        assert_eq!(got, meta("s1", Path::new("p")));
         let written: serde_json::Value = serde_json::from_slice(&std::fs::read(&sidecar).unwrap()).unwrap();
         assert_eq!(written["version"], 2);
     }
@@ -682,8 +633,8 @@ mod tests {
         assert_eq!(ids, vec!["good-1".to_string()]);
     }
 
-    /// A recognised harness's sidecar stays on its id alone, whatever its transcript path, so its pins and
-    /// bookmarks still protect its files; one whose id is not one is still skipped.
+    /// A recognised harness's sidecar stays on its id alone, whatever its transcript path, so its pin still protects its
+    /// images; one whose id is not one is still skipped.
     #[test]
     fn a_recognised_harness_sidecar_is_kept_on_a_valid_id() {
         let home = tempfile::tempdir().unwrap();

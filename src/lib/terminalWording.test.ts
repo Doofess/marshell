@@ -54,7 +54,7 @@ const conversation: Conversation = {
   model: "opus",
   version: "2.1.300",
   limited: false,
-  marks: { tags: [], pinned: false, archived: false, bookmarked_turns: [] },
+  marks: { tags: [], pinned: false, archived: false },
   turns: [],
 };
 const noop = () => {};

@@ -20,7 +20,6 @@ const entry = (over: Partial<HistoryEntry> = {}): HistoryEntry => ({
   tags: [],
   pinned: false,
   archived: false,
-  bookmarks: 0,
   named: false,
   client: "marshell",
   turns: 3,
@@ -201,7 +200,7 @@ describe("HistoryView conversation pane", () => {
     title: "Fix the invoice rounding",
     cwd: "C:\\dev\\billing",
     limited: false,
-    marks: { tags: [], pinned: false, archived: false, bookmarked_turns: [] },
+    marks: { tags: [], pinned: false, archived: false },
     turns: [{ index: 0, at_ms: 0, prompt: "hello", items: [] }],
   };
 

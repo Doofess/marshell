@@ -43,7 +43,7 @@ pub struct OwnAgentRef {
     pub name: String,
 }
 
-/// The person's annotations, with bookmark times resolved to turns for the conversation view.
+/// The person's annotations.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct ConversationMarks {
@@ -53,7 +53,6 @@ pub struct ConversationMarks {
     pub tags: Vec<String>,
     pub pinned: bool,
     pub archived: bool,
-    pub bookmarked_turns: Vec<u32>,
 }
 
 /// Only supplied fields change. An empty name clears the person's name.
@@ -72,16 +71,6 @@ pub struct HistoryPatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub archived: Option<bool>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export)]
-pub struct Bookmarked {
-    pub title: String,
-    /// The own agent the conversation ran as, as `HistoryEntry::own_agent` has it. Absent for anything else.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub own_agent: Option<OwnAgentRef>,
 }
 
 /// One prompt and everything the agent did in answer to it.
@@ -214,7 +203,7 @@ pub struct ImportStatus {
     pub total: u32,
 }
 
-/// The size and age limits on recordings and images. `None` is no limit. The core accepts only the listed values:
+/// The size and age limits on images. `None` is no limit. The core accepts only the listed values:
 /// 1, 2, 5, 10, 20 or 50 GB, and 30, 90, 180 or 365 days.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(default)]
@@ -228,7 +217,7 @@ pub struct RetentionLimits {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct RetentionPreview {
-    /// Recordings and images that would go.
+    /// Images that would go.
     pub files: u32,
     #[ts(type = "number")]
     pub bytes: u64,
@@ -269,8 +258,6 @@ pub struct StorageReport {
     /// Bytes under `<home>/history/archive`.
     #[ts(type = "number")]
     pub transcripts: u64,
-    #[ts(type = "number")]
-    pub recordings: u64,
     /// The saved images (`<home>/attachments`).
     #[ts(type = "number")]
     pub attachments: u64,
@@ -278,7 +265,7 @@ pub struct StorageReport {
     pub snapshots: u64,
     #[ts(type = "number")]
     pub logs: u64,
-    /// The sessions index with its `-wal` and `-shm` files.
+    /// The sessions index with its `-wal` and `-shm` files, and the old ones an update moved aside.
     #[ts(type = "number")]
     pub index: u64,
     /// The limits in the saved settings.
@@ -328,8 +315,6 @@ pub struct HistoryEntry {
     pub pinned: bool,
     #[serde(default)]
     pub archived: bool,
-    #[serde(default)]
-    pub bookmarks: u32,
     #[serde(default)]
     pub named: bool,
     /// Where the conversation ran.
@@ -386,9 +371,6 @@ pub struct HistoryQuery {
     pub tag: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
-    pub bookmarked: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub archived: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -397,57 +379,4 @@ pub struct HistoryQuery {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub headless: Option<bool>,
-}
-
-/// One event of an asciicast recording, with its time already placed on the Unix clock.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export)]
-pub struct CastEvent {
-    /// The part's start plus the event's offset, in ms since the Unix epoch.
-    #[ts(type = "number")]
-    pub at_ms: u64,
-    /// "o" output, "r" resize ("80x24") or "m" mark.
-    pub code: String,
-    pub data: String,
-}
-
-/// One recording file of a conversation (a tab's run), with the stretch of it the conversation covers.
-/// All times are ms since the Unix epoch.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export)]
-pub struct RecordingPart {
-    /// Parts are numbered from 0 in time order.
-    pub index: u32,
-    /// The recording's file name in Marshell's recordings folder.
-    pub file: String,
-    #[ts(type = "number")]
-    pub started_ms: u64,
-    #[ts(type = "number")]
-    pub ended_ms: u64,
-    pub cols: u16,
-    pub rows: u16,
-    /// The conversation's span clipped to this part.
-    #[ts(type = "number")]
-    pub span_from_ms: u64,
-    #[ts(type = "number")]
-    pub span_to_ms: u64,
-    /// Times of the prompt marks.
-    #[ts(type = "Array<number>")]
-    pub marks_ms: Vec<u64>,
-    /// The "Recording stopped:" marker text, when the recording ends with one.
-    pub stopped: Option<String>,
-}
-
-/// A stretch of a recording's events. `screen` comes only with the first answer of a seek.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export)]
-pub struct RecordingFrames {
-    pub cols: u16,
-    pub rows: u16,
-    /// The screen at the start, as escape sequences.
-    pub screen: Option<String>,
-    pub events: Vec<CastEvent>,
-    /// Where to continue, or null at the end of the range.
-    #[ts(type = "number | null")]
-    pub next_offset: Option<u64>,
 }

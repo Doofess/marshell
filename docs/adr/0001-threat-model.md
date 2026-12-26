@@ -3,6 +3,7 @@
 - Status: accepted. ADR 0007 superseded it in part from 2026-12-08 until ADR 0009 took that back on 2026-12-25
 - Date: 2026-10-18
 - Slice: 3b (PLAN §9, "Slice 3b decisions")
+- Note, 2026-12-26 (#392): the recordings this record names under Assets, the diagnostics export and the file permissions are gone. Marshell records no terminal, and each start deletes the ones saved before (#699). The decision stands as written for everything else it names.
 
 ## Context
 

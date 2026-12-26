@@ -10,13 +10,13 @@ export type StorageReport = {
 /**
  * Bytes under `<home>/history/archive`.
  */
-transcripts: number, recordings: number, 
+transcripts: number, 
 /**
  * The saved images (`<home>/attachments`).
  */
 attachments: number, snapshots: number, logs: number, 
 /**
- * The sessions index with its `-wal` and `-shm` files.
+ * The sessions index with its `-wal` and `-shm` files, and the old ones an update moved aside.
  */
 index: number, 
 /**
