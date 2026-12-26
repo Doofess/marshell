@@ -64,6 +64,9 @@ function webUrl(text: string): URL | null {
   }
 }
 
+/** Whether a Ctrl+click on a link to this address opens it. */
+export const opensWeb = (text: string): boolean => webUrl(text) !== null;
+
 /** An address longer than this is named by its origin in a hint. */
 const SHOWN_LENGTH = 120;
 
@@ -96,7 +99,8 @@ function openWeb(url: string, open: Open): void {
   if (webUrl(url)) hand(url, open);
 }
 
-const modifierHeld = (platform: Endpoint["platform"], event: MouseEvent): boolean => (platform === "macos" ? event.metaKey : event.ctrlKey);
+/** Ctrl, or Cmd on macOS: what makes a click on a link open it. */
+export const modifierHeld = (platform: Endpoint["platform"], event: Pick<MouseEvent, "ctrlKey" | "metaKey">): boolean => (platform === "macos" ? event.metaKey : event.ctrlKey);
 
 /**
  * Makes the http and https addresses in a terminal's output clickable. Only Ctrl+click (Cmd+click on macOS) opens one, with `open`
