@@ -6,7 +6,7 @@
 - **Home:** scratch, `C:\lc-696`. No sign-in was copied. Antigravity was signed in all the same: a scratch `USERPROFILE` does not sign it out.
 - **Data:** onboarding allowed Codex and Antigravity; Claude Code was skipped. All writes went into the scratch homes.
 - **How driven:** the webview over CDP, with the window minimized so notifications could fire. No real input. Events read from `/v1/hook/events?tab=`, toasts from the Windows notification history.
-- **State:** checks 1 and 2 wait for the owner's Codex sign-in. The app is still running.
+- **State:** checks 1 and 2 were not run. The owner closed the app before signing in to Codex. The real `~/.claude/settings.json` was not modified, and `~/.claude/projects` and `sessions` gained nothing from the check.
 
 ## Results
 
