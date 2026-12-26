@@ -6,9 +6,9 @@ import { historyBackground, terminalThemeOf, withTerminalColors, wtFont } from "
 const WT = (font: string) => ({ path: "C:/wt/settings.json", text: `{ "profiles": { "defaults": { ${font} } } }` });
 
 describe("terminalThemeOf", () => {
-  it("carries the setting, imported themes, protection and the profile's override", () => {
-    const a = { ...DEFAULT_APPEARANCE, terminal_theme: "dark", contrast_protection: false };
-    expect(terminalThemeOf(a, "light")).toEqual({ setting: "dark", override: "light", imported: [], protection: false });
+  it("carries the setting, imported themes and the profile's override", () => {
+    const a = { ...DEFAULT_APPEARANCE, terminal_theme: "dark" };
+    expect(terminalThemeOf(a, "light")).toStrictEqual({ setting: "dark", override: "light", imported: [] });
     expect(terminalThemeOf(a, undefined).override).toBeNull();
   });
   it("a light profile override starts a light session in a dark app", () => {

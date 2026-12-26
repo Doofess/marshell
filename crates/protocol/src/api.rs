@@ -2392,8 +2392,6 @@ pub struct Appearance {
     /// "follow-app", "dark", "light" or the id of an imported theme.
     pub terminal_theme: String,
     pub terminal_font: TerminalFont,
-    /// Lift terminal text that would be hard to read against its background.
-    pub contrast_protection: bool,
     pub imported_themes: Vec<ImportedTheme>,
 }
 
@@ -2405,7 +2403,6 @@ impl Default for Appearance {
             text_size: TextSize::default(),
             terminal_theme: "follow-app".into(),
             terminal_font: TerminalFont::default(),
-            contrast_protection: true,
             imported_themes: Vec::new(),
         }
     }

@@ -48,7 +48,7 @@ for (const scheme of ["dark", "light"] as const) {
       for (const n of ANSI) expect(p[n], n).toMatch(/^#[0-9a-f]{6}$/);
     });
     for (const n of ANSI)
-      // Dark "black" is the one colour that cannot be readable on black; contrast protection lifts it (review focus 4).
+      // Dark "black" is the one colour that cannot be readable on black; only High contrast lifts it.
       if (!(scheme === "dark" && n === "black"))
         it(`${n} holds ${MIN_CONTRAST}:1 on its own background`, () => {
           expect(contrast(p[n]!, bg)).toBeGreaterThanOrEqual(MIN_CONTRAST);
@@ -56,8 +56,8 @@ for (const scheme of ["dark", "light"] as const) {
   });
 }
 
-describe("contrast protection", () => {
-  it("defaults to 4.5", () => {
+describe("High contrast's lift", () => {
+  it("is to 4.5:1", () => {
     expect(MIN_CONTRAST).toBe(4.5);
   });
 });

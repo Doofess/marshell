@@ -1,7 +1,7 @@
 import type { ITheme } from "@xterm/xterm";
 
 export type Scheme = "dark" | "light";
-/** Passed to xterm's minimumContrastRatio so colours a program painted for the other scheme stay readable. */
+/** What the built-in palettes hold on their own backgrounds, and what High contrast lifts dim text to (xterm's minimumContrastRatio). */
 export const MIN_CONTRAST = 4.5;
 
 /**

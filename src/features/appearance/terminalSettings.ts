@@ -10,7 +10,7 @@ import { wtDefaultFont } from "./import/windowsTerminal";
 
 /** What a terminal needs from the Appearance settings to pick its theme, with its profile's override (absent: none). */
 export function terminalThemeOf(a: Appearance, override: string | null | undefined): TerminalThemeProp {
-  return { setting: a.terminal_theme, override: override ?? null, imported: a.imported_themes, protection: a.contrast_protection };
+  return { setting: a.terminal_theme, override: override ?? null, imported: a.imported_themes };
 }
 
 /** What the window shows that a terminal's theme follows. */

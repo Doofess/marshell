@@ -66,6 +66,8 @@ describe("TerminalView (the Terminal section)", () => {
     for (const l of ["Terminal theme", "Terminal font size", "Import a theme file"]) expect(m).toContain(`>${l}<`);
     expect(m).not.toContain("High contrast");
     expect(m).not.toContain("Accent colour");
+    expect(m).not.toContain("Contrast protection");
+    expect(m).not.toContain("Lifts dim text");
   });
 
   it("lists Windows Terminal schemes with Add", () => {
