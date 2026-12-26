@@ -2446,13 +2446,6 @@ pub struct Settings {
     pub files: FilesSettings,
     /// The Changes panel's settings.
     pub changes: ChangesSettings,
-    /// True once, for a settings file from before the terminal font was picked from a list and with no font in it:
-    /// that person saw their terminal's font ("Match my terminal"). The window keeps it for them by saving a family,
-    /// which ends the mark; until then it stays, whatever else is saved. The core alone sets it: a PUT's value is
-    /// ignored.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub font_was_matching: Option<bool>,
 }
 
 /// The Changes panel's settings, in `settings.json` under `changes`.
@@ -2533,7 +2526,6 @@ impl Default for Settings {
             browser: BrowserSettings::default(),
             files: FilesSettings::default(),
             changes: ChangesSettings::default(),
-            font_was_matching: None,
         }
     }
 }

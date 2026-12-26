@@ -55,7 +55,7 @@ pub async fn put(
 ) -> Result<Json<Settings>, (StatusCode, String)> {
     crate::settings::validate(&settings).map_err(|msg| (StatusCode::BAD_REQUEST, msg))?;
     let state = st.clone();
-    let mut to_save = settings;
+    let to_save = settings;
     // Saving touches the disk: keep it off the async worker threads. The settings lock is held from
     // before the file is written until the copy in memory is replaced, so two saves at once happen
     // one after the other and the file and the memory always hold the same settings.
@@ -87,7 +87,6 @@ pub async fn put(
         }
         let back_to_builtin = saved_default.is_some() && to_save.default_folder.is_none();
         let mut current = state.0.settings.lock().unwrap();
-        crate::settings::carry_font_mark(&current, &mut to_save);
         let backup_changed = current.history_backup_dir != to_save.history_backup_dir;
         crate::settings::save(&state.0.home, &to_save)?;
         let import = to_save.history_import;

@@ -331,40 +331,6 @@ async fn a_font_listing_that_fails_says_so_and_nothing_else_breaks() {
 }
 
 #[tokio::test]
-async fn a_settings_save_keeps_the_font_mark_until_it_names_a_font() {
-    let home = tempfile::tempdir().unwrap();
-    std::fs::write(home.path().join("settings.json"), r#"{"version":1}"#).unwrap();
-    let app = app_in(home.path());
-    let get = |app: axum::Router| async { json_body(app.oneshot(settings_request("GET", None)).await.unwrap()).await };
-    let put = |app: axum::Router, body: serde_json::Value| async {
-        let res = app.oneshot(settings_request("PUT", Some(body))).await.unwrap();
-        assert_eq!(res.status(), StatusCode::OK);
-        json_body(res).await
-    };
-    let mut settings = get(app.clone()).await;
-    assert_eq!(settings["font_was_matching"], true);
-
-    // A save of something else, from a window that leaves the field out.
-    settings.as_object_mut().unwrap().remove("font_was_matching");
-    settings["appearance"]["theme"] = "dark".into();
-    assert_eq!(put(app.clone(), settings.clone()).await["font_was_matching"], true);
-    // The next run finds it again.
-    assert_eq!(get(app_in(home.path())).await["font_was_matching"], true);
-
-    settings["appearance"]["terminal_font"]["family"] = "JetBrains Mono".into();
-    settings["font_was_matching"] = true.into();
-    let saved = put(app.clone(), settings.clone()).await;
-    assert!(saved.get("font_was_matching").is_none(), "{saved}");
-    assert!(get(app.clone()).await.get("font_was_matching").is_none());
-
-    // No save brings it back.
-    settings["appearance"]["terminal_font"]["family"] = serde_json::Value::Null;
-    let saved = put(app, settings).await;
-    assert!(saved.get("font_was_matching").is_none(), "{saved}");
-    assert!(get(app_in(home.path())).await.get("font_was_matching").is_none());
-}
-
-#[tokio::test]
 async fn settings_put_then_get_returns_it() {
     let home = tempfile::tempdir().unwrap();
     let app = app_in(home.path());

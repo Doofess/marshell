@@ -65,11 +65,4 @@ files: FilesSettings,
 /**
  * The Changes panel's settings.
  */
-changes: ChangesSettings, 
-/**
- * True once, for a settings file from before the terminal font was picked from a list and with no font in it:
- * that person saw their terminal's font ("Match my terminal"). The window keeps it for them by saving a family,
- * which ends the mark; until then it stays, whatever else is saved. The core alone sets it: a PUT's value is
- * ignored.
- */
-font_was_matching?: boolean, };
+changes: ChangesSettings, };

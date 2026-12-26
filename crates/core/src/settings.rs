@@ -54,11 +54,6 @@ struct FileDoc {
     /// old default and reads as on.
     #[serde(default)]
     wrap_default_on: bool,
-    /// True in a file saved since the terminal font is picked from a list. A file without it and with no font chosen
-    /// is one from "Match my terminal" (`Settings::font_was_matching`), and it is saved without it until a font is. An
-    /// older Marshell drops it, and then shows what its file says, as it did before.
-    #[serde(default)]
-    font_list_on: bool,
     /// Each value that does not read falls back on its own default.
     #[serde(default, deserialize_with = "lenient_changes")]
     changes: ChangesSettings,
@@ -245,29 +240,12 @@ pub fn check_default_folder(dir: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether a terminal font is named. A blank name counts as none, as the window reads it.
-fn font_chosen(a: &Appearance) -> bool {
-    a.terminal_font.family.as_deref().is_some_and(|f| !f.trim().is_empty())
-}
-
-/// The mark is the core's own: `next`, a save from the window, carries `saved`'s on until it names a font, whatever
-/// it says of the mark itself. So a save of anything else can't lose it, and none can bring it back.
-pub fn carry_font_mark(saved: &Settings, next: &mut Settings) {
-    next.font_was_matching = saved.font_was_matching.filter(|_| !font_chosen(&next.appearance));
-}
-
 /// A missing, broken or newer-version file means the defaults. The file itself is not touched.
 pub fn load(home: &Path) -> Settings {
     let doc = store::read::<FileDoc>(&crate::paths::settings_file(home)).unwrap_or_else(|err| {
         tracing::warn!("ignoring settings file, using defaults: {err:#}");
         None
     });
-    // Only a file that was read can say its person was matching: not a new install, and not one that can't be read,
-    // which a mark would have the window save over at once.
-    let font_was_matching = doc
-        .as_ref()
-        .filter(|d| !d.font_list_on && !font_chosen(&d.appearance))
-        .map(|_| true);
     let doc = doc.unwrap_or_default();
     let (mut appearance, pause_warned, onboarded) = (doc.appearance, doc.pause_warned, doc.onboarded);
     let status_off = clean_status_off(doc.status_off);
@@ -321,7 +299,6 @@ pub fn load(home: &Path) -> Settings {
         browser: doc.browser,
         files,
         changes: doc.changes,
-        font_was_matching,
     }
 }
 
@@ -374,7 +351,6 @@ pub fn save(home: &Path, s: &Settings) -> anyhow::Result<()> {
             browser: s.browser.clone(),
             files: s.files.clone(),
             wrap_default_on: true,
-            font_list_on: s.font_was_matching != Some(true) || font_chosen(&s.appearance),
             changes: s.changes.clone(),
             sound_off: false,
         },
@@ -645,89 +621,6 @@ mod tests {
 
     fn write_settings(home: &Path, json: &str) {
         std::fs::write(crate::paths::settings_file(home), json).unwrap();
-    }
-
-    /// A file as an older Marshell saved it with "Match my terminal", the other settings changed from their defaults.
-    const OLD_MATCHING_FILE: &str = r#"{"version": 1, "onboarded": true, "wrap_default_on": true,
-        "appearance": {"theme": "dark", "terminal_font": {"family": null, "size": 16}}}"#;
-
-    #[test]
-    fn an_older_file_with_no_font_chosen_is_marked_and_nothing_else_moves() {
-        for body in [
-            OLD_MATCHING_FILE,
-            r#"{"version": 1}"#,
-            r#"{"version": 1, "appearance": {"terminal_font": {"family": "  "}}}"#,
-        ] {
-            let home = tempfile::tempdir().unwrap();
-            write_settings(home.path(), body);
-            assert_eq!(load(home.path()).font_was_matching, Some(true), "{body}");
-            // Reading alone writes nothing, so a window that closes before it saved finds the mark again.
-            assert_eq!(load(home.path()).font_was_matching, Some(true), "{body}");
-            let file = crate::paths::settings_file(home.path());
-            assert_eq!(std::fs::read_to_string(file).unwrap(), body);
-        }
-        let home = tempfile::tempdir().unwrap();
-        write_settings(home.path(), OLD_MATCHING_FILE);
-        let s = load(home.path());
-        assert_eq!(s.appearance.theme, marshell_protocol::api::AppTheme::Dark);
-        assert_eq!(s.appearance.terminal_font.size, 16);
-        assert_eq!(s.appearance.terminal_font.family, None);
-        assert!(s.onboarded);
-    }
-
-    #[test]
-    fn the_mark_stays_through_other_saves_until_a_font_is_saved() {
-        let home = tempfile::tempdir().unwrap();
-        write_settings(home.path(), OLD_MATCHING_FILE);
-        let mut s = load(home.path());
-        s.pause_warned = true;
-        save(home.path(), &s).unwrap();
-        let mut s = load(home.path());
-        assert_eq!(s.font_was_matching, Some(true));
-        assert!(s.pause_warned);
-
-        s.appearance.terminal_font.family = Some("JetBrains Mono".into());
-        save(home.path(), &s).unwrap();
-        let mut s = load(home.path());
-        assert_eq!(s.font_was_matching, None);
-        assert_eq!(s.appearance.terminal_font.family.as_deref(), Some("JetBrains Mono"));
-        // Once: a later save with no family doesn't bring it back.
-        s.appearance.terminal_font.family = None;
-        s.font_was_matching = None;
-        save(home.path(), &s).unwrap();
-        assert_eq!(load(home.path()).font_was_matching, None);
-    }
-
-    #[test]
-    fn a_new_install_is_not_marked() {
-        let home = tempfile::tempdir().unwrap();
-        let s = load(home.path());
-        assert_eq!(s.font_was_matching, None);
-        save(home.path(), &s).unwrap();
-        assert_eq!(load(home.path()).font_was_matching, None);
-    }
-
-    #[test]
-    fn an_older_file_with_a_chosen_font_is_not_marked() {
-        let home = tempfile::tempdir().unwrap();
-        write_settings(
-            home.path(),
-            r#"{"version": 1, "appearance": {"terminal_font": {"family": "Fira Code", "size": 15}}}"#,
-        );
-        let s = load(home.path());
-        assert_eq!(s.font_was_matching, None);
-        assert_eq!(s.appearance.terminal_font.family.as_deref(), Some("Fira Code"));
-        assert_eq!(s.appearance.terminal_font.size, 15);
-    }
-
-    /// Nothing says what such a file held, and a mark would have the window save over it at once.
-    #[test]
-    fn a_file_that_cant_be_read_is_not_marked() {
-        for body in ["{ nope", r#"{"version": 99}"#, r#"{"version": 1, "appearance": 3}"#] {
-            let home = tempfile::tempdir().unwrap();
-            write_settings(home.path(), body);
-            assert_eq!(load(home.path()).font_was_matching, None, "{body}");
-        }
     }
 
     #[test]
