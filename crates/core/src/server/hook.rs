@@ -608,7 +608,8 @@ async fn fold_live_with(
     {
         return;
     }
-    let (name, gate, needed): (&str, fn(Option<&str>) -> Gate, NeededFields) = match agent {
+    type VersionGate = fn(Option<&str>) -> Gate;
+    let (name, gate, needed): (&str, VersionGate, NeededFields) = match agent {
         "claude" => (
             "Claude Code",
             crate::agents::claude::version_gate,
