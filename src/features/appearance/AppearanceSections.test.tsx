@@ -4,12 +4,13 @@ import { describe, expect, it } from "vitest";
 import type { ImportedTheme } from "../../generated/ImportedTheme";
 import { addImported, removeImported } from "./appearanceEdits";
 import { AppearanceView, TerminalView, type AppearanceHandlers, type AppearanceViewState } from "./AppearanceSections";
+import { NO_FONT } from "./drafts";
 import { DEFAULT_APPEARANCE } from "./rootState";
 
 const noop = () => {};
-const handlers: AppearanceHandlers = { save: noop, pickFont: noop, say: noop, onSizeText: noop, commitSize: noop, importFile: noop };
+const handlers: AppearanceHandlers = { save: noop, chooseFont: noop, applyFont: noop, say: noop, onSizeText: noop, commitSize: noop, importFile: noop };
 const FONTS = { listed: true, families: [{ name: "Consolas", other_names: [], fixed_width: true }] };
-const STATE: AppearanceViewState = { appearance: DEFAULT_APPEARANCE, app: "dark", highContrast: false, wtFiles: [], fonts: FONTS, error: null, size: { text: "13", reason: null }, importError: null };
+const STATE: AppearanceViewState = { appearance: DEFAULT_APPEARANCE, app: "dark", highContrast: false, wtFiles: [], fonts: FONTS, error: null, size: { text: "13", reason: null }, font: NO_FONT, importError: null };
 const appearanceHtml = (over: Partial<AppearanceViewState> = {}) => renderToStaticMarkup(<AppearanceView state={{ ...STATE, ...over }} handlers={handlers} />);
 const terminalHtml = (over: Partial<AppearanceViewState> = {}) => renderToStaticMarkup(<TerminalView state={{ ...STATE, ...over }} handlers={handlers} />);
 
@@ -104,6 +105,13 @@ describe("TerminalView (the Terminal section)", () => {
     const wt = { path: "x", text: JSON.stringify({ profiles: { defaults: { font: { face: "Hack NF" } } } }) };
     expect(terminalHtml({ wtFiles: [wt] })).toContain('class="appearance__preview" style="background:' );
     expect(terminalHtml({ wtFiles: [wt] })).toContain("font-family:&quot;JetBrains Mono&quot;, monospace, &quot;Hack NF&quot;");
+  });
+
+  it("previews the chosen font before it is applied, while the list still says which one is in use", () => {
+    const m = terminalHtml({ font: { choice: "Consolas", apply: null } });
+    expect(m.match(/class="appearance__preview"[^>]*>/)?.[0]).toContain("font-family:&quot;Consolas&quot;");
+    expect(m).toMatch(/>JetBrains Mono<\/span><span class="font-picker__tag">In use</);
+    expect(m).toContain("Consolas isn&#x27;t applied yet.");
   });
 
   it("a failed save shows next to its section", () => {

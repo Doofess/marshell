@@ -14,8 +14,8 @@ type AppearanceContext = {
   highContrast: boolean;
   /** True once the first read of the settings has answered or failed, and the root shows what it said. */
   ready: boolean;
-  /** Applies at once; rolls back and sets `error` if the core refuses or can't be reached. */
-  save(next: Appearance): Promise<void>;
+  /** Applies at once; rolls back and sets `error` if the core refuses or can't be reached. Resolves with that error, or null once stored. */
+  save(next: Appearance): Promise<string | null>;
   error: string | null;
   /** Windows Terminal's settings files, for its font and colour schemes; null until read (or when they can't be). */
   wtFiles: FoundFile[] | null;
@@ -23,7 +23,7 @@ type AppearanceContext = {
   sync: SettingsSync | null;
 };
 
-const Ctx = createContext<AppearanceContext>({ appearance: DEFAULT_APPEARANCE, highContrast: false, ready: true, save: async () => {}, error: null, wtFiles: null, sync: null });
+const Ctx = createContext<AppearanceContext>({ appearance: DEFAULT_APPEARANCE, highContrast: false, ready: true, save: async () => null, error: null, wtFiles: null, sync: null });
 
 export function useAppearance(): AppearanceContext {
   return useContext(Ctx);
@@ -99,10 +99,12 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
       const stored = await sync.save(next);
       saved.current = stored;
       setAppearance(stored);
+      return null;
     } catch (e) {
       setAppearance(saved.current);
-      if (e instanceof SettingsReadError) setError(e.message);
-      else setError(`Couldn't save the appearance settings: ${e instanceof Error ? e.message : String(e)}`);
+      const why = e instanceof SettingsReadError ? e.message : `Couldn't save the appearance settings: ${e instanceof Error ? e.message : String(e)}`;
+      setError(why);
+      return why;
     }
   }, [sync]);
 

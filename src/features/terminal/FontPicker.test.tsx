@@ -2,17 +2,19 @@ import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { InstalledFonts } from "../../generated/InstalledFonts";
+import type { FontDraft } from "../appearance/drafts";
 import { FontPicker, pickerKey, SAMPLE_LINE, scrollRowIntoList } from "./FontPicker";
 import { fontStack } from "./terminalFont";
 
 const noop = () => {};
 const font = (name: string, other_names: string[] = []) => ({ name, other_names, fixed_width: true });
 const PC: InstalledFonts = { listed: true, families: [font("Consolas"), font("JetBrainsMono Nerd Font", ["JetBrainsMono NF"])] };
-type Over = { family?: string | null; fonts?: InstalledFonts | null; query?: string };
-const html = ({ family = null, fonts = PC, query }: Over = {}) => renderToStaticMarkup(<FontPicker family={family} fonts={fonts} defaultQuery={query} onPick={noop} />);
+type Over = { family?: string | null; fonts?: InstalledFonts | null; query?: string; choice?: string | null; apply?: FontDraft["apply"] };
+const html = ({ family = null, fonts = PC, query, choice = null, apply = null }: Over = {}) => renderToStaticMarkup(<FontPicker family={family} draft={{ choice, apply }} fonts={fonts} defaultQuery={query} onPick={noop} onApply={noop} />);
 const options = (m: string) => [...m.matchAll(/<li[^>]*role="option"[^>]*>.*?<\/li>/gs)].map((x) => x[0]);
 const nameOf = (option: string) => option.match(/class="font-picker__name"[^>]*>([^<]*)</)?.[1];
 const selected = (m: string) => options(m).filter((o) => o.includes('aria-selected="true"')).map(nameOf);
+const inUse = (m: string) => options(m).filter((o) => o.includes(">In use<")).map(nameOf);
 const esc = (s: string) => s.replace(/"/g, "&quot;");
 const input = (m: string) => m.match(/<input[^>]*>/)?.[0] ?? "";
 const attr = (tag: string, name: string) => tag.match(new RegExp(` ${name}="([^"]*)"`))?.[1];
@@ -45,13 +47,35 @@ describe("FontPicker markup", () => {
     expect(chosen).toContain('data-active="true"');
   });
 
+  it("selects the font chosen and not yet applied, starts the keys on it, and still says in words which one is in use", () => {
+    const m = html({ choice: "Consolas" });
+    expect(selected(m)).toEqual(["Consolas"]);
+    const chosen = options(m).find((o) => o.includes('aria-selected="true"'))!;
+    expect(attr(input(m), "aria-activedescendant")).toBe(attr(chosen, "id"));
+    expect(chosen).not.toContain("In use");
+    expect(inUse(m)).toEqual(["JetBrains Mono"]);
+  });
+
+  it("marks one row in use when nothing else is chosen, under any name the saved font answers to", () => {
+    expect(inUse(html({ family: "JetBrainsMono NF" }))).toEqual(["JetBrainsMono Nerd Font"]);
+  });
+
+  it("calls a saved font that isn't installed saved, not in use, since another one is drawn", () => {
+    const m = html({ family: "JetBrains Mono Nerd", choice: "Consolas" });
+    const row = options(m)[0]!;
+    expect(row).toContain(">Saved<");
+    expect(row).not.toContain("In use");
+    expect(attr(row, "aria-label")).toBe("JetBrains Mono Nerd. Saved. Not found on this PC. JetBrains Mono is drawn instead.");
+    expect(inUse(m)).toEqual([]);
+  });
+
   it("says a saved font that isn't installed wasn't found, and which font is drawn, on screen and to a screen reader", () => {
     const m = html({ family: "JetBrains Mono Nerd" });
     const row = options(m)[0]!;
     expect(nameOf(row)).toBe("JetBrains Mono Nerd");
     expect(selected(m)).toEqual(["JetBrains Mono Nerd"]);
     expect(row).toContain(">Not found on this PC. JetBrains Mono is drawn instead.<");
-    expect(attr(row, "aria-label")).toBe("JetBrains Mono Nerd. Not found on this PC. JetBrains Mono is drawn instead.");
+    expect(attr(row, "aria-label")).toBe("JetBrains Mono Nerd. Saved. Not found on this PC. JetBrains Mono is drawn instead.");
     // The box is described by the same words, so they are heard on focus too.
     expect(m).toMatch(new RegExp(`id="${attr(input(m), "aria-describedby")}"[^>]*>Not found on this PC`));
     expect(html({ family: "Consolas" })).not.toContain("Not found");
@@ -90,6 +114,74 @@ describe("FontPicker markup", () => {
 
   it("has no text field for another font and no Match my terminal", () => {
     expect(html({ family: "Fira Code" })).not.toMatch(/Another font|Match my terminal|type="radio"/);
+  });
+});
+
+describe("FontPicker Apply", () => {
+  const button = (m: string) => m.match(/<button[^>]*>.*?<\/button>/s)?.[0] ?? "";
+  /** The words beside the button: the element it is described by. */
+  const line = (m: string) => m.match(new RegExp(`id="${attr(button(m), "aria-describedby")}"[^>]*>([^<]*)<`))?.[1];
+  const off = (m: string) => attr(button(m), "aria-disabled") === "true";
+  const applied = (name: string, underWay = false, failure: string | null = null) => ({ name, underWay, failure });
+
+  it("has an Apply button after the list, never `disabled`, so it keeps the keyboard", () => {
+    const m = html();
+    expect(button(m)).toContain(">Apply</button>");
+    expect(button(m)).toContain('type="button"');
+    expect(button(m)).not.toMatch(/ disabled(=|>| )/);
+    expect(m.indexOf("<button")).toBeGreaterThan(m.indexOf("</ul>"));
+  });
+
+  it("is off with nothing new chosen and says why", () => {
+    for (const choice of [null, "JetBrains Mono"]) {
+      const m = html({ choice });
+      expect(off(m)).toBe(true);
+      expect(line(m)).toBe("JetBrains Mono is already in use.");
+    }
+    // Chosen again under another of the saved font's names: still nothing new.
+    expect(off(html({ family: "JetBrainsMono NF", choice: "JetBrainsMono Nerd Font" }))).toBe(true);
+    const missing = html({ family: "Fira Code" });
+    expect(off(missing)).toBe(true);
+    expect(line(missing)).toBe("Fira Code is already your saved font.");
+  });
+
+  it("is on for a font chosen and not applied, and says it isn't applied", () => {
+    const m = html({ choice: "Consolas" });
+    expect(off(m)).toBe(false);
+    expect(line(m)).toBe("Consolas isn&#x27;t applied yet.");
+    expect(m).not.toContain("Applied.");
+  });
+
+  it("is off while an Apply is under way, whatever is chosen", () => {
+    for (const choice of ["Consolas", "Cascadia Mono"]) {
+      const m = html({ family: "Consolas", choice, apply: applied("Consolas", true) });
+      expect(off(m)).toBe(true);
+      expect(line(m)).toBe("Applying Consolas…");
+    }
+  });
+
+  it("says in words that the font was applied, naming it", () => {
+    const m = html({ family: "Consolas", choice: "Consolas", apply: applied("Consolas") });
+    expect(off(m)).toBe(true);
+    expect(line(m)).toBe("Applied. Your terminals use Consolas.");
+  });
+
+  it("says a save that failed and why, with Apply on to try again", () => {
+    const m = html({ choice: "Consolas", apply: applied("Consolas", false, "Couldn't save the appearance settings: offline") });
+    expect(off(m)).toBe(false);
+    expect(line(m)).toBe("Consolas wasn&#x27;t applied. Couldn&#x27;t save the appearance settings: offline");
+    expect(selected(m)).toEqual(["Consolas"]);
+  });
+
+  it("never says applied while another font is the one in use", () => {
+    const m = html({ choice: "Consolas", apply: applied("Consolas") });
+    expect(off(m)).toBe(false);
+    expect(line(m)).toBe("Consolas isn&#x27;t applied yet.");
+  });
+
+  it("says applied when a save made meanwhile stored the font whose own save failed", () => {
+    const m = html({ family: "Consolas", choice: "Consolas", apply: applied("Consolas", false, "offline") });
+    expect(line(m)).toBe("Applied. Your terminals use Consolas.");
   });
 });
 
@@ -147,6 +239,21 @@ describe("FontPicker.css", () => {
   it("tells the keys' row from the chosen one in forced colours, by line style and colour", () => {
     expect(forced).toMatch(/\[data-active\]\s*\{[^}]*outline:\s*2px dashed CanvasText/);
     expect(forced).toMatch(/\[data-active\]\[aria-selected="true"\]\s*\{[^}]*outline:\s*2px dashed Highlight/);
+  });
+
+  it("tells an Apply that is off by fill and ink, and in forced colours by the system's grey, keeping the focus ring", () => {
+    const off = rule('.font-picker__apply.settings__btn[aria-disabled="true"]');
+    expect(off).toMatch(/background:\s*var\(--fill\)/);
+    expect(off).toMatch(/[\s;]color:\s*var\(--text-2\)/);
+    expect(forced).toMatch(/\[aria-disabled="true"\]\s*\{[^}]*color:\s*GrayText/);
+    expect(forced).toMatch(/\[aria-disabled="true"\]:not\(:focus-visible\)\s*\{[^}]*outline-color:\s*GrayText/);
+  });
+
+  it("lets a scroll or a focus on its page use the whole height, so the preview stays in view: no change strip to clear there", () => {
+    const shell = readFileSync(new URL("../settings/SettingsShell.css", import.meta.url), "utf8");
+    expect(shell).toMatch(/\.page__body:has\(\.settings-shell__section > div:not\(\[hidden\]\) \.font-picker\)\s*\{\s*scroll-padding-block-end:\s*0;/);
+    // The room under Apply that its focus ring needs when the page scrolls to it.
+    expect(rule(".font-picker")).toMatch(/scroll-margin-block-end:\s*var\(--space-2\)/);
   });
 
   it("sets only system colours in forced colours", () => {

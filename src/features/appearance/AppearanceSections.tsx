@@ -12,7 +12,7 @@ import { resolveTerminalTheme, type Scheme } from "../terminal/terminalTheme";
 import { useAppScheme } from "../terminal/useAppScheme";
 import { addImported, removeImported } from "./appearanceEdits";
 import { useAppearance } from "./AppearanceProvider";
-import { draftsOf, refill, type Draft, type Field } from "./drafts";
+import { applyChosenFont, chooseFont, draftsOf, NO_FONT, refill, type Draft, type Field, type FontDraft } from "./drafts";
 import { importThemeFile, MAX_THEME_FILE } from "./import/importTheme";
 import { schemesInFiles } from "./import/windowsTerminal";
 import { terminalThemeOf, wtFont } from "./terminalSettings";
@@ -33,13 +33,16 @@ export type AppearanceViewState = {
   fonts: InstalledFonts | null;
   error: { at: ErrorPlace; text: string } | null;
   size: Draft;
+  /** The terminal font chosen in the list and what Apply did. */
+  font: FontDraft;
   importError: string | null;
 };
 
 export type AppearanceHandlers = {
   save(next: Appearance, at: ErrorPlace): void;
-  /** The family to save for the terminal font. */
-  pickFont(family: string): void;
+  /** Chooses a terminal font, which only the preview shows until it is applied. */
+  chooseFont(family: string): void;
+  applyFont(): void;
   /** Says something through the window's announcer. */
   say(text: string): void;
   onSizeText(text: string): void;
@@ -137,7 +140,8 @@ export function TerminalView({ state, handlers }: { state: AppearanceViewState; 
   const { appearance: a, error } = state;
   const ids = { themeHelp: useId(), size: useId(), sizeWhy: useId(), file: useId() };
   const preview = resolveTerminalTheme({ ...terminalThemeOf(a, null), app: state.app, highContrast: state.highContrast }).theme;
-  const font = resolveTerminalFont(a.terminal_font);
+  // The preview shows the chosen font before it is applied.
+  const font = resolveTerminalFont({ ...a.terminal_font, family: state.font.choice ?? a.terminal_font.family });
   const { themes: found, note: skippedNote } = useMemo(() => schemesInFiles((state.wtFiles ?? []).map((f) => f.text)), [state.wtFiles]);
   const have = new Set(a.imported_themes.map((t) => t.id));
   const set = setter(a, handlers);
@@ -175,7 +179,7 @@ export function TerminalView({ state, handlers }: { state: AppearanceViewState; 
           </div>
 
           <div className="appearance__group">
-            <FontPicker family={a.terminal_font.family} fonts={state.fonts} onPick={handlers.pickFont} announce={handlers.say} />
+            <FontPicker family={a.terminal_font.family} draft={state.font} fonts={state.fonts} onPick={handlers.chooseFont} onApply={handlers.applyFont} announce={handlers.say} />
           </div>
 
           <div className="appearance__group">
@@ -295,6 +299,8 @@ function useAppearanceSection(announce: ((text: string) => void) | undefined, on
   const { size } = drafts;
   const setSize = (next: Draft) => setDrafts((d) => ({ ...d, size: next }));
   const [importError, setImportError] = useState<string | null>(null);
+  // Held here, so it lasts while the Settings page is open and nothing outside it sees it.
+  const [font, setFont] = useState(NO_FONT);
   // The settings may arrive after the section mounted: the fields then take the saved values, except one being typed in.
   const refillNow = useEffectEvent(() => {
     const focused = document.activeElement instanceof HTMLElement ? (document.activeElement.dataset.field as Field | undefined) : undefined;
@@ -318,10 +324,11 @@ function useAppearanceSection(announce: ((text: string) => void) | undefined, on
       setAt(section);
       void save(next);
     },
-    pickFont(family) {
-      if (family === appearance.terminal_font.family) return;
-      handlers.save({ ...appearance, terminal_font: { ...appearance.terminal_font, family } }, "terminal");
-      announce?.(`Terminal font: ${family}`);
+    chooseFont: (family) => setFont((d) => chooseFont(d, family)),
+    applyFont() {
+      // Why it failed is said beside Apply, so the section's own error line stays out of it.
+      setAt(null);
+      applyChosenFont(font, appearance, save, setFont);
     },
     say: (text) => announce?.(text),
     onSizeText: (text) => setSize({ text, reason: null }),
@@ -347,7 +354,7 @@ function useAppearanceSection(announce: ((text: string) => void) | undefined, on
     onClose,
   };
 
-  const state: AppearanceViewState = { appearance, app: appearance.theme === "follow-system" ? scheme : appearance.theme, highContrast, wtFiles, fonts: null, error: error && at ? { at, text: error } : null, size, importError };
+  const state: AppearanceViewState = { appearance, app: appearance.theme === "follow-system" ? scheme : appearance.theme, highContrast, wtFiles, fonts: null, error: error && at ? { at, text: error } : null, size, font, importError };
   return { state, handlers };
 }
 
