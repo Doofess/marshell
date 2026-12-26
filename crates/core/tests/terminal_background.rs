@@ -594,6 +594,8 @@ async fn a_wsl_tab_names_the_variable_after_the_persons_own_wslenv() {
         ),
     ];
     for (shell, body, background, wslenv) in cases {
+        // Every WSL tab's distro gets this one too, colour or not (`force_hyperlink.rs`).
+        let wslenv = format!("{wslenv}:FORCE_HYPERLINK/u");
         let home = tempfile::tempdir().unwrap();
         let state = state_of(home.path(), shell)
             .with_default_distro(|| None)
