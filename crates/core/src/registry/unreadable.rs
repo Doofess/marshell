@@ -384,6 +384,34 @@ mod tests {
         }
     }
 
+    /// A conversation picked in the marked process, whose first word is a turn's start (#688), keeps the mark in every
+    /// kind of tab, there and back, though it takes the tab over: it runs in that process, also where a start would
+    /// take the mark (`BLIND`).
+    #[test]
+    fn a_conversation_picked_in_the_marked_process_keeps_the_mark() {
+        for agent in SUPPORTED {
+            each_marked_tab(agent, |case, reg, _, watched| {
+                report(reg, watched, turn(agent, "s1", false));
+                for (id, other) in [("s2", "s1"), ("s1", "s2")] {
+                    let picked = HarnessReport::UnannouncedTurn {
+                        agent,
+                        session_id: Some(id),
+                        dir: None,
+                    };
+                    report(reg, watched, picked);
+                    assert!(!reg.runs_below("a", agent, Some(id)), "{case}: {id}");
+                    assert!(reg.runs_below("a", agent, Some(other)), "{case}: {id}");
+                    assert_eq!(note(reg).as_deref(), Some(NOTE), "{case}: {id}");
+                    assert!(!folds(reg, agent, id), "{case}: {id}");
+                    // Its own word that Marshell can't read it changes nothing: the mark stands already.
+                    assert!(reg.set_unreadable(by(agent, id), "another"), "{case}: {id}");
+                    report(reg, watched, turn(agent, id, false));
+                    assert_eq!(note(reg).as_deref(), Some(NOTE), "{case}: {id}");
+                }
+            });
+        }
+    }
+
     /// Each way a process leaves a tab takes the mark along, and the next one of the same harness is judged by its own
     /// events: neither the old one's sentence nor its late word reaches it.
     #[test]
