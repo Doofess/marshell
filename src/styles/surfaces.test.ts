@@ -52,7 +52,6 @@ const WORK: Record<string, string[]> = {
   "styles/app.css": [".terminal-host", ".terminal-host .xterm"],
   "features/terminal/ScriptedTerminal.css": [".scripted-terminal"],
   "features/onboarding/Onboarding.css": [".first-session__frame"],
-  "features/history/recording/RecordingPlayer.css": [".player__screen"],
   "features/window/ShellPanel.css": [".shell-panel__terminal", ".shell-panel__failed", ".shell-panel__failed-text"],
   // The terminal area; the Close button's hover ink is the one use that is not a surface (windowFrame.css.test.ts).
   "features/window/MainWindow.css": [".window__main", ".window__empty", '.window__control--close[data-look="hover"]', ".window__control--close:hover"],

@@ -32,7 +32,6 @@ const html = (c: Conversation, over: Partial<Parameters<typeof ConversationView>
       liveTab={null}
       onFork={noop}
       onPatch={noop}
-      onBookmark={noop}
       onExport={noop}
       onCopyMarkdown={noop}
       onCopyResume={noop}
@@ -229,12 +228,13 @@ describe("ConversationView actions", () => {
     expect(out).not.toContain("<b>");
   });
 
-  it("each turn has a Bookmark toggle with aria-pressed", () => {
+  it("a turn has its time and no button of its own, also when the core still sends bookmarks (#697)", () => {
     const c = conv([], { marks: { tags: [], pinned: false, archived: false, bookmarked_turns: [1] } });
-    c.turns.push({ index: 1, at_ms: 0, prompt: "again", items: [] });
-    const out = html(c);
-    expect(out).toMatch(/<button[^>]*aria-label="Bookmark turn 1"[^>]*aria-pressed="false"[^>]*>Bookmark<\/button>/);
-    expect(out).toMatch(/<button[^>]*aria-label="Bookmark turn 2"[^>]*aria-pressed="true"[^>]*>Bookmarked<\/button>/);
+    c.turns.push({ index: 1, at_ms: 2000, prompt: "again", items: [] });
+    const turns = [...html(c).matchAll(/<section[^>]*data-turn[\s\S]*?<\/section>/g)].map((m) => m[0]);
+    expect(turns).toHaveLength(2);
+    for (const t of turns) expect(t).not.toContain("<button");
+    expect(turns[1]).toContain('<time class="turn__time"');
   });
 
   it("the rename box is labelled and hints at Claude Code's title", () => {
@@ -279,43 +279,33 @@ describe("ConversationView tabs", () => {
     return c;
   };
 
-  it("draws a tablist with three tabs that each name their panel, and selects one", () => {
+  it("draws a tablist with two tabs that each name their panel, and selects one", () => {
     const out = html(two());
     expect(out).toContain('role="tablist"');
     const tabs = [...out.matchAll(/<button[^>]*role="tab"[^>]*>/g)].map((m) => m[0]);
-    expect(tabs).toHaveLength(3);
+    expect(tabs).toHaveLength(2);
+    expect(out.match(/role="tabpanel"/g)).toHaveLength(2);
     for (const t of tabs) expect(t).toMatch(/aria-selected="(true|false)"/);
     for (const t of tabs) expect(t).toMatch(/aria-controls="[^"]+"/);
     expect(tabs.filter((t) => t.includes('aria-selected="true"'))).toHaveLength(1);
     expect(tabs.filter((t) => t.includes('tabindex="0"'))).toHaveLength(1);
     expect(out).toContain(">Conversation</button>");
-    expect(out).toContain(">Recording</button>");
+    expect(out).toContain(">Files changed (1)</button>");
   });
 
-  it("counts the changed files in the third tab only when there are some", () => {
+  it("counts the changed files in the second tab only when there are some", () => {
     expect(html(two())).toContain(">Files changed (1)</button>");
     expect(html(conv([]))).toContain(">Files changed</button>");
   });
 
   it("shows the panel of the open tab", () => {
-    const rec = <p>RECORDING-PANEL</p>;
-    const conversation = html(two(), { recording: rec });
+    const conversation = html(two());
     expect(conversation).toContain("again");
-    expect(conversation).not.toContain("RECORDING-PANEL");
-    const recording = html(two(), { tab: "recording", recording: rec });
-    expect(recording).toContain("RECORDING-PANEL");
-    expect(recording).not.toContain('data-turn="1"');
-    expect(recording).toContain('role="tabpanel"');
+    expect(conversation).not.toContain("1 file changed");
     const files = html(two(), { tab: "files" });
     expect(files).toContain("1 file changed");
     expect(files).not.toContain('data-turn="1"');
-  });
-
-  it("offers Play from here only on playable turns", () => {
-    const out = html(two(), { playableTurns: new Set([1]) });
-    expect(out).toContain('aria-label="Play turn 2 from here"');
-    expect(out).not.toContain('aria-label="Play turn 1 from here"');
-    expect(html(two())).not.toContain("Play from here");
+    expect(files).toContain('role="tabpanel"');
   });
 
   it("lets a turn's prompt take focus from a script but not from Tab, so Go to turn has somewhere to put it", () => {
@@ -327,15 +317,17 @@ describe("ConversationView tabs", () => {
 
 describe("tabKey", () => {
   it("moves with the arrows and wraps", () => {
-    expect(tabKey("conversation", "ArrowRight")).toBe("recording");
+    expect(tabKey("conversation", "ArrowRight")).toBe("files");
     expect(tabKey("files", "ArrowRight")).toBe("conversation");
     expect(tabKey("conversation", "ArrowLeft")).toBe("files");
-    expect(tabKey("recording", "ArrowLeft")).toBe("conversation");
+    expect(tabKey("files", "ArrowLeft")).toBe("conversation");
   });
   it("jumps with Home and End, and ignores other keys", () => {
-    expect(tabKey("recording", "Home")).toBe("conversation");
-    expect(tabKey("recording", "End")).toBe("files");
-    expect(tabKey("recording", "a")).toBeNull();
+    expect(tabKey("files", "Home")).toBe("conversation");
+    expect(tabKey("conversation", "End")).toBe("files");
+    expect(tabKey("files", "a")).toBeNull();
+    // Esc is the page's: it closes the conversation from either tab.
+    expect(tabKey("files", "Escape")).toBeNull();
   });
 });
 

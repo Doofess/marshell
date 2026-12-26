@@ -21,8 +21,8 @@ const DATE = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "long", y
 export function removalQuestion({ preview }: PendingLimits): string {
   const size = formatBytes(preview.bytes);
   const from = preview.oldest_ms === null ? null : DATE.format(new Date(preview.oldest_ms));
-  if (preview.files === 1) return `This removes 1 recording or image now (${size})${from ? `, from ${from}` : ""}.`;
-  return `This removes ${preview.files} recordings and images now (${size})${from ? `, the oldest from ${from}` : ""}.`;
+  if (preview.files === 1) return `This removes 1 image now (${size})${from ? `, from ${from}` : ""}.`;
+  return `This removes ${preview.files} images now (${size})${from ? `, the oldest from ${from}` : ""}.`;
 }
 
 /** Asks what `limits` would remove. Nothing: the limits are saved and null comes back. Something: the question to ask, said through `announce` too, since focus stays on the select. */

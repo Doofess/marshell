@@ -71,10 +71,10 @@ describe("history", () => {
     });
   });
 
-  it("lists with tag, bookmarked and archived when set, and leaves false booleans out", async () => {
+  it("lists with tag and archived when set, and leaves false booleans out", async () => {
     const f = respond([]);
     vi.stubGlobal("fetch", f);
-    await history.list(endpoint, { tag: "to do", bookmarked: false, archived: true });
+    await history.list(endpoint, { tag: "to do", archived: true, headless: false });
     expect(call(f).url).toBe("http://127.0.0.1:9/v1/history?tag=to+do&archived=true");
   });
 
@@ -103,16 +103,6 @@ describe("history", () => {
     expect(call(f).url).toBe("http://127.0.0.1:9/v1/history/search?q=x&archived=true");
   });
 
-  it("gets the bookmarks with the filters in the query string", async () => {
-    const f = respond([]);
-    vi.stubGlobal("fetch", f);
-    await history.bookmarks(endpoint, { agent: "claude", bookmarked: true, archived: true });
-    expect(call(f)).toMatchObject({
-      url: "http://127.0.0.1:9/v1/history/bookmarks?agent=claude&bookmarked=true&archived=true",
-      method: "GET",
-    });
-  });
-
   it("patches a conversation and returns the entry, or the reason for a 400 or 409", async () => {
     const entry = { session_id: "s", pinned: true };
     const ok = respond(entry);
@@ -126,25 +116,6 @@ describe("history", () => {
     });
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("boom", { status: 500 })));
     await expect(history.patch(endpoint, "claude", "s", {})).rejects.toBeInstanceOf(ApiError);
-  });
-
-  it("bookmarks a turn with PUT and removes the bookmark with DELETE", async () => {
-    const on = respond(null, 204);
-    vi.stubGlobal("fetch", on);
-    await expect(history.bookmarkTurn(endpoint, "claude", "s", 3, true)).resolves.toEqual({ ok: true });
-    expect(call(on)).toMatchObject({ url: "http://127.0.0.1:9/v1/history/claude/s/bookmarks/3", method: "PUT" });
-    const off = respond(null, 204);
-    vi.stubGlobal("fetch", off);
-    await history.bookmarkTurn(endpoint, "claude", "s", 3, false);
-    expect(call(off)).toMatchObject({ method: "DELETE" });
-  });
-
-  it("hands back the core's words when it has not indexed the turn (409)", async () => {
-    const text = "Marshell hasn't indexed turn 3 of this conversation yet.";
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(text, { status: 409 })));
-    await expect(history.bookmarkTurn(endpoint, "claude", "s", 3, true)).resolves.toEqual({ ok: false, reason: text });
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("boom", { status: 500 })));
-    await expect(history.bookmarkTurn(endpoint, "claude", "s", 3, true)).rejects.toBeInstanceOf(ApiError);
   });
 
   it("removes Marshell's copy with DELETE and returns the reason for a 409", async () => {
@@ -176,10 +147,10 @@ describe("history", () => {
     vi.stubGlobal("fetch", f);
     await expect(history.exportText(endpoint, "claude", "s", "json", false)).resolves.toBe("# Title");
     expect(call(f)).toMatchObject({ url: "http://127.0.0.1:9/v1/history/claude/s/export?format=json&redact=false", method: "GET" });
-    const cast = vi.fn().mockResolvedValue(new Response('{"version":2}\n', { status: 200 }));
-    vi.stubGlobal("fetch", cast);
-    await history.exportText(endpoint, "claude", "s", "asciicast", true);
-    expect(call(cast).url).toBe("http://127.0.0.1:9/v1/history/claude/s/export?format=asciicast&redact=true");
+    const md = vi.fn().mockResolvedValue(new Response("# Title", { status: 200 }));
+    vi.stubGlobal("fetch", md);
+    await history.exportText(endpoint, "claude", "s", "markdown", true);
+    expect(call(md).url).toBe("http://127.0.0.1:9/v1/history/claude/s/export?format=markdown&redact=true");
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("No such conversation.", { status: 404 })));
     await expect(history.exportText(endpoint, "claude", "s", "markdown", true)).rejects.toBeInstanceOf(ApiError);
   });
@@ -191,27 +162,6 @@ describe("history", () => {
     expect(command).toBe("save_conversation");
     expect(new TextDecoder().decode(bytes as Uint8Array)).toBe("héllo");
     expect(options).toEqual({ headers: { "x-file-name": "a-2026-10-23.md" } });
-  });
-});
-
-describe("history recordings", () => {
-  it("lists the recording parts of a conversation", async () => {
-    const f = respond([]);
-    vi.stubGlobal("fetch", f);
-    await history.recordingParts(endpoint, "claude", "a/b");
-    expect(call(f)).toMatchObject({ url: "http://127.0.0.1:9/v1/history/claude/a%2Fb/recordings", method: "GET" });
-  });
-
-  it("asks for frames with only the set query fields, zero included", async () => {
-    const none = respond({});
-    vi.stubGlobal("fetch", none);
-    await history.recordingFrames(endpoint, "claude", "s", 2, {});
-    expect(call(none).url).toBe("http://127.0.0.1:9/v1/history/claude/s/recordings/2/frames");
-
-    const some = respond({});
-    vi.stubGlobal("fetch", some);
-    await history.recordingFrames(endpoint, "claude", "s", 0, { fromMs: 0, toMs: 5000, offset: 123 });
-    expect(call(some).url).toBe("http://127.0.0.1:9/v1/history/claude/s/recordings/0/frames?from_ms=0&to_ms=5000&offset=123");
   });
 });
 

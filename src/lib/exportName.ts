@@ -1,6 +1,6 @@
-export type ExportFormat = "markdown" | "json" | "asciicast";
+export type ExportFormat = "markdown" | "json";
 
-const EXTENSION: Record<ExportFormat, string> = { markdown: "md", json: "json", asciicast: "cast" };
+const EXTENSION: Record<ExportFormat, string> = { markdown: "md", json: "json" };
 
 const MAX_WORDS = 40;
 
@@ -20,7 +20,7 @@ export function exportFileName(title: string, format: ExportFormat, now: Date): 
 }
 
 /** The title that names the saved file. Without redaction it is the conversation's own title. With it, the title is read from the
- *  redacted export itself (the first `# ` line of markdown, the `title` of JSON or of an asciicast's header line), so a secret or a personal path in the title never
+ *  redacted export itself (the first `# ` line of markdown, the `title` of JSON), so a secret or a personal path in the title never
  *  reaches the file name; when the export has none, it is empty and the name falls back to "conversation". */
 export function exportTitle(text: string, format: ExportFormat, title: string, redact: boolean): string {
   if (!redact) return title;
@@ -29,8 +29,7 @@ export function exportTitle(text: string, format: ExportFormat, title: string, r
     return first.startsWith("# ") ? first.slice(2) : "";
   }
   try {
-    // JSON is one document; an asciicast's header is its first line.
-    const t = (JSON.parse(format === "asciicast" ? (text.split(/\r?\n/, 1)[0] ?? "") : text) as { title?: unknown }).title;
+    const t = (JSON.parse(text) as { title?: unknown }).title;
     return typeof t === "string" ? t : "";
   } catch {
     return "";
