@@ -179,7 +179,8 @@ async fn the_profiles_own_value_wins() {
 /// its exact spelling.
 #[tokio::test]
 async fn a_wsl_tab_names_it_after_the_persons_own_wslenv() {
-    let cases: [(&[(&str, &str)], &str, &str); 4] = [
+    type Env = &'static [(&'static str, &'static str)];
+    let cases: [(Env, &str, &str); 4] = [
         (&[("WSLENV", "MINE/p")], "1", "MINE/p:FORCE_HYPERLINK/u"),
         // Their own value goes in too.
         (
