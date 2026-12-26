@@ -1,6 +1,6 @@
 //! What an older Marshell's Doctor left in the Marshell home is deleted when the core starts (#580): the `doctor` folder
-//! and each project's `reference-notes.json`, and nothing else. So are the terminal recordings it saved (#699). Every home
-//! here is a temp folder.
+//! and each project's `reference-notes.json`, and nothing else. So are the terminal recordings it saved (#699), and
+//! the bookmarks in its marks files (#701). Every home here is a temp folder.
 
 mod common;
 
@@ -313,6 +313,315 @@ async fn the_recordings_go_from_the_backup_folder_too() {
     assert!(!is_there(&home.join(RECORDINGS)));
     assert_kept(&home, &history);
     assert_kept(&backup, &copies);
+}
+
+const ARCHIVE: &str = "history/archive/claude";
+
+/// A marks file as an older version wrote it, with its bookmarks.
+const MARKED: &str = r#"{
+  "name": "Fix the retry limit",
+  "tags": [
+    "Bug",
+    "ui"
+  ],
+  "pinned": true,
+  "archived": true,
+  "bookmarks": [
+    1792486800001,
+    1792486800002
+  ],
+  "version": 1
+}"#;
+
+/// `MARKED` without them, which is all that may change.
+const UNMARKED: &str = r#"{
+  "name": "Fix the retry limit",
+  "tags": [
+    "Bug",
+    "ui"
+  ],
+  "pinned": true,
+  "archived": true,
+  "version": 1
+}"#;
+
+/// The copy `store::write` kept of the file before its last change: another name, no pin yet, one bookmark.
+const EARLIER: &str =
+    r#"{"name":"Earlier","tags":["Bug"],"pinned":false,"archived":false,"bookmarks":[7],"version":1}"#;
+
+fn marks_of(home: &Path, id: &str) -> marshell_core::history::marks::Marks {
+    marshell_core::history::marks::try_read(home, "claude", id).expect("the marks can be read")
+}
+
+/// The name, whether it is pinned, and its tags: what a person noted and keeps.
+fn noted(home: &Path, id: &str) -> (Option<String>, bool, Vec<String>) {
+    let marks = marks_of(home, id);
+    (marks.name, marks.pinned, marks.tags)
+}
+
+/// #701, the owner's ruling of 2026-12-26 on #392. The backup beside a marks file is what is read when the file can't be,
+/// so it loses its bookmarks too, and nothing else.
+#[tokio::test]
+async fn the_bookmarks_go_from_a_marks_file_and_its_backup_and_nothing_else_does() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let file = home.join(ARCHIVE).join("one.marks.json");
+    let bak = home.join(ARCHIVE).join("one.marks.json.bak");
+    seed(
+        &home,
+        &[
+            ("history/archive/claude/one.marks.json", MARKED),
+            ("history/archive/claude/one.marks.json.bak", EARLIER),
+            ("history/archive/codex/two.marks.json", MARKED),
+            // Only the backup is left of this one.
+            ("history/archive/qwen/three.marks.json.bak", MARKED),
+        ],
+    );
+
+    start_once(&home).await;
+
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), UNMARKED);
+    assert_kept(
+        &home,
+        &[
+            ("history/archive/codex/two.marks.json", UNMARKED),
+            ("history/archive/qwen/three.marks.json.bak", UNMARKED),
+        ],
+    );
+    assert!(!std::fs::read_to_string(&bak).unwrap().contains("bookmarks"));
+    let tags = vec!["Bug".to_string(), "ui".to_string()];
+    assert_eq!(noted(&home, "one"), (Some("Fix the retry limit".into()), true, tags));
+    assert!(marks_of(&home, "one").archived);
+    // The backup still does its work, with what it held before.
+    std::fs::write(&file, "{ cut short").unwrap();
+    assert_eq!(
+        noted(&home, "one"),
+        (Some("Earlier".into()), false, vec!["Bug".to_string()])
+    );
+    let names: Vec<_> = std::fs::read_dir(home.join(ARCHIVE))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(names.len(), 2, "no temp file is left: {names:?}");
+}
+
+/// Each of the two is judged on its own: one that can't be read, or that a newer version wrote, stays byte for byte, and
+/// so does one with no bookmarks to lose. None of it is a failure to log.
+#[test]
+fn a_marks_file_that_is_not_this_marshells_to_change_stays_as_it_is() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let kept = [
+        // As a power cut or a bad disk leaves one.
+        (
+            "history/archive/claude/cut.marks.json",
+            "{\"name\":\"Cut\",\"bookmarks\":[1",
+        ),
+        ("history/archive/claude/zeros.marks.json", "\0\0\0\0\0\0\0\0"),
+        ("history/archive/claude/empty.marks.json", ""),
+        (
+            "history/archive/claude/odd.marks.json",
+            r#"{"name":"Odd","pinned":"yes","bookmarks":[1],"version":1}"#,
+        ),
+        (
+            "history/archive/claude/other.marks.json",
+            r#"{"name":"Other","bookmarks":["first turn"],"version":1}"#,
+        ),
+        ("history/archive/claude/list.marks.json", r#"[{"bookmarks":[1]}]"#),
+        (
+            "history/archive/claude/newer.marks.json",
+            r#"{"name":"Newer","pinned":true,"bookmarks":[1],"version":2}"#,
+        ),
+        (
+            "history/archive/claude/newer.marks.json.bak",
+            r#"{"name":"Newer","bookmarks":[1],"version":4294967297}"#,
+        ),
+        // None to lose: an older version wrote the empty list in every file.
+        (
+            "history/archive/claude/none.marks.json",
+            "{ \"name\": \"None\",\r\n\"bookmarks\": [], \"version\": 1 }",
+        ),
+        (
+            "history/archive/claude/none.marks.json.bak",
+            r#"{"pinned":true,"version":1}"#,
+        ),
+        // Not the names, or the place, of a conversation's marks.
+        ("history/archive/claude/my own.marks.json", MARKED),
+        ("history/archive/claude/one.marks.json.bak.bak", MARKED),
+        ("history/archive/claude/one.marks.json.txt", MARKED),
+        ("history/archive/claude/.marks.json", MARKED),
+        ("history/archive/claude/.one.marks.json.4242.0.tmp", MARKED),
+        ("history/archive/claude/deeper/one.marks.json", MARKED),
+        ("history/archive/claude/two.marks.json/inside.txt", MARKED),
+        ("history/archive/one.marks.json", MARKED),
+        ("history/one.marks.json", MARKED),
+        ("archive/claude/one.marks.json", MARKED),
+    ];
+    seed(&home, &kept);
+    // Beside a file that stays, its backup is still Marshell's, and what the person noted is read from it.
+    seed(&home, &[("history/archive/claude/cut.marks.json.bak", MARKED)]);
+
+    let logged = start_in_a_process(tmp.path(), home.to_str().unwrap());
+
+    assert_kept(&home, &kept);
+    assert_kept(&home, &[("history/archive/claude/cut.marks.json.bak", UNMARKED)]);
+    assert_eq!(noted(&home, "cut").0.as_deref(), Some("Fix the retry limit"));
+    assert_eq!(logged, Vec::<String>::new());
+}
+
+/// The PC went off between the two, or while the second was being written: the first start since goes on from there.
+#[tokio::test]
+async fn a_start_that_was_cut_short_is_finished_by_the_next() {
+    for (file, bak) in [(UNMARKED, MARKED), (MARKED, UNMARKED)] {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        // Half of the temp file a write goes through first. It never had the bookmarks, and it never has the file's name.
+        let half = (
+            "history/archive/claude/.one.marks.json.bak.4242.0.tmp",
+            "{\n  \"name\": \"Fi",
+        );
+        seed(
+            &home,
+            &[
+                ("history/archive/claude/one.marks.json", file),
+                ("history/archive/claude/one.marks.json.bak", bak),
+                half,
+            ],
+        );
+
+        start_once(&home).await;
+
+        assert_kept(
+            &home,
+            &[
+                ("history/archive/claude/one.marks.json", UNMARKED),
+                ("history/archive/claude/one.marks.json.bak", UNMARKED),
+                half,
+            ],
+        );
+    }
+}
+
+/// A second start finds nothing to do, so no file is written again: the backup folder would copy each one anew.
+#[tokio::test]
+async fn a_file_without_bookmarks_is_not_written_again() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    seed(&home, &[("history/archive/claude/one.marks.json", UNMARKED)]);
+    let file = home.join(ARCHIVE).join("one.marks.json");
+    let written = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    std::fs::File::options()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_modified(written)
+        .unwrap();
+    let before = std::fs::metadata(&file).unwrap().modified().unwrap();
+
+    start_once(&home).await;
+
+    assert_eq!(std::fs::metadata(&file).unwrap().modified().unwrap(), before);
+}
+
+/// As for the recordings: what a link leads to is the person's, wherever on the way to the marks the link is.
+#[tokio::test]
+async fn marks_files_behind_a_link_stay_as_they_are() {
+    // The link's place in the home, and the marks file below it.
+    for (link, below) in [
+        ("history", "archive/claude/one.marks.json"),
+        ("history/archive", "claude/one.marks.json"),
+        ("history/archive/claude", "one.marks.json"),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let (home, own) = (tmp.path().join("home"), tmp.path().join("own"));
+        seed(&own, &[(below, MARKED)]);
+        link_folder(&own, &home.join(link));
+        if link == "history/archive/claude" {
+            seed(&home, &[("history/archive/codex/two.marks.json", MARKED)]);
+        }
+
+        start_once(&home).await;
+
+        assert_kept(&own, &[(below, MARKED)]);
+        assert!(is_there(&home.join(link)), "the link itself is the person's");
+        if link == "history/archive/claude" {
+            assert_kept(&home, &[("history/archive/codex/two.marks.json", UNMARKED)]);
+        }
+    }
+}
+
+/// A marks file that another program holds can't be replaced: it stays whole, the others lose their bookmarks all the
+/// same, and the next start does the rest.
+#[cfg(windows)]
+#[test]
+fn a_marks_file_that_is_held_open_is_left_whole_for_the_next_start() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ: u32 = 1;
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let names = [
+        "history/archive/claude/a.marks.json",
+        "history/archive/claude/a.marks.json.bak",
+        "history/archive/claude/b.marks.json",
+        "history/archive/codex/c.marks.json",
+    ];
+    seed(&home, &names.map(|name| (name, MARKED)));
+    let held = std::fs::File::options()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(home.join(names[0]))
+        .unwrap();
+
+    let logged = start_in_a_process(tmp.path(), home.to_str().unwrap());
+
+    assert_kept(&home, &[(names[0], MARKED)]);
+    for name in &names[1..] {
+        assert_kept(&home, &[(name, UNMARKED)]);
+    }
+    assert_eq!(logged.len(), 1, "{logged:?}");
+    assert!(
+        logged[0].contains("the saved bookmarks could not all be deleted, so the next start tries again"),
+        "{logged:?}"
+    );
+    assert!(!logged[0].contains("marks.json"), "no path in the log: {logged:?}");
+    let left = std::fs::read_dir(home.join(ARCHIVE)).unwrap().count();
+    assert_eq!(left, 3, "the temp file of the one that failed is gone");
+
+    drop(held);
+    assert_eq!(
+        start_in_a_process(tmp.path(), home.to_str().unwrap()),
+        Vec::<String>::new()
+    );
+    assert_kept(&home, &[(names[0], UNMARKED)]);
+}
+
+/// The backup folder mirrors the marks files too, so its copies lose the bookmarks with the next pass.
+#[tokio::test]
+async fn the_bookmarks_go_from_the_backup_folder_too() {
+    use marshell_core::history::storage::backup::mirror;
+    let tmp = tempfile::tempdir().unwrap();
+    let (home, backup) = (tmp.path().join("home"), tmp.path().join("backup"));
+    std::fs::create_dir(&backup).unwrap();
+    seed(
+        &home,
+        &[
+            ("history/archive/claude/one.marks.json", MARKED),
+            ("history/archive/claude/one.marks.json.bak", MARKED),
+        ],
+    );
+    let copies = |text| {
+        [
+            ("Marshell history/archive/claude/one.marks.json", text),
+            ("Marshell history/archive/claude/one.marks.json.bak", text),
+        ]
+    };
+    mirror(&home, &backup, std::time::Duration::ZERO).unwrap();
+    assert_kept(&backup, &copies(MARKED));
+
+    start_once(&home).await;
+    mirror(&home, &backup, std::time::Duration::ZERO).unwrap();
+
+    assert_kept(&backup, &copies(UNMARKED));
 }
 
 /// Names the home that `starts_on_the_home_it_is_given` starts a core on.
