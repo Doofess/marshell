@@ -6,12 +6,10 @@
 use super::AppState;
 use super::sessions::{Ask, NO_CONVERSATION, ResumeRequest, cannot_resume, resolve, start_session};
 use super::terminal_colours::Colours;
-use crate::history::cast::{self, FrameStart, FramesError};
-use crate::history::export::{AsciicastError, ExportFormat, export_text, to_asciicast};
+use crate::history::export::{ExportFormat, export_text};
 use crate::history::marks::normalize_name;
-use crate::history::recorder::{BookmarkRefusal, BookmarkTurnRefusal, DeleteRefusal, History};
-use crate::history::{SessionMeta, archive, parse_for, recordings, sidecar_allowed_in, valid_session_id};
-use crate::paths;
+use crate::history::recorder::{DeleteRefusal, History};
+use crate::history::{SessionMeta, archive, parse_for, sidecar_allowed_in, valid_session_id};
 use crate::profiles::detect::ResumeTarget;
 use axum::Json;
 use axum::extract::{Path, Query, State};
@@ -19,8 +17,7 @@ use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use marshell_protocol::api::CreateSessionResponse;
 use marshell_protocol::history::{
-    Bookmarked, Conversation, HistoryEntry, HistoryPatch, HistoryQuery, RecordingFrames, RecordingPart,
-    RetentionLimits, RetentionPreview, SearchHit,
+    Conversation, HistoryEntry, HistoryPatch, HistoryQuery, RetentionLimits, RetentionPreview, SearchHit,
 };
 use serde::Deserialize;
 use std::sync::Arc;
@@ -223,8 +220,8 @@ fn yes() -> bool {
     true
 }
 
-/// The conversation as markdown (the default), JSON or an asciicast of its recording, with secrets and personal
-/// paths hidden unless `redact=false`. The text is built here; the Save dialog is the shell's.
+/// The conversation as markdown (the default) or JSON, with secrets and personal paths hidden unless
+/// `redact=false`. The text is built here; the Save dialog is the shell's.
 pub async fn export(
     State(st): State<AppState>,
     Path((agent, session_id)): Path<(String, String)>,
@@ -234,128 +231,16 @@ pub async fn export(
     let history = st.history();
     let home = st.home().to_path_buf();
     let (format, redact) = (query.format, query.redact);
-    let text = blocking(move || match format {
-        ExportFormat::Asciicast => asciicast(&history, &home, &agent, &session_id, redact),
-        _ => {
-            let conversation = load_conversation(&history, &home, &agent, &session_id)?;
-            Ok(export_text(conversation, format, redact))
-        }
+    let text = blocking(move || {
+        let conversation = load_conversation(&history, &home, &agent, &session_id)?;
+        Ok(export_text(conversation, format, redact))
     })
     .await?;
     let kind = match format {
         ExportFormat::Markdown => "text/markdown; charset=utf-8",
         ExportFormat::Json => "application/json",
-        ExportFormat::Asciicast => "application/x-asciicast",
     };
     Ok(([(header::CONTENT_TYPE, kind)], text).into_response())
-}
-
-const NO_RECORDING: &str = "Marshell has no recording of this conversation.";
-const RECORDING_TOO_LARGE: &str = "This recording is over 64 MiB, too large to export.";
-
-/// The conversation's recording as an asciicast, titled with its name or its title. Blocking.
-fn asciicast(
-    history: &History,
-    home: &std::path::Path,
-    agent: &str,
-    session_id: &str,
-    redact: bool,
-) -> Result<String, Fail> {
-    let parts = recording_parts(history, home, agent, session_id)?;
-    if parts.is_empty() {
-        return Err((StatusCode::NOT_FOUND, NO_RECORDING.into()));
-    }
-    let entry = history.entry(agent, session_id).map_err(failed)?.ok_or_else(no_such)?;
-    let title = history.marks(agent, session_id).name.unwrap_or(entry.title);
-    let redactor = redact.then(crate::diagnostics::redact::global);
-    to_asciicast(home, &parts, &title, redactor).map_err(|err| match err {
-        AsciicastError::TooLarge => (StatusCode::PAYLOAD_TOO_LARGE, RECORDING_TOO_LARGE.into()),
-        AsciicastError::Failed(err) => failed(err),
-    })
-}
-
-const NO_PART: &str = "No such part of the recording.";
-
-/// The most event data one frames answer carries.
-const FRAMES_BUDGET: usize = 1 << 20;
-
-/// The parts of the conversation's recording, from its sidecar. The span starts at the first prompt whose time
-/// is known (the index has the turn times, so the transcript isn't parsed again) and ends at the sidecar's last
-/// update. Blocking.
-fn recording_parts(
-    history: &History,
-    home: &std::path::Path,
-    agent: &str,
-    session_id: &str,
-) -> Result<Vec<RecordingPart>, Fail> {
-    require_on(history)?;
-    let meta = archive::read_meta(home, agent, session_id)
-        .map_err(failed)?
-        .ok_or_else(no_such)?;
-    let from = history
-        .first_prompt_ms(agent, session_id)
-        .map_err(failed)?
-        .unwrap_or(meta.started_ms);
-    Ok(recordings::parts(home, &meta, (from, meta.updated_ms), history.casts()))
-}
-
-/// The recording files that cover the conversation, in time order; empty when it has none.
-pub async fn recordings(
-    State(st): State<AppState>,
-    Path((agent, session_id)): Path<(String, String)>,
-) -> Result<Json<Vec<RecordingPart>>, Fail> {
-    check(&agent, &session_id)?;
-    let history = st.history();
-    let home = st.home().to_path_buf();
-    let parts = blocking(move || recording_parts(&history, &home, &agent, &session_id)).await?;
-    Ok(Json(parts))
-}
-
-#[derive(Deserialize)]
-pub struct FramesQuery {
-    from_ms: Option<u64>,
-    to_ms: Option<u64>,
-    offset: Option<u64>,
-}
-
-/// A stretch of one part's events. `offset` (from an earlier answer's `next_offset`) continues where it stopped;
-/// otherwise `from_ms` (default: the part's start) seeks, and the answer carries the screen at that moment.
-/// `to_ms` is exclusive and defaults to the end of the part.
-pub async fn recording_frames(
-    State(st): State<AppState>,
-    Path((agent, session_id, part)): Path<(String, String, u32)>,
-    Query(query): Query<FramesQuery>,
-) -> Result<Json<RecordingFrames>, Fail> {
-    check(&agent, &session_id)?;
-    let history = st.history();
-    let home = st.home().to_path_buf();
-    let frames = blocking(move || {
-        let parts = recording_parts(&history, &home, &agent, &session_id)?;
-        let part = parts
-            .into_iter()
-            .find(|p| p.index == part)
-            .ok_or((StatusCode::NOT_FOUND, NO_PART.into()))?;
-        let start = match query.offset {
-            Some(offset) => FrameStart::Offset(offset),
-            None => FrameStart::At(query.from_ms.unwrap_or(part.started_ms)),
-        };
-        // The part's last event is at `ended_ms`, and `to_ms` is exclusive.
-        let to_ms = query.to_ms.unwrap_or(part.ended_ms + 1);
-        let path =
-            cast::resolve(&paths::recordings_dir(&home), &part.file).ok_or((StatusCode::NOT_FOUND, NO_PART.into()))?;
-        cast::frames(&path, part.started_ms, start, to_ms, FRAMES_BUDGET).map_err(|err| match err {
-            FramesError::NotABoundary => (StatusCode::BAD_REQUEST, err.to_string()),
-            FramesError::Failed(err) => failed(err),
-        })
-    })
-    .await?;
-    Ok(Json(RecordingFrames {
-        cols: frames.cols,
-        rows: frames.rows,
-        screen: frames.screen,
-        events: frames.events,
-        next_offset: frames.next_offset,
-    }))
 }
 
 pub async fn patch(
@@ -384,71 +269,6 @@ pub(super) fn patch_failed(message: &'static str) -> Fail {
         | "A tag can't contain a comma." => (StatusCode::BAD_REQUEST, message.into()),
         _ => failed(message),
     }
-}
-
-pub async fn bookmarks(
-    State(st): State<AppState>,
-    Query(query): Query<HistoryQuery>,
-) -> Result<Json<Vec<SearchHit>>, Fail> {
-    let history = st.history();
-    let hits = blocking(move || {
-        require_on(&history)?;
-        history.bookmarks(&query).map_err(failed)
-    })
-    .await?;
-    Ok(Json(hits))
-}
-
-pub async fn bookmark_turn(
-    State(st): State<AppState>,
-    Path((agent, session_id, turn)): Path<(String, String, u32)>,
-) -> Result<StatusCode, Fail> {
-    set_bookmark(st, agent, session_id, turn, true).await
-}
-
-pub async fn unbookmark_turn(
-    State(st): State<AppState>,
-    Path((agent, session_id, turn)): Path<(String, String, u32)>,
-) -> Result<StatusCode, Fail> {
-    set_bookmark(st, agent, session_id, turn, false).await
-}
-
-async fn set_bookmark(
-    st: AppState,
-    agent: String,
-    session_id: String,
-    turn: u32,
-    on: bool,
-) -> Result<StatusCode, Fail> {
-    check(&agent, &session_id)?;
-    let history = st.history();
-    blocking(move || {
-        session_meta(&history, &agent, &session_id)?;
-        history
-            .bookmark_turn(&agent, &session_id, turn, on)
-            .map_err(|err| match err {
-                BookmarkTurnRefusal::Failed(err) => failed(err),
-                err => (StatusCode::CONFLICT, err.to_string()),
-            })
-    })
-    .await?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
-pub async fn bookmark_now(State(st): State<AppState>, Path(tab): Path<String>) -> Result<Json<Bookmarked>, Fail> {
-    let history = st.history();
-    let at_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64);
-    let bookmarked = blocking(move || {
-        require_on(&history)?;
-        history.bookmark_now(&tab, at_ms).map_err(|err| match err {
-            BookmarkRefusal::Failed(err) => failed(err),
-            err => (StatusCode::CONFLICT, err.to_string()),
-        })
-    })
-    .await?;
-    Ok(Json(bookmarked))
 }
 
 pub async fn delete_copy(

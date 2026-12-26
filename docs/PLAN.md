@@ -540,7 +540,7 @@ Session state is exactly as in brief §4, plus `unseen_done`, `waiting_since_ms`
 | Shells / settings | `GET/PUT /profiles` · `GET/PUT /app-settings` |
 | Config | `GET /config/sources?agent&cwd` · `GET /config/file?path` · `POST /config/preview` (ChangeSet → diffs) · `POST /config/apply {changeset_id, expected_hashes}` · `GET /snapshots` · `POST /snapshots/:id/restore` |
 | Doctor | `POST /doctor/run` · `GET /doctor/report` · `POST /doctor/fix {item_ids}` · `POST /doctor/fix/apply` · `GET /doctor/undo` · `POST /doctor/undo` (Superseded on 2026-12-25 by #571: these routes are deleted and answer as any unknown route does.) |
-| History | `GET /history?filters` · `GET /history/search?q` · `GET /history/:id` · `GET /history/:id/recording` · `POST /history/:id/resume\|fork\|export` · `PATCH /history/:id` |
+| History | `GET /history?filters` · `GET /history/search?q` · `GET /history/:id` · `POST /history/:id/resume\|fork\|export` · `PATCH /history/:id` (Corrected on 2026-12-26 by #700: `GET /history/:id/recording` and the bookmark routes are deleted and answer as any unknown route does, and the export's `asciicast` format answers as any unknown format does.) |
 | References | `GET/PUT /projects/:id/references` |
 
 **WebSockets**
