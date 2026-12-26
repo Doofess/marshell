@@ -23,6 +23,13 @@
 
 Not seen anywhere: notification sound, taskbar flash, and a click on a toast.
 
+## Last round, after #711
+
+- **Build:** `simplify-app` at `b24e9185` merged into the check's branch. Scratch `C:\lc-696b`, no sign-in copied.
+- **Check 3, Needs you: pass.** With another tab selected and the window not in front, three file write prompts raised one "Antigravity needs you" toast each. The row said "Waiting for You in the Terminal", with no "Status Limited".
+- **Done after the answer: pass.** The third prompt was answered without bringing its tab into view (the Enter went through the terminal's socket from the page): "Gemini Helium (High) · Done" and one "Antigravity is done" toast. The second was answered in its tab: the row said Done and no toast came, which fits the rule that a Done banner is for a tab out of view for over 30 s.
+- **Esc on a permission prompt** (the first prompt, pressed by the check by mistake): Antigravity said "Interrupted", no hook event followed, and the row stayed "Editing File" until the next prompt. The same as finding 2.
+
 ## Findings
 
 ### 1. An Antigravity permission prompt raises no Needs-you notification
