@@ -223,8 +223,8 @@ function rowOf(info: SessionInfo, profiles: Profile[], setup: Partial<Record<Hoo
   // one (Antigravity's status line), and its hooks keep the row live meanwhile. A bell stays behind live status.
   if (info.attention !== null && (info.live === null || info.attention.limited === true)) {
     const message = info.attention.message ?? "Wants Your Attention";
-    // A prompt matched from a tool's output text is a guess, not a hook: say so.
-    if (info.attention.limited === true) return { ...base, status: "needs-question", phrase: `${message} · ${LIMITED_NOTE}`, note: LIMITED_NOTE };
+    // `limited` says the agent's own prompt raised this. The row's status is limited only where it has no live one.
+    if (info.attention.limited === true && info.live === null) return { ...base, status: "needs-question", phrase: `${message} · ${LIMITED_NOTE}`, note: LIMITED_NOTE };
     return { ...base, status: "needs-question", phrase: message };
   }
   if (launched && harness !== null) {

@@ -2,9 +2,11 @@
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
+use marshell_core::notify::engine::Engine;
 use marshell_core::notify::{self, NotifyRequest, NotifySink, SoundKind};
 use marshell_core::server::{AppState, router};
-use marshell_protocol::api::{NotifyChannel, Settings, UiView};
+use marshell_protocol::api::{LiveState, NotifyChannel, NotifySettings, Settings, UiView};
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tower::ServiceExt;
@@ -288,6 +290,241 @@ async fn a_second_session_of_the_harness_in_front_raises_no_notice() {
     notifier.abort();
     assert_eq!(seen.len(), 1, "got {seen:?}");
     assert_eq!(seen[0].sound, Some(SoundKind::Error));
+}
+
+/// A core with one row, `t1`, launched as a harness, and the notifier's engine on a clock the test moves: what the
+/// notifier would tell from what the harness sends.
+struct Looks {
+    app: axum::Router,
+    st: AppState,
+    agent: &'static str,
+    engine: Engine,
+    settings: NotifySettings,
+    base: Instant,
+}
+
+impl Looks {
+    fn new(agent: &'static str, version: &str) -> Looks {
+        let home = tempfile::tempdir().unwrap().keep();
+        let version = Some(version.to_string());
+        let st = AppState::new(
+            TOKEN.into(),
+            PORT,
+            vec!["http://tauri.localhost".into()],
+            home,
+            Vec::new(),
+        )
+        .with_claude_version(version.clone())
+        .with_codex_version(version.clone())
+        .with_agy_version(version)
+        .with_agent_path(|_| None)
+        .with_permission_hold(Duration::from_secs(30));
+        st.registry().reserve(
+            "t1",
+            marshell_core::registry::Relaunch {
+                elevated: false,
+                profile_id: "none".into(),
+                agent: Some(agent.into()),
+                cwd: "C:/work".into(),
+                mode: None,
+                name: "t1".into(),
+                preset: None,
+            },
+        );
+        let base = Instant::now();
+        Looks {
+            app: router(st.clone()),
+            st,
+            agent,
+            engine: Engine::starting_at(base),
+            settings: NotifySettings::default(),
+            base,
+        }
+    }
+
+    /// Posts what the harness's bridge would.
+    fn request(&self, role: &str, body: &serde_json::Value) -> Request<Body> {
+        base("POST", "/v1/hook")
+            .header("x-marshell-role", role)
+            .header("x-marshell-agent", self.agent)
+            .header("x-marshell-version", "0.0.0")
+            .header("x-marshell-tab", "t1")
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    }
+
+    async fn post(&self, role: &str, body: &serde_json::Value) {
+        assert_eq!(send(&self.app, self.request(role, body)).await, StatusCode::NO_CONTENT);
+    }
+
+    /// Sends a permission request, which the core holds for a card: it is not answered before the test ends.
+    async fn hold(&self, body: &serde_json::Value) -> tokio::task::JoinHandle<StatusCode> {
+        let (app, req) = (self.app.clone(), self.request("permission", body));
+        let held = tokio::spawn(async move { send(&app, req).await });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while self.st.holds().views().is_empty() {
+            assert!(Instant::now() < deadline, "no hold");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        held
+    }
+
+    /// The notifier's look, `secs` after its first.
+    fn at(&mut self, secs: u64) -> Vec<NotifyRequest> {
+        let now = self.base + Duration::from_secs(secs);
+        let mut told = self.engine.observe(
+            &self.st.registry().snapshot(),
+            &self.st.holds().views(),
+            &HashSet::new(),
+            &HashMap::new(),
+            &self.settings,
+            12 * 60,
+            now,
+        );
+        told.extend(self.engine.tick(&self.settings, 12 * 60, now));
+        told
+    }
+
+    fn row(&self) -> marshell_protocol::api::SessionInfo {
+        self.st.registry().row("t1").unwrap()
+    }
+}
+
+/// A recorded hook body or status line, by its path under `tests/fixtures/`. Its paths name a folder that is nowhere:
+/// no test reads a real file through them.
+fn recorded(path: &str) -> serde_json::Value {
+    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(path);
+    let text = std::fs::read_to_string(file).unwrap();
+    serde_json::from_str(&text.replace("lc-675", "nowhere-marshell-test")).unwrap()
+}
+
+/// A recorded Antigravity hook body, with the event's name the bridge puts in it.
+fn agy_hook(version: &str, name: &str) -> serde_json::Value {
+    let mut body = recorded(&format!("antigravity/hooks/{version}/{name}.json"));
+    body["hook_event_name"] = name.split('-').next().unwrap().into();
+    body
+}
+
+fn one_needs_you(told: Vec<NotifyRequest>, case: &str) {
+    assert_eq!(told.len(), 1, "{case}: got {told:?}");
+    let banner = told[0].banner.as_ref().expect("a banner");
+    assert_eq!(banner.title, "t1 needs you", "{case}");
+    assert_eq!(banner.body, "Waiting for You in the Terminal", "{case}");
+    assert_eq!(banner.tab_id.as_deref(), Some("t1"), "{case}");
+    assert_eq!(told[0].sound, Some(SoundKind::NeedsYou), "{case}");
+    assert!(told[0].flash, "{case}");
+}
+
+// #711: agy says that it waits in its status line alone, beside the live status its hooks keep.
+#[tokio::test]
+async fn antigravitys_own_prompt_is_one_needs_you_until_it_is_answered() {
+    for version in ["1.4.7", "1.6.4"] {
+        let line = |name: &str| recorded(&format!("antigravity/statusline/{version}/{name}.json"));
+        let mut t = Looks::new("antigravity", version);
+        t.post("event", &agy_hook(version, "PreInvocation")).await;
+        assert!(t.at(0).is_empty());
+        t.post("event", &agy_hook(version, "PreToolUse-run_command")).await;
+        t.post("statusline", &line("pending")).await;
+        assert!(t.row().live.is_some(), "{version}: the row has a live status");
+        one_needs_you(t.at(1), version);
+
+        // The status line runs again while the prompt shows, as it was and with more of the context used: it is the
+        // same prompt. The core raises its attention afresh for the second, with a new time.
+        t.post("statusline", &line("pending")).await;
+        assert!(t.at(2).is_empty(), "{version}: the same line");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        let mut more = line("pending");
+        more["context_window"]["used_percentage"] = 40.0.into();
+        t.post("statusline", &more).await;
+        assert!(t.at(10).is_empty(), "{version}: more context");
+        // So its one reminder comes a minute after it was first told.
+        let reminder = t.at(61);
+        assert_eq!(reminder.len(), 1, "{version}: got {reminder:?}");
+        assert_eq!(reminder[0].sound, Some(SoundKind::Escalation), "{version}");
+
+        // Answered: the next status line has no flag.
+        t.post("statusline", &line("working")).await;
+        assert!(t.at(62).is_empty(), "{version}: answered");
+
+        // A later prompt is a new one, and an answer before a minute is up leaves no reminder.
+        t.post("statusline", &line("pending")).await;
+        one_needs_you(t.at(70), version);
+        t.post("event", &agy_hook(version, "PostToolUse")).await;
+        assert!(t.at(131).is_empty(), "{version}: no reminder once answered");
+
+        t.post("event", &agy_hook(version, "PostInvocation")).await;
+        t.post("event", &agy_hook(version, "Stop")).await;
+        let done = t.at(140);
+        assert_eq!(done.len(), 1, "{version}: got {done:?}");
+        assert_eq!(done[0].sound, Some(SoundKind::Done), "{version}");
+    }
+}
+
+// #711: Claude Code and Codex CLI tell a prompt in their hooks, so the bell or notification their terminal sends for it
+// is not a second one.
+#[tokio::test]
+async fn a_claude_code_or_codex_cli_prompt_is_one_notification_beside_its_terminal_signals() {
+    let away = UiView {
+        window_focused: false,
+        visible_tabs: Vec::new(),
+        main_tab: None,
+    };
+    let claude = |name: &str| recorded(&format!("claude/2.1.302/{name}.json"));
+    // The recordings come from two Codex sessions: here they are one turn of one.
+    let codex = |name: &str| {
+        let mut body = recorded(&format!("codex/hooks/0.174.0/{name}.json"));
+        body["session_id"] = "00000000-0000-4000-8000-000000000008".into();
+        body
+    };
+    let mut permission_prompt = claude("Notification");
+    permission_prompt["notification_type"] = "permission_prompt".into();
+    for (agent, version, before, request, after) in [
+        (
+            "claude",
+            "2.1.302",
+            vec![("event", claude("UserPromptSubmit")), ("event", claude("PreToolUse"))],
+            claude("PermissionRequest"),
+            vec![("event", permission_prompt), ("statusline", claude("statusline"))],
+        ),
+        (
+            "codex",
+            "0.174.0",
+            vec![
+                ("event", codex("SessionStart")),
+                ("event", codex("UserPromptSubmit")),
+                ("event", codex("PreToolUse-shell")),
+            ],
+            codex("PermissionRequest-shell"),
+            Vec::new(),
+        ),
+    ] {
+        let mut t = Looks::new(agent, version);
+        for (role, body) in &before {
+            t.post(role, body).await;
+        }
+        assert!(t.at(0).is_empty());
+        let held = t.hold(&request).await;
+        for (role, body) in &after {
+            t.post(role, body).await;
+        }
+        let mut told = t.at(1);
+        t.st.registry().mark("t1", marshell_core::pty::Mark::Bell, &away);
+        t.st.registry().mark(
+            "t1",
+            marshell_core::pty::Mark::Notify(Some("Approval needed".into())),
+            &away,
+        );
+        let row = t.row();
+        assert_eq!(row.live.map(|l| l.state), Some(LiveState::NeedsPermission), "{agent}");
+        assert_eq!(row.attention, None, "{agent}: the hooks tell it");
+        told.extend(t.at(2));
+        told.extend(t.at(10));
+        held.abort();
+        assert_eq!(told.len(), 1, "{agent}: got {told:?}");
+        assert_eq!(told[0].sound, Some(SoundKind::NeedsYou), "{agent}");
+    }
 }
 
 /// A row that runs a recognised harness, as a launch of one makes it, and the generation of its process.
