@@ -1009,8 +1009,9 @@ impl Entry {
     /// (`hook_behind`), on a Running, unpaused shell row, the session is remembered as such, with why
     /// (`behind_sessions`). One refused where Marshell couldn't tell and then at the trusted prompt is remembered as
     /// refused at the prompt. A session the row's harness already is, by the watcher's reading, is not: it runs in front.
+    /// Nor is an empty id, which names no session (`HarnessSession::named`): the next harness's first lines send it too.
     fn note_behind(&mut self, agent: &str, session_id: Option<&str>, watched: bool) {
-        let Some(id) = session_id else {
+        let Some(id) = session_id.filter(|id| !id.is_empty()) else {
             return;
         };
         let Some(program) = crate::profiles::detect::agent_command(agent) else {

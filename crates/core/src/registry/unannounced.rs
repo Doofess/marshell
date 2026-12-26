@@ -334,6 +334,34 @@ mod tests {
         }
     }
 
+    /// Quit in a turn, whose end never came: the end mark says the process is gone, so that turn keeps the next
+    /// conversation below nothing. Its turn takes the mark and the row together.
+    #[test]
+    fn a_turn_the_marked_process_left_open_keeps_no_conversation_off_the_row() {
+        for agent in SUPPORTED {
+            let tab = Tab::new(agent, false, false);
+            tab.reg.mark_exited("a", tab.generation, 0);
+            let (_, _, generation) = tab.reg.begin_resume_starting("a", true, Some((agent, "A"))).unwrap();
+            tab.reg.process_started("a", generation);
+            tab.prompt("A");
+            let by = Reporter {
+                tab_id: "a",
+                generation: None,
+                agent: Some(agent),
+                session: Some("A"),
+            };
+            assert!(tab.reg.set_unreadable(by, "can't read it"), "{agent}");
+            // While the process may run, another one's turn is below the open one.
+            tab.prompt("B");
+            assert!(tab.reg.runs_below("a", agent, Some("B")), "{agent}");
+            tab.reg.set_harness_exited("a", generation);
+            tab.prompt("B");
+            assert_eq!(tab.reg.row("a").unwrap().status_note, None, "{agent}");
+            assert!(tab.folds("B", LiveState::Working), "{agent}");
+            tab.follows("B", &["A"]);
+        }
+    }
+
     #[test]
     fn a_conversation_can_be_picked_again() {
         each_tab(|tab| {

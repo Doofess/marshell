@@ -96,8 +96,14 @@ impl Entry {
         }
     }
 
-    /// The marked process is gone, so whatever comes next is judged by its own events. True when the row changed.
+    /// The marked process is gone, so whatever comes next is judged by its own events. True when the row changed. A turn it
+    /// was quit in is over too, so the next conversation doesn't run below it.
     pub(super) fn unreadable_left(&mut self) -> bool {
+        if let Some(marked) = self.unreadable.as_ref().filter(|marked| marked.gone)
+            && let Some(followed) = self.harness_session.as_mut().filter(|f| f.agent == marked.agent)
+        {
+            followed.in_turn = false;
+        }
         let shown = self
             .unreadable
             .as_ref()

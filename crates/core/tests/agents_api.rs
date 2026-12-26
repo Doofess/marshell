@@ -1667,9 +1667,17 @@ async fn another_antigravity_conversation_in_a_turn_leaves_the_tab_on_the_one_in
         agy_line(&st, CONVERSATION_B, "pending").await;
         agy_events(&st, CONVERSATION_B, &["PostInvocation", "Stop"]).await;
         assert_eq!(agy_row(&st), before, "starts: {starts}");
+        agy_copies(&st, CONVERSATION_A).await;
         agy_events(&st, CONVERSATION_A, &["PostToolUse", "PostInvocation", "Stop"]).await;
         assert_eq!(agy_shows(&st), (Some(LiveState::Done), 1), "starts: {starts}");
+        // The nested one ends after the turn that started it.
+        agy_events(&st, CONVERSATION_B, &["PostInvocation", "Stop"]).await;
         agy_copies(&st, CONVERSATION_A).await;
+        // It is one of the tab's all the same, and the person can pick it.
+        let nested = st.history().get("antigravity", CONVERSATION_B).unwrap().unwrap();
+        assert_eq!(nested.tab_id, "ag");
+        agy_events(&st, CONVERSATION_B, &AGY_TURN).await;
+        agy_copies(&st, CONVERSATION_B).await;
     }
 }
 
@@ -1691,6 +1699,22 @@ async fn a_turn_of_an_antigravity_conversation_that_belongs_to_another_is_no_pic
         body["rootConversationId"] = json!(CONVERSATION_A);
         agy_post(&app, "event", Some(name), body).await;
         assert_eq!(agy_row(&st), before, "{name}");
+        agy_copies(&st, CONVERSATION_A).await;
+    }
+}
+
+/// A root that is null or empty names no conversation, as one that is absent, so the turn is the person's pick.
+#[tokio::test]
+async fn a_turn_of_an_antigravity_conversation_that_names_no_root_is_a_pick() {
+    use marshell_protocol::api::LiveState;
+    for root in [json!(null), json!("")] {
+        let (st, app) = agy_live(Some("1.6.4"));
+        agy_events(&st, CONVERSATION_A, &["SessionStart"]).await;
+        agy_events(&st, CONVERSATION_A, &AGY_TURN).await;
+        let mut body = agy_as(CONVERSATION_B, "hooks/1.6.4/PreInvocation");
+        body["rootConversationId"] = root.clone();
+        agy_post(&app, "event", Some("PreInvocation"), body).await;
+        assert_eq!(agy_shows(&st), (Some(LiveState::Working), 1), "{root}");
     }
 }
 

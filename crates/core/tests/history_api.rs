@@ -2859,7 +2859,7 @@ async fn a_recorded_id_that_names_a_harness_falls_back_to_the_conversations_harn
         };
         env.state
             .history()
-            .note_event_as("claude", "t1", &body, 1000, None, Some(&planted));
+            .note_event_as("claude", "t1", &body, 1000, None, Some(&planted), false);
         assert_eq!(listed(&env, ID).await["own_agent"]["id"], id);
         let (status, text) = call(
             &env.app,

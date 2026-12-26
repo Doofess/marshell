@@ -233,12 +233,17 @@ impl History {
         at_ms: u64,
         distro: Option<&str>,
     ) -> Option<SessionMeta> {
-        self.note_event_as(agent, tab_id, body, at_ms, distro, None)
+        self.note_event_as(agent, tab_id, body, at_ms, distro, None, false)
     }
 
     /// `note_event`, for an event of a tab Marshell launched as the own agent `own`, whose program's hooks are `agent`'s
     /// and which ran in front when the event came (the hook route decides that from the registry, never from the body).
     /// The conversation records it; None keeps what was recorded before.
+    ///
+    /// `below`: the event's session runs below the one in front of the tab (`Registry::runs_below`). It is recorded as
+    /// any other, but the tab's latest conversation, which Resume, Restart and "Copy resume command" read, stays the one
+    /// it was.
+    #[allow(clippy::too_many_arguments)]
     pub fn note_event_as(
         &self,
         agent: &str,
@@ -247,6 +252,7 @@ impl History {
         at_ms: u64,
         distro: Option<&str>,
         own: Option<&marshell_protocol::history::OwnAgentRef>,
+        below: bool,
     ) -> Option<SessionMeta> {
         // Codex's and Antigravity's sessions are linked by the first event that names them, whatever it is.
         let (by_first_event, antigravity) = match agent {
@@ -376,15 +382,18 @@ impl History {
             own_agent: own.cloned(),
         };
         let ends_turn = super::copy_event(agent, event);
-        // An event of an agy conversation the tab went back to makes it the tab's latest again (the latest is the row
-        // with the newest `updated_ms`); events of the tab's current one write nothing.
-        let returned = antigravity
-            && !is_new
-            && index
+        // The tab's latest conversation of this harness (the row with the newest `updated_ms`), where it is another one.
+        let other_latest = || {
+            index
                 .latest_for_tab_of(tab_id, agent)
                 .ok()
                 .flatten()
-                .is_some_and(|latest| latest.session_id != session_id);
+                .filter(|latest| latest.session_id != session_id)
+        };
+        // An event of an agy conversation the tab went back to makes it the tab's latest again; events of the tab's
+        // current one, and of one below it, write nothing.
+        let returned = antigravity && !is_new && !below && other_latest().is_some();
+        let in_front = if below { other_latest() } else { None };
         if is_new || returned || ends_turn || (!by_first_event && event == "SessionStart") {
             let mut row = meta.clone();
             if let Some(stored) = &stored_cwd {
@@ -401,6 +410,9 @@ impl History {
             if let Err(err) = archive::write_meta(&self.home, &meta) {
                 tracing::warn!("history sidecar write failed: {err:#}");
             }
+            if let Some(in_front) = in_front {
+                self.stay_latest(index, in_front, at_ms);
+            }
             if is_new && let Some(name) = state.names.get(tab_id) {
                 let mut marks = marks::read(&self.home, agent, session_id);
                 if marks.name.is_none() {
@@ -412,6 +424,21 @@ impl History {
             }
         }
         ends_turn.then_some(meta)
+    }
+
+    /// `latest` stays its tab's latest conversation after one below it was written at `at_ms`: what the one in front
+    /// started did something, so it is the newer of the two, in the index and in the sidecar the index is rebuilt from.
+    fn stay_latest(&self, index: &Index, mut latest: SessionMeta, at_ms: u64) {
+        latest.updated_ms = latest.updated_ms.max(at_ms) + 1;
+        if let Err(err) = index.upsert(&latest) {
+            tracing::warn!("history index write failed: {err:#}");
+        }
+        if let Ok(Some(mut stored)) = archive::read_meta(&self.home, &latest.agent, &latest.session_id) {
+            stored.updated_ms = latest.updated_ms;
+            if let Err(err) = archive::write_meta(&self.home, &stored) {
+                tracing::warn!("history sidecar write failed: {err:#}");
+            }
+        }
     }
 
     /// `path`, a path a hook reported, as the file guard lets it be read (ADR 0008, `follow::follow`): a link on its way
@@ -1097,7 +1124,7 @@ mod tests {
             name: "My Claude".into(),
         };
         let start = body(START, home.path(), ID);
-        history.note_event_as("claude", "t1", &start, 1000, None, Some(&own));
+        history.note_event_as("claude", "t1", &start, 1000, None, Some(&own), false);
         let stopped = history.note_event("claude", "t1", &body(STOP, home.path(), ID), 2000, None);
         assert!(stopped.is_some(), "a turn's end writes the row and the sidecar again");
         let listed = |history: &History| history.entry("claude", ID).unwrap().unwrap().own_agent;
