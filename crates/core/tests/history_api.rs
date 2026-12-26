@@ -136,7 +136,7 @@ fn index_session_in(env: &Env, id: &str, dir: &Path, cwd: &str) -> PathBuf {
     assert!(
         env.state
             .history()
-            .note_event("claude", "t1", None, &body, 1000, None)
+            .note_event("claude", "t1", &body, 1000, None)
             .is_none()
     );
     transcript
@@ -612,7 +612,7 @@ async fn resume_goes_on_when_the_agent_in_the_tab_has_ended() {
         "transcript_path": claude_dir.path().join(format!("{ID}.jsonl")).to_string_lossy(),
         "cwd": env.work.path().to_string_lossy(),
     });
-    env.state.history().note_event("claude", &tab, None, &body, 2000, None);
+    env.state.history().note_event("claude", &tab, &body, 2000, None);
     let (status, text) = call(&env.app, req("POST", &uri, Some(resume_body()))).await;
     assert_eq!(status, StatusCode::CONFLICT, "{text}");
 
@@ -753,7 +753,7 @@ fn record(env: &Env, tab: &str, agent: &str, id: &str, at_ms: u64) {
         "transcript_path": transcript.to_string_lossy(),
         "cwd": env.work.path().to_string_lossy(),
     });
-    env.state.history().note_event(agent, tab, None, &body, at_ms, None);
+    env.state.history().note_event(agent, tab, &body, at_ms, None);
 }
 
 /// A second run of the app on `env`'s home, whose last run left the tab "t1", launched as `agent` (None: a shell), with
@@ -1109,7 +1109,7 @@ async fn resume_refuses_a_conversation_running_in_a_tab() {
         "transcript_path": claude_dir.path().join(format!("{ID}.jsonl")).to_string_lossy(),
         "cwd": env.work.path().to_string_lossy(),
     });
-    env.state.history().note_event("claude", &tab, None, &body, 2000, None);
+    env.state.history().note_event("claude", &tab, &body, 2000, None);
     assert_eq!(env.state.live_session_count(), 1);
 
     // A second Resume would start a second Claude on it: refused, and nothing starts.
@@ -1129,7 +1129,7 @@ async fn resume_refuses_a_conversation_running_in_a_tab() {
         "transcript_path": newer_path.to_string_lossy(),
         "cwd": env.work.path().to_string_lossy(),
     });
-    env.state.history().note_event("claude", &tab, None, &body, 3000, None);
+    env.state.history().note_event("claude", &tab, &body, 3000, None);
     let (status, text) = call(&env.app, req("POST", &uri, Some(resume_body()))).await;
     assert_eq!(status, StatusCode::OK, "{text}");
     assert_eq!(env.state.live_session_count(), 2);
@@ -1416,7 +1416,7 @@ async fn bookmark_now_waits_for_the_first_prompt() {
     assert!(
         env.state
             .history()
-            .note_event("claude", "t1", None, &prompt, 2000, None)
+            .note_event("claude", "t1", &prompt, 2000, None)
             .is_none()
     );
     let (status, text) = call(&env.app, req("POST", "/v1/sessions/t1/bookmark", None)).await;
@@ -1496,7 +1496,7 @@ async fn delete_refuses_a_running_conversation() {
     );
     assert!(archive_paths(env.home.path(), "claude", ID).0.exists());
     // A running tab on a different conversation does not block deleting this one.
-    env.state.history().note_event("claude", "t1", None, &json!({"hook_event_name":"SessionStart", "session_id":"newer", "transcript_path":env.work.path().join("newer.jsonl"), "cwd":env.work.path()}), 2000, None);
+    env.state.history().note_event("claude", "t1", &json!({"hook_event_name":"SessionStart", "session_id":"newer", "transcript_path":env.work.path().join("newer.jsonl"), "cwd":env.work.path()}), 2000, None);
     assert_eq!(
         call(&env.app, req("DELETE", &uri, None)).await.0,
         StatusCode::NO_CONTENT
@@ -1686,7 +1686,7 @@ async fn resume_opens_the_tab_under_the_name() {
         "transcript_path": newer_path.to_string_lossy(),
         "cwd": env.work.path().to_string_lossy(),
     });
-    env.state.history().note_event("claude", &tab, None, &body, 5000, None);
+    env.state.history().note_event("claude", &tab, &body, 5000, None);
     let (_, list) = get_json(&env.app, "/v1/history").await;
     let row = list
         .as_array()
@@ -1821,11 +1821,19 @@ fn seed_recorded(env: &Env, id: &str) {
             "cwd": env.work.path().to_string_lossy(),
         });
         // A Stop asks for a copy of the transcript; this seed makes its own below.
-        env.state
-            .history()
-            .note_event("claude", "t1", Some(CAST_NAME), &body, at_ms, None);
+        env.state.history().note_event("claude", "t1", &body, at_ms, None);
     }
     let meta = env.state.history().latest_for_tab("t1").unwrap();
+    // The link a tab's events left while Marshell recorded (before #699).
+    let linked = marshell_core::history::SessionMeta {
+        recordings: vec![marshell_core::history::RecordingLink {
+            file: CAST_NAME.into(),
+            first_ms: RECORDED_AT,
+            last_ms: RECORDED_AT + 60_000,
+        }],
+        ..meta.clone()
+    };
+    marshell_core::history::archive::write_meta(env.home.path(), &linked).unwrap();
     copy_transcript(env.home.path(), &meta).unwrap();
     env.state.history().reindex(&meta);
 }
@@ -2834,7 +2842,12 @@ async fn hook(env: &Env, tab: &str, agent: &str, event: &str, id: &str, transcri
 
 /// Posts `body` as `agent`'s hook from `tab` through the hook route, as its bridge does.
 async fn post_hook(env: &Env, tab: &str, agent: &str, body: &Value) {
-    let request = Request::builder()
+    post_hook_of(env, tab, agent, body, None).await;
+}
+
+/// `post_hook`, where the bridge names the tab's process `generation` it runs in (#423), or none, as an older bridge does.
+async fn post_hook_of(env: &Env, tab: &str, agent: &str, body: &Value, generation: Option<u64>) {
+    let mut request = Request::builder()
         .method("POST")
         .uri("/v1/hook")
         .header(header::HOST, format!("127.0.0.1:{PORT}"))
@@ -2843,9 +2856,11 @@ async fn post_hook(env: &Env, tab: &str, agent: &str, body: &Value) {
         .header("x-marshell-role", "event")
         .header("x-marshell-agent", agent)
         .header("x-marshell-tab", tab)
-        .header("x-marshell-version", "0.0.0")
-        .body(Body::from(body.to_string()))
-        .unwrap();
+        .header("x-marshell-version", "0.0.0");
+    if let Some(generation) = generation {
+        request = request.header("x-marshell-generation", generation.to_string());
+    }
+    let request = request.body(Body::from(body.to_string())).unwrap();
     let (status, text) = call(&env.app, request).await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{text}");
 }
@@ -2892,6 +2907,37 @@ async fn an_own_agents_conversation_carries_its_id_and_name() {
         conversation["own_agent"],
         json!({"id": "my-claude", "name": "My Claude"}),
         "{conversation}"
+    );
+}
+
+/// #423: after a Restart, a Stop the replaced process sent is noted in History, but only the tab's current process speaks
+/// for the own agent the tab was launched as.
+#[tokio::test]
+async fn a_stop_of_a_process_a_restart_replaced_carries_no_own_agent() {
+    const NEW: &str = "00000000-0000-4000-8000-000000000002";
+    let env = own_env();
+    reserve_own_tab(&env, "t1");
+    let old = env.state.registry().generation("t1").unwrap();
+    let (_, new) = env.state.registry().begin_restart("t1", None).unwrap();
+    for (id, generation) in [(ID, old), (NEW, new)] {
+        let transcript = env.work.path().join(format!("{id}.jsonl"));
+        std::fs::write(&transcript, BASIC).unwrap();
+        let stop = json!({
+            "hook_event_name": "Stop",
+            "session_id": id,
+            "transcript_path": transcript.to_string_lossy(),
+            "cwd": env.work.path().to_string_lossy(),
+        });
+        post_hook_of(&env, "t1", "claude", &stop, Some(generation)).await;
+    }
+
+    let replaced = listed(&env, ID).await;
+    assert!(replaced.get("own_agent").is_none(), "{replaced}");
+    let current = listed(&env, NEW).await;
+    assert_eq!(
+        current["own_agent"],
+        json!({"id": "my-claude", "name": "My Claude"}),
+        "{current}"
     );
 }
 
@@ -3187,7 +3233,7 @@ async fn a_recorded_id_that_names_a_harness_falls_back_to_the_conversations_harn
         };
         env.state
             .history()
-            .note_event_as("claude", "t1", None, &body, 1000, None, Some(&planted));
+            .note_event_as("claude", "t1", &body, 1000, None, Some(&planted));
         assert_eq!(listed(&env, ID).await["own_agent"]["id"], id);
         let (status, text) = call(
             &env.app,

@@ -6,12 +6,10 @@
 //! walks use `symlink_metadata`, a link in the source is not copied, and a link in the target is removed as the
 //! link it is.
 
-use super::Open;
 use crate::{paths, store};
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
-use std::ffi::OsString;
 use std::fs::{File, Metadata};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -363,28 +361,17 @@ fn copy_one(target: &Path, src: &Src) -> anyhow::Result<()> {
     result
 }
 
-/// One pass of the mirror with sets already in hand. See `mirror_with`.
-pub fn mirror(home: &Path, dir: &Path, open: &HashSet<PathBuf>, settle: Duration) -> anyhow::Result<MirrorReport> {
-    let open = Open {
-        recordings: open.clone(),
-        tabs: HashSet::new(),
-    };
-    mirror_with(home, dir, &move || open.clone(), settle, &|| false)
+/// One pass of the mirror that nothing stops. See `mirror_with`.
+pub fn mirror(home: &Path, dir: &Path, settle: Duration) -> anyhow::Result<MirrorReport> {
+    mirror_with(home, dir, settle, &|| false)
 }
 
 /// Makes `<dir>/Marshell history/` an exact copy of `<home>/history`, leaving out the search index, the install id,
-/// temp files, the recordings sessions still write and files modified within `settle`. Those are not copied, but a
-/// copy already in the mirror stays until the file is really gone. `open` is asked after the history is listed,
-/// never before. `stop` is asked between files.
+/// temp files and files modified within `settle`. Those are not copied, but a copy already in the mirror stays until
+/// the file is really gone. `stop` is asked between files.
 ///
 /// The folder is checked first, every time: it can have been unplugged, replaced or taken over since it was saved.
-pub fn mirror_with(
-    home: &Path,
-    dir: &Path,
-    open: &dyn Fn() -> Open,
-    settle: Duration,
-    stop: &dyn Fn() -> bool,
-) -> anyhow::Result<MirrorReport> {
+pub fn mirror_with(home: &Path, dir: &Path, settle: Duration, stop: &dyn Fn() -> bool) -> anyhow::Result<MirrorReport> {
     let target = checked(home, dir).map_err(anyhow::Error::new)?;
     let id = install_id(home)?;
     match std::fs::symlink_metadata(&target) {
@@ -400,15 +387,8 @@ pub fn mirror_with(
         store::write_private_file(&marker, &text).with_context(|| format!("writing {}", marker.display()))?;
     }
 
-    // The history is listed first and the open set taken second: a recording that finishes in between reads as
-    // open and waits for the next pass.
     let mut listed = Vec::new();
     list_source(&paths::history_dir(home), Path::new(""), &mut listed)?;
-    let open_names: HashSet<OsString> = open()
-        .recordings
-        .iter()
-        .filter_map(|path| path.file_name().map(OsString::from))
-        .collect();
     let keep: HashSet<PathBuf> = listed.iter().map(|file| file.rel.clone()).collect();
 
     let mut report = MirrorReport::default();
@@ -420,10 +400,9 @@ pub fn mirror_with(
         if stop() {
             return Ok(report);
         }
-        let name = file.path.file_name().map(OsString::from).unwrap_or_default();
         // A time in the future counts as recent.
         let settled = now.duration_since(file.modified).is_ok_and(|age| age >= settle);
-        if !settled || open_names.contains(&name) || file.rel.as_os_str() == MARKER {
+        if !settled || file.rel.as_os_str() == MARKER {
             continue;
         }
         if up_to_date(&target.join(&file.rel), file) {
@@ -477,7 +456,7 @@ mod tests {
     }
 
     fn run(home: &Path, dir: &Path) -> anyhow::Result<MirrorReport> {
-        mirror(home, dir, &HashSet::new(), Duration::ZERO)
+        mirror(home, dir, Duration::ZERO)
     }
 
     #[test]
@@ -556,7 +535,7 @@ mod tests {
     }
 
     #[test]
-    fn mirror_leaves_out_the_index_open_recordings_and_temp_files() {
+    fn mirror_leaves_out_the_index_recent_and_temp_files() {
         let home = tempfile::tempdir().unwrap();
         let backup = tempfile::tempdir().unwrap();
         history_file(home.path(), "index.sqlite", b"db", NOW_AGO);
@@ -564,13 +543,11 @@ mod tests {
         history_file(home.path(), "index.sqlite-shm", b"shm", NOW_AGO);
         history_file(home.path(), "install-id", b"0123456789abcdef0123456789abcdef", NOW_AGO);
         history_file(home.path(), "archive/claude/x.json.tmp", b"tmp", NOW_AGO);
-        let open = history_file(home.path(), "recordings/t1-1000.cast", b"open", NOW_AGO);
-        history_file(home.path(), "recordings/t2-2000.cast", b"finished", NOW_AGO);
-        history_file(home.path(), "recordings/t3-3000.cast", b"recent", 0);
+        history_file(home.path(), "archive/claude/recent.json", b"recent", 0);
         history_file(home.path(), "archive/claude/ok.json", b"ok", NOW_AGO);
 
-        let report = mirror(home.path(), backup.path(), &[open].into(), Duration::from_secs(10)).unwrap();
-        assert_eq!(report.copied, 2);
+        let report = mirror(home.path(), backup.path(), Duration::from_secs(10)).unwrap();
+        assert_eq!(report.copied, 1);
         let target = backup.path().join(TARGET_NAME);
         let mut found: Vec<String> = Vec::new();
         fn walk(dir: &Path, base: &Path, found: &mut Vec<String>) {
@@ -591,27 +568,20 @@ mod tests {
         }
         walk(&target, &target, &mut found);
         found.sort();
-        assert_eq!(
-            found,
-            [
-                ".marshell-backup.json",
-                "archive/claude/ok.json",
-                "recordings/t2-2000.cast"
-            ]
-        );
+        assert_eq!(found, [".marshell-backup.json", "archive/claude/ok.json"]);
 
-        // A copy already there stays while its file is open or recent, and goes once the file is gone.
+        // A copy already there stays while its file is recent, and goes once the file is gone.
         let ok = paths::history_dir(home.path()).join("archive/claude/ok.json");
         set_age(&ok, 0);
         std::fs::write(&ok, b"ok, changed").unwrap();
-        let report = mirror(home.path(), backup.path(), &HashSet::new(), Duration::from_secs(10)).unwrap();
+        let report = mirror(home.path(), backup.path(), Duration::from_secs(10)).unwrap();
         assert_eq!(report.removed, 0);
         assert_eq!(
             std::fs::read(mirrored(backup.path(), "archive/claude/ok.json")).unwrap(),
             b"ok"
         );
         std::fs::remove_file(&ok).unwrap();
-        mirror(home.path(), backup.path(), &HashSet::new(), Duration::from_secs(10)).unwrap();
+        mirror(home.path(), backup.path(), Duration::from_secs(10)).unwrap();
         assert!(!mirrored(backup.path(), "archive/claude/ok.json").exists());
     }
 

@@ -3,13 +3,19 @@
 //! `reference-notes.json`, the count of the notes its references added, with that file's `.bak`. A
 //! `.reference-notes.json.*.tmp` that an interrupted write left stays: only exact names go, never a pattern.
 //!
-//! Not a leftover of the Doctor: this stays because a home last used by a version before it still holds that data.
+//! It also deletes the terminal recordings an older Marshell saved (#699, the owner's ruling of 2026-12-26): the files in
+//! `history/recordings` whose names only its recorder gave (`is_recording`), and that folder when nothing else is in it.
+//! `server::start` waits for it before it starts the storage thread, so the backup's first pass already finds them gone
+//! and takes them out of the backup folder too.
+//!
+//! Not a leftover of either: this stays because a home last used by a version before them still holds that data.
 //!
 //! It deletes in a person's home, so it touches only those names, and what is in doubt stays. A link (a symlink or a
 //! junction) at one of them goes as a link, and one on the way to them is left alone with all that is behind it. Where
 //! the home itself lies is the person's choice, so a link above it doesn't count. Links are told by `FileType`, which on
 //! Windows asks the reparse tag whether it names another place: a file OneDrive keeps online has a tag that doesn't.
 
+use crate::paths;
 use std::ffi::OsStr;
 use std::fs::{File, FileType};
 use std::io::{self, ErrorKind};
@@ -22,49 +28,98 @@ const DOCTOR_FILES: &[&str] = &["last-fix.json", "last-fix.json.bak", "usage.jso
 /// The counter and its copy, which holds the same project path and names.
 const COUNTER_FILES: &[&str] = &["reference-notes.json", "reference-notes.json.bak"];
 
-/// Returns once it is done, off the async threads. A failure, a panic included, is one log line and never stops the
-/// start: the next start finds what is left. The line has no path in it.
+/// Returns once it is done, off the async threads. A failure, a panic included, is one log line for each of the two and
+/// never stops the start: the next start finds what is left. The line has no path in it.
 pub(super) async fn delete(home: &Path) {
-    let home = home.to_path_buf();
-    let done = tokio::task::spawn_blocking(move || delete_now(&home)).await;
-    if let Err(e) = done.unwrap_or_else(|_| Err(ErrorKind::Other.into())) {
-        let code = e
-            .raw_os_error()
-            .map_or(String::new(), |code| format!(" (os error {code})"));
-        tracing::warn!(
-            "the Doctor's old data could not all be deleted, so the next start tries again: {}{code}",
-            e.kind()
-        );
+    // Any other path starts at the folder Marshell was started in, where a `doctor` folder is the person's own.
+    if !home.is_absolute() {
+        return;
+    }
+    type Deletion = fn(&Path) -> io::Result<()>;
+    let deletions: [(&str, Deletion); 2] = [
+        ("the Doctor's old data", delete_doctors),
+        ("the saved terminal recordings", delete_recordings),
+    ];
+    for (what, delete) in deletions {
+        let home = home.to_path_buf();
+        let done = tokio::task::spawn_blocking(move || delete(&home)).await;
+        if let Err(e) = done.unwrap_or_else(|_| Err(ErrorKind::Other.into())) {
+            let code = e
+                .raw_os_error()
+                .map_or(String::new(), |code| format!(" (os error {code})"));
+            tracing::warn!(
+                "{what} could not all be deleted, so the next start tries again: {}{code}",
+                e.kind()
+            );
+        }
     }
 }
 
-/// Deletes both. One that fails doesn't keep the other, and the first error is returned.
-fn delete_now(home: &Path) -> io::Result<()> {
-    // Any other path starts at the folder Marshell was started in, where a `doctor` folder is the person's own.
-    if !home.is_absolute() {
-        return Ok(());
-    }
-    let doctor = delete_doctor(&home.join(DOCTOR));
+/// Deletes the Doctor's folder and the counters. One that fails doesn't keep the other, and the first error is returned.
+fn delete_doctors(home: &Path) -> io::Result<()> {
+    let doctor = delete_folder(&home.join(DOCTOR), |folder| delete_files(folder, DOCTOR_FILES));
     doctor.and(delete_counters(&home.join(PROJECTS)))
 }
 
-/// Deletes the Doctor's files, and the folder once nothing is left in it. Never `remove_dir_all`: a home can be a folder
-/// the person had before, so anything else in a `doctor` folder is theirs, and it stays with the folder.
-fn delete_doctor(doctor: &Path) -> io::Result<()> {
-    match look(doctor)? {
-        None => return Ok(()),
-        Some(kind) if kind.is_symlink() => return remove_link(doctor),
-        Some(_) => {}
-    }
-    let Some(held) = hold(doctor)? else {
+/// Deletes the recordings. A `history` that is a link is on the way to them, so it stays with all that is behind it.
+fn delete_recordings(home: &Path) -> io::Result<()> {
+    let history = paths::history_dir(home);
+    let Some(_held) = hold(&history)? else {
         return Ok(());
     };
-    let files = delete_files(doctor, DOCTOR_FILES);
+    delete_folder(&paths::recordings_dir(home), |folder| {
+        // Listed whole before the first goes: a listing need not be right about a folder that changes under it.
+        let mut recordings = Vec::new();
+        for entry in std::fs::read_dir(folder)? {
+            let entry = entry?;
+            if is_recording(&entry.file_name()) {
+                recordings.push(entry.path());
+            }
+        }
+        let mut result = Ok(());
+        for recording in recordings {
+            result = result.and(delete_file(&recording));
+        }
+        result
+    })
+}
+
+/// Whether `name` is one only Marshell's recorder gave: `<tab id>-<unix ms>.cast`, `.cast.zst` once the storage thread had
+/// compressed it, and `.cast.zst.tmp` when that was cut short, which holds what a terminal showed as well. The tab id is
+/// `auth::new_id("t")`'s, a `t` and 12 lower-case hex digits, and the time has 13 digits. Any looser and a person's own
+/// `demo-1.cast` would go, for good.
+fn is_recording(name: &OsStr) -> bool {
+    let Some(name) = name.to_str() else { return false };
+    let Some((tab, rest)) = name.split_once('-') else {
+        return false;
+    };
+    let Some((ms, form)) = rest.split_once('.') else {
+        return false;
+    };
+    tab.strip_prefix('t')
+        .is_some_and(|id| id.len() == 12 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+        && ms.len() == 13
+        && ms.bytes().all(|b| b.is_ascii_digit())
+        && matches!(form, "cast" | "cast.zst" | "cast.zst.tmp")
+}
+
+/// Deletes the files `files` deletes in `folder`, and the folder once nothing is left in it. Never `remove_dir_all`: a
+/// home can be a folder the person had before, so anything else in it is theirs, and it stays with the folder.
+fn delete_folder(folder: &Path, files: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
+    match look(folder)? {
+        None => return Ok(()),
+        Some(kind) if kind.is_symlink() => return remove_link(folder),
+        Some(_) => {}
+    }
+    let Some(held) = hold(folder)? else {
+        return Ok(());
+    };
+    let files = files(folder);
     // Let go first: a held folder can't be removed. `remove_dir` takes only an empty folder, or a link as a link.
     drop(held);
-    files.and(match std::fs::remove_dir(doctor) {
+    files.and(match std::fs::remove_dir(folder) {
         Err(e) if e.kind() == ErrorKind::DirectoryNotEmpty => Ok(()),
-        removed => unless_gone(doctor, removed),
+        removed => unless_gone(folder, removed),
     })
 }
 

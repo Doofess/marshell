@@ -1,5 +1,5 @@
-//! Commands that print or take secrets: which ones hide their output from the recording, and how a command line
-//! that holds a secret is shown.
+//! Commands that print or take secrets: which ones have output nothing may keep, and how a command line that holds a
+//! secret is shown.
 //!
 //! Matching is on the normalized program word (basename, lowercase, no extension; launchers such as `npx` are
 //! skipped), on the subcommand words that follow it in order, and on flags anywhere after them where a rule says so.

@@ -3,7 +3,6 @@ use super::dsr::{DSR_REPLY, DsrFilter};
 use super::elevated::{self, HostLauncher, PtyControl};
 use super::freeze::{self, FreezeError, Frozen};
 use super::osc133::{Mark, Osc133Scanner, ShellState};
-use super::record::{CastHeader, Osc633Strip, Recorder};
 use crate::secrets;
 use crate::watch::Watch;
 use marshell_protocol::host::SpawnRequest;
@@ -42,9 +41,6 @@ pub struct SpawnSpec {
     pub on_exit: Option<ExitCallback>,
     /// Called for each OSC 133 prompt or command mark in the output.
     pub on_mark: Option<MarkCallback>,
-    /// Where to write the asciicast recording, and the SHELL value for its header. A path that cannot
-    /// be written leaves the session running without a recording.
-    pub record: Option<(PathBuf, Option<String>)>,
     /// Classifies each command line the shell reports. Without it the session watches nothing.
     pub classify: Option<Classifier>,
     /// A command the shell was started with, classified at spawn and dropped at the first prompt mark.
@@ -291,14 +287,6 @@ impl CommandTrack {
     }
 }
 
-/// What the recording has been told about hiding output. Only the reader thread uses it.
-#[derive(Default)]
-struct RecState {
-    strip: Osc633Strip,
-    /// A "hidden" marker is the last of its kind written.
-    hiding: bool,
-}
-
 /// The longest command line that leaves the core, in chars.
 const MAX_COMMAND_LINE: usize = 200;
 
@@ -339,9 +327,7 @@ pub struct Session {
     /// Taken and called once when the child exits.
     exit_callback: Mutex<Option<ExitCallback>>,
     mark_callback: Option<MarkCallback>,
-    recorder: Option<Recorder>,
     classify: Option<Classifier>,
-    rec: Mutex<RecState>,
     /// Set while the process tree is frozen. Held for the whole freeze, so `on_exit` waits for it.
     frozen: Mutex<Option<Frozen>>,
 }
@@ -406,19 +392,6 @@ impl Session {
         } = parts;
         let (input_tx, input_rx) = mpsc::channel::<Vec<u8>>();
         let nonce = spec.nonce.take().map(|nonce| nonce.value);
-        let recorder = spec.record.take().and_then(|(path, shell)| {
-            let header = CastHeader {
-                cols: size.cols,
-                rows: size.rows,
-                started_unix: std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.as_secs()),
-                shell,
-            };
-            Recorder::start(path.clone(), header)
-                .inspect_err(|e| tracing::warn!("session {id} is not recorded to {}: {e}", path.display()))
-                .ok()
-        });
 
         let session = Arc::new(Session {
             id: id.clone(),
@@ -448,9 +421,7 @@ impl Session {
             exited: Arc::new(AtomicBool::new(false)),
             exit_callback: Mutex::new(spec.on_exit.take()),
             mark_callback: spec.on_mark.take(),
-            recorder,
             classify: spec.classify.take(),
-            rec: Mutex::new(RecState::default()),
             frozen: Mutex::new(None),
         });
 
@@ -518,9 +489,6 @@ impl Session {
             }
             self.wait_for_space();
         }
-        if let Some(rec) = &self.recorder {
-            rec.close();
-        }
         self.output.lock().unwrap().reader_done = true;
         self.notify.notify_one();
     }
@@ -549,16 +517,8 @@ impl Session {
         out.screen.process(&pass);
         out.buf.push(&pass);
         drop(out);
-        // The marks are folded before the chunk is recorded: a command line in this chunk can make the rest of it
-        // secret, and the foreground may already have said so before it.
-        let secret_before = self.secret_label();
-        let secret_started = self.track_command(&marks);
-        let hide = secret_before.or(secret_started);
+        self.track_command(&marks);
         self.notify.notify_one();
-        // The recording gets what the terminal got, after the lock is dropped, but never a secret command's output.
-        if let Some(rec) = &self.recorder {
-            self.record_chunk(rec, &pass, &marks, hide);
-        }
         // No session lock is held now: the callback takes the registry's lock.
         if let Some(cb) = &self.mark_callback {
             for mark in marks {
@@ -568,58 +528,19 @@ impl Session {
         answered
     }
 
-    /// Writes one chunk to the recording. `hide` names the secret command whose output the chunk may hold: the watch
-    /// was on before its marks were folded, or a command line in it turned the watch on. The chunk is then not
-    /// recorded, even when the watch is off again by its end.
-    fn record_chunk(&self, rec: &Recorder, pass: &[u8], marks: &[Mark], hide: Option<String>) {
-        let mut state = self.rec.lock().unwrap();
-        // The filter sees every chunk, hidden or not, to follow a sequence cut between two reads.
-        let clean = state.strip.filter(pass);
-        match &hide {
-            Some(label) => {
-                if !state.hiding {
-                    state.hiding = true;
-                    rec.marker(&format!("Output hidden: {label} prints secrets"));
-                }
-            }
-            None => {
-                // The watch ended between chunks (the foreground said so): the marker goes before this output.
-                if state.hiding {
-                    state.hiding = false;
-                    rec.marker("Output recorded again");
-                }
-                if !clean.is_empty() {
-                    rec.output(&clean);
-                }
-            }
-        }
-        for mark in marks {
-            if *mark == Mark::PromptStart {
-                rec.marker("prompt");
-            }
-        }
-        if state.hiding && !self.secret_now() {
-            state.hiding = false;
-            rec.marker("Output recorded again");
-        }
-    }
-
-    /// The label of the running command if it prints secrets.
-    fn secret_label(&self) -> Option<String> {
-        let track = self.command.lock().unwrap();
-        track.watch.secret.then(|| track.watch.label.clone())
-    }
-
-    /// True while the watched command prints secrets.
-    fn secret_now(&self) -> bool {
+    /// True while the watched command prints secrets. Nothing keeps a terminal's output since the recordings went (#699),
+    /// so only the tests ask. Whatever keeps output next can't rely on asking this after a chunk: one read can hold the
+    /// end of a secret's output and the mark that ends the command, or a whole secret command, and the watch is off again
+    /// by then. The recorder dropped such a chunk whole: one the watch was on before, or that turned it on. `ingest` has
+    /// to do the same, asking before `track_command` folds the chunk's marks and hearing from it of a watch they started.
+    pub fn secret_now(&self) -> bool {
         self.command.lock().unwrap().watch.secret
     }
 
-    /// Folds the shell's marks into the command tracking, before the mark callback sees them. Returns the label of
-    /// a secret command that a command line among them put on watch, even if a later mark dropped it again.
-    fn track_command(&self, marks: &[Mark]) -> Option<String> {
+    /// Folds the shell's marks into the command tracking, before the mark callback sees them.
+    fn track_command(&self, marks: &[Mark]) {
         if marks.is_empty() {
-            return None;
+            return;
         }
         // The classifier runs before the lock is taken.
         let watches: Vec<Option<Watch>> = marks
@@ -629,16 +550,12 @@ impl Session {
                 _ => None,
             })
             .collect();
-        let mut started = None;
         let mut track = self.command.lock().unwrap();
         for (mark, watch) in marks.iter().zip(watches) {
             match mark {
                 Mark::CommandLine(text) => {
                     track.line = shown_command_line(text);
                     if let Some(watch) = watch {
-                        if watch.secret {
-                            started = Some(watch.label.clone());
-                        }
                         track.watch = watch;
                         track.line_watch_epoch = Some(track.epoch);
                     }
@@ -676,7 +593,6 @@ impl Session {
                 Mark::Cwd(path) => *self.cwd.lock().unwrap() = Some(PathBuf::from(path)),
             }
         }
-        started
     }
 
     /// Sets the watch from the foreground process of the command that `epoch` was read at. Refused when a C, D or A
@@ -829,32 +745,8 @@ impl Session {
             control.resize(cols, rows)?;
         }
         // vt100 0.16; on 0.15 this is `parser.set_size(rows, cols)`.
-        let changed = {
-            let mut out = self.output.lock().unwrap();
-            let changed = out.screen.screen().size() != (rows, cols);
-            out.screen.screen_mut().set_size(rows, cols);
-            changed
-        };
-        if changed && let Some(rec) = &self.recorder {
-            rec.resize(cols, rows);
-        }
+        self.output.lock().unwrap().screen.screen_mut().set_size(rows, cols);
         Ok(())
-    }
-
-    /// The file this session is recorded to. `None` when recording never started or a disk error stopped it.
-    pub fn recording_path(&self) -> Option<PathBuf> {
-        self.recorder
-            .as_ref()
-            .filter(|r| r.is_recording())
-            .map(|r| r.path().to_path_buf())
-    }
-
-    /// The recording while its writer still holds the file, including a pending close.
-    pub fn open_recording(&self) -> Option<PathBuf> {
-        self.recorder
-            .as_ref()
-            .filter(|r| r.is_recording() && !r.is_closed())
-            .map(|r| r.path().to_path_buf())
     }
 
     /// A renderer connected. Returns a generation number for `detach`, and the offset where live
@@ -1232,7 +1124,6 @@ mod tests {
             rows: 24,
             on_exit: None,
             on_mark: None,
-            record: None,
             classify: None,
             initial_command: None,
             nonce: None,
@@ -1379,57 +1270,6 @@ mod tests {
     }
 
     #[test]
-    fn the_recording_closes_when_the_output_ends() {
-        // Run this test executable as the fake program, as the session integration tests do
-        // for their child-process probes. Only the child receives this variable.
-        const CHILD: &str = "MARSHELL_TEST_RECORDING_CHILD";
-        if std::env::var_os(CHILD).is_some() {
-            println!("last recording output");
-            return;
-        }
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("t-end.cast");
-        let spec = SpawnSpec {
-            argv: vec![
-                std::env::current_exe().unwrap().to_string_lossy().into_owned(),
-                "--exact".into(),
-                "pty::session::tests::the_recording_closes_when_the_output_ends".into(),
-                "--nocapture".into(),
-            ],
-            cwd: Some(dir.path().to_path_buf()),
-            env: vec![(CHILD.into(), "1".into())],
-            env_remove: vec![],
-            env_strip: None,
-            cols: 80,
-            rows: 24,
-            on_exit: None,
-            on_mark: None,
-            record: Some((path.clone(), None)),
-            classify: None,
-            initial_command: None,
-            nonce: None,
-            wslenv: vec![],
-        };
-        let session = Session::spawn("t-end".into(), spec).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !session.output.lock().unwrap().reader_done && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        let reader_done = session.output.lock().unwrap().reader_done;
-        if !reader_done {
-            session.force_kill();
-        }
-        assert!(reader_done, "the fake program's output did not end");
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while session.open_recording().is_some() && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        assert_eq!(session.open_recording(), None);
-        assert_eq!(session.recording_path(), Some(path.clone()));
-        assert!(std::fs::read_to_string(path).unwrap().contains("last recording output"));
-    }
-
-    #[test]
     fn attach_returns_the_buffer_end_as_the_live_offset() {
         let dir = tempfile::tempdir().unwrap();
         let spec = SpawnSpec {
@@ -1447,7 +1287,6 @@ mod tests {
             rows: 24,
             on_exit: None,
             on_mark: None,
-            record: None,
             classify: None,
             initial_command: None,
             nonce: None,
@@ -1472,23 +1311,12 @@ mod tests {
     }
 
     /// A session over no pty, so a test can hand `ingest` chunks of its own choosing.
-    fn bare(path: &std::path::Path, classify: Option<Classifier>, initial: Option<&str>) -> Session {
-        bare_with(path, classify, initial, None)
+    fn bare(classify: Option<Classifier>, initial: Option<&str>) -> Session {
+        bare_with(classify, initial, None)
     }
 
     /// `bare`, for a tab whose shell attests its marks with `nonce`.
-    fn bare_with(
-        path: &std::path::Path,
-        classify: Option<Classifier>,
-        initial: Option<&str>,
-        nonce: Option<&str>,
-    ) -> Session {
-        let header = CastHeader {
-            cols: 80,
-            rows: 24,
-            started_unix: 0,
-            shell: None,
-        };
+    fn bare_with(classify: Option<Classifier>, initial: Option<&str>, nonce: Option<&str>) -> Session {
         Session {
             id: "t-bare".into(),
             command: Mutex::new(CommandTrack::starting(classify.as_ref(), initial)),
@@ -1514,9 +1342,7 @@ mod tests {
             exited: Arc::new(AtomicBool::new(false)),
             exit_callback: Mutex::new(None),
             mark_callback: None,
-            recorder: Some(Recorder::start(path.to_path_buf(), header).unwrap()),
             classify,
-            rec: Mutex::new(RecState::default()),
             frozen: Mutex::new(None),
         }
     }
@@ -1525,35 +1351,12 @@ mod tests {
         Arc::new(crate::watch::watch_for)
     }
 
-    /// The recording's output text and marker labels, once the writer has closed the file.
-    fn cast_of(s: &Session) -> (String, Vec<String>) {
-        let rec = s.recorder.as_ref().unwrap();
-        rec.close();
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !rec.is_closed() && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        assert!(rec.is_closed(), "the recording did not close");
-        let text = std::fs::read_to_string(rec.path()).unwrap();
-        let (mut output, mut markers) = (String::new(), Vec::new());
-        for line in text.lines().skip(1) {
-            let v: serde_json::Value = serde_json::from_str(line).unwrap();
-            match v[1].as_str() {
-                Some("o") => output.push_str(v[2].as_str().unwrap()),
-                Some("m") => markers.push(v[2].as_str().unwrap().to_owned()),
-                _ => {}
-            }
-        }
-        (output, markers)
-    }
-
     /// #434: in a tab with a nonce, only the shell's own attested marks move what it is doing and where it is. A remote
     /// shell's plain prompt marks, a directory report and a mark with another nonce leave it running where it was.
     #[test]
     fn a_nonce_tab_follows_only_its_shells_attested_marks() {
         const NONCE: &str = "0123456789abcdef0123456789abcdef";
-        let dir = tempfile::tempdir().unwrap();
-        let s = bare_with(&dir.path().join("n.cast"), None, None, Some(NONCE));
+        let s = bare_with(None, None, Some(NONCE));
         assert_eq!(s.shell_state(), None);
         assert!(!s.command_running());
         s.ingest(format!("\x1b]633;C;{NONCE}\x1b\\").as_bytes());
@@ -1575,7 +1378,7 @@ mod tests {
         assert!(!s.command_running());
         assert_eq!(s.shell_state(), Some(ShellState::Prompt));
         // A tab without one has no attested state.
-        let plain = bare(&dir.path().join("p.cast"), None, None);
+        let plain = bare(None, None);
         assert_eq!(plain.shell_state(), None);
     }
 
@@ -1584,8 +1387,7 @@ mod tests {
     #[test]
     fn a_scripts_answer_to_an_input_key_moves_nothing_and_gets_no_key() {
         const NONCE: &str = "0123456789abcdef0123456789abcdef";
-        let dir = tempfile::tempdir().unwrap();
-        let mut s = bare_with(&dir.path().join("n.cast"), None, None, Some(NONCE));
+        let mut s = bare_with(None, None, Some(NONCE));
         let (tx, rx) = mpsc::channel::<Vec<u8>>();
         s.input = tx;
         let attested = |body: &str| format!("\x1b]633;{body};{NONCE}\x1b\\");
@@ -1620,8 +1422,7 @@ mod tests {
     #[test]
     fn a_nonce_tab_keeps_todays_rules_until_its_shell_attests() {
         const NONCE: &str = "0123456789abcdef0123456789abcdef";
-        let dir = tempfile::tempdir().unwrap();
-        let s = bare_with(&dir.path().join("n.cast"), None, None, Some(NONCE));
+        let s = bare_with(None, None, Some(NONCE));
         s.ingest(b"\x1b]133;D\x1b\\\x1b]7;file://localhost/home/me\x1b\\\x1b]133;A\x1b\\$ ");
         assert_eq!(s.current_cwd(), Some(std::path::PathBuf::from("/home/me")));
         assert!(!s.command_running());
@@ -1650,57 +1451,35 @@ mod tests {
         parts.concat()
     }
 
+    /// The watch is on from the command's line to its end, in whatever chunks they come, and the terminal shows
+    /// everything meanwhile.
     #[test]
-    fn a_secret_command_line_in_the_same_chunk_hides_that_chunk() {
-        let dir = tempfile::tempdir().unwrap();
-        let s = bare(&dir.path().join("a.cast"), Some(gh_classifier()), None);
+    fn a_secret_command_is_watched_from_its_line_to_its_end() {
+        let s = bare(Some(gh_classifier()), None);
         s.ingest(b"$ ");
+        assert!(!s.secret_now());
         s.ingest(&cat(&[E_GH_AUTH_TOKEN, C, b"gho_SECRET\r\n"]));
         assert!(s.secret_now());
         s.ingest(b"gho_MORE_SECRET\r\n");
-        s.ingest(&cat(&[D_A, b"PS> "]));
-        s.ingest(b"visible\r\n");
-        let (output, markers) = cast_of(&s);
-        assert!(!output.contains("gho_"), "{output}");
-        assert!(output.contains("$ ") && output.contains("visible"), "{output}");
-        let marks: Vec<&str> = markers.iter().map(String::as_str).filter(|m| *m != "prompt").collect();
-        assert_eq!(
-            marks,
-            ["Output hidden: gh auth token … prints secrets", "Output recorded again"]
-        );
-        // The terminal still gets everything.
-        let screen = s.peek(24).join("\n");
-        assert!(screen.contains("gho_SECRET"), "{screen}");
-    }
-
-    #[test]
-    fn the_chunk_that_ends_a_secret_command_is_hidden_whole() {
-        let dir = tempfile::tempdir().unwrap();
-        let s = bare(&dir.path().join("b.cast"), Some(gh_classifier()), None);
-        let w = crate::watch::watch_for("gh auth token");
-        assert!(w.secret);
-        assert!(s.set_watch(s.command_epoch(), w));
-        // The tail of the output, then D and A, in one read: the watch is off by the end of it.
-        s.ingest(&cat(&[b"gho_SECRET\r\n", D_A]));
+        assert!(s.secret_now());
+        s.ingest(&cat(&[b"gho_LAST\r\n", D_A, b"PS> "]));
         assert!(!s.secret_now());
-        s.ingest(b"after\r\n");
-        let (output, markers) = cast_of(&s);
-        assert!(!output.contains("gho_SECRET"), "{output}");
-        assert!(output.contains("after"), "{output}");
-        let hidden = markers.iter().filter(|m| m.starts_with("Output hidden")).count();
-        let again = markers.iter().filter(|m| *m == "Output recorded again").count();
-        assert_eq!((hidden, again), (1, 1), "{markers:?}");
+        s.ingest(b"visible\r\n");
+        assert!(!s.secret_now());
+        let screen = s.peek(24).join("\n");
+        for text in ["gho_SECRET", "gho_MORE_SECRET", "gho_LAST", "visible"] {
+            assert!(screen.contains(text), "{screen}");
+        }
     }
 
+    /// The screen draws nothing of a 633, whole or cut between two reads, and the ring, which feeds the terminal, holds
+    /// it whole.
     #[test]
-    fn osc633_is_stripped_from_the_recording_and_not_from_the_screen() {
-        let dir = tempfile::tempdir().unwrap();
-        let s = bare(&dir.path().join("c.cast"), None, None);
+    fn osc633_reaches_the_terminal_and_shows_nothing() {
+        let s = bare(None, None);
         s.ingest(b"one \x1b]633;E;docker login -p hunter2\x1b");
         s.ingest(b"\\ two\r\n");
-        let (output, _) = cast_of(&s);
-        assert_eq!(output, "one  two\r\n");
-        // The ring, which feeds the terminal, still holds the sequence whole.
+        assert_eq!(s.peek(24).join("\n").trim(), "one  two");
         let Pull::Data { bytes, .. } = s.pull(0, 4096) else {
             panic!("the ring is empty")
         };
@@ -1718,34 +1497,27 @@ mod tests {
         let long = format!("echo {}", "x".repeat(300));
         assert_eq!(shown_command_line(&long).unwrap().chars().count(), 200);
         // Through the marks: the session keeps the scrubbed line, and classifies the real one.
-        let dir = tempfile::tempdir().unwrap();
-        let s = bare(&dir.path().join("d.cast"), Some(gh_classifier()), None);
+        let s = bare(Some(gh_classifier()), None);
         s.ingest(&cat(&[b"\x1b]633;E;docker login -u me -p hunter2\x1b\\", C]));
         assert_eq!(s.command_line().as_deref(), Some("docker login …"));
         assert!(s.quiet_ports(), "docker login is a login");
     }
 
+    /// A shell that reports no command line has its watch from the foreground alone, which turns it on and off.
     #[test]
-    fn a_watch_ended_between_chunks_writes_its_marker_before_the_next_output() {
-        let dir = tempfile::tempdir().unwrap();
-        let s = bare(&dir.path().join("g.cast"), None, None);
+    fn a_foreground_reading_turns_a_secret_watch_on_and_off() {
+        let s = bare(None, None);
         let secret = crate::watch::watch_for("gh auth token");
         assert!(s.set_watch(s.command_epoch(), secret));
         s.ingest(b"gho_SECRET\r\n");
+        assert!(s.secret_now());
         assert!(s.set_watch(s.command_epoch(), Watch::default()));
-        s.ingest(b"plain\r\n");
-        let (output, markers) = cast_of(&s);
-        assert_eq!(output, "plain\r\n");
-        assert_eq!(
-            markers,
-            ["Output hidden: gh auth token … prints secrets", "Output recorded again"]
-        );
+        assert!(!s.secret_now());
     }
 
     #[test]
     fn a_watch_from_the_foreground_follows_the_epoch_and_yields_to_the_command_line() {
-        let dir = tempfile::tempdir().unwrap();
-        let s = bare(&dir.path().join("e.cast"), Some(gh_classifier()), None);
+        let s = bare(Some(gh_classifier()), None);
         let watch = crate::watch::watch_for;
         let epoch = s.command_epoch();
         // A reading taken at an older epoch is stale.
@@ -1772,10 +1544,9 @@ mod tests {
 
     #[test]
     fn a_foreground_reading_can_turn_a_line_watch_secret() {
-        let dir = tempfile::tempdir().unwrap();
         let argv = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
         // An alias the line does not name: the line watch is plain, and the process is `gh auth token`.
-        let s = bare(&dir.path().join("t10.cast"), Some(gh_classifier()), None);
+        let s = bare(Some(gh_classifier()), None);
         s.ingest(&cat(&[b"\x1b]633;E;tok\x1b\\", C]));
         assert!(!s.secret_now());
         let reading = crate::watch::watch_for_argv(&argv(&["gh.exe", "auth", "token"]));
@@ -1792,13 +1563,10 @@ mod tests {
 
     #[test]
     fn an_initial_command_is_watched_until_the_first_prompt() {
-        let dir = tempfile::tempdir().unwrap();
-        let s = bare(&dir.path().join("f.cast"), Some(gh_classifier()), Some("gh auth token"));
+        let s = bare(Some(gh_classifier()), Some("gh auth token"));
         assert!(s.secret_now());
         s.ingest(b"gho_SECRET\r\n\x1b]133;A\x1b\\");
         assert!(!s.secret_now());
-        let (output, _) = cast_of(&s);
-        assert!(!output.contains("gho_SECRET"), "{output}");
     }
 
     /// An administrator session whose helper stopped draining `-down` while a large input frame is being written: a

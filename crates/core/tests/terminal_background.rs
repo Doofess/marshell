@@ -333,7 +333,7 @@ async fn a_conversation_resumed_or_forked_from_history() {
         "transcript_path": transcript.to_string_lossy(), "cwd": work.path().to_string_lossy(),
     });
     let state = state_of(home.path(), values());
-    state.history().note_event("claude", "t_gone", None, &event, 1000, None);
+    state.history().note_event("claude", "t_gone", &event, 1000, None);
     let app = router(state.clone());
     for action in ["resume", "fork"] {
         let body = sized(json!({ "terminal_background": DARK }));

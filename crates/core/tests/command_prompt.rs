@@ -195,7 +195,7 @@ impl Rig {
                 "hook_event_name": "SessionStart", "session_id": "sess-1",
                 "transcript_path": transcript.to_string_lossy(), "cwd": self.work.to_string_lossy(),
             });
-            assert!(st.history().note_event(agent, "t1", None, &body, 1, None).is_none());
+            assert!(st.history().note_event(agent, "t1", &body, 1, None).is_none());
         }
         st
     }

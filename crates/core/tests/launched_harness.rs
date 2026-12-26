@@ -234,37 +234,29 @@ async fn a_launched_harness_that_exits_while_its_shell_stays_reads_as_exited() {
             profile.id
         );
         let (running_seen, exited) = follow(&f.state, &tab, Duration::from_secs(20)).await;
-        // The shell outlived the harness: give it a moment to draw its prompt, then read what shows.
+        // The shell outlived the harness: it draws its prompt, which comes after the mark and names the work folder (a
+        // long path wraps, so the rows are read as one line).
+        let folder = f.work.path().file_name().unwrap().to_string_lossy().into_owned();
+        let prompted = || {
+            screen(&f.state, &tab)
+                .split_whitespace()
+                .collect::<String>()
+                .contains(&folder)
+        };
+        let start = Instant::now();
+        while !prompted() && start.elapsed() < Duration::from_secs(10) {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let has_prompt = prompted();
+        // A moment more, for anything the shell draws after its prompt.
         tokio::time::sleep(Duration::from_millis(500)).await;
         let shown = row(&f.app, &tab).await;
         let chain = f.state.session(&tab).and_then(|s| s.foreground_chain());
         let text = screen(&f.state, &tab);
-        let recording = f.state.session(&tab).and_then(|s| s.recording_path());
         stop(&f.state, &tab);
-        // The recording drops the mark with every other 633. (cmd's window title names the `set /p` that writes it, so
-        // a cmd recording can hold the secret in a title; by then the mark has come, and a second one changes nothing.)
-        // The shell's prompt, which comes after the mark, names the work folder. The recording is written out once the
-        // session's reader ends.
-        let folder = f.work.path().file_name().unwrap().to_string_lossy().into_owned();
-        let read = || {
-            recording
-                .as_ref()
-                .map(|p| std::fs::read_to_string(p).unwrap_or_default())
-        };
-        let start = Instant::now();
-        while !read().is_some_and(|c| c.contains(&folder)) && start.elapsed() < Duration::from_secs(10) {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-        let cast = read();
         assert!(
-            cast.as_deref().is_some_and(|c| c.contains(&folder)),
-            "{}: the recording has no prompt after the mark: {cast:?}",
-            profile.id
-        );
-        let cast = cast.unwrap_or_default();
-        assert!(
-            !cast.contains(r"\u001b]633"),
-            "{}: the recording keeps the mark: {cast:?}",
+            has_prompt,
+            "{}: the screen has no prompt after the mark: {text:?}",
             profile.id
         );
         assert!(
@@ -1171,7 +1163,7 @@ async fn a_shell_tabs_own_resume_holds_its_conversation_until_its_shells_prompt(
             "hook_event_name": "SessionStart", "session_id": SESSION, "cwd": cwd,
             "transcript_path": transcript.to_string_lossy(),
         });
-        state.history().note_event(agent, "t1", None, &start, 1000, None);
+        state.history().note_event(agent, "t1", &start, 1000, None);
         let app = router(state.clone());
         let post = async |path: &str| {
             let size = serde_json::json!({"cols": 160, "rows": 24});

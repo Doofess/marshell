@@ -915,7 +915,6 @@ async fn open_in_new_tab(
         Colours::sent(req.terminal_background.as_deref(), None),
         None,
         preset,
-        true,
     )
     .await
     .map_err(boxed)?;

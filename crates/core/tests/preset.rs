@@ -238,19 +238,14 @@ mod preset {
             "hook_event_name": "SessionStart", "session_id": "s1",
             "transcript_path": transcript.to_string_lossy(), "cwd": work.path().to_string_lossy(),
         });
-        assert!(
-            state
-                .history()
-                .note_event("claude", &tab, None, &event, 1000, None)
-                .is_none()
-        );
+        assert!(state.history().note_event("claude", &tab, &event, 1000, None).is_none());
         let sidecar = marshell_core::history::archive::read_meta(home.path(), "claude", "s1")
             .unwrap()
             .expect("the SessionStart wrote a sidecar");
         // The history record keeps the preset's name, so Open in new tab starts the conversation the same way.
         assert_eq!(sidecar.preset.as_deref(), Some("deepseek"));
 
-        // Nothing else Marshell wrote under its home (the history index and sidecars, recordings, settings) holds it.
+        // Nothing else Marshell wrote under its home (the history index and sidecars, settings) holds it.
         std::thread::sleep(std::time::Duration::from_millis(300));
         let mut files = Vec::new();
         files_under(home.path(), &mut files);
@@ -429,7 +424,7 @@ mod preset {
         let seed = state_with(home.path(), key_set);
         assert!(
             seed.history()
-                .note_event("claude", "t_gone", None, &meta_event, 1000, None)
+                .note_event("claude", "t_gone", &meta_event, 1000, None)
                 .is_none()
         );
         let mut sidecar = marshell_core::history::archive::read_meta(home.path(), "claude", "old1")

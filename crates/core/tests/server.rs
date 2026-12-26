@@ -1028,52 +1028,42 @@ async fn created_session_records_its_folder_as_a_project() {
     assert!(rows[0]["branch"].is_null());
 }
 
+/// #699: a tab is recorded nowhere, however much it prints, and there is no route to ask for a recording.
 #[tokio::test]
-async fn a_session_reports_its_recording_path() {
-    let app = sessions_app();
-    let (status, created) = create_session(&app, serde_json::json!({})).await;
+async fn a_tab_writes_no_recording_and_no_route_names_one() {
+    let home = tempfile::tempdir().unwrap();
+    let state = AppState::new(
+        TOKEN.into(),
+        PORT,
+        vec![ORIGIN.into()],
+        home.path().to_path_buf(),
+        vec![sleeper_profile()],
+    );
+    let app = router(state.clone());
+    let (status, created) =
+        create_session(&app, serde_json::json!({ "shell": fake_argv(&["emit", "on-screen"]) })).await;
     assert_eq!(status, StatusCode::OK);
     let tab = created["tab_id"].as_str().unwrap();
+    let session = state.session(tab).unwrap();
+    let started = std::time::Instant::now();
+    while !session.peek(24).join("\n").contains("on-screen") {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "the tab showed nothing"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert!(!home.path().join("history").join("recordings").exists());
 
-    let res = app
-        .clone()
-        .oneshot(api("GET", &format!("/v1/sessions/{tab}/recording"), None))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-    let path = json_body(res).await["path"].as_str().unwrap().to_owned();
-    assert!(path.ends_with(".cast"), "{path}");
-    assert!(std::path::Path::new(&path).is_file(), "{path}");
-    let _ = status_of(&app, api("DELETE", &format!("/v1/sessions/{tab}"), None)).await;
-
-    let res = app
-        .clone()
-        .oneshot(api("GET", "/v1/sessions/no-such-tab/recording", None))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::NOT_FOUND);
-    let bytes = axum::body::to_bytes(res.into_body(), 1024).await.unwrap();
-    assert_eq!(String::from_utf8_lossy(&bytes), "This terminal has no recording.");
-}
-
-#[tokio::test]
-async fn the_recording_path_follows_a_recording_that_was_compressed() {
-    let app = sessions_app();
-    let (_, created) = create_session(&app, serde_json::json!({})).await;
-    let tab = created["tab_id"].as_str().unwrap();
-    let uri = format!("/v1/sessions/{tab}/recording");
-    let res = app.clone().oneshot(api("GET", &uri, None)).await.unwrap();
-    let plain = json_body(res).await["path"].as_str().unwrap().to_owned();
-    assert!(plain.ends_with(".cast"), "{plain}");
-    // What the storage thread leaves behind once the program has exited: the compressed file only.
-    let packed = format!("{plain}.zst");
-    std::fs::rename(&plain, &packed).unwrap();
-    let res = app.clone().oneshot(api("GET", &uri, None)).await.unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-    let path = json_body(res).await["path"].as_str().unwrap().to_owned();
-    assert_eq!(path, packed);
-    assert!(std::path::Path::new(&path).is_file(), "{path}");
-    let _ = status_of(&app, api("DELETE", &format!("/v1/sessions/{tab}"), None)).await;
+    // The other routes of the tab answer; this one is no route.
+    let peek = format!("/v1/sessions/{tab}/peek?lines=1");
+    assert_eq!(status_of(&app, api("GET", &peek, None)).await, StatusCode::OK);
+    let recording = format!("/v1/sessions/{tab}/recording");
+    assert_eq!(
+        status_of(&app, api("GET", &recording, None)).await,
+        StatusCode::NOT_FOUND
+    );
+    session.force_kill();
 }
 
 #[tokio::test]
