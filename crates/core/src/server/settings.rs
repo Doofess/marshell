@@ -2,7 +2,7 @@ use super::AppState;
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
-use marshell_protocol::api::{DefaultFolder, FoundFile, Settings};
+use marshell_protocol::api::{DefaultFolder, FoundFile, InstalledFonts, Settings};
 
 pub async fn get(State(st): State<AppState>) -> Json<Settings> {
     Json(st.0.settings.lock().unwrap().clone())
@@ -121,6 +121,18 @@ pub async fn put(
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
     saved.map(Json).map_err(|message| (StatusCode::BAD_REQUEST, message))
+}
+
+/// The installed font families, read at each request, so a font installed while Marshell runs is there. Listing them
+/// is slow on some PCs, so it is done off the async threads and never before it is asked for. Where they can't be
+/// listed the answer says so.
+pub async fn fonts(State(st): State<AppState>) -> Json<InstalledFonts> {
+    let reader = st.0.font_reader;
+    let listed = tokio::task::spawn_blocking(move || crate::fonts::installed(reader)).await;
+    Json(listed.unwrap_or_else(|err| {
+        tracing::warn!("could not list the installed fonts: {err}");
+        InstalledFonts::default()
+    }))
 }
 
 /// Windows Terminal's settings files, for the theme import. Read-only; on other platforms,

@@ -2334,6 +2334,28 @@ impl Default for TerminalFont {
     }
 }
 
+/// One font family installed on this PC.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct InstalledFont {
+    /// The name people know it by ("JetBrainsMono Nerd Font").
+    pub name: String,
+    /// Every other name it answers to ("JetBrainsMono NF").
+    pub other_names: Vec<String>,
+    /// True when its plain letters, digits and signs are all as wide as one another.
+    pub fixed_width: bool,
+}
+
+/// GET /v1/fonts body.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct InstalledFonts {
+    /// False when the fonts can't be listed here (another system, or the listing failed); `families` is empty then.
+    pub listed: bool,
+    /// Each family once, by name.
+    pub families: Vec<InstalledFont>,
+}
+
 /// A terminal colour scheme. Every colour is `#rrggbb`, lower case.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(default)]
