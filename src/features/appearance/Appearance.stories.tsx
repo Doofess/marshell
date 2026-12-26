@@ -1,13 +1,14 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { ThemePair } from "../../design/ThemePair";
 import { AppearanceView, TerminalView, type AppearanceHandlers, type AppearanceViewState } from "./AppearanceSections";
+import { NO_FONT } from "./drafts";
 import { DEFAULT_APPEARANCE } from "./rootState";
 
 const meta: Meta = { title: "Settings/Appearance", parameters: { layout: "fullscreen" } };
 export default meta;
 
 const noop = () => {};
-const handlers: AppearanceHandlers = { save: noop, pickFont: noop, say: noop, onSizeText: noop, commitSize: noop, importFile: noop };
+const handlers: AppearanceHandlers = { save: noop, chooseFont: noop, applyFont: noop, say: noop, onSizeText: noop, commitSize: noop, importFile: noop };
 const font = (name: string, other_names: string[] = []) => ({ name, other_names, fixed_width: true });
 const FONTS = { listed: true, families: [font("Consolas"), font("Courier New"), font("JetBrainsMono Nerd Font", ["JetBrainsMono NF"]), font("MS Gothic")] };
 const state = (over: Partial<AppearanceViewState> = {}): AppearanceViewState => ({
@@ -18,6 +19,7 @@ const state = (over: Partial<AppearanceViewState> = {}): AppearanceViewState => 
   fonts: FONTS,
   error: null,
   size: { text: "13", reason: null },
+  font: NO_FONT,
   importError: null,
   ...over,
 });
@@ -45,7 +47,11 @@ export const Default: StoryObj = { render: () => show("The defaults: follow the 
 export const SavedFontNotFound: StoryObj = {
   render: () => show("A saved font that isn't installed has its own row", state({ appearance: { ...DEFAULT_APPEARANCE, terminal_font: { family: "JetBrains Mono Nerd", size: 13 } } })),
 };
-export const FontsNotListed: StoryObj = { render: () => show("The installed fonts can't be listed", state({ fonts: { listed: false, families: [] } })) };
+export const FontChosenNotApplied: StoryObj = { render: () => show("A font chosen: the preview shows it, Apply is on", state({ font: { choice: "Consolas", apply: null } })) };
+export const FontApplyFailed: StoryObj = {
+  render: () => show("Apply failed: the choice stays", state({ font: { choice: "Consolas", apply: { name: "Consolas", underWay: false, failure: "Couldn't save the appearance settings: the core didn't answer." } } })),
+};
+export const FontsNotListed: StoryObj ={ render: () => show("The installed fonts can't be listed", state({ fonts: { listed: false, families: [] } })) };
 export const WithWindowsTerminal: StoryObj = {
   render: () =>
     show(

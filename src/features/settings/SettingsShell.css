@@ -27,6 +27,10 @@
   /* A control focused by Tab scrolls clear of the sticky change strip, which can hold an error line too. */
   scroll-padding-block-end: calc(var(--space-8) * 5);
 }
+/* The Terminal section has no change strip, and that room would scroll its preview away from the font list in a small window. */
+.settings-shell .page__body:has(.settings-shell__section > div:not([hidden]) .font-picker) {
+  scroll-padding-block-end: 0;
+}
 .settings-shell__section {
   min-inline-size: 0;
   display: grid;

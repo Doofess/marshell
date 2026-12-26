@@ -8,7 +8,7 @@ const render = (name: keyof typeof stories) => renderToStaticMarkup((stories[nam
 
 describe("the Appearance stories", () => {
   it("render, each in a dark and a light panel", () => {
-    expect(names.length).toBe(4);
+    expect(names.length).toBe(6);
     for (const n of names) expect((render(n).match(/class="theme-pair__panel"/g) ?? []).length, n).toBe(2);
   });
   it("show Windows Terminal's font as the last fallback, and its schemes", () => {
