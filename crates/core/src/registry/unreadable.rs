@@ -520,7 +520,8 @@ mod tests {
                 if prompt {
                     mark(&reg, Mark::Finished(Some(0)));
                     mark(&reg, Mark::Executed);
-                    report(&reg, true, starts(agent, "s2", Start::Conversation));
+                    // Its first word is a turn's start, so only the prompt says that it is another process.
+                    report(&reg, true, turn(agent, "s2", true));
                 }
                 let session = if prompt { "s2" } else { "s1" };
                 reg.update_live(by(agent, session), |_| Some(live(LiveState::Working, 2)));
