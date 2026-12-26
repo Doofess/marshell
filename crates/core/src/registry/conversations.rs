@@ -198,6 +198,7 @@ impl Entry {
             }
         }
         self.conversations = conversations;
+        self.note_marked_gone();
     }
 
     fn front(&self) -> Front {
@@ -314,8 +315,7 @@ impl State {
             HarnessReport::Started {
                 start: Start::Resumed,
                 ..
-            } | HarnessReport::Turn { resumes: true, .. }
-                | HarnessReport::UnannouncedTurn { .. }
+            } | HarnessReport::UnannouncedTurn { .. }
         );
         if let HarnessReport::Started {
             agent,

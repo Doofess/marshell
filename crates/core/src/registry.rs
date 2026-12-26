@@ -228,23 +228,20 @@ pub enum HarnessReport<'a> {
         agent: &'a str,
         session_id: Option<&'a str>,
     },
-    /// As `Running`, and a turn of the session started (`starts`: the person's prompt, Antigravity's first model call)
-    /// or ended (`Stop`): a new session between its turns is a new conversation, one in a turn runs below it
-    /// (`Entry::conversation_starts`). `resumes`: the turn's start may be the first sign that its conversation runs
-    /// again, for a harness whose resume sends no start that says so (Antigravity's `--conversation`; its first model
-    /// call of a person's prompt). False for the others, whose start says it (`Start::Resumed`).
+    /// As `Running`, and a turn of the session started (`starts`: the person's prompt, or a model call where the harness
+    /// has no event for one) or ended (`Stop`): a new session between its turns is a new conversation, one in a turn runs
+    /// below it (`Entry::conversation_starts`).
     Turn {
         agent: &'a str,
         session_id: Option<&'a str>,
         dir: Option<&'a str>,
         starts: bool,
-        resumes: bool,
     },
-    /// As a `Turn` that `starts` and `resumes`, for a harness that doesn't announce the conversation a person picks in
-    /// it: the turn is the first word of that conversation, so between the turns of the followed one it stands for the
-    /// conversation's start (`Entry::unannounced_turn`). Send it for the first report of a person's prompt alone, never
-    /// for a later one of the same turn, nor for a conversation the harness says another one started (a subagent): between
-    /// turns nothing here tells either from a pick.
+    /// As a `Turn` that `starts`, for a harness that doesn't announce the conversation a person picks in it or resumes
+    /// (Antigravity): the turn may be the first word of that conversation, so between the turns of the followed one it
+    /// stands for the conversation's start (`Entry::unannounced_turn`). Send it for the first report of a person's prompt
+    /// alone, never for a later one of the same turn, nor for a conversation the harness says another one started (a
+    /// subagent): between turns nothing here tells either from a pick.
     UnannouncedTurn {
         agent: &'a str,
         session_id: Option<&'a str>,
@@ -475,6 +472,14 @@ impl HarnessSession {
     /// Whether `agent`'s session `id` runs below this one: the same harness, and both ids are known and differ.
     fn below(&self, agent: &str, id: Option<&str>) -> bool {
         self.agent == agent && self.id.is_some() && id.is_some() && self.id.as_deref() != id
+    }
+
+    /// The id a report gives the session the tab starts to follow. An empty one is no id: Antigravity's status line sends
+    /// it while it has no conversation, as it starts and at its `/resume`. So the next report that names one names the
+    /// session. Beside a session whose id is known an empty one still runs below (`below`), so the line at `/resume`,
+    /// which is no word of the conversation the tab follows, changes nothing on the row.
+    fn named(id: Option<&str>) -> Option<String> {
+        id.filter(|id| !id.is_empty()).map(str::to_string)
     }
 }
 
@@ -744,7 +749,7 @@ impl Entry {
                 id: held
                     .as_ref()
                     .and_then(|h| h.id.clone())
-                    .or_else(|| session_id.map(str::to_string)),
+                    .or_else(|| HarnessSession::named(session_id)),
                 in_turn: held.as_ref().is_some_and(|h| h.in_turn),
                 dir: dir.map(str::to_string).or_else(|| held.and_then(|h| h.dir)),
             });
@@ -774,7 +779,7 @@ impl Entry {
                 self.click_found.retain(|_, found| *found != ClickFound::Missing);
             }
             self.harness_session = Some(HarnessSession {
-                id: followed.id.or_else(|| session_id.map(str::to_string)),
+                id: followed.id.or_else(|| HarnessSession::named(session_id)),
                 dir: dir.map(str::to_string).or(followed.dir),
                 ..followed
             });
@@ -830,7 +835,7 @@ impl Entry {
 
     /// `agent`'s session `session_id` says it runs again: its start says it was resumed (`Start::Resumed`: Claude Code,
     /// Codex), or, for a harness whose resume sends no start (Antigravity's `--conversation`), the first model call of a
-    /// person's prompt starts a turn of it (`HarnessReport::Turn`'s `resumes`). A background run's later start says no
+    /// person's prompt starts a turn of it (`HarnessReport::UnannouncedTurn`). A background run's later start says no
     /// resume (`compact`), and a background Antigravity run sends its one prompt as it starts, so neither says this of a
     /// session refused at the trusted prompt (`Behind::Prompt`) while it runs on. Such a session is
     /// resumed in front (the owner's ruling 6 of 2026-12-10, #478) where the watcher's own reading names `agent` in front,
@@ -2454,13 +2459,11 @@ impl Registry {
                 session_id,
                 dir,
                 starts,
-                resumes,
             } => HarnessReport::Turn {
                 agent,
                 session_id,
                 dir: clean(dir),
                 starts,
-                resumes,
             },
             HarnessReport::UnannouncedTurn { agent, session_id, dir } => HarnessReport::UnannouncedTurn {
                 agent,
@@ -2500,11 +2503,7 @@ impl Registry {
                 session_id,
                 dir,
                 starts,
-                resumes,
             } => {
-                if resumes {
-                    entry.resumes(agent, session_id, watched);
-                }
                 let changed = entry.harness_runs(agent, session_id, dir, watched);
                 entry.turn(agent, session_id, starts);
                 changed

@@ -9,8 +9,9 @@ impl Entry {
     /// one and is followed, unless it isn't accepted as in front (`conversation_starts`), and one that ended here, as
     /// the replaced one did, runs again. In a turn of the followed session it runs below it.
     ///
-    /// Unlike a start it never takes the mark of a process whose events Marshell can't read, in any kind of tab
-    /// (`starts_afresh` isn't asked): the picked conversation runs in the process that is marked.
+    /// It takes the mark of a process whose events Marshell can't read only where that process is known to be gone
+    /// (`marked_gone`): this one is then another. Unlike a start (`starts_afresh`) it never does while the process may
+    /// run, in any kind of tab, since a picked conversation runs in the process that is marked.
     pub(super) fn unannounced_turn(
         &mut self,
         agent: &str,
@@ -18,13 +19,14 @@ impl Entry {
         dir: Option<&str>,
         watched: bool,
     ) -> bool {
+        let unmarked = self.marked_gone(agent, session_id) && self.unreadable_left();
         self.resumes(agent, session_id, watched);
         // Before the take-over, as for a start: it forgets the last ended session, which the replaced one then is.
         self.session_starts(agent, session_id, watched);
         let ended = self.conversation_starts(agent, session_id, Start::Conversation, watched);
         let changed = self.harness_runs(agent, session_id, dir, watched);
         self.turn(agent, session_id, true);
-        changed | ended
+        changed | ended | unmarked
     }
 }
 
@@ -104,7 +106,6 @@ mod tests {
                 session_id: Some(id),
                 dir: None,
                 starts,
-                resumes: false,
             });
         }
 
@@ -282,6 +283,54 @@ mod tests {
             assert_eq!(tab.running(), ["B"], "{agent}");
             tab.mark(Mark::Finished(Some(0)));
             assert!(tab.running().is_empty(), "{agent}");
+        }
+    }
+
+    /// A shell tab in WSL whose shell marks no prompt, and whose own Resume started the harness: the launch line's end
+    /// mark says that the marked process is gone, and nothing says that another one started but the first turn of the
+    /// conversation it resumes, the same one or another.
+    #[test]
+    fn a_resumed_conversation_takes_the_mark_of_a_process_that_is_gone() {
+        const NOTE: &str = "can't read it";
+        for agent in SUPPORTED {
+            for id in ["A", "B"] {
+                let mut tab = Tab::new(agent, false, false);
+                tab.case = format!("{agent}, {id}");
+                tab.reg.mark_exited("a", tab.generation, 0);
+                let (_, _, generation) = tab.reg.begin_resume_starting("a", true, Some((agent, "A"))).unwrap();
+                tab.reg.process_started("a", generation);
+                assert!(tab.whole_turn("A"), "{}", tab.case);
+                let by = Reporter {
+                    tab_id: "a",
+                    generation: None,
+                    agent: Some(agent),
+                    session: Some("A"),
+                };
+                assert!(tab.reg.set_unreadable(by, NOTE), "{}", tab.case);
+                let note = || tab.reg.row("a").unwrap().status_note;
+                // The next turn of the process that is marked keeps the mark.
+                assert!(!tab.whole_turn("A"), "{}", tab.case);
+                assert_eq!(note().as_deref(), Some(NOTE), "{}", tab.case);
+
+                tab.reg.set_harness_exited("a", generation);
+                // Its late word, or the next one's first status line.
+                tab.runs(id);
+                assert_eq!(note().as_deref(), Some(NOTE), "{}", tab.case);
+                tab.prompt(id);
+                assert_eq!(note(), None, "{}", tab.case);
+                assert!(tab.folds(id, LiveState::Working), "{}", tab.case);
+                tab.follows(id, &[if id == "A" { "B" } else { "A" }]);
+                // It is judged by its own events from here on.
+                assert!(tab.reg.set_unreadable(
+                    Reporter {
+                        session: Some(id),
+                        ..by
+                    },
+                    NOTE
+                ));
+                tab.turn(id, false);
+                assert!(!tab.whole_turn(id), "{}: marked again", tab.case);
+            }
         }
     }
 
