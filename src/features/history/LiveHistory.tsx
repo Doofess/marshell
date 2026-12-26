@@ -6,11 +6,10 @@ import type { HistoryEntry } from "../../generated/HistoryEntry";
 import type { ImportStatus } from "../../generated/ImportStatus";
 import type { SearchHit } from "../../generated/SearchHit";
 import type { HistoryPatch } from "../../generated/HistoryPatch";
-import type { RecordingPart } from "../../generated/RecordingPart";
 import type { TabConversation } from "../../generated/TabConversation";
 import { history, saveConversation } from "../../lib/api/history";
 import { ApiError } from "../../lib/api/client";
-import { commandById, shortcutLabel, type Os } from "../../lib/keymap";
+import type { Os } from "../../lib/keymap";
 import { WebLinkBar } from "../preview/WebLinkBar";
 import type { RowModel } from "../sidebar/types";
 import { NO_ARCHIVE_COPY, type ConversationEditor, type ConversationTab } from "./ConversationView";
@@ -19,16 +18,14 @@ import { actionAnnouncement, deleteConversation, failureText, forkConversation, 
 import {
   EMPTY_LIST_COPY,
   HistoryView,
-  noBookmarksCopy,
   noHitsCopy,
   type FilterName,
   type HistoryFilters,
   type HistoryViewProps,
   type When,
 } from "./HistoryView";
-import { bookmarkQuery, escapeAction, importEndLine, importLine, listQuery, resumeWarning, type KnownAgent } from "./historyState";
+import { escapeAction, importEndLine, importLine, listQuery, resumeWarning, type KnownAgent } from "./historyState";
 import { copyResumeCommand, openInSystemTerminal } from "../sessions/resumeActions";
-import { RecordingTab, type PlayRequest, type RecordingState } from "./recording/RecordingTab";
 import type { TerminalThemeProp } from "../terminal/TerminalView";
 
 /** How long the search waits after the last keystroke. */
@@ -38,19 +35,11 @@ const LOADING_COPY = "Loading conversations…";
 export const NO_FILTER_MATCH_COPY = "No conversations match these filters.";
 
 /** What the list says when it has no rows and no search is running: the failure, loading, or why it is empty (a filter that excludes everything is not "no conversations yet"). */
-export function listEmptyText(filters: HistoryFilters, loaded: boolean, error: string | null, bookmarkShortcut = ""): string {
+export function listEmptyText(filters: HistoryFilters, loaded: boolean, error: string | null): string {
   if (error) return error;
   if (!loaded) return LOADING_COPY;
-  if (filters.bookmarked) return noBookmarksCopy(bookmarkShortcut);
   const filtered = filters.when !== "any" || filters.place !== "any" || Boolean(filters.agent || filters.project || filters.branch || filters.model || filters.tag);
   return filtered ? NO_FILTER_MATCH_COPY : EMPTY_LIST_COPY;
-}
-
-/** The turns (0-based) "Play from here" can start: a turn with a time that falls inside one of the recording's parts. */
-export function playableTurns(parts: Pick<RecordingPart, "started_ms" | "ended_ms">[], turns: { index: number; at_ms: number }[]): Set<number> {
-  const out = new Set<number>();
-  for (const t of turns) if (t.at_ms > 0 && parts.some((p) => t.at_ms >= p.started_ms && t.at_ms <= p.ended_ms)) out.add(t.index);
-  return out;
 }
 
 /** The tab a conversation still runs in, by the core's own list, which its Resume is refused by too. A tab whose harness left its shell runs none. */
@@ -66,7 +55,6 @@ export function conversationFailure(e: unknown): string {
 }
 
 type Listed = { entries: HistoryEntry[]; now: number; loaded: boolean; error: string | null };
-type Marked = { hits: SearchHit[]; error: string | null };
 type Searched = { query: string; hits: SearchHit[]; error: string | null };
 type Shown = Conversation | "loading" | { error: string } | null;
 type Opened = { agent: string; session_id: string };
@@ -78,7 +66,6 @@ export type LiveHistoryProps = {
   rows: RowModel[];
   /** The conversations the core says still run in a tab: each offers "Go to terminal" instead of Resume. */
   conversations: TabConversation[];
-  os: Os;
   /** The size a resumed session starts at. */
   size: () => { cols: number; rows: number };
   /** The background its terminal will be drawn on (#344), read when Resume or Fork is pressed. */
@@ -97,19 +84,19 @@ export type LiveHistoryProps = {
   onClose: () => void;
   /** Opens the History settings dialog, which the window owns. */
   onSettings?: () => void;
-  /** The live terminals' look, which the recording player shares. */
+  /** Not read since #697: only the recording player and the bookmark key's label used them. They go once `LiveApp` stops passing them. */
+  os?: Os;
   theme?: TerminalThemeProp;
   font?: { family: string; size: number; wtFamily?: string };
 };
 
 /** The History view wired to the core: it fetches the list on open and on each filter change, searches 150 ms after the last keystroke, opens a conversation on Enter or a click, and resumes it. */
-export function LiveHistory({ endpoint, rows, conversations, os, size, background, announce, onGoTo, onResumed, onNote, agents, onOpenFile, onClose, onSettings, theme, font }: LiveHistoryProps) {
-  const [filters, setFilters] = useState<HistoryFilters>({ when: "any", bookmarked: false, archived: false, place: "any", headless: false });
+export function LiveHistory({ endpoint, rows, conversations, size, background, announce, onGoTo, onResumed, onNote, agents, onOpenFile, onClose, onSettings }: LiveHistoryProps) {
+  const [filters, setFilters] = useState<HistoryFilters>({ when: "any", archived: false, place: "any", headless: false });
   const [importState, setImportState] = useState<ImportStatus | null>(null);
   const [listed, setListed] = useState<Listed>({ entries: [], now: Date.now(), loaded: false, error: null });
   const [query, setQuery] = useState("");
   const [searched, setSearched] = useState<Searched | null>(null);
-  const [marked, setMarked] = useState<Marked | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [conversation, setConversation] = useState<Shown>(null);
   const [refusal, setRefusal] = useState<string | null>(null);
@@ -125,24 +112,6 @@ export function LiveHistory({ endpoint, rows, conversations, os, size, backgroun
   const shownRef = useRef(shown);
   shownRef.current = shown;
   const [tab, setTab] = useState<ConversationTab>("conversation");
-  const [request, setRequest] = useState<PlayRequest | null>(null);
-  const [parts, setParts] = useState<RecordingState>({ status: "loading" });
-
-  // The recording's parts load beside the conversation, once per conversation (a refresh after a bookmark keeps them).
-  const shownAgent = shown?.agent;
-  const shownId = shown?.session_id;
-  useEffect(() => {
-    if (shownAgent === undefined || shownId === undefined) return;
-    let live = true;
-    setParts({ status: "loading" });
-    history.recordingParts(endpoint, shownAgent, shownId).then(
-      (list) => live && setParts({ status: "ready", parts: list }),
-      (e: unknown) => live && setParts({ status: "failed", reason: failureText(e) }),
-    );
-    return () => {
-      live = false;
-    };
-  }, [endpoint, shownAgent, shownId]);
 
   // Loads the list and the open conversation again: after a change, and when a session is renamed (a conversation shares its tab's name).
   const refresh = () => {
@@ -208,20 +177,6 @@ export function LiveHistory({ endpoint, rows, conversations, os, size, backgroun
     };
   }, [endpoint, announce]);
 
-  // The bookmarks: one row per bookmark, fetched while the Bookmarked filter is on.
-  useEffect(() => {
-    setMarked(null);
-    if (!filters.bookmarked) return;
-    let live = true;
-    history.bookmarks(endpoint, bookmarkQuery(filters, Date.now())).then(
-      (hits) => live && setMarked({ hits, error: null }),
-      (e: unknown) => live && setMarked({ hits: [], error: failureText(e) }),
-    );
-    return () => {
-      live = false;
-    };
-  }, [endpoint, filters, reload]);
-
   // The search: 150 ms after the last keystroke; an empty query shows the list again. Closing the view clears the pending timer.
   useEffect(() => {
     const q = query.trim();
@@ -243,17 +198,9 @@ export function LiveHistory({ endpoint, rows, conversations, os, size, backgroun
   }, [endpoint, query, filters.archived, filters.headless, reload]);
 
   const searching = query.trim() !== "" && searched !== null;
-  const showMarked = !searching && query.trim() === "" && filters.bookmarked;
-  const bookmarkShortcut = shortcutLabel(commandById("bookmark")!.binding!, os);
-  const hits = searching ? searched.hits : showMarked ? (marked?.hits ?? []) : null;
-  const emptyText = searching
-    ? (searched.error ?? noHitsCopy(searched.query))
-    : showMarked
-      ? marked === null
-        ? LOADING_COPY
-        : (marked.error ?? noBookmarksCopy(bookmarkShortcut))
-      : listEmptyText(filters, listed.loaded, listed.error, bookmarkShortcut);
-  const isEmpty = searching ? searched.hits.length === 0 : showMarked ? marked !== null && marked.hits.length === 0 : listed.loaded && listed.entries.length === 0;
+  const hits = searching ? searched.hits : null;
+  const emptyText = searching ? (searched.error ?? noHitsCopy(searched.query)) : listEmptyText(filters, listed.loaded, listed.error);
+  const isEmpty = searching ? searched.hits.length === 0 : listed.loaded && listed.entries.length === 0;
 
   // What the list says when it has nothing is spoken once when it appears or changes, not on every render.
   const emptySpoken = isEmpty ? emptyText : null;
@@ -271,7 +218,6 @@ export function LiveHistory({ endpoint, rows, conversations, os, size, backgroun
     setWeb(null);
     setConversation("loading");
     setTab("conversation");
-    setRequest(null);
     setEditor(null);
     setEditorError(undefined);
     history.get(endpoint, target.agent, target.session_id).then(
@@ -317,18 +263,6 @@ export function LiveHistory({ endpoint, rows, conversations, os, size, backgroun
       refresh();
     } catch (e) {
       fail(`Couldn't save: ${failureText(e)}`);
-    }
-  };
-
-  const bookmarkTurn = async (turn: number, on: boolean) => {
-    const c = shown;
-    if (!c) return;
-    try {
-      const r = await history.bookmarkTurn(endpoint, c.agent, c.session_id, turn, on);
-      if (!r.ok) return fail(r.reason);
-      refresh();
-    } catch (e) {
-      fail(`Couldn't bookmark: ${failureText(e)}`);
     }
   };
 
@@ -387,7 +321,7 @@ export function LiveHistory({ endpoint, rows, conversations, os, size, backgroun
     else onClose();
   };
 
-  const toggle = (name: "bookmarked" | "archived" | "headless", on: boolean) => setFilters((f) => ({ ...f, [name]: on }));
+  const toggle = (name: "archived" | "headless", on: boolean) => setFilters((f) => ({ ...f, [name]: on }));
 
   const filter = (name: FilterName, value: string) =>
     setFilters((f) => {
@@ -435,7 +369,6 @@ export function LiveHistory({ endpoint, rows, conversations, os, size, backgroun
       conversation={conversation}
       liveTabFor={liveTabFor(conversations)}
       now={listed.now}
-      os={os}
       onQuery={setQuery}
       onFilter={filter}
       onToggle={toggle}
@@ -452,7 +385,6 @@ export function LiveHistory({ endpoint, rows, conversations, os, size, backgroun
       onLink={follow}
       onFork={() => shown && void start(forkConversation, shown)}
       onPatch={(p) => void patch(p)}
-      onBookmark={(turn, on) => void bookmarkTurn(turn, on)}
       onExport={() => shown && setExporting({ target: shown, title: shown.title })}
       onCopyMarkdown={() => void copyMarkdown()}
       onCopyResume={() => void copyResume()}
@@ -465,31 +397,7 @@ export function LiveHistory({ endpoint, rows, conversations, os, size, backgroun
       }}
       error={editorError}
       tab={tab}
-      onTab={(t) => {
-        setTab(t);
-        setRequest(null);
-      }}
-      playableTurns={shown && parts.status === "ready" ? playableTurns(parts.parts, shown.turns) : undefined}
-      onPlayFrom={(turn) => {
-        const at = shown?.turns.find((t) => t.index === turn)?.at_ms ?? 0;
-        setRequest({ turn, atMs: at });
-        setTab("recording");
-      }}
-      recording={
-        shown ? (
-          <RecordingTab
-            agent={shown.agent}
-            id={shown.session_id}
-            parts={parts}
-            turnTimes={shown.turns.map((t) => t.at_ms)}
-            request={request}
-            frames={(part, q) => history.recordingFrames(endpoint, shown.agent, shown.session_id, part, q)}
-            theme={theme}
-            font={font}
-            platform={endpoint.platform}
-          />
-        ) : undefined
-      }
+      onTab={setTab}
     />
   );
   return (

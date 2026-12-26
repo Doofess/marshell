@@ -26,8 +26,8 @@ const limitedNotice = (agent: string, version: string | undefined) =>
     : `Status limited: this conversation has no ${agentName(agent)} version, so some parts may be missing.`;
 
 /** The conversation view's tabs, in order. */
-export type ConversationTab = "conversation" | "recording" | "files";
-const TABS: ConversationTab[] = ["conversation", "recording", "files"];
+export type ConversationTab = "conversation" | "files";
+const TABS: ConversationTab[] = ["conversation", "files"];
 
 /** The tab a key moves to from `current` (ArrowLeft and ArrowRight wrap, Home and End jump), or null for any other key. */
 export function tabKey(current: ConversationTab, key: string): ConversationTab | null {
@@ -59,8 +59,6 @@ export type ConversationViewProps = {
   onFork: () => void;
   /** Changes the supplied marks. The caller closes the editor when the change was accepted. */
   onPatch: (p: HistoryPatch) => void;
-  /** Marks or unmarks a turn (0-based). */
-  onBookmark: (turn: number, on: boolean) => void;
   onExport: () => void;
   onCopyMarkdown: () => void;
   onCopyResume: () => void;
@@ -74,15 +72,7 @@ export type ConversationViewProps = {
   /** The open tab. Without it the view shows the conversation. */
   tab?: ConversationTab;
   onTab?: (t: ConversationTab) => void;
-  /** The turns (0-based) that "Play from here" can start: the ones inside the recording. */
-  playableTurns?: ReadonlySet<number>;
-  /** Plays the recording from this turn (0-based); the owner switches to the Recording tab. */
-  onPlayFrom?: (turn: number) => void;
-  /** The Recording panel, which the owner builds. */
-  recording?: React.ReactNode;
 };
-
-const NO_TURNS: ReadonlySet<number> = new Set();
 
 /** The "More actions" menu, in order. Pin and Archive turn into Unpin and Unarchive when set. */
 export function moreActions(marks: { pinned: boolean; archived: boolean }): MenuItem[] {
@@ -148,7 +138,6 @@ export function ConversationView({
   onLink,
   onFork,
   onPatch,
-  onBookmark,
   onExport,
   onCopyMarkdown,
   onCopyResume,
@@ -159,9 +148,6 @@ export function ConversationView({
   error,
   tab = "conversation",
   onTab = () => {},
-  playableTurns = NO_TURNS,
-  onPlayFrom = () => {},
-  recording = null,
 }: ConversationViewProps) {
   const uid = useId();
   const root = useRef<HTMLElement>(null);
@@ -175,7 +161,7 @@ export function ConversationView({
   const pendingTurn = useRef<number | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
 
-  // Keyed on the conversation's identity, not `c`: a refresh after a bookmark, pin or rename replaces `c`, and the view must stay where the person is.
+  // Keyed on the conversation's identity, not `c`: a refresh after a pin, tag or rename replaces `c`, and the view must stay where the person is.
   useEffect(() => {
     if (scrollToTurn === undefined) return;
     root.current?.querySelector(`[data-turn="${scrollToTurn}"]`)?.scrollIntoView?.({ block: "start" });
@@ -208,7 +194,6 @@ export function ConversationView({
   const fileCount = filesChanged(c).length;
   const labels: Record<ConversationTab, string> = {
     conversation: "Conversation",
-    recording: "Recording",
     files: fileCount > 0 ? `Files changed (${fileCount})` : "Files changed",
   };
   const tabId = (t: ConversationTab) => `${uid}-tab-${t}`;
@@ -219,12 +204,6 @@ export function ConversationView({
     e.preventDefault();
     onTab(next);
     tabRefs.current[next]?.focus();
-  };
-  // Esc inside the player first returns to the Recording tab; the key is handled here, so it doesn't also close the view.
-  const recordingKey = (e: React.KeyboardEvent) => {
-    if (e.key !== "Escape" || !(e.target instanceof Element) || !e.target.closest(".player")) return;
-    e.preventDefault();
-    tabRefs.current.recording?.focus();
   };
 
   const openMenu =() => {
@@ -426,59 +405,33 @@ export function ConversationView({
       </div>
       <div role="tabpanel" id={panelId("conversation")} aria-labelledby={tabId("conversation")} hidden={tab !== "conversation"}>
         {tab === "conversation" &&
-          c.turns.map((t) => {
-            const marked = c.marks.bookmarked_turns.includes(t.index);
-            return (
-              <section
-                key={t.index}
-                className="turn"
-                data-turn={t.index}
-                data-target={t.index === scrollToTurn ? "true" : undefined}
-                aria-labelledby={`${uid}-turn-${t.index}`}
-              >
-                <h3 className="turn__prompt" id={`${uid}-turn-${t.index}`} dir="auto" tabIndex={-1}>
-                  {t.prompt}
-                </h3>
+          c.turns.map((t) => (
+            <section
+              key={t.index}
+              className="turn"
+              data-turn={t.index}
+              data-target={t.index === scrollToTurn ? "true" : undefined}
+              aria-labelledby={`${uid}-turn-${t.index}`}
+            >
+              <h3 className="turn__prompt" id={`${uid}-turn-${t.index}`} dir="auto" tabIndex={-1}>
+                {t.prompt}
+              </h3>
+              {t.at_ms > 0 && (
                 <div className="turn__meta">
-                  {t.at_ms > 0 && (
-                    <time className="turn__time" dateTime={new Date(t.at_ms).toISOString()}>
-                      {when(t.at_ms)}
-                    </time>
-                  )}
-                  {playableTurns.has(t.index) && (
-                    <button type="button" className="turn__bookmark" aria-label={`Play turn ${t.index + 1} from here`}
-                      onClick={() => {
-                        // The button goes with the Conversation tab; focus goes to the Recording tab, as Esc in the player does.
-                        onPlayFrom(t.index);
-                        tabRefs.current.recording?.focus();
-                      }}
-                    >
-                      Play from here
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="turn__bookmark"
-                    aria-label={`Bookmark turn ${t.index + 1}`}
-                    aria-pressed={marked}
-                    onClick={() => onBookmark(t.index, !marked)}
-                  >
-                    {marked ? "Bookmarked" : "Bookmark"}
-                  </button>
+                  <time className="turn__time" dateTime={new Date(t.at_ms).toISOString()}>
+                    {when(t.at_ms)}
+                  </time>
                 </div>
-                {t.items.length > 0 && (
-                  <div className="turn__items">
-                    {t.items.map((item, i) => (
-                      <Item key={i} item={item} cwd={c.cwd} onLink={onLink} />
-                    ))}
-                  </div>
-                )}
-              </section>
-            );
-          })}
-      </div>
-      <div role="tabpanel" id={panelId("recording")} aria-labelledby={tabId("recording")} hidden={tab !== "recording"} onKeyDown={recordingKey}>
-        {tab === "recording" && recording}
+              )}
+              {t.items.length > 0 && (
+                <div className="turn__items">
+                  {t.items.map((item, i) => (
+                    <Item key={i} item={item} cwd={c.cwd} onLink={onLink} />
+                  ))}
+                </div>
+              )}
+            </section>
+          ))}
       </div>
       <div role="tabpanel" id={panelId("files")} aria-labelledby={tabId("files")} hidden={tab !== "files"}>
         {tab === "files" && (

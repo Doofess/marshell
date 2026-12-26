@@ -5,7 +5,6 @@ import type { Place } from "../../generated/Place";
 import type { SearchHit } from "../../generated/SearchHit";
 import { AgentMark } from "../../components/AgentMark/AgentMark";
 import { Chip } from "../../components/Chip/Chip";
-import { commandById, shortcutLabel, type Os } from "../../lib/keymap";
 import { ConversationView, type ConversationViewProps } from "./ConversationView";
 import { PINNED_GROUP, clientMark, filterOptions, historyAgentLabel, groupByProject, moveSelection, rowAgent, rowMeta, type KnownAgent } from "./historyState";
 import { splitSnippet } from "./snippet";
@@ -21,8 +20,6 @@ export type HistoryFilters = {
   model?: string;
   tag?: string;
   when: When;
-  /** Show the bookmarks as rows, one per bookmark, instead of the list. */
-  bookmarked: boolean;
   /** Include archived conversations in the list and the search. */
   archived: boolean;
   /** Where the conversation ran. */
@@ -39,7 +36,7 @@ export type HistoryViewProps = {
   agents?: KnownAgent[];
   filters: HistoryFilters;
   query: string;
-  /** The search results, or with the Bookmarked filter on and no query the bookmarks, one hit per bookmark; null when the list is showing instead. */
+  /** The search results; null when the list is showing instead. */
   hits: SearchHit[] | null;
   /** A row's key: a session id in the list, `hitKey(hit)` among hits. */
   selectedId: string | null;
@@ -48,11 +45,10 @@ export type HistoryViewProps = {
   /** The tab this conversation still runs in, if any does. The open conversation is asked itself, so it needn't be in `entries`. */
   liveTabFor: (e: Pick<HistoryEntry, "agent" | "session_id" | "tab_id">) => string | null;
   now: number;
-  os: Os;
   onQuery: (q: string) => void;
   /** An empty value clears the filter. */
   onFilter: (name: FilterName, value: string) => void;
-  onToggle: (name: "bookmarked" | "archived" | "headless", on: boolean) => void;
+  onToggle: (name: "archived" | "headless", on: boolean) => void;
   onSelect: (key: string) => void;
   onOpen: (target: OpenTarget) => void;
   onResume: (target: { agent: string; session_id: string }) => void;
@@ -68,12 +64,10 @@ export type HistoryViewProps = {
   onLink?: ConversationViewProps["onLink"];
   /** Opens the History settings dialog; without it the header has no button. */
   onSettings?: () => void;
-} & Partial<Pick<ConversationViewProps, "resumeWarning" | "onFork" | "onPatch" | "onBookmark" | "onExport" | "onCopyMarkdown" | "onCopyResume" | "onOpenOutside" | "onDelete" | "editor" | "onEditor" | "error" | "tab" | "onTab" | "playableTurns" | "onPlayFrom" | "recording">>;
+} & Partial<Pick<ConversationViewProps, "resumeWarning" | "onFork" | "onPatch" | "onExport" | "onCopyMarkdown" | "onCopyResume" | "onOpenOutside" | "onDelete" | "editor" | "onEditor" | "error" | "tab" | "onTab">>;
 
 export const EMPTY_LIST_COPY = "No conversations yet. Claude Code sessions you run in Marshell show up here when their first turn ends.";
 export const noHitsCopy = (query: string) => `Nothing matches “${query}”.`;
-/** `shortcut` is the label of the "Bookmark this point" key for the OS. */
-export const noBookmarksCopy = (shortcut: string) => `No bookmarks yet. Press ${shortcut} in a Claude Code terminal, or bookmark a turn here.`;
 
 /** A hit's row key: one session can match in several turns. */
 export const hitKey = (h: Pick<SearchHit, "session_id" | "turn">) => `${h.session_id}:${h.turn}`;
@@ -114,10 +108,7 @@ function Snippet({ text }: { text: string }) {
 /** The History view: a search box, filters and a grouped listbox of conversations beside the open conversation. Presentational; `LiveHistory` feeds it. */
 export function HistoryView(p: HistoryViewProps) {
   const uid = useId();
-  const typed = p.query.trim() !== "";
-  // Hits show for a search, and for the Bookmarked filter while nothing is typed.
-  const searching = p.hits !== null && (typed || p.filters.bookmarked);
-  const bookmarkLabel = shortcutLabel(commandById("bookmark")!.binding!, p.os);
+  const searching = p.hits !== null && p.query.trim() !== "";
   const searchRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const sideRef = useRef<HTMLDivElement>(null);
@@ -187,7 +178,7 @@ export function HistoryView(p: HistoryViewProps) {
   };
 
   const options = filterOptions(p.entries);
-  const toggle = (name: "bookmarked" | "archived" | "headless", label: string) => (
+  const toggle = (name: "archived" | "headless", label: string) => (
     <label className="history__check">
       <input type="checkbox" checked={p.filters[name]} onChange={(e) => p.onToggle(name, e.target.checked)} />
       <span>{label}</span>
@@ -271,7 +262,6 @@ export function HistoryView(p: HistoryViewProps) {
                   ))}
                 </select>
               </label>
-              {toggle("bookmarked", "Bookmarked")}
               {toggle("archived", "Show archived")}
               {toggle("headless", "Show headless runs")}
             </div>
@@ -280,8 +270,7 @@ export function HistoryView(p: HistoryViewProps) {
 
           {rows.length === 0 ? (
             <p className="history__empty">
-              {p.emptyText ??
-                (searching ? (typed ? noHitsCopy(p.query) : noBookmarksCopy(bookmarkLabel)) : EMPTY_LIST_COPY)}
+              {p.emptyText ?? (searching ? noHitsCopy(p.query) : EMPTY_LIST_COPY)}
             </p>
           ) : (
             <div
@@ -289,7 +278,7 @@ export function HistoryView(p: HistoryViewProps) {
               className="history__list"
               role="listbox"
               tabIndex={0}
-              aria-label={searching ? (typed ? "Search results" : "Bookmarks") : "Conversations"}
+              aria-label={searching ? "Search results" : "Conversations"}
               aria-activedescendant={selected ? domId(selected.key) : undefined}
               onKeyDown={onListKey}
             >
@@ -377,7 +366,6 @@ export function HistoryView(p: HistoryViewProps) {
               onLink={p.onLink}
               onFork={p.onFork ?? noop}
               onPatch={p.onPatch ?? noop}
-              onBookmark={p.onBookmark ?? noop}
               onExport={p.onExport ?? noop}
               onCopyMarkdown={p.onCopyMarkdown ?? noop}
               onCopyResume={p.onCopyResume ?? noop}
@@ -388,9 +376,6 @@ export function HistoryView(p: HistoryViewProps) {
               error={p.error}
               tab={p.tab}
               onTab={p.onTab}
-              playableTurns={p.playableTurns}
-              onPlayFrom={p.onPlayFrom}
-              recording={p.recording}
             />
           )}
         </div>

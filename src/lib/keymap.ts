@@ -85,7 +85,6 @@ export const COMMANDS: Command[] = [
   { id: "nav-next-pane", label: "Go to the next terminal or panel", group: "Terminals", binding: { code: "Tab", nav: true } },
   { id: "nav-none", label: "Select no terminal", group: "Terminals", binding: { code: "Backspace", nav: true } },
   { id: "find", label: "Search in scrollback", group: "In the terminal", binding: { code: "KeyF" } },
-  { id: "bookmark", label: "Bookmark this point", group: "In the terminal", binding: { code: "KeyB" } },
   // Windows only for now (the snipping tool); elsewhere it runs and says so. Cmd+X is Cut on macOS, so it takes Cmd+Alt+X there.
   { id: "capture", label: "Capture screen region", group: "In the terminal", binding: { code: "KeyX", mac: { code: "KeyX", alt: true } } },
   { id: "prompt-prev", label: "Jump to the previous prompt", group: "In the terminal", binding: { code: "PageUp" } },

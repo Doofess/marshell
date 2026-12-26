@@ -81,7 +81,7 @@
   text-overflow: ellipsis;
 }
 
-/* Bookmarked and Show archived: a checkbox beside its words, each on a line that wraps, never clipped. */
+/* Show archived and Show headless runs: a checkbox beside its words, each on a line that wraps, never clipped. */
 .history__check {
   display: flex;
   align-items: center;
@@ -231,10 +231,6 @@
   max-inline-size: 80ch;
   padding: var(--space-6) var(--space-6) var(--space-8);
 }
-/* A recording is as wide as its terminal was, so its tab takes the pane's width rather than the reading column. */
-.conversation:has(> [role="tabpanel"]:not([hidden]) > .recording) {
-  max-inline-size: none;
-}
 .conversation__head {
   display: flex;
   align-items: flex-start;
@@ -336,7 +332,6 @@
 .history__back:focus-visible,
 .conversation__action:focus-visible,
 .conversation__input:focus-visible,
-.turn__bookmark:focus-visible,
 .conversation__tab:focus-visible,
 .file__goto:focus-visible,
 .tool__summary:focus-visible {
@@ -405,18 +400,6 @@
   gap: var(--space-3);
   margin-block-start: var(--space-1);
   padding-inline-start: var(--space-4);
-}
-.turn__bookmark {
-  padding: 0 var(--space-2);
-  border-radius: var(--radius);
-  background: var(--fill);
-  color: var(--text-2);
-  font-size: var(--text-12);
-}
-.turn__bookmark[aria-pressed="true"] {
-  background: var(--selected);
-  color: var(--text-1);
-  font-weight: 600;
 }
 .turn__time {
   color: var(--text-2);
@@ -670,7 +653,6 @@ details.tool[open] > summary {
     background: var(--hover);
   }
   .conversation__action:hover,
-  .turn__bookmark:hover,
   .conversation__tab:hover:not([aria-selected="true"]),
   .file__goto:hover,
   .history__back:hover {
@@ -687,14 +669,10 @@ details.tool[open] > summary {
   .history__back,
   .conversation__action,
   .conversation__input,
-  .turn__bookmark,
   .conversation__tab,
   .file__goto,
   .tool {
     outline: 1px solid CanvasText;
-  }
-  .turn__bookmark[aria-pressed="true"] {
-    outline: 2px solid Highlight;
   }
   .history__row[aria-selected="true"] {
     outline: 2px solid Highlight;

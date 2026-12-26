@@ -289,13 +289,6 @@ for (const [state, wash, inherit] of [["under the pointer", "--hover", "var(--te
     env: { inherit },
     text: { match: history(".history__snippet mark") },
   });
-const player = sheet("features/history/recording/RecordingPlayer.css");
-for (const [state, wash] of [["under the pointer", "--hover"], ["pressed", "--selected"]] as const)
-  place({
-    name: `a player button that is off, ${state}`,
-    under: ["--bg-frame", player(".player__button"), wash],
-    text: { label: player(".player__button", '.player__button[aria-disabled="true"]') },
-  });
 
 const settings = sheet("features/settings/Settings.css");
 const company = sheet("features/companies/CompanySection.css");

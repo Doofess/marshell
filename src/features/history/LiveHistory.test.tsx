@@ -8,7 +8,7 @@ import { ApiError } from "../../lib/api/client";
 import { NO_ARCHIVE_COPY } from "./ConversationView";
 import { EMPTY_LIST_COPY, HistoryView } from "./HistoryView";
 import { failureText } from "./historyActions";
-import { NO_FILTER_MATCH_COPY, conversationFailure, listEmptyText, liveTabFor, playableTurns } from "./LiveHistory";
+import { NO_FILTER_MATCH_COPY, conversationFailure, listEmptyText, liveTabFor } from "./LiveHistory";
 
 const entry = (tab_id: string): HistoryEntry => ({
   agent: "claude",
@@ -27,7 +27,7 @@ const entry = (tab_id: string): HistoryEntry => ({
   started_ms: 0,
   updated_ms: 0,
 });
-const F = { when: "any", bookmarked: false, archived: false, place: "any", headless: false } as const;
+const F = { when: "any", archived: false, place: "any", headless: false } as const;
 
 // #647: the core says which conversations still run, and in which tab. A tab's shell says nothing about them.
 describe("liveTabFor", () => {
@@ -60,7 +60,6 @@ describe("liveTabFor", () => {
           conversation={conversation}
           liveTabFor={liveTabFor(running)}
           now={0}
-          os="windows"
           onQuery={noop}
           onFilter={noop}
           onToggle={noop}
@@ -94,11 +93,6 @@ describe("listEmptyText", () => {
   });
   it("says there is nothing yet only when no filter is set", () => {
     expect(listEmptyText(F, true, null)).toBe(EMPTY_LIST_COPY);
-  });
-  it("names the shortcut when Bookmarked is on and nothing is bookmarked", () => {
-    expect(listEmptyText({ ...F, bookmarked: true }, true, null, "Ctrl+Shift+B")).toBe(
-      "No bookmarks yet. Press Ctrl+Shift+B in a Claude Code terminal, or bookmark a turn here.",
-    );
   });
   it("says nothing matches when a filter or a time range is set", () => {
     expect(listEmptyText({ ...F, when: "today" }, true, null)).toBe(NO_FILTER_MATCH_COPY);
@@ -142,17 +136,5 @@ describe("LiveHistory: the core's note is seen, not only heard", () => {
     const mount = app.slice(app.indexOf("<LiveHistory"), app.indexOf("/>", app.indexOf("<LiveHistory")));
     expect(mount).toContain("onNote={(text) => actions.notify(text)}");
     expect(mount).toContain("agents={catalog?.agents}");
-  });
-});
-
-describe("playableTurns", () => {
-  const part = (started_ms: number, ended_ms: number) => ({ started_ms, ended_ms }) as never;
-  const turns = [0, 500, 1500, 9000].map((at_ms, index) => ({ index, at_ms }));
-  it("keeps the turns whose time falls inside a part, and never one without a time", () => {
-    expect([...playableTurns([part(0, 2000)], turns)]).toEqual([1, 2]);
-    expect([...playableTurns([part(400, 600), part(8000, 9000)], turns)]).toEqual([1, 3]);
-  });
-  it("is empty when there are no parts", () => {
-    expect(playableTurns([], turns).size).toBe(0);
   });
 });

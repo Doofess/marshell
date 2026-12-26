@@ -95,9 +95,9 @@ export function rowAgent(e: Pick<HistoryEntry, "agent" | "own_agent">, agents: K
   return now ? { mark: markFor(now.mark), name: now.name } : { mark: markFor(e.agent), name: ran.name };
 }
 
-/** What the list asks the core for. `bookmarked` is left out: the Bookmarked filter shows the bookmarks route's rows instead of the list. */
+/** What the list asks the core for. */
 export function listQuery(filters: HistoryFilters, now: number): HistoryQuery {
-  const { when, bookmarked: _bookmarked, place, headless, ...rest } = filters;
+  const { when, place, headless, ...rest } = filters;
   return { ...rest, ...(place !== "any" && { place }), ...(headless && { headless }), since_ms: sinceFor(when, now) };
 }
 
@@ -142,9 +142,6 @@ export const importEndLine = (s: ImportStatus | null): string | null => {
   return s.on ? "Finished copying conversations from Claude Code and Codex." : `Stopped copying conversations from Claude Code and Codex: ${s.done} of ${s.total} copied.`;
 
 };
-
-/** What the Bookmarked filter asks the core for: the list's filters, one row per bookmark. */
-export const bookmarkQuery = (filters: HistoryFilters, now: number): HistoryQuery => ({ ...listQuery(filters, now), bookmarked: true });
 
 export function moveSelection(
   ids: string[],
