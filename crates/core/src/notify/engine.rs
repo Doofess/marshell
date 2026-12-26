@@ -5,8 +5,8 @@
 use super::copy::{self, Kind, Who};
 use super::{Banner, NotifyRequest, SoundKind};
 use marshell_protocol::api::{
-    CommandState, LiveState, NotifyChannel, NotifySettings, QuietHours, SessionInfo, SessionState, SessionsSnapshot,
-    UiView,
+    Attention, CommandState, LiveState, NotifyChannel, NotifySettings, QuietHours, SessionInfo, SessionState,
+    SessionsSnapshot, UiView,
 };
 use marshell_protocol::hook::PermissionView;
 use std::collections::{HashMap, HashSet};
@@ -70,6 +70,8 @@ struct Live {
 struct Wait {
     permission: bool,
     terminal: bool,
+    /// The harness's own prompt, beside a live status (`follow`).
+    prompt: bool,
     since_ms: u64,
     /// The holds seen for this wait. A hold not in here is another request.
     rids: HashSet<String>,
@@ -624,28 +626,47 @@ fn follow(
     events: &mut Vec<Event>,
 ) {
     follow_recognised(tab, info, launched_exited, seeding, events);
+    // The harness's own prompt (`Attention::limited`, which its status line alone reports) waits beside the live status
+    // its hooks keep, unless that already says Needs you. A terminal program's bell beside a live status says nothing
+    // here: Claude Code and Codex CLI tell their wait in the status, and one prompt is one notification.
+    let prompt = info.attention.as_ref().filter(|attention| {
+        attention.limited
+            && info
+                .live
+                .as_ref()
+                .is_some_and(|s| !matches!(s.state, LiveState::NeedsPermission | LiveState::NeedsQuestion))
+    });
+    let waits = |attention: &Attention, since_ms: u64, finished: u32| Live {
+        state: LiveState::NeedsQuestion,
+        phrase: attention
+            .message
+            .clone()
+            .unwrap_or_else(|| "Wants your attention".into()),
+        since_ms,
+        finished,
+    };
     let (status, terminal) = match (&info.state, &info.live, &info.attention) {
-        (SessionState::Running, Some(status), _) => (
-            Live {
-                state: status.state,
-                phrase: status.phrase.clone(),
-                since_ms: status.since_ms,
-                finished: status.subagents_finished,
-            },
-            false,
-        ),
-        (SessionState::Running, None, Some(attention)) => (
-            Live {
-                state: LiveState::NeedsQuestion,
-                phrase: attention
-                    .message
-                    .clone()
-                    .unwrap_or_else(|| "Wants your attention".into()),
-                since_ms: attention.since_ms,
-                finished: 0,
-            },
-            true,
-        ),
+        (SessionState::Running, Some(status), _) => match prompt {
+            Some(prompt) => {
+                // A status line that changes the model or the context takes the attention and raises it again with a
+                // new time: it is the same prompt for as long as it shows, so it keeps the time it was first seen with.
+                let since_ms = match &tab.wait {
+                    Some(wait) if wait.prompt => wait.since_ms,
+                    _ => prompt.since_ms,
+                };
+                (waits(prompt, since_ms, status.subagents_finished), false)
+            }
+            None => (
+                Live {
+                    state: status.state,
+                    phrase: status.phrase.clone(),
+                    since_ms: status.since_ms,
+                    finished: status.subagents_finished,
+                },
+                false,
+            ),
+        },
+        (SessionState::Running, None, Some(attention)) => (waits(attention, attention.since_ms, 0), true),
         _ => {
             tab.clear();
             return;
@@ -700,6 +721,7 @@ fn follow(
                 tab.wait = Some(Wait {
                     permission,
                     terminal,
+                    prompt: prompt.is_some(),
                     since_ms: status.since_ms,
                     rids: mine.iter().map(|h| h.rid.clone()).collect(),
                     risky: mine.iter().any(|h| h.risk.is_some()),
@@ -1164,6 +1186,51 @@ mod tests {
         info.live = working(1, 1).live;
         assert!(h.obs(1.0, vec![info], &[]).is_empty());
         assert!(h.tick(70.0).is_empty());
+    }
+
+    /// `row` with the harness's own prompt showing beside its live status.
+    fn own_prompt(mut row: SessionInfo, since_ms: u64) -> SessionInfo {
+        row.attention = Some(Attention {
+            message: Some("Waiting for You in the Terminal".into()),
+            since_ms,
+            limited: true,
+        });
+        row
+    }
+
+    #[test]
+    fn a_harnesss_own_prompt_is_not_a_terminal_programs_alert() {
+        let mut h = H::new();
+        h.settings.terminal_alerts = false;
+        h.obs(0.0, vec![working(1, 1)], &[]);
+        let req = only(h.obs(1.0, vec![own_prompt(working(1, 1), 5)], &[]));
+        assert_eq!(banner(&req).body, "Waiting for You in the Terminal");
+    }
+
+    #[test]
+    fn a_harnesss_own_prompt_beside_a_needs_you_status_is_one_notification() {
+        let mut h = H::new();
+        h.obs(0.0, vec![idle(1), idle(2)], &[]);
+        assert_eq!(h.obs(1.0, vec![question(1, 5), idle(2)], &[]).len(), 1);
+        assert!(
+            h.obs(10.0, vec![own_prompt(question(1, 5), 7), idle(2)], &[])
+                .is_empty()
+        );
+        let held = [hold(2, "r1", None)];
+        assert_eq!(h.obs(20.0, vec![question(1, 5), perm(2, 9)], &held).len(), 1);
+        assert!(
+            h.obs(30.0, vec![question(1, 5), own_prompt(perm(2, 9), 11)], &held)
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_done_told_before_a_harnesss_own_prompt_is_not_told_again_after_it() {
+        let mut h = H::new();
+        h.obs(0.0, vec![working(1, 1)], &[]);
+        assert_eq!(h.obs(40.0, vec![done(1, 5)], &[]).len(), 1);
+        assert_eq!(h.obs(50.0, vec![own_prompt(done(1, 5), 7)], &[]).len(), 1);
+        assert!(h.obs(60.0, vec![done(1, 5)], &[]).is_empty());
     }
 
     #[test]
