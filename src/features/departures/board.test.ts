@@ -25,7 +25,7 @@ describe("statusText and waitingText", () => {
 describe("boardRows", () => {
   const rows = boardRows(SCENARIO_ROWS_WITH_TOOLS);
   it("keeps the mark's name and an en dash where a value is unknown", () => {
-    const docker = rows.find((r) => r.agent === "docker")!;
+    const docker = rows.find((r) => r.id === "tool-docker")!;
     expect(docker).not.toHaveProperty("number");
     expect(docker.ctxText).toBe("–");
     expect(docker.statusText).toBe("RUNNING");

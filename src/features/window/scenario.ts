@@ -11,8 +11,8 @@ export const SCENARIO_IDS = ["needs-permission", "needs-question", "working", "d
 export const SCENARIO_ROWS: RowModel[] = SCENARIO_IDS.map((id) => FIXTURES.find((f) => f.id === id)!);
 
 /**
- * The same scenario plus three manual CLIs: PowerShell at its prompt, docker running a build, and an ssh session that
- * exited.
+ * The same scenario plus three shell tabs: PowerShell at its prompt, docker running a build in Git Bash, and an ssh
+ * session in WSL that exited.
  */
 export const SCENARIO_TOOL_IDS = ["tool-powershell", "tool-docker", "tool-ssh"] as const;
 export const SCENARIO_ROWS_WITH_TOOLS: RowModel[] = [...SCENARIO_ROWS, ...SCENARIO_TOOL_IDS.map((id) => FIXTURES.find((f) => f.id === id)!)];

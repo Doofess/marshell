@@ -163,11 +163,11 @@ describe("rowTitle", () => {
   });
 });
 
-describe("manual CLIs", () => {
-  const docker: RowModel = { id: "d", name: "compose", project: "my-app", projectKey: "my-app", branch: "main", agent: "docker", status: "running", phrase: "Running docker compose up" };
-  it("are named by their program and say what they are doing, with no context or model", () => {
+describe("shell tabs", () => {
+  const docker: RowModel = { id: "d", name: "compose", project: "my-app", projectKey: "my-app", branch: "main", agent: "gitbash", status: "running", phrase: "Running docker compose up" };
+  it("are named by their shell and say what they are doing, with no context or model", () => {
     const l = rowLabel(docker);
-    expect(l).toBe("compose, my-app · main Running docker compose up. Docker, Running a command.");
+    expect(l).toBe("compose, my-app · main Running docker compose up. Git Bash, Running a command.");
     expect(l).not.toContain("Context");
   });
 });
