@@ -1,15 +1,20 @@
 //! What an older Marshell's Doctor left in the Marshell home is deleted when the core starts (#580): the `doctor` folder
-//! and each project's `reference-notes.json`, and nothing else. Every home here is a temp folder.
+//! and each project's `reference-notes.json`, and nothing else. So are the terminal recordings it saved (#699). Every home
+//! here is a temp folder.
 
 mod common;
 
-use marshell_core::server::{CoreConfig, start};
+use marshell_core::server::{CoreConfig, RunningCore, start};
 use std::path::{Path, PathBuf};
 
 /// Starts a core on `home` and stops it. What it deletes is gone once `start` has returned.
 async fn start_once(home: &Path) {
+    start_on(home).await.shutdown();
+}
+
+async fn start_on(home: &Path) -> RunningCore {
     common::tie_children_to_test();
-    let core = start(CoreConfig {
+    start(CoreConfig {
         home: home.to_path_buf(),
         allowed_origins: vec![],
         programs_dir: None,
@@ -24,8 +29,7 @@ async fn start_once(home: &Path) {
         dev_scratch_home: false,
     })
     .await
-    .expect("the core starts");
-    core.shutdown();
+    .expect("the core starts")
 }
 
 /// Writes `files` (a path under `dir`, and its text), with the folders they lie in.
@@ -103,6 +107,185 @@ async fn the_doctors_folder_and_the_counters_go_and_everything_else_stays() {
     assert_kept(&home, &kept);
 }
 
+/// Where an older Marshell kept its terminal recordings.
+const RECORDINGS: &str = "history/recordings";
+
+/// #699: no terminal is recorded any more, and what an older Marshell recorded goes: each form a recording can have on
+/// disk, a compression that was cut short included.
+#[tokio::test]
+async fn the_saved_recordings_go_and_everything_else_stays() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    seed(
+        &home,
+        &[
+            (
+                "history/recordings/t0123456789ab-1792486800000.cast",
+                "{\"version\":2}\n",
+            ),
+            ("history/recordings/tba9876543210-1792486800001.cast.zst", "packed"),
+            ("history/recordings/tba9876543210-1792486800002.cast.zst.tmp", "half"),
+        ],
+    );
+    let kept = [
+        (
+            "history/archive/claude/00000000-0000-4000-8000-000000000001.json",
+            "{\"version\":2,\"agent\":\"claude\",\"session_id\":\"00000000-0000-4000-8000-000000000001\",\"tab_id\":\
+             \"t0123456789ab\",\"cwd\":\"c\",\"transcript_path\":\"p\",\"started_ms\":1,\"updated_ms\":2,\
+             \"previous_in_tab\":null,\"recordings\":[{\"file\":\"t0123456789ab-1792486800000.cast\",\"first_ms\":1,\
+             \"last_ms\":2}]}",
+        ),
+        (
+            "history/archive/claude/00000000-0000-4000-8000-000000000001.marks.json",
+            r#"{"version":1,"name":"Mine","tags":["a"],"pinned":true}"#,
+        ),
+        // The names count only where the recorder had them.
+        ("history/archive/claude/t0123456789ab-1792486800000.cast", "a"),
+        ("history/t0123456789ab-1792486800000.cast", "b"),
+        ("recordings/t0123456789ab-1792486800000.cast", "c"),
+        ("attachments/t0123456789ab/image.png", "d"),
+        ("attachments/t0123456789ab/t0123456789ab-1792486800000.cast", "e"),
+    ];
+    seed(&home, &kept);
+
+    start_once(&home).await;
+
+    assert!(!is_there(&home.join(RECORDINGS)), "the recordings are still there");
+    assert_kept(&home, &kept);
+}
+
+/// A home can be a folder the person had before: a file the recorder didn't name stays, with the folder it is in, and
+/// that is no failure to log.
+#[test]
+fn a_persons_own_files_beside_the_recordings_stay() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let recordings = [
+        ("history/recordings/t1-1000.cast", "a"),
+        ("history/recordings/t2-2000.cast.zst", "b"),
+    ];
+    seed(&home, &recordings);
+    let kept = [
+        ("history/recordings/demo.cast", "my own asciicast"),
+        ("history/recordings/my-demo.cast", "no time"),
+        ("history/recordings/t1-1000.cast.bak", "a copy"),
+        ("history/recordings/t1-1000.cast.txt", "notes"),
+        ("history/recordings/t1-1000.gif", "a picture"),
+        ("history/recordings/t1-1000", "no ending"),
+        ("history/recordings/t1-12345678901234567.cast", "17 digits"),
+        ("history/recordings/my_tab-1000.cast", "no tab id"),
+        ("history/recordings/-1000.cast", "no tab"),
+        ("history/recordings/best/t1-1000.cast", "a folder below"),
+        ("history/recordings/t3-3000.cast/inside.txt", "a folder named like one"),
+    ];
+    seed(&home, &kept);
+
+    let logged = start_in_a_process(tmp.path(), home.to_str().unwrap());
+
+    for (path, _) in recordings {
+        assert!(!is_there(&home.join(path)), "{path} is still there");
+    }
+    assert_kept(&home, &kept);
+    assert_eq!(logged, Vec::<String>::new());
+}
+
+/// Someone who keeps the recordings on another drive has a link in the folder's place.
+#[tokio::test]
+async fn a_link_in_the_recordings_place_goes_and_what_it_leads_to_stays() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (home, own) = (tmp.path().join("home"), tmp.path().join("own"));
+    seed(&own, &OWN);
+    link_folder(&own, &home.join(RECORDINGS));
+
+    start_once(&home).await;
+
+    assert!(!is_there(&home.join(RECORDINGS)), "the link is still there");
+    assert_kept(&own, &OWN);
+}
+
+#[tokio::test]
+async fn nothing_behind_a_link_in_the_place_of_history_is_deleted() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (home, own) = (tmp.path().join("home"), tmp.path().join("own"));
+    let kept = [("recordings/t1-1000.cast", "a"), ("recordings/t2-2000.cast.zst", "b")];
+    seed(&own, &kept);
+    link_folder(&own, &home.join("history"));
+
+    start_once(&home).await;
+
+    assert!(is_there(&home.join("history")), "the link itself is the person's");
+    assert_kept(&own, &kept);
+}
+
+#[tokio::test]
+async fn a_link_beside_the_recordings_goes_only_from_the_place_of_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (home, own) = (tmp.path().join("home"), tmp.path().join("own"));
+    seed(&own, &OWN);
+    seed(&home, &[("history/recordings/t1-1000.cast", "a")]);
+    link_folder(&own, &home.join("history/recordings/t2-2000.cast"));
+    link_folder(&own, &home.join("history/recordings/link"));
+
+    start_once(&home).await;
+
+    assert!(!is_there(&home.join("history/recordings/t1-1000.cast")));
+    assert!(!is_there(&home.join("history/recordings/t2-2000.cast")));
+    assert!(
+        is_there(&home.join("history/recordings/link")),
+        "a link of another name is the person's"
+    );
+    assert_kept(&own, &OWN);
+}
+
+/// The backup folder mirrors the history, so the recordings go there as well, and nothing else does. The storage thread
+/// starts after the deletion, so its first pass already finds them gone and copies none again.
+#[tokio::test]
+async fn the_recordings_go_from_the_backup_folder_too() {
+    const ID: &str = "0123456789abcdef0123456789abcdef";
+    let tmp = tempfile::tempdir().unwrap();
+    let (home, backup) = (tmp.path().join("home"), tmp.path().join("backup"));
+    let history = [("history/install-id", ID), ("history/archive/claude/kept.txt", "kept")];
+    seed(&home, &history);
+    seed(
+        &home,
+        &[
+            ("history/recordings/t1-1000.cast.zst", "copied before"),
+            ("history/recordings/t2-2000.cast.zst", "not copied yet"),
+        ],
+    );
+    let marker = format!(r#"{{"install_id":"{ID}"}}"#);
+    let copies = [
+        ("Marshell history/.marshell-backup.json", marker.as_str()),
+        ("Marshell history/archive/claude/kept.txt", "kept"),
+        ("holiday.jpg", "photo"),
+    ];
+    seed(&backup, &copies);
+    seed(
+        &backup,
+        &[("Marshell history/recordings/t1-1000.cast.zst", "copied before")],
+    );
+    let settings = marshell_protocol::api::Settings {
+        history_backup_dir: Some(backup.to_string_lossy().into_owned()),
+        ..Default::default()
+    };
+    marshell_core::settings::save(&home, &settings).unwrap();
+
+    let core = start_on(&home).await;
+    let started = std::time::Instant::now();
+    while is_there(&backup.join("Marshell history/recordings")) {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "the backup folder still has the recordings"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    core.shutdown();
+
+    assert!(!is_there(&home.join(RECORDINGS)));
+    assert_kept(&home, &history);
+    assert_kept(&backup, &copies);
+}
+
 /// Names the home that `starts_on_the_home_it_is_given` starts a core on.
 const CHILD_HOME: &str = "OLD_DATA_TEST_HOME";
 
@@ -149,6 +332,7 @@ fn a_home_that_is_no_absolute_path_loses_nothing() {
         ("doctor/usage.json", "mine"),
         ("doctor/last-fix.json", "mine"),
         ("projects/0123456789abcdef/reference-notes.json", "mine"),
+        ("history/recordings/t1-1000.cast", "mine"),
     ];
     for (home, below) in [("", ""), (".", ""), ("work", "work")] {
         let tmp = tempfile::tempdir().unwrap();
@@ -293,8 +477,10 @@ fn link_folder(target: &Path, link: &Path) {
 }
 
 /// The person's own files, in a folder a link leads to. The names are the ones the core deletes in the home.
-const OWN: [(&str, &str); 5] = [
+const OWN: [(&str, &str); 7] = [
     ("own.txt", "mine"),
+    ("t1-1000.cast", "my recording"),
+    ("t2-2000.cast.zst", "my packed recording"),
     ("usage.json", "mine too"),
     ("reference-notes.json", "my notes"),
     ("reference-notes.json.bak", "my older notes"),
@@ -481,6 +667,9 @@ async fn a_file_that_is_held_open_is_left_for_the_next_start() {
             ("projects/fedcba9876543210/reference-notes.json.bak", "{}"),
             ("projects/ffffffffffffffff/reference-notes.json", "{}"),
             ("projects/ffffffffffffffff/reference-notes.json.bak", "{}"),
+            ("history/recordings/t1-1000.cast", "a"),
+            ("history/recordings/t2-2000.cast", "b"),
+            ("history/recordings/t3-3000.cast.zst", "c"),
         ],
     );
     const LAST: &str = "projects/ffffffffffffffff";
@@ -491,8 +680,13 @@ async fn a_file_that_is_held_open_is_left_for_the_next_start() {
             .open(path)
             .unwrap()
     };
-    // The counter in one project, the backup in the next, and neither in the last.
-    let held_paths = [home.join("doctor/usage.json"), counter(&home, ONE), backup(&home, TWO)];
+    // The counter in one project, the backup in the next, and neither in the last. The middle recording of three.
+    let held_paths = [
+        home.join("doctor/usage.json"),
+        counter(&home, ONE),
+        backup(&home, TWO),
+        home.join("history/recordings/t2-2000.cast"),
+    ];
     let held = held_paths.clone().map(hold);
 
     start_once(&home).await;
@@ -503,6 +697,8 @@ async fn a_file_that_is_held_open_is_left_for_the_next_start() {
         counter(&home, TWO),
         counter(&home, LAST),
         backup(&home, LAST),
+        home.join("history/recordings/t1-1000.cast"),
+        home.join("history/recordings/t3-3000.cast.zst"),
     ] {
         assert!(
             !is_there(&path),
@@ -514,9 +710,11 @@ async fn a_file_that_is_held_open_is_left_for_the_next_start() {
         log.of_the_deletion(),
         [
             " WARN marshell_core::server::old_data: the Doctor's old data could not all be deleted, so the next start \
-             tries again: uncategorized error (os error 32)"
+             tries again: uncategorized error (os error 32)",
+            " WARN marshell_core::server::old_data: the saved terminal recordings could not all be deleted, so the next \
+             start tries again: uncategorized error (os error 32)"
         ],
-        "one line, with the error and no path"
+        "one line for each, with the error and no path"
     );
 
     drop(held);
@@ -525,7 +723,8 @@ async fn a_file_that_is_held_open_is_left_for_the_next_start() {
     assert!(!is_there(&home.join("doctor")), "the next start left the folder");
     assert!(!is_there(&counter(&home, ONE)), "the next start left the counter");
     assert!(!is_there(&backup(&home, TWO)), "the next start left the backup");
-    assert_eq!(log.of_the_deletion().len(), 1, "a deletion that works says nothing");
+    assert!(!is_there(&home.join(RECORDINGS)), "the next start left a recording");
+    assert_eq!(log.of_the_deletion().len(), 2, "a deletion that works says nothing");
 }
 
 #[tokio::test]
@@ -535,6 +734,7 @@ async fn a_read_only_file_goes_too() {
     let files = [
         ("doctor/usage.json", "{}"),
         ("projects/0123456789abcdef/reference-notes.json", "{}"),
+        ("history/recordings/t1-1000.cast", "a"),
     ];
     seed(&home, &files);
     for (path, _) in files {
@@ -547,6 +747,7 @@ async fn a_read_only_file_goes_too() {
 
     assert!(!is_there(&home.join("doctor")), "the Doctor's folder is still there");
     assert!(!is_there(&counter(&home, ONE)), "the counter is still there");
+    assert!(!is_there(&home.join(RECORDINGS)), "the recording is still there");
 }
 
 /// Neither is what the Doctor wrote, so neither is Marshell's to delete, and leaving them is no failure to log.
@@ -576,6 +777,7 @@ async fn a_new_home_gets_nothing_for_this() {
 
     assert!(home.is_dir(), "the core made its home");
     assert!(!is_there(&home.join("doctor")) && !is_there(&home.join("projects")));
+    assert!(!is_there(&home.join(RECORDINGS)));
 }
 
 /// Where the home itself lies is the person's choice: a link on the way to it doesn't count.
@@ -588,6 +790,7 @@ async fn a_home_that_is_reached_through_a_link_is_cleaned() {
         &[
             ("doctor/usage.json", "{}"),
             ("projects/0123456789abcdef/reference-notes.json", "{}"),
+            ("history/recordings/t1-1000.cast", "a"),
         ],
     );
     let kept = [("projects/0123456789abcdef/references.json", "{}")];
@@ -598,5 +801,6 @@ async fn a_home_that_is_reached_through_a_link_is_cleaned() {
 
     assert!(!is_there(&real.join("doctor")), "the Doctor's folder is still there");
     assert!(!is_there(&counter(&real, ONE)), "the counter is still there");
+    assert!(!is_there(&real.join(RECORDINGS)), "the recording is still there");
     assert_kept(&real, &kept);
 }
