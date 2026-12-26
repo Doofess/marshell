@@ -1885,7 +1885,6 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/sessions/{tab}/unread", post(sessions::mark_unread))
         .route("/v1/sessions/{tab}/read", post(sessions::mark_read))
         .route("/v1/sessions/{tab}/resume", post(sessions::resume))
-        .route("/v1/sessions/{tab}/bookmark", post(history::bookmark_now))
         .route("/v1/sessions/{tab}/restart", post(sessions::restart))
         .route("/v1/sessions/{tab}/muted", put(sessions::muted))
         .route(
@@ -2010,16 +2009,11 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/history/storage", get(history::storage_report))
         .route("/v1/history/storage/preview", post(history::storage_preview))
         .route("/v1/history/search", get(history::search))
-        .route("/v1/history/bookmarks", get(history::bookmarks))
         .route(
             "/v1/history/{agent}/{session_id}",
             get(history::conversation)
                 .patch(history::patch)
                 .delete(history::delete_copy),
-        )
-        .route(
-            "/v1/history/{agent}/{session_id}/bookmarks/{turn}",
-            put(history::bookmark_turn).delete(history::unbookmark_turn),
         )
         .route("/v1/history/{agent}/{session_id}/resume", post(history::resume))
         .route("/v1/history/{agent}/{session_id}/fork", post(history::fork))
@@ -2032,11 +2026,6 @@ pub fn router(state: AppState) -> Router {
             post(outside::history_open_outside),
         )
         .route("/v1/history/{agent}/{session_id}/export", get(history::export))
-        .route("/v1/history/{agent}/{session_id}/recordings", get(history::recordings))
-        .route(
-            "/v1/history/{agent}/{session_id}/recordings/{part}/frames",
-            get(history::recording_frames),
-        )
         .route("/v1/events", get(events::handler))
         .route("/v1/pty/{tab}", get(pty_ws::handler))
         .layer(axum::middleware::from_fn_with_state(state.clone(), guard::auth_guard))
