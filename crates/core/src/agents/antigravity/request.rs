@@ -86,8 +86,8 @@ fn known_detail(tool: &str, args: &Value, request: &Value) -> Option<PermissionD
 /// The risk a call Marshell can't read carries (slice 6d decision 10).
 const UNREADABLE: &str = "Marshell can't read this call";
 
-/// The first risk the request carries, judged against the request's `cwd`: the core sets it to the tab's
-/// folder, because agy's `workspacePaths` is empty. A call Marshell can't read is risky, so an agy update that
+/// The first risk the request carries, judged against the request's `cwd`: agy 1.6.4 sends one, and for agy 1.4, which
+/// names no folder, the core sets it to the tab's. A call Marshell can't read is risky, so an agy update that
 /// renames a tool or its arguments still reaches a card in Bypass: any `Other` but agy's own `read_file`.
 pub fn risk_of(request: &Value) -> Option<String> {
     let cwd = Path::new(request["cwd"].as_str().unwrap_or(""));

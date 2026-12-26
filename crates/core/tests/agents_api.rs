@@ -1088,7 +1088,9 @@ fn codex_live(version: Option<&str>) -> (AppState, axum::Router) {
         Vec::new(),
     )
     .with_codex_version(version.map(str::to_string))
-    .with_agent_path(|_| None);
+    .with_agent_path(|_| None)
+    // No test here answers a request: it passes at once, as when nobody does.
+    .with_permission_hold(std::time::Duration::from_millis(50));
     st.registry().reserve(
         "cx",
         marshell_core::registry::Relaunch {
@@ -1106,14 +1108,28 @@ fn codex_live(version: Option<&str>) -> (AppState, axum::Router) {
 }
 
 async fn codex_event(app: &axum::Router, event: Value) -> StatusCode {
+    codex_post(app, "event", event).await
+}
+
+async fn codex_post(app: &axum::Router, role: &str, event: Value) -> StatusCode {
     let req = base("POST", "/v1/hook")
-        .header("x-marshell-role", "event")
+        .header("x-marshell-role", role)
         .header("x-marshell-agent", "codex")
         .header("x-marshell-tab", "cx")
         .header("x-marshell-version", "0.0.0")
         .body(Body::from(event.to_string()))
         .unwrap();
     send(app, req).await.0
+}
+
+/// A recorded hook body or status line, by its path under `tests/fixtures/`. The recording's scratch folder may still be
+/// on the PC that made it, so its paths name one that is nowhere: no test reads a real file through them.
+fn recorded(path: &str) -> Value {
+    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(path);
+    let text = std::fs::read_to_string(file).unwrap();
+    serde_json::from_str(&text.replace("lc-675", "nowhere-marshell-test")).unwrap()
 }
 
 fn codex_row(st: &AppState) -> marshell_protocol::api::SessionInfo {
@@ -1145,6 +1161,37 @@ async fn a_codex_event_folds_into_its_tab() {
     let live = codex_row(&st).live.unwrap();
     assert_eq!(live.state, marshell_protocol::api::LiveState::Done);
     assert!(live.recap.is_some());
+}
+
+// #675: Codex 0.174 shows the status a recorded version does.
+#[tokio::test]
+async fn codex_0_174_shows_working_needs_you_and_done() {
+    use marshell_protocol::api::LiveState;
+    let (st, app) = codex_live(Some("0.174.0"));
+    // The recordings come from two Codex sessions: here they are one turn of one.
+    let one = |name: &str| {
+        let mut body = recorded(&format!("codex/hooks/0.174.0/{name}.json"));
+        body["session_id"] = json!("00000000-0000-4000-8000-000000000008");
+        body
+    };
+    let shown = || {
+        let row = codex_row(&st);
+        (row.live.map(|l| (l.state, l.phrase)), row.status_note)
+    };
+    let is = |state: LiveState, phrase: &str| (Some((state, phrase.to_string())), None);
+
+    codex_event(&app, one("SessionStart")).await;
+    codex_event(&app, one("UserPromptSubmit")).await;
+    assert_eq!(shown(), is(LiveState::Working, "Thinking"));
+    codex_event(&app, one("PreToolUse-shell")).await;
+    assert_eq!(shown(), is(LiveState::Working, "Running Command"));
+    codex_post(&app, "permission", one("PermissionRequest-shell")).await;
+    assert_eq!(shown(), is(LiveState::NeedsPermission, "Wants to Run Command"));
+    codex_event(&app, one("PostToolUse")).await;
+    assert_eq!(shown(), is(LiveState::Working, "Thinking"));
+    codex_event(&app, one("Stop-recap")).await;
+    assert_eq!(shown(), is(LiveState::Done, "Done"));
+    assert_eq!(codex_row(&st).live.unwrap().recap.unwrap().text, "Blocked");
 }
 
 #[tokio::test]
@@ -1290,6 +1337,49 @@ async fn an_antigravity_event_folds_into_its_tab() {
     assert_eq!(live.recap, None);
 }
 
+// #675: Antigravity 1.6 shows the status a recorded version does. agy says Needs you in its status line alone.
+#[tokio::test]
+async fn antigravity_1_6_4_shows_working_needs_you_and_done() {
+    use marshell_protocol::api::LiveState;
+    let (st, app) = agy_live(Some("1.6.4"));
+    let hook = |name: &str| recorded(&format!("antigravity/hooks/1.6.4/{name}.json"));
+    let line = |name: &str| recorded(&format!("antigravity/statusline/1.6.4/{name}.json"));
+    let shown = || {
+        let row = agy_row(&st);
+        (row.live.map(|l| (l.state, l.phrase)), row.status_note)
+    };
+    let is = |state: LiveState, phrase: &str| (Some((state, phrase.to_string())), None);
+
+    // 1.6.4's hook events name the directory agy works in, which 1.4's left to the status line.
+    let start = hook("SessionStart");
+    let dir = start["cwd"].as_str().unwrap().to_string();
+    agy_post(&app, "event", Some("SessionStart"), start).await;
+    assert_eq!(agy_row(&st).current_dir, Some(dir));
+    agy_post(&app, "event", Some("PreInvocation"), hook("PreInvocation")).await;
+    assert_eq!(shown(), is(LiveState::Working, "Thinking"));
+    agy_post(&app, "statusline", None, line("working")).await;
+    assert_eq!(shown(), is(LiveState::Working, "Thinking"));
+    let live = agy_row(&st).live.unwrap();
+    assert_eq!(live.model.as_deref(), Some("Gemini Helium (High)"));
+    agy_post(&app, "event", Some("PreToolUse"), hook("PreToolUse-run_command")).await;
+    assert_eq!(shown(), is(LiveState::Working, "Running Command"));
+    assert_eq!(agy_row(&st).attention, None);
+
+    agy_post(&app, "statusline", None, line("pending")).await;
+    let attention = agy_row(&st).attention.expect("agy's own prompt raises attention");
+    assert_eq!(attention.message.as_deref(), Some("Waiting for You in the Terminal"));
+
+    agy_post(&app, "event", Some("PostToolUse"), hook("PostToolUse")).await;
+    assert_eq!(agy_row(&st).attention, None);
+    assert_eq!(shown(), is(LiveState::Working, "Running Command"));
+    agy_post(&app, "event", Some("PostInvocation"), hook("PostInvocation")).await;
+    agy_post(&app, "event", Some("Stop"), hook("Stop")).await;
+    assert_eq!(shown(), is(LiveState::Done, "Done"));
+    agy_post(&app, "statusline", None, line("idle")).await;
+    assert_eq!(shown(), is(LiveState::Done, "Done"));
+    assert_eq!(agy_row(&st).live.unwrap().context_pct, Some(3));
+}
+
 #[tokio::test]
 async fn an_unrecorded_antigravity_version_leaves_no_status_and_says_why() {
     for (version, note) in [
@@ -1334,6 +1424,61 @@ async fn the_event_log_keeps_no_last_user_input_or_email() {
     // Nor in the row.
     let row = format!("{:?}", agy_row(&st));
     assert!(!row.contains(&input) && !row.contains(&email), "{row}");
+}
+
+/// Whether a file under `dir` holds `text`.
+fn a_file_holds(dir: &std::path::Path, text: &str) -> bool {
+    std::fs::read_dir(dir).unwrap().any(|entry| {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            return a_file_holds(&path, text);
+        }
+        std::fs::read(&path).is_ok_and(|bytes| bytes.windows(text.len()).any(|w| w == text.as_bytes()))
+    })
+}
+
+// #675: agy 1.6 names the conversation after the person's prompt. Its title is as personal as the prompt.
+#[tokio::test]
+async fn an_antigravity_conversation_title_is_kept_and_shown_nowhere() {
+    let (st, app) = agy_live(Some("1.6.4"));
+    for name in ["pending", "idle"] {
+        let line = recorded(&format!("antigravity/statusline/1.6.4/{name}.json"));
+        let title = line["conversation_title"].as_str().unwrap().to_string();
+        agy_post(&app, "statusline", None, line).await;
+        let kept = st.hook_log().latest_statusline(None).expect("the status line is kept");
+        assert_eq!(kept.body["version"], "1.6.4", "{name}: the rest is kept");
+        assert!(kept.body.get("conversation_title").is_none(), "{name}: {}", kept.body);
+        assert!(!kept.body.to_string().contains(&title), "{name}: {}", kept.body);
+        let (_, sessions) = get(&app, "/v1/sessions").await;
+        assert!(sessions.to_string().contains("Gemini Helium"), "{name}: {sessions}");
+        assert!(!sessions.to_string().contains(&title), "{name}: {sessions}");
+        assert!(!a_file_holds(st.home(), &title), "{name}");
+    }
+}
+
+// #675: agy 1.6 sends a tool's output in `result`, as Claude Code and Codex send it in `tool_response`. It stays in the
+// event log in memory, as theirs does, and reaches neither the row nor a file.
+#[tokio::test]
+async fn an_antigravity_tools_output_stays_in_the_event_log_as_codexs_does() {
+    const AGY: &str = "Command exited with code 0.";
+    const CODEX: &str = "Wall time: 1.7 seconds";
+    let (agy, agy_app) = agy_live(Some("1.6.4"));
+    let post = recorded("antigravity/hooks/1.6.4/PostToolUse.json");
+    assert!(post["result"].as_str().unwrap().contains(AGY));
+    agy_post(&agy_app, "event", Some("PostToolUse"), post).await;
+    let (codex, codex_app) = codex_live(Some("0.174.0"));
+    let post = recorded("codex/hooks/0.174.0/PostToolUse-apply_patch.json");
+    assert!(post["tool_response"].as_str().unwrap().contains(CODEX));
+    codex_event(&codex_app, post).await;
+
+    for (st, app, output) in [(&agy, &agy_app, AGY), (&codex, &codex_app, CODEX)] {
+        let (_, events) = get(app, "/v1/hook/events").await;
+        assert!(events.to_string().contains(output), "{events}");
+        let (_, sessions) = get(app, "/v1/sessions").await;
+        assert!(sessions.to_string().contains("Thinking"), "{sessions}");
+        assert!(!sessions.to_string().contains(output), "{sessions}");
+        assert!(!a_file_holds(st.home(), output), "{output}");
+    }
 }
 
 #[tokio::test]

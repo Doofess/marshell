@@ -18,7 +18,7 @@ pub fn context_output(note: &str) -> serde_json::Value {
 
 /// The Codex versions whose hook events are recorded in `tests/fixtures/codex/hooks/<version>/`.
 /// One entry per minor line: its oldest recorded patch.
-pub const FIXTURE_VERSIONS: &[(u32, u32, u32)] = &[(0, 163, 0)];
+pub const FIXTURE_VERSIONS: &[(u32, u32, u32)] = &[(0, 163, 0), (0, 174, 0)];
 
 /// Known: the same minor line as a recorded fixture set, and not older than its oldest patch.
 pub fn version_gate(version: Option<&str>) -> Gate {
@@ -102,8 +102,8 @@ mod tests {
     }
 
     #[test]
-    fn codex_0_163_is_known() {
-        for v in ["0.163.0", "0.163.4"] {
+    fn codex_0_163_and_0_174_are_known() {
+        for v in ["0.163.0", "0.163.4", "0.174.0", "0.174.2"] {
             assert_eq!(version_gate(Some(v)), Gate::Known, "{v}");
         }
     }

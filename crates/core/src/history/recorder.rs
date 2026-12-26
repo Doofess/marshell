@@ -258,9 +258,9 @@ impl History {
         let text = |key: &str| body.get(key).and_then(Value::as_str);
         // Only the fields below are read from an agy body: its `lastUserInput` is the person's own text.
         let (event, session_id, transcript_path, cwd) = if antigravity {
-            // agy's body has no event name; the bridge adds it from `--event`. agy's `workspacePaths` is always empty, so
-            // the folder is the tab's: its current directory as this hook comes, else where it started (the owner's
-            // ruling 50). A tab the registry doesn't know has no folder, so no link.
+            // agy's body has no `hook_event_name`; the bridge adds it from `--event`. The folder is the tab's: its current
+            // directory as this hook comes, else where it started (the owner's ruling 50). agy's `workspacePaths` (empty
+            // on 1.4, the project folder on 1.6.4) isn't read. A tab the registry doesn't know has no folder, so no link.
             let registry = self.registry.as_ref()?;
             let current = registry
                 .current_dir(tab_id)

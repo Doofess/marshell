@@ -1,8 +1,8 @@
 //! Folds Antigravity CLI's hook events and status line into a session's live status.
 //!
-//! agy's hook bodies carry no event name: the bridge adds `hook_event_name` from its `--event` flag. A body's
-//! `lastUserInput` and a status line's `email` are personal: `strip_personal` takes them out at the door, and
-//! nothing here reads or copies either.
+//! agy's hook bodies carry no `hook_event_name` (1.6 names its event in `hookEventName`, 1.4 nowhere): the bridge adds
+//! it from its `--event` flag. A body's `lastUserInput` and a status line's `email` and `conversation_title` are
+//! personal: `strip_personal` takes them out at the door, and nothing here reads or copies any of them.
 
 use crate::agents::common::{DETAIL_MAX, WORKING, blank, wants};
 use marshell_protocol::api::{LiveState, LiveStatus};
