@@ -4,9 +4,16 @@
 //! it from its `--event` flag. A body's `lastUserInput` and a status line's `email` and `conversation_title` are
 //! personal: `strip_personal` takes them out at the door, and nothing here reads or copies any of them.
 
-use crate::agents::common::{DETAIL_MAX, WORKING, blank, wants};
+use crate::agents::common::{DETAIL_MAX, Needed, NeededFields, WORKING, blank, wants};
 use marshell_protocol::api::{LiveState, LiveStatus};
 use serde_json::Value;
+
+/// The fields the status needs of each hook event (`common::NeededFields`). A `Stop` that failed is told from one that
+/// didn't by its `error` alone, which is `""` in a good one.
+pub const NEEDED: NeededFields = &[
+    ("PreToolUse", &[Needed::Value("/toolCall/name")]),
+    ("Stop", &[Needed::Value("/error")]),
+];
 
 /// The first non-empty line, trimmed, cut at `max` characters with an ellipsis.
 fn first_line(text: &str, max: usize) -> String {

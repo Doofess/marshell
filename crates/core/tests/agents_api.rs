@@ -1197,7 +1197,10 @@ async fn codex_0_174_shows_working_needs_you_and_done() {
 #[tokio::test]
 async fn an_unrecorded_codex_version_leaves_no_status_and_says_why() {
     for (version, note) in [
-        (Some("0.170.0"), "Codex 0.170.0 is not one Marshell has recorded yet"),
+        (
+            Some("0.170.0-alpha.1"),
+            "Codex 0.170.0-alpha.1 is not one Marshell has recorded yet",
+        ),
         (None, "Codex's version could not be read"),
     ] {
         let (st, app) = codex_live(version);
@@ -1383,7 +1386,10 @@ async fn antigravity_1_6_4_shows_working_needs_you_and_done() {
 #[tokio::test]
 async fn an_unrecorded_antigravity_version_leaves_no_status_and_says_why() {
     for (version, note) in [
-        (Some("1.5.0"), "Antigravity 1.5.0 is not one Marshell has recorded yet"),
+        (
+            Some("1.5.0-rc.1"),
+            "Antigravity 1.5.0-rc.1 is not one Marshell has recorded yet",
+        ),
         (None, "Antigravity's version could not be read"),
     ] {
         let (st, app) = agy_live(version);

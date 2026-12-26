@@ -25,7 +25,7 @@ pub fn skips_all(user_home: &Path) -> Option<String> {
 /// `tests/fixtures/antigravity/{hooks,statusline}/<version>/`. One entry per minor line: its oldest recorded patch.
 pub const FIXTURE_VERSIONS: &[(u32, u32, u32)] = &[(1, 4, 7), (1, 6, 4)];
 
-/// Known: the same minor line as a recorded fixture set, and not older than its oldest patch.
+/// Known: the same minor line as a recorded fixture set, and not older than its oldest patch. Newer: see `common`.
 pub fn version_gate(version: Option<&str>) -> Gate {
     super::common::version_gate("Antigravity", FIXTURE_VERSIONS, version)
 }
@@ -100,11 +100,13 @@ mod tests {
     }
 
     #[test]
-    fn a_later_version_is_not_recorded() {
-        assert_eq!(
-            version_gate(Some("1.5.0")),
-            Gate::Unknown("Antigravity 1.5.0 is not one Marshell has recorded yet".to_string())
-        );
+    fn a_later_version_is_newer_but_for_an_early_patch_of_a_recorded_line() {
+        for v in ["1.5.0", "1.7.0"] {
+            assert_eq!(
+                version_gate(Some(v)),
+                Gate::Newer(format!("Antigravity {v} sends events Marshell can't read"))
+            );
+        }
         // A patch of a recorded line, older than the one recorded.
         assert_eq!(
             version_gate(Some("1.6.3")),

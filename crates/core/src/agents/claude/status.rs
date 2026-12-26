@@ -1,8 +1,28 @@
 //! Folds Claude Code's hook events and status line into a session's live status.
 
-use crate::agents::common::{DETAIL_MAX, WORKING, blank, is_mcp_tool, wants};
+use crate::agents::common::{DETAIL_MAX, Needed, NeededFields, WORKING, blank, is_mcp_tool, wants};
 use marshell_protocol::api::{LiveState, LiveStatus, Recap, SessionMode};
 use serde_json::Value;
+
+/// The fields the status needs of each event (`common::NeededFields`): `fold_event`'s, the subagent count's
+/// (`fold_subagents`) and the stuck check's, which tells two calls apart by the whole `tool_input`.
+///
+/// Left out: a `Stop`'s `last_assistant_message`, though each recording has it. Claude Code documents it as optional
+/// (`last_assistant_message?`, https://code.claude.com/docs/en/agent-sdk/typescript, read 2026-12-26), and without it the
+/// row only keeps the recap it had. `background_tasks` is documented as optional too, and stays: without it a turn whose
+/// subagents still run would read Done.
+pub const NEEDED: NeededFields = &[
+    (
+        "PreToolUse",
+        &[Needed::Value("/tool_name"), Needed::Value("/tool_input")],
+    ),
+    ("PermissionRequest", &[Needed::Value("/tool_name")]),
+    ("Notification", &[Needed::Value("/notification_type")]),
+    ("Stop", &[Needed::Value("/background_tasks")]),
+    ("StopFailure", &[Needed::Value("/error")]),
+    ("SubagentStart", &[Needed::Value("/agent_id")]),
+    ("SubagentStop", &[Needed::Value("/agent_id")]),
+];
 
 /// The main turn has stopped while background subagents are still running.
 pub const WAITING_PHRASE: &str = "Waiting for Subagents";
