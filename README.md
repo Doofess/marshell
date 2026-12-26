@@ -12,7 +12,7 @@ A Terminal made for running harnesses. Claude Code, Codex CLI and Antigravity ea
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/main-window-dark.png">
-  <img src="docs/images/main-window-light.png" alt="Marshell with five Claude Code sessions in the sidebar, four done and one waiting for its subagents. The Side Pane shows the file tree with main.rs open.">
+  <img src="docs/images/main-window-light.png" alt="Marshell with a Claude Code session on screen, the tab list on the left, and the Side Pane on the right with a source file and the file tree.">
 </picture>
 
 **The problem.** Run three harnesses and you get a pile of terminal windows. One has been waiting on you for ten minutes, and nothing told you.
