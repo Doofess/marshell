@@ -59,10 +59,12 @@ describe("Mark unread on the rows the row mapper really builds", () => {
   it("is offered on a live row with a finished turn", () => {
     expect(offered({ live: liveStatus })).toBe(true);
     expect(offered({ live: { ...liveStatus, state: "idle" } })).toBe(true);
+    // The agent's own prompt beside live status: the row isn't limited (#711).
+    expect(offered({ live: liveStatus, attention: { message: "Waiting", since_ms: 1, limited: true } })).toBe(true);
   });
   it("is not offered where the row says its status is limited, however the mapper marks it", () => {
-    // The limited Needs you over live status: marked by `note`, with no `statusNote`.
-    expect(offered({ live: liveStatus, attention: { message: "Waiting", since_ms: 1, limited: true } })).toBe(false);
+    // A limited Needs you with no live status: marked by `note`, with no `statusNote`.
+    expect(offered({ attention: { message: "Waiting", since_ms: 1, limited: true } })).toBe(false);
     // The pty fallback: Working or Idle from output, noted "Status limited".
     expect(offered({ activity: "working" }, { claude: "installed" })).toBe(false);
     expect(offered({ activity: "idle", status_note: "Hooks not trusted yet" }, { claude: "installed" })).toBe(false);
