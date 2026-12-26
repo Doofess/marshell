@@ -502,6 +502,25 @@ async fn a_start_that_was_cut_short_is_finished_by_the_next() {
     }
 }
 
+/// A marks file is replaced in one step, never written over, which a power cut would leave cut short. Another name of the
+/// same file shows it: it still has the old bytes, as the file under the marks file's name is a new one.
+#[tokio::test]
+async fn a_marks_file_is_replaced_and_never_written_over() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (home, own) = (tmp.path().join("home"), tmp.path().join("own"));
+    let names = ["one.marks.json", "one.marks.json.bak"];
+    std::fs::create_dir_all(&own).unwrap();
+    for name in names {
+        seed(&home.join(ARCHIVE), &[(name, MARKED)]);
+        std::fs::hard_link(home.join(ARCHIVE).join(name), own.join(name)).unwrap();
+    }
+
+    start_once(&home).await;
+
+    assert_kept(&home.join(ARCHIVE), &names.map(|name| (name, UNMARKED)));
+    assert_kept(&own, &names.map(|name| (name, MARKED)));
+}
+
 /// A second start finds nothing to do, so no file is written again: the backup folder would copy each one anew.
 #[tokio::test]
 async fn a_file_without_bookmarks_is_not_written_again() {
@@ -548,6 +567,26 @@ async fn marks_files_behind_a_link_stay_as_they_are() {
             assert_kept(&home, &[("history/archive/codex/two.marks.json", UNMARKED)]);
         }
     }
+}
+
+/// A link in a marks file's own place is not Marshell's: it stays with what it leads to, and it isn't a failure to log.
+#[test]
+fn a_link_in_a_marks_files_place_stays() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (home, own) = (tmp.path().join("home"), tmp.path().join("own"));
+    let kept = [("one.marks.json", MARKED), ("own.txt", "mine")];
+    seed(&own, &kept);
+    seed(&home, &[("history/archive/claude/two.marks.json", MARKED)]);
+    let link = home.join(ARCHIVE).join("one.marks.json");
+    link_folder(&own, &link);
+
+    let logged = start_in_a_process(tmp.path(), home.to_str().unwrap());
+
+    let kind = std::fs::symlink_metadata(&link).unwrap().file_type();
+    assert!(kind.is_symlink(), "the link itself is the person's");
+    assert_kept(&own, &kept);
+    assert_kept(&home, &[("history/archive/claude/two.marks.json", UNMARKED)]);
+    assert_eq!(logged, Vec::<String>::new());
 }
 
 /// A marks file that another program holds can't be replaced: it stays whole, the others lose their bookmarks all the
