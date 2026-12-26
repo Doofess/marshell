@@ -1004,7 +1004,8 @@ async fn an_own_agents_conversation_is_copied_and_opened_as_the_own_agent() {
         id: "my-codex".into(),
         name: "My Codex".into(),
     };
-    st.history().note_event_as("codex", "ghost", &body, 1, None, Some(&own));
+    st.history()
+        .note_event_as("codex", "ghost", &body, 1, None, Some(&own), false);
 
     let (status, copied) = get(&app, "/v1/history/codex/cdx-o/resume-command").await;
     assert_eq!(status, StatusCode::OK, "{copied}");
@@ -1094,7 +1095,8 @@ fn record_in_distro(
         id: id.into(),
         name: name.into(),
     });
-    st.history().note_event_as("codex", id, &body, 1, None, own.as_ref());
+    st.history()
+        .note_event_as("codex", id, &body, 1, None, own.as_ref(), false);
     let mut meta = st.history().latest_for_tab(id).unwrap();
     meta.distro = Some(distro.into());
     marshell_core::history::archive::write_meta(home, &meta).unwrap();

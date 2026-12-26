@@ -306,6 +306,8 @@ fn holds_for(registry: &crate::registry::Registry, tab: &str, from: Option<u64>)
 /// - A main session's `SessionStart` (a subagent's events carry its `agent_id`) is its start: it runs an ended session
 ///   again, and a tab whose launched harness returned to its shell takes this new one's reports, the start's own
 ///   included. `SessionEnd` is its end. Any other event, a permission request or a status line says it runs.
+/// - A person's prompt starts a turn and `Stop` ends one. Antigravity's prompt may also be the first word of a
+///   conversation the person picked or resumed (`HarnessReport::UnannouncedTurn`).
 /// - The session is the body's `session_id`; Antigravity's hook events name it `conversationId` (its status line says
 ///   `session_id`).
 /// - The directory is the body's `cwd`, exactly as the harness wrote it: Claude Code's and Codex's events and the status
@@ -338,6 +340,16 @@ fn harness_report<'a>(agent: &'a str, role: HookRole, json: &'a serde_json::Valu
             }
         }
         Some("SessionEnd") => HarnessReport::Ended { agent, session_id },
+        // Antigravity doesn't say when the person picks a conversation: neither its `/resume`
+        // (`docs/research/2026-12-26-codex-antigravity-hook-events.md`) nor `--conversation`
+        // (`docs/research/2026-10-26-antigravity-hooks.md`, A8) sends a start, so the first model call of a prompt is the
+        // conversation's first word. Claude Code and Codex send a start that says `resume`, and their prompts aren't read
+        // so: a background `claude -p` with `--input-format stream-json` sends several (#478).
+        Some(_)
+            if agent == "antigravity" && role == HookRole::Event && starts_prompt(agent, json) && own_root(json) =>
+        {
+            HarnessReport::UnannouncedTurn { agent, session_id, dir }
+        }
         // A main session's turn starts at the person's prompt (Antigravity: at a model call) and ends at its `Stop`, or
         // where it was cut short (`turn_event`), so a new session between its turns is a new conversation and one in a
         // turn runs below it (#423).
@@ -349,11 +361,6 @@ fn harness_report<'a>(agent: &'a str, role: HookRole, json: &'a serde_json::Valu
                 session_id,
                 dir,
                 starts: turn_event(agent, name) == Some(true),
-                // Antigravity's `--conversation` resumes with no start (`docs/research/2026-10-26-antigravity-hooks.md`,
-                // A8), so its first model call of a prompt is the first word of a resumed conversation. Claude Code's and
-                // Codex's starts say `resume`, and their prompts aren't read so: a background `claude -p` with
-                // `--input-format stream-json` sends several (#478).
-                resumes: agent == "antigravity" && starts_prompt(agent, json),
             }
         }
         _ => HarnessReport::Running { agent, session_id, dir },
@@ -372,6 +379,15 @@ fn starts_prompt(agent: &str, json: &serde_json::Value) -> bool {
         }
         _ => false,
     }
+}
+
+/// Whether Antigravity's hook event `json` is of a conversation that belongs to no other: its `rootConversationId` is its
+/// own id, as in every recording of 1.6.4, or it names none (absent on 1.4; null or empty is read so too). One that
+/// names another is taken for a subagent's, whose turn is never a person's pick. No subagent is recorded, so that a
+/// subagent's event looks so is unproven.
+fn own_root(json: &serde_json::Value) -> bool {
+    json.get("rootConversationId")
+        .is_none_or(|root| root.is_null() || root == "" || Some(root) == json.get("conversationId"))
 }
 
 /// The session a hook call of `agent` came from: the body's `session_id`, which Antigravity's hook events name
@@ -563,13 +579,15 @@ async fn record_history_of(
     let own = current
         .then(|| own_agent_of(st, agent, tab, session_of(agent, body)))
         .flatten();
+    // One that runs below the one in front of the tab isn't what the tab resumes (#689).
+    let below = current && st.registry().runs_below(tab, agent, session_of(agent, body));
     let (agent, tab, body) = (agent.to_string(), tab.to_string(), body.clone());
     let (noter, asker) = (history.clone(), st.clone());
     // A WSL tab's agent reports Linux paths: the note reads them under the distro the call's process runs in (where that
     // isn't known, the first lookup of a profile without `-d` runs `wsl.exe`, so it sits in the blocking task).
     let meta = tokio::task::spawn_blocking(move || {
         let distro = distro_of_call(&asker, &agent, session_of(&agent, &body), &tab, generation);
-        noter.note_event_as(&agent, &tab, &body, at_ms, distro.as_deref(), own.as_ref())
+        noter.note_event_as(&agent, &tab, &body, at_ms, distro.as_deref(), own.as_ref(), below)
     })
     .await
     .unwrap_or(None);
@@ -3124,6 +3142,98 @@ mod tests {
         let row = row_of(&st);
         assert_eq!(row.harness.as_deref(), Some("codex"));
         assert_eq!(row.current_dir.as_deref(), Some("C:/work/b"));
+    }
+
+    /// #689: a session that runs below the one in front (its Bash tool's `claude -p` or `codex exec`) never becomes the
+    /// tab's latest conversation, which "Copy resume command", Resume and Restart read, also when it ends after the turn
+    /// it was started in. It is recorded as one of the tab's all the same.
+    #[tokio::test]
+    async fn a_session_below_the_one_in_front_is_never_the_tabs_latest_conversation() {
+        const FRONT: &str = "00000000-0000-4000-8000-00000000000a";
+        const BELOW: &str = "00000000-0000-4000-8000-00000000000b";
+        for agent in ["claude", "codex"] {
+            let home = tempfile::tempdir().unwrap();
+            let st = settling_shell_tab(home.path());
+            st.history().set_settle(Duration::from_millis(60));
+            shell_mark(&st, crate::pty::Mark::Executed);
+            let says = async |id: &str, name: &str| {
+                let file = match agent {
+                    "codex" => format!("rollout-2026-12-26T03-41-46-{id}.jsonl"),
+                    _ => format!("{id}.jsonl"),
+                };
+                // The latest is told by the millisecond.
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                std::fs::write(home.path().join(&file), "{}\n").unwrap();
+                let body = json!({
+                    "hook_event_name": name, "session_id": id, "cwd": home.path(), "source": "startup",
+                    "transcript_path": home.path().join(file),
+                });
+                event(&st, agent, body).await;
+            };
+            let latest = || st.history().latest_for_tab_of("a", agent).unwrap().session_id;
+            for name in ["SessionStart", "UserPromptSubmit"] {
+                says(FRONT, name).await;
+            }
+            for name in ["SessionStart", "UserPromptSubmit", "Stop"] {
+                says(BELOW, name).await;
+                assert_eq!(latest(), FRONT, "{agent}: {name} in the turn");
+            }
+            says(FRONT, "Stop").await;
+            says(BELOW, "Stop").await;
+            assert_eq!(latest(), FRONT, "{agent}: after the turn");
+            // The copies the turns' ends asked for carry the times of those ends.
+            while !st.history().is_idle() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert_eq!(latest(), FRONT, "{agent}: after the copies");
+            // The index is rebuilt from the sidecars.
+            let kept = |id: &str| {
+                crate::history::archive::read_meta(home.path(), agent, id)
+                    .unwrap()
+                    .unwrap()
+            };
+            assert!(kept(FRONT).updated_ms > kept(BELOW).updated_ms, "{agent}");
+            let below = st.history().get(agent, BELOW).unwrap().unwrap();
+            assert_eq!(below.tab_id, "a", "{agent}");
+            assert_eq!(below.previous_in_tab.as_deref(), Some(FRONT), "{agent}");
+        }
+    }
+
+    /// #689: an empty id names no session, so a status line that names none, sent from the background of the shell,
+    /// refuses nothing of the Antigravity started in front of it next.
+    #[tokio::test]
+    async fn a_status_line_with_an_empty_id_is_no_background_session() {
+        use crate::pty::Mark;
+        let home = tempfile::tempdir().unwrap();
+        let st = wsl_tab(home.path(), None, "1.6.4");
+        let line = || json!({"session_id": "", "cwd": "/home/me"});
+        shell_mark(&st, Mark::Executed);
+        shell_mark(&st, Mark::Finished(Some(0)));
+        statusline(&st, "antigravity", line()).await;
+        assert_eq!(row_of(&st).harness, None);
+        shell_mark(&st, Mark::Executed);
+        statusline(&st, "antigravity", line()).await;
+        assert_eq!(row_of(&st).harness.as_deref(), Some("antigravity"));
+    }
+
+    /// #689: only Antigravity leaves a picked conversation unannounced. Claude Code and Codex send a start for one, so a
+    /// prompt of another session with none, between turns of the one the tab follows, is still no pick (#478: a
+    /// background `claude -p` sends several prompts), in a WSL tab and in one launched as the harness.
+    #[tokio::test]
+    async fn a_prompt_of_another_claude_code_or_codex_session_between_turns_takes_nothing_over() {
+        for (agent, version) in [("claude", "2.1.302"), ("codex", "0.163.0")] {
+            for launched in [None, Some(agent)] {
+                let home = tempfile::tempdir().unwrap();
+                let st = wsl_tab(home.path(), launched, version).with_done_settle(SETTLE);
+                shell_mark(&st, crate::pty::Mark::Executed);
+                let front = vec![a_start(agent, "one"), a_prompt(agent, "one"), a_stop(agent, "one")];
+                post_run(&st, agent, front).await;
+                let before = row_of(&st);
+                assert_eq!(live_of(&st), Some(LiveState::Done), "{agent}, {launched:?}");
+                post_run(&st, agent, vec![a_prompt(agent, "two"), a_stop(agent, "two")]).await;
+                assert_eq!(row_of(&st), before, "{agent}, {launched:?}");
+            }
+        }
     }
 
     /// A Codex hook body as Codex 0.163.0 sent it.

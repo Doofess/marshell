@@ -45,6 +45,14 @@ pub fn write_meta(home: &Path, meta: &SessionMeta) -> anyhow::Result<()> {
         own_agent,
         ..meta.clone()
     };
+    // A copy carries the time of the event that asked for it, and the conversation may have been written since, to stay
+    // its tab's latest (`History::stay_latest`): in one tab the time never goes back.
+    if let Some(old) = stored
+        .as_ref()
+        .filter(|old| !old.tab_id.is_empty() && old.tab_id == meta.tab_id)
+    {
+        out.updated_ms = old.updated_ms.max(meta.updated_ms);
+    }
     // A conversation that ran in a Marshell tab stays Marshell's when a writer with no tab (an import) comes
     // after. A writer with a tab, such as a resume in another tab, takes it.
     if let Some(old) = stored.filter(|old| !old.tab_id.is_empty() && meta.tab_id.is_empty()) {

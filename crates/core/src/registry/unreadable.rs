@@ -24,6 +24,10 @@ pub(super) struct Unreadable {
     /// The sentence that live status is switched off for the harness, shown in place of `note` until an event comes with
     /// it on again (`Registry::set_status_off`).
     off: Option<String>,
+    /// The process is known to be gone while the row still names its harness (the end mark in a shell tab), so the
+    /// sentence stays until another process of the harness reports a start. Kept here, not read from the conversations
+    /// each time: the next process's first status line names its own, before anything of it starts (Antigravity).
+    gone: bool,
 }
 
 impl Entry {
@@ -92,8 +96,14 @@ impl Entry {
         }
     }
 
-    /// The marked process is gone, so whatever comes next is judged by its own events. True when the row changed.
+    /// The marked process is gone, so whatever comes next is judged by its own events. True when the row changed. A turn it
+    /// was quit in is over too, so the next conversation doesn't run below it.
     pub(super) fn unreadable_left(&mut self) -> bool {
+        if let Some(marked) = self.unreadable.as_ref().filter(|marked| marked.gone)
+            && let Some(followed) = self.harness_session.as_mut().filter(|f| f.agent == marked.agent)
+        {
+            followed.in_turn = false;
+        }
         let shown = self
             .unreadable
             .as_ref()
@@ -113,27 +123,51 @@ impl Entry {
         }
     }
 
+    /// Conversations of the tab lost their process (`Entry::leave`): where the marked harness's latest is one of them, so
+    /// did the mark.
+    pub(super) fn note_marked_gone(&mut self) {
+        let gone = self
+            .unreadable
+            .as_ref()
+            .is_some_and(|marked| self.last_process_gone(&marked.agent));
+        if let Some(marked) = self.unreadable.as_mut().filter(|_| gone) {
+            marked.gone = true;
+        }
+    }
+
     /// Whether the start of `agent`'s session `session_id` can only come from another process than the marked one, where
     /// nothing else said yet that the marked one is gone (a shell that marks no prompt, whose harness was quit and
     /// started again before the watcher looked). Never while the harness the tab was launched as runs: that is one
     /// process until its end mark.
     ///
     /// Either the marked process is known to be gone while the row still names its harness (the end mark in a shell tab,
-    /// `Held::gone`), or the start says it is a new process's (`Start::Process`) and no session of the marked one runs,
+    /// `marked_gone`), or the start says it is a new process's (`Start::Process`) and no session of the marked one runs,
     /// so it is not one its Bash tool started (`claude -p`), nor the marked session's own start arriving late.
     ///
     /// Or it is a conversation's start in a tab where nothing would tell a new process from the old one
     /// (`process_unseen`). `watched`: the watcher reads the tab's processes.
     pub(super) fn starts_afresh(&self, agent: &str, session_id: Option<&str>, start: Start, watched: bool) -> bool {
-        if self.launched_running() || self.unreadable.as_ref().is_none_or(|marked| marked.agent != agent) {
-            return false;
-        }
-        if self.behind_at_prompt(session_id) {
-            return false;
-        }
-        self.last_process_gone(agent)
-            || (start == Start::Process && !self.runs_below(agent, session_id) && !self.runs_session_of(agent))
-            || (start != Start::Process && self.process_unseen(agent, session_id, watched))
+        self.marked_gone(agent, session_id)
+            || (self.may_replace_marked(agent, session_id)
+                && if start == Start::Process {
+                    !self.runs_below(agent, session_id) && !self.runs_session_of(agent)
+                } else {
+                    self.process_unseen(agent, session_id, watched)
+                })
+    }
+
+    /// Whether the marked process is known to be gone (`Unreadable::gone`), so that `agent`'s session `session_id`, which
+    /// starts or starts a turn, runs in another one.
+    pub(super) fn marked_gone(&self, agent: &str, session_id: Option<&str>) -> bool {
+        self.may_replace_marked(agent, session_id) && self.unreadable.as_ref().is_some_and(|marked| marked.gone)
+    }
+
+    /// Whether `agent`'s session `session_id` could run in a process that took the place of a marked one of `agent`: not
+    /// while the harness the tab was launched as runs, nor in the background of the shell.
+    fn may_replace_marked(&self, agent: &str, session_id: Option<&str>) -> bool {
+        !self.launched_running()
+            && self.unreadable.as_ref().is_some_and(|marked| marked.agent == agent)
+            && !self.behind_at_prompt(session_id)
     }
 
     /// Whether `agent`'s session `session_id` starts where only hooks speak for the harness: the watcher doesn't name it
@@ -219,6 +253,7 @@ impl Registry {
             agent,
             note: note.to_string(),
             off: None,
+            gone: false,
         });
         // The shell panel's entry names no harness, so it shows no sentence yet; its status goes all the same.
         entry.drop_folded_status();
@@ -331,7 +366,6 @@ mod tests {
             session_id: Some(id),
             dir: None,
             starts,
-            resumes: false,
         }
     }
 
