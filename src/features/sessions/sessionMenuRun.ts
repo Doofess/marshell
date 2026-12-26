@@ -44,7 +44,6 @@ export function menuFacts(
     task: row?.task === true,
     setupOutput: row?.setupNote?.tabId !== undefined,
     muted: info?.muted === true,
-    bookmarkable: info?.agent === "claude",
     pausable: info !== undefined && info.state.kind === "running" && !info.paused && info.elevated !== true,
     pauseUnavailable: info !== undefined && info.state.kind === "running" && !info.paused && info.elevated === true,
     elevated: info?.elevated === true,
@@ -77,7 +76,6 @@ export async function runResumeItem(
 export function focusAfterMenu(itemId: string, confirms: boolean): "row" | "terminal" | null {
   switch (itemId) {
     case "resume":
-    case "bookmark":
     case "copy-resume":
     case "open-outside":
     case "mute":
