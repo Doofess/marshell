@@ -62,9 +62,9 @@ export class SettingsSync {
 
   /** Whether conversations run outside Marshell are copied. Kept from the last read, so every save sends it back unchanged. */
   private importOn = true;
-  /** The size limit on recordings and images, in GB. Kept from the last read, so every save sends it back unchanged. */
+  /** The size limit on images, in GB. Kept from the last read, so every save sends it back unchanged. */
   private limitGb: number | null = null;
-  /** The age limit on recordings and images, in days. Kept from the last read, so every save sends it back unchanged. */
+  /** The age limit on images, in days. Kept from the last read, so every save sends it back unchanged. */
   private limitDays: number | null = null;
   /** The backup folder for the history. Kept from the last read, so every save sends it back unchanged. */
   private backupDir: string | null = null;
@@ -216,7 +216,7 @@ export class SettingsSync {
     return this.importOn;
   }
 
-  /** The size and age limits on recordings and images, as of the last read or write. No limits until a read works. */
+  /** The size and age limits on images, as of the last read or write. No limits until a read works. */
   get historyLimits(): RetentionLimits {
     return { limit_gb: this.limitGb, limit_days: this.limitDays };
   }
@@ -317,7 +317,7 @@ export class SettingsSync {
     await this.writeFlags({ history_import: on });
   }
 
-  /** Saves the limits on recordings and images. Reads first, like `save`, and sends every other field back unchanged. A refusal (400) rejects with the core's body as the message. */
+  /** Saves the limits on images. Reads first, like `save`, and sends every other field back unchanged. A refusal (400) rejects with the core's body as the message. */
   async setHistoryLimits(limits: RetentionLimits): Promise<void> {
     await this.writeFlags({ history_limit_gb: limits.limit_gb, history_limit_days: limits.limit_days });
   }

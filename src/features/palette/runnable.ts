@@ -33,7 +33,7 @@ export type RunFacts = {
 type Need = Exclude<keyof RunFacts, "sessions"> | "two sessions";
 
 const NEEDS: ReadonlyArray<[Need, readonly string[]]> = [
-  ["focused", ["close", "rename", "focus-prompt", "find", "bookmark", "announce-status", "prompt-prev", "prompt-next", "move-up", "move-down"]],
+  ["focused", ["close", "rename", "focus-prompt", "find", "announce-status", "prompt-prev", "prompt-next", "move-up", "move-down"]],
   ["two sessions", ["move-up", "move-down"]],
   ["waiting", ["next-waiting"]],
   ["closed", ["reopen"]],

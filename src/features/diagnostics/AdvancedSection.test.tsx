@@ -95,7 +95,7 @@ describe("AdvancedView", () => {
     expect(h).toContain("Detailed logs");
     expect(h).toContain("Writes debug lines to Marshell&#x27;s log until Marshell restarts.");
     expect(h).toContain("Export diagnostics");
-    expect(h).toContain("Logs and setup only: no transcripts, recordings, prompts or hook events. Keys, tokens, your home folder and user name are replaced.");
+    expect(h).toContain("Logs and setup only: no transcripts, prompts or hook events. Keys, tokens, your home folder and user name are replaced.");
     expect(h).toContain(">Prepare export</button>");
   });
   it("disables the switch with its reason when logging is not running", () => {

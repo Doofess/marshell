@@ -100,7 +100,7 @@ export function AdvancedView({
             <h3 id="diagnostics-export-heading" tabIndex={-1} className="diagnostics-dialog__name">
               Export diagnostics
             </h3>
-            <p className="diagnostics-dialog__line">Logs and setup only: no transcripts, recordings, prompts or hook events. Keys, tokens, your home folder and user name are replaced.</p>
+            <p className="diagnostics-dialog__line">Logs and setup only: no transcripts, prompts or hook events. Keys, tokens, your home folder and user name are replaced.</p>
             {(preview === "preparing" || preview === "expired") && (
               <p className={preview === "expired" ? "diagnostics-dialog__error" : "diagnostics-dialog__line"}>{preview === "preparing" ? "Preparing the export…" : EXPIRED}</p>
             )}

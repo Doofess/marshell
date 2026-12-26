@@ -68,8 +68,6 @@ export type SessionShortcut =
   | { kind: "history" }
   /** Open the Menu, or close it when it is open (Ctrl+Shift+M; Cmd+E on macOS). */
   | { kind: "menu" }
-  /** Bookmark the current point of the focused Claude Code session (Ctrl+Shift+B). */
-  | { kind: "bookmark" }
   /** Focus the needs-you lane's target card, the oldest waiting request (Ctrl+Shift+N; Cmd+N on macOS). */
   | { kind: "nextWaiting" }
   /** Go to the oldest unread terminal of the list and scroll it to its last line (Ctrl+Shift+Alt+N; ⌘⌥N on macOS). */
@@ -244,8 +242,6 @@ export function commandShortcut(id: string): SessionShortcut | null {
       return { kind: "mark", what: "read" };
     case "mark-all-read":
       return { kind: "mark", what: "all" };
-    case "bookmark":
-      return { kind: "bookmark" };
     case "history":
       return { kind: "history" };
     case "menu":

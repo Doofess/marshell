@@ -27,8 +27,6 @@ import { LiveCard, useCards, type Answer } from "../approval/LiveCard";
 import { LiveDepartures } from "../departures/LiveDepartures";
 import type { ApprovalRequest } from "../approval/types";
 import { close as closeWindow, minimize as minimizeWindow, onMaximizedChange, toggleMaximize } from "../../lib/window/appWindow";
-import { bookmarkSession } from "./bookmark";
-import { copyRecordingPath } from "./recording";
 import { addFailure, clipboardText, deliveryFor, noticeFor, type Delivery } from "../regions/deliver";
 import { regionText } from "../regions/region";
 import { pasteAttachment, pastePaths, saveAttachment } from "../regions/regionsApi";
@@ -1846,9 +1844,6 @@ export function LiveApp() {
         case "continue":
           void actions.cont(id);
           break;
-        case "bookmark":
-          if (endpoint) void bookmarkSession(endpoint, id, announce);
-          break;
         case "copy-resume":
         case "open-outside":
           if (endpoint && info) void runResumeItem(itemId, { tabId: id, running: sessionRunning(info) }, { endpoint, announce, write: (t) => navigator.clipboard.writeText(t) });
@@ -2248,13 +2243,6 @@ export function LiveApp() {
           }
           return true;
         }
-        // Marks the focused session's current point. The answer, or the refusal, is announced.
-        case "bookmark": {
-          const ep = endpointRef.current;
-          const id = stateRef.current.focusedId;
-          if (ep && id) void bookmarkSession(ep, id, announce);
-          return true;
-        }
         default:
           return false;
       }
@@ -2360,7 +2348,6 @@ export function LiveApp() {
     // After the palette has given focus back, so the trust card returns it to where it was.
     if (id === "run-script") return void setTimeout(runRepoScript, 0);
     if (id === "stop-script") return void stopRepoScript();
-    if (id === "copy-recording-path") return void (endpoint && focusedId && copyRecordingPath(endpoint, focusedId, announce));
     // After the palette has given focus back, so the sheet takes it from the right place and returns it there.
     if (id === "review-task") return void setTimeout(() => reviewSession(focusedId), 0);
     // A task whose folder is gone has no session: its sheet (only the remove step) opens for no tab.
