@@ -71,6 +71,9 @@ export async function mouseTerminal(modes: string) {
   const textarea = Object.assign(new Node(screen), { focus, select() {}, style: {} as Record<string, string>, value: "" });
   const selection = {
     selectionText: "",
+    get hasSelection() {
+      return selection.selectionText !== "";
+    },
     enable() {},
     disable() {},
     // Off macOS xterm keeps a press with Shift for a selection and reports nothing.

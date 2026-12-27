@@ -426,6 +426,41 @@ describe("SettingsSync: changes", () => {
   });
 });
 
+describe("SettingsSync: right-click pastes", () => {
+  const read = (on?: boolean) => async (): Promise<Settings> => ({ appearance: large, pause_warned: false, onboarded: false, close_to_tray: null, status_off: [], notifications: N, history_import: true, history_limit_gb: null, history_limit_days: null, history_backup_dir: null, default_folder: null, default_folder_asked: false, browser: BR, files: FI, changes: CH, ...(on === undefined ? {} : { right_click_pastes: on }) });
+
+  it("is unknown until a read has worked, and off in settings from before it existed", async () => {
+    const { sync } = setup(read());
+    expect(sync.rightClickPastes).toBeNull();
+    await sync.load();
+    expect(sync.rightClickPastes).toBe(false);
+  });
+
+  it("every other save sends it back, so none turns it off", async () => {
+    const { api, sync } = setup(read(true));
+    await sync.load();
+    expect(sync.rightClickPastes).toBe(true);
+    await sync.save(DEFAULT_APPEARANCE);
+    expect(api.put).toHaveBeenLastCalledWith(ep, expect.objectContaining({ right_click_pastes: true }));
+    await sync.setCloseToTray(true);
+    expect(api.put).toHaveBeenLastCalledWith(ep, expect.objectContaining({ right_click_pastes: true, close_to_tray: true }));
+    await sync.setBrowser({ terminal_links: false });
+    expect(api.put).toHaveBeenLastCalledWith(ep, expect.objectContaining({ right_click_pastes: true }));
+    expect(sync.rightClickPastes).toBe(true);
+  });
+
+  it("a save turns it on and off, tells the open terminals, and keeps the rest", async () => {
+    const { api, sync } = setup(read());
+    await sync.load();
+    const heard: Array<boolean | null> = [];
+    sync.subscribe(() => heard.push(sync.rightClickPastes));
+    await sync.setRightClickPastes(true);
+    expect(api.put).toHaveBeenLastCalledWith(ep, { ...(await read(true)()) });
+    await sync.setRightClickPastes(false);
+    expect(heard).toEqual([true, false]);
+  });
+});
+
 describe("loadWithRetry", () => {
   const sleeps = () => {
     const waited: number[] = [];

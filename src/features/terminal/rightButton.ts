@@ -10,8 +10,9 @@ const RIGHT_BIT = 2;
 const MIDDLE_BIT = 4;
 
 /**
- * Keeps the right button from a program that reads the mouse, so a right-click only opens the menu. xterm reports the button to
- * the program too, and Claude Code pastes on its release (#370).
+ * Keeps the right button from a program that reads the mouse, so a right-click is Marshell's alone: it opens the menu, or with
+ * "Right-click pastes" on it pastes (rightClickPaste.ts). xterm reports the button to the program too, and Claude Code pastes on
+ * its release (#370).
  *
  * Called once the terminal is open, so xterm's own listeners come first. The menu's own event passes untouched: xterm answers it
  * as it does with no program reading the mouse, and the browser opens the menu.

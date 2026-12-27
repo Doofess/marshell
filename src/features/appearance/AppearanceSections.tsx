@@ -1,11 +1,15 @@
 import { useEffect, useEffectEvent, useId, useMemo, useState, type KeyboardEvent, type ReactNode } from "react";
+import { Switch } from "../../components/Switch/Switch";
 import type { Appearance } from "../../generated/Appearance";
 import type { FoundFile } from "../../generated/FoundFile";
 import type { ImportedTheme } from "../../generated/ImportedTheme";
 import type { InstalledFonts } from "../../generated/InstalledFonts";
 import { getEndpoint } from "../../lib/api/client";
 import { settings as settingsApi } from "../../lib/api/settings";
+import { toggledText } from "../browser/browserMenu";
+import { SETTINGS_UNREAD } from "../browser/cookies";
 import { FontPicker } from "../terminal/FontPicker";
+import { useRightClickPastes } from "../terminal/rightClickSetting";
 import { fontStack, resolveTerminalFont } from "../terminal/terminalFont";
 import { resolveTerminalTheme, type Scheme } from "../terminal/terminalTheme";
 import { useAppScheme } from "../terminal/useAppScheme";
@@ -34,6 +38,8 @@ export type AppearanceViewState = {
   size: Draft;
   /** The terminal font chosen in the list and what Apply did. */
   font: FontDraft;
+  /** "Right-click pastes": `on` is null until the settings are read, `failed` after a read that failed. */
+  rightClick: { on: boolean | null; failed: boolean };
   importError: string | null;
 };
 
@@ -46,11 +52,23 @@ export type AppearanceHandlers = {
   say(text: string): void;
   onSizeText(text: string): void;
   commitSize(): void;
+  setRightClick(on: boolean): void;
   importFile(file: File): void;
   onClose?(): void;
 };
 
-const ANSI_KEYS = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white", "brightBlack", "brightRed", "brightGreen", "brightYellow", "brightBlue", "brightMagenta", "brightCyan", "brightWhite"] as const;
+const RIGHT_CLICK = "Right-click pastes";
+const NOT_SAVED = "The setting wasn't saved.";
+
+/** Saves "Right-click pastes" and says what happened. */
+export function saveRightClick(set: (on: boolean) => Promise<void>, say: (text: string) => void, on: boolean): Promise<void> {
+  return set(on).then(
+    () => say(toggledText(RIGHT_CLICK, on)),
+    () => say(NOT_SAVED),
+  );
+}
+
+const ANSI_KEYS =["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white", "brightBlack", "brightRed", "brightGreen", "brightYellow", "brightBlue", "brightMagenta", "brightCyan", "brightWhite"] as const;
 
 const onEnter = (commit: () => void) => (e: KeyboardEvent) => {
   if (e.key === "Enter") commit();
@@ -134,7 +152,7 @@ export function AppearanceView({ state, handlers }: { state: AppearanceViewState
   );
 }
 
-/** The Terminal section's fields: the terminal theme and its preview, the font, the font size, and imported themes. */
+/** The Terminal section's fields: the terminal theme and its preview, the font, the font size, "Right-click pastes", and imported themes. */
 export function TerminalView({ state, handlers }: { state: AppearanceViewState; handlers: AppearanceHandlers }) {
   const { appearance: a, error } = state;
   const ids = { themeHelp: useId(), size: useId(), sizeWhy: useId(), file: useId() };
@@ -207,6 +225,11 @@ export function TerminalView({ state, handlers }: { state: AppearanceViewState; 
             )}
           </div>
           <ErrorAt at="terminal" error={error} />
+      </div>
+
+      <div className="appearance__section">
+        <Switch label={RIGHT_CLICK} checked={state.rightClick.on === true} disabled={state.rightClick.on === null} reason={state.rightClick.on === null && state.rightClick.failed ? SETTINGS_UNREAD : undefined} onChange={handlers.setRightClick} />
+        <p className="field__help">When on, a right-click in a terminal pastes instead of opening the menu, and copies when text is selected.</p>
       </div>
 
         <Section title="Imported themes">
@@ -287,6 +310,7 @@ const sizeReason = "Enter a whole number from 8 to 32.";
 function useAppearanceSection(announce: ((text: string) => void) | undefined, onClose?: () => void) {
   const { appearance, highContrast, save, error, wtFiles } = useAppearance();
   const scheme = useAppScheme();
+  const rightClick = useRightClickPastes();
   // Which part this section last saved. A failed save shows (and is said) only in the section that made it.
   const [at, setAt] = useState<ErrorPlace | null>(null);
   const [drafts, setDrafts] = useState(() => draftsOf(appearance));
@@ -331,6 +355,7 @@ function useAppearanceSection(announce: ((text: string) => void) | undefined, on
       if (!/^\d+$/.test(size.text.trim()) || n < 8 || n > 32) return setSize({ ...size, reason: sizeReason });
       if (n !== appearance.terminal_font.size) handlers.save({ ...appearance, terminal_font: { ...appearance.terminal_font, size: n } }, "terminal");
     },
+    setRightClick: (on) => void saveRightClick(rightClick.set, (text) => announce?.(text), on),
     importFile(file) {
       setImportError(null);
       if (file.size > MAX_THEME_FILE) return setImportError(`${file.name} is too large to be a theme file.`);
@@ -348,7 +373,7 @@ function useAppearanceSection(announce: ((text: string) => void) | undefined, on
     onClose,
   };
 
-  const state: AppearanceViewState = { appearance, app: appearance.theme === "follow-system" ? scheme : appearance.theme, highContrast, wtFiles, fonts: null, error: error && at ? { at, text: error } : null, size, font, importError };
+  const state: AppearanceViewState = { appearance, app: appearance.theme === "follow-system" ? scheme : appearance.theme, highContrast, wtFiles, fonts: null, error: error && at ? { at, text: error } : null, size, font, rightClick, importError };
   return { state, handlers };
 }
 
@@ -381,7 +406,7 @@ export function AppearanceSection({ announce }: { announce?: (text: string) => v
 }
 
 /**
- * The Terminal section: terminal theme and preview, font, font size and imported themes. The font list's search box prevents
+ * The Terminal section: terminal theme and preview, font, font size, "Right-click pastes" and imported themes. The font list's search box prevents
  * its Escape while it holds text, so the page stays open (`settingsKey`); the theme import has no popup.
  */
 export function TerminalSection({ announce }: { announce?: (text: string) => void }) {
