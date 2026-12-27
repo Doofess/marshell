@@ -510,6 +510,68 @@ async fn a_codex_turn_that_ends_with_its_request_reviewed_is_done_only_in_full_a
     }
 }
 
+/// #719: once the person answered, no reminder of the request follows, and the `permission_prompt` Claude Code sends
+/// seconds after it tells of nothing new. A new request is told, and the turn's end is one Done.
+#[tokio::test]
+async fn an_answered_request_is_told_once_and_the_next_one_on_its_own() {
+    let sounds = |told: Vec<NotifyRequest>| told.into_iter().map(|told| told.sound).collect::<Vec<_>>();
+    for agent in ["claude", "codex"] {
+        let version = if agent == "claude" { "2.1.302" } else { "0.174.0" };
+        let mut t = Looks::new(agent, version);
+        let request = serde_json::json!({
+            "hook_event_name": "PermissionRequest", "session_id": "s1", "tool_name": "Bash",
+            "tool_input": {"command": "npm test"},
+        });
+        let event = |name: &str| serde_json::json!({"hook_event_name": name, "session_id": "s1"});
+        t.post("event", &event("UserPromptSubmit")).await;
+        assert!(t.at(0).is_empty());
+        t.post("permission", &request).await;
+        assert_eq!(sounds(t.at(1)), [Some(SoundKind::NeedsYou)], "{agent}");
+        t.st.typed_in_terminal("t1", b"\r");
+        assert_eq!(t.row().live.unwrap().phrase, "Working", "{agent}");
+        if agent == "claude" {
+            let mut late = event("Notification");
+            late["notification_type"] = "permission_prompt".into();
+            t.post("event", &late).await;
+        }
+        for secs in [7, 30, 62, 130] {
+            assert!(t.at(secs).is_empty(), "{agent}: {secs} s after the first look");
+        }
+
+        t.post("permission", &request).await;
+        assert_eq!(sounds(t.at(200)), [Some(SoundKind::NeedsYou)], "{agent}: the second");
+        t.st.typed_in_terminal("t1", b"1");
+        assert!(t.at(210).is_empty(), "{agent}");
+        t.post("event", &event("Stop")).await;
+        // Claude Code's Done shows once its `Stop` settled.
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while t.row().live.unwrap().state != LiveState::Done && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(sounds(t.at(280)), [Some(SoundKind::Done)], "{agent}");
+        assert!(t.at(400).is_empty(), "{agent}");
+    }
+}
+
+/// With two requests open, an answer to one leaves the wait it told, with its one reminder.
+#[tokio::test]
+async fn an_answer_to_one_of_two_requests_keeps_the_wait_and_its_reminder() {
+    let mut t = Looks::new("claude", "2.1.302");
+    assert!(t.at(0).is_empty());
+    for command in ["npm test", "cargo check"] {
+        let request = serde_json::json!({
+            "hook_event_name": "PermissionRequest", "session_id": "s1", "tool_name": "Bash",
+            "tool_input": {"command": command},
+        });
+        t.post("permission", &request).await;
+    }
+    assert_eq!(t.at(1).len(), 1);
+    t.st.typed_in_terminal("t1", b"\r");
+    assert!(t.at(10).is_empty());
+    let reminder: Vec<_> = t.at(61).into_iter().map(|told| told.sound).collect();
+    assert_eq!(reminder, [Some(SoundKind::Escalation)]);
+}
+
 // #711: Claude Code and Codex CLI tell a prompt in their hooks, so the bell or notification their terminal sends for it
 // is not a second one.
 #[tokio::test]

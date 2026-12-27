@@ -10,6 +10,7 @@ mod unannounced;
 mod unreadable;
 
 pub(crate) use conversations::KEPT as CONVERSATIONS_KEPT;
+pub use question::Typed;
 pub use ssh::SshWatch;
 
 use std::collections::VecDeque;
@@ -335,9 +336,9 @@ pub struct Entry {
     /// The row's attention is an agent's own prompt that its status line reported (`agent_prompt`). Looking at the
     /// tab does not clear it. Not serialized.
     agent_prompt: bool,
-    /// The permission requests Marshell passed on, each until its question is over (`registry::question`): typing into the
-    /// tab, the harness leaving and a new process take them all. Not serialized.
-    asked: Vec<question::Asked>,
+    /// The permission requests Marshell passed on, each until its question is over, and what was typed since
+    /// (`registry::question`). The harness leaving and a new process take them all. Not serialized.
+    asked: question::Questions,
     /// Ports the last port poll saw listening that are not chips yet: a port becomes a chip on its second poll in a row.
     /// Not serialized.
     listen_pending: Vec<u16>,
@@ -549,7 +550,7 @@ impl Entry {
             harness_exited: false,
             reopened: false,
             agent_prompt: false,
-            asked: Vec::new(),
+            asked: Default::default(),
             listen_pending: Vec::new(),
             foreground_from_hooks: false,
             hook_mark_watched: false,
@@ -1158,7 +1159,7 @@ impl Entry {
     fn drop_harness_status(&mut self) {
         self.reopened = false;
         self.info.live = None;
-        self.asked.clear();
+        self.asked = Default::default();
         self.drop_attention();
         self.info.stuck = None;
         self.stuck = StuckTracker::default();
@@ -1211,16 +1212,17 @@ impl Entry {
         true
     }
 
-    /// Text was typed into the session: whatever asked for the person is seen, and a question that waited is answered.
-    /// True when the row changed.
-    fn typed(&mut self) -> bool {
+    /// The person typed `typed` into the session: whatever asked for them is seen, and a question that waited may be
+    /// answered (`Entry::answered_by`). True when the row changed.
+    fn typed(&mut self, typed: Typed) -> bool {
         self.last_input = Some(Instant::now());
-        self.last_input_ms = std::time::SystemTime::now()
+        let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .ok()
             .map(|d| d.as_millis() as u64);
-        self.asked.clear();
-        self.drop_attention()
+        self.last_input_ms = now_ms;
+        let answered = self.answered_by(typed, now_ms.unwrap_or(0));
+        self.drop_attention() | answered
     }
 
     /// Takes the row's attention, whoever raised it, and the claim an agent prompt had on it. True when there was some.
@@ -1877,7 +1879,7 @@ impl Registry {
                 harness_exited: false,
                 reopened: false,
                 agent_prompt: false,
-                asked: Vec::new(),
+                asked: Default::default(),
                 listen_pending: Vec::new(),
                 foreground_from_hooks: false,
                 hook_mark_watched: false,
@@ -2639,14 +2641,19 @@ impl Registry {
             .collect()
     }
 
-    /// The person typed into the session: a bell in the next second is its echo, and they have seen
-    /// whatever asked for their attention. Broadcasts only on a change.
+    /// `note_typed`, for text that is no key of the person's (`/input`).
     pub fn note_input(&self, tab_id: &str) {
+        self.note_typed(tab_id, Typed::Text);
+    }
+
+    /// The person typed `typed` into the session: a bell in the next second is its echo, they have seen whatever asked for
+    /// their attention, and an answer key ends a permission request (`Entry::answered_by`). Broadcasts only on a change.
+    pub fn note_typed(&self, tab_id: &str, typed: Typed) {
         let mut state = self.state.lock().unwrap();
         let Some(entry) = state.open.iter_mut().find(|e| e.info.tab_id == tab_id) else {
             return;
         };
-        if entry.typed() {
+        if entry.typed(typed) {
             self.tx.send_replace(state.snapshot());
         }
     }
@@ -2936,29 +2943,21 @@ impl Registry {
         by: impl Into<Reporter<'a>>,
         f: impl FnOnce(Option<&LiveStatus>) -> Option<Fold>,
     ) {
-        self.update_live_with(by, f, |_, _| {});
+        self.update_live_with(by, |entry| f(entry.info.live.as_ref()));
     }
 
-    /// `update_live_turn`, where `adjust` sees the row and may change the status `f` folded, in the same step.
-    fn update_live_with<'a>(
-        &self,
-        by: impl Into<Reporter<'a>>,
-        f: impl FnOnce(Option<&LiveStatus>) -> Option<Fold>,
-        adjust: impl FnOnce(&mut Entry, &mut LiveStatus),
-    ) {
+    /// `update_live_turn`, where `f` sees the whole row, and may note on it what it folded, in the same step.
+    fn update_live_with<'a>(&self, by: impl Into<Reporter<'a>>, f: impl FnOnce(&mut Entry) -> Option<Fold>) {
         let view = self.view_source();
         let mut state = self.state.lock().unwrap();
         if let Some(entry) = state.status_mut(by.into())
             && entry.info.state == SessionState::Running
             && !entry.runs_recognised()
             && let Some(Fold {
-                live: mut next,
+                live: next,
                 failed_turn,
-            }) = f(entry.info.live.as_ref())
-            && {
-                adjust(entry, &mut next);
-                entry.info.live.as_ref() != Some(&next)
-            }
+            }) = f(entry)
+            && entry.info.live.as_ref() != Some(&next)
         {
             let prev = turns::key(entry.info.live.as_ref());
             entry.info.live = Some(next);

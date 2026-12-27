@@ -1103,6 +1103,38 @@ async fn send_fill_and_attachments_refuse_an_elevated_row() {
     st.remove_session("te").unwrap().force_kill();
 }
 
+/// #719: an administrator tab's keys come through the window's own door and not the socket, and answer a permission
+/// request there as in any other tab.
+#[tokio::test]
+async fn a_key_through_the_windows_door_answers_an_elevated_rows_permission_request() {
+    use marshell_protocol::api::LiveState;
+    let home = tempfile::tempdir().unwrap();
+    let st = state_in(home.path());
+    let _session = elevated_row(&st, "te", "echo");
+    let asks = || {
+        let request = serde_json::json!({"hook_event_name": "PermissionRequest", "tool_name": "Bash"});
+        st.registry().question_asked("te", &request);
+        st.registry().update_live_event("te", &request, |prev| {
+            marshell_core::agents::claude::status::fold_event(prev, &request, 1_000)
+        });
+    };
+    let shown = || {
+        let live = st.registry().row("te").unwrap().live.unwrap();
+        (live.state, live.phrase)
+    };
+    let trusted = st.trusted_for_tests();
+    for key in [&b"\r"[..], b"\x1b", b"1"] {
+        asks();
+        for no_answer in [&b"\x1b[B"[..], b"\x1b[I", b"\x1b[200~1\x1b[201~"] {
+            trusted.input("te", no_answer.to_vec()).unwrap();
+            assert_eq!(shown().0, LiveState::NeedsPermission, "{no_answer:?}");
+        }
+        trusted.input("te", key.to_vec()).unwrap();
+        assert_eq!(shown(), (LiveState::Working, "Working".to_string()), "{key:?}");
+    }
+    st.remove_session("te").unwrap().force_kill();
+}
+
 /// PLAN's elevated decision 8: the API refuses writes to an elevated row, `marshell send` included. That refusal comes
 /// before the delivery seam's answer (#464), so a Grok Build in front of an elevated row is refused, never copied to. The
 /// router is built outside a runtime, where it starts no foreground watcher to take the forged reading back.

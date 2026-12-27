@@ -1,8 +1,31 @@
 //! Input the terminal sends on its own, not the person: focus changes, mouse movement, and replies
-//! to the program's queries. Such input still reaches the program, but it must not count as typing.
+//! to the program's queries. Such input still reaches the program, but it must not count as typing. And what the person's
+//! own input may say to a question in the terminal (`typed`).
+
+use crate::registry::Typed;
 
 const ESC: u8 = 0x1b;
 const BEL: u8 = 0x07;
+
+/// What `input` is to a question the harness asks in the terminal, or None when the terminal sent it by itself.
+///
+/// The window sends each key and each paste as an input of its own, and xterm.js 6 has one encoding for a key: it knows
+/// neither kitty's keyboard protocol nor win32-input-mode, and application keypad mode changes nothing it sends. So an
+/// answer key is its whole input: Enter is CR, Esc a lone ESC (every other sequence has more after it) and a number key
+/// its digit. A paste comes in brackets where the program asked for them, as Claude Code and Codex CLI do. Where it
+/// didn't, the program can't tell a pasted digit from the key either.
+pub fn typed(input: &[u8]) -> Option<Typed> {
+    match input {
+        _ if is_passive_report(input) => None,
+        [b'\r' | ESC | b'0'..=b'9'] => Some(Typed::Answer),
+        b"\t" => Some(Typed::Step),
+        // An arrow: `ESC [ A`, `ESC O A` in application cursor mode, `ESC [ 1 ; 5 A` with a modifier.
+        [ESC, b'[' | b'O', b'A'..=b'D']
+        | [ESC, b'[', b'1', b';', b'0'..=b'9', b'A'..=b'D']
+        | [ESC, b'[', b'1', b';', b'0'..=b'9', b'0'..=b'9', b'A'..=b'D'] => Some(Typed::Step),
+        _ => Some(Typed::Text),
+    }
+}
 
 /// True when every byte of `input` belongs to a report the terminal sends by itself. A key, a paste,
 /// a mouse button press, or a sequence cut off at the end makes it false.
@@ -98,7 +121,91 @@ fn passive_mouse(button: u8, sgr: bool) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::is_passive_report;
+    use super::{is_passive_report, typed};
+    use crate::registry::Typed;
+
+    #[test]
+    fn enter_esc_and_a_number_key_are_answers() {
+        for key in [
+            &b"\r"[..],
+            b"\x1b",
+            b"0",
+            b"1",
+            b"2",
+            b"3",
+            b"4",
+            b"5",
+            b"6",
+            b"7",
+            b"8",
+            b"9",
+        ] {
+            assert_eq!(typed(key), Some(Typed::Answer), "{key:?}");
+        }
+    }
+
+    #[test]
+    fn arrows_and_tab_only_move() {
+        for letter in b'A'..=b'D' {
+            for prefix in [
+                &b"\x1b["[..],
+                b"\x1bO",
+                b"\x1b[1;2",
+                b"\x1b[1;5",
+                b"\x1b[1;9",
+                b"\x1b[1;16",
+            ] {
+                let key = [prefix, &[letter]].concat();
+                assert_eq!(typed(&key), Some(Typed::Step), "{key:?}");
+            }
+        }
+        assert_eq!(typed(b"\t"), Some(Typed::Step));
+    }
+
+    /// Shift+Tab among them: Claude Code's edit prompt takes it as its second answer.
+    #[test]
+    fn any_other_key_and_a_paste_are_text() {
+        for input in [
+            &b"y"[..],
+            b" ",
+            b"\n",
+            b"\x7f",
+            b"\x03",
+            b"\x1b[Z",
+            b"\x1b\r",
+            b"\x1b\x1b",
+            b"\x1b1",
+            b"\x1b[H",
+            b"\x1b[5~",
+            b"\x1bOP",
+            b"\x1b[1;2P",
+            b"\x1b[<0;10;5M",
+            b"\x1b[200~1\x1b[201~",
+            b"\x1b[200~\r\x1b[201~",
+            b"12",
+            b"1\r",
+            b"\r\r",
+            b"\x1b[A\x1b[A",
+            "\u{ff11}".as_bytes(),
+        ] {
+            assert_eq!(typed(input), Some(Typed::Text), "{input:?}");
+        }
+    }
+
+    #[test]
+    fn what_the_terminal_sends_by_itself_is_nothing_typed() {
+        for input in [
+            &b""[..],
+            b"\x1b[I",
+            b"\x1b[O",
+            b"\x1b[<35;10;5M",
+            b"\x1b[12;40R",
+            b"\x1b[?997;1n",
+            b"\x1b]11;rgb:1e1e/1e1e/1e1e\x07",
+        ] {
+            assert_eq!(typed(input), None, "{input:?}");
+        }
+    }
 
     #[test]
     fn focus_reports_are_passive() {
