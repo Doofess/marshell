@@ -658,17 +658,17 @@ fn comments_by_file_never_type_into_a_recognised_harness_a_fresh_read_finds_in_f
     });
 }
 
-static HOLD_IN_REVIEW: common::HoldOnRead = common::HoldOnRead::new();
-fn hold_in_review(_: &marshell_core::agents::manifest::Agents, _: &Session) -> Option<Option<String>> {
-    HOLD_IN_REVIEW.read()
+static ASK_IN_REVIEW: common::AskOnRead = common::AskOnRead::new();
+fn ask_in_review(_: &marshell_core::agents::manifest::Agents, _: &Session) -> Option<Option<String>> {
+    ASK_IN_REVIEW.read()
 }
-static HOLD_IN_COMMENTS: common::HoldOnRead = common::HoldOnRead::new();
-fn hold_in_comments(_: &marshell_core::agents::manifest::Agents, _: &Session) -> Option<Option<String>> {
-    HOLD_IN_COMMENTS.read()
+static ASK_IN_COMMENTS: common::AskOnRead = common::AskOnRead::new();
+fn ask_in_comments(_: &marshell_core::agents::manifest::Agents, _: &Session) -> Option<Option<String>> {
+    ASK_IN_COMMENTS.read()
 }
-static HOLD_IN_FILE_COMMENTS: common::HoldOnRead = common::HoldOnRead::new();
-fn hold_in_file_comments(_: &marshell_core::agents::manifest::Agents, _: &Session) -> Option<Option<String>> {
-    HOLD_IN_FILE_COMMENTS.read()
+static ASK_IN_FILE_COMMENTS: common::AskOnRead = common::AskOnRead::new();
+fn ask_in_file_comments(_: &marshell_core::agents::manifest::Agents, _: &Session) -> Option<Option<String>> {
+    ASK_IN_FILE_COMMENTS.read()
 }
 
 /// The comments files in the tab's attachments folder, the temp file included.
@@ -682,48 +682,48 @@ fn comments_files(home: &Path, tab: &str) -> Vec<String> {
         .collect()
 }
 
-/// #510: a permission request held while the review route reads the tab's processes is never released by the review
-/// request typed behind it: the route answers that the tab is waiting, types nothing, and the request stays held.
+/// #510: a permission request that comes while the review route reads the tab's processes is never answered by the review
+/// request typed behind it: the route answers that the tab is waiting, types nothing, and the question still waits.
 #[test]
-fn review_never_releases_a_request_held_while_the_tab_is_read() {
+fn review_never_answers_a_question_asked_while_the_tab_is_read() {
     let tmp = tempfile::tempdir().unwrap();
-    let (rt, state, app, tab, log) = shell_with_claude_and_state(tmp.path(), "capture-input", hold_in_review);
+    let (rt, state, app, tab, log) = shell_with_claude_and_state(tmp.path(), "capture-input", ask_in_review);
     rt.block_on(async {
-        HOLD_IN_REVIEW.arm(&state, &tab, 1);
+        ASK_IN_REVIEW.arm(&state, &tab, 1);
         let res = review(&app, &tab, serde_json::json!({ "base": null })).await;
         assert_eq!(refusal_of(res).await, (StatusCode::CONFLICT, "waiting".into()));
         assert!(nothing_typed(&log).await, "the review request reached the program");
-        assert!(HOLD_IN_REVIEW.still_held(), "the held request was released");
+        assert!(ASK_IN_REVIEW.still_asks(), "the question counts as answered");
     });
 }
 
 /// #510, as above for review comments pasted into the prompt.
 #[test]
-fn comments_never_release_a_request_held_while_the_tab_is_read() {
+fn comments_never_answer_a_question_asked_while_the_tab_is_read() {
     let tmp = tempfile::tempdir().unwrap();
-    let (rt, state, app, tab, log) = shell_with_claude_and_state(tmp.path(), "capture-input", hold_in_comments);
+    let (rt, state, app, tab, log) = shell_with_claude_and_state(tmp.path(), "capture-input", ask_in_comments);
     rt.block_on(async {
-        HOLD_IN_COMMENTS.arm(&state, &tab, 1);
+        ASK_IN_COMMENTS.arm(&state, &tab, 1);
         let res = comments(&app, &tab, "1").await;
         assert_eq!(refusal_of(res).await, (StatusCode::CONFLICT, "waiting".into()));
         assert!(nothing_typed(&log).await, "the comments reached the program");
-        assert!(HOLD_IN_COMMENTS.still_held(), "the held request was released");
+        assert!(ASK_IN_COMMENTS.still_asks(), "the question counts as answered");
     });
 }
 
-/// #510, as above for the comments that go by file, with the request held while the tab is read again once the file
-/// is written: nothing is typed, the request stays held, and the file is removed.
+/// #510, as above for the comments that go by file, with the question asked while the tab is read again once the file
+/// is written: nothing is typed, the question still waits, and the file is removed.
 #[test]
-fn comments_by_file_never_release_a_request_held_while_the_file_is_written() {
+fn comments_by_file_never_answer_a_question_asked_while_the_file_is_written() {
     let tmp = tempfile::tempdir().unwrap();
     let (rt, state, app, tab, log) =
-        shell_with_claude_and_state(tmp.path(), "capture-input-plain", hold_in_file_comments);
+        shell_with_claude_and_state(tmp.path(), "capture-input-plain", ask_in_file_comments);
     rt.block_on(async {
-        HOLD_IN_FILE_COMMENTS.arm(&state, &tab, 2);
+        ASK_IN_FILE_COMMENTS.arm(&state, &tab, 2);
         let res = comments(&app, &tab, "1").await;
         assert_eq!(refusal_of(res).await, (StatusCode::CONFLICT, "waiting".into()));
         assert!(nothing_typed(&log).await, "the line reached the program");
-        assert!(HOLD_IN_FILE_COMMENTS.still_held(), "the held request was released");
+        assert!(ASK_IN_FILE_COMMENTS.still_asks(), "the question counts as answered");
         assert_eq!(comments_files(&tmp.path().join("home"), &tab), Vec::<String>::new());
     });
 }
@@ -974,30 +974,23 @@ async fn comments_wait_while_the_agent_asks() {
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::NO_CONTENT);
-    // The permission request holds its call open until it is answered.
-    let held = tokio::spawn({
-        let app = app.clone();
-        let req = hook_request("permission", &tab, "PermissionRequest");
-        async move { app.oneshot(req).await.unwrap().status() }
-    });
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !state.holds().has_tab(&tab) {
-        assert!(Instant::now() < deadline, "the permission request was never held");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    // The permission request is passed on, and the harness asks in its terminal.
+    let res = app
+        .clone()
+        .oneshot(hook_request("permission", &tab, "PermissionRequest"))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
     let res = comments(&app, &tab, "a\nb").await;
     assert_eq!(res.status(), StatusCode::CONFLICT);
     assert_eq!(reason_of(res).await, "waiting");
     let res = review(&app, &tab, serde_json::json!({ "base": null })).await;
     assert_eq!(res.status(), StatusCode::CONFLICT);
     assert_eq!(reason_of(res).await, "waiting");
-    // The card is still pending and nothing was written, to the pty or to disk.
-    assert!(state.holds().has_tab(&tab));
+    // The question still waits and nothing was written, to the pty or to disk.
+    assert!(state.registry().awaits_answer(&tab));
     assert_eq!(common::typed(&log, 1).await, b"");
     assert!(!tmp.path().join("home/attachments").exists());
-    let rid = state.holds().pending()[0].rid.clone();
-    assert!(state.holds().release(&rid));
-    assert_eq!(held.await.unwrap(), StatusCode::NO_CONTENT);
 }
 
 #[tokio::test]

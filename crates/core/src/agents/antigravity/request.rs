@@ -86,9 +86,8 @@ fn known_detail(tool: &str, args: &Value, request: &Value) -> Option<PermissionD
 /// The risk a call Marshell can't read carries (slice 6d decision 10).
 const UNREADABLE: &str = "Marshell can't read this call";
 
-/// The first risk the request carries, judged against the request's `cwd`: agy 1.6.4 sends one, and for agy 1.4, which
-/// names no folder, the core sets it to the tab's. A call Marshell can't read is risky, so an agy update that
-/// renames a tool or its arguments still reaches a card in Bypass: any `Other` but agy's own `read_file`.
+/// The first risk the request carries, judged against the request's `cwd` (agy 1.6.4 sends one, agy 1.4 names no
+/// folder). A call Marshell can't read is risky: any `Other` but agy's own `read_file`.
 pub fn risk_of(request: &Value) -> Option<String> {
     let cwd = Path::new(request["cwd"].as_str().unwrap_or(""));
     let detail = detail(request);
@@ -134,12 +133,6 @@ pub fn permission_output(decision: &PermissionDecision, _request: &Value) -> Res
         }
         PermissionBehavior::Allow => Ok(json!({ "decision": "ask" })),
     }
-}
-
-/// What a release or the hold running out answers: a deny, because under `--dangerously-skip-permissions` (the
-/// only mode that holds) an empty answer, `ask` and `force_ask` all run the call.
-pub fn release_output() -> Value {
-    json!({ "decision": "deny", "reason": DENIED_TEXT })
 }
 
 #[cfg(test)]
@@ -372,20 +365,10 @@ mod tests {
     }
 
     #[test]
-    fn a_release_denies() {
-        let out = release_output();
-        assert_eq!(out, json!({"decision": "deny", "reason": DENIED_TEXT}));
-        assert_eq!(out.as_object().unwrap().len(), 2);
-    }
-
-    #[test]
     fn no_answer_is_empty_allow_or_overwrite() {
         let request = fixture!("PreToolUse-run_command");
-        let mut outs = vec![release_output()];
         for behavior in [PermissionBehavior::Allow, PermissionBehavior::Deny] {
-            outs.push(permission_output(&decision(behavior, PermissionScope::Once, None), &request).unwrap());
-        }
-        for out in outs {
+            let out = permission_output(&decision(behavior, PermissionScope::Once, None), &request).unwrap();
             let verdict = out["decision"].as_str().unwrap();
             assert!(matches!(verdict, "ask" | "deny"), "{out}");
             assert!(!out.to_string().contains("overwrite"));

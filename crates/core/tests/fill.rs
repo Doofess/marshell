@@ -305,7 +305,21 @@ async fn fill_refuses_a_paused_session() {
     }
 }
 
-/// A session that waits for an answer takes no text: the held card stays, and nothing reaches the pty.
+/// The end of the call the recorded `PermissionRequest` asks about: its hook event, with the request's own input (the
+/// recorded `PostToolUse` is another call's).
+fn asked_call_ran(tab: &str) -> Request<Body> {
+    let file = format!(
+        "{}/tests/fixtures/claude/2.1.302/PermissionRequest.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let mut body: serde_json::Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+    body["hook_event_name"] = "PostToolUse".into();
+    let mut req = hook_request("event", tab, "PostToolUse");
+    *req.body_mut() = Body::from(body.to_string());
+    req
+}
+
+/// A session that waits for an answer takes no text: the question stays unanswered, and nothing reaches the pty.
 #[tokio::test]
 async fn fill_refuses_a_session_waiting_for_an_answer() {
     let tmp = tempfile::tempdir().unwrap();
@@ -319,17 +333,13 @@ async fn fill_refuses_a_session_waiting_for_an_answer() {
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::NO_CONTENT);
-    // The permission request holds its call open until it is answered.
-    let held = tokio::spawn({
-        let app = app.clone();
-        let req = hook_request("permission", &tab, "PermissionRequest");
-        async move { app.oneshot(req).await.unwrap().status() }
-    });
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !st.holds().has_tab(&tab) {
-        assert!(Instant::now() < deadline, "the permission request was never held");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    // The permission request is passed on, and the harness asks in its terminal.
+    let res = app
+        .clone()
+        .oneshot(hook_request("permission", &tab, "PermissionRequest"))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
     let route = format!("/v1/sessions/{tab}/fill");
     let res = app
         .clone()
@@ -338,8 +348,8 @@ async fn fill_refuses_a_session_waiting_for_an_answer() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::CONFLICT);
     assert_eq!(body_of(res).await, r#"{"reason":"waiting"}"#);
-    // The card is still pending: the fill did not release it to the CLI's own dialog.
-    assert!(st.holds().has_tab(&tab));
+    // The question still waits: the fill is no answer to it.
+    assert!(st.registry().awaits_answer(&tab));
     // Nothing was typed: the person's Enter reaches the echo agent as an empty line.
     session.write_input(b"\r".to_vec());
     assert!(output_has(&session, "got:", Duration::from_secs(10)));
@@ -348,15 +358,8 @@ async fn fill_refuses_a_session_waiting_for_an_answer() {
         "the text was typed"
     );
 
-    // Answered: the state clears and the fill lands.
-    let rid = st.holds().pending()[0].rid.clone();
-    assert!(st.holds().release(&rid));
-    assert_eq!(held.await.unwrap(), StatusCode::NO_CONTENT);
-    let res = app
-        .clone()
-        .oneshot(hook_request("event", &tab, "PostToolUse"))
-        .await
-        .unwrap();
+    // Answered, and the command ran: the state clears and the fill lands.
+    let res = app.clone().oneshot(asked_call_ran(&tab)).await.unwrap();
     assert_eq!(res.status(), StatusCode::NO_CONTENT);
     let live = st.registry().row(&tab).unwrap().live.map(|l| l.state);
     assert_ne!(live, Some(marshell_protocol::api::LiveState::NeedsPermission));
@@ -938,28 +941,28 @@ fn a_harness_the_watcher_has_not_read_yet_is_judged_by_a_fresh_reading() {
     });
 }
 
-static HOLD_IN_FILL: common::HoldOnRead = common::HoldOnRead::new();
-fn hold_in_fill(_: &marshell_core::agents::manifest::Agents, _: &Session) -> Option<Option<String>> {
-    HOLD_IN_FILL.read()
+static ASK_IN_FILL: common::AskOnRead = common::AskOnRead::new();
+fn ask_in_fill(_: &marshell_core::agents::manifest::Agents, _: &Session) -> Option<Option<String>> {
+    ASK_IN_FILL.read()
 }
 
-/// #510: a permission request held while `fill` reads the tab's processes, right before it writes, is never answered by
-/// the text: `fill` judges the tab again after the read, answers that it is waiting and types nothing, and the request
-/// stays held. Built outside a runtime, as above.
+/// #510: a permission request that comes while `fill` reads the tab's processes, right before it writes, is never
+/// answered by the text: `fill` judges the tab again after the read, answers that it is waiting and types nothing, and
+/// the question still waits. Built outside a runtime, as above.
 #[test]
-fn fill_never_types_behind_a_request_held_while_the_tab_is_read() {
+fn fill_never_types_behind_a_question_asked_while_the_tab_is_read() {
     let tmp = tempfile::tempdir().unwrap();
-    let st = state(&tmp.path().join("home")).with_foreground_reader(hold_in_fill);
+    let st = state(&tmp.path().join("home")).with_foreground_reader(ask_in_fill);
     let app = router(st.clone());
     tokio::runtime::Runtime::new().unwrap().block_on(async {
         let shell = start(&app, "echoer", tmp.path()).await;
         let session = st.session(&shell).unwrap();
-        HOLD_IN_FILL.arm(&st, &shell, 1);
+        ASK_IN_FILL.arm(&st, &shell, 1);
         assert_eq!(
             fill_answer(&app, &shell, "1", false).await,
             (StatusCode::CONFLICT, r#"{"reason":"waiting"}"#.into())
         );
-        assert!(HOLD_IN_FILL.still_held(), "the held request was answered");
+        assert!(ASK_IN_FILL.still_asks(), "the question counts as answered");
         session.write_input(b"\r".to_vec());
         assert!(output_has(&session, "got:", Duration::from_secs(10)));
         assert!(
@@ -1228,9 +1231,10 @@ fn fill_refuses_a_recognised_harness_that_comes_to_the_front_while_wait_holds() 
     tokio::runtime::Runtime::new().unwrap().block_on(async {
         let shell = start(&app, "echoer", tmp.path()).await;
         let session = st.session(&shell).unwrap();
-        let (pending, _answer) = st
-            .holds()
-            .open(Some(shell.clone()), "claude".into(), serde_json::json!({}));
+        st.registry().question_asked(
+            shell.as_str(),
+            &serde_json::json!({"hook_event_name": "PermissionRequest"}),
+        );
         let held = tokio::spawn({
             let (app, shell) = (app.clone(), shell.clone());
             async move { fill_answer(&app, &shell, "1", true).await }
@@ -1243,7 +1247,6 @@ fn fill_refuses_a_recognised_harness_that_comes_to_the_front_while_wait_holds() 
             .expect("wait went on holding")
             .unwrap();
         assert_eq!(answer, recognised_refusal("Grok Build"));
-        drop(pending);
         session.write_input(b"\r".to_vec());
         assert!(output_has(&session, "got:", Duration::from_secs(10)));
         assert!(

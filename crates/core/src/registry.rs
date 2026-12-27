@@ -3,6 +3,7 @@
 //! follows `subscribe()`.
 
 mod conversations;
+mod question;
 mod ssh;
 mod turns;
 mod unannounced;
@@ -334,6 +335,9 @@ pub struct Entry {
     /// The row's attention is an agent's own prompt that its status line reported (`agent_prompt`). Looking at the
     /// tab does not clear it. Not serialized.
     agent_prompt: bool,
+    /// The permission requests Marshell passed on, each until its question is over (`registry::question`): typing into the
+    /// tab, the harness leaving and a new process take them all. Not serialized.
+    asked: Vec<question::Asked>,
     /// Ports the last port poll saw listening that are not chips yet: a port becomes a chip on its second poll in a row.
     /// Not serialized.
     listen_pending: Vec<u16>,
@@ -545,6 +549,7 @@ impl Entry {
             harness_exited: false,
             reopened: false,
             agent_prompt: false,
+            asked: Vec::new(),
             listen_pending: Vec::new(),
             foreground_from_hooks: false,
             hook_mark_watched: false,
@@ -1153,6 +1158,7 @@ impl Entry {
     fn drop_harness_status(&mut self) {
         self.reopened = false;
         self.info.live = None;
+        self.asked.clear();
         self.drop_attention();
         self.info.stuck = None;
         self.stuck = StuckTracker::default();
@@ -1203,6 +1209,18 @@ impl Entry {
         self.clear_agent_status();
         self.follow_harness();
         true
+    }
+
+    /// Text was typed into the session: whatever asked for the person is seen, and a question that waited is answered.
+    /// True when the row changed.
+    fn typed(&mut self) -> bool {
+        self.last_input = Some(Instant::now());
+        self.last_input_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .map(|d| d.as_millis() as u64);
+        self.asked.clear();
+        self.drop_attention()
     }
 
     /// Takes the row's attention, whoever raised it, and the claim an agent prompt had on it. True when there was some.
@@ -1859,6 +1877,7 @@ impl Registry {
                 harness_exited: false,
                 reopened: false,
                 agent_prompt: false,
+                asked: Vec::new(),
                 listen_pending: Vec::new(),
                 foreground_from_hooks: false,
                 hook_mark_watched: false,
@@ -2176,17 +2195,6 @@ impl Registry {
             .map(|e| e.info.clone())
     }
 
-    /// Whether the person typed into the session at or after `since_ms` (ms since the Unix epoch).
-    pub fn typed_since(&self, tab_id: &str, since_ms: u64) -> bool {
-        let state = self.state.lock().unwrap();
-        state
-            .open
-            .iter()
-            .find(|e| e.info.tab_id == tab_id)
-            .and_then(|e| e.last_input_ms)
-            .is_some_and(|at| at >= since_ms)
-    }
-
     /// Whether a `SessionStart` hook event has landed for the tab's current process.
     pub fn session_started(&self, tab_id: &str) -> bool {
         let state = self.state.lock().unwrap();
@@ -2195,18 +2203,6 @@ impl Registry {
             .iter()
             .find(|e| e.info.tab_id == tab_id)
             .is_some_and(|e| e.session_started)
-    }
-
-    /// Whether the tab's agent shows its own prompt that its status line reported (`agent_prompt`). Typing into
-    /// the tab and any hook event that changes the status take the flag, so it is only true while the prompt is
-    /// unanswered as far as Marshell can tell.
-    pub fn agent_prompt_showing(&self, tab_id: &str) -> bool {
-        let state = self.state.lock().unwrap();
-        state
-            .open
-            .iter()
-            .find(|e| e.info.tab_id == tab_id)
-            .is_some_and(|e| e.agent_prompt)
     }
 
     /// The generation of the tab's current process, if the tab is open.
@@ -2650,12 +2646,7 @@ impl Registry {
         let Some(entry) = state.open.iter_mut().find(|e| e.info.tab_id == tab_id) else {
             return;
         };
-        entry.last_input = Some(Instant::now());
-        entry.last_input_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()
-            .map(|d| d.as_millis() as u64);
-        if entry.drop_attention() {
+        if entry.typed() {
             self.tx.send_replace(state.snapshot());
         }
     }
@@ -3339,13 +3330,12 @@ impl Registry {
         entry.reporting_harness().map(str::to_string)
     }
 
-    /// The harness whose permission request from the open tab folds into the row's status, and waits for a card unless
-    /// it speaks for a launched own agent (`own_agent_hooks`): the row's harness (for a launched own agent, the supported
-    /// harness whose hooks speak for it: `Entry::reporting_harness`), unless only a
+    /// The harness whose permission request from the open tab folds into the row's status: the row's harness (for a
+    /// launched own agent, the supported harness whose hooks speak for it: `Entry::reporting_harness`), unless only a
     /// hook's name stands for it on a tab whose processes the watcher reads and hasn't yet seen it in
     /// (`hook_mark_watched`). Any program with the tab's id can post a hook (an Antigravity IDE started from the tab's
-    /// shell reads the same hooks), so only the watcher's, the launch's or, in a WSL tab, the hooks' own word holds one.
-    pub fn holding_agent(&self, tab_id: &str) -> Option<String> {
+    /// shell reads the same hooks), so only the watcher's, the launch's or, in a WSL tab, the hooks' own word counts.
+    pub fn asking_agent(&self, tab_id: &str) -> Option<String> {
         let state = self.state.lock().unwrap();
         let entry = state.open.iter().find(|e| e.info.tab_id == tab_id)?;
         let stand_in = entry.foreground_from_hooks && entry.hook_mark_watched && !entry.launched_running();
@@ -3353,8 +3343,7 @@ impl Registry {
     }
 
     /// The supported harness whose hooks speak for the launched own agent the open tab runs in front (a preset that runs
-    /// `codex`), or None. Its permission requests wait for no card (the owner's ruling 1 of 2026-12-11 on #420): the row
-    /// shows Needs you, and the harness asks in its own terminal.
+    /// `codex`), or None.
     pub fn own_agent_hooks(&self, tab_id: &str) -> Option<String> {
         let state = self.state.lock().unwrap();
         let entry = state.open.iter().find(|e| e.info.tab_id == tab_id)?;
@@ -3487,12 +3476,6 @@ impl Registry {
             .chain(state.closed.iter())
             .find(|e| e.info.tab_id == tab_id)
             .map(|e| e.spec.profile_id.clone())
-    }
-
-    /// The mode the open tab runs in. None for a tab that isn't open, a plain shell, or an agent started with no mode.
-    pub fn mode_of_open_tab(&self, tab_id: &str) -> Option<SessionMode> {
-        let state = self.state.lock().unwrap();
-        state.open.iter().find(|e| e.info.tab_id == tab_id)?.info.mode
     }
 
     /// The folder the tab started in, whether the tab is open or among the recently closed.
@@ -5583,9 +5566,9 @@ mod tests {
         reg.update_live(by, |_| Some(live(LiveState::Working)));
 
         reg.agent_prompt(by, true);
-        let shown = reg.agent_prompt_showing("a");
+        let shown = reg.awaits_answer("a");
         reg.agent_prompt(by, false);
-        let dropped = !reg.agent_prompt_showing("a");
+        let dropped = !reg.awaits_answer("a");
 
         assert_eq!(harness(&reg, "a"), (Some("stand-in".into()), "Stand in".into()));
         assert!(shown, "agent_prompt");
@@ -5821,7 +5804,7 @@ mod tests {
         reg.mark("g", Mark::Bell, &away());
         reg.mark("g", Mark::Notify(Some("Done?".into())), &away());
         assert_eq!(row(&reg, "g").attention, None);
-        assert!(!reg.agent_prompt_showing("g"));
+        assert!(!reg.awaits_answer("g"));
         assert!(!rx.has_changed().unwrap());
     }
 

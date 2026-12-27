@@ -283,7 +283,9 @@ pub fn fold_event_with(
         "SessionEnd" => (LiveState::Ended, "Ended".to_string(), None),
         _ => return None,
     };
-    if prev.is_some() && state != next.state {
+    // A second permission request is a wait of its own: nothing says that the first was answered, so the row still shows it.
+    let asks_again = str_at(body, "/hook_event_name") == Some("PermissionRequest");
+    if prev.is_some() && (state != next.state || asks_again) {
         next.since_ms = now_ms;
     }
     next.state = state;
@@ -591,6 +593,17 @@ mod tests {
             json!({"hook_event_name":"PermissionRequest","tool_name":"mcp__context7__query-docs","tool_input":{}});
         assert_eq!(fold_mcp(None, &mcp, Some("context7")).phrase, "Wants to Use context7");
         assert_eq!(asks("SomethingNew"), "Wants to Use a Tool");
+    }
+
+    /// Claude Code sends no event for the person's yes, so a second request finds the row still asking the first. Its
+    /// `permission_prompt` notification, seconds later, is the same wait.
+    #[test]
+    fn a_second_permission_request_is_a_new_wait() {
+        let first = fold_event(None, &fixture!("PermissionRequest"), 1_000).unwrap();
+        let second = fold_event(Some(&first), &fixture!("PermissionRequest"), 2_000).unwrap();
+        assert_eq!((second.state, second.since_ms), (LiveState::NeedsPermission, 2_000));
+        let n = json!({"hook_event_name":"Notification","notification_type":"permission_prompt"});
+        assert_eq!(fold_event(Some(&second), &n, 8_000).unwrap().since_ms, 2_000);
     }
 
     #[test]

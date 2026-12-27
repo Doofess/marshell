@@ -637,7 +637,6 @@ async fn an_own_agent_running_a_harness_program_shows_that_harnesss_status() {
     own_codex_agent(home.path(), dir.path());
     let st = state_in(home.path(), vec![cmd()])
         .with_codex_version(Some("0.163.0".into()))
-        .with_permission_hold(Duration::from_millis(300))
         .with_agent_path(|command| Some(command.into()));
     let app = router(st.clone());
     let live = |tab: &str| {

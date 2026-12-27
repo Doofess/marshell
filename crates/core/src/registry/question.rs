@@ -1,0 +1,319 @@
+//! Whether a question of the harness waits for the person in a tab's terminal, and the one step that writes to a terminal
+//! only while none does (#510, #715).
+//!
+//! Marshell passes a permission request on at once, so the harness asks in its own terminal, and text typed there then
+//! would answer it (a digit, `y`). The row's status says that a question waits, but the next event of anything else the
+//! harness runs takes that status away (a tool that ran beside it, a subagent), and with live status off there is none.
+//! So the request itself is kept here too, until something says that it is over. It is no status: nothing shows it.
+
+use super::{Entry, Registry, Reporter};
+use marshell_protocol::api::LiveState;
+use serde_json::Value;
+
+/// The call a permission request asks about.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Asked {
+    tool: Value,
+    input: Value,
+}
+
+impl Asked {
+    fn of(request: &Value) -> Self {
+        Self {
+            tool: request["tool_name"].clone(),
+            input: request["tool_input"].clone(),
+        }
+    }
+
+    /// Whether hook event `body` says that the question is over: its call ran, or the session has a new prompt, started,
+    /// ended or was interrupted. A `Stop` doesn't: a subagent's question outlives the turn, and Codex CLI sent one while
+    /// its approval waited (`docs/research/2026-12-26-harness-status-live-check.md`, finding 4). A refusal has no event of
+    /// its own; the key that gives it is what ends that question (`Registry::note_input`).
+    fn over(&self, body: &Value) -> bool {
+        match body.get("hook_event_name").and_then(Value::as_str) {
+            Some("PostToolUse") => body["tool_name"] == self.tool && self.ran_as(&body["tool_input"]),
+            Some("SessionStart") => body.get("agent_id").is_none(),
+            Some("UserPromptSubmit" | "Interrupt" | "SessionEnd") => true,
+            _ => false,
+        }
+    }
+
+    /// Whether a call that ran with `input` is the one asked about. Codex CLI's request says more than its result does (a
+    /// `description`), so each field of `input` is looked for in the request's.
+    fn ran_as(&self, input: &Value) -> bool {
+        match (input.as_object(), self.input.as_object()) {
+            (Some(ran), Some(asked)) => ran.iter().all(|(key, value)| asked.get(key) == Some(value)),
+            _ => *input == self.input,
+        }
+    }
+}
+
+impl Entry {
+    /// Whether a question waits for the person in the terminal, as far as Marshell can tell. A key typed since it came
+    /// counts as its answer: a dialog dismissed with Escape sends no hook, so the row goes on saying that it waits.
+    fn awaits_answer(&self) -> bool {
+        !self.asked.is_empty()
+            || self.agent_prompt
+            || self.info.live.as_ref().is_some_and(|live| {
+                matches!(live.state, LiveState::NeedsPermission | LiveState::NeedsQuestion)
+                    && !self.last_input_ms.is_some_and(|at| at >= live.since_ms)
+            })
+    }
+}
+
+impl Registry {
+    /// Keeps permission request `request`, which Marshell passes on, until its question is over. Only for a row that takes
+    /// the reports of the session it came from.
+    pub fn question_asked<'a>(&self, by: impl Into<Reporter<'a>>, request: &Value) {
+        if let Some(entry) = self.state.lock().unwrap().open_folding_mut(by.into()) {
+            entry.asked.push(Asked::of(request));
+        }
+    }
+
+    /// Forgets each kept request whose question hook event `body` says is over (`Asked::over`).
+    pub fn question_followed<'a>(&self, by: impl Into<Reporter<'a>>, body: &Value) {
+        if let Some(entry) = self.state.lock().unwrap().open_folding_mut(by.into()) {
+            entry.asked.retain(|asked| !asked.over(body));
+        }
+    }
+
+    /// Whether a question waits for the person in the open tab's terminal: a permission request passed on, a question its
+    /// status shows, or a prompt its status line reports. None of them once a key was typed there since.
+    pub fn awaits_answer(&self, tab_id: &str) -> bool {
+        let state = self.state.lock().unwrap();
+        state
+            .open
+            .iter()
+            .find(|e| e.info.tab_id == tab_id)
+            .is_some_and(Entry::awaits_answer)
+    }
+
+    /// Runs `write` only while no question waits in the tab (`awaits_answer`), and gives None, with nothing run, while one
+    /// does. The check and `write` are one step, under the lock a request is kept and a status is changed under, so no
+    /// question comes between them (#510). `write` must not touch the registry, and must do nothing slow: a write to a
+    /// terminal is a channel send (`Session::write_input`).
+    pub fn unless_asking<R>(&self, tab_id: &str, write: impl FnOnce() -> R) -> Option<R> {
+        self.unless_asking_then(tab_id, write, |_| false)
+    }
+
+    /// `unless_asking`, for text that counts as typed in the terminal (`note_input`), in the same step: noted after it, it
+    /// would count as the answer to a question that came in between.
+    pub fn type_unless_asking<R>(&self, tab_id: &str, write: impl FnOnce() -> R) -> Option<R> {
+        self.unless_asking_then(tab_id, write, Entry::typed)
+    }
+
+    /// `written` changes the row once `write` has run, and says whether the list changed.
+    fn unless_asking_then<R>(
+        &self,
+        tab_id: &str,
+        write: impl FnOnce() -> R,
+        written: impl FnOnce(&mut Entry) -> bool,
+    ) -> Option<R> {
+        let mut state = self.state.lock().unwrap();
+        let row = state.open.iter().position(|e| e.info.tab_id == tab_id);
+        // Refused while a question waits: the text would be its answer.
+        if row.is_some_and(|at| state.open[at].awaits_answer()) {
+            return None;
+        }
+        let result = write();
+        if row.is_some_and(|at| written(&mut state.open[at])) {
+            self.tx.send_replace(state.snapshot());
+        }
+        Some(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::registry::Relaunch;
+    use serde_json::json;
+
+    /// A registry with tab "a", launched as `agent`.
+    fn launched(agent: &str) -> Registry {
+        let reg = Registry::new();
+        reg.reserve(
+            "a",
+            Relaunch {
+                elevated: false,
+                profile_id: "test".into(),
+                agent: Some(agent.into()),
+                cwd: "C:/work".into(),
+                mode: None,
+                name: "A".into(),
+                preset: None,
+            },
+        );
+        reg
+    }
+
+    fn request() -> Value {
+        json!({
+            "hook_event_name": "PermissionRequest", "session_id": "s1", "tool_name": "Bash",
+            "tool_input": {"command": "npm test", "description": "Allow running the tests?"},
+        })
+    }
+
+    fn event(name: &str) -> Value {
+        json!({"hook_event_name": name, "session_id": "s1"})
+    }
+
+    fn ran(command: &str) -> Value {
+        json!({
+            "hook_event_name": "PostToolUse", "session_id": "s1", "tool_name": "Bash",
+            "tool_input": {"command": command},
+        })
+    }
+
+    /// #715: a request Marshell passed on is a question in the terminal, and nothing is written behind it, though the row
+    /// has no status (live status off). A tool that ran beside it, a subagent's events and a `Stop` don't end it.
+    #[test]
+    fn nothing_is_written_while_a_passed_request_waits() {
+        let reg = launched("claude");
+        assert_eq!(reg.unless_asking("a", || "typed"), Some("typed"));
+        reg.question_asked("a", &request());
+        let subagent = json!({"hook_event_name": "SessionStart", "session_id": "s1", "agent_id": "x"});
+        for beside in [ran("cargo check"), event("PreToolUse"), event("Stop"), subagent] {
+            reg.question_followed("a", &beside);
+            let mut wrote = false;
+            assert_eq!(reg.unless_asking("a", || wrote = true), None, "{beside}");
+            assert_eq!(reg.type_unless_asking("a", || wrote = true), None, "{beside}");
+            assert!(!wrote, "written behind the question: {beside}");
+            assert!(reg.awaits_answer("a"), "{beside}");
+        }
+        assert_eq!(
+            reg.unless_asking("b", || "typed"),
+            Some("typed"),
+            "a tab with no question"
+        );
+    }
+
+    #[test]
+    fn a_passed_request_is_over_once_its_call_ran_or_its_turn_is_cut() {
+        let over = [
+            ran("npm test"),
+            event("UserPromptSubmit"),
+            event("Interrupt"),
+            event("SessionStart"),
+            event("SessionEnd"),
+        ];
+        for body in over {
+            let reg = launched("codex");
+            reg.question_asked("a", &request());
+            reg.question_followed("a", &body);
+            assert!(!reg.awaits_answer("a"), "{body}");
+        }
+    }
+
+    /// Two subagents ask at once: the call of the one that runs ends its own question alone.
+    #[test]
+    fn a_request_beside_another_is_over_on_its_own() {
+        let reg = launched("codex");
+        let mut second = request();
+        second["tool_input"] = json!({"command": "cargo check"});
+        reg.question_asked("a", &request());
+        reg.question_asked("a", &second);
+        reg.question_followed("a", &ran("cargo check"));
+        assert!(reg.awaits_answer("a"), "the first still waits");
+        reg.question_followed("a", &ran("npm test"));
+        assert!(!reg.awaits_answer("a"));
+    }
+
+    /// A key typed in the terminal is the answer, and a new process has no question.
+    #[test]
+    fn a_passed_request_is_over_once_a_key_is_typed_or_the_tab_restarts() {
+        let reg = launched("claude");
+        reg.question_asked("a", &request());
+        reg.note_input("a");
+        assert!(!reg.awaits_answer("a"));
+        reg.question_asked("a", &request());
+        reg.begin_restart("a", None).unwrap();
+        assert!(!reg.awaits_answer("a"));
+    }
+
+    /// The text Marshell types counts as typed, but never as the answer to a request that comes after it, whatever their
+    /// clocks say: a request is folded a moment after it arrived.
+    #[test]
+    fn text_typed_before_a_request_is_no_answer_to_it() {
+        let reg = launched("claude");
+        assert_eq!(reg.type_unless_asking("a", || ()), Some(()));
+        reg.update_live("a", |_| {
+            let mut live = crate::agents::common::blank(1_000);
+            live.state = LiveState::NeedsPermission;
+            Some(live)
+        });
+        assert!(
+            !reg.awaits_answer("a"),
+            "it counts as typed: a wait since before it is answered"
+        );
+        reg.question_asked("a", &request());
+        assert!(reg.awaits_answer("a"));
+    }
+
+    /// #510: the check and the write are one step. A request that comes on another thread while the write runs is kept
+    /// only once the write is done.
+    #[test]
+    fn no_request_comes_between_the_check_and_the_write() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let reg = Arc::new(launched("claude"));
+        let kept = Arc::new(AtomicBool::new(false));
+        let (other, flag) = (reg.clone(), kept.clone());
+        let (kept_while_writing, asker) = reg
+            .unless_asking("a", move || {
+                let asker = std::thread::spawn(move || {
+                    other.question_asked("a", &request());
+                    flag.store(true, Ordering::SeqCst);
+                });
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                (kept.load(Ordering::SeqCst), asker)
+            })
+            .expect("no question waited before the write");
+        assert!(!kept_while_writing, "a request came while the write ran");
+        asker.join().unwrap();
+        assert!(reg.awaits_answer("a"));
+    }
+
+    /// The row's own status and Antigravity's own prompt are questions too, until a key is typed.
+    #[test]
+    fn nothing_is_written_while_the_row_says_that_a_question_waits() {
+        for state in [LiveState::NeedsPermission, LiveState::NeedsQuestion] {
+            let reg = launched("claude");
+            reg.update_live("a", |_| {
+                let mut live = crate::agents::common::blank(1_000);
+                live.state = state;
+                Some(live)
+            });
+            assert_eq!(reg.unless_asking("a", || ()), None, "{state:?}");
+            reg.note_input("a");
+            assert_eq!(reg.unless_asking("a", || ()), Some(()), "{state:?}");
+        }
+        let reg = launched("antigravity");
+        reg.agent_prompt("a", true);
+        assert_eq!(reg.unless_asking("a", || ()), None);
+        reg.agent_prompt("a", false);
+        assert_eq!(reg.unless_asking("a", || ()), Some(()));
+    }
+
+    /// A session below the one the row follows (its Bash tool's `claude -p`) asks nothing in this terminal's front.
+    #[test]
+    fn a_second_sessions_request_is_no_question_of_the_row() {
+        let reg = launched("claude");
+        let by = |session| Reporter {
+            tab_id: "a",
+            generation: reg.generation("a"),
+            agent: Some("claude"),
+            session: Some(session),
+        };
+        let started = crate::registry::HarnessReport::Running {
+            agent: "claude",
+            session_id: Some("s1"),
+            dir: None,
+        };
+        reg.report_watched_harness(by("s1"), started);
+        reg.question_asked(by("inner"), &request());
+        assert!(!reg.awaits_answer("a"));
+        reg.question_asked(by("s1"), &request());
+        assert!(reg.awaits_answer("a"));
+    }
+}

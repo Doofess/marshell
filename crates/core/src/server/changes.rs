@@ -230,7 +230,7 @@ fn busy_reason(busy: Busy) -> &'static str {
 /// "not_ready" when Claude Code's settings can't be read in time, the `busy` reason, else the refusal of a recognised
 /// harness in front (#464, #508). Claude Code's settings and then the tab's processes are read first (`hooks_of`,
 /// `harness_read_now`); only after both is the row, as it is now, judged: its readiness (`assess`), the harness it
-/// names and the one the fresh read found, with no await between (#510). So a request held while either was read is
+/// names and the one the fresh read found, with no await between (#510). So a question asked while either was read is
 /// seen. The caller types right after it answers, with no await between, or calls it again before it types.
 pub(super) async fn agent_ready(
     st: &AppState,
@@ -263,18 +263,14 @@ pub(super) async fn agent_ready(
     Ok(agent)
 }
 
-/// Types `bytes` into the session, with no Enter, unless a request of the tab is held: the check and the write are one
-/// step (`Holds::unless_held`), so a request held since `agent_ready` judged the tab, on another worker, is neither
-/// released nor typed behind (#510). Unlike `/input` and paste it never releases one. False, with nothing typed, when
-/// one is held: the route answers that the tab is waiting.
+/// Types `bytes` into the session, with no Enter, unless a question waits there: the check and the write are one step
+/// (`Registry::type_unless_asking`), so one asked since `agent_ready` judged the tab, on another worker, is never typed
+/// behind (#510). False, with nothing typed, when one waits: the route answers that the tab is waiting.
 #[must_use]
 pub(super) fn type_in(st: &AppState, tab: &str, session: &crate::pty::Session, bytes: Vec<u8>) -> bool {
-    let typed = st.holds().unless_held(tab, || session.write_input(bytes)).is_some();
-    // Only what was typed counts as typing: a key noted here would count as a pending question's answer.
-    if typed {
-        st.registry().note_input(tab);
-    }
-    typed
+    st.registry()
+        .type_unless_asking(tab, || session.write_input(bytes))
+        .is_some()
 }
 
 /// POST /v1/sessions/{tab}/review: types the agent's review command, or a request in words, with no Enter.
@@ -396,7 +392,7 @@ pub async fn comments(
         Ok(typed) => typed,
         Err(why) => return unwritten(&path, (StatusCode::UNPROCESSABLE_ENTITY, why).into_response()).await,
     };
-    // The file took its time: a request may have been held, or a harness come to the front, since the judgment above,
+    // The file took its time: the harness may have asked something, or a harness come to the front, since the judgment above,
     // so the tab is judged again (#510). None waits between this judgment and the typing.
     let agent = match agent_ready(&st, &tab, &row, &session).await {
         Ok(agent) => agent,
@@ -480,29 +476,29 @@ mod tests {
     use super::*;
     use marshell_protocol::api::{CommandState, SessionState};
 
-    /// #510: review, comments and github/ask type through `type_in`, which checks for a held request and writes as one
-    /// step (`Holds::unless_held`). A request held since the route judged the tab is neither released nor typed behind.
+    /// #510: review, comments and github/ask type through `type_in`, which checks for a question and writes as one step
+    /// (`Registry::type_unless_asking`). One asked since the route judged the tab is neither answered nor typed behind.
     #[test]
-    fn type_in_never_releases_or_types_behind_a_request_held_since_the_tab_was_judged() {
+    fn type_in_never_answers_or_types_behind_a_question_asked_since_the_tab_was_judged() {
         if std::env::var_os(super::super::fill::IDLE_CHILD).is_some() {
             std::thread::sleep(std::time::Duration::from_secs(30));
             return;
         }
         let home = tempfile::tempdir().unwrap();
-        let st = AppState::new("t".into(), 1, Vec::new(), home.path().join("home"), Vec::new());
+        let st = super::super::fill::asking_state(home.path());
         let session = super::super::fill::idle_session(
             "t1",
-            "server::changes::tests::type_in_never_releases_or_types_behind_a_request_held_since_the_tab_was_judged",
+            "server::changes::tests::type_in_never_answers_or_types_behind_a_question_asked_since_the_tab_was_judged",
             home.path(),
         );
-        let (_hold, mut answer) = st
-            .holds()
-            .open(Some("t1".into()), "claude".into(), serde_json::json!({}));
         let typed = type_in(&st, "t1", &session, b"/code-review".to_vec());
+        let waits = st.registry().awaits_answer("t1");
+        st.registry().note_input("t1");
+        let after = type_in(&st, "t1", &session, b"/code-review".to_vec());
         session.force_kill();
-        assert!(!typed, "the text was typed behind the held request");
-        assert!(st.holds().has_tab("t1"), "the held request was released");
-        assert!(answer.try_recv().is_err(), "the held request was answered");
+        assert!(!typed, "the text was typed behind the open question");
+        assert!(waits, "the question counts as answered");
+        assert!(after, "the question is answered");
     }
 
     /// A folder with a `.git` folder in it, so the file-system walk finds a checkout (no git runs).

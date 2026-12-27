@@ -1088,9 +1088,7 @@ fn codex_live(version: Option<&str>) -> (AppState, axum::Router) {
         Vec::new(),
     )
     .with_codex_version(version.map(str::to_string))
-    .with_agent_path(|_| None)
-    // No test here answers a request: it passes at once, as when nobody does.
-    .with_permission_hold(std::time::Duration::from_millis(50));
+    .with_agent_path(|_| None);
     st.registry().reserve(
         "cx",
         marshell_core::registry::Relaunch {

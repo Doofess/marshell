@@ -517,8 +517,7 @@ async fn a_newer_versions_event_without_a_needed_field_limits_the_tab_for_good()
         for (event, field) in needed_fields(agent) {
             let case = format!("{agent}, {event} without {field}");
             let home = tempfile::tempdir().unwrap();
-            let st =
-                at(state(home.path(), Some(agent)), agent, version).with_permission_hold(Duration::from_millis(20));
+            let st = at(state(home.path(), Some(agent)), agent, version);
             let process = generation(&st);
             let (prompt, ..) = recorded_turn(agent)[0];
             post(&st, agent, process, recorded(agent, prompt)).await;
@@ -933,12 +932,12 @@ async fn a_sentence_a_new_conversation_took_off_comes_back_with_its_next_unreada
     }
 }
 
-/// The mark in the middle of a held approval request: the request stays held, its answer still reaches the harness, and
-/// neither changes the row.
+/// The mark while the harness asks for a permission: the question still waits in the terminal, though the row has no
+/// status to say so, and the answer of a held request changes nothing on the row.
 #[tokio::test]
-async fn a_held_request_stays_answerable_and_leaves_a_marked_row_alone() {
+async fn a_question_still_waits_in_a_marked_row_and_an_answer_leaves_the_row_alone() {
     let home = tempfile::tempdir().unwrap();
-    let st = state(home.path(), Some("claude")).with_permission_hold(Duration::from_secs(30));
+    let st = state(home.path(), Some("claude"));
     let process = generation(&st);
     post(&st, "claude", process, prompt("claude", "s1")).await;
     let request = |method: &str, path: &str, body: Value| {
@@ -959,13 +958,13 @@ async fn a_held_request_stays_answerable_and_leaves_a_marked_row_alone() {
         "hook_event_name": "PermissionRequest", "session_id": "s1",
         "tool_name": "Bash", "tool_input": { "command": "ls" },
     });
-    let hook = tokio::spawn(router(st.clone()).oneshot(request("POST", "/v1/hook", asks)));
-    let asked = std::time::Instant::now();
-    while st.holds().pending().is_empty() {
-        assert!(asked.elapsed() < Duration::from_secs(10), "never held");
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    let passed = router(st.clone())
+        .oneshot(request("POST", "/v1/hook", asks.clone()))
+        .await
+        .unwrap();
+    assert_eq!(passed.status(), StatusCode::NO_CONTENT);
     assert_eq!(row(&st).live.map(|l| l.state), Some(LiveState::NeedsPermission));
+    let (_held, answer) = st.holds().open(Some("a".into()), "claude".into(), asks);
 
     assert!(st.registry().set_unreadable(reporter("claude", "s1", process), NOTE));
     let marked = row(&st);
@@ -973,6 +972,7 @@ async fn a_held_request_stays_answerable_and_leaves_a_marked_row_alone() {
         (marked.live.as_ref(), marked.status_note.as_deref()),
         (None, Some(NOTE))
     );
+    assert!(st.registry().awaits_answer("a"), "the question still waits");
     let pending = st.holds().pending();
     assert_eq!(pending.len(), 1, "still held");
     let path = format!("/v1/permissions/{}/decision", pending[0].rid);
@@ -981,7 +981,10 @@ async fn a_held_request_stays_answerable_and_leaves_a_marked_row_alone() {
         .await
         .unwrap();
     assert_eq!(answered.status(), StatusCode::NO_CONTENT);
-    assert_eq!(hook.await.unwrap().unwrap().status(), StatusCode::OK);
+    assert!(matches!(
+        answer.await.unwrap(),
+        marshell_core::hooks::holds::Outcome::Decided(_)
+    ));
     assert_eq!(row(&st), marked);
 }
 

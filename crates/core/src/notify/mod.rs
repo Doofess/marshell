@@ -191,7 +191,7 @@ mod tests {
         assert!(poll(&state, &mut engine, &snapshot(LiveState::Working, 1), 720, at(0)).is_empty());
         let wait = snapshot(LiveState::NeedsPermission, 2);
         assert!(poll(&state, &mut engine, &wait, 720, at(1)).is_empty());
-        // The permission's hold-wait deadline and batch window both expire during the pause.
+        // The batch window expires during the pause.
         assert!(poll(&state, &mut engine, &wait, 720, at(2)).is_empty());
         assert!(poll(&state, &mut engine, &wait, 720, at(6)).is_empty());
         paused.store(false, Ordering::SeqCst);
@@ -209,7 +209,7 @@ mod tests {
     }
 
     #[test]
-    fn resuming_before_a_permission_deadline_does_not_replay_it() {
+    fn resuming_right_after_a_permission_does_not_replay_it() {
         let home = tempfile::tempdir().unwrap();
         let paused = Arc::new(AtomicBool::new(true));
         let state = AppState::new("t".into(), 1, vec![], home.path().into(), vec![])

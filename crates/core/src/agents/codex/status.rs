@@ -130,7 +130,9 @@ pub fn fold_event(prev: Option<&LiveStatus>, body: &Value, now_ms: u64) -> Optio
         "SessionEnd" => (LiveState::Ended, "Ended".to_string(), None),
         _ => return None,
     };
-    if prev.is_some() && state != next.state {
+    // A second permission request is a wait of its own: nothing says that the first was answered, so the row still shows it.
+    let asks_again = str_at(body, "/hook_event_name") == Some("PermissionRequest");
+    if prev.is_some() && (state != next.state || asks_again) {
         next.since_ms = now_ms;
     }
     next.state = state;
@@ -250,6 +252,14 @@ mod tests {
         );
         let other = json!({"hook_event_name": "PermissionRequest", "tool_name": "mcp__docs__search"});
         assert_eq!(phrase_of(&other).1, "Wants to Use a Tool");
+    }
+
+    /// Codex sends no event for the person's yes, so a second request finds the row still asking the first.
+    #[test]
+    fn a_second_permission_request_is_a_new_wait() {
+        let first = fold(None, &fixture!("PermissionRequest-shell"), 10);
+        let second = fold(Some(&first), &fixture!("PermissionRequest-apply_patch"), 20);
+        assert_eq!((second.state, second.since_ms), (LiveState::NeedsPermission, 20));
     }
 
     #[test]

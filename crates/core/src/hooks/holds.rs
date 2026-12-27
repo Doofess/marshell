@@ -44,7 +44,8 @@ fn bump(changes: &Changes) {
     changes.send_modify(|n| *n = n.wrapping_add(1));
 }
 
-/// The permission requests being held. Memory only, vendor-neutral.
+/// The permission requests being held. Memory only, vendor-neutral. No harness's request is held any more (#715), so the
+/// list stays empty: it goes with the window's card and the routes that answer one (#238).
 ///
 /// Every way an entry ends removes it under the one lock (`decide`, `release`, `release_tab`, the
 /// `Hold` guard), and whoever removes it is the only one that can settle it. So of two racing
@@ -90,28 +91,6 @@ fn new_rid() -> String {
 
 impl Holds {
     pub fn open(&self, tab: Option<String>, agent: String, request: Value) -> (Hold, oneshot::Receiver<Outcome>) {
-        self.open_with(tab, agent, request, None)
-    }
-
-    /// `open` for a request the core holds for at most `hold`: its card carries the `deadline_ms` when it answers on
-    /// its own.
-    pub fn open_for(
-        &self,
-        tab: Option<String>,
-        agent: String,
-        request: Value,
-        hold: std::time::Duration,
-    ) -> (Hold, oneshot::Receiver<Outcome>) {
-        self.open_with(tab, agent, request, Some(hold))
-    }
-
-    fn open_with(
-        &self,
-        tab: Option<String>,
-        agent: String,
-        request: Value,
-        hold: Option<std::time::Duration>,
-    ) -> (Hold, oneshot::Receiver<Outcome>) {
         let rid = new_rid();
         let (tx, rx) = oneshot::channel();
         let at_ms = std::time::SystemTime::now()
@@ -128,10 +107,7 @@ impl Holds {
             request,
         };
         // Before the lock: building a view can diff a large edit.
-        let mut view = crate::agents::permission_view(&info);
-        if let (Some(view), Some(hold)) = (view.as_mut(), hold) {
-            view.deadline_ms = Some(at_ms.saturating_add(hold.as_millis() as u64));
-        }
+        let view = crate::agents::permission_view(&info);
         lock(&self.map).insert(rid.clone(), Entry { info, view, tx });
         bump(&self.changes);
         (
@@ -218,25 +194,6 @@ impl Holds {
         }
     }
 
-    /// Whether a request of the tab is pending.
-    pub fn has_tab(&self, tab: &str) -> bool {
-        lock(&self.map).values().any(|e| e.info.tab.as_deref() == Some(tab))
-    }
-
-    /// Runs `write` only while no request of `tab` is pending, and None, with nothing run, while one is (#510). The check
-    /// and `write` are one step, under the lock every request is opened and ended under, so no request can be held
-    /// between them: one opened meanwhile waits for the write. `write` must not touch the holds, and must do nothing slow:
-    /// a typed write is a channel send (`Session::write_input`).
-    pub fn unless_held<R>(&self, tab: &str, write: impl FnOnce() -> R) -> Option<R> {
-        let map = lock(&self.map);
-        if map.values().any(|e| e.info.tab.as_deref() == Some(tab)) {
-            return None;
-        }
-        let written = write();
-        drop(map);
-        Some(written)
-    }
-
     /// One request, for validating a decision before it settles.
     pub fn get(&self, rid: &str) -> Option<PendingPermission> {
         lock(&self.map).get(rid).map(|e| e.info.clone())
@@ -268,43 +225,6 @@ mod tests {
 
     fn request() -> Value {
         json!({"hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"npm test"}})
-    }
-
-    /// #510: a write runs only while the tab holds no request; another tab's request doesn't stop it.
-    #[test]
-    fn a_write_unless_held_runs_only_while_the_tab_holds_no_request() {
-        let holds = Holds::default();
-        assert_eq!(holds.unless_held("t1", || "typed"), Some("typed"));
-        let (_hold, mut answer) = holds.open(Some("t1".into()), "claude".into(), request());
-        let mut ran = false;
-        assert_eq!(holds.unless_held("t1", || ran = true), None);
-        assert!(!ran, "the write ran behind a held request");
-        assert!(holds.has_tab("t1"));
-        assert!(answer.try_recv().is_err(), "the held request was answered");
-        assert_eq!(holds.unless_held("t2", || "typed"), Some("typed"));
-    }
-
-    /// #510: the check and the write are one step. A request opened on another thread while the write runs is held only
-    /// once the write is done, so no write is ever made behind a request held after its check.
-    #[test]
-    fn no_request_is_held_between_the_check_and_the_write() {
-        let holds = Arc::new(Holds::default());
-        let opened = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (other, flag) = (holds.clone(), opened.clone());
-        let (opened_while_writing, opener) = holds
-            .unless_held("t1", move || {
-                let opener = std::thread::spawn(move || {
-                    let held = other.open(Some("t1".into()), "claude".into(), request());
-                    flag.store(true, std::sync::atomic::Ordering::SeqCst);
-                    held
-                });
-                std::thread::sleep(std::time::Duration::from_millis(300));
-                (opened.load(std::sync::atomic::Ordering::SeqCst), opener)
-            })
-            .expect("no request was held before the write");
-        assert!(!opened_while_writing, "a request was held while the write ran");
-        let _held = opener.join().unwrap();
-        assert!(holds.has_tab("t1"));
     }
 
     #[test]

@@ -666,12 +666,12 @@ async fn a_status_line_update_does_not_cancel_the_held_done() {
 }
 
 #[tokio::test]
-async fn a_held_permission_request_shows_needs_permission() {
-    let st = state(Some(KNOWN)).with_permission_hold(std::time::Duration::from_millis(300));
+async fn a_permission_request_shows_needs_permission() {
+    let st = state(Some(KNOWN));
     let app = router(st.clone());
     let tab = start_claude(&app).await;
 
-    // The hold runs out with no decision: 204, and the agent asks itself.
+    // Passed on with nothing: 204, and the agent asks itself.
     assert_eq!(
         post_fixture(&app, "permission", &tab, "PermissionRequest").await,
         StatusCode::NO_CONTENT
@@ -919,18 +919,14 @@ async fn start_as(app: &axum::Router, agent: Option<&str>) -> String {
         .to_string()
 }
 
-/// On a clock that stands still (`SETTLE`): only a hold that was opened moves it, by its whole 30 s, never a slow answer.
+/// The tab's row takes nothing of Claude Code's hooks: no question that waits, no status and no history. On a clock that
+/// stands still (`SETTLE`).
 async fn assert_dropped(st: &AppState, app: &axum::Router, tab: &str) {
     tokio::time::pause();
-    let started = tokio::time::Instant::now();
     let code = post_fixture(app, "permission", tab, "PermissionRequest").await;
     assert_eq!(code, StatusCode::NO_CONTENT);
-    assert!(
-        started.elapsed() < std::time::Duration::from_secs(2),
-        "a hold was opened: {:?}",
-        started.elapsed()
-    );
     assert!(st.holds().pending().is_empty());
+    assert!(!st.registry().awaits_answer(tab), "another harness's question");
     assert_eq!(
         post_fixture(app, "event", tab, "UserPromptSubmit").await,
         StatusCode::NO_CONTENT
@@ -942,14 +938,13 @@ async fn assert_dropped(st: &AppState, app: &axum::Router, tab: &str) {
 }
 
 #[tokio::test]
-async fn a_claude_event_from_a_grok_tab_is_dropped_before_any_hold() {
+async fn a_claude_event_from_a_grok_tab_is_dropped() {
     // A stand-in Grok, found and named without running anything. The version cache reads its modified time, so it exists.
     fn grok_stand_in() -> std::path::PathBuf {
         std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("hook-grok-marshell-test.exe")
     }
     std::fs::write(grok_stand_in(), "").unwrap();
     let st = state(Some(KNOWN))
-        .with_permission_hold(std::time::Duration::from_secs(30))
         .with_agent_path(|command| (command == "grok").then(grok_stand_in))
         .with_agent_versions(marshell_core::agents::identify::VersionCache::with_reader(|_| {
             Some("grok 1.2.3 (abc1234)\n".into())
@@ -973,7 +968,7 @@ async fn a_claude_event_from_a_claude_tab_still_folds() {
 
 #[tokio::test]
 async fn a_claude_event_from_a_shell_tab_running_grok_is_dropped() {
-    let st = state(Some(KNOWN)).with_permission_hold(std::time::Duration::from_secs(30));
+    let st = state(Some(KNOWN));
     let app = router(st.clone());
     let tab = start_as(&app, None).await;
     let generation = st.registry().generation(&tab).unwrap();
@@ -1001,7 +996,7 @@ fn displace(st: &AppState, tab: &str, agent: Option<&str>) {
 
 #[tokio::test]
 async fn a_claude_event_from_a_claude_tab_where_grok_took_over_is_dropped() {
-    let st = state(Some(KNOWN)).with_permission_hold(std::time::Duration::from_secs(30));
+    let st = state(Some(KNOWN));
     let app = router(st.clone());
     let tab = start_claude(&app).await;
     // Claude exited in its shell and the person typed `grok`, which runs Claude's own hooks.
@@ -1013,7 +1008,7 @@ async fn a_claude_event_from_a_claude_tab_where_grok_took_over_is_dropped() {
 
 #[tokio::test]
 async fn claude_keeps_its_hooks_while_it_is_in_the_foreground_and_before_any_sighting() {
-    let st = state(Some(KNOWN)).with_permission_hold(std::time::Duration::from_millis(300));
+    let st = state(Some(KNOWN));
     let app = router(st.clone());
     let tab = start_claude(&app).await;
     // No foreground sample yet: the agent the tab was launched as.

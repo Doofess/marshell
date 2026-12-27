@@ -289,16 +289,6 @@ pub fn written(agent: &str, body: &Value) -> Vec<String> {
     }
 }
 
-/// What a released or timed-out hold answers instead of the 204. `None` for an agent whose own prompt takes
-/// over (Claude Code, Codex). Antigravity gets a deny: only a Bypass tab is held, and there agy runs the call on an
-/// empty answer.
-pub fn release_output(agent: &str, _request: &Value) -> Option<Value> {
-    match agent {
-        "antigravity" => Some(antigravity::request::release_output()),
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::INHERITED_MARKERS;

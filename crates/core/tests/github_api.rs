@@ -2431,19 +2431,19 @@ async fn ask_never_types_into_a_tab_launched_as_a_recognised_harness() {
     }
 }
 
-static HOLD_IN_ASK: common::HoldOnRead = common::HoldOnRead::new();
-fn hold_in_ask(_: &marshell_core::agents::manifest::Agents, _: &marshell_core::pty::Session) -> Option<Option<String>> {
-    HOLD_IN_ASK.read()
+static ASK_IN_ASK: common::AskOnRead = common::AskOnRead::new();
+fn ask_in_ask(_: &marshell_core::agents::manifest::Agents, _: &marshell_core::pty::Session) -> Option<Option<String>> {
+    ASK_IN_ASK.read()
 }
 
-/// #510: a permission request held while the ask reads the tab's processes is never released by the request typed
-/// behind it: the route answers that the tab is waiting, types nothing, and the request stays held. A shell tab whose
+/// #510: a permission request that comes while the ask reads the tab's processes is never answered by the request typed
+/// behind it: the route answers that the tab is waiting, types nothing, and the question still waits. A shell tab whose
 /// row says Claude Code runs in front, built outside a runtime, where no watcher runs that would take the forged reading
 /// back (as in `changes_api.rs`): a tab launched as a harness isn't read fresh.
 #[test]
-fn ask_never_releases_a_request_held_while_the_tab_is_read() {
+fn ask_never_answers_a_question_asked_while_the_tab_is_read() {
     let rig = Rig::new();
-    let state = ask_state(&rig).with_foreground_reader(hold_in_ask);
+    let state = ask_state(&rig).with_foreground_reader(ask_in_ask);
     let app = router(state.clone());
     tokio::runtime::Runtime::new().unwrap().block_on(async {
         let (state, app, tab, log) = start_ask_session(&rig, state, app, None).await;
@@ -2459,11 +2459,11 @@ fn ask_never_releases_a_request_held_while_the_tab_is_read() {
         );
         let reply = github(&app, &tab, true).await;
         assert_eq!(reply["pull"]["number"], 7, "{reply}");
-        HOLD_IN_ASK.arm(&state, &tab, 1);
+        ASK_IN_ASK.arm(&state, &tab, 1);
         let (status, answer) = ask(&app, &tab, fix_check(false)).await;
         assert_eq!((status, answer), (StatusCode::CONFLICT, json!({ "reason": "waiting" })));
         assert_eq!(common::typed(&log, 1).await, b"", "the request was typed");
-        assert!(HOLD_IN_ASK.still_held(), "the held request was released");
+        assert!(ASK_IN_ASK.still_asks(), "the question counts as answered");
     });
 }
 
@@ -2508,32 +2508,25 @@ async fn ask_waits_while_the_agent_asks() {
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::NO_CONTENT);
-    // The permission request holds its call open until it is answered.
-    let held = tokio::spawn({
-        let app = app.clone();
-        let req = hook_request("permission", &tab, "PermissionRequest");
-        async move { app.oneshot(req).await.unwrap().status() }
-    });
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !state.holds().has_tab(&tab) {
-        assert!(Instant::now() < deadline, "the permission request was never held");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    // The permission request is passed on, and the harness asks in its terminal.
+    let res = app
+        .clone()
+        .oneshot(hook_request("permission", &tab, "PermissionRequest"))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
     let (status, answer) = ask(&app, &tab, fix_check(false)).await;
     assert_eq!(
         (status, &answer["reason"]),
         (StatusCode::CONFLICT, &json!("waiting")),
         "{answer}"
     );
-    // The card is still pending and nothing was typed.
-    assert!(state.holds().has_tab(&tab));
+    // The question still waits and nothing was typed.
+    assert!(state.registry().awaits_answer(&tab));
     assert_eq!(common::typed(&log, 1).await, b"");
     // Asking to copy is not typing: it still answers.
     let (status, answer) = ask(&app, &tab, fix_check(true)).await;
     assert_eq!((status, &answer["form"]), (StatusCode::OK, &json!("copy")), "{answer}");
-    let rid = state.holds().pending()[0].rid.clone();
-    assert!(state.holds().release(&rid));
-    assert_eq!(held.await.unwrap(), StatusCode::NO_CONTENT);
 }
 
 #[tokio::test]
