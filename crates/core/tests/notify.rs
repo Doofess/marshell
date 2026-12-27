@@ -5,10 +5,13 @@ use axum::http::{Request, StatusCode, header};
 use marshell_core::notify::engine::Engine;
 use marshell_core::notify::{self, NotifyRequest, NotifySink, SoundKind};
 use marshell_core::server::{AppState, router};
-use marshell_protocol::api::{LiveState, NotifyChannel, NotifySettings, Settings, UiView};
+use marshell_protocol::api::{LiveState, NotifyChannel, NotifySettings, SessionsSnapshot, Settings, UiView};
 use std::collections::{HashMap, HashSet};
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
+use tokio::sync::watch;
 use tower::ServiceExt;
 
 const TOKEN: &str = "test-token";
@@ -385,9 +388,15 @@ impl Looks {
 
     /// The notifier's look, `secs` after its first.
     fn at(&mut self, secs: u64) -> Vec<NotifyRequest> {
+        let snapshot = self.st.registry().snapshot();
+        self.sees(&snapshot, secs)
+    }
+
+    /// `at`, where the notifier sees `snapshot`.
+    fn sees(&mut self, snapshot: &SessionsSnapshot, secs: u64) -> Vec<NotifyRequest> {
         let now = self.base + Duration::from_secs(secs);
         let mut told = self.engine.observe(
-            &self.st.registry().snapshot(),
+            snapshot,
             &self.st.holds().views(),
             &HashSet::new(),
             &HashMap::new(),
@@ -445,7 +454,7 @@ async fn antigravitys_own_prompt_is_one_needs_you_until_it_is_answered() {
         one_needs_you(t.at(1), version);
 
         // The status line runs again while the prompt shows, as it was and with more of the context used: it is the
-        // same prompt. The core raises its attention afresh for the second, with a new time.
+        // same prompt.
         t.post("statusline", &line("pending")).await;
         assert!(t.at(2).is_empty(), "{version}: the same line");
         tokio::time::sleep(Duration::from_millis(5)).await;
@@ -474,6 +483,101 @@ async fn antigravitys_own_prompt_is_one_needs_you_until_it_is_answered() {
         assert_eq!(done.len(), 1, "{version}: got {done:?}");
         assert_eq!(done[0].sound, Some(SoundKind::Done), "{version}");
     }
+}
+
+/// Every list the registry broadcasts, in order. A `watch` receiver keeps the latest alone, so this one is no task: the
+/// broadcast itself wakes it, and it reads that list before the registry can send another.
+struct EveryBroadcast {
+    next: Mutex<NextBroadcast>,
+    seen: Mutex<Vec<SessionsSnapshot>>,
+}
+
+type NextBroadcast = Pin<Box<dyn Future<Output = watch::Receiver<SessionsSnapshot>> + Send>>;
+
+fn next_broadcast(mut rx: watch::Receiver<SessionsSnapshot>) -> NextBroadcast {
+    // Unconstrained: tokio would put off a poll within a task that used up its budget, and a broadcast would be missed.
+    Box::pin(tokio::task::unconstrained(async move {
+        // The registry is gone, with the test's end.
+        if rx.changed().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+        rx
+    }))
+}
+
+impl Wake for EveryBroadcast {
+    fn wake(self: Arc<Self>) {
+        self.look();
+    }
+}
+
+impl EveryBroadcast {
+    fn of(st: &AppState) -> Arc<EveryBroadcast> {
+        let mut rx = st.registry().subscribe();
+        rx.borrow_and_update();
+        let every = Arc::new(EveryBroadcast {
+            next: Mutex::new(next_broadcast(rx)),
+            seen: Mutex::default(),
+        });
+        every.look();
+        every
+    }
+
+    fn look(self: &Arc<Self>) {
+        let waker = Waker::from(self.clone());
+        let mut next = self.next.lock().unwrap();
+        while let Poll::Ready(mut rx) = next.as_mut().poll(&mut Context::from_waker(&waker)) {
+            self.seen.lock().unwrap().push(rx.borrow_and_update().clone());
+            *next = next_broadcast(rx);
+        }
+    }
+
+    /// The lists broadcast since the last call.
+    fn take(&self) -> Vec<SessionsSnapshot> {
+        std::mem::take(&mut *self.seen.lock().unwrap())
+    }
+}
+
+/// agy's status line says the status and its own prompt at once, and so does the row: one broadcast, in which a prompt that
+/// still shows keeps the attention it raised, and its time. A notifier that looks at each one tells the prompt once.
+#[tokio::test]
+async fn antigravitys_status_line_is_one_broadcast_that_keeps_a_prompt_that_still_shows() {
+    let version = "1.6.4";
+    let line = |name: &str, used: f64| {
+        let mut line = recorded(&format!("antigravity/statusline/{version}/{name}.json"));
+        line["context_window"]["used_percentage"] = used.into();
+        line
+    };
+    let mut t = Looks::new("antigravity", version);
+    t.post("event", &agy_hook(version, "PreInvocation")).await;
+    t.post("event", &agy_hook(version, "PreToolUse-run_command")).await;
+    assert!(t.at(0).is_empty());
+    let every = EveryBroadcast::of(&t.st);
+
+    t.post("statusline", &line("pending", 10.0)).await;
+    let asked = every.take();
+    assert_eq!(asked.len(), 1, "the prompt comes: {asked:?}");
+    let attention = asked[0].sessions[0].attention.clone().expect("the prompt's attention");
+    one_needs_you(t.sees(&asked[0], 1), "the prompt comes");
+
+    for (secs, used) in [(2, 20.0), (3, 30.0)] {
+        // A time of its own, had it been raised anew.
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        t.post("statusline", &line("pending", used)).await;
+        let still = every.take();
+        assert_eq!(still.len(), 1, "{used}: {still:?}");
+        let row = &still[0].sessions[0];
+        assert_eq!(row.live.as_ref().unwrap().context_pct, Some(used as u8));
+        assert_eq!(row.attention.as_ref(), Some(&attention), "{used}");
+        assert!(t.sees(&still[0], secs).is_empty(), "{used}: told again");
+        assert!(t.st.registry().awaits_answer("t1"), "{used}");
+    }
+
+    t.post("statusline", &line("working", 40.0)).await;
+    let answered = every.take();
+    assert_eq!(answered.len(), 1, "answered: {answered:?}");
+    assert_eq!(answered[0].sessions[0].attention, None);
+    assert!(!t.st.registry().awaits_answer("t1"));
 }
 
 /// #715: Codex's own reviewer (Full auto) can refuse a request with no event, so the turn's `Stop` ends the question: the

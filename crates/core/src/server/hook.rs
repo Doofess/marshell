@@ -675,13 +675,10 @@ async fn fold_live_with(
         }
         Gate::Known | Gate::Newer(_) if agent == "antigravity" => {
             if role == HookRole::Statusline {
-                // The status line is folded first: a change to the status takes attention, so a prompt
-                // that is still showing is raised again after it.
                 st.registry()
-                    .update_live(by, |prev| Some(antigravity::status::fold_statusline(prev, body, at_ms)));
-                if let Some(pending) = antigravity::status::confirmation_pending(body) {
-                    st.registry().agent_prompt(by, pending);
-                }
+                    .update_live_prompt(by, antigravity::status::confirmation_pending(body), |prev| {
+                        Some(antigravity::status::fold_statusline(prev, body, at_ms))
+                    });
             } else {
                 // Any hook event means agy went on: its own prompt, if one was showing, is answered.
                 st.registry().agent_prompt(by, false);
