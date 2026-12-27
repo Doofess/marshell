@@ -269,10 +269,10 @@ describe("AgentsSectionView: Antigravity", () => {
     expect(h).not.toMatch(/<(input|button)[^>]*tabindex="-1"/);
     expect(h).toContain("Add 6 hook entries in C:/h/.gemini/config/hooks.json (a new file) and chain your status line in C:/h/.gemini/antigravity-cli/settings.json. Add the marshell skill in C:/h/.gemini/config/skills/marshell/SKILL.md.");
   });
-  it("the_antigravity_approve_toggle_says_bypass_only", () => {
-    expect(withAgy(AGY_SETUP, card())).toContain("Cards for risky commands in Bypass. In other modes Antigravity asks in its terminal.");
+  it("the_antigravity_approve_toggle_says_bypass_asks_nothing", () => {
+    expect(withAgy(AGY_SETUP, card())).toContain("In Bypass, Antigravity asks about nothing. In other modes it asks in its terminal.");
     // Claude Code's card says nothing of the kind.
-    expect(view(SETUP, { kind: "setup", flow: { preview: PREVIEW, open: false, busy: false } })).not.toContain("Cards for risky commands in Bypass");
+    expect(view(SETUP, { kind: "setup", flow: { preview: PREVIEW, open: false, busy: false } })).not.toContain("Antigravity asks about nothing");
   });
   it("antigravity_removal_copy_is_exact", () => {
     expect(withAgy(AGY_SETUP, card())).toContain(

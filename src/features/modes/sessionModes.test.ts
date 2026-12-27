@@ -18,7 +18,7 @@ describe("the five modes", () => {
       expect(c.group).toBe("Terminals");
       expect(c.label).toMatch(/^Mode: (Manual|Plan|Auto-edit|Full auto|Bypass), /);
     }
-    expect(commandById("mode-bypass").label).toContain("risky");
+    expect(commandById("mode-bypass").label).toBe("Mode: Bypass, nothing asks");
   });
 });
 
