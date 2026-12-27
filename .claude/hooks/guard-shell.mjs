@@ -22,6 +22,8 @@ const S4 = "Credential files and the real StackADE token are off limits (SCOPE.m
 const S5 = "Don't name a test binary like a real CLI. Use a name like codex-stackade-test.exe.";
 const S6 =
   "The app starts only in a live check, with STACKADE_HOME, STACKADE_DEFAULT_FOLDER, STACKADE_DOWNLOADS, STACKADE_CLAUDE_SETTINGS, CLAUDE_CONFIG_DIR, CODEX_HOME, COPILOT_HOME, QWEN_HOME and USERPROFILE set to scratch folders (AGENTS.md), each exported or set on the start itself: run .claude/skills/stackade-live-check/live-check.ps1 start, as the stackade-live-check skill says.";
+const S6OLD =
+  "The app under its old name reads its own variables, so the scratch set doesn't move it off the owner's real data: no session starts it (SCOPE.md).";
 const S6U =
   "stade uninstall with --yes, -y or piped input writes the real harness configs, Codex's ~/.agents skill, ~/.gemini and the WSL distros, which no scratch variable fully redirects, so no session runs it. Plain stade uninstall only shows what would change; the uninstall code is tested in-process with temporary homes.";
 const S7 = "This can't be undone. Confirm with the user first.";
@@ -145,8 +147,16 @@ function listsProcessesByName(cmd) {
 }
 
 const RM_FLAGS =/^-[rRfiIvdx]*[rR][rRfiIvdx]*$|^--recursive$|^-r(e(c(u(r(s(e)?)?)?)?)?)?$/i;
-// Codex's sign-in, Antigravity's and Qwen Code's (both keep Gemini CLI's oauth_creds.json), and StackADE's token.
-const SENSITIVE_SUFFIXES = ["/.codex/auth.json", "/.gemini/oauth_creds.json", "/.qwen/oauth_creds.json", "/.stackade/run/endpoint.json"];
+// The app's name until 2026-12-28, as its programs and its folders have it. Why it is guarded too: that app may still be
+// installed on this PC, and its homes keep the owner's data as the backup.
+const OLD_NAME = "marshell";
+const OLD_FOLDER = "Marshell";
+/** The app's real homes: a release build's and a dev build's, under both names. */
+const APP_HOMES = [".stackade", ".stackade-dev", `.${OLD_NAME}`, `.${OLD_NAME}-dev`];
+// Codex's sign-in, Antigravity's and Qwen Code's (both keep Gemini CLI's oauth_creds.json), and the app's token.
+const SENSITIVE_SUFFIXES = [
+  "/.codex/auth.json", "/.gemini/oauth_creds.json", "/.qwen/oauth_creds.json", ...APP_HOMES.map((home) => `/${home}/run/endpoint.json`),
+];
 
 function isEnvFile(base) {
   if (base === ".env") return true;
@@ -269,7 +279,9 @@ const CLI_CRATE = ["crates", "cli"];
 const runsCrate = (run, dir, crate) =>
   !!run && !run.targets.length && inCrate(run.manifest ? P.dirname(toAbs(run.manifest, dir)) : dir, crate);
 
-const APP = "stackade-app";
+const APPS = ["stackade-app", `${OLD_NAME}-app`];
+const CLIS = ["stade", OLD_NAME];
+const CLI_CRATES = ["stackade-cli", `${OLD_NAME}-cli`];
 // Programs that start the program they are given: a word among their arguments that names the app starts it. cmd
 // runs only the word after its /c or /k as a program (`cmd /c dir <app's path>` only lists it), and when that word is
 // start, start's own arguments (`cmd /c start "" <app>`, cmd's detached start).
@@ -287,9 +299,9 @@ const launched = (cmd) => {
  * by its manifest, or in its folder); else null.
  */
 function cliArgs(cmd, dir) {
-  if (programName(cmd.word, true) === "stade") return cmd.args;
+  if (CLIS.includes(programName(cmd.word, true))) return cmd.args;
   const run = cargoRun(cmd.name, cmd.args);
-  if (run?.targets.some((t) => t === "stackade-cli" || t === "stade")) return run.rest;
+  if (run?.targets.some((t) => CLI_CRATES.includes(t) || CLIS.includes(t))) return run.rest;
   return runsCrate(run, dir, CLI_CRATE) ? run.rest : null;
 }
 
@@ -299,13 +311,20 @@ function cliArgs(cmd, dir) {
  * the caller's env.
  */
 function startsApp(cmd, dir) {
-  if (isTauriDev(cmd.name, cmd.args) || programName(cmd.word, true) === APP) return true;
-  if (launched(cmd).some((a) => programName(pathPart(a), true) === APP)) return true;
+  if (isTauriDev(cmd.name, cmd.args) || APPS.includes(programName(cmd.word, true))) return true;
+  if (launched(cmd).some((a) => APPS.includes(programName(pathPart(a), true)))) return true;
   const run = cargoRun(cmd.name, cmd.args);
-  if (run?.targets.includes(APP)) return true;
+  if (run?.targets.some((t) => APPS.includes(t))) return true;
   if (runsCrate(run, dir, APP_CRATE)) return true;
   const cli = cliArgs(cmd, dir);
   return !!cli && ["new", "focus"].includes((cli[0] ?? "").toLowerCase()) && cli.includes("--start");
+}
+
+/** S6OLD: whether a command that starts the app names a program or a crate of its old name. */
+function namesOldApp(cmd) {
+  const old = [OLD_NAME, `${OLD_NAME}-app`, `${OLD_NAME}-cli`];
+  const named = [cmd.word, ...launched(cmd).map(pathPart), ...(cargoRun(cmd.name, cmd.args)?.targets ?? [])];
+  return named.some((word) => old.includes(programName(word, true)));
 }
 
 /** S6U: `stade uninstall`, run in `dir`, with consent: --yes, -y, or input piped (`piped`) or redirected in. */
@@ -323,8 +342,8 @@ const SCRATCH_SET = [
   "COPILOT_HOME", "QWEN_HOME", "USERPROFILE",
 ];
 // The real homes no scratch variable may name: the home folder itself, ~/.claude.json, and these folders in it with
-// anything inside (StackADE's, each harness's, Codex's skills folder, the app's default folder and Downloads).
-const REAL_DIRS = [".stackade", ".claude", ".codex", ".copilot", ".gemini", ".qwen", ".agents", "StackADE", "Downloads"];
+// anything inside (the app's, each harness's, Codex's skills folder, the app's default folder and Downloads).
+const REAL_DIRS = [...APP_HOMES, ".claude", ".codex", ".copilot", ".gemini", ".qwen", ".agents", "StackADE", OLD_FOLDER, "Downloads"];
 // `$env:NAME = value` in PowerShell, which sets the process's environment wherever it stands in the command.
 const PS_ASSIGN = new RegExp(`\\$\\{?env:(${SCRATCH_SET.join("|")})\\}?\\s*=(?!=)\\s*("([^"]*)"|'([^']*)'|[^\\s;&|)]*)`, "gi");
 // USERPROFILE read in a value: the one the command set before it, if it set one (else lib.mjs reads the real one).
@@ -522,7 +541,10 @@ function evaluate(command, cwd, lang) {
     // S6: a start of the app without the whole scratch set; S6U: uninstall with consent, whatever the env. Both read
     // through the cargo-lock wrapper.
     const run = throughLock(cmd);
-    if (startsApp(run, dir) && !scratchSet(lang === "PowerShell" ? psAssignments(body, at) : bashAssignments(segs, at))) found(deny(S6));
+    if (startsApp(run, dir)) {
+      if (namesOldApp(run)) found(deny(S6OLD));
+      else if (!scratchSet(lang === "PowerShell" ? psAssignments(body, at) : bashAssignments(segs, at))) found(deny(S6));
+    }
     if (uninstallsWithConsent(run, dir, seg.sep === "|")) found(deny(S6U));
 
     // directory changes, for S6's cargo run in the app's crate and S8's commit folder

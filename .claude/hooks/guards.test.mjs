@@ -20,6 +20,8 @@ const R = {
   S4: "Credential files and the real StackADE token are off limits (SCOPE.md). A live check reads its scratch home's token.",
   S5: "Don't name a test binary like a real CLI. Use a name like codex-stackade-test.exe.",
   S6: "The app starts only in a live check, with STACKADE_HOME, STACKADE_DEFAULT_FOLDER, STACKADE_DOWNLOADS, STACKADE_CLAUDE_SETTINGS, CLAUDE_CONFIG_DIR, CODEX_HOME, COPILOT_HOME, QWEN_HOME and USERPROFILE set to scratch folders (AGENTS.md), each exported or set on the start itself: run .claude/skills/stackade-live-check/live-check.ps1 start, as the stackade-live-check skill says.",
+  S6OLD:
+    "The app under its old name reads its own variables, so the scratch set doesn't move it off the owner's real data: no session starts it (SCOPE.md).",
   S6U: "stade uninstall with --yes, -y or piped input writes the real harness configs, Codex's ~/.agents skill, ~/.gemini and the WSL distros, which no scratch variable fully redirects, so no session runs it. Plain stade uninstall only shows what would change; the uninstall code is tested in-process with temporary homes.",
   S7: "This can't be undone. Confirm with the user first.",
   S8: "Run cargo fmt --all before a Rust commit.",
@@ -45,6 +47,11 @@ after(() => {
 // A fake home, so the tests never look at or touch the real one.
 const FAKE_HOME = tmp("guards-home-");
 const FAKE_HOME_ENV = { USERPROFILE: FAKE_HOME, HOME: FAKE_HOME };
+
+// The app was called this until 2026-12-28. Its homes, with the owner's data, and its programs are still on this PC.
+const OLD_NAME = "marshell";
+const OLD_FOLDER = "Marshell";
+const APP_HOMES = [".stackade", ".stackade-dev", `.${OLD_NAME}`, `.${OLD_NAME}-dev`];
 
 /** process.env with every case variant of PATH removed, then PATH set to `value`. */
 function envWithPath(value) {
@@ -318,6 +325,53 @@ describe("S3: git stash", () => {
     "git stash show -p",
   ];
   for (const c of ok) test(`no decision: ${c}`, () => none(shell(c)));
+});
+
+// ---- the app's homes and programs, under both names --------------------------------------------------------------
+describe("the app's real homes are guarded under both names, the dev ones too", () => {
+  for (const home of APP_HOMES) {
+    test(`S4, Bash: cat ~/${home}/run/endpoint.json`, () => denied(shell(`cat ~/${home}/run/endpoint.json`), R.S4));
+    test(`S4, PowerShell: ${home}\\run\\endpoint.json`, () =>
+      denied(ps(`Get-Content $env:USERPROFILE\\${home}\\run\\endpoint.json`), R.S4));
+    test(`S6: STACKADE_HOME=~/${home}`, () => denied(shell(`${scratchBash({ STACKADE_HOME: `~/${home}` })} pnpm tauri dev`), R.S6));
+    test(`F4: a write in ~/${home}`, () => {
+      denied(edit(path.join(FAKE_HOME, home, "settings.json"), { tool: "Write" }), R.F4);
+      denied(edit(`~/${home}/run/endpoint.json`), R.F4);
+    });
+    test(`F4: a lookalike of ~/${home} gives no decision`, () => none(edit(path.join(FAKE_HOME, `${home}-notes`, "a.md"))));
+    test(`the Read tool is denied ~/${home}/run/endpoint.json`, () => {
+      const settings = JSON.parse(fs.readFileSync(path.join(HERE, "..", "settings.json"), "utf8"));
+      assert.ok(settings.permissions.deny.includes(`Read(~/${home}/run/endpoint.json)`));
+    });
+    test(`live-check.ps1 refuses a scratch folder in ~/${home}`, () => {
+      const script = fs.readFileSync(path.join(HERE, "..", "skills", "stackade-live-check", "live-check.ps1"), "utf8");
+      const real = /^foreach \(\$real in @\(([^)]*)\)/m.exec(script)[1];
+      assert.ok(real.includes(`"$HOME\\${home}"`), real);
+    });
+  }
+  test(`S6: the old default folder, ~/${OLD_FOLDER}, is a real one`, () =>
+    denied(shell(`${scratchBash({ STACKADE_DEFAULT_FOLDER: `~/${OLD_FOLDER}` })} pnpm tauri dev`), R.S6));
+
+  for (const c of [
+    `${OLD_NAME} uninstall --yes`,
+    `echo y | ${OLD_NAME} uninstall`,
+    `& "$env:USERPROFILE\\.${OLD_NAME}\\bin\\${OLD_NAME}.exe" uninstall -y`,
+    `cargo run -p ${OLD_NAME}-cli -- uninstall --yes`,
+  ]) {
+    test(`S6U: ${c}`, () => denied(ps(c), R.S6U));
+  }
+  // The scratch set names the new variables, which the app under its old name doesn't read.
+  for (const c of [`${OLD_NAME} new --start`, `target/debug/${OLD_NAME}-app.exe`, `cargo run -p ${OLD_NAME}-app`]) {
+    test(`S6: ${c}, with the scratch set or without`, () => {
+      denied(shell(c), R.S6OLD);
+      denied(shell(`${SCRATCH_BASH} ${c}`), R.S6OLD);
+    });
+  }
+  test("S6: Start-Process on the old app, with the scratch set", () =>
+    denied(ps(`${SCRATCH_PS} Start-Process target\\debug\\${OLD_NAME}-app.exe`), R.S6OLD));
+  for (const c of [`${OLD_NAME} list --json`, `${OLD_NAME} uninstall`, `ls ~/.${OLD_NAME}`, `git log --grep ${OLD_NAME}`]) {
+    test(`no decision: ${c}`, () => none(shell(c)));
+  }
 });
 
 // ---- S4 ----------------------------------------------------------------------------------------------------------

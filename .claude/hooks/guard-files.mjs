@@ -10,14 +10,18 @@ const F4 = "Real CLI configuration and StackADE data are off limits while develo
 
 const ASK_FILES = new Set(["src-tauri/tauri.conf.json", "src-tauri/tauri.windows.conf.json", "crates/core/src/server/guard.rs"]);
 
+// Why the old name's homes: they hold the owner's data from before the rename, which stays there as the backup.
+const OLD_HOMES = [".marshell", ".marshell-dev"];
+const REAL_DIRS = [".codex", ".stackade", ".stackade-dev", ...OLD_HOMES, ".claude", ".gemini", ".copilot", ".qwen"];
+
 /**
- * F4: ~/.claude.json, or under ~/.codex, ~/.stackade, ~/.claude, ~/.gemini (Antigravity), ~/.copilot or ~/.qwen, except Claude's
- * per-project memory, its settings.json (the advisor switch) and plan mode's plan files.
+ * F4: ~/.claude.json, or under REAL_DIRS (StackADE's homes, its homes under the old name, and the harnesses'), except
+ * Claude's per-project memory, its settings.json (the advisor switch) and plan mode's plan files.
  */
 function realConfig(fileKey) {
   const home = homeKey();
   if (fileKey === `${home}/.claude.json`) return deny(F4);
-  for (const dir of [".codex", ".stackade", ".claude", ".gemini", ".copilot", ".qwen"]) {
+  for (const dir of REAL_DIRS) {
     const base = `${home}/${dir}`;
     if (fileKey !== base && !fileKey.startsWith(`${base}/`)) continue;
     if (dir === ".claude") {

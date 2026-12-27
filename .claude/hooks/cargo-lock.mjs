@@ -33,6 +33,8 @@ const WIN = process.platform === "win32";
 function lockDir() {
   if (process.env.STACKADE_CARGO_LOCK_DIR) return process.env.STACKADE_CARGO_LOCK_DIR;
   const base = process.env.LOCALAPPDATA || path.join(os.homedir(), ".cache");
+  // Why the app's old name, here and in PIPE: older worktrees take the lock by it, and under another name both would build
+  // at once and run the PC out of memory.
   return path.join(base, "marshell-cargo-lock");
 }
 

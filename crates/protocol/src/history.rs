@@ -177,7 +177,7 @@ impl Client {
         }
     }
 
-    /// The client named `name`; anything unknown reads as `StackADE`.
+    /// The client named `name`; anything unknown reads as `Stackade`.
     pub fn from_name(name: &str) -> Client {
         match name {
             "terminal" => Client::Terminal,

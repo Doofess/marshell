@@ -84,8 +84,9 @@ if ($CodexHome) {
 }
 # Why: no scratch folder sits inside a real home. .qwen and .copilot stay: Qwen Code and Copilot CLI, recognised
 # harnesses a check may start, read QWEN_HOME and COPILOT_HOME and their real folders, so start points the variables
-# at scratch folders and refuses a scratch inside the real ones.
-foreach ($real in @("$HOME\.marshell", "$HOME\.claude", "$HOME\.codex", "$HOME\.gemini", "$HOME\.qwen", "$HOME\.copilot")) {
+# at scratch folders and refuses a scratch inside the real ones. The app's homes under its old name stay too: they hold
+# the owner's data as the backup.
+foreach ($real in @("$HOME\.stackade", "$HOME\.stackade-dev", "$HOME\.marshell", "$HOME\.marshell-dev", "$HOME\.claude", "$HOME\.codex", "$HOME\.gemini", "$HOME\.qwen", "$HOME\.copilot")) {
     $r = [System.IO.Path]::GetFullPath($real).TrimEnd('\')
     foreach ($path in @($Scratch, $CodexHome) | Where-Object { $_ }) {
         if ($path -ieq $r -or $path.StartsWith("$r\", 'OrdinalIgnoreCase')) { throw "$path is inside a real config folder: $real" }

@@ -150,7 +150,9 @@ mod tests {
     use stackade_protocol::agents::HookTrust;
     use std::path::Path;
 
-    const CMD: &str = r#"& "C:/Users/someone/.marshell/bin/marshell-hook.exe" event --agent codex --tag mshl1"#;
+    const CMD: &str = r#"& "C:/Users/someone/.stackade/bin/stackade-hook.exe" event --agent codex --tag stade1"#;
+    /// The command real Codex hashed, as it was when the vectors were recorded.
+    const RECORDED: &str = r#"& "C:/Users/someone/.marshell/bin/marshell-hook.exe" event --agent codex --tag mshl1"#;
     const HOOKS_PATH: &str = r"C:\Users\x\.codex\hooks.json";
 
     fn sha(identity: &str) -> String {
@@ -206,7 +208,7 @@ mod tests {
     // The vectors are confirmed against real Codex 0.163 in `docs/research/2026-10-24-codex-hooks.md`.
     #[test]
     fn hash_matches_codex_for_the_recorded_vectors() {
-        let entry = |t: u64| json!({ "type": "command", "command": CMD, "timeout": t });
+        let entry = |t: u64| json!({ "type": "command", "command": RECORDED, "timeout": t });
         assert_eq!(
             hook_hash("Stop", &json!({}), &entry(5)),
             "sha256:eae810b59ee8e55e5a7a3169f12f3216e3be79d801f5259f1259fec5c558ab56"

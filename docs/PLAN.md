@@ -14,7 +14,7 @@ The folder is empty: no git repo, only the brief. This plan answers the brief's 
 Every CLI fact below was checked against current docs on 2026-10-09; sources are cited inline and in the appendix.
 
 **Rename.** Apple holds a live US AIRPORT registration in class 9 (software), registration 2640080. The app is now **Marshell** (marshal + shell); a web search found no software of that name.
-- Names: `stackade` app/CLI, `~/.stackade/` config dir, `STACKADE_` env prefix, `stackade-hook` bridge.
+- Names: `stade` CLI, `stackade-app` app, `~/.stackade/` config dir, `STACKADE_` env prefix, `stackade-hook` bridge.
 - Every name lives in one constants module (`crates/protocol/src/brand.rs` plus `src/brand.ts`), so a future rename is one edit.
 - The Departures board keeps its name; it is a feature, not the brand.
 
