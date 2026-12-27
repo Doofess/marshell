@@ -69,18 +69,28 @@ const heldKeys = (text: string): string =>
 
 type PasteEvent = { clipboardData: Pick<DataTransfer, "getData"> | null; preventDefault(): void; stopPropagation(): void };
 
+/** Sends several lines where the shell holds them: false, and nothing sent, for every paste that is xterm's own. */
+function holdText(text: string, term: Pick<Terminal, "input">, lines: HeldLines): boolean {
+  if (!/[\r\n]/.test(text) || !lines.ready()) return false;
+  const keys = heldKeys(text);
+  // Guard: a longer message closes the terminal's connection, and today's paste, one byte a line break, may still fit.
+  if (new TextEncoder().encode(keys).length > MAX_INPUT_BYTES) return false;
+  term.input(keys);
+  return true;
+}
+
 /**
  * Takes a paste of several lines where the shell holds them: true when xterm must not hear it. Every other paste is left as it is.
  * Sent as typing is, so a paused tab blocks it and an administrator tab gets it on its own path. It adds no Enter.
  */
 export function takeHeldPaste(e: PasteEvent, term: Pick<Terminal, "input">, lines: HeldLines): boolean {
-  const text = e.clipboardData?.getData("text/plain") ?? "";
-  if (!/[\r\n]/.test(text) || !lines.ready()) return false;
-  const keys = heldKeys(text);
-  // Guard: a longer message closes the terminal's connection, and today's paste, one byte a line break, may still fit.
-  if (new TextEncoder().encode(keys).length > MAX_INPUT_BYTES) return false;
+  if (!holdText(e.clipboardData?.getData("text/plain") ?? "", term, lines)) return false;
   e.preventDefault();
   e.stopPropagation();
-  term.input(keys);
   return true;
+}
+
+/** Pastes `text` as Ctrl+V does, for a paste the browser gives no event for (rightClickPaste.ts). */
+export function pasteText(text: string, term: Pick<Terminal, "input" | "paste">, lines: HeldLines): void {
+  if (!holdText(text, term, lines)) term.paste(text);
 }

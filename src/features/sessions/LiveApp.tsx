@@ -1757,8 +1757,8 @@ export function LiveApp() {
     [endpoint, announce],
   );
   const shellTerminal = useMemo(
-    () => (panelTab && endpoint ? <TerminalView key={panelTab.tabId} endpoint={endpoint} tabId={panelTab.tabId} autoFocus={false} theme={themeFor(undefined)} font={terminalFont} onImagePaste={(image) => void addImage(panelTab.tabId, image)} onExited={() => shellExited(panelTab.tabId)} /> : null),
-    [endpoint, panelTab, themeFor, terminalFont, shellExited],
+    () => (panelTab && endpoint ? <TerminalView key={panelTab.tabId} endpoint={endpoint} tabId={panelTab.tabId} autoFocus={false} theme={themeFor(undefined)} font={terminalFont} onImagePaste={(image) => void addImage(panelTab.tabId, image)} onExited={() => shellExited(panelTab.tabId)} announce={announce} /> : null),
+    [endpoint, panelTab, themeFor, terminalFont, shellExited, announce],
   );
 
   // The app's shortcuts work from anywhere, the terminal included; the terminal lets these keys through (TerminalView).
@@ -2601,6 +2601,7 @@ export function LiveApp() {
                 onImagePaste={(image) => void addImage(row.id, image)}
                 theme={themeFor(overrideOf(row.id))}
                 font={terminalFont}
+                announce={announce}
               />
             </div>
           )}

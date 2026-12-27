@@ -8,7 +8,7 @@ const meta: Meta = { title: "Settings/Appearance", parameters: { layout: "fullsc
 export default meta;
 
 const noop = () => {};
-const handlers: AppearanceHandlers = { save: noop, chooseFont: noop, applyFont: noop, say: noop, onSizeText: noop, commitSize: noop, importFile: noop };
+const handlers: AppearanceHandlers = { save: noop, chooseFont: noop, applyFont: noop, say: noop, onSizeText: noop, commitSize: noop, setRightClick: noop, importFile: noop };
 const font = (name: string, other_names: string[] = []) => ({ name, other_names, fixed_width: true });
 const FONTS = { listed: true, families: [font("Consolas"), font("Courier New"), font("JetBrainsMono Nerd Font", ["JetBrainsMono NF"]), font("MS Gothic")] };
 const state = (over: Partial<AppearanceViewState> = {}): AppearanceViewState => ({
@@ -20,6 +20,7 @@ const state = (over: Partial<AppearanceViewState> = {}): AppearanceViewState => 
   error: null,
   size: { text: "13", reason: null },
   font: NO_FONT,
+  rightClick: { on: false, failed: false },
   importError: null,
   ...over,
 });

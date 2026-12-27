@@ -3,14 +3,14 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { ImportedTheme } from "../../generated/ImportedTheme";
 import { addImported, removeImported } from "./appearanceEdits";
-import { AppearanceView, TerminalView, type AppearanceHandlers, type AppearanceViewState } from "./AppearanceSections";
+import { AppearanceView, saveRightClick, TerminalView, type AppearanceHandlers, type AppearanceViewState } from "./AppearanceSections";
 import { NO_FONT } from "./drafts";
 import { DEFAULT_APPEARANCE } from "./rootState";
 
 const noop = () => {};
-const handlers: AppearanceHandlers = { save: noop, chooseFont: noop, applyFont: noop, say: noop, onSizeText: noop, commitSize: noop, importFile: noop };
+const handlers: AppearanceHandlers = { save: noop, chooseFont: noop, applyFont: noop, say: noop, onSizeText: noop, commitSize: noop, setRightClick: noop, importFile: noop };
 const FONTS = { listed: true, families: [{ name: "Consolas", other_names: [], fixed_width: true }] };
-const STATE: AppearanceViewState = { appearance: DEFAULT_APPEARANCE, app: "dark", highContrast: false, wtFiles: [], fonts: FONTS, error: null, size: { text: "13", reason: null }, font: NO_FONT, importError: null };
+const STATE: AppearanceViewState = { appearance: DEFAULT_APPEARANCE, app: "dark", highContrast: false, wtFiles: [], fonts: FONTS, error: null, size: { text: "13", reason: null }, font: NO_FONT, rightClick: { on: false, failed: false }, importError: null };
 const appearanceHtml = (over: Partial<AppearanceViewState> = {}) => renderToStaticMarkup(<AppearanceView state={{ ...STATE, ...over }} handlers={handlers} />);
 const terminalHtml = (over: Partial<AppearanceViewState> = {}) => renderToStaticMarkup(<TerminalView state={{ ...STATE, ...over }} handlers={handlers} />);
 
@@ -122,6 +122,39 @@ describe("TerminalView (the Terminal section)", () => {
     expect(m).not.toContain('role="alert"');
     expect(m).toMatch(/Terminal font size(?:(?!<h3).)*the core didn&#x27;t answer/s);
     expect(terminalHtml({ error: { at: "theme", text: "elsewhere" } })).not.toContain("elsewhere");
+  });
+});
+
+describe("Right-click pastes, in the Terminal section", () => {
+  const row = (rightClick: AppearanceViewState["rightClick"]) => {
+    const m = terminalHtml({ rightClick });
+    const at = m.indexOf(">Right-click pastes<");
+    return m.slice(m.lastIndexOf('<div class="switch"', at), m.indexOf("</p>", at));
+  };
+
+  it("is a switch with its word and one plain sentence, before the imported themes", () => {
+    const m = terminalHtml({ rightClick: { on: true, failed: false } });
+    expect(row({ on: true, failed: false })).toMatch(/<input[^>]*role="switch"[^>]*checked=""/);
+    expect(row({ on: false, failed: false })).not.toContain("checked");
+    expect(row({ on: false, failed: false })).not.toContain("disabled");
+    expect(m).toContain("When on, a right-click in a terminal pastes instead of opening the menu, and copies when text is selected.");
+    expect(m.indexOf("Terminal font size")).toBeLessThan(m.indexOf("Right-click pastes"));
+    expect(m.indexOf("Right-click pastes")).toBeLessThan(m.indexOf("Imported themes"));
+  });
+
+  it("can't be changed until the settings are read, and says why when they can't be", () => {
+    expect(row({ on: null, failed: false })).toContain("disabled");
+    expect(row({ on: null, failed: false })).not.toContain("Your settings couldn");
+    expect(row({ on: null, failed: true })).toMatch(/disabled[\s\S]*Your settings couldn&#x27;t be read/);
+  });
+
+  it("says what a change did, and that a failed one wasn't saved", async () => {
+    const said: string[] = [];
+    const say = (text: string) => void said.push(text);
+    await saveRightClick(async () => {}, say, true);
+    await saveRightClick(async () => {}, say, false);
+    await saveRightClick(() => Promise.reject(new Error("no core")), say, true);
+    expect(said).toEqual(["Right-click pastes: on", "Right-click pastes: off", "The setting wasn't saved."]);
   });
 });
 

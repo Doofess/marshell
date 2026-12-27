@@ -30,7 +30,7 @@ const DEFAULT_NOTIFY: NotifySettings = {
   terminal_alerts: true,
 };
 
-type FlagChange = Partial<Pick<Settings, "pause_warned" | "onboarded" | "close_to_tray" | "status_off" | "notifications" | "history_import" | "history_limit_gb" | "history_limit_days" | "history_backup_dir" | "default_folder" | "default_folder_asked" | "browser" | "files" | "changes">>;
+type FlagChange = Partial<Pick<Settings, "pause_warned" | "onboarded" | "close_to_tray" | "status_off" | "notifications" | "history_import" | "history_limit_gb" | "history_limit_days" | "history_backup_dir" | "default_folder" | "default_folder_asked" | "browser" | "files" | "changes" | "right_click_pastes">>;
 
 type SettingsApi = {
   get(ep: Endpoint): Promise<Settings>;
@@ -72,6 +72,8 @@ export class SettingsSync {
   private defaultFolderValue: string | null = null;
   /** Whether the one-time default-folder question was answered. Kept from the last read, so every save sends it back unchanged. */
   private defaultFolderAsked = false;
+  /** Whether a right-click in a terminal pastes; absent is off. Kept from the last read, so every save sends it back unchanged. */
+  private rightClickValue: boolean | undefined = undefined;
   /** The Browser panel settings. Kept from the last read, so every save sends them back unchanged. */
   private browserValue: BrowserSettings = DEFAULT_BROWSER;
   /** The Files settings. Kept from the last read, so every save sends them back unchanged. */
@@ -128,6 +130,7 @@ export class SettingsSync {
     this.backupDir = s.history_backup_dir;
     this.defaultFolderValue = s.default_folder;
     this.defaultFolderAsked = s.default_folder_asked;
+    this.rightClickValue = s.right_click_pastes;
     this.setBrowserValue(s.browser);
     this.setFilesValue(s.files);
     this.setChangesValue(s.changes);
@@ -231,6 +234,11 @@ export class SettingsSync {
     return this.defaultFolderValue;
   }
 
+  /** Whether a right-click in a terminal pastes, as of the last read or write: null until a read has worked. */
+  get rightClickPastes(): boolean | null {
+    return this.hasRead ? this.rightClickValue === true : null;
+  }
+
   /** The notification settings, as of the last read or write. The defaults until a read works. */
   get notifications(): NotifySettings {
     return this.notify;
@@ -269,7 +277,7 @@ export class SettingsSync {
         throw new SettingsReadError();
       }
     }
-    const s = await this.api.put(await this.getEndpoint(), { appearance: next, pause_warned: this.warned, onboarded: this.seen, close_to_tray: this.tray, status_off: this.off, notifications: this.notify, history_import: this.importOn, history_limit_gb: this.limitGb, history_limit_days: this.limitDays, history_backup_dir: this.backupDir, default_folder: this.defaultFolderValue, default_folder_asked: this.defaultFolderAsked, browser: this.browserValue, files: this.filesValue, changes: this.changesValue });
+    const s = await this.api.put(await this.getEndpoint(), { appearance: next, pause_warned: this.warned, onboarded: this.seen, close_to_tray: this.tray, status_off: this.off, notifications: this.notify, history_import: this.importOn, history_limit_gb: this.limitGb, history_limit_days: this.limitDays, history_backup_dir: this.backupDir, default_folder: this.defaultFolderValue, default_folder_asked: this.defaultFolderAsked, browser: this.browserValue, files: this.filesValue, changes: this.changesValue, right_click_pastes: this.rightClickValue });
     this.warned = s.pause_warned;
     this.seen = s.onboarded;
     this.tray = s.close_to_tray;
@@ -281,6 +289,7 @@ export class SettingsSync {
     this.backupDir = s.history_backup_dir;
     this.defaultFolderValue = s.default_folder;
     this.defaultFolderAsked = s.default_folder_asked;
+    this.rightClickValue = s.right_click_pastes;
     this.setBrowserValue(s.browser);
     this.setFilesValue(s.files);
     this.setChangesValue(s.changes);
@@ -310,6 +319,11 @@ export class SettingsSync {
   /** Saves whether closing hides the window to the tray. Reads first, like `save`, and sends every other field back unchanged. */
   async setCloseToTray(value: boolean): Promise<void> {
     await this.writeFlags({ close_to_tray: value });
+  }
+
+  /** Saves whether a right-click in a terminal pastes. Reads first, like `save`, and sends every other field back unchanged. */
+  async setRightClickPastes(on: boolean): Promise<void> {
+    await this.writeFlags({ right_click_pastes: on });
   }
 
   /** Saves whether conversations run outside Marshell are copied. Reads first, like `save`, and sends every other field back unchanged, so a later appearance save keeps it. */
@@ -386,6 +400,7 @@ export class SettingsSync {
       default_folder: this.defaultFolderValue,
       default_folder_asked: this.defaultFolderAsked,
       browser: this.browserValue, files: this.filesValue, changes: this.changesValue,
+      right_click_pastes: this.rightClickValue,
       ...change,
     });
     this.warned = s.pause_warned;
@@ -399,6 +414,7 @@ export class SettingsSync {
     this.backupDir = s.history_backup_dir;
     this.defaultFolderValue = s.default_folder;
     this.defaultFolderAsked = s.default_folder_asked;
+    this.rightClickValue = s.right_click_pastes;
     this.setBrowserValue(s.browser);
     this.setFilesValue(s.files);
     this.setChangesValue(s.changes);
