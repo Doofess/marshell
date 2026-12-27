@@ -2009,6 +2009,30 @@ mod tests {
         assert_eq!(latest(&rebuilt), ID, "after the index was rebuilt");
     }
 
+    /// #718: what is written late with an earlier time (a turn's end recorded after a later event of a session below, or
+    /// the start-up pass's copy of a sidecar it read before that event) leaves the one in front the tab's latest (#689).
+    #[test]
+    fn a_late_write_with_an_earlier_time_leaves_the_one_in_front_the_latest() {
+        const BELOW: &str = "00000000-0000-4000-8000-000000000002";
+        for late in ["a turn's end", "the start-up pass"] {
+            let home = tempfile::tempdir().unwrap();
+            let history = History::open(home.path());
+            history.note_event("claude", "t1", &body(START, home.path(), ID), 1000, None);
+            let read_before = archive::read_meta(home.path(), "claude", ID).unwrap().unwrap();
+            let below = body(START, home.path(), BELOW);
+            history.note_event_as("claude", "t1", &below, 3000, None, None, true);
+            match late {
+                "a turn's end" => {
+                    let stop = body(STOP, home.path(), ID);
+                    history.note_event("claude", "t1", &stop, 2000, None).unwrap();
+                }
+                _ => assert!(history.import_bytes(&read_before, TOOLS.as_bytes()).unwrap()),
+            }
+            let latest = history.latest_for_tab_of("t1", "claude").unwrap();
+            assert_eq!(latest.session_id, ID, "{late}");
+        }
+    }
+
     #[tokio::test]
     async fn backfill_indexes_what_was_archived_before_and_skips_what_is_current() {
         let home = tempfile::tempdir().unwrap();

@@ -21,17 +21,27 @@ thread_local! {
 }
 
 /// Has this thread's next change of a sidecar start `other` on a thread of its own once it has read the sidecar, and go
-/// on when `other` is done or a second has passed (`other` may have to wait for the change). The answer waits for `other`.
+/// on when `other` is done, however long that takes. Where the change holds `SIDECARS`, `other` can't be done before it,
+/// so the change goes on at once: every other test's sidecars wait for it too. The answer waits for `other`.
 #[cfg(test)]
 pub(crate) fn while_changing(other: impl FnOnce() + Send + 'static) -> impl FnOnce() {
+    use std::sync::TryLockError;
+    use std::time::Duration;
     let (started, thread) = std::sync::mpsc::channel();
     BEFORE_WRITE.set(Some(Box::new(move || {
+        // Asked more than once, and before `other` runs: another test's change holds it for a moment, this one throughout.
+        let held = (0..5).all(|_| {
+            std::thread::sleep(Duration::from_millis(10));
+            matches!(SIDECARS.try_lock(), Err(TryLockError::WouldBlock))
+        });
         let (done, is_done) = std::sync::mpsc::channel();
         let running = std::thread::spawn(move || {
             other();
             let _ = done.send(());
         });
-        let _ = is_done.recv_timeout(std::time::Duration::from_secs(1));
+        if !held {
+            let _ = is_done.recv();
+        }
         started.send(running).unwrap();
     })));
     move || thread.try_recv().expect("no sidecar was changed").join().unwrap()
