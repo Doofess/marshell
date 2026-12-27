@@ -401,10 +401,16 @@ async fn fill_goes_on_once_the_person_typed_after_the_question() {
     body["tool_name"] = "AskUserQuestion".into();
     body["tool_input"] = serde_json::json!({ "questions": [] });
     *question.body_mut() = Body::from(body.to_string());
-    assert_eq!(
-        app.clone().oneshot(question).await.unwrap().status(),
-        StatusCode::NO_CONTENT
-    );
+    // Claude Code sends a permission request for its own question too.
+    let mut request = hook_request("permission", &tab, "PermissionRequest");
+    body["hook_event_name"] = "PermissionRequest".into();
+    *request.body_mut() = Body::from(body.to_string());
+    for hook in [question, request] {
+        assert_eq!(
+            app.clone().oneshot(hook).await.unwrap().status(),
+            StatusCode::NO_CONTENT
+        );
+    }
     let live = st.registry().row(&tab).unwrap().live.map(|l| l.state);
     assert_eq!(live, Some(marshell_protocol::api::LiveState::NeedsQuestion));
     let route = format!("/v1/sessions/{tab}/fill");
@@ -438,6 +444,41 @@ async fn fill_goes_on_once_the_person_typed_after_the_question() {
     if let Some(session) = st.remove_session(&tab) {
         session.force_kill();
     }
+}
+
+/// #719, through the pane's own socket: an arrow leaves a permission request on the row, and Enter turns it to plain
+/// Working.
+#[tokio::test]
+async fn enter_pressed_in_the_pane_turns_a_permission_request_to_working() {
+    use futures_util::SinkExt;
+    use marshell_protocol::api::LiveState;
+    use marshell_protocol::frames::INPUT;
+    common::tie_children_to_test();
+    let tmp = tempfile::tempdir().unwrap();
+    let st = claude_state(&tmp.path().join("home"));
+    let app = router(st.clone());
+    let tab = start_claude(&app, tmp.path()).await;
+    for (role, event) in [("event", "SessionStart"), ("permission", "PermissionRequest")] {
+        let res = app.clone().oneshot(hook_request(role, &tab, event)).await.unwrap();
+        assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    }
+    let live = || st.registry().row(&tab).unwrap().live.unwrap();
+    assert_eq!(live().state, LiveState::NeedsPermission);
+    let mut pane = press_in_pane(&app, &tab, b"\x1b[B").await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(live().state, LiveState::NeedsPermission, "an arrow");
+    let mut enter = vec![INPUT];
+    enter.extend_from_slice(b"\r");
+    pane.send(tokio_tungstenite::tungstenite::Message::Binary(enter.into()))
+        .await
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while live().state != LiveState::Working && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let live = live();
+    assert_eq!((live.state, live.phrase.as_str()), (LiveState::Working, "Working"));
+    st.remove_session(&tab).unwrap().force_kill();
 }
 
 /// Presses `keys` in the tab's pane the way the person does: an input frame on the pane's socket, which takes any

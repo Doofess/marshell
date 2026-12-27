@@ -263,6 +263,352 @@ fn ran(command: &str) -> serde_json::Value {
     serde_json::json!({"hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":command}})
 }
 
+/// Whether the row says plain Working, with nothing of what was asked.
+fn assert_plain_working(st: &AppState, tab: &str, case: &str) {
+    let live = live_of(st, tab);
+    assert_eq!(
+        (live.state, live.phrase.as_str(), live.detail),
+        (LiveState::Working, "Working", None),
+        "{case}"
+    );
+    assert!(!st.registry().awaits_answer(tab), "{case}");
+}
+
+/// #719: neither harness reports the person's answer, so the key that gives one is what turns the row: to plain Working,
+/// with no word of the command, or of a yes or a no.
+#[tokio::test]
+async fn an_answer_key_turns_a_permission_request_to_plain_working() {
+    for (agent, request) in asking_harnesses() {
+        for key in [&b"\r"[..], b"\x1b", b"1", b"2", b"9", b"0"] {
+            let (app, st) = app_running(PORT, "0.163.0", agent);
+            passes(&app, agent, Some("t1"), &request).await;
+            let asked = live_of(&st, "t1").since_ms;
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            st.typed_in_terminal("t1", key);
+            assert_plain_working(&st, "t1", &format!("{agent}: {key:?}"));
+            assert!(live_of(&st, "t1").since_ms > asked, "{agent}: {key:?}");
+        }
+    }
+}
+
+/// The harness's next event sets the row as it does with no answer between: the answered call's result reads Thinking, not
+/// the word the answer left.
+#[tokio::test]
+async fn the_next_event_after_an_answer_sets_the_row_as_before() {
+    for (agent, request) in asking_harnesses() {
+        for (next, state, phrase) in [
+            (ran("npm test"), LiveState::Working, "Thinking"),
+            (
+                serde_json::json!({"hook_event_name":"UserPromptSubmit"}),
+                LiveState::Working,
+                "Thinking",
+            ),
+            (
+                serde_json::json!({"hook_event_name":"PreToolUse","tool_name":"Edit","tool_input":{"file_path":"a.rs"}}),
+                LiveState::Working,
+                if agent == "claude" { "Editing File" } else { "Working" },
+            ),
+        ] {
+            let (app, st) = app_running(PORT, "0.163.0", agent);
+            passes(&app, agent, Some("t1"), &request).await;
+            st.typed_in_terminal("t1", b"\r");
+            event(&app, agent, "t1", next.clone()).await;
+            let live = live_of(&st, "t1");
+            assert_eq!((live.state, live.phrase.as_str()), (state, phrase), "{agent}: {next}");
+        }
+    }
+}
+
+/// A key that answers nothing, a paste, and what the terminal sends by itself leave the row as it is.
+#[tokio::test]
+async fn a_key_that_is_no_answer_leaves_the_request_on_the_row() {
+    let inputs = [
+        &b"\x1b[A"[..],
+        b"\x1b[B",
+        b"\x1bOB",
+        b"\x1b[1;2C",
+        b"\t",
+        b"\x1b[Z",
+        b"y",
+        b" ",
+        b"\x1b\r",
+        b"\x1b1",
+        b"\x1b[I",
+        b"\x1b[O",
+        b"\x1b[<35;10;5M",
+        b"\x1b[<0;10;5M",
+        b"\x1b[12;40R",
+        b"\x1b]11;rgb:1e1e/1e1e/1e1e\x1b\\",
+        b"\x1b[200~1\x1b[201~",
+        b"\x1b[200~yes\r\x1b[201~",
+        b"12",
+    ];
+    for (agent, request) in asking_harnesses() {
+        for input in inputs {
+            let (app, st) = app_running(PORT, "0.163.0", agent);
+            passes(&app, agent, Some("t1"), &request).await;
+            let asked = live_of(&st, "t1");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            st.typed_in_terminal("t1", input);
+            assert_eq!(live_of(&st, "t1"), asked, "{agent}: {input:?}");
+            // The answer after it ends the request all the same.
+            st.typed_in_terminal("t1", b"\r");
+            assert_plain_working(&st, "t1", &format!("{agent}: {input:?}, then Enter"));
+        }
+    }
+}
+
+/// An arrow and Tab only move in the prompt, so the question they moved in stays open: what runs beside it leaves the row
+/// as it is, as before the key.
+#[tokio::test]
+async fn a_request_stays_open_while_the_person_moves_in_its_prompt() {
+    for (agent, request) in asking_harnesses() {
+        for step in [&b"\x1b[A"[..], b"\x1b[B", b"\x1bOA", b"\x1bOD", b"\x1b[1;5C", b"\t"] {
+            let (app, st) = app_running(PORT, "0.163.0", agent);
+            passes(&app, agent, Some("t1"), &request).await;
+            let asked = live_of(&st, "t1");
+            st.typed_in_terminal("t1", step);
+            event(&app, agent, "t1", ran("cargo check")).await;
+            assert_eq!(live_of(&st, "t1"), asked, "{agent}: {step:?}");
+            assert!(st.registry().awaits_answer("t1"), "{agent}: {step:?}");
+        }
+    }
+}
+
+/// With several requests open an answer key ends them all: which one it answered can't be known. The harness's next word
+/// sets the row, its next request included.
+#[tokio::test]
+async fn an_answer_key_ends_every_open_request() {
+    for (agent, request) in asking_harnesses() {
+        for key in [&b"\r"[..], b"\x1b", b"1"] {
+            let (app, st) = app_running(PORT, "0.163.0", agent);
+            for command in ["npm test", "cargo check", "ls"] {
+                let mut request = request.clone();
+                request["tool_input"]["command"] = command.into();
+                passes(&app, agent, Some("t1"), &request).await;
+            }
+            st.typed_in_terminal("t1", key);
+            assert_plain_working(&st, "t1", &format!("{agent}: {key:?}"));
+            event(&app, agent, "t1", ran("cargo check")).await;
+            assert_eq!(live_of(&st, "t1").phrase, "Thinking", "{agent}: {key:?}");
+            passes(&app, agent, Some("t1"), &request).await;
+            assert_needs_you(&st, "t1", "npm test");
+            assert!(st.registry().awaits_answer("t1"), "{agent}: {key:?}");
+        }
+    }
+}
+
+/// Text may have answered any of several requests, and says no more of the rest: the harness's next event sets the row,
+/// as before.
+#[tokio::test]
+async fn the_next_event_sets_the_row_once_text_was_typed() {
+    for (agent, request) in asking_harnesses() {
+        let (app, st) = app_running(PORT, "0.163.0", agent);
+        passes(&app, agent, Some("t1"), &request).await;
+        passes(&app, agent, Some("t1"), &request).await;
+        st.typed_in_terminal("t1", b"y");
+        assert_needs_you(&st, "t1", "npm test");
+        assert!(!st.registry().awaits_answer("t1"), "{agent}: Marshell types again");
+        event(&app, agent, "t1", ran("cargo check")).await;
+        assert_eq!(live_of(&st, "t1").phrase, "Thinking", "{agent}");
+    }
+}
+
+/// Claude Code's `permission_prompt` notification comes seconds after its request, and may come after the answer: it asks
+/// nothing new, whatever ran since. The next request does.
+#[tokio::test]
+async fn a_late_permission_prompt_does_not_ask_again() {
+    let late = || serde_json::json!({"hook_event_name":"Notification","notification_type":"permission_prompt"});
+    let (app, st) = app();
+    passes(&app, "claude", Some("t1"), &bash_request()).await;
+    st.typed_in_terminal("t1", b"\r");
+    event(&app, "claude", "t1", late()).await;
+    assert_plain_working(&st, "t1", "right after the answer");
+    let read = serde_json::json!({"hook_event_name":"PreToolUse","tool_name":"Read","tool_input":{"file_path":"a.rs"}});
+    event(&app, "claude", "t1", read).await;
+    event(&app, "claude", "t1", late()).await;
+    let live = live_of(&st, "t1");
+    assert_eq!((live.state, live.phrase.as_str()), (LiveState::Working, "Reading File"));
+    passes(&app, "claude", Some("t1"), &bash_request()).await;
+    assert_needs_you(&st, "t1", "npm test");
+    assert!(st.registry().awaits_answer("t1"));
+    // The answered call may have run before it comes.
+    st.typed_in_terminal("t1", b"1");
+    event(&app, "claude", "t1", ran("npm test")).await;
+    event(&app, "claude", "t1", late()).await;
+    let live = live_of(&st, "t1");
+    assert_eq!((live.state, live.phrase.as_str()), (LiveState::Working, "Thinking"));
+}
+
+/// Where more than one request was open at the answer, the notification may be of the next one's prompt, so it asks.
+#[tokio::test]
+async fn the_notification_asks_again_where_several_requests_were_open() {
+    let (app, st) = app();
+    passes(&app, "claude", Some("t1"), &bash_request()).await;
+    passes(&app, "claude", Some("t1"), &bash_request()).await;
+    st.typed_in_terminal("t1", b"\r");
+    assert_plain_working(&st, "t1", "both");
+    // The guard compares the key's time with the wait's, in milliseconds.
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let notice = serde_json::json!({"hook_event_name":"Notification","notification_type":"permission_prompt"});
+    event(&app, "claude", "t1", notice).await;
+    assert_eq!(live_of(&st, "t1").state, LiveState::NeedsPermission);
+    assert!(st.registry().awaits_answer("t1"));
+}
+
+/// An answered request takes no later one's notification with it: a wait that only the notification tells is told.
+#[tokio::test]
+async fn the_notification_of_a_request_after_an_answered_one_asks() {
+    let (app, st) = app();
+    passes(&app, "claude", Some("t1"), &bash_request()).await;
+    st.typed_in_terminal("t1", b"\r");
+    passes(&app, "claude", Some("t1"), &bash_request()).await;
+    // Text gives the row to the next event, though the prompt is still open.
+    st.typed_in_terminal("t1", b"j");
+    let read = serde_json::json!({"hook_event_name":"PreToolUse","tool_name":"Read","tool_input":{"file_path":"a.rs"}});
+    event(&app, "claude", "t1", read).await;
+    assert_eq!(live_of(&st, "t1").state, LiveState::Working);
+    // The guard compares the key's time with the wait's, in milliseconds.
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let notice = serde_json::json!({"hook_event_name":"Notification","notification_type":"permission_prompt"});
+    event(&app, "claude", "t1", notice).await;
+    assert_eq!(live_of(&st, "t1").state, LiveState::NeedsPermission);
+    assert!(st.registry().awaits_answer("t1"));
+}
+
+/// Claude Code's own question, as its two hooks tell it: the call, and the permission request it sends for it too
+/// (`docs/research/2026-10-28-marshell-cli-live-check.md`, 9).
+async fn ask_a_question(app: &axum::Router) {
+    let mut question =
+        serde_json::json!({"hook_event_name":"PreToolUse","tool_name":"AskUserQuestion","tool_input":{"questions":[]}});
+    event(app, "claude", "t1", question.clone()).await;
+    question["hook_event_name"] = "PermissionRequest".into();
+    passes(app, "claude", Some("t1"), &question).await;
+}
+
+/// A question of the harness's own can have several steps, so no answer to one ends it, nor a request open beside it: the
+/// row says it until its call ran, whose result carries the answers beside what was asked.
+#[tokio::test]
+async fn an_answer_key_leaves_a_question_that_is_no_permission_request() {
+    for beside in [false, true] {
+        let (app, st) = app();
+        if beside {
+            passes(&app, "claude", Some("t1"), &bash_request()).await;
+        }
+        ask_a_question(&app).await;
+        let asked = live_of(&st, "t1");
+        assert_eq!(
+            (asked.state, asked.phrase.as_str()),
+            (LiveState::NeedsQuestion, "Has a Question")
+        );
+        for key in [&b"1"[..], b"\r", b"use port 3"] {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            st.typed_in_terminal("t1", key);
+            let notice = serde_json::json!({"hook_event_name":"Notification","notification_type":"permission_prompt"});
+            event(&app, "claude", "t1", notice).await;
+            event(&app, "claude", "t1", ran("ls")).await;
+            assert_eq!(live_of(&st, "t1"), asked, "{key:?}");
+            assert!(st.registry().awaits_answer("t1"), "{key:?}: a step may be left");
+        }
+        let answered = serde_json::json!({"hook_event_name":"PostToolUse","tool_name":"AskUserQuestion",
+            "tool_input":{"questions":[],"answers":{"Which one?":"The first"}}});
+        event(&app, "claude", "t1", answered).await;
+        if beside {
+            assert_needs_you(&st, "t1", "npm test");
+        } else {
+            let live = live_of(&st, "t1");
+            assert_eq!((live.state, live.phrase.as_str()), (LiveState::Working, "Thinking"));
+        }
+        assert_eq!(st.registry().awaits_answer("t1"), beside);
+    }
+}
+
+/// Esc dismisses a question with no event, and any request open beside it: Marshell types there again at once, and the row
+/// keeps the question's words until the next event.
+#[tokio::test]
+async fn esc_gives_a_question_to_the_next_event() {
+    for beside in [false, true] {
+        let (app, st) = app();
+        if beside {
+            passes(&app, "claude", Some("t1"), &bash_request()).await;
+        }
+        ask_a_question(&app).await;
+        let asked = live_of(&st, "t1");
+        assert_eq!(asked.phrase, "Has a Question");
+        assert!(st.registry().awaits_answer("t1"));
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        st.typed_in_terminal("t1", b"\x1b");
+        assert_eq!(live_of(&st, "t1"), asked, "beside a request: {beside}");
+        assert!(!st.registry().awaits_answer("t1"), "beside a request: {beside}");
+        let prompt = serde_json::json!({"hook_event_name":"UserPromptSubmit"});
+        event(&app, "claude", "t1", prompt).await;
+        assert_eq!(live_of(&st, "t1").phrase, "Thinking", "beside a request: {beside}");
+    }
+}
+
+/// A question that ended with neither a result nor Esc is over with the session's own next prompt or the end of its turn.
+/// Neither ends it before a key was typed, nor ends a permission request.
+#[tokio::test]
+async fn a_question_with_no_result_is_over_with_its_turn() {
+    for next in ["UserPromptSubmit", "Stop"] {
+        let next = serde_json::json!({"hook_event_name": next});
+        let (app, st) = app();
+        ask_a_question(&app).await;
+        let asked = live_of(&st, "t1");
+        event(&app, "claude", "t1", next.clone()).await;
+        assert_eq!(live_of(&st, "t1").state, asked.state, "{next}: no key yet");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        st.typed_in_terminal("t1", b"\r");
+        let mut subagents = next.clone();
+        subagents["agent_id"] = "x".into();
+        event(&app, "claude", "t1", subagents).await;
+        assert_eq!(live_of(&st, "t1").state, asked.state, "{next}: a subagent's");
+        event(&app, "claude", "t1", next.clone()).await;
+        assert!(!st.registry().awaits_answer("t1"), "{next}");
+        // Claude Code's Done shows once its `Stop` settled.
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while live_of(&st, "t1").state == LiveState::NeedsQuestion && std::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_ne!(live_of(&st, "t1").state, LiveState::NeedsQuestion, "{next}");
+    }
+}
+
+/// Digits within text are text: "use port 3000", typed into a prompt's own field, answers with its Enter. A request that
+/// comes later takes a digit as its answer again.
+#[tokio::test]
+async fn a_digit_within_typed_text_is_no_answer() {
+    for (agent, request) in asking_harnesses() {
+        let (app, st) = app_running(PORT, "0.163.0", agent);
+        passes(&app, agent, Some("t1"), &request).await;
+        let asked = live_of(&st, "t1");
+        for key in b"use port 30" {
+            st.typed_in_terminal("t1", &[*key]);
+            assert_eq!(live_of(&st, "t1"), asked, "{agent}");
+        }
+        if agent == "claude" {
+            // Its notification comes while the person types.
+            let notice = serde_json::json!({"hook_event_name":"Notification","notification_type":"permission_prompt"});
+            event(&app, agent, "t1", notice).await;
+        }
+        for key in b"00" {
+            st.typed_in_terminal("t1", &[*key]);
+            assert_eq!(live_of(&st, "t1"), asked, "{agent}");
+        }
+        st.typed_in_terminal("t1", b"\r");
+        assert_plain_working(&st, "t1", agent);
+        st.typed_in_terminal("t1", b"a");
+        passes(&app, agent, Some("t1"), &request).await;
+        // A click that brings the focus to the terminal, or a page up, is no text.
+        for no_text in [&b"\x1b[<0;10;5M"[..], b"\x1b[M *%", b"\x1b[5~", b"\x1b[6~"] {
+            st.typed_in_terminal("t1", no_text);
+            assert_needs_you(&st, "t1", "npm test");
+        }
+        st.typed_in_terminal("t1", b"1");
+        assert_plain_working(&st, "t1", agent);
+    }
+}
+
 /// While a question is open, nothing that runs beside it takes "needs you" off the row, or starts its wait again: not
 /// another tool, a subagent, the prompt Claude Code sends itself when one finishes, nor the turn's end. It goes with
 /// what ends the question, here its own call.

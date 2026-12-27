@@ -1525,6 +1525,16 @@ impl AppState {
         self.hook_log().forget_tab(tab);
         removed
     }
+    /// Notes what the window sent to the terminal of `tab`, before it is written there: a key or a paste of the person's
+    /// answers a question of the harness's (`Registry::note_typed`). Focus changes, mouse movement and replies to queries
+    /// come from the terminal itself, and count for nothing. Both ways in come through here: the socket, and the window's
+    /// own door to an administrator terminal (`Trusted::input`).
+    pub fn typed_in_terminal(&self, tab: &str, bytes: &[u8]) {
+        if let Some(typed) = reports::typed(bytes) {
+            self.holds().release_tab(tab);
+            self.registry().note_typed(tab, typed);
+        }
+    }
     pub fn origin_allowed(&self, origin: &str) -> bool {
         self.0.allowed_origins.iter().any(|o| o == origin)
     }
@@ -1552,12 +1562,7 @@ impl Trusted {
     /// Types `bytes` into an administrator session, as a key in the pane does.
     pub fn input(&self, tab: &str, bytes: Vec<u8>) -> Result<(), String> {
         let session = self.elevated_session(tab)?;
-        // Typing means the person is answering in the terminal. Focus changes, mouse movement and replies to
-        // queries come from the terminal itself.
-        if !reports::is_passive_report(&bytes) {
-            self.0.holds().release_tab(tab);
-            self.0.registry().note_input(tab);
-        }
+        self.0.typed_in_terminal(tab, &bytes);
         session.write_input(bytes);
         Ok(())
     }

@@ -234,10 +234,12 @@ pub fn fold_event_with(
     let mut next = prev.cloned().unwrap_or_else(|| blank(now_ms));
     // The detail goes with the tool phrase it belongs to: kept while that phrase is, gone with it.
     let kept = next.detail.clone();
+    let question = str_at(body, "/tool_name") == Some("AskUserQuestion");
     let (state, phrase, detail) = match body.get("hook_event_name").and_then(Value::as_str)? {
         "SessionStart" => (LiveState::Idle, String::new(), None),
         "UserPromptSubmit" => (LiveState::Working, "Thinking".to_string(), None),
-        "PreToolUse" if str_at(body, "/tool_name") == Some("AskUserQuestion") => {
+        // Claude Code sends a permission request for its own question too, right after the call.
+        "PreToolUse" | "PermissionRequest" if question => {
             (LiveState::NeedsQuestion, "Has a Question".to_string(), None)
         }
         "PreToolUse" => (LiveState::Working, tool_phrase(body, server), tool_detail(body)),
@@ -262,7 +264,10 @@ pub fn fold_event_with(
                 LiveState::Working if next.phrase == WAITING_PHRASE => (next.state, next.phrase.clone(), kept),
                 _ => (LiveState::Idle, String::new(), None),
             },
-            Some("permission_prompt") => (LiveState::NeedsPermission, wants(&next.phrase), kept),
+            // A question on the row is what the notification is about.
+            Some("permission_prompt") if next.state != LiveState::NeedsQuestion => {
+                (LiveState::NeedsPermission, wants(&next.phrase), kept)
+            }
             _ => (next.state, next.phrase.clone(), kept),
         },
         "Stop" => {
@@ -284,7 +289,7 @@ pub fn fold_event_with(
         _ => return None,
     };
     // A second permission request is a wait of its own: nothing says that the first was answered, so the row still shows it.
-    let asks_again = str_at(body, "/hook_event_name") == Some("PermissionRequest");
+    let asks_again = str_at(body, "/hook_event_name") == Some("PermissionRequest") && !question;
     if prev.is_some() && (state != next.state || asks_again) {
         next.since_ms = now_ms;
     }
@@ -723,6 +728,20 @@ mod tests {
         let s = fold(None, &q);
         assert_eq!(s.state, LiveState::NeedsQuestion);
         assert_eq!(s.phrase, "Has a Question");
+    }
+
+    /// Claude Code sends its own question as a permission request too, and may send the notification of one: all are the
+    /// one question, and one wait.
+    #[test]
+    fn a_question_that_comes_as_a_permission_request_is_the_same_question() {
+        let mut body =
+            json!({"hook_event_name":"PreToolUse","tool_name":"AskUserQuestion","tool_input":{"questions":[]}});
+        let asked = fold_event(None, &body, 1_000).unwrap();
+        body["hook_event_name"] = "PermissionRequest".into();
+        assert_eq!(fold_event(Some(&asked), &body, 1_050).unwrap(), asked);
+        assert_eq!(fold_event(None, &body, 1_000).unwrap(), asked, "alone");
+        let n = json!({"hook_event_name":"Notification","notification_type":"permission_prompt"});
+        assert_eq!(fold_event(Some(&asked), &n, 7_000).unwrap(), asked);
     }
 
     #[test]
