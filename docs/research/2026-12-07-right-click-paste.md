@@ -63,4 +63,4 @@ All of these leave harness config alone.
 - The exact `~/.codex/config.toml` section for `right_click_paste` (PR says `tui.`), and that "off" stops it on this PC's 0.174.0.
 - Antigravity: absence of the feature is from docs and changelog only.
 
-Scratch (downloads of the changelogs and xterm.js sources) was kept in `C:\Users\Home Office\AppData\Local\Temp\claude\s\946425346876\scratchpad\scout-rclick\`.
+Scratch (downloads of the changelogs and xterm.js sources) was kept in the session's scratchpad.

@@ -61,7 +61,7 @@ describe("Palette: recent, moved and second list", () => {
   });
   it("typing_finds_a_moved_item_and_a_mode", () => {
     expect(text(lean("appear"))).toContain("Settings: Appearance…");
-    expect(text(lean("bypass"))).toContain("Mode: Bypass, only risky commands ask");
+    expect(text(lean("bypass"))).toContain("Mode: Bypass, nothing asks");
   });
   it("enter_runs_the_row_shown_active_in_every_group", () => {
     const first = COMMANDS.find((c) => c.group === "Terminals")!;
