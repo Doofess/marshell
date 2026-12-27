@@ -57,6 +57,13 @@ struct FileDoc {
     /// Each value that does not read falls back on its own default.
     #[serde(default, deserialize_with = "lenient_changes")]
     changes: ChangesSettings,
+    /// Absent is off. A value that is not a boolean reads as absent.
+    #[serde(
+        default,
+        deserialize_with = "lenient_right_click_pastes",
+        skip_serializing_if = "Option::is_none"
+    )]
+    right_click_pastes: Option<bool>,
     /// Read only, to migrate an older file; never written.
     #[serde(default, skip_serializing)]
     sound_off: bool,
@@ -166,6 +173,18 @@ fn lenient_default_folder<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Opti
         serde_json::Value::Null => Ok(None),
         _ => {
             tracing::warn!("settings file has an invalid default_folder, using Marshell's own folder");
+            Ok(None)
+        }
+    }
+}
+
+/// A boolean, or none when the value is anything else. Only the field's name is logged.
+fn lenient_right_click_pastes<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<bool>, D::Error> {
+    match serde_json::Value::deserialize(d)? {
+        serde_json::Value::Bool(on) => Ok(Some(on)),
+        serde_json::Value::Null => Ok(None),
+        _ => {
+            tracing::warn!("settings file has an invalid right_click_pastes, leaving it off");
             Ok(None)
         }
     }
@@ -299,6 +318,7 @@ pub fn load(home: &Path) -> Settings {
         browser: doc.browser,
         files,
         changes: doc.changes,
+        right_click_pastes: doc.right_click_pastes,
     }
 }
 
@@ -352,6 +372,7 @@ pub fn save(home: &Path, s: &Settings) -> anyhow::Result<()> {
             files: s.files.clone(),
             wrap_default_on: true,
             changes: s.changes.clone(),
+            right_click_pastes: s.right_click_pastes,
             sound_off: false,
         },
     )
@@ -899,6 +920,45 @@ mod tests {
             save(home.path(), &load(home.path())).unwrap();
             let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
             assert_eq!(saved, plain, "{switch}");
+        }
+    }
+
+    /// #720: whether a right-click pastes is off until the file turns it on. A file written before the setting says
+    /// nothing about it, and neither does a save that doesn't set it.
+    #[test]
+    fn right_click_pastes_is_off_unless_the_file_turns_it_on() {
+        let home = tempfile::tempdir().unwrap();
+        let file = crate::paths::settings_file(home.path());
+        assert_eq!(load(home.path()).right_click_pastes, None);
+        write_settings(home.path(), r#"{"version":1,"onboarded":true}"#);
+        let old = load(home.path());
+        assert_eq!(old.right_click_pastes, None);
+        save(home.path(), &old).unwrap();
+        let saved = std::fs::read_to_string(&file).unwrap();
+        assert!(!saved.contains("right_click_pastes"), "{saved}");
+        let wire = serde_json::to_value(&old).unwrap();
+        assert!(wire.get("right_click_pastes").is_none(), "{wire}");
+        for on in [Some(true), Some(false)] {
+            let s = Settings {
+                right_click_pastes: on,
+                ..Settings::default()
+            };
+            save(home.path(), &s).unwrap();
+            assert_eq!(load(home.path()).right_click_pastes, on);
+        }
+    }
+
+    #[test]
+    fn a_right_click_pastes_that_is_not_a_boolean_is_dropped_alone() {
+        let home = tempfile::tempdir().unwrap();
+        for bad in [r#""yes""#, "1", "{}"] {
+            write_settings(
+                home.path(),
+                &format!(r#"{{"version":1,"right_click_pastes":{bad},"onboarded":true}}"#),
+            );
+            let back = load(home.path());
+            assert_eq!(back.right_click_pastes, None, "{bad}");
+            assert!(back.onboarded, "{bad}");
         }
     }
 
