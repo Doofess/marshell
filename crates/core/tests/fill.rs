@@ -401,10 +401,16 @@ async fn fill_goes_on_once_the_person_typed_after_the_question() {
     body["tool_name"] = "AskUserQuestion".into();
     body["tool_input"] = serde_json::json!({ "questions": [] });
     *question.body_mut() = Body::from(body.to_string());
-    assert_eq!(
-        app.clone().oneshot(question).await.unwrap().status(),
-        StatusCode::NO_CONTENT
-    );
+    // Claude Code sends a permission request for its own question too.
+    let mut request = hook_request("permission", &tab, "PermissionRequest");
+    body["hook_event_name"] = "PermissionRequest".into();
+    *request.body_mut() = Body::from(body.to_string());
+    for hook in [question, request] {
+        assert_eq!(
+            app.clone().oneshot(hook).await.unwrap().status(),
+            StatusCode::NO_CONTENT
+        );
+    }
     let live = st.registry().row(&tab).unwrap().live.map(|l| l.state);
     assert_eq!(live, Some(marshell_protocol::api::LiveState::NeedsQuestion));
     let route = format!("/v1/sessions/{tab}/fill");

@@ -486,8 +486,8 @@ async fn ask_a_question(app: &axum::Router) {
     passes(app, "claude", Some("t1"), &question).await;
 }
 
-/// A question of the harness's own can have several steps, so no key ends it, nor a request open beside it: the row says it
-/// until its call ran, whose result carries the answers beside what was asked.
+/// A question of the harness's own can have several steps, so no answer to one ends it, nor a request open beside it: the
+/// row says it until its call ran, whose result carries the answers beside what was asked.
 #[tokio::test]
 async fn an_answer_key_leaves_a_question_that_is_no_permission_request() {
     for beside in [false, true] {
@@ -501,7 +501,7 @@ async fn an_answer_key_leaves_a_question_that_is_no_permission_request() {
             (asked.state, asked.phrase.as_str()),
             (LiveState::NeedsQuestion, "Has a Question")
         );
-        for key in [&b"1"[..], b"\r", b"use port 3", b"\x1b"] {
+        for key in [&b"1"[..], b"\r", b"use port 3"] {
             tokio::time::sleep(Duration::from_millis(5)).await;
             st.typed_in_terminal("t1", key);
             let notice = serde_json::json!({"hook_event_name":"Notification","notification_type":"permission_prompt"});
@@ -523,10 +523,33 @@ async fn an_answer_key_leaves_a_question_that_is_no_permission_request() {
     }
 }
 
-/// A question that was dismissed has no result, so the session's own next prompt or the end of its turn says that it is
-/// over. Neither does before a key was typed, nor for a permission request.
+/// Esc dismisses a question with no event, and any request open beside it: Marshell types there again at once, and the row
+/// keeps the question's words until the next event.
 #[tokio::test]
-async fn a_dismissed_question_is_over_with_its_turn() {
+async fn esc_gives_a_question_to_the_next_event() {
+    for beside in [false, true] {
+        let (app, st) = app();
+        if beside {
+            passes(&app, "claude", Some("t1"), &bash_request()).await;
+        }
+        ask_a_question(&app).await;
+        let asked = live_of(&st, "t1");
+        assert_eq!(asked.phrase, "Has a Question");
+        assert!(st.registry().awaits_answer("t1"));
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        st.typed_in_terminal("t1", b"\x1b");
+        assert_eq!(live_of(&st, "t1"), asked, "beside a request: {beside}");
+        assert!(!st.registry().awaits_answer("t1"), "beside a request: {beside}");
+        let prompt = serde_json::json!({"hook_event_name":"UserPromptSubmit"});
+        event(&app, "claude", "t1", prompt).await;
+        assert_eq!(live_of(&st, "t1").phrase, "Thinking", "beside a request: {beside}");
+    }
+}
+
+/// A question that ended with neither a result nor Esc is over with the session's own next prompt or the end of its turn.
+/// Neither ends it before a key was typed, nor ends a permission request.
+#[tokio::test]
+async fn a_question_with_no_result_is_over_with_its_turn() {
     for next in ["UserPromptSubmit", "Stop"] {
         let next = serde_json::json!({"hook_event_name": next});
         let (app, st) = app();
@@ -535,7 +558,7 @@ async fn a_dismissed_question_is_over_with_its_turn() {
         event(&app, "claude", "t1", next.clone()).await;
         assert_eq!(live_of(&st, "t1").state, asked.state, "{next}: no key yet");
         tokio::time::sleep(Duration::from_millis(5)).await;
-        st.typed_in_terminal("t1", b"\x1b");
+        st.typed_in_terminal("t1", b"\r");
         let mut subagents = next.clone();
         subagents["agent_id"] = "x".into();
         event(&app, "claude", "t1", subagents).await;
