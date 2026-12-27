@@ -300,6 +300,33 @@ async fn the_row_needs_you_until_its_question_is_over() {
     }
 }
 
+/// A subagent that finished asks nothing any more, though its call never ran: the row follows the next event again. The
+/// end of another one, and a compaction, leave its question on the row.
+#[tokio::test]
+async fn the_row_follows_the_events_again_once_the_subagent_that_asked_is_over() {
+    let (app, st) = app();
+    let mut request = bash_request();
+    request["agent_id"] = "x".into();
+    passes(&app, "claude", Some("t1"), &request).await;
+    let prompt = serde_json::json!({"hook_event_name":"UserPromptSubmit"});
+    for beside in [
+        serde_json::json!({"hook_event_name":"SubagentStop","agent_id":"y"}),
+        serde_json::json!({"hook_event_name":"SessionStart","source":"compact"}),
+        prompt.clone(),
+    ] {
+        event(&app, "claude", "t1", beside.clone()).await;
+        assert_needs_you(&st, "t1", "npm test");
+        assert!(st.registry().awaits_answer("t1"), "{beside}");
+    }
+    let over = serde_json::json!({"hook_event_name":"SubagentStop","agent_id":"x"});
+    event(&app, "claude", "t1", over).await;
+    // The prompt Claude Code sends itself when a background subagent finishes.
+    event(&app, "claude", "t1", prompt).await;
+    let live = live_of(&st, "t1");
+    assert_eq!((live.state, live.phrase.as_str()), (LiveState::Working, "Thinking"));
+    assert!(!st.registry().awaits_answer("t1"));
+}
+
 /// Claude Code's `Stop` shows Done a moment late (`done_settle`): it doesn't take an open question off the row then
 /// either, and the turn's last words are kept.
 #[tokio::test]

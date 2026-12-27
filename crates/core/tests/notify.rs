@@ -476,6 +476,40 @@ async fn antigravitys_own_prompt_is_one_needs_you_until_it_is_answered() {
     }
 }
 
+/// #715: Codex's own reviewer (Full auto) can refuse a request with no event, so the turn's `Stop` ends the question: the
+/// row says Done and tells it, with no reminder of the question after. In another mode the approval may still be open.
+#[tokio::test]
+async fn a_codex_turn_that_ends_with_its_request_reviewed_is_done_only_in_full_auto() {
+    use marshell_protocol::api::SessionMode;
+    for (mode, reviewed) in [(SessionMode::FullAuto, true), (SessionMode::AutoEdit, false)] {
+        let mut t = Looks::new("codex", "0.174.0");
+        t.st.registry().set_mode("t1", Some(mode));
+        assert!(t.at(0).is_empty());
+        t.post(
+            "permission",
+            &recorded("codex/hooks/0.174.0/PermissionRequest-shell.json"),
+        )
+        .await;
+        let told = t.at(1);
+        assert_eq!(told.len(), 1, "{mode:?}: got {told:?}");
+        assert_eq!(told[0].sound, Some(SoundKind::NeedsYou), "{mode:?}");
+
+        let mut stop = recorded("codex/hooks/0.174.0/Stop-recap.json");
+        stop["session_id"] = "00000000-0000-4000-8000-000000000002".into();
+        t.post("event", &stop).await;
+        let live = t.row().live.unwrap();
+        assert_eq!(t.st.registry().awaits_answer("t1"), !reviewed, "{mode:?}");
+        let told: Vec<_> = t.at(40).into_iter().chain(t.at(120)).map(|told| told.sound).collect();
+        if reviewed {
+            assert_eq!((live.state, live.phrase.as_str()), (LiveState::Done, "Done"));
+            assert_eq!(told, [Some(SoundKind::Done)]);
+        } else {
+            assert_eq!(live.state, LiveState::NeedsPermission);
+            assert!(!told.contains(&Some(SoundKind::Done)), "got {told:?}");
+        }
+    }
+}
+
 // #711: Claude Code and Codex CLI tell a prompt in their hooks, so the bell or notification their terminal sends for it
 // is not a second one.
 #[tokio::test]

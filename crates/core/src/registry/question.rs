@@ -7,7 +7,7 @@
 //! here, until something says that it is over, and the row goes on saying what it wants meanwhile (`Entry::keep_asking`).
 
 use super::{Entry, Registry, Reporter};
-use marshell_protocol::api::{LiveState, LiveStatus};
+use marshell_protocol::api::{LiveState, LiveStatus, SessionMode};
 use serde_json::Value;
 
 /// A permission request Marshell passed on.
@@ -41,9 +41,9 @@ impl Asked {
     }
 
     /// Whether hook event `body` says that the question is over: its call ran, or the session started, ended or was
-    /// interrupted, by its own word and never a subagent's. A `Stop` doesn't: a subagent's question outlives the turn, and
-    /// Codex CLI sent one while its approval waited (`docs/research/2026-12-26-harness-status-live-check.md`, finding 4).
-    /// Nor does a `UserPromptSubmit`: Claude Code sends one by itself when a background subagent finishes, while another's
+    /// interrupted, by its own word and never a subagent's; a subagent's also ends with that subagent. A `Stop` doesn't: a
+    /// subagent's question outlives the turn, and Codex CLI sent one while its approval waited
+    /// (`docs/research/2026-12-26-harness-status-live-check.md`, finding 4), but for `Entry::ends_reviewed_turn`. Nor does a `UserPromptSubmit`: Claude Code sends one by itself when a background subagent finishes, while another's
     /// question may be open (`docs/research/2026-10-21-exit-gaps-live-check.md`, finding 1). A refusal has no event of its
     /// own; the key that gives it is what ends that question, as the keys of a typed prompt do (`Registry::note_input`).
     fn over(&self, body: &Value) -> bool {
@@ -51,6 +51,11 @@ impl Asked {
             Some("PostToolUse") => {
                 body["tool_name"] == self.tool && body["agent_id"] == self.agent && self.ran_as(&body["tool_input"])
             }
+            // One that names no subagent would match the session's own questions.
+            Some("SubagentStop") => body["agent_id"].is_string() && body["agent_id"] == self.agent,
+            // A compaction goes on with the same session, and Claude Code starts one by itself while a subagent's prompt may
+            // be open (`docs/research/2026-12-09-session-end-order.md`).
+            Some("SessionStart") if body["source"] == "compact" => false,
             Some("SessionStart" | "Interrupt" | "SessionEnd") => body.get("agent_id").is_none(),
             _ => false,
         }
@@ -76,6 +81,20 @@ impl Entry {
                 matches!(live.state, LiveState::NeedsPermission | LiveState::NeedsQuestion)
                     && !self.last_input_ms.is_some_and(|at| at >= live.since_ms)
             })
+    }
+
+    /// Whether hook event `body` ends the turn of a Codex CLI that reviews its own requests: one Marshell launched in Full
+    /// auto (`--approve-for-me`). Its reviewer may have refused a request with no event, so the end of the turn is what
+    /// says that its questions are over. In no other mode: there Codex sent a `Stop` while an approval was still open
+    /// (`docs/research/2026-12-26-harness-status-live-check.md`, finding 4), and text typed then would answer it. Nor for
+    /// a Codex typed in the tab, whose mode Marshell doesn't know.
+    fn ends_reviewed_turn(&self, body: &Value) -> bool {
+        body.get("hook_event_name").and_then(Value::as_str) == Some("Stop")
+            && body.get("agent_id").is_none()
+            && self.info.agent.as_deref() == Some("codex")
+            && self.launched_running()
+            && self.displaced_by.is_none()
+            && self.info.mode == Some(SessionMode::FullAuto)
     }
 
     /// Keeps `next`, the status an event folded to, saying what an open question wants: what runs beside the question, and
@@ -133,10 +152,11 @@ impl Registry {
         }
     }
 
-    /// Forgets each kept request whose question hook event `body` says is over (`Asked::over`).
+    /// Forgets each kept request whose question hook event `body` says is over (`Asked::over`, `Entry::ends_reviewed_turn`).
     pub fn question_followed<'a>(&self, by: impl Into<Reporter<'a>>, body: &Value) {
         if let Some(entry) = self.state.lock().unwrap().open_folding_mut(by.into()) {
-            entry.asked.retain(|asked| !asked.over(body));
+            let reviewed = entry.ends_reviewed_turn(body);
+            entry.asked.retain(|asked| !reviewed && !asked.over(body));
         }
     }
 
@@ -308,6 +328,22 @@ mod tests {
         }
     }
 
+    /// A compaction is no new session: Claude Code compacts by itself in the middle of one and sends a `SessionStart`
+    /// then, while a subagent's prompt may be open (`docs/research/2026-12-09-session-end-order.md`).
+    #[test]
+    fn a_compaction_ends_no_question_and_every_other_start_does() {
+        for agent in ["claude", "codex"] {
+            for source in ["compact", "startup", "resume", "clear", "fork"] {
+                let reg = launched(agent);
+                let mut start = event("SessionStart");
+                start["source"] = source.into();
+                reg.question_asked("a", &request());
+                reg.question_followed("a", &start);
+                assert_eq!(reg.awaits_answer("a"), source == "compact", "{agent}: {source}");
+            }
+        }
+    }
+
     /// A subagent's question ends with its own call, and with the session.
     #[test]
     fn a_subagents_question_is_over_once_its_own_call_ran_or_the_session_ended() {
@@ -320,6 +356,90 @@ mod tests {
             reg.question_asked("a", &asked);
             reg.question_followed("a", &body);
             assert!(!reg.awaits_answer("a"), "{body}");
+        }
+    }
+
+    /// A subagent that has finished asks nothing any more: a call its question was about may have been denied by a hook, or
+    /// have failed, with no result to tell. Its end says nothing of the session's own question or another subagent's, and
+    /// one that names no subagent says nothing at all.
+    #[test]
+    fn a_subagents_end_ends_its_own_questions_and_no_others() {
+        let by = |agent: Option<&str>, mut body: Value| {
+            if let Some(agent) = agent {
+                body["agent_id"] = agent.into();
+            }
+            body
+        };
+        for asks in [None, Some("x"), Some("y")] {
+            for ends in [None, Some("x"), Some("y")] {
+                let reg = launched("claude");
+                reg.question_asked("a", &by(asks, request()));
+                reg.question_asked("a", &by(asks, request()));
+                reg.question_followed("a", &by(ends, event("SubagentStop")));
+                let over = asks.is_some() && asks == ends;
+                assert_eq!(reg.awaits_answer("a"), !over, "{asks:?} asks, {ends:?} ends");
+            }
+        }
+    }
+
+    /// Codex CLI's automatic reviewer (Full auto) may have refused a request with no event, so the turn's end is the word
+    /// that it is over. In every other mode a `Stop` came while an approval waited
+    /// (`docs/research/2026-12-26-harness-status-live-check.md`, finding 4), and Claude Code's Full auto has no such reviewer.
+    #[test]
+    fn a_turns_end_ends_a_question_only_where_codex_reviews_its_own() {
+        use marshell_protocol::api::SessionMode::*;
+        let stopped = |reg: &Registry| {
+            reg.question_asked("a", &request());
+            reg.question_followed("a", &event("Stop"));
+            !reg.awaits_answer("a")
+        };
+        for agent in ["claude", "codex"] {
+            for mode in [
+                None,
+                Some(Manual),
+                Some(Plan),
+                Some(AutoEdit),
+                Some(FullAuto),
+                Some(DontAsk),
+                Some(Bypass),
+            ] {
+                let reg = launched(agent);
+                reg.set_mode("a", mode);
+                let reviewed = agent == "codex" && mode == Some(FullAuto);
+                assert_eq!(stopped(&reg), reviewed, "{agent} in {mode:?}");
+            }
+        }
+        // A subagent's `Stop` would say nothing of the turn, and other events of the turn nothing of its end.
+        let reg = launched("codex");
+        reg.set_mode("a", Some(FullAuto));
+        reg.question_asked("a", &request());
+        let mut subagents = event("Stop");
+        subagents["agent_id"] = "x".into();
+        for beside in [subagents, event("PreToolUse"), event("UserPromptSubmit")] {
+            reg.question_followed("a", &beside);
+            assert!(reg.awaits_answer("a"), "{beside}");
+        }
+    }
+
+    /// The mode is the launched harness's: a Codex that a person typed in a tab launched in Full auto, once its harness
+    /// left or while another took its place, asks as it was started.
+    #[test]
+    fn a_codex_typed_in_a_tab_launched_in_full_auto_keeps_its_question_past_its_stop() {
+        let full_auto = |agent: &str| {
+            let reg = launched(agent);
+            reg.set_mode("a", Some(marshell_protocol::api::SessionMode::FullAuto));
+            reg
+        };
+        let displaced = full_auto("claude");
+        displaced.set_displacing_agent("a", displaced.generation("a").unwrap(), Some("codex".into()));
+        let returned = full_auto("codex");
+        returned.set_harness_exited("a", returned.generation("a").unwrap());
+        returned.mark_hook_agent("a", "codex", None);
+        for (reg, case) in [(displaced, "displaced"), (returned, "returned")] {
+            reg.question_asked("a", &request());
+            assert!(reg.awaits_answer("a"), "{case}: it is kept");
+            reg.question_followed("a", &event("Stop"));
+            assert!(reg.awaits_answer("a"), "{case}");
         }
     }
 
