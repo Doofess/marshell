@@ -3,7 +3,7 @@
 /**
  * Who and where an `ssh` connects to, as its command line says: the destination's host as typed (a host alias shows as
  * the alias), with the user and port ssh takes from that line (`user@`, `-l`, `-p`, `ssh://user@host:port`,
- * `-o User=`, `-o Port=`, the first of each). Marshell never runs `ssh -G` and never reads an SSH config file. The jump
+ * `-o User=`, `-o Port=`, the first of each). StackADE never runs `ssh -G` and never reads an SSH config file. The jump
  * host of `-J` is never the target.
  */
 export type SshTarget = { 

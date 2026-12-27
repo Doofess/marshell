@@ -9,6 +9,6 @@ export type LoggingState = {
  */
 available: boolean, 
 /**
- * Marshell's own crates log at debug until the app exits. Never saved.
+ * StackADE's own crates log at debug until the app exits. Never saved.
  */
 detailed: boolean, };

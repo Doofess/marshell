@@ -19,7 +19,7 @@ project_note?: string, user_docs: Array<DocView>, project_docs: Array<DocView>, 
  */
 out_of_date: number, 
 /**
- * Copies of docs that exist, edited outside Marshell.
+ * Copies of docs that exist, edited outside StackADE.
  */
 changed_outside: number, 
 /**

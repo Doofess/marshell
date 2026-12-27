@@ -6,7 +6,7 @@ import type { SettingsState } from "./SettingsState";
 import type { SkillInstall } from "./SkillInstall";
 
 /**
- * What Marshell knows about one agent's setup: the CLI, its settings file and the hooks in it.
+ * What StackADE knows about one agent's setup: the CLI, its settings file and the hooks in it.
  */
 export type AgentSetup = { 
 /**
@@ -18,7 +18,7 @@ agent: string,
  */
 found: boolean, version?: string, exe_path?: string, settings_path: string, 
 /**
- * The agent's own setting that skips every prompt unless Marshell's explicit mode flags override it.
+ * The agent's own setting that skips every prompt unless StackADE's explicit mode flags override it.
  */
 skips_all?: string, 
 /**
@@ -34,7 +34,7 @@ hooks_path?: string, settings_state: SettingsState, parse_error?: ParseProblem, 
  */
 approve_installed: boolean, 
 /**
- * A status line that is not Marshell's, or the one the chain keeps.
+ * A status line that is not StackADE's, or the one the chain keeps.
  */
 has_own_statusline: boolean, 
 /**
@@ -46,16 +46,16 @@ chained: boolean,
  */
 needs_trust: boolean, 
 /**
- * What the agent's own config says about Marshell's hook entries; absent when it holds none of ours
+ * What the agent's own config says about StackADE's hook entries; absent when it holds none of ours
  * or when the agent has no such trust.
  */
 trust?: HookTrust, bridge_path: string, snapshots_dir: string, 
 /**
- * What the file at `skill_path` holds: none, Marshell's current skill, an older one, or other text.
+ * What the file at `skill_path` holds: none, StackADE's current skill, an older one, or other text.
  */
 skill: SkillInstall, 
 /**
- * Where this agent's user-level `marshell` skill file goes.
+ * Where this agent's user-level `stackade` skill file goes.
  */
 skill_path: string, 
 /**

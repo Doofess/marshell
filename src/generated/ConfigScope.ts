@@ -3,4 +3,4 @@
 /**
  * Which of an agent's config layers a file belongs to.
  */
-export type ConfigScope = "user" | "project" | "local" | "marshell";
+export type ConfigScope = "user" | "project" | "local" | "stackade";

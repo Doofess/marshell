@@ -13,11 +13,11 @@ status: boolean,
  */
 statusline: boolean, 
 /**
- * Add the PermissionRequest hook so requests can be answered from Marshell.
+ * Add the PermissionRequest hook so requests can be answered from StackADE.
  */
 approve: boolean, 
 /**
- * Add the `marshell` skill file to the same preview.
+ * Add the `stackade` skill file to the same preview.
  */
 skill: boolean, 
 /**
