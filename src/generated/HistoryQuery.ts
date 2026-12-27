@@ -5,7 +5,7 @@ import type { Place } from "./Place";
  * The filters of the History list. `project` is the full working folder.
  * `archived: true` includes archived conversations.
  */
-export type HistoryQuery = { agent?: string, project?: string, branch?: string, model?: string, since_ms?: number, tag?: string, bookmarked?: boolean, archived?: boolean, place?: Place, 
+export type HistoryQuery = { agent?: string, project?: string, branch?: string, model?: string, since_ms?: number, tag?: string, archived?: boolean, place?: Place, 
 /**
  * Headless runs are left out unless this is `Some(true)`.
  */

@@ -27,8 +27,6 @@ import { LiveCard, useCards, type Answer } from "../approval/LiveCard";
 import { LiveDepartures } from "../departures/LiveDepartures";
 import type { ApprovalRequest } from "../approval/types";
 import { close as closeWindow, minimize as minimizeWindow, onMaximizedChange, toggleMaximize } from "../../lib/window/appWindow";
-import { bookmarkSession } from "./bookmark";
-import { copyRecordingPath } from "./recording";
 import { addFailure, clipboardText, deliveryFor, noticeFor, type Delivery } from "../regions/deliver";
 import { regionText } from "../regions/region";
 import { pasteAttachment, pastePaths, saveAttachment } from "../regions/regionsApi";
@@ -333,7 +331,7 @@ export function LiveApp() {
       return theme;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- only the terminal parts of the appearance count.
-  }, [appearance.terminal_theme, appearance.imported_themes, appearance.contrast_protection]);
+  }, [appearance.terminal_theme, appearance.imported_themes]);
   const overrideOf = useCallback(
     (tabId: string) => {
       const profileId = infos.find((i) => i.tab_id === tabId)?.profile_id;
@@ -341,9 +339,9 @@ export function LiveApp() {
     },
     [infos, profiles],
   );
-  const wt = useMemo(() => (wtFiles ? wtFont(wtFiles) : null), [wtFiles]);
-  const font = resolveTerminalFont(appearance.terminal_font, wt);
-  const wtFamily = wt?.family?.trim() || undefined;
+  const font = resolveTerminalFont(appearance.terminal_font);
+  // Windows Terminal's font is only the last fallback, for icons the chosen font lacks.
+  const wtFamily = useMemo(() => wtFont(wtFiles ?? [])?.family?.trim() || undefined, [wtFiles]);
   const terminalFont = useMemo(() => ({ family: font.family, size: font.size, wtFamily }), [font.family, font.size, wtFamily]);
   // The side pane stops where the terminal would drop under 80 columns: the columns plus the host's padding and the scrollbar's gutter.
   // It is worked out again when the screen's scale changes or a font finishes loading (useTerminalFloor.ts).
@@ -1759,8 +1757,8 @@ export function LiveApp() {
     [endpoint, announce],
   );
   const shellTerminal = useMemo(
-    () => (panelTab && endpoint ? <TerminalView key={panelTab.tabId} endpoint={endpoint} tabId={panelTab.tabId} autoFocus={false} theme={themeFor(undefined)} font={terminalFont} onImagePaste={(image) => void addImage(panelTab.tabId, image)} onExited={() => shellExited(panelTab.tabId)} /> : null),
-    [endpoint, panelTab, themeFor, terminalFont, shellExited],
+    () => (panelTab && endpoint ? <TerminalView key={panelTab.tabId} endpoint={endpoint} tabId={panelTab.tabId} autoFocus={false} theme={themeFor(undefined)} font={terminalFont} onImagePaste={(image) => void addImage(panelTab.tabId, image)} onExited={() => shellExited(panelTab.tabId)} announce={announce} /> : null),
+    [endpoint, panelTab, themeFor, terminalFont, shellExited, announce],
   );
 
   // The app's shortcuts work from anywhere, the terminal included; the terminal lets these keys through (TerminalView).
@@ -1845,9 +1843,6 @@ export function LiveApp() {
           break;
         case "continue":
           void actions.cont(id);
-          break;
-        case "bookmark":
-          if (endpoint) void bookmarkSession(endpoint, id, announce);
           break;
         case "copy-resume":
         case "open-outside":
@@ -2248,13 +2243,6 @@ export function LiveApp() {
           }
           return true;
         }
-        // Marks the focused session's current point. The answer, or the refusal, is announced.
-        case "bookmark": {
-          const ep = endpointRef.current;
-          const id = stateRef.current.focusedId;
-          if (ep && id) void bookmarkSession(ep, id, announce);
-          return true;
-        }
         default:
           return false;
       }
@@ -2360,7 +2348,6 @@ export function LiveApp() {
     // After the palette has given focus back, so the trust card returns it to where it was.
     if (id === "run-script") return void setTimeout(runRepoScript, 0);
     if (id === "stop-script") return void stopRepoScript();
-    if (id === "copy-recording-path") return void (endpoint && focusedId && copyRecordingPath(endpoint, focusedId, announce));
     // After the palette has given focus back, so the sheet takes it from the right place and returns it there.
     if (id === "review-task") return void setTimeout(() => reviewSession(focusedId), 0);
     // A task whose folder is gone has no session: its sheet (only the remove step) opens for no tab.
@@ -2614,6 +2601,7 @@ export function LiveApp() {
                 onImagePaste={(image) => void addImage(row.id, image)}
                 theme={themeFor(overrideOf(row.id))}
                 font={terminalFont}
+                announce={announce}
               />
             </div>
           )}
@@ -2911,9 +2899,6 @@ export function LiveApp() {
                 endpoint={endpoint}
                 rows={rows}
                 conversations={conversations}
-                os={os}
-                theme={themeFor(undefined)}
-                font={terminalFont}
                 size={() => size.current}
                 background={() => historyBackground(appearance, profiles, defaultProfileId)}
                 announce={announce}

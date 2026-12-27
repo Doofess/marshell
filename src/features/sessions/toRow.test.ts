@@ -53,10 +53,12 @@ describe("which rows are a plain shell at its prompt, so their name says no Idle
   it.each(["pwsh", "cmd", "git-bash", "zsh", "wsl-ubuntu", "a-profile-that-is-gone"])("%s", (profile_id) => {
     expect(rowLabel(toRow(info({ ...atPrompt, profile_id }), PROFILES))).not.toContain("Idle");
   });
-  it("keeps Idle on a harness of the person's own typed into a shell, which wears a tool's mark", () => {
-    const row = toRow(info({ foreground: { program: "node", command_line: "node agent.js", agent: "my-agent" }, activity: "idle" }), PROFILES);
-    expect(row).toMatchObject({ agent: "node", status: "idle" });
-    expect(rowLabel(row)).toContain("Node.js, Idle.");
+  it("keeps Idle on a harness of the person's own typed into a shell, which wears the generic mark", () => {
+    const session = info({ foreground: { program: "node", command_line: "node agent.js", agent: "my-agent" }, activity: "idle" });
+    const row = toRow(session, PROFILES);
+    expect(row).toMatchObject({ agent: "generic", status: "idle" });
+    const [named] = nameAgents([row], [session], [{ id: "my-agent", name: "My Agent" }]);
+    expect(rowLabel(named!)).toContain("My Agent, Idle");
   });
 });
 
@@ -77,8 +79,12 @@ describe("toRow", () => {
   });
   it("an_antigravity_prompt_shows_over_its_live_status: agy's hooks keep the row live while its own prompt waits", () => {
     const live: LiveStatus = { state: "working", phrase: "Running `echo hi`", since_ms: 0, recap: null, model: null, effort: null, context_pct: null, five_hour_pct: null, five_hour_resets_at: null, seven_day_pct: null, subagents: 0 };
-    const row = toRow(info({ agent: "antigravity", live, attention: { message: "Waiting for you in the terminal", since_ms: 1000, limited: true } }), PROFILES);
-    expect(row).toMatchObject({ status: "needs-question", phrase: "Waiting for you in the terminal · Status Limited", note: "Status Limited" });
+    const row = toRow(info({ agent: "antigravity", live, attention: { message: "Waiting for You in the Terminal", since_ms: 1000, limited: true } }), PROFILES);
+    // The row's status is not limited, so it doesn't say it is (#711).
+    expect(row).toMatchObject({ status: "needs-question", phrase: "Waiting for You in the Terminal" });
+    expect(row).not.toHaveProperty("note");
+    expect(rowLabel(row)).not.toContain("Status Limited");
+    expect(rowTitle(row)).not.toContain("Status Limited");
     // A bell or a notification on a live row stays behind the live status, as before.
     const bell = toRow(info({ agent: "claude", live, attention: { message: null, since_ms: 1000 } }), PROFILES);
     expect(bell).toMatchObject({ status: "working" });
@@ -202,12 +208,23 @@ describe("toRow", () => {
     const kind = (profile_id: string) => toRow(info({ profile_id }), PROFILES).agent;
     expect(kind("pwsh")).toBe("powershell");
     expect(kind("cmd")).toBe("cmd");
-    expect(kind("zsh")).toBe("bash");
+    expect(kind("zsh")).toBe("zsh");
     expect(kind("wsl-ubuntu")).toBe("wsl");
   });
 
-  it("falls back to the generic program mark when the profile is gone", () => {
-    expect(toRow(info({ profile_id: "deleted" }), PROFILES).agent).toBe("program");
+  it.each([
+    [["/bin/zsh", "-l"], "zsh"],
+    [["C:\\msys64\\usr\\bin\\zsh.exe"], "zsh"],
+    [["C:\\Program Files\\Git\\bin\\bash.exe", "-l"], "gitbash"],
+    [["/bin/bash", "-l"], "bash"],
+    [["ssh", "myserver"], "bash"],
+  ])("a POSIX profile of the person's own starting %j wears the %s mark", (command, mark) => {
+    const own: Profile = { ...profile("custom-1", "posix"), command };
+    expect(toRow(info({ profile_id: "custom-1" }), [own]).agent).toBe(mark);
+  });
+
+  it("a tab whose profile is gone wears the unnamed shell mark", () => {
+    expect(toRow(info({ profile_id: "deleted" }), PROFILES).agent).toBe("shell");
   });
 
   it("carries id, name and the last folder of the cwd", () => {
@@ -255,9 +272,13 @@ describe("toRow", () => {
   describe("foreground", () => {
     const fg = (program: string, command_line: string | null, agent: string | null = null) => ({ program, command_line, agent });
 
-    it("a shell running a program shows that program's mark and its name, never the command line", () => {
+    it.each(["node", "ssh", "fake-agent"])("a PowerShell tab with %s in front keeps PowerShell's mark", (program) => {
+      expect(toRow(info({ foreground: fg(program, program) }), PROFILES).agent).toBe("powershell");
+    });
+
+    it("a shell running a program keeps the shell's mark and names the program, never the command line", () => {
       const row = toRow(info({ foreground: fg("docker", "docker compose up --secret-flag") }), PROFILES);
-      expect(row).toMatchObject({ agent: "docker", status: "working", phrase: "Running docker" });
+      expect(row).toMatchObject({ agent: "powershell", status: "working", phrase: "Running docker" });
       expect(row.phrase).not.toContain("compose");
       expect(row.phrase).not.toContain("secret");
     });
@@ -266,9 +287,9 @@ describe("toRow", () => {
       expect(toRow(info({ foreground: fg("npm", "npm test -- --token abc") }), PROFILES).phrase).toBe("Running npm");
     });
 
-    it("without a command line the phrase names the program, and an unknown program gets the neutral mark", () => {
+    it("without a command line the phrase names the program", () => {
       const row = toRow(info({ foreground: fg("fake-agent", null) }), PROFILES);
-      expect(row).toMatchObject({ agent: "program", status: "working", phrase: "Running fake-agent" });
+      expect(row).toMatchObject({ agent: "powershell", status: "working", phrase: "Running fake-agent" });
     });
 
     it("a known agent in a shell shows as that agent, limited until the hooks arrive", () => {
@@ -735,7 +756,7 @@ describe("toRow: the tab's current harness and directory (#413)", () => {
     const ssh = (extra: Partial<NonNullable<SessionInfo["ssh"]>> = {}) => ({ target: { user: "me", host: "box" }, ...extra });
     it("reads SSH : user@host → path while the remote shell has said where it is", () => {
       const row = toRow(info({ ssh: ssh({ directory: "/srv/app" }) }), PROFILES);
-      expect(row).toMatchObject({ status: "working", phrase: "SSH : me@box → /srv/app", agent: "ssh" });
+      expect(row).toMatchObject({ status: "working", phrase: "SSH : me@box → /srv/app", agent: "powershell" });
     });
     it("reads SSH : user@host alone when it has said nothing, and never guesses a path", () => {
       const row = toRow(info({ ssh: ssh() }), PROFILES);

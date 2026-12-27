@@ -34,11 +34,11 @@ notifications: NotifySettings,
  */
 history_import: boolean, 
 /**
- * Recordings and images are kept up to this many GB (1024-based). None is no size limit.
+ * Images are kept up to this many GB (1024-based). None is no size limit.
  */
 history_limit_gb: number | null, 
 /**
- * Recordings and images older than this many days are removed. None keeps them forever.
+ * Images older than this many days are removed. None keeps them forever.
  */
 history_limit_days: number | null, 
 /**
@@ -65,4 +65,8 @@ files: FilesSettings,
 /**
  * The Changes panel's settings.
  */
-changes: ChangesSettings, };
+changes: ChangesSettings, 
+/**
+ * Whether a right-click in a terminal pastes the clipboard's text. Absent is off.
+ */
+right_click_pastes?: boolean, };

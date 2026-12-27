@@ -15,9 +15,9 @@ describe("the palette stories", () => {
     expect(render("NumberIsText")).not.toContain("Go to session");
     expect(render("NumberIsText")).not.toContain("Open terminals:");
   });
-  it("show a manual CLI session by its mark and name", () => {
+  it("show a shell tab by its shell's mark and its name", () => {
     const h = render("SessionByName");
-    expect(h).toContain('data-agent="docker"');
+    expect(h).toContain('data-agent="gitbash"');
   });
   it("show the plain command list when no sessions are open", () => {
     expect(render("CommandsOnly")).not.toContain("Open terminals");

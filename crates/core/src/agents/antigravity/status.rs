@@ -1,12 +1,30 @@
 //! Folds Antigravity CLI's hook events and status line into a session's live status.
 //!
-//! agy's hook bodies carry no event name: the bridge adds `hook_event_name` from its `--event` flag. A body's
-//! `lastUserInput` and a status line's `email` are personal: `strip_personal` takes them out at the door, and
-//! nothing here reads or copies either.
+//! agy's hook bodies carry no `hook_event_name` (1.6 names its event in `hookEventName`, 1.4 nowhere): the bridge adds
+//! it from its `--event` flag. A body's `lastUserInput` and a status line's `email` and `conversation_title` are
+//! personal: `strip_personal` takes them out at the door, and nothing here reads or copies any of them.
 
-use crate::agents::common::{DETAIL_MAX, WORKING, blank, wants};
+use crate::agents::common::{DETAIL_MAX, Needed, NeededFields, WORKING, blank};
 use marshell_protocol::api::{LiveState, LiveStatus};
 use serde_json::Value;
+
+/// The fields the status needs of each hook event (`common::NeededFields`).
+///
+/// Left out: a `Stop`'s `error`, though each recording has it (`""` in a good one) and it alone tells a failed turn.
+/// Antigravity's own hook docs, inside its binary, say "Present if stopped due to error" (as #690's review read them), so
+/// a version that keeps to them would lose its status at the first good turn; a `Stop` without it reads as a good one. `terminationReason` is needed in
+/// its place, which nothing reads: every recording has it, and a `Stop` without it is not the event Marshell knows.
+pub const NEEDED: NeededFields = &[
+    ("SessionStart", &[SESSION]),
+    ("PreInvocation", &[SESSION]),
+    ("PostInvocation", &[SESSION]),
+    ("PreToolUse", &[SESSION, Needed::Value("/toolCall/name")]),
+    ("PostToolUse", &[SESSION]),
+    ("Stop", &[SESSION, Needed::Value("/terminationReason")]),
+];
+
+/// The session an event came from, by either name the hook route reads it by (`server::hook`'s `session_of`).
+const SESSION: Needed = Needed::Either("/conversationId", "/session_id");
 
 /// The first non-empty line, trimmed, cut at `max` characters with an ellipsis.
 fn first_line(text: &str, max: usize) -> String {
@@ -53,15 +71,15 @@ fn tool_detail(body: &Value) -> Option<String> {
     (!text.trim().is_empty()).then(|| first_line(text, DETAIL_MAX))
 }
 
-/// The status after one hook event. None for an event that says nothing about status. `held` says the
-/// request waits for a card. Any event can be the first, so `prev` may be None for all of them.
-pub fn fold_event(prev: Option<&LiveStatus>, body: &Value, now_ms: u64, held: bool) -> Option<LiveStatus> {
+/// The status after one hook event. None for an event that says nothing about status. Any event can be the first, so
+/// `prev` may be None for all of them. A `PreToolUse` comes for every call, asked about or not, so it never says that agy
+/// asks: the status line does (`confirmation_pending`).
+pub fn fold_event(prev: Option<&LiveStatus>, body: &Value, now_ms: u64) -> Option<LiveStatus> {
     let mut next = prev.cloned().unwrap_or_else(|| blank(now_ms));
     // The detail goes with the tool phrase it belongs to: kept while that phrase is, gone with it.
     let kept = next.detail.clone();
     let (state, phrase, detail) = match body.get("hook_event_name").and_then(Value::as_str)? {
         "PreInvocation" => (LiveState::Working, "Thinking".to_string(), None),
-        "PreToolUse" if held => (LiveState::NeedsPermission, wants(&tool_phrase(body)), tool_detail(body)),
         "PreToolUse" => (LiveState::Working, tool_phrase(body), tool_detail(body)),
         "PostToolUse" => match next.state {
             LiveState::Working if !next.phrase.is_empty() => (LiveState::Working, next.phrase.clone(), kept),
@@ -144,7 +162,16 @@ mod tests {
     }
 
     fn fold(prev: Option<&LiveStatus>, body: &Value, at: u64) -> LiveStatus {
-        fold_event(prev, body, at, false).expect("the event folds")
+        fold_event(prev, body, at).expect("the event folds")
+    }
+
+    /// `run` while the row says that agy asks about it.
+    fn asking(run: &LiveStatus) -> LiveStatus {
+        LiveStatus {
+            state: LiveState::NeedsPermission,
+            phrase: "Wants to Run Command".into(),
+            ..run.clone()
+        }
     }
 
     fn phrase_of(body: &Value) -> (LiveState, String) {
@@ -190,8 +217,6 @@ mod tests {
         let run = fold(None, &hook!("PreToolUse-run_command", "PreToolUse"), 1);
         assert_eq!(run.detail.as_deref(), Some("echo hello-6d"));
         assert!(!run.phrase.contains("hello-6d"), "{}", run.phrase);
-        let held = fold_event(None, &hook!("PreToolUse-run_command", "PreToolUse"), 1, true).unwrap();
-        assert_eq!(held.detail.as_deref(), Some("echo hello-6d"));
         let read = fold(None, &hook!("PreToolUse-read_file-outside", "PreToolUse"), 1);
         assert_eq!(read.detail.as_deref(), Some("outside.txt"));
         for path in ["C:\\work\\src\\a.rs", "/work/src/a.rs", "src/a.rs", "a.rs"] {
@@ -205,7 +230,10 @@ mod tests {
             fold(Some(&run), &hook!("PostToolUse", "PostToolUse"), 2).detail,
             run.detail
         );
-        assert_eq!(fold(Some(&held), &hook!("PostToolUse", "PostToolUse"), 2).detail, None);
+        assert_eq!(
+            fold(Some(&asking(&run)), &hook!("PostToolUse", "PostToolUse"), 2).detail,
+            None
+        );
         assert_eq!(fold(Some(&run), &hook!("Stop", "Stop"), 2).detail, None);
     }
 
@@ -218,30 +246,8 @@ mod tests {
     }
 
     #[test]
-    fn a_held_request_needs_permission() {
-        let held = |body: &Value| {
-            let s = fold_event(None, body, 1, true).unwrap();
-            (s.state, s.phrase)
-        };
-        assert_eq!(
-            held(&hook!("PreToolUse-run_command", "PreToolUse")),
-            (LiveState::NeedsPermission, "Wants to Run Command".to_string())
-        );
-        assert_eq!(
-            held(&hook!("PreToolUse-write_file", "PreToolUse")),
-            (LiveState::NeedsPermission, "Wants to Edit File".to_string())
-        );
-        assert_eq!(
-            held(&hook!("PreToolUse-read_file-outside", "PreToolUse")),
-            (LiveState::NeedsPermission, "Wants to Read File".to_string())
-        );
-        let other = json!({"hook_event_name": "PreToolUse", "toolCall": {"name": "read_url_content"}});
-        assert_eq!(held(&other).1, "Wants to Use a Tool");
-    }
-
-    #[test]
-    fn post_tool_after_a_held_request_is_thinking() {
-        let asked = fold_event(None, &hook!("PreToolUse-run_command", "PreToolUse"), 10, true).unwrap();
+    fn post_tool_after_a_question_is_thinking() {
+        let asked = asking(&fold(None, &hook!("PreToolUse-run_command", "PreToolUse"), 10));
         let after = fold(Some(&asked), &hook!("PostToolUse", "PostToolUse"), 20);
         assert_eq!((after.state, after.phrase.as_str()), (LiveState::Working, "Thinking"));
         assert_eq!(after.since_ms, 20);
@@ -259,13 +265,10 @@ mod tests {
 
     #[test]
     fn post_invocation_changes_nothing() {
-        assert_eq!(
-            fold_event(None, &hook!("PostInvocation", "PostInvocation"), 1, false),
-            None
-        );
+        assert_eq!(fold_event(None, &hook!("PostInvocation", "PostInvocation"), 1), None);
         let running = fold(None, &hook!("PreToolUse-run_command", "PreToolUse"), 10);
         assert_eq!(
-            fold_event(Some(&running), &hook!("PostInvocation", "PostInvocation"), 20, false),
+            fold_event(Some(&running), &hook!("PostInvocation", "PostInvocation"), 20),
             None
         );
     }
@@ -305,23 +308,17 @@ mod tests {
             ("PostToolUse", hook!("PostToolUse", "PostToolUse")),
             ("Stop", hook!("Stop", "Stop")),
         ] {
-            let s = fold_event(None, &body, 77, false).unwrap_or_else(|| panic!("{name} folds"));
+            let s = fold_event(None, &body, 77).unwrap_or_else(|| panic!("{name} folds"));
             assert_eq!(s.since_ms, 77, "{name}");
         }
     }
 
     #[test]
     fn session_start_and_unknown_events_fold_to_nothing() {
-        assert_eq!(fold_event(None, &hook!("SessionStart", "SessionStart"), 1, false), None);
-        assert_eq!(
-            fold_event(None, &json!({"hook_event_name": "Whatever"}), 1, false),
-            None
-        );
+        assert_eq!(fold_event(None, &hook!("SessionStart", "SessionStart"), 1), None);
+        assert_eq!(fold_event(None, &json!({"hook_event_name": "Whatever"}), 1), None);
         // A body with no event name (the bridge always adds one) says nothing.
-        assert_eq!(
-            fold_event(None, &json!({"toolCall": {"name": "run_command"}}), 1, false),
-            None
-        );
+        assert_eq!(fold_event(None, &json!({"toolCall": {"name": "run_command"}}), 1), None);
     }
 
     #[test]
@@ -333,13 +330,8 @@ mod tests {
             ("PostToolUse", hook!("PostToolUse", "PostToolUse")),
             ("Stop", hook!("Stop", "Stop")),
         ] {
-            for held in [false, true] {
-                let Some(s) = fold_event(None, &body, 1, held) else {
-                    continue;
-                };
-                let dump = format!("{s:?}");
-                assert!(!dump.contains(marker), "{name} held={held}: {dump}");
-            }
+            let dump = format!("{:?}", fold(None, &body, 1));
+            assert!(!dump.contains(marker), "{name}: {dump}");
         }
         // The fixtures that carry the input do fold, so the check above is not vacuous.
         assert!(hook!("Stop", "Stop").to_string().contains(marker));

@@ -1,31 +1,36 @@
+//! A harness's permission request is passed on at once (#715): it asks in its own terminal, and the row says that it needs
+//! the person. The routes that answer a held one stay until the window's card goes (#238); `hold` opens one for them.
+
 mod common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
+use marshell_core::hooks::holds::{Hold, Outcome};
 use marshell_core::server::{AppState, router};
-use std::time::{Duration, Instant};
+use marshell_protocol::api::{LiveState, SessionMode};
+use std::time::Duration;
+use tokio::sync::oneshot::Receiver;
 use tower::ServiceExt;
 
 const TOKEN: &str = "test-token";
 const PORT: u16 = 5555;
 
-fn app(hold: Duration) -> (axum::Router, AppState) {
-    app_on(PORT, hold)
+fn app() -> (axum::Router, AppState) {
+    app_on(PORT)
 }
 
 /// An app whose tabs `t0` to `t2` are plain shell tabs that run Claude Code in the foreground.
-fn app_on(port: u16, hold: Duration) -> (axum::Router, AppState) {
-    app_running(port, hold, "0.163.0", "claude")
+fn app_on(port: u16) -> (axum::Router, AppState) {
+    app_running(port, "0.163.0", "claude")
 }
 
 /// An app whose tabs run Codex, and whose Codex version is pinned, so no test runs the `codex --version` on this machine.
-fn app_with_codex(port: u16, hold: Duration, codex_version: &str) -> (axum::Router, AppState) {
-    app_running(port, hold, codex_version, "codex")
+fn app_with_codex(codex_version: &str) -> (axum::Router, AppState) {
+    app_running(PORT, codex_version, "codex")
 }
 
-/// An app whose tabs `t0` to `t2` are plain shell tabs with `agent` in the foreground. A permission request is held
-/// only in a tab that runs the requesting agent.
-fn app_running(port: u16, hold: Duration, codex_version: &str, agent: &str) -> (axum::Router, AppState) {
+/// An app whose tabs `t0` to `t2` are plain shell tabs with `agent` in the foreground.
+fn app_running(port: u16, codex_version: &str, agent: &str) -> (axum::Router, AppState) {
     let home = tempfile::tempdir().unwrap().keep();
     let st = AppState::new(
         TOKEN.into(),
@@ -36,8 +41,7 @@ fn app_running(port: u16, hold: Duration, codex_version: &str, agent: &str) -> (
     )
     .with_claude_version(Some("2.1.302".into()))
     .with_codex_version(Some(codex_version.into()))
-    .with_agent_path(|_| None)
-    .with_permission_hold(hold);
+    .with_agent_path(|_| None);
     // A row with no process: enough for a request to name an open tab.
     for tab in ["t0", "t1", "t2"] {
         st.registry().reserve(
@@ -69,13 +73,9 @@ fn base_on(port: u16, method: &str, path: &str) -> axum::http::request::Builder 
         .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
 }
 
-fn hook_request(agent: &str, tab: Option<&str>, body: &serde_json::Value) -> Request<Body> {
-    hook_request_on(PORT, agent, tab, body)
-}
-
-fn hook_request_on(port: u16, agent: &str, tab: Option<&str>, body: &serde_json::Value) -> Request<Body> {
+fn hook_request(port: u16, role: &str, agent: &str, tab: Option<&str>, body: &serde_json::Value) -> Request<Body> {
     let mut b = base_on(port, "POST", "/v1/hook")
-        .header("x-marshell-role", "permission")
+        .header("x-marshell-role", role)
         .header("x-marshell-agent", agent)
         .header("x-marshell-version", "0.0.0");
     if let Some(t) = tab {
@@ -84,49 +84,39 @@ fn hook_request_on(port: u16, agent: &str, tab: Option<&str>, body: &serde_json:
     b.body(Body::from(body.to_string())).unwrap()
 }
 
-type Answer = (StatusCode, Option<String>, Vec<u8>);
-
-fn spawn_hook(app: &axum::Router, tab: Option<&str>, body: serde_json::Value) -> tokio::task::JoinHandle<Answer> {
-    spawn_hook_on(PORT, app, tab, body)
+/// Posts `agent`'s permission request `body` from `tab`, and checks that it is answered at once with nothing (204, so the
+/// bridge prints nothing and the harness asks in its own terminal) and that none is held.
+async fn passes_on(port: u16, app: &axum::Router, agent: &str, tab: Option<&str>, body: &serde_json::Value) {
+    let request = app.clone().oneshot(hook_request(port, "permission", agent, tab, body));
+    let answer = tokio::time::timeout(Duration::from_secs(5), request)
+        .await
+        .unwrap_or_else(|_| panic!("{agent} in {tab:?}: the request was held"))
+        .unwrap();
+    assert_eq!(answer.status(), StatusCode::NO_CONTENT, "{agent} in {tab:?}");
+    let bytes = axum::body::to_bytes(answer.into_body(), 1 << 20).await.unwrap();
+    assert!(
+        bytes.is_empty(),
+        "{agent} in {tab:?}: {}",
+        String::from_utf8_lossy(&bytes)
+    );
+    assert!(pending_on(port, app).await.is_empty(), "{agent} in {tab:?}");
 }
 
-fn spawn_hook_on(
-    port: u16,
-    app: &axum::Router,
-    tab: Option<&str>,
-    body: serde_json::Value,
-) -> tokio::task::JoinHandle<Answer> {
-    spawn_agent_hook_on(port, "claude", app, tab, body)
+async fn passes(app: &axum::Router, agent: &str, tab: Option<&str>, body: &serde_json::Value) {
+    passes_on(PORT, app, agent, tab, body).await;
 }
 
-fn spawn_agent_hook(
-    agent: &str,
-    app: &axum::Router,
-    tab: Option<&str>,
-    body: serde_json::Value,
-) -> tokio::task::JoinHandle<Answer> {
-    spawn_agent_hook_on(PORT, agent, app, tab, body)
+/// Posts `agent`'s hook event `body` from `tab`.
+async fn event(app: &axum::Router, agent: &str, tab: &str, body: serde_json::Value) {
+    let request = hook_request(PORT, "event", agent, Some(tab), &body);
+    let answer = app.clone().oneshot(request).await.unwrap();
+    assert_eq!(answer.status(), StatusCode::NO_CONTENT);
 }
 
-fn spawn_agent_hook_on(
-    port: u16,
-    agent: &str,
-    app: &axum::Router,
-    tab: Option<&str>,
-    body: serde_json::Value,
-) -> tokio::task::JoinHandle<Answer> {
-    let app = app.clone();
-    let req = hook_request_on(port, agent, tab, &body);
-    tokio::spawn(async move {
-        let res = app.oneshot(req).await.unwrap();
-        let status = res.status();
-        let ct = res
-            .headers()
-            .get(header::CONTENT_TYPE)
-            .map(|v| v.to_str().unwrap().to_string());
-        let bytes = axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap();
-        (status, ct, bytes.to_vec())
-    })
+/// Holds a request for `tab`, which no harness's request is any more, for the routes that answer one: they go with the
+/// window's card (#238). It is held while the `Hold` lives.
+fn hold(st: &AppState, agent: &str, tab: &str, request: serde_json::Value) -> (Hold, Receiver<Outcome>) {
+    st.holds().open(Some(tab.into()), agent.into(), request)
 }
 
 async fn json_of(res: axum::response::Response) -> serde_json::Value {
@@ -135,9 +125,13 @@ async fn json_of(res: axum::response::Response) -> serde_json::Value {
 }
 
 async fn pending(app: &axum::Router) -> Vec<serde_json::Value> {
+    pending_on(PORT, app).await
+}
+
+async fn pending_on(port: u16, app: &axum::Router) -> Vec<serde_json::Value> {
     let res = app
         .clone()
-        .oneshot(base("GET", "/v1/permissions").body(Body::empty()).unwrap())
+        .oneshot(base_on(port, "GET", "/v1/permissions").body(Body::empty()).unwrap())
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
@@ -147,21 +141,15 @@ async fn pending(app: &axum::Router) -> Vec<serde_json::Value> {
     }
 }
 
-/// Polls until `want` says the list is right, or fails after 5 s.
-async fn wait_pending(app: &axum::Router, want: impl Fn(&[serde_json::Value]) -> bool) -> Vec<serde_json::Value> {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let got = pending(app).await;
-        if want(&got) {
-            return got;
-        }
-        assert!(Instant::now() < deadline, "timed out; pending is {got:?}");
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+/// The id of the one request held.
+async fn the_rid(app: &axum::Router) -> String {
+    let held = pending(app).await;
+    assert_eq!(held.len(), 1, "{held:?}");
+    rid_of(&held[0])
 }
 
-async fn wait_one(app: &axum::Router) -> serde_json::Value {
-    wait_pending(app, |p| p.len() == 1).await.remove(0)
+fn rid_of(entry: &serde_json::Value) -> String {
+    entry["rid"].as_str().unwrap().to_string()
 }
 
 async fn post_to(app: &axum::Router, path: &str, body: &str) -> (StatusCode, String) {
@@ -179,390 +167,632 @@ fn bash_request() -> serde_json::Value {
     serde_json::json!({"hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"npm test"}})
 }
 
-fn rid_of(entry: &serde_json::Value) -> String {
-    entry["rid"].as_str().unwrap().to_string()
-}
-
-#[tokio::test]
-async fn decision_answers_the_held_hook() {
-    let (app, _) = app(Duration::from_secs(30));
-    let hook = spawn_hook(&app, Some("t1"), bash_request());
-    let entry = wait_one(&app).await;
-    assert_eq!(entry["tool"], "Bash");
-    assert_eq!(entry["tab"], "t1");
-    assert_eq!(entry["agent"], "claude");
-    assert_eq!(entry["request"]["tool_input"]["command"], "npm test");
-    let (status, _) = post_to(
-        &app,
-        &format!("/v1/permissions/{}/decision", rid_of(&entry)),
-        r#"{"behavior":"allow"}"#,
-    )
-    .await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
-    let (status, ct, body) = hook.await.unwrap();
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(ct.as_deref(), Some("application/json"));
-    let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(
-        body,
-        serde_json::json!({"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}})
-    );
-    assert!(pending(&app).await.is_empty());
-}
-
 fn codex_request(command: &str) -> serde_json::Value {
     serde_json::json!({"hook_event_name":"PermissionRequest","tool_name":"Bash",
         "tool_input":{"command":command,"description":"Allow running the requested command?"}})
 }
 
-fn codex_answer(decision: serde_json::Value) -> serde_json::Value {
-    serde_json::json!({"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":decision}})
+fn row_of(st: &AppState, tab: &str) -> marshell_protocol::api::SessionInfo {
+    st.registry().row(tab).unwrap()
 }
 
-fn answer_json(answer: &Answer) -> serde_json::Value {
-    serde_json::from_slice(&answer.2).unwrap()
+fn live_of(st: &AppState, tab: &str) -> marshell_protocol::api::LiveStatus {
+    row_of(st, tab).live.unwrap()
 }
 
+/// Whether the row says that it needs the person, with what the harness wants to run.
+fn assert_needs_you(st: &AppState, tab: &str, command: &str) {
+    let live = live_of(st, tab);
+    assert_eq!(live.state, LiveState::NeedsPermission, "{tab}");
+    assert!(live.phrase.starts_with("Wants to Run"), "{tab}: {}", live.phrase);
+    assert_eq!(live.detail.as_deref(), Some(command), "{tab}");
+}
+
+// ---- What a request does now (#715) ----
+
+/// Claude Code's and Codex's request is answered at once with nothing, whatever mode the tab was launched in, and the
+/// row says that it needs the person, with what the harness wants to do.
 #[tokio::test]
-async fn a_codex_permission_is_held_and_answered() {
-    let (app, _) = app_with_codex(PORT, Duration::from_secs(30), "0.163.0");
-    let hook = spawn_agent_hook("codex", &app, Some("t1"), codex_request("Set-Content out.txt hi"));
-    let entry = wait_one(&app).await;
-    assert_eq!(
-        (entry["agent"].as_str(), entry["tab"].as_str()),
-        (Some("codex"), Some("t1"))
-    );
-    let (status, _) = post_to(
-        &app,
-        &format!("/v1/permissions/{}/decision", rid_of(&entry)),
-        r#"{"behavior":"allow"}"#,
-    )
-    .await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
-    let answer = hook.await.unwrap();
-    assert_eq!(answer.0, StatusCode::OK);
-    assert_eq!(
-        String::from_utf8(answer.2).unwrap(),
-        r#"{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}"#
-    );
-    assert!(pending(&app).await.is_empty());
-}
-
-#[tokio::test]
-async fn a_codex_permission_shows_a_card_with_no_always_rule() {
-    let (app, st) = app_with_codex(PORT, Duration::from_secs(30), "0.163.0");
-    let hook = spawn_agent_hook("codex", &app, Some("t1"), codex_request("Set-Content out.txt hi"));
-    wait_one(&app).await;
-    let views = st.permission_views();
-    assert_eq!(views.len(), 1);
-    assert_eq!((views[0].agent.as_str(), views[0].tab.as_str()), ("codex", "t1"));
-    assert_eq!(views[0].always_rule, None);
-    assert_eq!(
-        views[0].detail,
-        marshell_protocol::hook::PermissionDetail::Bash {
-            command: "Set-Content out.txt hi".into(),
-            cwd: None
+async fn a_request_is_passed_on_at_once_in_every_mode_and_the_row_needs_you() {
+    let home = tempfile::tempdir().unwrap().keep();
+    let st = AppState::new(TOKEN.into(), PORT, Vec::new(), home, Vec::new())
+        .with_claude_version(Some("2.1.302".into()))
+        .with_codex_version(Some("0.163.0".into()))
+        .with_agent_path(|_| None);
+    let app = router(st.clone());
+    for (agent, request) in asking_harnesses() {
+        for mode in [
+            SessionMode::Manual,
+            SessionMode::Plan,
+            SessionMode::AutoEdit,
+            SessionMode::FullAuto,
+            SessionMode::DontAsk,
+            SessionMode::Bypass,
+        ] {
+            let tab = format!("{agent}-{mode:?}");
+            st.registry().reserve(
+                &tab,
+                marshell_core::registry::Relaunch {
+                    elevated: false,
+                    profile_id: "none".into(),
+                    agent: Some(agent.into()),
+                    cwd: String::new(),
+                    mode: Some(mode),
+                    name: tab.clone(),
+                    preset: None,
+                },
+            );
+            passes(&app, agent, Some(&tab), &request).await;
+            assert_needs_you(&st, &tab, "npm test");
         }
-    );
-    hook.abort();
+    }
+    assert!(st.permission_views().is_empty());
 }
 
+/// Codex's request on a version Marshell has no status for is passed on too; the row keeps its note and guesses nothing.
 #[tokio::test]
-async fn a_codex_project_decision_is_409() {
-    let (app, _) = app_with_codex(PORT, Duration::from_secs(30), "0.163.0");
-    let hook = spawn_agent_hook("codex", &app, Some("t0"), codex_request("npm test"));
-    let rid = rid_of(&wait_one(&app).await);
-    let (status, text) = post_to(
-        &app,
-        &format!("/v1/permissions/{rid}/decision"),
-        r#"{"behavior":"allow","scope":"project"}"#,
-    )
-    .await;
-    assert_eq!(status, StatusCode::CONFLICT);
+async fn a_codex_request_of_an_unrecorded_version_is_passed_on() {
+    let (app, st) = app_with_codex("0.170.0-alpha.1");
+    passes(&app, "codex", Some("t1"), &codex_request("npm test")).await;
+    let row = row_of(&st, "t1");
+    assert!(row.live.is_none(), "{:?}", row.live);
+    assert!(row.status_note.is_some());
+}
+
+/// A second request, once the person answered the first with a key, is a new wait with its own time: nothing told
+/// Marshell of the answer, so the row said "needs you" all along.
+#[tokio::test]
+async fn a_request_after_an_answer_is_a_new_wait() {
+    for (agent, request) in asking_harnesses() {
+        let (app, st) = app_running(PORT, "0.163.0", agent);
+        passes(&app, agent, Some("t1"), &request).await;
+        let first = live_of(&st, "t1").since_ms;
+        assert!(st.registry().awaits_answer("t1"), "{agent}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        st.registry().note_input("t1");
+        assert!(!st.registry().awaits_answer("t1"), "{agent}: answered");
+        assert_needs_you(&st, "t1", "npm test");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        passes(&app, agent, Some("t1"), &request).await;
+        assert!(live_of(&st, "t1").since_ms > first, "{agent}: a new wait");
+        assert!(st.registry().awaits_answer("t1"), "{agent}: the second question");
+    }
+}
+
+fn ran(command: &str) -> serde_json::Value {
+    serde_json::json!({"hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":command}})
+}
+
+/// Whether the row says plain Working, with nothing of what was asked.
+fn assert_plain_working(st: &AppState, tab: &str, case: &str) {
+    let live = live_of(st, tab);
     assert_eq!(
-        text,
-        "Codex can't keep an always-allow rule from Marshell. Allow once, or answer in the terminal."
+        (live.state, live.phrase.as_str(), live.detail),
+        (LiveState::Working, "Working", None),
+        "{case}"
     );
-    assert_eq!(pending(&app).await.len(), 1);
-    assert!(!hook.is_finished());
-    hook.abort();
+    assert!(!st.registry().awaits_answer(tab), "{case}");
 }
 
-/// An unrecorded Codex version only limits the row's status note; the card and the answer still work.
+/// #719: neither harness reports the person's answer, so the key that gives one is what turns the row: to plain Working,
+/// with no word of the command, or of a yes or a no.
 #[tokio::test]
-async fn a_codex_permission_is_answered_on_an_unrecorded_version() {
-    let (app, st) = app_with_codex(PORT, Duration::from_secs(30), "0.170.0");
-    let hook = spawn_agent_hook("codex", &app, Some("t1"), codex_request("Set-Content out.txt hi"));
-    let entry = wait_one(&app).await;
-    assert_eq!(
-        (entry["agent"].as_str(), entry["tab"].as_str()),
-        (Some("codex"), Some("t1"))
-    );
-    assert_eq!(st.permission_views().len(), 1);
-    let (status, _) = post_to(
-        &app,
-        &format!("/v1/permissions/{}/decision", rid_of(&entry)),
-        r#"{"behavior":"allow"}"#,
-    )
-    .await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
-    let answer = hook.await.unwrap();
-    assert_eq!(answer.0, StatusCode::OK);
-    assert_eq!(
-        answer_json(&answer),
-        codex_answer(serde_json::json!({"behavior":"allow"}))
-    );
-    assert!(pending(&app).await.is_empty());
+async fn an_answer_key_turns_a_permission_request_to_plain_working() {
+    for (agent, request) in asking_harnesses() {
+        for key in [&b"\r"[..], b"\x1b", b"1", b"2", b"9", b"0"] {
+            let (app, st) = app_running(PORT, "0.163.0", agent);
+            passes(&app, agent, Some("t1"), &request).await;
+            let asked = live_of(&st, "t1").since_ms;
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            st.typed_in_terminal("t1", key);
+            assert_plain_working(&st, "t1", &format!("{agent}: {key:?}"));
+            assert!(live_of(&st, "t1").since_ms > asked, "{agent}: {key:?}");
+        }
+    }
 }
 
+/// The harness's next event sets the row as it does with no answer between: the answered call's result reads Thinking, not
+/// the word the answer left.
 #[tokio::test]
-async fn two_codex_tabs_get_their_own_answers() {
-    let (app, _) = app_with_codex(PORT, Duration::from_secs(30), "0.163.0");
-    let first = spawn_agent_hook("codex", &app, Some("t1"), codex_request("first command"));
-    wait_pending(&app, |p| p.len() == 1).await;
-    let second = spawn_agent_hook("codex", &app, Some("t2"), codex_request("second command"));
-    let entries = wait_pending(&app, |p| p.len() == 2).await;
-    let rid_for = |tab: &str| rid_of(entries.iter().find(|e| e["tab"] == tab).unwrap());
-    // Answer the later tab first, with a different decision from the earlier one.
-    let (status, _) = post_to(
-        &app,
-        &format!("/v1/permissions/{}/decision", rid_for("t2")),
-        r#"{"behavior":"deny","message":"second only"}"#,
-    )
-    .await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
-    let second = second.await.unwrap();
-    assert_eq!(
-        answer_json(&second),
-        codex_answer(serde_json::json!({"behavior":"deny","message":"second only"}))
+async fn the_next_event_after_an_answer_sets_the_row_as_before() {
+    for (agent, request) in asking_harnesses() {
+        for (next, state, phrase) in [
+            (ran("npm test"), LiveState::Working, "Thinking"),
+            (
+                serde_json::json!({"hook_event_name":"UserPromptSubmit"}),
+                LiveState::Working,
+                "Thinking",
+            ),
+            (
+                serde_json::json!({"hook_event_name":"PreToolUse","tool_name":"Edit","tool_input":{"file_path":"a.rs"}}),
+                LiveState::Working,
+                if agent == "claude" { "Editing File" } else { "Working" },
+            ),
+        ] {
+            let (app, st) = app_running(PORT, "0.163.0", agent);
+            passes(&app, agent, Some("t1"), &request).await;
+            st.typed_in_terminal("t1", b"\r");
+            event(&app, agent, "t1", next.clone()).await;
+            let live = live_of(&st, "t1");
+            assert_eq!((live.state, live.phrase.as_str()), (state, phrase), "{agent}: {next}");
+        }
+    }
+}
+
+/// A key that answers nothing, a paste, and what the terminal sends by itself leave the row as it is.
+#[tokio::test]
+async fn a_key_that_is_no_answer_leaves_the_request_on_the_row() {
+    let inputs = [
+        &b"\x1b[A"[..],
+        b"\x1b[B",
+        b"\x1bOB",
+        b"\x1b[1;2C",
+        b"\t",
+        b"\x1b[Z",
+        b"y",
+        b" ",
+        b"\x1b\r",
+        b"\x1b1",
+        b"\x1b[I",
+        b"\x1b[O",
+        b"\x1b[<35;10;5M",
+        b"\x1b[<0;10;5M",
+        b"\x1b[12;40R",
+        b"\x1b]11;rgb:1e1e/1e1e/1e1e\x1b\\",
+        b"\x1b[200~1\x1b[201~",
+        b"\x1b[200~yes\r\x1b[201~",
+        b"12",
+    ];
+    for (agent, request) in asking_harnesses() {
+        for input in inputs {
+            let (app, st) = app_running(PORT, "0.163.0", agent);
+            passes(&app, agent, Some("t1"), &request).await;
+            let asked = live_of(&st, "t1");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            st.typed_in_terminal("t1", input);
+            assert_eq!(live_of(&st, "t1"), asked, "{agent}: {input:?}");
+            // The answer after it ends the request all the same.
+            st.typed_in_terminal("t1", b"\r");
+            assert_plain_working(&st, "t1", &format!("{agent}: {input:?}, then Enter"));
+        }
+    }
+}
+
+/// An arrow and Tab only move in the prompt, so the question they moved in stays open: what runs beside it leaves the row
+/// as it is, as before the key.
+#[tokio::test]
+async fn a_request_stays_open_while_the_person_moves_in_its_prompt() {
+    for (agent, request) in asking_harnesses() {
+        for step in [&b"\x1b[A"[..], b"\x1b[B", b"\x1bOA", b"\x1bOD", b"\x1b[1;5C", b"\t"] {
+            let (app, st) = app_running(PORT, "0.163.0", agent);
+            passes(&app, agent, Some("t1"), &request).await;
+            let asked = live_of(&st, "t1");
+            st.typed_in_terminal("t1", step);
+            event(&app, agent, "t1", ran("cargo check")).await;
+            assert_eq!(live_of(&st, "t1"), asked, "{agent}: {step:?}");
+            assert!(st.registry().awaits_answer("t1"), "{agent}: {step:?}");
+        }
+    }
+}
+
+/// With several requests open an answer key ends them all: which one it answered can't be known. The harness's next word
+/// sets the row, its next request included.
+#[tokio::test]
+async fn an_answer_key_ends_every_open_request() {
+    for (agent, request) in asking_harnesses() {
+        for key in [&b"\r"[..], b"\x1b", b"1"] {
+            let (app, st) = app_running(PORT, "0.163.0", agent);
+            for command in ["npm test", "cargo check", "ls"] {
+                let mut request = request.clone();
+                request["tool_input"]["command"] = command.into();
+                passes(&app, agent, Some("t1"), &request).await;
+            }
+            st.typed_in_terminal("t1", key);
+            assert_plain_working(&st, "t1", &format!("{agent}: {key:?}"));
+            event(&app, agent, "t1", ran("cargo check")).await;
+            assert_eq!(live_of(&st, "t1").phrase, "Thinking", "{agent}: {key:?}");
+            passes(&app, agent, Some("t1"), &request).await;
+            assert_needs_you(&st, "t1", "npm test");
+            assert!(st.registry().awaits_answer("t1"), "{agent}: {key:?}");
+        }
+    }
+}
+
+/// Text may have answered any of several requests, and says no more of the rest: the harness's next event sets the row,
+/// as before.
+#[tokio::test]
+async fn the_next_event_sets_the_row_once_text_was_typed() {
+    for (agent, request) in asking_harnesses() {
+        let (app, st) = app_running(PORT, "0.163.0", agent);
+        passes(&app, agent, Some("t1"), &request).await;
+        passes(&app, agent, Some("t1"), &request).await;
+        st.typed_in_terminal("t1", b"y");
+        assert_needs_you(&st, "t1", "npm test");
+        assert!(!st.registry().awaits_answer("t1"), "{agent}: Marshell types again");
+        event(&app, agent, "t1", ran("cargo check")).await;
+        assert_eq!(live_of(&st, "t1").phrase, "Thinking", "{agent}");
+    }
+}
+
+/// Claude Code's `permission_prompt` notification comes seconds after its request, and may come after the answer: it asks
+/// nothing new, whatever ran since. The next request does.
+#[tokio::test]
+async fn a_late_permission_prompt_does_not_ask_again() {
+    let late = || serde_json::json!({"hook_event_name":"Notification","notification_type":"permission_prompt"});
+    let (app, st) = app();
+    passes(&app, "claude", Some("t1"), &bash_request()).await;
+    st.typed_in_terminal("t1", b"\r");
+    event(&app, "claude", "t1", late()).await;
+    assert_plain_working(&st, "t1", "right after the answer");
+    let read = serde_json::json!({"hook_event_name":"PreToolUse","tool_name":"Read","tool_input":{"file_path":"a.rs"}});
+    event(&app, "claude", "t1", read).await;
+    event(&app, "claude", "t1", late()).await;
+    let live = live_of(&st, "t1");
+    assert_eq!((live.state, live.phrase.as_str()), (LiveState::Working, "Reading File"));
+    passes(&app, "claude", Some("t1"), &bash_request()).await;
+    assert_needs_you(&st, "t1", "npm test");
+    assert!(st.registry().awaits_answer("t1"));
+    // The answered call may have run before it comes.
+    st.typed_in_terminal("t1", b"1");
+    event(&app, "claude", "t1", ran("npm test")).await;
+    event(&app, "claude", "t1", late()).await;
+    let live = live_of(&st, "t1");
+    assert_eq!((live.state, live.phrase.as_str()), (LiveState::Working, "Thinking"));
+}
+
+/// Where more than one request was open at the answer, the notification may be of the next one's prompt, so it asks.
+#[tokio::test]
+async fn the_notification_asks_again_where_several_requests_were_open() {
+    let (app, st) = app();
+    passes(&app, "claude", Some("t1"), &bash_request()).await;
+    passes(&app, "claude", Some("t1"), &bash_request()).await;
+    st.typed_in_terminal("t1", b"\r");
+    assert_plain_working(&st, "t1", "both");
+    // The guard compares the key's time with the wait's, in milliseconds.
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let notice = serde_json::json!({"hook_event_name":"Notification","notification_type":"permission_prompt"});
+    event(&app, "claude", "t1", notice).await;
+    assert_eq!(live_of(&st, "t1").state, LiveState::NeedsPermission);
+    assert!(st.registry().awaits_answer("t1"));
+}
+
+/// An answered request takes no later one's notification with it: a wait that only the notification tells is told.
+#[tokio::test]
+async fn the_notification_of_a_request_after_an_answered_one_asks() {
+    let (app, st) = app();
+    passes(&app, "claude", Some("t1"), &bash_request()).await;
+    st.typed_in_terminal("t1", b"\r");
+    passes(&app, "claude", Some("t1"), &bash_request()).await;
+    // Text gives the row to the next event, though the prompt is still open.
+    st.typed_in_terminal("t1", b"j");
+    let read = serde_json::json!({"hook_event_name":"PreToolUse","tool_name":"Read","tool_input":{"file_path":"a.rs"}});
+    event(&app, "claude", "t1", read).await;
+    assert_eq!(live_of(&st, "t1").state, LiveState::Working);
+    // The guard compares the key's time with the wait's, in milliseconds.
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let notice = serde_json::json!({"hook_event_name":"Notification","notification_type":"permission_prompt"});
+    event(&app, "claude", "t1", notice).await;
+    assert_eq!(live_of(&st, "t1").state, LiveState::NeedsPermission);
+    assert!(st.registry().awaits_answer("t1"));
+}
+
+/// Claude Code's own question, as its two hooks tell it: the call, and the permission request it sends for it too
+/// (`docs/research/2026-10-28-marshell-cli-live-check.md`, 9).
+async fn ask_a_question(app: &axum::Router) {
+    let mut question =
+        serde_json::json!({"hook_event_name":"PreToolUse","tool_name":"AskUserQuestion","tool_input":{"questions":[]}});
+    event(app, "claude", "t1", question.clone()).await;
+    question["hook_event_name"] = "PermissionRequest".into();
+    passes(app, "claude", Some("t1"), &question).await;
+}
+
+/// A question of the harness's own can have several steps, so no answer to one ends it, nor a request open beside it: the
+/// row says it until its call ran, whose result carries the answers beside what was asked.
+#[tokio::test]
+async fn an_answer_key_leaves_a_question_that_is_no_permission_request() {
+    for beside in [false, true] {
+        let (app, st) = app();
+        if beside {
+            passes(&app, "claude", Some("t1"), &bash_request()).await;
+        }
+        ask_a_question(&app).await;
+        let asked = live_of(&st, "t1");
+        assert_eq!(
+            (asked.state, asked.phrase.as_str()),
+            (LiveState::NeedsQuestion, "Has a Question")
+        );
+        for key in [&b"1"[..], b"\r", b"use port 3"] {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            st.typed_in_terminal("t1", key);
+            let notice = serde_json::json!({"hook_event_name":"Notification","notification_type":"permission_prompt"});
+            event(&app, "claude", "t1", notice).await;
+            event(&app, "claude", "t1", ran("ls")).await;
+            assert_eq!(live_of(&st, "t1"), asked, "{key:?}");
+            assert!(st.registry().awaits_answer("t1"), "{key:?}: a step may be left");
+        }
+        let answered = serde_json::json!({"hook_event_name":"PostToolUse","tool_name":"AskUserQuestion",
+            "tool_input":{"questions":[],"answers":{"Which one?":"The first"}}});
+        event(&app, "claude", "t1", answered).await;
+        if beside {
+            assert_needs_you(&st, "t1", "npm test");
+        } else {
+            let live = live_of(&st, "t1");
+            assert_eq!((live.state, live.phrase.as_str()), (LiveState::Working, "Thinking"));
+        }
+        assert_eq!(st.registry().awaits_answer("t1"), beside);
+    }
+}
+
+/// Without a status (live status off, or a version whose events Marshell can't read) the kept request alone says that it
+/// is a question: a key that answers one step leaves it open, and it ends as it does with a status.
+#[tokio::test]
+async fn an_answer_key_leaves_a_question_open_on_a_row_with_no_status() {
+    let result = serde_json::json!({"hook_event_name":"PostToolUse","tool_name":"AskUserQuestion",
+        "tool_input":{"questions":[],"answers":{"Which one?":"The first"}}});
+    let ends = [
+        Some(result),
+        Some(serde_json::json!({"hook_event_name":"UserPromptSubmit"})),
+        Some(serde_json::json!({"hook_event_name":"Stop","background_tasks":[]})),
+        None,
+    ];
+    for unreadable in [false, true] {
+        for end in &ends {
+            let case = format!("unreadable: {unreadable}, {end:?}");
+            let (app, st) = app();
+            if unreadable {
+                assert!(st.registry().set_unreadable("t1", "Can't read it"), "{case}");
+            } else {
+                let off = serde_json::json!({ "appearance": {}, "status_off": ["claude"] });
+                let put = base("PUT", "/v1/settings")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(off.to_string()))
+                    .unwrap();
+                assert_eq!(app.clone().oneshot(put).await.unwrap().status(), StatusCode::OK);
+            }
+            ask_a_question(&app).await;
+            assert_eq!(row_of(&st, "t1").live, None, "{case}");
+            // Nothing of the turn ends it before a key was typed.
+            event(&app, "claude", "t1", serde_json::json!({"hook_event_name":"Stop"})).await;
+            for key in [&b"1"[..], b"\r", b"use port 3"] {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                st.typed_in_terminal("t1", key);
+                assert!(st.registry().awaits_answer("t1"), "{case}, {key:?}: a step may be left");
+            }
+            match end {
+                Some(body) => event(&app, "claude", "t1", body.clone()).await,
+                None => st.typed_in_terminal("t1", b"\x1b"),
+            }
+            assert!(!st.registry().awaits_answer("t1"), "{case}: it is over");
+        }
+    }
+}
+
+/// Esc dismisses a question with no event, and any request open beside it: Marshell types there again at once, and the row
+/// keeps the question's words until the next event.
+#[tokio::test]
+async fn esc_gives_a_question_to_the_next_event() {
+    for beside in [false, true] {
+        let (app, st) = app();
+        if beside {
+            passes(&app, "claude", Some("t1"), &bash_request()).await;
+        }
+        ask_a_question(&app).await;
+        let asked = live_of(&st, "t1");
+        assert_eq!(asked.phrase, "Has a Question");
+        assert!(st.registry().awaits_answer("t1"));
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        st.typed_in_terminal("t1", b"\x1b");
+        assert_eq!(live_of(&st, "t1"), asked, "beside a request: {beside}");
+        assert!(!st.registry().awaits_answer("t1"), "beside a request: {beside}");
+        let prompt = serde_json::json!({"hook_event_name":"UserPromptSubmit"});
+        event(&app, "claude", "t1", prompt).await;
+        assert_eq!(live_of(&st, "t1").phrase, "Thinking", "beside a request: {beside}");
+    }
+}
+
+/// A question that ended with neither a result nor Esc is over with the session's own next prompt or the end of its turn.
+/// Neither ends it before a key was typed, nor ends a permission request.
+#[tokio::test]
+async fn a_question_with_no_result_is_over_with_its_turn() {
+    for next in ["UserPromptSubmit", "Stop"] {
+        let next = serde_json::json!({"hook_event_name": next});
+        let (app, st) = app();
+        ask_a_question(&app).await;
+        let asked = live_of(&st, "t1");
+        event(&app, "claude", "t1", next.clone()).await;
+        assert_eq!(live_of(&st, "t1").state, asked.state, "{next}: no key yet");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        st.typed_in_terminal("t1", b"\r");
+        let mut subagents = next.clone();
+        subagents["agent_id"] = "x".into();
+        event(&app, "claude", "t1", subagents).await;
+        assert_eq!(live_of(&st, "t1").state, asked.state, "{next}: a subagent's");
+        event(&app, "claude", "t1", next.clone()).await;
+        assert!(!st.registry().awaits_answer("t1"), "{next}");
+        // Claude Code's Done shows once its `Stop` settled.
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while live_of(&st, "t1").state == LiveState::NeedsQuestion && std::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_ne!(live_of(&st, "t1").state, LiveState::NeedsQuestion, "{next}");
+    }
+}
+
+/// Digits within text are text: "use port 3000", typed into a prompt's own field, answers with its Enter. A request that
+/// comes later takes a digit as its answer again.
+#[tokio::test]
+async fn a_digit_within_typed_text_is_no_answer() {
+    for (agent, request) in asking_harnesses() {
+        let (app, st) = app_running(PORT, "0.163.0", agent);
+        passes(&app, agent, Some("t1"), &request).await;
+        let asked = live_of(&st, "t1");
+        for key in b"use port 30" {
+            st.typed_in_terminal("t1", &[*key]);
+            assert_eq!(live_of(&st, "t1"), asked, "{agent}");
+        }
+        if agent == "claude" {
+            // Its notification comes while the person types.
+            let notice = serde_json::json!({"hook_event_name":"Notification","notification_type":"permission_prompt"});
+            event(&app, agent, "t1", notice).await;
+        }
+        for key in b"00" {
+            st.typed_in_terminal("t1", &[*key]);
+            assert_eq!(live_of(&st, "t1"), asked, "{agent}");
+        }
+        st.typed_in_terminal("t1", b"\r");
+        assert_plain_working(&st, "t1", agent);
+        st.typed_in_terminal("t1", b"a");
+        passes(&app, agent, Some("t1"), &request).await;
+        // A click that brings the focus to the terminal, or a page up, is no text.
+        for no_text in [&b"\x1b[<0;10;5M"[..], b"\x1b[M *%", b"\x1b[5~", b"\x1b[6~"] {
+            st.typed_in_terminal("t1", no_text);
+            assert_needs_you(&st, "t1", "npm test");
+        }
+        st.typed_in_terminal("t1", b"1");
+        assert_plain_working(&st, "t1", agent);
+    }
+}
+
+/// While a question is open, nothing that runs beside it takes "needs you" off the row, or starts its wait again: not
+/// another tool, a subagent, the prompt Claude Code sends itself when one finishes, nor the turn's end. It goes with
+/// what ends the question, here its own call.
+#[tokio::test]
+async fn the_row_needs_you_until_its_question_is_over() {
+    for (agent, request) in asking_harnesses() {
+        let (app, st) = app_running(PORT, "0.163.0", agent);
+        passes(&app, agent, Some("t1"), &request).await;
+        let asked = live_of(&st, "t1");
+        let beside = [
+            serde_json::json!({"hook_event_name":"PreToolUse","tool_name":"Read","tool_input":{"file_path":"a.rs"}}),
+            ran("cargo check"),
+            serde_json::json!({"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"ls"},"agent_id":"b"}),
+            serde_json::json!({"hook_event_name":"UserPromptSubmit"}),
+            serde_json::json!({"hook_event_name":"Stop","last_assistant_message":"Waiting.","background_tasks":[]}),
+        ];
+        for body in beside {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            event(&app, agent, "t1", body.clone()).await;
+            assert_needs_you(&st, "t1", "npm test");
+            assert_eq!(live_of(&st, "t1").since_ms, asked.since_ms, "{agent}: {body}");
+            assert!(st.registry().awaits_answer("t1"), "{agent}: {body}");
+        }
+        event(&app, agent, "t1", ran("npm test")).await;
+        let live = live_of(&st, "t1");
+        assert_eq!(
+            (live.state, live.phrase.as_str()),
+            (LiveState::Working, "Thinking"),
+            "{agent}"
+        );
+        assert!(!st.registry().awaits_answer("t1"), "{agent}: its call ran");
+        // Nothing is left of it for the events after.
+        event(&app, agent, "t1", ran("cargo check")).await;
+        assert_eq!(live_of(&st, "t1").state, LiveState::Working, "{agent}");
+    }
+}
+
+/// A subagent that finished asks nothing any more, though its call never ran: the row follows the next event again. The
+/// end of another one, and a compaction, leave its question on the row.
+#[tokio::test]
+async fn the_row_follows_the_events_again_once_the_subagent_that_asked_is_over() {
+    let (app, st) = app();
+    let mut request = bash_request();
+    request["agent_id"] = "x".into();
+    passes(&app, "claude", Some("t1"), &request).await;
+    let prompt = serde_json::json!({"hook_event_name":"UserPromptSubmit"});
+    for beside in [
+        serde_json::json!({"hook_event_name":"SubagentStop","agent_id":"y"}),
+        serde_json::json!({"hook_event_name":"SessionStart","source":"compact"}),
+        prompt.clone(),
+    ] {
+        event(&app, "claude", "t1", beside.clone()).await;
+        assert_needs_you(&st, "t1", "npm test");
+        assert!(st.registry().awaits_answer("t1"), "{beside}");
+    }
+    let over = serde_json::json!({"hook_event_name":"SubagentStop","agent_id":"x"});
+    event(&app, "claude", "t1", over).await;
+    // The prompt Claude Code sends itself when a background subagent finishes.
+    event(&app, "claude", "t1", prompt).await;
+    let live = live_of(&st, "t1");
+    assert_eq!((live.state, live.phrase.as_str()), (LiveState::Working, "Thinking"));
+    assert!(!st.registry().awaits_answer("t1"));
+}
+
+/// Claude Code's `Stop` shows Done a moment late (`done_settle`): it doesn't take an open question off the row then
+/// either, and the turn's last words are kept.
+#[tokio::test]
+async fn a_stop_that_settles_late_leaves_an_open_question_on_the_row() {
+    let home = tempfile::tempdir().unwrap().keep();
+    let st = AppState::new(TOKEN.into(), PORT, Vec::new(), home, Vec::new())
+        .with_claude_version(Some("2.1.302".into()))
+        .with_done_settle(Duration::from_millis(20));
+    st.registry().reserve(
+        "t1",
+        marshell_core::registry::Relaunch {
+            elevated: false,
+            profile_id: "none".into(),
+            agent: Some("claude".into()),
+            cwd: String::new(),
+            mode: None,
+            name: "t1".into(),
+            preset: None,
+        },
     );
-    // The first tab is still waiting, and its request is the only one left.
-    assert!(!first.is_finished());
-    let left = pending(&app).await;
-    assert_eq!((left.len(), left[0]["tab"].as_str()), (1, Some("t1")));
-    let (status, _) = post_to(
-        &app,
-        &format!("/v1/permissions/{}/decision", rid_for("t1")),
-        r#"{"behavior":"allow"}"#,
-    )
-    .await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
-    assert_eq!(
-        answer_json(&first.await.unwrap()),
-        codex_answer(serde_json::json!({"behavior":"allow"}))
-    );
+    let app = router(st.clone());
+    passes(&app, "claude", Some("t1"), &bash_request()).await;
+    let stop = serde_json::json!({"hook_event_name":"Stop","last_assistant_message":"Reported.","background_tasks":[]});
+    event(&app, "claude", "t1", stop.clone()).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_needs_you(&st, "t1", "npm test");
+    assert_eq!(live_of(&st, "t1").recap.map(|r| r.text).as_deref(), Some("Reported."));
+    // Once a key answered it, the next one shows Done.
+    st.registry().note_input("t1");
+    event(&app, "claude", "t1", stop).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(live_of(&st, "t1").state, LiveState::Done);
 }
 
+/// Two questions at once: the row says the later one, and the first again once the later one's call ran, as one wait.
 #[tokio::test]
-async fn no_decision_returns_204() {
-    let (app, _) = app_with_codex(PORT, Duration::from_millis(100), "0.163.0");
-    let hook = spawn_agent_hook("codex", &app, Some("t1"), codex_request("npm test"));
-    let (status, ct, body) = hook.await.unwrap();
-    assert_eq!(status, StatusCode::NO_CONTENT);
-    assert!(body.is_empty(), "{ct:?}");
-    assert!(pending(&app).await.is_empty());
-}
-
-#[tokio::test]
-async fn release_answers_204_with_no_body() {
-    let (app, _) = app(Duration::from_secs(30));
-    let hook = spawn_hook(&app, Some("t0"), bash_request());
-    let entry = wait_one(&app).await;
-    let (status, _) = post_to(&app, &format!("/v1/permissions/{}/release", rid_of(&entry)), "").await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
-    let (status, _, body) = hook.await.unwrap();
-    assert_eq!(status, StatusCode::NO_CONTENT);
-    assert!(body.is_empty());
-    assert!(pending(&app).await.is_empty());
-}
-
-#[tokio::test]
-async fn hold_expiry_releases() {
-    let (app, _) = app(Duration::from_millis(200));
-    let started = Instant::now();
-    let hook = spawn_hook(&app, Some("t0"), bash_request());
-    let (status, _, body) = tokio::time::timeout(Duration::from_secs(1), hook)
-        .await
-        .expect("the hold did not expire in 1 s")
-        .unwrap();
-    assert_eq!(status, StatusCode::NO_CONTENT);
-    assert!(body.is_empty());
-    assert!(started.elapsed() >= Duration::from_millis(150));
-    assert!(pending(&app).await.is_empty());
-}
-
-#[tokio::test]
-async fn second_decision_gets_404() {
-    let (app, _) = app(Duration::from_secs(30));
-    let hook = spawn_hook(&app, Some("t0"), bash_request());
-    let rid = rid_of(&wait_one(&app).await);
-    let path = format!("/v1/permissions/{rid}/decision");
-    assert_eq!(
-        post_to(&app, &path, r#"{"behavior":"deny"}"#).await.0,
-        StatusCode::NO_CONTENT
-    );
-    assert_eq!(
-        post_to(&app, &path, r#"{"behavior":"allow"}"#).await.0,
-        StatusCode::NOT_FOUND
-    );
-    // The first decision is the one the hook got.
-    let (_, _, body) = hook.await.unwrap();
-    let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(body["hookSpecificOutput"]["decision"]["behavior"], "deny");
-
-    let hook = spawn_hook(&app, Some("t0"), bash_request());
-    let rid = rid_of(&wait_one(&app).await);
-    assert_eq!(
-        post_to(&app, &format!("/v1/permissions/{rid}/release"), "").await.0,
-        StatusCode::NO_CONTENT
-    );
-    assert_eq!(
-        post_to(
-            &app,
-            &format!("/v1/permissions/{rid}/decision"),
-            r#"{"behavior":"allow"}"#
-        )
-        .await
-        .0,
-        StatusCode::NOT_FOUND
-    );
-    assert_eq!(hook.await.unwrap().0, StatusCode::NO_CONTENT);
-}
-
-#[tokio::test]
-async fn racing_decisions_have_exactly_one_winner() {
-    let (app, _) = app(Duration::from_secs(30));
-    let hook = spawn_hook(&app, Some("t0"), bash_request());
-    let rid = rid_of(&wait_one(&app).await);
-    let path = format!("/v1/permissions/{rid}/decision");
-    let (a, b) = tokio::join!(
-        post_to(&app, &path, r#"{"behavior":"allow"}"#),
-        post_to(&app, &path, r#"{"behavior":"deny"}"#),
-    );
-    let mut codes = [a.0, b.0];
-    codes.sort();
-    assert_eq!(codes, [StatusCode::NO_CONTENT, StatusCode::NOT_FOUND]);
-    assert_eq!(hook.await.unwrap().0, StatusCode::OK);
-}
-
-#[tokio::test]
-async fn dropped_bridge_removes_the_request() {
-    let (app, _) = app(Duration::from_secs(30));
-    let hook = spawn_hook(&app, Some("t0"), bash_request());
-    let rid = rid_of(&wait_one(&app).await);
-    hook.abort();
-    let _ = hook.await;
-    let start = Instant::now();
-    wait_pending(&app, |p| p.is_empty()).await;
-    assert!(start.elapsed() < Duration::from_millis(500));
-    assert_eq!(
-        post_to(
-            &app,
-            &format!("/v1/permissions/{rid}/decision"),
-            r#"{"behavior":"allow"}"#
-        )
-        .await
-        .0,
-        StatusCode::NOT_FOUND
-    );
-}
-
-#[tokio::test]
-async fn typing_in_the_tab_releases_its_requests() {
-    let (app, st) = app(Duration::from_secs(30));
-    let mine = spawn_hook(&app, Some("t1"), bash_request());
-    let other = spawn_hook(&app, Some("t2"), bash_request());
-    wait_pending(&app, |p| p.len() == 2).await;
-    st.holds().release_tab("t1");
-    assert_eq!(mine.await.unwrap().0, StatusCode::NO_CONTENT);
-    let left = wait_one(&app).await;
-    assert_eq!(left["tab"], "t2");
-    assert!(!other.is_finished());
-    other.abort();
-}
-
-#[tokio::test]
-async fn scoped_allow_without_a_rule_is_409() {
-    let (app, _) = app(Duration::from_secs(30));
-    let hook = spawn_hook(&app, Some("t0"), bash_request());
-    let rid = rid_of(&wait_one(&app).await);
-    let (status, text) = post_to(
-        &app,
-        &format!("/v1/permissions/{rid}/decision"),
-        r#"{"behavior":"allow","scope":"session"}"#,
-    )
-    .await;
-    assert_eq!(status, StatusCode::CONFLICT);
-    assert_eq!(text, "This request has no rule to add.");
-    assert_eq!(pending(&app).await.len(), 1);
-    assert!(!hook.is_finished());
-    hook.abort();
-}
-
-#[tokio::test]
-async fn unsupported_agent_decision_is_409_and_stays_pending() {
-    let (app, st) = app(Duration::from_secs(30));
-    let (_hold, _rx) = st.holds().open(Some("t0".into()), "grok".into(), bash_request());
-    let rid = rid_of(&wait_one(&app).await);
-    let (status, text) = post_to(
-        &app,
-        &format!("/v1/permissions/{rid}/decision"),
-        r#"{"behavior":"allow"}"#,
-    )
-    .await;
-    assert_eq!(status, StatusCode::CONFLICT);
-    assert_eq!(text, "This agent can't take a decision yet.");
-    assert_eq!(pending(&app).await.len(), 1);
+async fn the_row_says_the_question_that_is_left() {
+    for (agent, request) in asking_harnesses() {
+        let (app, st) = app_running(PORT, "0.163.0", agent);
+        let mut second = request.clone();
+        second["tool_input"]["command"] = "cargo check".into();
+        passes(&app, agent, Some("t1"), &request).await;
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        passes(&app, agent, Some("t1"), &second).await;
+        assert_needs_you(&st, "t1", "cargo check");
+        let since = live_of(&st, "t1").since_ms;
+        event(&app, agent, "t1", ran("cargo check")).await;
+        assert_needs_you(&st, "t1", "npm test");
+        assert_eq!(live_of(&st, "t1").since_ms, since, "{agent}: told already");
+        event(&app, agent, "t1", ran("npm test")).await;
+        assert_eq!(live_of(&st, "t1").state, LiveState::Working, "{agent}");
+    }
 }
 
 #[tokio::test]
 async fn permission_without_a_view_is_answered_at_once() {
-    let (app, _) = app(Duration::from_secs(120));
-    let req = hook_request("antigravity", Some("t0"), &bash_request());
-    let response = tokio::time::timeout(Duration::from_secs(1), app.clone().oneshot(req))
-        .await
-        .expect("a request without a card was held")
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::NO_CONTENT);
-    assert!(
-        axum::body::to_bytes(response.into_body(), 1024)
-            .await
-            .unwrap()
-            .is_empty()
-    );
-    assert!(pending(&app).await.is_empty());
+    let (app, _) = app();
+    passes(&app, "antigravity", Some("t0"), &bash_request()).await;
 }
 
 #[tokio::test]
-async fn unknown_rid_is_404_and_bad_body_is_400() {
-    let (app, _) = app(Duration::from_secs(30));
-    assert_eq!(
-        post_to(&app, "/v1/permissions/nope/decision", r#"{"behavior":"allow"}"#)
-            .await
-            .0,
-        StatusCode::NOT_FOUND
-    );
-    assert_eq!(
-        post_to(&app, "/v1/permissions/nope/release", "").await.0,
-        StatusCode::NOT_FOUND
-    );
-    let hook = spawn_hook(&app, Some("t0"), bash_request());
-    let rid = rid_of(&wait_one(&app).await);
-    let path = format!("/v1/permissions/{rid}/decision");
-    assert_eq!(post_to(&app, &path, "not json").await.0, StatusCode::BAD_REQUEST);
-    assert_eq!(
-        post_to(&app, &path, r#"{"behavior":"maybe"}"#).await.0,
-        StatusCode::BAD_REQUEST
-    );
-    assert_eq!(pending(&app).await.len(), 1);
-    hook.abort();
+async fn no_tab_permission_is_answered_at_once() {
+    let (app, _) = app();
+    passes(&app, "claude", None, &bash_request()).await;
+}
+
+#[tokio::test]
+async fn closed_tab_permission_is_answered_at_once() {
+    let (app, _) = app();
+    passes(&app, "claude", Some("no-such-tab"), &bash_request()).await;
 }
 
 #[tokio::test]
 async fn a_permission_request_is_also_logged() {
-    let (app, _) = app(Duration::from_secs(30));
-    let hook = spawn_hook(&app, Some("t0"), bash_request());
-    wait_one(&app).await;
+    let (app, _) = app();
+    passes(&app, "claude", Some("t0"), &bash_request()).await;
     let res = app
         .clone()
         .oneshot(base("GET", "/v1/hook/events").body(Body::empty()).unwrap())
@@ -571,12 +801,11 @@ async fn a_permission_request_is_also_logged() {
     let events = json_of(res).await;
     assert_eq!(events.as_array().unwrap().len(), 1);
     assert_eq!(events[0]["role"], "permission");
-    hook.abort();
 }
 
 #[tokio::test]
 async fn permissions_require_the_token() {
-    let (app, _) = app(Duration::from_secs(30));
+    let (app, _) = app();
     let req = Request::builder()
         .uri("/v1/permissions")
         .header(header::HOST, format!("127.0.0.1:{PORT}"))
@@ -585,8 +814,10 @@ async fn permissions_require_the_token() {
     assert_eq!(app.oneshot(req).await.unwrap().status(), StatusCode::UNAUTHORIZED);
 }
 
-/// A router whose one profile runs the fake agent asleep, and a session started in it.
-async fn app_with_session(hold: Duration) -> (axum::Router, String, tempfile::TempDir) {
+// ---- What Marshell types while a question waits ----
+
+/// A router whose one profile runs the fake agent asleep, and a session started in it that runs Claude Code in front.
+async fn app_with_session() -> (axum::Router, AppState, String, tempfile::TempDir) {
     common::tie_children_to_test();
     use marshell_protocol::api::{Profile, ShellFamily};
     let dir = tempfile::tempdir().unwrap();
@@ -609,8 +840,7 @@ async fn app_with_session(hold: Duration) -> (axum::Router, String, tempfile::Te
         home,
         vec![sleeper],
     )
-    .with_claude_version(Some("2.1.302".into()))
-    .with_permission_hold(hold);
+    .with_claude_version(Some("2.1.302".into()));
     let app = router(st.clone());
     let body = serde_json::json!({
         "cols": 80, "rows": 24, "profile_id": "sleeper", "cwd": dir.path().to_string_lossy(), "agent": null,
@@ -619,9 +849,8 @@ async fn app_with_session(hold: Duration) -> (axum::Router, String, tempfile::Te
     assert_eq!(status, StatusCode::OK, "{text}");
     let json: serde_json::Value = serde_json::from_str(&text).unwrap();
     let tab = json["tab_id"].as_str().unwrap().to_string();
-    // A shell tab that runs Claude Code in the foreground: a request is held only there.
     assert!(st.registry().mark_hook_agent(&tab, "claude", None));
-    (app, tab, dir)
+    (app, st, tab, dir)
 }
 
 async fn post_json(app: &axum::Router, path: &str, body: &serde_json::Value) -> (StatusCode, String) {
@@ -635,40 +864,37 @@ async fn post_json(app: &axum::Router, path: &str, body: &serde_json::Value) -> 
     (status, String::from_utf8_lossy(&bytes).into_owned())
 }
 
-/// Holds a request for `tab`, sends `body` to `path`, and checks the send was accepted and released the hold.
-async fn assert_releases(app: &axum::Router, tab: &str, path: &str, body: serde_json::Value) {
-    let hook = spawn_hook(app, Some(tab), bash_request());
-    wait_one(app).await;
+/// `body` sent to `path` is refused while a passed request waits for the person, and typed once they answered it.
+async fn assert_waits(app: &axum::Router, st: &AppState, tab: &str, path: &str, body: serde_json::Value) {
+    passes(app, "claude", Some(tab), &bash_request()).await;
+    let (status, text) = post_json(app, path, &body).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{path}: {text}");
+    assert_eq!(
+        text, r#"{"reason":"It is waiting for your answer in the terminal, so nothing was typed."}"#,
+        "{path}"
+    );
+    assert!(
+        st.registry().awaits_answer(tab),
+        "{path}: a refused paste answers nothing"
+    );
+    st.registry().note_input(tab);
     let (status, text) = post_json(app, path, &body).await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{path}: {text}");
-    let answer = tokio::time::timeout(Duration::from_secs(5), hook)
-        .await
-        .unwrap_or_else(|_| panic!("{path} left the request held"))
-        .unwrap();
-    assert_eq!(answer.0, StatusCode::NO_CONTENT, "{path}");
-    wait_pending(app, |p| p.is_empty()).await;
 }
 
 #[tokio::test]
-async fn text_typed_through_the_api_releases_the_tab() {
-    let (app, tab, _dir) = app_with_session(Duration::from_secs(30)).await;
-    let path = format!("/v1/sessions/{tab}/input");
-    assert_releases(&app, &tab, &path, serde_json::json!({ "text": "4" })).await;
-}
-
-#[tokio::test]
-async fn dropped_paths_release_the_tab() {
-    let (app, tab, dir) = app_with_session(Duration::from_secs(30)).await;
+async fn dropped_paths_wait_while_the_harness_asks() {
+    let (app, st, tab, dir) = app_with_session().await;
     let file = dir.path().join("dropped.txt");
     std::fs::write(&file, b"x").unwrap();
     let path = format!("/v1/sessions/{tab}/paste-paths");
     let body = serde_json::json!({ "paths": [file.to_string_lossy()] });
-    assert_releases(&app, &tab, &path, body).await;
+    assert_waits(&app, &st, &tab, &path, body).await;
 }
 
 #[tokio::test]
-async fn a_pasted_attachment_releases_the_tab() {
-    let (app, tab, _dir) = app_with_session(Duration::from_secs(30)).await;
+async fn an_attachment_waits_while_the_harness_asks() {
+    let (app, st, tab, _dir) = app_with_session().await;
     let png = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, b'r', b'e', b's', b't'];
     let req = base("POST", &format!("/v1/sessions/{tab}/attachments"))
         .header(header::CONTENT_TYPE, "image/png")
@@ -677,47 +903,191 @@ async fn a_pasted_attachment_releases_the_tab() {
     let saved = json_of(app.clone().oneshot(req).await.unwrap()).await;
     let name = saved["name"].as_str().unwrap();
     let path = format!("/v1/sessions/{tab}/paste");
-    assert_releases(&app, &tab, &path, serde_json::json!({ "attachment": name, "text": "" })).await;
+    assert_waits(
+        &app,
+        &st,
+        &tab,
+        &path,
+        serde_json::json!({ "attachment": name, "text": "" }),
+    )
+    .await;
+}
+
+/// Text through `/input` is a key of the person's, so it answers the question, as one typed in the pane does.
+#[tokio::test]
+async fn text_typed_through_the_api_answers_the_question() {
+    let (app, st, tab, _dir) = app_with_session().await;
+    passes(&app, "claude", Some(&tab), &bash_request()).await;
+    let path = format!("/v1/sessions/{tab}/input");
+    let (status, text) = post_json(&app, &path, &serde_json::json!({ "text": "4" })).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{text}");
+    assert!(!st.registry().awaits_answer(&tab));
+}
+
+// ---- The routes that answer a held request, until the card goes ----
+
+#[tokio::test]
+async fn a_codex_permission_shows_a_card_with_no_always_rule() {
+    let (_, st) = app_with_codex("0.163.0");
+    let _held = hold(&st, "codex", "t1", codex_request("Set-Content out.txt hi"));
+    let views = st.permission_views();
+    assert_eq!(views.len(), 1);
+    assert_eq!((views[0].agent.as_str(), views[0].tab.as_str()), ("codex", "t1"));
+    assert_eq!(views[0].always_rule, None);
+    assert_eq!(
+        views[0].detail,
+        marshell_protocol::hook::PermissionDetail::Bash {
+            command: "Set-Content out.txt hi".into(),
+            cwd: None
+        }
+    );
+}
+
+/// A decision that can't be given is refused, and leaves the request held and unanswered.
+async fn assert_refused(app: &axum::Router, answer: &mut Receiver<Outcome>, body: &str, line: &str) {
+    let rid = the_rid(app).await;
+    let (status, text) = post_to(app, &format!("/v1/permissions/{rid}/decision"), body).await;
+    assert_eq!((status, text.as_str()), (StatusCode::CONFLICT, line));
+    assert_eq!(pending(app).await.len(), 1);
+    assert!(answer.try_recv().is_err(), "it was answered");
 }
 
 #[tokio::test]
-async fn no_tab_permission_is_answered_at_once() {
-    let (app, _) = app(Duration::from_secs(120));
-    let hook = spawn_hook(&app, None, bash_request());
-    let (status, _, body) = tokio::time::timeout(Duration::from_secs(1), hook)
-        .await
-        .expect("a request with no tab was held")
-        .unwrap();
-    assert_eq!(status, StatusCode::NO_CONTENT);
-    assert!(body.is_empty());
-    assert!(pending(&app).await.is_empty());
+async fn a_codex_project_decision_is_409() {
+    let (app, st) = app_with_codex("0.163.0");
+    let (_held, mut answer) = hold(&st, "codex", "t0", codex_request("npm test"));
+    assert_refused(
+        &app,
+        &mut answer,
+        r#"{"behavior":"allow","scope":"project"}"#,
+        "Codex can't keep an always-allow rule from Marshell. Allow once, or answer in the terminal.",
+    )
+    .await;
 }
 
 #[tokio::test]
-async fn closed_tab_permission_is_answered_at_once() {
-    let (app, _) = app(Duration::from_secs(120));
-    let hook = spawn_hook(&app, Some("no-such-tab"), bash_request());
-    let (status, _, body) = tokio::time::timeout(Duration::from_secs(1), hook)
-        .await
-        .expect("a request for a tab that is not open was held")
-        .unwrap();
-    assert_eq!(status, StatusCode::NO_CONTENT);
-    assert!(body.is_empty());
-    assert!(pending(&app).await.is_empty());
+async fn an_antigravity_project_decision_is_409() {
+    let (app, st) = agy_app("1.4.7");
+    let (_held, mut answer) = hold(&st, "antigravity", "a1", agy_request(RISKY));
+    assert_refused(
+        &app,
+        &mut answer,
+        r#"{"behavior":"allow","scope":"project"}"#,
+        "Antigravity can't keep an always-allow rule from Marshell. Allow this once instead.",
+    )
+    .await;
 }
 
-fn live_of(st: &AppState, tab: &str) -> marshell_protocol::api::LiveStatus {
-    let row = st.registry().snapshot().sessions.into_iter().find(|s| s.tab_id == tab);
-    row.unwrap().live.unwrap()
+#[tokio::test]
+async fn scoped_allow_without_a_rule_is_409() {
+    let (app, st) = app();
+    let (_held, mut answer) = hold(&st, "claude", "t0", bash_request());
+    assert_refused(
+        &app,
+        &mut answer,
+        r#"{"behavior":"allow","scope":"session"}"#,
+        "This request has no rule to add.",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn unsupported_agent_decision_is_409_and_stays_pending() {
+    let (app, st) = app();
+    let (_held, mut answer) = hold(&st, "grok", "t0", bash_request());
+    assert_refused(
+        &app,
+        &mut answer,
+        r#"{"behavior":"allow"}"#,
+        "This agent can't take a decision yet.",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn second_decision_gets_404() {
+    let (app, st) = app();
+    let (_held, answer) = hold(&st, "claude", "t0", bash_request());
+    let rid = the_rid(&app).await;
+    let path = format!("/v1/permissions/{rid}/decision");
+    assert_eq!(
+        post_to(&app, &path, r#"{"behavior":"deny"}"#).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        post_to(&app, &path, r#"{"behavior":"allow"}"#).await.0,
+        StatusCode::NOT_FOUND
+    );
+    // The first decision is the one given.
+    let Outcome::Decided(decision) = answer.await.unwrap() else {
+        panic!("released");
+    };
+    assert_eq!(decision.behavior, marshell_protocol::hook::PermissionBehavior::Deny);
+
+    let (_held, answer) = hold(&st, "claude", "t0", bash_request());
+    let rid = the_rid(&app).await;
+    assert_eq!(
+        post_to(&app, &format!("/v1/permissions/{rid}/release"), "").await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        post_to(
+            &app,
+            &format!("/v1/permissions/{rid}/decision"),
+            r#"{"behavior":"allow"}"#
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(answer.await.unwrap(), Outcome::Released);
+}
+
+#[tokio::test]
+async fn racing_decisions_have_exactly_one_winner() {
+    let (app, st) = app();
+    let (_held, answer) = hold(&st, "claude", "t0", bash_request());
+    let path = format!("/v1/permissions/{}/decision", the_rid(&app).await);
+    let (a, b) = tokio::join!(
+        post_to(&app, &path, r#"{"behavior":"allow"}"#),
+        post_to(&app, &path, r#"{"behavior":"deny"}"#),
+    );
+    let mut codes = [a.0, b.0];
+    codes.sort();
+    assert_eq!(codes, [StatusCode::NO_CONTENT, StatusCode::NOT_FOUND]);
+    assert!(matches!(answer.await.unwrap(), Outcome::Decided(_)));
+}
+
+#[tokio::test]
+async fn unknown_rid_is_404_and_bad_body_is_400() {
+    let (app, st) = app();
+    assert_eq!(
+        post_to(&app, "/v1/permissions/nope/decision", r#"{"behavior":"allow"}"#)
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        post_to(&app, "/v1/permissions/nope/release", "").await.0,
+        StatusCode::NOT_FOUND
+    );
+    let _held = hold(&st, "claude", "t0", bash_request());
+    let path = format!("/v1/permissions/{}/decision", the_rid(&app).await);
+    assert_eq!(post_to(&app, &path, "not json").await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        post_to(&app, &path, r#"{"behavior":"maybe"}"#).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(pending(&app).await.len(), 1);
 }
 
 #[tokio::test]
 async fn decision_sets_working_thinking() {
-    use marshell_protocol::api::LiveState;
     for behavior in ["allow", "deny"] {
-        let (app, st) = app(Duration::from_secs(30));
-        let hook = spawn_hook(&app, Some("t1"), bash_request());
-        let rid = rid_of(&wait_one(&app).await);
+        let (app, st) = app();
+        passes(&app, "claude", Some("t1"), &bash_request()).await;
+        let _held = hold(&st, "claude", "t1", bash_request());
+        let rid = the_rid(&app).await;
         let asking = live_of(&st, "t1");
         assert_eq!(asking.state, LiveState::NeedsPermission, "{behavior}");
         assert!(asking.detail.is_some(), "{behavior}: the request's command");
@@ -730,18 +1100,17 @@ async fn decision_sets_working_thinking() {
             (LiveState::Working, "Thinking", None),
             "{behavior}"
         );
-        assert_eq!(hook.await.unwrap().0, StatusCode::OK);
     }
 }
 
 #[tokio::test]
 async fn deciding_one_request_keeps_the_tab_waiting_for_the_other() {
-    use marshell_protocol::api::LiveState;
-    let (app, st) = app(Duration::from_secs(30));
-    let first = spawn_hook(&app, Some("t1"), bash_request());
-    let first_rid = rid_of(&wait_one(&app).await);
-    let second = spawn_hook(&app, Some("t1"), bash_request());
-    let entries = wait_pending(&app, |p| p.len() == 2).await;
+    let (app, st) = app();
+    passes(&app, "claude", Some("t1"), &bash_request()).await;
+    let _first = hold(&st, "claude", "t1", bash_request());
+    let first_rid = the_rid(&app).await;
+    let _second = hold(&st, "claude", "t1", bash_request());
+    let entries = pending(&app).await;
     let second_rid = entries.iter().map(rid_of).find(|rid| rid != &first_rid).unwrap();
     for (rid, expected) in [
         (first_rid, LiveState::NeedsPermission),
@@ -756,23 +1125,39 @@ async fn deciding_one_request_keeps_the_tab_waiting_for_the_other() {
         assert_eq!(status, StatusCode::NO_CONTENT);
         assert_eq!(live_of(&st, "t1").state, expected);
     }
-    assert_eq!(first.await.unwrap().0, StatusCode::OK);
-    assert_eq!(second.await.unwrap().0, StatusCode::OK);
 }
 
 #[tokio::test]
 async fn release_leaves_the_status_alone() {
-    use marshell_protocol::api::LiveState;
-    let (app, st) = app(Duration::from_secs(30));
-    let hook = spawn_hook(&app, Some("t1"), bash_request());
-    let rid = rid_of(&wait_one(&app).await);
+    let (app, st) = app();
+    passes(&app, "claude", Some("t1"), &bash_request()).await;
+    let (_held, answer) = hold(&st, "claude", "t1", bash_request());
+    let rid = the_rid(&app).await;
     let (status, _) = post_to(&app, &format!("/v1/permissions/{rid}/release"), "").await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    assert_eq!(hook.await.unwrap().0, StatusCode::NO_CONTENT);
+    assert_eq!(answer.await.unwrap(), Outcome::Released);
     assert_eq!(live_of(&st, "t1").state, LiveState::NeedsPermission);
 }
 
 type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+/// Serves an app on a port of its own, and opens its `/v1/events`.
+async fn events_app() -> (u16, axum::Router, AppState, Ws) {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (app, st) = app_on(port);
+    tokio::spawn(axum::serve(listener, app.clone()).into_future());
+    let mut req = format!("ws://127.0.0.1:{port}/v1/events")
+        .into_client_request()
+        .unwrap();
+    req.headers_mut().insert(
+        "Sec-WebSocket-Protocol",
+        format!("marshell.v1, token.{TOKEN}").parse().unwrap(),
+    );
+    let (ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+    (port, app, st, ws)
+}
 
 /// The next text frame of `/v1/events`, parsed.
 async fn next_frame(ws: &mut Ws) -> serde_json::Value {
@@ -800,29 +1185,26 @@ async fn next_permissions(ws: &mut Ws) -> Vec<serde_json::Value> {
     }
 }
 
+async fn allow_on(port: u16, app: &axum::Router, rid: &str) {
+    let decide = base_on(port, "POST", &format!("/v1/permissions/{rid}/decision"))
+        .body(Body::from(r#"{"behavior":"allow"}"#))
+        .unwrap();
+    assert_eq!(
+        app.clone().oneshot(decide).await.unwrap().status(),
+        StatusCode::NO_CONTENT
+    );
+}
+
 #[tokio::test]
 async fn events_socket_sends_permissions_on_open_and_change() {
-    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let (app, _) = app_on(port, Duration::from_secs(30));
-    tokio::spawn(axum::serve(listener, app.clone()).into_future());
-
-    let mut req = format!("ws://127.0.0.1:{port}/v1/events")
-        .into_client_request()
-        .unwrap();
-    req.headers_mut().insert(
-        "Sec-WebSocket-Protocol",
-        format!("marshell.v1, token.{TOKEN}").parse().unwrap(),
-    );
-    let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+    let (port, app, st, mut ws) = events_app().await;
     // The sessions snapshot comes first, then the (empty) permission list.
     assert_eq!(next_frame(&mut ws).await["type"], "sessions");
     let second = next_frame(&mut ws).await;
     assert_eq!(second["type"], "permissions");
     assert_eq!(second["data"], serde_json::json!([]));
 
-    let hook = spawn_hook_on(port, &app, Some("t1"), bash_request());
+    let _held = hold(&st, "claude", "t1", bash_request());
     let views = loop {
         let views = next_permissions(&mut ws).await;
         if !views.is_empty() {
@@ -834,42 +1216,21 @@ async fn events_socket_sends_permissions_on_open_and_change() {
     assert_eq!(views[0]["agent"], "claude");
     assert_eq!(views[0]["detail"]["kind"], "bash");
     assert_eq!(views[0]["detail"]["command"], "npm test");
-    let rid = views[0]["rid"].as_str().unwrap().to_string();
-
-    let path = format!("/v1/permissions/{rid}/decision");
-    let decide = base_on(port, "POST", &path)
-        .body(Body::from(r#"{"behavior":"allow"}"#))
-        .unwrap();
-    assert_eq!(
-        app.clone().oneshot(decide).await.unwrap().status(),
-        StatusCode::NO_CONTENT
-    );
+    allow_on(port, &app, views[0]["rid"].as_str().unwrap()).await;
     assert_eq!(next_permissions(&mut ws).await, Vec::<serde_json::Value>::new());
-    assert_eq!(hook.await.unwrap().0, StatusCode::OK);
 }
 
 #[tokio::test]
 async fn decision_sends_sessions_before_permissions() {
-    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let (app, _) = app_on(port, Duration::from_secs(30));
-    tokio::spawn(axum::serve(listener, app.clone()).into_future());
-    let mut req = format!("ws://127.0.0.1:{port}/v1/events")
-        .into_client_request()
-        .unwrap();
-    req.headers_mut().insert(
-        "Sec-WebSocket-Protocol",
-        format!("marshell.v1, token.{TOKEN}").parse().unwrap(),
-    );
-    let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+    let (port, app, st, mut ws) = events_app().await;
     assert_eq!(next_frame(&mut ws).await["type"], "sessions");
     assert_eq!(next_frame(&mut ws).await["type"], "permissions");
     assert_eq!(next_frame(&mut ws).await["type"], "opens");
 
     // Both channels can be ready together; exercise that choice across repeated decisions.
     for _ in 0..32 {
-        let hook = spawn_hook_on(port, &app, Some("t1"), bash_request());
+        passes_on(port, &app, "claude", Some("t1"), &bash_request()).await;
+        let _held = hold(&st, "claude", "t1", bash_request());
         let (mut waiting, mut rid) = (false, None);
         while !waiting || rid.is_none() {
             let frame = next_frame(&mut ws).await;
@@ -887,14 +1248,7 @@ async fn decision_sends_sessions_before_permissions() {
                 other => panic!("unexpected frame: {other}"),
             }
         }
-        let path = format!("/v1/permissions/{}/decision", rid.unwrap());
-        let decide = base_on(port, "POST", &path)
-            .body(Body::from(r#"{"behavior":"allow"}"#))
-            .unwrap();
-        assert_eq!(
-            app.clone().oneshot(decide).await.unwrap().status(),
-            StatusCode::NO_CONTENT
-        );
+        allow_on(port, &app, &rid.unwrap()).await;
         let frame = next_frame(&mut ws).await;
         assert_eq!(
             frame["type"], "sessions",
@@ -910,19 +1264,16 @@ async fn decision_sends_sessions_before_permissions() {
         let frame = next_frame(&mut ws).await;
         assert_eq!(frame["type"], "permissions");
         assert_eq!(frame["data"], serde_json::json!([]));
-        assert_eq!(hook.await.unwrap().0, StatusCode::OK);
     }
 }
 
-// Antigravity. Only a risky request in a Bypass tab waits for a card; every other call passes at once
-// (204, so the bridge prints nothing) and agy's own mode decides.
+// ---- Antigravity: every call passes at once, and agy's own mode decides ----
 
 const AGY_CWD: &str = if cfg!(windows) { "C:/proj" } else { "/proj" };
 
-/// An app with Antigravity tabs: `a1` and `a2` in Bypass, `m1` in Manual, `p1` in Plan, `e1` in Auto-edit, `f1` in
-/// Full auto, and `s1`, a shell tab (no agent) in Bypass. `tc` runs Claude Code. The agy version is pinned.
-fn agy_app(hold: Duration, agy_version: &str) -> (axum::Router, AppState) {
-    use marshell_protocol::api::SessionMode;
+/// An app with Antigravity tabs: `a1` in Bypass, `m1` in Manual, `p1` in Plan, `e1` in Auto-edit, `f1` in Full auto and
+/// `d1` in Don't ask, and `s1`, a shell tab (no agent) in Bypass. `tc` runs Claude Code. The agy version is pinned.
+fn agy_app(agy_version: &str) -> (axum::Router, AppState) {
     let home = tempfile::tempdir().unwrap().keep();
     let st = AppState::new(
         TOKEN.into(),
@@ -934,15 +1285,14 @@ fn agy_app(hold: Duration, agy_version: &str) -> (axum::Router, AppState) {
     .with_claude_version(Some("2.1.302".into()))
     .with_codex_version(Some("0.163.0".into()))
     .with_agy_version(Some(agy_version.into()))
-    .with_agent_path(|_| None)
-    .with_permission_hold(hold);
+    .with_agent_path(|_| None);
     for (tab, agent, mode) in [
         ("a1", Some("antigravity"), SessionMode::Bypass),
-        ("a2", Some("antigravity"), SessionMode::Bypass),
         ("m1", Some("antigravity"), SessionMode::Manual),
         ("p1", Some("antigravity"), SessionMode::Plan),
         ("e1", Some("antigravity"), SessionMode::AutoEdit),
         ("f1", Some("antigravity"), SessionMode::FullAuto),
+        ("d1", Some("antigravity"), SessionMode::DontAsk),
         ("s1", None, SessionMode::Bypass),
         ("tc", Some("claude"), SessionMode::Bypass),
     ] {
@@ -977,205 +1327,66 @@ fn agy_request(command: &str) -> serde_json::Value {
 const RISKY: &str = "rm -rf build";
 const SAFE: &str = "echo hi";
 
-fn agy_deny(reason: &str) -> serde_json::Value {
-    serde_json::json!({"decision": "deny", "reason": reason})
-}
-
-async fn decide(app: &axum::Router, rid: &str, body: &str) {
-    let (status, _) = post_to(app, &format!("/v1/permissions/{rid}/decision"), body).await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
-}
-
-fn row_of(st: &AppState, tab: &str) -> marshell_protocol::api::SessionInfo {
-    st.registry()
-        .snapshot()
-        .sessions
-        .into_iter()
-        .find(|s| s.tab_id == tab)
-        .unwrap()
-}
-
+/// In every mode, Bypass too, a call passes at once with nothing, so none is held or denied; the row says that the
+/// command runs, and never that it needs the person, whom agy's own prompt asks where its mode does (#711). A call
+/// Marshell can't read passes as any other.
 #[tokio::test]
-async fn an_antigravity_risky_request_in_bypass_waits_for_the_card() {
-    use marshell_protocol::api::LiveState;
-    let (app, st) = agy_app(Duration::from_secs(30), "1.4.7");
-    let hook = spawn_agent_hook("antigravity", &app, Some("a1"), agy_request(RISKY));
-    let entry = wait_one(&app).await;
-    assert_eq!(
-        (entry["agent"].as_str(), entry["tab"].as_str()),
-        (Some("antigravity"), Some("a1"))
-    );
-    assert_eq!(entry["request"]["toolCall"]["args"]["CommandLine"], RISKY);
-    assert!(!hook.is_finished());
-    let views = st.permission_views();
-    assert_eq!(views.len(), 1);
-    assert_eq!(views[0].risk.as_deref(), Some("Deletes files recursively"));
-    assert_eq!(views[0].always_rule, None);
-    let live = live_of(&st, "a1");
-    assert_eq!(live.state, LiveState::NeedsPermission);
-    // The row names no command; the lane reads it from `detail`.
-    assert_eq!(
-        (live.phrase.as_str(), live.detail.as_deref()),
-        ("Wants to Run Command", Some(RISKY))
-    );
-    decide(&app, &rid_of(&entry), r#"{"behavior":"deny"}"#).await;
-    assert_eq!(hook.await.unwrap().0, StatusCode::OK);
-}
-
-#[tokio::test]
-async fn an_antigravity_request_in_manual_passes_at_once() {
-    let (app, st) = agy_app(Duration::from_secs(30), "1.4.7");
-    for tab in ["m1", "p1", "e1", "f1"] {
-        for command in [RISKY, SAFE] {
-            let hook = spawn_agent_hook("antigravity", &app, Some(tab), agy_request(command));
-            let (status, _, body) = tokio::time::timeout(Duration::from_secs(2), hook)
-                .await
-                .expect("a pass waited")
-                .unwrap();
-            assert_eq!(status, StatusCode::NO_CONTENT, "{tab} {command}");
-            assert!(body.is_empty(), "{tab} {command}");
+async fn an_antigravity_call_passes_at_once_in_every_mode() {
+    let (app, st) = agy_app("1.4.7");
+    let mut renamed = agy_request(RISKY);
+    renamed["toolCall"] = serde_json::json!({"name": "shell_exec", "args": {"Command": RISKY}});
+    for tab in ["a1", "m1", "p1", "e1", "f1", "d1"] {
+        for (request, phrase) in [
+            (agy_request(RISKY), "Running Command"),
+            (agy_request(SAFE), "Running Command"),
+            (renamed.clone(), "Working"),
+        ] {
+            passes(&app, "antigravity", Some(tab), &request).await;
+            let row = row_of(&st, tab);
+            let live = row.live.unwrap();
+            assert_eq!(
+                (live.state, live.phrase.as_str()),
+                (LiveState::Working, phrase),
+                "{tab}"
+            );
+            assert!(row.attention.is_none(), "{tab}");
+            assert!(!st.registry().awaits_answer(tab), "{tab}");
         }
     }
-    assert!(pending(&app).await.is_empty());
     assert!(st.permission_views().is_empty());
 }
 
 #[tokio::test]
-async fn a_safe_antigravity_request_in_bypass_passes_at_once() {
-    let (app, _) = agy_app(Duration::from_secs(30), "1.4.7");
-    let hook = spawn_agent_hook("antigravity", &app, Some("a1"), agy_request(SAFE));
-    let (status, _, body) = tokio::time::timeout(Duration::from_secs(2), hook)
-        .await
-        .expect("a pass waited")
-        .unwrap();
-    assert_eq!(status, StatusCode::NO_CONTENT);
-    assert!(body.is_empty());
-    assert!(pending(&app).await.is_empty());
-}
-
-#[tokio::test]
-async fn two_antigravity_tabs_each_get_their_own_answer() {
-    let (app, _) = agy_app(Duration::from_secs(30), "1.4.7");
-    let first = spawn_agent_hook("antigravity", &app, Some("a1"), agy_request("rm -rf first"));
-    wait_pending(&app, |p| p.len() == 1).await;
-    let second = spawn_agent_hook("antigravity", &app, Some("a2"), agy_request("rm -rf second"));
-    let entries = wait_pending(&app, |p| p.len() == 2).await;
-    let entry_for = |tab: &str| entries.iter().find(|e| e["tab"] == tab).unwrap().clone();
-    assert_eq!(
-        entry_for("a1")["request"]["toolCall"]["args"]["CommandLine"],
-        "rm -rf first"
-    );
-    assert_eq!(
-        entry_for("a2")["request"]["toolCall"]["args"]["CommandLine"],
-        "rm -rf second"
-    );
-    // Answer the later tab first, with a different decision from the earlier one.
-    decide(
-        &app,
-        &rid_of(&entry_for("a2")),
-        r#"{"behavior":"deny","message":"second only"}"#,
-    )
-    .await;
-    let second = second.await.unwrap();
-    assert_eq!(
-        (second.0, answer_json(&second)),
-        (StatusCode::OK, agy_deny("second only"))
-    );
-    // The first tab is still waiting, and its request is the only one left.
-    assert!(!first.is_finished());
-    let left = pending(&app).await;
-    assert_eq!((left.len(), left[0]["tab"].as_str()), (1, Some("a1")));
-    decide(&app, &rid_of(&entry_for("a1")), r#"{"behavior":"allow"}"#).await;
-    let first = first.await.unwrap();
-    assert_eq!(
-        (first.0, answer_json(&first)),
-        (StatusCode::OK, serde_json::json!({"decision": "ask"}))
-    );
-}
-
-#[tokio::test]
-async fn an_antigravity_request_from_an_unrecorded_version_still_reaches_the_card() {
-    let (app, st) = agy_app(Duration::from_secs(30), "1.9.0");
-    let hook = spawn_agent_hook("antigravity", &app, Some("a1"), agy_request(RISKY));
-    let entry = wait_one(&app).await;
-    assert_eq!(entry["tab"], "a1");
-    assert_eq!(st.permission_views().len(), 1);
+async fn an_antigravity_call_of_an_unrecorded_version_passes_in_bypass() {
+    let (app, st) = agy_app("1.9.0-rc.1");
+    passes(&app, "antigravity", Some("a1"), &agy_request(RISKY)).await;
     // No guessed status: the row carries the note instead.
     let row = row_of(&st, "a1");
     assert_eq!(
         row.status_note.as_deref(),
-        Some("Antigravity 1.9.0 is not one Marshell has recorded yet")
+        Some("Antigravity 1.9.0-rc.1 is not one Marshell has recorded yet")
     );
     assert!(row.live.is_none());
-    decide(&app, &rid_of(&entry), r#"{"behavior":"allow"}"#).await;
-    assert_eq!(
-        answer_json(&hook.await.unwrap()),
-        serde_json::json!({"decision": "ask"})
-    );
-}
-
-/// An agy update that renames a tool or its arguments still gets a card in Bypass, showing the raw arguments
-/// (slice 6d decision 10). agy's own read still passes at once.
-#[tokio::test]
-async fn an_antigravity_call_marshell_cant_read_is_held_in_bypass() {
-    let (app, st) = agy_app(Duration::from_secs(30), "1.9.0");
-    let mut renamed = agy_request(RISKY);
-    renamed["toolCall"] = serde_json::json!({"name": "shell_exec", "args": {"Command": RISKY}});
-    let hook = spawn_agent_hook("antigravity", &app, Some("a1"), renamed);
-    let entry = wait_one(&app).await;
-    let views = st.permission_views();
-    assert_eq!(views[0].risk.as_deref(), Some("Marshell can't read this call"));
-    assert_eq!(
-        views[0].detail,
-        marshell_protocol::hook::PermissionDetail::Other {
-            tool: "shell_exec".into(),
-            args: vec![("Command".into(), RISKY.into())]
-        }
-    );
-    decide(&app, &rid_of(&entry), r#"{"behavior":"deny"}"#).await;
-    assert_eq!(answer_json(&hook.await.unwrap()), agy_deny("Denied in Marshell."));
-
-    let mut read = agy_request(SAFE);
-    read["toolCall"] = serde_json::json!({"name": "read_file", "args": {"Path": "C:/outside/notes.txt"}});
-    let answer = spawn_agent_hook("antigravity", &app, Some("a1"), read).await.unwrap();
-    assert_eq!(answer.0, StatusCode::NO_CONTENT);
 }
 
 #[tokio::test]
-async fn an_antigravity_release_denies() {
-    let (app, _) = agy_app(Duration::from_secs(30), "1.4.7");
-    let hook = spawn_agent_hook("antigravity", &app, Some("a1"), agy_request(RISKY));
-    let rid = rid_of(&wait_one(&app).await);
-    let (status, _) = post_to(&app, &format!("/v1/permissions/{rid}/release"), "").await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
-    let answer = hook.await.unwrap();
-    assert_eq!(answer.0, StatusCode::OK);
-    assert_eq!(answer.1.as_deref(), Some("application/json"));
-    assert_eq!(answer_json(&answer), agy_deny("Denied in Marshell."));
-    assert!(pending(&app).await.is_empty());
-}
-
-#[tokio::test]
-async fn an_antigravity_hold_that_times_out_denies() {
-    let (app, _) = agy_app(Duration::from_secs(1), "1.4.7");
-    let started = Instant::now();
-    let hook = spawn_agent_hook("antigravity", &app, Some("a1"), agy_request(RISKY));
-    let answer = tokio::time::timeout(Duration::from_secs(5), hook)
-        .await
-        .expect("the hold did not expire in 5 s")
-        .unwrap();
-    assert!(started.elapsed() >= Duration::from_millis(900));
-    assert_eq!(answer.0, StatusCode::OK);
-    assert_eq!(answer_json(&answer), agy_deny("Denied in Marshell."));
-    assert!(pending(&app).await.is_empty());
+async fn an_antigravity_request_from_a_shell_tab_passes() {
+    let (app, st) = agy_app("1.4.7");
+    // `s1` runs no agent (an Antigravity IDE started from a plain shell inherits its tab id); `tc` runs
+    // Claude Code; `zz` is no tab at all; and a post with no tab id has none.
+    for tab in [Some("s1"), Some("tc"), Some("zz"), None] {
+        passes(&app, "antigravity", tab, &agy_request(RISKY)).await;
+    }
+    for tab in ["s1", "tc"] {
+        assert!(row_of(&st, tab).live.is_none(), "{tab} took antigravity's status");
+    }
 }
 
 /// An app whose tabs were launched as the own agent "stand-in" in Bypass, each a preset that runs a supported harness's
 /// program: `oc` Claude Code's, `ox` Codex's and `oa` Antigravity's. `ma` is a plain Antigravity tab in Manual. Every
 /// version is pinned, and no harness is on PATH.
-fn own_agent_app(hold: Duration) -> (axum::Router, AppState) {
+fn own_agent_app() -> (axum::Router, AppState) {
     use marshell_core::registry::{Naming, Relaunch};
-    use marshell_protocol::api::SessionMode;
     let home = tempfile::tempdir().unwrap().keep();
     let st = AppState::new(
         TOKEN.into(),
@@ -1187,8 +1398,7 @@ fn own_agent_app(hold: Duration) -> (axum::Router, AppState) {
     .with_claude_version(Some("2.1.302".into()))
     .with_codex_version(Some("0.163.0".into()))
     .with_agy_version(Some("1.4.7".into()))
-    .with_agent_path(|_| None)
-    .with_permission_hold(hold);
+    .with_agent_path(|_| None);
     for (tab, agent, hooks, mode) in [
         ("oc", "stand-in", Some("claude"), SessionMode::Bypass),
         ("ox", "stand-in", Some("codex"), SessionMode::Bypass),
@@ -1214,35 +1424,24 @@ fn own_agent_app(hold: Duration) -> (axum::Router, AppState) {
     (router(st.clone()), st)
 }
 
-/// The owner's ruling 1 of 2026-12-11 on #420: a launched own agent whose program is a supported harness's waits for no
-/// card. Claude Code's and Codex's permission requests show Needs you on the row and are answered at once with nothing
-/// (204), so the harness asks in its own terminal. Antigravity's risky call in Bypass is neither held nor denied: it
-/// passes as a plain tab's call that waits for nothing does, and folds as one.
+/// The owner's ruling 1 of 2026-12-11 on #420, which #715 gave every harness: a launched own agent whose program is a
+/// supported harness's asks in its own terminal. Claude Code's and Codex's permission requests show Needs you on the row
+/// and are answered at once with nothing (204). Antigravity's risky call in Bypass is neither held nor denied: it passes
+/// as a plain tab's call does, and folds as one.
 #[tokio::test]
 async fn an_own_agents_permission_request_needs_you_and_is_answered_at_once() {
-    use marshell_protocol::api::LiveState;
-    let (app, st) = own_agent_app(Duration::from_secs(60));
+    let (app, st) = own_agent_app();
     for (tab, agent, body) in [
         ("oc", "claude", bash_request()),
         ("ox", "codex", codex_request("rm -rf build")),
         ("oa", "antigravity", agy_request(RISKY)),
     ] {
-        let hook = spawn_agent_hook(agent, &app, Some(tab), body);
-        let answer = tokio::time::timeout(Duration::from_secs(5), hook)
-            .await
-            .unwrap_or_else(|_| panic!("{tab}: held for a card"))
-            .unwrap();
-        assert_eq!(answer.0, StatusCode::NO_CONTENT, "{tab}");
-        assert!(answer.2.is_empty(), "{tab}: {:?}", String::from_utf8_lossy(&answer.2));
-        assert!(pending(&app).await.is_empty(), "{tab}");
+        passes(&app, agent, Some(tab), &body).await;
         assert_eq!(row_of(&st, tab).harness.as_deref(), Some("stand-in"), "{tab}");
     }
     assert_eq!(live_of(&st, "oc").state, LiveState::NeedsPermission);
     assert_eq!(live_of(&st, "ox").state, LiveState::NeedsPermission);
-    // A plain Manual tab's call waits for nothing: the own agent's folds the same.
-    spawn_agent_hook("antigravity", &app, Some("ma"), agy_request(RISKY))
-        .await
-        .unwrap();
+    passes(&app, "antigravity", Some("ma"), &agy_request(RISKY)).await;
     let (own, plain) = (live_of(&st, "oa"), live_of(&st, "ma"));
     assert_eq!(
         (own.state, own.phrase, own.detail),
@@ -1250,146 +1449,10 @@ async fn an_own_agents_permission_request_needs_you_and_is_answered_at_once() {
     );
 }
 
-#[tokio::test]
-async fn allow_on_an_antigravity_card_answers_ask() {
-    let (app, _) = agy_app(Duration::from_secs(30), "1.4.7");
-    let hook = spawn_agent_hook("antigravity", &app, Some("a1"), agy_request(RISKY));
-    let rid = rid_of(&wait_one(&app).await);
-    decide(&app, &rid, r#"{"behavior":"allow"}"#).await;
-    let answer = hook.await.unwrap();
-    assert_eq!(answer.0, StatusCode::OK);
-    assert_eq!(answer.1.as_deref(), Some("application/json"));
-    assert_eq!(String::from_utf8(answer.2).unwrap(), r#"{"decision":"ask"}"#);
-}
-
-#[tokio::test]
-async fn an_antigravity_project_decision_is_409() {
-    let (app, _) = agy_app(Duration::from_secs(30), "1.4.7");
-    let hook = spawn_agent_hook("antigravity", &app, Some("a1"), agy_request(RISKY));
-    let rid = rid_of(&wait_one(&app).await);
-    let (status, body) = post_to(
-        &app,
-        &format!("/v1/permissions/{rid}/decision"),
-        r#"{"behavior":"allow","scope":"project"}"#,
-    )
-    .await;
-    assert_eq!(status, StatusCode::CONFLICT, "{body}");
-    assert!(body.contains("Antigravity can't keep an always-allow rule from Marshell. Allow this once instead."));
-    assert_eq!(pending(&app).await.len(), 1);
-    assert!(!hook.is_finished());
-}
-
-#[tokio::test]
-async fn a_claude_release_still_answers_204() {
-    let (app, st) = agy_app(Duration::from_secs(30), "1.4.7");
-    for agent in ["claude", "codex"] {
-        // `s1` runs the agent in the foreground while its request waits.
-        assert!(st.registry().mark_hook_agent("s1", agent, None), "{agent}");
-        let hook = spawn_agent_hook(agent, &app, Some("s1"), bash_request());
-        let rid = rid_of(&wait_one(&app).await);
-        let (status, _) = post_to(&app, &format!("/v1/permissions/{rid}/release"), "").await;
-        assert_eq!(status, StatusCode::NO_CONTENT);
-        let (status, _, body) = hook.await.unwrap();
-        assert_eq!(status, StatusCode::NO_CONTENT, "{agent}");
-        assert!(body.is_empty(), "{agent}");
-        assert!(st.registry().clear_hook_agent("s1", agent, None), "{agent}");
-    }
-    // And the timeout is still a 204 for them.
-    let (app, st) = agy_app(Duration::from_secs(1), "1.4.7");
-    assert!(st.registry().mark_hook_agent("s1", "claude", None));
-    let hook = spawn_agent_hook("claude", &app, Some("s1"), bash_request());
-    let (status, _, body) = hook.await.unwrap();
-    assert_eq!((status, body.is_empty()), (StatusCode::NO_CONTENT, true));
-}
-
-#[tokio::test]
-async fn a_pass_never_shows_needs_permission() {
-    use marshell_protocol::api::LiveState;
-    let (app, st) = agy_app(Duration::from_secs(30), "1.4.7");
-    for (tab, command) in [("m1", RISKY), ("a1", SAFE)] {
-        let hook = spawn_agent_hook("antigravity", &app, Some(tab), agy_request(command));
-        assert_eq!(hook.await.unwrap().0, StatusCode::NO_CONTENT);
-        let live = live_of(&st, tab);
-        assert_eq!(live.state, LiveState::Working, "{tab}");
-        assert!(!live.phrase.starts_with("Wants to"), "{}", live.phrase);
-    }
-}
-
-#[tokio::test]
-async fn a_pass_raises_no_banner() {
-    // The notifier follows a row's attention and a Needs permission state; a pass sets neither.
-    let (app, st) = agy_app(Duration::from_secs(30), "1.4.7");
-    for tab in ["m1", "e1", "f1"] {
-        let hook = spawn_agent_hook("antigravity", &app, Some(tab), agy_request(RISKY));
-        assert_eq!(hook.await.unwrap().0, StatusCode::NO_CONTENT, "{tab}");
-        let row = row_of(&st, tab);
-        assert!(row.attention.is_none(), "{tab}");
-        assert_eq!(
-            row.live.as_ref().map(|l| l.state),
-            Some(marshell_protocol::api::LiveState::Working),
-            "{tab}"
-        );
-    }
-    assert!(st.permission_views().is_empty());
-}
-
-#[tokio::test]
-async fn an_antigravity_request_from_a_shell_tab_passes() {
-    let (app, st) = agy_app(Duration::from_secs(30), "1.4.7");
-    // `s1` runs no agent (an Antigravity IDE started from a plain shell inherits its tab id); `tc` runs
-    // Claude Code; `zz` is no tab at all; and a post with no tab id has none to hold for.
-    for tab in [Some("s1"), Some("tc"), Some("zz"), None] {
-        let hook = spawn_agent_hook("antigravity", &app, tab, agy_request(RISKY));
-        let (status, _, body) = tokio::time::timeout(Duration::from_secs(2), hook)
-            .await
-            .expect("a pass waited")
-            .unwrap();
-        assert_eq!(status, StatusCode::NO_CONTENT, "{tab:?}");
-        assert!(body.is_empty(), "{tab:?}");
-    }
-    assert!(pending(&app).await.is_empty());
-    for tab in ["s1", "tc"] {
-        assert!(row_of(&st, tab).live.is_none(), "{tab} took antigravity's status");
-    }
-}
-
-#[tokio::test]
-async fn a_held_request_view_carries_the_hold_deadline() {
-    let hold = Duration::from_secs(45);
-    let (app, st) = agy_app(hold, "1.4.7");
-    for (agent, tab, body) in [
-        ("claude", "s1", bash_request()),
-        ("codex", "s1", codex_request("npm test")),
-        ("antigravity", "a1", agy_request(RISKY)),
-    ] {
-        if agent != "antigravity" {
-            // `s1` runs the agent in the foreground while its request waits.
-            assert!(st.registry().mark_hook_agent(tab, agent, None), "{agent}");
-        }
-        let hook = spawn_agent_hook(agent, &app, Some(tab), body);
-        let entry = wait_one(&app).await;
-        let views = st.permission_views();
-        assert_eq!(views.len(), 1, "{agent}");
-        assert_eq!(
-            views[0].deadline_ms,
-            Some(entry["at_ms"].as_u64().unwrap() + 45_000),
-            "{agent}"
-        );
-        assert_eq!(
-            views[0].deadline_ms.unwrap(),
-            views[0].at_ms + hold.as_millis() as u64,
-            "{agent}"
-        );
-        post_to(&app, &format!("/v1/permissions/{}/release", rid_of(&entry)), "").await;
-        hook.await.unwrap();
-        if agent != "antigravity" {
-            st.registry().clear_hook_agent(tab, agent, None);
-        }
-    }
-}
+// ---- Whose request a row takes ----
 
 /// An app with `s1` (a shell tab with no agent) and `tc` (Claude Code).
-fn shell_app(hold: Duration) -> (axum::Router, AppState) {
+fn shell_app() -> (axum::Router, AppState) {
     let home = tempfile::tempdir().unwrap().keep();
     let st = AppState::new(
         TOKEN.into(),
@@ -1400,8 +1463,7 @@ fn shell_app(hold: Duration) -> (axum::Router, AppState) {
     )
     .with_claude_version(Some("2.1.302".into()))
     .with_codex_version(Some("0.163.0".into()))
-    .with_agent_path(|_| None)
-    .with_permission_hold(hold);
+    .with_agent_path(|_| None);
     for (tab, agent) in [("s1", None), ("tc", Some("claude"))] {
         st.registry().reserve(
             tab,
@@ -1419,48 +1481,37 @@ fn shell_app(hold: Duration) -> (axum::Router, AppState) {
     (router(st.clone()), st)
 }
 
-// An approve card is held only in a tab that runs the requesting agent, for every CLI.
-
-/// The agent each holding CLI is, with the request it posts.
-fn holding_requests() -> [(&'static str, serde_json::Value); 2] {
-    // The supported harnesses with an approval hook. A recognised harness's hooks mark no tab (#356).
+/// The harnesses whose request says that they are about to ask, with the request each posts. A recognised harness's hooks
+/// mark no tab (#356), and Antigravity's status line alone says that it asks.
+fn asking_harnesses() -> [(&'static str, serde_json::Value); 2] {
     [("claude", bash_request()), ("codex", codex_request("npm test"))]
 }
 
 #[tokio::test]
 async fn a_request_from_a_shell_tab_that_runs_no_agent_passes_for_every_cli() {
-    let (app, st) = shell_app(Duration::from_secs(30));
-    for (agent, request) in holding_requests() {
+    let (app, st) = shell_app();
+    for (agent, request) in asking_harnesses() {
         // `s1` is an open plain shell tab with no foreground agent.
-        let hook = spawn_agent_hook(agent, &app, Some("s1"), request);
-        let (status, _, body) = tokio::time::timeout(Duration::from_secs(2), hook)
-            .await
-            .unwrap_or_else(|_| panic!("{agent}: a pass waited"))
-            .unwrap();
-        assert_eq!((status, body.is_empty()), (StatusCode::NO_CONTENT, true), "{agent}");
-        assert!(pending(&app).await.is_empty(), "{agent}");
+        passes(&app, agent, Some("s1"), &request).await;
+        assert!(row_of(&st, "s1").live.is_none(), "{agent}");
+        assert!(!st.registry().awaits_answer("s1"), "{agent}");
     }
     assert!(st.permission_views().is_empty());
 }
 
 #[tokio::test]
-async fn a_request_from_a_shell_tab_whose_foreground_is_that_agent_is_held() {
-    for (agent, request) in holding_requests() {
-        let (app, st) = shell_app(Duration::from_secs(30));
+async fn a_request_from_a_shell_tab_whose_foreground_is_that_agent_needs_you() {
+    for (agent, request) in asking_harnesses() {
+        let (app, st) = shell_app();
         assert!(st.registry().mark_hook_agent("s1", agent, None), "{agent}");
-        let hook = spawn_agent_hook(agent, &app, Some("s1"), request);
-        let entry = wait_one(&app).await;
-        assert_eq!(
-            (entry["agent"].as_str(), entry["tab"].as_str()),
-            (Some(agent), Some("s1"))
-        );
-        hook.abort();
+        passes(&app, agent, Some("s1"), &request).await;
+        assert_needs_you(&st, "s1", "npm test");
     }
 }
 
 #[tokio::test]
-async fn a_request_from_a_wsl_tab_marked_by_the_agents_hook_is_held() {
-    for (agent, request) in holding_requests() {
+async fn a_request_from_a_wsl_tab_marked_by_the_agents_hook_needs_you() {
+    for (agent, request) in asking_harnesses() {
         let profile = marshell_protocol::api::Profile {
             id: "wsl-ubuntu".into(),
             name: "Ubuntu".into(),
@@ -1481,8 +1532,8 @@ async fn a_request_from_a_wsl_tab_marked_by_the_agents_hook_is_held() {
         )
         .with_claude_version(Some("2.1.302".into()))
         .with_codex_version(Some("0.163.0".into()))
-        // The hold waits for the live-status fold, which asks the distro's own CLI for its version
-        // (`agent_version_in`): pinned to each agent's, so no real `wsl.exe` boots a distro and the card isn't behind
+        // The answer waits for the live-status fold, which asks the distro's own CLI for its version
+        // (`agent_version_in`): pinned to each agent's, so no real `wsl.exe` boots a distro and the answer isn't behind
         // its 8 s timeout (#438).
         .with_wsl_version(Some(
             match agent {
@@ -1491,8 +1542,7 @@ async fn a_request_from_a_wsl_tab_marked_by_the_agents_hook_is_held() {
             }
             .into(),
         ))
-        .with_agent_path(|_| None)
-        .with_permission_hold(Duration::from_secs(30));
+        .with_agent_path(|_| None);
         st.registry().reserve(
             "w1",
             marshell_core::registry::Relaunch {
@@ -1506,15 +1556,10 @@ async fn a_request_from_a_wsl_tab_marked_by_the_agents_hook_is_held() {
             },
         );
         let app = router(st.clone());
-        // The request's own hook marks the tab as running the agent, and the card is held.
-        let hook = spawn_agent_hook(agent, &app, Some("w1"), request);
-        let entry = wait_one(&app).await;
-        assert_eq!(
-            (entry["agent"].as_str(), entry["tab"].as_str()),
-            (Some(agent), Some("w1"))
-        );
+        // The request's own hook marks the tab as running the agent.
+        passes(&app, agent, Some("w1"), &request).await;
+        assert_needs_you(&st, "w1", "npm test");
         assert_eq!(st.registry().effective_agent("w1").as_deref(), Some(agent));
-        hook.abort();
     }
 }
 
@@ -1545,8 +1590,7 @@ async fn a_recognised_harness_permission_request_is_never_held() {
             Vec::new(),
         )
         .with_claude_version(Some("2.1.302".into()))
-        .with_agent_path(|_| None)
-        .with_permission_hold(Duration::from_secs(120));
+        .with_agent_path(|_| None);
         // A row that runs the agent, with no process: an open tab of the requesting agent, so only the agent decides.
         st.registry().reserve(
             "t0",
@@ -1563,22 +1607,7 @@ async fn a_recognised_harness_permission_request_is_never_held() {
         let app = router(st.clone());
         assert!(st.registry().is_open("t0"));
         assert_eq!(st.registry().effective_agent("t0").as_deref(), Some(agent));
-        let response = tokio::time::timeout(
-            Duration::from_secs(1),
-            app.clone().oneshot(hook_request(agent, Some("t0"), &body)),
-        )
-        .await
-        .unwrap_or_else(|_| panic!("a {agent} request was held"))
-        .unwrap();
-        assert_eq!(response.status(), StatusCode::NO_CONTENT, "{agent}");
-        assert!(
-            axum::body::to_bytes(response.into_body(), 1024)
-                .await
-                .unwrap()
-                .is_empty(),
-            "{agent}"
-        );
-        assert!(pending(&app).await.is_empty(), "{agent}");
+        passes(&app, agent, Some("t0"), &body).await;
         assert!(st.permission_views().is_empty(), "{agent}");
     }
 }

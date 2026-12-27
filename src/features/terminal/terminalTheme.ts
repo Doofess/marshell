@@ -28,8 +28,11 @@ export function appHighContrast(root: HTMLElement = document.documentElement): b
   return root.getAttribute("data-contrast") === "more";
 }
 
+/** xterm's `minimumContrastRatio`: 1 draws a program's colours as sent, and only High contrast lifts dim text. */
+const contrastRatio = (highContrast: boolean | undefined): number => (highContrast ? MIN_CONTRAST : 1);
+
 export function terminalOptions(scheme: Scheme, highContrast = false): { theme: ITheme; minimumContrastRatio: number } {
-  return { theme: (highContrast ? HIGH_CONTRAST_PALETTES : PALETTES)[scheme], minimumContrastRatio: MIN_CONTRAST };
+  return { theme: (highContrast ? HIGH_CONTRAST_PALETTES : PALETTES)[scheme], minimumContrastRatio: contrastRatio(highContrast) };
 }
 
 const ANSI_NAMES = [
@@ -72,14 +75,15 @@ export type TerminalThemeInput = {
   override?: string | null;
   imported: Pick<ImportedTheme, "id" | "colors">[];
   app: Scheme;
-  /** High contrast is on: the built-in palettes take the window's true black or pure white. Imported themes are unchanged. */
+  /**
+   * High contrast is on: the built-in palettes take the window's true black or pure white, and imported themes keep their
+   * colours. With any theme, dim text is lifted to 4.5:1.
+   */
   highContrast?: boolean;
-  protection: boolean;
 };
 
 /** The xterm theme for one terminal, and the scheme it reports to programs (COLORFGBG, mode 2031). */
 export function resolveTerminalTheme(input: TerminalThemeInput): { theme: ITheme; scheme: Scheme; minimumContrastRatio: number } {
-  const ratio = input.protection ? MIN_CONTRAST : 1;
   const pick = (name: string | null | undefined) => {
     if (name === "follow-app" || name === "dark" || name === "light") {
       const scheme = resolveScheme(name, input.app);
@@ -89,5 +93,5 @@ export function resolveTerminalTheme(input: TerminalThemeInput): { theme: ITheme
     return found ? { theme: themeFromColors(found.colors), scheme: schemeOfBackground(found.colors.background) } : null;
   };
   const chosen = pick(input.override) ?? pick(input.setting) ?? pick("follow-app")!;
-  return { ...chosen, minimumContrastRatio: ratio };
+  return { ...chosen, minimumContrastRatio: contrastRatio(input.highContrast) };
 }

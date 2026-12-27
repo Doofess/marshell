@@ -3,21 +3,20 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { ImportedTheme } from "../../generated/ImportedTheme";
 import { addImported, removeImported } from "./appearanceEdits";
-import { AppearanceView, TerminalView, type AppearanceHandlers, type AppearanceViewState } from "./AppearanceSections";
+import { AppearanceView, saveRightClick, TerminalView, type AppearanceHandlers, type AppearanceViewState } from "./AppearanceSections";
+import { NO_FONT } from "./drafts";
 import { DEFAULT_APPEARANCE } from "./rootState";
 
 const noop = () => {};
-const handlers: AppearanceHandlers = { save: noop, pickFont: noop, onSizeText: noop, commitSize: noop, importFile: noop };
-const STATE: AppearanceViewState = { appearance: DEFAULT_APPEARANCE, app: "dark", highContrast: false, wtFiles: [], error: null, size: { text: "13", reason: null }, importError: null };
+const handlers: AppearanceHandlers = { save: noop, chooseFont: noop, applyFont: noop, say: noop, onSizeText: noop, commitSize: noop, setRightClick: noop, importFile: noop };
+const FONTS = { listed: true, families: [{ name: "Consolas", other_names: [], fixed_width: true }] };
+const STATE: AppearanceViewState = { appearance: DEFAULT_APPEARANCE, app: "dark", highContrast: false, wtFiles: [], fonts: FONTS, error: null, size: { text: "13", reason: null }, font: NO_FONT, rightClick: { on: false, failed: false }, importError: null };
 const appearanceHtml = (over: Partial<AppearanceViewState> = {}) => renderToStaticMarkup(<AppearanceView state={{ ...STATE, ...over }} handlers={handlers} />);
 const terminalHtml = (over: Partial<AppearanceViewState> = {}) => renderToStaticMarkup(<TerminalView state={{ ...STATE, ...over }} handlers={handlers} />);
 
 const ANSI = Array.from({ length: 16 }, (_, i) => `#${(i * 16).toString(16).padStart(2, "0")}0000`);
 const theme = (id: string, name = id): ImportedTheme => ({ id, name, source: "windows-terminal", colors: { foreground: "#ffffff", background: "#000000", cursor: "#ffffff", selection: "#333333", ansi: ANSI } });
 const WT = { path: "C:/Users/me/AppData/Local/Packages/WT/LocalState/settings.json", text: JSON.stringify({ schemes: [{ name: "Campbell", foreground: "#cccccc", background: "#0c0c0c", black: "#0c0c0c", red: "#c50f1f", green: "#13a10e", yellow: "#c19c00", blue: "#0037da", purple: "#881798", cyan: "#3a96dd", white: "#cccccc", brightBlack: "#767676", brightRed: "#e74856", brightGreen: "#16c60c", brightYellow: "#f9f1a5", brightBlue: "#3b78ff", brightPurple: "#b4009e", brightCyan: "#61d6d6", brightWhite: "#f2f2f2" }] }) };
-
-/** The radio input whose label says `name`. */
-const radio = (markup: string, name: string) => markup.match(new RegExp(`<label[^>]*>(?:(?!</label>).)*?<input[^>]*>(?:(?!</label>).)*?>${name}<`, "s"))?.[0] ?? "";
 
 /** What a section must not draw: the shell owns the dialog frame, the page, the h1, the Close button and the live region. */
 const noShell = (m: string) => {
@@ -67,6 +66,8 @@ describe("TerminalView (the Terminal section)", () => {
     for (const l of ["Terminal theme", "Terminal font size", "Import a theme file"]) expect(m).toContain(`>${l}<`);
     expect(m).not.toContain("High contrast");
     expect(m).not.toContain("Accent colour");
+    expect(m).not.toContain("Contrast protection");
+    expect(m).not.toContain("Lifts dim text");
   });
 
   it("lists Windows Terminal schemes with Add", () => {
@@ -96,14 +97,23 @@ describe("TerminalView (the Terminal section)", () => {
     expect(terminalHtml()).toContain("A running program may not notice the change until it redraws or restarts.");
   });
 
-  it("offers the font picker in place of the free-text field", () => {
+  it("offers the installed fonts in the font list, between the preview and the size", () => {
     const m = terminalHtml();
-    expect(m).toMatch(/<legend[^>]*>Terminal font<\/legend>/);
-    expect(radio(m, "Match my terminal")).toContain('checked=""');
-    expect(m).not.toContain('data-field="font"');
-    const other = terminalHtml({ appearance: { ...DEFAULT_APPEARANCE, terminal_font: { ...DEFAULT_APPEARANCE.terminal_font, family: "Fira Code" } } });
-    expect(radio(other, "Another font…")).toContain('checked=""');
-    expect(other).toContain('value="Fira Code"');
+    expect(m).toMatch(/>Terminal font<\/label>(?:(?!<h3).)*role="listbox"(?:(?!<h3).)*>Consolas<(?:(?!<h3).)*>Terminal font size</s);
+    expect(m.indexOf("appearance__preview")).toBeLessThan(m.indexOf('role="listbox"'));
+  });
+
+  it("draws the preview in the bundled font when none is saved, Windows Terminal's only as the last fallback", () => {
+    const wt = { path: "x", text: JSON.stringify({ profiles: { defaults: { font: { face: "Hack NF" } } } }) };
+    expect(terminalHtml({ wtFiles: [wt] })).toContain('class="appearance__preview" style="background:' );
+    expect(terminalHtml({ wtFiles: [wt] })).toContain("font-family:&quot;JetBrains Mono&quot;, monospace, &quot;Hack NF&quot;");
+  });
+
+  it("previews the chosen font before it is applied, while the list still says which one is in use", () => {
+    const m = terminalHtml({ font: { choice: "Consolas", apply: null } });
+    expect(m.match(/class="appearance__preview"[^>]*>/)?.[0]).toContain("font-family:&quot;Consolas&quot;");
+    expect(m).toMatch(/>JetBrains Mono<\/span><span class="font-picker__tag">In use</);
+    expect(m).toContain("Consolas isn&#x27;t applied yet.");
   });
 
   it("a failed save shows next to its section", () => {
@@ -112,6 +122,39 @@ describe("TerminalView (the Terminal section)", () => {
     expect(m).not.toContain('role="alert"');
     expect(m).toMatch(/Terminal font size(?:(?!<h3).)*the core didn&#x27;t answer/s);
     expect(terminalHtml({ error: { at: "theme", text: "elsewhere" } })).not.toContain("elsewhere");
+  });
+});
+
+describe("Right-click pastes, in the Terminal section", () => {
+  const row = (rightClick: AppearanceViewState["rightClick"]) => {
+    const m = terminalHtml({ rightClick });
+    const at = m.indexOf(">Right-click pastes<");
+    return m.slice(m.lastIndexOf('<div class="switch"', at), m.indexOf("</p>", at));
+  };
+
+  it("is a switch with its word and one plain sentence, before the imported themes", () => {
+    const m = terminalHtml({ rightClick: { on: true, failed: false } });
+    expect(row({ on: true, failed: false })).toMatch(/<input[^>]*role="switch"[^>]*checked=""/);
+    expect(row({ on: false, failed: false })).not.toContain("checked");
+    expect(row({ on: false, failed: false })).not.toContain("disabled");
+    expect(m).toContain("When on, a right-click in a terminal pastes instead of opening the menu, and copies when text is selected.");
+    expect(m.indexOf("Terminal font size")).toBeLessThan(m.indexOf("Right-click pastes"));
+    expect(m.indexOf("Right-click pastes")).toBeLessThan(m.indexOf("Imported themes"));
+  });
+
+  it("can't be changed until the settings are read, and says why when they can't be", () => {
+    expect(row({ on: null, failed: false })).toContain("disabled");
+    expect(row({ on: null, failed: false })).not.toContain("Your settings couldn");
+    expect(row({ on: null, failed: true })).toMatch(/disabled[\s\S]*Your settings couldn&#x27;t be read/);
+  });
+
+  it("says what a change did, and that a failed one wasn't saved", async () => {
+    const said: string[] = [];
+    const say = (text: string) => void said.push(text);
+    await saveRightClick(async () => {}, say, true);
+    await saveRightClick(async () => {}, say, false);
+    await saveRightClick(() => Promise.reject(new Error("no core")), say, true);
+    expect(said).toEqual(["Right-click pastes: on", "Right-click pastes: off", "The setting wasn't saved."]);
   });
 });
 

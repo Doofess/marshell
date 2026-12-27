@@ -1,8 +1,37 @@
 //! Folds Claude Code's hook events and status line into a session's live status.
 
-use crate::agents::common::{DETAIL_MAX, WORKING, blank, is_mcp_tool, wants};
+use crate::agents::common::{DETAIL_MAX, Needed, NeededFields, WORKING, blank, is_mcp_tool, wants};
 use marshell_protocol::api::{LiveState, LiveStatus, Recap, SessionMode};
 use serde_json::Value;
+
+/// The fields the status needs of each event (`common::NeededFields`): `fold_event`'s, the subagent count's
+/// (`fold_subagents`) and the stuck check's, which tells two calls apart by the whole `tool_input`.
+///
+/// Left out: a `Stop`'s `last_assistant_message`, though each recording has it. Claude Code documents it as optional
+/// (`last_assistant_message?`, https://code.claude.com/docs/en/agent-sdk/typescript, read 2026-12-26), and without it the
+/// row only keeps the recap it had. A `StopFailure`'s is left out too: it is read where Marshell has no line for the
+/// `error`, and without it the row still reads Error, with "API Error" for the words. `background_tasks` is documented as
+/// optional as well, and stays: without it a turn whose subagents still run would read Done.
+pub const NEEDED: NeededFields = &[
+    ("SessionStart", &[SESSION]),
+    ("UserPromptSubmit", &[SESSION]),
+    (
+        "PreToolUse",
+        &[SESSION, Needed::Value("/tool_name"), Needed::Value("/tool_input")],
+    ),
+    ("PermissionRequest", &[SESSION, Needed::Value("/tool_name")]),
+    ("PostToolUse", &[SESSION]),
+    ("PostToolBatch", &[SESSION]),
+    ("Notification", &[SESSION, Needed::Value("/notification_type")]),
+    ("Stop", &[SESSION, Needed::Value("/background_tasks")]),
+    ("StopFailure", &[SESSION, Needed::Value("/error")]),
+    ("SubagentStart", &[SESSION, Needed::Value("/agent_id")]),
+    ("SubagentStop", &[SESSION, Needed::Value("/agent_id")]),
+    ("SessionEnd", &[SESSION]),
+];
+
+/// The session an event came from.
+const SESSION: Needed = Needed::Value("/session_id");
 
 /// The main turn has stopped while background subagents are still running.
 pub const WAITING_PHRASE: &str = "Waiting for Subagents";
@@ -121,6 +150,12 @@ fn tool_phrase(body: &Value, server: Option<&str>) -> String {
     phrase.to_string()
 }
 
+/// Whether `tool`, a call's or a permission request's `tool_name`, is Claude Code's own question to the person. It sends a
+/// permission request for it as for any other call.
+pub fn is_question_tool(tool: &Value) -> bool {
+    tool == "AskUserQuestion"
+}
+
 /// The MCP tool a tool call or a permission request names, whose server the fold wants by its configured name. None for
 /// any other event or tool.
 pub fn mcp_tool_of(body: &Value) -> Option<&str> {
@@ -205,10 +240,12 @@ pub fn fold_event_with(
     let mut next = prev.cloned().unwrap_or_else(|| blank(now_ms));
     // The detail goes with the tool phrase it belongs to: kept while that phrase is, gone with it.
     let kept = next.detail.clone();
+    let question = is_question_tool(&body["tool_name"]);
     let (state, phrase, detail) = match body.get("hook_event_name").and_then(Value::as_str)? {
         "SessionStart" => (LiveState::Idle, String::new(), None),
         "UserPromptSubmit" => (LiveState::Working, "Thinking".to_string(), None),
-        "PreToolUse" if str_at(body, "/tool_name") == Some("AskUserQuestion") => {
+        // Claude Code sends a permission request for its own question too, right after the call.
+        "PreToolUse" | "PermissionRequest" if question => {
             (LiveState::NeedsQuestion, "Has a Question".to_string(), None)
         }
         "PreToolUse" => (LiveState::Working, tool_phrase(body, server), tool_detail(body)),
@@ -233,7 +270,10 @@ pub fn fold_event_with(
                 LiveState::Working if next.phrase == WAITING_PHRASE => (next.state, next.phrase.clone(), kept),
                 _ => (LiveState::Idle, String::new(), None),
             },
-            Some("permission_prompt") => (LiveState::NeedsPermission, wants(&next.phrase), kept),
+            // A question on the row is what the notification is about.
+            Some("permission_prompt") if next.state != LiveState::NeedsQuestion => {
+                (LiveState::NeedsPermission, wants(&next.phrase), kept)
+            }
             _ => (next.state, next.phrase.clone(), kept),
         },
         "Stop" => {
@@ -254,7 +294,9 @@ pub fn fold_event_with(
         "SessionEnd" => (LiveState::Ended, "Ended".to_string(), None),
         _ => return None,
     };
-    if prev.is_some() && state != next.state {
+    // A second permission request is a wait of its own: nothing says that the first was answered, so the row still shows it.
+    let asks_again = str_at(body, "/hook_event_name") == Some("PermissionRequest") && !question;
+    if prev.is_some() && (state != next.state || asks_again) {
         next.since_ms = now_ms;
     }
     next.state = state;
@@ -564,6 +606,17 @@ mod tests {
         assert_eq!(asks("SomethingNew"), "Wants to Use a Tool");
     }
 
+    /// Claude Code sends no event for the person's yes, so a second request finds the row still asking the first. Its
+    /// `permission_prompt` notification, seconds later, is the same wait.
+    #[test]
+    fn a_second_permission_request_is_a_new_wait() {
+        let first = fold_event(None, &fixture!("PermissionRequest"), 1_000).unwrap();
+        let second = fold_event(Some(&first), &fixture!("PermissionRequest"), 2_000).unwrap();
+        assert_eq!((second.state, second.since_ms), (LiveState::NeedsPermission, 2_000));
+        let n = json!({"hook_event_name":"Notification","notification_type":"permission_prompt"});
+        assert_eq!(fold_event(Some(&second), &n, 8_000).unwrap().since_ms, 2_000);
+    }
+
     #[test]
     fn an_idle_notification_is_idle() {
         let working = fold(None, &fixture!("UserPromptSubmit"));
@@ -681,6 +734,20 @@ mod tests {
         let s = fold(None, &q);
         assert_eq!(s.state, LiveState::NeedsQuestion);
         assert_eq!(s.phrase, "Has a Question");
+    }
+
+    /// Claude Code sends its own question as a permission request too, and may send the notification of one: all are the
+    /// one question, and one wait.
+    #[test]
+    fn a_question_that_comes_as_a_permission_request_is_the_same_question() {
+        let mut body =
+            json!({"hook_event_name":"PreToolUse","tool_name":"AskUserQuestion","tool_input":{"questions":[]}});
+        let asked = fold_event(None, &body, 1_000).unwrap();
+        body["hook_event_name"] = "PermissionRequest".into();
+        assert_eq!(fold_event(Some(&asked), &body, 1_050).unwrap(), asked);
+        assert_eq!(fold_event(None, &body, 1_000).unwrap(), asked, "alone");
+        let n = json!({"hook_event_name":"Notification","notification_type":"permission_prompt"});
+        assert_eq!(fold_event(Some(&asked), &n, 7_000).unwrap(), asked);
     }
 
     #[test]

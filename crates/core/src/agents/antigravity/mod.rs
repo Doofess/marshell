@@ -3,7 +3,6 @@
 
 pub mod hooks;
 pub(crate) mod library;
-pub mod policy;
 pub mod request;
 pub mod status;
 pub mod writes;
@@ -23,19 +22,21 @@ pub fn skips_all(user_home: &Path) -> Option<String> {
 
 /// The Antigravity versions whose hook events and status line are recorded in
 /// `tests/fixtures/antigravity/{hooks,statusline}/<version>/`. One entry per minor line: its oldest recorded patch.
-pub const FIXTURE_VERSIONS: &[(u32, u32, u32)] = &[(1, 4, 7)];
+pub const FIXTURE_VERSIONS: &[(u32, u32, u32)] = &[(1, 4, 7), (1, 6, 4)];
 
-/// Known: the same minor line as a recorded fixture set, and not older than its oldest patch.
+/// Known: the same minor line as a recorded fixture set, and not older than its oldest patch. Newer: see `common`.
 pub fn version_gate(version: Option<&str>) -> Gate {
     super::common::version_gate("Antigravity", FIXTURE_VERSIONS, version)
 }
 
-/// Takes out what the core never keeps: a hook body's `lastUserInput` (the person's prompt) and a status line's
-/// `email`. Called on a body as it arrives, before any log, store, fold or hold sees it.
+/// Takes out what the core never keeps: a hook body's `lastUserInput` (the person's prompt), and a status line's
+/// `email` and `conversation_title` (agy 1.6 makes the title from the prompt). Called on a body as it arrives, before
+/// any log, store, fold or hold sees it.
 pub fn strip_personal(body: &mut Value) {
     if let Some(object) = body.as_object_mut() {
         object.remove("lastUserInput");
         object.remove("email");
+        object.remove("conversation_title");
     }
 }
 
@@ -91,17 +92,24 @@ mod tests {
     }
 
     #[test]
-    fn antigravity_1_4_7_is_known() {
-        for v in ["1.4.7", "1.4.9"] {
+    fn antigravity_1_4_7_and_1_6_4_are_known() {
+        for v in ["1.4.7", "1.4.9", "1.6.4", "1.6.5"] {
             assert_eq!(version_gate(Some(v)), Gate::Known, "{v}");
         }
     }
 
     #[test]
-    fn a_later_version_is_not_recorded() {
+    fn a_later_version_is_newer_but_for_an_early_patch_of_a_recorded_line() {
+        for v in ["1.5.0", "1.7.0"] {
+            assert_eq!(
+                version_gate(Some(v)),
+                Gate::Newer(format!("Antigravity {v} sends events Marshell can't read"))
+            );
+        }
+        // A patch of a recorded line, older than the one recorded.
         assert_eq!(
-            version_gate(Some("1.5.0")),
-            Gate::Unknown("Antigravity 1.5.0 is not one Marshell has recorded yet".to_string())
+            version_gate(Some("1.6.3")),
+            Gate::Unknown("Antigravity 1.6.3 is older than the versions Marshell knows".to_string())
         );
     }
 

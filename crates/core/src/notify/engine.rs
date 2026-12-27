@@ -5,8 +5,8 @@
 use super::copy::{self, Kind, Who};
 use super::{Banner, NotifyRequest, SoundKind};
 use marshell_protocol::api::{
-    CommandState, LiveState, NotifyChannel, NotifySettings, QuietHours, SessionInfo, SessionState, SessionsSnapshot,
-    UiView,
+    Attention, CommandState, LiveState, NotifyChannel, NotifySettings, QuietHours, SessionInfo, SessionState,
+    SessionsSnapshot, UiView,
 };
 use marshell_protocol::hook::PermissionView;
 use std::collections::{HashMap, HashSet};
@@ -20,9 +20,6 @@ const BATCH_WINDOW: Duration = Duration::from_secs(3);
 const SOUND_GAP: Duration = Duration::from_secs(3);
 /// A wait that nobody has looked at for this long gets one reminder.
 const ESCALATE_AFTER: Duration = Duration::from_secs(60);
-/// The status folds before the hold of a permission request opens; a wait is told once its hold is
-/// there (so a risky command is known to be risky) or, with no hold, after this.
-const HOLD_WAIT: Duration = Duration::from_millis(500);
 /// The most subagent events one look can make, so a counter that jumped cannot flood.
 const MAX_SUBAGENT_EVENTS: u32 = 16;
 
@@ -70,15 +67,11 @@ struct Live {
 struct Wait {
     permission: bool,
     terminal: bool,
+    /// The harness's own prompt, beside a live status (`follow`).
+    prompt: bool,
     since_ms: u64,
     /// The holds seen for this wait. A hold not in here is another request.
     rids: HashSet<String>,
-    risky: bool,
-    told: bool,
-    /// Its initial delivery was pending during a pause; only its reminder may still go out.
-    silenced: bool,
-    /// When a permission with no hold yet is told anyway.
-    deadline: Instant,
 }
 
 struct Tab {
@@ -252,7 +245,6 @@ impl Engine {
                 holds,
                 launched_exited.contains(&info.tab_id),
                 seeding,
-                now,
                 &mut events,
             );
         }
@@ -272,39 +264,18 @@ impl Engine {
         out
     }
 
-    /// Time passing: ends batch windows, tells permissions that waited for a hold that never came, and
-    /// sends an escalation that is due.
+    /// Time passing: ends batch windows and sends an escalation that is due.
     pub fn tick(&mut self, settings: &NotifySettings, minute_of_day: u16, now: Instant) -> Vec<NotifyRequest> {
         self.note_seen(now);
         let mut out = Vec::new();
         self.flush(settings, minute_of_day, now, &mut out);
-        let mut due = Vec::new();
-        for tab in self.tabs.values_mut() {
-            let (Some(wait), Some(live)) = (tab.wait.as_mut(), tab.live.as_ref()) else {
-                continue;
-            };
-            if !wait.told && now >= wait.deadline {
-                wait.told = true;
-                due.push(needs_you_event(&tab.who, tab.muted, wait, live, wait.risky));
-            }
-        }
-        for event in due {
-            self.emit(event, settings, minute_of_day, now, &mut out);
-        }
         self.escalate(settings, minute_of_day, now, &mut out);
         out
     }
 
-    /// A pause drops deferred deliveries too, without losing the wait that can arm a reminder.
+    /// A pause drops deferred deliveries too, without losing the reminders of the waits.
     pub(super) fn discard_pending(&mut self) {
         self.windows.clear();
-        for tab in self.tabs.values_mut() {
-            if let Some(wait) = tab.wait.as_mut()
-                && !wait.told
-            {
-                wait.silenced = true;
-            }
-        }
     }
 
     /// Tabs in view now count as seen at `now`, and a reminder for one is not needed.
@@ -385,14 +356,6 @@ impl Engine {
                     risky: entry.risky,
                 },
             );
-            if self
-                .tabs
-                .get(&entry.who.tab_id)
-                .and_then(|t| t.wait.as_ref())
-                .is_some_and(|w| w.silenced)
-            {
-                return;
-            }
         }
         if self.view.window_focused {
             return;
@@ -533,22 +496,6 @@ fn banner_of(kind: Kind, entry: &Entry) -> Banner {
     }
 }
 
-fn needs_you_event(who: &Who, muted: bool, wait: &Wait, live: &Live, risky: bool) -> Event {
-    Event {
-        cat: Cat::NeedsYou,
-        entry: Entry {
-            who: who.clone(),
-            permission: wait.permission,
-            terminal: wait.terminal,
-            since_ms: wait.since_ms,
-            phrase: live.phrase.clone(),
-            recap: None,
-            risky,
-            muted,
-        },
-    }
-}
-
 fn is_recognised(agent: Option<&str>) -> bool {
     agent.is_some_and(|agent| crate::agents::recognised::get(agent).is_some())
 }
@@ -620,32 +567,51 @@ fn follow(
     holds: &[PermissionView],
     launched_exited: bool,
     seeding: bool,
-    now: Instant,
     events: &mut Vec<Event>,
 ) {
     follow_recognised(tab, info, launched_exited, seeding, events);
+    // The harness's own prompt (`Attention::limited`, which its status line alone reports) waits beside the live status
+    // its hooks keep, unless that already says Needs you. A terminal program's bell beside a live status says nothing
+    // here: Claude Code and Codex CLI tell their wait in the status, and one prompt is one notification.
+    let prompt = info.attention.as_ref().filter(|attention| {
+        attention.limited
+            && info
+                .live
+                .as_ref()
+                .is_some_and(|s| !matches!(s.state, LiveState::NeedsPermission | LiveState::NeedsQuestion))
+    });
+    let waits = |attention: &Attention, since_ms: u64, finished: u32| Live {
+        state: LiveState::NeedsQuestion,
+        phrase: attention
+            .message
+            .clone()
+            .unwrap_or_else(|| "Wants your attention".into()),
+        since_ms,
+        finished,
+    };
     let (status, terminal) = match (&info.state, &info.live, &info.attention) {
-        (SessionState::Running, Some(status), _) => (
-            Live {
-                state: status.state,
-                phrase: status.phrase.clone(),
-                since_ms: status.since_ms,
-                finished: status.subagents_finished,
-            },
-            false,
-        ),
-        (SessionState::Running, None, Some(attention)) => (
-            Live {
-                state: LiveState::NeedsQuestion,
-                phrase: attention
-                    .message
-                    .clone()
-                    .unwrap_or_else(|| "Wants your attention".into()),
-                since_ms: attention.since_ms,
-                finished: 0,
-            },
-            true,
-        ),
+        (SessionState::Running, Some(status), _) => match prompt {
+            Some(prompt) => {
+                // A key that may have answered the prompt, or a hook event, takes the attention, and the next status line
+                // that still says the prompt raises it again with a new time. Where no look came in between, it is the
+                // same wait, so it keeps the time it was first seen with and isn't told twice.
+                let since_ms = match &tab.wait {
+                    Some(wait) if wait.prompt => wait.since_ms,
+                    _ => prompt.since_ms,
+                };
+                (waits(prompt, since_ms, status.subagents_finished), false)
+            }
+            None => (
+                Live {
+                    state: status.state,
+                    phrase: status.phrase.clone(),
+                    since_ms: status.since_ms,
+                    finished: status.subagents_finished,
+                },
+                false,
+            ),
+        },
+        (SessionState::Running, None, Some(attention)) => (waits(attention, attention.since_ms, 0), true),
         _ => {
             tab.clear();
             return;
@@ -700,35 +666,22 @@ fn follow(
                 tab.wait = Some(Wait {
                     permission,
                     terminal,
+                    prompt: prompt.is_some(),
                     since_ms: status.since_ms,
-                    rids: mine.iter().map(|h| h.rid.clone()).collect(),
-                    risky: mine.iter().any(|h| h.risk.is_some()),
-                    // A wait found at the first look was told in a run before this one.
-                    told: seeding,
-                    silenced: false,
-                    deadline: now + HOLD_WAIT,
+                    rids: HashSet::new(),
                 });
             }
             let wait = tab.wait.as_mut().expect("the wait was just set");
             let fresh: Vec<&&PermissionView> = mine.iter().filter(|h| !wait.rids.contains(&h.rid)).collect();
-            let fresh_risky = fresh.iter().any(|h| h.risk.is_some());
+            let risky = fresh.iter().any(|h| h.risk.is_some());
+            let second = same && !fresh.is_empty();
             wait.rids.extend(fresh.iter().map(|h| h.rid.clone()));
-            wait.risky |= fresh_risky;
-            if !wait.told {
-                // A permission is told once its hold is open, so its risk is known; a question needs none.
-                if !permission || !wait.rids.is_empty() || now >= wait.deadline {
-                    wait.told = true;
-                    let risky = wait.risky;
-                    events.push(Event {
-                        cat: Cat::NeedsYou,
-                        entry: entry(permission, risky),
-                    });
-                }
-            } else if same && !fresh.is_empty() {
-                // A second request in the same wait.
+            // A new wait, or a second request in the same one. A wait found at the first look was told in a run before
+            // this one.
+            if (!same && !seeding) || second {
                 events.push(Event {
                     cat: Cat::NeedsYou,
-                    entry: entry(permission, fresh_risky),
+                    entry: entry(permission, risky),
                 });
             }
         }
@@ -1164,6 +1117,51 @@ mod tests {
         info.live = working(1, 1).live;
         assert!(h.obs(1.0, vec![info], &[]).is_empty());
         assert!(h.tick(70.0).is_empty());
+    }
+
+    /// `row` with the harness's own prompt showing beside its live status.
+    fn own_prompt(mut row: SessionInfo, since_ms: u64) -> SessionInfo {
+        row.attention = Some(Attention {
+            message: Some("Waiting for You in the Terminal".into()),
+            since_ms,
+            limited: true,
+        });
+        row
+    }
+
+    #[test]
+    fn a_harnesss_own_prompt_is_not_a_terminal_programs_alert() {
+        let mut h = H::new();
+        h.settings.terminal_alerts = false;
+        h.obs(0.0, vec![working(1, 1)], &[]);
+        let req = only(h.obs(1.0, vec![own_prompt(working(1, 1), 5)], &[]));
+        assert_eq!(banner(&req).body, "Waiting for You in the Terminal");
+    }
+
+    #[test]
+    fn a_harnesss_own_prompt_beside_a_needs_you_status_is_one_notification() {
+        let mut h = H::new();
+        h.obs(0.0, vec![idle(1), idle(2)], &[]);
+        assert_eq!(h.obs(1.0, vec![question(1, 5), idle(2)], &[]).len(), 1);
+        assert!(
+            h.obs(10.0, vec![own_prompt(question(1, 5), 7), idle(2)], &[])
+                .is_empty()
+        );
+        let held = [hold(2, "r1", None)];
+        assert_eq!(h.obs(20.0, vec![question(1, 5), perm(2, 9)], &held).len(), 1);
+        assert!(
+            h.obs(30.0, vec![question(1, 5), own_prompt(perm(2, 9), 11)], &held)
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_done_told_before_a_harnesss_own_prompt_is_not_told_again_after_it() {
+        let mut h = H::new();
+        h.obs(0.0, vec![working(1, 1)], &[]);
+        assert_eq!(h.obs(40.0, vec![done(1, 5)], &[]).len(), 1);
+        assert_eq!(h.obs(50.0, vec![own_prompt(done(1, 5), 7)], &[]).len(), 1);
+        assert!(h.obs(60.0, vec![done(1, 5)], &[]).is_empty());
     }
 
     #[test]
@@ -1745,30 +1743,26 @@ mod tests {
         assert_eq!((req.sound, req.flash), (None, false));
     }
 
+    /// #715: no request is held, so a permission is told at once, and once.
     #[test]
-    fn a_permission_waits_a_moment_for_its_hold_so_a_risky_one_is_never_told_apart_late() {
+    fn a_permission_with_no_hold_is_told_at_once() {
         let mut h = H::new();
         h.obs(0.0, vec![idle(1)], &[]);
-        // The status folds before the hold opens.
-        assert!(h.obs(1.0, vec![perm(1, 5)], &[]).is_empty());
-        let req = only(h.obs(1.2, vec![perm(1, 5)], &[hold(1, "r1", Some("Deletes files"))]));
-        assert_eq!(banner(&req).action, BannerAction::Review);
-        assert_eq!(banner(&req).body, "Needs a careful look.");
-        assert!(
-            h.obs(1.4, vec![perm(1, 5)], &[hold(1, "r1", Some("Deletes files"))])
-                .is_empty()
-        );
+        let req = only(h.obs(1.0, vec![perm(1, 5)], &[]));
+        assert_eq!(banner(&req).body, "Wants to Run Bash");
+        assert!(h.obs(1.2, vec![perm(1, 5)], &[]).is_empty());
+        assert!(h.tick(2.0).is_empty());
+        assert!(h.tick(5.0).is_empty());
     }
 
+    /// #715: a request that comes after an answer Marshell never heard of has a new time, and is told as its own.
     #[test]
-    fn a_permission_with_no_hold_is_told_after_the_wait() {
+    fn a_later_permission_is_told_again() {
         let mut h = H::new();
         h.obs(0.0, vec![idle(1)], &[]);
-        assert!(h.obs(1.0, vec![perm(1, 5)], &[]).is_empty());
-        assert!(h.tick(1.4).is_empty());
-        let req = only(h.tick(1.6));
+        only(h.obs(1.0, vec![perm(1, 5)], &[]));
+        let req = only(h.obs(10.0, vec![perm(1, 9_000)], &[]));
         assert_eq!(banner(&req).body, "Wants to Run Bash");
-        assert!(h.tick(2.0).is_empty());
     }
 
     /// An open row that runs a recognised harness (Grok), which has no live status.

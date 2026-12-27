@@ -23,6 +23,10 @@ import { jumpFrom, promptTarget, trackPrompts, type Prompt } from "./promptMarks
 import "./PromptMarks.css";
 import { pathLinkProvider } from "./pathLinks";
 import { linkTarget, urlLinkProvider, webLinkHandler } from "./urlLinks";
+import { holdLinkClicks } from "./linkClick";
+import { holdRightButton } from "./rightButton";
+import { takeRightClick } from "./rightClickPaste";
+import { useRightClickPastes } from "./rightClickSetting";
 import { useBrowserSettings } from "../browser/browserSettings";
 import { ReplayGate } from "./replayGate";
 import { takeHeldPaste, trackHeldLines } from "./heldPaste";
@@ -39,7 +43,7 @@ import { useScreenScale } from "./useScreenScale";
 
 /** The terminal theme settings, without the app's scheme, which the terminal reads itself. */
 export type TerminalThemeProp = Omit<TerminalThemeInput, "app">;
-const FOLLOW_APP: TerminalThemeProp = { setting: "follow-app", imported: [], protection: true };
+const FOLLOW_APP: TerminalThemeProp = { setting: "follow-app", imported: [] };
 
 /** Whether a key press is turned into the "Paused. Continue to type." bar instead of being sent: a live session that is frozen. */
 export const blockedInput = (core: "live" | "ended" | "failed", paused: boolean): boolean => core === "live" && paused;
@@ -82,6 +86,8 @@ type Props = {
   onImagePaste?: (image: Blob) => void;
   /** The process behind this terminal ended (the core's exit frame), after the line saying so is written. Read through a ref. */
   onExited?: (code: number) => void;
+  /** Says through the window's announcer why a right-click couldn't paste or copy ("Right-click pastes"). */
+  announce?: (text: string) => void;
 };
 
 const BUNDLED = { family: BUNDLED_FONT, size: 13 };
@@ -101,7 +107,7 @@ function loadFont(family: string, size: number, wtFamily?: string): Promise<void
 }
 
 /** One session's terminal. */
-export function TerminalView({ endpoint, tabId, elevated = false, placeholder, onOutput, onSize, autoFocus = true, focusBlocked = false, focusToken = 0, visible = true, paused = false, onBlockedInput, promptJump, onPromptJump, theme = FOLLOW_APP, font = BUNDLED, onImagePaste, onExited }: Props) {
+export function TerminalView({ endpoint, tabId, elevated = false, placeholder, onOutput, onSize, autoFocus = true, focusBlocked = false, focusToken = 0, visible = true, paused = false, onBlockedInput, promptJump, onPromptJump, theme = FOLLOW_APP, font = BUNDLED, onImagePaste, onExited, announce }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const meter = useMemo(() => new LatencyMeter(), []);
   const [renderer, setRenderer] = useState<RendererKind>("dom");
@@ -186,6 +192,11 @@ export function TerminalView({ endpoint, tabId, elevated = false, placeholder, o
   // "Open terminal links here": on until the settings are read.
   const hereRef = useRef(true);
   hereRef.current = useBrowserSettings().settings?.terminal_links ?? true;
+  // "Right-click pastes": off until the settings are read. Read at each click, so a change reaches the open terminals at once.
+  const pastesRef = useRef(false);
+  pastesRef.current = useRightClickPastes().on === true;
+  const announceRef = useRef(announce);
+  announceRef.current = announce;
   const themeRef = useRef(theme);
   themeRef.current = theme;
   // Re-applies the theme to the live terminal; set while a terminal exists.
@@ -222,7 +233,9 @@ export function TerminalView({ endpoint, tabId, elevated = false, placeholder, o
       page(url);
       return Promise.resolve();
     };
-    const linkHandler = webLinkHandler(endpoint.platform, () => termRef.current?.element, openWeb, inPane);
+    // A Ctrl+click on a link is Marshell's alone: a program that reads the mouse would open it a second time (linkClick.ts).
+    const linkClicks = holdLinkClicks(endpoint.platform);
+    const linkHandler = linkClicks.handler(webLinkHandler(endpoint.platform, () => termRef.current?.element, openWeb, inPane));
     const term = new Terminal(terminalOptions({ fontFamily, fontSize, theme: first.theme, minimumContrastRatio: first.minimumContrastRatio, linkHandler }));
     const fit = new FitAddon();
     term.loadAddon(fit);
@@ -233,8 +246,12 @@ export function TerminalView({ endpoint, tabId, elevated = false, placeholder, o
     termRef.current = term;
     loadRenderer(term, endpoint.platform, setRenderer);
     // The providers are disposed with the terminal. The web address goes first, so xterm gives it a stretch both would claim.
-    term.registerLinkProvider(urlLinkProvider(term, endpoint.platform, openWeb, inPane));
-    term.registerLinkProvider(pathLinkProvider(term, tabId, endpoint.platform, (entry) => paneRef.current(entry)));
+    term.registerLinkProvider(linkClicks.provider(urlLinkProvider(term, endpoint.platform, openWeb, inPane)));
+    term.registerLinkProvider(linkClicks.provider(pathLinkProvider(term, tabId, endpoint.platform, (entry) => paneRef.current(entry))));
+    const screen = el.querySelector<HTMLElement>(".xterm-screen");
+    if (screen) linkClicks.attach(term, screen);
+    // The right button is Marshell's, for the menu or its own paste: a program that reads the mouse would paste on it as well (rightButton.ts).
+    if (screen && term.element) holdRightButton(term, endpoint.platform, term.element, screen);
     // Whether the terminal shows its last line, for the on-screen report, and the scroll there, for Next unread's arrival.
     const lastLine = trackLastLine(term, () => registration.changed());
     const registration = registerTerminal(tabId, {
@@ -394,6 +411,7 @@ export function TerminalView({ endpoint, tabId, elevated = false, placeholder, o
       handler(file);
     };
     el.addEventListener("paste", onPaste, true);
+    const stopRightClick = takeRightClick(el, term, heldLines, () => pastesRef.current, (text) => announceRef.current?.(text));
 
     const scheme = matchMedia("(prefers-color-scheme: dark)");
     const onScheme = () => {
@@ -413,6 +431,7 @@ export function TerminalView({ endpoint, tabId, elevated = false, placeholder, o
       void stopCoreEvents.then((stop) => stop());
       restyleRef.current = null;
       el.removeEventListener("paste", onPaste, true);
+      stopRightClick();
       themeWatch.disconnect();
       scheme.removeEventListener("change", onScheme);
       observer.disconnect();

@@ -1,4 +1,4 @@
-//! Makes the Marshell home owner-only, so the endpoint token, recordings and attachments under it are
+//! Makes the Marshell home owner-only, so the endpoint token, the history and the attachments under it are
 //! unreadable to other local accounts. Run once on every start, before anything is written there.
 
 use std::path::Path;
@@ -22,7 +22,7 @@ pub enum HomeAcl {
 /// Unix: folders 0700, files 0600, a file with the owner's x bit 0700. Links are not followed.
 ///
 /// Only the home's own permissions are checked, on both OSes, so a launch costs one call and never a walk of
-/// the recordings and attachments. Children are fixed only when the home itself is not private. On Unix that
+/// the history and attachments. Children are fixed only when the home itself is not private. On Unix that
 /// means the home's mode is not 0700; a child someone loosened later is not noticed until then.
 pub fn secure_home(home: &Path) -> anyhow::Result<HomeAcl> {
     std::fs::create_dir_all(home)?;

@@ -15,9 +15,9 @@ const DASH = "–";
 const SIZE_CHOICES: [number | null, string][] = [[null, "No size limit"], [1, "1 GB"], [2, "2 GB"], [5, "5 GB"], [10, "10 GB"], [20, "20 GB"], [50, "50 GB"]];
 const AGE_CHOICES: [number | null, string][] = [[null, "Forever"], [30, "30 days"], [90, "90 days"], [180, "180 days"], [365, "1 year"]];
 
-export const LIMITS_HINT = "Transcripts are always kept. Recordings and images of pinned and bookmarked conversations are never removed.";
+export const LIMITS_HINT = "Transcripts are always kept. Images of pinned conversations are never removed.";
 const QUESTION_ID = "storage-removal-question";
-export const BACKUP_HINT = 'Marshell keeps an exact copy of its history in a "Marshell history" folder there. A recording or conversation removed here is removed there too.';
+export const BACKUP_HINT = 'Marshell keeps an exact copy of its history in a "Marshell history" folder there. A conversation removed here is removed there too.';
 /** The core's reasons for refusing a backup folder that waiting won't fix. One of them in the status is shown as it is; any other error, a folder gone missing (an unplugged drive) included, reads as Can't reach. */
 const REFUSALS = [
   "Choose a folder outside Marshell's own folder.",
@@ -60,17 +60,16 @@ export type StorageSectionViewProps = {
   onStop: () => void;
 };
 
-/** Settings → History → Storage: what Marshell keeps on disk, the limits on recordings and images, and the backup folder. */
+/** Settings → History → Storage: what Marshell keeps on disk, the limits on images, and the backup folder. */
 export function StorageSectionView({ report, pending, chosen = null, error, busy, now, sizeRef, ageRef, onLimits, onConfirm, onCancel, onChoose, onStop }: StorageSectionViewProps) {
   const bytes = (n: number | undefined) => (n === undefined ? DASH : formatBytes(n));
   const rows: [string, number | undefined][] = [
     ["Transcripts", report?.transcripts],
-    ["Recordings", report?.recordings],
     ["Images", report?.attachments],
     ["Snapshots", report?.snapshots],
     ["Logs", report?.logs],
     ["Search index", report?.index],
-    ["Total", report ? report.transcripts + report.recordings + report.attachments + report.snapshots + report.logs + report.index : undefined],
+    ["Total", report ? report.transcripts + report.attachments + report.snapshots + report.logs + report.index : undefined],
   ];
   const shown = limitsShown(pending, chosen, report);
   const described = pending ? `storage-limits-hint ${QUESTION_ID}` : "storage-limits-hint";
@@ -92,7 +91,7 @@ export function StorageSectionView({ report, pending, chosen = null, error, busy
         <>
           <div className="storage__field">
             <label className="field__label" htmlFor="storage-size">
-              Keep recordings and images up to
+              Keep images up to
             </label>
             <select id="storage-size" ref={sizeRef} className="field__control" aria-describedby={described} value={shown.limit_gb ?? ""} onChange={(e) => onLimits({ ...shown, limit_gb: e.target.value === "" ? null : Number(e.target.value) }, "size")}>
               {SIZE_CHOICES.map(([v, text]) => (
@@ -104,7 +103,7 @@ export function StorageSectionView({ report, pending, chosen = null, error, busy
           </div>
           <div className="storage__field">
             <label className="field__label" htmlFor="storage-age">
-              Keep recordings and images for
+              Keep images for
             </label>
             <select id="storage-age" ref={ageRef} className="field__control" aria-describedby={described} value={shown.limit_days ?? ""} onChange={(e) => onLimits({ ...shown, limit_days: e.target.value === "" ? null : Number(e.target.value) }, "age")}>
               {AGE_CHOICES.map(([v, text]) => (

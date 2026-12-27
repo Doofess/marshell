@@ -8,7 +8,6 @@ const NOW = new Date(2026, 9, 24, 12).getTime();
 const MIN = 60_000;
 const report = (over: Partial<StorageReport> = {}): StorageReport => ({
   transcripts: 3 * 1024 * 1024,
-  recordings: 512 * 1024,
   attachments: 1.3 * 1024 ** 3,
   snapshots: 0,
   logs: 2048,
@@ -27,26 +26,33 @@ describe("StorageSectionView", () => {
   it("has the Storage heading and a row for each kind with its size, and a total", () => {
     const h = view();
     expect(h).toContain(">Storage</h3>");
-    for (const [label, size] of [["Transcripts", "3.0 MB"], ["Recordings", "512 KB"], ["Images", "1.3 GB"], ["Snapshots", "0 KB"], ["Logs", "2 KB"], ["Search index", "10.0 MB"]]) {
+    for (const [label, size] of [["Transcripts", "3.0 MB"], ["Images", "1.3 GB"], ["Snapshots", "0 KB"], ["Logs", "2 KB"], ["Search index", "10.0 MB"]]) {
       expect(h).toContain(`<dt>${label}</dt><dd>${size}</dd>`);
     }
     expect(h).toContain("<dt>Total</dt><dd>1.3 GB</dd>");
     expect(h).toMatch(/<dl[^>]*>/);
   });
+  it("adds every row into the total, and says nothing of recordings or bookmarks (#697)", () => {
+    const MB = 1024 * 1024;
+    const pending = { limits: { limit_gb: 1, limit_days: null }, preview: { files: 2, bytes: 1024, oldest_ms: NOW } };
+    const h = view({ pending, report: report({ transcripts: 3 * MB, attachments: 2 * MB, snapshots: 0, logs: 0, index: 10 * MB }) });
+    expect(h).toContain("<dt>Total</dt><dd>15.0 MB</dd>");
+    expect(h).not.toMatch(/recording|bookmark/i);
+  });
   it("shows an en dash for every size, and no controls, before the report arrives", () => {
     const h = view({ report: null });
-    expect(h.match(/<dd>–<\/dd>/g)).toHaveLength(7);
+    expect(h.match(/<dd>–<\/dd>/g)).toHaveLength(6);
     expect(h).not.toContain("<select");
     expect(h).not.toContain("Backup folder");
   });
   it("has both selects with the exact options, set from the limits", () => {
     const h = view({ report: report({ limits: { limit_gb: 5, limit_days: 365 } }) });
-    expect(h).toContain("Keep recordings and images up to");
-    expect(h).toContain("Keep recordings and images for");
+    expect(h).toContain("Keep images up to");
+    expect(h).toContain("Keep images for");
     for (const o of ["No size limit", "1 GB", "2 GB", "5 GB", "10 GB", "20 GB", "50 GB", "Forever", "30 days", "90 days", "180 days", "1 year"]) expect(h).toContain(`>${o}</option>`);
     expect(h).toMatch(/<option value="5" selected="">5 GB<\/option>/);
     expect(h).toMatch(/<option value="365" selected="">1 year<\/option>/);
-    expect(h).toContain("Transcripts are always kept. Recordings and images of pinned and bookmarked conversations are never removed.");
+    expect(h).toContain("Transcripts are always kept. Images of pinned conversations are never removed.");
   });
   it("shows the pending limits in the selects while a removal waits for a yes", () => {
     const h = view({ pending: { limits: { limit_gb: 1, limit_days: null }, preview: { files: 2, bytes: 1024, oldest_ms: NOW } } });
@@ -55,7 +61,7 @@ describe("StorageSectionView", () => {
   it("describes both selects by the removal question while it shows, and by the hint alone otherwise", () => {
     const h = view({ pending: { limits: { limit_gb: 1, limit_days: null }, preview: { files: 2, bytes: 1024, oldest_ms: NOW } } });
     expect(h.match(/aria-describedby="storage-limits-hint storage-removal-question"/g)).toHaveLength(2);
-    expect(h).toMatch(/<p id="storage-removal-question"[^>]*>This removes 2 recordings/);
+    expect(h).toMatch(/<p id="storage-removal-question"[^>]*>This removes 2 images/);
     const idle = view();
     expect(idle.match(/aria-describedby="storage-limits-hint"/g)).toHaveLength(2);
     expect(idle).not.toContain("storage-removal-question");
@@ -63,13 +69,13 @@ describe("StorageSectionView", () => {
   it("asks before removing 42 files, with the size and the oldest date", () => {
     const oldest = new Date(2026, 2, 3, 12).getTime();
     const h = view({ pending: { limits: { limit_gb: 1, limit_days: null }, preview: { files: 42, bytes: 1.3 * 1024 ** 3, oldest_ms: oldest } } });
-    expect(h).toContain("This removes 42 recordings and images now (1.3 GB), the oldest from 3 March 2026.");
+    expect(h).toContain("This removes 42 images now (1.3 GB), the oldest from 3 March 2026.");
     expect(h).toContain(">Remove and save</button>");
     expect(h).toContain(">Cancel</button>");
   });
   it("words the question for one file in the singular", () => {
     const h = view({ pending: { limits: { limit_gb: null, limit_days: 30 }, preview: { files: 1, bytes: 512 * 1024, oldest_ms: new Date(2026, 0, 15, 12).getTime() } } });
-    expect(h).toContain("This removes 1 recording or image now (512 KB), from 15 January 2026.");
+    expect(h).toContain("This removes 1 image now (512 KB), from 15 January 2026.");
   });
   it("asks nothing when nothing is pending", () => {
     expect(view()).not.toContain("Remove and save");
@@ -88,7 +94,7 @@ describe("StorageSectionView", () => {
     expect(h).toContain(">Choose folder…</button>");
     expect(h).not.toContain("Stop backup");
     expect(h).not.toContain("Not copied yet.");
-    expect(h).toContain("Marshell keeps an exact copy of its history in a &quot;Marshell history&quot; folder there. A recording or conversation removed here is removed there too.");
+    expect(h).toContain("Marshell keeps an exact copy of its history in a &quot;Marshell history&quot; folder there. A conversation removed here is removed there too.");
   });
   it("shows the folder, Stop backup and the status line for a backup", () => {
     const dir = "D:\Backups";

@@ -3,13 +3,19 @@ import { Switch } from "../../components/Switch/Switch";
 import type { Appearance } from "../../generated/Appearance";
 import type { FoundFile } from "../../generated/FoundFile";
 import type { ImportedTheme } from "../../generated/ImportedTheme";
+import type { InstalledFonts } from "../../generated/InstalledFonts";
+import { getEndpoint } from "../../lib/api/client";
+import { settings as settingsApi } from "../../lib/api/settings";
+import { toggledText } from "../browser/browserMenu";
+import { SETTINGS_UNREAD } from "../browser/cookies";
 import { FontPicker } from "../terminal/FontPicker";
-import { fontChoiceOf, fontStack, resolveTerminalFont } from "../terminal/terminalFont";
+import { useRightClickPastes } from "../terminal/rightClickSetting";
+import { fontStack, resolveTerminalFont } from "../terminal/terminalFont";
 import { resolveTerminalTheme, type Scheme } from "../terminal/terminalTheme";
 import { useAppScheme } from "../terminal/useAppScheme";
 import { addImported, removeImported } from "./appearanceEdits";
 import { useAppearance } from "./AppearanceProvider";
-import { draftsOf, refill, type Draft, type Field } from "./drafts";
+import { applyChosenFont, chooseFont, draftsOf, NO_FONT, refill, type Draft, type Field, type FontDraft } from "./drafts";
 import { importThemeFile, MAX_THEME_FILE } from "./import/importTheme";
 import { schemesInFiles } from "./import/windowsTerminal";
 import { terminalThemeOf, wtFont } from "./terminalSettings";
@@ -26,22 +32,43 @@ export type AppearanceViewState = {
   /** Whether High contrast is on, which gives the terminals true black or pure white. */
   highContrast: boolean;
   wtFiles: FoundFile[] | null;
+  /** The fonts installed on this PC, for the font list; null while they are read. */
+  fonts: InstalledFonts | null;
   error: { at: ErrorPlace; text: string } | null;
   size: Draft;
+  /** The terminal font chosen in the list and what Apply did. */
+  font: FontDraft;
+  /** "Right-click pastes": `on` is null until the settings are read, `failed` after a read that failed. */
+  rightClick: { on: boolean | null; failed: boolean };
   importError: string | null;
 };
 
 export type AppearanceHandlers = {
   save(next: Appearance, at: ErrorPlace): void;
-  /** The family to save for the terminal font: "" is Match my terminal. */
-  pickFont(family: string): void;
+  /** Chooses a terminal font, which only the preview shows until it is applied. */
+  chooseFont(family: string): void;
+  applyFont(): void;
+  /** Says something through the window's announcer. */
+  say(text: string): void;
   onSizeText(text: string): void;
   commitSize(): void;
+  setRightClick(on: boolean): void;
   importFile(file: File): void;
   onClose?(): void;
 };
 
-const ANSI_KEYS = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white", "brightBlack", "brightRed", "brightGreen", "brightYellow", "brightBlue", "brightMagenta", "brightCyan", "brightWhite"] as const;
+const RIGHT_CLICK = "Right-click pastes";
+const NOT_SAVED = "The setting wasn't saved.";
+
+/** Saves "Right-click pastes" and says what happened. */
+export function saveRightClick(set: (on: boolean) => Promise<void>, say: (text: string) => void, on: boolean): Promise<void> {
+  return set(on).then(
+    () => say(toggledText(RIGHT_CLICK, on)),
+    () => say(NOT_SAVED),
+  );
+}
+
+const ANSI_KEYS =["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white", "brightBlack", "brightRed", "brightGreen", "brightYellow", "brightBlue", "brightMagenta", "brightCyan", "brightWhite"] as const;
 
 const onEnter = (commit: () => void) => (e: KeyboardEvent) => {
   if (e.key === "Enter") commit();
@@ -125,12 +152,13 @@ export function AppearanceView({ state, handlers }: { state: AppearanceViewState
   );
 }
 
-/** The Terminal section's fields: the terminal theme and its preview, the font, the font size, and imported themes. */
+/** The Terminal section's fields: the terminal theme and its preview, the font, the font size, "Right-click pastes", and imported themes. */
 export function TerminalView({ state, handlers }: { state: AppearanceViewState; handlers: AppearanceHandlers }) {
   const { appearance: a, error } = state;
   const ids = { themeHelp: useId(), size: useId(), sizeWhy: useId(), file: useId() };
   const preview = resolveTerminalTheme({ ...terminalThemeOf(a, null), app: state.app, highContrast: state.highContrast }).theme;
-  const font = resolveTerminalFont(a.terminal_font, wtFont(state.wtFiles ?? []));
+  // The preview shows the chosen font before it is applied.
+  const font = resolveTerminalFont({ ...a.terminal_font, family: state.font.choice ?? a.terminal_font.family });
   const { themes: found, note: skippedNote } = useMemo(() => schemesInFiles((state.wtFiles ?? []).map((f) => f.text)), [state.wtFiles]);
   const have = new Set(a.imported_themes.map((t) => t.id));
   const set = setter(a, handlers);
@@ -168,7 +196,7 @@ export function TerminalView({ state, handlers }: { state: AppearanceViewState; 
           </div>
 
           <div className="appearance__group">
-            <FontPicker family={a.terminal_font.family ?? ""} wtFamily={wtFont(state.wtFiles ?? [])?.family} onPick={handlers.pickFont} />
+            <FontPicker family={a.terminal_font.family} draft={state.font} fonts={state.fonts} onPick={handlers.chooseFont} onApply={handlers.applyFont} announce={handlers.say} />
           </div>
 
           <div className="appearance__group">
@@ -196,12 +224,12 @@ export function TerminalView({ state, handlers }: { state: AppearanceViewState; 
               </p>
             )}
           </div>
-
-          <div className="appearance__group">
-            <Switch label="Contrast protection" checked={a.contrast_protection} onChange={(contrast_protection) => set({ contrast_protection }, "terminal")} />
-            <p className="field__help">Lifts dim text so it stays readable on the terminal&apos;s background.</p>
-          </div>
           <ErrorAt at="terminal" error={error} />
+      </div>
+
+      <div className="appearance__section">
+        <Switch label={RIGHT_CLICK} checked={state.rightClick.on === true} disabled={state.rightClick.on === null} reason={state.rightClick.on === null && state.rightClick.failed ? SETTINGS_UNREAD : undefined} onChange={handlers.setRightClick} />
+        <p className="field__help">When on, a right-click in a terminal pastes instead of opening the menu, and copies when text is selected.</p>
       </div>
 
         <Section title="Imported themes">
@@ -282,12 +310,15 @@ const sizeReason = "Enter a whole number from 8 to 32.";
 function useAppearanceSection(announce: ((text: string) => void) | undefined, onClose?: () => void) {
   const { appearance, highContrast, save, error, wtFiles } = useAppearance();
   const scheme = useAppScheme();
+  const rightClick = useRightClickPastes();
   // Which part this section last saved. A failed save shows (and is said) only in the section that made it.
   const [at, setAt] = useState<ErrorPlace | null>(null);
   const [drafts, setDrafts] = useState(() => draftsOf(appearance));
   const { size } = drafts;
   const setSize = (next: Draft) => setDrafts((d) => ({ ...d, size: next }));
   const [importError, setImportError] = useState<string | null>(null);
+  // Held here, so it lasts while the Settings page is open and nothing outside it sees it.
+  const [font, setFont] = useState(NO_FONT);
   // The settings may arrive after the section mounted: the fields then take the saved values, except one being typed in.
   const refillNow = useEffectEvent(() => {
     const focused = document.activeElement instanceof HTMLElement ? (document.activeElement.dataset.field as Field | undefined) : undefined;
@@ -295,7 +326,7 @@ function useAppearanceSection(announce: ((text: string) => void) | undefined, on
   });
   useEffect(() => {
     refillNow();
-  }, [appearance.terminal_font.family, appearance.terminal_font.size]);
+  }, [appearance.terminal_font.size]);
   // The window has one live region (its announcer): failures are said there and shown in words beside their section.
   const say = useEffectEvent((text: string) => announce?.(text));
   const mine = useEffectEvent(() => at !== null);
@@ -311,19 +342,20 @@ function useAppearanceSection(announce: ((text: string) => void) | undefined, on
       setAt(section);
       void save(next);
     },
-    pickFont(picked) {
-      const family = picked.trim() || null;
-      if (family === appearance.terminal_font.family) return;
-      handlers.save({ ...appearance, terminal_font: { ...appearance.terminal_font, family } }, "terminal");
-      const choice = fontChoiceOf(family);
-      announce?.(`Terminal font: ${choice.kind === "match" ? "Match my terminal" : choice.family}`);
+    chooseFont: (family) => setFont((d) => chooseFont(d, family)),
+    applyFont() {
+      // Why it failed is said beside Apply, so the section's own error line stays out of it.
+      setAt(null);
+      applyChosenFont(font, appearance, save, setFont);
     },
+    say: (text) => announce?.(text),
     onSizeText: (text) => setSize({ text, reason: null }),
     commitSize() {
       const n = Number(size.text);
       if (!/^\d+$/.test(size.text.trim()) || n < 8 || n > 32) return setSize({ ...size, reason: sizeReason });
       if (n !== appearance.terminal_font.size) handlers.save({ ...appearance, terminal_font: { ...appearance.terminal_font, size: n } }, "terminal");
     },
+    setRightClick: (on) => void saveRightClick(rightClick.set, (text) => announce?.(text), on),
     importFile(file) {
       setImportError(null);
       if (file.size > MAX_THEME_FILE) return setImportError(`${file.name} is too large to be a theme file.`);
@@ -341,8 +373,27 @@ function useAppearanceSection(announce: ((text: string) => void) | undefined, on
     onClose,
   };
 
-  const state: AppearanceViewState = { appearance, app: appearance.theme === "follow-system" ? scheme : appearance.theme, highContrast, wtFiles, error: error && at ? { at, text: error } : null, size, importError };
+  const state: AppearanceViewState = { appearance, app: appearance.theme === "follow-system" ? scheme : appearance.theme, highContrast, wtFiles, fonts: null, error: error && at ? { at, text: error } : null, size, font, rightClick, importError };
   return { state, handlers };
+}
+
+/** The installed fonts, read when the Terminal section first opens (the core reads them at each request, which can take a second). */
+function useInstalledFonts(): InstalledFonts | null {
+  const [fonts, setFonts] = useState<InstalledFonts | null>(null);
+  useEffect(() => {
+    let live = true;
+    const unlisted = { listed: false, families: [] };
+    getEndpoint()
+      .then((ep) => settingsApi.fonts(ep))
+      .then(
+        (read) => live && setFonts(read),
+        () => live && setFonts(unlisted),
+      );
+    return () => {
+      live = false;
+    };
+  }, []);
+  return fonts;
 }
 
 /**
@@ -355,10 +406,11 @@ export function AppearanceSection({ announce }: { announce?: (text: string) => v
 }
 
 /**
- * The Terminal section: terminal theme and preview, font, font size and imported themes. The font picker's own field prevents
- * its Escape, so the page stays open (`settingsKey`); the theme import has no popup.
+ * The Terminal section: terminal theme and preview, font, font size, "Right-click pastes" and imported themes. The font list's search box prevents
+ * its Escape while it holds text, so the page stays open (`settingsKey`); the theme import has no popup.
  */
 export function TerminalSection({ announce }: { announce?: (text: string) => void }) {
   const { state, handlers } = useAppearanceSection(announce);
-  return <TerminalView state={state} handlers={handlers} />;
+  const fonts = useInstalledFonts();
+  return <TerminalView state={{ ...state, fonts }} handlers={handlers} />;
 }

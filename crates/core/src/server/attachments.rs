@@ -311,13 +311,24 @@ pub(crate) fn paste_pieces(pieces: &[&str], bracketed: bool) -> Vec<u8> {
 /// The refusal of a paste into a tab whose harness in front the delivery seam copies to rather than types into (#508): a
 /// recognised harness's menus are out of Marshell's sight, and one may take the paste as its answer (#464). The one the
 /// row names, and the one a fresh read of the tab's processes finds, since the row's reading may be a second old. Asked
-/// right before the write, after every slow lookup, and before the held card is released: that is an answer too. The
-/// row is judged after the read, with no await between that and the caller's write (`refused_in_front`). `paste` and
+/// right before the write, after every slow lookup. The row is judged after the read, with no await between that and the caller's write (`refused_in_front`). `paste` and
 /// `paste-paths` ask it; `review`, `comments` and `github/ask` judge the same way beside their readiness, in
 /// `changes::agent_ready` (#510).
 pub(super) async fn refuse_recognised(st: &AppState, tab: &str, session: &Arc<Session>) -> Option<Response> {
     let fresh = super::delivery::harness_read_now(st, tab, session.clone()).await;
     super::fill::refused_in_front(st, st.registry().row(tab).as_ref(), fresh.as_deref())
+}
+
+/// Pastes `parts` into the session, unless a question of the harness waits there, which would take them as its answer
+/// (#715): the check and the write are one step (`Registry::unless_asking`). The 409 that says so, or None once pasted.
+fn paste_unless_asking(st: &AppState, tab: &str, session: &Session, parts: &[&str]) -> Option<Response> {
+    let pieces = paste_pieces(parts, session.bracketed_paste());
+    match st.registry().unless_asking(tab, || session.write_input(pieces)) {
+        Some(()) => None,
+        None => Some(cannot_resume(
+            "It is waiting for your answer in the terminal, so nothing was typed.",
+        )),
+    }
 }
 
 /// `<digits>.png` or `<digits>-<digits>.png`: the names `save_png` makes.
@@ -333,8 +344,8 @@ fn is_attachment_name(name: &str) -> bool {
 }
 
 /// POST /v1/sessions/{tab}/paste: types the saved attachment's reference, then the comment, into the
-/// session. No Enter is added. 404 unknown tab, 409 paused, 400 for a name that isn't a saved
-/// attachment or a bad comment.
+/// session. No Enter is added. 404 unknown tab, 409 paused or while the harness waits for an answer, 400 for a name that
+/// isn't a saved attachment or a bad comment.
 pub async fn paste(State(st): State<AppState>, Path(tab): Path<String>, Json(req): Json<PasteRequest>) -> Response {
     let Some(session) = st.session(&tab) else {
         return StatusCode::NOT_FOUND.into_response();
@@ -379,9 +390,9 @@ pub async fn paste(State(st): State<AppState>, Path(tab): Path<String>, Json(req
     if let Some(refused) = refuse_recognised(&st, &tab, &session).await {
         return refused;
     }
-    // A paste answers in the terminal, the same as a key in the pane.
-    st.holds().release_tab(&tab);
-    session.write_input(paste_pieces(&parts, session.bracketed_paste()));
+    if let Some(refused) = paste_unless_asking(&st, &tab, &session, &parts) {
+        return refused;
+    }
     StatusCode::NO_CONTENT.into_response()
 }
 
@@ -395,8 +406,8 @@ fn pasteable(path: &str) -> bool {
 
 /// POST /v1/sessions/{tab}/paste-paths: types dropped files and folders into the session, each
 /// reference as its own paste with a space as its own paste between them. No Enter is added. 404
-/// unknown tab, 409 paused, 400 for no paths, more than 32, or a path that isn't absolute, doesn't
-/// exist or can't be quoted.
+/// unknown tab, 409 paused or while the harness waits for an answer, 400 for no paths, more than 32, or a path that
+/// isn't absolute, doesn't exist or can't be quoted.
 pub async fn paste_paths(
     State(st): State<AppState>,
     Path(tab): Path<String>,
@@ -462,8 +473,9 @@ pub async fn paste_paths(
     if let Some(refused) = refuse_recognised(&st, &tab, &session).await {
         return refused;
     }
-    st.holds().release_tab(&tab);
-    session.write_input(paste_pieces(&pieces, session.bracketed_paste()));
+    if let Some(refused) = paste_unless_asking(&st, &tab, &session, &pieces) {
+        return refused;
+    }
     if skipped.is_empty() {
         StatusCode::NO_CONTENT.into_response()
     } else {

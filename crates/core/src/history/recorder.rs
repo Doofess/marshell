@@ -3,20 +3,16 @@
 
 use super::index::{Index, Opened};
 use super::marks::{self, Marks};
-use super::recordings::CastCache;
-use super::{RecordingLink, SessionMeta, archive, cast, sidecar_allowed_in, transcript_allowed};
+use super::{SessionMeta, archive, sidecar_allowed_in, transcript_allowed};
 use crate::registry::Registry;
 use marshell_protocol::api::SessionState;
-use marshell_protocol::history::{Bookmarked, ConversationMarks, HistoryEntry, HistoryPatch, HistoryQuery, SearchHit};
+use marshell_protocol::history::{ConversationMarks, HistoryEntry, HistoryPatch, HistoryQuery, SearchHit};
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-
-/// The agent whose hooks feed the history so far.
-const AGENT: &str = "claude";
 
 /// How long a transcript settles before it is copied: Claude writes the turn's last lines after the hook fires.
 const SETTLE: Duration = Duration::from_millis(1500);
@@ -85,55 +81,6 @@ fn read_capped(path: &Path, cap: u64) -> Option<Vec<u8>> {
 }
 
 #[derive(Debug)]
-pub enum BookmarkRefusal {
-    NothingYet,
-    AnotherAgent,
-    Failed(anyhow::Error),
-}
-
-impl From<anyhow::Error> for BookmarkRefusal {
-    fn from(err: anyhow::Error) -> Self {
-        Self::Failed(err)
-    }
-}
-
-impl std::fmt::Display for BookmarkRefusal {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::NothingYet => f.write_str("Nothing to bookmark yet: the conversation starts with its first prompt."),
-            Self::AnotherAgent => f.write_str("Bookmarks work in Claude Code terminals for now."),
-            Self::Failed(err) => write!(f, "{err:#}"),
-        }
-    }
-}
-
-#[derive(Debug)]
-pub enum BookmarkTurnRefusal {
-    /// The index has no time for this turn (0-based), so a bookmark could not be placed on it. Shown 1-based.
-    NotIndexed(u32),
-    Failed(anyhow::Error),
-}
-
-impl From<anyhow::Error> for BookmarkTurnRefusal {
-    fn from(err: anyhow::Error) -> Self {
-        Self::Failed(err)
-    }
-}
-
-impl std::fmt::Display for BookmarkTurnRefusal {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::NotIndexed(turn) => write!(
-                f,
-                "Marshell hasn't indexed turn {} of this conversation yet.",
-                u64::from(*turn) + 1
-            ),
-            Self::Failed(err) => write!(f, "{err:#}"),
-        }
-    }
-}
-
-#[derive(Debug)]
 pub enum DeleteRefusal {
     RunningInATab,
     Copying,
@@ -158,22 +105,19 @@ impl std::fmt::Display for DeleteRefusal {
     }
 }
 
-/// What the marks lock guards besides the files it serializes: tab names and in-run prompt knowledge.
+/// What the marks lock guards besides the files it serializes.
 #[derive(Default)]
 struct TabState {
     /// Tab names, inherited by the tab's next conversation.
     names: HashMap<String, String>,
-    /// Sessions that had a `UserPromptSubmit` in this run. After a restart the parsed turns say the same.
-    prompted: HashSet<String>,
 }
 
 pub struct History {
     home: PathBuf,
     /// None when the index could not be opened: history is off for this run.
     index: Mutex<Option<Index>>,
-    /// Serializes marks read-modify-write, delete, and hook name inheritance. Also holds tab names and the
-    /// sessions that have been prompted. Always take this before the index or copying lock; never wait on it
-    /// while holding either.
+    /// Serializes marks read-modify-write, delete, and hook name inheritance. Also holds tab names. Always take this
+    /// before the index or copying lock; never wait on it while holding either.
     marks: Mutex<TabState>,
     /// Shared with the server so live checks use the current registry, even inside the marks lock.
     registry: Option<Arc<Registry>>,
@@ -184,8 +128,6 @@ pub struct History {
     settle: Mutex<Duration>,
     /// Set by `flush`: every settle wait ends at once.
     hurry: AtomicBool,
-    /// Summaries of recordings already scanned, for the Recording tab.
-    casts: CastCache,
     /// How a transcript path a hook reported is checked and followed through a WSL distro's Linux links (#437). Tests
     /// swap it, so none asks a real distro.
     links: super::follow::Links,
@@ -229,7 +171,6 @@ impl History {
             copying: Mutex::new(HashMap::new()),
             settle: Mutex::new(SETTLE),
             hurry: AtomicBool::new(false),
-            casts: CastCache::default(),
             links: super::follow::Links::DEFAULT,
             running_distros: super::follow::running_by,
         }
@@ -276,9 +217,7 @@ impl History {
     }
 
     /// Validates the body, updates the index and sidecar when it is a session start, stop or end or a session not
-    /// yet seen in this tab, and says whether a copy should follow. `recording` is the file name of the tab's
-    /// recording; the sidecar lists it once, also when the event would not otherwise write the sidecar (a restart
-    /// in the same tab starts a new file). A Codex session is linked by the first event
+    /// yet seen in this tab, and says whether a copy should follow. A Codex session is linked by the first event
     /// that names it, whatever the event (a quit with no prompt sends only `SessionEnd`). The events that ask for a
     /// copy, a turn's end or the session's, are those `copy_event` lists for the agent; the answer is Some(meta) for
     /// them and None for every other event. An Antigravity conversation is linked the same way, for Resume only
@@ -290,27 +229,30 @@ impl History {
         &self,
         agent: &str,
         tab_id: &str,
-        recording: Option<&str>,
         body: &Value,
         at_ms: u64,
         distro: Option<&str>,
     ) -> Option<SessionMeta> {
-        self.note_event_as(agent, tab_id, recording, body, at_ms, distro, None)
+        self.note_event_as(agent, tab_id, body, at_ms, distro, None, false)
     }
 
     /// `note_event`, for an event of a tab Marshell launched as the own agent `own`, whose program's hooks are `agent`'s
     /// and which ran in front when the event came (the hook route decides that from the registry, never from the body).
     /// The conversation records it; None keeps what was recorded before.
+    ///
+    /// `below`: the event's session runs below the one in front of the tab (`Registry::runs_below`). It is recorded as
+    /// any other, but the tab's latest conversation, which Resume, Restart and "Copy resume command" read, stays the one
+    /// it was.
     #[allow(clippy::too_many_arguments)]
     pub fn note_event_as(
         &self,
         agent: &str,
         tab_id: &str,
-        recording: Option<&str>,
         body: &Value,
         at_ms: u64,
         distro: Option<&str>,
         own: Option<&marshell_protocol::history::OwnAgentRef>,
+        below: bool,
     ) -> Option<SessionMeta> {
         // Codex's and Antigravity's sessions are linked by the first event that names them, whatever it is.
         let (by_first_event, antigravity) = match agent {
@@ -319,15 +261,12 @@ impl History {
             "antigravity" => (true, true),
             _ => return None,
         };
-        let recording = recording
-            .filter(|name| cast::valid_recording_name(name))
-            .map(str::to_string);
         let text = |key: &str| body.get(key).and_then(Value::as_str);
         // Only the fields below are read from an agy body: its `lastUserInput` is the person's own text.
         let (event, session_id, transcript_path, cwd) = if antigravity {
-            // agy's body has no event name; the bridge adds it from `--event`. agy's `workspacePaths` is always empty, so
-            // the folder is the tab's: its current directory as this hook comes, else where it started (the owner's
-            // ruling 50). A tab the registry doesn't know has no folder, so no link.
+            // agy's body has no `hook_event_name`; the bridge adds it from `--event`. The folder is the tab's: its current
+            // directory as this hook comes, else where it started (the owner's ruling 50). agy's `workspacePaths` (empty
+            // on 1.4, the project folder on 1.6.4) isn't read. A tab the registry doesn't know has no folder, so no link.
             let registry = self.registry.as_ref()?;
             let current = registry
                 .current_dir(tab_id)
@@ -375,10 +314,7 @@ impl History {
             "codex" => self.rollout_folder(&transcript_path, session_id, distro),
             _ => self.antigravity_folder(&transcript_path, session_id, distro),
         };
-        let mut state = self.marks.lock().unwrap();
-        if event == "UserPromptSubmit" && !by_first_event {
-            state.prompted.insert(session_id.to_string());
-        }
+        let state = self.marks.lock().unwrap();
         let guard = self.index.lock().unwrap();
         let index = guard.as_ref()?;
 
@@ -435,14 +371,6 @@ impl History {
             started_ms,
             updated_ms: at_ms,
             previous_in_tab,
-            recordings: recording
-                .iter()
-                .map(|file| RecordingLink {
-                    file: file.clone(),
-                    first_ms: at_ms,
-                    last_ms: at_ms,
-                })
-                .collect(),
             client: Default::default(),
             // Only Claude Code tabs have a preset; the registry has the tab while it is open.
             preset: self
@@ -454,15 +382,18 @@ impl History {
             own_agent: own.cloned(),
         };
         let ends_turn = super::copy_event(agent, event);
-        // An event of an agy conversation the tab went back to makes it the tab's latest again (the latest is the row
-        // with the newest `updated_ms`); events of the tab's current one write nothing.
-        let returned = antigravity
-            && !is_new
-            && index
+        // The tab's latest conversation of this harness (the row with the newest `updated_ms`), where it is another one.
+        let other_latest = || {
+            index
                 .latest_for_tab_of(tab_id, agent)
                 .ok()
                 .flatten()
-                .is_some_and(|latest| latest.session_id != session_id);
+                .filter(|latest| latest.session_id != session_id)
+        };
+        // An event of an agy conversation the tab went back to makes it the tab's latest again; events of the tab's
+        // current one, and of one below it, write nothing.
+        let returned = antigravity && !is_new && !below && other_latest().is_some();
+        let in_front = if below { other_latest() } else { None };
         if is_new || returned || ends_turn || (!by_first_event && event == "SessionStart") {
             let mut row = meta.clone();
             if let Some(stored) = &stored_cwd {
@@ -479,6 +410,9 @@ impl History {
             if let Err(err) = archive::write_meta(&self.home, &meta) {
                 tracing::warn!("history sidecar write failed: {err:#}");
             }
+            if let Some(in_front) = in_front {
+                self.stay_latest(index, in_front, at_ms);
+            }
             if is_new && let Some(name) = state.names.get(tab_id) {
                 let mut marks = marks::read(&self.home, agent, session_id);
                 if marks.name.is_none() {
@@ -488,18 +422,20 @@ impl History {
                     }
                 }
             }
-        } else if let Some(name) = &recording {
-            match archive::read_meta(&self.home, agent, session_id) {
-                Ok(Some(listed)) if !listed.recordings.iter().any(|l| &l.file == name) => {
-                    if let Err(err) = archive::write_meta(&self.home, &meta) {
-                        tracing::warn!("history sidecar write failed: {err:#}");
-                    }
-                }
-                Ok(_) => {}
-                Err(err) => tracing::warn!("history sidecar read failed: {err:#}"),
-            }
         }
         ends_turn.then_some(meta)
+    }
+
+    /// `latest` stays its tab's latest conversation after one below it was written at `at_ms`: what the one in front
+    /// started did something, so it is the newer of the two, in the index and in the sidecar the index is rebuilt from.
+    fn stay_latest(&self, index: &Index, mut latest: SessionMeta, at_ms: u64) {
+        latest.updated_ms = latest.updated_ms.max(at_ms) + 1;
+        if let Err(err) = index.upsert(&latest) {
+            tracing::warn!("history index write failed: {err:#}");
+        }
+        if let Err(err) = archive::raise_updated(&self.home, &latest.agent, &latest.session_id, latest.updated_ms) {
+            tracing::warn!("history sidecar write failed: {err:#}");
+        }
     }
 
     /// `path`, a path a hook reported, as the file guard lets it be read (ADR 0008, `follow::follow`): a link on its way
@@ -582,24 +518,6 @@ impl History {
         }
     }
 
-    /// The recording summaries cache.
-    pub fn casts(&self) -> &CastCache {
-        &self.casts
-    }
-
-    /// When the conversation's first prompt with a known time was sent, from the index. None when it has none
-    /// yet, and when history is off. Blocking.
-    pub fn first_prompt_ms(&self, agent: &str, session_id: &str) -> anyhow::Result<Option<u64>> {
-        match self.index.lock().unwrap().as_ref() {
-            Some(index) => Ok(index
-                .turn_times(agent, session_id)?
-                .into_iter()
-                .map(|(_, at_ms)| at_ms)
-                .find(|at_ms| *at_ms != 0)),
-            None => Ok(None),
-        }
-    }
-
     /// The session as the list shows it. None when the index doesn't have it, and when history is off. Blocking.
     pub fn entry(&self, agent: &str, session_id: &str) -> anyhow::Result<Option<HistoryEntry>> {
         match self.index.lock().unwrap().as_ref() {
@@ -620,13 +538,6 @@ impl History {
     pub fn search(&self, query: &str, include_archived: bool, headless: bool) -> anyhow::Result<Vec<SearchHit>> {
         match self.index.lock().unwrap().as_ref() {
             Some(index) => index.search(query, include_archived, headless),
-            None => Ok(Vec::new()),
-        }
-    }
-
-    pub fn bookmarks(&self, query: &HistoryQuery) -> anyhow::Result<Vec<SearchHit>> {
-        match self.index.lock().unwrap().as_ref() {
-            Some(index) => index.bookmarks(query),
             None => Ok(Vec::new()),
         }
     }
@@ -736,92 +647,14 @@ impl History {
         Ok(marks)
     }
 
-    pub fn bookmark_turn(&self, agent: &str, session_id: &str, turn: u32, on: bool) -> Result<(), BookmarkTurnRefusal> {
-        let _marks = self.marks.lock().unwrap();
-        let guard = self.index.lock().unwrap();
-        let index = guard
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("History is off for this run."))?;
-        if index.get(agent, session_id)?.is_none() {
-            return Err(anyhow::anyhow!("No such conversation.").into());
-        }
-        let turns = index.turn_times(agent, session_id)?;
-        let mut marks = marks::read(&self.home, agent, session_id);
-        if on {
-            let (_, at_ms) = turns
-                .iter()
-                .find(|(n, _)| *n == turn)
-                .ok_or(BookmarkTurnRefusal::NotIndexed(turn))?;
-            marks::add_bookmark(&mut marks, *at_ms);
-        } else {
-            marks.bookmarks.retain(|at| marks::turn_for(*at, &turns) != turn);
-        }
-        Ok(self.save_marks(index, agent, session_id, &marks)?)
-    }
-
-    pub fn bookmark_now(&self, tab_id: &str, at_ms: u64) -> Result<Bookmarked, BookmarkRefusal> {
-        let state = self.marks.lock().unwrap();
-        if let Some(registry) = &self.registry {
-            let tab = registry
-                .snapshot()
-                .sessions
-                .into_iter()
-                .find(|tab| tab.tab_id == tab_id)
-                .ok_or(BookmarkRefusal::NothingYet)?;
-            if tab.agent.as_deref() != Some(AGENT) {
-                return Err(BookmarkRefusal::AnotherAgent);
-            }
-        }
-        let guard = self.index.lock().unwrap();
-        let index = guard
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("History is off for this run."))?;
-        let meta = index.latest_for_tab(tab_id)?.ok_or(BookmarkRefusal::NothingYet)?;
-        if meta.agent != AGENT {
-            return Err(BookmarkRefusal::AnotherAgent);
-        }
-        // The row exists from SessionStart; the conversation starts with its first prompt.
-        if !state.prompted.contains(&meta.session_id) && index.turn_times(AGENT, &meta.session_id)?.is_empty() {
-            return Err(BookmarkRefusal::NothingYet);
-        }
-        let entry = index
-            .entry(AGENT, &meta.session_id)?
-            .ok_or(BookmarkRefusal::NothingYet)?;
-        let mut marks = marks::read(&self.home, AGENT, &meta.session_id);
-        marks::add_bookmark(&mut marks, at_ms);
-        self.save_marks(index, AGENT, &meta.session_id, &marks)?;
-        Ok(Bookmarked {
-            title: entry.title,
-            own_agent: entry.own_agent,
-        })
-    }
-
     pub fn marks(&self, agent: &str, session_id: &str) -> ConversationMarks {
         let _marks = self.marks.lock().unwrap();
         let marks = marks::read(&self.home, agent, session_id);
-        let turns = self
-            .index
-            .lock()
-            .unwrap()
-            .as_ref()
-            .map(|index| index.turn_times(agent, session_id));
-        let turns = match turns {
-            Some(Ok(turns)) => turns,
-            Some(Err(err)) => {
-                tracing::warn!("could not resolve bookmarks: {err:#}");
-                Vec::new()
-            }
-            None => Vec::new(),
-        };
-        let mut bookmarked_turns: Vec<_> = marks.bookmarks.iter().map(|at| marks::turn_for(*at, &turns)).collect();
-        bookmarked_turns.sort_unstable();
-        bookmarked_turns.dedup();
         ConversationMarks {
             name: marks.name,
             tags: marks.tags,
             pinned: marks.pinned,
             archived: marks.archived,
-            bookmarked_turns,
         }
     }
 
@@ -1288,8 +1121,8 @@ mod tests {
             name: "My Claude".into(),
         };
         let start = body(START, home.path(), ID);
-        history.note_event_as("claude", "t1", None, &start, 1000, None, Some(&own));
-        let stopped = history.note_event("claude", "t1", None, &body(STOP, home.path(), ID), 2000, None);
+        history.note_event_as("claude", "t1", &start, 1000, None, Some(&own), false);
+        let stopped = history.note_event("claude", "t1", &body(STOP, home.path(), ID), 2000, None);
         assert!(stopped.is_some(), "a turn's end writes the row and the sidecar again");
         let listed = |history: &History| history.entry("claude", ID).unwrap().unwrap().own_agent;
         assert_eq!(listed(&history), Some(own.clone()));
@@ -1308,7 +1141,7 @@ mod tests {
         let history = History::open(home.path());
 
         assert_eq!(
-            history.note_event("claude", "t1", None, &body(START, home.path(), ID), 1000, None),
+            history.note_event("claude", "t1", &body(START, home.path(), ID), 1000, None),
             None
         );
         let row = history.latest_for_tab("t1").unwrap();
@@ -1317,7 +1150,7 @@ mod tests {
         assert!(sidecar(home.path(), ID).exists());
 
         let stopped = history
-            .note_event("claude", "t1", None, &body(STOP, home.path(), ID), 2000, None)
+            .note_event("claude", "t1", &body(STOP, home.path(), ID), 2000, None)
             .unwrap();
         assert_eq!(stopped.started_ms, 1000);
         assert_eq!(stopped.updated_ms, 2000);
@@ -1325,7 +1158,7 @@ mod tests {
         let before_bytes = std::fs::read(sidecar(home.path(), ID)).unwrap();
         let before_time = std::fs::metadata(sidecar(home.path(), ID)).unwrap().modified().unwrap();
         assert_eq!(
-            history.note_event("claude", "t1", None, &body(PRE_TOOL, home.path(), ID), 3000, None),
+            history.note_event("claude", "t1", &body(PRE_TOOL, home.path(), ID), 3000, None),
             None
         );
         assert_eq!(std::fs::read(sidecar(home.path(), ID)).unwrap(), before_bytes);
@@ -1335,7 +1168,7 @@ mod tests {
         );
 
         let ended = history
-            .note_event("claude", "t1", None, &body(END, home.path(), ID), 4000, None)
+            .note_event("claude", "t1", &body(END, home.path(), ID), 4000, None)
             .unwrap();
         assert_eq!(ended.started_ms, 1000);
         assert_eq!(ended.updated_ms, 4000);
@@ -1345,10 +1178,10 @@ mod tests {
     fn stop_failure_ends_a_turn() {
         let home = tempfile::tempdir().unwrap();
         let history = History::open(home.path());
-        history.note_event("claude", "t1", None, &body(START, home.path(), ID), 1000, None);
+        history.note_event("claude", "t1", &body(START, home.path(), ID), 1000, None);
         let failure = include_str!("../../tests/fixtures/claude/2.1.309/StopFailure.json");
         let meta = history
-            .note_event("claude", "t1", None, &body(failure, home.path(), ID), 2000, None)
+            .note_event("claude", "t1", &body(failure, home.path(), ID), 2000, None)
             .unwrap();
         assert_eq!(meta.updated_ms, 2000);
     }
@@ -1368,7 +1201,7 @@ mod tests {
         .unwrap();
 
         let meta = history
-            .note_event("claude", "t1", None, &body(STOP, home.path(), ID), 2000, None)
+            .note_event("claude", "t1", &body(STOP, home.path(), ID), 2000, None)
             .unwrap();
         schedule_copy(history.clone(), meta);
         // Claude writes the turn's last lines a moment after the Stop hook fires.
@@ -1388,7 +1221,7 @@ mod tests {
     #[test]
     fn a_tab_restored_after_a_restart_of_the_app_holds_its_conversation_once_it_runs() {
         let home = tempfile::tempdir().unwrap();
-        History::open(home.path()).note_event("claude", "t1", None, &body(STOP, home.path(), ID), 1000, None);
+        History::open(home.path()).note_event("claude", "t1", &body(STOP, home.path(), ID), 1000, None);
         let registry = Arc::new(Registry::new());
         registry.reserve(
             "t1",
@@ -1417,7 +1250,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let last_run = History::open(home.path());
         for (id, at_ms) in [(ID, 1000), (LATER, 2000)] {
-            last_run.note_event("claude", "t1", None, &body(STOP, home.path(), id), at_ms, None);
+            last_run.note_event("claude", "t1", &body(STOP, home.path(), id), at_ms, None);
         }
         drop(last_run);
         let registry = Arc::new(Registry::new());
@@ -1434,7 +1267,7 @@ mod tests {
         registry.set_state("t1", marshell_protocol::api::SessionState::Ended);
         let history = History::open(home.path()).with_registry(registry.clone());
         registry.reserve("t2", claude());
-        history.note_event("claude", "t2", None, &body(STOP, home.path(), LATER), 3000, None);
+        history.note_event("claude", "t2", &body(STOP, home.path(), LATER), 3000, None);
         assert_eq!(history.latest_for_tab("t1").unwrap().session_id, ID);
         registry.begin_resume("t1").unwrap();
         assert!(registry.runs_conversation("claude", ID));
@@ -1449,7 +1282,7 @@ mod tests {
         std::fs::write(&transcript, "{\"n\":1}\n{\"n\":2}\n").unwrap();
 
         let meta = history
-            .note_event("claude", "t1", None, &body(STOP, home.path(), ID), 2000, None)
+            .note_event("claude", "t1", &body(STOP, home.path(), ID), 2000, None)
             .unwrap();
         schedule_copy(history.clone(), meta);
         assert!(!history.is_idle());
@@ -1465,7 +1298,7 @@ mod tests {
         // A copy asked for after the flush skips the wait too.
         std::fs::write(&transcript, "{\"n\":1}\n{\"n\":2}\n{\"n\":3}\n").unwrap();
         let meta = history
-            .note_event("claude", "t1", None, &body(STOP, home.path(), ID), 3000, None)
+            .note_event("claude", "t1", &body(STOP, home.path(), ID), 3000, None)
             .unwrap();
         schedule_copy(history.clone(), meta);
         history.flush(Duration::from_secs(3));
@@ -1477,87 +1310,28 @@ mod tests {
     fn clear_links_previous_in_tab() {
         let home = tempfile::tempdir().unwrap();
         let history = History::open(home.path());
-        history.note_event("claude", "t1", None, &body(START, home.path(), "aaa"), 1000, None);
-        history.note_event("claude", "t1", None, &body(START, home.path(), "bbb"), 2000, None);
+        history.note_event("claude", "t1", &body(START, home.path(), "aaa"), 1000, None);
+        history.note_event("claude", "t1", &body(START, home.path(), "bbb"), 2000, None);
         let latest = history.latest_for_tab("t1").unwrap();
         assert_eq!(latest.session_id, "bbb");
         assert_eq!(latest.previous_in_tab.as_deref(), Some("aaa"));
         assert_eq!(history.latest_for_tab("t2"), None);
     }
 
+    /// A conversation resumed in another tab is that tab's, and an event that isn't a start or a turn's end writes nothing.
     #[test]
-    fn note_event_lists_each_tab_recording_once_in_order() {
+    fn a_resume_moves_a_conversation_and_other_events_write_nothing() {
         let home = tempfile::tempdir().unwrap();
         let history = History::open(home.path());
-        let listed = || {
-            archive::read_meta(home.path(), "claude", ID)
-                .unwrap()
-                .unwrap()
-                .recordings
-                .into_iter()
-                .map(|link| link.file)
-                .collect::<Vec<_>>()
-        };
-        let (a, b, b2) = ("ta-1000.cast", "tb-2000.cast", "tb-3000.cast");
-
-        history.note_event("claude", "ta", Some(a), &body(START, home.path(), ID), 1000, None);
-        assert_eq!(listed(), [a]);
+        history.note_event("claude", "ta", &body(START, home.path(), ID), 1000, None);
+        history.note_event("claude", "ta", &body(STOP, home.path(), ID), 5000, None);
+        assert_eq!(history.get("claude", ID).unwrap().unwrap().tab_id, "ta");
         // Resumed in tab B.
-        history.note_event("claude", "tb", Some(b), &body(START, home.path(), ID), 2000, None);
-        assert_eq!(listed(), [a, b]);
-        // A restart in tab B: a new file, with no start or stop event to write the sidecar for it.
-        history.note_event("claude", "tb", Some(b2), &body(PRE_TOOL, home.path(), ID), 3000, None);
-        assert_eq!(listed(), [a, b, b2]);
-        // Nothing new: the sidecar is not rewritten.
+        history.note_event("claude", "tb", &body(START, home.path(), ID), 9000, None);
+        history.note_event("claude", "tb", &body(STOP, home.path(), ID), 12_000, None);
+        assert_eq!(history.get("claude", ID).unwrap().unwrap().tab_id, "tb");
         let before = std::fs::metadata(sidecar(home.path(), ID)).unwrap().modified().unwrap();
-        history.note_event("claude", "tb", Some(b2), &body(PRE_TOOL, home.path(), ID), 3500, None);
-        history.note_event("claude", "tb", None, &body(PRE_TOOL, home.path(), ID), 3600, None);
-        assert_eq!(listed(), [a, b, b2]);
-        assert_eq!(
-            std::fs::metadata(sidecar(home.path(), ID)).unwrap().modified().unwrap(),
-            before
-        );
-        // A name that is not a recording name is never listed.
-        history.note_event(
-            "claude",
-            "tb",
-            Some("..\\x.cast"),
-            &body(STOP, home.path(), ID),
-            4000,
-            None,
-        );
-        assert_eq!(listed(), [a, b, b2]);
-    }
-
-    #[test]
-    fn a_turn_end_moves_the_recordings_last_event_and_other_events_write_nothing() {
-        let home = tempfile::tempdir().unwrap();
-        let history = History::open(home.path());
-        let links = || {
-            archive::read_meta(home.path(), "claude", ID)
-                .unwrap()
-                .unwrap()
-                .recordings
-        };
-        let link = |file: &str, first_ms, last_ms| RecordingLink {
-            file: file.into(),
-            first_ms,
-            last_ms,
-        };
-        let (a, b) = ("ta-1000.cast", "tb-2000.cast");
-        history.note_event("claude", "ta", Some(a), &body(START, home.path(), ID), 1000, None);
-        assert_eq!(links(), [link(a, 1000, 1000)]);
-        history.note_event("claude", "ta", Some(a), &body(STOP, home.path(), ID), 5000, None);
-        assert_eq!(links(), [link(a, 1000, 5000)]);
-        // Resumed in tab B: A keeps where it ended, and B starts its own.
-        history.note_event("claude", "tb", Some(b), &body(START, home.path(), ID), 9000, None);
-        assert_eq!(links(), [link(a, 1000, 5000), link(b, 9000, 9000)]);
-        history.note_event("claude", "tb", Some(b), &body(STOP, home.path(), ID), 12_000, None);
-        assert_eq!(links(), [link(a, 1000, 5000), link(b, 9000, 12_000)]);
-        // An event in a recording the sidecar already lists writes nothing.
-        let before = std::fs::metadata(sidecar(home.path(), ID)).unwrap().modified().unwrap();
-        history.note_event("claude", "tb", Some(b), &body(PRE_TOOL, home.path(), ID), 13_000, None);
-        assert_eq!(links(), [link(a, 1000, 5000), link(b, 9000, 12_000)]);
+        history.note_event("claude", "tb", &body(PRE_TOOL, home.path(), ID), 13_000, None);
         assert_eq!(
             std::fs::metadata(sidecar(home.path(), ID)).unwrap().modified().unwrap(),
             before
@@ -1569,7 +1343,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let history = History::open(home.path());
         assert_eq!(
-            history.note_event("claude", "t1", None, &body(PRE_TOOL, home.path(), ID), 1500, None),
+            history.note_event("claude", "t1", &body(PRE_TOOL, home.path(), ID), 1500, None),
             None
         );
         assert_eq!(history.latest_for_tab("t1").unwrap().started_ms, 1500);
@@ -1596,7 +1370,6 @@ mod tests {
             .note_event(
                 "claude",
                 "t1",
-                None,
                 &wsl_body(ID, &linux, "/home/u/proj"),
                 1000,
                 Some("Ubuntu"),
@@ -1621,7 +1394,6 @@ mod tests {
             .note_event(
                 "claude",
                 "t2",
-                None,
                 &wsl_body(other, &mnt.replace(ID, other), "/mnt/c/Users/me/proj"),
                 2000,
                 Some("Ubuntu"),
@@ -1636,10 +1408,7 @@ mod tests {
         let mut codex = wsl_body("00000000-0000-4000-8000-000000000003", rollout, "/home/u/proj");
         codex["hook_event_name"] = json!("SessionStart");
         // A start is linked and asks for no copy.
-        assert_eq!(
-            history.note_event("codex", "t3", None, &codex, 3000, Some("Ubuntu")),
-            None
-        );
+        assert_eq!(history.note_event("codex", "t3", &codex, 3000, Some("Ubuntu")), None);
         let unc_rollout = r"\\wsl.localhost\Ubuntu\home\u\.codex\sessions\2026\10\31\rollout-2026-10-31T10-00-00-00000000-0000-4000-8000-000000000003.jsonl";
         let row = history.latest_for_tab_of("t3", "codex").unwrap();
         assert_eq!(row.transcript_path, unc_rollout);
@@ -1647,7 +1416,7 @@ mod tests {
         // for Codex in a WSL tab). `note_event` makes no file call, so the distro's name is safe here.
         codex["hook_event_name"] = json!("Stop");
         let stop = history
-            .note_event("codex", "t3", None, &codex, 3500, Some("Ubuntu"))
+            .note_event("codex", "t3", &codex, 3500, Some("Ubuntu"))
             .expect("a Codex Stop in a WSL tab asks for a copy");
         assert_eq!(stop.transcript_path, unc_rollout);
         assert_eq!(stop.distro.as_deref(), Some("Ubuntu"));
@@ -1672,23 +1441,17 @@ mod tests {
         for transcript in &bad_transcripts {
             let body = wsl_body(ID, transcript, "/home/u/proj");
             assert_eq!(
-                history.note_event("claude", "t1", None, &body, 1000, Some("Ubuntu")),
+                history.note_event("claude", "t1", &body, 1000, Some("Ubuntu")),
                 None,
                 "{transcript}"
             );
         }
         // A folder that won't translate drops the event too.
         let body = wsl_body(ID, &good, "/home/u/../x");
-        assert_eq!(
-            history.note_event("claude", "t1", None, &body, 1000, Some("Ubuntu")),
-            None
-        );
+        assert_eq!(history.note_event("claude", "t1", &body, 1000, Some("Ubuntu")), None);
         // A distro that can't sit in a path translates nothing.
         let body = wsl_body(ID, &good, "/home/u/proj");
-        assert_eq!(
-            history.note_event("claude", "t1", None, &body, 1000, Some(r"a\b")),
-            None
-        );
+        assert_eq!(history.note_event("claude", "t1", &body, 1000, Some(r"a\b")), None);
         assert_eq!(history.latest_for_tab("t1"), None);
         assert!(!sidecar(home.path(), ID).exists());
     }
@@ -1711,7 +1474,7 @@ mod tests {
         no_cwd.as_object_mut().unwrap().remove("cwd");
 
         for hostile in [bad_id, unc, device, other_name, no_cwd] {
-            assert_eq!(history.note_event("claude", "t1", None, &hostile, 1000, None), None);
+            assert_eq!(history.note_event("claude", "t1", &hostile, 1000, None), None);
         }
         assert_eq!(history.latest_for_tab("t1"), None);
         let archive = paths::archive_dir(home.path(), "claude");
@@ -1740,10 +1503,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let history = History::open(home.path());
         let body = codex_body(CODEX_START, home.path(), ID);
-        assert_eq!(
-            history.note_event("codex", "t1", Some("t1-1000.cast"), &body, 1000, None),
-            None
-        );
+        assert_eq!(history.note_event("codex", "t1", &body, 1000, None), None);
         let row = history.get("codex", ID).unwrap().unwrap();
         assert_eq!((row.tab_id.as_str(), row.client), ("t1", Client::Marshell));
         assert_eq!(row.started_ms, 1000);
@@ -1756,7 +1516,6 @@ mod tests {
             (meta.agent.as_str(), meta.tab_id.as_str(), meta.client),
             ("codex", "t1", Client::Marshell)
         );
-        assert_eq!(meta.recordings.len(), 1);
         assert_eq!(history.latest_for_tab("t1").unwrap().session_id, ID);
     }
 
@@ -1770,10 +1529,10 @@ mod tests {
             home.path().join("sessions").join(format!("{ID}.json")),
         ] {
             body["transcript_path"] = json!(path.to_string_lossy());
-            assert_eq!(history.note_event("codex", "t1", None, &body, 1000, None), None);
+            assert_eq!(history.note_event("codex", "t1", &body, 1000, None), None);
         }
         body["transcript_path"] = json!("sessions/rollout-x.jsonl");
-        assert_eq!(history.note_event("codex", "t1", None, &body, 1000, None), None);
+        assert_eq!(history.note_event("codex", "t1", &body, 1000, None), None);
         assert!(history.get("codex", ID).unwrap().is_none());
         assert!(!sidecar(home.path(), ID).exists());
         let (_, side) = crate::history::archive::archive_paths(home.path(), "codex", ID);
@@ -1787,7 +1546,7 @@ mod tests {
         let body = codex_body(CODEX_END, home.path(), ID);
         // The session end is a copy event, so it asks for the copy and names the tab and the rollout.
         let meta = history
-            .note_event("codex", "t1", None, &body, 5000, None)
+            .note_event("codex", "t1", &body, 5000, None)
             .expect("a Codex session end asks for a copy");
         assert_eq!(meta.tab_id, "t1");
         assert_eq!(meta.transcript_path, body["transcript_path"].as_str().unwrap());
@@ -1803,19 +1562,12 @@ mod tests {
     fn a_codex_turn_end_moves_the_row_and_keeps_its_start() {
         let home = tempfile::tempdir().unwrap();
         let history = History::open(home.path());
-        history.note_event(
-            "codex",
-            "t1",
-            None,
-            &codex_body(CODEX_START, home.path(), ID),
-            1000,
-            None,
-        );
+        history.note_event("codex", "t1", &codex_body(CODEX_START, home.path(), ID), 1000, None);
         let before = history.get("codex", ID).unwrap().unwrap();
         assert_eq!((before.started_ms, before.updated_ms), (1000, 1000));
         assert!(
             history
-                .note_event("codex", "t1", None, &codex_body(CODEX_END, home.path(), ID), 9000, None)
+                .note_event("codex", "t1", &codex_body(CODEX_END, home.path(), ID), 9000, None)
                 .is_some()
         );
         let row = history.get("codex", ID).unwrap().unwrap();
@@ -1826,7 +1578,7 @@ mod tests {
         let bytes = std::fs::read(&side).unwrap();
         let mut tool = codex_body(CODEX_START, home.path(), ID);
         tool["hook_event_name"] = json!("PostToolUse");
-        assert_eq!(history.note_event("codex", "t1", None, &tool, 9500, None), None);
+        assert_eq!(history.note_event("codex", "t1", &tool, 9500, None), None);
         assert_eq!(std::fs::read(&side).unwrap(), bytes);
         assert_eq!(history.get("codex", ID).unwrap().unwrap().updated_ms, 9000);
     }
@@ -1876,10 +1628,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let history = agy_history(home.path(), "C:/work/app");
         let body = agy_body(AGY_PRE, "PreInvocation", home.path(), ID);
-        assert_eq!(
-            history.note_event("antigravity", "t1", Some("t1-1000.cast"), &body, 1000, None),
-            None
-        );
+        assert_eq!(history.note_event("antigravity", "t1", &body, 1000, None), None);
         let row = history.get("antigravity", ID).unwrap().unwrap();
         // The folder is the tab's: the fixture's workspacePaths is empty.
         assert_eq!(
@@ -1895,10 +1644,9 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!((meta.agent.as_str(), meta.tab_id.as_str()), ("antigravity", "t1"));
-        assert_eq!(meta.recordings.len(), 1);
         // Any event that names the conversation links it, `SessionStart` too.
         let other = agy_body(AGY_START, "SessionStart", home.path(), AGY_ID_2);
-        assert_eq!(history.note_event("antigravity", "t1", None, &other, 2000, None), None);
+        assert_eq!(history.note_event("antigravity", "t1", &other, 2000, None), None);
         assert!(history.get("antigravity", AGY_ID_2).unwrap().is_some());
     }
 
@@ -1908,13 +1656,13 @@ mod tests {
         let history = agy_history(home.path(), "C:/work/app");
         let first = agy_body(AGY_PRE, "PreInvocation", home.path(), ID);
         let second = agy_body(AGY_PRE, "PreInvocation", home.path(), AGY_ID_2);
-        history.note_event("antigravity", "t1", None, &first, 1000, None);
-        history.note_event("antigravity", "t1", None, &second, 2000, None);
+        history.note_event("antigravity", "t1", &first, 1000, None);
+        history.note_event("antigravity", "t1", &second, 2000, None);
         let latest = history.latest_for_tab_of("t1", "antigravity").unwrap();
         assert_eq!(latest.session_id, AGY_ID_2);
         assert_eq!(latest.previous_in_tab.as_deref(), Some(ID));
         // Another event of the first one in the same tab makes it the tab's latest again.
-        history.note_event("antigravity", "t1", None, &first, 3000, None);
+        history.note_event("antigravity", "t1", &first, 3000, None);
         assert_eq!(history.latest_for_tab_of("t1", "antigravity").unwrap().session_id, ID);
     }
 
@@ -1941,7 +1689,7 @@ mod tests {
                 "transcript_path": path.to_string_lossy(), "cwd": home.path().to_string_lossy(),
             });
             assert_eq!(
-                history.note_event(agent, "t1", Some("t1-1000.cast"), &body, 1000, None),
+                history.note_event(agent, "t1", &body, 1000, None),
                 None,
                 "{agent} {event}"
             );
@@ -1996,7 +1744,7 @@ mod tests {
             // A registry that knows tab t1, for Antigravity's folder.
             let history = agy_history(home.path(), "C:/work/app");
             let at = turn_body(agent, event, home.path(), ID);
-            let asked = history.note_event(agent, "t1", None, &at, 1000, None).is_some();
+            let asked = history.note_event(agent, "t1", &at, 1000, None).is_some();
             assert_eq!(asked, expected, "note_event {agent} {event}");
         }
     }
@@ -2026,7 +1774,7 @@ mod tests {
             history.set_settle(Duration::from_millis(10));
             let (body, _) = written_turn_end(agent, event, src.path(), id, text);
             let meta = history
-                .note_event(agent, "t1", Some("t1-1000.cast"), &body, 1000, None)
+                .note_event(agent, "t1", &body, 1000, None)
                 .unwrap_or_else(|| panic!("{agent} {event} asks for a copy"));
             schedule_copy(history.clone(), meta);
             idle(&history).await;
@@ -2055,7 +1803,7 @@ mod tests {
             let (body, path) = written_turn_end(agent, event, src.path(), id, text);
             schedule_copy(
                 history.clone(),
-                history.note_event(agent, "t1", None, &body, 1000, None).unwrap(),
+                history.note_event(agent, "t1", &body, 1000, None).unwrap(),
             );
             idle(&history).await;
 
@@ -2064,7 +1812,7 @@ mod tests {
             std::fs::write(&path, &grown).unwrap();
             schedule_copy(
                 history.clone(),
-                history.note_event(agent, "t1", None, &body, 2000, None).unwrap(),
+                history.note_event(agent, "t1", &body, 2000, None).unwrap(),
             );
             idle(&history).await;
             assert_eq!(
@@ -2085,7 +1833,7 @@ mod tests {
         let (body, _) = written_turn_end("codex", event, src.path(), id, text);
         // The row the hook left (linked by its first event), whatever that event asks for.
         let history = History::open(home.path());
-        history.note_event("codex", "t1", None, &body, 1000, None);
+        history.note_event("codex", "t1", &body, 1000, None);
         let mut meta = history.get("codex", id).unwrap().unwrap();
         meta.distro = Some("Ubuntu".into());
         crate::history::archive::copy_transcript(home.path(), &meta).unwrap();
@@ -2100,7 +1848,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let history = History::open(home.path()).with_registry(Arc::new(Registry::new()));
         let body = agy_body(AGY_PRE, "PreInvocation", home.path(), ID);
-        assert_eq!(history.note_event("antigravity", "t1", None, &body, 1000, None), None);
+        assert_eq!(history.note_event("antigravity", "t1", &body, 1000, None), None);
         assert!(history.get("antigravity", ID).unwrap().is_none());
     }
 
@@ -2112,10 +1860,7 @@ mod tests {
         outside["transcriptPath"] = json!(home.path().join("notes.jsonl").to_string_lossy());
         let bad_id = agy_body(AGY_PRE, "PreInvocation", home.path(), "../x");
         for hostile in [outside, bad_id] {
-            assert_eq!(
-                history.note_event("antigravity", "t1", None, &hostile, 1000, None),
-                None
-            );
+            assert_eq!(history.note_event("antigravity", "t1", &hostile, 1000, None), None);
         }
         assert_eq!(history.latest_for_tab_of("t1", "antigravity"), None);
     }
@@ -2140,7 +1885,7 @@ mod tests {
         let body = agy_body(AGY_PRE, "PreInvocation", home.path(), ID);
         let typed = body["lastUserInput"].as_str().unwrap().to_string();
         assert!(!typed.is_empty());
-        history.note_event("antigravity", "t1", None, &body, 1000, None);
+        history.note_event("antigravity", "t1", &body, 1000, None);
         let row = history.get("antigravity", ID).unwrap().unwrap();
         assert!(!format!("{row:?}").contains(&typed));
         assert_no_file_holds(home.path(), &typed);
@@ -2153,7 +1898,6 @@ mod tests {
         history.note_event(
             "antigravity",
             "t1",
-            None,
             &agy_body(AGY_PRE, "PreInvocation", home.path(), ID),
             1000,
             None,
@@ -2167,7 +1911,6 @@ mod tests {
                 ..Default::default()
             };
             assert!(history.list(&query).unwrap().is_empty());
-            assert!(history.bookmarks(&query).unwrap().is_empty());
         }
     }
 
@@ -2177,7 +1920,7 @@ mod tests {
     fn stopped(history: &History, dir: &Path, id: &str, text: &str, at_ms: u64) -> SessionMeta {
         std::fs::write(dir.join(format!("{id}.jsonl")), text).unwrap();
         history
-            .note_event("claude", "t1", None, &body(STOP, dir, id), at_ms, None)
+            .note_event("claude", "t1", &body(STOP, dir, id), at_ms, None)
             .unwrap()
     }
 
@@ -2230,11 +1973,7 @@ mod tests {
         let history = History::open(home.path());
         history.set_settle(Duration::from_millis(20));
         let mut hook = stopped(&history, home.path(), ID, TOOLS, 2000);
-        hook.recordings.push(RecordingLink {
-            file: "t1-1.cast".into(),
-            first_ms: 1,
-            last_ms: 2,
-        });
+        hook.updated_ms = 9000;
         // An import holds the session, and a hook asks for a copy meanwhile: schedule_copy leaves it waiting.
         history.copying.lock().unwrap().insert(ID.into(), Some(hook));
         history.finish_copying(ID);
@@ -2242,8 +1981,56 @@ mod tests {
         let meta = crate::history::archive::read_meta(home.path(), "claude", ID)
             .unwrap()
             .unwrap();
-        assert_eq!(meta.recordings.len(), 1, "the waiting hook copy was dropped");
+        assert_eq!(meta.updated_ms, 9000, "the waiting hook copy was dropped");
         assert_eq!(history.search("typo", false, false).unwrap().len(), 1);
+    }
+
+    /// #718: the copy a turn's end asked for writes the sidecar with that end's time. An event of a session below the one
+    /// in front that comes while it does leaves the one in front the tab's latest (#689), also in an index rebuilt from
+    /// the sidecars.
+    #[test]
+    fn a_copy_never_undoes_that_the_one_in_front_stays_the_latest() {
+        const BELOW: &str = "00000000-0000-4000-8000-000000000002";
+        let home = tempfile::tempdir().unwrap();
+        let history = Arc::new(History::open(home.path()));
+        let front = stopped(&history, home.path(), ID, TOOLS, 2000);
+        let (noter, start) = (history.clone(), body(START, home.path(), BELOW));
+        let noted = archive::while_changing(move || {
+            noter.note_event_as("claude", "t1", &start, 3000, None, None, true);
+        });
+        history.copy_hooked(&front).unwrap().unwrap();
+        noted();
+        let latest = |history: &History| history.latest_for_tab_of("t1", "claude").unwrap().session_id;
+        assert_eq!(latest(&history), ID);
+        drop(history);
+        std::fs::remove_file(paths::index_file(home.path())).unwrap();
+        let rebuilt = History::open(home.path());
+        assert!(rebuilt.get("claude", BELOW).unwrap().is_some());
+        assert_eq!(latest(&rebuilt), ID, "after the index was rebuilt");
+    }
+
+    /// #718: what is written late with an earlier time (a turn's end recorded after a later event of a session below, or
+    /// the start-up pass's copy of a sidecar it read before that event) leaves the one in front the tab's latest (#689).
+    #[test]
+    fn a_late_write_with_an_earlier_time_leaves_the_one_in_front_the_latest() {
+        const BELOW: &str = "00000000-0000-4000-8000-000000000002";
+        for late in ["a turn's end", "the start-up pass"] {
+            let home = tempfile::tempdir().unwrap();
+            let history = History::open(home.path());
+            history.note_event("claude", "t1", &body(START, home.path(), ID), 1000, None);
+            let read_before = archive::read_meta(home.path(), "claude", ID).unwrap().unwrap();
+            let below = body(START, home.path(), BELOW);
+            history.note_event_as("claude", "t1", &below, 3000, None, None, true);
+            match late {
+                "a turn's end" => {
+                    let stop = body(STOP, home.path(), ID);
+                    history.note_event("claude", "t1", &stop, 2000, None).unwrap();
+                }
+                _ => assert!(history.import_bytes(&read_before, TOOLS.as_bytes()).unwrap()),
+            }
+            let latest = history.latest_for_tab_of("t1", "claude").unwrap();
+            assert_eq!(latest.session_id, ID, "{late}");
+        }
     }
 
     #[tokio::test]
@@ -2315,7 +2102,7 @@ mod tests {
             "codex" => codex_body(CODEX_START, dir, id),
             other => panic!("no start for {other}"),
         };
-        assert_eq!(history.note_event(agent, "t1", None, &start, 1000, None), None);
+        assert_eq!(history.note_event(agent, "t1", &start, 1000, None), None);
         let path = PathBuf::from(start["transcript_path"].as_str().unwrap());
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, text).unwrap();
@@ -2380,7 +2167,6 @@ mod tests {
             started_ms: 1000,
             updated_ms: 1000,
             previous_in_tab: None,
-            recordings: vec![],
             client: Default::default(),
             preset: None,
             distro: None,
@@ -2397,7 +2183,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let history = agy_history(home.path(), "C:/work/app");
         let body = agy_body(AGY_PRE, "PreInvocation", home.path(), ID);
-        history.note_event("antigravity", "t1", None, &body, 1000, None);
+        history.note_event("antigravity", "t1", &body, 1000, None);
         let path = PathBuf::from(body["transcriptPath"].as_str().unwrap());
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, "{}\n").unwrap();
@@ -2431,7 +2217,7 @@ mod tests {
         let body = codex_body(CODEX_START, src.path(), id);
         linked(&history, "codex", src.path(), id, CODEX_TUI);
         // Another tab goes on with the conversation after the pass listed it.
-        history.note_event("codex", "t2", None, &body, 2000, None);
+        history.note_event("codex", "t2", &body, 2000, None);
         let moved = history.waiting("codex", id).unwrap();
         assert_eq!((moved.tab_id.as_str(), moved.updated_ms), ("t2", 2000));
         assert_eq!(history.copy_uncopied(&no_distro_waits), 1);
@@ -2482,7 +2268,7 @@ mod tests {
             "transcript_path": fake::transcript(user, ID),
             "cwd": format!("/home/{user}/proj"),
         });
-        history.note_event("claude", "t1", None, &start, 1000, Some(fake::DISTRO));
+        history.note_event("claude", "t1", &start, 1000, Some(fake::DISTRO));
         json!({
             "hook_event_name": "Stop",
             "session_id": ID,
@@ -2613,7 +2399,7 @@ mod tests {
         start["session_id"] = json!(id);
         start["transcript_path"] = json!(format!("/home/{user}/.claude/sessions/{rollout}"));
         start["cwd"] = json!(format!("/home/{user}/proj"));
-        history.note_event("codex", "t1", None, &start, 1000, Some(fake::DISTRO));
+        history.note_event("codex", "t1", &start, 1000, Some(fake::DISTRO));
         assert_eq!(history.copy_uncopied(&|_| vec![fake::DISTRO.to_string()]), 1);
         let given = DEADLINES.with_borrow(Clone::clone);
         assert_eq!(given.len(), 2, "{given:?}");
@@ -2650,7 +2436,7 @@ mod tests {
         assert_eq!(fake::asked("hooker"), 0);
         assert!(!archive_file(home.path(), "claude", ID).exists());
         HOOKED_DISTRO_UP.store(true, Ordering::SeqCst);
-        history.note_event("claude", "t1", None, &stop, 2000, Some(fake::DISTRO));
+        history.note_event("claude", "t1", &stop, 2000, Some(fake::DISTRO));
         schedule_copy(history.clone(), meta());
         idle(&history).await;
         assert_eq!(fake::asked("hooker"), 1);

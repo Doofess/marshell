@@ -10,12 +10,11 @@ use marshell_protocol::history::{
     Client, Conversation, HistoryEntry, HistoryQuery, OwnAgentRef, Place, SearchHit, Turn, TurnItem,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
-use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// 2 added conversation fields and full-text search; 3 caches the person's marks; 4 where it ran; 5 the own agent it ran
-/// as (#526).
-const SCHEMA_VERSION: i64 = 5;
+/// as (#526); 6 has no bookmarks (#701).
+const SCHEMA_VERSION: i64 = 6;
 
 /// Each session owns a block of this many full-text rowids (one per turn), so its rows can be replaced
 /// by a rowid range instead of a scan of the whole table.
@@ -140,10 +139,6 @@ impl Index {
                  agent TEXT NOT NULL, session_id TEXT NOT NULL, tag TEXT NOT NULL, key TEXT NOT NULL,
                  PRIMARY KEY (agent, session_id, key)
              );
-             CREATE TABLE IF NOT EXISTS bookmarks (
-                 agent TEXT NOT NULL, session_id TEXT NOT NULL, at_ms INTEGER NOT NULL,
-                 PRIMARY KEY (agent, session_id, at_ms)
-             );
              CREATE VIRTUAL TABLE IF NOT EXISTS turns_fts USING fts5(
                  prompt, reply, tools, paths,
                  agent UNINDEXED, session_id UNINDEXED, turn UNINDEXED, at_ms UNINDEXED,
@@ -185,7 +180,7 @@ impl Index {
                 params![block, block + TURNS_PER_BLOCK],
             )?;
         }
-        for table in ["tags", "bookmarks", "sessions"] {
+        for table in ["tags", "sessions"] {
             tx.execute(
                 &format!("DELETE FROM {table} WHERE agent = ?1 AND session_id = ?2"),
                 params![agent, session_id],
@@ -193,20 +188,6 @@ impl Index {
         }
         tx.commit()?;
         Ok(())
-    }
-
-    /// Prompt times in turn order, using the session's full-text rowid block.
-    pub fn turn_times(&self, agent: &str, session_id: &str) -> anyhow::Result<Vec<(u32, u64)>> {
-        let Some(block) = existing_block(&self.conn, agent, session_id)? else {
-            return Ok(Vec::new());
-        };
-        let mut stmt = self
-            .conn
-            .prepare("SELECT turn, at_ms FROM turns_fts WHERE rowid >= ?1 AND rowid < ?2 ORDER BY rowid")?;
-        let rows = stmt.query_map(params![block, block + TURNS_PER_BLOCK], |row| {
-            Ok((row.get::<_, i64>(0)? as u32, row.get::<_, i64>(1)? as u64))
-        })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn get(&self, agent: &str, session_id: &str) -> anyhow::Result<Option<SessionMeta>> {
@@ -317,7 +298,7 @@ impl Index {
             "SELECT {ENTRY_COLUMNS}
              FROM sessions
              WHERE {filters}
-             ORDER BY updated_ms DESC, session_id LIMIT ?11"
+             ORDER BY updated_ms DESC, session_id LIMIT ?10"
         ))?;
         let rows = stmt.query_map(
             params![
@@ -327,7 +308,6 @@ impl Index {
                 q.model,
                 q.since_ms.map(|ms| ms as i64),
                 q.tag.as_ref().map(|s| s.to_lowercase()),
-                q.bookmarked.unwrap_or(false),
                 q.archived.unwrap_or(false),
                 place_name(q.place),
                 q.headless.unwrap_or(false),
@@ -376,82 +356,6 @@ impl Index {
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
-    }
-
-    /// Bookmarked turns, newest bookmark first. Multiple timestamps in one turn produce one hit.
-    pub fn bookmarks(&self, q: &HistoryQuery) -> anyhow::Result<Vec<SearchHit>> {
-        let filters = filters();
-        let mut stmt = self.conn.prepare(&format!(
-            "SELECT sessions.agent, sessions.session_id, COALESCE(sessions.name, sessions.title),
-                    sessions.cwd, bookmarks.at_ms, sessions.rowid, sessions.own_id, sessions.own_name
-             FROM bookmarks JOIN sessions
-               ON sessions.agent = bookmarks.agent AND sessions.session_id = bookmarks.session_id
-             WHERE {filters}
-             ORDER BY bookmarks.at_ms DESC, sessions.agent, sessions.session_id"
-        ))?;
-        let rows = stmt.query_map(
-            params![
-                q.agent,
-                q.project,
-                q.branch,
-                q.model,
-                q.since_ms.map(|ms| ms as i64),
-                q.tag.as_ref().map(|s| s.to_lowercase()),
-                q.bookmarked.unwrap_or(false),
-                q.archived.unwrap_or(false),
-                place_name(q.place),
-                q.headless.unwrap_or(false),
-            ],
-            |row| {
-                Ok((
-                    SearchHit {
-                        agent: row.get(0)?,
-                        session_id: row.get(1)?,
-                        title: row.get(2)?,
-                        cwd: row.get(3)?,
-                        turn: 0,
-                        at_ms: row.get::<_, i64>(4)? as u64,
-                        snippet: String::new(),
-                        own_agent: own_agent_at(row, 6)?,
-                    },
-                    row.get::<_, i64>(5)?,
-                ))
-            },
-        )?;
-        let mut times = HashMap::new();
-        let mut seen = HashSet::new();
-        let mut hits = Vec::new();
-        for row in rows {
-            let (mut hit, rowid) = row?;
-            let turns = match times.entry(rowid) {
-                std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
-                std::collections::hash_map::Entry::Vacant(entry) => {
-                    entry.insert(self.turn_times(&hit.agent, &hit.session_id)?)
-                }
-            };
-            hit.turn = marks::turn_for(hit.at_ms, turns);
-            if !seen.insert((rowid, hit.turn)) {
-                continue;
-            }
-            let prompt: Option<String> = self
-                .conn
-                .query_row(
-                    "SELECT prompt FROM turns_fts WHERE rowid = ?1",
-                    params![rowid * TURNS_PER_BLOCK + i64::from(hit.turn)],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            let prompt = prompt.unwrap_or_default();
-            hit.snippet = match prompt.char_indices().nth(120) {
-                Some((cut, _)) => format!("{}…", &prompt[..cut]),
-                None => prompt,
-            };
-            hits.push(hit);
-            if hits.len() == SEARCH_LIMIT as usize {
-                break;
-            }
-        }
-        Ok(hits)
     }
 
     /// The sessions that have an archive whose length is not the one last indexed, newest first.
@@ -632,6 +536,10 @@ fn check(file: &Path) -> Health {
 /// An import (no tab) over a row a Marshell tab owns keeps the owner, as `archive::write_meta` does.
 const KEEP_OWNER: &str = "sessions.tab_id <> '' AND excluded.tab_id = ''";
 
+/// In one tab the time never goes back, as in `archive::write_meta`: what is written late may carry an earlier one than
+/// `History::stay_latest` gave the row (#718). A conversation that moves to another tab takes that event's time.
+const KEEP_NEWER: &str = "sessions.tab_id <> '' AND excluded.tab_id IN ('', sessions.tab_id)";
+
 fn insert(conn: &Connection, meta: &SessionMeta) -> anyhow::Result<()> {
     conn.execute(
         &format!(
@@ -642,7 +550,7 @@ fn insert(conn: &Connection, meta: &SessionMeta) -> anyhow::Result<()> {
                  transcript_path = excluded.transcript_path,
                  started_ms = CASE WHEN {KEEP_OWNER} THEN min(started_ms, excluded.started_ms)
                      ELSE excluded.started_ms END,
-                 updated_ms = CASE WHEN {KEEP_OWNER} THEN max(updated_ms, excluded.updated_ms)
+                 updated_ms = CASE WHEN {KEEP_NEWER} THEN max(updated_ms, excluded.updated_ms)
                      ELSE excluded.updated_ms END,
                  previous_in_tab = CASE WHEN {KEEP_OWNER} THEN previous_in_tab ELSE excluded.previous_in_tab END,
                  client = CASE WHEN {KEEP_OWNER} THEN client ELSE excluded.client END,
@@ -666,8 +574,7 @@ fn insert(conn: &Connection, meta: &SessionMeta) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The where-clause shared by list and bookmarks, so the same filters always select the same conversations.
-/// Parameters ?1 to ?8 are the query's fields, ?9 the place and ?10 whether headless runs show.
+/// The list's where-clause. Parameters ?1 to ?7 are the query's fields, ?8 the place and ?9 whether headless runs show.
 fn filters() -> String {
     format!(
         "(?1 IS NULL OR sessions.agent = ?1) AND {} AND (?2 IS NULL OR cwd = ?2)
@@ -675,12 +582,10 @@ fn filters() -> String {
     AND (?5 IS NULL OR updated_ms >= ?5)
     AND (?6 IS NULL OR EXISTS (SELECT 1 FROM tags WHERE tags.agent = sessions.agent
         AND tags.session_id = sessions.session_id AND tags.key = ?6))
-    AND (NOT ?7 OR EXISTS (SELECT 1 FROM bookmarks WHERE bookmarks.agent = sessions.agent
-        AND bookmarks.session_id = sessions.session_id))
-    AND (?8 OR sessions.archived = 0)
+    AND (?7 OR sessions.archived = 0)
     AND {}",
         shown_agents(),
-        client_filter("?9", "?10")
+        client_filter("?8", "?9")
     )
 }
 
@@ -695,7 +600,7 @@ fn shown_agents() -> String {
     format!("sessions.agent NOT IN ({})", hidden.join(", "))
 }
 
-/// The condition on where a conversation ran, for list, bookmarks and search. `place` is a parameter holding
+/// The condition on where a conversation ran, for list and search. `place` is a parameter holding
 /// NULL, 'marshell' or 'outside'; `headless` one holding whether headless runs show.
 fn client_filter(place: &str, headless: &str) -> String {
     format!(
@@ -724,22 +629,11 @@ fn replace_marks(conn: &Connection, agent: &str, session_id: &str, marks: &Marks
     for value in &marks.tags {
         tag.execute(params![agent, session_id, value, value.to_lowercase()])?;
     }
-    conn.execute(
-        "DELETE FROM bookmarks WHERE agent = ?1 AND session_id = ?2",
-        params![agent, session_id],
-    )?;
-    let mut bookmark =
-        conn.prepare("INSERT OR IGNORE INTO bookmarks (agent, session_id, at_ms) VALUES (?1, ?2, ?3)")?;
-    for at in &marks.bookmarks {
-        bookmark.execute(params![agent, session_id, *at as i64])?;
-    }
     Ok(())
 }
 
 const ENTRY_COLUMNS: &str = "agent, session_id, tab_id, cwd, COALESCE(name, title), branch, model, version,
-    limited, turns, started_ms, updated_ms, pinned, archived, name IS NOT NULL,
-    (SELECT COUNT(*) FROM bookmarks WHERE bookmarks.agent = sessions.agent AND bookmarks.session_id = sessions.session_id),
-    client, own_id, own_name";
+    limited, turns, started_ms, updated_ms, pinned, archived, name IS NOT NULL, client, own_id, own_name";
 
 /// The own agent a row records, from its `own_id` and `own_name` columns at `at` and `at + 1`: both, or none.
 fn own_agent_at(row: &Row, at: usize) -> rusqlite::Result<Option<OwnAgentRef>> {
@@ -772,9 +666,8 @@ fn read_entry(conn: &Connection, row: &Row) -> rusqlite::Result<HistoryEntry> {
         pinned: row.get(12)?,
         archived: row.get(13)?,
         named: row.get(14)?,
-        bookmarks: row.get::<_, i64>(15)? as u32,
-        client: Client::from_name(&row.get::<_, String>(16)?),
-        own_agent: own_agent_at(row, 17)?,
+        client: Client::from_name(&row.get::<_, String>(15)?),
+        own_agent: own_agent_at(row, 16)?,
     })
 }
 
@@ -788,7 +681,6 @@ fn read_row(row: &Row) -> rusqlite::Result<SessionMeta> {
         started_ms: row.get::<_, i64>(5)? as u64,
         updated_ms: row.get::<_, i64>(6)? as u64,
         previous_in_tab: row.get(7)?,
-        recordings: vec![],
         client: Client::from_name(&row.get::<_, String>(8)?),
         preset: None,
         distro: None,
@@ -813,7 +705,6 @@ mod tests {
             started_ms: 1,
             updated_ms: updated,
             previous_in_tab: previous.map(Into::into),
-            recordings: vec![],
             client: Default::default(),
             preset: None,
             distro: None,
@@ -839,7 +730,6 @@ mod tests {
                     tags: vec!["Zed".into(), "Bug".into()],
                     pinned: !archived,
                     archived,
-                    bookmarks: vec![100, 200],
                 },
             )
             .unwrap();
@@ -857,21 +747,8 @@ mod tests {
             assert_eq!(entry.session_id, id);
             assert_eq!(entry.title, format!("Named {id}"));
             assert_eq!(entry.tags, ["Zed", "Bug"]);
-            assert_eq!(
-                (entry.pinned, entry.archived, entry.named, entry.bookmarks),
-                (pinned, archived, true, 2)
-            );
+            assert_eq!((entry.pinned, entry.archived, entry.named), (pinned, archived, true));
         }
-        let hits = index.bookmarks(&q).unwrap();
-        assert_eq!(hits.len(), 2, "timestamps in the same turn collapse to one hit");
-        for id in ["a", "b"] {
-            let hit = hits.iter().find(|h| h.session_id == id).unwrap();
-            assert_eq!(hit.title, format!("Named {id}"));
-            assert_eq!((hit.turn, hit.at_ms, hit.snippet.as_str()), (0, 200, ""));
-        }
-        let hits = index.bookmarks(&HistoryQuery::default()).unwrap();
-        assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].session_id, "a");
     }
 
     // A guard test: SQLite most likely answers this way already, and the explicit `rowid DESC` pins it.
@@ -932,7 +809,6 @@ mod tests {
         let entry = index.entry("claude", "a").unwrap().unwrap();
         assert_eq!(entry.tags, ["Zed", "Bug"]);
         assert!(entry.pinned && entry.named);
-        assert_eq!(entry.bookmarks, 2);
     }
 
     fn marked_pair() -> (tempfile::TempDir, Index) {
@@ -952,7 +828,6 @@ mod tests {
                 "a",
                 &Marks {
                     tags: vec!["Bug".into(), "UI".into()],
-                    bookmarks: vec![1000],
                     ..Marks::default()
                 },
             )
@@ -1008,38 +883,12 @@ mod tests {
             assert_eq!(entries.len(), 1);
             assert_eq!(entries[0].session_id, "a");
             assert_eq!(entries[0].tags, ["Bug", "UI"]);
-            assert_eq!(index.bookmarks(&q).unwrap().len(), 1);
         }
         let q = HistoryQuery {
             tag: Some("missing".into()),
             ..HistoryQuery::default()
         };
         assert!(index.list(&q).unwrap().is_empty());
-        assert!(index.bookmarks(&q).unwrap().is_empty());
-    }
-
-    #[test]
-    fn bookmarked_filter_lists_only_bookmarked() {
-        let (_home, index) = marked_pair();
-        let entries = index
-            .list(&HistoryQuery {
-                bookmarked: Some(true),
-                ..HistoryQuery::default()
-            })
-            .unwrap();
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].session_id, "a");
-        assert_eq!(entries[0].bookmarks, 1);
-        assert_eq!(
-            index
-                .list(&HistoryQuery {
-                    bookmarked: Some(false),
-                    ..HistoryQuery::default()
-                })
-                .unwrap()
-                .len(),
-            2
-        );
     }
 
     fn with_client(session: &str, client: Client) -> SessionMeta {
@@ -1148,6 +997,46 @@ mod tests {
         assert_eq!(index.entry("claude", "t").unwrap().unwrap().client, Client::Terminal);
     }
 
+    /// #701: an index an older version made, with its bookmarks, is replaced as at any schema change, and a search finds
+    /// what it found before.
+    #[test]
+    fn an_index_from_schema_5_is_rebuilt_without_bookmarks_and_searched() {
+        let home = tempfile::tempdir().unwrap();
+        seed_marks(home.path());
+        let file = paths::index_file(home.path());
+        let conn = Connection::open(&file).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE sessions (agent TEXT, session_id TEXT, title TEXT);
+            CREATE TABLE bookmarks (agent TEXT NOT NULL, session_id TEXT NOT NULL, at_ms INTEGER NOT NULL,
+                PRIMARY KEY (agent, session_id, at_ms));
+            INSERT INTO bookmarks VALUES ('claude', 'a', 100); PRAGMA user_version = 5;",
+        )
+        .unwrap();
+        drop(conn);
+        let (index, opened) = Index::open(home.path()).unwrap();
+        assert!(matches!(opened, Opened::Upgraded { sessions: 2 }));
+        let left: i64 = index
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_schema WHERE name LIKE '%bookmark%' OR sql LIKE '%bookmark%'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(left, 0);
+        assert_rebuilt_marks(&index);
+        // Search fills in as the start-up pass reads each conversation's copy.
+        let c = conversation("Parsed title", None, None, &["needle"]);
+        index.index_conversation(&meta("a", "t1", 1, None), &c, 1).unwrap();
+        let hits = index.search("needle", false, false).unwrap();
+        assert_eq!(
+            hits.iter()
+                .map(|h| (h.session_id.as_str(), h.title.as_str()))
+                .collect::<Vec<_>>(),
+            [("a", "Named a")]
+        );
+    }
+
     #[test]
     fn search_skips_archived_unless_asked() {
         let (_home, index) = marked_pair();
@@ -1200,72 +1089,6 @@ mod tests {
         assert_eq!(entry.title, "New parsed title");
         assert!(!entry.named && !entry.pinned);
         assert!(entry.tags.is_empty());
-        assert_eq!(entry.bookmarks, 0);
-    }
-
-    #[test]
-    fn bookmarks_resolve_to_turns_newest_first() {
-        let (_home, index) = fresh();
-        let mut c = conversation(
-            "Parsed title",
-            Some("main"),
-            Some("opus"),
-            &["first", "middle", &"界".repeat(121)],
-        );
-        for (turn, at) in c.turns.iter_mut().zip([100, 200, 300]) {
-            turn.at_ms = at;
-        }
-        index.index_conversation(&meta("a", "t1", 1, None), &c, 1).unwrap();
-        index
-            .set_marks(
-                "claude",
-                "a",
-                &Marks {
-                    name: Some("Named".into()),
-                    bookmarks: vec![50, 100, 250, 260, 999],
-                    ..Marks::default()
-                },
-            )
-            .unwrap();
-        assert_eq!(index.turn_times("claude", "a").unwrap(), [(0, 100), (1, 200), (2, 300)]);
-        assert!(index.turn_times("claude", "missing").unwrap().is_empty());
-        let hits = index.bookmarks(&HistoryQuery::default()).unwrap();
-        assert_eq!(
-            hits.iter().map(|h| (h.turn, h.at_ms)).collect::<Vec<_>>(),
-            [(2, 999), (1, 260), (0, 100)]
-        );
-        assert_eq!(hits[0].snippet, format!("{}…", "界".repeat(120)));
-        assert_eq!(hits[1].snippet, "middle");
-        assert_eq!(hits[2].snippet, "first");
-        assert!(hits.iter().all(|h| h.title == "Named" && h.cwd == "c"));
-        for q in [
-            HistoryQuery {
-                agent: Some("codex".into()),
-                ..HistoryQuery::default()
-            },
-            HistoryQuery {
-                project: Some("other".into()),
-                ..HistoryQuery::default()
-            },
-            HistoryQuery {
-                branch: Some("dev".into()),
-                ..HistoryQuery::default()
-            },
-            HistoryQuery {
-                model: Some("sonnet".into()),
-                ..HistoryQuery::default()
-            },
-            HistoryQuery {
-                since_ms: Some(2),
-                ..HistoryQuery::default()
-            },
-        ] {
-            assert!(index.bookmarks(&q).unwrap().is_empty());
-        }
-        index.mark_limited(&meta("a", "t1", 1, None), 2).unwrap();
-        let hits = index.bookmarks(&HistoryQuery::default()).unwrap();
-        assert_eq!(hits.len(), 1);
-        assert_eq!((hits[0].turn, hits[0].at_ms, hits[0].snippet.as_str()), (0, 999, ""));
     }
 
     #[test]
@@ -1277,14 +1100,13 @@ mod tests {
                 "b",
                 &Marks {
                     tags: vec!["Keep".into()],
-                    bookmarks: vec![1000],
                     ..Marks::default()
                 },
             )
             .unwrap();
         index.remove("claude", "a").unwrap();
         index.remove("claude", "a").unwrap();
-        for table in ["sessions", "tags", "bookmarks", "turns_fts"] {
+        for table in ["sessions", "tags", "turns_fts"] {
             let count: i64 = index
                 .conn
                 .query_row(
@@ -1305,7 +1127,6 @@ mod tests {
             assert_eq!(count, 1, "{table} keeps the other session");
         }
         assert_eq!(index.search("needle", false, false).unwrap()[0].session_id, "b");
-        assert_eq!(index.bookmarks(&HistoryQuery::default()).unwrap()[0].session_id, "b");
     }
 
     #[test]
@@ -1357,8 +1178,8 @@ mod tests {
         assert_eq!(index.latest_for_tab_of("t1", "antigravity").unwrap(), None);
     }
 
-    /// History lists, bookmarks and searches no conversation of a recognised harness (rows an older Marshell indexed
-    /// for Qwen Code and Copilot CLI), nor Antigravity's. The rows stay in the index; nothing is deleted.
+    /// History lists and searches no conversation of a recognised harness (rows an older Marshell indexed for Qwen Code
+    /// and Copilot CLI), nor Antigravity's. The rows stay in the index; nothing is deleted.
     #[test]
     fn recognised_and_antigravity_conversations_are_not_listed_or_searched() {
         let (_home, index) = fresh();
@@ -1371,28 +1192,15 @@ mod tests {
             index
                 .index_conversation(&meta, &conversation("Title", None, None, &["needle"]), 1)
                 .unwrap();
-            let marks = Marks {
-                bookmarks: vec![1],
-                ..Marks::default()
-            };
-            index.set_marks(agent, agent, &marks).unwrap();
         }
         let listed = |agent: Option<&str>| -> Vec<String> {
             let q = HistoryQuery {
                 agent: agent.map(Into::into),
                 ..HistoryQuery::default()
             };
-            let mut rows: Vec<String> = index.list(&q).unwrap().into_iter().map(|e| e.agent).collect();
-            rows.extend(
-                index
-                    .bookmarks(&q)
-                    .unwrap()
-                    .into_iter()
-                    .map(|h| format!("bookmark:{}", h.agent)),
-            );
-            rows
+            index.list(&q).unwrap().into_iter().map(|e| e.agent).collect()
         };
-        assert_eq!(listed(None), ["claude", "bookmark:claude"]);
+        assert_eq!(listed(None), ["claude"]);
         for agent in &agents[1..] {
             assert!(listed(Some(agent)).is_empty(), "{agent}");
         }

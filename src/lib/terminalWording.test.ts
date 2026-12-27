@@ -54,7 +54,7 @@ const conversation: Conversation = {
   model: "opus",
   version: "2.1.300",
   limited: false,
-  marks: { tags: [], pinned: false, archived: false, bookmarked_turns: [] },
+  marks: { tags: [], pinned: false, archived: false },
   turns: [],
 };
 const noop = () => {};
@@ -68,7 +68,6 @@ const history = (liveTab: string | null) =>
       liveTab,
       onFork: noop,
       onPatch: noop,
-      onBookmark: noop,
       onExport: noop,
       onCopyMarkdown: noop,
       onCopyResume: noop,
@@ -170,7 +169,7 @@ describe("terminal wording", () => {
   });
   it("splits the terminal commands into Terminals and In the terminal", () => {
     const group = (id: string) => COMMANDS.find((c) => c.id === id)?.group;
-    for (const id of ["find", "capture", "prompt-next", "prompt-prev", "bookmark"]) expect(group(id), id).toBe("In the terminal");
+    for (const id of ["find", "capture", "prompt-next", "prompt-prev"]) expect(group(id), id).toBe("In the terminal");
     for (const id of ["close", "rename", "move-up", "move-down", "launcher", "nav-next-pane", "nav-none"]) expect(group(id), id).toBe("Terminals");
   });
   it("has one Terminals and one In the terminal heading in the shortcut sheet", () => {

@@ -1467,7 +1467,7 @@ mod tests {
         });
         // As a report of that process is recorded (`hook::distro_of_call`).
         st.tab_distros().guess(&ConversationKey::by_id("claude", "s1"), A);
-        st.history().note_event("claude", "t1", None, &body, 1, Some(A));
+        st.history().note_event("claude", "t1", &body, 1, Some(A));
         assert!(guessed_folder(&st, &info, "claude"), "a conversation's");
         for (family, command) in [
             (ShellFamily::Wsl, &["wsl.exe"][..]),
@@ -1647,7 +1647,7 @@ mod tests {
             "hook_event_name": "SessionStart", "session_id": "abc-1", "transcript_path": transcript.to_string_lossy(),
             "cwd": cwd,
         });
-        st.history().note_event("claude", "t1", None, &body, 1, None);
+        st.history().note_event("claude", "t1", &body, 1, None);
         assert_eq!(st.history().latest_for_tab("t1").unwrap().cwd, cwd);
     }
 
@@ -2200,7 +2200,6 @@ mod tests {
             rows: 24,
             on_exit: None,
             on_mark: None,
-            record: None,
             classify: None,
             initial_command: None,
             nonce: None,
@@ -2370,7 +2369,7 @@ mod tests {
                 "hook_event_name": "SessionStart", "session_id": "abc-3",
                 "transcript_path": fake::transcript(user, "abc-3"), "cwd": cwd,
             });
-            st.history().note_event("claude", "t1", None, &body, 2, Some(distro));
+            st.history().note_event("claude", "t1", &body, 2, Some(distro));
         }
         let answers = with_no_distros(resume_and_fork(&st, "abc-3"));
         let sentence = "Its directory is in the WSL distro NoSuchDistro7k and its profile names NoSuchDistro6k, so {action} \
@@ -2468,7 +2467,7 @@ mod tests {
                 "hook_event_name": "SessionStart", "session_id": "abc-2",
                 "transcript_path": fake::transcript("history-moved", "abc-2"), "cwd": cwd,
             });
-            st.history().note_event("claude", "t1", None, &body, 2, Some(distro));
+            st.history().note_event("claude", "t1", &body, 2, Some(distro));
         }
         let open = history_open_outside(State(st.clone()), Path(("claude".into(), "abc-2".into()))).await;
         let refused = named_another("NoSuchDistro7k", "NoSuchDistro6k");
@@ -2543,8 +2542,7 @@ mod tests {
             "transcript_path": fake::transcript("commander", "abc-1"),
             "cwd": "/home/commander/proj",
         });
-        st.history()
-            .note_event("claude", "t1", None, &body, 1, Some(fake::DISTRO));
+        st.history().note_event("claude", "t1", &body, 1, Some(fake::DISTRO));
         for (purpose, mode) in [
             (None, None),
             (Some(CommandPurpose::Resume), None),
@@ -2728,8 +2726,7 @@ mod tests {
             "transcript_path": fake::transcript(user, "abc-1"),
             "cwd": format!("/home/{user}/proj"),
         });
-        st.history()
-            .note_event("claude", "t1", None, &body, 1, Some(fake::DISTRO));
+        st.history().note_event("claude", "t1", &body, 1, Some(fake::DISTRO));
         (st, home, work)
     }
 

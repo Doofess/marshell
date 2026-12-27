@@ -882,7 +882,7 @@ mod tests {
             "transcript_path": rollout.to_string_lossy(),
             "cwd": cwd,
         });
-        st.history().note_event("codex", "t1", None, &body, 1, None);
+        st.history().note_event("codex", "t1", &body, 1, None);
         let info = st.registry().row("t1").unwrap();
         assert_eq!(conversation_folder(&st, &info, "my-codex"), Some(cwd));
     }
@@ -1288,7 +1288,7 @@ mod tests {
                 "transcript_path": file.to_string_lossy(),
                 "cwd": "/home/u/proj",
             });
-            st.history().note_event("claude", "t1", None, &body, 1, None);
+            st.history().note_event("claude", "t1", &body, 1, None);
         }
         let info = st.registry().row("t1").unwrap();
         assert_eq!(info.current_dir.as_deref(), Some("/home/u/proj"));
@@ -1421,8 +1421,7 @@ mod tests {
             "transcript_path": fake::transcript(USER, ID),
             "cwd": work.path().to_string_lossy(),
         });
-        st.history()
-            .note_event("claude", "t1", None, &body, 1, Some(fake::DISTRO));
+        st.history().note_event("claude", "t1", &body, 1, Some(fake::DISTRO));
         std::fs::remove_file(&file).unwrap();
         let info = st.registry().row("t1").unwrap();
         let bar = || async {

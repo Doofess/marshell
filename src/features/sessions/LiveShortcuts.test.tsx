@@ -29,7 +29,7 @@ describe("LiveShortcuts", () => {
     expect(h).not.toContain("Go to session");
     expect(h).not.toContain("Search in scrollback");
     expect(h).toContain("History");
-    expect(h).toContain("Bookmark this point");
+    expect(h).not.toContain("Bookmark this point");
   });
   it("teaches the navigation chords: Ctrl+Shift+Tab selects the terminal, and the arrows move the cursor", () => {
     expect(h).toContain("Go to the next terminal or panel");

@@ -1,48 +1,109 @@
-/* The terminal font list: each option is its name over a sample line, both drawn in that font (set inline on the label).
-   A native radio group, so the arrow keys move the choice; the chosen option carries the shared selected mark. */
+/* The terminal font list: a search box over a listbox, each row its name over a sample line, both drawn in that font (set
+   inline on the row), and Apply under it. The chosen font carries the shared selected mark, the saved one a word beside its
+   name; while the search box has the keyboard, a ring marks the row the arrows are on. */
 .font-picker {
   display: grid;
   gap: var(--space-2);
   min-inline-size: 0;
+  /* Room for Apply's focus ring when the page scrolls to it. */
+  scroll-margin-block-end: var(--space-2);
+}
+.font-picker__search {
+  inline-size: min(32ch, 100%);
+}
+/* Its height follows the page's (Settings' scroller is a size container), so the preview and the size stay near it. */
+.font-picker__list {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
   margin: 0;
   padding: 0;
-  border: 0;
+  list-style: none;
+  max-block-size: clamp(8.5rem, 40cqb, 22rem);
+  overflow-y: auto;
 }
-.font-picker__list {
-  display: grid;
-  gap: var(--space-1);
-}
+/* A row off screen is not drawn, so its font is loaded only when it comes into view: a PC can have several hundred. The height
+   and the line heights are set here, so a font with unusual measures changes neither. */
 .font-picker__option {
+  content-visibility: auto;
   display: grid;
-  gap: 2px;
-  min-block-size: 44px;
-  padding: var(--space-2) var(--space-4) var(--space-2) var(--space-3);
+  align-content: center;
+  flex: none;
+  block-size: calc((var(--text-15) + var(--text-13)) * 1.4 + var(--space-2) * 2);
+  overflow: clip;
+  padding-inline: var(--space-3) var(--space-4);
   border-radius: var(--radius);
   background: var(--fill);
+  line-height: 1.4;
+  white-space: nowrap;
   /* Dim until picked: SelectedMark's strong text on the chosen option is a second cue beside its fill (owner's ruling, 2026-12-05). */
   color: var(--text-2);
   cursor: pointer;
 }
-/* The native radio stays in the tab order and the accessibility tree; the option is what is seen. */
-.font-picker__option input {
-  position: absolute;
-  opacity: 0;
-  inline-size: 1px;
-  block-size: 1px;
-  margin: 0;
+/* The one row with a sentence to read: it wraps, and may be taller than the rest. */
+.font-picker__option[data-missing] {
+  block-size: auto;
+  padding-block: var(--space-2);
+  white-space: normal;
 }
-.font-picker__option:has(input:focus-visible) {
-  outline: 2px solid var(--focus, var(--accent));
-  outline-offset: 2px;
+.font-picker__head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-3);
 }
 .font-picker__name {
+  overflow: clip;
+  text-overflow: ellipsis;
   font-size: var(--text-15);
   font-weight: 600;
 }
+.font-picker__tag {
+  flex: none;
+  font-family: var(--font-ui);
+  font-size: var(--text-12);
+  font-weight: 500;
+  color: var(--text-1);
+}
 .font-picker__sample {
+  overflow: clip;
   font-size: var(--text-13);
   color: var(--text-2);
+}
+.font-picker__note {
+  font-family: var(--font-ui);
+  font-size: var(--text-13);
+  color: var(--text-1);
+}
+.font-picker__apply-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+}
+/* Off reads by its thinner fill and dimmer ink, and keeps its place in the tab order. */
+.font-picker__apply.settings__btn[aria-disabled="true"] {
+  background: var(--fill);
+  color: var(--text-2);
+  cursor: default;
+}
+.font-picker__status {
+  flex: 1 1 12rem;
+  margin: 0;
+  font-size: var(--text-13);
+  color: var(--text-1);
   overflow-wrap: anywhere;
+}
+.font-picker__status[data-tone="same"] {
+  color: var(--text-2);
+}
+.font-picker__status[data-tone="failed"] {
+  padding-inline-start: var(--space-3);
+  border-inline-start: 3px solid var(--error);
+}
+.font-picker:has(.font-picker__search:focus-visible) .font-picker__option[data-active] {
+  outline: 2px solid var(--focus, var(--accent));
+  outline-offset: -2px;
 }
 .font-picker__option:active {
   background: var(--fill-strong);
@@ -52,18 +113,29 @@
     background: var(--hover, var(--fill-strong));
   }
 }
-.font-picker__other {
-  display: grid;
-  gap: var(--space-1);
-  max-inline-size: 32ch;
-}
 
+/* The chosen font keeps SelectedMark's Highlight outline; the keys' row is dashed, and dashed Highlight where it is both. */
 @media (forced-colors: active) {
   .font-picker__option {
     background: Canvas;
     color: CanvasText;
   }
-  .font-picker__sample {
+  .font-picker__sample,
+  .font-picker__note,
+  .font-picker__tag {
     color: CanvasText;
+  }
+  .font-picker__apply.settings__btn[aria-disabled="true"] {
+    color: GrayText;
+  }
+  /* The focus ring of an off button stays the system's own. */
+  .font-picker__apply.settings__btn[aria-disabled="true"]:not(:focus-visible) {
+    outline-color: GrayText;
+  }
+  .font-picker:has(.font-picker__search:focus-visible) .font-picker__option[data-active] {
+    outline: 2px dashed CanvasText;
+  }
+  .font-picker:has(.font-picker__search:focus-visible) .font-picker__option[data-active][aria-selected="true"] {
+    outline: 2px dashed Highlight;
   }
 }

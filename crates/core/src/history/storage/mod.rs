@@ -1,12 +1,9 @@
 //! The storage thread: housekeeping for the files history keeps on disk.
 //!
-//! The thread ticks every minute and when nudged. A tick compresses the recordings that have finished
-//! (the plain ones left by earlier runs too), then runs the retention cleanup when it is due. A later step
-//! of the tick is the backup mirror. It owns one plain `std::thread`, as the importer does, and checks for a
-//! halt between files.
+//! The thread ticks every minute and when nudged. A tick runs the retention cleanup when it is due, then the
+//! backup mirror. It owns one plain `std::thread`, as the importer does, and checks for a halt between files.
 
 pub mod backup;
-pub mod compress;
 pub mod retention;
 
 use super::recorder::History;
@@ -26,7 +23,7 @@ pub struct StorageTiming {
     pub tick: Duration,
     /// How often the retention cleanup runs.
     pub cleanup_every: Duration,
-    /// How long a recording must have gone unmodified before it is compressed or removed.
+    /// How long a file must have gone unmodified before it is removed, or copied into the backup.
     pub settle: Duration,
 }
 
@@ -57,8 +54,6 @@ enum Msg {
 /// What is in use right now, so housekeeping leaves it alone.
 #[derive(Clone, Debug, Default)]
 pub struct Open {
-    /// The recording files sessions are still writing.
-    pub recordings: HashSet<PathBuf>,
     /// The tabs that are open: their images stay.
     pub tabs: HashSet<String>,
 }
@@ -158,22 +153,12 @@ impl Storage {
     /// Links are skipped.
     pub fn usage(&self, limits: RetentionLimits) -> StorageReport {
         let home = &self.shared.home;
-        let index = paths::index_file(home);
-        let with = |suffix: &str| {
-            let mut name = index.clone().into_os_string();
-            name.push(suffix);
-            PathBuf::from(name)
-        };
         StorageReport {
             transcripts: folder_bytes(&paths::archive_root(home)),
-            recordings: folder_bytes(&paths::recordings_dir(home)),
             attachments: folder_bytes(&paths::attachments_dir(home)),
             snapshots: folder_bytes(&paths::snapshots_dir(home)),
             logs: folder_bytes(&paths::logs_dir(home)),
-            index: [index.clone(), with("-wal"), with("-shm")]
-                .iter()
-                .map(|f| file_bytes(f))
-                .sum(),
+            index: index_bytes(&paths::index_file(home)),
             limits,
             last_cleanup: self.last_cleanup(),
             backup: self.backup_status(),
@@ -196,7 +181,7 @@ impl Storage {
         let _ = self.tx.send(Msg::Stop);
     }
 
-    /// Ends the thread (after the file it is compressing) and waits for it.
+    /// Ends the thread (after the file it is working on) and waits for it.
     pub fn stop(&self) {
         self.halt();
         let handle = self.thread.lock().unwrap().take();
@@ -215,6 +200,20 @@ fn file_bytes(path: &std::path::Path) -> u64 {
         Ok(meta) if meta.is_file() => meta.len(),
         _ => 0,
     }
+}
+
+/// The bytes of the index, its `-wal` and `-shm`, and the indexes a schema change moved aside, which are named after it.
+fn index_bytes(index: &std::path::Path) -> u64 {
+    let (Some(dir), Some(name)) = (index.parent(), index.file_name().and_then(|n| n.to_str())) else {
+        return 0;
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
+    entries
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with(name))
+        // Asked of the file, since a listing can give an old length for one that is open.
+        .map(|entry| file_bytes(&entry.path()))
+        .sum()
 }
 
 /// The bytes of every regular file under `dir`. A link (or junction) is not followed or counted.
@@ -274,13 +273,9 @@ impl Worker {
         }
     }
 
-    /// One pass, in order: compress, cleanup when it is due or was asked for, then mirror.
+    /// One pass, in order: cleanup when it is due or was asked for, then mirror.
     /// A step that fails is logged and the next still runs.
     fn tick(&mut self, cleanup_now: bool) {
-        if self.stopped.load(Ordering::SeqCst) {
-            return;
-        }
-        self.compress_finished();
         if self.stopped.load(Ordering::SeqCst) {
             return;
         }
@@ -313,7 +308,6 @@ impl Worker {
         let outcome = backup::mirror_with(
             &self.shared.home,
             std::path::Path::new(&dir),
-            &*self.shared.open,
             self.timing.settle,
             &|| stopped.load(Ordering::SeqCst),
         );
@@ -368,26 +362,6 @@ impl Worker {
         let run = retention::apply(&items, &chosen);
         *self.shared.last_cleanup.lock().unwrap() = Some(run);
     }
-
-    /// Compresses the finished plain recordings, one at a time, oldest first.
-    fn compress_finished(&self) {
-        let dir = paths::recordings_dir(&self.shared.home);
-        // The folder first, the open set second: a recording that finishes in between reads as open or as
-        // finished, and one that starts in between isn't listed.
-        let listed = compress::list_plain(&dir);
-        if listed.is_empty() {
-            return;
-        }
-        let open = (self.shared.open)().recordings;
-        for path in compress::select_finished(listed, &open, SystemTime::now(), self.timing.settle) {
-            if self.stopped.load(Ordering::SeqCst) {
-                return;
-            }
-            if let Err(err) = compress::compress(&path) {
-                tracing::warn!("could not compress {}: {err:#}", path.display());
-            }
-        }
-    }
 }
 
 #[cfg(test)]
@@ -433,7 +407,6 @@ mod tests {
         };
         put(paths::archive_dir(h, "claude").join("a.jsonl.zst"), 10);
         put(paths::archive_dir(h, "codex").join("b.jsonl.zst"), 5);
-        put(paths::recordings_dir(h).join("t-1.cast.zst"), 20);
         put(paths::attachments_dir(h).join("t1").join("i.png"), 30);
         put(paths::snapshots_dir(h).join("s1").join("f"), 40);
         put(paths::logs_dir(h).join("marshell.log"), 50);
@@ -441,6 +414,9 @@ mod tests {
         // Opening the history made the index; the side files are added after.
         put(h.join("history").join("index.sqlite-wal"), 7);
         put(h.join("history").join("index.sqlite-shm"), 3);
+        // The index an update moved aside is on the disk too (#701), and no other figure counts it.
+        put(h.join("history").join("index.sqlite.v5-1766700000000"), 400);
+        put(h.join("history").join("notes.txt"), 1000);
         let index_len = std::fs::metadata(paths::index_file(h)).unwrap().len();
         let limits = RetentionLimits {
             limit_gb: Some(5),
@@ -450,47 +426,15 @@ mod tests {
         assert_eq!(
             (
                 report.transcripts,
-                report.recordings,
                 report.attachments,
                 report.snapshots,
                 report.logs,
                 report.index
             ),
-            (15, 20, 30, 40, 50, index_len + 10)
+            (15, 30, 40, 50, index_len + 410)
         );
         assert_eq!(report.limits, limits);
         assert_eq!(report.last_cleanup, None);
-        storage.stop();
-    }
-
-    #[test]
-    fn a_tick_compresses_a_finished_recording_and_skips_an_open_one() {
-        let home = tempfile::tempdir().unwrap();
-        let dir = paths::recordings_dir(home.path());
-        std::fs::create_dir_all(&dir).unwrap();
-        let open = dir.join("t1-1000.cast");
-        std::fs::write(&open, b"open").unwrap();
-        std::fs::write(dir.join("t2-2000.cast"), b"finished").unwrap();
-        let storage = start(
-            home.path(),
-            Open {
-                recordings: [open.clone()].into(),
-                tabs: HashSet::new(),
-            },
-        );
-        storage.nudge(Nudge::Tick);
-        assert!(wait_for(
-            || dir.join("t2-2000.cast.zst").exists() && !dir.join("t2-2000.cast").exists()
-        ));
-        assert_eq!(
-            zstd::decode_all(File::open(dir.join("t2-2000.cast.zst")).unwrap()).unwrap(),
-            b"finished"
-        );
-        // The open file is still there after a second pass, which the nudge asked for.
-        storage.nudge(Nudge::Tick);
-        std::thread::sleep(Duration::from_millis(200));
-        assert!(open.exists());
-        assert!(!dir.join("t1-1000.cast.zst").exists());
         storage.stop();
     }
 
@@ -499,23 +443,20 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let outer = tempfile::tempdir().unwrap();
         let dir = outer.path().join("usb");
-        let recordings = paths::recordings_dir(home.path());
-        std::fs::create_dir_all(&recordings).unwrap();
-        std::fs::write(recordings.join("t1-1000.cast.zst"), b"recording").unwrap();
+        let archive = paths::archive_dir(home.path(), "claude");
+        std::fs::create_dir_all(&archive).unwrap();
+        std::fs::write(archive.join("a.jsonl.zst"), b"transcript").unwrap();
         let settings = marshell_protocol::api::Settings {
             history_backup_dir: Some(dir.to_string_lossy().into_owned()),
             ..Default::default()
         };
         crate::settings::save(home.path(), &settings).unwrap();
-        // A recording to compress still gets compressed while the backup fails.
-        std::fs::write(recordings.join("t2-2000.cast"), b"finished").unwrap();
         let storage = start(home.path(), Open::default());
         assert!(wait_for(|| storage.backup_status().error.is_some()));
         let status = storage.backup_status();
         assert_eq!(status.dir.as_deref(), Some(dir.to_string_lossy().as_ref()));
         assert_eq!(status.last_copy_ms, None);
         assert_eq!(status.error.as_deref(), Some("That folder doesn't exist."));
-        assert!(wait_for(|| recordings.join("t2-2000.cast.zst").exists()));
 
         std::fs::create_dir(&dir).unwrap();
         storage.nudge(Nudge::Tick);
@@ -524,9 +465,10 @@ mod tests {
         assert_eq!(status.error, None);
         let copy = dir
             .join(backup::TARGET_NAME)
-            .join("recordings")
-            .join("t1-1000.cast.zst");
-        assert_eq!(std::fs::read(copy).unwrap(), b"recording");
+            .join("archive")
+            .join("claude")
+            .join("a.jsonl.zst");
+        assert_eq!(std::fs::read(copy).unwrap(), b"transcript");
 
         // Stopping the backup clears the status and leaves the copy where it is.
         crate::settings::save(home.path(), &marshell_protocol::api::Settings::default()).unwrap();
@@ -536,36 +478,46 @@ mod tests {
         storage.stop();
     }
 
+    /// A halt during a mirror ends it between files: what it copied is whole, and nothing half-written stays.
     #[test]
     fn halt_stops_between_files() {
         let home = tempfile::tempdir().unwrap();
-        let dir = paths::recordings_dir(home.path());
+        let outer = tempfile::tempdir().unwrap();
+        let dir = paths::archive_dir(home.path(), "claude");
         std::fs::create_dir_all(&dir).unwrap();
-        let body = "[0.5,\"o\",\"abc\"]\n".repeat(20_000);
+        let body = vec![b'x'; 300_000];
         for i in 0..20 {
-            std::fs::write(dir.join(format!("t{i}-{}.cast", 1000 + i)), &body).unwrap();
+            std::fs::write(dir.join(format!("s{i}.jsonl.zst")), &body).unwrap();
         }
+        let settings = marshell_protocol::api::Settings {
+            history_backup_dir: Some(outer.path().to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        crate::settings::save(home.path(), &settings).unwrap();
         let storage = start(home.path(), Open::default());
         storage.nudge(Nudge::Tick);
         storage.halt();
         let started = Instant::now();
         storage.stop();
         assert!(started.elapsed() < Duration::from_secs(2));
+        let copies = outer.path().join(backup::TARGET_NAME).join("archive").join("claude");
+        for copy in std::fs::read_dir(copies).into_iter().flatten().flatten() {
+            let name = copy.file_name().to_string_lossy().into_owned();
+            assert!(name.ends_with(".jsonl.zst"), "{name} is half a copy");
+            assert_eq!(std::fs::read(copy.path()).unwrap(), body, "{name}");
+        }
         for i in 0..20 {
-            let plain = dir.join(format!("t{i}-{}.cast", 1000 + i));
-            let zst = dir.join(format!("t{i}-{}.cast.zst", 1000 + i));
-            assert!(plain.exists() || zst.exists(), "file {i} was lost");
-            assert!(!dir.join(format!("t{i}-{}.cast.zst.tmp", 1000 + i)).exists());
+            assert!(dir.join(format!("s{i}.jsonl.zst")).exists(), "file {i} was lost");
         }
     }
 
-    /// Writes an old recording and a new one, and saves `limits` in the settings file.
+    /// Writes an old image and a new one, and saves `limits` in the settings file.
     fn seed_retention(home: &std::path::Path, limits: (Option<u32>, Option<u32>)) -> (PathBuf, PathBuf) {
-        let dir = paths::recordings_dir(home);
-        std::fs::create_dir_all(&dir).unwrap();
-        let (old, new) = (dir.join("t1-1000.cast.zst"), dir.join("t2-2000.cast.zst"));
+        let dir = paths::attachments_dir(home);
+        let (old, new) = (dir.join("t1").join("a.png"), dir.join("t2").join("a.png"));
         for (path, age_days) in [(&old, 40), (&new, 1)] {
-            std::fs::write(path, b"recording").unwrap();
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"png bytes").unwrap();
             File::options()
                 .write(true)
                 .open(path)
@@ -617,9 +569,8 @@ mod tests {
     }
 
     #[test]
-    fn a_cleanup_never_removes_an_open_recording_or_an_open_tabs_images() {
+    fn a_cleanup_never_removes_an_open_tabs_images() {
         let home = tempfile::tempdir().unwrap();
-        let dir = paths::recordings_dir(home.path());
         let (old, _) = seed_retention(home.path(), (None, Some(30)));
         let image = paths::attachments_dir(home.path()).join("t9").join("a.png");
         std::fs::create_dir_all(image.parent().unwrap()).unwrap();
@@ -633,13 +584,13 @@ mod tests {
         let storage = start(
             home.path(),
             Open {
-                recordings: [dir.join("t1-1000.cast")].into(),
                 tabs: ["t9".to_owned()].into(),
             },
         );
         assert!(wait_for(|| storage.last_cleanup().is_some()));
-        assert_eq!(storage.last_cleanup().unwrap().files, 0);
-        assert!(old.exists());
+        // The cleanup ran: it removed the other old file.
+        assert_eq!(storage.last_cleanup().unwrap().files, 1);
+        assert!(!old.exists());
         assert!(image.exists());
         storage.stop();
     }

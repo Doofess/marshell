@@ -529,7 +529,7 @@ fn note_chat(state: &AppState, tab: &str, agent: &str, work: &Path) {
         "hook_event_name": "SessionStart", "session_id": "12345678-1234-1234-1234-123456789abc",
         "transcript_path": transcript.to_string_lossy(), "cwd": work.to_string_lossy(),
     });
-    state.history().note_event(agent, tab, None, &event, 1, None);
+    state.history().note_event(agent, tab, &event, 1, None);
     assert!(state.history().latest_for_tab(tab).is_some());
 }
 

@@ -1,20 +1,26 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { ThemePair } from "../../design/ThemePair";
 import { AppearanceView, TerminalView, type AppearanceHandlers, type AppearanceViewState } from "./AppearanceSections";
+import { NO_FONT } from "./drafts";
 import { DEFAULT_APPEARANCE } from "./rootState";
 
 const meta: Meta = { title: "Settings/Appearance", parameters: { layout: "fullscreen" } };
 export default meta;
 
 const noop = () => {};
-const handlers: AppearanceHandlers = { save: noop, pickFont: noop, onSizeText: noop, commitSize: noop, importFile: noop };
+const handlers: AppearanceHandlers = { save: noop, chooseFont: noop, applyFont: noop, say: noop, onSizeText: noop, commitSize: noop, setRightClick: noop, importFile: noop };
+const font = (name: string, other_names: string[] = []) => ({ name, other_names, fixed_width: true });
+const FONTS = { listed: true, families: [font("Consolas"), font("Courier New"), font("JetBrainsMono Nerd Font", ["JetBrainsMono NF"]), font("MS Gothic")] };
 const state = (over: Partial<AppearanceViewState> = {}): AppearanceViewState => ({
   appearance: DEFAULT_APPEARANCE,
   app: "dark",
   highContrast: false,
   wtFiles: [],
+  fonts: FONTS,
   error: null,
   size: { text: "13", reason: null },
+  font: NO_FONT,
+  rightClick: { on: false, failed: false },
   importError: null,
   ...over,
 });
@@ -39,10 +45,18 @@ const WT_SETTINGS = {
 };
 
 export const Default: StoryObj = { render: () => show("The defaults: follow the system, the bundled font, no Windows Terminal found", state()) };
+export const SavedFontNotFound: StoryObj = {
+  render: () => show("A saved font that isn't installed has its own row", state({ appearance: { ...DEFAULT_APPEARANCE, terminal_font: { family: "JetBrains Mono Nerd", size: 13 } } })),
+};
+export const FontChosenNotApplied: StoryObj = { render: () => show("A font chosen: the preview shows it, Apply is on", state({ font: { choice: "Consolas", apply: null } })) };
+export const FontApplyFailed: StoryObj = {
+  render: () => show("Apply failed: the choice stays", state({ font: { choice: "Consolas", apply: { name: "Consolas", underWay: false, failure: "Couldn't save the appearance settings: the core didn't answer." } } })),
+};
+export const FontsNotListed: StoryObj ={ render: () => show("The installed fonts can't be listed", state({ fonts: { listed: false, families: [] } })) };
 export const WithWindowsTerminal: StoryObj = {
   render: () =>
     show(
-      "Windows Terminal found: its font is used, and its schemes can be added (Campbell already is)",
+      "Windows Terminal found: its font fills in icons, and its schemes can be added (Campbell already is)",
       state({
         wtFiles: [WT_SETTINGS],
         appearance: {

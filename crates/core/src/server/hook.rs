@@ -1,10 +1,9 @@
 use super::AppState;
 use crate::agents::claude::compact;
 use crate::agents::claude::status::{fold_event_with, fold_statusline_with_window, mode_of};
-use crate::agents::common::Gate;
+use crate::agents::common::{Gate, NeededFields, readable};
 use crate::agents::{antigravity, codex};
 use crate::history::recorder::schedule_copy;
-use crate::hooks::holds::Outcome;
 use crate::hooks::log::HookEventRecord;
 use crate::registry::{HarnessReport, Reporter, Start};
 use crate::wsl::RanIn;
@@ -13,7 +12,7 @@ use axum::body::Bytes;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use marshell_protocol::api::{LiveState, SessionMode};
+use marshell_protocol::api::LiveState;
 use marshell_protocol::hook::{HEADER_AGENT, HEADER_GENERATION, HEADER_ROLE, HEADER_TAB, HEADER_VERSION, HookRole};
 use serde::Deserialize;
 
@@ -69,9 +68,9 @@ pub async fn post(
     let mut json: serde_json::Value =
         serde_json::from_slice(&body).map_err(|e| (StatusCode::BAD_REQUEST, format!("body is not JSON: {e}")))?;
     // A prompt or an email is personal: it goes before anything else sees the body (the log, the fold,
-    // the history, a hold), so the core keeps neither.
+    // the history), so the core keeps neither.
     // The prompt of a turn is kept in this local for the references resolver alone. It is taken out of the body
-    // here, so the log, the fold, the history and a hold never see it.
+    // here, so the log, the fold and the history never see it.
     let mut prompt = None;
     if agent == "antigravity" {
         prompt = json
@@ -114,9 +113,9 @@ pub async fn post(
     };
     st.hook_log().push(rec, |tab| st.session(tab).is_some());
     // A call from an earlier process of the tab (one a Restart replaced, sent before it and arriving after) is that
-    // process's word, never the new one's (#423): it names nothing, folds nothing and holds nothing, and only the history
-    // notes it, without the tab's recording, which is the new process's. A generation that can't be read is no current
-    // process's. A bridge that sends none (an older one) is taken as before.
+    // process's word, never the new one's (#423): it names nothing, folds nothing and asks nothing, and only the history
+    // notes it. A generation that can't be read is no current process's. A bridge that sends none (an older one) is
+    // taken as before.
     // None: no generation sent; Some(None): one that can't be read.
     let generation = header(&headers, HEADER_GENERATION).map(|g| g.parse::<u64>().ok());
     let stale = tab.as_deref().zip(generation).is_some_and(|(tab, generation)| {
@@ -135,14 +134,13 @@ pub async fn post(
     // fold waits before it writes, so a Restart may still come in between (#423).
     let from = generation.flatten();
     // And the harness and its session it came from: a report changes the row's status only while that harness is the
-    // row's, and of it only the session the tab follows (#478, the owner's rulings 1 and 6). Owned, since the body
-    // changes below.
-    let session = session_of(&agent, &json).map(str::to_string);
+    // row's, and of it only the session the tab follows (#478, the owner's rulings 1 and 6).
+    let session = session_of(&agent, &json);
     let by = |tab| Reporter {
         tab_id: tab,
         generation: from,
         agent: Some(agent.as_str()),
-        session: session.as_deref(),
+        session,
     };
     // What the harness says about the tab it runs in: that its session started, runs or ended there, and the directory
     // it works in. It comes first, so the check below sees the harness it names and an event of another agent in that
@@ -174,7 +172,7 @@ pub async fn post(
         // Ended, as one the watcher named does: the watcher takes the harness, with its status, once it sees it go.
         left = below.is_some_and(|below| below || st.registry().effective_agent(tab).is_none());
     }
-    // Grok Build runs Claude Code's hooks too. A tab that runs another agent takes no event or hold
+    // Grok Build runs Claude Code's hooks too. A tab that runs another agent takes no event or request
     // from this one, so its own prompt applies.
     if let Some(tab) = tab.as_deref()
         && st.registry().effective_agent(tab).is_some_and(|a| a != agent)
@@ -195,44 +193,31 @@ pub async fn post(
         // no task and no copy of the body.
         tokio::spawn(super::auto_open::queue(st.clone(), agent.clone(), tab.to_string(), job));
     }
-    // A request waits for a card only in an open tab that runs the requesting agent: an agent started from a plain
-    // shell tab inherits the tab's id (Antigravity's IDE reads the same hooks.json), and a tab the foreground
-    // watcher hasn't seen it in yet isn't one to hold for, though a hook's name stands in for it on the row meanwhile
-    // (`Registry::holding_agent`). Nor does one of a second session of that harness, which runs below the one the tab
-    // follows (its Bash tool's `claude -p`, #478's ruling 6): the row is not its. Anything else passes before it folds
-    // anything, so the agent asks in its own terminal.
+    // A permission request is passed on at once, whatever the harness and its mode (#715): it folds into the row's status
+    // below, and the harness asks in its own terminal. Only an open tab that runs the requesting agent folds one: an agent
+    // started from a plain shell tab inherits the tab's id (Antigravity's IDE reads the same hooks.json), and a hook's
+    // name may stand for it on the row before the foreground watcher has seen it there (`Registry::asking_agent`). Nor
+    // does the row take one of a second session of that harness, which runs below the one the tab follows (its Bash
+    // tool's `claude -p`, #478's ruling 6). Those pass before they fold anything.
     if role == HookRole::Permission
         && !tab.as_deref().is_some_and(|t| {
             st.registry().is_open(t)
-                && st.registry().holding_agent(t).as_deref() == Some(agent.as_str())
-                && !st.registry().runs_below(t, &agent, session.as_deref())
+                && st.registry().asking_agent(t).as_deref() == Some(agent.as_str())
+                && !st.registry().runs_below(t, &agent, session)
         })
     {
         return Ok(StatusCode::NO_CONTENT.into_response());
     }
-    // A launched own agent whose program is this harness's (a preset that runs `codex`) waits for no card, whatever the
-    // harness and its mode (the owner's ruling 1 of 2026-12-11 on #420): its request folds into the row's status below,
-    // then passes, so the harness asks in its own terminal, and an Antigravity call in Bypass is neither held nor denied.
-    let own = role == HookRole::Permission
-        && tab
-            .as_deref()
-            .is_some_and(|t| st.registry().own_agent_hooks(t).as_deref() == Some(agent.as_str()));
-    // Whether an Antigravity request waits for a card. Every other call passes at once (204): agy's own mode
-    // decides, and it asks in its terminal where it would.
-    let mut held = false;
-    if agent == "antigravity" && role == HookRole::Permission && !own {
-        let Some(tab) = tab.as_deref() else {
-            return Ok(StatusCode::NO_CONTENT.into_response());
-        };
-        // agy's `workspacePaths` is empty, so the risk rules judge paths against the tab's folder.
-        if json.get("cwd").is_none()
-            && let Some(cwd) = st.registry().cwd_of_tab(tab)
-            && let Some(object) = json.as_object_mut()
-        {
-            object.insert("cwd".into(), cwd.into());
+    // The harness is about to ask in its terminal, so Marshell types nothing there until that question is over. Kept
+    // before the fold, which waits for the harness's version and shows nothing with live status off. Antigravity's
+    // request is its `PreToolUse`, sent for every call, asked about or not: its status line says when it asks.
+    if let Some(tab) = tab.as_deref() {
+        let request = json.get("hook_event_name").and_then(serde_json::Value::as_str) == Some("PermissionRequest");
+        match role {
+            HookRole::Permission if request => st.registry().question_asked(by(tab), &json),
+            HookRole::Event => st.registry().question_followed(by(tab), &json),
+            _ => {}
         }
-        let mode = st.registry().mode_of_open_tab(tab).unwrap_or(SessionMode::Manual);
-        held = antigravity::policy::holds(mode, antigravity::request::risk_of(&json).is_some());
     }
     // A prompt that names an alias gets the note as context. Every prompt of a tab that Marshell opened sets the
     // header chip, so a prompt that names nothing clears it. Antigravity has no prompt event: each model call of a
@@ -252,7 +237,7 @@ pub async fn post(
     let fold = async {
         if let Some(tab) = tab.as_deref() {
             if !left {
-                fold_live_with(&st, &agent, role, by(tab), &json, at_ms, held).await;
+                fold_live_with(&st, &agent, role, by(tab), &json, at_ms).await;
             }
             if role == HookRole::Event && st.registry().is_open(tab) {
                 record_history_of(&st, &agent, tab, &json, at_ms, generation).await;
@@ -279,24 +264,8 @@ pub async fn post(
             return Ok(Json(output).into_response());
         }
     }
-    if role == HookRole::Permission {
-        // Without a card or an open tab, the agent must ask the person itself.
-        if own || !crate::agents::supports_permissions(&agent) || (agent == "antigravity" && !held) {
-            return Ok(StatusCode::NO_CONTENT.into_response());
-        }
-        let Some(tab) = tab.filter(|t| holds_for(st.registry(), t, from)) else {
-            return Ok(StatusCode::NO_CONTENT.into_response());
-        };
-        return Ok(hold_permission(&st, Some(tab), agent, json).await);
-    }
+    // A permission request too: with no answer the harness asks the person itself.
     Ok(StatusCode::NO_CONTENT.into_response())
-}
-
-/// Whether a permission request may wait for a card in `tab`, read once the fold is done: the tab is open and runs the
-/// process the request came from (`from`, the generation its bridge sent; None for a bridge that sends none). A request
-/// of a process a Restart replaced during the fold gets no card in the new one's row (#423).
-fn holds_for(registry: &crate::registry::Registry, tab: &str, from: Option<u64>) -> bool {
-    registry.is_open(tab) && from.is_none_or(|generation| registry.is_current(tab, generation))
 }
 
 /// What a supported harness's hook call says about the tab it came from (`Registry::report_harness`), or None for a call
@@ -305,11 +274,14 @@ fn holds_for(registry: &crate::registry::Registry, tab: &str, from: Option<u64>)
 /// - A main session's `SessionStart` (a subagent's events carry its `agent_id`) is its start: it runs an ended session
 ///   again, and a tab whose launched harness returned to its shell takes this new one's reports, the start's own
 ///   included. `SessionEnd` is its end. Any other event, a permission request or a status line says it runs.
+/// - A person's prompt starts a turn and `Stop` ends one. Antigravity's prompt may also be the first word of a
+///   conversation the person picked or resumed (`HarnessReport::UnannouncedTurn`).
 /// - The session is the body's `session_id`; Antigravity's hook events name it `conversationId` (its status line says
 ///   `session_id`).
 /// - The directory is the body's `cwd`, exactly as the harness wrote it: Claude Code's and Codex's events and the status
-///   lines of Claude Code and Antigravity carry one. Antigravity's hook events carry none (`workspacePaths` is empty,
-///   `docs/research/2026-10-26-antigravity-hooks.md` A5), so its status line reports where it works.
+///   lines of Claude Code and Antigravity carry one, and so do Antigravity 1.6.4's hook events
+///   (`docs/research/2026-12-26-codex-antigravity-hook-events.md`). Antigravity 1.4's carry none, so there its status
+///   line alone reports where it works. Its `workspacePaths` (empty on 1.4, the project folder on 1.6.4) is never read.
 fn harness_report<'a>(agent: &'a str, role: HookRole, json: &'a serde_json::Value) -> Option<HarnessReport<'a>> {
     let text = |key: &str| json.get(key).and_then(serde_json::Value::as_str);
     let event = text("hook_event_name");
@@ -336,6 +308,16 @@ fn harness_report<'a>(agent: &'a str, role: HookRole, json: &'a serde_json::Valu
             }
         }
         Some("SessionEnd") => HarnessReport::Ended { agent, session_id },
+        // Antigravity doesn't say when the person picks a conversation: neither its `/resume`
+        // (`docs/research/2026-12-26-codex-antigravity-hook-events.md`) nor `--conversation`
+        // (`docs/research/2026-10-26-antigravity-hooks.md`, A8) sends a start, so the first model call of a prompt is the
+        // conversation's first word. Claude Code and Codex send a start that says `resume`, and their prompts aren't read
+        // so: a background `claude -p` with `--input-format stream-json` sends several (#478).
+        Some(_)
+            if agent == "antigravity" && role == HookRole::Event && starts_prompt(agent, json) && own_root(json) =>
+        {
+            HarnessReport::UnannouncedTurn { agent, session_id, dir }
+        }
         // A main session's turn starts at the person's prompt (Antigravity: at a model call) and ends at its `Stop`, or
         // where it was cut short (`turn_event`), so a new session between its turns is a new conversation and one in a
         // turn runs below it (#423).
@@ -347,11 +329,6 @@ fn harness_report<'a>(agent: &'a str, role: HookRole, json: &'a serde_json::Valu
                 session_id,
                 dir,
                 starts: turn_event(agent, name) == Some(true),
-                // Antigravity's `--conversation` resumes with no start (`docs/research/2026-10-26-antigravity-hooks.md`,
-                // A8), so its first model call of a prompt is the first word of a resumed conversation. Claude Code's and
-                // Codex's starts say `resume`, and their prompts aren't read so: a background `claude -p` with
-                // `--input-format stream-json` sends several (#478).
-                resumes: agent == "antigravity" && starts_prompt(agent, json),
             }
         }
         _ => HarnessReport::Running { agent, session_id, dir },
@@ -370,6 +347,15 @@ fn starts_prompt(agent: &str, json: &serde_json::Value) -> bool {
         }
         _ => false,
     }
+}
+
+/// Whether Antigravity's hook event `json` is of a conversation that belongs to no other: its `rootConversationId` is its
+/// own id, as in every recording of 1.6.4, or it names none (absent on 1.4; null or empty is read so too). One that
+/// names another is taken for a subagent's, whose turn is never a person's pick. No subagent is recorded, so that a
+/// subagent's event looks so is unproven.
+fn own_root(json: &serde_json::Value) -> bool {
+    json.get("rootConversationId")
+        .is_none_or(|root| root.is_null() || root == "" || Some(root) == json.get("conversationId"))
 }
 
 /// The session a hook call of `agent` came from: the body's `session_id`, which Antigravity's hook events name
@@ -545,9 +531,9 @@ fn distro_of_call(
 }
 
 /// Notes the event in the history. The index update is short, so it is awaited; the copy it may ask for
-/// runs on its own and the response does not wait for it. The conversation links the tab's recording only for a call of
-/// the process that recording is of (#423): `generation` is what the bridge sent, None when it sent none (an older
-/// bridge, taken as the current process's), `Some(None)` when it can't be read, which is no process's.
+/// runs on its own and the response does not wait for it. `generation` is what the bridge sent (#423), None when it sent
+/// none (an older bridge, taken as the current process's), `Some(None)` when it can't be read, which is no process's:
+/// only the tab's current process speaks for the own agent it was launched as.
 async fn record_history_of(
     st: &AppState,
     agent: &str,
@@ -557,33 +543,19 @@ async fn record_history_of(
     generation: Option<Option<u64>>,
 ) {
     let history = st.history();
-    // The session first, then the check: a Restart or a Resume moves the generation on before it takes out the old
-    // process's session (`begin_restart`, `begin_resume`), so a session read while the call's process was still current
-    // is that process's.
-    let session = st.session(tab);
     let current = generation.is_none_or(|g| g.is_some_and(|g| st.registry().is_current(tab, g)));
-    let recording = session
-        .filter(|_| current)
-        .and_then(|s| s.recording_path())
-        .and_then(|path| path.file_name().map(|name| name.to_string_lossy().into_owned()));
     let own = current
         .then(|| own_agent_of(st, agent, tab, session_of(agent, body)))
         .flatten();
+    // One that runs below the one in front of the tab isn't what the tab resumes (#689).
+    let below = current && st.registry().runs_below(tab, agent, session_of(agent, body));
     let (agent, tab, body) = (agent.to_string(), tab.to_string(), body.clone());
     let (noter, asker) = (history.clone(), st.clone());
     // A WSL tab's agent reports Linux paths: the note reads them under the distro the call's process runs in (where that
     // isn't known, the first lookup of a profile without `-d` runs `wsl.exe`, so it sits in the blocking task).
     let meta = tokio::task::spawn_blocking(move || {
         let distro = distro_of_call(&asker, &agent, session_of(&agent, &body), &tab, generation);
-        noter.note_event_as(
-            &agent,
-            &tab,
-            recording.as_deref(),
-            &body,
-            at_ms,
-            distro.as_deref(),
-            own.as_ref(),
-        )
+        noter.note_event_as(&agent, &tab, &body, at_ms, distro.as_deref(), own.as_ref(), below)
     })
     .await
     .unwrap_or(None);
@@ -593,15 +565,16 @@ async fn record_history_of(
 }
 
 /// Folds what an agent (Claude Code, Codex or Antigravity) reported into the tab's live status. A permission
-/// request counts as an event (it folds to Needs permission). Without a known version, or with the switch off,
-/// the row gets a note saying why and keeps no status. Claude Code and Antigravity send a status line.
+/// request counts as an event (it folds to Needs permission). With a version older than the recorded ones, a pre-release
+/// or one that can't be read, or with the switch off, the row gets a note saying why and keeps no status; so it does from
+/// the first event of a newer version that lacks a field its fold needs (#690). Claude Code and Antigravity send a status
+/// line.
 #[cfg(test)]
 async fn fold_live(st: &AppState, agent: &str, role: HookRole, tab: &str, body: &serde_json::Value, at_ms: u64) {
-    fold_live_with(st, agent, role, tab.into(), body, at_ms, false).await;
+    fold_live_with(st, agent, role, tab.into(), body, at_ms).await;
 }
 
-/// `fold_live`, where `held` says an Antigravity permission request waits for a card (it folds to Needs permission),
-/// for the call of the tab's process `by` names.
+/// `fold_live`, for the call of the tab's process `by` names.
 async fn fold_live_with(
     st: &AppState,
     agent: &str,
@@ -609,7 +582,6 @@ async fn fold_live_with(
     by: Reporter<'_>,
     body: &serde_json::Value,
     at_ms: u64,
-    held: bool,
 ) {
     let tab = by.tab_id;
     if !matches!(role, HookRole::Event | HookRole::Permission | HookRole::Statusline)
@@ -620,16 +592,21 @@ async fn fold_live_with(
     {
         return;
     }
-    let (name, gate): (&str, fn(Option<&str>) -> Gate) = match agent {
-        "claude" => ("Claude Code", crate::agents::claude::version_gate),
-        "codex" => ("Codex", codex::version_gate),
-        "antigravity" => ("Antigravity", antigravity::version_gate),
+    type VersionGate = fn(Option<&str>) -> Gate;
+    let (name, gate, needed): (&str, VersionGate, NeededFields) = match agent {
+        "claude" => (
+            "Claude Code",
+            crate::agents::claude::version_gate,
+            crate::agents::claude::status::NEEDED,
+        ),
+        "codex" => ("Codex", codex::version_gate, codex::status::NEEDED),
+        "antigravity" => ("Antigravity", antigravity::version_gate, antigravity::status::NEEDED),
         _ => return,
     };
     let off = st.0.settings.lock().unwrap().status_off.iter().any(|a| a == agent);
     if off {
         st.registry()
-            .set_status_note(by, Some(format!("Live status is off for {name}")));
+            .set_status_off(by, format!("Live status is off for {name}"));
         return;
     }
     // A Claude Code MCP tool's server is named as configured: its files are read in the same blocking call, before the
@@ -677,33 +654,40 @@ async fn fold_live_with(
             Some(format!("Can't read {name}'s version in {}", distro.unwrap_or_default())),
         ),
         Gate::Unknown(note) => st.registry().set_status_note(by, Some(note)),
-        Gate::Known if agent == "codex" => {
+        // This version's event lacks a field its fold needs (#690): the process shows no status from here on, and this
+        // event is not folded. Asked of each such event, since a mark taken off wrongly comes back with the next one
+        // (`registry::unreadable`); a false answer means the row takes no status from this call, so nothing is left to do.
+        //
+        // A status line is not checked, for either harness that sends one: it says neither Working nor Done, and a
+        // number or a model it leaves out is unknown on the row, never wrong. The one thing Antigravity's says of the
+        // turn, that its own prompt waits, is a flag that is absent whenever none does.
+        Gate::Newer(note) if role != HookRole::Statusline && !readable(needed, body) => {
+            st.registry().set_unreadable(by, &note);
+        }
+        Gate::Known | Gate::Newer(_) if agent == "codex" => {
             // No Done hold, subagent count or stuck check: those follow Claude Code's events.
             st.registry()
-                .update_live(by, |prev| codex::status::fold_event(prev, body, at_ms));
+                .update_live_event(by, body, |prev| codex::status::fold_event(prev, body, at_ms));
             if let Some(mode) = codex::status::mode_of(body) {
                 st.registry().set_live_mode(by, agent, mode);
             }
             st.registry().set_status_note(by, None);
         }
-        Gate::Known if agent == "antigravity" => {
+        Gate::Known | Gate::Newer(_) if agent == "antigravity" => {
             if role == HookRole::Statusline {
-                // The status line is folded first: a change to the status takes attention, so a prompt
-                // that is still showing is raised again after it.
                 st.registry()
-                    .update_live(by, |prev| Some(antigravity::status::fold_statusline(prev, body, at_ms)));
-                if let Some(pending) = antigravity::status::confirmation_pending(body) {
-                    st.registry().agent_prompt(by, pending);
-                }
+                    .update_live_prompt(by, antigravity::status::confirmation_pending(body), |prev| {
+                        Some(antigravity::status::fold_statusline(prev, body, at_ms))
+                    });
             } else {
                 // Any hook event means agy went on: its own prompt, if one was showing, is answered.
                 st.registry().agent_prompt(by, false);
                 st.registry()
-                    .update_live(by, |prev| antigravity::status::fold_event(prev, body, at_ms, held));
+                    .update_live(by, |prev| antigravity::status::fold_event(prev, body, at_ms));
             }
             st.registry().set_status_note(by, None);
         }
-        Gate::Known => {
+        Gate::Known | Gate::Newer(_) => {
             if role == HookRole::Statusline {
                 // Read settings off the async workers and before taking the registry lock.
                 let paths =
@@ -732,14 +716,15 @@ async fn fold_live_with(
                 // A Stop that would read Done is held for `done_settle`: a turn that resumes within it
                 // (the next event cancels the hold) never shows Done.
                 let mut done = None;
-                st.registry()
-                    .update_live(by, |prev| match fold_event_with(prev, body, at_ms, server.as_deref()) {
+                st.registry().update_live_event(by, body, |prev| {
+                    match fold_event_with(prev, body, at_ms, server.as_deref()) {
                         Some(next) if is_stop(body) && next.state == LiveState::Done => {
                             done = Some(next);
                             None
                         }
                         other => other,
-                    });
+                    }
+                });
                 st.registry()
                     .stuck_event(by, crate::agents::claude::stuck::stuck_signal(body), at_ms);
                 st.registry().update_subagents(by, body);
@@ -762,7 +747,7 @@ async fn fold_live_with(
                         });
                     } else {
                         // Not a row that holds (another agent's): show it at once, as before.
-                        st.registry().update_live(by, |_| Some(done));
+                        st.registry().update_live_event(by, body, |_| Some(done));
                     }
                 }
                 if st.registry().awaits_subagents_end(by) {
@@ -794,44 +779,6 @@ fn is_stop(body: &serde_json::Value) -> bool {
     body.get("hook_event_name").and_then(serde_json::Value::as_str) == Some("Stop")
 }
 
-/// Holds the bridge's request until a decision, a release, the hold running out, or the bridge
-/// leaving. 200 with the agent's JSON for a decision; for a release or the hold running out, 200 with the agent's
-/// release answer (Antigravity's deny) or else 204, so the agent asks the person itself.
-///
-/// This future owns the `Hold`: when the bridge disconnects axum drops the future, and the guard
-/// takes the request out of the pending list.
-async fn hold_permission(st: &AppState, tab: Option<String>, agent: String, request: serde_json::Value) -> Response {
-    let (_hold, mut rx) = st
-        .holds()
-        .open_for(tab, agent.clone(), request.clone(), st.permission_hold());
-    let outcome = match tokio::time::timeout(st.permission_hold(), &mut rx).await {
-        Ok(Ok(outcome)) => outcome,
-        Ok(Err(_)) => Outcome::Released,
-        Err(_) => {
-            // Close first so nothing can settle it now; a decision that got in just before is kept.
-            rx.close();
-            rx.try_recv().unwrap_or(Outcome::Released)
-        }
-    };
-    let Outcome::Decided(decision) = outcome else {
-        return unanswered(&agent, &request);
-    };
-    match crate::agents::permission_output(&agent, &decision, &request) {
-        Ok(output) => Json(output).into_response(),
-        // The decision route checked this already; if it still fails, the agent gets what a release gets.
-        Err(_) => unanswered(&agent, &request),
-    }
-}
-
-/// The answer for a hold that ended with no decision: the agent's own release answer (Antigravity's deny, since
-/// under its Bypass flag an empty answer runs the call), else 204 so the agent asks the person itself.
-fn unanswered(agent: &str, request: &serde_json::Value) -> Response {
-    match crate::agents::release_output(agent, request) {
-        Some(output) => Json(output).into_response(),
-        None => StatusCode::NO_CONTENT.into_response(),
-    }
-}
-
 #[derive(Deserialize)]
 pub struct EventsQuery {
     tab: Option<String>,
@@ -845,7 +792,7 @@ pub async fn events(State(st): State<AppState>, Query(q): Query<EventsQuery>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use marshell_protocol::api::{Stuck, StuckReason};
+    use marshell_protocol::api::{SessionMode, Stuck, StuckReason};
     use serde_json::json;
     use std::time::Duration;
 
@@ -1582,10 +1529,10 @@ mod tests {
             };
             let by = process(old);
             for name in ["SessionStart", "UserPromptSubmit", "PreInvocation", "Stop"] {
-                fold_live_with(&st, agent, HookRole::Event, by, &body(name), 10, false).await;
+                fold_live_with(&st, agent, HookRole::Event, by, &body(name), 10).await;
             }
             let line = json!({"session_id": "s1", "cwd": "C:/work/old", "tool_confirmation_pending": true});
-            fold_live_with(&st, agent, HookRole::Statusline, by, &line, 20, false).await;
+            fold_live_with(&st, agent, HookRole::Statusline, by, &line, 20).await;
             st.registry().settle_done("a");
             let report = HarnessReport::Started {
                 agent,
@@ -1605,7 +1552,7 @@ mod tests {
             assert_eq!(after.current_dir, before.current_dir, "{agent}");
             // The new process's own call still writes.
             for name in ["UserPromptSubmit", "PreInvocation"] {
-                fold_live_with(&st, agent, HookRole::Event, process(new), &body(name), 30, false).await;
+                fold_live_with(&st, agent, HookRole::Event, process(new), &body(name), 30).await;
             }
             assert_eq!(live_of(&st), Some(LiveState::Working), "{agent}: the new process");
         }
@@ -1626,7 +1573,7 @@ mod tests {
     /// Folds Claude Code's hook events `bodies` from `by`, in order, as the route does.
     async fn fold_all(st: &AppState, by: Reporter<'_>, bodies: &[serde_json::Value]) {
         for body in bodies {
-            fold_live_with(st, "claude", HookRole::Event, by, body, 10, false).await;
+            fold_live_with(st, "claude", HookRole::Event, by, body, 10).await;
         }
     }
 
@@ -1689,86 +1636,36 @@ mod tests {
         assert_eq!(live_of(&st).unwrap(), LiveState::Done, "the new process's timer");
     }
 
-    /// #423: a permission request whose process a Restart replaced while its fold ran waits for no card in the new
-    /// process's row; one of the new process, or from a bridge that sends no generation, still does.
+    /// #423: a permission request of a process a Restart replaced is no question in the new process's terminal; one of
+    /// the new process, or from a bridge that sends no generation, is.
     #[test]
-    fn a_permission_request_of_a_replaced_process_holds_no_card() {
+    fn a_permission_request_of_a_replaced_process_is_no_question_of_the_new_one() {
         let home = tempfile::tempdir().unwrap();
         let st = returned_to_shell(home.path(), "claude");
-        let old = st.registry().generation("a").unwrap();
-        assert!(holds_for(st.registry(), "a", Some(old)), "before the Restart");
-        let (_, new) = st.registry().begin_restart("a", None).unwrap();
-        assert!(!holds_for(st.registry(), "a", Some(old)), "the replaced process");
-        assert!(holds_for(st.registry(), "a", Some(new)), "the new process");
-        assert!(holds_for(st.registry(), "a", None), "a bridge that sends no generation");
-        assert!(!holds_for(st.registry(), "b", None), "a tab that isn't open");
-    }
-
-    /// #423: History's conversation links the tab's recording only for a call of the process that recording is of. A call
-    /// that was the current process's at the route's check, and whose fold a Restart overtook, is noted with no recording,
-    /// though the new process's session, which records, is in the map by then; a call of the new process lists it.
-    #[tokio::test]
-    async fn a_call_a_restart_overtook_in_the_fold_links_no_recording() {
-        const CHILD: &str = "MARSHELL_TEST_HOOK_RECORDING_CHILD";
-        if std::env::var_os(CHILD).is_some() {
-            println!("the new process");
-            return;
-        }
-        let home = tempfile::tempdir().unwrap();
-        let st = returned_to_shell(home.path(), "claude");
-        let old = st.registry().generation("a").unwrap();
-        let (_, new) = st.registry().begin_restart("a", None).unwrap();
-        // The new process, which records as a tab's process does: this test's own executable, which prints and exits.
-        // Named as a tab's recording is (`<tab>-<unix ms>.cast`), which is all History links.
-        let recording = "a-1700000000000.cast".to_string();
-        assert!(crate::history::cast::valid_recording_name(&recording));
-        let spec = crate::pty::SpawnSpec {
-            argv: vec![
-                std::env::current_exe().unwrap().to_string_lossy().into_owned(),
-                "--exact".into(),
-                "server::hook::tests::a_call_a_restart_overtook_in_the_fold_links_no_recording".into(),
-                "--nocapture".into(),
-            ],
-            cwd: Some(home.path().to_path_buf()),
-            env: vec![(CHILD.into(), "1".into())],
-            env_remove: vec![],
-            env_strip: None,
-            cols: 80,
-            rows: 24,
-            on_exit: None,
-            on_mark: None,
-            record: Some((home.path().join(&recording), None)),
-            classify: None,
-            initial_command: None,
-            nonce: None,
-            wslenv: vec![],
+        let asks = |generation: Option<u64>| {
+            let by = Reporter {
+                tab_id: "a",
+                generation,
+                agent: Some("claude"),
+                session: None,
+            };
+            let request = json!({"hook_event_name": "PermissionRequest", "tool_name": "Bash"});
+            st.registry().question_asked(by, &request);
+            let asks = st.registry().awaits_answer("a");
+            st.registry().note_input("a");
+            asks
         };
-        st.insert_session(crate::pty::Session::spawn("a".into(), spec).unwrap());
-        let stop_of = |id: &str| {
-            let transcript = home.path().join(format!("{id}.jsonl"));
-            std::fs::write(&transcript, b"{\"a\":1}\n").unwrap();
-            let mut body: serde_json::Value =
-                serde_json::from_str(include_str!("../../tests/fixtures/claude/2.1.302/Stop.json")).unwrap();
-            body["session_id"] = id.into();
-            body["transcript_path"] = transcript.to_string_lossy().into();
-            body
+        let restart = || {
+            let (_, generation) = st.registry().begin_restart("a", None).unwrap();
+            st.registry().process_started("a", generation);
+            generation
         };
-        let listed = |id: &str| {
-            crate::history::archive::read_meta(home.path(), "claude", id)
-                .unwrap()
-                .map(|meta| meta.recordings.into_iter().map(|link| link.file).collect::<Vec<_>>())
-        };
-        let (earlier, current) = (
-            "00000000-0000-4000-8000-0000000000f1",
-            "00000000-0000-4000-8000-0000000000f2",
-        );
-        record_history_of(&st, "claude", "a", &stop_of(earlier), 10, Some(Some(old))).await;
-        record_history_of(&st, "claude", "a", &stop_of(current), 20, Some(Some(new))).await;
-        if let Some(session) = st.session("a") {
-            session.force_kill();
-        }
-        assert_eq!(listed(earlier), Some(Vec::new()), "the replaced process's call");
-        assert_eq!(listed(current), Some(vec![recording]), "the new process's call");
+        let old = restart();
+        assert!(asks(Some(old)), "before the Restart");
+        let new = restart();
+        assert!(!asks(Some(old)), "the replaced process");
+        assert!(asks(Some(new)), "the new process");
+        assert!(asks(None), "a bridge that sends no generation");
     }
 
     fn live_of(st: &AppState) -> Option<LiveState> {
@@ -2086,10 +1983,10 @@ mod tests {
     }
 
     /// #478, the review of `ecd9a127` (its first finding): a permission request of a session refused at the shell's
-    /// trusted prompt waits for no card on the row once the watcher names its harness in front, and the row doesn't read
+    /// trusted prompt is no question of the row once the watcher names its harness in front, and the row doesn't read
     /// Needs permission: the background run asks in its own way.
     #[tokio::test]
-    async fn a_background_sessions_permission_request_holds_no_card_once_the_watcher_names_its_harness() {
+    async fn a_background_sessions_permission_request_is_no_question_once_the_watcher_names_its_harness() {
         use crate::pty::Mark;
         let home = tempfile::tempdir().unwrap();
         let st = settling_shell_tab(home.path());
@@ -2103,7 +2000,7 @@ mod tests {
             "tool_name": "Bash", "tool_input": {"command": "rm -rf /tmp/x"}});
         let answer = permission_request(&st, "claude", request).await;
         assert_eq!(answer.status(), StatusCode::NO_CONTENT);
-        assert!(st.holds().pending().is_empty(), "no card for the background session");
+        assert!(!st.registry().awaits_answer("a"), "the background session's question");
         assert_eq!(row_of(&st), before);
     }
 
@@ -2574,15 +2471,16 @@ mod tests {
             crate::server::router(st.clone()).oneshot(request),
         )
         .await
-        .expect("answered at once, not held for a card")
+        .expect("answered at once")
         .unwrap()
     }
 
     /// #478, the owner's ruling 6: in a tab launched as Claude Code, a `claude -p` its Bash tool runs is a second session
     /// of the row's harness. Its permission mode is not the row's (nor what Resume starts), and its permission request
-    /// waits for no card on the row: it asks in its own way, and the row neither reads Needs permission nor holds one.
+    /// is no question of the row: it asks in its own way, and the row neither reads Needs permission nor waits for an
+    /// answer.
     #[tokio::test]
-    async fn a_second_session_in_a_launched_tab_sets_no_mode_and_holds_no_card() {
+    async fn a_second_session_in_a_launched_tab_sets_no_mode_and_asks_nothing_there() {
         let home = tempfile::tempdir().unwrap();
         let st = returned_to_shell(home.path(), "claude");
         let (_, generation) = st.registry().begin_restart("a", None).unwrap();
@@ -2600,7 +2498,7 @@ mod tests {
         request["tool_input"] = json!({"command": "rm -rf /tmp/x"});
         let answer = permission_request(&st, "claude", request).await;
         assert_eq!(answer.status(), StatusCode::NO_CONTENT);
-        assert!(st.holds().pending().is_empty(), "no card for the second session");
+        assert!(!st.registry().awaits_answer("a"), "the second session's question");
         assert_eq!(row_of(&st), before);
         // The write checks again under the registry's lock, as every write of the fold does: the fold's first check
         // holds no lock, and the followed session may change before the write.
@@ -2741,8 +2639,8 @@ mod tests {
         st.registry().set_read_foreground("a", generation, foreground, started);
     }
 
-    /// Approval cards stay refused under a hook's stand-in name, `wsl` typed in a PowerShell tab included, as the owner
-    /// ruled on #408: the request passes at once, folds nothing, and Claude Code asks in its own terminal.
+    /// A permission request under a hook's stand-in name, `wsl` typed in a PowerShell tab included, passes at once and
+    /// folds nothing, as the owner ruled on #408, and Claude Code asks in its own terminal.
     #[tokio::test]
     async fn a_permission_request_under_a_hooks_stand_in_name_asks_in_its_own_terminal() {
         use tower::ServiceExt;
@@ -2779,7 +2677,7 @@ mod tests {
             crate::server::router(st.clone()).oneshot(request),
         )
         .await
-        .expect("answered at once, not held for a card")
+        .expect("answered at once")
         .unwrap();
         assert_eq!(row_of(&st).harness.as_deref(), Some("claude"));
         assert_eq!(answer.status(), StatusCode::NO_CONTENT);
@@ -3071,7 +2969,7 @@ mod tests {
     /// Antigravity, which has no end hook), ends the old one and is the tab's: its directory is the tab's, its end gives
     /// the tab back to the shell, and the old one's late word moves nothing. Claude Code ends the old one first. One
     /// that starts in a turn runs below it (Claude Code's Bash tool running `claude -p`). Per harness, in a WSL tab, where
-    /// only hooks name the harness, and with a version Marshell has no status for (Codex 0.174.0), since the turns are
+    /// only hooks name the harness, and with a version Marshell has no status for (Codex 0.162.0), since the turns are
     /// read from the hooks' own events. A turn the person interrupted ends it as a `Stop` does: Codex sends `Interrupt` and
     /// no `Stop`, and Claude Code's failed turn sends `StopFailure`; neither then sends the old one's end.
     #[tokio::test]
@@ -3081,7 +2979,7 @@ mod tests {
             ("claude", "2.1.302", "StopFailure"),
             ("codex", "0.163.0", "Stop"),
             ("codex", "0.163.0", "Interrupt"),
-            ("codex", "0.174.0", "Stop"),
+            ("codex", "0.162.0", "Stop"),
             ("antigravity", "1.4.7", "Stop"),
         ] {
             let home = tempfile::tempdir().unwrap();
@@ -3188,6 +3086,98 @@ mod tests {
         let row = row_of(&st);
         assert_eq!(row.harness.as_deref(), Some("codex"));
         assert_eq!(row.current_dir.as_deref(), Some("C:/work/b"));
+    }
+
+    /// #689: a session that runs below the one in front (its Bash tool's `claude -p` or `codex exec`) never becomes the
+    /// tab's latest conversation, which "Copy resume command", Resume and Restart read, also when it ends after the turn
+    /// it was started in. It is recorded as one of the tab's all the same.
+    #[tokio::test]
+    async fn a_session_below_the_one_in_front_is_never_the_tabs_latest_conversation() {
+        const FRONT: &str = "00000000-0000-4000-8000-00000000000a";
+        const BELOW: &str = "00000000-0000-4000-8000-00000000000b";
+        for agent in ["claude", "codex"] {
+            let home = tempfile::tempdir().unwrap();
+            let st = settling_shell_tab(home.path());
+            st.history().set_settle(Duration::from_millis(60));
+            shell_mark(&st, crate::pty::Mark::Executed);
+            let says = async |id: &str, name: &str| {
+                let file = match agent {
+                    "codex" => format!("rollout-2026-12-26T03-41-46-{id}.jsonl"),
+                    _ => format!("{id}.jsonl"),
+                };
+                // The latest is told by the millisecond.
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                std::fs::write(home.path().join(&file), "{}\n").unwrap();
+                let body = json!({
+                    "hook_event_name": name, "session_id": id, "cwd": home.path(), "source": "startup",
+                    "transcript_path": home.path().join(file),
+                });
+                event(&st, agent, body).await;
+            };
+            let latest = || st.history().latest_for_tab_of("a", agent).unwrap().session_id;
+            for name in ["SessionStart", "UserPromptSubmit"] {
+                says(FRONT, name).await;
+            }
+            for name in ["SessionStart", "UserPromptSubmit", "Stop"] {
+                says(BELOW, name).await;
+                assert_eq!(latest(), FRONT, "{agent}: {name} in the turn");
+            }
+            says(FRONT, "Stop").await;
+            says(BELOW, "Stop").await;
+            assert_eq!(latest(), FRONT, "{agent}: after the turn");
+            // The copies the turns' ends asked for carry the times of those ends.
+            while !st.history().is_idle() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert_eq!(latest(), FRONT, "{agent}: after the copies");
+            // The index is rebuilt from the sidecars.
+            let kept = |id: &str| {
+                crate::history::archive::read_meta(home.path(), agent, id)
+                    .unwrap()
+                    .unwrap()
+            };
+            assert!(kept(FRONT).updated_ms > kept(BELOW).updated_ms, "{agent}");
+            let below = st.history().get(agent, BELOW).unwrap().unwrap();
+            assert_eq!(below.tab_id, "a", "{agent}");
+            assert_eq!(below.previous_in_tab.as_deref(), Some(FRONT), "{agent}");
+        }
+    }
+
+    /// #689: an empty id names no session, so a status line that names none, sent from the background of the shell,
+    /// refuses nothing of the Antigravity started in front of it next.
+    #[tokio::test]
+    async fn a_status_line_with_an_empty_id_is_no_background_session() {
+        use crate::pty::Mark;
+        let home = tempfile::tempdir().unwrap();
+        let st = wsl_tab(home.path(), None, "1.6.4");
+        let line = || json!({"session_id": "", "cwd": "/home/me"});
+        shell_mark(&st, Mark::Executed);
+        shell_mark(&st, Mark::Finished(Some(0)));
+        statusline(&st, "antigravity", line()).await;
+        assert_eq!(row_of(&st).harness, None);
+        shell_mark(&st, Mark::Executed);
+        statusline(&st, "antigravity", line()).await;
+        assert_eq!(row_of(&st).harness.as_deref(), Some("antigravity"));
+    }
+
+    /// #689: only Antigravity leaves a picked conversation unannounced. Claude Code and Codex send a start for one, so a
+    /// prompt of another session with none, between turns of the one the tab follows, is still no pick (#478: a
+    /// background `claude -p` sends several prompts), in a WSL tab and in one launched as the harness.
+    #[tokio::test]
+    async fn a_prompt_of_another_claude_code_or_codex_session_between_turns_takes_nothing_over() {
+        for (agent, version) in [("claude", "2.1.302"), ("codex", "0.163.0")] {
+            for launched in [None, Some(agent)] {
+                let home = tempfile::tempdir().unwrap();
+                let st = wsl_tab(home.path(), launched, version).with_done_settle(SETTLE);
+                shell_mark(&st, crate::pty::Mark::Executed);
+                let front = vec![a_start(agent, "one"), a_prompt(agent, "one"), a_stop(agent, "one")];
+                post_run(&st, agent, front).await;
+                let before = row_of(&st);
+                assert_eq!(live_of(&st), Some(LiveState::Done), "{agent}, {launched:?}");
+                post_run(&st, agent, vec![a_prompt(agent, "two"), a_stop(agent, "two")]).await;
+                assert_eq!(row_of(&st), before, "{agent}, {launched:?}");
+            }
+        }
     }
 
     /// A Codex hook body as Codex 0.163.0 sent it.
@@ -3907,7 +3897,6 @@ mod tests {
             started_ms: 1,
             updated_ms: 2,
             previous_in_tab: None,
-            recordings: Vec::new(),
             client: marshell_protocol::history::Client::Terminal,
             preset: None,
             distro: None,

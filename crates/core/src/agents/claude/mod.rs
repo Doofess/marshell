@@ -25,7 +25,7 @@ pub const FIXTURE_VERSIONS: &[(u32, u32, u32)] = &[(2, 1, 302)];
 
 pub use super::common::Gate;
 
-/// Known: the same minor line as a recorded fixture set, and not older than its oldest patch.
+/// Known: the same minor line as a recorded fixture set, and not older than its oldest patch. Newer: see `common`.
 pub fn version_gate(version: Option<&str>) -> Gate {
     super::common::version_gate("Claude Code", FIXTURE_VERSIONS, version)
 }
@@ -90,7 +90,7 @@ mod tests {
         for v in ["2.2.0", "3.0.0"] {
             assert_eq!(
                 version_gate(Some(v)),
-                Gate::Unknown(format!("Claude Code {v} is not one Marshell has recorded yet")),
+                Gate::Newer(format!("Claude Code {v} sends events Marshell can't read")),
                 "{v}"
             );
         }
@@ -112,8 +112,8 @@ mod tests {
         use super::{Gate, version_gate};
         let note = |s: &str| Gate::Unknown(s.to_string());
         assert_eq!(
-            version_gate(Some("2.2.0")),
-            note("Claude Code 2.2.0 is not one Marshell has recorded yet")
+            version_gate(Some("2.2.0-beta.1")),
+            note("Claude Code 2.2.0-beta.1 is not one Marshell has recorded yet")
         );
         assert_eq!(
             version_gate(Some("2.1.301")),

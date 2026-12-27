@@ -410,18 +410,63 @@ pub(crate) fn blank(now_ms: u64) -> LiveStatus {
     }
 }
 
+/// A field an event must have for its fold to be trusted, as a JSON pointer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Needed {
+    /// Every recording has a value there.
+    Value(&'static str),
+    /// A recording has null there: the field must be there, not filled.
+    Nullable(&'static str),
+    /// Every recording has a value at the first, and Marshell reads the second in its place: either will do.
+    Either(&'static str, &'static str),
+}
+
+/// The events of a harness that Marshell knows, and the fields each needs beside its name (#690): those its hooks are
+/// installed for and those its fold reads.
+///
+/// The rule: a field is needed when the fold of that event reads it, for the status the row shows, and every recording
+/// of that event has it. The id of the session it came from is one, of every such event: it says whose event it is, and
+/// one of another run below the tab's (`claude -p` in its shell tool) would fold into the row without it. A harness's
+/// own list says where it departs from the rule, and why. A field that only a permission mode or an approval card reads
+/// isn't needed. `tests/needed_fields.rs` holds each list to the folds and the recordings.
+pub type NeededFields = &'static [(&'static str, &'static [Needed])];
+
+/// Whether hook event `body` has the fields its fold needs. It looks whether they are there, not at what they hold: a
+/// false alarm costs the person the tab's status until the harness is started again.
+///
+/// The event's name is needed too. One Marshell doesn't know is readable: the fold ignores it.
+pub fn readable(needed: NeededFields, body: &Value) -> bool {
+    let Some(name) = body.get("hook_event_name").and_then(Value::as_str) else {
+        return false;
+    };
+    let filled = |at: &str| body.pointer(at).is_some_and(|value| !value.is_null());
+    let fields = needed.iter().find(|(event, _)| *event == name);
+    fields.is_none_or(|(_, fields)| {
+        fields.iter().all(|field| match field {
+            Needed::Value(at) => filled(at),
+            Needed::Nullable(at) => body.pointer(at).is_some(),
+            Needed::Either(at, or) => filled(at) || filled(or),
+        })
+    })
+}
+
 /// Whether Marshell may fold an agent's events into live status.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Gate {
     Known,
+    /// A release newer than the oldest recorded one, on no recorded minor line (#690): its events fold as a known
+    /// version's do while each has the fields its fold needs (`readable`). The status note the row shows from the first
+    /// one that doesn't.
+    Newer(String),
     /// The status note the row shows instead.
     Unknown(String),
 }
 
 /// Known: the same minor line as a recorded fixture set (`known`, one entry per minor line: its oldest
-/// recorded patch), and not older than that patch. `name` is how the agent is called in the note.
-/// Build metadata (`+build`) is the same release; a pre-release suffix (`-alpha.1`) is never Known,
-/// because it is not the build that was recorded.
+/// recorded patch), and not older than that patch. Newer: a release above the oldest one of them, on none of those
+/// lines (one between two of them included). `name` is how the agent is called in the note.
+/// Build metadata (`+build`) is the same release; a pre-release suffix (`-alpha.1`) is never Known or Newer,
+/// because it is not a build that was or will be recorded.
 pub fn version_gate(name: &str, known: &[(u32, u32, u32)], version: Option<&str>) -> Gate {
     let parsed = version.and_then(|v| {
         let (core, suffix) = match v.find(['-', '+']) {
@@ -442,6 +487,7 @@ pub fn version_gate(name: &str, known: &[(u32, u32, u32)], version: Option<&str>
         None if known.iter().all(|f| (major, minor) < (f.0, f.1)) => {
             Gate::Unknown(format!("{name} {v} is older than the versions Marshell knows"))
         }
-        None => Gate::Unknown(format!("{name} {v} is not one Marshell has recorded yet")),
+        None if prerelease => Gate::Unknown(format!("{name} {v} is not one Marshell has recorded yet")),
+        None => Gate::Newer(format!("{name} {v} sends events Marshell can't read")),
     }
 }

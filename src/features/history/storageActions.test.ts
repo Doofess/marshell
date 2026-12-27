@@ -25,7 +25,7 @@ describe("proposeLimits", () => {
     const ask = await proposeLimits(async () => preview, async () => {}, limits, announce);
     expect(announce).toHaveBeenCalledTimes(1);
     expect(announce).toHaveBeenCalledWith(removalQuestion({ limits, preview }));
-    expect(announce.mock.calls[0]?.[0]).toContain("This removes 2 recordings and images now");
+    expect(announce.mock.calls[0]?.[0]).toContain("This removes 2 images now");
     expect(ask).toEqual({ limits, preview });
     const quiet = vi.fn();
     expect(await proposeLimits(async () => ({ files: 0, bytes: 0, oldest_ms: null }), async () => {}, limits, quiet)).toBeNull();

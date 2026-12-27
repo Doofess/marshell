@@ -2,7 +2,7 @@ use super::AppState;
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
-use marshell_protocol::api::{DefaultFolder, FoundFile, Settings};
+use marshell_protocol::api::{DefaultFolder, FoundFile, InstalledFonts, Settings};
 
 pub async fn get(State(st): State<AppState>) -> Json<Settings> {
     Json(st.0.settings.lock().unwrap().clone())
@@ -123,6 +123,18 @@ pub async fn put(
     saved.map(Json).map_err(|message| (StatusCode::BAD_REQUEST, message))
 }
 
+/// The installed font families, read at each request, so a font installed while Marshell runs is there. Listing them
+/// is slow on some PCs, so it is done off the async threads and never before it is asked for. Where they can't be
+/// listed the answer says so.
+pub async fn fonts(State(st): State<AppState>) -> Json<InstalledFonts> {
+    let reader = st.0.font_reader;
+    let listed = tokio::task::spawn_blocking(move || crate::fonts::installed(reader)).await;
+    Json(listed.unwrap_or_else(|err| {
+        tracing::warn!("could not list the installed fonts: {err}");
+        InstalledFonts::default()
+    }))
+}
+
 /// Windows Terminal's settings files, for the theme import. Read-only; on other platforms,
 /// or when there is no local app-data folder, the list is empty.
 pub async fn windows_terminal() -> Result<Json<Vec<FoundFile>>, (StatusCode, String)> {
@@ -229,5 +241,35 @@ mod tests {
         assert_eq!(saved.appearance.theme, AppTheme::Dark);
         assert_eq!(saved.default_folder.as_deref(), Some(dir.as_str()));
         assert!(!gone.exists());
+    }
+
+    /// A window loaded before #710 still sends `contrast_protection` with a save. The save is taken, and the field
+    /// is neither answered nor written.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn put_takes_a_body_that_still_holds_contrast_protection() {
+        use tower::ServiceExt;
+        let home = tempfile::tempdir().unwrap();
+        let st = AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), Vec::new());
+        let mut body = serde_json::to_value(Settings::default()).unwrap();
+        body["appearance"]["theme"] = serde_json::json!("dark");
+        body["appearance"]["contrast_protection"] = serde_json::json!(false);
+        let request = axum::http::Request::builder()
+            .method("PUT")
+            .uri("/v1/settings")
+            .header("host", "127.0.0.1:1")
+            .header("authorization", "Bearer t")
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(body.to_string()))
+            .unwrap();
+
+        let res = crate::server::router(st.clone()).oneshot(request).await.unwrap();
+
+        assert_eq!(res.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(res.into_body(), 64 * 1024).await.unwrap();
+        let answer: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(answer["appearance"]["theme"], "dark");
+        assert!(answer["appearance"].get("contrast_protection").is_none(), "{answer}");
+        let written = std::fs::read_to_string(crate::paths::settings_file(home.path())).unwrap();
+        assert!(!written.contains("contrast_protection"), "{written}");
     }
 }

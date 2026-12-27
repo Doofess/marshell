@@ -104,7 +104,6 @@ fn meta(transcript: &Path) -> SessionMeta {
         started_ms: 1,
         updated_ms: 2,
         previous_in_tab: None,
-        recordings: vec![],
         client: Default::default(),
         preset: None,
         distro: None,
@@ -137,7 +136,7 @@ async fn stops_in_a_row_copy_once_at_a_time_and_end_current() {
         "transcript_path": transcript.to_string_lossy(),
         "cwd": "c",
     });
-    history.note_event("claude", "t1", None, &start, 1, None);
+    history.note_event("claude", "t1", &start, 1, None);
     let m = meta(&transcript);
     for i in 0..5 {
         schedule_copy(history.clone(), m.clone());
@@ -181,10 +180,9 @@ async fn hook_route_archives_on_stop() {
     assert_eq!(decoded, std::fs::read(&transcript).unwrap());
 }
 
-/// #423: after a Restart, a Stop the replaced process sent is still noted in History, but its conversation lists none of
-/// the tab's recording, which is the new process's; a Stop of the new process lists it.
+/// #423: after a Restart, a Stop the replaced process sent is still noted in History, as a Stop of the new process is.
 #[tokio::test]
-async fn a_stop_of_a_process_a_restart_replaced_lists_no_recording() {
+async fn a_stop_of_a_process_a_restart_replaced_is_noted() {
     common::tie_children_to_test();
     let home = tempfile::tempdir().unwrap();
     let state = AppState::new(
@@ -198,11 +196,6 @@ async fn a_stop_of_a_process_a_restart_replaced_lists_no_recording() {
     .with_claude_version(Some("2.1.302".into()));
     let app = router(state.clone());
     let tab = open_tab(&app).await;
-    let recording = state
-        .session(&tab)
-        .and_then(|s| s.recording_path())
-        .and_then(|path| path.file_name().map(|name| name.to_string_lossy().into_owned()))
-        .expect("the tab records");
     let old = state.registry().generation(&tab).unwrap();
     let (_, new) = state.registry().begin_restart(&tab, None).unwrap();
     let stop_of = |id: &str| {
@@ -213,10 +206,10 @@ async fn a_stop_of_a_process_a_restart_replaced_lists_no_recording() {
         v["transcript_path"] = transcript.to_string_lossy().into();
         serde_json::to_vec(&v).unwrap()
     };
-    let listed = |id: &str| {
+    let noted_in = |id: &str| {
         marshell_core::history::archive::read_meta(home.path(), "claude", id)
             .unwrap()
-            .map(|meta| meta.recordings.into_iter().map(|link| link.file).collect::<Vec<_>>())
+            .map(|meta| meta.tab_id)
     };
     let (earlier, current) = (
         "00000000-0000-4000-8000-0000000000e1",
@@ -241,8 +234,8 @@ async fn a_stop_of_a_process_a_restart_replaced_lists_no_recording() {
         post(stop_of(current), new).await.unwrap().status(),
         StatusCode::NO_CONTENT
     );
-    assert_eq!(listed(earlier), Some(Vec::new()), "the replaced process's Stop");
-    assert_eq!(listed(current), Some(vec![recording]), "the new process's Stop");
+    assert_eq!(noted_in(earlier), Some(tab.clone()), "the replaced process's Stop");
+    assert_eq!(noted_in(current), Some(tab.clone()), "the new process's Stop");
 }
 
 #[tokio::test]
@@ -253,7 +246,7 @@ async fn history_is_off_when_the_index_cannot_open() {
     let history = History::open(home.path());
     let (body, _) = stop_body(home.path());
     let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(history.note_event("claude", "t1", None, &json, 1000, None), None);
+    assert_eq!(history.note_event("claude", "t1", &json, 1000, None), None);
     assert_eq!(history.latest_for_tab("t1"), None);
 
     let app = app(home.path().to_path_buf());

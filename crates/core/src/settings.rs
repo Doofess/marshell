@@ -32,7 +32,7 @@ struct FileDoc {
     /// None is no size limit. A value off the list of choices reads as none.
     #[serde(default)]
     history_limit_gb: Option<u32>,
-    /// None keeps recordings and images forever. A value off the list of choices reads as none.
+    /// None keeps images forever. A value off the list of choices reads as none.
     #[serde(default)]
     history_limit_days: Option<u32>,
     /// None is no backup. The folder is checked when it is saved and again at every copy.
@@ -57,6 +57,13 @@ struct FileDoc {
     /// Each value that does not read falls back on its own default.
     #[serde(default, deserialize_with = "lenient_changes")]
     changes: ChangesSettings,
+    /// Absent is off. A value that is not a boolean reads as absent.
+    #[serde(
+        default,
+        deserialize_with = "lenient_right_click_pastes",
+        skip_serializing_if = "Option::is_none"
+    )]
+    right_click_pastes: Option<bool>,
     /// Read only, to migrate an older file; never written.
     #[serde(default, skip_serializing)]
     sound_off: bool,
@@ -171,6 +178,18 @@ fn lenient_default_folder<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Opti
     }
 }
 
+/// A boolean, or none when the value is anything else. Only the field's name is logged.
+fn lenient_right_click_pastes<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<bool>, D::Error> {
+    match serde_json::Value::deserialize(d)? {
+        serde_json::Value::Bool(on) => Ok(Some(on)),
+        serde_json::Value::Null => Ok(None),
+        _ => {
+            tracing::warn!("settings file has an invalid right_click_pastes, leaving it off");
+            Ok(None)
+        }
+    }
+}
+
 /// The notifications block, or the defaults when it is not one (a wrong type or `null` where a value goes).
 fn lenient_notifications<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<NotifySettings>, D::Error> {
     let value = serde_json::Value::deserialize(d)?;
@@ -190,10 +209,10 @@ impl Versioned for FileDoc {
 /// Terminal themes that are always there; any other value must be an imported theme's id.
 const BUILT_IN_TERMINAL_THEMES: [&str; 3] = ["follow-app", "dark", "light"];
 
-/// The size limits on recordings and images, in GB. Anything else is refused.
+/// The size limits on images, in GB. Anything else is refused.
 pub const LIMIT_GB_CHOICES: [u32; 6] = [1, 2, 5, 10, 20, 50];
 
-/// The age limits on recordings and images, in days. Anything else is refused.
+/// The age limits on images, in days. Anything else is refused.
 pub const LIMIT_DAY_CHOICES: [u32; 4] = [30, 90, 180, 365];
 
 /// Checks a pair of retention limits against the choices the app offers.
@@ -299,6 +318,7 @@ pub fn load(home: &Path) -> Settings {
         browser: doc.browser,
         files,
         changes: doc.changes,
+        right_click_pastes: doc.right_click_pastes,
     }
 }
 
@@ -352,6 +372,7 @@ pub fn save(home: &Path, s: &Settings) -> anyhow::Result<()> {
             files: s.files.clone(),
             wrap_default_on: true,
             changes: s.changes.clone(),
+            right_click_pastes: s.right_click_pastes,
             sound_off: false,
         },
     )
@@ -902,6 +923,45 @@ mod tests {
         }
     }
 
+    /// #720: whether a right-click pastes is off until the file turns it on. A file written before the setting says
+    /// nothing about it, and neither does a save that doesn't set it.
+    #[test]
+    fn right_click_pastes_is_off_unless_the_file_turns_it_on() {
+        let home = tempfile::tempdir().unwrap();
+        let file = crate::paths::settings_file(home.path());
+        assert_eq!(load(home.path()).right_click_pastes, None);
+        write_settings(home.path(), r#"{"version":1,"onboarded":true}"#);
+        let old = load(home.path());
+        assert_eq!(old.right_click_pastes, None);
+        save(home.path(), &old).unwrap();
+        let saved = std::fs::read_to_string(&file).unwrap();
+        assert!(!saved.contains("right_click_pastes"), "{saved}");
+        let wire = serde_json::to_value(&old).unwrap();
+        assert!(wire.get("right_click_pastes").is_none(), "{wire}");
+        for on in [Some(true), Some(false)] {
+            let s = Settings {
+                right_click_pastes: on,
+                ..Settings::default()
+            };
+            save(home.path(), &s).unwrap();
+            assert_eq!(load(home.path()).right_click_pastes, on);
+        }
+    }
+
+    #[test]
+    fn a_right_click_pastes_that_is_not_a_boolean_is_dropped_alone() {
+        let home = tempfile::tempdir().unwrap();
+        for bad in [r#""yes""#, "1", "{}"] {
+            write_settings(
+                home.path(),
+                &format!(r#"{{"version":1,"right_click_pastes":{bad},"onboarded":true}}"#),
+            );
+            let back = load(home.path());
+            assert_eq!(back.right_click_pastes, None, "{bad}");
+            assert!(back.onboarded, "{bad}");
+        }
+    }
+
     #[test]
     fn save_then_load_round_trips() {
         let home = tempfile::tempdir().unwrap();
@@ -974,13 +1034,12 @@ mod tests {
         let path = crate::paths::settings_file(home.path());
         std::fs::write(
             &path,
-            r#"{"version":1,"appearance":{"theme":"dark","contrast_protection":false,"terminal_font":{"family":"Fira Code","size":40}}}"#,
+            r#"{"version":1,"appearance":{"theme":"dark","terminal_font":{"family":"Fira Code","size":40}}}"#,
         )
         .unwrap();
         let a = load(home.path()).appearance;
         assert_eq!(a.terminal_font.size, 13);
         assert_eq!(a.theme, marshell_protocol::api::AppTheme::Dark);
-        assert!(!a.contrast_protection);
         assert_eq!(a.terminal_font.family.as_deref(), Some("Fira Code"));
         // What load returns can be saved again: it no longer fails validation.
         assert!(
@@ -990,6 +1049,45 @@ mod tests {
             })
             .is_ok()
         );
+    }
+
+    /// A file from before #710 still holds `contrast_protection`. Set either way it is read past, every other setting
+    /// is as it was, and the next save leaves it out.
+    #[test]
+    fn an_old_contrast_protection_switch_is_read_past_and_every_other_setting_stays() {
+        let home = tempfile::tempdir().unwrap();
+        let file = crate::paths::settings_file(home.path());
+        let mut s = Settings {
+            onboarded: true,
+            pause_warned: true,
+            close_to_tray: Some(true),
+            status_off: vec!["codex".into()],
+            history_import: false,
+            default_folder_asked: true,
+            ..Settings::default()
+        };
+        s.appearance.theme = marshell_protocol::api::AppTheme::Dark;
+        s.appearance.contrast = marshell_protocol::api::ContrastMode::On;
+        s.appearance.terminal_font.size = 17;
+        s.appearance.imported_themes.push(theme("campbell"));
+        s.appearance.terminal_theme = "campbell".into();
+        s.browser.open_agent_html = !s.browser.open_agent_html;
+        s.files.word_wrap = !s.files.word_wrap;
+        save(home.path(), &s).unwrap();
+        let plain: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        for switch in [true, false] {
+            let mut old = plain.clone();
+            old["appearance"]["contrast_protection"] = serde_json::json!(switch);
+            write_settings(home.path(), &old.to_string());
+            assert_eq!(load(home.path()), s, "{switch}");
+            save(home.path(), &load(home.path())).unwrap();
+            let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+            assert!(
+                saved["appearance"].get("contrast_protection").is_none(),
+                "{switch}: {saved}"
+            );
+            assert_eq!(saved, plain, "{switch}");
+        }
     }
 
     #[test]

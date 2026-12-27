@@ -8,6 +8,8 @@ mod diagnostics;
 mod export;
 mod file_picker;
 mod folder_picker;
+#[cfg(windows)]
+mod fonts;
 mod link;
 mod notify;
 mod toast;
@@ -471,6 +473,9 @@ fn main() {
         eprintln!("Marshell: children may outlive a crash: {e}");
     }
     linux_webview_workarounds();
+    // Before the core starts. Nothing is listed until the window asks.
+    #[cfg(windows)]
+    marshell_core::fonts::set_system_reader(fonts::read);
     let app = tauri::Builder::default()
         .manage(std::sync::Mutex::new(link::Recent::default()))
         // Must be the first plugin: a second launch focuses the existing window instead.
@@ -600,6 +605,7 @@ fn main() {
             capture::capture_screen_region,
             capture::cancel_capture,
             capture::read_clipboard_image,
+            capture::read_clipboard_text,
             attention::set_badge,
             tray::set_tray,
             link::notification_link,

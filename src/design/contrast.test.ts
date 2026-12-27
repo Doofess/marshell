@@ -221,7 +221,8 @@ describe("paper tints in a PDF", () => {
     });
 });
 
-const STATUS_AND_BRAND = ["--error", "--ok", "--caution", "--brand-claude", "--brand-claude-mark", "--brand-codex", "--brand-openai", "--brand-cyan", "--brand-deepseek", "--brand-violet", "--brand-generic", "--tool-shell", "--tool-dev", "--tool-remote"];
+const SHELL_COLOURS = ["--tool-powershell", "--tool-cmd", "--tool-gitbash", "--tool-bash", "--tool-zsh", "--tool-wsl"];
+const STATUS_AND_BRAND = ["--error", "--ok", "--caution", "--brand-claude", "--brand-claude-mark", "--brand-codex", "--brand-openai", "--brand-cyan", "--brand-deepseek", "--brand-violet", "--brand-generic", ...SHELL_COLOURS];
 
 describe("status and brand colours on surfaces", () => {
   const names = STATUS_AND_BRAND;
@@ -267,7 +268,7 @@ describe("composited and derived colours (final review)", () => {
     it(`--ok-dim (the seen check) is at least 3:1 on every surface (${theme})`, () => {
       expect(minOnSurfaces(tokens["--ok-dim"]![theme], tokens, theme)).toBeGreaterThanOrEqual(3);
     });
-  const brands = ["--brand-claude", "--brand-codex", "--brand-openai", "--brand-cyan", "--brand-deepseek", "--brand-violet", "--brand-generic", "--tool-shell", "--tool-dev", "--tool-remote"];
+  const brands = ["--brand-claude", "--brand-codex", "--brand-openai", "--brand-cyan", "--brand-deepseek", "--brand-violet", "--brand-generic", ...SHELL_COLOURS];
   for (const theme of THEMES)
     for (const s of ["--error", "--ok", "--caution"])
       for (const b of brands)

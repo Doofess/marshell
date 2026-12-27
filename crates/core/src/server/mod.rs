@@ -358,8 +358,6 @@ struct Inner {
     hook_log: crate::hooks::log::HookLog,
     /// The permission requests being held for a decision.
     holds: crate::hooks::holds::Holds,
-    /// How long the core holds a permission request before it lets the agent ask.
-    permission_hold: Duration,
     /// How long after a prompt arrived the hook route may still answer with a reference note.
     context_budget: Duration,
     /// How long a Working agent can go without a hook event before it reads Stuck.
@@ -378,7 +376,7 @@ struct Inner {
     history: Arc<crate::history::recorder::History>,
     /// Copies conversations run outside Marshell; started once, after the backfill.
     importer: std::sync::OnceLock<Arc<crate::history::import::Importer>>,
-    /// Compresses finished recordings and keeps the history within its limits; started once, at startup.
+    /// Keeps the history within its limits and its backup folder up to date; started once, at startup.
     storage: std::sync::OnceLock<Arc<crate::history::storage::Storage>>,
     /// Claude Code's settings file when a test or a caller names one; None means
     /// `MARSHELL_CLAUDE_SETTINGS`, else `~/.claude/settings.json`.
@@ -470,14 +468,14 @@ struct Inner {
     window_hidden: Arc<AtomicBool>,
     in_front: Option<InFront>,
     focus: Option<FocusSink>,
+    /// Reads the installed fonts: the app's reader (`fonts::set_system_reader`), None where it named none. Tests swap
+    /// it, so none reads this PC's fonts.
+    font_reader: Option<crate::fonts::FontReader>,
     /// Starts a session in the elevated helper. Tests swap it.
     elevated_spawner: ElevatedSpawner,
     /// The one merge of a text tab that may run at a time (`server/merge.rs`).
     merge_slot: Arc<tokio::sync::Semaphore>,
 }
-
-/// How long a permission request is held when `MARSHELL_PERMISSION_HOLD_SECS` is not set.
-pub const DEFAULT_PERMISSION_HOLD: Duration = Duration::from_secs(120);
 
 /// How long a Working agent can go without a hook event before it reads Stuck, when `MARSHELL_STUCK_QUIET_SECS` is not set.
 pub const DEFAULT_STUCK_QUIET: Duration = Duration::from_secs(600);
@@ -616,7 +614,6 @@ impl AppState {
             push_config: Vec::new(),
             hook_log: crate::hooks::log::HookLog::default(),
             holds: crate::hooks::holds::Holds::default(),
-            permission_hold: DEFAULT_PERMISSION_HOLD,
             context_budget: hook::CONTEXT_BUDGET,
             stuck_quiet: DEFAULT_STUCK_QUIET,
             subagent_wait: DEFAULT_SUBAGENT_WAIT,
@@ -663,6 +660,7 @@ impl AppState {
             window_hidden,
             in_front: None,
             focus: None,
+            font_reader: crate::fonts::system_reader(),
             elevated_spawner: production_elevated_spawner(),
             merge_slot: Arc::new(tokio::sync::Semaphore::new(1)),
         }))
@@ -956,6 +954,13 @@ impl AppState {
             .wsl_conf_timeout = timeout;
         self
     }
+    /// Swaps how the installed fonts are read, so a test needs none of this PC's. Call it before the state is cloned.
+    pub fn with_font_reader(mut self, reader: crate::fonts::FontReader) -> Self {
+        Arc::get_mut(&mut self.0)
+            .expect("with_font_reader runs before the state is shared")
+            .font_reader = Some(reader);
+        self
+    }
     /// Swaps how a drive letter is told to be a network drive, so a test needs no real mapped drive. Call it before the
     /// state is cloned.
     pub fn with_drive_is_remote(mut self, is_remote: fn(char) -> bool) -> Self {
@@ -1021,16 +1026,6 @@ impl AppState {
             Some(list) => list(deadline),
             None => (self.0.running_distros)(),
         }
-    }
-    /// Sets how long a permission request is held. Call it before the state is cloned.
-    pub fn with_permission_hold(mut self, hold: Duration) -> Self {
-        Arc::get_mut(&mut self.0)
-            .expect("with_permission_hold runs before the state is shared")
-            .permission_hold = hold;
-        self
-    }
-    pub fn permission_hold(&self) -> Duration {
-        self.0.permission_hold
     }
     /// Sets how long after a prompt arrived the hook route may still answer with a reference note (350 ms by default,
     /// the bridge's own budget). Call it before the state is cloned.
@@ -1227,10 +1222,7 @@ impl AppState {
                     // (the sidebar's shell has no registry row). Each lock is released before the next.
                     let mut tabs: HashSet<String> = state.0.sessions.lock().unwrap().keys().cloned().collect();
                     tabs.extend(state.registry().saved_tabs().into_iter().map(|tab| tab.tab_id));
-                    crate::history::storage::Open {
-                        recordings: state.open_recordings(),
-                        tabs,
-                    }
+                    crate::history::storage::Open { tabs }
                 })
                 .unwrap_or_default()
         });
@@ -1362,11 +1354,6 @@ impl AppState {
     }
     pub fn session(&self, tab: &str) -> Option<Arc<crate::pty::Session>> {
         self.0.sessions.lock().unwrap().get(tab).cloned()
-    }
-    /// Files still held by session recording writers. Release the map lock before asking each session.
-    pub fn open_recordings(&self) -> HashSet<PathBuf> {
-        let sessions: Vec<_> = self.0.sessions.lock().unwrap().values().cloned().collect();
-        sessions.iter().filter_map(|s| s.open_recording()).collect()
     }
     /// How many sessions have a running process. Ended tabs have none.
     pub fn live_session_count(&self) -> usize {
@@ -1538,6 +1525,16 @@ impl AppState {
         self.hook_log().forget_tab(tab);
         removed
     }
+    /// Notes what the window sent to the terminal of `tab`, before it is written there: a key or a paste of the person's
+    /// answers a question of the harness's (`Registry::note_typed`). Focus changes, mouse movement and replies to queries
+    /// come from the terminal itself, and count for nothing. Both ways in come through here: the socket, and the window's
+    /// own door to an administrator terminal (`Trusted::input`).
+    pub fn typed_in_terminal(&self, tab: &str, bytes: &[u8]) {
+        if let Some(typed) = reports::typed(bytes) {
+            self.holds().release_tab(tab);
+            self.registry().note_typed(tab, typed);
+        }
+    }
     pub fn origin_allowed(&self, origin: &str) -> bool {
         self.0.allowed_origins.iter().any(|o| o == origin)
     }
@@ -1565,12 +1562,7 @@ impl Trusted {
     /// Types `bytes` into an administrator session, as a key in the pane does.
     pub fn input(&self, tab: &str, bytes: Vec<u8>) -> Result<(), String> {
         let session = self.elevated_session(tab)?;
-        // Typing means the person is answering in the terminal. Focus changes, mouse movement and replies to
-        // queries come from the terminal itself.
-        if !reports::is_passive_report(&bytes) {
-            self.0.holds().release_tab(tab);
-            self.0.registry().note_input(tab);
-        }
+        self.0.typed_in_terminal(tab, &bytes);
         session.write_input(bytes);
         Ok(())
     }
@@ -1873,6 +1865,7 @@ pub fn router(state: AppState) -> Router {
             put(layout::put_view).layer(DefaultBodyLimit::max(8 * 1024 * 1024)),
         )
         .route("/v1/import/windows-terminal", get(settings::windows_terminal))
+        .route("/v1/fonts", get(settings::fonts))
         .route("/v1/projects", get(projects::get))
         .route("/v1/folders/check", get(folders::check))
         .route("/v1/references", get(references::get).put(references::put))
@@ -1893,7 +1886,6 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/sessions/{tab}/unread", post(sessions::mark_unread))
         .route("/v1/sessions/{tab}/read", post(sessions::mark_read))
         .route("/v1/sessions/{tab}/resume", post(sessions::resume))
-        .route("/v1/sessions/{tab}/bookmark", post(history::bookmark_now))
         .route("/v1/sessions/{tab}/restart", post(sessions::restart))
         .route("/v1/sessions/{tab}/muted", put(sessions::muted))
         .route(
@@ -1912,7 +1904,6 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/sessions/{tab}/resume-plan", get(resume_plan::resume_plan))
         .route("/v1/sessions/{tab}/resume-plan/recheck", post(resume_plan::recheck))
         .route("/v1/sessions/{tab}/open-outside", post(outside::tab_open_outside))
-        .route("/v1/sessions/{tab}/recording", get(sessions::recording))
         .route("/v1/sessions/{tab}/peek", get(sessions::peek))
         .route("/v1/sessions/{tab}/resolve", post(files::resolve))
         .route("/v1/sessions/{tab}/files", get(files::list))
@@ -2019,16 +2010,11 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/history/storage", get(history::storage_report))
         .route("/v1/history/storage/preview", post(history::storage_preview))
         .route("/v1/history/search", get(history::search))
-        .route("/v1/history/bookmarks", get(history::bookmarks))
         .route(
             "/v1/history/{agent}/{session_id}",
             get(history::conversation)
                 .patch(history::patch)
                 .delete(history::delete_copy),
-        )
-        .route(
-            "/v1/history/{agent}/{session_id}/bookmarks/{turn}",
-            put(history::bookmark_turn).delete(history::unbookmark_turn),
         )
         .route("/v1/history/{agent}/{session_id}/resume", post(history::resume))
         .route("/v1/history/{agent}/{session_id}/fork", post(history::fork))
@@ -2041,11 +2027,6 @@ pub fn router(state: AppState) -> Router {
             post(outside::history_open_outside),
         )
         .route("/v1/history/{agent}/{session_id}/export", get(history::export))
-        .route("/v1/history/{agent}/{session_id}/recordings", get(history::recordings))
-        .route(
-            "/v1/history/{agent}/{session_id}/recordings/{part}/frames",
-            get(history::recording_frames),
-        )
         .route("/v1/events", get(events::handler))
         .route("/v1/pty/{tab}", get(pty_ws::handler))
         .layer(axum::middleware::from_fn_with_state(state.clone(), guard::auth_guard))
@@ -2177,16 +2158,6 @@ impl RunningCore {
     }
 }
 
-/// `MARSHELL_PERMISSION_HOLD_SECS` clamped to 1..=580 s, or the default when unset or not a number. The cap sits
-/// below the bridge's 590 s `Permission` budget (`crates/hook/src/post.rs`), so the core's answer, a deny for
-/// Antigravity, always arrives before the bridge gives up and prints nothing.
-fn permission_hold_from_env(value: Option<&str>) -> Duration {
-    match value.and_then(|v| v.trim().parse::<u64>().ok()) {
-        Some(secs) => Duration::from_secs(secs.clamp(1, 580)),
-        None => DEFAULT_PERMISSION_HOLD,
-    }
-}
-
 /// `MARSHELL_STUCK_QUIET_SECS` clamped to 5..=3600 s, or the default when unset or not a number.
 fn stuck_quiet_from_env(value: Option<&str>) -> Duration {
     match value.and_then(|v| v.trim().parse::<u64>().ok()) {
@@ -2253,9 +2224,6 @@ pub async fn start(cfg: CoreConfig) -> anyhow::Result<RunningCore> {
     let mut state = AppState::new(endpoint.token.clone(), port, cfg.allowed_origins, cfg.home, detected)
         .with_notification_flags(cfg.notify_paused, cfg.window_hidden)
         .with_dev_build(cfg.dev_build, cfg.dev_scratch_home)
-        .with_permission_hold(permission_hold_from_env(
-            std::env::var("MARSHELL_PERMISSION_HOLD_SECS").ok().as_deref(),
-        ))
         .with_stuck_quiet(stuck_quiet_from_env(
             std::env::var("MARSHELL_STUCK_QUIET_SECS").ok().as_deref(),
         ));
@@ -2532,26 +2500,6 @@ mod tests {
         assert_eq!(stuck_quiet_from_env(Some("1")), Duration::from_secs(5));
         assert_eq!(stuck_quiet_from_env(Some("99999")), Duration::from_secs(3600));
         assert_eq!(stuck_quiet_from_env(Some("x")), Duration::from_secs(600));
-    }
-
-    #[test]
-    fn permission_hold_env_is_clamped() {
-        assert_eq!(permission_hold_from_env(None), DEFAULT_PERMISSION_HOLD);
-        assert_eq!(permission_hold_from_env(Some("abc")), DEFAULT_PERMISSION_HOLD);
-        assert_eq!(permission_hold_from_env(Some("0")), Duration::from_secs(1));
-        assert_eq!(permission_hold_from_env(Some("45")), Duration::from_secs(45));
-        assert_eq!(permission_hold_from_env(Some("9999")), Duration::from_secs(580));
-    }
-
-    #[test]
-    fn the_hold_clamp_ends_before_the_bridge_budget() {
-        // The bridge's `Permission` budget (`crates/hook/src/post.rs`, `budget`). The core can't import the
-        // hook crate, so it is written out here; change both together.
-        const BRIDGE_PERMISSION_BUDGET: Duration = Duration::from_secs(590);
-        let longest = permission_hold_from_env(Some("9999"));
-        assert_eq!(longest, Duration::from_secs(580));
-        assert!(longest < BRIDGE_PERMISSION_BUDGET);
-        assert!(DEFAULT_PERMISSION_HOLD < longest);
     }
 
     #[test]

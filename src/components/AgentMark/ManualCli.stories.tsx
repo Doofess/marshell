@@ -3,7 +3,7 @@ import { ThemePair } from "../../design/ThemePair";
 import { FIXTURES } from "../../features/sidebar/fixtures";
 import { SessionRow } from "../../features/sidebar/SessionRow";
 import { AgentMark } from "./AgentMark";
-import { TOOL_GROUPS, TOOL_GROUP, TOOL_GROUP_NAMES, TOOL_IDS, TOOL_NAMES } from "./tools";
+import { TOOL_IDS, TOOL_NAMES } from "./tools";
 
 const meta: Meta = { title: "Manual CLIs" };
 export default meta;
@@ -12,28 +12,24 @@ const grid = { display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(1
 const cell = { display: "grid", justifyItems: "center", gap: "var(--space-2)", fontSize: "var(--text-11)", color: "var(--text-2)", textAlign: "center", margin: 0 } as const;
 const heading = { margin: "0 0 var(--space-2)", fontSize: "var(--text-12)", color: "var(--text-3)", fontWeight: 500 } as const;
 
-/** Every program Marshell recognises, in its group, at the three sizes the app draws a mark. They are drawn here as stand-ins; the programs' own logos get sourced before release. */
+/** Every shell mark, at the three sizes the app draws a mark. The last is for a tab whose profile is gone. */
 export const ToolMarks: StoryObj = {
   render: () => (
-    <ThemePair label="Plain terminal marks: shells, dev tools, remote and cloud, anything else" stack>
-      <div style={{ display: "grid", gap: "var(--space-5)" }}>
-        {TOOL_GROUPS.map((group) => (
-          <div key={group}>
-            <h4 style={heading}>{TOOL_GROUP_NAMES[group]}</h4>
-            <div style={grid}>
-              {TOOL_IDS.filter((id) => TOOL_GROUP[id] === group).map((id) => (
-                <figure key={id} style={cell}>
-                  <span style={{ display: "flex", alignItems: "center", gap: "var(--space-3)" }}>
-                    <AgentMark agent={id} size={12} />
-                    <AgentMark agent={id} size={16} />
-                    <AgentMark agent={id} size={20} />
-                  </span>
-                  <figcaption>{TOOL_NAMES[id]}</figcaption>
-                </figure>
-              ))}
-            </div>
-          </div>
-        ))}
+    <ThemePair label="Shell tab marks, each in its shell's colour" stack>
+      <div>
+        <h4 style={heading}>Shells</h4>
+        <div style={grid}>
+          {TOOL_IDS.map((id) => (
+            <figure key={id} style={cell}>
+              <span style={{ display: "flex", alignItems: "center", gap: "var(--space-3)" }}>
+                <AgentMark agent={id} size={12} />
+                <AgentMark agent={id} size={16} />
+                <AgentMark agent={id} size={20} />
+              </span>
+              <figcaption>{TOOL_NAMES[id]}</figcaption>
+            </figure>
+          ))}
+        </div>
       </div>
     </ThemePair>
   ),
@@ -49,8 +45,8 @@ export const StillNotMoving: StoryObj = {
           <figcaption>Claude, working: moves</figcaption>
         </figure>
         <figure style={cell}>
-          <AgentMark agent="docker" size={20} working />
-          <figcaption>Docker, running a command: still</figcaption>
+          <AgentMark agent="gitbash" size={20} working />
+          <figcaption>Git Bash, running a command: still</figcaption>
         </figure>
         <figure style={cell}>
           <AgentMark agent="powershell" size={20} />

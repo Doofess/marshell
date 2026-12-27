@@ -1,105 +1,66 @@
-//! Retention: removes the oldest recordings and images once they pass a size or age limit.
+//! Retention: removes the oldest images once they pass a size or age limit.
 //!
-//! Only `<home>/history/recordings/*` and `<home>/attachments/<tab>/*` are ever removed. Transcript copies,
-//! sidecars and marks stay. A recording or image of a pinned or bookmarked conversation is never chosen, though
-//! it still counts toward the size. Nothing follows a symbolic link or junction.
+//! Only `<home>/attachments/<tab>/*` is ever removed. Transcript copies, sidecars and marks stay. An image of a pinned
+//! conversation is never chosen, though it still counts toward the size. Nothing follows a symbolic link or junction.
 
 use super::Open;
-use crate::history::cast::valid_recording_name;
 use crate::history::{archive, marks};
 use crate::paths;
 use marshell_protocol::history::{CleanupRun, RetentionLimits};
 use std::collections::HashSet;
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const GB: u64 = 1024 * 1024 * 1024;
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 
-/// One file retention may remove.
+/// One image retention may remove.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Item {
     pub path: PathBuf,
     pub bytes: u64,
     /// The file's modified time, unix ms.
     pub at_ms: u64,
-    /// The file belongs to a pinned or bookmarked conversation: it counts toward the size and never goes.
+    /// The image belongs to a pinned conversation: it counts toward the size and never goes.
     pub protected: bool,
 }
 
-/// A file seen in a listing, before the open set and the marks are known.
+/// An image seen in a listing, before the open set and the marks are known.
 struct Seen {
     path: PathBuf,
     bytes: u64,
     modified: SystemTime,
-    kind: Kind,
-}
-
-enum Kind {
-    /// A recording, by its `.cast` link name.
-    Recording(String),
-    /// An image in this tab's folder.
-    Attachment(String),
+    /// The tab whose folder it is in.
+    tab: String,
 }
 
 pub fn unix_ms(time: SystemTime) -> u64 {
     time.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
-/// Every recording (both forms) and every image that retention may remove, with the files of open recordings and
-/// open tabs and the ones modified within `settle` left out. `open` is asked after the folders are listed, so a
-/// recording that finishes in between reads as open and one that starts in between isn't listed.
+/// Every image that retention may remove, with those of open tabs and those modified within `settle` left out. `open` is
+/// asked after the folders are listed, so an image added in between isn't a candidate.
 pub fn collect_with(home: &Path, open: &dyn Fn() -> Open, now: SystemTime, settle: Duration) -> Vec<Item> {
-    let mut seen = list_recordings(home);
-    seen.extend(list_attachments(home));
+    let seen = list_attachments(home);
     let open = open();
-    let open_names: HashSet<OsString> = open
-        .recordings
-        .iter()
-        .filter_map(|p| p.file_name().map(OsString::from))
-        .collect();
-    let guard = Protection::read(home);
+    let pinned = pinned_tabs(home);
     seen.into_iter()
-        .filter_map(|file| {
+        .filter(|file| {
             // A modified time in the future counts as recent.
-            if !now.duration_since(file.modified).is_ok_and(|age| age >= settle) {
-                return None;
-            }
-            let protected = match &file.kind {
-                Kind::Recording(link) => {
-                    if open_names.contains(OsString::from(link).as_os_str()) {
-                        return None;
-                    }
-                    guard.recording(link)
-                }
-                Kind::Attachment(tab) => {
-                    if open.tabs.contains(tab) {
-                        return None;
-                    }
-                    guard.tabs.contains(tab)
-                }
-            };
-            Some(Item {
-                path: file.path,
-                bytes: file.bytes,
-                at_ms: unix_ms(file.modified),
-                protected,
-            })
+            now.duration_since(file.modified).is_ok_and(|age| age >= settle) && !open.tabs.contains(&file.tab)
+        })
+        .map(|file| Item {
+            protected: pinned.contains(&file.tab),
+            path: file.path,
+            bytes: file.bytes,
+            at_ms: unix_ms(file.modified),
         })
         .collect()
 }
 
-/// `collect_with` for sets already in hand.
-pub fn collect(
-    home: &Path,
-    open: &HashSet<PathBuf>,
-    open_tabs: &HashSet<String>,
-    now: SystemTime,
-    settle: Duration,
-) -> Vec<Item> {
+/// `collect_with` for a set already in hand.
+pub fn collect(home: &Path, open_tabs: &HashSet<String>, now: SystemTime, settle: Duration) -> Vec<Item> {
     let open = Open {
-        recordings: open.clone(),
         tabs: open_tabs.clone(),
     };
     collect_with(home, &move || open.clone(), now, settle)
@@ -113,31 +74,6 @@ fn regular(path: &Path) -> Option<(u64, SystemTime)> {
     }
     // A time that can't be read counts as just now, so the file waits.
     Some((meta.len(), meta.modified().unwrap_or_else(|_| SystemTime::now())))
-}
-
-fn list_recordings(home: &Path) -> Vec<Seen> {
-    let Ok(entries) = std::fs::read_dir(paths::recordings_dir(home)) else {
-        return Vec::new();
-    };
-    entries
-        .flatten()
-        .filter_map(|entry| {
-            let name = entry.file_name().to_str()?.to_owned();
-            // `t1-1000.cast` and `t1-1000.cast.zst`; anything else (a `.zst.tmp` being written) is left alone.
-            let link = name.strip_suffix(".zst").unwrap_or(&name);
-            if !valid_recording_name(link) {
-                return None;
-            }
-            let path = entry.path();
-            let (bytes, modified) = regular(&path)?;
-            Some(Seen {
-                path,
-                bytes,
-                modified,
-                kind: Kind::Recording(link.to_owned()),
-            })
-        })
-        .collect()
 }
 
 fn list_attachments(home: &Path) -> Vec<Seen> {
@@ -163,7 +99,7 @@ fn list_attachments(home: &Path) -> Vec<Seen> {
                     path,
                     bytes,
                     modified,
-                    kind: Kind::Attachment(tab_name.clone()),
+                    tab: tab_name.clone(),
                 });
             }
         }
@@ -171,57 +107,25 @@ fn list_attachments(home: &Path) -> Vec<Seen> {
     found
 }
 
-/// What the pinned and bookmarked conversations hold on to.
-struct Protection {
-    /// Recording link names (`.cast`) that a protected sidecar lists.
-    links: HashSet<String>,
-    /// Tabs of protected conversations: their images, and the recordings of one whose sidecar lists none.
-    tabs: HashSet<String>,
-    /// Tabs of protected sidecars with no usable recording link. The player finds those recordings by tab.
-    unlinked_tabs: HashSet<String>,
-}
-
-impl Protection {
-    fn read(home: &Path) -> Protection {
-        let mut guard = Protection {
-            links: HashSet::new(),
-            tabs: HashSet::new(),
-            unlinked_tabs: HashSet::new(),
-        };
-        for meta in archive::read_all_meta(home) {
-            // Marks that can't be read may say pinned, so the conversation is kept until they can.
-            match marks::try_read(home, &meta.agent, &meta.session_id) {
-                Ok(marks) if !marks.pinned && marks.bookmarks.is_empty() => continue,
-                Ok(_) => {}
-                Err(err) => tracing::warn!(
-                    "keeping the files of {} {}: its marks can't be read: {err:#}",
-                    meta.agent,
-                    meta.session_id
-                ),
-            }
-            let mut linked = false;
-            for link in meta.recordings.iter().filter(|l| valid_recording_name(&l.file)) {
-                guard.links.insert(link.file.clone());
-                linked = true;
-            }
-            if !meta.tab_id.is_empty() {
-                guard.tabs.insert(meta.tab_id.clone());
-                if !linked {
-                    guard.unlinked_tabs.insert(meta.tab_id);
-                }
-            }
+/// The tabs whose conversations are pinned: their images stay.
+fn pinned_tabs(home: &Path) -> HashSet<String> {
+    let mut tabs = HashSet::new();
+    for meta in archive::read_all_meta(home) {
+        // Marks that can't be read may say pinned, so the conversation is kept until they can.
+        match marks::try_read(home, &meta.agent, &meta.session_id) {
+            Ok(marks) if !marks.pinned => continue,
+            Ok(_) => {}
+            Err(err) => tracing::warn!(
+                "keeping the images of {} {}: its marks can't be read: {err:#}",
+                meta.agent,
+                meta.session_id
+            ),
         }
-        guard
-    }
-
-    fn recording(&self, link: &str) -> bool {
-        if self.links.contains(link) {
-            return true;
+        if !meta.tab_id.is_empty() {
+            tabs.insert(meta.tab_id);
         }
-        // `<tab>-<ms>.cast`: a tab id has no `-`, so everything before the first one is the tab.
-        link.split_once('-')
-            .is_some_and(|(tab, _)| self.unlinked_tabs.contains(tab))
     }
+    tabs
 }
 
 /// The items to remove, as indexes into `items`: first every unprotected item older than the age limit, then,
@@ -259,7 +163,7 @@ pub fn plan(items: &[Item], limits: &RetentionLimits, now_ms: u64) -> Vec<usize>
 }
 
 /// Removes the chosen files. One that fails is logged and skipped; one already gone is skipped quietly. An
-/// image folder left empty goes too. Returns what was removed.
+/// tab's folder left empty goes too. Returns what was removed.
 pub fn apply(items: &[Item], chosen: &[usize]) -> CleanupRun {
     let (mut files, mut bytes) = (0u32, 0u64);
     for item in chosen.iter().filter_map(|&i| items.get(i)) {
@@ -300,7 +204,7 @@ fn remove_empty_tab_folder(file: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::history::{RecordingLink, SessionMeta};
+    use crate::history::SessionMeta;
     use marshell_protocol::history::Client;
     use std::fs::File;
 
@@ -377,7 +281,7 @@ mod tests {
 
     const HOUR: Duration = Duration::from_secs(3600);
 
-    fn sidecar(home: &Path, id: &str, tab: &str, links: &[&str]) {
+    fn sidecar(home: &Path, id: &str, tab: &str) {
         let meta = SessionMeta {
             agent: "claude".into(),
             session_id: id.into(),
@@ -388,14 +292,6 @@ mod tests {
             started_ms: 1,
             updated_ms: 2,
             previous_in_tab: None,
-            recordings: links
-                .iter()
-                .map(|file| RecordingLink {
-                    file: (*file).into(),
-                    first_ms: 1,
-                    last_ms: 2,
-                })
-                .collect(),
             client: Client::default(),
             preset: None,
             distro: None,
@@ -404,99 +300,82 @@ mod tests {
         archive::write_meta(home, &meta).unwrap();
     }
 
-    fn mark(home: &Path, id: &str, pinned: bool, bookmarks: Vec<u64>) {
+    fn mark(home: &Path, id: &str, pinned: bool) {
         let marks = marks::Marks {
             pinned,
-            bookmarks,
             ..marks::Marks::default()
         };
         marks::write(home, "claude", id, &marks).unwrap();
     }
 
-    fn by_name(items: &[Item], name: &str) -> Item {
+    /// The image in `tab`'s folder.
+    #[track_caller]
+    fn image_of<'a>(items: &'a [Item], tab: &str) -> &'a Item {
         items
             .iter()
-            .find(|i| i.path.file_name().unwrap() == name)
-            .unwrap_or_else(|| panic!("{name} was not collected"))
-            .clone()
+            .find(|i| i.path.parent().unwrap().ends_with(tab))
+            .unwrap_or_else(|| panic!("{tab}'s image was not collected"))
     }
 
+    /// The limits remove images alone (#701): what lies where recordings were is the person's own by then.
     #[test]
-    fn collect_protects_pinned_and_bookmarked_conversations() {
+    fn collect_takes_images_alone_and_protects_a_pinned_conversations() {
         let home = tempfile::tempdir().unwrap();
-        let rec = paths::recordings_dir(home.path());
         let att = paths::attachments_dir(home.path());
-        write_aged(&rec.join("tp-1000.cast"), b"pinned", HOUR);
-        write_aged(&rec.join("tb-2000.cast.zst"), b"bookmarked", HOUR);
-        write_aged(&rec.join("tu-3000.cast"), b"unmarked", HOUR);
-        write_aged(&rec.join("tn-4000.cast"), b"no links", HOUR);
-        write_aged(&att.join("tb").join("a.png"), b"png", HOUR);
+        write_aged(&att.join("tp").join("a.png"), b"pinned", HOUR);
         write_aged(&att.join("tu").join("a.png"), b"png", HOUR);
-        sidecar(home.path(), "s-pinned", "tp", &["tp-1000.cast"]);
-        mark(home.path(), "s-pinned", true, Vec::new());
-        sidecar(home.path(), "s-book", "tb", &["tb-2000.cast"]);
-        mark(home.path(), "s-book", false, vec![5]);
-        sidecar(home.path(), "s-plain", "tu", &["tu-3000.cast"]);
-        mark(home.path(), "s-plain", false, Vec::new());
-        // A pinned conversation whose sidecar lists no recording: the player falls back on the tab's files.
-        sidecar(home.path(), "s-none", "tn", &[]);
-        mark(home.path(), "s-none", true, Vec::new());
-
-        let items = collect(
-            home.path(),
-            &HashSet::new(),
-            &HashSet::new(),
-            SystemTime::now(),
-            Duration::ZERO,
+        write_aged(&att.join("tn").join("a.png"), b"png", HOUR);
+        write_aged(
+            &paths::recordings_dir(home.path()).join("demo-1000.cast"),
+            b"their own",
+            HOUR,
         );
-        assert_eq!(items.len(), 6);
-        assert!(by_name(&items, "tp-1000.cast").protected);
-        assert!(by_name(&items, "tb-2000.cast.zst").protected);
-        assert!(!by_name(&items, "tu-3000.cast").protected);
-        assert!(by_name(&items, "tn-4000.cast").protected);
-        let png = |tab: &str| items.iter().find(|i| i.path.parent().unwrap().ends_with(tab)).unwrap();
-        assert!(png("tb").protected);
-        assert!(!png("tu").protected);
-        assert_eq!(by_name(&items, "tp-1000.cast").bytes, 6);
+        sidecar(home.path(), "s-pinned", "tp");
+        mark(home.path(), "s-pinned", true);
+        sidecar(home.path(), "s-plain", "tu");
+        mark(home.path(), "s-plain", false);
+
+        let items = collect(home.path(), &HashSet::new(), SystemTime::now(), Duration::ZERO);
+        assert_eq!(items.len(), 3, "{items:?}");
+        assert!(image_of(&items, "tp").protected);
+        assert_eq!(image_of(&items, "tp").bytes, 6);
+        assert!(!image_of(&items, "tu").protected);
+        assert!(!image_of(&items, "tn").protected, "no conversation ran in this tab");
     }
 
     #[test]
     fn collect_protects_a_conversation_whose_marks_cannot_be_read() {
         let home = tempfile::tempdir().unwrap();
-        let rec = paths::recordings_dir(home.path());
         let att = paths::attachments_dir(home.path());
-        write_aged(&rec.join("tx-1000.cast"), b"unreadable marks", HOUR);
-        write_aged(&rec.join("tm-2000.cast"), b"no marks", HOUR);
-        write_aged(&att.join("tx").join("a.png"), b"png", HOUR);
-        sidecar(home.path(), "s-broken", "tx", &["tx-1000.cast"]);
+        for tab in ["tx", "tv", "tm"] {
+            write_aged(&att.join(tab).join("a.png"), b"png", HOUR);
+        }
         // Marks that are not valid JSON, with no backup to fall back on: they may well say pinned.
+        sidecar(home.path(), "s-broken", "tx");
         let path = marks::marks_path(home.path(), "claude", "s-broken");
         std::fs::write(&path, b"{ not json").unwrap();
+        // So may the marks a newer version wrote, whatever this one could make of them.
+        sidecar(home.path(), "s-newer", "tv");
+        let path = marks::marks_path(home.path(), "claude", "s-newer");
+        std::fs::write(&path, br#"{"version":2,"pinned":false}"#).unwrap();
         // A conversation with no marks file at all has nothing to protect it.
-        sidecar(home.path(), "s-missing", "tm", &["tm-2000.cast"]);
+        sidecar(home.path(), "s-missing", "tm");
 
-        let items = collect(
-            home.path(),
-            &HashSet::new(),
-            &HashSet::new(),
-            SystemTime::now(),
-            Duration::ZERO,
-        );
-        assert!(by_name(&items, "tx-1000.cast").protected);
-        assert!(by_name(&items, "a.png").protected);
-        assert!(!by_name(&items, "tm-2000.cast").protected);
+        let items = collect(home.path(), &HashSet::new(), SystemTime::now(), Duration::ZERO);
+        assert!(image_of(&items, "tx").protected);
+        assert!(image_of(&items, "tv").protected);
+        assert!(!image_of(&items, "tm").protected);
         let now = unix_ms(SystemTime::now()) + 400 * DAY_MS;
         let chosen = plan(&items, &limits(None, Some(30)), now);
-        assert_eq!(chosen.len(), 1, "only the unmarked conversation's recording goes");
-        assert!(items[chosen[0]].path.ends_with("tm-2000.cast"));
+        assert_eq!(chosen.len(), 1, "only the unmarked conversation's image goes");
+        assert_eq!(&items[chosen[0]], image_of(&items, "tm"));
     }
 
-    /// A pinned or bookmarked conversation of a recognised harness (an older Marshell recorded Qwen Code's and
-    /// Copilot CLI's) keeps its recordings and images, though Marshell no longer reads its transcript.
+    /// A pinned conversation of a recognised harness (an older Marshell recorded Qwen Code's and Copilot CLI's) keeps its
+    /// images, though Marshell no longer reads its transcript.
     #[test]
     fn collect_protects_a_recognised_harness_conversation() {
         let home = tempfile::tempdir().unwrap();
-        let rec = paths::recordings_dir(home.path());
         let att = paths::attachments_dir(home.path());
         let qwen = "00000000-0000-4000-8000-000000000001";
         let copilot = "00000000-0000-4000-8000-000000000002";
@@ -507,7 +386,6 @@ mod tests {
             .join(copilot)
             .join("events.jsonl");
         for (agent, id, tab, transcript) in [("qwen", qwen, "tq", chats), ("copilot", copilot, "tc", events)] {
-            write_aged(&rec.join(format!("{tab}-1000.cast")), b"rec", HOUR);
             write_aged(&att.join(tab).join("a.png"), b"png", HOUR);
             let meta = SessionMeta {
                 agent: agent.into(),
@@ -518,37 +396,21 @@ mod tests {
                 started_ms: 1,
                 updated_ms: 2,
                 previous_in_tab: None,
-                recordings: vec![RecordingLink {
-                    file: format!("{tab}-1000.cast"),
-                    first_ms: 1,
-                    last_ms: 2,
-                }],
                 client: Client::default(),
                 preset: None,
                 distro: None,
                 own_agent: None,
             };
             archive::write_meta(home.path(), &meta).unwrap();
+            let pinned = marks::Marks {
+                pinned: true,
+                ..marks::Marks::default()
+            };
+            marks::write(home.path(), agent, id, &pinned).unwrap();
         }
-        let pinned = marks::Marks {
-            pinned: true,
-            ..marks::Marks::default()
-        };
-        marks::write(home.path(), "qwen", qwen, &pinned).unwrap();
-        let bookmarked = marks::Marks {
-            bookmarks: vec![5],
-            ..marks::Marks::default()
-        };
-        marks::write(home.path(), "copilot", copilot, &bookmarked).unwrap();
 
-        let items = collect(
-            home.path(),
-            &HashSet::new(),
-            &HashSet::new(),
-            SystemTime::now(),
-            Duration::ZERO,
-        );
-        assert_eq!(items.len(), 4);
+        let items = collect(home.path(), &HashSet::new(), SystemTime::now(), Duration::ZERO);
+        assert_eq!(items.len(), 2);
         assert!(items.iter().all(|i| i.protected), "{items:?}");
         let now = unix_ms(SystemTime::now()) + 400 * DAY_MS;
         assert!(plan(&items, &limits(Some(0), Some(1)), now).is_empty());
@@ -557,39 +419,28 @@ mod tests {
     #[test]
     fn collect_leaves_out_open_and_recent_files() {
         let home = tempfile::tempdir().unwrap();
-        let rec = paths::recordings_dir(home.path());
         let att = paths::attachments_dir(home.path());
-        write_aged(&rec.join("t1-1000.cast"), b"open", HOUR);
-        write_aged(&rec.join("t2-2000.cast"), b"old", HOUR);
-        write_aged(&rec.join("t3-3000.cast"), b"recent", Duration::ZERO);
-        write_aged(&rec.join("t4-4000.cast.zst.tmp"), b"half written", HOUR);
-        write_aged(&rec.join("notes.txt"), b"not a recording", HOUR);
         write_aged(&att.join("open-tab").join("a.png"), b"png", HOUR);
         write_aged(&att.join("gone-tab").join("a.png"), b"png", HOUR);
         write_aged(&att.join("gone-tab").join("b.png"), b"png", Duration::ZERO);
-        let open: HashSet<PathBuf> = [rec.join("t1-1000.cast")].into();
         let tabs: HashSet<String> = ["open-tab".to_owned()].into();
-        let items = collect(home.path(), &open, &tabs, SystemTime::now(), Duration::from_secs(10));
-        let mut names: Vec<_> = items
-            .iter()
-            .map(|i| i.path.file_name().unwrap().to_string_lossy().into_owned())
-            .collect();
-        names.sort();
-        assert_eq!(names, vec!["a.png", "t2-2000.cast"]);
-        assert!(items.iter().all(|i| !i.path.starts_with(att.join("open-tab"))));
+        let items = collect(home.path(), &tabs, SystemTime::now(), Duration::from_secs(10));
+        let found: Vec<_> = items.iter().map(|i| i.path.clone()).collect();
+        assert_eq!(found, [att.join("gone-tab").join("a.png")]);
     }
 
     #[test]
     fn collect_asks_for_the_open_set_after_listing_the_folders() {
         let home = tempfile::tempdir().unwrap();
-        let rec = paths::recordings_dir(home.path());
-        write_aged(&rec.join("t1-1000.cast"), b"listed", HOUR);
+        let att = paths::attachments_dir(home.path());
+        let listed = att.join("t1").join("a.png");
+        write_aged(&listed, b"listed", HOUR);
         let asked = std::cell::Cell::new(false);
-        let late = rec.join("t2-2000.cast");
+        let late = att.join("t2").join("a.png");
         let items = collect_with(
             home.path(),
             &|| {
-                // A recording that appears while the set is being taken wasn't listed, so it isn't a candidate.
+                // An image that appears while the set is being taken wasn't listed, so it isn't a candidate.
                 write_aged(&late, b"late", HOUR);
                 asked.set(true);
                 Open::default()
@@ -599,7 +450,7 @@ mod tests {
         );
         assert!(asked.get());
         assert_eq!(items.len(), 1);
-        assert_eq!(items[0].path.file_name().unwrap(), "t1-1000.cast");
+        assert_eq!(items[0].path, listed);
     }
 
     #[cfg(unix)]
@@ -607,18 +458,12 @@ mod tests {
     fn collect_skips_links() {
         let home = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
-        let rec = paths::recordings_dir(home.path());
-        write_aged(&outside.path().join("x.cast"), b"x", HOUR);
-        std::fs::create_dir_all(&rec).unwrap();
-        std::os::unix::fs::symlink(outside.path().join("x.cast"), rec.join("t1-1000.cast")).unwrap();
-        std::os::unix::fs::symlink(outside.path(), paths::attachments_dir(home.path()).join("tab")).ok();
-        let items = collect(
-            home.path(),
-            &HashSet::new(),
-            &HashSet::new(),
-            SystemTime::now(),
-            Duration::ZERO,
-        );
+        let att = paths::attachments_dir(home.path());
+        write_aged(&outside.path().join("x.png"), b"x", HOUR);
+        std::fs::create_dir_all(att.join("t1")).unwrap();
+        std::os::unix::fs::symlink(outside.path().join("x.png"), att.join("t1").join("x.png")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), att.join("t2")).unwrap();
+        let items = collect(home.path(), &HashSet::new(), SystemTime::now(), Duration::ZERO);
         assert!(items.is_empty());
     }
 
@@ -626,45 +471,25 @@ mod tests {
     fn apply_skips_a_file_already_gone_and_removes_an_empty_tab_folder() {
         let home = tempfile::tempdir().unwrap();
         let att = paths::attachments_dir(home.path());
-        let rec = paths::recordings_dir(home.path());
         write_aged(&att.join("t1").join("a.png"), b"12345", HOUR);
         write_aged(&att.join("t1").join("b.png"), b"123", HOUR);
         write_aged(&att.join("t2").join("a.png"), b"1", HOUR);
-        write_aged(&rec.join("t3-1000.cast"), b"1234567", HOUR);
-        write_aged(&rec.join("t4-2000.cast"), b"kept", HOUR);
-        let items = collect(
-            home.path(),
-            &HashSet::new(),
-            &HashSet::new(),
-            SystemTime::now(),
-            Duration::ZERO,
-        );
+        write_aged(&att.join("t3").join("a.png"), b"kept", HOUR);
+        let items = collect(home.path(), &HashSet::new(), SystemTime::now(), Duration::ZERO);
         let index = |tab: &str, name: &str| {
             items
                 .iter()
                 .position(|i| i.path.ends_with(Path::new(tab).join(name)))
                 .unwrap()
         };
-        let chosen = [
-            index("t1", "a.png"),
-            index("t1", "b.png"),
-            index("t2", "a.png"),
-            index("", "t3-1000.cast"),
-        ];
+        let chosen = [index("t1", "a.png"), index("t1", "b.png"), index("t2", "a.png")];
         // One of them goes before apply gets to it.
         std::fs::remove_file(&items[chosen[2]].path).unwrap();
         let run = apply(&items, &chosen);
-        assert_eq!(run.files, 3);
-        assert_eq!(
-            run.bytes,
-            items[chosen[0]].bytes + items[chosen[1]].bytes + items[chosen[3]].bytes
-        );
+        assert_eq!((run.files, run.bytes), (2, 8));
         assert!(!att.join("t1").exists(), "the emptied tab folder goes");
         assert!(!att.join("t2").exists(), "a folder emptied by someone else goes too");
-        assert!(att.exists());
-        assert!(rec.exists(), "the recordings folder stays");
-        assert!(rec.join("t4-2000.cast").exists());
-        assert!(!rec.join("t3-1000.cast").exists());
+        assert!(att.join("t3").join("a.png").exists());
     }
 
     #[test]
@@ -673,13 +498,7 @@ mod tests {
         let att = paths::attachments_dir(home.path());
         write_aged(&att.join("t1").join("a.png"), b"1", HOUR);
         write_aged(&att.join("t1").join("b.png"), b"1", HOUR);
-        let items = collect(
-            home.path(),
-            &HashSet::new(),
-            &HashSet::new(),
-            SystemTime::now(),
-            Duration::ZERO,
-        );
+        let items = collect(home.path(), &HashSet::new(), SystemTime::now(), Duration::ZERO);
         let a = items.iter().position(|i| i.path.ends_with("a.png")).unwrap();
         let run = apply(&items, &[a]);
         assert_eq!(run.files, 1);

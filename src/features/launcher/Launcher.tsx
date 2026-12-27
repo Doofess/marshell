@@ -168,7 +168,7 @@ export function Launcher({ view, onChange, onQuery, onPick, onUsePath, onBrowse,
   const { choice, projects, query, activeIndex, remembered, taskName, confirm } = view;
   const project = projects.find((p) => p.id === choice.projectId);
   const offer: ShellOffer = offerProp ?? { state: "ready", offered: agents, missing: [] };
-  const shell: LaunchShell = shells.find((x) => x.id === choice.shell) ?? shells[0] ?? { id: choice.shell, label: "…", kind: "program", family: "posix" };
+  const shell: LaunchShell = shells.find((x) => x.id === choice.shell) ?? shells[0] ?? { id: choice.shell, label: "…", kind: "shell", family: "posix" };
   // The agent list: every agent while the shell is being asked, none once it could not be reached, else what it offers. Just the shell is always row 0.
   const listed = offer.state === "ready" ? offer.offered : offer.state === "checking" ? agents : [];
   const agentId = effectiveAgent(choice, offer);

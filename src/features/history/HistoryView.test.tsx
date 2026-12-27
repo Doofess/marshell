@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { Conversation } from "../../generated/Conversation";
 import type { HistoryEntry } from "../../generated/HistoryEntry";
 import type { SearchHit } from "../../generated/SearchHit";
-import { noBookmarksCopy, HistoryView, hitKey, type HistoryViewProps } from "./HistoryView";
+import { HistoryView, hitKey, type HistoryViewProps } from "./HistoryView";
 
 const NOW = Date.UTC(2026, 9, 23, 12, 0, 0);
 const noop = () => {};
@@ -20,7 +20,6 @@ const entry = (over: Partial<HistoryEntry> = {}): HistoryEntry => ({
   tags: [],
   pinned: false,
   archived: false,
-  bookmarks: 0,
   named: false,
   client: "marshell",
   turns: 3,
@@ -30,14 +29,13 @@ const entry = (over: Partial<HistoryEntry> = {}): HistoryEntry => ({
 });
 const base: HistoryViewProps = {
   entries: [],
-  filters: { when: "any", bookmarked: false, archived: false, place: "any", headless: false },
+  filters: { when: "any", archived: false, place: "any", headless: false },
   query: "",
   hits: null,
   selectedId: null,
   conversation: null,
   liveTabFor: () => null,
   now: NOW,
-  os: "windows",
   onQuery: noop,
   onFilter: noop,
   onToggle: noop,
@@ -136,7 +134,7 @@ describe("HistoryView list", () => {
   });
 
   it("keeps a chosen filter value in its select even when the list no longer has it", () => {
-    const out = html({ entries: [], filters: { when: "7d", model: "sonnet", bookmarked: false, archived: false, place: "any", headless: false } });
+    const out = html({ entries: [], filters: { when: "7d", model: "sonnet", archived: false, place: "any", headless: false } });
     const options = [...out.matchAll(/<option[^>]*>[^<]*<\/option>/g)].map((m) => m[0]);
     expect(options.find((o) => o.includes('value="sonnet"'))).toContain("selected");
     expect(options.find((o) => o.includes('value="7d"'))).toContain("selected");
@@ -171,31 +169,27 @@ describe("HistoryView search hits", () => {
     expect(out).not.toContain("Nothing matches");
   });
 
-  // The Bookmarked filter's rows are hits too, one per bookmark.
-  const bookmarked = { ...base.filters, bookmarked: true };
-  for (const [what, over] of [["a search result", { query: "total" }], ["a bookmark", { filters: bookmarked }]] as const) {
-    it(`shows ${what} of an own agent's conversation under its name and mark, and a deleted one's with its harness's mark, which is read out`, () => {
-      const agents = [{ id: "mine", name: "My Codex", mark: "generic", own: true }];
-      const own = (id: string): SearchHit => ({ ...hit, agent: "codex", own_agent: { id, name: "Old name" } });
-      const live = agentMarkOf(html({ ...over, hits: [own("mine")], agents }), "My Codex");
-      expect(live).toContain('data-agent="generic"');
-      expect(live).toContain('aria-hidden="true"');
-      const out = html({ ...over, hits: [own("gone")], agents });
-      const deleted = agentMarkOf(out, "Old name");
-      expect(deleted).toContain('data-agent="codex"');
-      expect(deleted).toContain('aria-label="OpenAI Codex"');
-      expect(deleted).not.toContain("aria-hidden");
-      // The rest of the row stays, the match first.
-      expect(out.indexOf("<mark>total</mark>")).toBeLessThan(out.indexOf("Old name"));
-      expect(out.indexOf("Old name")).toBeLessThan(out.indexOf("billing · turn 3"));
-    });
+  it("shows a search result of an own agent's conversation under its name and mark, and a deleted one's with its harness's mark, which is read out", () => {
+    const agents = [{ id: "mine", name: "My Codex", mark: "generic", own: true }];
+    const own = (id: string): SearchHit => ({ ...hit, agent: "codex", own_agent: { id, name: "Old name" } });
+    const live = agentMarkOf(html({ query: "total", hits: [own("mine")], agents }), "My Codex");
+    expect(live).toContain('data-agent="generic"');
+    expect(live).toContain('aria-hidden="true"');
+    const out = html({ query: "total", hits: [own("gone")], agents });
+    const deleted = agentMarkOf(out, "Old name");
+    expect(deleted).toContain('data-agent="codex"');
+    expect(deleted).toContain('aria-label="OpenAI Codex"');
+    expect(deleted).not.toContain("aria-hidden");
+    // The rest of the row stays, the match first.
+    expect(out.indexOf("<mark>total</mark>")).toBeLessThan(out.indexOf("Old name"));
+    expect(out.indexOf("Old name")).toBeLessThan(out.indexOf("billing · turn 3"));
+  });
 
-    it(`shows no agent on ${what} of a conversation that ran as its harness`, () => {
-      const out = html({ ...over, hits: [hit], agents: [] });
-      expect(out).toContain("billing · turn 3");
-      expect(out).not.toContain("history__agent");
-    });
-  }
+  it("shows no agent on a search result of a conversation that ran as its harness", () => {
+    const out = html({ query: "total", hits: [hit], agents: [] });
+    expect(out).toContain("billing · turn 3");
+    expect(out).not.toContain("history__agent");
+  });
 });
 
 describe("HistoryView conversation pane", () => {
@@ -206,7 +200,7 @@ describe("HistoryView conversation pane", () => {
     title: "Fix the invoice rounding",
     cwd: "C:\\dev\\billing",
     limited: false,
-    marks: { tags: [], pinned: false, archived: false, bookmarked_turns: [] },
+    marks: { tags: [], pinned: false, archived: false },
     turns: [{ index: 0, at_ms: 0, prompt: "hello", items: [] }],
   };
 
@@ -256,8 +250,8 @@ describe("HistoryView: states from the window", () => {
   });
 });
 
-describe("HistoryView pins, archive, tags and bookmarks", () => {
-  const withFilters = (over: Partial<HistoryViewProps["filters"]>) => ({ when: "any" as const, bookmarked: false, archived: false, place: "any" as const, headless: false, ...over });
+describe("HistoryView pins, archive and tags", () => {
+  const withFilters = (over: Partial<HistoryViewProps["filters"]>) => ({ when: "any" as const, archived: false, place: "any" as const, headless: false, ...over });
 
   it("lists a Pinned group first and a pinned entry once", () => {
     const out = html({
@@ -297,25 +291,10 @@ describe("HistoryView pins, archive, tags and bookmarks", () => {
     expect(out).not.toContain("<img");
   });
 
-  it("has a Tag select that starts at Any, and the Bookmarked and Show archived checkboxes", () => {
+  it("has a Tag select that starts at Any, and the Show archived and Show headless runs checkboxes alone", () => {
     const out = html({ entries: [entry({ tags: ["zeta", "bug"] })], filters: withFilters({ tag: "bug", archived: true }) });
     expect(out).toMatch(/Tag<\/span><select[^>]*><option value="">Any<\/option><option value="bug" title="bug" selected="">bug<\/option><option value="zeta"/);
-    expect(out).toMatch(/<input[^>]*type="checkbox"[^>]*\/>\s*<span>Bookmarked<\/span>/);
     expect(out).toMatch(/<input[^>]*type="checkbox"[^>]*checked=""[^>]*\/>\s*<span>Show archived<\/span>/);
-  });
-
-  it("Bookmarked shows bookmark rows that open at their turn", () => {
-    const hit: SearchHit = { agent: "claude", session_id: "s9", title: "Marked", cwd: "C:\\dev\\billing", turn: 4, at_ms: NOW, snippet: "\u0002total\u0003 rounding" };
-    const out = html({ filters: withFilters({ bookmarked: true }), hits: [hit], entries: [entry({ session_id: "s9" })] });
-    expect(out).toContain('aria-label="Bookmarks"');
-    expect(out).toContain("turn 5");
-    expect(out).toContain("Marked");
-    expect(out).not.toContain(">Pinned</h3>");
-  });
-
-  it("the empty Bookmarked list names the shortcut", () => {
-    const out = html({ filters: withFilters({ bookmarked: true }), hits: [] });
-    expect(out).toContain("No bookmarks yet. Press Ctrl+Shift+B in a Claude Code terminal, or bookmark a turn here.");
-    expect(noBookmarksCopy("⌘⇧B")).toBe("No bookmarks yet. Press ⌘⇧B in a Claude Code terminal, or bookmark a turn here.");
+    expect([...out.matchAll(/<input[^>]*type="checkbox"[^>]*\/>\s*<span>([^<]*)<\/span>/g)].map((m) => m[1])).toEqual(["Show archived", "Show headless runs"]);
   });
 });

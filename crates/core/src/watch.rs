@@ -5,9 +5,9 @@ use crate::{listen, secrets};
 /// Whether the command prints secrets and whether its listener is transient. It never holds the command line itself.
 #[derive(Clone, Default)]
 pub struct Watch {
-    /// The command prints secrets: its output is not recorded.
+    /// The command prints secrets: nothing may keep its output. Nothing keeps any since the recordings went (#699).
     pub secret: bool,
-    /// `secrets::shown` of the command, set only when `secret` is. Names the command in the recording's marker.
+    /// `secrets::shown` of the command, set only when `secret` is. It named the command in the recording's marker.
     pub label: String,
     /// The command is a login (`listen::quiet_line`), so its listener makes no chip.
     pub quiet_ports: bool,

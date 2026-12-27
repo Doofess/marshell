@@ -2334,6 +2334,28 @@ impl Default for TerminalFont {
     }
 }
 
+/// One font family installed on this PC.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct InstalledFont {
+    /// The name people know it by ("JetBrainsMono Nerd Font").
+    pub name: String,
+    /// Every other name it answers to ("JetBrainsMono NF").
+    pub other_names: Vec<String>,
+    /// True when its plain letters, digits and signs are all as wide as one another.
+    pub fixed_width: bool,
+}
+
+/// GET /v1/fonts body.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct InstalledFonts {
+    /// False when the fonts can't be listed here (another system, or the listing failed); `families` is empty then.
+    pub listed: bool,
+    /// Each family once, by name.
+    pub families: Vec<InstalledFont>,
+}
+
 /// A terminal colour scheme. Every colour is `#rrggbb`, lower case.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(default)]
@@ -2370,8 +2392,6 @@ pub struct Appearance {
     /// "follow-app", "dark", "light" or the id of an imported theme.
     pub terminal_theme: String,
     pub terminal_font: TerminalFont,
-    /// Lift terminal text that would be hard to read against its background.
-    pub contrast_protection: bool,
     pub imported_themes: Vec<ImportedTheme>,
 }
 
@@ -2383,7 +2403,6 @@ impl Default for Appearance {
             text_size: TextSize::default(),
             terminal_theme: "follow-app".into(),
             terminal_font: TerminalFont::default(),
-            contrast_protection: true,
             imported_themes: Vec::new(),
         }
     }
@@ -2407,9 +2426,9 @@ pub struct Settings {
     pub notifications: NotifySettings,
     /// Whether Marshell keeps its own copy of the conversations Claude Code and Codex ran outside it.
     pub history_import: bool,
-    /// Recordings and images are kept up to this many GB (1024-based). None is no size limit.
+    /// Images are kept up to this many GB (1024-based). None is no size limit.
     pub history_limit_gb: Option<u32>,
-    /// Recordings and images older than this many days are removed. None keeps them forever.
+    /// Images older than this many days are removed. None keeps them forever.
     pub history_limit_days: Option<u32>,
     /// A folder that holds an exact copy of the history, in a "Marshell history" folder of its own. None is no backup.
     pub history_backup_dir: Option<String>,
@@ -2424,6 +2443,10 @@ pub struct Settings {
     pub files: FilesSettings,
     /// The Changes panel's settings.
     pub changes: ChangesSettings,
+    /// Whether a right-click in a terminal pastes the clipboard's text. Absent is off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub right_click_pastes: Option<bool>,
 }
 
 /// The Changes panel's settings, in `settings.json` under `changes`.
@@ -2504,6 +2527,7 @@ impl Default for Settings {
             browser: BrowserSettings::default(),
             files: FilesSettings::default(),
             changes: ChangesSettings::default(),
+            right_click_pastes: None,
         }
     }
 }

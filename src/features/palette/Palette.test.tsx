@@ -61,7 +61,7 @@ describe("Palette: recent, moved and second list", () => {
   });
   it("typing_finds_a_moved_item_and_a_mode", () => {
     expect(text(lean("appear"))).toContain("Settings: Appearance…");
-    expect(text(lean("bypass"))).toContain("Mode: Bypass, only risky commands ask");
+    expect(text(lean("bypass"))).toContain("Mode: Bypass, nothing asks");
   });
   it("enter_runs_the_row_shown_active_in_every_group", () => {
     const first = COMMANDS.find((c) => c.group === "Terminals")!;
@@ -166,9 +166,9 @@ describe("Palette: a plain shell's option says nothing about idleness (#539)", (
   it("names a shell at its prompt with no status word", () => {
     expect(label([shell])).not.toContain("Idle");
   });
-  it("still says Idle for an agent, and for a harness that carries a note under a tool's mark", () => {
+  it("still says Idle for an agent, and for a tab under a shell's mark that carries a note", () => {
     expect(label([{ ...shell, kind: "claude" }])).toMatch(/, Idle$/);
-    expect(label([{ ...shell, kind: "node", note: "Status Limited" }])).toMatch(/, Idle$/);
+    expect(label([{ ...shell, kind: "bash", note: "Status Limited" }])).toMatch(/, Idle$/);
   });
 });
 

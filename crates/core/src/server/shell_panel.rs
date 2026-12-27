@@ -18,7 +18,6 @@ use marshell_protocol::api::{
     CommandState, SessionInfo, SessionState, ShellFamily, ShellPanelRequest, ShellPanelResponse,
 };
 use serde::Serialize;
-use std::sync::Arc;
 
 type ApiError = (StatusCode, String);
 
@@ -87,27 +86,8 @@ fn alive_panel(st: &AppState) -> Option<ShellPanelResponse> {
     // Its turns went with the process; the exit callback has normally dropped them already.
     st.0.registry.drop_panel(&tab_id);
     // The finished process is no use to anyone; drop it from the map too.
-    discard_recording(st, st.remove_session(&tab_id));
+    st.remove_session(&tab_id);
     None
-}
-
-/// Deletes the recording of a panel session that ends without becoming a tab. The recorder closes
-/// its file after the process output ends, and a file that is still open can't be deleted on
-/// Windows, so a plain thread waits for the close (never on an async worker). A tab with a row
-/// keeps its recording, and a removal error is ignored: retention deletes what is left.
-fn discard_recording(st: &AppState, session: Option<Arc<Session>>) {
-    let Some(session) = session else { return };
-    let Some(path) = session.recording_path() else { return };
-    let registry = st.0.registry.clone();
-    std::thread::spawn(move || {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
-        while session.open_recording().is_some() && std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(25));
-        }
-        if session.open_recording().is_none() && registry.row(session.id()).is_none() {
-            let _ = std::fs::remove_file(path);
-        }
-    });
 }
 
 impl AppState {
@@ -178,8 +158,6 @@ impl AppState {
         let tab_id = panel.take().map(|p| p.tab_id)?;
         drop(panel);
         self.0.registry.drop_panel(&tab_id);
-        // The caller closes the session, which is never adopted from here.
-        discard_recording(self, self.session(&tab_id));
         Some(tab_id)
     }
 }
@@ -313,7 +291,6 @@ pub async fn open(
         cwd,
         (req.cols, req.rows),
         colours,
-        true,
         false,
         named && !moved,
     )
@@ -327,14 +304,13 @@ pub async fn open(
         if is_alive(&st, &other.tab_id) {
             drop(panel);
             if let Some(extra) = st.remove_session(&tab_id) {
-                discard_recording(&st, Some(extra.clone()));
                 extra.kill();
             }
             return Ok(Json(other));
         }
         // The stored one has exited: ours replaces it, and the finished process leaves the map.
         st.0.registry.drop_panel(&other.tab_id);
-        discard_recording(&st, st.remove_session(&other.tab_id));
+        st.remove_session(&other.tab_id);
     }
     // Under the panel's lock, as adopting is: its agent's reports fold, its current directory follows the shell and its
     // turns count from now, off the list. A report the shell sent before is read here.
@@ -371,7 +347,7 @@ pub(super) fn take_and_adopt(st: &AppState, only: Option<&str>) -> Option<String
     let shell = panel.take()?;
     let Some(session) = st.session(&shell.tab_id).filter(|s| !s.has_exited()) else {
         st.0.registry.drop_panel(&shell.tab_id);
-        discard_recording(st, st.remove_session(&shell.tab_id));
+        st.remove_session(&shell.tab_id);
         return None;
     };
     // The registry moves the panel's turns into the row in the same critical section that adds it.
@@ -427,7 +403,6 @@ mod tests {
                 rows: 24,
                 on_exit: None,
                 on_mark: None,
-                record: None,
                 classify: None,
                 initial_command: None,
                 nonce: None,

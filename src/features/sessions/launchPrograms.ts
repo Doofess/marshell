@@ -71,7 +71,7 @@ export function startProblem(choice: LauncherChoice, programs: LaunchProgram[]):
 
 /** One launcher shell per profile the core knows, marked by its family. The profile id is the shell's id. */
 export function liveShells(profiles: Profile[]): LaunchShell[] {
-  return profiles.map((p): LaunchShell => ({ id: p.id, label: p.name, kind: shellKind(p) as LaunchShell["kind"], family: p.family }));
+  return profiles.map((p): LaunchShell => ({ id: p.id, label: p.name, kind: shellKind(p), family: p.family }));
 }
 
 /** The launcher's folder for one of the core's recent projects. The path is the id: the core knows no other. */

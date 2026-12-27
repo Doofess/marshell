@@ -53,6 +53,14 @@ impl StuckTracker {
         self.repeat()
     }
 
+    /// The person answered the agent, which had waited for them: it is quiet only from now on. Nothing for an agent whose
+    /// events don't come here.
+    pub fn answered(&mut self, now_ms: u64) {
+        if let Some(last_event_ms) = &mut self.last_event_ms {
+            *last_event_ms = now_ms;
+        }
+    }
+
     pub fn quiet(&self, working: bool, now_ms: u64, quiet_ms: u64) -> Option<Stuck> {
         let last_event_ms = self.last_event_ms?;
         (working && now_ms.saturating_sub(last_event_ms) >= quiet_ms).then_some(Stuck {

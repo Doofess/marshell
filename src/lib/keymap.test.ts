@@ -52,7 +52,6 @@ describe("COMMANDS", () => {
   it("lists the bindings from docs/PLAN.md section 7", () => {
     expect(win("palette")).toBe("Ctrl+Shift+K");
     expect(win("find")).toBe("Ctrl+Shift+F");
-    expect(win("bookmark")).toBe("Ctrl+Shift+B");
     expect(win("launcher")).toBe("Ctrl+Shift+T");
     expect(win("reopen")).toBe("Ctrl+Shift+Alt+T");
     expect(win("close")).toBe("Ctrl+Shift+W");
@@ -126,6 +125,10 @@ describe("COMMANDS", () => {
     for (const id of ["split", "unsplit", "layout", "zoom-pane"]) expect(COMMANDS.some((c) => c.id === id), id).toBe(false);
     expect(commandById("nav-next-pane").label).toBe("Go to the next terminal or panel");
     expect(win("cheatsheet")).toBe("Ctrl+Shift+O");
+  });
+  it("has no bookmark command, and Ctrl+Shift+B is free (#697)", () => {
+    expect(COMMANDS.some((c) => c.id === "bookmark" || /bookmark/i.test(c.label))).toBe(false);
+    expect(COMMANDS.some((c) => c.binding?.code === "KeyB")).toBe(false);
   });
   it("Ctrl+Shift+P and ⌘P run Go to file…, and Ctrl+Shift+D is the Files panel now", () => {
     const e = (code: string, m: object): KeyEventLike => ({ code, ctrlKey: false, shiftKey: false, altKey: false, metaKey: false, ...m });

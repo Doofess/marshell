@@ -1,29 +1,83 @@
 import { describe, expect, it } from "vitest";
-import { familyOf, fontChoiceOf, fontStack, resolveTerminalFont, type FontChoice } from "./terminalFont";
+import type { InstalledFonts } from "../../generated/InstalledFonts";
+import { filterFontRows, fontRows, fontStack, resolveTerminalFont } from "./terminalFont";
 
-describe("fontChoiceOf", () => {
-  it("empty means match", () => {
-    expect(fontChoiceOf("")).toEqual({ kind: "match" });
-    expect(fontChoiceOf("  ")).toEqual({ kind: "match" });
-    expect(fontChoiceOf(null)).toEqual({ kind: "match" });
-    expect(fontChoiceOf(undefined)).toEqual({ kind: "match" });
+const font = (name: string, other_names: string[] = [], fixed_width = true) => ({ name, other_names, fixed_width });
+const PC: InstalledFonts = {
+  listed: true,
+  families: [font("Arial", [], false), font("Cascadia Mono", ["Cascadia Mono Roman"]), font("Consolas"), font("JetBrainsMono Nerd Font", ["JetBrainsMono NF"])],
+};
+const names = (saved: string | null, fonts: InstalledFonts | null = PC) => fontRows(saved, fonts).rows.map((r) => r.name);
+const chosen = (saved: string | null, fonts: InstalledFonts | null = PC) => fontRows(saved, fonts).chosen;
+
+describe("fontRows", () => {
+  it("lists the bundled fonts first, then the installed fixed-width ones, a bundled font that is installed too once", () => {
+    expect(names(null)).toEqual(["JetBrains Mono", "Cascadia Mono", "Atkinson Hyperlegible Mono", "Consolas", "JetBrainsMono Nerd Font"]);
   });
-  it("bundled names match ignoring case and spaces", () => {
-    expect(fontChoiceOf("cascadia mono ")).toEqual({ kind: "bundled", family: "Cascadia Mono" });
-    expect(fontChoiceOf("JETBRAINS MONO")).toEqual({ kind: "bundled", family: "JetBrains Mono" });
+
+  it("has JetBrains Mono chosen when no font is saved", () => {
+    for (const saved of [null, "", "  "]) expect(chosen(saved).name).toBe("JetBrains Mono");
   });
-  it("anything else is another font", () => {
-    expect(fontChoiceOf("FiraCode Nerd Font")).toEqual({ kind: "other", family: "FiraCode Nerd Font" });
+
+  it("chooses the row a saved name answers to, by any of its names and ignoring case", () => {
+    expect(chosen("cascadia mono ").name).toBe("Cascadia Mono");
+    expect(chosen("jetbrainsmono nf").name).toBe("JetBrainsMono Nerd Font");
+    expect(chosen("Cascadia Mono Roman").name).toBe("Cascadia Mono");
+    expect(chosen("jetbrainsmono nf").missing).toBeFalsy();
   });
-  it("familyOf round-trips", () => {
-    const choices: FontChoice[] = [
-      { kind: "match" },
-      { kind: "bundled", family: "JetBrains Mono" },
-      { kind: "bundled", family: "Cascadia Mono" },
-      { kind: "bundled", family: "Atkinson Hyperlegible Mono" },
-      { kind: "other", family: "FiraCode Nerd Font" },
-    ];
-    for (const c of choices) expect(fontChoiceOf(familyOf(c))).toEqual(c);
+
+  it("gives a saved font that isn't installed its own row, first and marked missing", () => {
+    expect(chosen("JetBrains Mono Nerd")).toEqual({ name: "JetBrains Mono Nerd", aliases: [], missing: true });
+    expect(names("JetBrains Mono Nerd")[0]).toBe("JetBrains Mono Nerd");
+    expect(names("JetBrains Mono Nerd")).toHaveLength(6);
+  });
+
+  it("keeps a saved font that is installed but not fixed-width in the list, only while it is saved", () => {
+    expect(names("Arial")).toContain("Arial");
+    expect(chosen("arial").name).toBe("Arial");
+    expect(chosen("arial").missing).toBeFalsy();
+    expect(names("Consolas")).not.toContain("Arial");
+  });
+
+  it("offers the bundled fonts while the list is read and where it can't be, without calling a saved font missing", () => {
+    for (const fonts of [null, { listed: false, families: [] }]) {
+      expect(names(null, fonts)).toEqual(["JetBrains Mono", "Cascadia Mono", "Atkinson Hyperlegible Mono"]);
+      expect(names("Fira Code", fonts)[0]).toBe("Fira Code");
+      expect(chosen("Fira Code", fonts).name).toBe("Fira Code");
+      expect(chosen("Fira Code", fonts).missing).toBeFalsy();
+    }
+  });
+});
+
+describe("filterFontRows", () => {
+  const rows = fontRows(null, PC).rows;
+  const found = (q: string) => filterFontRows(rows, q).map((r) => r.name);
+
+  it("keeps every row, in order, for an empty query", () => {
+    expect(found("  ")).toEqual(rows.map((r) => r.name));
+  });
+
+  it("finds a font by any name it answers to, every word of the query in one name", () => {
+    expect(found("MONO")).toEqual(["JetBrains Mono", "Cascadia Mono", "Atkinson Hyperlegible Mono", "JetBrainsMono Nerd Font"]);
+    expect(found("mono nf")).toEqual(["JetBrainsMono Nerd Font"]);
+    expect(found("jetbrains nerd")).toEqual(["JetBrainsMono Nerd Font"]);
+    expect(found("roman")).toEqual(["Cascadia Mono"]);
+  });
+
+  it("finds nothing when no name holds every word", () => {
+    expect(found("fira")).toEqual([]);
+    // Words split between two names don't count: each is part of a different name.
+    expect(found("cascadia mono roman consolas")).toEqual([]);
+  });
+});
+
+describe("resolveTerminalFont", () => {
+  it("yours, at your size", () => {
+    expect(resolveTerminalFont({ family: " Fira Code ", size: 15 })).toEqual({ family: "Fira Code", size: 15 });
+  });
+  it("the bundled JetBrains Mono when none is saved", () => {
+    expect(resolveTerminalFont({ family: null, size: 14 })).toEqual({ family: "JetBrains Mono", size: 14 });
+    expect(resolveTerminalFont({ family: "  ", size: 13 }).family).toBe("JetBrains Mono");
   });
 });
 
@@ -38,19 +92,6 @@ describe("fontStack with a Windows Terminal family", () => {
   it("does not repeat the chosen family", () => {
     expect(fontStack("Cascadia Mono", "cascadia mono")).toBe('"Cascadia Mono", "JetBrains Mono", monospace');
     expect(fontStack("JetBrains Mono", "JetBrains Mono")).toBe('"JetBrains Mono", monospace');
-  });
-});
-
-describe("resolveTerminalFont", () => {
-  it("yours wins", () => {
-    expect(resolveTerminalFont({ family: "Fira Code", size: 15 }, { family: "Cascadia Mono", size: 12 })).toEqual({ family: "Fira Code", size: 15, source: "yours" });
-  });
-  it("windows terminal next, at your size", () => {
-    expect(resolveTerminalFont({ family: null, size: 14 }, { family: "Cascadia Mono", size: 12 })).toEqual({ family: "Cascadia Mono", size: 14, source: "windows-terminal" });
-  });
-  it("bundled last", () => {
-    expect(resolveTerminalFont({ family: null, size: 13 }, null)).toEqual({ family: "JetBrains Mono", size: 13, source: "bundled" });
-    expect(resolveTerminalFont({ family: "  ", size: 13 }, { size: 11 }).source).toBe("bundled");
   });
 });
 

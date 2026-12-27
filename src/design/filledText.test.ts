@@ -4,6 +4,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { AGENT_IDS } from "../components/AgentMark/agents";
+import { TOOL_IDS } from "../components/AgentMark/tools";
 import { contrast, mixed, overlay } from "./contrast";
 import { parseTokens } from "./cssTokens";
 
@@ -238,9 +239,9 @@ place({ name: "the Browser's address bar", under: ["--bg-work", browser(".url-ba
 // ---------------------------------------------------------------- Sidebar
 const row = sheet("features/sidebar/SessionRow.css");
 const agentColours = read("components/AgentMark/agent-colors.css");
-/** What can tint a blocked row: the accent outside a session, an error, and each agent's signal. */
+/** What can tint a blocked row: the accent outside a session, an error, and each agent's and shell's signal. */
 const signals: Record<string, Env> = { "the accent": {}, "an error": { "--agent-signal": "var(--error)" } };
-for (const id of AGENT_IDS)
+for (const id of [...AGENT_IDS, ...TOOL_IDS])
   signals[id] = { "--agent-signal": new RegExp(String.raw`\[data-agent="${id}"\][^{]*\{[^}]*--agent-signal:\s*(var\(--[\w-]+\))`).exec(agentColours)![1]! };
 
 const rowStates = { "at rest": [], "under the pointer": ["--hover"], selected: ["--selected"], "selected under the pointer": ["--hover", "--selected"] } as Record<string, Ref[]>;
@@ -287,13 +288,6 @@ for (const [state, wash, inherit] of [["under the pointer", "--hover", "var(--te
     under: ["--bg-frame", wash, history(".history__snippet mark")],
     env: { inherit },
     text: { match: history(".history__snippet mark") },
-  });
-const player = sheet("features/history/recording/RecordingPlayer.css");
-for (const [state, wash] of [["under the pointer", "--hover"], ["pressed", "--selected"]] as const)
-  place({
-    name: `a player button that is off, ${state}`,
-    under: ["--bg-frame", player(".player__button"), wash],
-    text: { label: player(".player__button", '.player__button[aria-disabled="true"]') },
   });
 
 const settings = sheet("features/settings/Settings.css");

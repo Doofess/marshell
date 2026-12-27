@@ -1,4 +1,3 @@
-import type { Bookmarked } from "../../generated/Bookmarked";
 import type { CreateSessionRequest } from "../../generated/CreateSessionRequest";
 import type { CreateSessionResponse } from "../../generated/CreateSessionResponse";
 import type { Endpoint } from "../../generated/Endpoint";
@@ -117,18 +116,6 @@ export const sessions = {
   /** Turns the panel shell into a tab ("Open as a session"). Rejects with a 404 ApiError when there is none. */
   adoptShellPanel: async (ep: Endpoint): Promise<string> =>
     (await api<{ tab_id: string }>(ep, "POST", "/v1/shell-panel/adopt")).tab_id,
-  /** The session's asciicast file. Rejects with a 404 ApiError ("This session has no recording.") when there is none. */
-  recordingPath: async (ep: Endpoint, tabId: string): Promise<string> =>
-    (await api<{ path: string }>(ep, "GET", `${tab(tabId)}/recording`)).path,
-  /** Bookmarks the current point of a live Claude Code session. A 409 (nothing yet, another agent) comes back as `{ ok: false, reason }`. */
-  bookmark: async (ep: Endpoint, tabId: string): Promise<{ ok: true; title: string } | { ok: false; reason: string }> => {
-    try {
-      return { ok: true, title: (await api<Bookmarked>(ep, "POST", `${tab(tabId)}/bookmark`)).title };
-    } catch (e) {
-      if (e instanceof ApiError && e.status === 409) return { ok: false, reason: reasonOf(e) };
-      throw e;
-    }
-  },
   /**
    * Starts an Ended or Exited tab again in place. A 409 comes back as `{ ok: false, reason }`
    * with the core's own words; any other failure rejects with an ApiError.

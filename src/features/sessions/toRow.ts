@@ -1,6 +1,6 @@
 import { isAgentId } from "../../components/AgentMark/agents";
 import type { SessionKind } from "../../components/AgentMark/kinds";
-import { toolForProgram } from "../../components/AgentMark/tools";
+import type { ToolId } from "../../components/AgentMark/tools";
 import type { HookAgent } from "../../lib/api/agents";
 import type { HookInstall } from "../../generated/HookInstall";
 import type { LiveState } from "../../generated/LiveState";
@@ -15,19 +15,27 @@ import { currentDirOf, sshNameOf } from "../pane/place";
 import type { RowModel } from "../sidebar/types";
 import { isRecognised } from "./recognised";
 
-/** The mark for a shell session, from its profile's family. A profile that no longer exists gets the generic program mark. */
-export function shellKind(profile: Profile | undefined): SessionKind {
+/** A POSIX profile's shell, from the program it starts: Zsh, Git's own Bash (a copy of the Git Bash profile has another id), else Bash. */
+function posixKind({ id, command }: Profile): ToolId {
+  const folders = (command[0] ?? "").toLowerCase().split(/[\\/]+/);
+  const program = (folders.pop() ?? "").replace(/\.exe$/, "");
+  if (program === "zsh") return "zsh";
+  return id === "git-bash" || ((program === "bash" || program === "sh") && folders.includes("git")) ? "gitbash" : "bash";
+}
+
+/** The mark for a shell tab, from its profile's family. A profile that no longer exists gets the unnamed shell mark. */
+export function shellKind(profile: Profile | undefined): ToolId {
   switch (profile?.family) {
     case "power_shell":
       return "powershell";
     case "cmd":
       return "cmd";
     case "posix":
-      return profile.id === "git-bash" ? "gitbash" : "bash";
+      return posixKind(profile);
     case "wsl":
       return "wsl";
     default:
-      return "program";
+      return "shell";
   }
 }
 
@@ -174,26 +182,20 @@ function rowOf(info: SessionInfo, profiles: Profile[], setup: Partial<Record<Hoo
   const harness = info.harness ?? null;
   // The harness the tab was launched as is the one running: its own row, with its hooks, preset and mode.
   const launched = harness !== null && harness === info.agent;
-  // The foreground only speaks for a shell, one with no harness in front, that is running and not paused.
+  // The foreground only names what a shell runs: one with no harness in front, that is running and not paused.
   const fg = harness === null && info.state.kind === "running" && !info.paused ? info.foreground : null;
   // A recognised harness, launched as one or typed into a shell: Marshell shows its mark and name, and no status.
   const recognised = isRecognised(harness);
+  // A shell tab wears its profile's shell, whatever runs in it: only a harness changes the mark.
   const agent: SessionKind =
-    // The tab runs an `ssh`: its mark is the remote one for as long as `ssh` runs, whatever the foreground reads between prompts.
-    info.ssh !== undefined && harness === null && info.state.kind === "running"
-      ? "ssh"
-      : harness !== null
-        ? isAgentId(harness)
-          ? // A preset has its own mark ("deepseek" runs Claude Code); `harness` stays what the hooks and the status are keyed by.
-            launched && info.preset != null && isAgentId(info.preset)
-            ? info.preset
-            : harness
-          : launched || isRecognised(harness)
-            ? "generic" // Aider and Crush have no mark of their own; `nameAgents` gives the row their name.
-            : toolForProgram(info.foreground?.program ?? "")
-        : fg !== null
-          ? toolForProgram(fg.program)
-          : shellKind(profile);
+    harness === null
+      ? shellKind(profile)
+      : isAgentId(harness)
+        ? // A preset has its own mark ("deepseek" runs Claude Code); `harness` stays what the hooks and the status are keyed by.
+          launched && info.preset != null && isAgentId(info.preset)
+          ? info.preset
+          : harness
+        : "generic"; // Aider, Crush and an own agent have no mark of their own; `nameAgents` gives the row their name.
   const base = {
     id: info.tab_id,
     name: info.name,
@@ -221,8 +223,8 @@ function rowOf(info: SessionInfo, profiles: Profile[], setup: Partial<Record<Hoo
   // one (Antigravity's status line), and its hooks keep the row live meanwhile. A bell stays behind live status.
   if (info.attention !== null && (info.live === null || info.attention.limited === true)) {
     const message = info.attention.message ?? "Wants Your Attention";
-    // A prompt matched from a tool's output text is a guess, not a hook: say so.
-    if (info.attention.limited === true) return { ...base, status: "needs-question", phrase: `${message} · ${LIMITED_NOTE}`, note: LIMITED_NOTE };
+    // `limited` says the agent's own prompt raised this. The row's status is limited only where it has no live one.
+    if (info.attention.limited === true && info.live === null) return { ...base, status: "needs-question", phrase: `${message} · ${LIMITED_NOTE}`, note: LIMITED_NOTE };
     return { ...base, status: "needs-question", phrase: message };
   }
   if (launched && harness !== null) {

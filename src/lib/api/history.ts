@@ -8,8 +8,6 @@ import type { HistoryQuery } from "../../generated/HistoryQuery";
 import type { ImportStatus } from "../../generated/ImportStatus";
 import type { OpenedOutside } from "../../generated/OpenedOutside";
 import type { ResumeCommand } from "../../generated/ResumeCommand";
-import type { RecordingFrames } from "../../generated/RecordingFrames";
-import type { RecordingPart } from "../../generated/RecordingPart";
 import type { SearchHit } from "../../generated/SearchHit";
 import type { ExportFormat } from "../exportName";
 import { ApiError, api, coreFetch } from "./client";
@@ -34,7 +32,6 @@ function filterParams(q: HistoryQuery): URLSearchParams {
     const v = q[key];
     if (v !== undefined) params.set(key, String(v));
   }
-  if (q.bookmarked) params.set("bookmarked", "true");
   if (q.archived) params.set("archived", "true");
   if (q.place !== undefined) params.set("place", q.place);
   if (q.headless) params.set("headless", "true");
@@ -75,19 +72,11 @@ export const history = {
   },
   /** The copy of conversations run outside Marshell: whether it is on, and its progress while copying. */
   importStatus: (ep: Endpoint) => api<ImportStatus>(ep, "GET", "/v1/history/import"),
-  /** One row per bookmark, as a search hit, with the same filters as `list`. */
-  bookmarks: (ep: Endpoint, q: HistoryQuery) => api<SearchHit[]>(ep, "GET", withQuery("/v1/history/bookmarks", filterParams(q))),
   /** Rejects with a 404 ApiError ("No such conversation.") when there is none. */
   get: (ep: Endpoint, agent: string, id: string) => api<Conversation>(ep, "GET", conversation(agent, id)),
   /** Changes the supplied marks. A 400 (a tag the core refuses) comes back as `{ ok: false, reason }` in the core's words. */
   patch: (ep: Endpoint, agent: string, id: string, p: HistoryPatch) =>
     refused(async () => ({ entry: await api<HistoryEntry>(ep, "PATCH", conversation(agent, id), p) })),
-  /** Marks or unmarks a turn (0-based, as in a search hit). A 409 (a turn the core hasn't indexed yet) comes back as `{ ok: false, reason }` in the core's words. */
-  bookmarkTurn: (ep: Endpoint, agent: string, id: string, turn: number, on: boolean) =>
-    refused(async () => {
-      await api<void>(ep, on ? "PUT" : "DELETE", `${conversation(agent, id)}/bookmarks/${turn}`);
-      return {};
-    }),
   /** Deletes Marshell's copy only. A 409 (running in a tab, copy in progress) comes back as `{ ok: false, reason }`. */
   remove: (ep: Endpoint, agent: string, id: string) =>
     refused(async () => {
@@ -111,17 +100,7 @@ export const history = {
   /** Like `resume`, but Claude starts a new conversation from this one. */
   fork: (ep: Endpoint, agent: string, id: string, size: StartSize): Promise<Resumed> =>
     startAgain(ep, `${conversation(agent, id)}/fork`, size),
-  /** The recording files the conversation ran in, in time order. Empty when it has none. */
-  recordingParts: (ep: Endpoint, agent: string, id: string) => api<RecordingPart[]>(ep, "GET", `${conversation(agent, id)}/recordings`),
-  /** Events of one part. `fromMs` starts a seek (the answer carries the screen); `offset` continues the last answer; `toMs` is exclusive. */
-  recordingFrames: (ep: Endpoint, agent: string, id: string, part: number, q: { fromMs?: number; toMs?: number; offset?: number }) => {
-    const params = new URLSearchParams();
-    if (q.fromMs !== undefined) params.set("from_ms", String(q.fromMs));
-    if (q.toMs !== undefined) params.set("to_ms", String(q.toMs));
-    if (q.offset !== undefined) params.set("offset", String(q.offset));
-    return api<RecordingFrames>(ep, "GET", withQuery(`${conversation(agent, id)}/recordings/${part}/frames`, params));
-  },
-  /** The conversation as text (or, for "asciicast", its recording), with secrets and personal paths hidden when `redact`. */
+  /** The conversation as text, with secrets and personal paths hidden when `redact`. */
   exportText: async (ep: Endpoint, agent: string, id: string, format: ExportFormat, redact: boolean): Promise<string> => {
     const params = new URLSearchParams({ format, redact: String(redact) });
     const res = await coreFetch(ep, "GET", `${conversation(agent, id)}/export?${params.toString()}`);

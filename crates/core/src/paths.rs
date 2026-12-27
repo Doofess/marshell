@@ -166,7 +166,7 @@ pub fn crash_log(home: &Path) -> PathBuf {
     home.join("logs").join("crash.log")
 }
 
-/// `<home>/history`: recordings, the transcript archive and the sessions index.
+/// `<home>/history`: the transcript archive and the sessions index.
 pub fn history_dir(home: &Path) -> PathBuf {
     home.join("history")
 }
@@ -191,7 +191,8 @@ pub fn index_file(home: &Path) -> PathBuf {
     history_dir(home).join("index.sqlite")
 }
 
-/// `<home>/history/recordings`: one asciicast file per session run, `<tab>-<unix ms>.cast`.
+/// `<home>/history/recordings`: where Marshell recorded terminals until #699, one asciicast file per session run,
+/// `<tab>-<unix ms>.cast`. Nothing writes there, and each start deletes what is left (`server::old_data`).
 pub fn recordings_dir(home: &Path) -> PathBuf {
     home.join("history").join("recordings")
 }

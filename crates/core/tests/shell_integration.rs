@@ -102,7 +102,6 @@ impl Shell {
             rows: 30,
             on_exit: None,
             on_mark: Some(Box::new(move |m| sink.lock().unwrap().push(m))),
-            record: None,
             classify: None,
             initial_command: None,
             nonce: spawn_nonce,

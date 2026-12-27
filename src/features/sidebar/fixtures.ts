@@ -224,8 +224,8 @@ export const FIXTURES: RowModel[] = [
     waitingMs: 3 * MIN,
     contextPct: 20,
   },
-  // Manual CLIs: plain terminals. No thinking, no context ring, no model, no prompt line.
+  // Shell tabs: each wears its shell's mark, whatever runs in it. No thinking, no context ring, no model, no prompt line.
   { id: "tool-powershell", name: "pwsh", project: "my-app", projectKey: "my-app", branch: "main", agent: "powershell", status: "idle", phrase: "At the prompt", sessionMs: 18 * MIN, dirty: 2 },
-  { id: "tool-docker", name: "compose", project: "my-app", projectKey: "my-app", branch: "main", agent: "docker", status: "running", phrase: "Running docker compose up", sessionMs: 6 * MIN, dirty: 2 },
-  { id: "tool-ssh", name: "prod-box", project: "deploy", projectKey: "deploy", agent: "ssh", status: "ended", phrase: "Exited · code 255", ageMs: 90_000 },
+  { id: "tool-docker", name: "compose", project: "my-app", projectKey: "my-app", branch: "main", agent: "gitbash", status: "running", phrase: "Running docker compose up", sessionMs: 6 * MIN, dirty: 2 },
+  { id: "tool-ssh", name: "prod-box", project: "deploy", projectKey: "deploy", agent: "wsl", status: "ended", phrase: "Exited · code 255", ageMs: 90_000 },
 ];

@@ -1,8 +1,24 @@
 //! Folds Codex CLI's hook events into a session's live status.
 
-use crate::agents::common::{DETAIL_MAX, WORKING, blank, wants};
+use crate::agents::common::{DETAIL_MAX, Needed, NeededFields, WORKING, blank, wants};
 use marshell_protocol::api::{LiveState, LiveStatus, Recap, SessionMode};
 use serde_json::Value;
+
+/// The fields the status needs of each event (`common::NeededFields`). A `Stop` whose turn ended without a reply has a
+/// null `last_assistant_message`.
+pub const NEEDED: NeededFields = &[
+    ("SessionStart", &[SESSION]),
+    ("UserPromptSubmit", &[SESSION]),
+    ("PreToolUse", &[SESSION, Needed::Value("/tool_name")]),
+    ("PermissionRequest", &[SESSION, Needed::Value("/tool_name")]),
+    ("PostToolUse", &[SESSION]),
+    ("Stop", &[SESSION, Needed::Nullable("/last_assistant_message")]),
+    ("Interrupt", &[SESSION]),
+    ("SessionEnd", &[SESSION]),
+];
+
+/// The session an event came from.
+const SESSION: Needed = Needed::Value("/session_id");
 
 /// The permission mode a hook body reports (`permission_mode`, one of the five Codex documents).
 /// None for a missing field (`SessionEnd` has none), a non-string or a value this build does not
@@ -114,7 +130,9 @@ pub fn fold_event(prev: Option<&LiveStatus>, body: &Value, now_ms: u64) -> Optio
         "SessionEnd" => (LiveState::Ended, "Ended".to_string(), None),
         _ => return None,
     };
-    if prev.is_some() && state != next.state {
+    // A second permission request is a wait of its own: nothing says that the first was answered, so the row still shows it.
+    let asks_again = str_at(body, "/hook_event_name") == Some("PermissionRequest");
+    if prev.is_some() && (state != next.state || asks_again) {
         next.since_ms = now_ms;
     }
     next.state = state;
@@ -234,6 +252,14 @@ mod tests {
         );
         let other = json!({"hook_event_name": "PermissionRequest", "tool_name": "mcp__docs__search"});
         assert_eq!(phrase_of(&other).1, "Wants to Use a Tool");
+    }
+
+    /// Codex sends no event for the person's yes, so a second request finds the row still asking the first.
+    #[test]
+    fn a_second_permission_request_is_a_new_wait() {
+        let first = fold(None, &fixture!("PermissionRequest-shell"), 10);
+        let second = fold(Some(&first), &fixture!("PermissionRequest-apply_patch"), 20);
+        assert_eq!((second.state, second.since_ms), (LiveState::NeedsPermission, 20));
     }
 
     #[test]

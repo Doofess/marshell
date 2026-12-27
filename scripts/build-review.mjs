@@ -67,7 +67,7 @@ try {
   // The real xterm in the page needs the palettes and the canned session, read from the same sources as the app.
   const t = await server.ssrLoadModule("/src/features/terminal/palettes.ts");
   const sc = await server.ssrLoadModule("/src/features/terminal/scriptedSession.ts");
-  terminalData = { palettes: t.PALETTES, minContrast: t.MIN_CONTRAST, session: sc.SCRIPTED_SESSION, size: sc.SCRIPTED_SIZE };
+  terminalData = { palettes: t.PALETTES, session: sc.SCRIPTED_SESSION, size: sc.SCRIPTED_SIZE };
 } finally {
   await server.close();
 }
@@ -254,7 +254,7 @@ META["2b"] = {
     "In 5 seconds you can name which two sessions need you and why (the 5-second test).",
     "With nothing waiting, nothing sits above the list; the oldest request is the expanded card; Twelve waiting shows whole rows only, and the rest are reached by their rows.",
     "Focus mode, the rail, the 940 px auto-collapse and the 720 px window all hold together.",
-    "Pin the terminal light while the app is dark (and the reverse) with the Terminal theme control: the palette changes at once, nothing re-flows, dim text is lifted by Contrast protection.",
+    "Pin the terminal light while the app is dark (and the reverse) with the Terminal theme control: the palette changes at once, nothing re-flows.",
     "It still reads well at 150% browser zoom, and the focus ring is visible in both themes.",
   ],
 };
@@ -288,7 +288,7 @@ ${chrome}
   <div class="review__bar">
     <label for="motion"><input type="checkbox" id="motion"> Reduced motion</label>
     <button type="button" id="replay">Replay animations</button>
-    ${withTerminal ? `<label for="terminal-theme">Terminal theme <select id="terminal-theme"><option value="follow-app">Follow app</option><option value="dark">Always dark</option><option value="light">Always light</option></select></label><label for="terminal-contrast"><input type="checkbox" id="terminal-contrast" checked> Contrast protection</label>` : ""}
+    ${withTerminal ? `<label for="terminal-theme">Terminal theme <select id="terminal-theme"><option value="follow-app">Follow app</option><option value="dark">Always dark</option><option value="light">Always light</option></select></label>` : ""}
     <nav aria-label="Sections">
       ${meta.nav.map(([id, text]) => `<a href="#${id}">${text}</a>`).join("\n      ")}
     </nav>

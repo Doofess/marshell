@@ -136,7 +136,7 @@ fn index_session_in(env: &Env, id: &str, dir: &Path, cwd: &str) -> PathBuf {
     assert!(
         env.state
             .history()
-            .note_event("claude", "t1", None, &body, 1000, None)
+            .note_event("claude", "t1", &body, 1000, None)
             .is_none()
     );
     transcript
@@ -612,7 +612,7 @@ async fn resume_goes_on_when_the_agent_in_the_tab_has_ended() {
         "transcript_path": claude_dir.path().join(format!("{ID}.jsonl")).to_string_lossy(),
         "cwd": env.work.path().to_string_lossy(),
     });
-    env.state.history().note_event("claude", &tab, None, &body, 2000, None);
+    env.state.history().note_event("claude", &tab, &body, 2000, None);
     let (status, text) = call(&env.app, req("POST", &uri, Some(resume_body()))).await;
     assert_eq!(status, StatusCode::CONFLICT, "{text}");
 
@@ -753,7 +753,7 @@ fn record(env: &Env, tab: &str, agent: &str, id: &str, at_ms: u64) {
         "transcript_path": transcript.to_string_lossy(),
         "cwd": env.work.path().to_string_lossy(),
     });
-    env.state.history().note_event(agent, tab, None, &body, at_ms, None);
+    env.state.history().note_event(agent, tab, &body, at_ms, None);
 }
 
 /// A second run of the app on `env`'s home, whose last run left the tab "t1", launched as `agent` (None: a shell), with
@@ -1109,7 +1109,7 @@ async fn resume_refuses_a_conversation_running_in_a_tab() {
         "transcript_path": claude_dir.path().join(format!("{ID}.jsonl")).to_string_lossy(),
         "cwd": env.work.path().to_string_lossy(),
     });
-    env.state.history().note_event("claude", &tab, None, &body, 2000, None);
+    env.state.history().note_event("claude", &tab, &body, 2000, None);
     assert_eq!(env.state.live_session_count(), 1);
 
     // A second Resume would start a second Claude on it: refused, and nothing starts.
@@ -1129,7 +1129,7 @@ async fn resume_refuses_a_conversation_running_in_a_tab() {
         "transcript_path": newer_path.to_string_lossy(),
         "cwd": env.work.path().to_string_lossy(),
     });
-    env.state.history().note_event("claude", &tab, None, &body, 3000, None);
+    env.state.history().note_event("claude", &tab, &body, 3000, None);
     let (status, text) = call(&env.app, req("POST", &uri, Some(resume_body()))).await;
     assert_eq!(status, StatusCode::OK, "{text}");
     assert_eq!(env.state.live_session_count(), 2);
@@ -1152,12 +1152,6 @@ async fn routes_need_the_token() {
         ("POST", format!("/v1/history/claude/{ID}/resume")),
         ("PATCH", format!("/v1/history/claude/{ID}")),
         ("DELETE", format!("/v1/history/claude/{ID}")),
-        ("PUT", format!("/v1/history/claude/{ID}/bookmarks/0")),
-        ("DELETE", format!("/v1/history/claude/{ID}/bookmarks/0")),
-        ("GET", "/v1/history/bookmarks".into()),
-        ("POST", "/v1/sessions/t1/bookmark".into()),
-        ("GET", format!("/v1/history/claude/{ID}/recordings")),
-        ("GET", format!("/v1/history/claude/{ID}/recordings/0/frames")),
     ];
     for (method, uri) in routes {
         let mut request = req(method, &uri, Some(resume_body()));
@@ -1183,10 +1177,6 @@ async fn history_off_is_503() {
         ("POST", format!("/v1/history/claude/{ID}/resume")),
         ("PATCH", format!("/v1/history/claude/{ID}")),
         ("DELETE", format!("/v1/history/claude/{ID}")),
-        ("PUT", format!("/v1/history/claude/{ID}/bookmarks/0")),
-        ("DELETE", format!("/v1/history/claude/{ID}/bookmarks/0")),
-        ("GET", "/v1/history/bookmarks".into()),
-        ("POST", "/v1/sessions/t1/bookmark".into()),
     ] {
         let (status, text) = call(&env.app, req(method, &uri, Some(resume_body()))).await;
         assert_eq!(
@@ -1243,7 +1233,7 @@ async fn patch_sets_name_tags_pin_and_archive() {
     assert_eq!(conversation["title"], "My work");
     assert_eq!(
         conversation["marks"],
-        json!({"name":"My work", "tags":["Bug","ui"], "pinned":true, "archived":true, "bookmarked_turns":[]})
+        json!({"name":"My work", "tags":["Bug","ui"], "pinned":true, "archived":true})
     );
     assert_eq!(get_json(&env.app, "/v1/history/search?q=retry").await.1, json!([]));
     let (_, hits) = get_json(&env.app, "/v1/history/search?q=retry&archived=true").await;
@@ -1308,141 +1298,32 @@ async fn renaming_a_tab_names_its_conversation_and_the_next_one() {
     }
 }
 
+/// #701: a marks file an older version wrote, before a start has taken its bookmarks out. They are not read, the rest is,
+/// and a change saved to the file leaves them out of it.
 #[tokio::test]
-async fn bookmark_turn_on_and_off() {
-    use marshell_core::history::marks::Marks;
+async fn marks_an_older_version_wrote_open_without_their_bookmarks() {
     let env = env();
     seed(&env, ID);
-    let uri = format!("/v1/history/claude/{ID}");
-    let (_, c) = get_json(&env.app, &uri).await;
-    let at = c["turns"][0]["at_ms"].as_u64().unwrap();
-    // Two live bookmarks within the first turn resolve to one turn, and toggle-off removes both.
-    marks::write(
-        env.home.path(),
-        "claude",
-        ID,
-        &Marks {
-            bookmarks: vec![at, at + 1],
-            ..Default::default()
-        },
+    let path = marks::marks_path(env.home.path(), "claude", ID);
+    std::fs::write(
+        &path,
+        r#"{"name":"My work","tags":["ui"],"pinned":true,"archived":false,"bookmarks":[1,2],"version":1}"#,
     )
     .unwrap();
-    assert_eq!(
-        get_json(&env.app, &uri).await.1["marks"]["bookmarked_turns"],
-        json!([0])
-    );
-    let turn = format!("{uri}/bookmarks/0");
-    assert_eq!(
-        call(&env.app, req("DELETE", &turn, None)).await.0,
-        StatusCode::NO_CONTENT
-    );
-    assert!(marks::read(env.home.path(), "claude", ID).bookmarks.is_empty());
-    assert_eq!(call(&env.app, req("PUT", &turn, None)).await.0, StatusCode::NO_CONTENT);
-    assert_eq!(marks::read(env.home.path(), "claude", ID).bookmarks, vec![at]);
-    assert_eq!(
-        get_json(&env.app, &uri).await.1["marks"]["bookmarked_turns"],
-        json!([0])
-    );
-    assert_eq!(
-        get_json(&env.app, "/v1/history?bookmarked=true").await.1[0]["bookmarks"],
-        1
-    );
-    assert_eq!(
-        call(&env.app, req("DELETE", &turn, None)).await.0,
-        StatusCode::NO_CONTENT
-    );
-    assert_eq!(get_json(&env.app, "/v1/history/bookmarks").await.1, json!([]));
-}
-
-#[tokio::test]
-async fn bookmark_now_marks_the_tabs_conversation() {
-    let env = env();
-    seed(&env, ID);
-    reserve_tab(&env, "t1", Some("claude"));
-    let (status, text) = call(&env.app, req("POST", "/v1/sessions/t1/bookmark", None)).await;
-    assert_eq!(status, StatusCode::OK, "{text}");
-    assert_eq!(
-        serde_json::from_str::<Value>(&text).unwrap(),
-        json!({"title":"Retry limit work"})
-    );
-    let (status, bookmarks) = get_json(&env.app, "/v1/history/bookmarks").await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(bookmarks[0]["session_id"], ID);
-    assert_eq!(bookmarks[0]["turn"], 1);
-}
-
-#[tokio::test]
-async fn bookmark_now_refusals() {
-    let env = env();
-    reserve_tab(&env, "t1", Some("claude"));
-    reserve_tab(&env, "t2", Some("codex"));
-    reserve_tab(&env, "t3", None);
-    for (tab, message) in [
-        (
-            "t1",
-            "Nothing to bookmark yet: the conversation starts with its first prompt.",
-        ),
-        ("t2", "Bookmarks work in Claude Code terminals for now."),
-        ("t3", "Bookmarks work in Claude Code terminals for now."),
-    ] {
-        let (status, text) = call(&env.app, req("POST", &format!("/v1/sessions/{tab}/bookmark"), None)).await;
-        assert_eq!((status, text.as_str()), (StatusCode::CONFLICT, message));
-    }
-}
-
-#[tokio::test]
-async fn bookmark_now_waits_for_the_first_prompt() {
-    let env = env();
-    let transcript = index_session(&env, ID, env.work.path());
-    reserve_tab(&env, "t1", Some("claude"));
-    let message = "Nothing to bookmark yet: the conversation starts with its first prompt.";
-    let (status, text) = call(&env.app, req("POST", "/v1/sessions/t1/bookmark", None)).await;
-    assert_eq!((status, text.as_str()), (StatusCode::CONFLICT, message));
-    assert!(
-        get_json(&env.app, "/v1/history/bookmarks")
-            .await
-            .1
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
-    let prompt = json!({
-        "hook_event_name": "UserPromptSubmit",
-        "session_id": ID,
-        "transcript_path": transcript.to_string_lossy(),
-        "cwd": env.work.path().to_string_lossy(),
-        "prompt": "hello",
-    });
-    assert!(
-        env.state
-            .history()
-            .note_event("claude", "t1", None, &prompt, 2000, None)
-            .is_none()
-    );
-    let (status, text) = call(&env.app, req("POST", "/v1/sessions/t1/bookmark", None)).await;
-    assert_eq!(status, StatusCode::OK, "{text}");
-    assert_eq!(marks::read(env.home.path(), "claude", ID).bookmarks.len(), 1);
-}
-
-#[tokio::test]
-async fn bookmarking_an_unknown_turn_is_refused() {
-    let env = env();
-    seed(&env, ID);
-    // The index counts turns from 0; the person reads them from 1, as on the Bookmark turn buttons.
     let uri = format!("/v1/history/claude/{ID}");
-    let (status, text) = call(&env.app, req("PUT", &format!("{uri}/bookmarks/999"), None)).await;
+    let (status, c) = get_json(&env.app, &uri).await;
+    assert_eq!(status, StatusCode::OK, "{c}");
     assert_eq!(
-        (status, text.as_str()),
-        (
-            StatusCode::CONFLICT,
-            "Marshell hasn't indexed turn 1000 of this conversation yet."
-        )
+        c["marks"],
+        json!({"name":"My work", "tags":["ui"], "pinned":true, "archived":false})
     );
-    assert!(marks::read(env.home.path(), "claude", ID).bookmarks.is_empty());
-    assert_eq!(get_json(&env.app, &uri).await.1["marks"]["bookmarked_turns"], json!([]));
-    // Turning one off for an unknown turn is a harmless no-op.
-    let (status, _) = call(&env.app, req("DELETE", &format!("{uri}/bookmarks/999"), None)).await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = call(&env.app, req("PATCH", &uri, Some(json!({"tags":["ui", "bug"]})))).await;
+    assert_eq!(status, StatusCode::OK);
+    let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(
+        saved,
+        json!({"name":"My work", "tags":["ui", "bug"], "pinned":true, "archived":false, "version":1})
+    );
 }
 
 #[tokio::test]
@@ -1496,7 +1377,7 @@ async fn delete_refuses_a_running_conversation() {
     );
     assert!(archive_paths(env.home.path(), "claude", ID).0.exists());
     // A running tab on a different conversation does not block deleting this one.
-    env.state.history().note_event("claude", "t1", None, &json!({"hook_event_name":"SessionStart", "session_id":"newer", "transcript_path":env.work.path().join("newer.jsonl"), "cwd":env.work.path()}), 2000, None);
+    env.state.history().note_event("claude", "t1", &json!({"hook_event_name":"SessionStart", "session_id":"newer", "transcript_path":env.work.path().join("newer.jsonl"), "cwd":env.work.path()}), 2000, None);
     assert_eq!(
         call(&env.app, req("DELETE", &uri, None)).await.0,
         StatusCode::NO_CONTENT
@@ -1686,7 +1567,7 @@ async fn resume_opens_the_tab_under_the_name() {
         "transcript_path": newer_path.to_string_lossy(),
         "cwd": env.work.path().to_string_lossy(),
     });
-    env.state.history().note_event("claude", &tab, None, &body, 5000, None);
+    env.state.history().note_event("claude", &tab, &body, 5000, None);
     let (_, list) = get_json(&env.app, "/v1/history").await;
     let row = list
         .as_array()
@@ -1781,244 +1662,38 @@ async fn export_routes_answer_both_formats_and_404_without_a_copy() {
     assert_eq!((status, text.as_str()), (StatusCode::NOT_FOUND, NO_SUCH));
 }
 
-/// 2026-10-20T09:00:00Z, the time of the first line of the basic transcript fixture.
-const RECORDED_AT: u64 = 1_792_486_800_000;
-const CAST_NAME: &str = "t1-1792486800000.cast";
-
-/// Seeds the session with a sidecar that lists a recording of 13 output events (ten short lines, then three
-/// of 400 kB), one prompt mark at 2 s and the size-limit marker, and reads its transcript into the index.
-fn seed_recorded(env: &Env, id: &str) {
-    use marshell_core::pty::record::{CastEncoder, CastHeader, header_line};
-    let dir = marshell_core::paths::recordings_dir(env.home.path());
-    std::fs::create_dir_all(&dir).unwrap();
-    let mut text = header_line(&CastHeader {
-        cols: 80,
-        rows: 24,
-        started_unix: RECORDED_AT / 1000,
-        shell: None,
-    });
-    for n in 0..10 {
-        text += &CastEncoder::default()
-            .output(1.0 + n as f64, format!("line {n}\r\n").as_bytes())
-            .unwrap();
-    }
-    text += &CastEncoder::marker(2.0, "prompt");
-    for n in 0..3 {
-        text += &CastEncoder::default()
-            .output(20.0 + n as f64, &vec![b'z'; 400_000])
-            .unwrap();
-    }
-    text += &CastEncoder::marker(30.0, "Recording stopped: it reached the size limit.");
-    std::fs::write(dir.join(CAST_NAME), text).unwrap();
-
-    let transcript = env.work.path().join(format!("{id}.jsonl"));
-    std::fs::write(&transcript, BASIC).unwrap();
-    for (event, at_ms) in [("SessionStart", RECORDED_AT), ("Stop", RECORDED_AT + 60_000)] {
-        let body = json!({
-            "hook_event_name": event,
-            "session_id": id,
-            "transcript_path": transcript.to_string_lossy(),
-            "cwd": env.work.path().to_string_lossy(),
-        });
-        // A Stop asks for a copy of the transcript; this seed makes its own below.
-        env.state
-            .history()
-            .note_event("claude", "t1", Some(CAST_NAME), &body, at_ms, None);
-    }
-    let meta = env.state.history().latest_for_tab("t1").unwrap();
-    copy_transcript(env.home.path(), &meta).unwrap();
-    env.state.history().reindex(&meta);
-}
-
-const NO_PART: &str = "No such part of the recording.";
-
 #[tokio::test]
-async fn recording_frames_serves_a_compressed_part() {
-    let env = env();
-    seed_recorded(&env, ID);
-    let base = format!("/v1/history/claude/{ID}/recordings");
-    let (status, plain_parts) = get_json(&env.app, &base).await;
-    assert_eq!(status, StatusCode::OK);
-    let (status, first) = get_json(&env.app, &format!("{base}/0/frames")).await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(first["screen"].is_string());
-    assert!(!first["events"].as_array().unwrap().is_empty());
-    let offset = first["next_offset"].as_u64().unwrap();
-    let next_url = format!("{base}/0/frames?offset={offset}");
-    let (status, next) = get_json(&env.app, &next_url).await;
-    assert_eq!(status, StatusCode::OK);
-    let path = marshell_core::paths::recordings_dir(env.home.path()).join(CAST_NAME);
-    let bytes = std::fs::read(&path).unwrap();
-    std::fs::write(
-        path.with_extension("cast.zst"),
-        zstd::encode_all(bytes.as_slice(), 3).unwrap(),
-    )
-    .unwrap();
-    std::fs::remove_file(&path).unwrap();
-    let (status, parts) = get_json(&env.app, &base).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(parts, plain_parts);
-    assert_eq!(parts[0]["file"], CAST_NAME);
-    let (status, compressed) = get_json(&env.app, &format!("{base}/0/frames")).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(compressed, first);
-    let (status, compressed) = get_json(&env.app, &next_url).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(compressed, next);
-}
-
-#[tokio::test]
-async fn recordings_route_lists_parts_and_frames_play_them() {
-    let env = env();
-    seed_recorded(&env, ID);
-    let (_, conversation) = get_json(&env.app, &format!("/v1/history/claude/{ID}")).await;
-    let first_turn = conversation["turns"][0]["at_ms"].as_u64().unwrap();
-    assert!(first_turn > RECORDED_AT);
-
-    let (status, parts) = get_json(&env.app, &format!("/v1/history/claude/{ID}/recordings")).await;
-    assert_eq!(status, StatusCode::OK);
-    let parts = parts.as_array().unwrap();
-    assert_eq!(parts.len(), 1);
-    let part = &parts[0];
-    assert_eq!(part["index"], 0);
-    assert_eq!(part["file"], CAST_NAME);
-    assert_eq!((part["cols"].as_u64(), part["rows"].as_u64()), (Some(80), Some(24)));
-    assert_eq!(part["started_ms"], RECORDED_AT);
-    assert_eq!(part["ended_ms"], RECORDED_AT + 30_000);
-    // The span starts at the first prompt and ends at the conversation's last event.
-    assert_eq!(part["span_from_ms"], first_turn);
-    assert_eq!(part["span_to_ms"], RECORDED_AT + 30_000);
-    assert_eq!(part["marks_ms"], json!([RECORDED_AT + 2000]));
-    assert_eq!(part["stopped"], "Recording stopped: it reached the size limit.");
-
-    // Chain the frames from the start until the end: every output event comes once, in order.
-    let base = format!("/v1/history/claude/{ID}/recordings/0/frames");
-    let (status, first) = get_json(&env.app, &base).await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(first["screen"].is_string());
-    let mut sizes: Vec<usize> = Vec::new();
-    let mut page = first;
-    let mut pages = 0;
-    loop {
-        pages += 1;
-        for event in page["events"].as_array().unwrap() {
-            if event["code"] == "o" {
-                sizes.push(event["data"].as_str().unwrap().len());
-            }
-        }
-        match page["next_offset"].as_u64() {
-            Some(offset) => {
-                let (status, next) = get_json(&env.app, &format!("{base}?offset={offset}")).await;
-                assert_eq!(status, StatusCode::OK);
-                assert!(next["screen"].is_null());
-                page = next;
-            }
-            None => break,
-        }
-    }
-    assert!(pages >= 2, "the 1.2 MB of output should not fit one answer");
-    assert_eq!(sizes.len(), 13);
-    assert_eq!(sizes[10..], [400_000; 3]);
-
-    // A seek into the middle: the screen is what a replay up to there shows.
-    let from = RECORDED_AT + 5500;
-    let (_, seek) = get_json(&env.app, &format!("{base}?from_ms={from}&to_ms={}", from + 2000)).await;
-    assert!(seek["screen"].as_str().unwrap().contains("line 4"));
-    assert!(!seek["screen"].as_str().unwrap().contains("line 5"));
-    let times: Vec<u64> = seek["events"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|e| e["at_ms"].as_u64().unwrap())
-        .collect();
-    assert_eq!(times, [RECORDED_AT + 6000, RECORDED_AT + 7000]);
-    assert!(seek["next_offset"].is_null());
-}
-
-#[tokio::test]
-async fn a_conversation_with_no_recording_has_no_parts() {
+async fn export_answers_asciicast_as_any_unknown_format() {
     let env = env();
     seed(&env, ID);
-    let (status, parts) = get_json(&env.app, &format!("/v1/history/claude/{ID}/recordings")).await;
-    assert_eq!((status, parts), (StatusCode::OK, json!([])));
+    let ask = async |format: &str| {
+        let uri = format!("/v1/history/claude/{ID}/export?format={format}");
+        call(&env.app, req("GET", &uri, None)).await
+    };
+    let (status, text) = ask("asciicast").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
+    let (unknown, refusal) = ask("pdf").await;
+    assert_eq!((status, text), (unknown, refusal.replace("pdf", "asciicast")));
 }
 
+/// #700: the recordings and bookmarks of a conversation are asked for in vain, though it has a copy and runs in a tab.
 #[tokio::test]
-async fn frames_route_answers_404_for_an_unknown_part_and_400_for_a_bad_offset() {
+async fn the_routes_for_recordings_and_bookmarks_answer_as_any_unknown_route() {
     let env = env();
-    seed_recorded(&env, ID);
-    let base = format!("/v1/history/claude/{ID}/recordings");
-    let (status, text) = call(&env.app, req("GET", &format!("{base}/1/frames"), None)).await;
-    assert_eq!((status, text.as_str()), (StatusCode::NOT_FOUND, NO_PART));
-    // Three bytes into the first event line.
-    let cast = std::fs::read(marshell_core::paths::recordings_dir(env.home.path()).join(CAST_NAME)).unwrap();
-    let inside = cast.iter().position(|b| *b == b'\n').unwrap() + 1 + 3;
-    let (status, text) = call(&env.app, req("GET", &format!("{base}/0/frames?offset={inside}"), None)).await;
-    assert_eq!(
-        (status, text.as_str()),
-        (StatusCode::BAD_REQUEST, "Not a frame boundary.")
-    );
-}
-
-#[tokio::test]
-async fn recordings_route_404s_an_unknown_conversation() {
-    let env = env();
-    let missing = "00000000-0000-4000-8000-0000000000ff";
-    for uri in [
-        format!("/v1/history/claude/{missing}/recordings"),
-        format!("/v1/history/claude/{missing}/recordings/0/frames"),
-        "/v1/history/claude/..%2Fx/recordings".to_string(),
-        format!("/v1/history/codex/{ID}/recordings"),
+    seed(&env, ID);
+    reserve_tab(&env, "t1", Some("claude"));
+    let unknown = call(&env.app, req("GET", &format!("/v1/history/claude/{ID}/nothing"), None)).await;
+    assert_eq!(unknown, (StatusCode::NOT_FOUND, String::new()));
+    for (method, uri) in [
+        ("GET", format!("/v1/history/claude/{ID}/recordings")),
+        ("GET", format!("/v1/history/claude/{ID}/recordings/0/frames")),
+        ("GET", "/v1/history/bookmarks".into()),
+        ("PUT", format!("/v1/history/claude/{ID}/bookmarks/0")),
+        ("DELETE", format!("/v1/history/claude/{ID}/bookmarks/0")),
+        ("POST", "/v1/sessions/t1/bookmark".into()),
     ] {
-        let (status, text) = call(&env.app, req("GET", &uri, None)).await;
-        assert_eq!((status, text.as_str()), (StatusCode::NOT_FOUND, NO_SUCH), "{uri}");
+        assert_eq!(call(&env.app, req(method, &uri, None)).await, unknown, "{method} {uri}");
     }
-}
-
-#[tokio::test]
-async fn export_asciicast_answers_cast_and_404s_without_a_recording() {
-    let env = env();
-    seed_recorded(&env, ID);
-    let uri = format!("/v1/history/claude/{ID}/export?format=asciicast");
-    let (status, kind, text) = call_typed(&env.app, req("GET", &uri, None)).await;
-    assert_eq!((status, kind.as_str()), (StatusCode::OK, "application/x-asciicast"));
-    let mut lines = text.lines();
-    let header: Value = serde_json::from_str(lines.next().unwrap()).unwrap();
-    assert_eq!(
-        (header["version"].as_u64(), header["width"].as_u64()),
-        (Some(2), Some(80))
-    );
-    assert!(header["title"].is_string());
-    let events: Vec<Value> = lines.map(|l| serde_json::from_str(l).unwrap()).collect();
-    assert!(!events.is_empty());
-    assert!(
-        events
-            .iter()
-            .all(|e| e[0].is_number() && e[1].is_string() && e[2].is_string())
-    );
-    let (status, raw) = call(&env.app, req("GET", &format!("{uri}&redact=false"), None)).await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(raw.lines().count() >= events.len());
-
-    // A conversation with no recording, and an unknown one.
-    let bare = self::env();
-    seed(&bare, ID);
-    let (status, text) = call(&bare.app, req("GET", &uri, None)).await;
-    assert_eq!(
-        (status, text.as_str()),
-        (StatusCode::NOT_FOUND, "Marshell has no recording of this conversation.")
-    );
-    let missing = "00000000-0000-4000-8000-0000000000ff";
-    let (status, text) = call(
-        &env.app,
-        req(
-            "GET",
-            &format!("/v1/history/claude/{missing}/export?format=asciicast"),
-            None,
-        ),
-    )
-    .await;
-    assert_eq!((status, text.as_str()), (StatusCode::NOT_FOUND, NO_SUCH));
 }
 
 /// Seeds a Marshell home for the slice 5a live check: the five transcript fixtures as archived Claude sessions, each with
@@ -2080,7 +1755,6 @@ fn seed_history_home() {
             started_ms: now - age - 60_000,
             updated_ms: now - age,
             previous_in_tab: None,
-            recordings: vec![],
             client: Default::default(),
             preset: None,
             distro: None,
@@ -2184,7 +1858,6 @@ fn seed_codex(env: &Env, dir: &Path) -> PathBuf {
         started_ms: 1_000,
         updated_ms: 2_000,
         previous_in_tab: None,
-        recordings: Vec::new(),
         client: marshell_protocol::history::Client::Terminal,
         preset: None,
         distro: None,
@@ -2238,7 +1911,6 @@ fn seed_qwen(env: &Env, dir: &Path) -> PathBuf {
         started_ms: 1_000,
         updated_ms: 2_000,
         previous_in_tab: None,
-        recordings: Vec::new(),
         client: marshell_protocol::history::Client::Terminal,
         preset: None,
         distro: None,
@@ -2276,7 +1948,6 @@ fn seed_copilot(env: &Env, dir: &Path) -> PathBuf {
         started_ms: 1_000,
         updated_ms: 2_000,
         previous_in_tab: None,
-        recordings: Vec::new(),
         client: marshell_protocol::history::Client::Terminal,
         preset: None,
         distro: None,
@@ -2557,12 +2228,15 @@ async fn the_settings_route_refuses_a_backup_folder_with_the_reason_and_does_not
 #[tokio::test]
 async fn a_saved_age_limit_removes_what_the_preview_listed_and_the_last_cleanup_says_so() {
     let env = env();
-    let rec = env.home.path().join("history/recordings");
-    write_aged(&rec.join("t1-1000.cast.zst"), b"12345", 40);
-    write_aged(&rec.join("t2-2000.cast.zst"), b"1234567", 60);
-    write_aged(&rec.join("t3-3000.cast.zst"), b"new", 1);
-    // A pinned conversation's recording is as old as the rest, and stays.
-    write_aged(&rec.join("t4-4000.cast.zst"), b"pinned", 100);
+    let image = |tab: &str| env.home.path().join("attachments").join(tab).join("a.png");
+    write_aged(&image("t1"), b"12345", 40);
+    write_aged(&image("t2"), b"1234567", 60);
+    write_aged(&image("t3"), b"new", 1);
+    // A pinned conversation's image is as old as the rest, and stays.
+    write_aged(&image("t4"), b"pinned", 100);
+    // The limits are for images alone (#701): an old file where recordings were is not Marshell's.
+    let theirs = env.home.path().join("history/recordings/demo-1000.cast");
+    write_aged(&theirs, b"theirs", 100);
     let transcript = env.work.path().join(format!("{ID}.jsonl"));
     std::fs::write(&transcript, BASIC).unwrap();
     let meta = marshell_core::history::SessionMeta {
@@ -2574,11 +2248,6 @@ async fn a_saved_age_limit_removes_what_the_preview_listed_and_the_last_cleanup_
         started_ms: 1,
         updated_ms: 2,
         previous_in_tab: None,
-        recordings: vec![marshell_core::history::RecordingLink {
-            file: "t4-4000.cast".into(),
-            first_ms: 1,
-            last_ms: 2,
-        }],
         client: Default::default(),
         preset: None,
         distro: None,
@@ -2609,7 +2278,7 @@ async fn a_saved_age_limit_removes_what_the_preview_listed_and_the_last_cleanup_
     let sixty_days_ago = now_ms - 60 * 86_400_000;
     assert!(oldest.abs_diff(sixty_days_ago) < 60_000, "{oldest} vs {sixty_days_ago}");
     // Previewing removes nothing.
-    assert!(rec.join("t1-1000.cast.zst").exists() && rec.join("t2-2000.cast.zst").exists());
+    assert!(image("t1").exists() && image("t2").exists());
     let storage = env.state.storage().unwrap();
     // The first tick found no limit saved.
     assert_eq!(storage.last_cleanup(), None);
@@ -2625,13 +2294,11 @@ async fn a_saved_age_limit_removes_what_the_preview_listed_and_the_last_cleanup_
     }
     let run = storage.last_cleanup().unwrap();
     assert_eq!((run.files, run.bytes), (2, 12));
-    assert!(!rec.join("t1-1000.cast.zst").exists());
-    assert!(!rec.join("t2-2000.cast.zst").exists());
-    assert!(rec.join("t3-3000.cast.zst").exists());
-    assert!(
-        rec.join("t4-4000.cast.zst").exists(),
-        "the pinned conversation's recording stays"
-    );
+    assert!(!image("t1").exists());
+    assert!(!image("t2").exists());
+    assert!(image("t3").exists());
+    assert!(image("t4").exists(), "the pinned conversation's image stays");
+    assert!(theirs.exists());
 }
 
 #[tokio::test]
@@ -2834,7 +2501,12 @@ async fn hook(env: &Env, tab: &str, agent: &str, event: &str, id: &str, transcri
 
 /// Posts `body` as `agent`'s hook from `tab` through the hook route, as its bridge does.
 async fn post_hook(env: &Env, tab: &str, agent: &str, body: &Value) {
-    let request = Request::builder()
+    post_hook_of(env, tab, agent, body, None).await;
+}
+
+/// `post_hook`, where the bridge names the tab's process `generation` it runs in (#423), or none, as an older bridge does.
+async fn post_hook_of(env: &Env, tab: &str, agent: &str, body: &Value, generation: Option<u64>) {
+    let mut request = Request::builder()
         .method("POST")
         .uri("/v1/hook")
         .header(header::HOST, format!("127.0.0.1:{PORT}"))
@@ -2843,9 +2515,11 @@ async fn post_hook(env: &Env, tab: &str, agent: &str, body: &Value) {
         .header("x-marshell-role", "event")
         .header("x-marshell-agent", agent)
         .header("x-marshell-tab", tab)
-        .header("x-marshell-version", "0.0.0")
-        .body(Body::from(body.to_string()))
-        .unwrap();
+        .header("x-marshell-version", "0.0.0");
+    if let Some(generation) = generation {
+        request = request.header("x-marshell-generation", generation.to_string());
+    }
+    let request = request.body(Body::from(body.to_string())).unwrap();
     let (status, text) = call(&env.app, request).await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{text}");
 }
@@ -2895,11 +2569,42 @@ async fn an_own_agents_conversation_carries_its_id_and_name() {
     );
 }
 
+/// #423: after a Restart, a Stop the replaced process sent is noted in History, but only the tab's current process speaks
+/// for the own agent the tab was launched as.
+#[tokio::test]
+async fn a_stop_of_a_process_a_restart_replaced_carries_no_own_agent() {
+    const NEW: &str = "00000000-0000-4000-8000-000000000002";
+    let env = own_env();
+    reserve_own_tab(&env, "t1");
+    let old = env.state.registry().generation("t1").unwrap();
+    let (_, new) = env.state.registry().begin_restart("t1", None).unwrap();
+    for (id, generation) in [(ID, old), (NEW, new)] {
+        let transcript = env.work.path().join(format!("{id}.jsonl"));
+        std::fs::write(&transcript, BASIC).unwrap();
+        let stop = json!({
+            "hook_event_name": "Stop",
+            "session_id": id,
+            "transcript_path": transcript.to_string_lossy(),
+            "cwd": env.work.path().to_string_lossy(),
+        });
+        post_hook_of(&env, "t1", "claude", &stop, Some(generation)).await;
+    }
+
+    let replaced = listed(&env, ID).await;
+    assert!(replaced.get("own_agent").is_none(), "{replaced}");
+    let current = listed(&env, NEW).await;
+    assert_eq!(
+        current["own_agent"],
+        json!({"id": "my-claude", "name": "My Claude"}),
+        "{current}"
+    );
+}
+
 /// The conversation `PLAIN_ID` ran as Claude Code itself, beside the own agent's `ID`.
 const PLAIN_ID: &str = "00000000-0000-4000-8000-000000000002";
 
 /// Records `ID` as "my-claude" ran it in tab "t1" and `PLAIN_ID` as Claude Code ran it in tab "t2", both copied and
-/// indexed, so search and bookmarks find their turns.
+/// indexed, so search finds their turns.
 async fn index_own_and_plain(env: &Env) {
     reserve_own_tab(env, "t1");
     reserve_tab(env, "t2", Some("claude"));
@@ -2945,39 +2650,6 @@ async fn a_search_hit_carries_its_conversations_own_agent() {
     let env = own_env();
     index_own_and_plain(&env).await;
     assert_only_the_own_agents_rows_carry_it(&env, "/v1/history/search?q=retry").await;
-}
-
-/// #531: a bookmark in an own agent's conversation carries that own agent, as its search hits do.
-#[tokio::test]
-async fn a_bookmark_carries_its_conversations_own_agent() {
-    let env = own_env();
-    index_own_and_plain(&env).await;
-    for id in [ID, PLAIN_ID] {
-        let turn = format!("/v1/history/claude/{id}/bookmarks/0");
-        let (status, text) = call(&env.app, req("PUT", &turn, None)).await;
-        assert_eq!(status, StatusCode::NO_CONTENT, "{text}");
-    }
-    assert_only_the_own_agents_rows_carry_it(&env, "/v1/history/bookmarks").await;
-}
-
-/// #531: the answer to "bookmark this point" names the own agent the conversation ran as. The route takes only a tab
-/// launched as Claude Code, so this is an own agent's conversation that goes on in one, which keeps its own agent
-/// (#526). A plain conversation's answer has the title alone (`bookmark_now_marks_the_tabs_conversation`).
-#[tokio::test]
-async fn bookmarking_this_point_answers_with_the_conversations_own_agent() {
-    let env = own_env();
-    own_conversation(&env).await;
-    reserve_tab(&env, "t2", Some("claude"));
-    claude_hook(&env, "t2", "SessionStart", ID).await;
-    claude_hook(&env, "t2", "UserPromptSubmit", ID).await;
-    let (status, text) = call(&env.app, req("POST", "/v1/sessions/t2/bookmark", None)).await;
-    assert_eq!(status, StatusCode::OK, "{text}");
-    let bookmarked: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(
-        bookmarked["own_agent"],
-        json!({"id": "my-claude", "name": "My Claude"}),
-        "{bookmarked}"
-    );
 }
 
 /// Review round 2 on #526: an own agent whose program is Antigravity's records its conversation as that own agent, as
@@ -3187,7 +2859,7 @@ async fn a_recorded_id_that_names_a_harness_falls_back_to_the_conversations_harn
         };
         env.state
             .history()
-            .note_event_as("claude", "t1", None, &body, 1000, None, Some(&planted));
+            .note_event_as("claude", "t1", &body, 1000, None, Some(&planted), false);
         assert_eq!(listed(&env, ID).await["own_agent"]["id"], id);
         let (status, text) = call(
             &env.app,

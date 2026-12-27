@@ -16,7 +16,7 @@ pub const PREVIEW_TTL: Duration = Duration::from_secs(15 * 60);
 /// The agents `about.json` lists, in this order.
 const CLIS: [&str; 3] = ["claude", "codex", "antigravity"];
 
-const README: &str = "Marshell diagnostics. This holds Marshell's logs and setup only: no transcripts, recordings, prompts or hook events. Keys, tokens, your home folder and user name were replaced before saving. Read the files before you share them.\n";
+const README: &str = "Marshell diagnostics. This holds Marshell's logs and setup only: no transcripts, prompts or hook events. Keys, tokens, your home folder and user name were replaced before saving. Read the files before you share them.\n";
 
 /// One file of the bundle: its name inside the zip and its redacted bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -270,7 +270,9 @@ mod tests {
             assert!(cli["version"].is_null());
         }
         assert_eq!(about["app_version"], env!("CARGO_PKG_VERSION"));
-        assert!(text_of(&files, "README.txt").starts_with("Marshell diagnostics. This holds"));
+        let readme = text_of(&files, "README.txt");
+        assert!(readme.starts_with("Marshell diagnostics. This holds"));
+        assert!(!readme.contains("recording"), "{readme}");
     }
 
     #[test]

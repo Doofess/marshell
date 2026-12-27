@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { HistoryEntry } from "../../generated/HistoryEntry";
 import type { SearchHit } from "../../generated/SearchHit";
-import { bookmarkQuery, clientMark, historyAgentLabel, importEndLine, importLine, escapeAction, filterOptions, groupByProject, listQuery, moveSelection, resumeWarning, rowAgent, rowMeta, sinceFor } from "./historyState";
+import { clientMark, historyAgentLabel, importEndLine, importLine, escapeAction, filterOptions, groupByProject, listQuery, moveSelection, resumeWarning, rowAgent, rowMeta, sinceFor } from "./historyState";
 
 const entry = (over: Partial<HistoryEntry>): HistoryEntry => ({
   agent: "claude",
@@ -13,7 +13,6 @@ const entry = (over: Partial<HistoryEntry>): HistoryEntry => ({
   tags: [],
   pinned: false,
   archived: false,
-  bookmarks: 0,
   named: false,
   client: "marshell",
   turns: 2,
@@ -167,18 +166,15 @@ describe("filterOptions tags", () => {
 });
 
 describe("the queries the view sends", () => {
-  const filters = { when: "any", tag: "bug", bookmarked: true, archived: true, agent: "claude", place: "any", headless: false } as const;
-  it("passes archived=true and the tag to the list, which never filters by bookmarks itself", () => {
+  const filters = { when: "any", tag: "bug", archived: true, agent: "claude", place: "any", headless: false } as const;
+  it("passes archived=true and the tag to the list", () => {
     expect(listQuery(filters, 0)).toEqual({ agent: "claude", tag: "bug", archived: true, since_ms: undefined });
-    expect(listQuery({ when: "any", bookmarked: false, archived: false, place: "any", headless: false }, 0).archived).toBe(false);
-  });
-  it("asks the bookmarks route with the same filters and bookmarked=true", () => {
-    expect(bookmarkQuery(filters, 0)).toEqual({ agent: "claude", tag: "bug", archived: true, bookmarked: true, since_ms: undefined });
+    expect(listQuery({ when: "any", archived: false, place: "any", headless: false }, 0).archived).toBe(false);
   });
 });
 
 describe("where a conversation ran", () => {
-  const f = { when: "any", bookmarked: false, archived: false, place: "any", headless: false } as const;
+  const f = { when: "any", archived: false, place: "any", headless: false } as const;
   it("sends place only when it is not Any, and headless only when on", () => {
     expect(listQuery({ ...f, place: "outside" }, 0).place).toBe("outside");
     expect(listQuery({ ...f, place: "marshell" }, 0).place).toBe("marshell");

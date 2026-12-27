@@ -1106,14 +1106,28 @@ fn codex_live(version: Option<&str>) -> (AppState, axum::Router) {
 }
 
 async fn codex_event(app: &axum::Router, event: Value) -> StatusCode {
+    codex_post(app, "event", event).await
+}
+
+async fn codex_post(app: &axum::Router, role: &str, event: Value) -> StatusCode {
     let req = base("POST", "/v1/hook")
-        .header("x-marshell-role", "event")
+        .header("x-marshell-role", role)
         .header("x-marshell-agent", "codex")
         .header("x-marshell-tab", "cx")
         .header("x-marshell-version", "0.0.0")
         .body(Body::from(event.to_string()))
         .unwrap();
     send(app, req).await.0
+}
+
+/// A recorded hook body or status line, by its path under `tests/fixtures/`. The recording's scratch folder may still be
+/// on the PC that made it, so its paths name one that is nowhere: no test reads a real file through them.
+fn recorded(path: &str) -> Value {
+    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(path);
+    let text = std::fs::read_to_string(file).unwrap();
+    serde_json::from_str(&text.replace("lc-675", "nowhere-marshell-test")).unwrap()
 }
 
 fn codex_row(st: &AppState) -> marshell_protocol::api::SessionInfo {
@@ -1147,10 +1161,44 @@ async fn a_codex_event_folds_into_its_tab() {
     assert!(live.recap.is_some());
 }
 
+// #675: Codex 0.174 shows the status a recorded version does.
+#[tokio::test]
+async fn codex_0_174_shows_working_needs_you_and_done() {
+    use marshell_protocol::api::LiveState;
+    let (st, app) = codex_live(Some("0.174.0"));
+    // The recordings come from two Codex sessions: here they are one turn of one.
+    let one = |name: &str| {
+        let mut body = recorded(&format!("codex/hooks/0.174.0/{name}.json"));
+        body["session_id"] = json!("00000000-0000-4000-8000-000000000008");
+        body
+    };
+    let shown = || {
+        let row = codex_row(&st);
+        (row.live.map(|l| (l.state, l.phrase)), row.status_note)
+    };
+    let is = |state: LiveState, phrase: &str| (Some((state, phrase.to_string())), None);
+
+    codex_event(&app, one("SessionStart")).await;
+    codex_event(&app, one("UserPromptSubmit")).await;
+    assert_eq!(shown(), is(LiveState::Working, "Thinking"));
+    codex_event(&app, one("PreToolUse-shell")).await;
+    assert_eq!(shown(), is(LiveState::Working, "Running Command"));
+    codex_post(&app, "permission", one("PermissionRequest-shell")).await;
+    assert_eq!(shown(), is(LiveState::NeedsPermission, "Wants to Run Command"));
+    codex_event(&app, one("PostToolUse")).await;
+    assert_eq!(shown(), is(LiveState::Working, "Thinking"));
+    codex_event(&app, one("Stop-recap")).await;
+    assert_eq!(shown(), is(LiveState::Done, "Done"));
+    assert_eq!(codex_row(&st).live.unwrap().recap.unwrap().text, "Blocked");
+}
+
 #[tokio::test]
 async fn an_unrecorded_codex_version_leaves_no_status_and_says_why() {
     for (version, note) in [
-        (Some("0.170.0"), "Codex 0.170.0 is not one Marshell has recorded yet"),
+        (
+            Some("0.170.0-alpha.1"),
+            "Codex 0.170.0-alpha.1 is not one Marshell has recorded yet",
+        ),
         (None, "Codex's version could not be read"),
     ] {
         let (st, app) = codex_live(version);
@@ -1187,7 +1235,8 @@ async fn codex_status_off_sets_its_note() {
 
 // ---- Antigravity live status ----
 
-/// A state with one open Antigravity row, "ag", and the Antigravity version pinned so no `agy` is ever run.
+/// A state with one open Antigravity row, "ag", in a Posix shell, and the Antigravity version pinned so no `agy` is ever
+/// run.
 fn agy_live(version: Option<&str>) -> (AppState, axum::Router) {
     let home = tempfile::tempdir().unwrap().keep();
     let st = AppState::new(
@@ -1195,7 +1244,7 @@ fn agy_live(version: Option<&str>) -> (AppState, axum::Router) {
         PORT,
         vec!["http://tauri.localhost".into()],
         home,
-        Vec::new(),
+        vec![wsl_profile("test", ShellFamily::Posix)],
     )
     .with_agy_version(version.map(str::to_string))
     .with_agent_path(|_| None);
@@ -1290,10 +1339,56 @@ async fn an_antigravity_event_folds_into_its_tab() {
     assert_eq!(live.recap, None);
 }
 
+// #675: Antigravity 1.6 shows the status a recorded version does. agy says Needs you in its status line alone.
+#[tokio::test]
+async fn antigravity_1_6_4_shows_working_needs_you_and_done() {
+    use marshell_protocol::api::LiveState;
+    let (st, app) = agy_live(Some("1.6.4"));
+    let hook = |name: &str| recorded(&format!("antigravity/hooks/1.6.4/{name}.json"));
+    let line = |name: &str| recorded(&format!("antigravity/statusline/1.6.4/{name}.json"));
+    let shown = || {
+        let row = agy_row(&st);
+        (row.live.map(|l| (l.state, l.phrase)), row.status_note)
+    };
+    let is = |state: LiveState, phrase: &str| (Some((state, phrase.to_string())), None);
+
+    // 1.6.4's hook events name the directory agy works in, which 1.4's left to the status line.
+    let start = hook("SessionStart");
+    let dir = start["cwd"].as_str().unwrap().to_string();
+    agy_post(&app, "event", Some("SessionStart"), start).await;
+    assert_eq!(agy_row(&st).current_dir, Some(dir));
+    agy_post(&app, "event", Some("PreInvocation"), hook("PreInvocation")).await;
+    assert_eq!(shown(), is(LiveState::Working, "Thinking"));
+    agy_post(&app, "statusline", None, line("working")).await;
+    assert_eq!(shown(), is(LiveState::Working, "Thinking"));
+    let live = agy_row(&st).live.unwrap();
+    assert_eq!(live.model.as_deref(), Some("Gemini Helium (High)"));
+    agy_post(&app, "event", Some("PreToolUse"), hook("PreToolUse-run_command")).await;
+    assert_eq!(shown(), is(LiveState::Working, "Running Command"));
+    assert_eq!(agy_row(&st).attention, None);
+
+    agy_post(&app, "statusline", None, line("pending")).await;
+    let attention = agy_row(&st).attention.expect("agy's own prompt raises attention");
+    assert_eq!(attention.message.as_deref(), Some("Waiting for You in the Terminal"));
+
+    agy_post(&app, "event", Some("PostToolUse"), hook("PostToolUse")).await;
+    assert_eq!(agy_row(&st).attention, None);
+    assert_eq!(shown(), is(LiveState::Working, "Running Command"));
+    agy_post(&app, "event", Some("PostInvocation"), hook("PostInvocation")).await;
+    agy_post(&app, "event", Some("Stop"), hook("Stop")).await;
+    assert_eq!(shown(), is(LiveState::Done, "Done"));
+    agy_post(&app, "statusline", None, line("idle")).await;
+    assert_eq!(shown(), is(LiveState::Done, "Done"));
+    assert_eq!(agy_row(&st).live.unwrap().context_pct, Some(3));
+}
+
 #[tokio::test]
 async fn an_unrecorded_antigravity_version_leaves_no_status_and_says_why() {
     for (version, note) in [
-        (Some("1.5.0"), "Antigravity 1.5.0 is not one Marshell has recorded yet"),
+        (
+            Some("1.5.0-rc.1"),
+            "Antigravity 1.5.0-rc.1 is not one Marshell has recorded yet",
+        ),
         (None, "Antigravity's version could not be read"),
     ] {
         let (st, app) = agy_live(version);
@@ -1334,6 +1429,61 @@ async fn the_event_log_keeps_no_last_user_input_or_email() {
     // Nor in the row.
     let row = format!("{:?}", agy_row(&st));
     assert!(!row.contains(&input) && !row.contains(&email), "{row}");
+}
+
+/// Whether a file under `dir` holds `text`.
+fn a_file_holds(dir: &std::path::Path, text: &str) -> bool {
+    std::fs::read_dir(dir).unwrap().any(|entry| {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            return a_file_holds(&path, text);
+        }
+        std::fs::read(&path).is_ok_and(|bytes| bytes.windows(text.len()).any(|w| w == text.as_bytes()))
+    })
+}
+
+// #675: agy 1.6 names the conversation after the person's prompt. Its title is as personal as the prompt.
+#[tokio::test]
+async fn an_antigravity_conversation_title_is_kept_and_shown_nowhere() {
+    let (st, app) = agy_live(Some("1.6.4"));
+    for name in ["pending", "idle"] {
+        let line = recorded(&format!("antigravity/statusline/1.6.4/{name}.json"));
+        let title = line["conversation_title"].as_str().unwrap().to_string();
+        agy_post(&app, "statusline", None, line).await;
+        let kept = st.hook_log().latest_statusline(None).expect("the status line is kept");
+        assert_eq!(kept.body["version"], "1.6.4", "{name}: the rest is kept");
+        assert!(kept.body.get("conversation_title").is_none(), "{name}: {}", kept.body);
+        assert!(!kept.body.to_string().contains(&title), "{name}: {}", kept.body);
+        let (_, sessions) = get(&app, "/v1/sessions").await;
+        assert!(sessions.to_string().contains("Gemini Helium"), "{name}: {sessions}");
+        assert!(!sessions.to_string().contains(&title), "{name}: {sessions}");
+        assert!(!a_file_holds(st.home(), &title), "{name}");
+    }
+}
+
+// #675: agy 1.6 sends a tool's output in `result`, as Claude Code and Codex send it in `tool_response`. It stays in the
+// event log in memory, as theirs does, and reaches neither the row nor a file.
+#[tokio::test]
+async fn an_antigravity_tools_output_stays_in_the_event_log_as_codexs_does() {
+    const AGY: &str = "Command exited with code 0.";
+    const CODEX: &str = "Wall time: 1.7 seconds";
+    let (agy, agy_app) = agy_live(Some("1.6.4"));
+    let post = recorded("antigravity/hooks/1.6.4/PostToolUse.json");
+    assert!(post["result"].as_str().unwrap().contains(AGY));
+    agy_post(&agy_app, "event", Some("PostToolUse"), post).await;
+    let (codex, codex_app) = codex_live(Some("0.174.0"));
+    let post = recorded("codex/hooks/0.174.0/PostToolUse-apply_patch.json");
+    assert!(post["tool_response"].as_str().unwrap().contains(CODEX));
+    codex_event(&codex_app, post).await;
+
+    for (st, app, output) in [(&agy, &agy_app, AGY), (&codex, &codex_app, CODEX)] {
+        let (_, events) = get(app, "/v1/hook/events").await;
+        assert!(events.to_string().contains(output), "{events}");
+        let (_, sessions) = get(app, "/v1/sessions").await;
+        assert!(sessions.to_string().contains("Thinking"), "{sessions}");
+        assert!(!sessions.to_string().contains(output), "{sessions}");
+        assert!(!a_file_holds(st.home(), output), "{output}");
+    }
 }
 
 #[tokio::test]
@@ -1390,6 +1540,201 @@ async fn antigravity_status_off_sets_its_note() {
     // A status line raises nothing while status is off.
     agy_post(&app, "statusline", None, agy_statusline("pending")).await;
     assert_eq!(agy_row(&st).attention, None);
+}
+
+// ---- Antigravity's /resume (#689) ----
+
+const CONVERSATION_A: &str = "00000000-0000-4000-8000-00000000000a";
+const CONVERSATION_B: &str = "00000000-0000-4000-8000-00000000000b";
+
+/// Antigravity 1.6.4's recorded hook event or status line `file`, as conversation `id` sends it.
+fn agy_as(id: &str, file: &str) -> Value {
+    let body = recorded(&format!("antigravity/{file}.json")).to_string();
+    serde_json::from_str(&body.replace("00000000-0000-4000-8000-000000000001", id)).unwrap()
+}
+
+/// Posts the hook events `names` of conversation `id`, in their order. Its transcript is in a folder of the state's own.
+async fn agy_events(st: &AppState, id: &str, names: &[&str]) {
+    let logs = st
+        .home()
+        .join("antigravity-cli/brain")
+        .join(id)
+        .join(".system_generated/logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    let transcript = logs.join("transcript_full.jsonl");
+    std::fs::write(&transcript, "{}\n").unwrap();
+    // The history tells which conversation the tab ran last by the millisecond.
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    for name in names {
+        let mut body = agy_as(id, &format!("hooks/1.6.4/{name}"));
+        body["transcriptPath"] = json!(transcript.to_string_lossy());
+        // A tool call's fixture is named after its tool too.
+        let event = name.split('-').next();
+        let status = agy_post(&router(st.clone()), "event", event, body).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+    }
+}
+
+/// Posts the status line `name` of conversation `id`; an empty `id` is Antigravity's while it names none.
+async fn agy_line(st: &AppState, id: &str, name: &str) {
+    let body = agy_as(id, &format!("statusline/1.6.4/{name}"));
+    agy_post(&router(st.clone()), "statusline", None, body).await;
+}
+
+/// The row's state, and how many turns have finished in it: what a Done, its notification and its unread mark come from.
+fn agy_shows(st: &AppState) -> (Option<marshell_protocol::api::LiveState>, u32) {
+    let row = agy_row(st);
+    (row.live.map(|live| live.state), row.turns.finished)
+}
+
+/// Asserts that "Copy resume command" on the tab, and what Restart would run, name conversation `id`.
+async fn agy_copies(st: &AppState, id: &str) {
+    for query in ["", "?for=restart"] {
+        let (status, copied) = get(&router(st.clone()), &format!("/v1/sessions/ag/resume-command{query}")).await;
+        assert_eq!(status, StatusCode::OK, "{query}: {copied}");
+        assert_eq!(copied["form"], "by_id", "{query}: {copied}");
+        let command = copied["command"].as_str().unwrap();
+        assert!(command.contains(&format!("--conversation {id}")), "{query}: {command}");
+    }
+}
+
+/// The order recorded on 1.6.4 (`docs/research/2026-12-26-codex-antigravity-hook-events.md`): a whole turn of A, two
+/// status lines at the pick, then a whole turn of B with no start of it. Until that turn the row stays on A's Done.
+#[tokio::test]
+async fn a_tab_follows_the_conversation_picked_in_antigravitys_resume_from_its_first_turn() {
+    use marshell_protocol::api::LiveState;
+    let (st, _) = agy_live(Some("1.6.4"));
+    agy_events(&st, CONVERSATION_A, &["SessionStart", "PreInvocation"]).await;
+    assert_eq!(agy_shows(&st), (Some(LiveState::Working), 0));
+    agy_events(&st, CONVERSATION_A, &["PostInvocation", "Stop"]).await;
+    agy_line(&st, CONVERSATION_A, "idle").await;
+    assert_eq!(agy_shows(&st), (Some(LiveState::Done), 1));
+    agy_copies(&st, CONVERSATION_A).await;
+
+    let before = agy_row(&st);
+    agy_line(&st, "", "initializing").await;
+    agy_line(&st, CONVERSATION_B, "pending").await;
+    assert_eq!(agy_row(&st), before, "between the pick and its first turn");
+
+    agy_events(&st, CONVERSATION_B, &["PreInvocation"]).await;
+    assert_eq!(agy_shows(&st), (Some(LiveState::Working), 1));
+    agy_line(&st, CONVERSATION_B, "pending").await;
+    assert!(agy_row(&st).attention.is_some(), "B's own prompt");
+    agy_events(&st, CONVERSATION_B, &["PostInvocation", "Stop"]).await;
+    assert_eq!(agy_shows(&st), (Some(LiveState::Done), 2));
+    agy_copies(&st, CONVERSATION_B).await;
+}
+
+const AGY_TURN: [&str; 3] = ["PreInvocation", "PostInvocation", "Stop"];
+
+#[tokio::test]
+async fn a_tab_follows_antigravitys_resume_there_and_back() {
+    use marshell_protocol::api::LiveState;
+    let (st, _) = agy_live(Some("1.6.4"));
+    agy_events(&st, CONVERSATION_A, &["SessionStart"]).await;
+    let picked = [CONVERSATION_A, CONVERSATION_B, CONVERSATION_A, CONVERSATION_B];
+    for (finished, id) in picked.into_iter().enumerate() {
+        agy_line(&st, "", "idle").await;
+        agy_line(&st, id, "idle").await;
+        agy_events(&st, id, &AGY_TURN[..1]).await;
+        assert_eq!(agy_shows(&st), (Some(LiveState::Working), finished as u32), "{id}");
+        agy_events(&st, id, &AGY_TURN[1..]).await;
+        assert_eq!(agy_shows(&st), (Some(LiveState::Done), finished as u32 + 1), "{id}");
+        agy_copies(&st, id).await;
+    }
+}
+
+/// One that runs in a turn of the conversation in front (an `agy -p` its own tool started) is no pick, whether or not it
+/// sends a start.
+#[tokio::test]
+async fn another_antigravity_conversation_in_a_turn_leaves_the_tab_on_the_one_in_front() {
+    use marshell_protocol::api::LiveState;
+    for starts in [true, false] {
+        let (st, _) = agy_live(Some("1.6.4"));
+        agy_events(
+            &st,
+            CONVERSATION_A,
+            &["SessionStart", "PreInvocation", "PreToolUse-run_command"],
+        )
+        .await;
+        let before = agy_row(&st);
+        if starts {
+            agy_events(&st, CONVERSATION_B, &["SessionStart"]).await;
+        }
+        agy_events(&st, CONVERSATION_B, &["PreInvocation"]).await;
+        agy_line(&st, CONVERSATION_B, "pending").await;
+        agy_events(&st, CONVERSATION_B, &["PostInvocation", "Stop"]).await;
+        assert_eq!(agy_row(&st), before, "starts: {starts}");
+        agy_copies(&st, CONVERSATION_A).await;
+        agy_events(&st, CONVERSATION_A, &["PostToolUse", "PostInvocation", "Stop"]).await;
+        assert_eq!(agy_shows(&st), (Some(LiveState::Done), 1), "starts: {starts}");
+        // The nested one ends after the turn that started it.
+        agy_events(&st, CONVERSATION_B, &["PostInvocation", "Stop"]).await;
+        agy_copies(&st, CONVERSATION_A).await;
+        // It is one of the tab's all the same, and the person can pick it.
+        let nested = st.history().get("antigravity", CONVERSATION_B).unwrap().unwrap();
+        assert_eq!(nested.tab_id, "ag");
+        agy_events(&st, CONVERSATION_B, &AGY_TURN).await;
+        agy_copies(&st, CONVERSATION_B).await;
+    }
+}
+
+/// Antigravity 1.6.4 names the conversation another one belongs to in `rootConversationId`, which a recorded one gives as
+/// itself. No subagent is recorded, so this is what one would send if its root is the one that started it: a turn of it
+/// between the turns of the one in front is no pick.
+#[tokio::test]
+async fn a_turn_of_an_antigravity_conversation_that_belongs_to_another_is_no_pick() {
+    let (st, app) = agy_live(Some("1.6.4"));
+    agy_events(
+        &st,
+        CONVERSATION_A,
+        &["SessionStart", "PreInvocation", "PostInvocation", "Stop"],
+    )
+    .await;
+    let before = agy_row(&st);
+    for name in AGY_TURN {
+        let mut body = agy_as(CONVERSATION_B, &format!("hooks/1.6.4/{name}"));
+        body["rootConversationId"] = json!(CONVERSATION_A);
+        agy_post(&app, "event", Some(name), body).await;
+        assert_eq!(agy_row(&st), before, "{name}");
+        agy_copies(&st, CONVERSATION_A).await;
+    }
+}
+
+/// A root that is null or empty names no conversation, as one that is absent, so the turn is the person's pick.
+#[tokio::test]
+async fn a_turn_of_an_antigravity_conversation_that_names_no_root_is_a_pick() {
+    use marshell_protocol::api::LiveState;
+    for root in [json!(null), json!("")] {
+        let (st, app) = agy_live(Some("1.6.4"));
+        agy_events(&st, CONVERSATION_A, &["SessionStart"]).await;
+        agy_events(&st, CONVERSATION_A, &AGY_TURN).await;
+        let mut body = agy_as(CONVERSATION_B, "hooks/1.6.4/PreInvocation");
+        body["rootConversationId"] = root.clone();
+        agy_post(&app, "event", Some("PreInvocation"), body).await;
+        assert_eq!(agy_shows(&st), (Some(LiveState::Working), 1), "{root}");
+    }
+}
+
+/// Antigravity's first status lines name no conversation (an empty id, on 1.4 and 1.6), and one it resumes sends no
+/// start: the next line that names it says which one the tab follows, before its first turn.
+#[tokio::test]
+async fn a_resumed_antigravity_conversation_is_followed_from_the_first_status_line_that_names_it() {
+    use marshell_protocol::api::LiveState;
+    let (st, _) = agy_live(Some("1.6.4"));
+    for name in ["authenticating", "initializing"] {
+        agy_line(&st, "", name).await;
+    }
+    assert_eq!(agy_row(&st).live.unwrap().context_pct, Some(0));
+    agy_line(&st, CONVERSATION_B, "idle").await;
+    assert_eq!(agy_row(&st).live.unwrap().context_pct, Some(3));
+    agy_events(&st, CONVERSATION_B, &["PreInvocation"]).await;
+    assert_eq!(agy_shows(&st), (Some(LiveState::Working), 0));
+    agy_events(&st, CONVERSATION_B, &["PostInvocation", "Stop"]).await;
+    assert_eq!(agy_shows(&st), (Some(LiveState::Done), 1));
+    // Its own line that names none is still no word of it (at `/resume`, before the one that names the pick).
+    agy_line(&st, "", "initializing").await;
+    assert_eq!(agy_row(&st).live.unwrap().context_pct, Some(3));
 }
 
 // ---- Install type ----

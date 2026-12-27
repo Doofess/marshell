@@ -21,6 +21,9 @@ pub(super) struct Held {
     id: String,
     /// Marshell learned that its harness left, or never heard from it in this process.
     left: bool,
+    /// Its harness's process left the front of the shell, or is gone: more than its session's end says (`/clear` ends a
+    /// session, and its process goes on). A report that says it starts again takes it back (`registry::unreadable`).
+    gone: bool,
     /// The tab's own Resume or Restart, or History's Resume, started its harness, and nothing said since that it is
     /// gone. It counts as running while it is the latest of its harness, also on a shell row whose harness nobody has
     /// named: one that hasn't shown up yet, or that the watcher can't see (WSL, an administrator shell). Set too for one
@@ -56,6 +59,7 @@ impl Entry {
             Some(at) => {
                 let mut held = self.conversations.remove(at);
                 held.left = false;
+                held.gone = false;
                 self.conversations.push(held);
             }
             None => self.keep_conversation(agent, id, false),
@@ -110,13 +114,41 @@ impl Entry {
             agent: agent.to_string(),
             id: id.to_string(),
             left,
+            gone: false,
             started: false,
         });
     }
 
     /// `agent`'s session `id` ended (None: a report that names none, so each of `agent`'s).
     pub(super) fn conversation_ended(&mut self, agent: &str, id: Option<&str>) {
-        self.leave(|_, held| held.agent == agent && id.is_none_or(|id| held.id == id));
+        for held in &mut self.conversations {
+            if held.agent == agent && id.is_none_or(|id| held.id == id) {
+                held.left = true;
+                held.started = false;
+            }
+        }
+    }
+
+    /// Whether the process that ran `agent`'s session `id` in this tab is known to be gone (`Held::gone`).
+    pub(super) fn session_gone(&self, agent: &str, id: &str) -> bool {
+        self.conversations
+            .iter()
+            .any(|c| c.agent == agent && c.id == id && c.gone)
+    }
+
+    /// Whether the process that ran `agent`'s latest session in this tab is known to be gone.
+    pub(super) fn last_process_gone(&self, agent: &str) -> bool {
+        self.conversations
+            .iter()
+            .rfind(|c| c.agent == agent)
+            .is_some_and(|c| c.gone)
+    }
+
+    /// Whether a session of `agent` that reported in this tab, in front of its shell, runs on.
+    pub(super) fn runs_session_of(&self, agent: &str) -> bool {
+        self.conversations
+            .iter()
+            .any(|c| c.agent == agent && !c.left && self.behind_of(&c.id).is_none())
     }
 
     /// The process that ran them is gone, or the harness the tab was launched as returned to its shell.
@@ -155,15 +187,18 @@ impl Entry {
         self.leave(|_, held| held.agent != agent);
     }
 
+    /// The process of each conversation `left` names is gone from the front.
     fn leave(&mut self, left: impl Fn(&Entry, &Held) -> bool) {
         let mut conversations = std::mem::take(&mut self.conversations);
         for held in &mut conversations {
             if left(self, held) {
                 held.left = true;
+                held.gone = true;
                 held.started = false;
             }
         }
         self.conversations = conversations;
+        self.note_marked_gone();
     }
 
     fn front(&self) -> Front {
@@ -238,7 +273,8 @@ impl<'a> HarnessReport<'a> {
     /// session, or a turn of it, starts. None for a session's end.
     pub(super) fn ran(&self) -> Option<(&'a str, Option<&'a str>, bool)> {
         match *self {
-            HarnessReport::Started { agent, session_id, .. } => Some((agent, session_id, true)),
+            HarnessReport::Started { agent, session_id, .. }
+            | HarnessReport::UnannouncedTurn { agent, session_id, .. } => Some((agent, session_id, true)),
             HarnessReport::Turn {
                 agent,
                 session_id,
@@ -279,8 +315,18 @@ impl State {
             HarnessReport::Started {
                 start: Start::Resumed,
                 ..
-            } | HarnessReport::Turn { resumes: true, .. }
+            } | HarnessReport::UnannouncedTurn { .. }
         );
+        if let HarnessReport::Started {
+            agent,
+            session_id,
+            start,
+            ..
+        } = report
+            && panel.starts_afresh(agent, session_id, start, watched)
+        {
+            panel.unreadable_left();
+        }
         match report.ran() {
             Some((agent, id, starts)) => {
                 if resumes {
@@ -319,6 +365,7 @@ impl State {
             }
             Mark::Finished(_) | Mark::PromptStart => {
                 panel.back_at_the_prompt();
+                panel.unreadable_left();
                 panel.info.command = CommandState::Prompt {
                     last_exit: None,
                     number: None,
