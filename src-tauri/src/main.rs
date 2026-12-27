@@ -605,6 +605,7 @@ fn main() {
             capture::capture_screen_region,
             capture::cancel_capture,
             capture::read_clipboard_image,
+            capture::read_clipboard_text,
             attention::set_badge,
             tray::set_tray,
             link::notification_link,

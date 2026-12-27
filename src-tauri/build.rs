@@ -21,6 +21,7 @@ const COMMANDS: &[&str] = &[
     "capture_screen_region",
     "cancel_capture",
     "read_clipboard_image",
+    "read_clipboard_text",
     "set_badge",
     "set_tray",
     "notification_link",

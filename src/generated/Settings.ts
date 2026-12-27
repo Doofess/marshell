@@ -65,4 +65,8 @@ files: FilesSettings,
 /**
  * The Changes panel's settings.
  */
-changes: ChangesSettings, };
+changes: ChangesSettings, 
+/**
+ * Whether a right-click in a terminal pastes the clipboard's text. Absent is off.
+ */
+right_click_pastes?: boolean, };

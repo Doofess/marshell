@@ -10,12 +10,17 @@
 //! The image is read here, not by the page: while the snipping overlay is up the page has no focus, and `navigator.clipboard.read()`
 //! fails with "Document is not focused". `read_clipboard_image` opens the clipboard itself (no focus needed), retrying briefly while
 //! another process holds it, and hands the raw PNG or .bmp bytes to the page, which converts them to PNG like any other image.
+//!
+//! `read_clipboard_text` reads the text the same way, for a paste that no key press starts (#720): the page may not read
+//! the clipboard itself. It gives the text and nothing else, never an image or a file list.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// What the person sees when a capture can't run here.
 #[cfg_attr(windows, allow(dead_code))]
 const NOT_AVAILABLE: &str = "Capturing the screen isn't available on this system yet.";
+#[cfg_attr(windows, allow(dead_code))]
+const TEXT_NOT_AVAILABLE: &str = "Reading the clipboard isn't available on this system yet.";
 #[cfg_attr(not(windows), allow(dead_code))]
 const ALREADY_RUNNING: &str = "A capture is already running.";
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -73,6 +78,38 @@ pub(crate) fn dib_to_bmp(dib: &[u8]) -> Option<Vec<u8>> {
     Some(bmp)
 }
 
+/// The text in a CF_UNICODETEXT block: UTF-16 up to its first NUL. The block can be larger than the text, and one that
+/// lacks the NUL is read to its end, less an odd last byte. Half a surrogate pair becomes U+FFFD.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn utf16_text(block: &[u8]) -> String {
+    let (pairs, _odd) = block.as_chunks::<2>();
+    let units = pairs
+        .iter()
+        .map(|&pair| u16::from_le_bytes(pair))
+        .take_while(|&unit| unit != 0);
+    char::decode_utf16(units)
+        .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+        .collect()
+}
+
+/// Calls `read` until it gets the clipboard, ten times at most and 50 ms apart, since a program that copies holds it for
+/// a moment. `read` must close the clipboard before it returns, so it is never open across the wait.
+#[cfg(windows)]
+async fn when_free<T, E>(mut read: impl FnMut() -> Result<T, E>) -> Result<T, String> {
+    const ATTEMPTS: u32 = 10;
+    const RETRY_AFTER: std::time::Duration = std::time::Duration::from_millis(50);
+
+    for attempt in 0..ATTEMPTS {
+        if attempt > 0 {
+            tokio::time::sleep(RETRY_AFTER).await;
+        }
+        if let Ok(read) = read() {
+            return Ok(read);
+        }
+    }
+    Err(CLIPBOARD_BUSY.to_string())
+}
+
 /// Whether a capture is running, and whether the frontend asked it to stop.
 #[derive(Default)]
 pub struct CaptureState {
@@ -116,7 +153,7 @@ impl CaptureState {
 
 #[cfg(windows)]
 mod clipboard {
-    use super::dib_to_bmp;
+    use super::{dib_to_bmp, utf16_text};
     use windows_sys::Win32::System::DataExchange::{
         CloseClipboard, GetClipboardData, GetClipboardSequenceNumber, IsClipboardFormatAvailable, OpenClipboard,
         RegisterClipboardFormatW,
@@ -124,6 +161,7 @@ mod clipboard {
     use windows_sys::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
 
     const CF_DIB: u32 = 8;
+    const CF_UNICODETEXT: u32 = 13;
     const CF_DIBV5: u32 = 17;
 
     /// Another process holds the clipboard open; the caller tries again.
@@ -209,6 +247,13 @@ mod clipboard {
         }
     }
 
+    /// The text on the clipboard, or None when it holds none. Windows makes this format from the older text ones itself.
+    /// Err when the clipboard can't be opened right now.
+    pub fn read_text() -> Result<Option<String>, Busy> {
+        let block = Open::new()?.copy(CF_UNICODETEXT);
+        Ok(block.map(|block| utf16_text(&block)))
+    }
+
     pub fn sequence() -> u32 {
         // SAFETY: no arguments, no state.
         unsafe { GetClipboardSequenceNumber() }
@@ -260,28 +305,29 @@ pub async fn capture_screen_region(_state: tauri::State<'_, CaptureState>) -> Re
 #[cfg(windows)]
 #[tauri::command]
 pub async fn read_clipboard_image() -> Result<tauri::ipc::Response, String> {
-    use std::time::Duration;
-
-    const ATTEMPTS: u32 = 10;
-    const RETRY_AFTER: Duration = Duration::from_millis(50);
-
     let formats = clipboard::ImageFormats::new();
-    for attempt in 0..ATTEMPTS {
-        if attempt > 0 {
-            tokio::time::sleep(RETRY_AFTER).await;
-        }
-        // The clipboard is open only inside `read_image`, never across the sleep.
-        if let Ok(image) = formats.read_image() {
-            return Ok(tauri::ipc::Response::new(image.unwrap_or_default()));
-        }
-    }
-    Err(CLIPBOARD_BUSY.to_string())
+    let image = when_free(|| formats.read_image()).await?;
+    Ok(tauri::ipc::Response::new(image.unwrap_or_default()))
 }
 
 #[cfg(not(windows))]
 #[tauri::command]
 pub async fn read_clipboard_image() -> Result<tauri::ipc::Response, String> {
     Err(NOT_AVAILABLE.to_string())
+}
+
+/// The clipboard's text, whole, and nothing else it holds. Empty when it holds no text.
+/// Guard: the text is never logged, since what a person copies can be a password or a token.
+#[cfg(windows)]
+#[tauri::command]
+pub async fn read_clipboard_text() -> Result<String, String> {
+    Ok(when_free(clipboard::read_text).await?.unwrap_or_default())
+}
+
+#[cfg(not(windows))]
+#[tauri::command]
+pub async fn read_clipboard_text() -> Result<String, String> {
+    Err(TEXT_NOT_AVAILABLE.to_string())
 }
 
 /// Ends the running capture early (Esc in the snipping overlay). With none running it does nothing.
@@ -354,6 +400,59 @@ mod tests {
     fn a_hostile_colour_count_is_refused_without_a_panic() {
         assert!(dib_to_bmp(&dib(40, 8, 0, u32::MAX, 44)).is_none());
         assert!(dib_to_bmp(&dib(40, 24, 0, u32::MAX, 44)).is_none());
+    }
+
+    #[test]
+    fn clipboard_text_ends_at_its_first_nul() {
+        // "hi", its NUL, then what else the block happens to hold.
+        assert_eq!(utf16_text(&[b'h', 0, b'i', 0, 0, 0, b'x', 0, 0xff, 0xff]), "hi");
+        assert_eq!(utf16_text(&[0, 0, b'x', 0]), "");
+    }
+
+    #[test]
+    fn clipboard_text_without_its_nul_is_read_to_the_end_of_the_block() {
+        assert_eq!(utf16_text(&[b'h', 0, b'i', 0]), "hi");
+        // An odd last byte is half a unit.
+        assert_eq!(utf16_text(&[b'h', 0, b'i']), "h");
+        assert_eq!(utf16_text(&[]), "");
+    }
+
+    #[test]
+    fn clipboard_text_keeps_its_line_breaks_and_every_script() {
+        // "é", CR, LF, then U+1F600 as its surrogate pair.
+        let bytes = [0xe9, 0, 0x0d, 0, 0x0a, 0, 0x3d, 0xd8, 0x00, 0xde, 0, 0];
+        assert_eq!(utf16_text(&bytes), "\u{e9}\r\n\u{1f600}");
+        // Half a surrogate pair is no character.
+        assert_eq!(utf16_text(&[0x3d, 0xd8, b'a', 0]), "\u{fffd}a");
+    }
+
+    /// A cut command could run as another one, so text too long for a terminal is still returned whole.
+    #[test]
+    fn long_clipboard_text_is_never_cut_short() {
+        let text = utf16_text(&[b'a', 0].repeat(3 << 20));
+        assert_eq!(text.len(), 3 << 20);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_clipboard_another_program_lets_go_of_is_read() {
+        let mut tries = 0;
+        let read = tauri::async_runtime::block_on(when_free(|| {
+            tries += 1;
+            if tries < 3 { Err(()) } else { Ok("text") }
+        }));
+        assert_eq!((read, tries), (Ok("text"), 3));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_clipboard_another_program_keeps_is_reported_busy() {
+        let mut tries = 0;
+        let read = tauri::async_runtime::block_on(when_free(|| {
+            tries += 1;
+            Err::<(), ()>(())
+        }));
+        assert_eq!((read, tries), (Err("The clipboard is busy.".to_string()), 10));
     }
 
     #[test]

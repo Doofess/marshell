@@ -2443,6 +2443,10 @@ pub struct Settings {
     pub files: FilesSettings,
     /// The Changes panel's settings.
     pub changes: ChangesSettings,
+    /// Whether a right-click in a terminal pastes the clipboard's text. Absent is off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub right_click_pastes: Option<bool>,
 }
 
 /// The Changes panel's settings, in `settings.json` under `changes`.
@@ -2523,6 +2527,7 @@ impl Default for Settings {
             browser: BrowserSettings::default(),
             files: FilesSettings::default(),
             changes: ChangesSettings::default(),
+            right_click_pastes: None,
         }
     }
 }
