@@ -17,7 +17,8 @@ const BEL: u8 = 0x07;
 pub fn typed(input: &[u8]) -> Option<Typed> {
     match input {
         _ if is_passive_report(input) => None,
-        [b'\r' | ESC] => Some(Typed::Answer),
+        b"\r" => Some(Typed::Answer),
+        [ESC] => Some(Typed::Esc),
         [b'0'..=b'9'] => Some(Typed::Digit),
         b"\t" => Some(Typed::Step),
         // An arrow: `ESC [ A`, `ESC O A` in application cursor mode, `ESC [ 1 ; 5 A` with a modifier.
@@ -130,7 +131,7 @@ mod tests {
     #[test]
     fn enter_esc_and_a_number_key_are_answers() {
         assert_eq!(typed(b"\r"), Some(Typed::Answer));
-        assert_eq!(typed(b"\x1b"), Some(Typed::Answer));
+        assert_eq!(typed(b"\x1b"), Some(Typed::Esc));
         for key in b"0123456789" {
             assert_eq!(typed(&[*key]), Some(Typed::Digit), "{key}");
         }

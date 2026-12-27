@@ -21,8 +21,10 @@ const NOTICE_MS: u64 = 10_000;
 /// What the person typed in a terminal, as far as it can answer a question there (`server::reports::typed`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Typed {
-    /// Enter or Esc: an answer, a yes or a no.
+    /// Enter: an answer, a yes or a no.
     Answer,
+    /// Esc: an answer too, a no. It also dismisses the harness's own question, whichever step that is at.
+    Esc,
     /// A number key: an answer too, but within text it is text ("use port 3000").
     Digit,
     /// An arrow, Tab, Page Up or Page Down, or a mouse button, which only moves in a prompt or brings the focus to the
@@ -115,8 +117,9 @@ impl Asked {
     /// (`docs/research/2026-12-26-harness-status-live-check.md`, finding 4), but for `Entry::ends_reviewed_turn`. Nor does a
     /// `UserPromptSubmit`: Claude Code sends one by itself when a background subagent finishes, while another's question may
     /// be open (`docs/research/2026-10-21-exit-gaps-live-check.md`, finding 1). A refusal has no event of its own; the key
-    /// that gives it is what ends that request (`Entry::answered_by`). No key ends the harness's own question, and one that
-    /// was dismissed has no result, so there both events of the turn do, once something was typed since it came (`keyed`).
+    /// that gives it is what ends that request (`Entry::answered_by`). No key but Esc ends the harness's own question, and
+    /// one that ended without it may have no result, so there both events of the turn do, once something was typed since it
+    /// came (`keyed`).
     fn over(&self, body: &Value, keyed: bool) -> bool {
         match body.get("hook_event_name").and_then(Value::as_str) {
             Some("PostToolUse") => {
@@ -167,13 +170,15 @@ impl Entry {
 
     /// What `typed` says to the questions in the terminal. An answer key ends every open permission request, and turns a
     /// row that shows one to plain Working (#719): no harness reports the answer, or which request it was for, and what
-    /// comes next is the harness's own word. The harness's own question can have several steps, so while one is open
-    /// nothing typed ends anything. True when the row changed.
+    /// comes next is the harness's own word. The harness's own question can have several steps, so while one is open only
+    /// Esc ends anything: it dismisses the question with no event, and the row says it until the next one. True when the
+    /// row changed.
     pub(super) fn answered_by(&mut self, typed: Typed, now_ms: u64) -> bool {
         let running = self.info.state == SessionState::Running;
         let live = self.info.live.as_mut().filter(|_| running);
-        let question = live.as_ref().is_some_and(|live| live.state == LiveState::NeedsQuestion);
-        if question || typed == Typed::Step || self.asked.asked.iter().any(Asked::is_question) {
+        let question = live.as_ref().is_some_and(|live| live.state == LiveState::NeedsQuestion)
+            || self.asked.asked.iter().any(Asked::is_question);
+        if typed == Typed::Step || (question && typed != Typed::Esc) {
             return false;
         }
         if typed == Typed::Text || (typed == Typed::Digit && self.asked.text) {
