@@ -592,8 +592,9 @@ fn follow(
     let (status, terminal) = match (&info.state, &info.live, &info.attention) {
         (SessionState::Running, Some(status), _) => match prompt {
             Some(prompt) => {
-                // A status line that changes the model or the context takes the attention and raises it again with a
-                // new time: it is the same prompt for as long as it shows, so it keeps the time it was first seen with.
+                // A key that may have answered the prompt, or a hook event, takes the attention, and the next status line
+                // that still says the prompt raises it again with a new time. Where no look came in between, it is the
+                // same wait, so it keeps the time it was first seen with and isn't told twice.
                 let since_ms = match &tab.wait {
                     Some(wait) if wait.prompt => wait.since_ms,
                     _ => prompt.since_ms,

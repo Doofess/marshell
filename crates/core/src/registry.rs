@@ -1222,6 +1222,11 @@ impl Entry {
             .map(|d| d.as_millis() as u64);
         self.last_input_ms = now_ms;
         let answered = self.answered_by(typed, now_ms.unwrap_or(0));
+        // A step only moves in the harness's own prompt: dropped here, it would no longer keep Marshell from typing into it,
+        // and the next status line would raise it anew.
+        if typed == Typed::Step && self.agent_prompt {
+            return answered;
+        }
         self.drop_attention() | answered
     }
 
@@ -1262,6 +1267,55 @@ impl Entry {
                 true
             }
         }
+    }
+
+    /// `Registry::agent_prompt`, on this row. True when the row changed.
+    fn take_prompt(&mut self, pending: bool) -> bool {
+        if self.info.state != SessionState::Running {
+            return false;
+        }
+        if !pending {
+            return self.agent_prompt && self.drop_attention();
+        }
+        let needs_permission = self
+            .info
+            .live
+            .as_ref()
+            .is_some_and(|live| live.state == LiveState::NeedsPermission);
+        if needs_permission
+            || self.info.attention.is_some()
+            || !self.note_attention(Some("Waiting for You in the Terminal".to_string()))
+        {
+            return false;
+        }
+        if let Some(attention) = &mut self.info.attention {
+            attention.limited = true;
+        }
+        self.agent_prompt = true;
+        true
+    }
+
+    /// Folds a harness's report into the row's live status (`Registry::update_live`). A change drops the attention, but
+    /// for the harness's own prompt where the report says that it `still_asks`. True when the row changed.
+    fn take_live(&mut self, f: impl FnOnce(&mut Entry) -> Option<Fold>, view: &ViewSource, still_asks: bool) -> bool {
+        if self.info.state != SessionState::Running || self.runs_recognised() {
+            return false;
+        }
+        let Some(Fold { live, failed_turn }) = f(self) else {
+            return false;
+        };
+        if self.info.live.as_ref() == Some(&live) {
+            return false;
+        }
+        let prev = turns::key(self.info.live.as_ref());
+        self.info.live = Some(live);
+        self.count_turn(prev, failed_turn, view);
+        self.clear_stuck_outside_working();
+        self.info.activity = None;
+        if !(still_asks && self.agent_prompt) {
+            self.drop_attention();
+        }
+        true
     }
 
     /// The one counting point: every writer of a finished turn's status calls this after it set `info.live`, with the
@@ -2661,38 +2715,14 @@ impl Registry {
     /// Whether the agent shows its own prompt that only the person can answer in the terminal (Antigravity's status
     /// line reports it). `true` raises a limited "Waiting for You in the Terminal" on an open Running row. It does
     /// not cover a hook-raised Needs permission, and it never replaces attention that is already there. `false` takes
-    /// only the attention this raised. A hook event that changes the status, and typing into the tab, take it too.
+    /// only the attention this raised. A hook event that changes the status takes it too, and so does a key
+    /// typed into the tab that may have answered the prompt (any but a `Typed::Step`).
     /// Broadcasts only on a change. A report of a process the tab no longer runs changes nothing (`Reporter`).
     pub fn agent_prompt<'a>(&self, by: impl Into<Reporter<'a>>, pending: bool) {
         let mut state = self.state.lock().unwrap();
-        let Some(entry) = state.open_status_mut(by.into()) else {
-            return;
-        };
-        if entry.info.state != SessionState::Running {
-            return;
-        }
-        let changed = if pending {
-            let needs_permission = entry
-                .info
-                .live
-                .as_ref()
-                .is_some_and(|live| live.state == LiveState::NeedsPermission);
-            if needs_permission
-                || entry.info.attention.is_some()
-                || !entry.note_attention(Some("Waiting for You in the Terminal".to_string()))
-            {
-                false
-            } else {
-                if let Some(attention) = &mut entry.info.attention {
-                    attention.limited = true;
-                }
-                entry.agent_prompt = true;
-                true
-            }
-        } else {
-            entry.agent_prompt && entry.drop_attention()
-        };
-        if changed {
+        if let Some(entry) = state.open_status_mut(by.into())
+            && entry.take_prompt(pending)
+        {
             self.tx.send_replace(state.snapshot());
         }
     }
@@ -2951,20 +2981,37 @@ impl Registry {
         let view = self.view_source();
         let mut state = self.state.lock().unwrap();
         if let Some(entry) = state.status_mut(by.into())
-            && entry.info.state == SessionState::Running
-            && !entry.runs_recognised()
-            && let Some(Fold {
-                live: next,
-                failed_turn,
-            }) = f(entry)
-            && entry.info.live.as_ref() != Some(&next)
+            && entry.take_live(f, &view, false)
         {
-            let prev = turns::key(entry.info.live.as_ref());
-            entry.info.live = Some(next);
-            entry.count_turn(prev, failed_turn, &view);
-            entry.clear_stuck_outside_working();
-            entry.info.activity = None;
-            entry.drop_attention();
+            self.tx.send_replace(state.snapshot());
+        }
+    }
+
+    /// `update_live` and `agent_prompt` for one report that says both, a status line of Antigravity: one step with one
+    /// broadcast. A change to the status drops the row's attention, so between two steps the prompt would be gone: a
+    /// notifier that looks then tells it a second time, and Marshell would type into it. One that still shows keeps its
+    /// attention and its time. `pending` as `agent_prompt` takes it; None: the report says nothing of a prompt.
+    pub fn update_live_prompt<'a>(
+        &self,
+        by: impl Into<Reporter<'a>>,
+        pending: Option<bool>,
+        f: impl FnOnce(Option<&LiveStatus>) -> Option<LiveStatus>,
+    ) {
+        let by = by.into();
+        let view = self.view_source();
+        let mut state = self.state.lock().unwrap();
+        // The shell panel's shell takes a status, but it is no row, so it shows no prompt (`State::reported_mut`).
+        let pending = pending.filter(|_| state.open.iter().any(|e| e.info.tab_id == by.tab_id));
+        let Some(entry) = state.status_mut(by) else {
+            return;
+        };
+        let folded = entry.take_live(
+            |entry| f(entry.info.live.as_ref()).map(Fold::from),
+            &view,
+            pending == Some(true),
+        );
+        let prompted = pending.is_some_and(|pending| entry.take_prompt(pending));
+        if folded || prompted {
             self.tx.send_replace(state.snapshot());
         }
     }
