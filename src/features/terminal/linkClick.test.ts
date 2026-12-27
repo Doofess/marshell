@@ -1,61 +1,11 @@
 import { readFileSync } from "node:fs";
-import { Terminal, type ILink, type ILinkProvider } from "@xterm/xterm";
+import type { ILink, ILinkProvider } from "@xterm/xterm";
 import { describe, expect, it, vi } from "vitest";
 import { holdLinkClicks, holdsPress } from "./linkClick";
+import { at, CLAUDE, mouseTerminal } from "./mouseFixtures";
+import { holdRightButton } from "./rightButton";
 
-type Listener = (e: FakeEvent) => void;
-type FakeEvent = { type: string; stopPropagation(): void; preventDefault(): void } & Record<string, unknown>;
-
-/** As much of an element as xterm's mouse code touches, with events that climb to the parent as the browser's do. */
-class Node {
-  readonly classList = { add() {}, remove() {} };
-  private readonly heard: Array<{ type: string; fn: Listener }> = [];
-  constructor(private readonly parent?: Node) {}
-  addEventListener(type: string, fn: Listener) {
-    if (!this.heard.some((h) => h.type === type && h.fn === fn)) this.heard.push({ type, fn });
-  }
-  removeEventListener(type: string, fn: Listener) {
-    const i = this.heard.findIndex((h) => h.type === type && h.fn === fn);
-    if (i >= 0) this.heard.splice(i, 1);
-  }
-  fire(type: string, fields: Record<string, unknown>) {
-    let stopped = false;
-    const prevented = vi.fn();
-    const e: FakeEvent = { type, ctrlKey: false, metaKey: false, shiftKey: false, altKey: false, button: 0, buttons: 0, ...fields, stopPropagation: () => (stopped = true), preventDefault: prevented };
-    for (let n: Node | undefined = this; n && !stopped; n = n.parent) for (const h of [...n.heard]) if (h.type === type) h.fn(e);
-    return prevented.mock.calls.length > 0;
-  }
-}
-
-/** A real xterm.js whose own mouse code listens on fake elements: the document, the terminal's element and the screen in it. */
-async function mouseTerminal(modes: string) {
-  const doc = new Node();
-  const element = new Node(doc);
-  const screen = new Node(element);
-  const term = new Terminal({ cols: 60, rows: 10, allowProposedApi: true });
-  const core = (term as unknown as { _core: Record<string, unknown> & { bindMouse(): void } })._core;
-  const focus = vi.fn();
-  Object.assign(core, {
-    _document: doc,
-    element,
-    screenElement: screen,
-    textarea: { focus },
-    _mouseService: { getMouseReportCoords: (e: { col: number; row: number }) => ({ col: e.col, row: e.row, x: 0, y: 0 }) },
-    // Off macOS xterm keeps a press with Shift for a selection and reports nothing.
-    _selectionService: { enable() {}, disable() {}, shouldForceSelection: (e: { shiftKey: boolean }) => e.shiftKey, clearSelection() {} },
-  });
-  core.bindMouse();
-  await new Promise<void>((done) => term.write(modes, done));
-  const reports: string[] = [];
-  term.onData((d) => reports.push(d));
-  term.onBinary((d) => reports.push(d));
-  return { term, doc, screen, focus, reports };
-}
-
-/** What Claude Code asks for: buttons, drags, any motion, in SGR. */
-const CLAUDE = "\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h";
 const ctrl = { ctrlKey: true };
-const at = (col: number, row = 0) => ({ col, row });
 
 /** A provider with one link, as xterm asks for it; the pointer goes on and off through the link's own hover and leave. */
 async function linkOf(provider: ILinkProvider): Promise<ILink> {
@@ -94,6 +44,7 @@ describe("a Ctrl+click on a link in a program that reads the mouse", () => {
     const t = await mouseTerminal(modes);
     const clicks = holdLinkClicks("windows");
     clicks.attach(t.term, t.screen as unknown as HTMLElement);
+    holdRightButton(t.term, "windows", t.element as unknown as HTMLElement, t.screen as unknown as HTMLElement);
     const link = await linkOf(clicks.provider(oneLink()));
     link.hover!(mouse, link.text);
     return { ...t, clicks, link };
@@ -107,7 +58,7 @@ describe("a Ctrl+click on a link in a program that reads the mouse", () => {
     expect(reports).toEqual(["\x1b[<16;31;1M", "\x1b[<16;31;1m"]);
   });
 
-  it("reports a plain click, a plain drag, the right button and the middle one on the link as before", async () => {
+  it("reports a plain click, a plain drag and the middle button on the link as before, and never the right one", async () => {
     const { screen, reports } = await overLink();
     screen.fire("mousedown", { ...at(4), buttons: 1 });
     screen.fire("mousemove", { ...at(9), buttons: 1 });
@@ -115,7 +66,7 @@ describe("a Ctrl+click on a link in a program that reads the mouse", () => {
     expect(reports.splice(0)).toEqual(["\x1b[<0;5;1M", "\x1b[<32;10;1M", "\x1b[<0;10;1m"]);
     screen.fire("mousedown", { ...at(4), ...ctrl, button: 2, buttons: 2 });
     screen.fire("mouseup", { ...at(4), ...ctrl, button: 2 });
-    expect(reports.splice(0)).toEqual(["\x1b[<18;5;1M", "\x1b[<18;5;1m"]);
+    expect(reports).toEqual([]);
     screen.fire("mousedown", { ...at(4), ...ctrl, button: 1, buttons: 4 });
     screen.fire("mouseup", { ...at(4), ...ctrl, button: 1 });
     expect(reports).toEqual(["\x1b[<17;5;1M", "\x1b[<17;5;1m"]);
@@ -134,22 +85,34 @@ describe("a Ctrl+click on a link in a program that reads the mouse", () => {
     expect(reports).toEqual(["\x1b[<0;31;1M", "\x1b[<0;31;1m"]);
   });
 
-  it("never reports the release of a held press, also with a second button pressed during it", async () => {
+  it.each([
+    ["middle", 1, 4],
+    ["right", 2, 2],
+  ])("never reports the release of a held press, also with the %s button pressed during it", async (_name, button, bit) => {
     const { screen, reports } = await overLink();
     screen.fire("mousedown", { ...at(4), ...ctrl, buttons: 1 });
-    screen.fire("mousedown", { ...at(4), ...ctrl, button: 2, buttons: 3 });
-    screen.fire("mouseup", { ...at(4), ...ctrl, button: 2, buttons: 1 });
+    screen.fire("mousedown", { ...at(4), ...ctrl, button, buttons: 1 | bit });
+    screen.fire("mouseup", { ...at(4), ...ctrl, button, buttons: 1 });
     screen.fire("mouseup", { ...at(4), ...ctrl });
     expect(reports).toEqual([]);
   });
 
-  it("reports the press too when another button is already down, since its release will be reported", async () => {
+  it("reports the press too when a reported button is already down, since its release will be reported", async () => {
+    const { screen, reports } = await overLink();
+    screen.fire("mousedown", { ...at(4), ...ctrl, button: 1, buttons: 4 });
+    screen.fire("mousedown", { ...at(4), ...ctrl, buttons: 5 });
+    screen.fire("mouseup", { ...at(4), ...ctrl, buttons: 4 });
+    screen.fire("mouseup", { ...at(4), ...ctrl, button: 1 });
+    expect(reports).toEqual(["\x1b[<17;5;1M", "\x1b[<16;5;1M", "\x1b[<16;5;1m", "\x1b[<17;5;1m"]);
+  });
+
+  it("holds the press while the right button is down, which is never reported", async () => {
     const { screen, reports } = await overLink();
     screen.fire("mousedown", { ...at(4), ...ctrl, button: 2, buttons: 2 });
     screen.fire("mousedown", { ...at(4), ...ctrl, buttons: 3 });
     screen.fire("mouseup", { ...at(4), ...ctrl, buttons: 2 });
     screen.fire("mouseup", { ...at(4), ...ctrl, button: 2 });
-    expect(reports).toEqual(["\x1b[<18;5;1M", "\x1b[<16;5;1M", "\x1b[<16;5;1m", "\x1b[<18;5;1m"]);
+    expect(reports).toEqual([]);
   });
 
   it("clears a selection, as the report did", async () => {
