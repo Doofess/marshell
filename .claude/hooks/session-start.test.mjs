@@ -305,8 +305,8 @@ test('warns_when_no_plugins_record_exists', () => {
     const line = pluginLine(context(run(dir, home)));
     assert.ok(line);
     assert.ok(line.includes(`has no project-scope install for this clone's main checkout, ${dir},`), line);
-    // Why: README's per-clone step is the one source for the fix; a command copied here would drift from it.
-    assert.ok(line.endsWith("README's Develop steps install it once per clone (step 8), then start a new session."), line);
+    // Why: DEVELOPING.md's per-clone step is the one source for the fix; a command copied here would drift from it.
+    assert.ok(line.endsWith("docs/DEVELOPING.md's setup steps install it once per clone (step 7), then start a new session."), line);
     assert.doesNotMatch(line, /claude plugin install|install\.cmd/);
   });
 });
