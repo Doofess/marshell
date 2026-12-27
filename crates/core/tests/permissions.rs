@@ -523,6 +523,50 @@ async fn an_answer_key_leaves_a_question_that_is_no_permission_request() {
     }
 }
 
+/// Without a status (live status off, or a version whose events Marshell can't read) the kept request alone says that it
+/// is a question: a key that answers one step leaves it open, and it ends as it does with a status.
+#[tokio::test]
+async fn an_answer_key_leaves_a_question_open_on_a_row_with_no_status() {
+    let result = serde_json::json!({"hook_event_name":"PostToolUse","tool_name":"AskUserQuestion",
+        "tool_input":{"questions":[],"answers":{"Which one?":"The first"}}});
+    let ends = [
+        Some(result),
+        Some(serde_json::json!({"hook_event_name":"UserPromptSubmit"})),
+        Some(serde_json::json!({"hook_event_name":"Stop","background_tasks":[]})),
+        None,
+    ];
+    for unreadable in [false, true] {
+        for end in &ends {
+            let case = format!("unreadable: {unreadable}, {end:?}");
+            let (app, st) = app();
+            if unreadable {
+                assert!(st.registry().set_unreadable("t1", "Can't read it"), "{case}");
+            } else {
+                let off = serde_json::json!({ "appearance": {}, "status_off": ["claude"] });
+                let put = base("PUT", "/v1/settings")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(off.to_string()))
+                    .unwrap();
+                assert_eq!(app.clone().oneshot(put).await.unwrap().status(), StatusCode::OK);
+            }
+            ask_a_question(&app).await;
+            assert_eq!(row_of(&st, "t1").live, None, "{case}");
+            // Nothing of the turn ends it before a key was typed.
+            event(&app, "claude", "t1", serde_json::json!({"hook_event_name":"Stop"})).await;
+            for key in [&b"1"[..], b"\r", b"use port 3"] {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                st.typed_in_terminal("t1", key);
+                assert!(st.registry().awaits_answer("t1"), "{case}, {key:?}: a step may be left");
+            }
+            match end {
+                Some(body) => event(&app, "claude", "t1", body.clone()).await,
+                None => st.typed_in_terminal("t1", b"\x1b"),
+            }
+            assert!(!st.registry().awaits_answer("t1"), "{case}: it is over");
+        }
+    }
+}
+
 /// Esc dismisses a question with no event, and any request open beside it: Marshell types there again at once, and the row
 /// keeps the question's words until the next event.
 #[tokio::test]

@@ -150,6 +150,12 @@ fn tool_phrase(body: &Value, server: Option<&str>) -> String {
     phrase.to_string()
 }
 
+/// Whether `tool`, a call's or a permission request's `tool_name`, is Claude Code's own question to the person. It sends a
+/// permission request for it as for any other call.
+pub fn is_question_tool(tool: &Value) -> bool {
+    tool == "AskUserQuestion"
+}
+
 /// The MCP tool a tool call or a permission request names, whose server the fold wants by its configured name. None for
 /// any other event or tool.
 pub fn mcp_tool_of(body: &Value) -> Option<&str> {
@@ -234,7 +240,7 @@ pub fn fold_event_with(
     let mut next = prev.cloned().unwrap_or_else(|| blank(now_ms));
     // The detail goes with the tool phrase it belongs to: kept while that phrase is, gone with it.
     let kept = next.detail.clone();
-    let question = str_at(body, "/tool_name") == Some("AskUserQuestion");
+    let question = is_question_tool(&body["tool_name"]);
     let (state, phrase, detail) = match body.get("hook_event_name").and_then(Value::as_str)? {
         "SessionStart" => (LiveState::Idle, String::new(), None),
         "UserPromptSubmit" => (LiveState::Working, "Thinking".to_string(), None),

@@ -9,6 +9,7 @@
 //! Working (`Entry::answered_by`, #719).
 
 use super::{Entry, Registry, Reporter};
+use crate::agents::claude::status::is_question_tool;
 use crate::agents::common::WORKING;
 use marshell_protocol::api::{LiveState, LiveStatus, SessionMode, SessionState};
 use serde_json::Value;
@@ -88,8 +89,10 @@ struct Asked {
     input: Value,
     /// The subagent that asks; null for the session itself.
     agent: Value,
-    /// What the row says of it, once its status was folded.
+    /// What the row says of it, once its status was folded. None for good on a row with no status.
     said: Option<Said>,
+    /// Something was typed in the terminal since it came.
+    keyed: bool,
 }
 
 /// How the row says a permission request.
@@ -108,6 +111,7 @@ impl Asked {
             input: request["tool_input"].clone(),
             agent: request["agent_id"].clone(),
             said: None,
+            keyed: false,
         }
     }
 
@@ -120,7 +124,7 @@ impl Asked {
     /// that gives it is what ends that request (`Entry::answered_by`). No key but Esc ends the harness's own question, and
     /// one that ended without it may have no result, so there both events of the turn do, once something was typed since it
     /// came (`keyed`).
-    fn over(&self, body: &Value, keyed: bool) -> bool {
+    fn over(&self, body: &Value) -> bool {
         match body.get("hook_event_name").and_then(Value::as_str) {
             Some("PostToolUse") => {
                 body["tool_name"] == self.tool && body["agent_id"] == self.agent && self.ran_as(&body["tool_input"])
@@ -131,14 +135,16 @@ impl Asked {
             // be open (`docs/research/2026-12-09-session-end-order.md`).
             Some("SessionStart") if body["source"] == "compact" => false,
             Some("SessionStart" | "Interrupt" | "SessionEnd") => body.get("agent_id").is_none(),
-            Some("Stop" | "UserPromptSubmit") => keyed && self.is_question() && body.get("agent_id").is_none(),
+            Some("Stop" | "UserPromptSubmit") => self.keyed && self.is_question() && body.get("agent_id").is_none(),
             _ => false,
         }
     }
 
-    /// Whether it is a question of the harness's own, which Claude Code sends a permission request for too.
+    /// Whether it is a question of the harness's own, which Claude Code sends a permission request for too. Read from the
+    /// request, never from what the row says of it: with live status off the row says nothing, and an answer key would
+    /// then end a question that has steps left.
     fn is_question(&self) -> bool {
-        self.said.as_ref().is_some_and(|s| s.state == LiveState::NeedsQuestion)
+        is_question_tool(&self.tool)
     }
 
     /// Whether a call that ran with `input` is the one asked about. Codex CLI's request says more than its result does (a
@@ -174,6 +180,9 @@ impl Entry {
     /// Esc ends anything: it dismisses the question with no event, and the row says it until the next one. True when the
     /// row changed.
     pub(super) fn answered_by(&mut self, typed: Typed, now_ms: u64) -> bool {
+        for asked in &mut self.asked.asked {
+            asked.keyed = true;
+        }
         let running = self.info.state == SessionState::Running;
         let live = self.info.live.as_mut().filter(|_| running);
         let question = live.as_ref().is_some_and(|live| live.state == LiveState::NeedsQuestion)
@@ -288,11 +297,7 @@ impl Registry {
         if let Some(entry) = self.state.lock().unwrap().open_folding_mut(by.into()) {
             // Once text was typed no request is kept past the next event, which sets the row.
             let all = entry.asked.text || entry.ends_reviewed_turn(body);
-            let typed_ms = entry.last_input_ms.unwrap_or(0);
-            entry.asked.asked.retain(|asked| {
-                let keyed = asked.said.as_ref().is_some_and(|said| typed_ms >= said.since_ms);
-                !all && !asked.over(body, keyed)
-            });
+            entry.asked.asked.retain(|asked| !all && !asked.over(body));
         }
     }
 
