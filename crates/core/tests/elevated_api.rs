@@ -7,6 +7,7 @@ mod common;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use futures_util::SinkExt;
+use marshell_core::hooks::holds::{Hold, Outcome};
 use marshell_core::pty::elevated::ElevatedError;
 use marshell_core::pty::{Session, SpawnSpec};
 use marshell_core::registry::Relaunch;
@@ -17,6 +18,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
+use tokio::sync::oneshot::Receiver;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tower::ServiceExt;
@@ -82,7 +84,6 @@ fn state_in(home: &Path) -> AppState {
     )
     .with_claude_version(Some("2.1.302".into()))
     .with_agent_path(|_| None)
-    .with_permission_hold(Duration::from_secs(30))
 }
 
 /// An elevated spawner that runs the session on the local pty, marked elevated, and counts its calls.
@@ -1218,40 +1219,12 @@ fn bash_request() -> serde_json::Value {
     })
 }
 
-/// Posts Claude Code's permission request for `tab`, which runs Claude Code in its foreground: a request is held only in
-/// a tab that runs the requesting agent.
-fn hook(st: &AppState, app: &axum::Router, tab: &str) -> tokio::task::JoinHandle<(StatusCode, Vec<u8>)> {
-    st.registry().mark_hook_agent(tab, "claude", None);
-    let req = Request::builder()
-        .method("POST")
-        .uri("/v1/hook")
-        .header(header::HOST, format!("127.0.0.1:{PORT}"))
-        .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
-        .header("x-marshell-role", "permission")
-        .header("x-marshell-agent", "claude")
-        .header("x-marshell-version", "0.0.0")
-        .header("x-marshell-tab", tab)
-        .body(Body::from(bash_request().to_string()))
-        .unwrap();
-    let app = app.clone();
-    tokio::spawn(async move {
-        let res = app.oneshot(req).await.unwrap();
-        let status = res.status();
-        let bytes = axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap();
-        (status, bytes.to_vec())
-    })
-}
-
-async fn wait_pending(st: &AppState, count: usize) -> Vec<marshell_core::hooks::holds::PendingPermission> {
-    let start = Instant::now();
-    loop {
-        let pending = st.holds().pending();
-        if pending.len() == count {
-            return pending;
-        }
-        assert!(start.elapsed() < Duration::from_secs(5), "never {count} pending");
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+/// Holds a permission request for `tab`, for the routes that answer one until they go (#238). Held while the `Hold` lives.
+fn hold(st: &AppState, tab: &str) -> (Hold, Receiver<Outcome>, String) {
+    let (hold, answer) = st.holds().open(Some(tab.into()), "claude".into(), bash_request());
+    let pending = st.holds().pending();
+    let rid = &pending.iter().find(|p| p.tab.as_deref() == Some(tab)).unwrap().rid;
+    (hold, answer, rid.clone())
 }
 
 fn decision(scope: PermissionScope) -> PermissionDecision {
@@ -1269,8 +1242,7 @@ async fn the_permission_route_refuses_an_elevated_row_and_trusted_decide_accepts
     let app = router(st.clone());
     elevated_row(&st, "te", "sleep");
     plain_row(&st, "tp", "sleep");
-    let held = hook(&st, &app, "te");
-    let rid = wait_pending(&st, 1).await[0].rid.clone();
+    let (_held, mut answer, rid) = hold(&st, "te");
 
     // The token-guarded route refuses, and the request stays pending.
     let (status, body) = send(
@@ -1285,20 +1257,18 @@ async fn the_permission_route_refuses_an_elevated_row_and_trusted_decide_accepts
     assert_eq!(status, StatusCode::CONFLICT);
     assert!(body.contains(API_WRITE), "{body}");
     assert_eq!(st.holds().pending().len(), 1);
-    assert!(!held.is_finished());
+    assert!(answer.try_recv().is_err(), "it was answered");
 
     // The window's door answers it.
     st.trusted_for_tests()
         .decide(&rid, decision(PermissionScope::Once))
         .await
         .unwrap();
-    let (status, _) = held.await.unwrap();
-    assert_eq!(status, StatusCode::OK);
+    assert!(matches!(answer.await.unwrap(), Outcome::Decided(_)));
     assert!(st.holds().pending().is_empty());
 
     // A request of an ordinary tab is not the trusted door's to answer.
-    let ordinary = hook(&st, &app, "tp");
-    let rid = wait_pending(&st, 1).await[0].rid.clone();
+    let (_ordinary, answer, rid) = hold(&st, "tp");
     let refused = st
         .trusted_for_tests()
         .decide(&rid, decision(PermissionScope::Once))
@@ -1317,7 +1287,7 @@ async fn the_permission_route_refuses_an_elevated_row_and_trusted_decide_accepts
     )
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    ordinary.await.unwrap();
+    assert!(matches!(answer.await.unwrap(), Outcome::Decided(_)));
     for tab in ["te", "tp"] {
         st.remove_session(tab).unwrap().force_kill();
     }
@@ -1327,20 +1297,10 @@ async fn the_permission_route_refuses_an_elevated_row_and_trusted_decide_accepts
 async fn always_scope_on_an_elevated_row_is_409_and_the_view_has_no_rule() {
     let home = tempfile::tempdir().unwrap();
     let st = state_in(home.path());
-    let app = router(st.clone());
     elevated_row(&st, "te", "sleep");
     plain_row(&st, "tp", "sleep");
-    let elevated = hook(&st, &app, "te");
-    let ordinary = hook(&st, &app, "tp");
-    let pending = wait_pending(&st, 2).await;
-    let rid_of = |tab: &str| {
-        pending
-            .iter()
-            .find(|p| p.tab.as_deref() == Some(tab))
-            .unwrap()
-            .rid
-            .clone()
-    };
+    let (_elevated, answer, rid) = hold(&st, "te");
+    let _ordinary = hold(&st, "tp");
 
     let views = st.permission_views();
     let view_of = |tab: &str| views.iter().find(|v| v.tab == tab).unwrap();
@@ -1349,18 +1309,17 @@ async fn always_scope_on_an_elevated_row_is_409_and_the_view_has_no_rule() {
 
     let refused = st
         .trusted_for_tests()
-        .decide(&rid_of("te"), decision(PermissionScope::Project))
+        .decide(&rid, decision(PermissionScope::Project))
         .await
         .unwrap_err();
     assert_eq!(refused, (409, ALWAYS.to_string()));
     // It stays pending, and the window can still allow it once.
     assert_eq!(st.holds().pending().len(), 2);
     st.trusted_for_tests()
-        .decide(&rid_of("te"), decision(PermissionScope::Once))
+        .decide(&rid, decision(PermissionScope::Once))
         .await
         .unwrap();
-    elevated.await.unwrap();
-    ordinary.abort();
+    assert!(matches!(answer.await.unwrap(), Outcome::Decided(_)));
     for tab in ["te", "tp"] {
         st.remove_session(tab).unwrap().force_kill();
     }

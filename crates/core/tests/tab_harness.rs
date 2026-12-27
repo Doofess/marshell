@@ -637,7 +637,6 @@ async fn an_own_agent_running_a_harness_program_shows_that_harnesss_status() {
     own_codex_agent(home.path(), dir.path());
     let st = state_in(home.path(), vec![cmd()])
         .with_codex_version(Some("0.163.0".into()))
-        .with_permission_hold(Duration::from_millis(300))
         .with_agent_path(|command| Some(command.into()));
     let app = router(st.clone());
     let live = |tab: &str| {
@@ -675,6 +674,8 @@ async fn an_own_agent_running_a_harness_program_shows_that_harnesss_status() {
         codex_hook(&app, "event", &tab, PROMPT, BELOW).await;
         codex_hook(&app, "event", &tab, STOP, BELOW).await;
         let below = live(&tab);
+        // The person answers in the terminal: until a key is typed, the question outlives a `Stop` (#715).
+        st.registry().note_input(&tab);
         codex_hook(&app, "event", &tab, STOP, MAIN).await;
         let done = live(&tab);
         let after = row(&app, &tab).await;

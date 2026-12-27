@@ -20,9 +20,6 @@ const BATCH_WINDOW: Duration = Duration::from_secs(3);
 const SOUND_GAP: Duration = Duration::from_secs(3);
 /// A wait that nobody has looked at for this long gets one reminder.
 const ESCALATE_AFTER: Duration = Duration::from_secs(60);
-/// The status folds before the hold of a permission request opens; a wait is told once its hold is
-/// there (so a risky command is known to be risky) or, with no hold, after this.
-const HOLD_WAIT: Duration = Duration::from_millis(500);
 /// The most subagent events one look can make, so a counter that jumped cannot flood.
 const MAX_SUBAGENT_EVENTS: u32 = 16;
 
@@ -75,12 +72,6 @@ struct Wait {
     since_ms: u64,
     /// The holds seen for this wait. A hold not in here is another request.
     rids: HashSet<String>,
-    risky: bool,
-    told: bool,
-    /// Its initial delivery was pending during a pause; only its reminder may still go out.
-    silenced: bool,
-    /// When a permission with no hold yet is told anyway.
-    deadline: Instant,
 }
 
 struct Tab {
@@ -254,7 +245,6 @@ impl Engine {
                 holds,
                 launched_exited.contains(&info.tab_id),
                 seeding,
-                now,
                 &mut events,
             );
         }
@@ -274,39 +264,18 @@ impl Engine {
         out
     }
 
-    /// Time passing: ends batch windows, tells permissions that waited for a hold that never came, and
-    /// sends an escalation that is due.
+    /// Time passing: ends batch windows and sends an escalation that is due.
     pub fn tick(&mut self, settings: &NotifySettings, minute_of_day: u16, now: Instant) -> Vec<NotifyRequest> {
         self.note_seen(now);
         let mut out = Vec::new();
         self.flush(settings, minute_of_day, now, &mut out);
-        let mut due = Vec::new();
-        for tab in self.tabs.values_mut() {
-            let (Some(wait), Some(live)) = (tab.wait.as_mut(), tab.live.as_ref()) else {
-                continue;
-            };
-            if !wait.told && now >= wait.deadline {
-                wait.told = true;
-                due.push(needs_you_event(&tab.who, tab.muted, wait, live, wait.risky));
-            }
-        }
-        for event in due {
-            self.emit(event, settings, minute_of_day, now, &mut out);
-        }
         self.escalate(settings, minute_of_day, now, &mut out);
         out
     }
 
-    /// A pause drops deferred deliveries too, without losing the wait that can arm a reminder.
+    /// A pause drops deferred deliveries too, without losing the reminders of the waits.
     pub(super) fn discard_pending(&mut self) {
         self.windows.clear();
-        for tab in self.tabs.values_mut() {
-            if let Some(wait) = tab.wait.as_mut()
-                && !wait.told
-            {
-                wait.silenced = true;
-            }
-        }
     }
 
     /// Tabs in view now count as seen at `now`, and a reminder for one is not needed.
@@ -387,14 +356,6 @@ impl Engine {
                     risky: entry.risky,
                 },
             );
-            if self
-                .tabs
-                .get(&entry.who.tab_id)
-                .and_then(|t| t.wait.as_ref())
-                .is_some_and(|w| w.silenced)
-            {
-                return;
-            }
         }
         if self.view.window_focused {
             return;
@@ -535,22 +496,6 @@ fn banner_of(kind: Kind, entry: &Entry) -> Banner {
     }
 }
 
-fn needs_you_event(who: &Who, muted: bool, wait: &Wait, live: &Live, risky: bool) -> Event {
-    Event {
-        cat: Cat::NeedsYou,
-        entry: Entry {
-            who: who.clone(),
-            permission: wait.permission,
-            terminal: wait.terminal,
-            since_ms: wait.since_ms,
-            phrase: live.phrase.clone(),
-            recap: None,
-            risky,
-            muted,
-        },
-    }
-}
-
 fn is_recognised(agent: Option<&str>) -> bool {
     agent.is_some_and(|agent| crate::agents::recognised::get(agent).is_some())
 }
@@ -622,7 +567,6 @@ fn follow(
     holds: &[PermissionView],
     launched_exited: bool,
     seeding: bool,
-    now: Instant,
     events: &mut Vec<Event>,
 ) {
     follow_recognised(tab, info, launched_exited, seeding, events);
@@ -723,34 +667,20 @@ fn follow(
                     terminal,
                     prompt: prompt.is_some(),
                     since_ms: status.since_ms,
-                    rids: mine.iter().map(|h| h.rid.clone()).collect(),
-                    risky: mine.iter().any(|h| h.risk.is_some()),
-                    // A wait found at the first look was told in a run before this one.
-                    told: seeding,
-                    silenced: false,
-                    deadline: now + HOLD_WAIT,
+                    rids: HashSet::new(),
                 });
             }
             let wait = tab.wait.as_mut().expect("the wait was just set");
             let fresh: Vec<&&PermissionView> = mine.iter().filter(|h| !wait.rids.contains(&h.rid)).collect();
-            let fresh_risky = fresh.iter().any(|h| h.risk.is_some());
+            let risky = fresh.iter().any(|h| h.risk.is_some());
+            let second = same && !fresh.is_empty();
             wait.rids.extend(fresh.iter().map(|h| h.rid.clone()));
-            wait.risky |= fresh_risky;
-            if !wait.told {
-                // A permission is told once its hold is open, so its risk is known; a question needs none.
-                if !permission || !wait.rids.is_empty() || now >= wait.deadline {
-                    wait.told = true;
-                    let risky = wait.risky;
-                    events.push(Event {
-                        cat: Cat::NeedsYou,
-                        entry: entry(permission, risky),
-                    });
-                }
-            } else if same && !fresh.is_empty() {
-                // A second request in the same wait.
+            // A new wait, or a second request in the same one. A wait found at the first look was told in a run before
+            // this one.
+            if (!same && !seeding) || second {
                 events.push(Event {
                     cat: Cat::NeedsYou,
-                    entry: entry(permission, fresh_risky),
+                    entry: entry(permission, risky),
                 });
             }
         }
@@ -1812,30 +1742,26 @@ mod tests {
         assert_eq!((req.sound, req.flash), (None, false));
     }
 
+    /// #715: no request is held, so a permission is told at once, and once.
     #[test]
-    fn a_permission_waits_a_moment_for_its_hold_so_a_risky_one_is_never_told_apart_late() {
+    fn a_permission_with_no_hold_is_told_at_once() {
         let mut h = H::new();
         h.obs(0.0, vec![idle(1)], &[]);
-        // The status folds before the hold opens.
-        assert!(h.obs(1.0, vec![perm(1, 5)], &[]).is_empty());
-        let req = only(h.obs(1.2, vec![perm(1, 5)], &[hold(1, "r1", Some("Deletes files"))]));
-        assert_eq!(banner(&req).action, BannerAction::Review);
-        assert_eq!(banner(&req).body, "Needs a careful look.");
-        assert!(
-            h.obs(1.4, vec![perm(1, 5)], &[hold(1, "r1", Some("Deletes files"))])
-                .is_empty()
-        );
+        let req = only(h.obs(1.0, vec![perm(1, 5)], &[]));
+        assert_eq!(banner(&req).body, "Wants to Run Bash");
+        assert!(h.obs(1.2, vec![perm(1, 5)], &[]).is_empty());
+        assert!(h.tick(2.0).is_empty());
+        assert!(h.tick(5.0).is_empty());
     }
 
+    /// #715: a request that comes after an answer Marshell never heard of has a new time, and is told as its own.
     #[test]
-    fn a_permission_with_no_hold_is_told_after_the_wait() {
+    fn a_later_permission_is_told_again() {
         let mut h = H::new();
         h.obs(0.0, vec![idle(1)], &[]);
-        assert!(h.obs(1.0, vec![perm(1, 5)], &[]).is_empty());
-        assert!(h.tick(1.4).is_empty());
-        let req = only(h.tick(1.6));
+        only(h.obs(1.0, vec![perm(1, 5)], &[]));
+        let req = only(h.obs(10.0, vec![perm(1, 9_000)], &[]));
         assert_eq!(banner(&req).body, "Wants to Run Bash");
-        assert!(h.tick(2.0).is_empty());
     }
 
     /// An open row that runs a recognised harness (Grok), which has no live status.

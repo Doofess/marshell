@@ -14,7 +14,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use marshell_protocol::agents::HookInstall;
-use marshell_protocol::api::{FillRequest, LiveState, SendCopy, SessionInfo};
+use marshell_protocol::api::{FillRequest, SendCopy, SessionInfo};
 use std::time::{Duration, Instant};
 
 /// The refusal for text that holds a control character.
@@ -129,18 +129,9 @@ pub(super) fn assess(
         return found(Busy::Paused);
     }
     // A pending answer would take the text as its own keys (a digit, `y`), so nothing is typed until it is
-    // answered, and Marshell's held card is left alone. A Claude dialog dismissed with Escape sends no hook, so the
-    // row keeps saying it waits: a key typed in the terminal since it appeared counts as its answer. Two more
-    // answers can be pending with no dialog state. A hooked Claude row without its `SessionStart` may still show
-    // the folder-trust dialog. An Antigravity row stays Working under its own tool prompt, and only the status
-    // line says it shows; typing takes that flag, so a key typed since counts as its answer too.
-    let waiting = st.holds().has_tab(tab)
-        || row.live.as_ref().is_some_and(|l| {
-            matches!(l.state, LiveState::NeedsPermission | LiveState::NeedsQuestion)
-                && !st.registry().typed_since(tab, l.since_ms)
-        })
-        || (hooked && !started)
-        || st.registry().agent_prompt_showing(tab);
+    // answered (`Registry::awaits_answer`). One more answer can be pending that no hook tells: a hooked Claude row
+    // without its `SessionStart` may still show the folder-trust dialog.
+    let waiting = st.registry().awaits_answer(tab) || (hooked && !started);
     Assessed {
         busy: waiting.then_some(Busy::Waiting),
         hooked,
@@ -297,7 +288,7 @@ async fn put_on_line(
 /// Types the text into the session, after a fresh read of the tab's processes (`harness_read_now`), since the row's
 /// reading may be up to a second old. After that read the tab is judged again with no await before the write (#510):
 /// the row as it is now by `assess`, then `gate` for the harness the row names and for the one the read found. So a
-/// request held while the processes were read is seen, and the text is never typed as its answer. None when the tab
+/// question asked while the processes were read is seen, and the text is never typed as its answer. None when the tab
 /// takes no text now: the caller looks again, and answers why.
 async fn write_when_judged(
     st: &AppState,
@@ -322,16 +313,35 @@ async fn write_when_judged(
     write(st, tab, &session, text)
 }
 
-/// Types the text into the session unless a request of the tab is held, with the check and the write as one step
-/// (`Holds::unless_held`): one held since `assess` judged the tab, on another worker, is never typed behind (#510).
-/// Unlike `/input` it never releases a held permission card. None, with nothing typed, when one is held: the caller looks
-/// again, and without `wait` answers that the tab is waiting.
+/// Types the text into the session unless a question waits there, with the check and the write as one step
+/// (`Registry::type_unless_asking`): one asked since `assess` judged the tab, on another worker, is never typed behind
+/// (#510). None, with nothing typed, when one waits: the caller looks again, and without `wait` answers that the tab is
+/// waiting.
 fn write(st: &AppState, tab: &str, session: &crate::pty::Session, text: &str) -> Option<Response> {
-    st.holds()
-        .unless_held(tab, || session.write_input(text.as_bytes().to_vec()))?;
-    // Only what was typed counts as typing: a key noted here would count as a pending question's answer.
-    st.registry().note_input(tab);
+    st.registry()
+        .type_unless_asking(tab, || session.write_input(text.as_bytes().to_vec()))?;
     Some(StatusCode::NO_CONTENT.into_response())
+}
+
+/// `st` with the Claude Code tab "t1", whose harness has just asked for a permission.
+#[cfg(test)]
+pub(super) fn asking_state(home: &std::path::Path) -> AppState {
+    let st = AppState::new("t".into(), 1, Vec::new(), home.join("home"), Vec::new());
+    st.registry().reserve(
+        "t1",
+        crate::registry::Relaunch {
+            elevated: false,
+            profile_id: "none".into(),
+            agent: Some("claude".into()),
+            cwd: String::new(),
+            mode: None,
+            name: "t1".into(),
+            preset: None,
+        },
+    );
+    st.registry()
+        .question_asked("t1", &serde_json::json!({"hook_event_name": "PermissionRequest"}));
+    st
 }
 
 /// Set in the environment of `idle_session`'s child.
@@ -370,33 +380,33 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
-    /// #510: `fill`'s write checks for a held request and writes as one step (`Holds::unless_held`). A request held
-    /// since the route judged the tab is never typed behind: the write types nothing, and the route looks again.
+    /// #510: `fill`'s write checks for a question and writes as one step (`Registry::type_unless_asking`). One asked since
+    /// the route judged the tab is never typed behind: the write types nothing, and the route looks again.
     #[test]
-    fn fill_never_writes_behind_a_request_held_since_the_tab_was_judged() {
+    fn fill_never_writes_behind_a_question_asked_since_the_tab_was_judged() {
         if std::env::var_os(IDLE_CHILD).is_some() {
             std::thread::sleep(Duration::from_secs(30));
             return;
         }
         let home = tempfile::tempdir().unwrap();
-        let st = AppState::new("t".into(), 1, Vec::new(), home.path().join("home"), Vec::new());
+        let st = asking_state(home.path());
         let session = idle_session(
             "t1",
-            "server::fill::tests::fill_never_writes_behind_a_request_held_since_the_tab_was_judged",
+            "server::fill::tests::fill_never_writes_behind_a_question_asked_since_the_tab_was_judged",
             home.path(),
         );
-        let (_hold, mut answer) = st
-            .holds()
-            .open(Some("t1".into()), "claude".into(), serde_json::json!({}));
         let res = write(&st, "t1", &session, "1");
+        let waits = st.registry().awaits_answer("t1");
+        st.registry().note_input("t1");
+        let after = write(&st, "t1", &session, "1");
         session.force_kill();
         assert_eq!(
             res.map(|r| r.status()),
             None,
-            "the text was typed behind the held request"
+            "the text was typed behind the open question"
         );
-        assert!(st.holds().has_tab("t1"));
-        assert!(answer.try_recv().is_err(), "the held request was answered");
+        assert!(waits, "the question counts as answered");
+        assert_eq!(after.map(|r| r.status()), Some(StatusCode::NO_CONTENT));
     }
 
     /// A settings read that never ends makes the session not ready, rather than a Send that never answers.

@@ -16,23 +16,27 @@ use tower::ServiceExt;
 
 /// Every line outside the tests that writes to a terminal, with its file: what each one writes, and whose it is.
 /// A function that takes any bytes and writes them (`type_in`, `Trusted::input`) is here with each of its callers.
-const WRITERS: [(&str, &str); 14] = [
+const WRITERS: [(&str, &str); 15] = [
     // The core's own answer to a program that asks where the cursor is: a fixed reply with no line break.
     ("core/src/pty/session.rs", "self.write_input(DSR_REPLY.to_vec());"),
-    // A picture's or a file's reference and the person's comment, and the paths of dropped files: control characters are
-    // refused, and there is no Enter.
+    // `paste_unless_asking`, and its two callers: a picture's or a file's reference and the person's comment, and the paths
+    // of dropped files. Control characters are refused, and there is no Enter.
     (
         "core/src/server/attachments.rs",
-        "session.write_input(paste_pieces(&parts, session.bracketed_paste()));",
+        "match st.registry().unless_asking(tab, || session.write_input(pieces)) {",
     ),
     (
         "core/src/server/attachments.rs",
-        "session.write_input(paste_pieces(&pieces, session.bracketed_paste()));",
+        "if let Some(refused) = paste_unless_asking(&st, &tab, &session, &parts) {",
+    ),
+    (
+        "core/src/server/attachments.rs",
+        "if let Some(refused) = paste_unless_asking(&st, &tab, &session, &pieces) {",
     ),
     // `type_in`, which types only into a harness that is ready for text (`agent_ready`), and its four callers.
     (
         "core/src/server/changes.rs",
-        "let typed = st.holds().unless_held(tab, || session.write_input(bytes)).is_some();",
+        ".type_unless_asking(tab, || session.write_input(bytes))",
     ),
     // The review: the harness's own review command, or a request in words with the branch's name. No Enter.
     (
@@ -58,7 +62,7 @@ const WRITERS: [(&str, &str); 14] = [
     // `/fill` and `/send`: the token's text, with no control character.
     (
         "core/src/server/fill.rs",
-        ".unless_held(tab, || session.write_input(text.as_bytes().to_vec()))?;",
+        ".type_unless_asking(tab, || session.write_input(text.as_bytes().to_vec()))?;",
     ),
     // `Trusted::input`, the window's: the person's own keys in an administrator terminal, and a request to its harness the
     // person asked for, which the window refuses with a line break (`typeText`). And its one caller.
@@ -110,9 +114,15 @@ fn every_write_to_a_terminal_is_one_of_the_known_ones() {
         for line in code.lines().map(str::trim).filter(|line| !line.starts_with("//")) {
             // `.input(` is `Trusted::input` in the core and the window; the host's is the pipe the core writes to. The
             // names count without their bracket too, since a writer handed over as a function writes all the same.
-            let named = ["write_input", "type_in", ".input(", "Trusted::input"]
-                .iter()
-                .any(|f| line.contains(*f));
+            let named = [
+                "write_input",
+                "type_in",
+                "paste_unless_asking",
+                ".input(",
+                "Trusted::input",
+            ]
+            .iter()
+            .any(|f| line.contains(*f));
             let declared = line.contains("fn ") || line.starts_with("use ");
             let writes = named && !declared && !name.starts_with("host/");
             // `Session::input` is private to its file.

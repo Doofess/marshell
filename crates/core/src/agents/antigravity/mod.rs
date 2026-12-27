@@ -3,7 +3,6 @@
 
 pub mod hooks;
 pub(crate) mod library;
-pub mod policy;
 pub mod request;
 pub mod status;
 pub mod writes;

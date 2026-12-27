@@ -186,20 +186,15 @@ fn status_of(agent: &str, body: &Value) -> String {
     ];
     let mut read = String::new();
     for prev in &befores {
-        let folds = match agent {
-            "claude" => vec![claude::status::fold_event(prev.as_ref(), body, 2)],
-            "codex" => vec![codex::status::fold_event(prev.as_ref(), body, 2)],
-            _ => vec![
-                antigravity::status::fold_event(prev.as_ref(), body, 2, false),
-                antigravity::status::fold_event(prev.as_ref(), body, 2, true),
-            ],
+        let mut next = match agent {
+            "claude" => claude::status::fold_event(prev.as_ref(), body, 2),
+            "codex" => codex::status::fold_event(prev.as_ref(), body, 2),
+            _ => antigravity::status::fold_event(prev.as_ref(), body, 2),
         };
-        for mut next in folds {
-            if let Some(next) = &mut next {
-                next.detail = None;
-            }
-            read += &format!("{next:?}\n");
+        if let Some(next) = &mut next {
+            next.detail = None;
         }
+        read += &format!("{next:?}\n");
     }
     if agent == "claude" {
         let mut running: BTreeSet<String> = ["probe".to_string(), "other".to_string()].into();

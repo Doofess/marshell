@@ -25,34 +25,26 @@ pub fn allow_ctrl_c_in_children() {
     }
 }
 
-/// A stand-in for the fresh read of a tab's processes (`ForegroundReader`) that, on its `nth` call once armed, has a
-/// permission request held for the tab while it runs, as a `PermissionRequest` that comes in during the read would be.
+/// A stand-in for the fresh read of a tab's processes (`ForegroundReader`) that, on its `nth` call once armed, has the
+/// tab's harness ask for a permission while it runs, as a `PermissionRequest` that comes in during the read does.
 /// It finds no harness in front. A test keeps one in a `static` of its own (tests run side by side) and hands the
 /// state a plain `fn` that calls `read`.
 #[allow(dead_code)]
-pub struct HoldOnRead {
+pub struct AskOnRead {
     calls: std::sync::atomic::AtomicUsize,
     armed: std::sync::Mutex<Option<(marshell_core::server::AppState, String, usize)>>,
-    /// Kept alive: a dropped `Hold` takes its request away.
-    held: std::sync::Mutex<
-        Vec<(
-            marshell_core::hooks::holds::Hold,
-            tokio::sync::oneshot::Receiver<marshell_core::hooks::holds::Outcome>,
-        )>,
-    >,
 }
 
 #[allow(dead_code)]
-impl HoldOnRead {
+impl AskOnRead {
     pub const fn new() -> Self {
         Self {
             calls: std::sync::atomic::AtomicUsize::new(0),
             armed: std::sync::Mutex::new(None),
-            held: std::sync::Mutex::new(Vec::new()),
         }
     }
 
-    /// From now on, the `nth` read (1 for the next) holds a request for `tab`.
+    /// From now on, the harness of `tab` asks during the `nth` read (1 for the next).
     pub fn arm(&self, state: &marshell_core::server::AppState, tab: &str, nth: usize) {
         self.calls.store(0, std::sync::atomic::Ordering::SeqCst);
         *self.armed.lock().unwrap() = Some((state.clone(), tab.to_string(), nth));
@@ -63,25 +55,19 @@ impl HoldOnRead {
         if let Some((state, tab, nth)) = self.armed.lock().unwrap().as_ref()
             && call == *nth
         {
-            let held = state
-                .holds()
-                .open(Some(tab.clone()), "claude".into(), serde_json::json!({}));
-            self.held.lock().unwrap().push(held);
+            assert!(!state.registry().awaits_answer(tab), "it asked before the read");
+            let request = serde_json::json!({"hook_event_name": "PermissionRequest"});
+            state.registry().question_asked(tab.as_str(), &request);
         }
         Some(None)
     }
 
-    /// Whether a request was held and is held still: none was released or answered.
-    pub fn still_held(&self) -> bool {
+    /// Whether the harness asked and its question still waits: nothing Marshell did counts as its answer.
+    pub fn still_asks(&self) -> bool {
         let Some((state, tab, _)) = self.armed.lock().unwrap().clone() else {
             return false;
         };
-        let mut held = self.held.lock().unwrap();
-        !held.is_empty()
-            && state.holds().has_tab(&tab)
-            && held
-                .iter_mut()
-                .all(|(_, answer)| matches!(answer.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Empty)))
+        state.registry().awaits_answer(&tab)
     }
 
     /// How many times the tab's processes were read since `arm`.

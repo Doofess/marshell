@@ -26,8 +26,7 @@ fn core() -> (axum::Router, AppState, Got, tokio::task::JoinHandle<()>) {
         home,
         Vec::new(),
     )
-    .with_claude_version(Some("2.1.302".into()))
-    .with_permission_hold(Duration::from_secs(30));
+    .with_claude_version(Some("2.1.302".into()));
     for tab in ["t1", "t2"] {
         st.registry().reserve(
             tab,
@@ -77,8 +76,8 @@ async fn put_view(app: &axum::Router, focused: bool) {
     assert_eq!(send(app, req).await, StatusCode::NO_CONTENT);
 }
 
-/// A permission request for `tab`, held until the test ends.
-fn ask(app: &axum::Router, tab: &str) -> tokio::task::JoinHandle<StatusCode> {
+/// Posts a permission request for `tab`, which is passed on at once.
+async fn ask(app: &axum::Router, tab: &str) {
     let body = serde_json::json!({
         "hook_event_name": "PermissionRequest",
         "tool_name": "Bash",
@@ -91,8 +90,7 @@ fn ask(app: &axum::Router, tab: &str) -> tokio::task::JoinHandle<StatusCode> {
         .header("x-marshell-tab", tab)
         .body(Body::from(body.to_string()))
         .unwrap();
-    let app = app.clone();
-    tokio::spawn(async move { send(&app, req).await })
+    assert_eq!(send(app, req).await, StatusCode::NO_CONTENT);
 }
 
 async fn wait_for(got: &Got, count: usize, within: Duration) -> Vec<NotifyRequest> {
@@ -112,7 +110,7 @@ async fn a_request_in_a_background_window_asks_for_a_banner_a_sound_and_a_flash(
     put_view(&app, false).await;
     // Let the notifier take its first look, which only records.
     tokio::time::sleep(Duration::from_millis(300)).await;
-    let hook = ask(&app, "t1");
+    ask(&app, "t1").await;
     let seen = wait_for(&got, 1, Duration::from_secs(1)).await;
     assert_eq!(seen.len(), 1, "got {seen:?}");
     let banner = seen[0].banner.as_ref().expect("a banner");
@@ -125,12 +123,41 @@ async fn a_request_in_a_background_window_asks_for_a_banner_a_sound_and_a_flash(
 
     // The window comes to the front: the next tab needing you says nothing.
     put_view(&app, true).await;
-    let second = ask(&app, "t2");
+    ask(&app, "t2").await;
     let seen = wait_for(&got, 2, Duration::from_millis(800)).await;
     assert_eq!(seen.len(), 1, "got {seen:?}");
-    hook.abort();
-    second.abort();
     notifier.abort();
+}
+
+/// One request is one notification (#715), whatever runs beside it: a parallel tool's result leaves the wait as it is, so
+/// the `permission_prompt` Claude Code sends about six seconds later tells of nothing new.
+#[tokio::test]
+async fn a_request_with_a_tool_beside_it_is_told_once() {
+    let (app, _st, got, notifier) = core();
+    put_view(&app, false).await;
+    // Let the notifier take its first look, which only records.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    ask(&app, "t1").await;
+    assert_eq!(wait_for(&got, 1, Duration::from_secs(1)).await.len(), 1);
+    for body in [
+        serde_json::json!({"hook_event_name": "PostToolUse", "tool_name": "Read", "tool_input": {"file_path": "a.rs"}}),
+        serde_json::json!({"hook_event_name": "Notification", "notification_type": "permission_prompt"}),
+    ] {
+        let req = base("POST", "/v1/hook")
+            .header("x-marshell-role", "event")
+            .header("x-marshell-agent", "claude")
+            .header("x-marshell-version", "0.0.0")
+            .header("x-marshell-tab", "t1")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        assert_eq!(send(&app, req).await, StatusCode::NO_CONTENT);
+        // Time for the notifier to look at each state.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+    // Past the end of the batch window, which holds a second banner back.
+    let seen = wait_for(&got, 2, Duration::from_secs(4)).await;
+    notifier.abort();
+    assert_eq!(seen.len(), 1, "got {seen:?}");
 }
 
 #[tokio::test]
@@ -234,7 +261,7 @@ async fn a_second_session_of_the_harness_in_front_raises_no_notice() {
             .header("x-marshell-tab", "t1")
             .body(Body::from(body.to_string()))
             .unwrap();
-        // Within a second: a request the row held for a card would wait for its hold.
+        // Within a second: a permission request is passed on at once.
         tokio::time::timeout(Duration::from_secs(1), send(&app, req))
             .await
             .expect("answered at once")
@@ -317,8 +344,7 @@ impl Looks {
         .with_claude_version(version.clone())
         .with_codex_version(version.clone())
         .with_agy_version(version)
-        .with_agent_path(|_| None)
-        .with_permission_hold(Duration::from_secs(30));
+        .with_agent_path(|_| None);
         st.registry().reserve(
             "t1",
             marshell_core::registry::Relaunch {
@@ -355,18 +381,6 @@ impl Looks {
 
     async fn post(&self, role: &str, body: &serde_json::Value) {
         assert_eq!(send(&self.app, self.request(role, body)).await, StatusCode::NO_CONTENT);
-    }
-
-    /// Sends a permission request, which the core holds for a card: it is not answered before the test ends.
-    async fn hold(&self, body: &serde_json::Value) -> tokio::task::JoinHandle<StatusCode> {
-        let (app, req) = (self.app.clone(), self.request("permission", body));
-        let held = tokio::spawn(async move { send(&app, req).await });
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while self.st.holds().views().is_empty() {
-            assert!(Instant::now() < deadline, "no hold");
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-        held
     }
 
     /// The notifier's look, `secs` after its first.
@@ -462,6 +476,40 @@ async fn antigravitys_own_prompt_is_one_needs_you_until_it_is_answered() {
     }
 }
 
+/// #715: Codex's own reviewer (Full auto) can refuse a request with no event, so the turn's `Stop` ends the question: the
+/// row says Done and tells it, with no reminder of the question after. In another mode the approval may still be open.
+#[tokio::test]
+async fn a_codex_turn_that_ends_with_its_request_reviewed_is_done_only_in_full_auto() {
+    use marshell_protocol::api::SessionMode;
+    for (mode, reviewed) in [(SessionMode::FullAuto, true), (SessionMode::AutoEdit, false)] {
+        let mut t = Looks::new("codex", "0.174.0");
+        t.st.registry().set_mode("t1", Some(mode));
+        assert!(t.at(0).is_empty());
+        t.post(
+            "permission",
+            &recorded("codex/hooks/0.174.0/PermissionRequest-shell.json"),
+        )
+        .await;
+        let told = t.at(1);
+        assert_eq!(told.len(), 1, "{mode:?}: got {told:?}");
+        assert_eq!(told[0].sound, Some(SoundKind::NeedsYou), "{mode:?}");
+
+        let mut stop = recorded("codex/hooks/0.174.0/Stop-recap.json");
+        stop["session_id"] = "00000000-0000-4000-8000-000000000002".into();
+        t.post("event", &stop).await;
+        let live = t.row().live.unwrap();
+        assert_eq!(t.st.registry().awaits_answer("t1"), !reviewed, "{mode:?}");
+        let told: Vec<_> = t.at(40).into_iter().chain(t.at(120)).map(|told| told.sound).collect();
+        if reviewed {
+            assert_eq!((live.state, live.phrase.as_str()), (LiveState::Done, "Done"));
+            assert_eq!(told, [Some(SoundKind::Done)]);
+        } else {
+            assert_eq!(live.state, LiveState::NeedsPermission);
+            assert!(!told.contains(&Some(SoundKind::Done)), "got {told:?}");
+        }
+    }
+}
+
 // #711: Claude Code and Codex CLI tell a prompt in their hooks, so the bell or notification their terminal sends for it
 // is not a second one.
 #[tokio::test]
@@ -505,11 +553,14 @@ async fn a_claude_code_or_codex_cli_prompt_is_one_notification_beside_its_termin
             t.post(role, body).await;
         }
         assert!(t.at(0).is_empty());
-        let held = t.hold(&request).await;
+        // Passed on, and told at the notifier's next look.
+        t.post("permission", &request).await;
+        let mut told = t.at(1);
+        assert_eq!(told.len(), 1, "{agent}: got {told:?}");
         for (role, body) in &after {
             t.post(role, body).await;
         }
-        let mut told = t.at(1);
+        told.extend(t.at(1));
         t.st.registry().mark("t1", marshell_core::pty::Mark::Bell, &away);
         t.st.registry().mark(
             "t1",
@@ -521,7 +572,6 @@ async fn a_claude_code_or_codex_cli_prompt_is_one_notification_beside_its_termin
         assert_eq!(row.attention, None, "{agent}: the hooks tell it");
         told.extend(t.at(2));
         told.extend(t.at(10));
-        held.abort();
         assert_eq!(told.len(), 1, "{agent}: got {told:?}");
         assert_eq!(told[0].sound, Some(SoundKind::NeedsYou), "{agent}");
     }
@@ -657,10 +707,9 @@ async fn a_focus_reported_after_the_first_look_silences_the_next_request() {
     // The notifier is idle between looks, so this report is what wakes it.
     put_view(&app, true).await;
     tokio::time::sleep(Duration::from_millis(50)).await;
-    let hook = ask(&app, "t1");
+    ask(&app, "t1").await;
     let seen = wait_for(&got, 1, Duration::from_millis(800)).await;
     assert!(seen.is_empty(), "got {seen:?}");
-    hook.abort();
     notifier.abort();
 }
 
@@ -679,9 +728,8 @@ async fn the_switches_are_read_from_memory_on_every_look() {
         .body(Body::from(serde_json::to_vec(&settings).unwrap()))
         .unwrap();
     assert_eq!(send(&app, put).await, StatusCode::OK);
-    let hook = ask(&app, "t1");
+    ask(&app, "t1").await;
     let seen = wait_for(&got, 1, Duration::from_millis(800)).await;
     assert!(seen.is_empty(), "got {seen:?}");
-    hook.abort();
     notifier.abort();
 }

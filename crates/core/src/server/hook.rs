@@ -4,7 +4,6 @@ use crate::agents::claude::status::{fold_event_with, fold_statusline_with_window
 use crate::agents::common::{Gate, NeededFields, readable};
 use crate::agents::{antigravity, codex};
 use crate::history::recorder::schedule_copy;
-use crate::hooks::holds::Outcome;
 use crate::hooks::log::HookEventRecord;
 use crate::registry::{HarnessReport, Reporter, Start};
 use crate::wsl::RanIn;
@@ -13,7 +12,7 @@ use axum::body::Bytes;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use marshell_protocol::api::{LiveState, SessionMode};
+use marshell_protocol::api::LiveState;
 use marshell_protocol::hook::{HEADER_AGENT, HEADER_GENERATION, HEADER_ROLE, HEADER_TAB, HEADER_VERSION, HookRole};
 use serde::Deserialize;
 
@@ -69,9 +68,9 @@ pub async fn post(
     let mut json: serde_json::Value =
         serde_json::from_slice(&body).map_err(|e| (StatusCode::BAD_REQUEST, format!("body is not JSON: {e}")))?;
     // A prompt or an email is personal: it goes before anything else sees the body (the log, the fold,
-    // the history, a hold), so the core keeps neither.
+    // the history), so the core keeps neither.
     // The prompt of a turn is kept in this local for the references resolver alone. It is taken out of the body
-    // here, so the log, the fold, the history and a hold never see it.
+    // here, so the log, the fold and the history never see it.
     let mut prompt = None;
     if agent == "antigravity" {
         prompt = json
@@ -114,7 +113,7 @@ pub async fn post(
     };
     st.hook_log().push(rec, |tab| st.session(tab).is_some());
     // A call from an earlier process of the tab (one a Restart replaced, sent before it and arriving after) is that
-    // process's word, never the new one's (#423): it names nothing, folds nothing and holds nothing, and only the history
+    // process's word, never the new one's (#423): it names nothing, folds nothing and asks nothing, and only the history
     // notes it. A generation that can't be read is no current process's. A bridge that sends none (an older one) is
     // taken as before.
     // None: no generation sent; Some(None): one that can't be read.
@@ -135,14 +134,13 @@ pub async fn post(
     // fold waits before it writes, so a Restart may still come in between (#423).
     let from = generation.flatten();
     // And the harness and its session it came from: a report changes the row's status only while that harness is the
-    // row's, and of it only the session the tab follows (#478, the owner's rulings 1 and 6). Owned, since the body
-    // changes below.
-    let session = session_of(&agent, &json).map(str::to_string);
+    // row's, and of it only the session the tab follows (#478, the owner's rulings 1 and 6).
+    let session = session_of(&agent, &json);
     let by = |tab| Reporter {
         tab_id: tab,
         generation: from,
         agent: Some(agent.as_str()),
-        session: session.as_deref(),
+        session,
     };
     // What the harness says about the tab it runs in: that its session started, runs or ended there, and the directory
     // it works in. It comes first, so the check below sees the harness it names and an event of another agent in that
@@ -174,7 +172,7 @@ pub async fn post(
         // Ended, as one the watcher named does: the watcher takes the harness, with its status, once it sees it go.
         left = below.is_some_and(|below| below || st.registry().effective_agent(tab).is_none());
     }
-    // Grok Build runs Claude Code's hooks too. A tab that runs another agent takes no event or hold
+    // Grok Build runs Claude Code's hooks too. A tab that runs another agent takes no event or request
     // from this one, so its own prompt applies.
     if let Some(tab) = tab.as_deref()
         && st.registry().effective_agent(tab).is_some_and(|a| a != agent)
@@ -195,45 +193,31 @@ pub async fn post(
         // no task and no copy of the body.
         tokio::spawn(super::auto_open::queue(st.clone(), agent.clone(), tab.to_string(), job));
     }
-    // A request waits for a card only in an open tab that runs the requesting agent: an agent started from a plain
-    // shell tab inherits the tab's id (Antigravity's IDE reads the same hooks.json), and a tab the foreground
-    // watcher hasn't seen it in yet isn't one to hold for, though a hook's name stands in for it on the row meanwhile
-    // (`Registry::holding_agent`). Nor does one of a second session of that harness, which runs below the one the tab
-    // follows (its Bash tool's `claude -p`, #478's ruling 6): the row is not its. Anything else passes before it folds
-    // anything, so the agent asks in its own terminal.
+    // A permission request is passed on at once, whatever the harness and its mode (#715): it folds into the row's status
+    // below, and the harness asks in its own terminal. Only an open tab that runs the requesting agent folds one: an agent
+    // started from a plain shell tab inherits the tab's id (Antigravity's IDE reads the same hooks.json), and a hook's
+    // name may stand for it on the row before the foreground watcher has seen it there (`Registry::asking_agent`). Nor
+    // does the row take one of a second session of that harness, which runs below the one the tab follows (its Bash
+    // tool's `claude -p`, #478's ruling 6). Those pass before they fold anything.
     if role == HookRole::Permission
         && !tab.as_deref().is_some_and(|t| {
             st.registry().is_open(t)
-                && st.registry().holding_agent(t).as_deref() == Some(agent.as_str())
-                && !st.registry().runs_below(t, &agent, session.as_deref())
+                && st.registry().asking_agent(t).as_deref() == Some(agent.as_str())
+                && !st.registry().runs_below(t, &agent, session)
         })
     {
         return Ok(StatusCode::NO_CONTENT.into_response());
     }
-    // A launched own agent whose program is this harness's (a preset that runs `codex`) waits for no card, whatever the
-    // harness and its mode (the owner's ruling 1 of 2026-12-11 on #420): its request folds into the row's status below,
-    // then passes, so the harness asks in its own terminal, and an Antigravity call in Bypass is neither held nor denied.
-    let own = role == HookRole::Permission
-        && tab
-            .as_deref()
-            .is_some_and(|t| st.registry().own_agent_hooks(t).as_deref() == Some(agent.as_str()));
-    // Whether an Antigravity request waits for a card. Every other call passes at once (204): agy's own mode
-    // decides, and it asks in its terminal where it would.
-    let mut held = false;
-    if agent == "antigravity" && role == HookRole::Permission && !own {
-        let Some(tab) = tab.as_deref() else {
-            return Ok(StatusCode::NO_CONTENT.into_response());
-        };
-        // agy 1.4 names no folder (no `cwd`, and `workspacePaths` is empty), so the risk rules judge its paths against
-        // the tab's. agy 1.6.4 sends its own `cwd`.
-        if json.get("cwd").is_none()
-            && let Some(cwd) = st.registry().cwd_of_tab(tab)
-            && let Some(object) = json.as_object_mut()
-        {
-            object.insert("cwd".into(), cwd.into());
+    // The harness is about to ask in its terminal, so Marshell types nothing there until that question is over. Kept
+    // before the fold, which waits for the harness's version and shows nothing with live status off. Antigravity's
+    // request is its `PreToolUse`, sent for every call, asked about or not: its status line says when it asks.
+    if let Some(tab) = tab.as_deref() {
+        let request = json.get("hook_event_name").and_then(serde_json::Value::as_str) == Some("PermissionRequest");
+        match role {
+            HookRole::Permission if request => st.registry().question_asked(by(tab), &json),
+            HookRole::Event => st.registry().question_followed(by(tab), &json),
+            _ => {}
         }
-        let mode = st.registry().mode_of_open_tab(tab).unwrap_or(SessionMode::Manual);
-        held = antigravity::policy::holds(mode, antigravity::request::risk_of(&json).is_some());
     }
     // A prompt that names an alias gets the note as context. Every prompt of a tab that Marshell opened sets the
     // header chip, so a prompt that names nothing clears it. Antigravity has no prompt event: each model call of a
@@ -253,7 +237,7 @@ pub async fn post(
     let fold = async {
         if let Some(tab) = tab.as_deref() {
             if !left {
-                fold_live_with(&st, &agent, role, by(tab), &json, at_ms, held).await;
+                fold_live_with(&st, &agent, role, by(tab), &json, at_ms).await;
             }
             if role == HookRole::Event && st.registry().is_open(tab) {
                 record_history_of(&st, &agent, tab, &json, at_ms, generation).await;
@@ -280,24 +264,8 @@ pub async fn post(
             return Ok(Json(output).into_response());
         }
     }
-    if role == HookRole::Permission {
-        // Without a card or an open tab, the agent must ask the person itself.
-        if own || !crate::agents::supports_permissions(&agent) || (agent == "antigravity" && !held) {
-            return Ok(StatusCode::NO_CONTENT.into_response());
-        }
-        let Some(tab) = tab.filter(|t| holds_for(st.registry(), t, from)) else {
-            return Ok(StatusCode::NO_CONTENT.into_response());
-        };
-        return Ok(hold_permission(&st, Some(tab), agent, json).await);
-    }
+    // A permission request too: with no answer the harness asks the person itself.
     Ok(StatusCode::NO_CONTENT.into_response())
-}
-
-/// Whether a permission request may wait for a card in `tab`, read once the fold is done: the tab is open and runs the
-/// process the request came from (`from`, the generation its bridge sent; None for a bridge that sends none). A request
-/// of a process a Restart replaced during the fold gets no card in the new one's row (#423).
-fn holds_for(registry: &crate::registry::Registry, tab: &str, from: Option<u64>) -> bool {
-    registry.is_open(tab) && from.is_none_or(|generation| registry.is_current(tab, generation))
 }
 
 /// What a supported harness's hook call says about the tab it came from (`Registry::report_harness`), or None for a call
@@ -603,11 +571,10 @@ async fn record_history_of(
 /// line.
 #[cfg(test)]
 async fn fold_live(st: &AppState, agent: &str, role: HookRole, tab: &str, body: &serde_json::Value, at_ms: u64) {
-    fold_live_with(st, agent, role, tab.into(), body, at_ms, false).await;
+    fold_live_with(st, agent, role, tab.into(), body, at_ms).await;
 }
 
-/// `fold_live`, where `held` says an Antigravity permission request waits for a card (it folds to Needs permission),
-/// for the call of the tab's process `by` names.
+/// `fold_live`, for the call of the tab's process `by` names.
 async fn fold_live_with(
     st: &AppState,
     agent: &str,
@@ -615,7 +582,6 @@ async fn fold_live_with(
     by: Reporter<'_>,
     body: &serde_json::Value,
     at_ms: u64,
-    held: bool,
 ) {
     let tab = by.tab_id;
     if !matches!(role, HookRole::Event | HookRole::Permission | HookRole::Statusline)
@@ -701,7 +667,7 @@ async fn fold_live_with(
         Gate::Known | Gate::Newer(_) if agent == "codex" => {
             // No Done hold, subagent count or stuck check: those follow Claude Code's events.
             st.registry()
-                .update_live(by, |prev| codex::status::fold_event(prev, body, at_ms));
+                .update_live_event(by, body, |prev| codex::status::fold_event(prev, body, at_ms));
             if let Some(mode) = codex::status::mode_of(body) {
                 st.registry().set_live_mode(by, agent, mode);
             }
@@ -720,7 +686,7 @@ async fn fold_live_with(
                 // Any hook event means agy went on: its own prompt, if one was showing, is answered.
                 st.registry().agent_prompt(by, false);
                 st.registry()
-                    .update_live(by, |prev| antigravity::status::fold_event(prev, body, at_ms, held));
+                    .update_live(by, |prev| antigravity::status::fold_event(prev, body, at_ms));
             }
             st.registry().set_status_note(by, None);
         }
@@ -753,14 +719,15 @@ async fn fold_live_with(
                 // A Stop that would read Done is held for `done_settle`: a turn that resumes within it
                 // (the next event cancels the hold) never shows Done.
                 let mut done = None;
-                st.registry()
-                    .update_live(by, |prev| match fold_event_with(prev, body, at_ms, server.as_deref()) {
+                st.registry().update_live_event(by, body, |prev| {
+                    match fold_event_with(prev, body, at_ms, server.as_deref()) {
                         Some(next) if is_stop(body) && next.state == LiveState::Done => {
                             done = Some(next);
                             None
                         }
                         other => other,
-                    });
+                    }
+                });
                 st.registry()
                     .stuck_event(by, crate::agents::claude::stuck::stuck_signal(body), at_ms);
                 st.registry().update_subagents(by, body);
@@ -783,7 +750,7 @@ async fn fold_live_with(
                         });
                     } else {
                         // Not a row that holds (another agent's): show it at once, as before.
-                        st.registry().update_live(by, |_| Some(done));
+                        st.registry().update_live_event(by, body, |_| Some(done));
                     }
                 }
                 if st.registry().awaits_subagents_end(by) {
@@ -815,44 +782,6 @@ fn is_stop(body: &serde_json::Value) -> bool {
     body.get("hook_event_name").and_then(serde_json::Value::as_str) == Some("Stop")
 }
 
-/// Holds the bridge's request until a decision, a release, the hold running out, or the bridge
-/// leaving. 200 with the agent's JSON for a decision; for a release or the hold running out, 200 with the agent's
-/// release answer (Antigravity's deny) or else 204, so the agent asks the person itself.
-///
-/// This future owns the `Hold`: when the bridge disconnects axum drops the future, and the guard
-/// takes the request out of the pending list.
-async fn hold_permission(st: &AppState, tab: Option<String>, agent: String, request: serde_json::Value) -> Response {
-    let (_hold, mut rx) = st
-        .holds()
-        .open_for(tab, agent.clone(), request.clone(), st.permission_hold());
-    let outcome = match tokio::time::timeout(st.permission_hold(), &mut rx).await {
-        Ok(Ok(outcome)) => outcome,
-        Ok(Err(_)) => Outcome::Released,
-        Err(_) => {
-            // Close first so nothing can settle it now; a decision that got in just before is kept.
-            rx.close();
-            rx.try_recv().unwrap_or(Outcome::Released)
-        }
-    };
-    let Outcome::Decided(decision) = outcome else {
-        return unanswered(&agent, &request);
-    };
-    match crate::agents::permission_output(&agent, &decision, &request) {
-        Ok(output) => Json(output).into_response(),
-        // The decision route checked this already; if it still fails, the agent gets what a release gets.
-        Err(_) => unanswered(&agent, &request),
-    }
-}
-
-/// The answer for a hold that ended with no decision: the agent's own release answer (Antigravity's deny, since
-/// under its Bypass flag an empty answer runs the call), else 204 so the agent asks the person itself.
-fn unanswered(agent: &str, request: &serde_json::Value) -> Response {
-    match crate::agents::release_output(agent, request) {
-        Some(output) => Json(output).into_response(),
-        None => StatusCode::NO_CONTENT.into_response(),
-    }
-}
-
 #[derive(Deserialize)]
 pub struct EventsQuery {
     tab: Option<String>,
@@ -866,7 +795,7 @@ pub async fn events(State(st): State<AppState>, Query(q): Query<EventsQuery>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use marshell_protocol::api::{Stuck, StuckReason};
+    use marshell_protocol::api::{SessionMode, Stuck, StuckReason};
     use serde_json::json;
     use std::time::Duration;
 
@@ -1603,10 +1532,10 @@ mod tests {
             };
             let by = process(old);
             for name in ["SessionStart", "UserPromptSubmit", "PreInvocation", "Stop"] {
-                fold_live_with(&st, agent, HookRole::Event, by, &body(name), 10, false).await;
+                fold_live_with(&st, agent, HookRole::Event, by, &body(name), 10).await;
             }
             let line = json!({"session_id": "s1", "cwd": "C:/work/old", "tool_confirmation_pending": true});
-            fold_live_with(&st, agent, HookRole::Statusline, by, &line, 20, false).await;
+            fold_live_with(&st, agent, HookRole::Statusline, by, &line, 20).await;
             st.registry().settle_done("a");
             let report = HarnessReport::Started {
                 agent,
@@ -1626,7 +1555,7 @@ mod tests {
             assert_eq!(after.current_dir, before.current_dir, "{agent}");
             // The new process's own call still writes.
             for name in ["UserPromptSubmit", "PreInvocation"] {
-                fold_live_with(&st, agent, HookRole::Event, process(new), &body(name), 30, false).await;
+                fold_live_with(&st, agent, HookRole::Event, process(new), &body(name), 30).await;
             }
             assert_eq!(live_of(&st), Some(LiveState::Working), "{agent}: the new process");
         }
@@ -1647,7 +1576,7 @@ mod tests {
     /// Folds Claude Code's hook events `bodies` from `by`, in order, as the route does.
     async fn fold_all(st: &AppState, by: Reporter<'_>, bodies: &[serde_json::Value]) {
         for body in bodies {
-            fold_live_with(st, "claude", HookRole::Event, by, body, 10, false).await;
+            fold_live_with(st, "claude", HookRole::Event, by, body, 10).await;
         }
     }
 
@@ -1710,19 +1639,36 @@ mod tests {
         assert_eq!(live_of(&st).unwrap(), LiveState::Done, "the new process's timer");
     }
 
-    /// #423: a permission request whose process a Restart replaced while its fold ran waits for no card in the new
-    /// process's row; one of the new process, or from a bridge that sends no generation, still does.
+    /// #423: a permission request of a process a Restart replaced is no question in the new process's terminal; one of
+    /// the new process, or from a bridge that sends no generation, is.
     #[test]
-    fn a_permission_request_of_a_replaced_process_holds_no_card() {
+    fn a_permission_request_of_a_replaced_process_is_no_question_of_the_new_one() {
         let home = tempfile::tempdir().unwrap();
         let st = returned_to_shell(home.path(), "claude");
-        let old = st.registry().generation("a").unwrap();
-        assert!(holds_for(st.registry(), "a", Some(old)), "before the Restart");
-        let (_, new) = st.registry().begin_restart("a", None).unwrap();
-        assert!(!holds_for(st.registry(), "a", Some(old)), "the replaced process");
-        assert!(holds_for(st.registry(), "a", Some(new)), "the new process");
-        assert!(holds_for(st.registry(), "a", None), "a bridge that sends no generation");
-        assert!(!holds_for(st.registry(), "b", None), "a tab that isn't open");
+        let asks = |generation: Option<u64>| {
+            let by = Reporter {
+                tab_id: "a",
+                generation,
+                agent: Some("claude"),
+                session: None,
+            };
+            let request = json!({"hook_event_name": "PermissionRequest", "tool_name": "Bash"});
+            st.registry().question_asked(by, &request);
+            let asks = st.registry().awaits_answer("a");
+            st.registry().note_input("a");
+            asks
+        };
+        let restart = || {
+            let (_, generation) = st.registry().begin_restart("a", None).unwrap();
+            st.registry().process_started("a", generation);
+            generation
+        };
+        let old = restart();
+        assert!(asks(Some(old)), "before the Restart");
+        let new = restart();
+        assert!(!asks(Some(old)), "the replaced process");
+        assert!(asks(Some(new)), "the new process");
+        assert!(asks(None), "a bridge that sends no generation");
     }
 
     fn live_of(st: &AppState) -> Option<LiveState> {
@@ -2040,10 +1986,10 @@ mod tests {
     }
 
     /// #478, the review of `ecd9a127` (its first finding): a permission request of a session refused at the shell's
-    /// trusted prompt waits for no card on the row once the watcher names its harness in front, and the row doesn't read
+    /// trusted prompt is no question of the row once the watcher names its harness in front, and the row doesn't read
     /// Needs permission: the background run asks in its own way.
     #[tokio::test]
-    async fn a_background_sessions_permission_request_holds_no_card_once_the_watcher_names_its_harness() {
+    async fn a_background_sessions_permission_request_is_no_question_once_the_watcher_names_its_harness() {
         use crate::pty::Mark;
         let home = tempfile::tempdir().unwrap();
         let st = settling_shell_tab(home.path());
@@ -2057,7 +2003,7 @@ mod tests {
             "tool_name": "Bash", "tool_input": {"command": "rm -rf /tmp/x"}});
         let answer = permission_request(&st, "claude", request).await;
         assert_eq!(answer.status(), StatusCode::NO_CONTENT);
-        assert!(st.holds().pending().is_empty(), "no card for the background session");
+        assert!(!st.registry().awaits_answer("a"), "the background session's question");
         assert_eq!(row_of(&st), before);
     }
 
@@ -2528,15 +2474,16 @@ mod tests {
             crate::server::router(st.clone()).oneshot(request),
         )
         .await
-        .expect("answered at once, not held for a card")
+        .expect("answered at once")
         .unwrap()
     }
 
     /// #478, the owner's ruling 6: in a tab launched as Claude Code, a `claude -p` its Bash tool runs is a second session
     /// of the row's harness. Its permission mode is not the row's (nor what Resume starts), and its permission request
-    /// waits for no card on the row: it asks in its own way, and the row neither reads Needs permission nor holds one.
+    /// is no question of the row: it asks in its own way, and the row neither reads Needs permission nor waits for an
+    /// answer.
     #[tokio::test]
-    async fn a_second_session_in_a_launched_tab_sets_no_mode_and_holds_no_card() {
+    async fn a_second_session_in_a_launched_tab_sets_no_mode_and_asks_nothing_there() {
         let home = tempfile::tempdir().unwrap();
         let st = returned_to_shell(home.path(), "claude");
         let (_, generation) = st.registry().begin_restart("a", None).unwrap();
@@ -2554,7 +2501,7 @@ mod tests {
         request["tool_input"] = json!({"command": "rm -rf /tmp/x"});
         let answer = permission_request(&st, "claude", request).await;
         assert_eq!(answer.status(), StatusCode::NO_CONTENT);
-        assert!(st.holds().pending().is_empty(), "no card for the second session");
+        assert!(!st.registry().awaits_answer("a"), "the second session's question");
         assert_eq!(row_of(&st), before);
         // The write checks again under the registry's lock, as every write of the fold does: the fold's first check
         // holds no lock, and the followed session may change before the write.
@@ -2695,8 +2642,8 @@ mod tests {
         st.registry().set_read_foreground("a", generation, foreground, started);
     }
 
-    /// Approval cards stay refused under a hook's stand-in name, `wsl` typed in a PowerShell tab included, as the owner
-    /// ruled on #408: the request passes at once, folds nothing, and Claude Code asks in its own terminal.
+    /// A permission request under a hook's stand-in name, `wsl` typed in a PowerShell tab included, passes at once and
+    /// folds nothing, as the owner ruled on #408, and Claude Code asks in its own terminal.
     #[tokio::test]
     async fn a_permission_request_under_a_hooks_stand_in_name_asks_in_its_own_terminal() {
         use tower::ServiceExt;
@@ -2733,7 +2680,7 @@ mod tests {
             crate::server::router(st.clone()).oneshot(request),
         )
         .await
-        .expect("answered at once, not held for a card")
+        .expect("answered at once")
         .unwrap();
         assert_eq!(row_of(&st).harness.as_deref(), Some("claude"));
         assert_eq!(answer.status(), StatusCode::NO_CONTENT);

@@ -358,8 +358,6 @@ struct Inner {
     hook_log: crate::hooks::log::HookLog,
     /// The permission requests being held for a decision.
     holds: crate::hooks::holds::Holds,
-    /// How long the core holds a permission request before it lets the agent ask.
-    permission_hold: Duration,
     /// How long after a prompt arrived the hook route may still answer with a reference note.
     context_budget: Duration,
     /// How long a Working agent can go without a hook event before it reads Stuck.
@@ -478,9 +476,6 @@ struct Inner {
     /// The one merge of a text tab that may run at a time (`server/merge.rs`).
     merge_slot: Arc<tokio::sync::Semaphore>,
 }
-
-/// How long a permission request is held when `MARSHELL_PERMISSION_HOLD_SECS` is not set.
-pub const DEFAULT_PERMISSION_HOLD: Duration = Duration::from_secs(120);
 
 /// How long a Working agent can go without a hook event before it reads Stuck, when `MARSHELL_STUCK_QUIET_SECS` is not set.
 pub const DEFAULT_STUCK_QUIET: Duration = Duration::from_secs(600);
@@ -619,7 +614,6 @@ impl AppState {
             push_config: Vec::new(),
             hook_log: crate::hooks::log::HookLog::default(),
             holds: crate::hooks::holds::Holds::default(),
-            permission_hold: DEFAULT_PERMISSION_HOLD,
             context_budget: hook::CONTEXT_BUDGET,
             stuck_quiet: DEFAULT_STUCK_QUIET,
             subagent_wait: DEFAULT_SUBAGENT_WAIT,
@@ -1032,16 +1026,6 @@ impl AppState {
             Some(list) => list(deadline),
             None => (self.0.running_distros)(),
         }
-    }
-    /// Sets how long a permission request is held. Call it before the state is cloned.
-    pub fn with_permission_hold(mut self, hold: Duration) -> Self {
-        Arc::get_mut(&mut self.0)
-            .expect("with_permission_hold runs before the state is shared")
-            .permission_hold = hold;
-        self
-    }
-    pub fn permission_hold(&self) -> Duration {
-        self.0.permission_hold
     }
     /// Sets how long after a prompt arrived the hook route may still answer with a reference note (350 ms by default,
     /// the bridge's own budget). Call it before the state is cloned.
@@ -2169,16 +2153,6 @@ impl RunningCore {
     }
 }
 
-/// `MARSHELL_PERMISSION_HOLD_SECS` clamped to 1..=580 s, or the default when unset or not a number. The cap sits
-/// below the bridge's 590 s `Permission` budget (`crates/hook/src/post.rs`), so the core's answer, a deny for
-/// Antigravity, always arrives before the bridge gives up and prints nothing.
-fn permission_hold_from_env(value: Option<&str>) -> Duration {
-    match value.and_then(|v| v.trim().parse::<u64>().ok()) {
-        Some(secs) => Duration::from_secs(secs.clamp(1, 580)),
-        None => DEFAULT_PERMISSION_HOLD,
-    }
-}
-
 /// `MARSHELL_STUCK_QUIET_SECS` clamped to 5..=3600 s, or the default when unset or not a number.
 fn stuck_quiet_from_env(value: Option<&str>) -> Duration {
     match value.and_then(|v| v.trim().parse::<u64>().ok()) {
@@ -2245,9 +2219,6 @@ pub async fn start(cfg: CoreConfig) -> anyhow::Result<RunningCore> {
     let mut state = AppState::new(endpoint.token.clone(), port, cfg.allowed_origins, cfg.home, detected)
         .with_notification_flags(cfg.notify_paused, cfg.window_hidden)
         .with_dev_build(cfg.dev_build, cfg.dev_scratch_home)
-        .with_permission_hold(permission_hold_from_env(
-            std::env::var("MARSHELL_PERMISSION_HOLD_SECS").ok().as_deref(),
-        ))
         .with_stuck_quiet(stuck_quiet_from_env(
             std::env::var("MARSHELL_STUCK_QUIET_SECS").ok().as_deref(),
         ));
@@ -2524,26 +2495,6 @@ mod tests {
         assert_eq!(stuck_quiet_from_env(Some("1")), Duration::from_secs(5));
         assert_eq!(stuck_quiet_from_env(Some("99999")), Duration::from_secs(3600));
         assert_eq!(stuck_quiet_from_env(Some("x")), Duration::from_secs(600));
-    }
-
-    #[test]
-    fn permission_hold_env_is_clamped() {
-        assert_eq!(permission_hold_from_env(None), DEFAULT_PERMISSION_HOLD);
-        assert_eq!(permission_hold_from_env(Some("abc")), DEFAULT_PERMISSION_HOLD);
-        assert_eq!(permission_hold_from_env(Some("0")), Duration::from_secs(1));
-        assert_eq!(permission_hold_from_env(Some("45")), Duration::from_secs(45));
-        assert_eq!(permission_hold_from_env(Some("9999")), Duration::from_secs(580));
-    }
-
-    #[test]
-    fn the_hold_clamp_ends_before_the_bridge_budget() {
-        // The bridge's `Permission` budget (`crates/hook/src/post.rs`, `budget`). The core can't import the
-        // hook crate, so it is written out here; change both together.
-        const BRIDGE_PERMISSION_BUDGET: Duration = Duration::from_secs(590);
-        let longest = permission_hold_from_env(Some("9999"));
-        assert_eq!(longest, Duration::from_secs(580));
-        assert!(longest < BRIDGE_PERMISSION_BUDGET);
-        assert!(DEFAULT_PERMISSION_HOLD < longest);
     }
 
     #[test]
