@@ -1125,13 +1125,16 @@ async fn a_key_through_the_windows_door_answers_an_elevated_rows_permission_requ
     let trusted = st.trusted_for_tests();
     for key in [&b"\r"[..], b"\x1b", b"1"] {
         asks();
-        for no_answer in [&b"\x1b[B"[..], b"\x1b[I", b"\x1b[200~1\x1b[201~"] {
+        for no_answer in [&b"\x1b[B"[..], b"\x1b[I"] {
             trusted.input("te", no_answer.to_vec()).unwrap();
             assert_eq!(shown().0, LiveState::NeedsPermission, "{no_answer:?}");
         }
         trusted.input("te", key.to_vec()).unwrap();
         assert_eq!(shown(), (LiveState::Working, "Working".to_string()), "{key:?}");
     }
+    asks();
+    trusted.input("te", b"\x1b[200~1\x1b[201~".to_vec()).unwrap();
+    assert_eq!(shown().0, LiveState::NeedsPermission, "a paste");
     st.remove_session("te").unwrap().force_kill();
 }
 

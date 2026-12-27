@@ -17,12 +17,16 @@ const BEL: u8 = 0x07;
 pub fn typed(input: &[u8]) -> Option<Typed> {
     match input {
         _ if is_passive_report(input) => None,
-        [b'\r' | ESC | b'0'..=b'9'] => Some(Typed::Answer),
+        b"\r" => Some(Typed::Enter),
+        [ESC] => Some(Typed::Esc),
+        [b'0'..=b'9'] => Some(Typed::Digit),
         b"\t" => Some(Typed::Step),
         // An arrow: `ESC [ A`, `ESC O A` in application cursor mode, `ESC [ 1 ; 5 A` with a modifier.
         [ESC, b'[' | b'O', b'A'..=b'D']
         | [ESC, b'[', b'1', b';', b'0'..=b'9', b'A'..=b'D']
         | [ESC, b'[', b'1', b';', b'0'..=b'9', b'0'..=b'9', b'A'..=b'D'] => Some(Typed::Step),
+        // Page Up and Page Down, and a mouse button, which most often only brings the focus here.
+        b"\x1b[5~" | b"\x1b[6~" | [ESC, b'[', b'<', .., b'M'] | [ESC, b'[', b'M', _, _, _] => Some(Typed::Step),
         _ => Some(Typed::Text),
     }
 }
@@ -126,26 +130,15 @@ mod tests {
 
     #[test]
     fn enter_esc_and_a_number_key_are_answers() {
-        for key in [
-            &b"\r"[..],
-            b"\x1b",
-            b"0",
-            b"1",
-            b"2",
-            b"3",
-            b"4",
-            b"5",
-            b"6",
-            b"7",
-            b"8",
-            b"9",
-        ] {
-            assert_eq!(typed(key), Some(Typed::Answer), "{key:?}");
+        assert_eq!(typed(b"\r"), Some(Typed::Enter));
+        assert_eq!(typed(b"\x1b"), Some(Typed::Esc));
+        for key in b"0123456789" {
+            assert_eq!(typed(&[*key]), Some(Typed::Digit), "{key}");
         }
     }
 
     #[test]
-    fn arrows_and_tab_only_move() {
+    fn arrows_tab_paging_and_a_click_only_move() {
         for letter in b'A'..=b'D' {
             for prefix in [
                 &b"\x1b["[..],
@@ -159,7 +152,16 @@ mod tests {
                 assert_eq!(typed(&key), Some(Typed::Step), "{key:?}");
             }
         }
-        assert_eq!(typed(b"\t"), Some(Typed::Step));
+        for input in [
+            &b"\t"[..],
+            b"\x1b[5~",
+            b"\x1b[6~",
+            b"\x1b[<0;10;5M",
+            b"\x1b[<2;10;5M",
+            b"\x1b[M *%",
+        ] {
+            assert_eq!(typed(input), Some(Typed::Step), "{input:?}");
+        }
     }
 
     /// Shift+Tab among them: Claude Code's edit prompt takes it as its second answer.
@@ -176,10 +178,8 @@ mod tests {
             b"\x1b\x1b",
             b"\x1b1",
             b"\x1b[H",
-            b"\x1b[5~",
             b"\x1bOP",
             b"\x1b[1;2P",
-            b"\x1b[<0;10;5M",
             b"\x1b[200~1\x1b[201~",
             b"\x1b[200~\r\x1b[201~",
             b"12",
