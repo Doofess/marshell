@@ -41,7 +41,7 @@ export function takeRightClick(
   };
   // The menu's own event comes once a click, whether or not a program reads the mouse.
   const onMenu = (e: MouseEvent) => {
-    // Guard: the Menu key and Shift+F10 send this event too, with no button, and keep the menu.
+    // Guard: a menu opened with the keyboard (the Menu key) sends this event too, with no button, and stays.
     if (e.button !== RIGHT || !on()) return;
     e.preventDefault();
     // xterm would make its text field ready for the menu under the pointer.

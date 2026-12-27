@@ -158,9 +158,9 @@ describe("a right-click with Right-click pastes on", () => {
     expect(t.term.getSelection()).toBe("other words");
   });
 
-  it("leaves the menu to the keyboard: the Menu key and Shift+F10 open it", async () => {
+  it("leaves the menu to the keyboard (the Menu key)", async () => {
     const t = await terminal();
-    // The browser's event for either key has no button.
+    // The browser's event for a key has no button.
     expect(t.textarea.fire("contextmenu", { ...at(0), button: 0, clientX: 0, clientY: 0 })).toBe(false);
     await settled();
     expect(t.reports).toEqual([]);
