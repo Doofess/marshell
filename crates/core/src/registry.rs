@@ -2936,16 +2936,29 @@ impl Registry {
         by: impl Into<Reporter<'a>>,
         f: impl FnOnce(Option<&LiveStatus>) -> Option<Fold>,
     ) {
+        self.update_live_with(by, f, |_, _| {});
+    }
+
+    /// `update_live_turn`, where `adjust` sees the row and may change the status `f` folded, in the same step.
+    fn update_live_with<'a>(
+        &self,
+        by: impl Into<Reporter<'a>>,
+        f: impl FnOnce(Option<&LiveStatus>) -> Option<Fold>,
+        adjust: impl FnOnce(&mut Entry, &mut LiveStatus),
+    ) {
         let view = self.view_source();
         let mut state = self.state.lock().unwrap();
         if let Some(entry) = state.status_mut(by.into())
             && entry.info.state == SessionState::Running
             && !entry.runs_recognised()
             && let Some(Fold {
-                live: next,
+                live: mut next,
                 failed_turn,
             }) = f(entry.info.live.as_ref())
-            && entry.info.live.as_ref() != Some(&next)
+            && {
+                adjust(entry, &mut next);
+                entry.info.live.as_ref() != Some(&next)
+            }
         {
             let prev = turns::key(entry.info.live.as_ref());
             entry.info.live = Some(next);
@@ -3160,7 +3173,8 @@ impl Registry {
 
     /// Shows a held Done if it is still held and the row is Running: the state, phrase, time and recap
     /// of the Stop, over whatever a status line said since (or as the whole status when the row had
-    /// none). Broadcasts once; otherwise changes nothing. Only while the tab runs the process that held it (`Reporter`):
+    /// none). While a question is open the row keeps saying that one, and only the recap is new
+    /// (`Entry::keep_asking`). Broadcasts once; otherwise changes nothing. Only while the tab runs the process that held it (`Reporter`):
     /// a timer the old process armed, firing after a Restart, leaves the new process's held Done alone (#423).
     pub fn settle_done<'a>(&self, by: impl Into<Reporter<'a>>) {
         let view = self.view_source();
@@ -3170,7 +3184,7 @@ impl Registry {
             && entry.info.state == SessionState::Running
         {
             let prev = turns::key(entry.info.live.as_ref());
-            if let Some(live) = entry.info.live.as_mut() {
+            if let Some(mut live) = entry.info.live.clone() {
                 live.state = done.state;
                 live.phrase = done.phrase;
                 live.detail = done.detail;
@@ -3178,6 +3192,8 @@ impl Registry {
                 if done.recap.is_some() {
                     live.recap = done.recap;
                 }
+                entry.keep_asking(&mut live);
+                entry.info.live = Some(live);
             } else if entry.info.status_note.is_none() {
                 entry.info.live = Some(done);
                 entry.info.activity = None;

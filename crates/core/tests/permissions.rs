@@ -259,19 +259,98 @@ async fn a_request_after_an_answer_is_a_new_wait() {
     }
 }
 
-/// A subagent's or another tool's event takes "needs you" off the row while the question is still open. Marshell still
-/// writes nothing there until the call that was asked about ran.
+fn ran(command: &str) -> serde_json::Value {
+    serde_json::json!({"hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":command}})
+}
+
+/// While a question is open, nothing that runs beside it takes "needs you" off the row, or starts its wait again: not
+/// another tool, a subagent, the prompt Claude Code sends itself when one finishes, nor the turn's end. It goes with
+/// what ends the question, here its own call.
 #[tokio::test]
-async fn a_question_outlives_the_status_until_its_call_ran() {
+async fn the_row_needs_you_until_its_question_is_over() {
     for (agent, request) in asking_harnesses() {
         let (app, st) = app_running(PORT, "0.163.0", agent);
-        let ran = |command: &str| serde_json::json!({"hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":command}});
         passes(&app, agent, Some("t1"), &request).await;
+        let asked = live_of(&st, "t1");
+        let beside = [
+            serde_json::json!({"hook_event_name":"PreToolUse","tool_name":"Read","tool_input":{"file_path":"a.rs"}}),
+            ran("cargo check"),
+            serde_json::json!({"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"ls"},"agent_id":"b"}),
+            serde_json::json!({"hook_event_name":"UserPromptSubmit"}),
+            serde_json::json!({"hook_event_name":"Stop","last_assistant_message":"Waiting.","background_tasks":[]}),
+        ];
+        for body in beside {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            event(&app, agent, "t1", body.clone()).await;
+            assert_needs_you(&st, "t1", "npm test");
+            assert_eq!(live_of(&st, "t1").since_ms, asked.since_ms, "{agent}: {body}");
+            assert!(st.registry().awaits_answer("t1"), "{agent}: {body}");
+        }
+        event(&app, agent, "t1", ran("npm test")).await;
+        let live = live_of(&st, "t1");
+        assert_eq!(
+            (live.state, live.phrase.as_str()),
+            (LiveState::Working, "Thinking"),
+            "{agent}"
+        );
+        assert!(!st.registry().awaits_answer("t1"), "{agent}: its call ran");
+        // Nothing is left of it for the events after.
         event(&app, agent, "t1", ran("cargo check")).await;
         assert_eq!(live_of(&st, "t1").state, LiveState::Working, "{agent}");
-        assert!(st.registry().awaits_answer("t1"), "{agent}: beside it");
+    }
+}
+
+/// Claude Code's `Stop` shows Done a moment late (`done_settle`): it doesn't take an open question off the row then
+/// either, and the turn's last words are kept.
+#[tokio::test]
+async fn a_stop_that_settles_late_leaves_an_open_question_on_the_row() {
+    let home = tempfile::tempdir().unwrap().keep();
+    let st = AppState::new(TOKEN.into(), PORT, Vec::new(), home, Vec::new())
+        .with_claude_version(Some("2.1.302".into()))
+        .with_done_settle(Duration::from_millis(20));
+    st.registry().reserve(
+        "t1",
+        marshell_core::registry::Relaunch {
+            elevated: false,
+            profile_id: "none".into(),
+            agent: Some("claude".into()),
+            cwd: String::new(),
+            mode: None,
+            name: "t1".into(),
+            preset: None,
+        },
+    );
+    let app = router(st.clone());
+    passes(&app, "claude", Some("t1"), &bash_request()).await;
+    let stop = serde_json::json!({"hook_event_name":"Stop","last_assistant_message":"Reported.","background_tasks":[]});
+    event(&app, "claude", "t1", stop.clone()).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_needs_you(&st, "t1", "npm test");
+    assert_eq!(live_of(&st, "t1").recap.map(|r| r.text).as_deref(), Some("Reported."));
+    // Once a key answered it, the next one shows Done.
+    st.registry().note_input("t1");
+    event(&app, "claude", "t1", stop).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(live_of(&st, "t1").state, LiveState::Done);
+}
+
+/// Two questions at once: the row says the later one, and the first again once the later one's call ran, as one wait.
+#[tokio::test]
+async fn the_row_says_the_question_that_is_left() {
+    for (agent, request) in asking_harnesses() {
+        let (app, st) = app_running(PORT, "0.163.0", agent);
+        let mut second = request.clone();
+        second["tool_input"]["command"] = "cargo check".into();
+        passes(&app, agent, Some("t1"), &request).await;
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        passes(&app, agent, Some("t1"), &second).await;
+        assert_needs_you(&st, "t1", "cargo check");
+        let since = live_of(&st, "t1").since_ms;
+        event(&app, agent, "t1", ran("cargo check")).await;
+        assert_needs_you(&st, "t1", "npm test");
+        assert_eq!(live_of(&st, "t1").since_ms, since, "{agent}: told already");
         event(&app, agent, "t1", ran("npm test")).await;
-        assert!(!st.registry().awaits_answer("t1"), "{agent}: its call ran");
+        assert_eq!(live_of(&st, "t1").state, LiveState::Working, "{agent}");
     }
 }
 

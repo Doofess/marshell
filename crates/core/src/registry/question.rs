@@ -2,19 +2,32 @@
 //! only while none does (#510, #715).
 //!
 //! Marshell passes a permission request on at once, so the harness asks in its own terminal, and text typed there then
-//! would answer it (a digit, `y`). The row's status says that a question waits, but the next event of anything else the
-//! harness runs takes that status away (a tool that ran beside it, a subagent), and with live status off there is none.
-//! So the request itself is kept here too, until something says that it is over. It is no status: nothing shows it.
+//! would answer it (a digit, `y`). The row's status says that a question waits, but the harness goes on reporting whatever
+//! runs beside it (another tool, a subagent), and with live status off there is no status. So the request itself is kept
+//! here, until something says that it is over, and the row goes on saying what it wants meanwhile (`Entry::keep_asking`).
 
 use super::{Entry, Registry, Reporter};
-use marshell_protocol::api::LiveState;
+use marshell_protocol::api::{LiveState, LiveStatus};
 use serde_json::Value;
 
-/// The call a permission request asks about.
+/// A permission request Marshell passed on.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Asked {
+    /// The call it asks about.
     tool: Value,
     input: Value,
+    /// The subagent that asks; null for the session itself.
+    agent: Value,
+    /// What the row says of it, once its status was folded.
+    said: Option<Said>,
+}
+
+/// How the row says a permission request.
+#[derive(Debug, Clone, PartialEq)]
+struct Said {
+    phrase: String,
+    detail: Option<String>,
+    since_ms: u64,
 }
 
 impl Asked {
@@ -22,18 +35,23 @@ impl Asked {
         Self {
             tool: request["tool_name"].clone(),
             input: request["tool_input"].clone(),
+            agent: request["agent_id"].clone(),
+            said: None,
         }
     }
 
-    /// Whether hook event `body` says that the question is over: its call ran, or the session has a new prompt, started,
-    /// ended or was interrupted. A `Stop` doesn't: a subagent's question outlives the turn, and Codex CLI sent one while
-    /// its approval waited (`docs/research/2026-12-26-harness-status-live-check.md`, finding 4). A refusal has no event of
-    /// its own; the key that gives it is what ends that question (`Registry::note_input`).
+    /// Whether hook event `body` says that the question is over: its call ran, or the session started, ended or was
+    /// interrupted, by its own word and never a subagent's. A `Stop` doesn't: a subagent's question outlives the turn, and
+    /// Codex CLI sent one while its approval waited (`docs/research/2026-12-26-harness-status-live-check.md`, finding 4).
+    /// Nor does a `UserPromptSubmit`: Claude Code sends one by itself when a background subagent finishes, while another's
+    /// question may be open (`docs/research/2026-10-21-exit-gaps-live-check.md`, finding 1). A refusal has no event of its
+    /// own; the key that gives it is what ends that question, as the keys of a typed prompt do (`Registry::note_input`).
     fn over(&self, body: &Value) -> bool {
         match body.get("hook_event_name").and_then(Value::as_str) {
-            Some("PostToolUse") => body["tool_name"] == self.tool && self.ran_as(&body["tool_input"]),
-            Some("SessionStart") => body.get("agent_id").is_none(),
-            Some("UserPromptSubmit" | "Interrupt" | "SessionEnd") => true,
+            Some("PostToolUse") => {
+                body["tool_name"] == self.tool && body["agent_id"] == self.agent && self.ran_as(&body["tool_input"])
+            }
+            Some("SessionStart" | "Interrupt" | "SessionEnd") => body.get("agent_id").is_none(),
             _ => false,
         }
     }
@@ -59,6 +77,51 @@ impl Entry {
                     && !self.last_input_ms.is_some_and(|at| at >= live.since_ms)
             })
     }
+
+    /// Keeps `next`, the status an event folded to, saying what an open question wants: what runs beside the question, and
+    /// the end of the turn, take no "needs you" off the row. Only the state and its words are kept; the model, the numbers
+    /// and the recap are the event's. The wait keeps its time, which is what makes it one notification
+    /// (`notify::engine`), also where the row goes back to an earlier question once a later one is over.
+    pub(super) fn keep_asking(&self, next: &mut LiveStatus) {
+        // A permission request of its own, or a question of the harness: the row says that one.
+        if matches!(next.state, LiveState::NeedsPermission | LiveState::NeedsQuestion) {
+            return;
+        }
+        let Some(said) = self.asked.iter().rev().find_map(|asked| asked.said.as_ref()) else {
+            return;
+        };
+        let shown = self.info.live.as_ref();
+        if let Some(question) = shown.filter(|live| live.state == LiveState::NeedsQuestion) {
+            next.state = question.state;
+            next.phrase = question.phrase.clone();
+            next.detail = question.detail.clone();
+            next.since_ms = question.since_ms;
+            return;
+        }
+        next.state = LiveState::NeedsPermission;
+        next.phrase = said.phrase.clone();
+        next.detail = said.detail.clone();
+        next.since_ms = shown
+            .filter(|live| live.state == LiveState::NeedsPermission)
+            .map_or(said.since_ms, |live| live.since_ms);
+    }
+
+    /// Notes on the kept request `body` what `next`, the status it folded to, says of it, for `keep_asking`. Nothing for
+    /// another event, or a request that a key has answered since it came.
+    fn note_said(&mut self, body: &Value, next: &LiveStatus) {
+        if body.get("hook_event_name").and_then(Value::as_str) != Some("PermissionRequest") {
+            return;
+        }
+        let of = Asked::of(body);
+        let mut open = self.asked.iter_mut().filter(|asked| asked.said.is_none());
+        if let Some(asked) = open.find(|asked| **asked == of) {
+            asked.said = Some(Said {
+                phrase: next.phrase.clone(),
+                detail: next.detail.clone(),
+                since_ms: next.since_ms,
+            });
+        }
+    }
 }
 
 impl Registry {
@@ -75,6 +138,25 @@ impl Registry {
         if let Some(entry) = self.state.lock().unwrap().open_folding_mut(by.into()) {
             entry.asked.retain(|asked| !asked.over(body));
         }
+    }
+
+    /// `update_live`, for hook event `body`: what a permission request folds to is what the row goes on saying while its
+    /// question is open, whatever later events fold to (`Entry::keep_asking`). Noted in the same step, so no other event's
+    /// fold comes between.
+    pub fn update_live_event<'a>(
+        &self,
+        by: impl Into<Reporter<'a>>,
+        body: &Value,
+        f: impl FnOnce(Option<&LiveStatus>) -> Option<LiveStatus>,
+    ) {
+        self.update_live_with(
+            by,
+            |prev| f(prev).map(Into::into),
+            |entry, next| {
+                entry.note_said(body, next);
+                entry.keep_asking(next);
+            },
+        );
     }
 
     /// Whether a question waits for the person in the open tab's terminal: a permission request passed on, a question its
@@ -192,7 +274,6 @@ mod tests {
     fn a_passed_request_is_over_once_its_call_ran_or_its_turn_is_cut() {
         let over = [
             ran("npm test"),
-            event("UserPromptSubmit"),
             event("Interrupt"),
             event("SessionStart"),
             event("SessionEnd"),
@@ -200,6 +281,43 @@ mod tests {
         for body in over {
             let reg = launched("codex");
             reg.question_asked("a", &request());
+            reg.question_followed("a", &body);
+            assert!(!reg.awaits_answer("a"), "{body}");
+        }
+    }
+
+    /// Claude Code sends a `UserPromptSubmit` by itself when a background subagent finishes, while another's prompt may be
+    /// open (`docs/research/2026-10-21-exit-gaps-live-check.md`, finding 1), and a subagent's own events say nothing of
+    /// another's question. The prompt a person types ends a question with its keys (`note_input`).
+    #[test]
+    fn a_prompt_or_a_subagents_end_ends_no_question() {
+        for agent in ["claude", "codex"] {
+            let mut beside = vec![event("UserPromptSubmit")];
+            for name in ["SessionStart", "UserPromptSubmit", "Interrupt", "SessionEnd"] {
+                beside.push(json!({"hook_event_name": name, "session_id": "s1", "agent_id": "b"}));
+            }
+            let mut same_command = ran("npm test");
+            same_command["agent_id"] = "b".into();
+            beside.push(same_command);
+            for body in beside {
+                let reg = launched(agent);
+                reg.question_asked("a", &request());
+                reg.question_followed("a", &body);
+                assert_eq!(reg.unless_asking("a", || ()), None, "{agent}: {body}");
+            }
+        }
+    }
+
+    /// A subagent's question ends with its own call, and with the session.
+    #[test]
+    fn a_subagents_question_is_over_once_its_own_call_ran_or_the_session_ended() {
+        let mut own = ran("npm test");
+        own["agent_id"] = "a".into();
+        for body in [own, event("Interrupt"), event("SessionEnd")] {
+            let reg = launched("claude");
+            let mut asked = request();
+            asked["agent_id"] = "a".into();
+            reg.question_asked("a", &asked);
             reg.question_followed("a", &body);
             assert!(!reg.awaits_answer("a"), "{body}");
         }

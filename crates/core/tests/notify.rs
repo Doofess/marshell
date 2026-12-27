@@ -129,6 +129,37 @@ async fn a_request_in_a_background_window_asks_for_a_banner_a_sound_and_a_flash(
     notifier.abort();
 }
 
+/// One request is one notification (#715), whatever runs beside it: a parallel tool's result leaves the wait as it is, so
+/// the `permission_prompt` Claude Code sends about six seconds later tells of nothing new.
+#[tokio::test]
+async fn a_request_with_a_tool_beside_it_is_told_once() {
+    let (app, _st, got, notifier) = core();
+    put_view(&app, false).await;
+    // Let the notifier take its first look, which only records.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    ask(&app, "t1").await;
+    assert_eq!(wait_for(&got, 1, Duration::from_secs(1)).await.len(), 1);
+    for body in [
+        serde_json::json!({"hook_event_name": "PostToolUse", "tool_name": "Read", "tool_input": {"file_path": "a.rs"}}),
+        serde_json::json!({"hook_event_name": "Notification", "notification_type": "permission_prompt"}),
+    ] {
+        let req = base("POST", "/v1/hook")
+            .header("x-marshell-role", "event")
+            .header("x-marshell-agent", "claude")
+            .header("x-marshell-version", "0.0.0")
+            .header("x-marshell-tab", "t1")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        assert_eq!(send(&app, req).await, StatusCode::NO_CONTENT);
+        // Time for the notifier to look at each state.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+    // Past the end of the batch window, which holds a second banner back.
+    let seen = wait_for(&got, 2, Duration::from_secs(4)).await;
+    notifier.abort();
+    assert_eq!(seen.len(), 1, "got {seen:?}");
+}
+
 #[tokio::test]
 async fn stop_failure_raises_the_error_banner() {
     let (app, _st, got, notifier) = core();

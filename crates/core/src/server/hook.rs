@@ -667,7 +667,7 @@ async fn fold_live_with(
         Gate::Known | Gate::Newer(_) if agent == "codex" => {
             // No Done hold, subagent count or stuck check: those follow Claude Code's events.
             st.registry()
-                .update_live(by, |prev| codex::status::fold_event(prev, body, at_ms));
+                .update_live_event(by, body, |prev| codex::status::fold_event(prev, body, at_ms));
             if let Some(mode) = codex::status::mode_of(body) {
                 st.registry().set_live_mode(by, agent, mode);
             }
@@ -719,14 +719,15 @@ async fn fold_live_with(
                 // A Stop that would read Done is held for `done_settle`: a turn that resumes within it
                 // (the next event cancels the hold) never shows Done.
                 let mut done = None;
-                st.registry()
-                    .update_live(by, |prev| match fold_event_with(prev, body, at_ms, server.as_deref()) {
+                st.registry().update_live_event(by, body, |prev| {
+                    match fold_event_with(prev, body, at_ms, server.as_deref()) {
                         Some(next) if is_stop(body) && next.state == LiveState::Done => {
                             done = Some(next);
                             None
                         }
                         other => other,
-                    });
+                    }
+                });
                 st.registry()
                     .stuck_event(by, crate::agents::claude::stuck::stuck_signal(body), at_ms);
                 st.registry().update_subagents(by, body);
@@ -749,7 +750,7 @@ async fn fold_live_with(
                         });
                     } else {
                         // Not a row that holds (another agent's): show it at once, as before.
-                        st.registry().update_live(by, |_| Some(done));
+                        st.registry().update_live_event(by, body, |_| Some(done));
                     }
                 }
                 if st.registry().awaits_subagents_end(by) {
