@@ -327,8 +327,8 @@ impl Registry {
     }
 
     /// Whether a question waits for the person in the open tab's terminal: a permission request passed on and not
-    /// answered since (`Questions::open`), or a question its status shows or a prompt its status line reports, until any
-    /// key is typed there.
+    /// answered since (`Questions::open`), a prompt its status line reports, until a key that may have answered it is typed
+    /// there, or a question its status alone shows, until any key is.
     pub fn awaits_answer(&self, tab_id: &str) -> bool {
         let state = self.state.lock().unwrap();
         state

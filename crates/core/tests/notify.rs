@@ -580,6 +580,64 @@ async fn antigravitys_status_line_is_one_broadcast_that_keeps_a_prompt_that_stil
     assert!(!t.st.registry().awaits_answer("t1"));
 }
 
+/// An arrow, Tab, a page key or a click only moves in agy's prompt, so it stays open: its attention and its time stay,
+/// Marshell types nothing there, and the next status line tells nothing new. Any other key may have answered it.
+#[tokio::test]
+async fn antigravitys_own_prompt_stays_open_while_the_person_moves_in_it() {
+    let version = "1.6.4";
+    let mut pending = recorded(&format!("antigravity/statusline/{version}/pending.json"));
+    let mut t = Looks::new("antigravity", version);
+    t.post("event", &agy_hook(version, "PreToolUse-run_command")).await;
+    assert!(t.at(0).is_empty());
+    t.post("statusline", &pending).await;
+    one_needs_you(t.at(1), "the prompt comes");
+    let asked = t.row().attention;
+    let steps = [
+        &b"\x1b[A"[..],
+        b"\x1bOB",
+        b"\x1b[1;5C",
+        b"\t",
+        b"\x1b[5~",
+        b"\x1b[6~",
+        b"\x1b[<0;10;5M",
+    ];
+    for (step, used) in steps.into_iter().zip(10u32..) {
+        // A time of its own, had the prompt been raised anew.
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        t.st.typed_in_terminal("t1", step);
+        assert!(t.st.registry().awaits_answer("t1"), "{step:?}: Marshell would type");
+        assert_eq!(t.row().attention, asked, "{step:?}");
+        assert!(t.at(2).is_empty(), "{step:?}");
+        pending["context_window"]["used_percentage"] = used.into();
+        t.post("statusline", &pending).await;
+        assert_eq!(t.row().attention, asked, "{step:?}, and the next status line");
+        assert!(t.at(3).is_empty(), "{step:?}: told again");
+    }
+    for key in [&b"\r"[..], b"\x1b", b"1", b"y"] {
+        t.post("statusline", &pending).await;
+        assert!(t.st.registry().awaits_answer("t1"), "{key:?}");
+        t.st.typed_in_terminal("t1", key);
+        assert!(!t.st.registry().awaits_answer("t1"), "{key:?}");
+        assert_eq!(t.row().attention, None, "{key:?}");
+    }
+}
+
+/// A terminal program's own attention is no prompt that Marshell knows to stay: any key says that the person saw it.
+#[tokio::test]
+async fn an_arrow_takes_a_terminal_programs_attention() {
+    let away = UiView {
+        window_focused: false,
+        visible_tabs: Vec::new(),
+        main_tab: None,
+    };
+    let t = Looks::new("antigravity", "1.6.4");
+    let note = marshell_core::pty::Mark::Notify(Some("Build done".into()));
+    t.st.registry().mark("t1", note, &away);
+    assert!(t.row().attention.is_some());
+    t.st.typed_in_terminal("t1", b"\x1b[A");
+    assert_eq!(t.row().attention, None);
+}
+
 /// #715: Codex's own reviewer (Full auto) can refuse a request with no event, so the turn's `Stop` ends the question: the
 /// row says Done and tells it, with no reminder of the question after. In another mode the approval may still be open.
 #[tokio::test]

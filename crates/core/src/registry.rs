@@ -1222,6 +1222,11 @@ impl Entry {
             .map(|d| d.as_millis() as u64);
         self.last_input_ms = now_ms;
         let answered = self.answered_by(typed, now_ms.unwrap_or(0));
+        // A step only moves in the harness's own prompt: dropped here, it would no longer keep Marshell from typing into it,
+        // and the next status line would raise it anew.
+        if typed == Typed::Step && self.agent_prompt {
+            return answered;
+        }
         self.drop_attention() | answered
     }
 
@@ -2710,7 +2715,8 @@ impl Registry {
     /// Whether the agent shows its own prompt that only the person can answer in the terminal (Antigravity's status
     /// line reports it). `true` raises a limited "Waiting for You in the Terminal" on an open Running row. It does
     /// not cover a hook-raised Needs permission, and it never replaces attention that is already there. `false` takes
-    /// only the attention this raised. A hook event that changes the status, and typing into the tab, take it too.
+    /// only the attention this raised. A hook event that changes the status takes it too, and so does a key
+    /// typed into the tab that may have answered the prompt (any but a `Typed::Step`).
     /// Broadcasts only on a change. A report of a process the tab no longer runs changes nothing (`Reporter`).
     pub fn agent_prompt<'a>(&self, by: impl Into<Reporter<'a>>, pending: bool) {
         let mut state = self.state.lock().unwrap();
