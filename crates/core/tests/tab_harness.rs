@@ -674,6 +674,8 @@ async fn an_own_agent_running_a_harness_program_shows_that_harnesss_status() {
         codex_hook(&app, "event", &tab, PROMPT, BELOW).await;
         codex_hook(&app, "event", &tab, STOP, BELOW).await;
         let below = live(&tab);
+        // The person answers in the terminal: until a key is typed, the question outlives a `Stop` (#715).
+        st.registry().note_input(&tab);
         codex_hook(&app, "event", &tab, STOP, MAIN).await;
         let done = live(&tab);
         let after = row(&app, &tab).await;
