@@ -5,8 +5,8 @@
 //! would answer it (a digit, `y`). The row's status says that a question waits, but the harness goes on reporting whatever
 //! runs beside it (another tool, a subagent), and with live status off there is no status. So the request itself is kept
 //! here, until something says that it is over, and the row goes on saying what it wants meanwhile (`Entry::keep_asking`).
-//! No harness reports the person's answer, so the key that gives it ends the request and turns the row to plain Working
-//! (`Entry::answered_by`, #719).
+//! No harness reports the person's answer, so the key that gives one ends every open request and turns the row to plain
+//! Working (`Entry::answered_by`, #719).
 
 use super::{Entry, Registry, Reporter};
 use crate::agents::common::WORKING;
@@ -21,112 +21,61 @@ const NOTICE_MS: u64 = 10_000;
 /// What the person typed in a terminal, as far as it can answer a question there (`server::reports::typed`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Typed {
-    /// Answers one prompt, with a yes or a no.
-    Enter,
-    /// A number key, which answers one prompt as Enter does. Within text it is text ("use port 3000").
+    /// Enter or Esc: an answer, a yes or a no.
+    Answer,
+    /// A number key: an answer too, but within text it is text ("use port 3000").
     Digit,
-    /// Dismisses the prompt and interrupts the turn, with no word of the harness on what went with it.
-    Esc,
     /// An arrow, Tab, Page Up or Page Down, or a mouse button, which only moves in a prompt or brings the focus to the
     /// terminal: every question stays open.
     Step,
-    /// Anything else: a letter, a paste, text Marshell fills in. It may have answered (Codex CLI takes `y`), so Marshell types there again and the harness's next event sets the row, but the row itself claims nothing.
+    /// Anything else: a letter, a paste, text Marshell fills in. It may have answered (Codex CLI takes `y`), so Marshell
+    /// types there again and the harness's next event sets the row, but the row itself claims nothing.
     Text,
 }
 
-/// The permission requests of a row that are not over as far as the harness's events say (`Asked::over`), and what the
-/// person typed since.
+/// The questions of a row that are not over, as far as the harness's events and the person's keys say.
 #[derive(Debug, Default)]
 pub(super) struct Questions {
     /// Oldest first.
     asked: Vec<Asked>,
-    /// How many of `asked` an answer key answered. Which ones isn't known: a harness shows one prompt at a time, in an
-    /// order of its own, and only a call that ran says that it was allowed.
-    answered: usize,
-    /// The person is typing text, until Enter or Esc ends it or a new request comes. It may have answered any of `asked`
+    /// The person is typing text, until Enter or Esc ends it or a new request comes. It may have answered `asked`
     /// (`Typed::Text`), and a digit is part of it.
     text: bool,
-    /// What the row said until the last answer turned it to plain Working, and when that was (`Entry::before_answer`).
-    replaced: Option<(Said, u64)>,
+    answered: Option<Answered>,
+}
+
+/// The wait that an answer key turned to plain Working.
+#[derive(Debug)]
+struct Answered {
+    /// What the row said until then.
+    said: Said,
+    at_ms: u64,
+    /// One request was open, so a late notification can only be of that one. With more, it may be of the next prompt.
+    alone: bool,
 }
 
 impl Questions {
-    /// How many wait for the person, as far as Marshell can tell.
-    fn open(&self) -> usize {
-        if self.text { 0 } else { self.asked.len() - self.answered }
+    fn open(&self) -> bool {
+        !self.text && !self.asked.is_empty()
     }
 
-    /// What the row says while one is open: the latest request.
-    fn said(&self) -> Option<&Said> {
-        self.asked
-            .iter()
-            .rev()
-            .find_map(|asked| asked.said.as_ref())
-            .filter(|_| self.open() > 0)
-    }
-
-    /// Whether a prompt the harness tells of at `at_ms`, with no request of its own, is the last wait a key ended, told
-    /// late: none is open, and it comes as soon after that wait's request as its notification does (`NOTICE_MS`).
+    /// Whether a prompt the harness tells of at `at_ms`, with no request of its own, is the answered wait, told late: it
+    /// comes as soon after that wait's request as its notification does (`NOTICE_MS`).
     fn told_late(&self, at_ms: u64) -> bool {
-        let answered = |(said, _): &(Said, u64)| at_ms.saturating_sub(said.since_ms) <= NOTICE_MS;
-        self.open() == 0 && self.replaced.as_ref().is_some_and(answered)
+        let of = |a: &Answered| a.alone && at_ms.saturating_sub(a.said.since_ms) <= NOTICE_MS;
+        self.answered.as_ref().is_some_and(of)
     }
 
     /// Keeps a new request, beside those still open. Its prompt takes the keys from here on, and its notification is its
     /// own, never the answered one's.
     fn ask(&mut self, request: &Value) {
-        if self.open() == 0 {
-            self.forget();
+        if self.text {
+            self.asked.clear();
         }
         self.text = false;
-        self.replaced = None;
+        self.answered = None;
         self.asked.push(Asked::of(request));
     }
-
-    /// Enter, Esc or a number key was typed. `ends`: one prompt took it as its answer, where a question with several steps
-    /// may have taken it for one of them. Esc lets go of them all. True when none is left.
-    fn key(&mut self, typed: Typed, ends: bool) -> bool {
-        self.text = false;
-        if typed == Typed::Esc {
-            self.forget();
-        }
-        for asked in &mut self.asked {
-            asked.keyed = true;
-        }
-        self.answered = (self.answered + usize::from(ends)).min(self.asked.len());
-        self.answered == self.asked.len()
-    }
-
-    /// Follows hook event `body`: takes out what it says is over, `all` or by each request's own rule.
-    fn follow(&mut self, body: &Value, all: bool) {
-        // Once text was typed nothing is kept past the next event, which sets the row.
-        if all || self.text {
-            self.forget();
-        }
-        let before = self.asked.len();
-        let ends_turn = ends_turn(body);
-        self.asked
-            .retain(|asked| !asked.over(body) && !(asked.keyed && ends_turn));
-        // Each one that is over takes an answer with it: its call ran because of one. Where it wasn't so (a subagent that
-        // ended with its question open), a request too many is open, never one too few.
-        self.answered = self.answered.saturating_sub(before - self.asked.len());
-    }
-
-    fn forget(&mut self) {
-        self.asked.clear();
-        self.answered = 0;
-    }
-}
-
-/// Whether hook event `body` says that the session's own turn is over: its `Stop`, or Claude Code's notification that it
-/// waits for a prompt.
-fn ends_turn(body: &Value) -> bool {
-    body.get("agent_id").is_none()
-        && match body.get("hook_event_name").and_then(Value::as_str) {
-            Some("Stop") => true,
-            Some("Notification") => body["notification_type"] == "idle_prompt",
-            _ => false,
-        }
 }
 
 /// A permission request Marshell passed on.
@@ -137,9 +86,6 @@ struct Asked {
     input: Value,
     /// The subagent that asks; null for the session itself.
     agent: Value,
-    /// An answer key was typed since it came, so the turn's end ends it too: a request can end with no event of its own (its
-    /// call was let through by the answer to another, and failed).
-    keyed: bool,
     /// What the row says of it, once its status was folded.
     said: Option<Said>,
 }
@@ -147,7 +93,6 @@ struct Asked {
 /// How the row says a permission request.
 #[derive(Debug)]
 struct Said {
-    /// Needs permission, or a question for the harness's own question, which Claude Code sends a request for too.
     state: LiveState,
     phrase: String,
     detail: Option<String>,
@@ -160,7 +105,6 @@ impl Asked {
             tool: request["tool_name"].clone(),
             input: request["tool_input"].clone(),
             agent: request["agent_id"].clone(),
-            keyed: false,
             said: None,
         }
     }
@@ -168,12 +112,12 @@ impl Asked {
     /// Whether hook event `body` says that the question is over: its call ran, or the session started, ended or was
     /// interrupted, by its own word and never a subagent's; a subagent's also ends with that subagent. A `Stop` doesn't: a
     /// subagent's question outlives the turn, and Codex CLI sent one while its approval waited
-    /// (`docs/research/2026-12-26-harness-status-live-check.md`, finding 4), but for `Entry::ends_reviewed_turn` and a
-    /// request an answer key was typed after (`keyed`). Nor does a `UserPromptSubmit`: Claude Code sends one by itself when
-    /// a background subagent finishes, while another's question may be open
-    /// (`docs/research/2026-10-21-exit-gaps-live-check.md`, finding 1). A refusal has no event of its own; the key that
-    /// gives it is what ends that question, as the keys of a typed prompt do (`Entry::answered_by`).
-    fn over(&self, body: &Value) -> bool {
+    /// (`docs/research/2026-12-26-harness-status-live-check.md`, finding 4), but for `Entry::ends_reviewed_turn`. Nor does a
+    /// `UserPromptSubmit`: Claude Code sends one by itself when a background subagent finishes, while another's question may
+    /// be open (`docs/research/2026-10-21-exit-gaps-live-check.md`, finding 1). A refusal has no event of its own; the key
+    /// that gives it is what ends that request (`Entry::answered_by`). No key ends the harness's own question, and one that
+    /// was dismissed has no result, so there both events of the turn do, once something was typed since it came (`keyed`).
+    fn over(&self, body: &Value, keyed: bool) -> bool {
         match body.get("hook_event_name").and_then(Value::as_str) {
             Some("PostToolUse") => {
                 body["tool_name"] == self.tool && body["agent_id"] == self.agent && self.ran_as(&body["tool_input"])
@@ -184,15 +128,21 @@ impl Asked {
             // be open (`docs/research/2026-12-09-session-end-order.md`).
             Some("SessionStart") if body["source"] == "compact" => false,
             Some("SessionStart" | "Interrupt" | "SessionEnd") => body.get("agent_id").is_none(),
+            Some("Stop" | "UserPromptSubmit") => keyed && self.is_question() && body.get("agent_id").is_none(),
             _ => false,
         }
+    }
+
+    /// Whether it is a question of the harness's own, which Claude Code sends a permission request for too.
+    fn is_question(&self) -> bool {
+        self.said.as_ref().is_some_and(|s| s.state == LiveState::NeedsQuestion)
     }
 
     /// Whether a call that ran with `input` is the one asked about. Codex CLI's request says more than its result does (a
     /// `description`), so each field of `input` is looked for in the request's. The result of the harness's own question may
     /// say more than was asked, the answers among it, and it asks one at a time, so any result of it is the one.
     fn ran_as(&self, input: &Value) -> bool {
-        if self.said.as_ref().is_some_and(|s| s.state == LiveState::NeedsQuestion) {
+        if self.is_question() {
             return true;
         }
         match (input.as_object(), self.input.as_object()) {
@@ -207,7 +157,7 @@ impl Entry {
     /// the answer to one that only the status tells: a dialog dismissed with Escape sends no hook, so the row goes on
     /// saying that it waits.
     fn awaits_answer(&self) -> bool {
-        self.asked.open() > 0
+        self.asked.open()
             || self.agent_prompt
             || self.info.live.as_ref().is_some_and(|live| {
                 matches!(live.state, LiveState::NeedsPermission | LiveState::NeedsQuestion)
@@ -215,29 +165,25 @@ impl Entry {
             })
     }
 
-    /// What `typed` says to the questions in the terminal. Enter or a number key ends one permission request, Esc all of
-    /// them, and a row that shows one turns to plain Working with the last (#719): no harness reports the answer, and what
-    /// comes next is the harness's own word. The harness's own question can have several steps, so Enter and a number key
-    /// end none of it, and no key takes it off the row. True when the row changed.
+    /// What `typed` says to the questions in the terminal. An answer key ends every open permission request, and turns a
+    /// row that shows one to plain Working (#719): no harness reports the answer, or which request it was for, and what
+    /// comes next is the harness's own word. The harness's own question can have several steps, so while one is open
+    /// nothing typed ends anything. True when the row changed.
     pub(super) fn answered_by(&mut self, typed: Typed, now_ms: u64) -> bool {
-        match typed {
-            Typed::Step => return false,
-            Typed::Text => {
-                self.asked.text = true;
-                return false;
-            }
-            Typed::Digit if self.asked.text => return false,
-            Typed::Enter | Typed::Digit | Typed::Esc => {}
-        }
-        let shown = self.info.live.as_ref().map(|live| live.state);
-        let none_left = self.asked.key(typed, shown != Some(LiveState::NeedsQuestion));
         let running = self.info.state == SessionState::Running;
-        let Some(live) = self
-            .info
-            .live
-            .as_mut()
-            .filter(|live| none_left && running && live.state == LiveState::NeedsPermission)
-        else {
+        let live = self.info.live.as_mut().filter(|_| running);
+        let question = live.as_ref().is_some_and(|live| live.state == LiveState::NeedsQuestion);
+        if question || typed == Typed::Step || self.asked.asked.iter().any(Asked::is_question) {
+            return false;
+        }
+        if typed == Typed::Text || (typed == Typed::Digit && self.asked.text) {
+            self.asked.text = true;
+            return false;
+        }
+        self.asked.text = false;
+        let alone = self.asked.asked.len() == 1;
+        self.asked.asked.clear();
+        let Some(live) = live.filter(|live| live.state == LiveState::NeedsPermission) else {
             return false;
         };
         let said = Said {
@@ -246,7 +192,11 @@ impl Entry {
             detail: live.detail.take(),
             since_ms: std::mem::replace(&mut live.since_ms, now_ms),
         };
-        self.asked.replaced = Some((said, now_ms));
+        self.asked.answered = Some(Answered {
+            said,
+            at_ms: now_ms,
+            alone,
+        });
         self.stuck.answered(now_ms);
         true
     }
@@ -254,7 +204,7 @@ impl Entry {
     /// The row's status as it was before an answer key turned it to plain Working, while the row still says that: what the
     /// harness's next event folds from, so it sets the row as if nobody had guessed at the answer. None otherwise.
     fn before_answer(&self) -> Option<LiveStatus> {
-        let (said, at_ms) = self.asked.replaced.as_ref()?;
+        let Answered { said, at_ms, .. } = self.asked.answered.as_ref()?;
         let live = self.info.live.as_ref()?;
         let left = live.state == LiveState::Working && live.phrase == WORKING && live.since_ms == *at_ms;
         left.then(|| LiveStatus {
@@ -289,7 +239,8 @@ impl Entry {
         if matches!(next.state, LiveState::NeedsPermission | LiveState::NeedsQuestion) {
             return;
         }
-        let Some(said) = self.asked.said() else {
+        let latest = self.asked.asked.iter().rev().find_map(|asked| asked.said.as_ref());
+        let Some(said) = latest.filter(|_| self.asked.open()) else {
             return;
         };
         next.state = said.state;
@@ -330,8 +281,13 @@ impl Registry {
     /// Forgets each kept request whose question hook event `body` says is over (`Asked::over`, `Entry::ends_reviewed_turn`).
     pub fn question_followed<'a>(&self, by: impl Into<Reporter<'a>>, body: &Value) {
         if let Some(entry) = self.state.lock().unwrap().open_folding_mut(by.into()) {
-            let reviewed = entry.ends_reviewed_turn(body);
-            entry.asked.follow(body, reviewed);
+            // Once text was typed no request is kept past the next event, which sets the row.
+            let all = entry.asked.text || entry.ends_reviewed_turn(body);
+            let typed_ms = entry.last_input_ms.unwrap_or(0);
+            entry.asked.asked.retain(|asked| {
+                let keyed = asked.said.as_ref().is_some_and(|said| typed_ms >= said.since_ms);
+                !all && !asked.over(body, keyed)
+            });
         }
     }
 
@@ -658,11 +614,11 @@ mod tests {
         use crate::agents::claude::status::fold_event;
         let reg = launched("claude");
         reg.question_asked("a", &request());
-        reg.note_typed("a", Typed::Enter);
+        reg.note_typed("a", Typed::Answer);
         reg.update_live_event("a", &request(), |prev| fold_event(prev, &request(), 1_000));
         let state = || reg.row("a").unwrap().live.unwrap().state;
         assert_eq!(state(), LiveState::NeedsPermission);
-        reg.note_typed("a", Typed::Enter);
+        reg.note_typed("a", Typed::Answer);
         assert_eq!(state(), LiveState::Working);
     }
 
@@ -686,7 +642,7 @@ mod tests {
                 };
                 reg.question_asked("a", &request());
                 post(&request(), 1_000);
-                reg.note_typed("a", Typed::Enter);
+                reg.note_typed("a", Typed::Answer);
                 if let Some(beside) = &beside {
                     post(beside, 2_000);
                 }
@@ -719,7 +675,7 @@ mod tests {
             if followed {
                 reg.stuck_event("a", crate::stuck::StuckSignal::Progress, 1_000);
             }
-            reg.note_typed("a", Typed::Enter);
+            reg.note_typed("a", Typed::Answer);
             let row = || reg.row("a").unwrap();
             let answered = row().live.unwrap().since_ms;
             reg.check_stuck(answered + QUIET - 1, QUIET);

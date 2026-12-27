@@ -553,9 +553,10 @@ async fn an_answered_request_is_told_once_and_the_next_one_on_its_own() {
     }
 }
 
-/// With two requests open, an answer to one leaves the wait it told, with its one reminder.
+/// With two requests open, an answer ends both, and Claude Code's notification of the next prompt is told as a wait of
+/// its own.
 #[tokio::test]
-async fn an_answer_to_one_of_two_requests_keeps_the_wait_and_its_reminder() {
+async fn a_prompt_queued_behind_an_answered_one_is_told_by_its_notification() {
     let mut t = Looks::new("claude", "2.1.302");
     assert!(t.at(0).is_empty());
     for command in ["npm test", "cargo check"] {
@@ -567,9 +568,13 @@ async fn an_answer_to_one_of_two_requests_keeps_the_wait_and_its_reminder() {
     }
     assert_eq!(t.at(1).len(), 1);
     t.st.typed_in_terminal("t1", b"\r");
-    assert!(t.at(10).is_empty());
-    let reminder: Vec<_> = t.at(61).into_iter().map(|told| told.sound).collect();
-    assert_eq!(reminder, [Some(SoundKind::Escalation)]);
+    assert!(t.at(4).is_empty());
+    let notice = serde_json::json!({
+        "hook_event_name": "Notification", "session_id": "s1", "notification_type": "permission_prompt",
+    });
+    t.post("event", &notice).await;
+    let told: Vec<_> = t.at(70).into_iter().map(|told| told.sound).collect();
+    assert_eq!(told, [Some(SoundKind::NeedsYou)]);
 }
 
 // #711: Claude Code and Codex CLI tell a prompt in their hooks, so the bell or notification their terminal sends for it
