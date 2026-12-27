@@ -433,11 +433,8 @@ impl History {
         if let Err(err) = index.upsert(&latest) {
             tracing::warn!("history index write failed: {err:#}");
         }
-        if let Ok(Some(mut stored)) = archive::read_meta(&self.home, &latest.agent, &latest.session_id) {
-            stored.updated_ms = latest.updated_ms;
-            if let Err(err) = archive::write_meta(&self.home, &stored) {
-                tracing::warn!("history sidecar write failed: {err:#}");
-            }
+        if let Err(err) = archive::raise_updated(&self.home, &latest.agent, &latest.session_id, latest.updated_ms) {
+            tracing::warn!("history sidecar write failed: {err:#}");
         }
     }
 
@@ -1986,6 +1983,30 @@ mod tests {
             .unwrap();
         assert_eq!(meta.updated_ms, 9000, "the waiting hook copy was dropped");
         assert_eq!(history.search("typo", false, false).unwrap().len(), 1);
+    }
+
+    /// #718: the copy a turn's end asked for writes the sidecar with that end's time. An event of a session below the one
+    /// in front that comes while it does leaves the one in front the tab's latest (#689), also in an index rebuilt from
+    /// the sidecars.
+    #[test]
+    fn a_copy_never_undoes_that_the_one_in_front_stays_the_latest() {
+        const BELOW: &str = "00000000-0000-4000-8000-000000000002";
+        let home = tempfile::tempdir().unwrap();
+        let history = Arc::new(History::open(home.path()));
+        let front = stopped(&history, home.path(), ID, TOOLS, 2000);
+        let (noter, start) = (history.clone(), body(START, home.path(), BELOW));
+        let noted = archive::while_changing(move || {
+            noter.note_event_as("claude", "t1", &start, 3000, None, None, true);
+        });
+        history.copy_hooked(&front).unwrap().unwrap();
+        noted();
+        let latest = |history: &History| history.latest_for_tab_of("t1", "claude").unwrap().session_id;
+        assert_eq!(latest(&history), ID);
+        drop(history);
+        std::fs::remove_file(paths::index_file(home.path())).unwrap();
+        let rebuilt = History::open(home.path());
+        assert!(rebuilt.get("claude", BELOW).unwrap().is_some());
+        assert_eq!(latest(&rebuilt), ID, "after the index was rebuilt");
     }
 
     #[tokio::test]
