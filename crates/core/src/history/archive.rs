@@ -14,10 +14,58 @@ pub fn archive_paths(home: &Path, agent: &str, session_id: &str) -> (PathBuf, Pa
     )
 }
 
+#[cfg(test)]
+thread_local! {
+    /// What a test runs on its thread once, between a sidecar's next read and the write that follows it.
+    static BEFORE_WRITE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Has this thread's next change of a sidecar start `other` on a thread of its own once it has read the sidecar, and go
+/// on when `other` is done, however long that takes. Where the change holds `SIDECARS`, `other` can't be done before it,
+/// so the change goes on at once: every other test's sidecars wait for it too. The answer waits for `other`.
+#[cfg(test)]
+pub(crate) fn while_changing(other: impl FnOnce() + Send + 'static) -> impl FnOnce() {
+    use std::sync::TryLockError;
+    use std::time::Duration;
+    let (started, thread) = std::sync::mpsc::channel();
+    BEFORE_WRITE.set(Some(Box::new(move || {
+        // Asked more than once, and before `other` runs: another test's change holds it for a moment, this one throughout.
+        let held = (0..5).all(|_| {
+            std::thread::sleep(Duration::from_millis(10));
+            matches!(SIDECARS.try_lock(), Err(TryLockError::WouldBlock))
+        });
+        let (done, is_done) = std::sync::mpsc::channel();
+        let running = std::thread::spawn(move || {
+            other();
+            let _ = done.send(());
+        });
+        if !held {
+            let _ = is_done.recv();
+        }
+        started.send(running).unwrap();
+    })));
+    move || thread.try_recv().expect("no sidecar was changed").join().unwrap()
+}
+
+/// One writer at a time: a sidecar is read, changed and written back, and a copy writes on a thread of its own beside the
+/// hooks (#718). Taken last, after any of `History`'s locks.
+static SIDECARS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// A sidecar as it is before a change to it. The caller holds `SIDECARS`.
+fn read_to_change(sidecar: &Path) -> anyhow::Result<Option<SessionMeta>> {
+    let stored = store::read::<SessionMeta>(sidecar);
+    #[cfg(test)]
+    if let Some(run) = BEFORE_WRITE.take() {
+        run();
+    }
+    stored
+}
+
 /// Writes the sidecar for a session. A stored owner (a tab) and its client stay.
 pub fn write_meta(home: &Path, meta: &SessionMeta) -> anyhow::Result<()> {
     let (_, sidecar) = archive_paths(home, &meta.agent, &meta.session_id);
-    let stored = store::read::<SessionMeta>(&sidecar).ok().flatten();
+    let _guard = SIDECARS.lock().unwrap_or_else(|e| e.into_inner());
+    let stored = read_to_change(&sidecar).ok().flatten();
     // A writer that does not know the preset (the tab is gone, or an import) keeps the stored one.
     let preset = meta
         .preset
@@ -63,6 +111,17 @@ pub fn write_meta(home: &Path, meta: &SessionMeta) -> anyhow::Result<()> {
         out.updated_ms = old.updated_ms.max(meta.updated_ms);
     }
     store::write(&sidecar, &out)
+}
+
+/// Moves the time in a session's sidecar up to `updated_ms` and keeps all else it says. Does nothing when it has none.
+pub fn raise_updated(home: &Path, agent: &str, session_id: &str, updated_ms: u64) -> anyhow::Result<()> {
+    let (_, sidecar) = archive_paths(home, agent, session_id);
+    let _guard = SIDECARS.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut stored) = read_to_change(&sidecar)? else {
+        return Ok(());
+    };
+    stored.updated_ms = stored.updated_ms.max(updated_ms);
+    store::write(&sidecar, &stored)
 }
 
 /// The session's sidecar, or None when it has none.
@@ -363,6 +422,31 @@ mod tests {
             distro: None,
             own_agent: None,
         }
+    }
+
+    /// #718: moving a sidecar's time up undoes nothing another writer, here an import that knows an earlier start, says
+    /// meanwhile.
+    #[test]
+    fn raising_the_time_keeps_what_another_writer_says_meanwhile() {
+        let home = tempfile::tempdir().unwrap();
+        let src = home.path().join("s1.jsonl");
+        let tab = SessionMeta {
+            started_ms: 50,
+            updated_ms: 60,
+            ..meta("s1", &src)
+        };
+        write_meta(home.path(), &tab).unwrap();
+        let import = SessionMeta {
+            tab_id: String::new(),
+            started_ms: 10,
+            ..tab.clone()
+        };
+        let to = home.path().to_path_buf();
+        let imported = while_changing(move || write_meta(&to, &import).unwrap());
+        raise_updated(home.path(), "claude", "s1", 90).unwrap();
+        imported();
+        let stored = read_meta(home.path(), "claude", "s1").unwrap().unwrap();
+        assert_eq!((stored.started_ms, stored.updated_ms), (10, 90));
     }
 
     #[test]

@@ -536,6 +536,10 @@ fn check(file: &Path) -> Health {
 /// An import (no tab) over a row a Marshell tab owns keeps the owner, as `archive::write_meta` does.
 const KEEP_OWNER: &str = "sessions.tab_id <> '' AND excluded.tab_id = ''";
 
+/// In one tab the time never goes back, as in `archive::write_meta`: what is written late may carry an earlier one than
+/// `History::stay_latest` gave the row (#718). A conversation that moves to another tab takes that event's time.
+const KEEP_NEWER: &str = "sessions.tab_id <> '' AND excluded.tab_id IN ('', sessions.tab_id)";
+
 fn insert(conn: &Connection, meta: &SessionMeta) -> anyhow::Result<()> {
     conn.execute(
         &format!(
@@ -546,7 +550,7 @@ fn insert(conn: &Connection, meta: &SessionMeta) -> anyhow::Result<()> {
                  transcript_path = excluded.transcript_path,
                  started_ms = CASE WHEN {KEEP_OWNER} THEN min(started_ms, excluded.started_ms)
                      ELSE excluded.started_ms END,
-                 updated_ms = CASE WHEN {KEEP_OWNER} THEN max(updated_ms, excluded.updated_ms)
+                 updated_ms = CASE WHEN {KEEP_NEWER} THEN max(updated_ms, excluded.updated_ms)
                      ELSE excluded.updated_ms END,
                  previous_in_tab = CASE WHEN {KEEP_OWNER} THEN previous_in_tab ELSE excluded.previous_in_tab END,
                  client = CASE WHEN {KEEP_OWNER} THEN client ELSE excluded.client END,
