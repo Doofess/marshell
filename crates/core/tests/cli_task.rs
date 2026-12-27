@@ -5,8 +5,8 @@ mod common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use marshell_core::server::{AppState, router};
-use marshell_protocol::api::{Profile, ShellFamily};
+use stackade_core::server::{AppState, router};
+use stackade_protocol::api::{Profile, ShellFamily};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use tower::ServiceExt;
@@ -169,7 +169,7 @@ async fn cli_task_refusals_from_the_command_start_nothing() {
     .await;
     assert_eq!(
         (status, text.as_str()),
-        (StatusCode::CONFLICT, "Marshell can't tell how Codex was installed.")
+        (StatusCode::CONFLICT, "StackADE can't tell how Codex was installed.")
     );
     assert_eq!(sessions(&app).await["sessions"].as_array().unwrap().len(), 0);
 }
@@ -195,7 +195,7 @@ async fn a_sign_in_tab_is_named_for_its_cli_and_writes_no_recording() {
     assert_eq!(row["name"], "Sign in to Claude Code");
     assert_eq!(row["agent"], serde_json::Value::Null);
     assert_eq!(row["state"]["kind"], "running");
-    assert!(!marshell_core::paths::recordings_dir(home.path()).exists());
+    assert!(!stackade_core::paths::recordings_dir(home.path()).exists());
 }
 
 static COPILOT_SHIM: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
@@ -210,7 +210,7 @@ fn copilot_shim(_command: &str) -> Option<PathBuf> {
 async fn a_copilot_sign_in_tab_is_refused() {
     let home = tempfile::tempdir().unwrap();
     let bin = tempfile::tempdir().unwrap();
-    let shim = bin.path().join("copilot-marshell-test.cmd");
+    let shim = bin.path().join("copilot-stackade-test.cmd");
     std::fs::write(&shim, "@echo copilot-asked %*\r\n").unwrap();
     COPILOT_SHIM.set(shim).unwrap();
     let app = app_in(home.path(), copilot_shim);

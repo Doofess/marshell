@@ -21,7 +21,7 @@ const entry = (tab_id: string): HistoryEntry => ({
   pinned: false,
   archived: false,
   named: false,
-  client: "marshell",
+  client: "stackade",
   turns: 1,
   started_ms: 0,
   updated_ms: 0,
@@ -107,7 +107,7 @@ describe("failure text", () => {
     expect(failureText(new Error("offline"))).toBe("offline");
   });
   it("shows the view's own copy for a 404 that says there is no archive, and the core's words for anything else", () => {
-    expect(conversationFailure(new ApiError(404, "Marshell has no copy of this conversation yet."))).toBe(NO_ARCHIVE_COPY);
+    expect(conversationFailure(new ApiError(404, "StackADE has no copy of this conversation yet."))).toBe(NO_ARCHIVE_COPY);
     expect(conversationFailure(new ApiError(404, "No such conversation."))).toBe("No such conversation.");
     expect(conversationFailure(new ApiError(500, "boom"))).toBe("boom");
   });

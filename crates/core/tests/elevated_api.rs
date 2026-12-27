@@ -7,13 +7,13 @@ mod common;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use futures_util::SinkExt;
-use marshell_core::hooks::holds::{Hold, Outcome};
-use marshell_core::pty::elevated::ElevatedError;
-use marshell_core::pty::{Session, SpawnSpec};
-use marshell_core::registry::Relaunch;
-use marshell_core::server::{AppState, CoreConfig, ElevatedSpawner, router, start};
-use marshell_protocol::api::{Profile, ShellFamily};
-use marshell_protocol::hook::{PermissionBehavior, PermissionDecision, PermissionScope};
+use stackade_core::hooks::holds::{Hold, Outcome};
+use stackade_core::pty::elevated::ElevatedError;
+use stackade_core::pty::{Session, SpawnSpec};
+use stackade_core::registry::Relaunch;
+use stackade_core::server::{AppState, CoreConfig, ElevatedSpawner, router, start};
+use stackade_protocol::api::{Profile, ShellFamily};
+use stackade_protocol::hook::{PermissionBehavior, PermissionDecision, PermissionScope};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -27,15 +27,15 @@ const TOKEN: &str = "test-token";
 const PORT: u16 = 5561;
 const ORIGIN: &str = "http://tauri.localhost";
 
-const API_WRITE: &str = "This terminal runs as administrator, so it takes input only from Marshell's own window.";
+const API_WRITE: &str = "This terminal runs as administrator, so it takes input only from StackADE's own window.";
 const ALWAYS: &str =
-    "A terminal running as administrator can't keep an always-allow rule from Marshell. Allow this once instead.";
-const START_CREATE: &str = "Only Marshell's own window can start a terminal as administrator.";
-const START_AGAIN: &str = "This terminal runs as administrator, so only Marshell's own window can start it.";
+    "A terminal running as administrator can't keep an always-allow rule from StackADE. Allow this once instead.";
+const START_CREATE: &str = "Only StackADE's own window can start a terminal as administrator.";
+const START_AGAIN: &str = "This terminal runs as administrator, so only StackADE's own window can start it.";
 const PAUSE: &str = "Pause isn't available for a terminal running as administrator.";
 const NOT_ELEVATED: &str = "Not an administrator terminal.";
 const NO_PLAN: &str =
-    "Marshell's window didn't say what the Resume bar showed, so nothing was started. Check the bar and try again.";
+    "StackADE's window didn't say what the Resume bar showed, so nothing was started. Check the bar and try again.";
 
 fn profile(id: &str, mode: &str) -> Profile {
     Profile {
@@ -134,7 +134,7 @@ async fn rows(app: &axum::Router) -> Vec<serde_json::Value> {
 async fn trusted_create(
     st: &AppState,
     body: serde_json::Value,
-) -> Result<marshell_protocol::api::CreateSessionResponse, String> {
+) -> Result<stackade_protocol::api::CreateSessionResponse, String> {
     let req = serde_json::from_value(body).unwrap();
     st.trusted_for_tests().create(req).await
 }
@@ -157,10 +157,10 @@ async fn an_administrator_terminal_writes_no_recording() {
 }
 
 #[cfg(windows)]
-const OLD_CODEX_ADMIN: &str = "Codex 0.162.9 can't run as administrator. Marshell needs Codex 0.163.0 or newer to keep an administrator Codex apart from your other Codex sessions. Update Codex, then try again.";
+const OLD_CODEX_ADMIN: &str = "Codex 0.162.9 can't run as administrator. StackADE needs Codex 0.163.0 or newer to keep an administrator Codex apart from your other Codex sessions. Update Codex, then try again.";
 #[cfg(windows)]
 const UNREADABLE_CODEX_ADMIN: &str =
-    "Marshell couldn't read this Codex's version, so it can't start it as administrator.";
+    "StackADE couldn't read this Codex's version, so it can't start it as administrator.";
 
 /// Never starts the real Codex; counts starts and substitutes the test child.
 #[cfg(windows)]
@@ -273,7 +273,7 @@ async fn trusted_create_elevated_codex_own_agent_is_held_to_codexs_version() {
     }
 }
 
-/// A script in `dir` that prints Codex's version line for `version`, and nothing else. Marshell only asks it `--version`.
+/// A script in `dir` that prints Codex's version line for `version`, and nothing else. StackADE only asks it `--version`.
 #[cfg(windows)]
 fn codex_stand_in(dir: &Path, file: &str, version: &str) -> std::path::PathBuf {
     let script = dir.join(file);
@@ -281,7 +281,7 @@ fn codex_stand_in(dir: &Path, file: &str, version: &str) -> std::path::PathBuf {
     script
 }
 
-/// Writes the own agent "my-codex", whose command is `command`, to the Marshell home's `agents.json`.
+/// Writes the own agent "my-codex", whose command is `command`, to the StackADE home's `agents.json`.
 #[cfg(windows)]
 fn write_own_codex(home: &Path, command: &str) {
     let own = serde_json::json!({
@@ -319,7 +319,7 @@ async fn in_wsl_codex_and_its_own_agent_get_no_daemon_and_start_as_administrator
     common::tie_children_to_test();
     let scripts = tempfile::tempdir().unwrap();
     WSL_CODEX
-        .set(codex_stand_in(scripts.path(), "codex-marshell-test.cmd", "0.163.0"))
+        .set(codex_stand_in(scripts.path(), "codex-stackade-test.cmd", "0.163.0"))
         .unwrap();
     let home = tempfile::tempdir().unwrap();
     write_own_codex(home.path(), "codex");
@@ -372,15 +372,15 @@ static TWO_CODEXES: std::sync::OnceLock<(std::path::PathBuf, std::path::PathBuf)
 #[tokio::test]
 async fn a_codex_own_agent_goes_by_the_version_of_its_own_file() {
     let scripts = tempfile::tempdir().unwrap();
-    let plain = scripts.path().join("codex-marshell-test.cmd");
-    let own = scripts.path().join("codex-own-marshell-test.cmd");
+    let plain = scripts.path().join("codex-stackade-test.cmd");
+    let own = scripts.path().join("codex-own-stackade-test.cmd");
     TWO_CODEXES.set((plain, own)).unwrap();
     for (plain, own, refusal) in [
         ("0.162.9", "0.163.0", None),
         ("0.163.0", "0.162.9", Some(OLD_CODEX_ADMIN)),
     ] {
-        codex_stand_in(scripts.path(), "codex-marshell-test.cmd", plain);
-        codex_stand_in(scripts.path(), "codex-own-marshell-test.cmd", own);
+        codex_stand_in(scripts.path(), "codex-stackade-test.cmd", plain);
+        codex_stand_in(scripts.path(), "codex-own-stackade-test.cmd", own);
         let home = tempfile::tempdir().unwrap();
         write_own_codex(home.path(), "codex-own");
         let argv = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -415,7 +415,7 @@ async fn a_codex_own_agent_goes_by_the_version_of_its_own_file() {
 
 #[cfg(windows)]
 async fn trusted_codex_start_again(action: &str) {
-    use marshell_protocol::api::{RestartRequest, SessionMode};
+    use stackade_protocol::api::{RestartRequest, SessionMode};
     for (version, reason) in [(Some("0.162.9"), OLD_CODEX_ADMIN), (None, UNREADABLE_CODEX_ADMIN)] {
         let home = tempfile::tempdir().unwrap();
         let calls = Arc::new(AtomicUsize::new(0));
@@ -463,7 +463,7 @@ async fn trusted_codex_start_again(action: &str) {
                 );
                 assert!(matches!(
                     st.registry().row("tc").unwrap().state,
-                    marshell_protocol::api::SessionState::Exited { .. }
+                    stackade_protocol::api::SessionState::Exited { .. }
                 ));
             } else {
                 st.registry().close("tc");
@@ -571,7 +571,7 @@ async fn trusted_create_elevated_other_failures_say_their_copy() {
     let err = trusted_create(&st, create_body("sleeper")).await.unwrap_err();
     assert_eq!(
         err,
-        "The administrator helper (marshell-host) is missing next to Marshell. Reinstall Marshell."
+        "The administrator helper (stackade-host) is missing next to StackADE. Reinstall StackADE."
     );
 }
 
@@ -603,7 +603,7 @@ async fn trusted_create_elevated_leaves_the_launcher_memory_alone() {
     let mut body = create_body("sleeper");
     body["cwd"] = serde_json::Value::String(cwd);
     let tab = trusted_create(&st, body).await.unwrap().tab_id;
-    let doc = marshell_core::layout::load(home.path());
+    let doc = stackade_core::layout::load(home.path());
     assert!(doc.launcher.is_empty(), "{:?}", doc.launcher);
     st.remove_session(&tab).unwrap().force_kill();
 }
@@ -621,7 +621,7 @@ async fn create_elevated_off_windows_is_400() {
 // -- starting is the window's alone (decision 10) --
 
 /// A Running elevated agent row (Claude, in `mode`) with a marked local session behind it.
-fn elevated_agent_row(st: &AppState, tab: &str, mode: marshell_protocol::api::SessionMode) -> Arc<Session> {
+fn elevated_agent_row(st: &AppState, tab: &str, mode: stackade_protocol::api::SessionMode) -> Arc<Session> {
     st.registry().reserve(
         tab,
         Relaunch {
@@ -675,7 +675,7 @@ async fn api_create_cli_task_elevated_is_409() {
 
 #[tokio::test]
 async fn api_restart_and_resume_of_an_elevated_row_are_409() {
-    use marshell_protocol::api::SessionMode;
+    use stackade_protocol::api::SessionMode;
     let home = tempfile::tempdir().unwrap();
     let st = state_in(home.path()).with_agent_check(|_| true);
     let app = router(st.clone());
@@ -701,7 +701,7 @@ async fn api_restart_and_resume_of_an_elevated_row_are_409() {
 
 #[tokio::test]
 async fn api_reopen_of_a_saved_elevated_row_is_409_and_keeps_it() {
-    use marshell_protocol::api::SessionMode;
+    use stackade_protocol::api::SessionMode;
     let home = tempfile::tempdir().unwrap();
     let calls = Arc::new(AtomicUsize::new(0));
     let st = state_in(home.path())
@@ -752,7 +752,7 @@ async fn trusted_create_of_an_elevated_agent_forces_manual_and_refuses_an_ordina
 
 #[tokio::test]
 async fn trusted_restart_takes_the_bar_mode_and_refuses_an_ordinary_row() {
-    use marshell_protocol::api::{RestartRequest, SessionMode};
+    use stackade_protocol::api::{RestartRequest, SessionMode};
     let home = tempfile::tempdir().unwrap();
     let calls = Arc::new(AtomicUsize::new(0));
     let st = state_in(home.path())
@@ -806,7 +806,7 @@ async fn trusted_restart_takes_the_bar_mode_and_refuses_an_ordinary_row() {
 }
 
 /// What the Resume bar of `tab` shows: the plan as its route answers it, which the window sends back with the click.
-async fn bar_plan(app: &axum::Router, tab: &str) -> marshell_protocol::api::ResumePlan {
+async fn bar_plan(app: &axum::Router, tab: &str) -> stackade_protocol::api::ResumePlan {
     let (status, body) = send(app, api("GET", &format!("/v1/sessions/{tab}/resume-plan"), None)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     serde_json::from_str(&body).unwrap()
@@ -818,7 +818,7 @@ async fn bar_plan(app: &axum::Router, tab: &str) -> marshell_protocol::api::Resu
 #[cfg(windows)]
 #[tokio::test]
 async fn a_live_plain_or_administrator_tab_has_no_plan() {
-    use marshell_protocol::api::SessionMode;
+    use stackade_protocol::api::SessionMode;
     const LIVE: &str = "This terminal is still running, so resume a conversation from History instead.";
     let home = tempfile::tempdir().unwrap();
     let st = state_in(home.path()).with_agent_check(|_| true);
@@ -848,7 +848,7 @@ async fn a_live_plain_or_administrator_tab_has_no_plan() {
 #[cfg(windows)]
 #[tokio::test]
 async fn the_windows_recheck_answers_a_stopped_administrator_tabs_plan_and_no_other_tabs() {
-    use marshell_protocol::api::{ResumeStart, SessionMode};
+    use stackade_protocol::api::{ResumeStart, SessionMode};
     let home = tempfile::tempdir().unwrap();
     let st = state_in(home.path()).with_agent_check(|_| true);
     let app = router(st.clone());
@@ -878,7 +878,7 @@ async fn the_windows_recheck_answers_a_stopped_administrator_tabs_plan_and_no_ot
 #[cfg(windows)]
 #[tokio::test]
 async fn the_windows_resume_starts_nothing_without_the_plan_its_bar_showed() {
-    use marshell_protocol::api::{SessionMode, SessionState};
+    use stackade_protocol::api::{SessionMode, SessionState};
     let home = tempfile::tempdir().unwrap();
     let calls = Arc::new(AtomicUsize::new(0));
     let st = state_in(home.path())
@@ -913,7 +913,7 @@ async fn the_windows_resume_starts_nothing_without_the_plan_its_bar_showed() {
 /// that doesn't run as administrator without it, a Restart that names no mode either included.
 #[tokio::test]
 async fn the_token_routes_resume_and_restart_without_the_plan_a_bar_showed() {
-    use marshell_protocol::api::SessionMode;
+    use stackade_protocol::api::SessionMode;
     let home = tempfile::tempdir().unwrap();
     let st = state_in(home.path()).with_agent_check(|_| true);
     let app = router(st.clone());
@@ -943,7 +943,7 @@ async fn the_token_routes_resume_and_restart_without_the_plan_a_bar_showed() {
 #[cfg(windows)]
 #[tokio::test]
 async fn resume_and_reopen_start_an_elevated_agent_in_manual_whatever_it_was_saved_in() {
-    use marshell_protocol::api::SessionMode;
+    use stackade_protocol::api::SessionMode;
     let home = tempfile::tempdir().unwrap();
     let calls = Arc::new(AtomicUsize::new(0));
     let st = state_in(home.path())
@@ -990,7 +990,7 @@ async fn resume_and_reopen_start_an_elevated_agent_in_manual_whatever_it_was_sav
 #[cfg(windows)]
 #[tokio::test]
 async fn an_elevated_recognised_harness_starts_as_its_plain_command_and_resumes_as_its_shell() {
-    use marshell_protocol::api::SessionMode;
+    use stackade_protocol::api::SessionMode;
     let home = tempfile::tempdir().unwrap();
     let calls = Arc::new(AtomicUsize::new(0));
     let st = state_in(home.path())
@@ -1032,11 +1032,11 @@ async fn an_elevated_recognised_harness_starts_as_its_plain_command_and_resumes_
     saved("tk", "kimi");
     st.registry()
         .mark_exited("tk", st.registry().generation("tk").unwrap(), 0);
-    // Marshell keeps no conversation of a recognised harness, so Resume starts the tab's shell, still elevated, and
+    // StackADE keeps no conversation of a recognised harness, so Resume starts the tab's shell, still elevated, and
     // the printer, given no line, prints none.
     let plan = bar_plan(&app, "tk").await;
     assert!(
-        matches!(plan.start, marshell_protocol::api::ResumeStart::Shell { .. }),
+        matches!(plan.start, stackade_protocol::api::ResumeStart::Shell { .. }),
         "{plan:?}"
     );
     trusted.resume("tk", 80, 24, Some(plan), None).await.unwrap();
@@ -1107,7 +1107,7 @@ async fn send_fill_and_attachments_refuse_an_elevated_row() {
 /// request there as in any other tab.
 #[tokio::test]
 async fn a_key_through_the_windows_door_answers_an_elevated_rows_permission_request() {
-    use marshell_protocol::api::LiveState;
+    use stackade_protocol::api::LiveState;
     let home = tempfile::tempdir().unwrap();
     let st = state_in(home.path());
     let _session = elevated_row(&st, "te", "echo");
@@ -1115,7 +1115,7 @@ async fn a_key_through_the_windows_door_answers_an_elevated_rows_permission_requ
         let request = serde_json::json!({"hook_event_name": "PermissionRequest", "tool_name": "Bash"});
         st.registry().question_asked("te", &request);
         st.registry().update_live_event("te", &request, |prev| {
-            marshell_core::agents::claude::status::fold_event(prev, &request, 1_000)
+            stackade_core::agents::claude::status::fold_event(prev, &request, 1_000)
         });
     };
     let shown = || {
@@ -1138,7 +1138,7 @@ async fn a_key_through_the_windows_door_answers_an_elevated_rows_permission_requ
     st.remove_session("te").unwrap().force_kill();
 }
 
-/// PLAN's elevated decision 8: the API refuses writes to an elevated row, `marshell send` included. That refusal comes
+/// PLAN's elevated decision 8: the API refuses writes to an elevated row, `stade send` included. That refusal comes
 /// before the delivery seam's answer (#464), so a Grok Build in front of an elevated row is refused, never copied to. The
 /// router is built outside a runtime, where it starts no foreground watcher to take the forged reading back.
 #[test]
@@ -1151,7 +1151,7 @@ fn send_refuses_an_elevated_row_with_grok_in_front_rather_than_copying() {
     st.registry().set_foreground(
         "tg",
         generation,
-        Some(marshell_protocol::api::Foreground {
+        Some(stackade_protocol::api::Foreground {
             program: "grok".into(),
             command_line: None,
             agent: Some("grok".into()),
@@ -1199,7 +1199,7 @@ async fn ws_input_to_an_elevated_row_is_dropped() {
         .unwrap();
     req.headers_mut().insert(
         "Sec-WebSocket-Protocol",
-        format!("marshell.v1, token.{}", core.endpoint.token).parse().unwrap(),
+        format!("stackade.v1, token.{}", core.endpoint.token).parse().unwrap(),
     );
     let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
     let mut resume = vec![0x13];

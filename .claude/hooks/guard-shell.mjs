@@ -5,7 +5,7 @@
 // `pwsh -c`, `cmd /c`, `iex`, script files and the like too.
 import fs from "node:fs";
 import { spawnSync } from "node:child_process";
-import { P, ask, canon, deny, findGitRoot, homeKey, isMarshellRoot, key, runHook, toAbs } from "./lib.mjs";
+import { P, ask, canon, deny, findGitRoot, homeKey, isStackadeRoot, key, runHook, toAbs } from "./lib.mjs";
 import { ASSIGNMENT, commandIndex, commandOf, cargoWord, isTauriDev, programName, stripBodies, tokenize } from "./shell-words.mjs";
 import { UNKNOWN, parseGitWords, parts as gitArgs, readGit, treeDiscard } from "./git-calls.mjs";
 
@@ -18,12 +18,12 @@ const S2 = "Don't delete a variable-built path recursively. Use a literal scratc
 const S3 = 'The stash is shared with other sessions. Use a WIP commit, or git stash push -u -m "<tag>" and apply by SHA.';
 const S3D =
   "The stash is shared by every session and worktree, so clear or an unnamed drop can destroy another session's work. Drop a stash by its SHA, and only your own.";
-const S4 = "Credential files and the real Marshell token are off limits (SCOPE.md). A live check reads its scratch home's token.";
-const S5 = "Don't name a test binary like a real CLI. Use a name like codex-marshell-test.exe.";
+const S4 = "Credential files and the real StackADE token are off limits (SCOPE.md). A live check reads its scratch home's token.";
+const S5 = "Don't name a test binary like a real CLI. Use a name like codex-stackade-test.exe.";
 const S6 =
-  "The app starts only in a live check, with MARSHELL_HOME, MARSHELL_DEFAULT_FOLDER, MARSHELL_DOWNLOADS, MARSHELL_CLAUDE_SETTINGS, CLAUDE_CONFIG_DIR, CODEX_HOME, COPILOT_HOME, QWEN_HOME and USERPROFILE set to scratch folders (AGENTS.md), each exported or set on the start itself: run .claude/skills/marshell-live-check/live-check.ps1 start, as the marshell-live-check skill says.";
+  "The app starts only in a live check, with STACKADE_HOME, STACKADE_DEFAULT_FOLDER, STACKADE_DOWNLOADS, STACKADE_CLAUDE_SETTINGS, CLAUDE_CONFIG_DIR, CODEX_HOME, COPILOT_HOME, QWEN_HOME and USERPROFILE set to scratch folders (AGENTS.md), each exported or set on the start itself: run .claude/skills/stackade-live-check/live-check.ps1 start, as the stackade-live-check skill says.";
 const S6U =
-  "marshell uninstall with --yes, -y or piped input writes the real harness configs, Codex's ~/.agents skill, ~/.gemini and the WSL distros, which no scratch variable fully redirects, so no session runs it. Plain marshell uninstall only shows what would change; the uninstall code is tested in-process with temporary homes.";
+  "stade uninstall with --yes, -y or piped input writes the real harness configs, Codex's ~/.agents skill, ~/.gemini and the WSL distros, which no scratch variable fully redirects, so no session runs it. Plain stade uninstall only shows what would change; the uninstall code is tested in-process with temporary homes.";
 const S7 = "This can't be undone. Confirm with the user first.";
 const S8 = "Run cargo fmt --all before a Rust commit.";
 const S9 = `Run agy only through the agy-ask skill's script (node .claude/skills/agy-ask/run.mjs <brief file> <output file>), which starts it read-only with no shell; from the shell itself only agy --version, --help or models. Text that mentions agy is fine as a message: -m, --grep, --title or --body, or a quoted heredoc, in git commit, tag, notes, log or show, or gh pr or issue. To search for the word, use the Grep tool.`;
@@ -145,8 +145,8 @@ function listsProcessesByName(cmd) {
 }
 
 const RM_FLAGS =/^-[rRfiIvdx]*[rR][rRfiIvdx]*$|^--recursive$|^-r(e(c(u(r(s(e)?)?)?)?)?)?$/i;
-// Codex's sign-in, Antigravity's and Qwen Code's (both keep Gemini CLI's oauth_creds.json), and Marshell's token.
-const SENSITIVE_SUFFIXES = ["/.codex/auth.json", "/.gemini/oauth_creds.json", "/.qwen/oauth_creds.json", "/.marshell/run/endpoint.json"];
+// Codex's sign-in, Antigravity's and Qwen Code's (both keep Gemini CLI's oauth_creds.json), and StackADE's token.
+const SENSITIVE_SUFFIXES = ["/.codex/auth.json", "/.gemini/oauth_creds.json", "/.qwen/oauth_creds.json", "/.stackade/run/endpoint.json"];
 
 function isEnvFile(base) {
   if (base === ".env") return true;
@@ -251,14 +251,14 @@ function cargoRun(name, args) {
 }
 
 /**
- * Whether `dir` is a Marshell checkout's crate folder `crate` (its path from the root, as parts) or inside it, where
+ * Whether `dir` is a StackADE checkout's crate folder `crate` (its path from the root, as parts) or inside it, where
  * cargo run with no target runs that crate's binary.
  */
 function inCrate(dir, crate) {
   const parts = dir.replace(/\\/g, "/").split("/");
   const low = parts.map((p) => p.toLowerCase());
   for (let at = low.length - crate.length; at > 0; at--) {
-    if (crate.every((c, k) => low[at + k] === c) && isMarshellRoot(parts.slice(0, at).join("/"))) return true;
+    if (crate.every((c, k) => low[at + k] === c) && isStackadeRoot(parts.slice(0, at).join("/"))) return true;
   }
   return false;
 }
@@ -269,7 +269,7 @@ const CLI_CRATE = ["crates", "cli"];
 const runsCrate = (run, dir, crate) =>
   !!run && !run.targets.length && inCrate(run.manifest ? P.dirname(toAbs(run.manifest, dir)) : dir, crate);
 
-const APP = "marshell-app";
+const APP = "stackade-app";
 // Programs that start the program they are given: a word among their arguments that names the app starts it. cmd
 // runs only the word after its /c or /k as a program (`cmd /c dir <app's path>` only lists it), and when that word is
 // start, start's own arguments (`cmd /c start "" <app>`, cmd's detached start).
@@ -283,19 +283,19 @@ const launched = (cmd) => {
 };
 
 /**
- * The marshell CLI's arguments when the command, run in `dir`, runs it: the binary, or cargo run of its crate (by name,
+ * The stade CLI's arguments when the command, run in `dir`, runs it: the binary, or cargo run of its crate (by name,
  * by its manifest, or in its folder); else null.
  */
 function cliArgs(cmd, dir) {
-  if (programName(cmd.word, true) === "marshell") return cmd.args;
+  if (programName(cmd.word, true) === "stade") return cmd.args;
   const run = cargoRun(cmd.name, cmd.args);
-  if (run?.targets.some((t) => t === "marshell-cli" || t === "marshell")) return run.rest;
+  if (run?.targets.some((t) => t === "stackade-cli" || t === "stade")) return run.rest;
   return runsCrate(run, dir, CLI_CRATE) ? run.rest : null;
 }
 
 /**
  * S6: whether a command run in `dir` starts the app: `tauri dev`, the app binary run directly, cargo run of the app's
- * crate (by name, by its manifest, or in its folder), or `marshell new|focus --start`, which launches the app with
+ * crate (by name, by its manifest, or in its folder), or `stade new|focus --start`, which launches the app with
  * the caller's env.
  */
 function startsApp(cmd, dir) {
@@ -308,7 +308,7 @@ function startsApp(cmd, dir) {
   return !!cli && ["new", "focus"].includes((cli[0] ?? "").toLowerCase()) && cli.includes("--start");
 }
 
-/** S6U: `marshell uninstall`, run in `dir`, with consent: --yes, -y, or input piped (`piped`) or redirected in. */
+/** S6U: `stade uninstall`, run in `dir`, with consent: --yes, -y, or input piped (`piped`) or redirected in. */
 function uninstallsWithConsent(cmd, dir, piped) {
   const cli = cliArgs(cmd, dir);
   if (!cli || (cli[0] ?? "").toLowerCase() !== "uninstall") return false;
@@ -319,12 +319,12 @@ function uninstallsWithConsent(cmd, dir, piped) {
 // keeps the three equal). Why all of them: a brief that named four once let a run write the real
 // ~/.claude/settings.json, and each of the others moves real files.
 const SCRATCH_SET = [
-  "MARSHELL_HOME", "MARSHELL_DEFAULT_FOLDER", "MARSHELL_DOWNLOADS", "MARSHELL_CLAUDE_SETTINGS", "CLAUDE_CONFIG_DIR", "CODEX_HOME",
+  "STACKADE_HOME", "STACKADE_DEFAULT_FOLDER", "STACKADE_DOWNLOADS", "STACKADE_CLAUDE_SETTINGS", "CLAUDE_CONFIG_DIR", "CODEX_HOME",
   "COPILOT_HOME", "QWEN_HOME", "USERPROFILE",
 ];
 // The real homes no scratch variable may name: the home folder itself, ~/.claude.json, and these folders in it with
-// anything inside (Marshell's, each harness's, Codex's skills folder, the app's default folder and Downloads).
-const REAL_DIRS = [".marshell", ".claude", ".codex", ".copilot", ".gemini", ".qwen", ".agents", "Marshell", "Downloads"];
+// anything inside (StackADE's, each harness's, Codex's skills folder, the app's default folder and Downloads).
+const REAL_DIRS = [".stackade", ".claude", ".codex", ".copilot", ".gemini", ".qwen", ".agents", "StackADE", "Downloads"];
 // `$env:NAME = value` in PowerShell, which sets the process's environment wherever it stands in the command.
 const PS_ASSIGN = new RegExp(`\\$\\{?env:(${SCRATCH_SET.join("|")})\\}?\\s*=(?!=)\\s*("([^"]*)"|'([^']*)'|[^\\s;&|)]*)`, "gi");
 // USERPROFILE read in a value: the one the command set before it, if it set one (else lib.mjs reads the real one).
@@ -392,7 +392,7 @@ const psAssignments = (body, at) =>
 function rustNeedsFmt(target) {
   if (!fs.existsSync(target)) return false;
   const root = findGitRoot(target);
-  if (!root || !isMarshellRoot(root)) return false;
+  if (!root || !isStackadeRoot(root)) return false;
   const staged = spawnSync("git", ["-C", target, "diff", "--cached", "--name-only"], {
     encoding: "utf8",
     timeout: 3000,
@@ -511,7 +511,7 @@ function evaluate(command, cwd, lang) {
       found(deny(S2));
     }
 
-    // S4: credential files and the real Marshell token
+    // S4: credential files and the real StackADE token
     if (touchesSensitiveFile(name, args)) found(deny(S4));
 
     // S5: a test binary named like a real CLI

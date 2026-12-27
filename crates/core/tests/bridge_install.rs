@@ -1,5 +1,5 @@
-use marshell_core::bridge::{self, BridgeInstall};
-use marshell_core::paths;
+use stackade_core::bridge::{self, BridgeInstall};
+use stackade_core::paths;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -56,7 +56,7 @@ fn installs_the_cli_beside_the_bridge() {
         BridgeInstall::Updated
     );
     bridge::sweep_leftovers(&home, bridge::BRIDGE_EXE);
-    assert_eq!(leftovers(&home, "marshell.old-").len(), 1);
+    assert_eq!(leftovers(&home, "stade.old-").len(), 1);
     assert_eq!(fs::read(paths::bridge_exe(&home)).unwrap(), b"hook");
 }
 
@@ -69,7 +69,7 @@ fn same_bytes_are_unchanged() {
         bridge::install(&source, dir.path(), bridge::BRIDGE_EXE).unwrap(),
         BridgeInstall::Unchanged
     );
-    assert!(leftovers(dir.path(), "marshell-hook.old-").is_empty());
+    assert!(leftovers(dir.path(), "stackade-hook.old-").is_empty());
 }
 
 #[test]
@@ -83,8 +83,8 @@ fn new_bytes_update_and_leave_an_old_copy() {
         BridgeInstall::Updated
     );
     assert_eq!(fs::read(paths::bridge_exe(dir.path())).unwrap(), b"two");
-    assert_eq!(leftovers(dir.path(), "marshell-hook.old-").len(), 1);
-    assert!(leftovers(dir.path(), "marshell-hook.new").is_empty());
+    assert_eq!(leftovers(dir.path(), "stackade-hook.old-").len(), 1);
+    assert!(leftovers(dir.path(), "stackade-hook.new").is_empty());
 }
 
 #[test]
@@ -93,17 +93,17 @@ fn sweep_removes_leftovers() {
     let bin = paths::bin_dir(dir.path());
     fs::create_dir_all(&bin).unwrap();
     for name in [
-        "marshell-hook.old-1.exe",
-        "marshell-hook.new.exe",
-        "marshell-hook.exe",
+        "stackade-hook.old-1.exe",
+        "stackade-hook.new.exe",
+        "stackade-hook.exe",
         "other.txt",
     ] {
         fs::write(bin.join(name), b"x").unwrap();
     }
     bridge::sweep_leftovers(dir.path(), bridge::BRIDGE_EXE);
-    assert!(leftovers(dir.path(), "marshell-hook.old-").is_empty());
-    assert!(leftovers(dir.path(), "marshell-hook.new").is_empty());
-    assert!(bin.join("marshell-hook.exe").exists());
+    assert!(leftovers(dir.path(), "stackade-hook.old-").is_empty());
+    assert!(leftovers(dir.path(), "stackade-hook.new").is_empty());
+    assert!(bin.join("stackade-hook.exe").exists());
     assert!(bin.join("other.txt").exists());
 }
 
@@ -136,13 +136,13 @@ fn updates_while_the_old_bridge_is_running() {
         BridgeInstall::Updated
     );
     assert_eq!(fs::read(&installed).unwrap(), b"a different bridge");
-    assert_eq!(leftovers(home, "marshell-hook.old-").len(), 1);
+    assert_eq!(leftovers(home, "stackade-hook.old-").len(), 1);
 
     child.0.kill().unwrap();
     child.0.wait().unwrap();
     for _ in 0..20 {
         bridge::sweep_leftovers(home, bridge::BRIDGE_EXE);
-        if leftovers(home, "marshell-hook.old-").is_empty() {
+        if leftovers(home, "stackade-hook.old-").is_empty() {
             return;
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
@@ -205,9 +205,9 @@ fn two_ensures_at_once_both_succeed_and_leave_one_bridge() {
     });
     assert!(results.iter().all(|r| r.is_ok()), "{results:?}");
     assert_eq!(
-        leftovers(&home, "marshell-hook"),
-        vec![format!("marshell-hook{}", std::env::consts::EXE_SUFFIX)]
+        leftovers(&home, "stackade-hook"),
+        vec![format!("stackade-hook{}", std::env::consts::EXE_SUFFIX)]
     );
-    assert!(leftovers(&home, "marshell.new").is_empty());
-    assert!(leftovers(&home, "marshell.old-").is_empty());
+    assert!(leftovers(&home, "stade.new").is_empty());
+    assert!(leftovers(&home, "stade.old-").is_empty());
 }

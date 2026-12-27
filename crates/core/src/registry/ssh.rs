@@ -11,7 +11,7 @@
 
 use super::{Entry, Registry};
 use crate::pty::{RemoteReport, RemoteSource};
-use marshell_protocol::api::{SessionState, SshInfo, SshTarget};
+use stackade_protocol::api::{SessionState, SshInfo, SshTarget};
 use std::collections::VecDeque;
 use std::time::Instant;
 
@@ -248,7 +248,7 @@ impl Entry {
     }
 
     /// A reading started at `read_from` couldn't read the processes at all. With no `ssh` shown, what was held from
-    /// before it is the shell's own, as every report was before the watcher placed them: a tab Marshell can't see into
+    /// before it is the shell's own, as every report was before the watcher placed them: a tab StackADE can't see into
     /// keeps following `cd`. A shown `ssh` stays, and so does what it was given. True when the row changed.
     fn ssh_unread(&mut self, read_from: Instant) -> bool {
         self.info.ssh.is_none() && self.place_before(read_from)
@@ -437,7 +437,7 @@ mod tests {
     use super::super::Relaunch;
     use super::*;
     use crate::pty::Mark;
-    use marshell_protocol::api::UiView;
+    use stackade_protocol::api::UiView;
     use std::time::Duration;
 
     fn relaunch() -> Relaunch {
@@ -460,7 +460,7 @@ mod tests {
         }
     }
 
-    fn row(reg: &Registry) -> marshell_protocol::api::SessionInfo {
+    fn row(reg: &Registry) -> stackade_protocol::api::SessionInfo {
         reg.snapshot().sessions[0].clone()
     }
 
@@ -503,7 +503,7 @@ mod tests {
         reg
     }
 
-    /// #410, marshell-reviewer's Minor on `10f87257`: a directory report drops what a Resume click found of that
+    /// #410, stackade-reviewer's Minor on `10f87257`: a directory report drops what a Resume click found of that
     /// directory only once it is the shell's own. A report held for the watcher may be an `ssh`'s remote shell's, so the
     /// finding stays while it waits; the reading that places it as the shell's drops it.
     #[test]
@@ -753,7 +753,7 @@ mod tests {
         reg.ssh_seen("a", second, 9, &argv("ssh box"), None, None);
         assert!(row(&reg).ssh.is_some());
         let (_, third) = reg
-            .begin_restart("a", None::<marshell_protocol::api::SessionMode>)
+            .begin_restart("a", None::<stackade_protocol::api::SessionMode>)
             .unwrap();
         assert_eq!(row(&reg).ssh, None);
         reg.report_remote("a", second, remote(RemoteSource::Context, None, "/srv"));

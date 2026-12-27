@@ -4,11 +4,11 @@ mod common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use marshell_core::history::archive::{archive_paths, copy_transcript};
-use marshell_core::history::marks;
-use marshell_core::server::{AppState, router};
-use marshell_protocol::api::{Profile, ShellFamily};
 use serde_json::{Value, json};
+use stackade_core::history::archive::{archive_paths, copy_transcript};
+use stackade_core::history::marks;
+use stackade_core::server::{AppState, router};
+use stackade_protocol::api::{Profile, ShellFamily};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use tower::ServiceExt;
@@ -18,7 +18,7 @@ const PORT: u16 = 5557;
 const ID: &str = "00000000-0000-4000-8000-000000000001";
 const BASIC: &str = include_str!("fixtures/claude/transcripts/2.1.309/basic.jsonl");
 const NO_SUCH: &str = "No such conversation.";
-const NO_COPY: &str = "Marshell has no copy of this conversation yet.";
+const NO_COPY: &str = "StackADE has no copy of this conversation yet.";
 const RUNNING_IN_A_TAB: &str = "This conversation is already running in a terminal. Use Go to terminal.";
 const NO_CONVERSATION: &str = "Claude Code no longer has this conversation, so it can't be resumed.";
 
@@ -217,7 +217,7 @@ async fn concurrent_tab_renames_keep_ended_tabs_and_conversations_together() {
     reserve_tab(&env, "t1", Some("claude"));
     env.state
         .registry()
-        .set_state("t1", marshell_protocol::api::SessionState::Ended);
+        .set_state("t1", stackade_protocol::api::SessionState::Ended);
     for round in 0..10 {
         let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(20));
         let mut tasks = Vec::new();
@@ -326,7 +326,7 @@ async fn peek_until(app: &axum::Router, tab: &str, text: &str) -> String {
 #[tokio::test]
 async fn resume_starts_claude_with_the_session_in_its_folder() {
     let env = env();
-    // The transcript is Claude's own file, outside the Marshell home; the archive is Marshell's copy.
+    // The transcript is Claude's own file, outside the StackADE home; the archive is StackADE's copy.
     let claude_dir = tempfile::tempdir().unwrap();
     let transcript = index_session(&env, ID, claude_dir.path());
     let meta = env.state.history().latest_for_tab("t1").unwrap();
@@ -423,7 +423,7 @@ async fn resume_never_follows_the_transcript_path_through_a_link_the_guard_refus
 /// refused with (ruling 43 on #437).
 #[cfg(windows)]
 const CANT_FOLLOW_LINK: &str =
-    "Marshell won't open this conversation: its file is reached through a link Marshell can't follow safely.";
+    "StackADE won't open this conversation: its file is reached through a link StackADE can't follow safely.";
 
 /// A WSL profile for `distro` that runs the printing fake agent: only `-d <distro>` in its argv makes it that distro's
 /// profile, and the print shows the rest of the line `wsl.exe` would get. No test starts a real `wsl.exe`.
@@ -447,7 +447,7 @@ fn index_wsl_session(env: &Env, distro: &str) -> tempfile::TempDir {
     index_session(env, ID, claude_dir.path());
     let mut meta = env.state.history().latest_for_tab("t1").unwrap();
     meta.distro = Some(distro.to_string());
-    marshell_core::history::archive::write_meta(env.home.path(), &meta).unwrap();
+    stackade_core::history::archive::write_meta(env.home.path(), &meta).unwrap();
     // The caller keeps the folder (and the transcript in it) until the request is answered.
     claude_dir
 }
@@ -522,7 +522,7 @@ async fn resume_never_opens_a_network_or_relative_folder_a_hook_reported() {
     let mut cases = vec![
         (
             "src".to_string(),
-            "Marshell can't tell where src is on this PC, so {action} can't open it.".to_string(),
+            "StackADE can't tell where src is on this PC, so {action} can't open it.".to_string(),
         ),
         (
             r"\\nohost.invalid\share\proj".into(),
@@ -548,7 +548,7 @@ async fn resume_never_opens_a_network_or_relative_folder_a_hook_reported() {
     if cfg!(windows) {
         cases.push((
             "/c/Windows".into(),
-            "Marshell can't tell where /c/Windows is on this PC, so {action} can't open it.".into(),
+            "StackADE can't tell where /c/Windows is on this PC, so {action} can't open it.".into(),
         ));
     }
     for (cwd, reason) in cases {
@@ -620,17 +620,17 @@ async fn resume_goes_on_when_the_agent_in_the_tab_has_ended() {
     let mut end = req("POST", "/v1/hook", None);
     *end.body_mut() = Body::from(br#"{"hook_event_name":"SessionEnd"}"#.to_vec());
     for (k, v) in [
-        ("x-marshell-role", "event"),
-        ("x-marshell-agent", "claude"),
-        ("x-marshell-tab", &tab),
-        ("x-marshell-version", "0.0.0"),
+        ("x-stackade-role", "event"),
+        ("x-stackade-agent", "claude"),
+        ("x-stackade-tab", &tab),
+        ("x-stackade-version", "0.0.0"),
     ] {
         end.headers_mut().insert(k, v.parse().unwrap());
     }
     assert_eq!(call(&env.app, end).await.0, StatusCode::NO_CONTENT);
     let row = env.state.registry().row(&tab).unwrap();
     assert!(
-        !row.running() && row.state == marshell_protocol::api::SessionState::Running,
+        !row.running() && row.state == stackade_protocol::api::SessionState::Running,
         "{row:?}"
     );
     let (status, text) = call(&env.app, req("POST", &uri, Some(resume_body()))).await;
@@ -672,7 +672,7 @@ async fn a_resumed_conversation_is_refused_while_its_harness_runs_and_reports_no
         hook(&env, "t1", agent, "SessionStart", ID, &transcript).await;
         env.state
             .registry()
-            .set_state("t1", marshell_protocol::api::SessionState::Ended);
+            .set_state("t1", stackade_protocol::api::SessionState::Ended);
 
         let uri = format!("/v1/history/{agent}/{ID}/resume");
         let (status, text) = call(&env.app, req("POST", &uri, Some(resume_body()))).await;
@@ -699,7 +699,7 @@ async fn a_resumed_conversation_is_refused_while_its_harness_runs_and_reports_no
 /// first prompt), while it is also resumed by hand in a shell tab, reports there and quits. The new tab still runs it.
 #[tokio::test]
 async fn a_resumed_conversation_stays_refused_after_it_ran_and_left_in_another_tab() {
-    let away = marshell_protocol::api::UiView {
+    let away = stackade_protocol::api::UiView {
         window_focused: false,
         visible_tabs: Vec::new(),
         main_tab: None,
@@ -718,9 +718,9 @@ async fn a_resumed_conversation_stays_refused_after_it_ran_and_left_in_another_t
         };
         reserve_tab(&env, "t9", None);
         let mark = |mark| env.state.registry().mark("t9", mark, &away);
-        mark(marshell_core::pty::Mark::Executed);
+        mark(stackade_core::pty::Mark::Executed);
         hook(&env, "t9", agent, "SessionStart", ID, &env.work.path().join(name)).await;
-        mark(marshell_core::pty::Mark::Finished(Some(0)));
+        mark(stackade_core::pty::Mark::Finished(Some(0)));
 
         let told = get_json(&env.app, "/v1/sessions").await.1["conversations"].clone();
         let (second, answer) = call(&env.app, req("POST", &uri, Some(resume_body()))).await;
@@ -760,7 +760,7 @@ fn record(env: &Env, tab: &str, agent: &str, id: &str, at_ms: u64) {
 /// the harness `harness` running in it. Its programs wait on their input.
 fn next_run(env: Env, agent: Option<&str>, harness: &str) -> Env {
     let Env { home, work, .. } = env;
-    let tab = marshell_protocol::api::SavedTab {
+    let tab = stackade_protocol::api::SavedTab {
         tab_id: "t1".into(),
         name: "Tab".into(),
         agent: agent.map(str::to_string),
@@ -775,15 +775,15 @@ fn next_run(env: Env, agent: Option<&str>, harness: &str) -> Env {
         named: None,
         terminal_background: None,
     };
-    let layout = marshell_protocol::api::LayoutDoc {
+    let layout = stackade_protocol::api::LayoutDoc {
         tabs: vec![tab],
         ..Default::default()
     };
-    marshell_core::layout::save(home.path(), &layout).unwrap();
+    stackade_core::layout::save(home.path(), &layout).unwrap();
     env_with(home, work, waiter())
 }
 
-/// marshell-reviewer's Important 1 on `38b6ee53` (#647): a shell tab of the last run whose harness was typed by hand
+/// stackade-reviewer's Important 1 on `38b6ee53` (#647): a shell tab of the last run whose harness was typed by hand
 /// brings it back with its own Resume. The row is a shell's (no `agent`), and nothing names the harness there before it
 /// reports: its conversation runs from the start all the same.
 #[tokio::test]
@@ -852,7 +852,7 @@ async fn a_tabs_own_resume_or_restart_holds_a_conversation_the_app_had_not_seen_
 /// prompt, before the move.
 #[tokio::test]
 async fn a_conversation_resumed_in_the_sidebars_shell_is_refused_once_that_shell_is_a_tab() {
-    let away = marshell_protocol::api::UiView {
+    let away = stackade_protocol::api::UiView {
         window_focused: false,
         visible_tabs: Vec::new(),
         main_tab: None,
@@ -878,7 +878,7 @@ async fn a_conversation_resumed_in_the_sidebars_shell_is_refused_once_that_shell
                 Some(_) => env
                     .state
                     .registry()
-                    .mark(tab.as_str(), marshell_core::pty::Mark::Finished(Some(0)), &away),
+                    .mark(tab.as_str(), stackade_core::pty::Mark::Finished(Some(0)), &away),
                 None => {}
             }
             let (adopted, text) = call(&env.app, req("POST", "/v1/shell-panel/adopt", None)).await;
@@ -924,7 +924,7 @@ fn held_look_up(_: char) -> bool {
     false
 }
 
-/// marshell-reviewer's Important 2 on `38b6ee53` (#647): of two Resumes of one conversation at once, one starts it. The
+/// stackade-reviewer's Important 2 on `38b6ee53` (#647): of two Resumes of one conversation at once, one starts it. The
 /// second finds it held though the first is still looking its transcript up. A conversation that starts running in a
 /// tab meanwhile stops the Resume too, and one that doesn't start is let go.
 #[tokio::test]
@@ -997,11 +997,11 @@ async fn two_resumes_of_one_conversation_at_once_start_one_harness() {
         reserve_tab(&env, "t9", Some(agent));
         env.state.registry().report_harness(
             "t9",
-            marshell_core::registry::HarnessReport::Started {
+            stackade_core::registry::HarnessReport::Started {
                 agent,
                 session_id: Some(ID),
                 dir: None,
-                start: marshell_core::registry::Start::Conversation,
+                start: stackade_core::registry::Start::Conversation,
             },
         );
         LOOK_UPS_HELD.store(false, SeqCst);
@@ -1015,7 +1015,7 @@ async fn two_resumes_of_one_conversation_at_once_start_one_harness() {
         // That Resume started nothing: the conversation is free again once the tab's harness is gone.
         env.state
             .registry()
-            .set_state("t9", marshell_protocol::api::SessionState::Ended);
+            .set_state("t9", stackade_protocol::api::SessionState::Ended);
         let (status, text) = press().await.unwrap();
         assert_eq!(status, StatusCode::OK, "{agent}: {text}");
         stop_tab(&env, &tab_of(&text));
@@ -1028,7 +1028,7 @@ async fn two_resumes_of_one_conversation_at_once_start_one_harness() {
 #[tokio::test]
 async fn resume_goes_on_for_the_conversation_that_left_a_shell_tab_and_not_for_the_one_that_runs_there() {
     let shell_mark = |env: &Env, mark| {
-        let away = marshell_protocol::api::UiView {
+        let away = stackade_protocol::api::UiView {
             window_focused: false,
             visible_tabs: Vec::new(),
             main_tab: None,
@@ -1060,7 +1060,7 @@ async fn resume_goes_on_for_the_conversation_that_left_a_shell_tab_and_not_for_t
         };
         let told = async || get_json(&env.app, "/v1/sessions").await.1["conversations"].clone();
 
-        shell_mark(&env, marshell_core::pty::Mark::Executed);
+        shell_mark(&env, stackade_core::pty::Mark::Executed);
         start(first, ID).await;
         assert_eq!(resume(first, ID).await, StatusCode::CONFLICT, "{case}");
         assert_eq!(
@@ -1069,11 +1069,11 @@ async fn resume_goes_on_for_the_conversation_that_left_a_shell_tab_and_not_for_t
             "{case}"
         );
 
-        shell_mark(&env, marshell_core::pty::Mark::Finished(Some(0)));
+        shell_mark(&env, stackade_core::pty::Mark::Finished(Some(0)));
         assert_eq!(resume(first, ID).await, StatusCode::OK, "{case}: back at the prompt");
         assert_eq!(told().await, Value::Null, "{case}");
 
-        shell_mark(&env, marshell_core::pty::Mark::Executed);
+        shell_mark(&env, stackade_core::pty::Mark::Executed);
         start(second, CODEX_ID).await;
         assert_eq!(
             told().await,
@@ -1193,7 +1193,7 @@ async fn history_off_is_503() {
 fn reserve_tab(env: &Env, tab: &str, agent: Option<&str>) {
     env.state.registry().reserve(
         tab,
-        marshell_core::registry::Relaunch {
+        stackade_core::registry::Relaunch {
             elevated: false,
             profile_id: "printer".into(),
             agent: agent.map(str::to_string),
@@ -1327,8 +1327,8 @@ async fn marks_an_older_version_wrote_open_without_their_bookmarks() {
 }
 
 #[tokio::test]
-async fn delete_removes_only_marshells_copy() {
-    use marshell_core::{history::marks, store::bak_path};
+async fn delete_removes_only_stackades_copy() {
+    use stackade_core::{history::marks, store::bak_path};
     let env = env();
     let transcript = seed(&env, ID);
     let (archive, meta) = archive_paths(env.home.path(), "claude", ID);
@@ -1372,7 +1372,7 @@ async fn delete_refuses_a_running_conversation() {
         (status, text.as_str()),
         (
             StatusCode::CONFLICT,
-            "This conversation is running in a terminal. Close the terminal first, then delete Marshell's copy."
+            "This conversation is running in a terminal. Close the terminal first, then delete StackADE's copy."
         )
     );
     assert!(archive_paths(env.home.path(), "claude", ID).0.exists());
@@ -1390,14 +1390,14 @@ async fn delete_refuses_a_copy_in_progress() {
     seed(&env, ID);
     let history = env.state.history();
     history.set_settle(Duration::from_secs(60));
-    marshell_core::history::recorder::schedule_copy(history.clone(), history.latest_for_tab("t1").unwrap());
+    stackade_core::history::recorder::schedule_copy(history.clone(), history.latest_for_tab("t1").unwrap());
     let result = call(&env.app, req("DELETE", &format!("/v1/history/claude/{ID}"), None)).await;
     history.flush(Duration::from_secs(5));
     assert_eq!(
         (result.0, result.1.as_str()),
         (
             StatusCode::CONFLICT,
-            "Marshell is saving this conversation right now. Try again in a moment."
+            "StackADE is saving this conversation right now. Try again in a moment."
         )
     );
     assert!(archive_paths(env.home.path(), "claude", ID).0.exists());
@@ -1456,7 +1456,7 @@ async fn marks_writes_do_not_lose_an_edit() {
     for task in tasks {
         task.await.unwrap();
     }
-    let marks = marshell_core::history::marks::read(env.home.path(), "claude", ID);
+    let marks = stackade_core::history::marks::read(env.home.path(), "claude", ID);
     assert_eq!(marks.tags, ["tag9"]);
     assert!(marks.pinned);
     let (_, list) = get_json(&env.app, "/v1/history").await;
@@ -1601,7 +1601,7 @@ async fn call_typed(app: &axum::Router, request: Request<Body>) -> (StatusCode, 
 #[tokio::test]
 async fn export_routes_answer_both_formats_and_404_without_a_copy() {
     let env = env();
-    // A prompt that holds a key, in Marshell's copy.
+    // A prompt that holds a key, in StackADE's copy.
     let transcript = index_session(&env, ID, env.work.path());
     std::fs::write(
         &transcript,
@@ -1696,15 +1696,15 @@ async fn the_routes_for_recordings_and_bookmarks_answer_as_any_unknown_route() {
     }
 }
 
-/// Seeds a Marshell home for the slice 5a live check: the five transcript fixtures as archived Claude sessions, each with
+/// Seeds a StackADE home for the slice 5a live check: the five transcript fixtures as archived Claude sessions, each with
 /// its sidecar and zstd copy, in two project folders. The transcripts sit in `<seed>/../transcripts`; the one for
 /// `…0b4` is deleted after its copy, so Resume refuses it. Run with
-/// `MARSHELL_SEED_HOME=<scratch>\home cargo test -p marshell-core --test history_api seed_history_home -- --ignored`.
+/// `STACKADE_SEED_HOME=<scratch>\home cargo test -p stackade-core --test history_api seed_history_home -- --ignored`.
 #[test]
 #[ignore]
 fn seed_history_home() {
-    use marshell_core::history::SessionMeta;
-    let home = PathBuf::from(std::env::var("MARSHELL_SEED_HOME").expect("MARSHELL_SEED_HOME names the home to seed"));
+    use stackade_core::history::SessionMeta;
+    let home = PathBuf::from(std::env::var("STACKADE_SEED_HOME").expect("STACKADE_SEED_HOME names the home to seed"));
     let root = home.parent().expect("the seed home has a parent folder").to_path_buf();
     let transcripts = root.join("transcripts");
     let (demo, billing) = (root.join("work").join("demo"), root.join("work").join("billing"));
@@ -1772,7 +1772,7 @@ const CODEX_OUTSIDE: &str = "00000000-0000-4000-8000-0000000000e2";
 
 #[tokio::test]
 async fn import_status_route_reports_progress() {
-    use marshell_core::history::import::{ImportRoots, Timing};
+    use stackade_core::history::import::{ImportRoots, Timing};
     let env = env();
     // Without an importer the route answers from the settings alone.
     let (status, idle) = get_json(&env.app, "/v1/history/import").await;
@@ -1842,14 +1842,14 @@ async fn import_status_route_refuses_without_the_bearer() {
 const CODEX_ID: &str = "00000000-0000-4000-8000-0000000000c2";
 const CODEX_ROLLOUT: &str = include_str!("fixtures/codex/exec.jsonl");
 
-/// Copies the exec fixture into the archive as a Codex conversation run outside Marshell. The rollout file sits
+/// Copies the exec fixture into the archive as a Codex conversation run outside StackADE. The rollout file sits
 /// in a Codex-style folder under `dir`, and the conversation's folder is the env's work folder.
 fn seed_codex(env: &Env, dir: &Path) -> PathBuf {
     let folder = dir.join("sessions/2026/10/24");
     std::fs::create_dir_all(&folder).unwrap();
     let source = folder.join(format!("rollout-2026-10-24T09-00-00-{CODEX_ID}.jsonl"));
     std::fs::write(&source, CODEX_ROLLOUT).unwrap();
-    let meta = marshell_core::history::SessionMeta {
+    let meta = stackade_core::history::SessionMeta {
         agent: "codex".into(),
         session_id: CODEX_ID.into(),
         tab_id: String::new(),
@@ -1858,7 +1858,7 @@ fn seed_codex(env: &Env, dir: &Path) -> PathBuf {
         started_ms: 1_000,
         updated_ms: 2_000,
         previous_in_tab: None,
-        client: marshell_protocol::history::Client::Terminal,
+        client: stackade_protocol::history::Client::Terminal,
         preset: None,
         distro: None,
         own_agent: None,
@@ -1880,7 +1880,7 @@ async fn a_codex_conversation_opens_from_the_archive() {
 }
 
 const QWEN_ID: &str = "00000000-0000-4000-8000-000000000002";
-/// A Qwen Code chat an older Marshell copied: its fixtures went with its adapter (#360), so a short one stands in.
+/// A Qwen Code chat an older StackADE copied: its fixtures went with its adapter (#360), so a short one stands in.
 const QWEN_CHAT: &str = concat!(
     r#"{"uuid":"a","sessionId":"00000000-0000-4000-8000-000000000002","timestamp":"2026-11-20T16:32:58.288Z","type":"user","message":{"role":"user","parts":[{"text":"hello"}]}}"#,
     "\n",
@@ -1897,12 +1897,12 @@ fn qwen_chat_path(dir: &Path, id: &str) -> PathBuf {
         .join(format!("{id}.jsonl"))
 }
 
-/// Copies the recorded Qwen chat into the archive as a conversation run outside Marshell.
+/// Copies the recorded Qwen chat into the archive as a conversation run outside StackADE.
 fn seed_qwen(env: &Env, dir: &Path) -> PathBuf {
     let source = qwen_chat_path(dir, QWEN_ID);
     std::fs::create_dir_all(source.parent().unwrap()).unwrap();
     std::fs::write(&source, QWEN_CHAT).unwrap();
-    let meta = marshell_core::history::SessionMeta {
+    let meta = stackade_core::history::SessionMeta {
         agent: "qwen".into(),
         session_id: QWEN_ID.into(),
         tab_id: String::new(),
@@ -1911,7 +1911,7 @@ fn seed_qwen(env: &Env, dir: &Path) -> PathBuf {
         started_ms: 1_000,
         updated_ms: 2_000,
         previous_in_tab: None,
-        client: marshell_protocol::history::Client::Terminal,
+        client: stackade_protocol::history::Client::Terminal,
         preset: None,
         distro: None,
         own_agent: None,
@@ -1921,7 +1921,7 @@ fn seed_qwen(env: &Env, dir: &Path) -> PathBuf {
 }
 
 const COPILOT_ID: &str = "00000000-0000-4000-8000-000000000001";
-/// A Copilot CLI event log an older Marshell copied: its fixtures went with its adapter (#359), so a short one stands in.
+/// A Copilot CLI event log an older StackADE copied: its fixtures went with its adapter (#359), so a short one stands in.
 const COPILOT_LOG: &str = concat!(
     r#"{"type":"user.message","data":{"content":"hello"},"id":"a","timestamp":"2026-11-20T16:32:58.288Z"}"#,
     "\n",
@@ -1934,12 +1934,12 @@ fn copilot_log_path(dir: &Path, id: &str) -> PathBuf {
     dir.join(".copilot").join("session-state").join(id).join("events.jsonl")
 }
 
-/// Copies the recorded Copilot event log into the archive as a conversation run outside Marshell.
+/// Copies the recorded Copilot event log into the archive as a conversation run outside StackADE.
 fn seed_copilot(env: &Env, dir: &Path) -> PathBuf {
     let source = copilot_log_path(dir, COPILOT_ID);
     std::fs::create_dir_all(source.parent().unwrap()).unwrap();
     std::fs::write(&source, COPILOT_LOG).unwrap();
-    let meta = marshell_core::history::SessionMeta {
+    let meta = stackade_core::history::SessionMeta {
         agent: "copilot".into(),
         session_id: COPILOT_ID.into(),
         tab_id: String::new(),
@@ -1948,7 +1948,7 @@ fn seed_copilot(env: &Env, dir: &Path) -> PathBuf {
         started_ms: 1_000,
         updated_ms: 2_000,
         previous_in_tab: None,
-        client: marshell_protocol::history::Client::Terminal,
+        client: stackade_protocol::history::Client::Terminal,
         preset: None,
         distro: None,
         own_agent: None,
@@ -1957,7 +1957,7 @@ fn seed_copilot(env: &Env, dir: &Path) -> PathBuf {
     source
 }
 
-/// Conversations of recognised harnesses that an older Marshell indexed and copied (Qwen Code's, Copilot CLI's) are
+/// Conversations of recognised harnesses that an older StackADE indexed and copied (Qwen Code's, Copilot CLI's) are
 /// not listed, searched or opened. Their rows, their copies and the CLIs' own files all stay where they are.
 #[tokio::test]
 async fn history_shows_no_conversation_of_a_recognised_harness_and_deletes_none() {
@@ -1979,7 +1979,7 @@ async fn history_shows_no_conversation_of_a_recognised_harness_and_deletes_none(
             env.state.history().get(agent, id).unwrap().is_some(),
             "{agent}: the row stays"
         );
-        let (archive, _) = marshell_core::history::archive::archive_paths(env.home.path(), agent, id);
+        let (archive, _) = stackade_core::history::archive::archive_paths(env.home.path(), agent, id);
         assert!(archive.exists(), "{agent}: the copy stays");
     }
     for source in sources {
@@ -2088,7 +2088,7 @@ fn write_aged(path: &Path, body: &[u8], days: u64) {
 /// The storage thread with nothing to wait for: an hour between ticks, and files count at once.
 fn start_storage(env: &Env) {
     env.state
-        .start_storage_with(marshell_core::history::storage::StorageTiming {
+        .start_storage_with(stackade_core::history::storage::StorageTiming {
             tick: Duration::from_secs(3600),
             cleanup_every: Duration::from_secs(3600),
             settle: Duration::ZERO,
@@ -2178,29 +2178,29 @@ async fn the_settings_route_refuses_a_backup_folder_with_the_reason_and_does_not
     assert_eq!(settings["history_backup_dir"], Value::Null);
     let outer = tempfile::tempdir().unwrap();
     let theirs = tempfile::tempdir().unwrap();
-    let target = theirs.path().join("Marshell history");
+    let target = theirs.path().join("StackADE history");
     std::fs::create_dir(&target).unwrap();
     std::fs::write(
-        target.join(".marshell-backup.json"),
+        target.join(".stackade-backup.json"),
         r#"{"install_id":"00000000000000000000000000000000"}"#,
     )
     .unwrap();
     let unmarked = tempfile::tempdir().unwrap();
-    std::fs::create_dir(unmarked.path().join("Marshell history")).unwrap();
-    std::fs::write(unmarked.path().join("Marshell history").join("notes.txt"), b"mine").unwrap();
+    std::fs::create_dir(unmarked.path().join("StackADE history")).unwrap();
+    std::fs::write(unmarked.path().join("StackADE history").join("notes.txt"), b"mine").unwrap();
     let cases = [
         (outer.path().join("nope"), "That folder doesn't exist."),
         (
             env.home.path().to_path_buf(),
-            "Choose a folder outside Marshell's own folder.",
+            "Choose a folder outside StackADE's own folder.",
         ),
         (
             theirs.path().to_path_buf(),
-            "That folder holds another Marshell's backup. Choose another folder.",
+            "That folder holds another StackADE's backup. Choose another folder.",
         ),
         (
             unmarked.path().to_path_buf(),
-            "That folder already has a \"Marshell history\" folder that Marshell didn't make. Choose another folder.",
+            "That folder already has a \"StackADE history\" folder that StackADE didn't make. Choose another folder.",
         ),
     ];
     for (dir, copy) in cases {
@@ -2213,7 +2213,7 @@ async fn the_settings_route_refuses_a_backup_folder_with_the_reason_and_does_not
         assert_eq!(back["history_backup_dir"], Value::Null, "{dir:?} was saved");
     }
     assert_eq!(
-        std::fs::read(unmarked.path().join("Marshell history").join("notes.txt")).unwrap(),
+        std::fs::read(unmarked.path().join("StackADE history").join("notes.txt")).unwrap(),
         b"mine"
     );
     let good = tempfile::tempdir().unwrap();
@@ -2234,12 +2234,12 @@ async fn a_saved_age_limit_removes_what_the_preview_listed_and_the_last_cleanup_
     write_aged(&image("t3"), b"new", 1);
     // A pinned conversation's image is as old as the rest, and stays.
     write_aged(&image("t4"), b"pinned", 100);
-    // The limits are for images alone (#701): an old file where recordings were is not Marshell's.
+    // The limits are for images alone (#701): an old file where recordings were is not StackADE's.
     let theirs = env.home.path().join("history/recordings/demo-1000.cast");
     write_aged(&theirs, b"theirs", 100);
     let transcript = env.work.path().join(format!("{ID}.jsonl"));
     std::fs::write(&transcript, BASIC).unwrap();
-    let meta = marshell_core::history::SessionMeta {
+    let meta = stackade_core::history::SessionMeta {
         agent: "claude".into(),
         session_id: ID.into(),
         tab_id: "t4".into(),
@@ -2253,7 +2253,7 @@ async fn a_saved_age_limit_removes_what_the_preview_listed_and_the_last_cleanup_
         distro: None,
         own_agent: None,
     };
-    marshell_core::history::archive::write_meta(env.home.path(), &meta).unwrap();
+    stackade_core::history::archive::write_meta(env.home.path(), &meta).unwrap();
     let pinned = marks::Marks {
         pinned: true,
         ..marks::Marks::default()
@@ -2345,7 +2345,7 @@ async fn the_report_shows_the_saved_backup_folder_at_once() {
 async fn a_cleanup_keeps_the_images_of_a_tab_restored_from_the_last_run() {
     let env = env();
     // A tab from the last run: in the sidebar as Ended, with no session.
-    let saved = marshell_protocol::api::SavedTab {
+    let saved = stackade_protocol::api::SavedTab {
         tab_id: "t7".into(),
         name: "Last run".into(),
         agent: None,
@@ -2362,7 +2362,7 @@ async fn a_cleanup_keeps_the_images_of_a_tab_restored_from_the_last_run() {
     };
     env.state.registry().seed_ended(
         &[saved],
-        |tab| marshell_core::registry::Relaunch {
+        |tab| stackade_core::registry::Relaunch {
             elevated: false,
             profile_id: tab.profile_id.clone(),
             agent: None,
@@ -2373,7 +2373,7 @@ async fn a_cleanup_keeps_the_images_of_a_tab_restored_from_the_last_run() {
         },
         |tab| tab.profile_id.clone(),
     );
-    let image = marshell_core::paths::attachments_dir(env.home.path())
+    let image = stackade_core::paths::attachments_dir(env.home.path())
         .join("t7")
         .join("a.png");
     write_aged(&image, b"png", 90);
@@ -2392,7 +2392,7 @@ async fn a_cleanup_keeps_the_images_of_a_tab_restored_from_the_last_run() {
 }
 
 /// The own agent "my-claude", "My Claude", whose program is Claude Code's (a preset that runs `claude`), in the
-/// Marshell home's `agents.json`, with "my-codex" and "my-antigravity", whose programs are Codex's and Antigravity's.
+/// StackADE home's `agents.json`, with "my-codex" and "my-antigravity", whose programs are Codex's and Antigravity's.
 fn write_own_claude(home: &Path) {
     let own = json!({
         "id": "my-claude", "name": "My Claude", "cli": "My Claude", "mark": "generic",
@@ -2449,16 +2449,16 @@ fn own_env_with(profile: Profile) -> Env {
     }
 }
 
-/// Reserves `tab` as Marshell launches the own agent "my-claude": its program is Claude Code's, whose hooks speak for it.
+/// Reserves `tab` as StackADE launches the own agent "my-claude": its program is Claude Code's, whose hooks speak for it.
 fn reserve_own_tab(env: &Env, tab: &str) {
     reserve_own_tab_as(env, tab, ("my-claude", "My Claude"), "claude");
 }
 
-/// Reserves `tab` as Marshell launches the own agent `(id, name)`, whose program is `harness`'s, whose hooks speak for it.
+/// Reserves `tab` as StackADE launches the own agent `(id, name)`, whose program is `harness`'s, whose hooks speak for it.
 fn reserve_own_tab_as(env: &Env, tab: &str, (id, name): (&str, &str), harness: &str) {
     env.state.registry().reserve_script(
         tab,
-        marshell_core::registry::Relaunch {
+        stackade_core::registry::Relaunch {
             elevated: false,
             profile_id: "printer".into(),
             agent: Some(id.into()),
@@ -2469,7 +2469,7 @@ fn reserve_own_tab_as(env: &Env, tab: &str, (id, name): (&str, &str), harness: &
         },
         None,
         None,
-        marshell_core::registry::Naming::Follows {
+        stackade_core::registry::Naming::Follows {
             shell: "Printer".into(),
             own: Some(name.into()),
         },
@@ -2512,12 +2512,12 @@ async fn post_hook_of(env: &Env, tab: &str, agent: &str, body: &Value, generatio
         .header(header::HOST, format!("127.0.0.1:{PORT}"))
         .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
         .header(header::CONTENT_TYPE, "application/json")
-        .header("x-marshell-role", "event")
-        .header("x-marshell-agent", agent)
-        .header("x-marshell-tab", tab)
-        .header("x-marshell-version", "0.0.0");
+        .header("x-stackade-role", "event")
+        .header("x-stackade-agent", agent)
+        .header("x-stackade-tab", tab)
+        .header("x-stackade-version", "0.0.0");
     if let Some(generation) = generation {
-        request = request.header("x-marshell-generation", generation.to_string());
+        request = request.header("x-stackade-generation", generation.to_string());
     }
     let request = request.body(Body::from(body.to_string())).unwrap();
     let (status, text) = call(&env.app, request).await;
@@ -2536,7 +2536,7 @@ async fn listed(env: &Env, id: &str) -> Value {
         .clone()
 }
 
-/// #526 (the owner's comment of 2026-12-11 on #440): a conversation from a tab Marshell launched as an own agent whose
+/// #526 (the owner's comment of 2026-12-11 on #440): a conversation from a tab StackADE launched as an own agent whose
 /// program is Claude Code's carries that own agent's id and name, in the list and in the conversation. One from a tab
 /// launched as Claude Code itself carries none.
 #[tokio::test]
@@ -2684,7 +2684,7 @@ async fn an_antigravity_own_agents_conversation_records_it_and_stays_out_of_hist
         .history()
         .latest_for_tab_of("t1", "antigravity")
         .expect("the conversation is recorded");
-    let own = marshell_protocol::history::OwnAgentRef {
+    let own = stackade_protocol::history::OwnAgentRef {
         id: "my-antigravity".into(),
         name: "My Antigravity".into(),
     };
@@ -2692,7 +2692,7 @@ async fn an_antigravity_own_agents_conversation_records_it_and_stays_out_of_hist
 
     env.state
         .registry()
-        .set_state("t1", marshell_protocol::api::SessionState::Ended);
+        .set_state("t1", stackade_protocol::api::SessionState::Ended);
     let (_, list) = get_json(&env.app, "/v1/history").await;
     assert_eq!(list, json!([]));
     let (status, text) = call(
@@ -2713,7 +2713,7 @@ async fn own_conversation(env: &Env) {
     claude_hook(env, "t1", "SessionStart", ID).await;
     env.state
         .registry()
-        .set_state("t1", marshell_protocol::api::SessionState::Ended);
+        .set_state("t1", stackade_protocol::api::SessionState::Ended);
 }
 
 /// Stops the tab Resume or Fork started.
@@ -2808,7 +2808,7 @@ async fn an_own_agent_that_no_longer_exists_falls_back_to_its_harness_with_a_sen
         }
     }
 
-    own_runs("not-found-marshell-test");
+    own_runs("not-found-stackade-test");
     let before = env.state.live_session_count();
     let (status, text) = call(
         &env.app,
@@ -2820,7 +2820,7 @@ async fn an_own_agent_that_no_longer_exists_falls_back_to_its_harness_with_a_sen
     assert_eq!(env.state.live_session_count(), before);
 }
 
-/// marshell-reviewer on `91de7b67` (#526): a Claude Code session that runs below the one the own agent's tab follows
+/// stackade-reviewer on `91de7b67` (#526): a Claude Code session that runs below the one the own agent's tab follows
 /// (My Claude's Bash tool running `claude -p`, #478) is no conversation of the own agent's, so it records none.
 #[tokio::test]
 async fn a_session_running_below_the_own_agents_records_no_own_agent() {
@@ -2837,7 +2837,7 @@ async fn a_session_running_below_the_own_agents_records_no_own_agent() {
     assert!(below.get("own_agent").is_none(), "{below}");
 }
 
-/// marshell-reviewer on `91de7b67` (#526): the own agent a conversation records came from a sidecar in the Marshell home.
+/// stackade-reviewer on `91de7b67` (#526): the own agent a conversation records came from a sidecar in the StackADE home.
 /// One whose id names a supported or a recognised harness (as a damaged or planted record could) is no own agent: Resume
 /// starts the conversation's own harness, never the one the id names, and says so with the recorded name as a tab name
 /// is cut (`normalize_name`).
@@ -2853,7 +2853,7 @@ async fn a_recorded_id_that_names_a_harness_falls_back_to_the_conversations_harn
         "cwd": env.work.path().to_string_lossy(),
     });
     for id in ["claude", "codex", "grok", "Claude"] {
-        let planted = marshell_protocol::history::OwnAgentRef {
+        let planted = stackade_protocol::history::OwnAgentRef {
             id: id.into(),
             name: " Planted\u{7} ".into(),
         };
@@ -2893,7 +2893,7 @@ async fn record_own_codex(env: &Env) {
     assert_eq!(listed(env, CODEX_ID).await["own_agent"]["id"], "my-codex");
     env.state
         .registry()
-        .set_state("t1", marshell_protocol::api::SessionState::Ended);
+        .set_state("t1", stackade_protocol::api::SessionState::Ended);
 }
 
 /// Command Prompt can't pass a folder that needs quoting, so there History's Resume starts a Codex own agent with the

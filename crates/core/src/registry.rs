@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use crate::pty::Mark;
 use crate::stuck::{StuckSignal, StuckTracker};
-use marshell_protocol::api::{
+use stackade_protocol::api::{
     Activity, Attention, CommandState, Foreground, LiveState, LiveStatus, PortChip, ReferenceNote, SavedTab,
     ScriptKind, SessionInfo, SessionMode, SessionState, SessionsSnapshot, SetupResult, ShellPanelTurns, UiView,
 };
@@ -74,7 +74,7 @@ pub struct Relaunch {
 
 /// The name a tab running `agent` gets when nobody named it: a supported harness's, or a recognised harness's program
 /// name (`GLOSSARY.md`). None for any other id (an own agent): such a tab takes the own agent's name only while the own
-/// agent Marshell launched it as runs (`Naming::Follows::own`), and keeps its shell's otherwise.
+/// agent StackADE launched it as runs (`Naming::Follows::own`), and keeps its shell's otherwise.
 pub fn harness_name(agent: &str) -> Option<&'static str> {
     match agent {
         "claude" => Some("Claude Code"),
@@ -132,7 +132,7 @@ impl Started {
 pub struct OwnHooks {
     /// The supported harness's id: "claude", "codex" or "antigravity".
     pub harness: String,
-    /// The file Marshell launched, whose version gates the harness's status (not the harness on PATH). None where it
+    /// The file StackADE launched, whose version gates the harness's status (not the harness on PATH). None where it
     /// wasn't searched for (a WSL distro's program).
     pub program: Option<std::path::PathBuf>,
 }
@@ -153,10 +153,10 @@ pub enum Naming {
     /// Someone chose the name: the person, in the launcher or by a rename, or the start that asked for it (a script's, a
     /// sign-in's, a conversation's). It never changes by itself.
     Kept,
-    /// Marshell named the row, and the name follows what runs in it: the harness's name while one runs
+    /// StackADE named the row, and the name follows what runs in it: the harness's name while one runs
     /// (`harness_name`), else `shell`, the shell profile's name. `own` is the `name` in `agents.json` of the own agent the
     /// tab was launched as, read when it was launched or restored: the row's name while that own agent runs, as launched
-    /// (the owner's ruling 3 on #400). An own agent the tab's shell runs, which Marshell only sees, names nothing.
+    /// (the owner's ruling 3 on #400). An own agent the tab's shell runs, which StackADE only sees, names nothing.
     Follows { shell: String, own: Option<String> },
 }
 
@@ -336,7 +336,7 @@ pub struct Entry {
     /// The row's attention is an agent's own prompt that its status line reported (`agent_prompt`). Looking at the
     /// tab does not clear it. Not serialized.
     agent_prompt: bool,
-    /// The permission requests Marshell passed on, each until its question is over, and what was typed since
+    /// The permission requests StackADE passed on, each until its question is over, and what was typed since
     /// (`registry::question`). The harness leaving and a new process take them all. Not serialized.
     asked: question::Questions,
     /// Ports the last port poll saw listening that are not chips yet: a port becomes a chip on its second poll in a row.
@@ -382,7 +382,7 @@ pub struct Entry {
     /// front: `agent` and the session's id, for the watcher's next reading in this command to confirm (`resumes`). Not
     /// serialized.
     resuming: Option<(String, String)>,
-    /// The harness process in the tab whose events Marshell can't read, and the sentence its row shows while it runs
+    /// The harness process in the tab whose events StackADE can't read, and the sentence its row shows while it runs
     /// (#687, `registry::unreadable`). Not serialized.
     unreadable: Option<unreadable::Unreadable>,
     /// Beside `info.turns`: when the last turn finished. Reset with the turns by a restart or resume. Not serialized.
@@ -443,7 +443,7 @@ pub(crate) enum ClickFound {
     WslSilent,
     /// A conversation file that isn't there.
     Missing,
-    /// A directory or a conversation file Marshell won't open, for this reason.
+    /// A directory or a conversation file StackADE won't open, for this reason.
     Refused(String),
 }
 
@@ -468,7 +468,7 @@ enum Behind {
     /// The shell was at its trusted prompt (`claude -p … &`): the session runs in the background, and never drives the
     /// row, though the watcher names its harness in front later (#478, the review of `ecd9a127`).
     Prompt,
-    /// Marshell couldn't tell (another program read in front, a shell that sends no Executed mark): its hooks name
+    /// StackADE couldn't tell (another program read in front, a shell that sends no Executed mark): its hooks name
     /// nothing, and once the watcher names its harness in front its reports land (the owner's rule 2 of 2026-12-10).
     CantTell,
 }
@@ -761,7 +761,7 @@ impl Entry {
             });
         }
         // A session refused at the trusted prompt runs below too (`runs_below`), so it never becomes the one the tab
-        // follows. One refused where Marshell couldn't tell runs in front, now that the watcher names its harness (the
+        // follows. One refused where StackADE couldn't tell runs in front, now that the watcher names its harness (the
         // owner's rule 2 of 2026-12-10): it is behind the shell no more.
         if !ended && !self.runs_below(agent, session_id) && self.reporting_harness() == Some(agent) {
             if let Some(id) = session_id {
@@ -795,7 +795,7 @@ impl Entry {
     }
 
     /// The program of `agent` when a hook of its session `session_id` may stand for it running in front of this shell:
-    /// a supported harness (a recognised one's hooks mark nothing, since Marshell shows no status for one), on a Running,
+    /// a supported harness (a recognised one's hooks mark nothing, since StackADE shows no status for one), on a Running,
     /// unpaused row whose launched harness doesn't run, whose shell is not at its prompt (once this process has sent an
     /// Executed mark, so its prompt state can be trusted: a background `claude -p … &` or a `/clear` after `/exit`
     /// reports from there), whose foreground names no other agent, and not for a session that ended here.
@@ -869,10 +869,10 @@ impl Entry {
     /// Why a hook of the harness whose program is `program` can't stand for it in front of the shell, as
     /// `hook_in_front` says, or None where it can: the shell is at its trusted prompt (`Behind::Prompt`), or, on a
     /// watched tab, only the watcher can tell (`Behind::CantTell`). The session of such a hook runs behind the shell, as
-    /// far as Marshell can know (`behind_sessions`).
+    /// far as StackADE can know (`behind_sessions`).
     fn hook_behind(&self, program: &str, watched: bool) -> Option<Behind> {
         let at_prompt = self.executed_seen && matches!(self.info.command, CommandState::Prompt { .. });
-        // A shell that sends no Executed mark is cmd (or one whose integration is off): there Marshell can't tell a
+        // A shell that sends no Executed mark is cmd (or one whose integration is off): there StackADE can't tell a
         // harness started in the background (`start /b claude -p`) from one in front, so the watcher's reading decides.
         // The owner's ruling 4 of 2026-12-11 (#478) keeps this as a known limit: #384 drops cmd as a shell.
         let cant_tell = watched && (!self.executed_seen || self.other_program_read(program));
@@ -935,7 +935,7 @@ impl Entry {
     /// the followed one's turns (Codex's `/new`, `/clear` or `/resume`, which send no end for the old one; Antigravity,
     /// which has no end hook) ends the followed one, and the new one becomes the tab's (`harness_runs`). One that starts
     /// in a turn runs below it (Claude Code's Bash tool running `claude -p`): the followed one goes on. The turns are the
-    /// followed session's own events (`HarnessReport::Turn`), so a row with no live status (a version Marshell has no
+    /// followed session's own events (`HarnessReport::Turn`), so a row with no live status (a version StackADE has no
     /// status for, or status off) tells the two apart too. Returns whether the row changed.
     ///
     /// The owner's ruling 3 of 2026-12-11 (#478) overrides #423's here: the new one takes the row only where it is
@@ -1013,7 +1013,7 @@ impl Entry {
 
     /// A hook of `agent`'s session `session_id` was refused: where that was because it runs behind the shell
     /// (`hook_behind`), on a Running, unpaused shell row, the session is remembered as such, with why
-    /// (`behind_sessions`). One refused where Marshell couldn't tell and then at the trusted prompt is remembered as
+    /// (`behind_sessions`). One refused where StackADE couldn't tell and then at the trusted prompt is remembered as
     /// refused at the prompt. A session the row's harness already is, by the watcher's reading, is not: it runs in front.
     /// Nor is an empty id, which names no session (`HarnessSession::named`): the next harness's first lines send it too.
     fn note_behind(&mut self, agent: &str, session_id: Option<&str>, watched: bool) {
@@ -1110,7 +1110,7 @@ impl Entry {
             && self.info.harness.is_some()
     }
 
-    /// The harness running in the row (`harness`) is a recognised one, launched as one or in front of a shell. Marshell
+    /// The harness running in the row (`harness`) is a recognised one, launched as one or in front of a shell. StackADE
     /// shows no status for one: no live status, no output activity, no turns and no "needs you".
     fn runs_recognised(&self) -> bool {
         self.info
@@ -1222,7 +1222,7 @@ impl Entry {
             .map(|d| d.as_millis() as u64);
         self.last_input_ms = now_ms;
         let answered = self.answered_by(typed, now_ms.unwrap_or(0));
-        // A step only moves in the harness's own prompt: dropped here, it would no longer keep Marshell from typing into it,
+        // A step only moves in the harness's own prompt: dropped here, it would no longer keep StackADE from typing into it,
         // and the next status line would raise it anew.
         if typed == Typed::Step && self.agent_prompt {
             return answered;
@@ -1745,7 +1745,7 @@ impl Registry {
         // Nor does what a Resume click found before it started still hold (#410).
         entry.click_found.clear();
         // Even when the process has exited already: its exit can come before this call, and the row (and layout.json)
-        // must not keep the old process's harness, which the next Resume would bring back (#410, marshell-reviewer's
+        // must not keep the old process's harness, which the next Resume would bring back (#410, stackade-reviewer's
         // Minor on `ab98c3ff`).
         let mut changed = entry.follow_harness_now();
         if entry.dir_generation != Some(generation) {
@@ -1813,12 +1813,12 @@ impl Registry {
     /// Adds the saved tabs as Ended rows, in the given order, with their tab ids and their last current directories.
     /// Nothing is started.
     /// `relaunch_of` says how each tab would be started again. A recognised harness's tab keeps no mode (an older
-    /// launcher saved one): Marshell starts one as its plain command.
+    /// launcher saved one): StackADE starts one as its plain command.
     ///
     /// Each row shows the harness that ran in it when it was saved, the one it was launched as for a tab saved before
     /// that was kept. Its name follows its harness again once it runs, unless someone chose it; `shell_of` names the
     /// tab's shell, for the name it takes while only its shell runs. A tab saved before that was kept counts as named
-    /// unless its name is the one Marshell gave it.
+    /// unless its name is the one StackADE gave it.
     pub fn seed_ended(
         &self,
         tabs: &[SavedTab],
@@ -1867,8 +1867,8 @@ impl Registry {
         for ((tab, own), (project, _)) in tabs.iter().zip(owns).zip(found) {
             let shell = shell_of(tab);
             let given = || {
-                let marshells = tab.agent.as_deref().and_then(harness_name).unwrap_or(&shell);
-                tab.name != marshells
+                let stackades = tab.agent.as_deref().and_then(harness_name).unwrap_or(&shell);
+                tab.name != stackades
             };
             let naming = if tab.named.unwrap_or_else(given) {
                 Naming::Kept
@@ -2005,7 +2005,7 @@ impl Registry {
         self.state.try_lock().is_ok()
     }
 
-    /// The open tab `tab_id`, while it is still in `dir` with no `ssh` in front, is in `project` (None: none Marshell
+    /// The open tab `tab_id`, while it is still in `dir` with no `ssh` in front, is in `project` (None: none StackADE
     /// opens there): its `current_project` (#524), found before the registry's lock is taken. `epoch` is what
     /// `begin_current_project_lookup` gave the lookup: a move, an `ssh` or a later lookup since then wins, even a move
     /// that came back to `dir`, and the latest lookup sets it. True when the lookup still held (the project is set, or
@@ -2989,7 +2989,7 @@ impl Registry {
 
     /// `update_live` and `agent_prompt` for one report that says both, a status line of Antigravity: one step with one
     /// broadcast. A change to the status drops the row's attention, so between two steps the prompt would be gone: a
-    /// notifier that looks then tells it a second time, and Marshell would type into it. One that still shows keeps its
+    /// notifier that looks then tells it a second time, and StackADE would type into it. One that still shows keeps its
     /// attention and its time. `pending` as `agent_prompt` takes it; None: the report says nothing of a prompt.
     pub fn update_live_prompt<'a>(
         &self,
@@ -3269,7 +3269,7 @@ impl Registry {
     /// Sets why a Claude Code row has no live status (a gated version, or the switch is off), or
     /// takes the note away. A note also drops the live status, so a switch turned off mid-session
     /// leaves no stale status. Applied only to an open Running row, while it runs the process the report came from
-    /// (`Reporter`), and never over the sentence of a process whose events Marshell can't read (`set_unreadable`), which
+    /// (`Reporter`), and never over the sentence of a process whose events StackADE can't read (`set_unreadable`), which
     /// it brings back where the switched-off one stood (`set_status_off`). Broadcasts only on a change.
     pub fn set_status_note<'a>(&self, by: impl Into<Reporter<'a>>, note: Option<String>) {
         self.write_status_note(by.into(), note, false);
@@ -3608,7 +3608,7 @@ impl Registry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use marshell_protocol::api::LiveState;
+    use stackade_protocol::api::LiveState;
 
     fn relaunch(name: &str) -> Relaunch {
         Relaunch {
@@ -4114,7 +4114,7 @@ mod tests {
         assert_eq!(reg.snapshot().sessions[0].project, "C:/work");
     }
 
-    /// #410, marshell-reviewer's Minor on `9bc7a698`: what a Resume click found of a tab's directory holds only until the
+    /// #410, stackade-reviewer's Minor on `9bc7a698`: what a Resume click found of a tab's directory holds only until the
     /// tab tells otherwise. A report of that directory drops its finding alone; a new process drops them all; a closed
     /// tab keeps none.
     #[test]
@@ -4133,7 +4133,7 @@ mod tests {
         assert!(reg.state.lock().unwrap().closed[0].click_found.is_empty());
     }
 
-    /// #410, marshell-reviewer's Minor on `9bc7a698`, for the harness's own reports: the directory it says it works in is
+    /// #410, stackade-reviewer's Minor on `9bc7a698`, for the harness's own reports: the directory it says it works in is
     /// there, whatever a click found, and a session it reports has its conversation file again. What was found of any
     /// other directory stays.
     #[test]
@@ -4468,7 +4468,7 @@ mod tests {
         assert_eq!(reg.saved_tabs()[0].mode, Some(SessionMode::Plan));
     }
 
-    /// #503, marshell-reviewer's round 2: finding a restored tab's project may wait for WSL's list of distros (a
+    /// #503, stackade-reviewer's round 2: finding a restored tab's project may wait for WSL's list of distros (a
     /// worktree whose `gitdir:` names a distro, on a cold start), so it runs before the registry's lock is taken, and
     /// each row gets its own tab's project, with its subfolder read against it.
     #[test]
@@ -4528,7 +4528,7 @@ mod tests {
         assert_eq!(projects(&reg), [pair("C:/work", ""), pair(r"C:\repo", r"app\src")]);
     }
 
-    /// #503, marshell-reviewer's round 3: a new tab's project, which may wait for WSL's list of distros, is found
+    /// #503, stackade-reviewer's round 3: a new tab's project, which may wait for WSL's list of distros, is found
     /// before the registry's lock is taken. The fake WSL checks the lock while it is asked.
     #[test]
     fn a_new_tabs_project_is_found_outside_the_lock() {
@@ -4561,7 +4561,7 @@ mod tests {
         assert_eq!(reg.snapshot().sessions[0].project, cwd);
     }
 
-    /// #503, marshell-reviewer's round 3: restore never waits for WSL. A saved tab whose `gitdir:` names a distro, on a
+    /// #503, stackade-reviewer's round 3: restore never waits for WSL. A saved tab whose `gitdir:` names a distro, on a
     /// cold start, keeps its folder as its project for now and is given back to be found again; WSL is asked beside
     /// restore, never by it. The fake WSL answers with no distro, so no share is read.
     #[test]
@@ -4622,7 +4622,7 @@ mod tests {
 
     /// A restored tab shows the harness saved with it (null: only its shell ran), or for a layout.json from before the
     /// harness was saved, the one it was launched as. Its name follows the harness unless someone chose it; an older
-    /// layout's name counts as chosen unless it is the one Marshell gives.
+    /// layout's name counts as chosen unless it is the one StackADE gives.
     #[test]
     fn a_restored_tab_shows_its_saved_harness_and_knows_who_named_it() {
         let reg = Registry::new();
@@ -4657,7 +4657,7 @@ mod tests {
                 (Some(Some("codex".into())), Some(true)),
             ]
         );
-        // Resumed, a tab Marshell named follows what runs in it: its launched harness, under its name.
+        // Resumed, a tab StackADE named follows what runs in it: its launched harness, under its name.
         let (_, _, generation) = reg.begin_resume("shell").unwrap();
         assert_eq!(
             harness(&reg, "shell"),
@@ -5415,7 +5415,7 @@ mod tests {
         assert_eq!(reg.harness_running("l"), Some(false));
     }
 
-    /// #410, marshell-reviewer's Minor on `ab98c3ff`: a Resume that starts the shell alone, whose shell exits before the
+    /// #410, stackade-reviewer's Minor on `ab98c3ff`: a Resume that starts the shell alone, whose shell exits before the
     /// server records its start, leaves no old harness on the row (nor in layout.json): the exit wins the race here.
     #[test]
     fn a_resumed_shell_that_exits_before_its_start_is_recorded_names_no_harness() {
@@ -5553,7 +5553,7 @@ mod tests {
         assert_eq!(blank(&reg), (None, None, None, None));
     }
 
-    /// A tab launched as the own agent "stand-in", whose program is `hooks`'s (a preset that runs it), named by Marshell.
+    /// A tab launched as the own agent "stand-in", whose program is `hooks`'s (a preset that runs it), named by StackADE.
     fn own_agent_row(reg: &Registry, hooks: &str) -> u64 {
         let launched = Relaunch {
             agent: Some("stand-in".into()),
@@ -5733,7 +5733,7 @@ mod tests {
         };
         assert!(attention_allowed(&running, true, None, now));
         let foreground = SessionInfo {
-            foreground: Some(marshell_protocol::api::Foreground {
+            foreground: Some(stackade_protocol::api::Foreground {
                 program: "python".into(),
                 command_line: None,
                 agent: None,
@@ -6435,7 +6435,7 @@ mod tests {
         let mut done = live(LiveState::Done);
         done.phrase = "Done".to_string();
         done.since_ms = 5;
-        done.recap = Some(marshell_protocol::api::Recap {
+        done.recap = Some(stackade_protocol::api::Recap {
             text: text.to_string(),
             at_ms: 5,
         });
@@ -6455,7 +6455,7 @@ mod tests {
         }
         assert_eq!(
             row(reg, "a").stuck.as_ref().unwrap().reason,
-            marshell_protocol::api::StuckReason::Repeat
+            stackade_protocol::api::StuckReason::Repeat
         );
     }
 
@@ -6515,8 +6515,8 @@ mod tests {
         assert!(rx.has_changed().unwrap());
         assert_eq!(
             row(&reg, "a").stuck,
-            Some(marshell_protocol::api::Stuck {
-                reason: marshell_protocol::api::StuckReason::Quiet,
+            Some(stackade_protocol::api::Stuck {
+                reason: stackade_protocol::api::StuckReason::Quiet,
                 since_ms: 600_100
             })
         );
@@ -6749,7 +6749,7 @@ mod tests {
         let row_now = row(&reg, "a");
         assert_eq!(
             row_now.stuck.map(|s| s.reason),
-            Some(marshell_protocol::api::StuckReason::Repeat)
+            Some(stackade_protocol::api::StuckReason::Repeat)
         );
         assert_eq!(row_now.live.map(|l| l.subagents), Some(1));
         assert!(reg.session_started("a"));

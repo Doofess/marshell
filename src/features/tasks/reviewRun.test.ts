@@ -32,7 +32,7 @@ import {
   type ReviewApi,
 } from "./reviewRun";
 
-const TASK: Task = { id: "t1", name: "fix-login", branch: "marshell/fix-login", base_branch: "main", repo_root: "C:\\dev\\app", path: "C:\\w\\app\\fix-login", created_ms: 1, folder_missing: false };
+const TASK: Task = { id: "t1", name: "fix-login", branch: "stackade/fix-login", base_branch: "main", repo_root: "C:\\dev\\app", path: "C:\\w\\app\\fix-login", created_ms: 1, folder_missing: false };
 
 describe("readableMessage", () => {
   it("turns hyphens into spaces and capitalises the first letter", () => {
@@ -103,32 +103,32 @@ describe("the words", () => {
     expect(conflictHeading(3, "develop")).toBe("Merging stopped: 3 files conflict with develop. Nothing on develop was changed.");
   });
   it("asks the agent in one line, with the files joined by a comma", () => {
-    expect(conflictPrompt(TASK, ["a.txt"])).toBe("Merging marshell/fix-login into main conflicts in a.txt. Rebase this branch on main and resolve those conflicts, then commit.");
+    expect(conflictPrompt(TASK, ["a.txt"])).toBe("Merging stackade/fix-login into main conflicts in a.txt. Rebase this branch on main and resolve those conflicts, then commit.");
     expect(conflictPrompt(TASK, ["a.txt", "src/b.ts"])).toContain("conflicts in a.txt, src/b.ts. Rebase");
   });
   it("never puts a line break in the prompt, whatever a file is called", () => {
     expect(conflictPrompt(TASK, ["a\nb.txt", "c\r\nd"])).not.toMatch(/[\r\n]/);
   });
   it("reports a merge, and the removal when it happened", () => {
-    expect(mergedToast(TASK, false, null)).toBe("Merged marshell/fix-login into main.");
-    expect(mergedToast(TASK, true, null)).toBe("Merged marshell/fix-login into main. Removed the worktree.");
+    expect(mergedToast(TASK, false, null)).toBe("Merged stackade/fix-login into main.");
+    expect(mergedToast(TASK, true, null)).toBe("Merged stackade/fix-login into main. Removed the worktree.");
   });
   it("says why the worktree was kept when the removal didn't happen", () => {
     expect(mergedToast(TASK, false, "The task folder changed during the merge, so the worktree was kept.")).toBe(
-      "Merged marshell/fix-login into main. The task folder changed during the merge, so the worktree was kept.",
+      "Merged stackade/fix-login into main. The task folder changed during the merge, so the worktree was kept.",
     );
-    expect(removedToast(TASK)).toBe("Removed marshell/fix-login.");
+    expect(removedToast(TASK)).toBe("Removed stackade/fix-login.");
   });
   it("adds the teardown's notes to the merge toast", () => {
     expect(mergedToast(TASK, true, null, ["Teardown failed (exit 3)."])).toBe(
-      "Merged marshell/fix-login into main. Removed the worktree. Teardown failed (exit 3).",
+      "Merged stackade/fix-login into main. Removed the worktree. Teardown failed (exit 3).",
     );
-    expect(mergedToast(TASK, true, null, [])).toBe("Merged marshell/fix-login into main. Removed the worktree.");
+    expect(mergedToast(TASK, true, null, [])).toBe("Merged stackade/fix-login into main. Removed the worktree.");
   });
   it("adds the removal's notes to the toast", () => {
-    expect(removedToast(TASK, [])).toBe("Removed marshell/fix-login.");
+    expect(removedToast(TASK, [])).toBe("Removed stackade/fix-login.");
     expect(removedToast(TASK, ["Teardown failed (exit 3)."])).toBe(
-      "Removed marshell/fix-login. Teardown failed (exit 3).",
+      "Removed stackade/fix-login. Teardown failed (exit 3).",
     );
   });
   it("labels the removal 'Remove anyway' when there are warnings", () => {

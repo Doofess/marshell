@@ -81,7 +81,7 @@ const plain = (s: string) => s.replace(/`/g, "");
 /** "Claude Opus 5.5", or just "Claude" when the CLI doesn't report a model. */
 const agentAndModel = (r: RowModel) => [kindName(r.agent, r.agentName), r.model].filter(Boolean).join(" ");
 
-/** "my-app · main", with the Task tag right after the project when the row shows it ("my-app Task · marshell/fix-login"), as it is drawn. */
+/** "my-app · main", with the Task tag right after the project when the row shows it ("my-app Task · stackade/fix-login"), as it is drawn. */
 const projectAndBranch = (r: RowModel) => {
   const project = r.task ? `${r.project} Task` : r.project;
   return r.branch ? `${project} · ${r.branch}` : project;

@@ -47,7 +47,7 @@ export function stamp(files, version) {
 }
 
 export function installerName(version) {
-  return `Marshell_${version}_x64-setup.exe`;
+  return `StackADE_${version}_x64-setup.exe`;
 }
 
 export function installerUrl(version) {

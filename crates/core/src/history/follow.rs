@@ -16,7 +16,7 @@ pub(crate) enum Silence {
     Late,
 }
 
-/// What a distro printed, or why it printed nothing Marshell reads.
+/// What a distro printed, or why it printed nothing StackADE reads.
 pub(crate) type Answer = Result<String, Silence>;
 
 /// How a distro is asked about a Linux link. `WSL` asks `wsl.exe`; tests swap each, so none runs it. Each question
@@ -133,7 +133,7 @@ const READLINK_CAP: usize = 64 * 1024;
 
 /// What `readlink_in` runs in the distro, with no shell: the one link's own target, with no `-f` (ruling 1 of
 /// issuecomment-7630560519 on #437). Reason: `-f` makes the distro follow every link past this one, through a share
-/// or a Windows junction to one seen through drvfs, before Marshell has placed it.
+/// or a Windows junction to one seen through drvfs, before StackADE has placed it.
 fn readlink_args(link: &str) -> [&str; 3] {
     ["readlink", "--", link]
 }
@@ -143,7 +143,7 @@ fn readlink_in(distro: &str, path: &str, deadline: Instant) -> Answer {
 }
 
 /// What `mounts_in` runs in the distro, with no shell (ruling 4 of 2026-12-11, issuecomment-7624903659 on #437).
-/// `/proc/self/mountinfo` works: Marshell passes it to `wsl.exe` unchanged. Reason it isn't `/proc/thread-self`: a probe
+/// `/proc/self/mountinfo` works: StackADE passes it to `wsl.exe` unchanged. Reason it isn't `/proc/thread-self`: a probe
 /// once seemed to show `/proc/self` failing, but Git Bash's MSYS path conversion had rewritten `/proc/self/...` to
 /// `/proc/<pid>/...` before `wsl.exe` saw it (the lead's correction, issuecomment-7629186520).
 const MOUNTS_ARGS: [&str; 2] = ["cat", "/proc/self/mountinfo"];
@@ -169,7 +169,7 @@ pub(crate) enum Unfollowed {
     /// its file counts as missing.
     Unserved,
     /// The distro didn't answer within the wait `follow` was given. Its name is the installed list's spelling, which
-    /// Marshell shows as the distro's name. Nothing past the question was read.
+    /// StackADE shows as the distro's name. Nothing past the question was read.
     Late { distro: String },
 }
 
@@ -180,23 +180,23 @@ impl From<LinkRefusal> for Unfollowed {
 }
 
 /// The most Linux links one path may pass through, one `readlink` each: 40, as Linux allows (`MAXSYMLINKS`; ruling 1
-/// of issuecomment-7630560519 on #437). A chain any longer is refused as one Marshell can't follow.
+/// of issuecomment-7630560519 on #437). A chain any longer is refused as one StackADE can't follow.
 const MAX_LINUX_LINKS: usize = 40;
 
 /// The mount types of a distro's own disk: the only ones read as they are, under its share (the owner's ruling 2 of
 /// 2026-12-11 on #437, an allow list). WSL 1's root is `lxfs`, or `wslfs` on later builds (ruling 4 of
-/// issuecomment-7624903659). `overlay` isn't one: Marshell can't see what an overlay sits on (ruling 2 of
+/// issuecomment-7624903659). `overlay` isn't one: StackADE can't see what an overlay sits on (ruling 2 of
 /// issuecomment-7626500036). A drive mount of a local drive letter is read as the Windows path behind it; anything else
-/// is a network location, or an answer Marshell can't read.
+/// is a network location, or an answer StackADE can't read.
 const OWN_DISK: [&str; 6] = ["ext4", "btrfs", "xfs", "tmpfs", "lxfs", "wslfs"];
 
-/// The most of a distro's mount table Marshell reads (ruling 4 of issuecomment-7626500036 on #437). Reason: a table is
-/// a few kilobytes; one past a mebibyte is no answer Marshell can trust, and reading it would only hold memory.
+/// The most of a distro's mount table StackADE reads (ruling 4 of issuecomment-7626500036 on #437). Reason: a table is
+/// a few kilobytes; one past a mebibyte is no answer StackADE can trust, and reading it would only hold memory.
 const MOUNT_TABLE_CAP: usize = 1 << 20;
 
 /// The mount types refused as a network location: CIFS/SMB, NFS, sshfs, rclone and davfs (ruling 2 of
 /// issuecomment-7624903659 on #437). A drive mount whose source is a share is one too. Any other type is refused as one
-/// Marshell can't follow.
+/// StackADE can't follow.
 const NETWORK_TYPES: [&str; 7] = ["cifs", "smb3", "nfs", "nfs4", "fuse.sshfs", "fuse.rclone", "davfs"];
 
 /// Who asks `follow` to check a path, and so when it may read a distro's share or ask the distro.
@@ -359,7 +359,7 @@ impl Asker<'_> {
         }
     }
 
-    /// Why `distro` gave no answer: `Late`, or an answer Marshell can't follow.
+    /// Why `distro` gave no answer: `Late`, or an answer StackADE can't follow.
     fn silent(distro: &str, why: Silence) -> Unfollowed {
         match why {
             Silence::Late => Unfollowed::Late {
@@ -499,7 +499,7 @@ enum MountKind {
     Drive { letter: char, base: Vec<String> },
     /// A network location: a share as the source, or a known network type (`NETWORK_TYPES`).
     Network,
-    /// An answer Marshell can't read: a drive mount with no drive letter, or two that disagree, or a type it doesn't
+    /// An answer StackADE can't read: a drive mount with no drive letter, or two that disagree, or a type it doesn't
     /// know.
     Odd,
 }
@@ -527,7 +527,7 @@ fn mount_kind(mount: &Mount) -> MountKind {
     // drive, so it is read only when its source or `path=` does.
     let drive_mount = fstype == "drvfs" || fstype == "virtiofs" || (fstype == "9p" && options.contains(&"aname=drvfs"));
     if !drive_mount {
-        // Only a known network type is a network location; any type Marshell doesn't know is one it can't follow
+        // Only a known network type is a network location; any type StackADE doesn't know is one it can't follow
         // (ruling 2 of issuecomment-7624903659 on #437).
         return if NETWORK_TYPES.contains(&fstype) {
             MountKind::Network
@@ -537,7 +537,7 @@ fn mount_kind(mount: &Mount) -> MountKind {
     }
     let from_source = drive_base(source);
     // WSL 2 names the drive in `path=`, and its source is that drive or, over virtio 9P, a tag (`drvfs`, `drvfsa`);
-    // WSL 1's has no `path=`. A source drive that disagrees with `path=` is an answer Marshell can't read.
+    // WSL 1's has no `path=`. A source drive that disagrees with `path=` is an answer StackADE can't read.
     let drive = match path_option {
         Some(path) => drive_base(path).filter(|drive| from_source.as_ref().is_none_or(|from| from == drive)),
         None => from_source,
@@ -584,7 +584,7 @@ struct Mount {
     options: String,
 }
 
-/// The mounts `answer` lists, one per line of `/proc/self/mountinfo`. None when any line is odd: a mount Marshell
+/// The mounts `answer` lists, one per line of `/proc/self/mountinfo`. None when any line is odd: a mount StackADE
 /// didn't read could be a network one below the path.
 fn mount_table(answer: &str) -> Option<Vec<Mount>> {
     answer.lines().map(mount_line).collect()
@@ -672,7 +672,7 @@ fn linux_names(path: &str) -> Option<Vec<&str>> {
 /// target takes; the last is the one the path itself is on. Read from the mount tree (ruling 1 of
 /// issuecomment-7626500036 on #437), not from the targets alone: a mount over a folder is one made on the mount that
 /// folder sits on (its parent id), so a later mount over an ancestor hides a deeper one made before it, and of mounts
-/// stacked at one target the one made on top of the others is read. None when the table isn't one tree Marshell can
+/// stacked at one target the one made on top of the others is read. None when the table isn't one tree StackADE can
 /// read: two mounts share an id, `/` has no one root, or two mounts at one place are made on one parent. The path need
 /// not exist (a conversation not written yet): only the table is read.
 fn mounts_on_the_way<'a>(table: &'a [Mount], names: &[&str]) -> Option<Vec<(usize, &'a Mount)>> {
@@ -1238,7 +1238,7 @@ mod tests {
 
     /// With the installed list unknown, the path's own spelling would go to `wsl.exe -d`, and the path came from a hook
     /// (ADR 0008): a name no WSL distro has (only ASCII letters, digits, `.`, `_` and `-`, never first) refuses as one
-    /// Marshell can't follow, and nothing is asked.
+    /// StackADE can't follow, and nothing is asked.
     #[test]
     fn a_distro_name_wsl_could_not_have_listed_is_never_asked() {
         let mut unknown = links();
@@ -1312,7 +1312,7 @@ mod tests {
             follow(&share("/home/me/.claude/abc-1.jsonl"), &no_mounts, &always),
             refused(LinkRefusal::Other)
         );
-        // One odd line beside a good one refuses the whole table: a mount Marshell didn't read could be a network one.
+        // One odd line beside a good one refuses the whole table: a mount StackADE didn't read could be a network one.
         fn beside_the_disk(odd: &str) -> Answer {
             mountinfo(&["1 0 0:1 / / rw - ext4 /dev/sdc rw", odd])
         }
@@ -1352,7 +1352,7 @@ mod tests {
 
     /// Ruling 2 of issuecomment-7630560519 on #437: a distro that hasn't answered within the wait is `Late`, named by
     /// the installed list's spelling, and nothing past the late question is read or asked. Only a run that ran out of
-    /// time is late; any other failure is an answer Marshell can't follow.
+    /// time is late; any other failure is an answer StackADE can't follow.
     #[test]
     fn a_distro_that_doesnt_answer_in_time_is_late() {
         let late = || {
@@ -1573,7 +1573,7 @@ mod tests {
         never
     }
 
-    /// Ruling 1 of issuecomment-7630560519 on #437: a loop is refused as one Marshell can't follow, as soon as a path
+    /// Ruling 1 of issuecomment-7630560519 on #437: a loop is refused as one StackADE can't follow, as soon as a path
     /// comes round again, not only at the cap.
     #[test]
     fn a_loop_of_linux_links_is_refused() {
@@ -1630,7 +1630,7 @@ mod tests {
     }
 
     /// Ruling 1 of issuecomment-7630560519 on #437: up to 40 links on one path are followed, one at a time, as Linux
-    /// allows; a 41st is refused as one Marshell can't follow.
+    /// allows; a 41st is refused as one StackADE can't follow.
     #[test]
     fn up_to_forty_links_are_followed_one_at_a_time() {
         let path = share("/home/me/h0/abc-1.jsonl");
@@ -1812,7 +1812,7 @@ mod tests {
     /// The Important 1 of the review of `d13f2709`: a Windows share the distro mounts through drvfs is reported as `9p`
     /// or `drvfs` and was followed, so Windows connected to its host. Only the distro's own disk and a drive mount of a
     /// local drive letter are followed. A UNC source, a mapped drive anywhere, and the known network types (CIFS/SMB,
-    /// NFS, sshfs, rclone, davfs) are a network location; any other type, and a drive mount Marshell can't read, are
+    /// NFS, sshfs, rclone, davfs) are a network location; any other type, and a drive mount StackADE can't read, are
     /// refused as a link it can't follow (ruling 2 of issuecomment-7624903659).
     #[test]
     fn only_the_distros_own_disk_and_local_drives_are_followed() {
@@ -2145,7 +2145,7 @@ mod tests {
     /// only to a local drive letter its source or `path=` names. The letter-sourced lines here are hypothetical: WSL
     /// mounts a virtiofs share by a tag its service makes up (a GUID, or `drvfs` with a child share;
     /// `WslCoreVm::AddVirtioFsShare`, `MountVirtioFs` in WSL's `drvfs.cpp`), which names no drive. So a real virtiofs
-    /// drive mount is refused as one Marshell can't follow (the GUID line), never followed and never a network location.
+    /// drive mount is refused as one StackADE can't follow (the GUID line), never followed and never a network location.
     #[test]
     fn a_virtiofs_mount_is_followed_only_when_it_names_a_local_drive() {
         fn virtiofs(distro: &str, _: Instant) -> Answer {
@@ -2244,7 +2244,7 @@ mod tests {
 
     /// A transcript placed by the real table: one in the home on the distro's own disk stays under its share, one under
     /// `/mnt/c` is read as `C:\...`, a disk mounted below a tmpfs is still the distro's own, and an overlay or the
-    /// drivers' 9P share is refused as one Marshell can't follow.
+    /// drivers' 9P share is refused as one StackADE can't follow.
     #[test]
     fn a_real_wsl2_mount_table_places_a_transcript() {
         let real = Links {
@@ -2384,7 +2384,7 @@ mod tests {
         assert!(!asked().iter().any(|q| q.starts_with("walk")), "{:?}", asked());
     }
 
-    /// A table Marshell can't read as one tree is refused as one it can't follow: no root, two roots, two mounts with
+    /// A table StackADE can't read as one tree is refused as one it can't follow: no root, two roots, two mounts with
     /// one id, two mounts at one place on one parent, a parent loop at a target.
     #[test]
     fn a_mount_table_that_isnt_one_tree_is_refused() {
@@ -2432,7 +2432,7 @@ mod tests {
         assert_eq!(follow(&share("/home/me/abc-1.jsonl"), &stacked, &always), on_network());
     }
 
-    /// Ruling 2 of issuecomment-7626500036 on #437: Marshell can't see what an overlay sits on, so a path on one is
+    /// Ruling 2 of issuecomment-7626500036 on #437: StackADE can't see what an overlay sits on, so a path on one is
     /// refused as a link it can't follow.
     #[test]
     fn an_overlay_is_not_the_distros_own_disk() {
@@ -2474,7 +2474,7 @@ mod tests {
     }
 
     /// Ruling 4 of issuecomment-7626500036 on #437: the mount table is capped at 1 MiB. A longer answer is refused as one
-    /// Marshell can't read; one just under is read.
+    /// StackADE can't read; one just under is read.
     #[test]
     fn the_mount_table_is_capped_at_one_mib() {
         /// The usual disk and drives, with tmpfs mounts below `/run/x` up to `size` bytes, each line valid.

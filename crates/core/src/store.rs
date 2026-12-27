@@ -1,4 +1,4 @@
-//! Files Marshell keeps in `~/.marshell`. Every file carries a top-level `"version"`, is written
+//! Files StackADE keeps in `~/.stackade`. Every file carries a top-level `"version"`, is written
 //! atomically (temp file + rename), keeps the previous copy as `<name>.bak`, and is migrated when
 //! an older version is read.
 
@@ -51,7 +51,7 @@ pub fn write<T: Versioned>(path: &Path, value: &T) -> anyhow::Result<()> {
         let version = old.get("version").and_then(Value::as_u64).unwrap_or(0);
         if version > u64::from(T::VERSION) {
             anyhow::bail!(
-                "{} was written by a newer Marshell (version {version}); this one knows up to {}",
+                "{} was written by a newer StackADE (version {version}); this one knows up to {}",
                 path.display(),
                 T::VERSION
             );
@@ -127,7 +127,7 @@ fn load<T: Versioned>(path: &Path) -> anyhow::Result<Load<T>> {
     let version = json.get("version").and_then(Value::as_u64).unwrap_or(0) as u32;
     if version > T::VERSION {
         anyhow::bail!(
-            "{} was written by a newer Marshell (version {version}); this one knows up to {}",
+            "{} was written by a newer StackADE (version {version}); this one knows up to {}",
             path.display(),
             T::VERSION
         );
@@ -271,7 +271,7 @@ mod tests {
         let newer = r#"{"version":3,"name":"x"}"#;
         std::fs::write(&path, newer).unwrap();
         let err = read::<Prefs>(&path).unwrap_err();
-        assert!(err.to_string().contains("newer Marshell"), "{err}");
+        assert!(err.to_string().contains("newer StackADE"), "{err}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), newer);
     }
 
@@ -282,7 +282,7 @@ mod tests {
         let newer = r#"{"version":3,"name":"x"}"#;
         std::fs::write(&path, newer).unwrap();
         let err = write(&path, &Prefs { name: "old".into() }).unwrap_err();
-        assert!(err.to_string().contains("newer Marshell"), "{err}");
+        assert!(err.to_string().contains("newer StackADE"), "{err}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), newer);
         assert!(!bak_path(&path).exists());
     }

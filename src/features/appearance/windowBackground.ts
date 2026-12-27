@@ -61,7 +61,7 @@ export function watchWindowBackground(doc: Document = document): () => void {
     (rgb) =>
       invoke<void>("set_window_background", { rgb }).catch((error: unknown) => {
         // Not silent: until the next theme change the window keeps its old colour, which shows as a strip while it resizes.
-        console.error("Marshell: the window's background couldn't be set.", error);
+        console.error("StackADE: the window's background couldn't be set.", error);
         throw error;
       }),
   );

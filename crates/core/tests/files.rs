@@ -4,8 +4,8 @@ mod common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use marshell_core::server::{AppState, router};
-use marshell_protocol::api::{Profile, ShellFamily};
+use stackade_core::server::{AppState, router};
+use stackade_protocol::api::{Profile, ShellFamily};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use tower::ServiceExt;
@@ -171,7 +171,7 @@ async fn resolve_expands_the_home_folder() {
     let home_var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
     let home = PathBuf::from(std::env::var_os(home_var).expect("a home folder"));
     let file = tempfile::Builder::new()
-        .prefix(".marshell-files-test-")
+        .prefix(".stackade-files-test-")
         .tempfile_in(&home)
         .unwrap();
     let name = file.path().file_name().unwrap().to_string_lossy().into_owned();

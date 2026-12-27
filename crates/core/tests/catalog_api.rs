@@ -1,14 +1,14 @@
-//! `GET /v1/agents/catalog`, `GET /v1/agents/own` and `PUT /v1/agents/own`. Everything runs in a temp Marshell home.
+//! `GET /v1/agents/catalog`, `GET /v1/agents/own` and `PUT /v1/agents/own`. Everything runs in a temp StackADE home.
 //! No program is started: the PATH lookup and the `--version` reader are injected, and the only file that "resolves"
-//! is an empty `grok-marshell-test.exe` in the temp folder.
+//! is an empty `grok-stackade-test.exe` in the temp folder.
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use marshell_core::agents::identify::VersionCache;
-use marshell_core::paths;
-use marshell_core::server::{AppState, router};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use stackade_core::agents::identify::VersionCache;
+use stackade_core::paths;
+use stackade_core::server::{AppState, router};
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 use tower::ServiceExt;
@@ -19,8 +19,8 @@ const PORT: u16 = 5557;
 /// Where the injected PATH lookup says `grok` is. An empty file made by `build`, never run.
 fn grok_stand_in() -> PathBuf {
     std::env::temp_dir()
-        .join(format!("marshell-catalog-api-{}", std::process::id()))
-        .join("grok-marshell-test.exe")
+        .join(format!("stackade-catalog-api-{}", std::process::id()))
+        .join("grok-stackade-test.exe")
 }
 
 fn only_grok(command: &str) -> Option<PathBuf> {
@@ -92,7 +92,7 @@ async fn put(app: &axum::Router, uri: &str, body: Value) -> (StatusCode, Value) 
 fn own_agent(id: &str, name: &str) -> Value {
     json!({
         "id": id, "name": name, "cli": name, "mark": "copilot",
-        "commands": [format!("{id}-marshell-test")],
+        "commands": [format!("{id}-stackade-test")],
         "prompt": {"style": "flag", "flag": "--prompt"},
         "continue": null,
         "modes": {"manual": [], "bypass": ["--yolo"]},
@@ -157,7 +157,7 @@ async fn catalog_lists_adapters_shipped_and_own_with_found_flags() {
             "name": "DeepSeek",
             "agent": "claude",
             "mark": "deepseek",
-            "problem": "Set DEEPSEEK_API_KEY, then restart Marshell to start DeepSeek."
+            "problem": "Set DEEPSEEK_API_KEY, then restart StackADE to start DeepSeek."
         }])
     );
 
@@ -497,12 +497,12 @@ async fn a_recognised_harness_is_offered_in_a_wsl_distro_only_where_it_is_found(
 
 #[tokio::test]
 async fn the_deepseek_preset_has_no_problem_with_a_key_and_never_shows_it() {
-    let e = build_with_key(|| Some("sk-marshell-test-0000".into()));
+    let e = build_with_key(|| Some("sk-stackade-test-0000".into()));
     let (status, catalog) = get(&e.app, "/v1/agents/catalog").await;
     assert_eq!(status, StatusCode::OK, "{catalog}");
     assert_eq!(catalog["presets"][0]["id"], "deepseek");
     assert_eq!(catalog["presets"][0]["problem"], Value::Null);
-    assert!(!catalog.to_string().contains("sk-marshell-test-0000"));
+    assert!(!catalog.to_string().contains("sk-stackade-test-0000"));
 }
 
 #[tokio::test]
@@ -631,7 +631,7 @@ async fn own_save_refuses_invalid_entries() {
 async fn a_broken_agents_file_is_reported_and_kept() {
     for (text, why) in [
         ("{ not json", "it isn't valid JSON (line 1)"),
-        (r#"{"version": 2, "agents": []}"#, "it was written by a newer Marshell"),
+        (r#"{"version": 2, "agents": []}"#, "it was written by a newer StackADE"),
     ] {
         let e = build();
         std::fs::write(&e.agents_file, text).unwrap();
@@ -661,7 +661,7 @@ async fn a_broken_agents_file_is_reported_and_kept() {
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
         assert_eq!(body, own["problems"]);
         assert_eq!(std::fs::read_to_string(&e.agents_file).unwrap(), text);
-        assert!(!marshell_core::store::bak_path(&e.agents_file).exists());
+        assert!(!stackade_core::store::bak_path(&e.agents_file).exists());
     }
 }
 

@@ -1,6 +1,6 @@
 import type { RowModel } from "../sidebar/types";
 
-const APP = "Marshell";
+const APP = "StackADE";
 
 /**
  * What the OS shows in the title bar and the taskbar: the focused session first, like any window named for its document.

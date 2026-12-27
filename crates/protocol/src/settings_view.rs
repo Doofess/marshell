@@ -101,7 +101,7 @@ pub struct AgentSettingsView {
     pub agent: String,
     pub path: String,
     pub state: ViewState,
-    /// The settings Marshell knows by name, in a fixed order.
+    /// The settings StackADE knows by name, in a fixed order.
     pub curated: Vec<SettingValue>,
     /// The file's other top-level keys, sorted.
     pub others: Vec<SettingValue>,

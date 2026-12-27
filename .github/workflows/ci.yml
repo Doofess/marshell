@@ -31,9 +31,9 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       # About 4 minutes with a cold cache (run 51775967306). A test that never returns (issue #137) otherwise holds the
       # job until its own limit. --no-fail-fast here and in core-tests.mjs: one failure doesn't hide the others.
-      - run: cargo test --workspace --exclude marshell-core --no-fail-fast
+      - run: cargo test --workspace --exclude stackade-core --no-fail-fast
         timeout-minutes: 30
-      # After the tests above, in this job: marshell-protocol's write src/generated, and this only looks for a change.
+      # After the tests above, in this job: stackade-protocol's write src/generated, and this only looks for a change.
       - run: pnpm check:generated
 
   core-tests:
@@ -92,9 +92,9 @@ jobs:
       # Both S6 numbers, filtered by name: `--ignored` alone would run every ignored test in the file. After the build
       # above, in this job: it puts the fetched ConPTY in target/release, which is the one they measure.
       - name: S6 raw pty throughput (release)
-        run: cargo test -p marshell-core --release --test session -- --ignored --nocapture s6_raw_conpty_50mb
+        run: cargo test -p stackade-core --release --test session -- --ignored --nocapture s6_raw_conpty_50mb
       - name: S6 pipeline throughput (release)
-        run: cargo test -p marshell-core --release --test pty_ws -- --ignored --nocapture s6_throughput_50mb
+        run: cargo test -p stackade-core --release --test pty_ws -- --ignored --nocapture s6_throughput_50mb
 
   # The one check main's ruleset requires, by this exact name.
   build-test:

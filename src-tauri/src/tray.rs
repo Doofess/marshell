@@ -222,14 +222,14 @@ pub fn build(app: &tauri::AppHandle) -> tauri::Result<()> {
     let menu = Menu::with_items(
         app,
         &[
-            &MenuItem::with_id(app, "open", "Open Marshell", true, None::<&str>)?,
+            &MenuItem::with_id(app, "open", "Open StackADE", true, None::<&str>)?,
             &PredefinedMenuItem::separator(app)?,
-            &MenuItem::with_id(app, "quit", "Quit Marshell", true, None::<&str>)?,
+            &MenuItem::with_id(app, "quit", "Quit StackADE", true, None::<&str>)?,
         ],
     )?;
     let light = taskbar_is_light();
     let builder = TrayIconBuilder::with_id(TRAY_ID)
-        .tooltip("Marshell")
+        .tooltip("StackADE")
         .icon(icon(false, light))
         .menu(&menu)
         // Left click shows the window; the menu is the right click's.
@@ -267,7 +267,7 @@ fn on_menu_choice(app: &tauri::AppHandle, id: &str) {
             }
             let sent = app.emit("tray-action", std::collections::HashMap::from([("id", other)]));
             if let Err(e) = sent {
-                eprintln!("Marshell: could not tell the window about the tray choice: {e}");
+                eprintln!("StackADE: could not tell the window about the tray choice: {e}");
             }
         }
     }
@@ -313,7 +313,7 @@ pub fn theme_changed(app: &tauri::AppHandle) {
     if let Some((waiting, _)) = shown
         && let Err(e) = show_icon(app, waiting, taskbar_is_light())
     {
-        eprintln!("Marshell: the tray icon keeps its colour: {e}");
+        eprintln!("StackADE: the tray icon keeps its colour: {e}");
     }
 }
 
@@ -454,18 +454,18 @@ mod tests {
     fn a_model_reads_from_the_webviews_json() {
         let json = r#"{
             "items": [
-                { "id": "open", "label": "Open Marshell", "kind": "item" },
+                { "id": "open", "label": "Open StackADE", "kind": "item" },
                 { "id": "sep-1", "label": "", "kind": "separator" },
                 { "id": "session-3", "label": "api: Wants to run Bash", "kind": "session", "number": 3 },
                 { "id": "next-waiting", "label": "Go to the oldest", "kind": "item",
                   "shortcut": "Ctrl+Shift+N", "disabled": true }
             ],
-            "tooltip": "Marshell · 1 needs you",
+            "tooltip": "StackADE · 1 needs you",
             "waiting": 1
         }"#;
         let model: TrayModel = serde_json::from_str(json).unwrap();
         assert_eq!(model.waiting, 1);
-        assert_eq!(model.tooltip, "Marshell · 1 needs you");
+        assert_eq!(model.tooltip, "StackADE · 1 needs you");
         assert_eq!(model.items.len(), 4);
         assert_eq!(model.items[1].kind, TrayKind::Separator);
         assert!(!model.items[0].disabled);

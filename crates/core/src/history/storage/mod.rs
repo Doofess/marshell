@@ -8,7 +8,7 @@ pub mod retention;
 
 use super::recorder::History;
 use crate::paths;
-use marshell_protocol::history::{BackupStatus, CleanupRun, RetentionLimits, RetentionPreview, StorageReport};
+use stackade_protocol::history::{BackupStatus, CleanupRun, RetentionLimits, RetentionPreview, StorageReport};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -409,7 +409,7 @@ mod tests {
         put(paths::archive_dir(h, "codex").join("b.jsonl.zst"), 5);
         put(paths::attachments_dir(h).join("t1").join("i.png"), 30);
         put(paths::snapshots_dir(h).join("s1").join("f"), 40);
-        put(paths::logs_dir(h).join("marshell.log"), 50);
+        put(paths::logs_dir(h).join("stackade.log"), 50);
         let storage = start(h, Open::default());
         // Opening the history made the index; the side files are added after.
         put(h.join("history").join("index.sqlite-wal"), 7);
@@ -446,7 +446,7 @@ mod tests {
         let archive = paths::archive_dir(home.path(), "claude");
         std::fs::create_dir_all(&archive).unwrap();
         std::fs::write(archive.join("a.jsonl.zst"), b"transcript").unwrap();
-        let settings = marshell_protocol::api::Settings {
+        let settings = stackade_protocol::api::Settings {
             history_backup_dir: Some(dir.to_string_lossy().into_owned()),
             ..Default::default()
         };
@@ -471,7 +471,7 @@ mod tests {
         assert_eq!(std::fs::read(copy).unwrap(), b"transcript");
 
         // Stopping the backup clears the status and leaves the copy where it is.
-        crate::settings::save(home.path(), &marshell_protocol::api::Settings::default()).unwrap();
+        crate::settings::save(home.path(), &stackade_protocol::api::Settings::default()).unwrap();
         storage.nudge(Nudge::Tick);
         assert!(wait_for(|| storage.backup_status() == BackupStatus::default()));
         assert!(dir.join(backup::TARGET_NAME).exists());
@@ -489,7 +489,7 @@ mod tests {
         for i in 0..20 {
             std::fs::write(dir.join(format!("s{i}.jsonl.zst")), &body).unwrap();
         }
-        let settings = marshell_protocol::api::Settings {
+        let settings = stackade_protocol::api::Settings {
             history_backup_dir: Some(outer.path().to_string_lossy().into_owned()),
             ..Default::default()
         };
@@ -525,7 +525,7 @@ mod tests {
                 .set_modified(SystemTime::now() - Duration::from_secs(age_days * 86_400))
                 .unwrap();
         }
-        let settings = marshell_protocol::api::Settings {
+        let settings = stackade_protocol::api::Settings {
             history_limit_gb: limits.0,
             history_limit_days: limits.1,
             ..Default::default()
@@ -557,7 +557,7 @@ mod tests {
         assert!(old.exists());
         assert_eq!(storage.last_cleanup(), None);
         // Saving a limit and nudging runs it at once, ahead of the next daily run.
-        let settings = marshell_protocol::api::Settings {
+        let settings = stackade_protocol::api::Settings {
             history_limit_days: Some(30),
             ..Default::default()
         };

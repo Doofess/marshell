@@ -3,7 +3,7 @@
 - Upstream: https://github.com/anthropics/claude-plugins-official, `plugins/frontend-design/skills/frontend-design/`.
 - Commit: `0fbfda5a91f4adc311daca25acc99132f40f0b6e` (main on 2026-11-28). The plugin folder last changed in `30202c7`, on 2026-10-26.
 - Licence: Apache-2.0, in `LICENSE.txt`.
-- Vendored: 2026-11-28, for Marshell only, as a plain project skill (`frontend-design`).
+- Vendored: 2026-11-28, for StackADE only, as a plain project skill (`frontend-design`).
 
 ## What was copied
 
@@ -12,7 +12,7 @@ These two files, unchanged. Their git blob hashes match upstream:
 - `SKILL.md`, blob `a5333457c414d20d625f307df945842c0952ecc3`;
 - `LICENSE.txt`, blob `f433b1a53f5b830a205fd2df78e2b34974656c7b`.
 
-In Marshell, `docs/PLAN.md`'s visual system and `.claude/rules/ui.md` win wherever this skill disagrees (`CLAUDE.md`, Tools).
+In StackADE, `docs/PLAN.md`'s visual system and `.claude/rules/ui.md` win wherever this skill disagrees (`CLAUDE.md`, Tools).
 
 ## Refresh
 

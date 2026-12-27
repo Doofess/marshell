@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use common::{Reply, argv, env_of, refused_port, serve, write_endpoint};
-use marshell_hook::run;
+use stackade_hook::run;
 
 const WAIT: Duration = Duration::from_secs(2);
 const STDIN: &[u8] = b"{\"model\":{\"display_name\":\"Opus\"}}\n";
@@ -40,8 +40,8 @@ fn prints_the_original_output_byte_for_byte() {
     let out = go(home.path());
     assert_eq!(out, STDIN);
     let c = fake.captured(WAIT).expect("no request");
-    assert_eq!(c.headers["x-marshell-role"], "statusline");
-    assert_eq!(c.headers["x-marshell-agent"], "claude");
+    assert_eq!(c.headers["x-stackade-role"], "statusline");
+    assert_eq!(c.headers["x-stackade-agent"], "claude");
     assert_eq!(c.body, STDIN);
     assert!(log_lines(home.path()).is_empty());
 }
@@ -135,7 +135,7 @@ fn a_null_chain_still_reaches_the_core() {
     std::fs::write(dir.join("statusline-chain.json"), r#"{"version":1,"statusLine":null}"#).unwrap();
     assert!(go(home.path()).is_empty());
     let c = fake.captured(WAIT).expect("no request");
-    assert_eq!(c.headers["x-marshell-role"], "statusline");
+    assert_eq!(c.headers["x-stackade-role"], "statusline");
     assert_eq!(c.body, STDIN);
 }
 
@@ -149,7 +149,7 @@ fn a_claude_status_line_run_by_grok_or_copilot_reaches_no_core() {
         write_endpoint(home.path(), fake.port, "t");
         write_chain(home.path(), "cat");
         let path = std::env::var("PATH").unwrap_or_default();
-        let extra = [("PATH", path.as_str()), ("MARSHELL_TAB_ID", "tab1"), (name, value)];
+        let extra = [("PATH", path.as_str()), ("STACKADE_TAB_ID", "tab1"), (name, value)];
         let env = env_of(home.path(), &extra);
         let out = run(&argv("statusline"), &mut Cursor::new(STDIN.to_vec()), &env);
         assert_eq!(out, STDIN, "{name}");
@@ -169,12 +169,12 @@ fn the_status_lines_copy_names_the_tabs_process() {
     let dir = home.path().join("agents").join("claude");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("statusline-chain.json"), r#"{"version":1,"statusLine":null}"#).unwrap();
-    let extra = [("MARSHELL_TAB_ID", "tab1"), ("MARSHELL_TAB_GENERATION", "7")];
+    let extra = [("STACKADE_TAB_ID", "tab1"), ("STACKADE_TAB_GENERATION", "7")];
     let env = env_of(home.path(), &extra);
     run(&argv("statusline"), &mut Cursor::new(STDIN.to_vec()), &env);
     let c = fake.captured(WAIT).expect("no request");
-    assert_eq!(c.headers["x-marshell-tab"], "tab1");
-    assert_eq!(c.headers["x-marshell-generation"], "7");
+    assert_eq!(c.headers["x-stackade-tab"], "tab1");
+    assert_eq!(c.headers["x-stackade-generation"], "7");
 }
 
 #[test]
@@ -192,7 +192,7 @@ fn a_chain_naming_the_bridge_is_refused() {
     let marker = home.path().join("ran");
     // If the chain were run, the marker file would be left behind.
     let command = format!(
-        "touch '{}'; \"C:/m/bin/marshell-hook.exe\" statusline --agent claude --tag mshl1",
+        "touch '{}'; \"C:/m/bin/stackade-hook.exe\" statusline --agent claude --tag stade1",
         marker.display().to_string().replace('\\', "/")
     );
     write_chain(home.path(), &command);
@@ -201,7 +201,7 @@ fn a_chain_naming_the_bridge_is_refused() {
     let lines = log_lines(home.path());
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(lines[0].contains(" statusline "), "{}", lines[0]);
-    assert!(lines[0].contains("Marshell's own status line"), "{}", lines[0]);
+    assert!(lines[0].contains("StackADE's own status line"), "{}", lines[0]);
 }
 
 #[test]

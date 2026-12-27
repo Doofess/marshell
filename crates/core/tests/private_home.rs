@@ -1,9 +1,9 @@
-//! The Marshell home is made owner-only on every start: a protected DACL on Windows, modes 0700/0600 on Unix.
+//! The StackADE home is made owner-only on every start: a protected DACL on Windows, modes 0700/0600 on Unix.
 
-use marshell_core::private::{HomeAcl, secure_home};
+use stackade_core::private::{HomeAcl, secure_home};
 
 #[cfg(windows)]
-use marshell_core::private::{current_user_sid, dacl_of};
+use stackade_core::private::{current_user_sid, dacl_of};
 
 #[cfg(windows)]
 fn expected_sids() -> Vec<String> {

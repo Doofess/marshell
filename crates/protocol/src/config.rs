@@ -9,7 +9,7 @@ pub enum ConfigScope {
     User,
     Project,
     Local,
-    Marshell,
+    Stackade,
 }
 
 /// When a change to a config file takes effect.
@@ -120,7 +120,7 @@ pub enum RefuseReason {
     NotAbsolute,
     Managed,
     OutsideAllowed,
-    MarshellOwn,
+    StackadeOwn,
     Unreadable,
     TooLarge,
     ReadOnly,

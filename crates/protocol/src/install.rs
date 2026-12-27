@@ -12,11 +12,11 @@ pub enum InstallKind {
     Npm { package: String },
     /// A WinGet package.
     Winget { id: String },
-    /// Anywhere else; Marshell offers no update command.
+    /// Anywhere else; StackADE offers no update command.
     Unknown,
 }
 
-/// `GET /v1/agents/{agent}/install`: what Marshell knows about one agent CLI's install.
+/// `GET /v1/agents/{agent}/install`: what StackADE knows about one agent CLI's install.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct AgentInstall {

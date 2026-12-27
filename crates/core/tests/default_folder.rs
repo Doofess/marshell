@@ -1,13 +1,13 @@
 //! The default folder: where a session starts when nothing names a folder, what `GET /v1/default-folder` says, how
-//! Settings changes it, and that only Marshell's own folder is ever made (at start, and when Settings goes back to it).
-//! Every test names a scratch folder: none reads or makes the real `~/Marshell`.
+//! Settings changes it, and that only StackADE's own folder is ever made (at start, and when Settings goes back to it).
+//! Every test names a scratch folder: none reads or makes the real `~/StackADE`.
 
 mod common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use marshell_core::server::{AppState, CoreConfig, router, start};
-use marshell_protocol::api::{Profile, Settings, ShellFamily};
+use stackade_core::server::{AppState, CoreConfig, router, start};
+use stackade_protocol::api::{Profile, Settings, ShellFamily};
 use std::path::{Path, PathBuf};
 use tower::ServiceExt;
 
@@ -126,7 +126,7 @@ fn home_text() -> String {
 #[tokio::test]
 async fn a_session_with_no_folder_starts_in_the_default_folder() {
     let tmp = tempfile::tempdir().unwrap();
-    let own = tmp.path().join("Marshell");
+    let own = tmp.path().join("StackADE");
     std::fs::create_dir_all(&own).unwrap();
     let app = router(state_in(&tmp.path().join("home"), Some(own.clone())));
     let tab = create(&app, serde_json::json!({})).await;
@@ -136,7 +136,7 @@ async fn a_session_with_no_folder_starts_in_the_default_folder() {
 #[tokio::test]
 async fn a_requested_folder_beats_the_default_folder() {
     let tmp = tempfile::tempdir().unwrap();
-    let own = tmp.path().join("Marshell");
+    let own = tmp.path().join("StackADE");
     let asked = tmp.path().join("asked");
     std::fs::create_dir_all(&own).unwrap();
     std::fs::create_dir_all(&asked).unwrap();
@@ -148,7 +148,7 @@ async fn a_requested_folder_beats_the_default_folder() {
 #[tokio::test]
 async fn a_missing_default_folder_gives_way_to_home() {
     let tmp = tempfile::tempdir().unwrap();
-    let own = tmp.path().join("Marshell");
+    let own = tmp.path().join("StackADE");
     let app = router(state_in(&tmp.path().join("home"), Some(own.clone())));
     let tab = create(&app, serde_json::json!({})).await;
     assert_eq!(cwd_of(&app, &tab).await, home_text());
@@ -158,7 +158,7 @@ async fn a_missing_default_folder_gives_way_to_home() {
 #[tokio::test]
 async fn a_restart_keeps_the_sessions_folder() {
     let tmp = tempfile::tempdir().unwrap();
-    let own = tmp.path().join("Marshell");
+    let own = tmp.path().join("StackADE");
     let a = tmp.path().join("a");
     std::fs::create_dir_all(&own).unwrap();
     std::fs::create_dir_all(&a).unwrap();
@@ -181,7 +181,7 @@ async fn a_restart_keeps_the_sessions_folder() {
 #[tokio::test]
 async fn a_sign_in_tab_stays_in_the_home_folder() {
     let tmp = tempfile::tempdir().unwrap();
-    let own = tmp.path().join("Marshell");
+    let own = tmp.path().join("StackADE");
     std::fs::create_dir_all(&own).unwrap();
     let app = router(state_in(&tmp.path().join("home"), Some(own)));
     let tab = create(
@@ -195,7 +195,7 @@ async fn a_sign_in_tab_stays_in_the_home_folder() {
 #[tokio::test]
 async fn default_folder_answers_path_exists_and_chosen() {
     let tmp = tempfile::tempdir().unwrap();
-    let own = tmp.path().join("Marshell");
+    let own = tmp.path().join("StackADE");
     let other = tmp.path().join("other");
     std::fs::create_dir_all(&other).unwrap();
     let app = router(state_in(&tmp.path().join("home"), Some(own.clone())));
@@ -232,7 +232,7 @@ async fn a_core_with_no_default_folder_answers_none() {
 #[tokio::test]
 async fn a_file_where_the_default_folder_should_be_is_reported_missing() {
     let tmp = tempfile::tempdir().unwrap();
-    let own = tmp.path().join("Marshell");
+    let own = tmp.path().join("StackADE");
     std::fs::write(&own, "not a folder").unwrap();
     let app = router(state_in(&tmp.path().join("home"), Some(own.clone())));
     assert_eq!(
@@ -288,7 +288,7 @@ async fn put_refuses_a_default_folder_that_is_not_there() {
 }
 
 #[tokio::test]
-async fn going_back_to_marshells_folder_makes_it() {
+async fn going_back_to_stackades_folder_makes_it() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("home");
     std::fs::create_dir_all(&home).unwrap();
@@ -300,18 +300,18 @@ async fn going_back_to_marshells_folder_makes_it() {
         ..Settings::default()
     };
     std::fs::write(
-        marshell_core::paths::settings_file(&home),
+        stackade_core::paths::settings_file(&home),
         serde_json::to_string(&saved).unwrap(),
     )
     .unwrap();
-    let own = tmp.path().join("Marshell");
+    let own = tmp.path().join("StackADE");
     let app = router(state_in(&home, Some(own.clone())));
     assert_eq!(json_get(&app, "/v1/default-folder").await["chosen"], true);
     assert!(!own.exists());
 
     let (status, body) = put_settings(&app, &Settings::default()).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(own.is_dir(), "going back to Marshell's folder did not make it");
+    assert!(own.is_dir(), "going back to StackADE's folder did not make it");
     assert_eq!(
         json_get(&app, "/v1/default-folder").await,
         serde_json::json!({ "path": text(&own), "exists": true, "chosen": false, "needs_choice": false, "unwritable": false })
@@ -354,13 +354,13 @@ fn config(home: &Path, default_folder: Option<PathBuf>) -> CoreConfig {
 async fn start_makes_the_default_folder_before_it_serves() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("home");
-    let own = tmp.path().join("Marshell");
+    let own = tmp.path().join("StackADE");
     let core = start(config(&home, Some(own.clone()))).await.unwrap();
     // The endpoint file is written last, so a window that found it finds the folder too.
     assert!(own.is_dir(), "start returned before the default folder was made");
-    assert!(marshell_core::paths::endpoint_file(&home).exists());
+    assert!(stackade_core::paths::endpoint_file(&home).exists());
     // The effective path never goes into settings.json.
-    if let Ok(file) = std::fs::read_to_string(marshell_core::paths::settings_file(&home)) {
+    if let Ok(file) = std::fs::read_to_string(stackade_core::paths::settings_file(&home)) {
         let saved: serde_json::Value = serde_json::from_str(&file).unwrap();
         assert!(saved["default_folder"].is_null(), "{file}");
     }
@@ -373,13 +373,13 @@ async fn start_does_not_make_a_chosen_folder() {
     let home = tmp.path().join("home");
     std::fs::create_dir_all(&home).unwrap();
     let chosen = tmp.path().join("chosen");
-    let own = tmp.path().join("Marshell");
+    let own = tmp.path().join("StackADE");
     let saved = Settings {
         default_folder: Some(text(&chosen)),
         ..Settings::default()
     };
     std::fs::write(
-        marshell_core::paths::settings_file(&home),
+        stackade_core::paths::settings_file(&home),
         serde_json::to_string(&saved).unwrap(),
     )
     .unwrap();
@@ -387,13 +387,13 @@ async fn start_does_not_make_a_chosen_folder() {
     assert!(!chosen.exists(), "start made the folder Settings names");
     assert!(
         !own.exists(),
-        "start made Marshell's folder though Settings names another"
+        "start made StackADE's folder though Settings names another"
     );
     core.shutdown();
 }
 
 /// What a running core answers at `/v1/default-folder`.
-async fn answer_of(core: &marshell_core::server::RunningCore) -> serde_json::Value {
+async fn answer_of(core: &stackade_core::server::RunningCore) -> serde_json::Value {
     let (port, token) = (core.endpoint.port, core.endpoint.token.clone());
     let req = Request::builder()
         .uri("/v1/default-folder")
@@ -410,7 +410,7 @@ async fn answer_of(core: &marshell_core::server::RunningCore) -> serde_json::Val
 fn unmakeable(tmp: &Path) -> PathBuf {
     let blocker = tmp.join("blocker");
     std::fs::write(&blocker, "a file").unwrap();
-    blocker.join("Marshell")
+    blocker.join("StackADE")
 }
 
 #[tokio::test]
@@ -456,7 +456,7 @@ async fn an_answer_given_in_an_earlier_run_is_not_asked_again() {
         ..Settings::default()
     };
     std::fs::write(
-        marshell_core::paths::settings_file(&home),
+        stackade_core::paths::settings_file(&home),
         serde_json::to_string(&saved).unwrap(),
     )
     .unwrap();
@@ -477,7 +477,7 @@ async fn a_chosen_folder_wins_and_nothing_is_asked() {
         ..Settings::default()
     };
     std::fs::write(
-        marshell_core::paths::settings_file(&home),
+        stackade_core::paths::settings_file(&home),
         serde_json::to_string(&saved).unwrap(),
     )
     .unwrap();
@@ -493,7 +493,7 @@ async fn a_chosen_folder_wins_and_nothing_is_asked() {
 async fn a_folder_that_can_be_made_asks_nothing() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("home");
-    let own = tmp.path().join("Marshell");
+    let own = tmp.path().join("StackADE");
     let core = start(config(&home, Some(own.clone()))).await.unwrap();
     assert_eq!(answer_of(&core).await["needs_choice"], false);
     core.shutdown();

@@ -6,10 +6,10 @@ use super::{
 };
 use crate::{paths, store};
 use anyhow::Context;
-use marshell_protocol::history::{
+use rusqlite::{Connection, OptionalExtension, Row, params};
+use stackade_protocol::history::{
     Client, Conversation, HistoryEntry, HistoryQuery, OwnAgentRef, Place, SearchHit, Turn, TurnItem,
 };
-use rusqlite::{Connection, OptionalExtension, Row, params};
 use std::path::{Path, PathBuf};
 
 /// 2 added conversation fields and full-text search; 3 caches the person's marks; 4 where it ran; 5 the own agent it ran
@@ -60,7 +60,7 @@ enum Health {
 }
 
 impl Index {
-    /// Err when the file is from a newer Marshell or can't be replaced (history is off this run).
+    /// Err when the file is from a newer StackADE or can't be replaced (history is off this run).
     pub fn open(home: &Path) -> anyhow::Result<(Index, Opened)> {
         store::create_private_dir(&paths::history_dir(home))?;
         let file = paths::index_file(home);
@@ -78,7 +78,7 @@ impl Index {
                 Ok((Index::new(conn, home), Opened::Ok))
             }
             Health::Newer(version) => anyhow::bail!(
-                "{} was written by a newer Marshell (schema {version}); this one knows up to {SCHEMA_VERSION}",
+                "{} was written by a newer StackADE (schema {version}); this one knows up to {SCHEMA_VERSION}",
                 file.display()
             ),
             Health::Older(version) => {
@@ -129,7 +129,7 @@ impl Index {
                  name TEXT,
                  pinned INTEGER NOT NULL DEFAULT 0,
                  archived INTEGER NOT NULL DEFAULT 0,
-                 client TEXT NOT NULL DEFAULT 'marshell',
+                 client TEXT NOT NULL DEFAULT 'stackade',
                  own_id TEXT,
                  own_name TEXT,
                  PRIMARY KEY (agent, session_id)
@@ -533,7 +533,7 @@ fn check(file: &Path) -> Health {
     }
 }
 
-/// An import (no tab) over a row a Marshell tab owns keeps the owner, as `archive::write_meta` does.
+/// An import (no tab) over a row a StackADE tab owns keeps the owner, as `archive::write_meta` does.
 const KEEP_OWNER: &str = "sessions.tab_id <> '' AND excluded.tab_id = ''";
 
 /// In one tab the time never goes back, as in `archive::write_meta`: what is written late may carry an earlier one than
@@ -590,7 +590,7 @@ fn filters() -> String {
 }
 
 /// The condition that leaves out the conversations History shows none of: Antigravity's, and a recognised harness's
-/// (an older Marshell indexed Qwen Code's and Copilot CLI's). Their rows and files stay. The ids are the code's own,
+/// (an older StackADE indexed Qwen Code's and Copilot CLI's). Their rows and files stay. The ids are the code's own,
 /// lowercase letters and dashes, never a person's text.
 fn shown_agents() -> String {
     let hidden: Vec<String> = std::iter::once("antigravity")
@@ -601,17 +601,17 @@ fn shown_agents() -> String {
 }
 
 /// The condition on where a conversation ran, for list and search. `place` is a parameter holding
-/// NULL, 'marshell' or 'outside'; `headless` one holding whether headless runs show.
+/// NULL, 'stackade' or 'outside'; `headless` one holding whether headless runs show.
 fn client_filter(place: &str, headless: &str) -> String {
     format!(
-        "({place} IS NULL OR ({place} = 'marshell') = (sessions.client = 'marshell'))
+        "({place} IS NULL OR ({place} = 'stackade') = (sessions.client = 'stackade'))
     AND ({headless} OR sessions.client != 'headless')"
     )
 }
 
 fn place_name(place: Option<Place>) -> Option<&'static str> {
     place.map(|p| match p {
-        Place::Marshell => "marshell",
+        Place::Stackade => "stackade",
         Place::Outside => "outside",
     })
 }
@@ -693,7 +693,7 @@ mod tests {
     use super::*;
     use crate::history::archive;
     use crate::history::marks::{self, Marks};
-    use marshell_protocol::history::TurnItem;
+    use stackade_protocol::history::TurnItem;
 
     fn meta(session: &str, tab: &str, updated: u64, previous: Option<&str>) -> SessionMeta {
         SessionMeta {
@@ -900,7 +900,7 @@ mod tests {
     fn three_clients() -> (tempfile::TempDir, Index) {
         let (home, index) = fresh();
         for (id, client) in [
-            ("m", Client::Marshell),
+            ("m", Client::Stackade),
             ("t", Client::Terminal),
             ("h", Client::Headless),
         ] {
@@ -922,14 +922,14 @@ mod tests {
     }
 
     #[test]
-    fn an_import_upsert_keeps_the_marshell_owner() {
+    fn an_import_upsert_keeps_the_stackade_owner() {
         let (_home, index) = fresh();
         index.upsert(&meta("s", "t1", 10, Some("p"))).unwrap();
         let mut imported = with_client("s", Client::Terminal);
         imported.updated_ms = 20;
         index.upsert(&imported).unwrap();
         let entry = index.entry("claude", "s").unwrap().unwrap();
-        assert_eq!((entry.tab_id.as_str(), entry.client), ("t1", Client::Marshell));
+        assert_eq!((entry.tab_id.as_str(), entry.client), ("t1", Client::Stackade));
         assert_eq!(entry.updated_ms, 20);
         // A resume in another tab still takes the session.
         index.upsert(&meta("s", "t2", 30, None)).unwrap();
@@ -950,14 +950,14 @@ mod tests {
     }
 
     #[test]
-    fn place_filters_marshell_and_outside() {
+    fn place_filters_stackade_and_outside() {
         let (_home, index) = three_clients();
         let place = |place, headless| HistoryQuery {
             place: Some(place),
             headless,
             ..HistoryQuery::default()
         };
-        assert_eq!(ids(&index, place(Place::Marshell, Some(true))), ["m"]);
+        assert_eq!(ids(&index, place(Place::Stackade, Some(true))), ["m"]);
         assert_eq!(ids(&index, place(Place::Outside, None)), ["t"]);
         assert_eq!(ids(&index, place(Place::Outside, Some(true))), ["h", "t"]);
     }
@@ -1178,7 +1178,7 @@ mod tests {
         assert_eq!(index.latest_for_tab_of("t1", "antigravity").unwrap(), None);
     }
 
-    /// History lists and searches no conversation of a recognised harness (rows an older Marshell indexed for Qwen Code
+    /// History lists and searches no conversation of a recognised harness (rows an older StackADE indexed for Qwen Code
     /// and Copilot CLI), nor Antigravity's. The rows stay in the index; nothing is deleted.
     #[test]
     fn recognised_and_antigravity_conversations_are_not_listed_or_searched() {

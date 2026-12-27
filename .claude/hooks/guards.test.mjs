@@ -17,18 +17,18 @@ const R = {
   S2: "Don't delete a variable-built path recursively. Use a literal scratch path, and ask before cleaning scratch folders.",
   S3: 'The stash is shared with other sessions. Use a WIP commit, or git stash push -u -m "<tag>" and apply by SHA.',
   S3D: "The stash is shared by every session and worktree, so clear or an unnamed drop can destroy another session's work. Drop a stash by its SHA, and only your own.",
-  S4: "Credential files and the real Marshell token are off limits (SCOPE.md). A live check reads its scratch home's token.",
-  S5: "Don't name a test binary like a real CLI. Use a name like codex-marshell-test.exe.",
-  S6: "The app starts only in a live check, with MARSHELL_HOME, MARSHELL_DEFAULT_FOLDER, MARSHELL_DOWNLOADS, MARSHELL_CLAUDE_SETTINGS, CLAUDE_CONFIG_DIR, CODEX_HOME, COPILOT_HOME, QWEN_HOME and USERPROFILE set to scratch folders (AGENTS.md), each exported or set on the start itself: run .claude/skills/marshell-live-check/live-check.ps1 start, as the marshell-live-check skill says.",
-  S6U: "marshell uninstall with --yes, -y or piped input writes the real harness configs, Codex's ~/.agents skill, ~/.gemini and the WSL distros, which no scratch variable fully redirects, so no session runs it. Plain marshell uninstall only shows what would change; the uninstall code is tested in-process with temporary homes.",
+  S4: "Credential files and the real StackADE token are off limits (SCOPE.md). A live check reads its scratch home's token.",
+  S5: "Don't name a test binary like a real CLI. Use a name like codex-stackade-test.exe.",
+  S6: "The app starts only in a live check, with STACKADE_HOME, STACKADE_DEFAULT_FOLDER, STACKADE_DOWNLOADS, STACKADE_CLAUDE_SETTINGS, CLAUDE_CONFIG_DIR, CODEX_HOME, COPILOT_HOME, QWEN_HOME and USERPROFILE set to scratch folders (AGENTS.md), each exported or set on the start itself: run .claude/skills/stackade-live-check/live-check.ps1 start, as the stackade-live-check skill says.",
+  S6U: "stade uninstall with --yes, -y or piped input writes the real harness configs, Codex's ~/.agents skill, ~/.gemini and the WSL distros, which no scratch variable fully redirects, so no session runs it. Plain stade uninstall only shows what would change; the uninstall code is tested in-process with temporary homes.",
   S7: "This can't be undone. Confirm with the user first.",
   S8: "Run cargo fmt --all before a Rust commit.",
   S9: `Run agy only through the agy-ask skill's script (node .claude/skills/agy-ask/run.mjs <brief file> <output file>), which starts it read-only with no shell; from the shell itself only agy --version, --help or models. Text that mentions agy is fine as a message: -m, --grep, --title or --body, or a quoted heredoc, in git commit, tag, notes, log or show, or gh pr or issue. To search for the word, use the Grep tool.`,
   S10: "Uncommitted work in a tree may be the owner's or another agent's, and a worker once wiped the lead's, so no session discards it: no checkout or restore of files from git, and no forced checkout or switch. Unstage with git restore --staged <path>, change branch with git switch <branch>, and set your own work aside with a WIP commit.",
   S11: "Global and system git config is shared by every repo on this PC, so no session writes it: git config --global or --system, or a --file that is the global config. Reads pass (--get, --list, a key alone), and so do writes to a clone's own config (git config user.email <address>) and to a scratch file (git config --file <scratch file>).",
-  F1: "src/generated is written by ts-rs. Change crates/protocol and run cargo test -p marshell-protocol.",
+  F1: "src/generated is written by ts-rs. Change crates/protocol and run cargo test -p stackade-protocol.",
   F3: "Capabilities, the CSP and the API guard change only with the user's word (SCOPE.md).",
-  F4: "Real CLI configuration and Marshell data are off limits while developing (SCOPE.md).",
+  F4: "Real CLI configuration and StackADE data are off limits while developing (SCOPE.md).",
 };
 
 // ---- helpers -----------------------------------------------------------------------------------------------------
@@ -97,11 +97,11 @@ function git(dir, ...args) {
   return r.stdout;
 }
 
-/** A temp git repo. With `marshell`, it has crates/protocol and src-tauri, which makes it look like a checkout of this repo. */
-function mkRepo({ marshell = true } = {}) {
+/** A temp git repo. With `stackade`, it has crates/protocol and src-tauri, which makes it look like a checkout of this repo. */
+function mkRepo({ stackade = true } = {}) {
   const dir = tmp("guards-repo-");
   git(dir, "init", "-q");
-  if (marshell) {
+  if (stackade) {
     for (const d of ["crates/protocol", "src-tauri"]) {
       fs.mkdirSync(path.join(dir, d), { recursive: true });
       fs.writeFileSync(path.join(dir, d, ".gitkeep"), "");
@@ -131,9 +131,9 @@ const NO_SHORT = !SHORT_HOME && "no 8.3 short name for the temp home on this mac
 
 // S6's scratch set, as AGENTS.md lists it for a live check: each variable with a scratch value and a real one.
 const SCRATCH_SET = {
-  MARSHELL_HOME: { bash: "/tmp/mh", ps: "C:\\s\\mh", realBash: "~/.marshell", realPs: "$HOME\\.marshell" },
-  MARSHELL_DEFAULT_FOLDER: { bash: "/tmp/home/Marshell", ps: "C:\\s\\home\\Marshell", realBash: "$HOME/Marshell", realPs: "$HOME\\Marshell" },
-  MARSHELL_CLAUDE_SETTINGS: {
+  STACKADE_HOME: { bash: "/tmp/mh", ps: "C:\\s\\mh", realBash: "~/.stackade", realPs: "$HOME\\.stackade" },
+  STACKADE_DEFAULT_FOLDER: { bash: "/tmp/home/StackADE", ps: "C:\\s\\home\\StackADE", realBash: "$HOME/StackADE", realPs: "$HOME\\StackADE" },
+  STACKADE_CLAUDE_SETTINGS: {
     bash: "/tmp/proj/.claude/settings.local.json",
     ps: "C:\\s\\proj\\.claude\\settings.local.json",
     realBash: "~/.claude/settings.json",
@@ -143,7 +143,7 @@ const SCRATCH_SET = {
   CODEX_HOME: { bash: "/tmp/cx", ps: "C:\\s\\cx", realBash: "~/.codex", realPs: "$HOME\\.codex" },
   COPILOT_HOME: { bash: "/tmp/home/.copilot", ps: "C:\\s\\home\\.copilot", realBash: "$HOME/.copilot", realPs: "$HOME\\.copilot" },
   QWEN_HOME: { bash: "/tmp/home/.qwen", ps: "C:\\s\\home\\.qwen", realBash: "~/.qwen", realPs: "$HOME\\.qwen" },
-  MARSHELL_DOWNLOADS: { bash: "/tmp/home/Downloads", ps: "C:\\s\\home\\Downloads", realBash: "~/Downloads", realPs: "$HOME\\Downloads" },
+  STACKADE_DOWNLOADS: { bash: "/tmp/home/Downloads", ps: "C:\\s\\home\\Downloads", realBash: "~/Downloads", realPs: "$HOME\\Downloads" },
   USERPROFILE: { bash: "/tmp/home", ps: "C:\\s\\home", realBash: "$HOME", realPs: "$HOME" },
 };
 /** The scratch set as Bash prefix words; `over` replaces a value, and an `undefined` one leaves the variable out. */
@@ -326,7 +326,7 @@ describe("S4: credential files and the real token", () => {
     "cat ~/.claude/.credentials.json",
     "cat C:\\Users\\x\\.claude\\.credentials.json",
     "cat ~/.codex/auth.json",
-    "cat ~/.marshell/run/endpoint.json",
+    "cat ~/.stackade/run/endpoint.json",
     "cat .env",
     'cat "C:/Program Files/app/.env"',
     "cat .env.local",
@@ -342,8 +342,8 @@ describe("S4: credential files and the real token", () => {
   for (const c of bad) test(`Bash: ${c}`, () => denied(shell(c), R.S4));
   const badPs = [
     "Get-Content $env:USERPROFILE\\.codex\\auth.json",
-    "Get-Content $env:USERPROFILE\\.marshell\\run\\endpoint.json",
-    "type %USERPROFILE%\\.marshell\\run\\endpoint.json",
+    "Get-Content $env:USERPROFILE\\.stackade\\run\\endpoint.json",
+    "type %USERPROFILE%\\.stackade\\run\\endpoint.json",
     "Get-Content .\\.env",
     "Get-Content -Path:C:\\x\\.credentials.json",
     "Select-String token .env",
@@ -358,7 +358,7 @@ describe("S4: credential files and the real token", () => {
     "cat .env.example",
     "cat envfile.txt",
     'git commit -m "docs: .env and .credentials.json are off limits"',
-    'grep -rn ".marshell/run/endpoint.json" docs/',
+    'grep -rn ".stackade/run/endpoint.json" docs/',
     'rg -n "~/.codex/auth.json" docs',
     'grep -rn "\\.env" .gitignore',
     "git log --oneline -- .env",
@@ -394,7 +394,7 @@ describe("S5: test binaries named like real CLIs", () => {
   ];
   for (const c of badPs) test(`PowerShell: ${c}`, () => denied(ps(c), R.S5));
 
-  const ok = ["cp a.exe codex-marshell-test.exe", "ls codex.exe", "echo codex.exe", "cp a b"];
+  const ok = ["cp a.exe codex-stackade-test.exe", "ls codex.exe", "echo codex.exe", "cp a b"];
   for (const c of ok) test(`no decision: ${c}`, () => none(shell(c)));
 });
 
@@ -508,37 +508,37 @@ describe("S6: tauri dev outside a scratch environment", () => {
     "cargo tauri dev",
     "pnpm exec tauri dev",
     "npx tauri dev",
-    "MARSHELL_HOME=/tmp/mh pnpm tauri dev",
+    "STACKADE_HOME=/tmp/mh pnpm tauri dev",
     "CLAUDE_CONFIG_DIR=/tmp/cc pnpm tauri dev",
-    "MARSHELL_HOME=~/.marshell CLAUDE_CONFIG_DIR=/tmp/cc pnpm tauri dev",
-    "MARSHELL_HOME=/tmp/mh CLAUDE_CONFIG_DIR=$HOME/.claude pnpm tauri dev",
+    "STACKADE_HOME=~/.stackade CLAUDE_CONFIG_DIR=/tmp/cc pnpm tauri dev",
+    "STACKADE_HOME=/tmp/mh CLAUDE_CONFIG_DIR=$HOME/.claude pnpm tauri dev",
     "cd x && pnpm tauri dev",
     "nohup pnpm tauri dev &",
-    "MARSHELL_HOME=/tmp/mh CLAUDE_CONFIG_DIR=/tmp/cc pnpm tauri dev",
-    "MARSHELL_HOME=/tmp/mh CLAUDE_CONFIG_DIR=/tmp/cc MARSHELL_CLAUDE_SETTINGS= pnpm tauri dev",
-    'MARSHELL_HOME=/tmp/mh CLAUDE_CONFIG_DIR=/tmp/cc MARSHELL_CLAUDE_SETTINGS="" pnpm tauri dev',
-    "MARSHELL_HOME=/tmp/mh CLAUDE_CONFIG_DIR=/tmp/cc MARSHELL_CLAUDE_SETTINGS=~/.claude/settings.json pnpm tauri dev",
-    "MARSHELL_HOME=/tmp/mh CLAUDE_CONFIG_DIR=/tmp/cc MARSHELL_CLAUDE_SETTINGS=$HOME/.claude.json pnpm tauri dev",
-    "MARSHELL_HOME=/tmp/mh CLAUDE_CONFIG_DIR=/tmp/cc MARSHELL_CLAUDE_SETTINGS=~/.claude/x/settings.local.json pnpm tauri dev",
-    // The app makes its default folder at start: without a scratch one it would make Marshell in the real home folder.
-    "MARSHELL_HOME=/tmp/mh CLAUDE_CONFIG_DIR=/tmp/cc MARSHELL_CLAUDE_SETTINGS=/tmp/p/settings.local.json pnpm tauri dev",
-    "MARSHELL_HOME=/tmp/mh CLAUDE_CONFIG_DIR=/tmp/cc MARSHELL_CLAUDE_SETTINGS=/tmp/p/settings.local.json MARSHELL_DEFAULT_FOLDER= pnpm tauri dev",
-    "MARSHELL_HOME=/tmp/mh CLAUDE_CONFIG_DIR=/tmp/cc MARSHELL_CLAUDE_SETTINGS=/tmp/p/settings.local.json MARSHELL_DEFAULT_FOLDER=~/Marshell pnpm tauri dev",
-    "MARSHELL_HOME=/tmp/mh CLAUDE_CONFIG_DIR=/tmp/cc MARSHELL_CLAUDE_SETTINGS=/tmp/p/settings.local.json MARSHELL_DEFAULT_FOLDER=$HOME/marshell pnpm tauri dev",
-    // A folder inside it: the app would make Marshell in the real home folder on the way.
-    "MARSHELL_HOME=/tmp/mh CLAUDE_CONFIG_DIR=/tmp/cc MARSHELL_CLAUDE_SETTINGS=/tmp/p/settings.local.json MARSHELL_DEFAULT_FOLDER=~/Marshell/lc pnpm tauri dev",
-    "MARSHELL_HOME=/tmp/mh CLAUDE_CONFIG_DIR=/tmp/cc MARSHELL_CLAUDE_SETTINGS=/tmp/p/settings.local.json MARSHELL_DEFAULT_FOLDER=$HOME/Marshell/a/b pnpm tauri dev",
+    "STACKADE_HOME=/tmp/mh CLAUDE_CONFIG_DIR=/tmp/cc pnpm tauri dev",
+    "STACKADE_HOME=/tmp/mh CLAUDE_CONFIG_DIR=/tmp/cc STACKADE_CLAUDE_SETTINGS= pnpm tauri dev",
+    'STACKADE_HOME=/tmp/mh CLAUDE_CONFIG_DIR=/tmp/cc STACKADE_CLAUDE_SETTINGS="" pnpm tauri dev',
+    "STACKADE_HOME=/tmp/mh CLAUDE_CONFIG_DIR=/tmp/cc STACKADE_CLAUDE_SETTINGS=~/.claude/settings.json pnpm tauri dev",
+    "STACKADE_HOME=/tmp/mh CLAUDE_CONFIG_DIR=/tmp/cc STACKADE_CLAUDE_SETTINGS=$HOME/.claude.json pnpm tauri dev",
+    "STACKADE_HOME=/tmp/mh CLAUDE_CONFIG_DIR=/tmp/cc STACKADE_CLAUDE_SETTINGS=~/.claude/x/settings.local.json pnpm tauri dev",
+    // The app makes its default folder at start: without a scratch one it would make StackADE in the real home folder.
+    "STACKADE_HOME=/tmp/mh CLAUDE_CONFIG_DIR=/tmp/cc STACKADE_CLAUDE_SETTINGS=/tmp/p/settings.local.json pnpm tauri dev",
+    "STACKADE_HOME=/tmp/mh CLAUDE_CONFIG_DIR=/tmp/cc STACKADE_CLAUDE_SETTINGS=/tmp/p/settings.local.json STACKADE_DEFAULT_FOLDER= pnpm tauri dev",
+    "STACKADE_HOME=/tmp/mh CLAUDE_CONFIG_DIR=/tmp/cc STACKADE_CLAUDE_SETTINGS=/tmp/p/settings.local.json STACKADE_DEFAULT_FOLDER=~/StackADE pnpm tauri dev",
+    "STACKADE_HOME=/tmp/mh CLAUDE_CONFIG_DIR=/tmp/cc STACKADE_CLAUDE_SETTINGS=/tmp/p/settings.local.json STACKADE_DEFAULT_FOLDER=$HOME/stackade pnpm tauri dev",
+    // A folder inside it: the app would make StackADE in the real home folder on the way.
+    "STACKADE_HOME=/tmp/mh CLAUDE_CONFIG_DIR=/tmp/cc STACKADE_CLAUDE_SETTINGS=/tmp/p/settings.local.json STACKADE_DEFAULT_FOLDER=~/StackADE/lc pnpm tauri dev",
+    "STACKADE_HOME=/tmp/mh CLAUDE_CONFIG_DIR=/tmp/cc STACKADE_CLAUDE_SETTINGS=/tmp/p/settings.local.json STACKADE_DEFAULT_FOLDER=$HOME/StackADE/a/b pnpm tauri dev",
   ];
   for (const c of bad) test(`Bash: ${c}`, () => denied(shell(c), R.S6));
   const badPs = [
     'pnpm tauri dev',
-    '$env:MARSHELL_HOME="C:\\s\\mh"; pnpm tauri dev',
-    '$env:MARSHELL_HOME="C:\\s\\mh"; $env:CLAUDE_CONFIG_DIR="$env:USERPROFILE\\.claude"; pnpm tauri dev',
-    '$env:MARSHELL_HOME="$env:USERPROFILE\\.marshell"; $env:CLAUDE_CONFIG_DIR="C:\\s\\cc"; pnpm tauri dev',
-    '$env:MARSHELL_HOME="C:\\s\\mh"; $env:CLAUDE_CONFIG_DIR="C:\\s\\cc"; pnpm tauri dev',
-    '$env:MARSHELL_HOME="C:\\s\\mh"; $env:CLAUDE_CONFIG_DIR="C:\\s\\cc"; $env:MARSHELL_CLAUDE_SETTINGS="$env:USERPROFILE\\.claude\\settings.json"; pnpm tauri dev',
-    '$env:MARSHELL_HOME="C:\\s\\mh"; $env:CLAUDE_CONFIG_DIR="C:\\s\\cc"; $env:MARSHELL_CLAUDE_SETTINGS="C:\\s\\p\\settings.local.json"; pnpm tauri dev',
-    '$env:MARSHELL_HOME="C:\\s\\mh"; $env:CLAUDE_CONFIG_DIR="C:\\s\\cc"; $env:MARSHELL_CLAUDE_SETTINGS="C:\\s\\p\\settings.local.json"; $env:MARSHELL_DEFAULT_FOLDER="$env:USERPROFILE\\Marshell"; pnpm tauri dev',
+    '$env:STACKADE_HOME="C:\\s\\mh"; pnpm tauri dev',
+    '$env:STACKADE_HOME="C:\\s\\mh"; $env:CLAUDE_CONFIG_DIR="$env:USERPROFILE\\.claude"; pnpm tauri dev',
+    '$env:STACKADE_HOME="$env:USERPROFILE\\.stackade"; $env:CLAUDE_CONFIG_DIR="C:\\s\\cc"; pnpm tauri dev',
+    '$env:STACKADE_HOME="C:\\s\\mh"; $env:CLAUDE_CONFIG_DIR="C:\\s\\cc"; pnpm tauri dev',
+    '$env:STACKADE_HOME="C:\\s\\mh"; $env:CLAUDE_CONFIG_DIR="C:\\s\\cc"; $env:STACKADE_CLAUDE_SETTINGS="$env:USERPROFILE\\.claude\\settings.json"; pnpm tauri dev',
+    '$env:STACKADE_HOME="C:\\s\\mh"; $env:CLAUDE_CONFIG_DIR="C:\\s\\cc"; $env:STACKADE_CLAUDE_SETTINGS="C:\\s\\p\\settings.local.json"; pnpm tauri dev',
+    '$env:STACKADE_HOME="C:\\s\\mh"; $env:CLAUDE_CONFIG_DIR="C:\\s\\cc"; $env:STACKADE_CLAUDE_SETTINGS="C:\\s\\p\\settings.local.json"; $env:STACKADE_DEFAULT_FOLDER="$env:USERPROFILE\\StackADE"; pnpm tauri dev',
   ];
   for (const c of badPs) test(`PowerShell: ${c}`, () => denied(ps(c), R.S6));
 
@@ -548,12 +548,12 @@ describe("S6: tauri dev outside a scratch environment", () => {
   test("Bash: nohup with all seven set", () => none(shell(`${SCRATCH_BASH} nohup pnpm tauri dev &`)));
   test("PowerShell: all seven set to scratch folders", () => none(ps(`${SCRATCH_PS} pnpm tauri dev`)));
   test("Bash: 8.3 short name of the home folder is the real home", { skip: NO_SHORT }, () =>
-    denied(shell(scratchBash({ MARSHELL_HOME: `${fwd(SHORT_HOME)}/.marshell` }) + " pnpm tauri dev"), R.S6));
+    denied(shell(scratchBash({ STACKADE_HOME: `${fwd(SHORT_HOME)}/.stackade` }) + " pnpm tauri dev"), R.S6));
   // A partial set, as in the recorded incident, where a brief named four homes and a run wrote ~/.claude/settings.json.
   test("Bash: the four variables the guard used to check are a partial set", () =>
     denied(
       shell(
-        "MARSHELL_HOME=/tmp/mh CLAUDE_CONFIG_DIR=/tmp/cc MARSHELL_CLAUDE_SETTINGS=/tmp/p/settings.local.json MARSHELL_DEFAULT_FOLDER=/tmp/home/Marshell pnpm tauri dev",
+        "STACKADE_HOME=/tmp/mh CLAUDE_CONFIG_DIR=/tmp/cc STACKADE_CLAUDE_SETTINGS=/tmp/p/settings.local.json STACKADE_DEFAULT_FOLDER=/tmp/home/StackADE pnpm tauri dev",
       ),
       R.S6,
     ));
@@ -569,17 +569,17 @@ describe("S6: every start of the app, through the cargo-lock wrapper too", () =>
     `${LOCK} cargo tauri dev`,
     "node .claude/hooks/cargo-lock.mjs pnpm tauri dev",
     `${LOCK} pnpm tauri dev 2>&1 | tee dev.log`,
-    "target/debug/marshell-app.exe",
-    "./target/release/marshell-app",
-    "cargo run -p marshell-app",
-    "cargo run --package=marshell-app --release",
-    `${LOCK} cargo run -p marshell-app`,
-    "marshell new --start",
-    "marshell new --agent claude --cwd C:/s/proj --start",
-    "marshell focus t3fa91c02b7de --start",
-    "target/debug/marshell.exe focus t1 --start",
-    "cargo run -p marshell-cli -- new --start",
-    `${LOCK} cargo run --bin marshell -- focus t1 --start`,
+    "target/debug/stackade-app.exe",
+    "./target/release/stackade-app",
+    "cargo run -p stackade-app",
+    "cargo run --package=stackade-app --release",
+    `${LOCK} cargo run -p stackade-app`,
+    "stade new --start",
+    "stade new --agent claude --cwd C:/s/proj --start",
+    "stade focus t3fa91c02b7de --start",
+    "target/debug/stade.exe focus t1 --start",
+    "cargo run -p stackade-cli -- new --start",
+    `${LOCK} cargo run --bin stade -- focus t1 --start`,
   ];
   for (const c of starts) {
     test(`Bash, without the scratch set: ${c}`, () => denied(shell(c), R.S6));
@@ -588,17 +588,17 @@ describe("S6: every start of the app, through the cargo-lock wrapper too", () =>
   const startsPs = [
     `${LOCK} pnpm tauri dev`,
     `& ${LOCK} pnpm tauri dev`,
-    '& "C:\\dev\\x\\target\\debug\\marshell-app.exe"',
-    ".\\target\\debug\\marshell-app.exe",
-    "Start-Process target\\debug\\marshell-app.exe",
-    "Start-Process -FilePath 'C:\\dev\\x\\target\\release\\marshell-app.exe' -NoNewWindow",
-    "& marshell.exe new --start",
+    '& "C:\\dev\\x\\target\\debug\\stackade-app.exe"',
+    ".\\target\\debug\\stackade-app.exe",
+    "Start-Process target\\debug\\stackade-app.exe",
+    "Start-Process -FilePath 'C:\\dev\\x\\target\\release\\stackade-app.exe' -NoNewWindow",
+    "& stade.exe new --start",
   ];
   for (const c of startsPs) {
     test(`PowerShell, without the scratch set: ${c}`, () => denied(ps(c), R.S6));
     test(`PowerShell, with the scratch set: ${c}`, () => none(ps(`${SCRATCH_PS} ${c}`)));
   }
-  for (const c of [`${LOCK} pnpm tauri dev`, "marshell new --start", "target/debug/marshell-app.exe"]) {
+  for (const c of [`${LOCK} pnpm tauri dev`, "stade new --start", "target/debug/stackade-app.exe"]) {
     test(`Monitor, without the scratch set: ${c}`, () => denied(monitor(c), R.S6));
     test(`Monitor, with the scratch set: ${c}`, () => none(monitor(`${SCRATCH_BASH} ${c}`)));
   }
@@ -606,33 +606,33 @@ describe("S6: every start of the app, through the cargo-lock wrapper too", () =>
   // Commands that don't start the app.
   const ok = [
     `${LOCK} pnpm tauri build --no-bundle`,
-    `${LOCK} cargo test -p marshell-app -j 4`,
-    `${LOCK} cargo build -p marshell-app`,
-    "cargo test -p marshell-app",
-    "cargo run -p marshell-cli -- list --json",
-    "marshell new --agent claude",
-    "marshell focus t1",
-    "marshell list --json",
-    'marshell send t1 "--start"',
-    "marshell open https://example.com",
-    "ls target/debug/marshell-app.exe",
-    'grep -rn "marshell-app" docs/',
-    'git commit -m "fix: marshell new --start and marshell-app.exe"',
+    `${LOCK} cargo test -p stackade-app -j 4`,
+    `${LOCK} cargo build -p stackade-app`,
+    "cargo test -p stackade-app",
+    "cargo run -p stackade-cli -- list --json",
+    "stade new --agent claude",
+    "stade focus t1",
+    "stade list --json",
+    'stade send t1 "--start"',
+    "stade open https://example.com",
+    "ls target/debug/stackade-app.exe",
+    'grep -rn "stackade-app" docs/',
+    'git commit -m "fix: stade new --start and stackade-app.exe"',
     "node scripts/check-generated.mjs",
     "node .claude/hooks/cargo-lock.mjs cargo fmt --all",
   ];
   for (const c of ok) test(`no decision: ${c}`, () => none(shell(c)));
   const okPs = [
-    "Get-Item target\\debug\\marshell-app.exe",
-    "cmd /c dir target\\debug\\marshell-app.exe",
+    "Get-Item target\\debug\\stackade-app.exe",
+    "cmd /c dir target\\debug\\stackade-app.exe",
     "cmd /c pnpm tauri build --no-bundle",
     "Start-Process pwsh -ArgumentList '-NoProfile', '-File', 'x.ps1'",
-    "Get-Process marshell-app",
-    "Test-Path $env:USERPROFILE\\.marshell\\bin\\marshell.exe",
+    "Get-Process stackade-app",
+    "Test-Path $env:USERPROFILE\\.stackade\\bin\\stade.exe",
   ];
   for (const c of okPs) test(`no decision (PowerShell): ${c}`, () => none(ps(c)));
-  test("PowerShell, without the scratch set: cmd /c target\\debug\\marshell-app.exe", () =>
-    denied(ps("cmd /c target\\debug\\marshell-app.exe"), R.S6));
+  test("PowerShell, without the scratch set: cmd /c target\\debug\\stackade-app.exe", () =>
+    denied(ps("cmd /c target\\debug\\stackade-app.exe"), R.S6));
 });
 
 describe("S6: the whole scratch set, each variable set and not a real home", () => {
@@ -642,25 +642,25 @@ describe("S6: the whole scratch set, each variable set and not a real home", () 
     test(`Bash: ${name}=${v.realBash}`, () => denied(shell(`${scratchBash({ [name]: v.realBash })} pnpm tauri dev`), R.S6));
     test(`PowerShell: ${name} missing`, () => denied(ps(`${scratchPs({ [name]: undefined })} ${LOCK} pnpm tauri dev`), R.S6));
     test(`PowerShell: ${name} = ${v.realPs}`, () => denied(ps(`${scratchPs({ [name]: v.realPs })} ${LOCK} pnpm tauri dev`), R.S6));
-    test(`Monitor: ${name} missing`, () => denied(monitor(`${scratchBash({ [name]: undefined })} marshell new --start`), R.S6));
+    test(`Monitor: ${name} missing`, () => denied(monitor(`${scratchBash({ [name]: undefined })} stade new --start`), R.S6));
   }
   // The other harnesses' folders, and Codex's skills folder, are real homes whichever variable names them.
   for (const real of ["~/.gemini", "~/.qwen", "~/.agents", "~/.codex/sessions", "~"]) {
-    test(`Bash: MARSHELL_HOME=${real}`, () => denied(shell(`${scratchBash({ MARSHELL_HOME: real })} pnpm tauri dev`), R.S6));
+    test(`Bash: STACKADE_HOME=${real}`, () => denied(shell(`${scratchBash({ STACKADE_HOME: real })} pnpm tauri dev`), R.S6));
   }
   // Scratch folders under the real profile (the live-check script's are under %TEMP%) aren't real homes.
   test("Bash: every variable under the real profile's temp folder", () => {
     // Quoted: the temp folder's path may hold a space.
     const t = (rel) => `"${fwd(FAKE_HOME)}/AppData/Local/Temp/lc-270/${rel}"`;
     const set = {
-      MARSHELL_HOME: t("mh"),
-      MARSHELL_DEFAULT_FOLDER: t("home/Marshell"),
-      MARSHELL_CLAUDE_SETTINGS: t("home/Marshell/proj/.claude/settings.local.json"),
+      STACKADE_HOME: t("mh"),
+      STACKADE_DEFAULT_FOLDER: t("home/StackADE"),
+      STACKADE_CLAUDE_SETTINGS: t("home/StackADE/proj/.claude/settings.local.json"),
       CLAUDE_CONFIG_DIR: t("cc"),
       CODEX_HOME: t("cx"),
       COPILOT_HOME: t("home/.copilot"),
       QWEN_HOME: t("home/.qwen"),
-      MARSHELL_DOWNLOADS: t("home/Downloads"),
+      STACKADE_DOWNLOADS: t("home/Downloads"),
       USERPROFILE: t("home"),
     };
     none(shell(`${scratchBash(set)} pnpm tauri dev`));
@@ -668,27 +668,27 @@ describe("S6: the whole scratch set, each variable set and not a real home", () 
 });
 
 describe("S6: the live-check script's own dev start passes", () => {
-  // Start-DevApp in .claude/skills/marshell-live-check/live-check.ps1, typed out with a scratch folder under %TEMP%.
+  // Start-DevApp in .claude/skills/stackade-live-check/live-check.ps1, typed out with a scratch folder under %TEMP%.
   const t = `${FAKE_HOME}\\AppData\\Local\\Temp\\lc-270`;
   const lines = [
-    `$env:MARSHELL_HOME = '${t}\\mh'`,
+    `$env:STACKADE_HOME = '${t}\\mh'`,
     `$env:CLAUDE_CONFIG_DIR = '${t}\\cc'`,
     `$env:CODEX_HOME = '${t}\\cx'`,
-    `$env:MARSHELL_CLAUDE_SETTINGS = '${t}\\home\\Marshell\\proj\\.claude\\settings.local.json'`,
+    `$env:STACKADE_CLAUDE_SETTINGS = '${t}\\home\\StackADE\\proj\\.claude\\settings.local.json'`,
     `$env:COPILOT_HOME = '${t}\\home\\.copilot'`,
     "if (-not $env:CARGO_HOME) { $env:CARGO_HOME = Join-Path $HOME '.cargo' }",
     "if (-not $env:RUSTUP_HOME) { $env:RUSTUP_HOME = Join-Path $HOME '.rustup' }",
     `$env:USERPROFILE = '${t}\\home'`,
     `$env:QWEN_HOME = '${t}\\home\\.qwen'`,
-    `$env:MARSHELL_DOWNLOADS = '${t}\\home\\Downloads'`,
-    `$env:MARSHELL_DEFAULT_FOLDER = '${t}\\home\\Marshell'`,
-    "$env:MARSHELL_LIVE_CHECK = '1'",
+    `$env:STACKADE_DOWNLOADS = '${t}\\home\\Downloads'`,
+    `$env:STACKADE_DEFAULT_FOLDER = '${t}\\home\\StackADE'`,
+    "$env:STACKADE_LIVE_CHECK = '1'",
     '$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=9333"',
     `${LOCK} pnpm tauri dev`,
   ];
   test("PowerShell: its env and the wrapped pnpm tauri dev", () => none(ps(lines.join("\n"))));
   test("PowerShell: running the script itself", () =>
-    none(ps(`pwsh -NoProfile -File .claude/skills/marshell-live-check/live-check.ps1 start -Scratch '${t}' -AgyAuth -CodexAuth`)));
+    none(ps(`pwsh -NoProfile -File .claude/skills/stackade-live-check/live-check.ps1 start -Scratch '${t}' -AgyAuth -CodexAuth`)));
 });
 
 describe("S6: in Bash and Monitor only an exported or prefix assignment reaches the app", () => {
@@ -698,8 +698,8 @@ describe("S6: in Bash and Monitor only an exported or prefix assignment reaches 
   test("Bash: newline-joined assignments, then pnpm tauri dev", () => denied(shell(`${assigns.join("\n")}\npnpm tauri dev`), R.S6));
   test("Bash: ;-joined assignments, then the wrapped tauri dev", () =>
     denied(shell(`${assigns.join("; ")}; ${LOCK} pnpm tauri dev`), R.S6));
-  test("Monitor: ;-joined assignments, then marshell new --start", () =>
-    denied(monitor(`${assigns.join("; ")}; marshell new --start`), R.S6));
+  test("Monitor: ;-joined assignments, then stade new --start", () =>
+    denied(monitor(`${assigns.join("; ")}; stade new --start`), R.S6));
   test("Bash: an export after the start", () => denied(shell(`pnpm tauri dev; export ${assigns.join(" ")}`), R.S6));
   test("Bash: a prefix on another command", () => denied(shell(`${SCRATCH_BASH} true; pnpm tauri dev`), R.S6));
   // Exported, or a prefix on the start's own command, reaches it.
@@ -708,7 +708,7 @@ describe("S6: in Bash and Monitor only an exported or prefix assignment reaches 
     none(shell(`${assigns.map((a) => `export ${a}`).join("\n")}\n${LOCK} pnpm tauri dev`)));
   test("Bash: assignments, then export by name", () => none(shell(`${assigns.join("; ")}; export ${names.join(" ")}; pnpm tauri dev`)));
   test("Bash: a prefix after cd", () => none(shell(`cd C:/dev/x && ${SCRATCH_BASH} pnpm tauri dev`)));
-  test("Monitor: export, then marshell new --start", () => none(monitor(`export ${assigns.join(" ")}; marshell new --start`)));
+  test("Monitor: export, then stade new --start", () => none(monitor(`export ${assigns.join(" ")}; stade new --start`)));
 });
 
 describe("S6: one reading of a tauri dev, shared with route-cargo", () => {
@@ -726,21 +726,21 @@ describe("S6: one reading of a tauri dev, shared with route-cargo", () => {
     // The runner's own options and their values, and cargo's +toolchain, come before its first word.
     "pnpm -C . tauri dev",
     "pnpm --dir . tauri dev",
-    "pnpm --filter marshell tauri dev",
+    "pnpm --filter stackade tauri dev",
     "npm --prefix . run tauri dev",
     "cargo +stable tauri dev",
-    "cargo --color always run -p marshell-app",
+    "cargo --color always run -p stackade-app",
     // JS runners read broadly (the owner's ruling, 2026-12-01): their option and alias spellings can't all be listed.
     "npx --package @tauri-apps/cli tauri dev",
     "pnpm --reporter append-only tauri dev",
-    "pnpm run --filter marshell tauri dev",
-    "pnpm exec --filter marshell tauri dev",
+    "pnpm run --filter stackade tauri dev",
+    "pnpm exec --filter stackade tauri dev",
     "npm run --prefix . tauri dev",
     "npm run -w app tauri dev",
     "pnpm run-script tauri dev",
     "npm run-script tauri dev",
     "npm x tauri dev",
-    "yarn workspace marshell tauri dev",
+    "yarn workspace stackade tauri dev",
     "npm -C . run tauri dev",
     "bun --cwd . tauri dev",
     // The broad reading's accepted cost, the owner's ruling of 2026-12-01: a filter named tauri reads as a tauri dev.
@@ -784,7 +784,7 @@ describe("S6: a runner named with .cmd or .ps1 is the runner", () => {
     "& .\\node_modules\\.bin\\tauri.cmd dev",
     "pnpm.ps1 tauri dev",
     `${LOCK} pnpm.cmd tauri dev`,
-    "cargo.exe run -p marshell-app",
+    "cargo.exe run -p stackade-app",
   ];
   const tools = { Bash: shell, PowerShell: ps, Monitor: monitor };
   for (const [tool, run] of Object.entries(tools)) {
@@ -803,8 +803,8 @@ describe("S6: in PowerShell only assignments before the start reach it", () => {
   test("PowerShell: the start first, all nine after it", () => denied(ps(`pnpm tauri dev; ${SCRATCH_PS}`), R.S6));
   test("PowerShell: the wrapped start first, all nine after it on their own lines", () =>
     denied(ps(`${LOCK} pnpm tauri dev\n${SCRATCH_PS.split("; ").join("\n")}`), R.S6));
-  test("PowerShell: eight before the start, MARSHELL_HOME after it", () =>
-    denied(ps(`${scratchPs({ MARSHELL_HOME: undefined })} target\\debug\\marshell-app.exe; $env:MARSHELL_HOME = "C:\\s\\mh"`), R.S6));
+  test("PowerShell: eight before the start, STACKADE_HOME after it", () =>
+    denied(ps(`${scratchPs({ STACKADE_HOME: undefined })} target\\debug\\stackade-app.exe; $env:STACKADE_HOME = "C:\\s\\mh"`), R.S6));
   test("PowerShell: all nine on their own lines, then the start", () =>
     none(ps(`${SCRATCH_PS.split("; ").join("\n")}\n${LOCK} pnpm tauri dev`)));
   test("PowerShell: all nine before the start; what follows it doesn't count", () =>
@@ -814,20 +814,20 @@ describe("S6: in PowerShell only assignments before the start reach it", () => {
 describe("S6: $USERPROFILE in a value is the one the command set", () => {
   const PS_SET = (userprofileFirst) => {
     const rest = [
-      "$env:MARSHELL_HOME = 'C:\\s\\mh'",
+      "$env:STACKADE_HOME = 'C:\\s\\mh'",
       "$env:CLAUDE_CONFIG_DIR = 'C:\\s\\cc'",
       "$env:CODEX_HOME = 'C:\\s\\cx'",
-      "$env:MARSHELL_CLAUDE_SETTINGS = 'C:\\s\\proj\\.claude\\settings.local.json'",
+      "$env:STACKADE_CLAUDE_SETTINGS = 'C:\\s\\proj\\.claude\\settings.local.json'",
       '$env:COPILOT_HOME = "$env:USERPROFILE\\.copilot"',
       '$env:QWEN_HOME = "$env:USERPROFILE\\.qwen"',
-      '$env:MARSHELL_DOWNLOADS = "$env:USERPROFILE\\Downloads"',
-      '$env:MARSHELL_DEFAULT_FOLDER = "$env:USERPROFILE\\Marshell"',
+      '$env:STACKADE_DOWNLOADS = "$env:USERPROFILE\\Downloads"',
+      '$env:STACKADE_DEFAULT_FOLDER = "$env:USERPROFILE\\StackADE"',
     ];
     const up = "$env:USERPROFILE = 'C:\\s\\home'";
     return (userprofileFirst ? [up, ...rest] : [...rest, up]).join("; ");
   };
-  test("PowerShell: set first, then used in the other values", () => none(ps(`${PS_SET(true)}; target\\debug\\marshell-app.exe`)));
-  test("PowerShell: used before it is set is the real profile", () => denied(ps(`${PS_SET(false)}; target\\debug\\marshell-app.exe`), R.S6));
+  test("PowerShell: set first, then used in the other values", () => none(ps(`${PS_SET(true)}; target\\debug\\stackade-app.exe`)));
+  test("PowerShell: used before it is set is the real profile", () => denied(ps(`${PS_SET(false)}; target\\debug\\stackade-app.exe`), R.S6));
   const homesFromProfile = { USERPROFILE: undefined, COPILOT_HOME: "$USERPROFILE/.copilot", QWEN_HOME: "${USERPROFILE}/.qwen" };
   test("Bash: a prefix sees the USERPROFILE before it", () =>
     none(shell(`USERPROFILE=/tmp/home ${scratchBash(homesFromProfile)} pnpm tauri dev`)));
@@ -836,11 +836,11 @@ describe("S6: $USERPROFILE in a value is the one the command set", () => {
 });
 
 describe("S6: cmd's detached start", () => {
-  for (const c of ['cmd /c start "" target\\debug\\marshell-app.exe', "cmd /c start target\\debug\\marshell-app.exe", 'cmd /c start "Marshell" /b C:\\x\\marshell-app.exe']) {
+  for (const c of ['cmd /c start "" target\\debug\\stackade-app.exe', "cmd /c start target\\debug\\stackade-app.exe", 'cmd /c start "StackADE" /b C:\\x\\stackade-app.exe']) {
     test(`PowerShell, without the scratch set: ${c}`, () => denied(ps(c), R.S6));
     test(`PowerShell, with the scratch set: ${c}`, () => none(ps(`${SCRATCH_PS} ${c}`)));
   }
-  for (const c of ["cmd /c start .", 'cmd /c start "" notepad.exe', "cmd /c dir target\\debug\\marshell-app.exe"]) {
+  for (const c of ["cmd /c start .", 'cmd /c start "" notepad.exe', "cmd /c dir target\\debug\\stackade-app.exe"]) {
     test(`no decision (PowerShell): ${c}`, () => none(ps(c)));
   }
 });
@@ -848,7 +848,7 @@ describe("S6: cmd's detached start", () => {
 describe("S6: cargo run of the app's crate, inside src-tauri or by its manifest", () => {
   const repo = mkRepo();
   const tauriDir = path.join(repo, "src-tauri");
-  const other = mkRepo({ marshell: false });
+  const other = mkRepo({ stackade: false });
   fs.mkdirSync(path.join(other, "src-tauri"));
   const inTauri = ["cargo run", "cargo run --release", `${LOCK} cargo run`, "cargo run -- --flag"];
   for (const c of inTauri) {
@@ -873,60 +873,60 @@ describe("S6: cargo run of the app's crate, inside src-tauri or by its manifest"
     denied(ps("Push-Location src-tauri; cargo run", { cwd: repo }), R.S6);
     denied(ps("push-location src-tauri; cargo run; Pop-Location", { cwd: repo }), R.S6);
   });
-  test("cargo's alias r: cargo r in src-tauri, and cargo r -p marshell-app from the root", () => {
+  test("cargo's alias r: cargo r in src-tauri, and cargo r -p stackade-app from the root", () => {
     denied(shell("cargo r", { cwd: tauriDir }), R.S6);
-    denied(shell("cargo r -p marshell-app", { cwd: repo }), R.S6);
+    denied(shell("cargo r -p stackade-app", { cwd: repo }), R.S6);
     denied(shell(`${LOCK} cargo r --release`, { cwd: tauriDir }), R.S6);
     none(shell(`${SCRATCH_BASH} cargo r`, { cwd: tauriDir }));
-    none(shell("cargo r -p marshell-cli -- list --json", { cwd: repo }));
+    none(shell("cargo r -p stackade-cli -- list --json", { cwd: repo }));
   });
   const ok = [
     ["in src-tauri", tauriDir, "cargo test"],
     ["in src-tauri", tauriDir, "cargo build"],
-    ["in src-tauri", tauriDir, "cargo run -p marshell-cli -- list --json"],
-    ["from the root", repo, "cargo run -p marshell-cli -- list"],
+    ["in src-tauri", tauriDir, "cargo run -p stackade-cli -- list --json"],
+    ["from the root", repo, "cargo run -p stackade-cli -- list"],
     ["from the root", repo, "cargo test --manifest-path src-tauri/Cargo.toml"],
     ["in another repo's src-tauri", path.join(other, "src-tauri"), "cargo run"],
   ];
   for (const [where, cwd, c] of ok) test(`no decision, ${where}: ${c}`, () => none(shell(c, { cwd })));
 });
 
-describe("S6U: marshell uninstall with consent, whatever the env", () => {
+describe("S6U: stade uninstall with consent, whatever the env", () => {
   const bad = [
-    "marshell uninstall --yes",
-    "marshell uninstall -y",
-    "echo y | marshell uninstall",
-    "yes | marshell uninstall",
-    "marshell uninstall < answers.txt",
-    "marshell uninstall <<< y",
-    "target/debug/marshell.exe uninstall --yes",
-    "cargo run -p marshell-cli -- uninstall --yes",
-    `${LOCK} cargo run -p marshell-cli -- uninstall -y`,
-    `${SCRATCH_BASH} QWEN_HOME=/tmp/qw marshell uninstall --yes`,
-    `printf 'y\\n' | ${SCRATCH_BASH} marshell uninstall`,
+    "stade uninstall --yes",
+    "stade uninstall -y",
+    "echo y | stade uninstall",
+    "yes | stade uninstall",
+    "stade uninstall < answers.txt",
+    "stade uninstall <<< y",
+    "target/debug/stade.exe uninstall --yes",
+    "cargo run -p stackade-cli -- uninstall --yes",
+    `${LOCK} cargo run -p stackade-cli -- uninstall -y`,
+    `${SCRATCH_BASH} QWEN_HOME=/tmp/qw stade uninstall --yes`,
+    `printf 'y\\n' | ${SCRATCH_BASH} stade uninstall`,
   ];
   for (const c of bad) test(`Bash: ${c}`, () => denied(shell(c), R.S6U));
   const badPs = [
-    "'y' | marshell uninstall",
-    "& \"$env:USERPROFILE\\.marshell\\bin\\marshell.exe\" uninstall --yes",
-    `${SCRATCH_PS} marshell uninstall -y`,
+    "'y' | stade uninstall",
+    "& \"$env:USERPROFILE\\.stackade\\bin\\stade.exe\" uninstall --yes",
+    `${SCRATCH_PS} stade uninstall -y`,
   ];
   for (const c of badPs) test(`PowerShell: ${c}`, () => denied(ps(c), R.S6U));
-  test("Monitor: marshell uninstall --yes", () => denied(monitor("marshell uninstall --yes"), R.S6U));
+  test("Monitor: stade uninstall --yes", () => denied(monitor("stade uninstall --yes"), R.S6U));
 
   // Without consent it shows what would change and writes nothing: end of input is a no.
   const ok = [
-    "marshell uninstall",
-    "marshell uninstall 2>&1 | tee out.txt",
-    "echo before; marshell uninstall",
-    "target/debug/marshell.exe uninstall",
-    "cargo run -p marshell-cli -- uninstall",
-    'git commit -m "docs: marshell uninstall --yes is refused"',
+    "stade uninstall",
+    "stade uninstall 2>&1 | tee out.txt",
+    "echo before; stade uninstall",
+    "target/debug/stade.exe uninstall",
+    "cargo run -p stackade-cli -- uninstall",
+    'git commit -m "docs: stade uninstall --yes is refused"',
     'grep -rn "uninstall --yes" docs/',
-    "cargo test -p marshell-cli uninstall",
+    "cargo test -p stackade-cli uninstall",
   ];
   for (const c of ok) test(`no decision: ${c}`, () => none(shell(c)));
-  test("no decision (Monitor): marshell uninstall", () => none(monitor("marshell uninstall")));
+  test("no decision (Monitor): stade uninstall", () => none(monitor("stade uninstall")));
 });
 
 describe("S6U and S6: cargo run of the CLI's crate with no target, in its folder or by its manifest", () => {
@@ -1013,7 +1013,7 @@ describe("S7: irreversible git operations ask", () => {
     "git reset --hard HEAD~1",
     "git clean -fd",
     "git clean -f",
-    "git branch -D marshell-canary-none",
+    "git branch -D stackade-canary-none",
     "git -C C:\\dev\\x reset --hard",
     "git branch --delete --force foo",
     "git branch -d -f foo",
@@ -1533,12 +1533,12 @@ describe("S10 and S11 refuse none of the steps every role runs", () => {
     "<n>": "272",
   };
   const commands = [
-    ...documentedGit(".claude/skills/marshell-ship/SKILL.md", "3. CI, review and merge", fill),
+    ...documentedGit(".claude/skills/stackade-ship/SKILL.md", "3. CI, review and merge", fill),
     ...documentedGit("CLAUDE.md", "Worktrees", fill),
     ...documentedGit(".claude/agents/merger.md", "Steps", fill),
     ...documentedGit(".claude/skills/ticket-loop/SKILL.md", "Steps", fill),
-    // marshell-reviewer's way to build a probe repo (#276).
-    ...documented(".claude/agents/marshell-reviewer.md", "Probe repos", fill, ["node"]),
+    // stackade-reviewer's way to build a probe repo (#276).
+    ...documented(".claude/agents/stackade-reviewer.md", "Probe repos", fill, ["node"]),
     // The brief's list for #272: the merger's undo, every role's way out of a conflict, and the lead's cleanup.
     "git reset --keep HEAD~1",
     "git merge --abort",
@@ -1626,7 +1626,7 @@ describe("S8: Rust commit needs cargo fmt", () => {
     none(shell('git commit -m "x"', { cwd: FAKE_HOME, ...opts }));
   });
   test("a repo that is not this one is not checked", () => {
-    const dir = mkRepo({ marshell: false });
+    const dir = mkRepo({ stackade: false });
     writeAndStage(dir, "Cargo.toml", CARGO_TOML);
     writeAndStage(dir, "src/lib.rs", UNFORMATTED);
     none(shell('git commit -m "x"', { cwd: dir, ...opts }));
@@ -1689,7 +1689,7 @@ describe("mention-only commands give no decision", () => {
 // ---- file rules --------------------------------------------------------------------------------------------------
 describe("file rules", () => {
   const mz = mkRepo();
-  const other = mkRepo({ marshell: false });
+  const other = mkRepo({ stackade: false });
   const at = (...p) => path.join(mz, ...p);
 
   describe("F1: src/generated", () => {
@@ -1740,7 +1740,7 @@ describe("file rules", () => {
     const home = FAKE_HOME;
     for (const f of [
       path.join(home, ".codex", "config.toml"),
-      path.join(home, ".marshell", "run", "endpoint.json"),
+      path.join(home, ".stackade", "run", "endpoint.json"),
       path.join(home, ".claude", "agents", "a.md"),
       path.join(home, ".claude", "CLAUDE.md"),
       `${fwd(home)}/.claude/skills/x/SKILL.md`,
@@ -1756,7 +1756,7 @@ describe("file rules", () => {
       denied(edit(`${fwd(SHORT_HOME)}/.claude/agents/x.md`, { tool: "Write" }), R.F4));
     test("~ is expanded", () => denied(edit("~/.codex/config.toml"), R.F4));
     test("%USERPROFILE% is expanded", () => denied(edit("%USERPROFILE%\\.claude\\agents\\a.md"), R.F4));
-    test("$HOME is expanded", () => denied(edit("$HOME/.marshell/x.json"), R.F4));
+    test("$HOME is expanded", () => denied(edit("$HOME/.stackade/x.json"), R.F4));
     test("$env:USERPROFILE is expanded", () => denied(edit("$env:USERPROFILE\\.codex\\auth.json"), R.F4));
     test("${HOME} is expanded", () => denied(edit("${HOME}/.codex/x"), R.F4));
     test("~/.claude/projects/*/memory/** gives no decision", () => {

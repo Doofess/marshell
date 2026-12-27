@@ -4,8 +4,8 @@ mod common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use marshell_core::server::{AppState, router};
-use marshell_protocol::api::{Profile, ShellFamily};
+use stackade_core::server::{AppState, router};
+use stackade_protocol::api::{Profile, ShellFamily};
 use tower::ServiceExt;
 
 const TOKEN: &str = "test-token";
@@ -105,7 +105,7 @@ async fn request_log_line_has_no_query_or_body() {
 
 #[tokio::test]
 async fn hook_log_line_has_only_event_name_and_tab() {
-    use marshell_protocol::hook::{HEADER_AGENT, HEADER_ROLE, HEADER_TAB};
+    use stackade_protocol::hook::{HEADER_AGENT, HEADER_ROLE, HEADER_TAB};
 
     let home = tempfile::tempdir().unwrap();
     let app = app(home.path());
@@ -381,7 +381,7 @@ async fn export_preview_then_file_then_zip() {
 
     let home = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(home.path().join("logs")).unwrap();
-    std::fs::write(home.path().join("logs").join("marshell.log"), "one line\n").unwrap();
+    std::fs::write(home.path().join("logs").join("stackade.log"), "one line\n").unwrap();
     let app = export_app(home.path());
 
     let res = call(&app, "POST", "/v1/diagnostics/export", None).await;
@@ -391,7 +391,7 @@ async fn export_preview_then_file_then_zip() {
     let files = preview["files"].as_array().unwrap();
     let names: Vec<&str> = files.iter().map(|f| f["name"].as_str().unwrap()).collect();
     assert_eq!(names[0], "README.txt");
-    assert!(names.contains(&"logs/marshell.log"), "{names:?}");
+    assert!(names.contains(&"logs/stackade.log"), "{names:?}");
     assert_eq!(
         preview["total_bytes"].as_u64().unwrap(),
         files.iter().map(|f| f["bytes"].as_u64().unwrap()).sum::<u64>()
@@ -410,7 +410,7 @@ async fn export_preview_then_file_then_zip() {
         assert_eq!(res.headers()[header::CONTENT_TYPE], "text/plain; charset=utf-8");
         let bytes = body_of(res).await;
         assert_eq!(bytes.len() as u64, file["bytes"].as_u64().unwrap(), "{name}");
-        if name == "logs/marshell.log" {
+        if name == "logs/stackade.log" {
             assert_eq!(bytes, b"one line\n");
         }
     }
@@ -423,7 +423,7 @@ async fn export_preview_then_file_then_zip() {
     assert_eq!(in_zip, names);
     let mut text = String::new();
     archive
-        .by_name("logs/marshell.log")
+        .by_name("logs/stackade.log")
         .unwrap()
         .read_to_string(&mut text)
         .unwrap();

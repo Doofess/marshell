@@ -193,7 +193,7 @@ describe("PR review 6q-6 round 2: a PDF draft's refusal", () => {
     expect(await putPdfDraft("C:\a.pdf", new Uint8Array([1]), null, 5)).toEqual({ refused: "This PDF is too large to keep its unsaved notes." });
   });
   it("passes the core's line on for any other refusal", async () => {
-    const line = "Marshell keeps at most 1 GB of unsaved PDF notes. Save some PDFs first.";
+    const line = "StackADE keeps at most 1 GB of unsaved PDF notes. Save some PDFs first.";
     arrange(new Response(line, { status: 409 }));
     expect(await putPdfDraft("C:\a.pdf", new Uint8Array([1]), null, 5)).toEqual({ refused: line });
   });

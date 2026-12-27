@@ -10,7 +10,7 @@ const RIGHT_BIT = 2;
 const MIDDLE_BIT = 4;
 
 /**
- * Keeps the right button from a program that reads the mouse, so a right-click is Marshell's alone: it opens the menu, or with
+ * Keeps the right button from a program that reads the mouse, so a right-click is StackADE's alone: it opens the menu, or with
  * "Right-click pastes" on it pastes (rightClickPaste.ts). xterm reports the button to the program too, and Claude Code pastes on
  * its release (#370).
  *

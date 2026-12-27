@@ -11,11 +11,11 @@ use super::plan::{BODY_MAX, TITLE_MAX};
 use super::remote::RemoteRepo;
 use super::{plain, valid_branch};
 use crate::gitbox::refs::Oid;
-use marshell_protocol::api::{
+use serde_json::{Value, json};
+use stackade_protocol::api::{
     CreatePull, CreatedPull, MergeMethod, PullAction, PullActionKind, PullMergeRequest, ThreadAction, ThreadActionKind,
     ThreadsRequest,
 };
-use serde_json::{Value, json};
 use std::path::Path;
 
 /// Pull requests need the GitHub CLI.
@@ -67,7 +67,7 @@ impl Rejection {
     }
 }
 
-/// Whether `id` is a GitHub node id as far as Marshell sends one: `^[A-Za-z0-9_=-]{1,100}$`.
+/// Whether `id` is a GitHub node id as far as StackADE sends one: `^[A-Za-z0-9_=-]{1,100}$`.
 pub fn valid_node_id(id: &str) -> bool {
     (1..=100).contains(&id.len())
         && id
@@ -90,7 +90,7 @@ pub fn check_create(req: &CreatePull) -> Option<&'static str> {
         return Some("The description is too long or holds a control character.");
     }
     if !valid_branch(&req.base) || !valid_branch(&req.branch) {
-        return Some("That isn't a branch name Marshell can send.");
+        return Some("That isn't a branch name StackADE can send.");
     }
     if Oid::parse(&req.head).is_none() {
         return Some("That isn't a commit id.");
@@ -162,7 +162,7 @@ pub fn check_thread(req: &ThreadAction) -> Option<&'static str> {
     }
 }
 
-/// What a failed gh call is to the caller: GitHub's own sentence for a refusal, or one of Marshell's.
+/// What a failed gh call is to the caller: GitHub's own sentence for a refusal, or one of StackADE's.
 pub(crate) fn rejection(error: GhError, repo: &RemoteRepo) -> Rejection {
     match error {
         GhError::Missing => Rejection::NoGh,

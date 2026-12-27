@@ -79,7 +79,7 @@ export function SettingsPage({ category, mode, state, edits, opened = SETTINGS_T
             ) : isAgent ? (
               <EmptyState title={empty.title} body={empty.body} action={empty.action ? { label: empty.action } : undefined} />
             ) : (
-              <EmptyState title="Nothing to set here yet" body="Snapshots and removal will be listed here once Marshell has changed one of your files." />
+              <EmptyState title="Nothing to set here yet" body="Snapshots and removal will be listed here once StackADE has changed one of your files." />
             )}
             <ChangeBar path={path} opened={opened} edits={pending} count={pending ? Object.keys(pending).length : undefined} state={state} />
           </div>

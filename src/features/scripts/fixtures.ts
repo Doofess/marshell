@@ -4,7 +4,7 @@ import type { SessionInfo } from "../../generated/SessionInfo";
 /** A repo's scripts for tests; every field can be replaced. */
 export const scriptsFixture = (over: Partial<RepoScripts> = {}): RepoScripts => ({
   root: "C:/dev/app",
-  file: "C:/dev/app/marshell.json",
+  file: "C:/dev/app/stackade.json",
   hash: "h1",
   setup: "pnpm install",
   run: "pnpm dev",

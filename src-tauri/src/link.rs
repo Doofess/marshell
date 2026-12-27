@@ -1,5 +1,5 @@
-//! The `marshell://` link. It carries no authority: it brings the window forward and selects a tab, and nothing
-//! else (docs/adr/0001-threat-model.md, "The `marshell://` link"). Two shapes parse, everything else is refused.
+//! The `stackade://` link. It carries no authority: it brings the window forward and selects a tab, and nothing
+//! else (docs/adr/0001-threat-model.md, "The `stackade://` link"). Two shapes parse, everything else is refused.
 //!
 //! Both click paths read it through `parse`: an in-process toast activation, and a second launch that the
 //! single-instance plugin forwards (only a lone `argv[1]` counts, see `from_argv`).
@@ -17,7 +17,7 @@ pub enum Link {
     Focus(String),
 }
 
-/// The longest argument looked at. The longest valid link is `marshell://focus/` + 64 + `/`, well under this.
+/// The longest argument looked at. The longest valid link is `stackade://focus/` + 64 + `/`, well under this.
 const MAX_LINK_BYTES: usize = 128;
 const MAX_TAB_ID: usize = 64;
 /// A repeat of the same link inside this window is one click that Windows reported twice.
@@ -27,7 +27,7 @@ fn valid_tab_id(id: &str) -> bool {
     (1..=MAX_TAB_ID).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-/// Reads `marshell://show` or `marshell://focus/<tab>`. The scheme and the word are read in any case, the tab id
+/// Reads `stackade://show` or `stackade://focus/<tab>`. The scheme and the word are read in any case, the tab id
 /// exactly as written, and one trailing `/` is accepted. A query, a fragment, a path, a space or anything else is
 /// refused rather than trimmed.
 pub fn parse(s: &str) -> Option<Link> {
@@ -35,7 +35,7 @@ pub fn parse(s: &str) -> Option<Link> {
         return None;
     }
     let (scheme, rest) = s.split_once("://")?;
-    if !scheme.eq_ignore_ascii_case("marshell") {
+    if !scheme.eq_ignore_ascii_case("stackade") {
         return None;
     }
     let rest = rest.strip_suffix('/').unwrap_or(rest);
@@ -46,12 +46,12 @@ pub fn parse(s: &str) -> Option<Link> {
     (word.eq_ignore_ascii_case("focus") && valid_tab_id(tab)).then(|| Link::Focus(tab.to_string()))
 }
 
-/// The link a toast carries: the tab's, or `marshell://show` when there is no tab or its id would not parse.
+/// The link a toast carries: the tab's, or `stackade://show` when there is no tab or its id would not parse.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn link_for(tab_id: Option<&str>) -> String {
     match tab_id {
-        Some(id) if valid_tab_id(id) => format!("marshell://focus/{id}"),
-        _ => "marshell://show".to_string(),
+        Some(id) if valid_tab_id(id) => format!("stackade://focus/{id}"),
+        _ => "stackade://show".to_string(),
     }
 }
 
@@ -135,8 +135,8 @@ mod registry {
         RegCreateKeyExW, RegDeleteTreeW, RegGetValueW, RegSetValueExW,
     };
 
-    const KEY: &str = r"Software\Classes\marshell";
-    const COMMAND_KEY: &str = r"Software\Classes\marshell\shell\open\command";
+    const KEY: &str = r"Software\Classes\stackade";
+    const COMMAND_KEY: &str = r"Software\Classes\stackade\shell\open\command";
 
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -233,15 +233,15 @@ mod registry {
         read(KEY, Some("URL Protocol")).is_some() && read(COMMAND_KEY, None).is_some_and(|c| points_at(&c, &exe))
     }
 
-    /// Writes the three values; an existing registration, another Marshell's included, now points here.
+    /// Writes the three values; an existing registration, another StackADE's included, now points here.
     pub fn register() -> Result<(), String> {
         let exe = std::env::current_exe().map_err(|e| format!("could not find this program's path: {e}"))?;
-        write(KEY, None, "URL:Marshell")?;
+        write(KEY, None, "URL:StackADE")?;
         write(KEY, Some("URL Protocol"), "")?;
         write(COMMAND_KEY, None, &command_for(&exe))
     }
 
-    /// Deletes the key, but only when it points at this exe: another Marshell's registration stays. True when
+    /// Deletes the key, but only when it points at this exe: another StackADE's registration stays. True when
     /// it deleted the key.
     pub fn unregister() -> Result<bool, String> {
         if !registered_here() {
@@ -257,7 +257,7 @@ mod registry {
     }
 }
 
-/// A second launch hands its foreground right to the running Marshell before it forwards, so the window may
+/// A second launch hands its foreground right to the running StackADE before it forwards, so the window may
 /// come to the front.
 #[cfg(windows)]
 pub fn hand_over_foreground() {
@@ -266,14 +266,14 @@ pub fn hand_over_foreground() {
     unsafe { AllowSetForegroundWindow(ASFW_ANY) };
 }
 
-/// Removes Marshell's banners from the notification centre: with the link gone, their protocol links would
+/// Removes StackADE's banners from the notification centre: with the link gone, their protocol links would
 /// open Windows' "find an app" prompt. A failure is logged and ignored; the switch has already changed.
 #[cfg(windows)]
 fn clear_banners(app: &tauri::AppHandle) {
     use windows::UI::Notifications::ToastNotificationManager;
     let aumid = windows::core::HSTRING::from(crate::toast::app_aumid(app));
     if let Err(e) = ToastNotificationManager::History().and_then(|history| history.ClearWithId(&aumid)) {
-        eprintln!("Marshell: could not clear the notification centre: {e}");
+        eprintln!("StackADE: could not clear the notification centre: {e}");
     }
 }
 
@@ -296,7 +296,7 @@ pub struct LinkChange {
     pub removed: bool,
 }
 
-/// Turns the link on or off. A dev build leaves `marshell:` to the installed Marshell: it reads, writes and removes
+/// Turns the link on or off. A dev build leaves `stackade:` to the installed StackADE: it reads, writes and removes
 /// no key, so it never takes over or deletes the installed app's registration (#310). `dev` is the app's own flag
 /// (`dev_build` in main.rs), passed in so tests can set it either way.
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -343,7 +343,7 @@ impl LinkRegistry for SystemRegistry {
 pub struct LinkState {
     /// The link is registered to this exe.
     pub on: bool,
-    /// A dev build: the switch is fixed off, and the installed Marshell keeps the link.
+    /// A dev build: the switch is fixed off, and the installed StackADE keeps the link.
     pub dev_build: bool,
 }
 
@@ -408,39 +408,39 @@ mod tests {
 
     #[test]
     fn parses_the_two_shapes() {
-        assert_eq!(parse("marshell://show"), Some(Link::Show));
-        assert_eq!(parse("marshell://focus/t3f9a0c41b2de"), focus("t3f9a0c41b2de"));
-        assert_eq!(parse("MARSHELL://focus/t1/"), focus("t1"));
-        assert_eq!(parse("MARSHELL://FOCUS/T1"), focus("T1"));
-        assert_eq!(parse("marshell://show/"), Some(Link::Show));
+        assert_eq!(parse("stackade://show"), Some(Link::Show));
+        assert_eq!(parse("stackade://focus/t3f9a0c41b2de"), focus("t3f9a0c41b2de"));
+        assert_eq!(parse("STACKADE://focus/t1/"), focus("t1"));
+        assert_eq!(parse("STACKADE://FOCUS/T1"), focus("T1"));
+        assert_eq!(parse("stackade://show/"), Some(Link::Show));
     }
 
     #[test]
     fn refuses_everything_else() {
-        let long_tab = format!("marshell://focus/{}", "a".repeat(65));
+        let long_tab = format!("stackade://focus/{}", "a".repeat(65));
         let huge = "a".repeat(10_000);
-        let huge_link = format!("marshell://focus/{huge}");
+        let huge_link = format!("stackade://focus/{huge}");
         for bad in [
-            "marshell://focus/",
-            "marshell://focus",
-            "marshell://focus/../x",
-            "marshell://focus/t1?x=1",
-            "marshell://focus/t1#x",
-            "marshell://focus/t1 extra",
-            "marshell://focus/t1//",
-            "marshell://focus/t1/x",
-            "marshell://show//",
-            "marshell://show/x",
-            "marshell://show?x=1",
-            "marshell://answer/t1",
-            "marshell:focus/t1",
-            "marshell:///focus/t1",
+            "stackade://focus/",
+            "stackade://focus",
+            "stackade://focus/../x",
+            "stackade://focus/t1?x=1",
+            "stackade://focus/t1#x",
+            "stackade://focus/t1 extra",
+            "stackade://focus/t1//",
+            "stackade://focus/t1/x",
+            "stackade://show//",
+            "stackade://show/x",
+            "stackade://show?x=1",
+            "stackade://answer/t1",
+            "stackade:focus/t1",
+            "stackade:///focus/t1",
             "https://focus/t1",
-            "xmarshell://show",
-            " marshell://show",
-            "marshell://show ",
-            "marshell://focus/t\u{e9}",
-            "marshell://focus/t1\n",
+            "xstackade://show",
+            " stackade://show",
+            "stackade://show ",
+            "stackade://focus/t\u{e9}",
+            "stackade://focus/t1\n",
             long_tab.as_str(),
             huge.as_str(),
             huge_link.as_str(),
@@ -453,16 +453,16 @@ mod tests {
     #[test]
     fn a_tab_id_of_64_characters_parses() {
         let id = "a".repeat(64);
-        assert_eq!(parse(&format!("marshell://focus/{id}")), focus(&id));
-        assert_eq!(parse(&format!("marshell://focus/{id}/")), focus(&id));
+        assert_eq!(parse(&format!("stackade://focus/{id}")), focus(&id));
+        assert_eq!(parse(&format!("stackade://focus/{id}/")), focus(&id));
     }
 
     #[test]
     fn link_for_round_trips() {
         assert_eq!(parse(&link_for(Some("t1"))), focus("t1"));
-        assert_eq!(link_for(None), "marshell://show");
-        assert_eq!(link_for(Some("bad id")), "marshell://show");
-        assert_eq!(link_for(Some("")), "marshell://show");
+        assert_eq!(link_for(None), "stackade://show");
+        assert_eq!(link_for(Some("bad id")), "stackade://show");
+        assert_eq!(link_for(Some("")), "stackade://show");
     }
 
     #[test]
@@ -479,11 +479,11 @@ mod tests {
     #[test]
     fn argv_takes_only_a_lone_link() {
         let argv = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(from_argv(&argv(&["m.exe", "marshell://focus/t1"])), focus("t1"));
+        assert_eq!(from_argv(&argv(&["m.exe", "stackade://focus/t1"])), focus("t1"));
         assert_eq!(from_argv(&argv(&["m.exe"])), None);
         assert_eq!(from_argv(&argv(&[])), None);
-        assert_eq!(from_argv(&argv(&["m.exe", "--flag", "marshell://focus/t1"])), None);
-        assert_eq!(from_argv(&argv(&["m.exe", "marshell://focus/t1", "x"])), None);
+        assert_eq!(from_argv(&argv(&["m.exe", "--flag", "stackade://focus/t1"])), None);
+        assert_eq!(from_argv(&argv(&["m.exe", "stackade://focus/t1", "x"])), None);
         assert_eq!(from_argv(&argv(&["m.exe", "--flag"])), None);
     }
 
@@ -509,7 +509,7 @@ mod tests {
         }
     }
 
-    /// A dev build leaves `marshell:` to the installed Marshell: it neither writes the key nor removes it (#310).
+    /// A dev build leaves `stackade:` to the installed StackADE: it neither writes the key nor removes it (#310).
     #[test]
     fn a_dev_build_touches_no_registry_key() {
         for on in [true, false] {
@@ -526,7 +526,7 @@ mod tests {
         }
     }
 
-    /// The switch reads off and fixed in a dev build, even when the installed Marshell's key points at the same exe
+    /// The switch reads off and fixed in a dev build, even when the installed StackADE's key points at the same exe
     /// path (it never does, but the dev build must not read the registry to find out); a release build reads the key.
     #[test]
     fn the_switch_state_is_fixed_off_in_a_dev_build() {
@@ -590,16 +590,16 @@ mod tests {
 
     #[test]
     fn points_at_compares_the_whole_command() {
-        let exe = Path::new(r"C:\Program Files\Marshell\marshell.exe");
+        let exe = Path::new(r"C:\Program Files\StackADE\stade.exe");
         let command = command_for(exe);
-        assert_eq!(command, r#""C:\Program Files\Marshell\marshell.exe" "%1""#);
+        assert_eq!(command, r#""C:\Program Files\StackADE\stade.exe" "%1""#);
         assert!(points_at(&command, exe));
         assert!(points_at(&command.to_ascii_uppercase(), exe));
         assert!(!points_at(
-            &command_for(Path::new(r"C:\dev\target\debug\marshell.exe")),
+            &command_for(Path::new(r"C:\dev\target\debug\stade.exe")),
             exe
         ));
-        assert!(!points_at(r#""C:\Program Files\Marshell\marshell.exe""#, exe));
+        assert!(!points_at(r#""C:\Program Files\StackADE\stade.exe""#, exe));
         assert!(!points_at(&format!("{command} --x"), exe));
         assert!(!points_at("", exe));
     }

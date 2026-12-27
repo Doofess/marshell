@@ -17,7 +17,7 @@ export function normalizeColor(v: string): string | null {
 export function requireColor(key: string, v: unknown): string {
   if (v === undefined) throw new Error(`The theme is missing "${key}". Add it as #rrggbb and import again.`);
   const hex = typeof v === "string" ? normalizeColor(v) : null;
-  if (!hex) throw new Error(`"${key}" is not a colour Marshell can read. Use #rrggbb.`);
+  if (!hex) throw new Error(`"${key}" is not a colour StackADE can read. Use #rrggbb.`);
   return hex;
 }
 

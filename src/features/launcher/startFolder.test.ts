@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { DefaultFolder } from "../../generated/DefaultFolder";
 import { HOME_FOLDER, browseStart, startFolderName } from "./startFolder";
 
-const there: DefaultFolder = { path: "C:\\Marshell", exists: true, chosen: false, needs_choice: false, unwritable: false };
-const gone: DefaultFolder = { path: "C:\\Marshell", exists: false, chosen: false, needs_choice: false, unwritable: false };
+const there: DefaultFolder = { path: "C:\\StackADE", exists: true, chosen: false, needs_choice: false, unwritable: false };
+const gone: DefaultFolder = { path: "C:\\StackADE", exists: false, chosen: false, needs_choice: false, unwritable: false };
 
 describe("startFolderName", () => {
   it("a project names itself", () => {
@@ -13,8 +13,8 @@ describe("startFolderName", () => {
     expect(startFolderName(undefined, "C:\\Work\\api", there)).toBe("api");
   });
   it("the default folder is named when the profile sets none", () => {
-    expect(startFolderName(undefined, null, there)).toBe("Marshell");
-    expect(startFolderName(undefined, "  ", there)).toBe("Marshell");
+    expect(startFolderName(undefined, null, there)).toBe("StackADE");
+    expect(startFolderName(undefined, "  ", there)).toBe("StackADE");
   });
   it("a missing default folder reads your home folder", () => {
     expect(startFolderName(undefined, null, gone)).toBe(HOME_FOLDER);
@@ -29,7 +29,7 @@ describe("browseStart", () => {
   it("browseStart prefers the typed folder, then the project, then the default folder", () => {
     expect(browseStart("D:\\typed", "D:\\proj", there)).toBe("D:\\typed");
     expect(browseStart(null, "D:\\proj", there)).toBe("D:\\proj");
-    expect(browseStart(null, null, there)).toBe("C:\\Marshell");
+    expect(browseStart(null, null, there)).toBe("C:\\StackADE");
   });
   it("browseStart skips a default folder that is not there", () => {
     expect(browseStart(null, null, gone)).toBeNull();

@@ -4,7 +4,7 @@ import type { Terminal } from "@xterm/xterm";
 // bracketed paste, so xterm's own paste would send each line break as Enter and run the lines.
 
 /**
- * The line break of a held paste: U+FDD0, a noncharacter no text has, which marshell.ps1 binds to PSReadLine's "add a line".
+ * The line break of a held paste: U+FDD0, a noncharacter no text has, which stackade.ps1 binds to PSReadLine's "add a line".
  * Guard: never a key's escape sequence. ConPTY gives no program a lone Esc again once it has read a win32 key record, and it cuts
  * any other sequence that falls on the edge of a 4096-byte read into an Esc, which empties the line, and text. One character
  * arrives whole. A program that isn't at PSReadLine's prompt, which only a wrong or late offer sends it to, gets the lines as one,
@@ -15,10 +15,10 @@ const ADD_LINE = String.fromCharCode(0xfdd0);
 /** The core closes a terminal's socket on a longer message (`MAX_MESSAGE` in crates/core/src/server/pty_ws.rs); its first byte is the kind. */
 const MAX_INPUT_BYTES = 2 ** 20 - 1;
 
-/** The shell's own prompt and command marks, with the nonce of its tab (marshell.ps1). */
+/** The shell's own prompt and command marks, with the nonce of its tab (stackade.ps1). */
 const MARK = /^([ACD]);(?:.*;)?([0-9a-f]{32})$/;
-/** marshell.ps1's word that PSReadLine reads the keys from here on and ADD_LINE adds a line. */
-const OFFER = /^P;MarshellAddLine=1;([0-9a-f]{32})$/;
+/** stackade.ps1's word that PSReadLine reads the keys from here on and ADD_LINE adds a line. */
+const OFFER = /^P;StackadeAddLine=1;([0-9a-f]{32})$/;
 
 /** Whether the shell's line editor reads now and takes several lines; `reset` when the core sends the screen anew, without its marks. */
 export type HeldLines = { ready(): boolean; reset(): void; dispose(): void };

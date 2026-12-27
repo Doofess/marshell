@@ -7,7 +7,7 @@ import { useMarkedRows } from "./markedRows";
 vi.mock("react", async () => ({ ...await vi.importActual("react"), ...(await import("../../test/hooks")).hooks }));
 
 const row = (status: GlyphKind, extra: Partial<RowModel> = {}): RowModel => ({
-  id: "one", name: "Session", project: "marshell", projectKey: "marshell",
+  id: "one", name: "Session", project: "stackade", projectKey: "stackade",
   agent: "claude", status, phrase: "", ...extra,
 });
 

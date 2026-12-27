@@ -1,5 +1,5 @@
 //! Checks an answer to a permission request before the agent sees it. Whatever listens on the port in
-//! `endpoint.json` might not be the core (a Marshell that has exited leaves the file behind), so only the
+//! `endpoint.json` might not be the core (a StackADE that has exited leaves the file behind), so only the
 //! shapes the core gives are printed: allow, allow with rules the agent itself suggested, or deny.
 
 use serde_json::{Map, Value};
@@ -115,7 +115,7 @@ mod tests {
     fn accepts_codex_allow_and_deny() {
         for answer in [
             r#"{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}"#,
-            r#"{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"Denied in Marshell."}}}"#,
+            r#"{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"Denied in StackADE."}}}"#,
         ] {
             assert!(accepted("codex", answer.as_bytes(), REQUEST, false), "{answer}");
         }
@@ -139,7 +139,7 @@ mod tests {
                 for answer in [
                     with_rule.as_str(),
                     r#"{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}"#,
-                    r#"{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"Denied in Marshell."}}}"#,
+                    r#"{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"Denied in StackADE."}}}"#,
                     r#"{"decision":"allow"}"#,
                 ] {
                     assert!(
@@ -164,7 +164,7 @@ mod tests {
         // A plain allow and a deny still pass.
         for answer in [
             r#"{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}"#,
-            r#"{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"Denied in Marshell."}}}"#,
+            r#"{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"Denied in StackADE."}}}"#,
         ] {
             assert!(
                 accepted("claude", answer.as_bytes(), request.as_bytes(), true),
@@ -182,7 +182,7 @@ mod tests {
 
     #[test]
     fn an_antigravity_deny_with_a_reason_is_printed_as_it_is() {
-        assert!(agy(r#"{"decision":"deny","reason":"Denied in Marshell."}"#));
+        assert!(agy(r#"{"decision":"deny","reason":"Denied in StackADE."}"#));
         assert!(!agy(r#"{"decision":"deny","reason":7}"#));
         assert!(!agy(r#"{"decision":"maybe"}"#));
         assert!(!agy(r#"{"decision":true}"#));

@@ -30,8 +30,8 @@ pub fn version_gate(version: Option<&str>) -> Gate {
     super::common::version_gate("Claude Code", FIXTURE_VERSIONS, version)
 }
 
-use marshell_protocol::hook::{PermissionBehavior, PermissionDecision, PermissionScope};
 use serde_json::{Value, json};
+use stackade_protocol::hook::{PermissionBehavior, PermissionDecision, PermissionScope};
 
 /// The `UserPromptSubmit` hook output that adds `note` to the prompt as context. Nothing else is set, so the prompt
 /// is never blocked or changed.
@@ -90,14 +90,14 @@ mod tests {
         for v in ["2.2.0", "3.0.0"] {
             assert_eq!(
                 version_gate(Some(v)),
-                Gate::Newer(format!("Claude Code {v} sends events Marshell can't read")),
+                Gate::Newer(format!("Claude Code {v} sends events StackADE can't read")),
                 "{v}"
             );
         }
         for v in ["2.1.301", "2.0.9"] {
             assert_eq!(
                 version_gate(Some(v)),
-                Gate::Unknown(format!("Claude Code {v} is older than the versions Marshell knows")),
+                Gate::Unknown(format!("Claude Code {v} is older than the versions StackADE knows")),
                 "{v}"
             );
         }
@@ -113,15 +113,15 @@ mod tests {
         let note = |s: &str| Gate::Unknown(s.to_string());
         assert_eq!(
             version_gate(Some("2.2.0-beta.1")),
-            note("Claude Code 2.2.0-beta.1 is not one Marshell has recorded yet")
+            note("Claude Code 2.2.0-beta.1 is not one StackADE has recorded yet")
         );
         assert_eq!(
             version_gate(Some("2.1.301")),
-            note("Claude Code 2.1.301 is older than the versions Marshell knows")
+            note("Claude Code 2.1.301 is older than the versions StackADE knows")
         );
         assert_eq!(
             version_gate(Some("1.9.0")),
-            note("Claude Code 1.9.0 is older than the versions Marshell knows")
+            note("Claude Code 1.9.0 is older than the versions StackADE knows")
         );
         assert_eq!(version_gate(None), note("Claude Code's version could not be read"));
         assert_eq!(version_gate(Some("2.1.302")), Gate::Known);
@@ -139,8 +139,8 @@ mod tests {
     }
 
     use super::*;
-    use marshell_protocol::hook::{PermissionBehavior, PermissionDecision, PermissionScope};
     use serde_json::{Value, json};
+    use stackade_protocol::hook::{PermissionBehavior, PermissionDecision, PermissionScope};
 
     fn decision(behavior: PermissionBehavior, scope: PermissionScope, message: Option<&str>) -> PermissionDecision {
         PermissionDecision {
@@ -184,7 +184,7 @@ mod tests {
         let out = permission_output(&d, &json!({})).unwrap();
         assert_eq!(
             out["hookSpecificOutput"]["decision"],
-            json!({"behavior":"deny","message":"Denied in Marshell."})
+            json!({"behavior":"deny","message":"Denied in StackADE."})
         );
     }
 

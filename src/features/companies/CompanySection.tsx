@@ -60,7 +60,7 @@ const shown = (v: SettingValue | undefined) => v?.value ?? "–";
 export const rawLockLine = (lock: RawLock) => {
   switch (lock) {
     case "not_plain_json":
-      return "Raw editing is off: this file isn't plain JSON, and Marshell saves it as plain JSON.";
+      return "Raw editing is off: this file isn't plain JSON, and StackADE saves it as plain JSON.";
     case "repeated_key":
       return "Raw editing is off: a key appears twice in this file.";
     case "hidden":
@@ -71,7 +71,7 @@ export const rawLockLine = (lock: RawLock) => {
 const lockLine = (lock: FieldLock, hasText: boolean) => {
   switch (lock.kind) {
     case "managed":
-      return `Set by ${lock.path}, so Marshell can't change it here.`;
+      return `Set by ${lock.path}, so StackADE can't change it here.`;
     case "not_scalar":
       return hasText ? "Set as a table in the file. Edit it in Raw file." : "Set as a table in the file.";
     case "hidden":
@@ -145,7 +145,7 @@ function ManualUpdate({ agent, name }: { agent: CompanyAgent; name: string }) {
   const m = MANUAL_UPDATE[agent];
   return (
     <p className="company__line">
-      {`Marshell can't tell how ${name} was installed. Update it with `}
+      {`StackADE can't tell how ${name} was installed. Update it with `}
       <code>{m.update}</code>
       {m.npm && (
         <>
@@ -208,13 +208,13 @@ export function CompanyView({ agent, name, install, view, running, mode, onMode,
           </div>
           {inReview ? (
             <section className="change-review" aria-label="Review of the changes" tabIndex={-1} data-focus="review">
-              {review.kind === "review" && review.plan.normalized && <p className="change-bar__note">Shown as Marshell reads it: comments and layout are left out, and secret values show as hidden. The file keeps its comments and layout.</p>}
+              {review.kind === "review" && review.plan.normalized && <p className="change-bar__note">Shown as StackADE reads it: comments and layout are left out, and secret values show as hidden. The file keeps its comments and layout.</p>}
               {review.kind === "review" && <DiffView diff={previewDiff(review.plan.preview)} label={`Changes to ${view.path}`} />}
-              {review.kind === "review" && review.plan.preview.files.some((f) => f.one_line_spread === true) && <p className="change-bar__note">This file was on one line. Marshell lays it out over several lines.</p>}
+              {review.kind === "review" && review.plan.preview.files.some((f) => f.one_line_spread === true) && <p className="change-bar__note">This file was on one line. StackADE lays it out over several lines.</p>}
               <p className="change-bar__note">
                 {"A backup is saved first, in "}
-                <code>{(review.kind === "review" && review.plan.preview.snapshots_dir) || "~/.marshell/snapshots/"}</code>
-                {". To undo, Marshell puts that backup back, for as long as the file is unchanged since this change."}
+                <code>{(review.kind === "review" && review.plan.preview.snapshots_dir) || "~/.stackade/snapshots/"}</code>
+                {". To undo, StackADE puts that backup back, for as long as the file is unchanged since this change."}
               </p>
               {rewrite && <p className="change-bar__note">{rewrite}</p>}
               <div className="change-bar__actions">
@@ -244,7 +244,7 @@ export function CompanyView({ agent, name, install, view, running, mode, onMode,
                 <p className="company__note">{rawLockLine(view.raw_lock)}</p>
               ) : (
                 <>
-                  <p className="company__note">Shown as Marshell reads it: comments and layout are left out, and secret values show as hidden.</p>
+                  <p className="company__note">Shown as StackADE reads it: comments and layout are left out, and secret values show as hidden.</p>
                   {view.raw_lock !== null && <p className="company__note">{rawLockLine(view.raw_lock)}</p>}
                 </>
               )}
@@ -521,7 +521,7 @@ export function CompanySection({ endpoint, agent, name, running, onUpdate, refre
   };
   return (
     <>
-      {failed && <p className="company__error">{`Couldn't read ${name} from Marshell's core. Close Settings and try again.`}</p>}
+      {failed && <p className="company__error">{`Couldn't read ${name} from StackADE's core. Close Settings and try again.`}</p>}
       {(!failed || install || view) && (
         <CompanyView
           agent={agent}

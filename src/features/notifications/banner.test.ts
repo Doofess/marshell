@@ -86,7 +86,7 @@ describe("bannerFor: when it stays quiet", () => {
 });
 
 describe("bannerFor: what every banner promises", () => {
-  it("is silent (Marshell plays its own sound), never raises the window, and focuses the session when clicked", () => {
+  it("is silent (StackADE plays its own sound), never raises the window, and focuses the session when clicked", () => {
     for (const os of ["windows", "mac", "linux"] as const) {
       const b = bannerFor(perm, os)!;
       expect(b.silent).toBe(true);
@@ -108,7 +108,7 @@ describe("batching and escalation", () => {
     expect(b.title).toBe("3 terminals need you");
     expect(b.meta).toBe("3 terminals");
     expect(b.body).toBe("my-app · api-server, infra and billing");
-    expect(b.actions).toEqual(["Open Marshell"]);
+    expect(b.actions).toEqual(["Open StackADE"]);
   });
   it("names each terminal by project and name, as everywhere else, with no number", () => {
     const b = batchBanner([perm, { ...q, project: "web", name: "web" }], "windows")!;

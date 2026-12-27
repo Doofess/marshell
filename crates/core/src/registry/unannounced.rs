@@ -1,4 +1,4 @@
-//! A conversation picked in a harness that doesn't announce it (#688): its first turn is the first Marshell hears of it.
+//! A conversation picked in a harness that doesn't announce it (#688): its first turn is the first StackADE hears of it.
 
 use super::{Entry, Start};
 
@@ -9,7 +9,7 @@ impl Entry {
     /// one and is followed, unless it isn't accepted as in front (`conversation_starts`), and one that ended here, as
     /// the replaced one did, runs again. In a turn of the followed session it runs below it.
     ///
-    /// It takes the mark of a process whose events Marshell can't read only where that process is known to be gone
+    /// It takes the mark of a process whose events StackADE can't read only where that process is known to be gone
     /// (`marked_gone`): this one is then another. Unlike a start (`starts_afresh`) it never does while the process may
     /// run, in any kind of tab, since a picked conversation runs in the process that is marked.
     pub(super) fn unannounced_turn(
@@ -189,7 +189,7 @@ mod tests {
         }
     }
 
-    /// Each supported harness in front of each kind of tab, by what tells Marshell that it runs there.
+    /// Each supported harness in front of each kind of tab, by what tells StackADE that it runs there.
     fn each_tab(check: impl Fn(&Tab)) {
         for agent in SUPPORTED {
             for kind in [

@@ -1,5 +1,5 @@
-//! `marshell new [options]`: starts a terminal in the running app, and with `--prompt` puts text on its prompt line
-//! once the agent is ready. Marshell never presses Enter, so the person does that themselves.
+//! `stade new [options]`: starts a terminal in the running app, and with `--prompt` puts text on its prompt line
+//! once the agent is ready. StackADE never presses Enter, so the person does that themselves.
 //!
 //! Where the core answers Copy for the prompt (Grok Build or Cursor CLI on Windows, #464), it goes to the clipboard as
 //! for `send`, and as for `send` only when a person runs it at their own console.
@@ -8,8 +8,8 @@
 //! or the app is closed and wasn't started.
 
 use crate::start::ensure_running;
-use marshell_core::server::check_text;
-use marshell_protocol::api::{CreateSessionRequest, SessionMode};
+use stackade_core::server::check_text;
+use stackade_protocol::api::{CreateSessionRequest, SessionMode};
 use std::io::{BufRead, Write};
 use std::path::Path;
 
@@ -134,7 +134,7 @@ mod tests {
     fn a_refused_prompt_stops_before_the_app_is_asked() {
         let home = tempfile::tempdir().unwrap();
         let path = home.path().to_string_lossy().into_owned();
-        let env = move |k: &str| (k == "MARSHELL_HOME").then(|| path.clone());
+        let env = move |k: &str| (k == "STACKADE_HOME").then(|| path.clone());
         let (mut out, mut err) = (Vec::new(), Vec::new());
         // A terminal that would be asked if the app were: the refusal comes first, with no question.
         let options = Options {
@@ -160,7 +160,7 @@ mod tests {
         assert_eq!(out, b"");
         assert_eq!(
             String::from_utf8(err).unwrap().trim_end(),
-            "The text can't hold line breaks or other control characters: Marshell never presses Enter."
+            "The text can't hold line breaks or other control characters: StackADE never presses Enter."
         );
     }
 }

@@ -18,11 +18,11 @@ mod window_bg;
 mod window_strip;
 mod window_theme;
 
-use marshell_core::server::CoreConfig;
-use marshell_core::supervisor::{CoreEvent, Supervisor};
-use marshell_protocol::api::Endpoint;
+use stackade_core::server::CoreConfig;
+use stackade_core::supervisor::{CoreEvent, Supervisor};
+use stackade_protocol::api::Endpoint;
 #[cfg_attr(not(target_os = "linux"), allow(unused_imports))]
-use marshell_protocol::brand;
+use stackade_protocol::brand;
 use std::sync::Arc;
 use std::time::Duration;
 use tauri::{Emitter, Manager};
@@ -35,7 +35,7 @@ fn core_endpoint(core: tauri::State<'_, CoreHandle>) -> Result<Endpoint, String>
     core.0.endpoint().ok_or_else(|| "the core is not running".to_string())
 }
 
-const CORE_DOWN: &str = "Marshell's core isn't running.";
+const CORE_DOWN: &str = "StackADE's core isn't running.";
 
 /// The window's trusted path to administrator sessions (decision 8). The token API refuses their input, resize and approval
 /// answers, so the window sends them here, to the in-process core. The error is the core's own sentence.
@@ -65,8 +65,8 @@ async fn elevated_resize(
 #[tauri::command]
 async fn elevated_create(
     core: tauri::State<'_, CoreHandle>,
-    req: marshell_protocol::api::CreateSessionRequest,
-) -> Result<marshell_protocol::api::CreateSessionResponse, String> {
+    req: stackade_protocol::api::CreateSessionRequest,
+) -> Result<stackade_protocol::api::CreateSessionResponse, String> {
     core.0.trusted().ok_or_else(|| CORE_DOWN.to_string())?.create(req).await
 }
 
@@ -74,8 +74,8 @@ async fn elevated_create(
 async fn elevated_restart(
     core: tauri::State<'_, CoreHandle>,
     tab_id: String,
-    req: marshell_protocol::api::RestartRequest,
-) -> Result<marshell_protocol::api::CreateSessionResponse, String> {
+    req: stackade_protocol::api::RestartRequest,
+) -> Result<stackade_protocol::api::CreateSessionResponse, String> {
     elevated_restart_with(&core.0, &tab_id, req).await
 }
 
@@ -83,8 +83,8 @@ async fn elevated_restart(
 async fn elevated_restart_with(
     core: &Supervisor,
     tab_id: &str,
-    req: marshell_protocol::api::RestartRequest,
-) -> Result<marshell_protocol::api::CreateSessionResponse, String> {
+    req: stackade_protocol::api::RestartRequest,
+) -> Result<stackade_protocol::api::CreateSessionResponse, String> {
     core.trusted()
         .ok_or_else(|| CORE_DOWN.to_string())?
         .restart(tab_id, req)
@@ -99,10 +99,10 @@ async fn elevated_resume(
     rows: u16,
     // What the Resume bar showed; the click refuses when the plan changed since (#410's ruling 17), and without it
     // (ruling 37). An `Option`, so that a call without it gets the core's sentence, not Tauri's missing-argument error.
-    shown: Option<marshell_protocol::api::ResumePlan>,
+    shown: Option<stackade_protocol::api::ResumePlan>,
     // The background the terminal draws now, as `RestartRequest` has it. Without one the core uses the tab's last.
     terminal_background: Option<String>,
-) -> Result<marshell_protocol::api::CreateSessionResponse, String> {
+) -> Result<stackade_protocol::api::CreateSessionResponse, String> {
     elevated_resume_with(&core.0, &tab_id, cols, rows, shown, terminal_background).await
 }
 
@@ -111,9 +111,9 @@ async fn elevated_resume_with(
     tab_id: &str,
     cols: u16,
     rows: u16,
-    shown: Option<marshell_protocol::api::ResumePlan>,
+    shown: Option<stackade_protocol::api::ResumePlan>,
     terminal_background: Option<String>,
-) -> Result<marshell_protocol::api::CreateSessionResponse, String> {
+) -> Result<stackade_protocol::api::CreateSessionResponse, String> {
     core.trusted()
         .ok_or_else(|| CORE_DOWN.to_string())?
         .resume(tab_id, cols, rows, shown, terminal_background)
@@ -126,11 +126,11 @@ async fn elevated_resume_with(
 async fn elevated_recheck(
     core: tauri::State<'_, CoreHandle>,
     tab_id: String,
-) -> Result<marshell_protocol::api::ResumePlan, String> {
+) -> Result<stackade_protocol::api::ResumePlan, String> {
     recheck_with(&core.0, &tab_id).await
 }
 
-async fn recheck_with(core: &Supervisor, tab_id: &str) -> Result<marshell_protocol::api::ResumePlan, String> {
+async fn recheck_with(core: &Supervisor, tab_id: &str) -> Result<stackade_protocol::api::ResumePlan, String> {
     core.trusted()
         .ok_or_else(|| CORE_DOWN.to_string())?
         .recheck(tab_id)
@@ -143,7 +143,7 @@ async fn elevated_reopen(
     tab_id: Option<String>,
     // The background the terminal draws now, as `ReopenRequest` has it. Without one the core uses the tab's last.
     terminal_background: Option<String>,
-) -> Result<marshell_protocol::api::CreateSessionResponse, String> {
+) -> Result<stackade_protocol::api::CreateSessionResponse, String> {
     core.0
         .trusted()
         .ok_or_else(|| CORE_DOWN.to_string())?
@@ -155,7 +155,7 @@ async fn elevated_reopen(
 async fn elevated_decide(
     core: tauri::State<'_, CoreHandle>,
     rid: String,
-    decision: marshell_protocol::hook::PermissionDecision,
+    decision: stackade_protocol::hook::PermissionDecision,
 ) -> Result<(), String> {
     let trusted = core.0.trusted().ok_or_else(|| CORE_DOWN.to_string())?;
     trusted.decide(&rid, decision).await.map_err(|(_status, text)| text)
@@ -228,11 +228,11 @@ fn disable_browser_shortcuts(window: &tauri::WebviewWindow) {
                     .and_then(|settings| settings.SetAreBrowserAcceleratorKeysEnabled(false))
             };
             if let Err(e) = off {
-                eprintln!("Marshell: the browser's own shortcuts stay on: {e}");
+                eprintln!("StackADE: the browser's own shortcuts stay on: {e}");
             }
         });
         if let Err(e) = result {
-            eprintln!("Marshell: the browser's own shortcuts stay on: {e}");
+            eprintln!("StackADE: the browser's own shortcuts stay on: {e}");
         }
     }
     #[cfg(not(windows))]
@@ -249,11 +249,11 @@ pub fn main_window(app: &tauri::AppHandle) -> Option<tauri::Window> {
 /// can't count a turn as seen. The handle is read once, on the main thread at setup: the core asks from its own
 /// threads, and a read through Tauri there would wait on the event loop. Windows only, as `browser::still_in_front`
 /// is: elsewhere the webview's report decides alone.
-fn in_front_probe(app: &tauri::AppHandle) -> Option<marshell_core::server::InFront> {
+fn in_front_probe(app: &tauri::AppHandle) -> Option<stackade_core::server::InFront> {
     #[cfg(windows)]
     {
         let Some(hwnd) = main_window(app).and_then(|w| w.hwnd().ok()) else {
-            eprintln!("Marshell: no window handle, a report the window's blur overtook may count a turn as seen");
+            eprintln!("StackADE: no window handle, a report the window's blur overtook may count a turn as seen");
             return None;
         };
         let hwnd = hwnd.0 as usize;
@@ -343,13 +343,13 @@ pub fn quit(app: &tauri::AppHandle) {
         tray::show_main(app);
         match app.emit("quit-ask", count) {
             Ok(()) => return,
-            Err(e) => eprintln!("Marshell: could not ask the window about quitting: {e}"),
+            Err(e) => eprintln!("StackADE: could not ask the window about quitting: {e}"),
         }
     }
     quit_now(app);
 }
 
-/// Ends Marshell. The browser pages are closed first, while the event loop still runs: a page that is killed
+/// Ends StackADE. The browser pages are closed first, while the event loop still runs: a page that is killed
 /// with the process loses the sign-ins of its last half minute. Before that, the "until quit" cookie rule clears
 /// what the pages stored, which can take a moment (at most three seconds).
 fn quit_now(app: &tauri::AppHandle) {
@@ -367,7 +367,7 @@ fn window_state_flags() -> tauri_plugin_window_state::StateFlags {
     StateFlags::all() - StateFlags::DECORATIONS - StateFlags::VISIBLE
 }
 
-/// Where the Marshell home is, for the settings the close button reads on every request.
+/// Where the StackADE home is, for the settings the close button reads on every request.
 struct HomeDir(std::path::PathBuf);
 
 /// The close button, from the title bar, Alt+F4 or the taskbar. Always held back from Tauri's own close, so a
@@ -378,7 +378,7 @@ fn on_close_requested(window: &tauri::Window, api: &tauri::CloseRequestApi) {
     // Read fresh each time: the choice may have been saved since the window opened.
     let saved = app
         .try_state::<HomeDir>()
-        .and_then(|home| marshell_core::settings::load(&home.0).close_to_tray);
+        .and_then(|home| stackade_core::settings::load(&home.0).close_to_tray);
     match close_action(tray::tray_ready(app), saved) {
         CloseAction::Quit => quit(app),
         CloseAction::Hide => hide_to_tray(window),
@@ -386,7 +386,7 @@ fn on_close_requested(window: &tauri::Window, api: &tauri::CloseRequestApi) {
             // The window stays open and in front; the webview shows its one-time dialog.
             tray::show_main(app);
             if let Err(e) = app.emit("close-choice", ()) {
-                eprintln!("Marshell: could not ask the window about closing: {e}");
+                eprintln!("StackADE: could not ask the window about closing: {e}");
             }
         }
     }
@@ -400,7 +400,7 @@ fn dev_build() -> bool {
 
 /// The app's identifier: the configured one for a release build, which the installer, updates and uninstall are
 /// keyed to, and `<configured>.dev` for a dev build, so the single-instance plugin and WebView2's data folder keep a
-/// `pnpm tauri dev` run apart from an installed Marshell (#221).
+/// `pnpm tauri dev` run apart from an installed StackADE (#221).
 fn identifier_for(configured: &str, dev: bool) -> String {
     if dev {
         format!("{configured}.dev")
@@ -418,13 +418,13 @@ fn context() -> tauri::Context<tauri::Wry> {
     context
 }
 
-/// A dev build sets `MARSHELL_HOME` to `~/.marshell-dev`, so the core, and the bridge, the command line program, the
-/// host and the agent CLIs it starts, which inherit the variable, never use an installed Marshell's home, even one a
-/// permanently set `MARSHELL_HOME` names. Only in a live check (`MARSHELL_LIVE_CHECK=1`, the owner's ruling of
+/// A dev build sets `STACKADE_HOME` to `~/.stackade-dev`, so the core, and the bridge, the command line program, the
+/// host and the agent CLIs it starts, which inherit the variable, never use an installed StackADE's home, even one a
+/// permanently set `STACKADE_HOME` names. Only in a live check (`STACKADE_LIVE_CHECK=1`, the owner's ruling of
 /// 2026-12-05) does a set one, its scratch home, win (`paths::dev_home`). Release builds leave it alone.
 fn dev_home() {
     if dev_build()
-        && let Some(home) = marshell_core::paths::dev_home()
+        && let Some(home) = stackade_core::paths::dev_home()
     {
         // SAFETY: runs first thing in main, before any other thread exists.
         unsafe { std::env::set_var(brand::env_var("HOME"), home) };
@@ -432,13 +432,13 @@ fn dev_home() {
 }
 
 /// The core the app starts. A dev build says so (`CoreConfig::dev_build`), so the core never writes the real CLI
-/// configs (#307); `scratch_home` (`paths::scratch_home`) says whether this is a live check (`MARSHELL_LIVE_CHECK=1`)
-/// whose `MARSHELL_HOME` names a scratch home, the only case where the dev fence opens the folders the CLI home
+/// configs (#307); `scratch_home` (`paths::scratch_home`) says whether this is a live check (`STACKADE_LIVE_CHECK=1`)
+/// whose `STACKADE_HOME` names a scratch home, the only case where the dev fence opens the folders the CLI home
 /// variables name.
 fn core_config(
     home: std::path::PathBuf,
     programs_dir: Option<std::path::PathBuf>,
-    in_front: Option<marshell_core::server::InFront>,
+    in_front: Option<stackade_core::server::InFront>,
     scratch_home: bool,
 ) -> CoreConfig {
     CoreConfig {
@@ -450,8 +450,8 @@ fn core_config(
         notify_paused: Default::default(),
         window_hidden: Default::default(),
         in_front,
-        import: marshell_core::history::import::system_roots(),
-        default_folder: marshell_core::paths::builtin_default_folder(),
+        import: stackade_core::history::import::system_roots(),
+        default_folder: stackade_core::paths::builtin_default_folder(),
         dev_build: dev_build(),
         dev_scratch_home: scratch_home,
     }
@@ -460,22 +460,22 @@ fn core_config(
 fn main() {
     // First of all: everything below reads the home folder.
     dev_home();
-    // After `dev_home`: the `~/.marshell-dev` it sets is no scratch home, and outside a live check none is.
-    let scratch_home = marshell_core::paths::scratch_home();
-    // A second launch with a link lets the running Marshell take the foreground when the plugin forwards it.
+    // After `dev_home`: the `~/.stackade-dev` it sets is no scratch home, and outside a live check none is.
+    let scratch_home = stackade_core::paths::scratch_home();
+    // A second launch with a link lets the running StackADE take the foreground when the plugin forwards it.
     #[cfg(windows)]
     if link::from_argv(&std::env::args().collect::<Vec<_>>()).is_some() {
         link::hand_over_foreground();
     }
-    marshell_core::diagnostics::perf::mark_launch();
-    // First, so every process Marshell starts dies with it, even after a crash (Windows only).
-    if let Err(e) = marshell_core::job::tie_children_to_app() {
-        eprintln!("Marshell: children may outlive a crash: {e}");
+    stackade_core::diagnostics::perf::mark_launch();
+    // First, so every process StackADE starts dies with it, even after a crash (Windows only).
+    if let Err(e) = stackade_core::job::tie_children_to_app() {
+        eprintln!("StackADE: children may outlive a crash: {e}");
     }
     linux_webview_workarounds();
     // Before the core starts. Nothing is listed until the window asks.
     #[cfg(windows)]
-    marshell_core::fonts::set_system_reader(fonts::read);
+    stackade_core::fonts::set_system_reader(fonts::read);
     let app = tauri::Builder::default()
         .manage(std::sync::Mutex::new(link::Recent::default()))
         // Must be the first plugin: a second launch focuses the existing window instead.
@@ -527,10 +527,10 @@ fn main() {
         })
         .setup(move |app| {
             if let Err(e) = notify::init(app.handle()) {
-                eprintln!("Marshell: banners will not answer clicks: {e}");
+                eprintln!("StackADE: banners will not answer clicks: {e}");
             }
             if let Err(e) = tray::build(app.handle()) {
-                eprintln!("Marshell: no tray icon this run: {e}");
+                eprintln!("StackADE: no tray icon this run: {e}");
             }
             if let Some(w) = app.get_webview_window("main") {
                 disable_browser_shortcuts(&w);
@@ -538,14 +538,14 @@ fn main() {
             #[cfg(windows)]
             window_strip::install(app.handle());
             app.manage(capture::CaptureState::default());
-            let home = marshell_core::paths::home_dir()?;
+            let home = stackade_core::paths::home_dir()?;
             app.manage(HomeDir(home.clone()));
             app.manage(browser::BrowserState::new(app.handle(), &home));
-            marshell_core::crash::install_panic_hook(&home);
-            if let Err(e) = marshell_core::diagnostics::log::init(&home) {
-                eprintln!("Marshell: no log file this run: {e:#}");
+            stackade_core::crash::install_panic_hook(&home);
+            if let Err(e) = stackade_core::diagnostics::log::init(&home) {
+                eprintln!("StackADE: no log file this run: {e:#}");
             }
-            // Off the launch path: copying the programs into ~/.marshell/bin may wait on a running copy.
+            // Off the launch path: copying the programs into ~/.stackade/bin may wait on a running copy.
             let bridge_home = home.clone();
             let exe = std::env::current_exe();
             let programs_dir = exe
@@ -554,29 +554,27 @@ fn main() {
                 .and_then(|e| e.parent().map(std::path::Path::to_path_buf));
             std::thread::spawn(move || match exe {
                 Ok(exe) => {
-                    use marshell_core::bridge::{BRIDGE_EXE, CLI_EXE, ensure, source_next_to};
+                    use stackade_core::bridge::{BRIDGE_EXE, CLI_EXE, ensure, source_next_to};
                     let Some(dir) = exe.parent() else {
-                        eprintln!("Marshell: could not find the folder of the app for the hook bridge");
+                        eprintln!("StackADE: could not find the folder of the app for the hook bridge");
                         return;
                     };
                     match ensure(dir, &bridge_home) {
                         Ok(()) => {}
                         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                            eprintln!("Marshell: no hook bridge next to the app, hooks will not report");
+                            eprintln!("StackADE: no hook bridge next to the app, hooks will not report");
                         }
-                        Err(e) => eprintln!("Marshell: {BRIDGE_EXE} or {CLI_EXE} was not installed: {e}"),
+                        Err(e) => eprintln!("StackADE: {BRIDGE_EXE} or {CLI_EXE} was not installed: {e}"),
                     }
-                    // Where the app is, for `marshell focus` to start it when it is not running.
-                    if let Err(e) = marshell_core::bridge::write_app_record(&bridge_home, &exe) {
-                        eprintln!("Marshell: could not record where the app is: {e:#}");
+                    // Where the app is, for `stade focus` to start it when it is not running.
+                    if let Err(e) = stackade_core::bridge::write_app_record(&bridge_home, &exe) {
+                        eprintln!("StackADE: could not record where the app is: {e:#}");
                     }
                     if source_next_to(&exe, CLI_EXE).is_none() {
-                        eprintln!(
-                            "Marshell: no marshell program next to the app, `marshell uninstall` will not be there"
-                        );
+                        eprintln!("StackADE: no stade program next to the app, `stade uninstall` will not be there");
                     }
                 }
-                Err(e) => eprintln!("Marshell: could not find the app's own path for the hook bridge: {e}"),
+                Err(e) => eprintln!("StackADE: could not find the app's own path for the hook bridge: {e}"),
             });
             let cfg = core_config(home, programs_dir, in_front_probe(app.handle()), scratch_home);
             let handle = app.handle().clone();
@@ -635,7 +633,7 @@ fn main() {
             browser::close_all(handle);
             handle.state::<CoreHandle>().0.shutdown();
             // The sessions have ended; anything else started from a shell (VS Code, a browser) keeps running.
-            marshell_core::job::release_children();
+            stackade_core::job::release_children();
         }
     });
 }
@@ -643,13 +641,13 @@ fn main() {
 #[cfg(test)]
 mod tests {
     /// A dev build is its own app to the single-instance plugin and WebView2's data folder, so it runs beside an
-    /// installed Marshell. A release build keeps the installer's identifier.
+    /// installed StackADE. A release build keeps the installer's identifier.
     #[test]
     fn a_dev_build_has_an_identifier_of_its_own() {
-        assert_eq!(super::identifier_for("dev.marshell.app", true), "dev.marshell.app.dev");
-        assert_eq!(super::identifier_for("dev.marshell.app", false), "dev.marshell.app");
+        assert_eq!(super::identifier_for("dev.stackade.app", true), "dev.stackade.app.dev");
+        assert_eq!(super::identifier_for("dev.stackade.app", false), "dev.stackade.app");
         // Tests build like `pnpm tauri dev`, in debug.
-        assert_eq!(super::context().config().identifier, "dev.marshell.app.dev");
+        assert_eq!(super::context().config().identifier, "dev.stackade.app.dev");
     }
 
     /// The core the app starts is told it is a dev build, so it never writes the real CLI configs (#307), and whether
@@ -682,7 +680,7 @@ mod tests {
     }
 
     /// A browser page is a second webview in the main window. The capability names the app's own webview, so a
-    /// page gets no plugin permission; the app manifest in build.rs puts Marshell's own commands under the same
+    /// page gets no plugin permission; the app manifest in build.rs puts StackADE's own commands under the same
     /// capability, so a page gets none of those either. A command missing from one of the three lists would be
     /// refused at its first call, or open to every webview if the manifest lost its list.
     #[test]
@@ -754,17 +752,17 @@ mod tests {
         name: &str,
     ) -> (
         std::path::PathBuf,
-        std::sync::Arc<marshell_core::supervisor::Supervisor>,
+        std::sync::Arc<stackade_core::supervisor::Supervisor>,
     ) {
-        let home = std::env::temp_dir().join(format!("marshell-443-{name}-{}", std::process::id()));
+        let home = std::env::temp_dir().join(format!("stackade-443-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).unwrap();
-        let cfg = marshell_core::server::CoreConfig {
+        let cfg = stackade_core::server::CoreConfig {
             import: None,
             default_folder: None,
             ..super::core_config(home.clone(), None, None, false)
         };
-        let core = tauri::async_runtime::block_on(marshell_core::supervisor::Supervisor::start(cfg, |_| {})).unwrap();
+        let core = tauri::async_runtime::block_on(stackade_core::supervisor::Supervisor::start(cfg, |_| {})).unwrap();
         (home, core)
     }
 
@@ -777,12 +775,12 @@ mod tests {
         assert_eq!(none, Err("No such terminal.".to_string()));
         core.shutdown();
         let down = tauri::async_runtime::block_on(super::recheck_with(&core, "t1"));
-        assert_eq!(down, Err("Marshell's core isn't running.".to_string()));
+        assert_eq!(down, Err("StackADE's core isn't running.".to_string()));
         let _ = std::fs::remove_dir_all(home);
     }
 
     /// The Resume bar's plan of an administrator tab, as `GET .../resume-plan` answers one.
-    fn harness_plan() -> marshell_protocol::api::ResumePlan {
+    fn harness_plan() -> stackade_protocol::api::ResumePlan {
         serde_json::from_value(serde_json::json!({
             "start": {
                 "kind": "harness", "harness": "claude", "command": "claude --continue", "form": "continue_last",
@@ -794,7 +792,7 @@ mod tests {
 
     /// The core's refusal of a click from Resume that doesn't send what its bar showed.
     const NO_PLAN: &str =
-        "Marshell's window didn't say what the Resume bar showed, so nothing was started. Check the bar and try again.";
+        "StackADE's window didn't say what the Resume bar showed, so nothing was started. Check the bar and try again.";
 
     /// #533, the owner's rulings 37 and 45 on #410: the window's Resume command refuses a click without the plan its bar
     /// showed, in the core's sentence. With the plan it goes on to the core, which here has no such tab.
@@ -809,7 +807,7 @@ mod tests {
         core.shutdown();
         assert_eq!(
             resume(Some(harness_plan())),
-            Err("Marshell's core isn't running.".to_string())
+            Err("StackADE's core isn't running.".to_string())
         );
         let _ = std::fs::remove_dir_all(home);
     }

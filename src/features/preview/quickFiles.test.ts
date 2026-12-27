@@ -61,7 +61,7 @@ describe("fileListFor", () => {
 
 describe("folderName", () => {
   it("is the last part of the root", () => {
-    expect(folderName("C:\\dev\\Marshell\\")).toBe("Marshell");
+    expect(folderName("C:\\dev\\StackADE\\")).toBe("StackADE");
     expect(folderName("/home/me/proj")).toBe("proj");
   });
 });

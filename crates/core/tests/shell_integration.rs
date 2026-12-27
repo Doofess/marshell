@@ -1,12 +1,12 @@
-//! Real shells started through Marshell's integration scripts. Each test is skipped (with a
+//! Real shells started through StackADE's integration scripts. Each test is skipped (with a
 //! printed note) when its shell is not on this machine.
 
 mod common;
 
-use marshell_core::profiles::detect::{command_on_path, git_bash_path};
-use marshell_core::pty::{Mark, Pull, Session, SpawnNonce, SpawnSpec};
-use marshell_core::shell;
-use marshell_protocol::api::{Profile, ShellFamily};
+use stackade_core::profiles::detect::{command_on_path, git_bash_path};
+use stackade_core::pty::{Mark, Pull, Session, SpawnNonce, SpawnSpec};
+use stackade_core::shell;
+use stackade_protocol::api::{Profile, ShellFamily};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -40,7 +40,7 @@ struct Shell {
     /// How many marks the test has already matched.
     seen: usize,
     /// The nonce this start's script attests the shell's marks with (none for cmd). The session's scanner is built
-    /// with it, as Marshell's is, so every mark a test sees from a scripted shell is an attested one.
+    /// with it, as StackADE's is, so every mark a test sees from a scripted shell is an attested one.
     nonce: Option<String>,
     _home: tempfile::TempDir,
 }
@@ -67,7 +67,7 @@ impl Shell {
         common::tie_children_to_test();
         let home = tempfile::tempdir().unwrap();
         setup(home.path());
-        let dir = shell::install(&home.path().join(".marshell")).unwrap();
+        let dir = shell::install(&home.path().join(".stackade")).unwrap();
         let outer = |k: &str| std::env::var(k).ok();
         let mut applied = shell::integrate(&profile, &dir, &outer).unwrap();
         tweak(&mut applied.argv, home.path());
@@ -78,10 +78,10 @@ impl Shell {
             ("USERPROFILE".to_string(), home_str.clone()),
             ("ZDOTDIR".to_string(), home_str),
         ];
-        // The profile's own variables, then the integration's, as Marshell sets them.
+        // The profile's own variables, then the integration's, as StackADE sets them.
         env.extend(profile.env.iter().cloned());
         env.extend(applied.env);
-        // Last, as Marshell sets it; a WSL tab's `WSLENV` entry goes on at the spawn.
+        // Last, as StackADE sets it; a WSL tab's `WSLENV` entry goes on at the spawn.
         let spawn_nonce = applied.nonce.filter(|_| attests).map(|nonce| {
             env.extend(nonce.env);
             SpawnNonce {
@@ -331,7 +331,7 @@ fn powershells() -> Vec<&'static str> {
 }
 
 /// PowerShell's profile lives in the Documents folder, which a temp HOME does not move. So the test skips the real
-/// profile and loads `profile.ps1` from the temp home the way PowerShell would: before Marshell's script. PSReadLine's
+/// profile and loads `profile.ps1` from the temp home the way PowerShell would: before StackADE's script. PSReadLine's
 /// history goes to the temp home's `history.txt` (review Minor 9 of #450): a temp HOME doesn't move its default path, so
 /// without this every line a test types would join the developer's own PowerShell history.
 fn pwsh_with_profile(name: &str, body: &str) -> Shell {
@@ -347,7 +347,7 @@ fn pwsh_with_profile(name: &str, body: &str) -> Shell {
             argv.insert(1, "-NoProfile".into());
             let load = argv.pop().unwrap();
             let path = home.join("profile.ps1").to_string_lossy().replace('\'', "''");
-            // As a scriptblock, like Marshell's own script: a Restricted ExecutionPolicy blocks only script files.
+            // As a scriptblock, like StackADE's own script: a Restricted ExecutionPolicy blocks only script files.
             argv.push(format!(
                 ". ([scriptblock]::Create([IO.File]::ReadAllText('{path}'))); {load}"
             ));
@@ -372,7 +372,7 @@ fn a_powershell_tests_history_stays_in_its_temp_home() {
     }
 }
 
-/// A line break of a paste PSReadLine holds, `ADD_LINE` in `src/features/terminal/heldPaste.ts`: the character `marshell.ps1`
+/// A line break of a paste PSReadLine holds, `ADD_LINE` in `src/features/terminal/heldPaste.ts`: the character `stackade.ps1`
 /// binds to PSReadLine's AddLine.
 #[cfg(windows)]
 const ADD_LINE: &str = "\u{fdd0}";
@@ -382,7 +382,7 @@ const ADD_LINE: &str = "\u{fdd0}";
 #[cfg(windows)]
 fn holds_lines(sh: &Shell) -> bool {
     let (text, nonce) = (sh.text(), nonce_of(sh));
-    let Some(at) = text.rfind(&format!("\x1b]633;P;MarshellAddLine=1;{nonce}\x1b\\")) else {
+    let Some(at) = text.rfind(&format!("\x1b]633;P;StackadeAddLine=1;{nonce}\x1b\\")) else {
         return false;
     };
     !text[at..].contains("\x1b]633;C;") && !text[at..].contains("\x1b]633;D;")
@@ -697,7 +697,7 @@ fn pwsh_user_prompt_still_sees_a_failure() {
     for name in powershells() {
         let mut sh = pwsh_with_profile(name, "function prompt { \"ok=$($global:?)> \" }\n");
         sh.expect(Mark::PromptStart);
-        sh.type_line("Get-Item ./no-such-marshell-file\r");
+        sh.type_line("Get-Item ./no-such-stackade-file\r");
         sh.expect(Mark::Finished(Some(1)));
         sh.expect_text("ok=False");
     }
@@ -710,7 +710,7 @@ fn pwsh_failed_cmdlet_after_native_exit_reports_1() {
         sh.expect(Mark::PromptStart);
         sh.type_line(exit_3());
         sh.expect(Mark::Finished(Some(3)));
-        sh.type_line("Get-Item ./no-such-marshell-file\r");
+        sh.type_line("Get-Item ./no-such-stackade-file\r");
         sh.expect(Mark::Finished(Some(1)));
     }
 }
@@ -725,7 +725,7 @@ fn pwsh_ignored_cmdlet_error_after_native_exit_reports_1() {
         sh.type_line(exit_3());
         assert_eq!(sh.next_finished(), Some(3), "{name}");
         sh.expect(Mark::PromptStart);
-        sh.type_line("Get-Item ./no-such-marshell-file -ErrorAction Ignore\r");
+        sh.type_line("Get-Item ./no-such-stackade-file -ErrorAction Ignore\r");
         sh.expect(Mark::Executed);
         assert_eq!(sh.next_finished(), Some(1), "{name}: {}", sh.text());
     }
@@ -772,9 +772,9 @@ fn pwsh_same_native_exit_twice_reports_it_both_times() {
     }
 }
 
-/// #459: the person's own prompt still sees the real `$LASTEXITCODE` and `$?` after Marshell reports a cmdlet's
+/// #459: the person's own prompt still sees the real `$LASTEXITCODE` and `$?` after StackADE reports a cmdlet's
 /// failure, at the next prompt too. Like starship or oh-my-posh, the prompt reads them first and then runs a native
-/// command of its own, which Marshell undoes. Each prompt names the history id of the command before it, so the
+/// command of its own, which StackADE undoes. Each prompt names the history id of the command before it, so the
 /// assertion is about the prompt after the ignored error, never the one after `exit 3`. `$?` is read first, as any
 /// statement (the `Get-History` too) resets it, and the names are braced because `$code:ok` reads as a drive's variable.
 #[test]
@@ -794,9 +794,9 @@ fn pwsh_user_prompt_sees_the_real_exit_code_after_a_reported_cmdlet_failure() {
         sh.type_line(exit_3());
         assert_eq!(sh.next_finished(), Some(3), "{name}");
         sh.expect(Mark::PromptStart);
-        sh.type_line("Get-Item ./no-such-marshell-file -ErrorAction Ignore\r");
+        sh.type_line("Get-Item ./no-such-stackade-file -ErrorAction Ignore\r");
         assert_eq!(sh.next_finished(), Some(1), "{name}: {}", sh.text());
-        // History id 1 is the line that loads Marshell's script, 2 is `exit 3`, and 3 is the ignored error.
+        // History id 1 is the line that loads StackADE's script, 2 is `exit 3`, and 3 is the ignored error.
         sh.expect_text("h3:code=3:ok=False");
     }
 }
@@ -832,7 +832,7 @@ fn pwsh_without_psreadline_reports_no_stale_exit_code() {
         sh.type_line(exit_3());
         assert_eq!(sh.next_finished(), Some(3), "{name}: {}", sh.text());
         sh.expect(Mark::PromptStart);
-        sh.type_line("Get-Item ./no-such-marshell-file -ErrorAction Ignore\r");
+        sh.type_line("Get-Item ./no-such-stackade-file -ErrorAction Ignore\r");
         assert_eq!(sh.next_finished(), Some(1), "{name}: {}", sh.text());
     }
 }
@@ -917,7 +917,7 @@ fn pwsh_keeps_reporting_after_a_theme_replaces_the_prompt() {
         std::fs::create_dir(sh._home.path().join("sub")).unwrap();
         sh.expect(Mark::PromptStart);
         let start = wait_for_cwd(&mut sh, name, |_| true);
-        // As oh-my-posh or starship do when loaded after Marshell's script: their prompt replaces ours outright.
+        // As oh-my-posh or starship do when loaded after StackADE's script: their prompt replaces ours outright.
         sh.type_line("function global:prompt { 'themed> ' }; Set-Location sub\r");
         wait_for_cwd(&mut sh, &format!("{name}, sub"), |cwd| cwd.ends_with("sub"));
         sh.expect(Mark::PromptStart);
@@ -935,9 +935,9 @@ fn pwsh_never_wraps_its_own_prompt_in_itself() {
         let mut sh = pwsh_with_profile(name, "function prompt { 'mine> ' }\n");
         std::fs::create_dir(sh._home.path().join("sub")).unwrap();
         sh.expect(Mark::PromptStart);
-        // What the ReadLine fallback does whenever a prompt went unmarked while Marshell's own was installed.
+        // What the ReadLine fallback does whenever a prompt went unmarked while StackADE's own was installed.
         sh.type_line(
-            "$global:__MarshellPrompted = $false; __MarshellInstallPrompt; __MarshellInstallPrompt; Set-Location sub\r",
+            "$global:__StackadePrompted = $false; __StackadeInstallPrompt; __StackadeInstallPrompt; Set-Location sub\r",
         );
         wait_for_cwd(&mut sh, name, |cwd| cwd.ends_with("sub"));
         sh.expect(Mark::PromptStart);
@@ -1099,7 +1099,7 @@ fn bash_never_reports_a_folder_named_with_esc_or_bel() {
         let names_start = |m: &Mark| match m {
             Mark::Cwd(dir) => *dir == start,
             Mark::Remote(report) => {
-                report.source == marshell_core::pty::RemoteSource::Unattested
+                report.source == stackade_core::pty::RemoteSource::Unattested
                     && report.directory.as_deref() == Some(start.as_str())
             }
             _ => false,
@@ -1122,22 +1122,22 @@ fn bash_reports_prompt_running_and_exit() {
 }
 
 /// #608: the scripts leave the person's keys and bash's PS2 as their own startup files made them. The one key added is the
-/// character #603's paste breaks its lines with, in PowerShell on Windows. `MARSHELL_INPUT_FILE` is what a development
+/// character #603's paste breaks its lines with, in PowerShell on Windows. `STACKADE_INPUT_FILE` is what a development
 /// build named its typed line's file in, and had the scripts bind keys: it means nothing now.
 #[test]
 fn the_scripts_bind_no_key_but_the_pastes() {
     const KEYS: &str = "@(Get-PSReadLineKeyHandler -Bound | ForEach-Object { \"$($_.Key)=$($_.Function)\" })";
     let added = if cfg!(windows) { 1 } else { 0 };
     for name in powershells() {
-        let body = format!("$env:MARSHELL_INPUT_FILE = 'line'\n$global:keys = {KEYS}\n");
+        let body = format!("$env:STACKADE_INPUT_FILE = 'line'\n$global:keys = {KEYS}\n");
         let mut sh = pwsh_with_profile(name, &body);
         sh.expect(Mark::PromptStart);
         sh.settle();
-        assert!(!sh.text().contains("MarshellInput"), "{name}: {}", sh.text());
+        assert!(!sh.text().contains("StackadeInput"), "{name}: {}", sh.text());
         sh.type_line(&format!(
             "$now = {KEYS}; 'added-' + @($now | Where-Object {{ $keys -cnotcontains $_ }}).Count + \
              ' gone-' + @($keys | Where-Object {{ $now -cnotcontains $_ }}).Count + \
-             ' functions-' + @(Get-Command '__Marshell*Input*' -ErrorAction Ignore).Count\r"
+             ' functions-' + @(Get-Command '__Stackade*Input*' -ErrorAction Ignore).Count\r"
         ));
         sh.expect_text(&format!("added-{added} gone-0 functions-0"));
     }
@@ -1145,17 +1145,17 @@ fn the_scripts_bind_no_key_but_the_pastes() {
         return skipped("bash");
     };
     let mut bash = profile(&bash, ShellFamily::Posix);
-    bash.env.push(("MARSHELL_INPUT_FILE".into(), "line".into()));
+    bash.env.push(("STACKADE_INPUT_FILE".into(), "line".into()));
     // What `bind` lists of the person's commands and macros, and whatever is bound to a function key with Ctrl+Shift.
     let rc = "keys() { for m in emacs vi-insert vi-command; do bind -m $m -X; bind -m $m -s; bind -m $m -p | grep ';6~'; done; }\n\
               before=$(keys) ps2=$PS2\n";
     let mut sh = Shell::start(bash, |home| std::fs::write(home.join(".bashrc"), rc).unwrap());
     sh.expect(Mark::PromptStart);
     sh.settle();
-    assert!(!sh.text().contains("MarshellInput"), "{}", sh.text());
+    assert!(!sh.text().contains("StackadeInput"), "{}", sh.text());
     sh.type_line(
         "[ \"$(keys)\" = \"$before\" ] && k=same; [ \"$PS2\" = \"$ps2\" ] && p=same; \
-         echo \"keys-$k ps2-$p functions-$(declare -F | grep -c __marshell_input)\"\r",
+         echo \"keys-$k ps2-$p functions-$(declare -F | grep -c __stackade_input)\"\r",
     );
     sh.expect_text("keys-same ps2-same functions-0");
 }
@@ -1212,13 +1212,13 @@ fn bash_marks_its_commands_without_line_editing_and_with_vis_keys() {
     }
 }
 
-/// What `body` prints, run by bash with `before` and then Marshell's script sourced first, outside any terminal: in a temp
-/// home, with no variable of Marshell's from the runner's own environment. `None` where bash isn't on this PC.
+/// What `body` prints, run by bash with `before` and then StackADE's script sourced first, outside any terminal: in a temp
+/// home, with no variable of StackADE's from the runner's own environment. `None` where bash isn't on this PC.
 fn bash_sourcing(before: &str, body: &str) -> Option<String> {
     let bash = bash()?;
     let home = tempfile::tempdir().unwrap();
-    let dir = shell::install(&home.path().join(".marshell")).unwrap();
-    let script = format!("{}/marshell.bash", dir.to_string_lossy().replace('\\', "/"));
+    let dir = shell::install(&home.path().join(".stackade")).unwrap();
+    let script = format!("{}/stackade.bash", dir.to_string_lossy().replace('\\', "/"));
     let mut cmd = std::process::Command::new(bash);
     cmd.args([
         "--norc",
@@ -1232,10 +1232,10 @@ fn bash_sourcing(before: &str, body: &str) -> Option<String> {
     .env("USERPROFILE", home.path())
     .env("HISTFILE", home.path().join(".bash_history_test"));
     for name in [
-        "MARSHELL_SHELL_INTEGRATION",
-        "MARSHELL_NONCE",
-        "MARSHELL_NONCE_FD",
-        "MARSHELL_BASH_LOGIN",
+        "STACKADE_SHELL_INTEGRATION",
+        "STACKADE_NONCE",
+        "STACKADE_NONCE_FD",
+        "STACKADE_BASH_LOGIN",
     ] {
         cmd.env_remove(name);
     }
@@ -1249,8 +1249,8 @@ fn bash_sourcing(before: &str, body: &str) -> Option<String> {
 #[test]
 fn bash_takes_its_nonce_from_fd_9_and_closes_it() {
     for (case, lines) in [("alone", "0123abcd"), ("with a second line", "0123abcd\n/mnt/c/line")] {
-        let before = format!("exec 9<<'EOF'\n{lines}\nEOF\nexport MARSHELL_NONCE_FD=9 MARSHELL_NONCE=wrong");
-        let body = "echo \"n=$__marshell_nonce left=$(env | grep -c ^MARSHELL_NONCE)\"\n\
+        let before = format!("exec 9<<'EOF'\n{lines}\nEOF\nexport STACKADE_NONCE_FD=9 STACKADE_NONCE=wrong");
+        let body = "echo \"n=$__stackade_nonce left=$(env | grep -c ^STACKADE_NONCE)\"\n\
                     { : <&9; } 2>/dev/null && echo fd9-open || echo fd9-closed";
         let Some(out) = bash_sourcing(&before, body) else {
             return skipped("bash");
@@ -1288,7 +1288,7 @@ fn bash_reports_a_drive_path_with_its_leading_slash_and_every_other_folder_as_it
         body.push_str(&format!("at {folder} /moved\nat /moved {folder}\n"));
     }
     for nonce in [true, false] {
-        let set = if nonce { "MARSHELL_NONCE=0123abcd\n" } else { "" };
+        let set = if nonce { "STACKADE_NONCE=0123abcd\n" } else { "" };
         let before = format!("{set}HOSTNAME=pc\nPROMPT_COMMAND='PWD=$to'");
         let Some(out) = bash_sourcing(&before, &body) else {
             return skipped("bash");
@@ -1311,7 +1311,7 @@ fn bash_reports_a_drive_path_with_its_leading_slash_and_every_other_folder_as_it
 
 /// What WSL's `/bin/sh -c` script (`script`, a WSL tab's or a launched harness's, `shell.rs`) hands the bash it starts on
 /// fd 9, run here by Git Bash's `sh`. No `wsl.exe` runs: a `wslpath` function stands in for the distro's, giving the path
-/// with forward slashes, and Marshell's bash script is replaced by a probe that prints what fd 9 holds and the
+/// with forward slashes, and StackADE's bash script is replaced by a probe that prints what fd 9 holds and the
 /// environment's nonce. `setup` writes into the temp home. `None` where Git Bash isn't on this PC.
 ///
 /// The script starts a bare `bash`, so PATH is Git's `usr\bin` alone: from PowerShell the runner's own PATH leads to
@@ -1330,11 +1330,11 @@ fn wsl_script_hands_over(
     }
     let home = tempfile::tempdir().unwrap();
     setup(home.path());
-    let dir = shell::install(&home.path().join(".marshell")).unwrap();
+    let dir = shell::install(&home.path().join(".stackade")).unwrap();
     std::fs::write(
-        dir.join("marshell.bash"),
+        dir.join("stackade.bash"),
         format!(
-            "printf 'probe fd9=%s env=%s\\n' \"$(tr '\\n' '|' <&9)\" \"${{MARSHELL_NONCE-unset}}\"\n\
+            "printf 'probe fd9=%s env=%s\\n' \"$(tr '\\n' '|' <&9)\" \"${{STACKADE_NONCE-unset}}\"\n\
              {SAYS_ITS_PROGRAM}exit 0\n"
         ),
     )
@@ -1349,11 +1349,11 @@ fn wsl_script_hands_over(
             .env("USERPROFILE", home.path())
             .env("HISTFILE", home.path().join(".bash_history_test"))
             .env("SHELL", "/usr/bin/bash")
-            .env("MARSHELL_NONCE", "abc")
+            .env("STACKADE_NONCE", "abc")
             .stdin(std::process::Stdio::null());
         for name in [
-            "MARSHELL_SHELL_INTEGRATION",
-            "MARSHELL_NONCE_FD",
+            "STACKADE_SHELL_INTEGRATION",
+            "STACKADE_NONCE_FD",
             // Git's `/etc/profile`, which the login bash runs, builds its PATH from these too.
             "ORIGINAL_PATH",
             "MSYS2_PATH_TYPE",
@@ -1583,10 +1583,10 @@ fn bash_reports_the_folder_a_prompt_hook_moves_to() {
 /// each frame that shows a prompt.
 #[cfg(windows)]
 fn prompts_heard(marks: &[Mark]) -> Vec<u32> {
-    let reg = marshell_core::registry::Registry::new();
+    let reg = stackade_core::registry::Registry::new();
     reg.reserve(
         "t",
-        marshell_core::registry::Relaunch {
+        stackade_core::registry::Relaunch {
             profile_id: "test".into(),
             agent: None,
             cwd: String::new(),
@@ -1596,7 +1596,7 @@ fn prompts_heard(marks: &[Mark]) -> Vec<u32> {
             elevated: false,
         },
     );
-    let view = marshell_protocol::api::UiView {
+    let view = stackade_protocol::api::UiView {
         window_focused: false,
         visible_tabs: Vec::new(),
         main_tab: None,
@@ -1607,7 +1607,7 @@ fn prompts_heard(marks: &[Mark]) -> Vec<u32> {
     for mark in marks {
         reg.mark("t", mark.clone(), &view);
         if frames.has_changed().unwrap()
-            && let marshell_protocol::api::CommandState::Prompt { number, .. } =
+            && let stackade_protocol::api::CommandState::Prompt { number, .. } =
                 &frames.borrow_and_update().sessions[0].command
         {
             heard.push(number.expect("a prompt has its number"));
@@ -1810,7 +1810,7 @@ fn bash_without_promptvars_falls_back_to_the_trap() {
         return;
     };
     real_commands_only(&mut sh);
-    assert!(!sh.text().contains("${__marshell"), "output: {}", sh.text());
+    assert!(!sh.text().contains("${__stackade"), "output: {}", sh.text());
 }
 
 #[test]
@@ -1824,8 +1824,8 @@ fn bash_with_its_own_debug_trap_reports_running_commands() {
 }
 
 /// #538: a shell that marks its commands says so at its first prompt, before it has run any, and one that may send no
-/// mark (bash on the DEBUG trap or whose PS0 isn't Marshell's, PowerShell without PSReadLine or with its reader replaced,
-/// zsh or fish with Marshell's hook gone) doesn't: a program that runs in it would else never be shown.
+/// mark (bash on the DEBUG trap or whose PS0 isn't StackADE's, PowerShell without PSReadLine or with its reader replaced,
+/// zsh or fish with StackADE's hook gone) doesn't: a program that runs in it would else never be shown.
 #[test]
 fn a_shell_says_at_its_first_prompt_whether_it_marks_its_commands() {
     let mut wrong = Vec::new();
@@ -1876,21 +1876,21 @@ fn a_shell_says_at_its_first_prompt_whether_it_marks_its_commands() {
     };
     for (rc, marks) in [
         ("", true),
-        // PROMPT_COMMAND as an array, which Marshell's hook ends as an element of its own.
+        // PROMPT_COMMAND as an array, which StackADE's hook ends as an element of its own.
         ("PROMPT_COMMAND=(:)\nPROMPT_COMMAND+=(:)\n", true),
         ("shopt -u promptvars\n", false),
         ("shopt -u promptvars\ntrap ':' DEBUG\n", false),
         ("PROMPT_COMMAND='shopt -u promptvars'\n", false),
         // Hooks that change what the mark goes through at the prompt itself (#651): a PS0 of the hook's own gets
-        // Marshell's part again, one it makes readonly can't, and a redirected stderr shows no PS0.
+        // StackADE's part again, one it makes readonly can't, and a redirected stderr shows no PS0.
         ("PROMPT_COMMAND='PS0=mine'\n", true),
         // A PS1 of the hook's own, which gets the plain A again: `drawn` waits for it, and only PS1 prints it.
         ("PROMPT_COMMAND='PS1=\"x$ \"'\n", true),
         ("PROMPT_COMMAND='[[ ${PS0@a} == *r* ]] || readonly PS0=mine'\n", false),
         ("PROMPT_COMMAND='exec 2>/dev/null'\n", false),
-        // A PS0 of the person's that Marshell can't write its part into.
+        // A PS0 of the person's that StackADE can't write its part into.
         ("readonly PS0='mine '\n", false),
-        // A hook that puts another after Marshell's at the first prompt, as bash-preexec does, and one that runs once and
+        // A hook that puts another after StackADE's at the first prompt, as bash-preexec does, and one that runs once and
         // takes PROMPT_COMMAND away, under `set -u`: PS0 still marks.
         ("PROMPT_COMMAND=('PROMPT_COMMAND+=(:)')\n", true),
         ("set -u\nPROMPT_COMMAND='unset PROMPT_COMMAND'\n", true),
@@ -1906,8 +1906,8 @@ fn a_shell_says_at_its_first_prompt_whether_it_marks_its_commands() {
         for (profile, marks) in [
             ("", true),
             ("Remove-Module PSReadLine\n", false),
-            // A restricted language mode set after Marshell's script loaded: its functions keep their own mode, C included.
-            // Set once: a prompt that sets it again as Ctrl+L draws it would do so inside Marshell's own reader, and the C
+            // A restricted language mode set after StackADE's script loaded: its functions keep their own mode, C included.
+            // Set once: a prompt that sets it again as Ctrl+L draws it would do so inside StackADE's own reader, and the C
             // of that one line never comes.
             (
                 "function global:prompt { if (-not $global:limited) { $global:limited = 1; \
@@ -1924,7 +1924,7 @@ fn a_shell_says_at_its_first_prompt_whether_it_marks_its_commands() {
             check(&mut sh, marks, format!("{name}, {profile:?}"));
         }
     }
-    // zsh and fish, as they come and with a hook of the person's that takes Marshell's off (skipped where not installed).
+    // zsh and fish, as they come and with a hook of the person's that takes StackADE's off (skipped where not installed).
     for (name, rc, text, marks) in [
         ("zsh", ".zshrc", "", true),
         (
@@ -1933,13 +1933,13 @@ fn a_shell_says_at_its_first_prompt_whether_it_marks_its_commands() {
             "unhook() { preexec_functions=(); }\nprecmd_functions+=(unhook)\n",
             false,
         ),
-        // A hook of the person's beside Marshell's changes nothing.
+        // A hook of the person's beside StackADE's changes nothing.
         ("zsh", ".zshrc", "mine() { :; }\npreexec_functions+=(mine)\n", true),
         ("fish", ".config/fish/config.fish", "", true),
         (
             "fish",
             ".config/fish/config.fish",
-            "function unhook --on-event fish_prompt; functions -e __marshell_preexec; end\n",
+            "function unhook --on-event fish_prompt; functions -e __stackade_preexec; end\n",
             false,
         ),
     ] {
@@ -1957,7 +1957,7 @@ fn a_shell_says_at_its_first_prompt_whether_it_marks_its_commands() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// #538, review round 2: when the reader fails, PowerShell reads the line itself, past Marshell's wrapper, and no mark
+/// #538, review round 2: when the reader fails, PowerShell reads the line itself, past StackADE's wrapper, and no mark
 /// comes. The shell takes its promise back at that prompt, before the first command runs, and makes none at the next.
 #[test]
 fn a_powershell_whose_reader_fails_takes_its_promise_back() {
@@ -2037,10 +2037,10 @@ fn nonce_of(sh: &Shell) -> String {
     sh.nonce.clone().expect("a scripted shell has a nonce")
 }
 
-/// A POSIX shell line that prints `n=` and how many of its environment's entries are `MARSHELL_NONCE` or hold the
+/// A POSIX shell line that prints `n=` and how many of its environment's entries are `STACKADE_NONCE` or hold the
 /// nonce: the typed line never holds `n=0`, so only the shell's answer can match.
 fn posix_nonce_count(nonce: &str) -> String {
-    format!("echo \"n=$(env | grep -c -e ^MARSHELL_NONCE= -e {nonce})\"\r")
+    format!("echo \"n=$(env | grep -c -e ^STACKADE_NONCE= -e {nonce})\"\r")
 }
 
 /// #434: each shell's script takes the nonce out of its environment before anything else runs, so nothing the shell
@@ -2052,7 +2052,7 @@ fn each_shell_clears_its_nonce_from_the_environment() {
         sh.expect(Mark::PromptStart);
         let nonce = nonce_of(&sh);
         sh.type_line(&format!(
-            "'n=' + @(Get-ChildItem env: | Where-Object {{ $_.Name -eq 'MARSHELL_NONCE' -or $_.Value -like '*{nonce}*' }}).Count\r"
+            "'n=' + @(Get-ChildItem env: | Where-Object {{ $_.Name -eq 'STACKADE_NONCE' -or $_.Value -like '*{nonce}*' }}).Count\r"
         ));
         sh.expect_text("n=0");
         sh.expect(Mark::Executed);
@@ -2068,7 +2068,7 @@ fn each_shell_clears_its_nonce_from_the_environment() {
         if command_on_path(name) {
             // fish's command substitution is `(…)`.
             let line = if name == "fish" {
-                "echo n=(env | grep -c -e ^MARSHELL_NONCE= -e {})\r".to_string()
+                "echo n=(env | grep -c -e ^STACKADE_NONCE= -e {})\r".to_string()
             } else {
                 posix_nonce_count("{}")
             };
@@ -2087,7 +2087,7 @@ fn each_shell_clears_its_nonce_from_the_environment() {
     }
 }
 
-/// #651: an rc that turns on `set -a` exports every variable set after it, Marshell's own at each prompt too: none of
+/// #651: an rc that turns on `set -a` exports every variable set after it, StackADE's own at each prompt too: none of
 /// them holds the nonce.
 #[test]
 fn bash_that_exports_every_variable_still_exports_no_nonce() {
@@ -2100,12 +2100,12 @@ fn bash_that_exports_every_variable_still_exports_no_nonce() {
     sh.expect_text("n=0");
 }
 
-/// Review amendment (a): with an rc that exports `PS1`, a nested `bash -i` inherits the prompt Marshell's script put
+/// Review amendment (a): with an rc that exports `PS1`, a nested `bash -i` inherits the prompt StackADE's script put
 /// together, which must not hold the nonce: its prompts attest nothing, so the tab stays running the nested shell, and
 /// nothing it starts has the nonce in its environment.
 #[test]
 fn a_nested_bash_under_an_exported_ps1_attests_nothing() {
-    // The nested bash keeps the prompt it inherits, Marshell's marks and all.
+    // The nested bash keeps the prompt it inherits, StackADE's marks and all.
     let Some(mut sh) = bash_with_rc("case \"$PS1\" in *133*) ;; *) export PS1='nested$ ' ;; esac\n") else {
         return;
     };
@@ -2134,7 +2134,7 @@ fn a_nested_bash_under_an_exported_ps1_attests_nothing() {
     sh.expect(Mark::PromptStart);
 }
 
-/// A theme that puts its own `133;A` in `PS1` (oh-my-posh's `shell_integration`) leaves Marshell's plain mark out, and
+/// A theme that puts its own `133;A` in `PS1` (oh-my-posh's `shell_integration`) leaves StackADE's plain mark out, and
 /// never the attested one.
 #[test]
 fn a_theme_prompt_mark_in_ps1_still_lets_the_shell_attest() {
@@ -2174,16 +2174,16 @@ fn a_theme_command_mark_in_ps0_still_lets_the_shell_attest() {
 
 /// What a WSL distro's `/bin/sh` and the default user's bash do with the nonce (review 4.3): the dispatcher takes it out
 /// of the environment and hands it to the script on fd 9, so the shell's `/proc/$$/environ` never holds it, and
-/// `WSLENV` keeps the person's own entries before `MARSHELL_NONCE/u`. It runs the default distro, with `HOME` in a temp
-/// folder so no rc of the person's loads, and only when `MARSHELL_TEST_WSL=1` asks: it starts the distro's VM.
+/// `WSLENV` keeps the person's own entries before `STACKADE_NONCE/u`. It runs the default distro, with `HOME` in a temp
+/// folder so no rc of the person's loads, and only when `STACKADE_TEST_WSL=1` asks: it starts the distro's VM.
 #[cfg(windows)]
 #[test]
 fn wsl_hands_the_nonce_over_and_keeps_it_out_of_the_shells_environ() {
-    if std::env::var_os("MARSHELL_TEST_WSL").is_none_or(|v| v != "1") {
-        return skipped("WSL (set MARSHELL_TEST_WSL=1)");
+    if std::env::var_os("STACKADE_TEST_WSL").is_none_or(|v| v != "1") {
+        return skipped("WSL (set STACKADE_TEST_WSL=1)");
     }
     let mut wsl = profile("wsl.exe", ShellFamily::Wsl);
-    wsl.env.push(("WSLENV".into(), "MARSHELL_TEST_KEEP/u".into()));
+    wsl.env.push(("WSLENV".into(), "STACKADE_TEST_KEEP/u".into()));
     let mut sh = Shell::start_with(
         wsl,
         |_| {},
@@ -2207,13 +2207,13 @@ fn wsl_hands_the_nonce_over_and_keeps_it_out_of_the_shells_environ() {
     sh.expect(Mark::PromptStart);
     let nonce = nonce_of(&sh);
     sh.type_line(&format!(
-        // `MARSHELL_NONCE_FD=9`, the flag, is there: `/proc/$$/environ` is the environment at exec, before the
+        // `STACKADE_NONCE_FD=9`, the flag, is there: `/proc/$$/environ` is the environment at exec, before the
         // script unsets it.
-        "echo \"n=$(tr '\\0' '\\n' </proc/$$/environ | grep -c -e ^MARSHELL_NONCE= -e {nonce})\"\r"
+        "echo \"n=$(tr '\\0' '\\n' </proc/$$/environ | grep -c -e ^STACKADE_NONCE= -e {nonce})\"\r"
     ));
     sh.expect_text("n=0");
     sh.type_line("echo \"w=$WSLENV.\"\r");
-    sh.expect_text("w=MARSHELL_TEST_KEEP/u:MARSHELL_NONCE/u.");
+    sh.expect_text("w=STACKADE_TEST_KEEP/u:STACKADE_NONCE/u.");
     // The descriptor is closed, so nothing the shell starts inherits it.
     sh.type_line("[ -e /proc/$$/fd/9 ] || echo \"fd=$((4+5))-closed\"\r");
     sh.expect_text("fd=9-closed");

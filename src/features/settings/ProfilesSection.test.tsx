@@ -14,7 +14,7 @@ const profile = (id: string, patch: Partial<Profile> = {}): Profile => ({ id, na
 const FOUND: Profile[] = [profile("pwsh", { detected: true }), profile("cmd", { detected: true })];
 const DOC: ProfilesDoc = { profiles: FOUND, default_id: "pwsh" };
 
-const SCRIPT: IntegrationInfo = { applies: true, reason: null, script_path: "C:\\Users\\me\\.marshell\\shell\\marshell.ps1", script: "function prompt { }" };
+const SCRIPT: IntegrationInfo = { applies: true, reason: null, script_path: "C:\\Users\\me\\.stackade\\shell\\stackade.ps1", script: "function prompt { }" };
 
 function setup(over: { put?: (ep: Endpoint, doc: ProfilesDoc) => Promise<ProfilesDoc>; doc?: ProfilesDoc; integration?: (ep: Endpoint, p: Profile) => Promise<IntegrationInfo> } = {}) {
   const put = vi.fn(over.put ?? (async (_: Endpoint, doc: ProfilesDoc) => doc));
@@ -238,7 +238,7 @@ describe("ProfilesSection: shell integration", () => {
     expect(integration.mock.calls[0]![1]).toMatchObject({ id: "pwsh", name: "Edited pwsh" });
     const h = html(store);
     expect(h).toMatch(/<button[^>]*aria-expanded="true"[^>]*>View script<\/button>/);
-    expect(h).toContain("C:\\Users\\me\\.marshell\\shell\\marshell.ps1");
+    expect(h).toContain("C:\\Users\\me\\.stackade\\shell\\stackade.ps1");
     expect(h).toMatch(/<pre[^>]*>function prompt \{ \}<\/pre>/);
     // Closing it hides the script; another profile starts closed.
     await store.toggleScript();

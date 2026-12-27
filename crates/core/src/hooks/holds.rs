@@ -1,6 +1,6 @@
-use marshell_protocol::hook::{PermissionDecision, PermissionView};
 use serde::Serialize;
 use serde_json::Value;
+use stackade_protocol::hook::{PermissionDecision, PermissionView};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 use tokio::sync::{oneshot, watch};
@@ -295,7 +295,7 @@ mod tests {
         for view in views {
             assert!(matches!(
                 view.detail,
-                marshell_protocol::hook::PermissionDetail::Bash { command, .. } if command == "npm test"
+                stackade_protocol::hook::PermissionDetail::Bash { command, .. } if command == "npm test"
             ));
         }
     }

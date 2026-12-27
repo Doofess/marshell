@@ -64,7 +64,7 @@ fn main() {
                 .is_none_or(|n| calls.iter().filter(|c| fits(entry, c)).count() as u64 == n)
     });
     let Some(entry) = found else {
-        eprintln!("gh-marshell-test: no script entry matches: {joined}");
+        eprintln!("gh-stackade-test: no script entry matches: {joined}");
         std::process::exit(2);
     };
     if let Some(ms) = entry["sleep_ms"].as_u64() {

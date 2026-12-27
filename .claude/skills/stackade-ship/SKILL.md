@@ -1,9 +1,9 @@
 ---
-name: marshell-ship
+name: stackade-ship
 description: Use before opening a pull request in this repo, or marking a spec's draft PR ready.
 ---
 
-# Ship a Marshell branch
+# Ship a StackADE branch
 
 The branch is a spec's integration branch, after its end review, or a one-commit fix branch. Which issues each one closes, and when, is in "How work closes" in `docs/agents/issue-tracker.md`. A failure on the branch goes to the builder who owns the failing file (`CLAUDE.md`'s roster), and the step that found it runs again after their commit.
 
@@ -25,7 +25,7 @@ pnpm tauri build --no-bundle
 ```
 
 - `cargo fmt --all --check` fails: the builder runs `cargo fmt --all` and commits.
-- `check:generated` fails: the builder runs `cargo test -p marshell-protocol` and commits `src/generated/`, never edited by hand.
+- `check:generated` fails: the builder runs `cargo test -p stackade-protocol` and commits `src/generated/`, never edited by hand.
 - CI also runs the two S6 throughput tests in release (`s6_raw_conpty_50mb`, `s6_throughput_50mb`). When the branch touches the pty or the pty WebSocket, you name them in the test runner's brief; it runs them only then.
 - Any other failure is a bug in the branch. A cause that isn't known goes through `/mattpocock-skills:diagnosing-bugs`.
 
@@ -36,7 +36,7 @@ Push the branch. For a spec, implement-spec may already have opened a draft PR: 
 ```markdown
 ## What it does
 
-<What the person using Marshell gets, by feature, in a few bullets. Name the spec's decisions it implements.>
+<What the person using StackADE gets, by feature, in a few bullets. Name the spec's decisions it implements.>
 
 Closes #<n>
 

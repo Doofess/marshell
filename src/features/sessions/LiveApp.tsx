@@ -1060,7 +1060,7 @@ export function LiveApp() {
       text?.focus();
     })();
   };
-  // `marshell open`: every frame lists the requests still waiting. Each becomes a background tab and is answered; the pane is never shown
+  // `stade open`: every frame lists the requests still waiting. Each becomes a background tab and is answered; the pane is never shown
   // and focus never moves. `answered` keeps what was said to each request still in the list, so a frame delivered twice applies once and
   // a lost answer is sent again with the next frame (the core ignores an answer it already has).
   // The app's own origins, which a page may never open (`own_origins` in src-tauri/src/browser/mod.rs): the dev server under `tauri dev`
@@ -1070,7 +1070,7 @@ export function LiveApp() {
   const answered = useRef(new Map<number, PaneOpenDone>());
   // The sessions told that their tabs are full, so a hook's files meeting the limit are said once, not once per file.
   const limitTold = useRef<ReadonlySet<string>>(new Set());
-  // The sessions with a tab `marshell open` added that nobody has looked at yet: the title bar's pane button shows a dot for them.
+  // The sessions with a tab `stade open` added that nobody has looked at yet: the title bar's pane button shows a dot for them.
   const [paneNews, newsDispatch] = useReducer(newsReducer, new Set<string>() as ReadonlySet<string>);
   // A session that has room is no longer told, on every pane change and not only on a frame that carries opens: a session told, then
   // given room, then refilled and refused within one frame must hear the line again.
@@ -3262,7 +3262,7 @@ export function LiveApp() {
       {runAsk && <ScriptsTrustDialog scripts={runAsk.scripts} busy={runAsk.busy} error={runAsk.error} allowLabel="Allow and run" cancelLabel="Cancel" onAllow={() => void allowRun()} onCancel={() => setRunAsk(null)} />}
       {quitAsk && <QuitDialog count={quitAsk.count} busy={quitAsk.busy} error={quitAsk.error} onQuit={() => void confirmQuit()} onCancel={cancelQuitAsk} />}
       {closeAsk && <CloseDialog busy={closeAsk.busy} error={closeAsk.error} onChoose={(keep) => void chooseClose(keep)} onCancel={cancelCloseAsk} />}
-      {/* Asked once, after the first-run onboarding, when Marshell's own default folder couldn't be made. */}
+      {/* Asked once, after the first-run onboarding, when StackADE's own default folder couldn't be made. */}
       {endpoint && sync && onboardingShown === "done" && <LiveDefaultFolderPrompt endpoint={endpoint} sync={sync} announce={announce} onState={setFolderPromptState} />}
       {saveAsk && <SaveDialog name={lastSegment(saveAsk.path)} onChoose={answerSaveAsk} />}
       {clearData !== null && <ClearDataDialog busy={clearData === "busy"} onClear={() => void clearBrowserData()} onCancel={() => setClearData(null)} />}

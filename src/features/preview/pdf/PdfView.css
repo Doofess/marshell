@@ -421,7 +421,7 @@
   color: transparent;
 }
 /*
- * Find matches: Marshell's own spans inside a text span (highlight.ts). They stay in the flow of the span they sit in, so the
+ * Find matches: StackADE's own spans inside a text span (highlight.ts). They stay in the flow of the span they sit in, so the
  * text layer's placement rules above don't apply to them. The blend is on the text layer: it has z-index and so is a stacking
  * context, and a blend on the spans alone would not reach the canvas under it. Multiplying keeps black print dark.
  */

@@ -1,4 +1,4 @@
-// Runs one part of marshell-core's tests, for ci.yml's core-tests job (#590).
+// Runs one part of stackade-core's tests, for ci.yml's core-tests job (#590).
 // Usage: node scripts/release/core-tests.mjs <part>. `unit` is the crate's unit tests and doc tests; 1, 2 and 3 are
 // shares of the test files in crates/core/tests. The shares follow from that folder, so a new file falls into one by
 // itself, and .claude/hooks/setup-contract.test.mjs fails when a file is in no part ci.yml runs, or in two.
@@ -58,7 +58,7 @@ function shares() {
 /** The cargo commands of one part, as argument lists. */
 export function cargoArgs(part) {
   // Without --no-fail-fast, a failed test keeps every binary after its own from running, and their failures stay hidden.
-  const core = ["test", "-p", "marshell-core", "--no-fail-fast"];
+  const core = ["test", "-p", "stackade-core", "--no-fail-fast"];
   if (part === "unit") return [[...core, "--lib", "--bins"], [...core, "--doc"]];
   const names = shares()[Number(part) - 1];
   if (!names?.length) throw new Error(`core-tests.mjs has no part "${part}": use unit or 1 to ${SHARES}.`);
@@ -74,9 +74,9 @@ export function runAll(commands, run) {
 
 function main() {
   // Why: elsewhere this would run cargo past the machine-wide cargo lock (AGENTS.md, Commands).
-  if (!process.env.GITHUB_ACTIONS) throw new Error("core-tests.mjs is CI's. Here, run cargo test -p marshell-core -j 4.");
+  if (!process.env.GITHUB_ACTIONS) throw new Error("core-tests.mjs is CI's. Here, run cargo test -p stackade-core -j 4.");
   const commands = cargoArgs(process.argv[2]);
-  // The fetched ConPTY, where marshell-app's build script puts it in a build of the whole workspace: cargo has
+  // The fetched ConPTY, where stackade-app's build script puts it in a build of the whole workspace: cargo has
   // target/debug on a test's PATH, so without it these tests would quietly use the ConPTY built into Windows.
   const debug = join(ROOT, "target", "debug");
   mkdirSync(debug, { recursive: true });

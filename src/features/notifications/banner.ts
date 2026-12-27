@@ -21,7 +21,7 @@ export type NotifyEvent = {
 };
 
 /**
- * What an OS banner says and promises. Marshell plays its own sound, so every banner is silent; none ever raises the
+ * What an OS banner says and promises. StackADE plays its own sound, so every banner is silent; none ever raises the
  * window; a click only focuses the session; and actions are only what the OS can really offer.
  */
 export type Banner = {
@@ -89,7 +89,7 @@ export function batchBanner(events: NotifyEvent[], os: Os): Banner | null {
   const risky = live.some((e) => e.risky);
   const k = live.length;
   const title = live.every((e) => e.kind === "done") ? `${k} terminals are done` : live.every((e) => e.kind === "error") ? `${k} terminals stopped` : `${k} terminals need you`;
-  return { ...base(live[0]!), meta: `${k} terminals`, title, body: list(live.map(terminalLabel)), actions: risky ? ["Review"] : ["Open Marshell"] };
+  return { ...base(live[0]!), meta: `${k} terminals`, title, body: list(live.map(terminalLabel)), actions: risky ? ["Review"] : ["Open StackADE"] };
 }
 
 /** The one escalation, after a wait: how many minutes the session has been waiting. */

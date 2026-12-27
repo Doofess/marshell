@@ -16,9 +16,9 @@ describe("companyText", () => {
     expect(newerLine(install({ newer_version: "0.9.1" }))).toBe("Version 0.9.1 is available.");
   });
   it("manualUpdateLine", () => {
-    expect(manualUpdateLine("claude", "Claude Code")).toBe("Marshell can't tell how Claude Code was installed. Update it with claude update, or npm install -g @anthropic-ai/claude-code@latest for an npm install.");
-    expect(manualUpdateLine("codex", "Codex")).toBe("Marshell can't tell how Codex was installed. Update it with codex update, or npm install -g @openai/codex@latest for an npm install.");
-    expect(manualUpdateLine("antigravity", "Antigravity")).toBe("Marshell can't tell how Antigravity was installed. Update it with agy update.");
+    expect(manualUpdateLine("claude", "Claude Code")).toBe("StackADE can't tell how Claude Code was installed. Update it with claude update, or npm install -g @anthropic-ai/claude-code@latest for an npm install.");
+    expect(manualUpdateLine("codex", "Codex")).toBe("StackADE can't tell how Codex was installed. Update it with codex update, or npm install -g @openai/codex@latest for an npm install.");
+    expect(manualUpdateLine("antigravity", "Antigravity")).toBe("StackADE can't tell how Antigravity was installed. Update it with agy update.");
   });
   it("rewriteNote", () => {
     expect(rewriteNote("antigravity", 0)).toBeNull();
@@ -34,8 +34,8 @@ describe("companyText", () => {
   });
   it("fileLine", () => {
     expect(fileLine(view({ kind: "missing" }))).toBe("C:/u/.claude/settings.json doesn't exist yet, so every setting has its default.");
-    expect(fileLine(view({ kind: "unparsable", line: 4 }))).toBe("C:/u/.claude/settings.json doesn't parse (line 4), so Marshell shows nothing from it.");
-    expect(fileLine(view({ kind: "unreadable" }))).toBe("Marshell can't read C:/u/.claude/settings.json.");
+    expect(fileLine(view({ kind: "unparsable", line: 4 }))).toBe("C:/u/.claude/settings.json doesn't parse (line 4), so StackADE shows nothing from it.");
+    expect(fileLine(view({ kind: "unreadable" }))).toBe("StackADE can't read C:/u/.claude/settings.json.");
     expect(fileLine(view({ kind: "ok" }))).toBeNull();
   });
 });

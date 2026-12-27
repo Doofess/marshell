@@ -1,10 +1,10 @@
-//! Taking Marshell's hooks out of a WSL distro: one removal plan per agent, over the distro's own files.
-//! Both the Agents dialog and `marshell uninstall` plan through here, so they never differ.
+//! Taking StackADE's hooks out of a WSL distro: one removal plan per agent, over the distro's own files.
+//! Both the Agents dialog and `stade uninstall` plan through here, so they never differ.
 
 use std::io::ErrorKind;
 use std::path::Path;
 
-use marshell_protocol::config::ChangeSet;
+use stackade_protocol::config::ChangeSet;
 
 use crate::agents::antigravity::hooks as agy;
 use crate::agents::common::PlanError;
@@ -31,7 +31,7 @@ fn read_text(path: &Path) -> Result<Option<String>, PlanError> {
 pub(crate) fn remove_plan_of(
     agent: &str,
     home: &Path,
-    marshell_home: &Path,
+    stackade_home: &Path,
     distro: &str,
 ) -> Result<(ChangeSet, bool), PlanError> {
     match agent {
@@ -44,7 +44,7 @@ pub(crate) fn remove_plan_of(
         "codex" => {
             let path = home.join(".codex").join("hooks.json");
             let text = read_text(&path)?;
-            Ok((codex::hooks::remove_plan(&path, text.as_deref(), marshell_home)?, false))
+            Ok((codex::hooks::remove_plan(&path, text.as_deref(), stackade_home)?, false))
         }
         "antigravity" => {
             let hooks_text = read_text(&agy::hooks_path(home))?;
@@ -66,17 +66,17 @@ pub(crate) fn remove_plan_of(
 }
 
 /// One entry per agent (`claude`, `codex`, `antigravity`): the plan to remove its hooks from the distro whose
-/// home is `home`. `Ok(None)` means there is nothing of Marshell's to remove. A file that is refused or does not parse
+/// home is `home`. `Ok(None)` means there is nothing of StackADE's to remove. A file that is refused or does not parse
 /// is that agent's `Err`, so one bad file never hides the other agents' plans.
 pub fn remove_plans(
     distro: &str,
     home: &Path,
-    marshell_home: &Path,
+    stackade_home: &Path,
 ) -> Vec<(&'static str, Result<Option<ChangeSet>, PlanError>)> {
     AGENTS
         .into_iter()
         .map(|agent| {
-            let plan = remove_plan_of(agent, home, marshell_home, distro)
+            let plan = remove_plan_of(agent, home, stackade_home, distro)
                 .map(|(changes, _)| Some(changes).filter(|c| !c.edits.is_empty()));
             (agent, plan)
         })
@@ -92,8 +92,8 @@ mod tests {
     fn entry(agent: &str) -> Value {
         json!({
             "type": "command",
-            "command": "/mnt/c/Users/x/.marshell/bin/marshell-hook.exe",
-            "args": ["event", "--agent", agent, "--tag", "mshl1"],
+            "command": "/mnt/c/Users/x/.stackade/bin/stackade-hook.exe",
+            "args": ["event", "--agent", agent, "--tag", "stade1"],
             "timeout": 5,
         })
     }
@@ -108,8 +108,8 @@ mod tests {
         tempfile::tempdir_in(target).unwrap()
     }
 
-    /// Qwen Code's settings with an entry an older Marshell wrote get no plan: Qwen Code is a recognised harness
-    /// (#360), and Marshell plans nothing in its files.
+    /// Qwen Code's settings with an entry an older StackADE wrote get no plan: Qwen Code is a recognised harness
+    /// (#360), and StackADE plans nothing in its files.
     #[test]
     fn a_home_with_hooks_for_every_agent_has_three_plans() {
         let dir = fake_home();
@@ -120,21 +120,21 @@ mod tests {
         write(&home.join(".qwen/settings.json"), grouped("qwen"));
         write(
             &agy::hooks_path(home),
-            json!({"marshell": {"Stop": [entry("antigravity")]}}),
+            json!({"stackade": {"Stop": [entry("antigravity")]}}),
         );
-        let plans = remove_plans("Ubuntu", home, &home.join("marshell"));
+        let plans = remove_plans("Ubuntu", home, &home.join("stackade"));
         let names: Vec<_> = plans.iter().map(|(name, _)| *name).collect();
         assert_eq!(names, ["claude", "codex", "antigravity"]);
         for (name, plan) in plans {
             assert!(matches!(plan, Ok(Some(_))), "{name}: {plan:?}");
         }
-        assert!(remove_plan_of("qwen", home, &home.join("marshell"), "Ubuntu").is_err());
+        assert!(remove_plan_of("qwen", home, &home.join("stackade"), "Ubuntu").is_err());
     }
 
     #[test]
     fn an_empty_home_has_nothing_to_remove() {
         let dir = fake_home();
-        let plans = remove_plans("Ubuntu", dir.path(), &dir.path().join("marshell"));
+        let plans = remove_plans("Ubuntu", dir.path(), &dir.path().join("stackade"));
         assert_eq!(plans.len(), 3);
         for (name, plan) in plans {
             assert!(matches!(plan, Ok(None)), "{name}: {plan:?}");
@@ -144,7 +144,7 @@ mod tests {
     #[test]
     fn an_unknown_agent_is_an_error() {
         let dir = fake_home();
-        let err = remove_plan_of("grok", dir.path(), &dir.path().join("marshell"), "Ubuntu");
+        let err = remove_plan_of("grok", dir.path(), &dir.path().join("stackade"), "Ubuntu");
         assert!(err.is_err(), "{err:?}");
     }
 
@@ -154,7 +154,7 @@ mod tests {
         let home = dir.path();
         std::fs::create_dir_all(home.join(".codex")).unwrap();
         std::fs::write(home.join(".codex/hooks.json"), "{not json").unwrap();
-        let plans = remove_plans("Ubuntu", home, &home.join("marshell"));
+        let plans = remove_plans("Ubuntu", home, &home.join("stackade"));
         for (name, plan) in plans {
             assert_eq!(plan.is_err(), name == "codex", "{name}: {plan:?}");
         }

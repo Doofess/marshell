@@ -474,7 +474,7 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let err = stream(
             Path::new("."),
-            &["rev-parse", "--verify", "no-such-revision-marshell"],
+            &["rev-parse", "--verify", "no-such-revision-stackade"],
             Instant::now() + Duration::from_secs(10),
             &cancel,
             |_| true,
@@ -570,7 +570,7 @@ mod tests {
     #[test]
     fn stream_says_when_the_program_cannot_start() {
         let cancel = AtomicBool::new(false);
-        let cmd = Command::new("marshell-no-such-program");
+        let cmd = Command::new("stackade-no-such-program");
         let err = stream_command(cmd, Instant::now() + Duration::from_secs(1), &cancel, |_| true).unwrap_err();
         assert!(err.to_string().contains("isn't installed"), "{err}");
     }
@@ -680,7 +680,7 @@ mod tests {
     #[test]
     fn watched_says_when_the_program_cannot_start() {
         let cancel = AtomicBool::new(false);
-        let cmd = Command::new("marshell-no-such-program");
+        let cmd = Command::new("stackade-no-such-program");
         assert!(run_watched(cmd, &cancel, |_, _| {}).is_err());
     }
 
@@ -690,7 +690,7 @@ mod tests {
     fn grandchild_maker(mode: &str) -> Command {
         let mut cmd = Command::new(std::env::current_exe().unwrap());
         cmd.args(["--ignored", "--exact", "git::tests::grandchild_helper", "--nocapture"])
-            .env("MARSHELL_TEST_GRANDCHILD", mode);
+            .env("STACKADE_TEST_GRANDCHILD", mode);
         cmd
     }
 
@@ -700,7 +700,7 @@ mod tests {
     #[ignore = "run only as a child process of the tests that start it"]
     fn grandchild_helper() {
         use std::io::Write;
-        let Ok(mode) = std::env::var("MARSHELL_TEST_GRANDCHILD") else {
+        let Ok(mode) = std::env::var("STACKADE_TEST_GRANDCHILD") else {
             return;
         };
         // In `hold` mode the grandchild is left running on purpose; the test that started this program ends it.

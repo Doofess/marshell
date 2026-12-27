@@ -1,12 +1,12 @@
-//! `~/.marshell/settings.json`: how the app looks. A missing, broken or newer-version file
+//! `~/.stackade/settings.json`: how the app looks. A missing, broken or newer-version file
 //! means the defaults, and a broken file is left alone until the next save moves it aside.
 
 use crate::store::{self, Versioned};
-use marshell_protocol::api::{
+use serde::{Deserialize, Serialize};
+use stackade_protocol::api::{
     Appearance, BrowserSettings, ChangesSettings, CookieRule, FilesSettings, NotifySettings, QuietHours, Settings,
     TreePosition,
 };
-use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::Path;
 
@@ -38,7 +38,7 @@ struct FileDoc {
     /// None is no backup. The folder is checked when it is saved and again at every copy.
     #[serde(default)]
     history_backup_dir: Option<String>,
-    /// None is Marshell's own folder. A value that is not text, is blank, relative or a share reads as none.
+    /// None is StackADE's own folder. A value that is not text, is blank, relative or a share reads as none.
     #[serde(default, deserialize_with = "lenient_default_folder")]
     default_folder: Option<String>,
     /// True once the one-time default-folder question was answered. Absent is not yet.
@@ -172,7 +172,7 @@ fn lenient_default_folder<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Opti
         serde_json::Value::String(s) => Ok(Some(s)),
         serde_json::Value::Null => Ok(None),
         _ => {
-            tracing::warn!("settings file has an invalid default_folder, using Marshell's own folder");
+            tracing::warn!("settings file has an invalid default_folder, using StackADE's own folder");
             Ok(None)
         }
     }
@@ -294,7 +294,7 @@ pub fn load(home: &Path) -> Settings {
     let default_folder = doc.default_folder.filter(|dir| {
         let ok = !dir.trim().is_empty() && check_default_folder(dir).is_ok();
         if !ok {
-            tracing::warn!("settings file has an invalid default_folder, using Marshell's own folder");
+            tracing::warn!("settings file has an invalid default_folder, using StackADE's own folder");
         }
         ok
     });
@@ -477,7 +477,7 @@ fn repair(a: &mut Appearance) -> Vec<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use marshell_protocol::api::{BrowserSettings, CookieRule, ImportedTheme, TerminalColors};
+    use stackade_protocol::api::{BrowserSettings, CookieRule, ImportedTheme, TerminalColors};
     #[test]
     fn files_settings_default_to_the_reference_choices() {
         let home = tempfile::tempdir().unwrap();
@@ -892,7 +892,7 @@ mod tests {
         }
     }
 
-    /// #607: a file from a development build that held the switch "Allow Marshell to Input" (`allow_input`), whatever its
+    /// #607: a file from a development build that held the switch "Allow StackADE to Input" (`allow_input`), whatever its
     /// value, loads as it does without it. The next save writes every other setting back and leaves the switch out.
     #[test]
     fn a_file_with_the_old_input_switch_loses_nothing_but_the_switch() {
@@ -906,7 +906,7 @@ mod tests {
             default_folder_asked: true,
             ..Settings::default()
         };
-        s.appearance.theme = marshell_protocol::api::AppTheme::Dark;
+        s.appearance.theme = stackade_protocol::api::AppTheme::Dark;
         s.browser.open_agent_html = !s.browser.open_agent_html;
         s.files.word_wrap = !s.files.word_wrap;
         save(home.path(), &s).unwrap();
@@ -966,7 +966,7 @@ mod tests {
     fn save_then_load_round_trips() {
         let home = tempfile::tempdir().unwrap();
         let mut s = Settings::default();
-        s.appearance.theme = marshell_protocol::api::AppTheme::Dark;
+        s.appearance.theme = stackade_protocol::api::AppTheme::Dark;
         s.appearance.imported_themes.push(theme("campbell"));
         save(home.path(), &s).unwrap();
         assert_eq!(load(home.path()), s);
@@ -998,7 +998,7 @@ mod tests {
         let path = crate::paths::settings_file(home.path());
         std::fs::write(&path, r#"{"version":1,"appearance":{"theme":"dark"}}"#).unwrap();
         let s = load(home.path());
-        assert_eq!(s.appearance.theme, marshell_protocol::api::AppTheme::Dark);
+        assert_eq!(s.appearance.theme, stackade_protocol::api::AppTheme::Dark);
         assert_eq!(s.appearance.terminal_theme, "follow-app");
     }
 
@@ -1009,7 +1009,7 @@ mod tests {
         let old = r#"{"version":1,"appearance":{"theme":"dark","accent":"teal"}}"#;
         std::fs::write(&path, old).unwrap();
         let s = load(home.path());
-        assert_eq!(s.appearance.theme, marshell_protocol::api::AppTheme::Dark);
+        assert_eq!(s.appearance.theme, stackade_protocol::api::AppTheme::Dark);
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
             old,
@@ -1039,7 +1039,7 @@ mod tests {
         .unwrap();
         let a = load(home.path()).appearance;
         assert_eq!(a.terminal_font.size, 13);
-        assert_eq!(a.theme, marshell_protocol::api::AppTheme::Dark);
+        assert_eq!(a.theme, stackade_protocol::api::AppTheme::Dark);
         assert_eq!(a.terminal_font.family.as_deref(), Some("Fira Code"));
         // What load returns can be saved again: it no longer fails validation.
         assert!(
@@ -1066,8 +1066,8 @@ mod tests {
             default_folder_asked: true,
             ..Settings::default()
         };
-        s.appearance.theme = marshell_protocol::api::AppTheme::Dark;
-        s.appearance.contrast = marshell_protocol::api::ContrastMode::On;
+        s.appearance.theme = stackade_protocol::api::AppTheme::Dark;
+        s.appearance.contrast = stackade_protocol::api::ContrastMode::On;
         s.appearance.terminal_font.size = 17;
         s.appearance.imported_themes.push(theme("campbell"));
         s.appearance.terminal_theme = "campbell".into();
@@ -1227,7 +1227,7 @@ mod tests {
         .unwrap();
         let s = load(home.path());
         assert!(s.onboarded);
-        assert_eq!(s.appearance.theme, marshell_protocol::api::AppTheme::Dark);
+        assert_eq!(s.appearance.theme, stackade_protocol::api::AppTheme::Dark);
         assert_eq!(s.notifications, NotifySettings::default());
     }
 

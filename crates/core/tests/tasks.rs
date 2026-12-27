@@ -4,10 +4,10 @@ mod common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use marshell_core::git::{GitStep, display, run};
-use marshell_core::server::{AppState, router};
-use marshell_core::{projects, tasks};
-use marshell_protocol::api::{MergeOutcome, MergeRequest, Profile, RemoveRequest, ShellFamily, TaskCreateRequest};
+use stackade_core::git::{GitStep, display, run};
+use stackade_core::server::{AppState, router};
+use stackade_core::{projects, tasks};
+use stackade_protocol::api::{MergeOutcome, MergeRequest, Profile, RemoveRequest, ShellFamily, TaskCreateRequest};
 use std::path::{Path, PathBuf};
 use tower::ServiceExt;
 
@@ -47,7 +47,7 @@ fn request(cwd: &Path, name: &str, commands: Vec<String>) -> TaskCreateRequest {
 }
 
 /// Plans the task, then creates it with the commands that plan showed, as the launcher does.
-fn make(home: &Path, repo: &Path, name: &str, now_ms: u64) -> Result<marshell_protocol::api::Task, String> {
+fn make(home: &Path, repo: &Path, name: &str, now_ms: u64) -> Result<stackade_protocol::api::Task, String> {
     let (plan, _) = tasks::plan_create(home, repo, name, now_ms).unwrap();
     tasks::create(home, &request(repo, name, plan.commands), now_ms)
 }
@@ -82,7 +82,7 @@ fn plan_names_branch_folder_and_command() {
     let (plan, steps) = tasks::plan_create(&home, &repo, "Fix login", 1).unwrap();
     let path = home.join("worktrees").join("my repo").join("fix-login");
     assert_eq!(plan.name, "fix-login");
-    assert_eq!(plan.branch, "marshell/fix-login");
+    assert_eq!(plan.branch, "stackade/fix-login");
     assert_eq!(plan.base_branch, "main");
     assert_eq!(PathBuf::from(&plan.repo_root), repo);
     assert_eq!(PathBuf::from(&plan.path), path);
@@ -92,7 +92,7 @@ fn plan_names_branch_folder_and_command() {
             "worktree",
             "add",
             "-b",
-            "marshell/fix-login",
+            "stackade/fix-login",
             &path.to_string_lossy(),
             "main",
         ]
@@ -128,10 +128,10 @@ fn plan_falls_back_and_deduplicates() {
     assert_eq!(plan.name, "task-2");
 
     // An existing branch makes the name fix-login-2.
-    assert!(run(&repo, &["branch", "marshell/fix-login"]).unwrap().ok);
+    assert!(run(&repo, &["branch", "stackade/fix-login"]).unwrap().ok);
     let (plan, _) = tasks::plan_create(&home, &repo, "Fix login", 7).unwrap();
     assert_eq!(plan.name, "fix-login-2");
-    assert_eq!(plan.branch, "marshell/fix-login-2");
+    assert_eq!(plan.branch, "stackade/fix-login-2");
 
     // So does an existing folder.
     std::fs::create_dir_all(home.join("worktrees").join("my repo").join("other")).unwrap();
@@ -168,7 +168,7 @@ fn create_makes_the_worktree_and_records_it() {
     let path = PathBuf::from(&task.path);
     assert!(path.join("a.txt").exists());
     let head = run(&path, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap();
-    assert_eq!(head.stdout.trim(), "marshell/fix-login");
+    assert_eq!(head.stdout.trim(), "stackade/fix-login");
     assert_eq!(task.created_ms, 42);
     assert_eq!(task.id.len(), 8);
     assert!(task.id.chars().all(|c| c.is_ascii_hexdigit()));
@@ -198,7 +198,7 @@ fn create_runs_exactly_the_planned_steps() {
     assert!(
         run(
             &repo,
-            &["rev-parse", "--verify", "--quiet", "refs/heads/marshell/fix-login"]
+            &["rev-parse", "--verify", "--quiet", "refs/heads/stackade/fix-login"]
         )
         .unwrap()
         .ok
@@ -228,12 +228,12 @@ fn create_runs_only_the_commands_that_were_shown() {
     let (shown, _) = tasks::plan_create(&home, &repo, "Fix login", 1).unwrap();
 
     // The name was taken while the user read the command: the re-plan says fix-login-2, so nothing runs.
-    assert!(run(&repo, &["branch", "marshell/fix-login"]).unwrap().ok);
+    assert!(run(&repo, &["branch", "stackade/fix-login"]).unwrap().ok);
     let err = tasks::create(&home, &request(&repo, "Fix login", shown.commands.clone()), 2).unwrap_err();
     assert_eq!(err, CHANGED);
     assert!(tasks::list(&home).is_empty());
     assert!(!Path::new(&shown.path).exists());
-    assert!(!branch_exists(&repo, "marshell/fix-login-2"));
+    assert!(!branch_exists(&repo, "stackade/fix-login-2"));
 
     // Commands that were never shown are refused the same way.
     let err = tasks::create(&home, &request(&repo, "Fix login", Vec::new()), 3).unwrap_err();
@@ -243,7 +243,7 @@ fn create_runs_only_the_commands_that_were_shown() {
     // The fresh plan's commands go through.
     let (again, _) = tasks::plan_create(&home, &repo, "Fix login", 4).unwrap();
     let task = tasks::create(&home, &request(&repo, "Fix login", again.commands), 4).unwrap();
-    assert_eq!(task.branch, "marshell/fix-login-2");
+    assert_eq!(task.branch, "stackade/fix-login-2");
 }
 
 fn branch_exists(repo: &Path, branch: &str) -> bool {
@@ -389,7 +389,7 @@ async fn task_routes_plan_create_list_and_refuse() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
     let plan = json_of(res).await;
-    assert_eq!(plan["branch"], "marshell/fix-login");
+    assert_eq!(plan["branch"], "stackade/fix-login");
     assert_eq!(plan["commands"].as_array().unwrap().len(), 1);
 
     // Commands the user never saw: 409 with the changed reason, and nothing is made.
@@ -471,7 +471,7 @@ fn commit_all(dir: &Path, message: &str) {
     assert!(run(dir, &["commit", "-q", "-m", message]).unwrap().ok);
 }
 
-fn new_task(tmp: &tempfile::TempDir) -> (PathBuf, marshell_protocol::api::Task) {
+fn new_task(tmp: &tempfile::TempDir) -> (PathBuf, stackade_protocol::api::Task) {
     let repo = repo(&base(tmp));
     let home = base(tmp).join("home");
     let task = make(&home, &repo, "Fix login", 1).unwrap();
@@ -665,7 +665,7 @@ fn merge_req(message: &str) -> MergeRequest {
 }
 
 /// The request the dialog sends: the message and the commands the plan showed for it.
-fn planned(task: &marshell_protocol::api::Task, message: &str) -> MergeRequest {
+fn planned(task: &stackade_protocol::api::Task, message: &str) -> MergeRequest {
     let mut req = merge_req(message);
     req.commands = tasks::plan_merge(task, &req, 0, no_home()).0.commands;
     req
@@ -709,7 +709,7 @@ fn merge_plan_lists_commands_in_order() {
         vec![
             format!("git -C \"{}\" add -A", task.path),
             format!("git -C \"{}\" commit -q -m \"Fix login\"", task.path),
-            format!("git -C \"{}\" merge --squash --ff marshell/fix-login", task.repo_root),
+            format!("git -C \"{}\" merge --squash --ff stackade/fix-login", task.repo_root),
             format!("git -C \"{}\" commit -q -m \"Fix login\"", task.repo_root),
         ]
     );
@@ -725,7 +725,7 @@ fn merge_plan_lists_commands_in_order() {
     assert_eq!(
         plan.commands,
         vec![
-            format!("git -C \"{}\" merge --squash --ff marshell/fix-login", task.repo_root),
+            format!("git -C \"{}\" merge --squash --ff stackade/fix-login", task.repo_root),
             format!("git -C \"{}\" commit -q -m \"Fix login\"", task.repo_root),
         ]
     );
@@ -765,7 +765,7 @@ fn merge_plan_blockers() {
     let (plan, _) = tasks::plan_merge(&task, &merge_req("Fix login"), 0, no_home());
     assert_eq!(
         plan.blocker.as_deref(),
-        Some("marshell/fix-login has no changes to merge.")
+        Some("stackade/fix-login has no changes to merge.")
     );
     assert_eq!(plan.commands.len(), 2);
 
@@ -830,7 +830,7 @@ fn merge_ignores_the_users_merge_ff_setting() {
         let req = planned(&task, "Fix login");
         assert!(
             req.commands.contains(&format!(
-                "git -C \"{}\" merge --squash --ff marshell/fix-login",
+                "git -C \"{}\" merge --squash --ff stackade/fix-login",
                 task.repo_root
             )),
             "{:?}",
@@ -1032,7 +1032,7 @@ fn merging_twice_reports_no_changes() {
     );
     let head = head_of(&repo);
     let none = MergeOutcome::Failed {
-        reason: "marshell/fix-login has no changes to merge.".into(),
+        reason: "stackade/fix-login has no changes to merge.".into(),
     };
 
     // Straight away nothing is ahead (same tree, parent, message and second: the same commit),
@@ -1177,10 +1177,10 @@ fn echo_state(home: &Path) -> AppState {
 }
 
 /// Whether the session's output holds `needle` within `wait`.
-fn output_has(session: &marshell_core::pty::Session, needle: &str, wait: std::time::Duration) -> bool {
+fn output_has(session: &stackade_core::pty::Session, needle: &str, wait: std::time::Duration) -> bool {
     let deadline = std::time::Instant::now() + wait;
     loop {
-        if let marshell_core::pty::Pull::Data { bytes, .. } = session.pull(0, 64 * 1024)
+        if let stackade_core::pty::Pull::Data { bytes, .. } = session.pull(0, 64 * 1024)
             && String::from_utf8_lossy(&bytes).contains(needle)
         {
             return true;
@@ -1281,7 +1281,7 @@ async fn input_refuses(control: &str) {
     let bytes = axum::body::to_bytes(res.into_body(), 4096).await.unwrap();
     assert_eq!(
         &bytes[..],
-        "The text can't hold line breaks or other control characters: Marshell never presses Enter.".as_bytes(),
+        "The text can't hold line breaks or other control characters: StackADE never presses Enter.".as_bytes(),
         "{control:?}"
     );
     assert!(
@@ -1336,7 +1336,7 @@ async fn input_refuses_other_control_keys() {
 
 // ---- removing a task ----
 
-fn remove_req(task: &marshell_protocol::api::Task, sessions: u32, home: &Path) -> RemoveRequest {
+fn remove_req(task: &stackade_protocol::api::Task, sessions: u32, home: &Path) -> RemoveRequest {
     let plan = tasks::plan_remove(task, sessions, home).0;
     RemoveRequest {
         commands: plan.commands,
@@ -1345,7 +1345,7 @@ fn remove_req(task: &marshell_protocol::api::Task, sessions: u32, home: &Path) -
     }
 }
 
-fn branch_is_there(task: &marshell_protocol::api::Task) -> bool {
+fn branch_is_there(task: &stackade_protocol::api::Task) -> bool {
     let reference = format!("refs/heads/{}", task.branch);
     run(
         Path::new(&task.repo_root),
@@ -1368,7 +1368,7 @@ fn remove_plan_commands_and_warnings() {
         plan.commands,
         vec![
             format!("git -C \"{}\" worktree remove \"{}\"", task.repo_root, task.path),
-            format!("git -C \"{}\" branch -D marshell/fix-login", task.repo_root),
+            format!("git -C \"{}\" branch -D stackade/fix-login", task.repo_root),
         ]
     );
     assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
@@ -1401,7 +1401,7 @@ fn remove_plan_commands_and_warnings() {
     let (plan, _) = tasks::plan_remove(&task, 0, &home);
     assert_eq!(
         plan.warnings,
-        vec!["marshell/fix-login has 1 commit that isn't on main. Removing deletes it.".to_string()]
+        vec!["stackade/fix-login has 1 commit that isn't on main. Removing deletes it.".to_string()]
     );
     // Two.
     std::fs::write(dir.join("c.txt"), "c\n").unwrap();
@@ -1409,7 +1409,7 @@ fn remove_plan_commands_and_warnings() {
     let (plan, _) = tasks::plan_remove(&task, 0, &home);
     assert_eq!(
         plan.warnings,
-        vec!["marshell/fix-login has 2 commits that aren't on main. Removing deletes them.".to_string()]
+        vec!["stackade/fix-login has 2 commits that aren't on main. Removing deletes them.".to_string()]
     );
 
     // Squash-merged: main holds the same files, so nothing is lost.
@@ -1423,7 +1423,7 @@ fn remove_plan_commands_and_warnings() {
         }
     );
     assert!(
-        run(&repo, &["diff", "--quiet", "main", "marshell/fix-login"])
+        run(&repo, &["diff", "--quiet", "main", "stackade/fix-login"])
             .unwrap()
             .ok
     );
@@ -1457,7 +1457,7 @@ async fn remove_closes_sessions_and_deletes_everything() {
     let in_sub = start_in(&app, &sub).await;
     let outside = start_in(&app, &repo).await;
     // A tab from an earlier run of the app, in the task folder.
-    let old = marshell_protocol::api::SavedTab {
+    let old = stackade_protocol::api::SavedTab {
         tab_id: "old".into(),
         name: "Old".into(),
         agent: None,
@@ -1474,7 +1474,7 @@ async fn remove_closes_sessions_and_deletes_everything() {
     };
     state.registry().seed_ended(
         &[old],
-        |tab| marshell_core::registry::Relaunch {
+        |tab| stackade_core::registry::Relaunch {
             elevated: false,
             profile_id: tab.profile_id.clone(),
             agent: None,
@@ -1557,7 +1557,7 @@ fn merge_with_remove_cleans_up() {
     );
     assert_eq!(
         plan.commands[5],
-        format!("git -C \"{}\" branch -D marshell/fix-login", task.repo_root)
+        format!("git -C \"{}\" branch -D stackade/fix-login", task.repo_root)
     );
     req.commands = plan.commands;
 
@@ -1726,7 +1726,7 @@ fn remove_plan_fails_closed_when_it_cannot_tell() {
     assert_eq!(
         plan.warnings,
         vec![
-            "Couldn't tell whether marshell/fix-login has commits that aren't on main. Removing deletes the branch."
+            "Couldn't tell whether stackade/fix-login has commits that aren't on main. Removing deletes the branch."
                 .to_string()
         ]
     );
@@ -1763,7 +1763,7 @@ fn install_once_hook(repo: &Path, marker: &Path, body: &str) {
 
 fn merge_with_remove_after(
     late: impl Fn(&Path) -> String,
-) -> (tempfile::TempDir, marshell_protocol::api::Task, PathBuf, MergeOutcome) {
+) -> (tempfile::TempDir, stackade_protocol::api::Task, PathBuf, MergeOutcome) {
     let tmp = spaced_tmp();
     let (home, task) = new_task(&tmp);
     let dir = PathBuf::from(&task.path);
@@ -1794,7 +1794,7 @@ fn merge_keeps_the_task_when_its_branch_moved_before_the_removal() {
         outcome,
         MergeOutcome::Merged {
             removed: false,
-            removal_note: Some("marshell/fix-login got new commits during the merge, so the worktree was kept.".into()),
+            removal_note: Some("stackade/fix-login got new commits during the merge, so the worktree was kept.".into()),
             notes: Vec::new()
         }
     );
@@ -1882,7 +1882,7 @@ async fn remove_closes_the_shell_panel_in_the_task_folder() {
 /// Lists a running tab launched in `cwd`, with no process behind it, and returns its generation. No router, so no
 /// follower: only `moved` says where the tab is.
 fn listed(state: &AppState, tab: &str, cwd: &Path) -> u64 {
-    let relaunch = marshell_core::registry::Relaunch {
+    let relaunch = stackade_core::registry::Relaunch {
         elevated: false,
         profile_id: "sleeper".into(),
         agent: None,
@@ -2035,13 +2035,13 @@ async fn moved_tab_that_reports_a_folder_of_the_task_is_counted_and_closed() {
 }
 
 #[test]
-fn only_marshell_branches_are_removed() {
+fn only_stackade_branches_are_removed() {
     let tmp = spaced_tmp();
     let (home, mut task) = new_task(&tmp);
     // The branch really is named something else.
     let repo = PathBuf::from(&task.repo_root);
     assert!(
-        run(&repo, &["branch", "-m", "marshell/fix-login", "feature/other"])
+        run(&repo, &["branch", "-m", "stackade/fix-login", "feature/other"])
             .unwrap()
             .ok
     );
@@ -2052,7 +2052,7 @@ fn only_marshell_branches_are_removed() {
     assert!(steps.is_empty());
     assert_eq!(
         plan.warnings,
-        vec!["Marshell only removes its own marshell/ branches.".to_string()]
+        vec!["StackADE only removes its own stackade/ branches.".to_string()]
     );
     let shown = RemoveRequest {
         commands: plan.commands,
@@ -2060,7 +2060,7 @@ fn only_marshell_branches_are_removed() {
         teardown: None,
     };
     let err = tasks::remove(&state_in(&home), &task, &shown).unwrap_err();
-    assert_eq!(err, "Marshell only removes its own marshell/ branches.");
+    assert_eq!(err, "StackADE only removes its own stackade/ branches.");
     assert!(Path::new(&task.path).exists());
 
     // A merge asked to remove it merges and leaves the branch alone.
@@ -2098,7 +2098,7 @@ fn remove_finishes_when_the_folder_is_already_gone() {
         plan.commands,
         vec![
             format!("git -C \"{}\" worktree prune", task.repo_root),
-            format!("git -C \"{}\" branch -D marshell/fix-login", task.repo_root),
+            format!("git -C \"{}\" branch -D stackade/fix-login", task.repo_root),
         ]
     );
     assert_eq!(steps.iter().map(display).collect::<Vec<_>>(), plan.commands);
@@ -2114,7 +2114,7 @@ fn remove_finishes_when_the_folder_is_already_gone() {
     let (plan, _) = tasks::plan_remove(&again, 0, &home);
     assert_eq!(
         plan.commands,
-        vec![format!("git -C \"{}\" branch -D marshell/second", again.repo_root)]
+        vec![format!("git -C \"{}\" branch -D stackade/second", again.repo_root)]
     );
     tasks::remove(&state_in(&home), &again, &remove_req(&again, 0, &home)).unwrap();
     assert!(!branch_is_there(&again));
@@ -2135,7 +2135,7 @@ fn remove_finishes_when_git_no_longer_lists_the_worktree() {
         plan.commands,
         vec![
             format!("git -C \"{}\" worktree prune", task.repo_root),
-            format!("git -C \"{}\" branch -D marshell/fix-login", task.repo_root),
+            format!("git -C \"{}\" branch -D stackade/fix-login", task.repo_root),
         ]
     );
     assert_eq!(
@@ -2154,7 +2154,7 @@ fn remove_finishes_when_git_no_longer_lists_the_worktree() {
 // ---- the task folder mid-rebase, mid-merge or off its branch ----
 
 /// A task whose a.txt conflicts with a commit on main.
-fn conflicting_task(tmp: &tempfile::TempDir) -> (PathBuf, marshell_protocol::api::Task) {
+fn conflicting_task(tmp: &tempfile::TempDir) -> (PathBuf, stackade_protocol::api::Task) {
     let (home, task) = new_task(tmp);
     let dir = PathBuf::from(&task.path);
     let repo = PathBuf::from(&task.repo_root);
@@ -2280,21 +2280,21 @@ fn a_task_folder_off_its_branch_blocks_the_merge_and_counts_its_commits() {
     let (plan, _) = tasks::plan_merge(&task, &merge_req("Fix login"), 0, no_home());
     assert_eq!(
         plan.blocker.as_deref(),
-        Some("marshell/fix-login isn't checked out in the task folder. Check it out there, then merge.")
+        Some("stackade/fix-login isn't checked out in the task folder. Check it out there, then merge.")
     );
     let (plan, _) = tasks::plan_remove(&task, 0, &home);
     assert_eq!(
         plan.warnings,
         vec![
-            "marshell/fix-login isn't checked out in the task folder.".to_string(),
-            "The task folder has 1 commit that isn't on main or marshell/fix-login. Removing deletes it.".to_string(),
+            "stackade/fix-login isn't checked out in the task folder.".to_string(),
+            "The task folder has 1 commit that isn't on main or stackade/fix-login. Removing deletes it.".to_string(),
         ]
     );
 }
 
 // ---- merge with remove: the sessions it closes, and why a removal didn't happen ----
 
-async fn merge_plan_of(app: &axum::Router, task: &marshell_protocol::api::Task, remove: bool) -> serde_json::Value {
+async fn merge_plan_of(app: &axum::Router, task: &stackade_protocol::api::Task, remove: bool) -> serde_json::Value {
     let body = serde_json::json!({ "message": "Fix login", "remove": remove, "commands": [], "warnings": [] });
     let res = app
         .clone()

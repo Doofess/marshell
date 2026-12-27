@@ -20,7 +20,7 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use marshell_protocol::api::{
+use stackade_protocol::api::{
     ChangeMark, ChangesKind, ChangesReply, ChangesRequest, CommentsForm, CommentsReply, CommentsRequest, DiffStatus,
     ReviewReply, ReviewRequest, SessionInfo,
 };
@@ -256,7 +256,7 @@ pub(super) async fn agent_ready(
     if let Some(why) = assess(st, tab, &row, session, hooks).busy {
         return Err(refused(busy_reason(why)));
     }
-    // A recognised harness's menus are out of Marshell's sight, and one may take the text as its answer.
+    // A recognised harness's menus are out of StackADE's sight, and one may take the text as its answer.
     if let Some(answer) = refused_in_front(st, Some(&row), fresh.as_deref()) {
         return Err(Box::new(answer));
     }
@@ -474,7 +474,7 @@ pub(super) fn tree_marks(st: &AppState, row: &SessionInfo, root: &Root) -> Vec<C
 #[cfg(test)]
 mod tests {
     use super::*;
-    use marshell_protocol::api::{CommandState, SessionState};
+    use stackade_protocol::api::{CommandState, SessionState};
 
     /// #510: review, comments and github/ask type through `type_in`, which checks for a question and writes as one step
     /// (`Registry::type_unless_asking`). One asked since the route judged the tab is neither answered nor typed behind.

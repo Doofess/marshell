@@ -3,8 +3,8 @@
 //! conversation from an untested version is flagged `limited`.
 
 use super::super::common::{DETAIL_CAP, cap, created_summary, edited_summary, relative, rfc3339_ms};
-use marshell_protocol::history::{Conversation, EditedFile, ToolCard, Turn, TurnItem};
 use serde_json::Value;
+use stackade_protocol::history::{Conversation, EditedFile, ToolCard, Turn, TurnItem};
 use std::collections::{HashMap, HashSet};
 
 /// The oldest and newest Claude Code versions whose transcripts were surveyed (inclusive).

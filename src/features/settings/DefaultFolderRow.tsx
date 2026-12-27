@@ -14,10 +14,10 @@ import "./DefaultFolderRow.css";
 const DASH = "–";
 const LABEL_ID = "default-folder-label";
 export const DEFAULT_FOLDER_HELP = "Where the Sidebar Shell and new terminals start when no folder is chosen and the shell profile sets none.";
-/** Said only for Marshell's own folder: a folder the person chose is never made. */
-export const MAKES_IT = "Marshell makes it when it's missing.";
+/** Said only for StackADE's own folder: a folder the person chose is never made. */
+export const MAKES_IT = "StackADE makes it when it's missing.";
 export const MISSING_LINE = "This folder isn't there now, so shells and terminals start in your home folder.";
-/** Marshell's own folder is there, but a test file couldn't be written in it. */
+/** StackADE's own folder is there, but a test file couldn't be written in it. */
 export const UNWRITABLE_LINE = "This folder can't be written to, so shells and terminals start in your home folder.";
 export const UNREADABLE = "Couldn't read the default folder. Try again in a moment.";
 
@@ -47,7 +47,7 @@ export function DefaultFolderRowView({ folder, error, busy, chooseRef, onChoose,
           </button>
           {folder?.chosen && (
             <button type="button" className="notifications-dialog__btn" disabled={busy} onClick={onReset}>
-              Use Marshell's folder
+              Use StackADE's folder
             </button>
           )}
         </div>
@@ -88,7 +88,7 @@ export function DefaultFolderRow({ endpoint, sync, announce }: { endpoint: Endpo
       live.current = false;
     };
   }, [endpoint]);
-  // Pressing a button disables it, and Use Marshell's folder goes away: focus goes back to Choose folder once the row is enabled.
+  // Pressing a button disables it, and Use StackADE's folder goes away: focus goes back to Choose folder once the row is enabled.
   useEffect(() => {
     if (refocus > 0 && !busy) chooseRef.current?.focus();
   }, [refocus, busy]);
@@ -132,7 +132,7 @@ export function DefaultFolderRow({ endpoint, sync, announce }: { endpoint: Endpo
           if (!sync) return;
           await sync.setDefaultFolder(null);
           await read();
-          announce?.("Default folder set back to Marshell's own.");
+          announce?.("Default folder set back to StackADE's own.");
         })
       }
     />

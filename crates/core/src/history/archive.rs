@@ -101,7 +101,7 @@ pub fn write_meta(home: &Path, meta: &SessionMeta) -> anyhow::Result<()> {
     {
         out.updated_ms = old.updated_ms.max(meta.updated_ms);
     }
-    // A conversation that ran in a Marshell tab stays Marshell's when a writer with no tab (an import) comes
+    // A conversation that ran in a StackADE tab stays StackADE's when a writer with no tab (an import) comes
     // after. A writer with a tab, such as a resume in another tab, takes it.
     if let Some(old) = stored.filter(|old| !old.tab_id.is_empty() && meta.tab_id.is_empty()) {
         out.tab_id = old.tab_id;
@@ -315,7 +315,7 @@ pub(crate) fn read_source_walked(
     Ok(bytes)
 }
 
-/// The most a transcript may decode to before Marshell stops reading it.
+/// The most a transcript may decode to before StackADE stops reading it.
 pub const MAX_DECODED_BYTES: u64 = 200 * 1024 * 1024;
 
 /// The archived transcript as text, or None when the session has no archive. Decodes in a stream and stops
@@ -351,7 +351,7 @@ fn read_archive_capped(home: &Path, agent: &str, session_id: &str, cap: u64) -> 
 
 /// Every readable sidecar in the archive. One that can't be read, or whose id or transcript path fails
 /// `sidecar_allowed`, is skipped with a warning, so a rebuild never indexes it. A recognised harness's sidecar (an
-/// older Marshell recorded Qwen Code's and Copilot CLI's) needs only a valid id: Marshell reads none of its
+/// older StackADE recorded Qwen Code's and Copilot CLI's) needs only a valid id: StackADE reads none of its
 /// transcripts, but its pin still keeps its images from retention, and History lists none of its rows.
 pub fn read_all_meta(home: &Path) -> Vec<SessionMeta> {
     let mut found = Vec::new();
@@ -396,7 +396,7 @@ mod tests {
     use super::super::SessionMeta;
     use super::*;
     use crate::store;
-    use marshell_protocol::history::Client;
+    use stackade_protocol::history::Client;
 
     #[test]
     fn read_meta_refuses_an_id_that_is_not_one() {
@@ -507,7 +507,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let (_, sidecar) = archive_paths(home.path(), "claude", "s1");
         std::fs::create_dir_all(sidecar.parent().unwrap()).unwrap();
-        let old = r#"{"version":2,"agent":"claude","session_id":"s1","tab_id":"t1","cwd":"c","transcript_path":"p","started_ms":1,"updated_ms":2,"previous_in_tab":"s0","recordings":[{"file":"t1-1000.cast","first_ms":1000,"last_ms":2000}],"client":"marshell","preset":"deepseek","distro":"Ubuntu","own_agent":{"id":"my-claude","name":"My Claude"}}"#;
+        let old = r#"{"version":2,"agent":"claude","session_id":"s1","tab_id":"t1","cwd":"c","transcript_path":"p","started_ms":1,"updated_ms":2,"previous_in_tab":"s0","recordings":[{"file":"t1-1000.cast","first_ms":1000,"last_ms":2000}],"client":"stackade","preset":"deepseek","distro":"Ubuntu","own_agent":{"id":"my-claude","name":"My Claude"}}"#;
         std::fs::write(&sidecar, old).unwrap();
         let got = read_meta(home.path(), "claude", "s1").unwrap().unwrap();
         let want = SessionMeta {
@@ -515,7 +515,7 @@ mod tests {
             previous_in_tab: Some("s0".into()),
             preset: Some("deepseek".into()),
             distro: Some("Ubuntu".into()),
-            own_agent: Some(marshell_protocol::history::OwnAgentRef {
+            own_agent: Some(stackade_protocol::history::OwnAgentRef {
                 id: "my-claude".into(),
                 name: "My Claude".into(),
             }),
@@ -530,7 +530,7 @@ mod tests {
     }
 
     #[test]
-    fn an_old_sidecar_without_a_client_reads_as_marshell() {
+    fn an_old_sidecar_without_a_client_reads_as_stackade() {
         let home = tempfile::tempdir().unwrap();
         let (_, sidecar) = archive_paths(home.path(), "claude", "s1");
         std::fs::create_dir_all(sidecar.parent().unwrap()).unwrap();
@@ -540,7 +540,7 @@ mod tests {
         )
         .unwrap();
         let got = read_meta(home.path(), "claude", "s1").unwrap().unwrap();
-        assert_eq!(got.client, Client::Marshell);
+        assert_eq!(got.client, Client::Stackade);
     }
 
     #[test]
@@ -550,7 +550,7 @@ mod tests {
         std::fs::create_dir_all(sidecar.parent().unwrap()).unwrap();
         std::fs::write(
             &sidecar,
-            r#"{"version":2,"agent":"claude","session_id":"s1","tab_id":"t1","cwd":"c","transcript_path":"p","started_ms":1,"updated_ms":2,"previous_in_tab":null,"recordings":[],"client":"marshell"}"#,
+            r#"{"version":2,"agent":"claude","session_id":"s1","tab_id":"t1","cwd":"c","transcript_path":"p","started_ms":1,"updated_ms":2,"previous_in_tab":null,"recordings":[],"client":"stackade"}"#,
         )
         .unwrap();
         assert_eq!(read_meta(home.path(), "claude", "s1").unwrap().unwrap().distro, None);
@@ -584,7 +584,7 @@ mod tests {
     }
 
     #[test]
-    fn write_meta_keeps_a_marshell_owner() {
+    fn write_meta_keeps_a_stackade_owner() {
         let home = tempfile::tempdir().unwrap();
         let mut owned = meta("s1", &home.path().join("s1.jsonl"));
         owned.started_ms = 5;
@@ -598,13 +598,13 @@ mod tests {
         write_meta(home.path(), &imported).unwrap();
         let got = read_meta(home.path(), "claude", "s1").unwrap().unwrap();
         assert_eq!(got.tab_id, "t1");
-        assert_eq!(got.client, Client::Marshell);
+        assert_eq!(got.client, Client::Stackade);
         assert_eq!(got.updated_ms, 20);
         assert_eq!(got.started_ms, 3);
     }
 
     #[test]
-    fn write_meta_lets_marshell_take_over_an_imported_session() {
+    fn write_meta_lets_stackade_take_over_an_imported_session() {
         let home = tempfile::tempdir().unwrap();
         let mut imported = meta("s1", &home.path().join("s1.jsonl"));
         imported.tab_id = String::new();
@@ -614,7 +614,7 @@ mod tests {
         write_meta(home.path(), &owned).unwrap();
         let got = read_meta(home.path(), "claude", "s1").unwrap().unwrap();
         assert_eq!(got.tab_id, "t1");
-        assert_eq!(got.client, Client::Marshell);
+        assert_eq!(got.client, Client::Stackade);
     }
 
     #[test]

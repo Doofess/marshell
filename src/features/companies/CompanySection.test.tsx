@@ -40,7 +40,7 @@ describe("CompanyView", () => {
   it("shows the manual line instead for an unknown install", () => {
     const html = render({ install: install({ update_command: null, install: { kind: "unknown" } }) });
     expect(html).not.toContain("Update Claude Code");
-    expect(html).toContain("Marshell can&#x27;t tell how Claude Code was installed.");
+    expect(html).toContain("StackADE can&#x27;t tell how Claude Code was installed.");
     expect(html).toContain("<code>claude update</code>");
   });
   it("shows the newer version and the running note", () => {
@@ -74,7 +74,7 @@ describe("CompanyView", () => {
   });
   it("shows the raw note and a read-only text area in raw mode", () => {
     const html = render({ mode: "raw" });
-    expect(html).toContain("Shown as Marshell reads it: comments and layout are left out, and secret values show as hidden.");
+    expect(html).toContain("Shown as StackADE reads it: comments and layout are left out, and secret values show as hidden.");
     expect(html).toMatch(/<textarea[^>]*readOnly=""/);
   });
   it("has no input but the two radios and no enabled textarea", () => {
@@ -130,7 +130,7 @@ describe("CompanyView", () => {
       const h = render({ view: form([m]) });
       expect(h).not.toContain("<select");
       expect(h).not.toContain('type="text"');
-      expect(h).toContain("Set by C:/ProgramData/managed.json, so Marshell can&#x27;t change it here.");
+      expect(h).toContain("Set by C:/ProgramData/managed.json, so StackADE can&#x27;t change it here.");
     });
     it("gives a table row its two copies", () => {
       const t: SettingValue = { key: "model", value: "x", scope: "user", control: { kind: "text" }, lock: { kind: "not_scalar" } };
@@ -197,7 +197,7 @@ describe("CompanyView", () => {
     it("shows the review with the diff, the backup note and Apply", () => {
       const h = render({ view: form([days]), draft: { cleanupPeriodDays: "45" }, review: { kind: "review", plan: plan(false) } });
       expect(h).toContain('aria-label="Changes to C:/u/.claude/settings.json"');
-      expect(h).toMatch(/A backup is saved first, in <code>~\/\.marshell\/snapshots\/<\/code>\. To undo, Marshell puts that backup back, for as long as the file is unchanged since this change\./);
+      expect(h).toMatch(/A backup is saved first, in <code>~\/\.stackade\/snapshots\/<\/code>\. To undo, StackADE puts that backup back, for as long as the file is unchanged since this change\./);
       expect(h).toContain(">Apply</button>");
       expect(h).toContain("Back to editing");
       expect(h).not.toContain("The file keeps its comments");
@@ -205,19 +205,19 @@ describe("CompanyView", () => {
     });
     it("shows the one-line sentence and the real backup folder from the preview", () => {
       const withPreview = (extra: object) => ({ preview: { ...plan(false).preview, ...extra } as unknown as ConfigPreview, normalized: false });
-      const sentence = "This file was on one line. Marshell lays it out over several lines.";
+      const sentence = "This file was on one line. StackADE lays it out over several lines.";
       const files = [{ path: "p", diff: "--- a/p\n+++ b/p\n@@ -1 +1 @@\n-a\n+b\n", one_line_spread: true }];
       const h = render({ view: form([days]), review: { kind: "review", plan: withPreview({ files, snapshots_dir: "C:/scratch/mh/snapshots" }) } });
       expect(h).toContain(sentence);
       expect(h).toContain("C:/scratch/mh/snapshots");
-      expect(h).not.toContain("~/.marshell/snapshots/");
+      expect(h).not.toContain("~/.stackade/snapshots/");
       const old = render({ view: form([days]), review: { kind: "review", plan: plan(false) } });
       expect(old).not.toContain(sentence);
-      expect(old).toContain("~/.marshell/snapshots/");
+      expect(old).toContain("~/.stackade/snapshots/");
     });
     it("puts the normalized note first", () => {
       const h = render({ view: form([days]), review: { kind: "review", plan: plan(true) } });
-      const note = "Shown as Marshell reads it: comments and layout are left out, and secret values show as hidden. The file keeps its comments and layout.";
+      const note = "Shown as StackADE reads it: comments and layout are left out, and secret values show as hidden. The file keeps its comments and layout.";
       expect(h).toContain(note);
       expect(h.indexOf(note)).toBeLessThan(h.indexOf("A backup is saved first"));
     });
@@ -299,7 +299,7 @@ describe("CompanyView", () => {
       expect(h).toMatch(/<textarea[^>]*readOnly/);
       expect(h).not.toMatch(/<textarea(?![^>]*readOnly)/);
       expect(h).toContain("// c");
-      expect(h).toContain("Raw editing is off: this file isn&#x27;t plain JSON, and Marshell saves it as plain JSON.");
+      expect(h).toContain("Raw editing is off: this file isn&#x27;t plain JSON, and StackADE saves it as plain JSON.");
     });
     it("ties the read-only text to the view, so Undo and Reload show the file as it is now", () => {
       // A `defaultValue` is read once, when the textarea mounts; static markup can't show the difference, so read the element.

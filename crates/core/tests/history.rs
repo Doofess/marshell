@@ -2,10 +2,10 @@ mod common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use marshell_core::history::SessionMeta;
-use marshell_core::history::archive::archive_paths;
-use marshell_core::history::recorder::{History, schedule_copy};
-use marshell_core::server::{AppState, router};
+use stackade_core::history::SessionMeta;
+use stackade_core::history::archive::archive_paths;
+use stackade_core::history::recorder::{History, schedule_copy};
+use stackade_core::server::{AppState, router};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -16,12 +16,12 @@ const PORT: u16 = 5555;
 const ID: &str = "00000000-0000-4000-8000-000000000001";
 const STOP: &str = include_str!("fixtures/claude/2.1.302/Stop.json");
 
-fn sleeper_profile() -> marshell_protocol::api::Profile {
-    marshell_protocol::api::Profile {
+fn sleeper_profile() -> stackade_protocol::api::Profile {
+    stackade_protocol::api::Profile {
         id: "sleeper".into(),
         name: "Sleeper".into(),
         command: vec![env!("CARGO_BIN_EXE_fake-agent").into(), "sleep".into()],
-        family: marshell_protocol::api::ShellFamily::Posix,
+        family: stackade_protocol::api::ShellFamily::Posix,
         cwd: None,
         env: Vec::new(),
         shell_integration: true,
@@ -85,10 +85,10 @@ fn stop_body(dir: &Path) -> (Vec<u8>, PathBuf) {
 
 async fn post_event(app: &axum::Router, tab: &str, body: Vec<u8>) -> StatusCode {
     let req = base("POST", "/v1/hook")
-        .header("x-marshell-role", "event")
-        .header("x-marshell-agent", "claude")
-        .header("x-marshell-tab", tab)
-        .header("x-marshell-version", "0.0.0")
+        .header("x-stackade-role", "event")
+        .header("x-stackade-agent", "claude")
+        .header("x-stackade-tab", tab)
+        .header("x-stackade-version", "0.0.0")
         .body(Body::from(body))
         .unwrap();
     app.clone().oneshot(req).await.unwrap().status()
@@ -207,7 +207,7 @@ async fn a_stop_of_a_process_a_restart_replaced_is_noted() {
         serde_json::to_vec(&v).unwrap()
     };
     let noted_in = |id: &str| {
-        marshell_core::history::archive::read_meta(home.path(), "claude", id)
+        stackade_core::history::archive::read_meta(home.path(), "claude", id)
             .unwrap()
             .map(|meta| meta.tab_id)
     };
@@ -217,11 +217,11 @@ async fn a_stop_of_a_process_a_restart_replaced_is_noted() {
     );
     let post = |body: Vec<u8>, generation: u64| {
         let req = base("POST", "/v1/hook")
-            .header("x-marshell-role", "event")
-            .header("x-marshell-agent", "claude")
-            .header("x-marshell-tab", tab.as_str())
-            .header("x-marshell-generation", generation.to_string())
-            .header("x-marshell-version", "0.0.0")
+            .header("x-stackade-role", "event")
+            .header("x-stackade-agent", "claude")
+            .header("x-stackade-tab", tab.as_str())
+            .header("x-stackade-generation", generation.to_string())
+            .header("x-stackade-version", "0.0.0")
             .body(Body::from(body))
             .unwrap();
         app.clone().oneshot(req)

@@ -82,7 +82,7 @@ export function reopenBarText(info: SessionInfo | undefined, detection?: Detecti
   const question = `Reopen ${terminalName(info)} as administrator?`;
   return detection?.skipsAll && !failed
     ? `${question} Antigravity's own ${detection.skipsAll.setting} setting skips every prompt, so it runs in Bypass.`
-    : `${question} Marshell couldn't read Antigravity's settings, so it may skip every prompt.`;
+    : `${question} StackADE couldn't read Antigravity's settings, so it may skip every prompt.`;
 }
 
 /**

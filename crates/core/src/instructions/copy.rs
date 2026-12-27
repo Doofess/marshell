@@ -1,11 +1,11 @@
 //! A library copy in a CLI's folder: a marker line that names the doc and holds a hash of the copy's text.
 
 use super::doc::Doc;
-use marshell_protocol::instructions::DocScope;
 use sha2::{Digest, Sha256};
+use stackade_protocol::instructions::DocScope;
 use std::path::Path;
 
-const TAIL: &str = "; edit it in Marshell -->";
+const TAIL: &str = "; edit it in StackADE -->";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Marker {
@@ -15,14 +15,14 @@ pub struct Marker {
 }
 
 pub fn marker_line(name: &str, hash: &str, source: &str) -> String {
-    format!("<!-- marshell:doc {name} {hash} from {source}{TAIL}")
+    format!("<!-- stackade:doc {name} {hash} from {source}{TAIL}")
 }
 
 pub fn parse_marker(line: &str) -> Option<Marker> {
     let line = line.trim_end();
     let rest = line
-        .strip_prefix("<!-- marshell:doc ")
-        .or_else(|| line.strip_prefix("<!-- marshell:begin doc "))?;
+        .strip_prefix("<!-- stackade:doc ")
+        .or_else(|| line.strip_prefix("<!-- stackade:begin doc "))?;
     let rest = rest.strip_suffix(TAIL)?;
     let (name, rest) = rest.split_once(' ')?;
     let (hash, rest) = rest.split_once(' ')?;
@@ -38,16 +38,16 @@ pub fn parse_marker(line: &str) -> Option<Marker> {
     })
 }
 
-/// `<!-- marshell:end doc <name> -->`.
+/// `<!-- stackade:end doc <name> -->`.
 pub fn parse_end(line: &str) -> Option<String> {
     let name = line
         .trim_end()
-        .strip_prefix("<!-- marshell:end doc ")?
+        .strip_prefix("<!-- stackade:end doc ")?
         .strip_suffix(" -->")?;
     (!name.is_empty() && !name.contains(' ')).then(|| name.to_string())
 }
 
-/// The first line of `body` that Marshell's copies use as a marker, counted from 1. A doc can't hold one: in Codex's
+/// The first line of `body` that StackADE's copies use as a marker, counted from 1. A doc can't hold one: in Codex's
 /// files it would end or start a block.
 pub fn first_marker(body: &str) -> Option<usize> {
     body.lines()
@@ -154,9 +154,9 @@ pub fn copy_body(actual: &str) -> Option<String> {
     split(actual).map(|s| s.after)
 }
 
-/// The name in `marshell-<name><suffix>`, when the file is such a copy's.
+/// The name in `stackade-<name><suffix>`, when the file is such a copy's.
 pub fn own_name_of(file_name: &str, suffix: &str) -> Option<String> {
-    let name = file_name.strip_prefix("marshell-")?.strip_suffix(suffix)?;
+    let name = file_name.strip_prefix("stackade-")?.strip_suffix(suffix)?;
     let ok = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
     ok.then(|| name.to_string())
 }
@@ -177,7 +177,7 @@ pub fn source_of(doc: &Doc, project: Option<&Path>, user_home: &Path) -> String 
 pub(crate) enum Disk {
     Missing,
     /// A link, a folder, a file over 4 MiB, one that isn't UTF-8 text, or one that can't be read: never read or
-    /// written, because a link could point anywhere and Marshell would edit the target.
+    /// written, because a link could point anywhere and StackADE would edit the target.
     Refused,
     /// The file's text and the config service's hash of its raw bytes.
     Text {
@@ -215,20 +215,20 @@ mod tests {
 
     #[test]
     fn marker_round_trips() {
-        let line = marker_line("security", "0123456789ab", ".marshell/instructions/security.md");
+        let line = marker_line("security", "0123456789ab", ".stackade/instructions/security.md");
         assert_eq!(
             line,
-            "<!-- marshell:doc security 0123456789ab from .marshell/instructions/security.md; edit it in Marshell -->"
+            "<!-- stackade:doc security 0123456789ab from .stackade/instructions/security.md; edit it in StackADE -->"
         );
         let m = parse_marker(&line).unwrap();
         assert_eq!(m.name, "security");
         assert_eq!(m.hash, "0123456789ab");
-        assert_eq!(m.source, ".marshell/instructions/security.md");
-        let begin = line.replace("marshell:doc", "marshell:begin doc") + "\r";
+        assert_eq!(m.source, ".stackade/instructions/security.md");
+        let begin = line.replace("stackade:doc", "stackade:begin doc") + "\r";
         assert_eq!(parse_marker(&begin).unwrap(), m);
         let spaced = parse_marker(&marker_line("a", "0123456789ab", "~/My Docs/x.md")).unwrap();
         assert_eq!(spaced.source, "~/My Docs/x.md");
-        assert_eq!(parse_end("<!-- marshell:end doc a -->"), Some("a".into()));
+        assert_eq!(parse_end("<!-- stackade:end doc a -->"), Some("a".into()));
     }
 
     #[test]
@@ -297,8 +297,8 @@ mod tests {
 
     #[test]
     fn own_names() {
-        assert_eq!(own_name_of("marshell-a.md", ".md"), Some("a".into()));
+        assert_eq!(own_name_of("stackade-a.md", ".md"), Some("a".into()));
         assert_eq!(own_name_of("style.md", ".md"), None);
-        assert_eq!(own_name_of("marshell-.md", ".md"), None);
+        assert_eq!(own_name_of("stackade-.md", ".md"), None);
     }
 }

@@ -109,12 +109,12 @@ pub fn refused_port() -> u16 {
 }
 
 /// Writes `endpoint.json` as a running core does, `pid` included. The tests run the bridge in this process,
-/// so its parent (the test runner, alive for the whole run) stands in for the Marshell that is the bridge's
+/// so its parent (the test runner, alive for the whole run) stands in for the StackADE that is the bridge's
 /// ancestor: a bridge running as administrator (as on CI's Windows runners) answers only that endpoint
 /// (slice 6j2 decision 12). Off Windows there is no ancestor chain, and this process's own id is alive.
 pub fn write_endpoint(home: &Path, port: u16, token: &str) {
     std::fs::create_dir_all(home.join("run")).unwrap();
-    let pid = marshell_hook::ancestor_pids()
+    let pid = stackade_hook::ancestor_pids()
         .first()
         .copied()
         .unwrap_or_else(std::process::id);
@@ -125,16 +125,16 @@ pub fn write_endpoint(home: &Path, port: u16, token: &str) {
     .unwrap();
 }
 
-/// An environment made of `home` as `MARSHELL_HOME` and the extra pairs. Never touches the
+/// An environment made of `home` as `STACKADE_HOME` and the extra pairs. Never touches the
 /// process environment.
 pub fn env_of(home: &Path, extra: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
     let mut map: HashMap<String, String> = extra.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-    map.insert("MARSHELL_HOME".into(), home.to_string_lossy().into_owned());
+    map.insert("STACKADE_HOME".into(), home.to_string_lossy().into_owned());
     move |k| map.get(k).cloned()
 }
 
 pub fn argv(role: &str) -> Vec<String> {
-    ["--agent", "claude", "--tag", "mshl1"]
+    ["--agent", "claude", "--tag", "stade1"]
         .iter()
         .fold(vec![role.to_string()], |mut v, s| {
             v.push(s.to_string());

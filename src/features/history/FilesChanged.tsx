@@ -16,11 +16,11 @@ const COPY: Record<string, { note: string; none: string }> = {
   },
 };
 
-/** Any other agent's copy (an older Marshell's Qwen Code and Copilot CLI conversations): named as itself, with no tools, since Marshell no longer reads its transcript. */
+/** Any other agent's copy (an older StackADE's Qwen Code and Copilot CLI conversations): named as itself, with no tools, since StackADE no longer reads its transcript. */
 const otherCopy = (agent: string) => {
   const name = agentLabel(agent);
   return {
-    note: `Only the edits Marshell recorded from ${name} are listed. Changes made through shell commands, such as sed or a code generator, aren't.`,
+    note: `Only the edits StackADE recorded from ${name} are listed. Changes made through shell commands, such as sed or a code generator, aren't.`,
     none: `${name} didn't edit any files in this conversation.`,
   };
 };

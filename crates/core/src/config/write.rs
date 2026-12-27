@@ -30,7 +30,7 @@ pub fn resolve_link(path: &Path) -> io::Result<PathBuf> {
     Err(io::Error::other("too many levels of symbolic links"))
 }
 
-/// Writes `bytes` to `.<name>.marshell-<pid>-<n>.tmp` in the same folder, fsyncs it, keeps the old file's
+/// Writes `bytes` to `.<name>.stackade-<pid>-<n>.tmp` in the same folder, fsyncs it, keeps the old file's
 /// unix mode, and renames it over `path` (5 tries, 50 ms apart). Missing parent folders are created.
 pub fn replace_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
     replace_with(path, bytes, |from, to| std::fs::rename(from, to))
@@ -62,7 +62,7 @@ fn retry(mut op: impl FnMut() -> io::Result<()>) -> io::Result<()> {
 fn temp_path(path: &Path) -> PathBuf {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let n = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    path.with_file_name(format!(".{name}.marshell-{}-{n}.tmp", std::process::id()))
+    path.with_file_name(format!(".{name}.stackade-{}-{n}.tmp", std::process::id()))
 }
 
 fn replace_with(path: &Path, bytes: &[u8], rename: impl Fn(&Path, &Path) -> io::Result<()>) -> io::Result<()> {

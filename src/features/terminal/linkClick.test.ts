@@ -39,7 +39,7 @@ describe("a Ctrl+click on a link in a program that reads the mouse", () => {
     expect(focus).toHaveBeenCalledTimes(1);
   });
 
-  /** The pointer on a link Marshell opens, in Claude Code's mouse mode unless `modes` says otherwise. */
+  /** The pointer on a link StackADE opens, in Claude Code's mouse mode unless `modes` says otherwise. */
   async function overLink(modes = CLAUDE) {
     const t = await mouseTerminal(modes);
     const clicks = holdLinkClicks("windows");
@@ -132,7 +132,7 @@ describe("a Ctrl+click on a link in a program that reads the mouse", () => {
     expect(focus).toHaveBeenCalledTimes(1);
   });
 
-  it("holds a drawn link (OSC 8) only when Marshell opens its address, and passes the pointer on", async () => {
+  it("holds a drawn link (OSC 8) only when StackADE opens its address, and passes the pointer on", async () => {
     const { screen, reports, clicks, link } = await overLink();
     link.leave!(mouse, link.text);
     const inner = { activate: vi.fn(), hover: vi.fn(), leave: vi.fn() };

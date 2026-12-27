@@ -36,10 +36,10 @@ export function canEdit(d: Detection): { ok: boolean; reason?: string } {
 }
 
 /**
- * What turning Marshell's hooks off, or uninstalling, does to this CLI's file, given the switches: hook entries it added are
+ * What turning StackADE's hooks off, or uninstalling, does to this CLI's file, given the switches: hook entries it added are
  * removed, and a chained status line is put back from the chain file (its command was replaced, not added, so "removes only
  * what it added" would not be true of it). Nothing else in the file is touched. When the hooks go in a file of their own that
- * Marshell creates, removal deletes that file too, but only if nothing else was put in it since.
+ * StackADE creates, removal deletes that file too, but only if nothing else was put in it since.
  */
 export function removalCopy(cli: CliId, on: Record<Capability, boolean>, hooks?: { hooksFile: string; created: boolean }, handedOver?: string, addedStatusLine = false, skill?: "add" | "update"): string {
   const entries = entryCount(cli, on) > 0;
@@ -51,16 +51,16 @@ export function removalCopy(cli: CliId, on: Record<Capability, boolean>, hooks?:
     chain && "puts your own status line back from statusline-chain.json and deletes that file",
     handedOver && `turns ${handedOver} back on`,
   ].filter((p): p is string => typeof p === "string");
-  const skillPart = skill === "add" ? "removes the marshell skill it added" : skill === "update" ? "puts the earlier marshell skill back" : undefined;
-  if (parts.length === 0 && skillPart === undefined) return "Marshell changes nothing, so there is nothing to undo.";
-  if (parts.length === 0 && skillPart !== undefined) return `Marshell ${skillPart}.`;
+  const skillPart = skill === "add" ? "removes the stackade skill it added" : skill === "update" ? "puts the earlier stackade skill back" : undefined;
+  if (parts.length === 0 && skillPart === undefined) return "StackADE changes nothing, so there is nothing to undo.";
+  if (parts.length === 0 && skillPart !== undefined) return `StackADE ${skillPart}.`;
   if (skillPart !== undefined) parts.push(skillPart);
   const list = parts.length > 2 ? `${parts.slice(0, -1).join(", ")}, and ${parts.at(-1)}` : parts.join(" and ");
   const twoFiles = entries && (chain || Boolean(handedOver)) && hooks !== undefined;
-  return `Marshell ${list}; the rest of ${twoFiles ? "each" : "the"} file stays as it is.`;
+  return `StackADE ${list}; the rest of ${twoFiles ? "each" : "the"} file stays as it is.`;
 }
 
-/** How the skill part of the undo sentence reads: nothing when the switch is off, the state is unknown, the skill is already installed or Marshell can't touch it. */
+/** How the skill part of the undo sentence reads: nothing when the switch is off, the state is unknown, the skill is already installed or StackADE can't touch it. */
 export function skillUndo(skillOn: boolean, state?: Detection["skill"]): "add" | "update" | undefined {
   if (!skillOn || !state || state === "installed" || state === "unavailable") return undefined;
   return state === "none" ? "add" : "update";
@@ -77,11 +77,11 @@ export const addsStatusLine = (d: Detection, on: Record<Capability, boolean>) =>
 /** The sentence about the skill file: nothing when it is off, already installed, unavailable or unknown. */
 function skillSentence(d: Detection, on: Record<Capability, boolean>): string | undefined {
   if (!on.skill || !d.skill || d.skill === "installed" || d.skill === "unavailable" || d.skillPath === undefined) return undefined;
-  return `${d.skill === "none" ? "Add" : "Update"} the marshell skill in ${d.skillPath}.`;
+  return `${d.skill === "none" ? "Add" : "Update"} the stackade skill in ${d.skillPath}.`;
 }
 
 export function consentHeadline(d: Detection, on: Record<Capability, boolean>, handOver = false): string {
-  // A file Marshell will not edit says only that.
+  // A file StackADE will not edit says only that.
   const skill = d.configState === "unparsable" || d.configState === "read-only" ? undefined : skillSentence(d, on);
   const hooks = hooksHeadline(d, on, handOver, skill !== undefined);
   return skill === undefined ? hooks : hooks === "" ? skill : `${hooks} ${skill}`;
@@ -89,8 +89,8 @@ export function consentHeadline(d: Detection, on: Record<Capability, boolean>, h
 
 /** The hooks part of the headline; empty when the hooks change nothing and the skill sentence carries the line. */
 function hooksHeadline(d: Detection, on: Record<Capability, boolean>, handOver: boolean, skillOnly: boolean): string {
-  if (d.configState === "unparsable") return `${d.configPath} does not parse (line ${d.parseError?.line ?? "–"}), so Marshell will not edit it.`;
-  if (d.configState === "read-only") return `${d.configPath} is read-only, so Marshell will not edit it.`;
+  if (d.configState === "unparsable") return `${d.configPath} does not parse (line ${d.parseError?.line ?? "–"}), so StackADE will not edit it.`;
+  if (d.configState === "read-only") return `${d.configPath} is read-only, so StackADE will not edit it.`;
   const n = entryCount(d.cli, on);
   const added = addsStatusLine(d, on);
   const chain = on.statusline && CAPABILITIES[d.cli].statusline.available && d.hasOwnStatusLine !== false;

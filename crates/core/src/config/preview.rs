@@ -8,10 +8,10 @@ use crate::config::jsonc::{EditError, JsonOp, apply_ops};
 use crate::config::snapshots::Snapshots;
 use crate::config::toml_doc::{TomlOp, apply_toml_ops};
 use crate::config::write::resolve_link;
-use marshell_protocol::config::{
+use serde_json::Value;
+use stackade_protocol::config::{
     Applies, ChangeSet, ConfigPreview, ConfigScope, EditOp, FileEdit, FilePreview, FileStatus, RefuseReason,
 };
-use serde_json::Value;
 use std::path::PathBuf;
 
 /// A config file bigger than this is refused rather than read.
@@ -156,7 +156,7 @@ fn refuse<T>(reason: RefuseReason, detail: impl Into<String>) -> Result<T, Refus
 
 /// Where a write to `path` lands (links followed), or why the guard refuses it. The first check of every file.
 /// A dev build's fence refusal gives way to the release rules' own (`Guard::check_unfenced`): a policy settings file,
-/// Marshell's own data or a path outside the allowed folders keeps its reason, and the dev-build sentence is shown only
+/// StackADE's own data or a path outside the allowed folders keeps its reason, and the dev-build sentence is shown only
 /// for a file a release build would write (#323's review). A path the fence refuses by its text alone
 /// (`Guard::fenced_by_text`: a share, a WSL distro's folder) keeps the dev-build sentence and is never resolved, since
 /// that could start a stopped distro (#323's review, round 3).
@@ -185,9 +185,9 @@ fn locate(guard: &Guard, path: &std::path::Path) -> Result<PathBuf, Refused> {
                 None => "The path is outside the home folder and the project folders.".to_string(),
             },
         ),
-        Refusal::MarshellOwn => (
-            RefuseReason::MarshellOwn,
-            "This is Marshell's own data folder.".to_string(),
+        Refusal::StackadeOwn => (
+            RefuseReason::StackadeOwn,
+            "This is StackADE's own data folder.".to_string(),
         ),
         Refusal::DevBuild => (RefuseReason::OutsideAllowed, DEV_BUILD_DETAIL.to_string()),
     })?;
@@ -201,7 +201,7 @@ fn locate(guard: &Guard, path: &std::path::Path) -> Result<PathBuf, Refused> {
 fn wide_home_detail(wide: &WideHome) -> String {
     let what = match wide.holds {
         Holds::Profile => "your user profile",
-        Holds::MarshellHome => "Marshell's own folder",
+        Holds::StackadeHome => "StackADE's own folder",
     };
     format!(
         "{} names {}, a folder that holds {}.",
@@ -792,13 +792,13 @@ mod tests {
     }
 
     #[test]
-    fn a_write_under_a_wide_home_says_which_variable_or_marshells_own_folder() {
+    fn a_write_under_a_wide_home_says_which_variable_or_stackades_own_folder() {
         let dir = tempfile::tempdir().unwrap();
         let root = canonical(dir.path());
-        let guard = wide_guard(&root, Holds::MarshellHome);
+        let guard = wide_guard(&root, Holds::StackadeHome);
         let got = refusal_of(&guard, &root, &root.join("u").join("hooks.json"));
         let want = format!(
-            "CODEX_HOME names {}, a folder that holds Marshell's own folder.",
+            "CODEX_HOME names {}, a folder that holds StackADE's own folder.",
             root.join("u").display()
         );
         assert_eq!(got, (RefuseReason::OutsideAllowed, want));
@@ -837,8 +837,8 @@ mod tests {
         });
         for path in [
             verbatim,
-            PathBuf::from(r"\\wsl.localhost\MarshellTestDistro\home\me\.codex\config.toml"),
-            PathBuf::from(r"\\marshell-test-server\share\.claude\settings.json"),
+            PathBuf::from(r"\\wsl.localhost\StackadeTestDistro\home\me\.codex\config.toml"),
+            PathBuf::from(r"\\stackade-test-server\share\.claude\settings.json"),
         ] {
             assert_eq!(
                 path_refusal(&dev, &path),

@@ -46,13 +46,13 @@ function pnpmNeeds(args) {
 /**
  * The steps `argv` runs in, each `{ need, argv }`: `need` is the "build" or the "run" stage, "both" (also for whatever
  * this doesn't know), "target" (only its own target folder, for cargo clean) or null (no turn at all).
- * MARSHELL_CARGO_ALONE=1 takes both stages, for a second run with nothing beside it.
+ * STACKADE_CARGO_ALONE=1 takes both stages, for a second run with nothing beside it.
  */
 export function stepsOf(argv, env = process.env) {
   const [program, ...args] = argv;
   const name = programName(program, true);
   const needs = name === "cargo" ? cargoNeeds(args) : name === "pnpm" ? pnpmNeeds(args) : ["both"];
-  if (env.MARSHELL_CARGO_ALONE === "1" && needs[0] !== null && needs[0] !== "target") return [{ need: "both", argv }];
+  if (env.STACKADE_CARGO_ALONE === "1" && needs[0] !== null && needs[0] !== "target") return [{ need: "both", argv }];
   if (needs.length === 1) return [{ need: needs[0], argv }];
   const [own, rest] = split(args);
   const build = [program, ...own, "--no-run", ...(args.length > own.length ? ["--", ...rest] : [])];
@@ -127,8 +127,8 @@ export async function headroom() {
   try {
     let kb, cpu;
     // The tests' stand-in, only with a lock folder of their own: a script that prints "<KB> <CPU %>".
-    if (process.env.MARSHELL_CARGO_LOCK_DIR && process.env.MARSHELL_CARGO_HEADROOM) {
-      [kb, cpu] = (await run(process.execPath, [process.env.MARSHELL_CARGO_HEADROOM])).trim().split(" ");
+    if (process.env.STACKADE_CARGO_LOCK_DIR && process.env.STACKADE_CARGO_HEADROOM) {
+      [kb, cpu] = (await run(process.execPath, [process.env.STACKADE_CARGO_HEADROOM])).trim().split(" ");
     } else {
       const before = os.cpus();
       await new Promise((r) => setTimeout(r, 5000));

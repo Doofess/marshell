@@ -1,4 +1,4 @@
-//! Whether this bridge runs as administrator: an agent in an elevated Marshell session runs its hooks
+//! Whether this bridge runs as administrator: an agent in an elevated StackADE session runs its hooks
 //! elevated, and such a bridge trusts less of what the user-writable `endpoint.json` says (slice 6j2
 //! decision 12).
 
@@ -30,7 +30,7 @@ pub fn is_elevated() -> bool {
     }
 }
 
-/// Marshell starts administrator sessions on Windows only (slice 6j2 decision 4).
+/// StackADE starts administrator sessions on Windows only (slice 6j2 decision 4).
 #[cfg(not(windows))]
 pub fn is_elevated() -> bool {
     false

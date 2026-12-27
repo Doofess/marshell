@@ -5,16 +5,16 @@
 //
 // Why: a scout's job is research notes, and its Write and Edit exist only for them; code, setup and plans are the
 // builders' and writers'.
-// The scratch folder: a path strictly under <os.tmpdir()>/marshell-scout/, shared by every scout, each in its own
-// <topic> subfolder. The path has no segment named .git, and no folder from the file's up to marshell-scout holds a
+// The scratch folder: a path strictly under <os.tmpdir()>/stackade-scout/, shared by every scout, each in its own
+// <topic> subfolder. The path has no segment named .git, and no folder from the file's up to stackade-scout holds a
 // .git. Why: a probe needs files (a fake server, a recorder), and a scout with no way to write them wrote them through
 // `node -e`, around this guard (SIM 0010, #295). Why one folder of the scouts' own: the rest of temp holds the lead's
 // scratchpad, which it runs scripts from, and a live check's scratch homes, where a planted settings.json would run
 // hooks. Why the .git rules: a checkout in it (a repo or worktree made there, or one a write of .git would make) stays
-// out, and the walk stops at marshell-scout so a .git above temp (a dotfiles repo in the home folder) can't turn the
+// out, and the walk stops at stackade-scout so a .git above temp (a dotfiles repo in the home folder) can't turn the
 // rule off.
 // What is compared: the file's longest existing prefix after realpath (8.3 short names and `..` resolved), against
-// realpath(os.tmpdir()) joined with a literal marshell-scout.
+// realpath(os.tmpdir()) joined with a literal stackade-scout.
 // Outside this guard: hard links, and links a shell command makes at any time (dangling ones, loops, junctions planted
 // before the check or between it and the write); the guards' promise covers honest calls (SIM 0005).
 // Why it fails closed: input it can't read, a missing or climbing folder argument, a cwd in no checkout, a helper module
@@ -30,7 +30,7 @@ let P, canon, findGitRoot, key, readInput, toAbs;
 const FILE_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
 const WHY =
   "a scout writes only research notes, in its own worktree's notes folder, and a probe's files, in its scratch folder under the OS temp folder; code, setup and plans are the builders' and writers'.";
-const SCRATCH = "marshell-scout";
+const SCRATCH = "stackade-scout";
 const TAIL = " If you need a file elsewhere, report it; don't route around the guard.";
 
 function emitDeny(reason) {

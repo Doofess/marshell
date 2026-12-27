@@ -9,7 +9,7 @@ import "./FontPicker.css";
 export const SAMPLE_LINE = "0O 1lI {} => ~/src $ git status";
 
 const READING = "Reading the installed fonts…";
-const UNLISTED = "Installed fonts can't be listed here, so only Marshell's own are shown.";
+const UNLISTED = "Installed fonts can't be listed here, so only StackADE's own are shown.";
 const MISSING = `Not found on this PC. ${BUNDLED_FONT} is drawn instead.`;
 
 /** What a key in the search box does. With nothing typed, Esc is left to the page, which closes. */

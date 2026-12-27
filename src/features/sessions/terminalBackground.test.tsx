@@ -95,7 +95,7 @@ const appearance = {
 };
 const profile = (id: string, terminal_theme: string) => ({ id, name: id, command: [id], family: "power_shell", cwd: null, env: [], shell_integration: true, detected: false, terminal_theme });
 const PROFILES = { default_id: "pwsh", profiles: [profile("pwsh", "light"), profile("solar", "wt:x")] };
-const SCRIPTS = { root: "C:\\dev\\repo", file: "C:\\dev\\repo\\marshell.json", hash: "h1", setup: "pnpm install", run: "pnpm dev", teardown: null, trusted: true, problem: null };
+const SCRIPTS = { root: "C:\\dev\\repo", file: "C:\\dev\\repo\\stackade.json", hash: "h1", setup: "pnpm install", run: "pnpm dev", teardown: null, trusted: true, problem: null };
 
 const tab = (tab_id: string, patch: Partial<SessionInfo> = {}): SessionInfo => ({
   tab_id,

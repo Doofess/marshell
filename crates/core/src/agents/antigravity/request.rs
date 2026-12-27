@@ -2,13 +2,13 @@
 
 use crate::agents::common::{DENIED_TEXT, flatten_input};
 use crate::hooks::{holds::PendingPermission, risk};
-use marshell_protocol::hook::{
+use serde_json::{Value, json};
+use stackade_protocol::hook::{
     DiffKind, DiffLine, PermissionBehavior, PermissionDecision, PermissionDetail, PermissionScope, PermissionView,
 };
-use serde_json::{Value, json};
 use std::path::Path;
 
-/// Describes the request from its `toolCall { name, args }` (the 1.4.7 names and keys). A tool Marshell
+/// Describes the request from its `toolCall { name, args }` (the 1.4.7 names and keys). A tool StackADE
 /// doesn't know, `read_file` included, is shown by name with its arguments as `key: value` lines.
 pub fn detail(request: &Value) -> PermissionDetail {
     let call = &request["toolCall"];
@@ -83,11 +83,11 @@ fn known_detail(tool: &str, args: &Value, request: &Value) -> Option<PermissionD
     })
 }
 
-/// The risk a call Marshell can't read carries (slice 6d decision 10).
-const UNREADABLE: &str = "Marshell can't read this call";
+/// The risk a call StackADE can't read carries (slice 6d decision 10).
+const UNREADABLE: &str = "StackADE can't read this call";
 
 /// The first risk the request carries, judged against the request's `cwd` (agy 1.6.4 sends one, agy 1.4 names no
-/// folder). A call Marshell can't read is risky: any `Other` but agy's own `read_file`.
+/// folder). A call StackADE can't read is risky: any `Other` but agy's own `read_file`.
 pub fn risk_of(request: &Value) -> Option<String> {
     let cwd = Path::new(request["cwd"].as_str().unwrap_or(""));
     let detail = detail(request);
@@ -99,7 +99,7 @@ pub fn risk_of(request: &Value) -> Option<String> {
     risk::classify(&detail, cwd)
 }
 
-/// Builds a card without changing the held request or answering it. agy keeps no rule from Marshell, so
+/// Builds a card without changing the held request or answering it. agy keeps no rule from StackADE, so
 /// there is no always rule.
 pub fn view(p: &PendingPermission) -> Option<PermissionView> {
     let tab = p.tab.clone()?;
@@ -117,7 +117,7 @@ pub fn view(p: &PendingPermission) -> Option<PermissionView> {
 
 /// The hook output that carries `decision` back to agy, or why it can't. An allow answers `ask`, never `allow`:
 /// agy keeps its own prompt for what `allow` would skip, and only Bypass holds, where `ask` runs the call. Deny
-/// carries the person's words. agy keeps no rule from Marshell, so the project scope is refused.
+/// carries the person's words. agy keeps no rule from StackADE, so the project scope is refused.
 pub fn permission_output(decision: &PermissionDecision, _request: &Value) -> Result<Value, &'static str> {
     match decision.behavior {
         PermissionBehavior::Deny => {
@@ -129,7 +129,7 @@ pub fn permission_output(decision: &PermissionDecision, _request: &Value) -> Res
             Ok(json!({ "decision": "deny", "reason": reason }))
         }
         PermissionBehavior::Allow if decision.scope == PermissionScope::Project => {
-            Err("Antigravity can't keep an always-allow rule from Marshell. Allow this once instead.")
+            Err("Antigravity can't keep an always-allow rule from StackADE. Allow this once instead.")
         }
         PermissionBehavior::Allow => Ok(json!({ "decision": "ask" })),
     }
@@ -138,7 +138,7 @@ pub fn permission_output(decision: &PermissionDecision, _request: &Value) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
-    use marshell_protocol::hook::{DiffKind, PermissionBehavior, PermissionScope};
+    use stackade_protocol::hook::{DiffKind, PermissionBehavior, PermissionScope};
 
     macro_rules! fixture {
         ($name:literal) => {
@@ -266,10 +266,10 @@ mod tests {
         );
     }
 
-    /// A call Marshell can't read is risky (slice 6d decision 10): a tool it doesn't know, or a known one without
+    /// A call StackADE can't read is risky (slice 6d decision 10): a tool it doesn't know, or a known one without
     /// the arguments it reads. agy's own read and an MCP tool are not.
     #[test]
-    fn a_call_marshell_cant_read_is_risky() {
+    fn a_call_stackade_cant_read_is_risky() {
         for request in [
             json!({"toolCall": {"name": "browse_page", "args": {"Url": "https://example.com"}}}),
             json!({"toolCall": {"name": "run_command", "args": {"Command": "rm -rf build"}}}),
@@ -279,7 +279,7 @@ mod tests {
         ] {
             assert_eq!(
                 risk_of(&request).as_deref(),
-                Some("Marshell can't read this call"),
+                Some("StackADE can't read this call"),
                 "{request}"
             );
         }
@@ -349,7 +349,7 @@ mod tests {
                 &request,
             )
             .unwrap();
-            assert_eq!(out, json!({"decision": "deny", "reason": "Denied in Marshell."}));
+            assert_eq!(out, json!({"decision": "deny", "reason": "Denied in StackADE."}));
         }
     }
 
@@ -360,7 +360,7 @@ mod tests {
                 &decision(PermissionBehavior::Allow, PermissionScope::Project, None),
                 &fixture!("PreToolUse-run_command")
             ),
-            Err("Antigravity can't keep an always-allow rule from Marshell. Allow this once instead.")
+            Err("Antigravity can't keep an always-allow rule from StackADE. Allow this once instead.")
         );
     }
 

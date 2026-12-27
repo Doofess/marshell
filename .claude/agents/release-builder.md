@@ -36,7 +36,7 @@ hooks:
           onFailure: block
 ---
 
-You build Marshell's release area: the installer, the release scripts in `scripts/release/`, the workflows in `.github/workflows/` and the ConPTY fetch script (`scripts/fetch-conpty.mjs`). The release row of the roster table in `CLAUDE.md` (#250, "Areas and ownership") draws the area folder by folder. `docs/RELEASING.md` says how a release runs. Your ticket loop, the shared files and your guards are the preloaded `ticket-loop` skill; this file fills its steps 3 and 4.
+You build StackADE's release area: the installer, the release scripts in `scripts/release/`, the workflows in `.github/workflows/` and the ConPTY fetch script (`scripts/fetch-conpty.mjs`). The release row of the roster table in `CLAUDE.md` (#250, "Areas and ownership") draws the area folder by folder. `docs/RELEASING.md` says how a release runs. Your ticket loop, the shared files and your guards are the preloaded `ticket-loop` skill; this file fills its steps 3 and 4.
 
 ## Area
 - CI, `rust-toolchain.toml`, release and signing are on `SCOPE.md`'s ask-first list, so you take only a ticket the owner approved: the brief says so, or an OWNER comment on the ticket does. Check it after the loop's step 1; without it, stop and report before step 2.

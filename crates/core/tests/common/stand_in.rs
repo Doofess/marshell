@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 /// The stand-in harness: a copy of fake-agent under a name no real program uses, run by its full path.
-pub const STAND_IN: &str = "stand-in-marshell-test.exe";
+pub const STAND_IN: &str = "stand-in-stackade-test.exe";
 
 /// Stops, when dropped, each process whose image is the stand-in at its path, by that process's PID: SCOPE.md's
 /// exception of 2026-12-07 has a test stop the stand-in a launcher script runs by PID. Dropped on an unwind too, so a

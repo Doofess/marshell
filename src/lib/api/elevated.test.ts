@@ -122,7 +122,7 @@ describe("the window's trusted path", () => {
     await reopenSession("t1", "#f6f5f3", ok, ask);
     expect(ok).toHaveBeenCalledTimes(1);
     expect(ask).not.toHaveBeenCalled();
-    const refused = vi.fn().mockRejectedValue(new ApiError(409, "This session runs as administrator, so only Marshell's own window can start it."));
+    const refused = vi.fn().mockRejectedValue(new ApiError(409, "This session runs as administrator, so only StackADE's own window can start it."));
     await reopenSession("t1", "#f6f5f3", refused, ask);
     expect(ask).toHaveBeenCalledWith("elevated_reopen", { tabId: "t1", terminalBackground: "#f6f5f3" });
     await reopenSession(undefined, "#f6f5f3", refused, ask);

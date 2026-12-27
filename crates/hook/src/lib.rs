@@ -1,4 +1,4 @@
-//! The bridge between an agent CLI's hooks and the Marshell core. Every failure exits 0 with no
+//! The bridge between an agent CLI's hooks and the StackADE core. Every failure exits 0 with no
 //! output and one line in `<home>/logs/bridge.log`; the token and the stdin body are never logged.
 
 pub mod args;
@@ -19,7 +19,7 @@ use std::io::Read;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 
-use marshell_protocol::hook::HookRole;
+use stackade_protocol::hook::HookRole;
 
 use args::Args;
 use post::PostError;
@@ -91,10 +91,10 @@ fn call(args: &Args, stdin: &mut dyn Read, env: Env, ancestors: Ancestors, home:
         // Codex's shared daemon keeps the tab id of the Codex that started it (slice 6a decision 12).
         .filter(|_| !(args.agent == "codex" && codex_daemon::runs_in_daemon(&ancestors())));
     if role == HookRole::Permission && tab.is_none() {
-        // The core answers a request from outside Marshell with 204, so there is nothing to ask.
+        // The core answers a request from outside StackADE with 204, so there is nothing to ask.
         return neutral(args);
     }
-    // An administrator session's bridge answers only its own Marshell and passes on no saved rules
+    // An administrator session's bridge answers only its own StackADE and passes on no saved rules
     // (slice 6j2 decision 12).
     let elevated = elevation::is_elevated();
     let found = if elevated {
@@ -111,14 +111,14 @@ fn call(args: &Args, stdin: &mut dyn Read, env: Env, ancestors: Ancestors, home:
             if permission::accepted(&args.agent, &bytes, &body, elevated) {
                 bytes
             } else {
-                fail("the answer is not one Marshell gives, nothing printed")
+                fail("the answer is not one StackADE gives, nothing printed")
             }
         }
         Ok((200, bytes)) if role == HookRole::Event => {
             if context::accepted(&args.agent, &bytes) {
                 bytes
             } else {
-                fail("the answer is not one Marshell gives, nothing printed")
+                fail("the answer is not one StackADE gives, nothing printed")
             }
         }
         Ok((200, bytes)) if role == HookRole::Context => bytes,
@@ -136,7 +136,7 @@ fn call(args: &Args, stdin: &mut dyn Read, env: Env, ancestors: Ancestors, home:
 /// - Copilot CLI runs a trusted project's `.claude/settings.json` hooks with `COPILOT_CLI` set and no `COPILOT_HOOK_DIR`
 ///   (6n1 spike Q14).
 ///
-/// Inside WSL this Windows program sees a Linux variable only when `WSLENV` names it, so the entries Marshell writes in
+/// Inside WSL this Windows program sees a Linux variable only when `WSLENV` names it, so the entries StackADE writes in
 /// a distro's Claude Code settings add both names to it (`DISTRO_WSLENV` in the core's Claude Code hooks).
 fn runs_for_another(args: &Args, env: Env) -> bool {
     args.agent == "claude"

@@ -1,7 +1,7 @@
-//! Reads the installed font families from DirectWrite for the core's font list (`marshell_core::fonts`): the core has
+//! Reads the installed font families from DirectWrite for the core's font list (`stackade_core::fonts`): the core has
 //! no COM interfaces, the app has.
 
-use marshell_core::fonts::{SystemFont, plain_characters};
+use stackade_core::fonts::{SystemFont, plain_characters};
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_NORMAL,
     DWRITE_GLYPH_METRICS, DWRITE_INFORMATIONAL_STRING_WIN32_FAMILY_NAMES, DWriteCreateFactory, IDWriteFactory,
@@ -114,7 +114,7 @@ fn readable(count: u32, family: impl Fn(u32) -> Answer<SystemFont>) -> Result<Ve
         match family(index) {
             Ok(font) => fonts.push(font),
             Err(e) => {
-                eprintln!("Marshell: a font family can't be read and is left out of the list: {e}");
+                eprintln!("StackADE: a font family can't be read and is left out of the list: {e}");
                 refused = Some(e);
             }
         }
@@ -166,7 +166,7 @@ mod tests {
     #[test]
     fn the_systems_families_come_with_their_names_and_widths() {
         let fonts = read().unwrap();
-        let widths = marshell_core::fonts::plain_characters().count();
+        let widths = stackade_core::fonts::plain_characters().count();
         assert!(fonts.iter().all(|f| !f.names.is_empty() && f.widths.len() == widths));
         let same = |f: &&SystemFont| f.widths.iter().all(|w| w.is_some() && *w == f.widths[0]);
         let even = fonts.iter().filter(same).count();

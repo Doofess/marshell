@@ -13,10 +13,10 @@ describe("Logo", () => {
     for (const a of ["x1", "y1", "x2", "y2"]) expect(num(h, a), a).toEqual(num(source, a));
     expect(num(h, "rx")).toEqual(num(source, "rx"));
   });
-  it("is an image named Marshell by default", () => {
+  it("is an image named StackADE by default", () => {
     const h = renderToStaticMarkup(<Logo />);
     expect(h).toContain('role="img"');
-    expect(h).toContain('aria-label="Marshell"');
+    expect(h).toContain('aria-label="StackADE"');
   });
   it("hides from assistive tech when it sits inside a control that already has a name", () => {
     const h = renderToStaticMarkup(<Logo decorative />);

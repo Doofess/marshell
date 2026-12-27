@@ -15,8 +15,8 @@ describe("onboarding fixtures", () => {
   it("has a Codex diff long enough to collapse", () => {
     expect(parseUnifiedDiff(CONSENT_DIFFS.codexLong).lines.length).toBeGreaterThan(150);
   });
-  it("keeps every backup under the Marshell snapshots folder", () => {
-    for (const s of Object.values(CONSENT)) expect(s.plan.backupPath).toContain(".marshell\\snapshots");
+  it("keeps every backup under the StackADE snapshots folder", () => {
+    for (const s of Object.values(CONSENT)) expect(s.plan.backupPath).toContain(".stackade\\snapshots");
   });
   it("covers the problem scenarios", () => {
     expect(DETECTIONS.unparsable.some((d) => d.configState === "unparsable" && d.parseError?.line === 14)).toBe(true);

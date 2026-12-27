@@ -12,10 +12,10 @@ mod common;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use common::stand_in::{STAND_IN, StandInReaper};
-use marshell_core::outside::ConsoleProbe;
-use marshell_core::server::{AppState, router};
-use marshell_protocol::api::{LayoutDoc, Profile, SavedTab, ShellFamily};
 use serde_json::{Value, json};
+use stackade_core::outside::ConsoleProbe;
+use stackade_core::server::{AppState, router};
+use stackade_protocol::api::{LayoutDoc, Profile, SavedTab, ShellFamily};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -30,8 +30,8 @@ const PATHEXT: &str = ".COM;.EXE;.BAT;.CMD";
 
 /// The harness's id and its word, and the word of the helper its scripts start.
 const ID: &str = "mine";
-const WORD: &str = "own-agent-marshell-test";
-const HELPER: &str = "helper-marshell-test";
+const WORD: &str = "own-agent-stackade-test";
+const HELPER: &str = "helper-stackade-test";
 
 /// Who logs a line: the helper on PATH, another file of the same word, and the shell the harness left behind.
 const ON_PATH: &str = "helper-on-path";
@@ -41,7 +41,7 @@ const AFTER: &str = "after";
 /// The stopped tab a line is copied for, and that is opened outside.
 const STOPPED: &str = "t1";
 /// Names the line `run_console` gives the shell once the harness has returned.
-const THEN: &str = "MARSHELL_TEST_THEN";
+const THEN: &str = "STACKADE_TEST_THEN";
 
 /// The folders a harness is installed in: a plain one, and two whose names hold what a shell acts on. One with a `;` is
 /// in quotes on PATH.
@@ -290,7 +290,7 @@ impl Rig {
             tabs: vec![tab],
             ..Default::default()
         };
-        marshell_core::layout::save(self.home.path(), &layout).unwrap();
+        stackade_core::layout::save(self.home.path(), &layout).unwrap();
         self.state()
     }
 
@@ -464,7 +464,7 @@ fn run_console(
     Ok(Box::new(|| false))
 }
 
-/// A shell's program and arguments, with Marshell's shell integration or without.
+/// A shell's program and arguments, with StackADE's shell integration or without.
 #[derive(Clone, Debug)]
 struct Shell {
     id: &'static str,
@@ -477,7 +477,7 @@ impl Shell {
     fn profile(&self, home: &Path) -> Profile {
         let mut profile = common::family_profile(self.id, self.command.clone(), self.family);
         profile.shell_integration = self.integration;
-        let applies = marshell_core::shell::describe(&profile, Some(home), &|_| None).applies;
+        let applies = stackade_core::shell::describe(&profile, Some(home), &|_| None).applies;
         assert_eq!(applies, self.integration, "both ways of a launch are tested: {self:?}");
         profile
     }
@@ -489,7 +489,7 @@ fn powershells() -> Vec<Shell> {
         "powershell",
         PathBuf::from(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"),
     )];
-    match marshell_core::profiles::detect::command_path("pwsh.exe") {
+    match stackade_core::profiles::detect::command_path("pwsh.exe") {
         Some(pwsh) => programs.push(("pwsh", pwsh)),
         None => eprintln!("skipped PowerShell 7: not installed"),
     }
@@ -982,7 +982,7 @@ async fn every_harness_starts(shells: Vec<Shell>, args: &[&str]) {
     }
 }
 
-/// Each shell of `shells` without Marshell's shell integration, as a terminal Marshell didn't open.
+/// Each shell of `shells` without StackADE's shell integration, as a terminal StackADE didn't open.
 fn plain(shells: Vec<Shell>) -> impl Iterator<Item = Shell> {
     shells.into_iter().filter(|shell| !shell.integration)
 }
@@ -1122,7 +1122,7 @@ async fn a_line_copied_for_command_prompt_starts_the_harness_or_nothing_from_a_b
 #[tokio::test]
 async fn a_path_with_more_than_one_exclamation_mark_starts_nothing_in_command_prompt() {
     const SENTENCE: &str = "Command Prompt can't start a program whose path has more than one !. Use PowerShell.";
-    const NAME: &str = "MARSHELL_TEST_NAME";
+    const NAME: &str = "STACKADE_TEST_NAME";
     let refused = || (StatusCode::BAD_REQUEST, json!(SENTENCE));
     for options in [&["/d", "/v:on"][..], &["/d"]] {
         let shell = Shell {
@@ -1256,7 +1256,7 @@ async fn a_line_copied_for_a_word_with_a_folder_starts_the_file_found_on_path() 
         rig.install_beside(&rig.work.join(BELOW), Installed::Cmd);
         rig.continues(&word, Installed::Cmd, &["last"]);
         let sentence = format!(
-            "Marshell found no file for \"{word}\" that it can start by its full path. Give the agent's command as a \
+            "StackADE found no file for \"{word}\" that it can start by its full path. Give the agent's command as a \
              program name on PATH, or a full path."
         );
         assert_eq!(rig.copies().await, (StatusCode::CONFLICT, json!({"reason": sentence})));

@@ -1,4 +1,4 @@
-//! An HTML file an agent's file tool wrote, queued to open in that session's side pane as `marshell open` would.
+//! An HTML file an agent's file tool wrote, queued to open in that session's side pane as `stade open` would.
 //!
 //! The adapters say which files an event wrote (`agents::written`); this module knows nothing of a tool's name. It
 //! never logs a path.
@@ -157,7 +157,7 @@ pub(crate) async fn queue(st: AppState, agent: String, tab: String, pending: Pen
         let distro = st.wsl_distro_of_tab(&tab);
         for target in html_targets(&written, cwd.as_deref(), distro.as_deref()) {
             let path = target.to_string_lossy().into_owned();
-            // The checks `marshell open` makes. A path the file guard refuses ends here.
+            // The checks `stade open` makes. A path the file guard refuses ends here.
             if opens::classify(&path, cfg!(windows)) != Ok("file") || opens::file_refusal(&path).is_some() {
                 continue;
             }

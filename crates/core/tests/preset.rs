@@ -1,12 +1,12 @@
 //! The DeepSeek preset through the API. The sessions run the fake agent in `sleep` mode (the profile's command), never a
-//! real `claude`, and every file lives in a temp Marshell home. The key is a test value read through the injected getter.
+//! real `claude`, and every file lives in a temp StackADE home. The key is a test value read through the injected getter.
 
 mod common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use marshell_core::server::{AppState, router};
-use marshell_protocol::api::{Profile, ShellFamily};
+use stackade_core::server::{AppState, router};
+use stackade_protocol::api::{Profile, ShellFamily};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tower::ServiceExt;
@@ -14,7 +14,7 @@ use tower::ServiceExt;
 const TOKEN: &str = "test-token";
 const PORT: u16 = 5558;
 const ORIGIN: &str = "http://tauri.localhost";
-const KEY: &str = "sk-marshell-test-0000";
+const KEY: &str = "sk-stackade-test-0000";
 
 fn key_set() -> Option<String> {
     Some(KEY.into())
@@ -138,8 +138,8 @@ fn files_under(dir: &Path, out: &mut Vec<(std::path::PathBuf, Vec<u8>)>) {
 }
 
 /// What the session printed until it exited.
-fn output_of(session: &std::sync::Arc<marshell_core::pty::Session>) -> String {
-    use marshell_core::pty::Pull;
+fn output_of(session: &std::sync::Arc<stackade_core::pty::Session>) -> String {
+    use stackade_core::pty::Pull;
     let (generation, _) = session.attach();
     session.resume(0);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -239,13 +239,13 @@ mod preset {
             "transcript_path": transcript.to_string_lossy(), "cwd": work.path().to_string_lossy(),
         });
         assert!(state.history().note_event("claude", &tab, &event, 1000, None).is_none());
-        let sidecar = marshell_core::history::archive::read_meta(home.path(), "claude", "s1")
+        let sidecar = stackade_core::history::archive::read_meta(home.path(), "claude", "s1")
             .unwrap()
             .expect("the SessionStart wrote a sidecar");
         // The history record keeps the preset's name, so Open in new tab starts the conversation the same way.
         assert_eq!(sidecar.preset.as_deref(), Some("deepseek"));
 
-        // Nothing else Marshell wrote under its home (the history index and sidecars, settings) holds it.
+        // Nothing else StackADE wrote under its home (the history index and sidecars, settings) holds it.
         std::thread::sleep(std::time::Duration::from_millis(300));
         let mut files = Vec::new();
         files_under(home.path(), &mut files);
@@ -259,12 +259,12 @@ mod preset {
         stop(&state, &[&tab]);
     }
 
-    /// portable-pty fills a child's environment from the process and the registry. A variable Marshell's own names do
-    /// not list (here one set in this process, standing in for a `setx` made while Marshell runs)
+    /// portable-pty fills a child's environment from the process and the registry. A variable StackADE's own names do
+    /// not list (here one set in this process, standing in for a `setx` made while StackADE runs)
     /// must still not reach the DeepSeek child. The child reports names only, never a value.
     #[tokio::test]
     async fn a_variable_only_the_spawn_environment_holds_is_stripped_from_the_deepseek_child() {
-        const SENTINEL: &str = "ANTHROPIC_MARSHELL_SENTINEL";
+        const SENTINEL: &str = "ANTHROPIC_STACKADE_SENTINEL";
         unsafe { std::env::set_var(SENTINEL, "1") };
         let names = [
             SENTINEL,
@@ -338,7 +338,7 @@ mod preset {
         let old = state.session(&tab).unwrap();
 
         KEY_ON.store(false, Ordering::SeqCst);
-        let no_key = "Set DEEPSEEK_API_KEY, then restart Marshell to start DeepSeek.";
+        let no_key = "Set DEEPSEEK_API_KEY, then restart StackADE to start DeepSeek.";
         let body = serde_json::json!({ "mode": "plan", "cols": 80, "rows": 24 });
         let (status, text) = send(&app, api("POST", &format!("/v1/sessions/{tab}/restart"), Some(body))).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
@@ -414,7 +414,7 @@ mod preset {
         let home = tempfile::tempdir().unwrap();
         let work = tempfile::tempdir().unwrap();
         let claude_dir = tempfile::tempdir().unwrap();
-        // A conversation of a tab Marshell no longer has: only its sidecar knows the preset.
+        // A conversation of a tab StackADE no longer has: only its sidecar knows the preset.
         let transcript = claude_dir.path().join("old1.jsonl");
         std::fs::write(&transcript, "{}\n").unwrap();
         let meta_event = serde_json::json!({
@@ -427,11 +427,11 @@ mod preset {
                 .note_event("claude", "t_gone", &meta_event, 1000, None)
                 .is_none()
         );
-        let mut sidecar = marshell_core::history::archive::read_meta(home.path(), "claude", "old1")
+        let mut sidecar = stackade_core::history::archive::read_meta(home.path(), "claude", "old1")
             .unwrap()
             .unwrap();
         sidecar.preset = Some("deepseek".into());
-        marshell_core::history::archive::write_meta(home.path(), &sidecar).unwrap();
+        stackade_core::history::archive::write_meta(home.path(), &sidecar).unwrap();
         let open = || {
             api(
                 "POST",
@@ -445,7 +445,7 @@ mod preset {
         let app = router(without.clone());
         let (status, text) = send(&app, open()).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
-        assert_eq!(text, "Set DEEPSEEK_API_KEY, then restart Marshell to start DeepSeek.");
+        assert_eq!(text, "Set DEEPSEEK_API_KEY, then restart StackADE to start DeepSeek.");
         assert_eq!(without.live_session_count(), 0);
 
         let with = state_with(home.path(), key_set);
@@ -486,6 +486,6 @@ mod preset {
         let keyless = router(state_with(home.path(), key_unset));
         let (status, text) = create(&keyless, work.path(), Some("claude"), Some("deepseek")).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
-        assert_eq!(text, "Set DEEPSEEK_API_KEY, then restart Marshell to start DeepSeek.");
+        assert_eq!(text, "Set DEEPSEEK_API_KEY, then restart StackADE to start DeepSeek.");
     }
 }

@@ -22,11 +22,11 @@ describe("QuitDialog", () => {
   it("is a modal dialog named by its title and described by the sentence", () => {
     const h = view();
     expect(h).toMatch(/role="dialog"[^>]*aria-modal="true"/);
-    expect(h).toContain("Quit Marshell?");
+    expect(h).toContain("Quit StackADE?");
     const dialog = h.match(/<div[^>]*role="dialog"[^>]*>/)![0];
     const named = dialog.match(/aria-labelledby="([^"]+)"/)![1];
     const described = dialog.match(/aria-describedby="([^"]+)"/)![1];
-    expect(h).toMatch(new RegExp(`<h2[^>]*id="${named}"[^>]*>Quit Marshell\\?<`));
+    expect(h).toMatch(new RegExp(`<h2[^>]*id="${named}"[^>]*>Quit StackADE\\?<`));
     expect(h).toMatch(new RegExp(`<p[^>]*id="${described}"[^>]*>A push is still running`));
   });
   it("keeps both buttons in the tab order but off while the pushes are being stopped", () => {

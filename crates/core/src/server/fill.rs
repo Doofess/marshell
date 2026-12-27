@@ -1,7 +1,7 @@
 //! `POST /v1/sessions/{tab}/fill` and `/send`: put text on a session's prompt line. Like `/input` they never press
 //! Enter (SCOPE.md "Never") and refuse every control character. Unlike `/input` they cap the text at 4000 characters,
 //! and with `wait` they hold the text back until the agent is ready for it. `fill` never types into a recognised
-//! harness, whose menus Marshell can't see (`delivery`). `send` is the `marshell` CLI's, for what the person sends: it
+//! harness, whose menus StackADE can't see (`delivery`). `send` is the `stade` CLI's, for what the person sends: it
 //! types into one, but where the seam says copy (`sent_delivery`) it answers where to paste instead.
 
 use super::AppState;
@@ -13,13 +13,13 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use marshell_protocol::agents::HookInstall;
-use marshell_protocol::api::{FillRequest, SendCopy, SessionInfo};
+use stackade_protocol::agents::HookInstall;
+use stackade_protocol::api::{FillRequest, SendCopy, SessionInfo};
 use std::time::{Duration, Instant};
 
 /// The refusal for text that holds a control character.
 pub const TEXT_REFUSED: &str =
-    "The text can't hold line breaks or other control characters: Marshell never presses Enter.";
+    "The text can't hold line breaks or other control characters: StackADE never presses Enter.";
 /// The refusal for text over `MAX_CHARS` characters.
 pub const TEXT_TOO_LONG: &str = "The text is over 4000 characters.";
 const MAX_CHARS: usize = 4000;
@@ -58,7 +58,7 @@ pub(super) fn copy_only(harness: Option<&str>) -> Option<String> {
     }
     let name = copied_name(harness).unwrap_or("this harness");
     Some(format!(
-        "Marshell can't tell when it is safe to type into {name}, so it types nothing there."
+        "StackADE can't tell when it is safe to type into {name}, so it types nothing there."
     ))
 }
 
@@ -69,8 +69,8 @@ pub fn ready(claude_hooked: bool, started: bool, end: u64, quiet_for: Duration) 
     end > 0 && quiet_for >= FILL_QUIET && (!claude_hooked || started)
 }
 
-/// Whether a row waits for Claude Code's `SessionStart`: a Claude row with Marshell's hooks installed and live status
-/// on. Without the hooks `SessionStart` never reaches Marshell, so quiet output is all there is to go on.
+/// Whether a row waits for Claude Code's `SessionStart`: a Claude row with StackADE's hooks installed and live status
+/// on. Without the hooks `SessionStart` never reaches StackADE, so quiet output is all there is to go on.
 pub fn claude_hooked(agent: Option<&str>, status_note: Option<&str>, hooks: Option<HookInstall>) -> bool {
     agent == Some("claude") && status_note.is_none() && hooks == Some(HookInstall::Installed)
 }
@@ -80,7 +80,7 @@ pub fn claude_hooked(agent: Option<&str>, status_note: Option<&str>, hooks: Opti
 pub(super) enum Busy {
     /// The program or its agent has ended.
     Ended,
-    /// An administrator session takes input only from Marshell's own window.
+    /// An administrator session takes input only from StackADE's own window.
     Elevated,
     Paused,
     /// An answer is pending, and text would be taken as its keys.
@@ -121,7 +121,7 @@ pub(super) fn assess(
     if !row.running() || session.has_exited() {
         return found(Busy::Ended);
     }
-    // An administrator session takes input only from Marshell's own window.
+    // An administrator session takes input only from StackADE's own window.
     if session.is_elevated() {
         return found(Busy::Elevated);
     }
@@ -178,12 +178,12 @@ pub(super) fn refused_in_front(st: &AppState, row: Option<&SessionInfo>, fresh: 
 }
 
 pub async fn fill(State(st): State<AppState>, Path(tab): Path<String>, Json(req): Json<FillRequest>) -> Response {
-    // A recognised harness's menus are out of Marshell's sight, and one may take the text as its answer (#464): the
+    // A recognised harness's menus are out of StackADE's sight, and one may take the text as its answer (#464): the
     // seam says copy, and `fill` has nothing to copy to, so it types nothing.
     put_on_line(&st, &tab, req, |_, _, harness| copy_only(harness).map(cannot_resume)).await
 }
 
-/// `POST /v1/sessions/{tab}/send`: `fill` for the text the person sends themselves (`marshell send`, `marshell new
+/// `POST /v1/sessions/{tab}/send`: `fill` for the text the person sends themselves (`stade send`, `stade new
 /// --prompt`), which is typed into a recognised harness too (the owner's rulings of 2026-12-10 on #464). Where the seam
 /// says copy (`sent_delivery`), nothing is typed: the answer is a `SendCopy`, and the caller copies the text.
 pub async fn send(State(st): State<AppState>, Path(tab): Path<String>, Json(req): Json<FillRequest>) -> Response {
@@ -346,7 +346,7 @@ pub(super) fn asking_state(home: &std::path::Path) -> AppState {
 
 /// Set in the environment of `idle_session`'s child.
 #[cfg(test)]
-pub(super) const IDLE_CHILD: &str = "MARSHELL_TEST_IDLE_CHILD";
+pub(super) const IDLE_CHILD: &str = "STACKADE_TEST_IDLE_CHILD";
 
 /// A session of this test binary running the test `test` (its full path) alone, with `IDLE_CHILD` set: that test, when
 /// it finds the variable, only sleeps, so the session takes what is typed to it and runs nothing. The caller kills it.
@@ -427,11 +427,11 @@ mod tests {
         let unplaced = crate::agents::recognised::unplaced("agent");
         assert_eq!(
             copy_only(Some(&unplaced)).as_deref(),
-            Some("Marshell can't tell when it is safe to type into agent, so it types nothing there.")
+            Some("StackADE can't tell when it is safe to type into agent, so it types nothing there.")
         );
         assert_eq!(
             copy_only(Some("grok")).as_deref(),
-            Some("Marshell can't tell when it is safe to type into Grok Build, so it types nothing there.")
+            Some("StackADE can't tell when it is safe to type into Grok Build, so it types nothing there.")
         );
         assert_eq!(copy_only(Some("claude")), None);
         assert_eq!(copy_only(None), None);

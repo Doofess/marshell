@@ -5,8 +5,8 @@
 //! `docs/research/2026-10-24-codex-rollouts.md`.
 
 use super::super::common::{DETAIL_CAP, cap, created_summary, edited_summary, relative, rfc3339_ms};
-use marshell_protocol::history::{Client, Conversation, EditedFile, ToolCard, Turn, TurnItem};
 use serde_json::Value;
+use stackade_protocol::history::{Client, Conversation, EditedFile, ToolCard, Turn, TurnItem};
 
 /// The oldest and newest Codex CLI versions whose rollouts were surveyed (inclusive). A pre-release suffix
 /// such as `-alpha.17.2` is ignored when comparing.

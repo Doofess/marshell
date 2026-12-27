@@ -1,4 +1,4 @@
-//! What Marshell knows about an agent's hook setup, and the previews that install and remove it.
+//! What StackADE knows about an agent's hook setup, and the previews that install and remove it.
 //! Only `claude`, `codex` and `antigravity` have an adapter; any other agent is a 404. Applying goes through
 //! `/v1/config/apply`.
 
@@ -23,21 +23,21 @@ use axum::Json;
 use axum::extract::{Path as UrlPath, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use marshell_protocol::account::{AccountStatus, SignIn};
-use marshell_protocol::agents::{
+use serde_json::Value;
+use stackade_protocol::account::{AccountStatus, SignIn};
+use stackade_protocol::agents::{
     AgentFound, AgentSetup, HookInstall, HookPlanRequest, ParseProblem, RemovePreview, SettingsState, SkillInstall,
     WslDistros,
 };
-use marshell_protocol::config::{
+use stackade_protocol::config::{
     Applies, ApplyConflict, ApplyRequest, ApplyResult, ChangeSet, ConfigPreview, ConfigScope, EditOp, ExpectedHash,
     FileEdit, FileStatus, RefuseReason, SnapshotFileInfo, SnapshotInfo,
 };
-use marshell_protocol::install::{AgentInstall, InstallKind};
-use marshell_protocol::settings_view::{
+use stackade_protocol::install::{AgentInstall, InstallKind};
+use stackade_protocol::settings_view::{
     AgentSettingsView, FieldControl, FieldLock, RawLock, SettingEdit, SettingsChange, SettingsPlan,
     SettingsPlanRequest, SettingsUndoRequest, ViewState,
 };
-use serde_json::Value;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::io::ErrorKind;
@@ -131,7 +131,7 @@ pub(super) fn adapter(agent: &str) -> Result<Adapter, Fail> {
 }
 
 impl Adapter {
-    /// The CLI's name in a plan's title: "Install the marshell skill for Codex".
+    /// The CLI's name in a plan's title: "Install the stackade skill for Codex".
     fn cli_name(self) -> &'static str {
         let id = match self {
             Adapter::Claude => AGENT,
@@ -146,16 +146,16 @@ impl Adapter {
 fn refused(err: &hooks::PlanError) -> Fail {
     let message = match err {
         hooks::PlanError::DoesNotParse { path, problem } => format!(
-            "{} does not parse (line {}), so Marshell will not edit it.",
+            "{} does not parse (line {}), so StackADE will not edit it.",
             path.display(),
             problem.0
         ),
         hooks::PlanError::NotAnObject { path, pointer } => format!(
-            "{} has a {pointer} that is not an object, so Marshell will not edit it.",
+            "{} has a {pointer} that is not an object, so StackADE will not edit it.",
             path.display()
         ),
         hooks::PlanError::BridgePath { .. } => format!("{err}."),
-        hooks::PlanError::NotMarshells { .. } | hooks::PlanError::UnknownAgent { .. } => err.to_string(),
+        hooks::PlanError::NotStackades { .. } | hooks::PlanError::UnknownAgent { .. } => err.to_string(),
     };
     (StatusCode::UNPROCESSABLE_ENTITY, message)
 }
@@ -210,7 +210,7 @@ impl AppState {
         }
     }
 
-    /// Where `agent`'s `marshell` skill file goes. A skill home named by a test replaces the user's home and the
+    /// Where `agent`'s `stackade` skill file goes. A skill home named by a test replaces the user's home and the
     /// process environment; otherwise it is the user's home, with `CLAUDE_CONFIG_DIR` from the environment.
     fn skill_file(&self, agent: &str) -> Result<PathBuf, Fail> {
         let path = match &self.0.skill_home {
@@ -229,13 +229,13 @@ impl AppState {
         let unavailable = |message: String| (StatusCode::UNPROCESSABLE_ENTITY, message);
         if let Some(detail) = self.0.config.path_refusal(path) {
             return Err(unavailable(format!(
-                "Marshell will not edit {}: {detail}",
+                "StackADE will not edit {}: {detail}",
                 path.display()
             )));
         }
         if std::fs::metadata(path).is_ok_and(|meta| meta.len() > MAX_CONFIG_BYTES) {
             return Err(unavailable(format!(
-                "Marshell will not edit {}: {TOO_LARGE_DETAIL}",
+                "StackADE will not edit {}: {TOO_LARGE_DETAIL}",
                 path.display()
             )));
         }
@@ -243,7 +243,7 @@ impl AppState {
             Ok(bytes) => Ok(Some(bytes)),
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
             Err(e) => Err(unavailable(format!(
-                "{} can't be read ({e}), so Marshell will not change it.",
+                "{} can't be read ({e}), so StackADE will not change it.",
                 path.display()
             ))),
         }
@@ -328,7 +328,7 @@ impl AppState {
         })
     }
 
-    /// Where Marshell's hooks go in `distro`: its home as a UNC path and the bridge as the distro sees it, or the one
+    /// Where StackADE's hooks go in `distro`: its home as a UNC path and the bridge as the distro sees it, or the one
     /// a test pinned. Runs `wsl.exe` (which starts a stopped distro), so callers go through `spawn_blocking`. A distro
     /// that does not answer, or answers with a path that can't be used, is a 422.
     pub(crate) fn distro_target(&self, distro: &str) -> Result<DistroTarget, Fail> {
@@ -406,7 +406,7 @@ impl AppState {
         .map_err(|e| refused(&e))
     }
 
-    /// The plan to take Marshell's hooks out of `distro`.
+    /// The plan to take StackADE's hooks out of `distro`.
     fn distro_remove(&self, adapter: Adapter, distro: &str) -> Result<RemovePreview, Fail> {
         let home = self.distro_target(distro)?.home;
         let agent = match adapter {
@@ -414,7 +414,7 @@ impl AppState {
             Adapter::Codex => CODEX,
             Adapter::Antigravity => ANTIGRAVITY,
         };
-        // The same plan `marshell uninstall` makes (`agents::distro`), so the dialog and the CLI never differ.
+        // The same plan `stade uninstall` makes (`agents::distro`), so the dialog and the CLI never differ.
         let (changes, statusline_left) =
             crate::agents::distro::remove_plan_of(agent, &home, &self.0.home, distro).map_err(|e| refused(&e))?;
         Ok(RemovePreview {
@@ -427,7 +427,7 @@ impl AppState {
         let user_home = self.agy_user_home()?;
         let hooks_text = read_text(&agy::hooks_path(&user_home)).map_err(|e| refused(&e))?;
         let settings_text = read_text(&agy::settings_path(&user_home)).map_err(|e| refused(&e))?;
-        // The chain is Marshell's own file; a chain that cannot be read is the same as none.
+        // The chain is StackADE's own file; a chain that cannot be read is the same as none.
         let chain_text = std::fs::read_to_string(paths::statusline_chain(&self.0.home, ANTIGRAVITY)).ok();
         Ok(AgyInputs {
             user_home,
@@ -464,7 +464,7 @@ impl AppState {
         let user_home = super::files::home_dir().ok_or_else(|| failed("the user's home folder is not known"))?;
         let settings_path = self.claude_settings_path(&user_home);
         let text = read_text(&settings_path).map_err(|e| refused(&e))?;
-        // The chain is Marshell's own file; a chain that cannot be read is the same as none.
+        // The chain is StackADE's own file; a chain that cannot be read is the same as none.
         let chain_text = std::fs::read_to_string(paths::statusline_chain(&self.0.home, AGENT)).ok();
         Ok(Inputs {
             user_home,
@@ -490,7 +490,7 @@ impl AppState {
             (
                 StatusCode::UNPROCESSABLE_ENTITY,
                 format!(
-                    "Marshell's hook program is missing from {} and could not be put back ({e}), so setting up would leave hooks that fail each time one fires. Reinstall Marshell, then set up again.",
+                    "StackADE's hook program is missing from {} and could not be put back ({e}), so setting up would leave hooks that fail each time one fires. Reinstall StackADE, then set up again.",
                     bridge.display()
                 ),
             )
@@ -512,7 +512,7 @@ impl AppState {
     /// Where an adapter agent's program is: a profile that runs it, else its command on PATH. May touch the disk.
     pub(super) fn adapter_exe(
         &self,
-        profiles: &[marshell_protocol::api::Profile],
+        profiles: &[stackade_protocol::api::Profile],
         agent: &str,
         finder: &super::AgentFinder,
     ) -> Option<PathBuf> {
@@ -881,7 +881,7 @@ pub async fn wsl_distros(State(st): State<AppState>) -> Json<WslDistros> {
     })
 }
 
-/// Which of the agent CLIs Marshell can start are on this machine, in the order claude, codex, antigravity.
+/// Which of the agent CLIs StackADE can start are on this machine, in the order claude, codex, antigravity.
 pub async fn found(State(st): State<AppState>) -> Result<Json<Vec<AgentFound>>, Fail> {
     let list = tokio::task::spawn_blocking(move || found_exes(&st))
         .await
@@ -1146,11 +1146,11 @@ fn settings_plan_of(
     match view.state {
         ViewState::Unparsable { line } => {
             return Err(unprocessable(format!(
-                "The file doesn't parse (line {line}), so Marshell doesn't change it."
+                "The file doesn't parse (line {line}), so StackADE doesn't change it."
             )));
         }
         ViewState::Unreadable => {
-            return Err(unprocessable("Marshell can't read the file, so it doesn't change it."));
+            return Err(unprocessable("StackADE can't read the file, so it doesn't change it."));
         }
         ViewState::Ok | ViewState::Missing => {}
     }
@@ -1207,7 +1207,7 @@ fn form_ops(agent: &str, view: &AgentSettingsView, edits: &[SettingEdit]) -> Res
         match lock {
             Some(FieldLock::Managed { path }) => {
                 return Err(unprocessable(format!(
-                    "{key} is set by {path}, so Marshell can't change it here."
+                    "{key} is set by {path}, so StackADE can't change it here."
                 )));
             }
             Some(FieldLock::NotScalar) => {
@@ -1294,7 +1294,7 @@ fn raw_op(agent: &str, view: &AgentSettingsView, had_bom: bool, crlf: bool, text
     match view.raw_lock {
         Some(RawLock::NotPlainJson) => {
             return Err(unprocessable(
-                "Raw editing is off: this file isn't plain JSON, and Marshell saves it as plain JSON.",
+                "Raw editing is off: this file isn't plain JSON, and StackADE saves it as plain JSON.",
             ));
         }
         Some(RawLock::RepeatedKey) => {
@@ -1304,7 +1304,7 @@ fn raw_op(agent: &str, view: &AgentSettingsView, had_bom: bool, crlf: bool, text
     }
     if view.text.is_none() {
         return Err(unprocessable(
-            "This file holds secret values, so Marshell doesn't edit it as text.",
+            "This file holds secret values, so StackADE doesn't edit it as text.",
         ));
     }
     // Every pasted BOM goes: TOML's lexer skips one more, so a second would reach the file.
@@ -1363,7 +1363,7 @@ pub(super) fn changes_of(preview: ConfigPreview) -> Result<ConfigPreview, Refusa
             return Err(match reason {
                 RefuseReason::Conflict => changed_since(vec![file.path.clone()]),
                 RefuseReason::DoesNotParse | RefuseReason::BadPointer | RefuseReason::BadValue => {
-                    unprocessable("Marshell can't make this change to the file.")
+                    unprocessable("StackADE can't make this change to the file.")
                 }
                 _ => unprocessable(detail.clone()),
             });
@@ -1564,7 +1564,7 @@ pub async fn plan(
         // The skill file is the Windows home's. A distro's skill is not planned here, so a request for one inside a
         // distro gets the hooks only.
         if want.skill && distro.is_none() {
-            // A skill Marshell can't touch is left out: it must not block the hooks.
+            // A skill StackADE can't touch is left out: it must not block the hooks.
             let path = st.skill_file(&agent)?;
             if let Ok(bytes) = st.skill_bytes(&path) {
                 changes.edits.extend(skill::install_edit(&path, bytes.as_deref()));
@@ -1577,7 +1577,7 @@ pub async fn plan(
     Ok(Json(preview))
 }
 
-/// Installs, or updates, the `marshell` skill on its own. An installed skill gives a preview with no files.
+/// Installs, or updates, the `stackade` skill on its own. An installed skill gives a preview with no files.
 pub async fn skill_plan(
     State(st): State<AppState>,
     UrlPath(agent): UrlPath<String>,
@@ -1594,7 +1594,7 @@ pub async fn skill_plan(
     Ok(Json(preview))
 }
 
-/// Takes the `marshell` skill out. A missing file gives a preview with no files.
+/// Takes the `stackade` skill out. A missing file gives a preview with no files.
 pub async fn skill_remove_plan(
     State(st): State<AppState>,
     UrlPath(agent): UrlPath<String>,
@@ -1607,7 +1607,7 @@ pub async fn skill_remove_plan(
             return Err((
                 StatusCode::UNPROCESSABLE_ENTITY,
                 format!(
-                    "{} was edited after Marshell installed it, so Marshell leaves it.",
+                    "{} was edited after StackADE installed it, so StackADE leaves it.",
                     path.display()
                 ),
             ));
@@ -1761,8 +1761,8 @@ mod tests {
     #[test]
     fn the_home_and_the_bridge_come_apart_from_one_output() {
         assert_eq!(
-            split_home_and_bridge("/home/u\n/mnt/c/x/marshell-hook.exe"),
-            Some(("/home/u".into(), "/mnt/c/x/marshell-hook.exe".into()))
+            split_home_and_bridge("/home/u\n/mnt/c/x/stackade-hook.exe"),
+            Some(("/home/u".into(), "/mnt/c/x/stackade-hook.exe".into()))
         );
         assert_eq!(
             split_home_and_bridge("/home/u\r\n/mnt/c/x/b.exe\r\n"),
@@ -1775,7 +1775,7 @@ mod tests {
 
     #[test]
     fn a_distro_target_needs_a_linux_bridge_path() {
-        let bridge = "/mnt/c/Users/x y/.marshell/bin/marshell-hook.exe";
+        let bridge = "/mnt/c/Users/x y/.stackade/bin/stackade-hook.exe";
         let target = distro_target_of("Ubuntu", "/home/me", bridge).unwrap();
         assert_eq!(target.home, PathBuf::from(r"\\wsl.localhost\Ubuntu\home\me"));
         assert_eq!(target.bridge, bridge);

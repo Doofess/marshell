@@ -73,7 +73,7 @@
   /* The gold of Linux's penguin, deeper in light. */
   --tool-wsl: light-dark(oklch(57% 0.12 74), oklch(82% 0.15 76));
 
-  /* Code. Marshell's own scheme, few hues at the chroma of the status and brand colours above. Every token is at least 4.5:1
+  /* Code. StackADE's own scheme, few hues at the chroma of the status and brand colours above. Every token is at least 4.5:1
      on every surface, and keyword, string, constant and function stay at least ΔE 15 apart (src/design/contrast.test.ts).
      Keyword is violet, string green, constant amber, function blue; the rest sit beside them or stay near neutral. */
   --code-foreground: var(--text-1);

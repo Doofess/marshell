@@ -4,11 +4,11 @@
 
 use super::copy::{self, Kind, Who};
 use super::{Banner, NotifyRequest, SoundKind};
-use marshell_protocol::api::{
+use stackade_protocol::api::{
     Attention, CommandState, LiveState, NotifyChannel, NotifySettings, QuietHours, SessionInfo, SessionState,
     SessionsSnapshot, UiView,
 };
-use marshell_protocol::hook::PermissionView;
+use stackade_protocol::hook::PermissionView;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
@@ -81,7 +81,7 @@ struct Tab {
     wait: Option<Wait>,
     done_since: Option<u64>,
     error_since: Option<u64>,
-    /// The row was Running a recognised harness at the last look, so its end is a stop. Marshell shows no status for
+    /// The row was Running a recognised harness at the last look, so its end is a stop. StackADE shows no status for
     /// one, so this is all the engine follows of it.
     recognised: bool,
     /// The recognised harness the row was launched as was running at the last look (not typed into its shell).
@@ -510,7 +510,7 @@ fn runs_typed(info: &SessionInfo) -> bool {
     info.state == SessionState::Running && is_recognised(info.foreground.as_ref().and_then(|f| f.agent.as_deref()))
 }
 
-/// Tells when a recognised harness stops, whatever its exit code. Marshell reads no status of one, so the stop is all
+/// Tells when a recognised harness stops, whatever its exit code. StackADE reads no status of one, so the stop is all
 /// there is to follow: the process of a row launched as the harness exits (the row is Exited), or the one typed into a
 /// shell leaves the foreground with the shell back at its prompt. A restart, a resume or a close ends a process too, and
 /// none of them is a stop: they leave the row Running with the prompt not yet drawn, or take the row away.
@@ -738,11 +738,11 @@ pub fn in_quiet_hours(quiet: &QuietHours, minute: u16) -> bool {
 mod tests {
     use super::*;
     use crate::notify::{BannerAction, NotifyRequest, SoundKind};
-    use marshell_protocol::api::{
+    use stackade_protocol::api::{
         Attention, CommandState, LiveState, LiveStatus, NotifyChannel, NotifySettings, QuietHours, SessionInfo,
         SessionState, SessionsSnapshot, UiView,
     };
-    use marshell_protocol::hook::{PermissionDetail, PermissionView};
+    use stackade_protocol::hook::{PermissionDetail, PermissionView};
     use std::time::{Duration, Instant};
 
     const NOON: u16 = 12 * 60;
@@ -1318,7 +1318,7 @@ mod tests {
         let mut h = H::new();
         h.obs(0.0, vec![working(1, 1)], &[]);
         let mut finished = done(1, 5);
-        finished.live.as_mut().unwrap().recap = Some(marshell_protocol::api::Recap {
+        finished.live.as_mut().unwrap().recap = Some(stackade_protocol::api::Recap {
             text: "Fixed the build.".into(),
             at_ms: 5,
         });
@@ -1755,7 +1755,7 @@ mod tests {
         assert!(h.tick(5.0).is_empty());
     }
 
-    /// #715: a request that comes after an answer Marshell never heard of has a new time, and is told as its own.
+    /// #715: a request that comes after an answer StackADE never heard of has a new time, and is told as its own.
     #[test]
     fn a_later_permission_is_told_again() {
         let mut h = H::new();
@@ -1922,7 +1922,7 @@ mod tests {
         let mut info = row(number, None);
         info.agent = None;
         info.command = command;
-        info.foreground = foreground.map(|agent| marshell_protocol::api::Foreground {
+        info.foreground = foreground.map(|agent| stackade_protocol::api::Foreground {
             program: agent.into(),
             command_line: None,
             agent: Some(agent.into()),

@@ -1,13 +1,13 @@
 //! A pull request's review threads, reviews and conversation comments, read in one call, and the cleaning that keeps
-//! text nobody sees out of what Marshell shows and pastes into an agent's prompt.
+//! text nobody sees out of what StackADE shows and pastes into an agent's prompt.
 
 use std::path::Path;
 
-use marshell_protocol::api::{
-    CommentSide, HunkRow, HunkRowKind, NoteKind, PullNote, PullThreads, ReviewThread, ReviewVerdict, ThreadComment,
-};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use stackade_protocol::api::{
+    CommentSide, HunkRow, HunkRowKind, NoteKind, PullNote, PullThreads, ReviewThread, ReviewVerdict, ThreadComment,
+};
 
 use super::actions::valid_node_id;
 use super::gh::{self, GhError};
@@ -920,9 +920,9 @@ pub fn read(gh: &Path, home: &Path, host: &str, repo: &RemoteRepo, number: u32) 
 mod tests {
     use super::*;
     use crate::agents::common::rfc3339_ms;
-    use marshell_protocol::api::HunkRowKind::{Add, Context, Del};
-    use marshell_protocol::api::{HunkRowKind, ReviewVerdict};
     use serde_json::json;
+    use stackade_protocol::api::HunkRowKind::{Add, Context, Del};
+    use stackade_protocol::api::{HunkRowKind, ReviewVerdict};
 
     fn widgets() -> RemoteRepo {
         RemoteRepo {

@@ -29,9 +29,9 @@ export const OVERLAP_FILE = "overlap-on";
 const POLL_MS = 250;
 const WIN = process.platform === "win32";
 
-/** The lock's folder, for the records and (off Windows) the sockets: MARSHELL_CARGO_LOCK_DIR (tests), else per user. */
+/** The lock's folder, for the records and (off Windows) the sockets: STACKADE_CARGO_LOCK_DIR (tests), else per user. */
 function lockDir() {
-  if (process.env.MARSHELL_CARGO_LOCK_DIR) return process.env.MARSHELL_CARGO_LOCK_DIR;
+  if (process.env.STACKADE_CARGO_LOCK_DIR) return process.env.STACKADE_CARGO_LOCK_DIR;
   const base = process.env.LOCALAPPDATA || path.join(os.homedir(), ".cache");
   return path.join(base, "marshell-cargo-lock");
 }
@@ -44,7 +44,7 @@ const sha16 = (text) => crypto.createHash("sha256").update(text).digest("hex").s
 // a killed wrapper's command can run on after the claim is freed: on Linux and macOS always, and on Windows when the
 // target is a .cmd (pnpm), whose grandchild (pnpm's node, and the cargo it starts) leaves the wrapper's job object.
 // A lock folder of its own (the tests) gets pipes of its own; the real lock's pipes are one set per machine.
-const PIPE = `marshell-cargo-slot${process.env.MARSHELL_CARGO_LOCK_DIR ? `-${sha16(path.resolve(DIR).toLowerCase())}` : ""}-`;
+const PIPE = `marshell-cargo-slot${process.env.STACKADE_CARGO_LOCK_DIR ? `-${sha16(path.resolve(DIR).toLowerCase())}` : ""}-`;
 const address = (name) => (WIN ? `\\\\.\\pipe\\${PIPE}${name}` : path.join(DIR, `slot-${name}.sock`));
 // Why anchored: the real lock's pipes have no hash, so its prefix also matches the tests' pipes, which are not its own.
 const CLAIM = /^(?:0|0-new|run|target-[0-9a-f]{16}|line-\d{15}-\d+-(?:build|run|both)(?:-[0-9a-f]{16})?)$/;
@@ -409,7 +409,7 @@ async function main(argv) {
     if (need === "build") process.stderr.write("cargo-lock: built, waiting to run the tests.\n");
   }
   if (beside.size) {
-    process.stderr.write(`Ran beside ${[...beside.values()].join(", ")}. Before acting on a failure, run it once more alone, with MARSHELL_CARGO_ALONE=1.\n`);
+    process.stderr.write(`Ran beside ${[...beside.values()].join(", ")}. Before acting on a failure, run it once more alone, with STACKADE_CARGO_ALONE=1.\n`);
   }
   return code;
 }

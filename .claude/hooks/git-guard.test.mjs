@@ -630,7 +630,7 @@ describe("Claude Code's heredoc messages", () => {
 
 describe("the repo's own PowerShell scripts", () => {
   const ROOT = path.resolve(HERE, "..", "..");
-  for (const script of ["scripts/release/smoke.ps1", "scripts/release/hooks-check.ps1", ".claude/skills/marshell-live-check/live-check.ps1"]) {
+  for (const script of ["scripts/release/smoke.ps1", "scripts/release/hooks-check.ps1", ".claude/skills/stackade-live-check/live-check.ps1"]) {
     test(`PowerShell: & ./${script}`, () => allowed(ps("builder", `& ./${script}`, { cwd: ROOT })));
     test(`Bash: pwsh -File ${script}`, () => allowed(guard("builder", `pwsh -NoProfile -File ${script}`, { cwd: ROOT })));
   }
@@ -1035,7 +1035,7 @@ describe("the merger's own steps still pass (.claude/agents/merger.md)", () => {
     "research-<topic>": "research-x",
     "<branch>": "t252",
     "<file>": "src/a.ts",
-    "<crate>": "marshell-core",
+    "<crate>": "stackade-core",
   });
   const ready = () => {
     const dir = repo("agent-rollout-x");
@@ -1060,7 +1060,7 @@ describe("a builder's own steps still pass (.claude/skills/ticket-loop/SKILL.md)
   }
 });
 
-// ---- marshell-reviewer's probe repos (#276) ----------------------------------------------------------------------
+// ---- stackade-reviewer's probe repos (#276) ----------------------------------------------------------------------
 
 describe("reviewer: a probe repo comes from test-kit.mjs, and its git stays read-only (#276)", () => {
   // Why: the owner's ruling on #276 gives the reviewer the kit, not a path rule, so its guard refuses git that changes
@@ -1094,8 +1094,8 @@ describe("reviewer: a probe repo comes from test-kit.mjs, and its git stays read
     test(`PowerShell: ${command}`, () => refused(ps("reviewer", command, { cwd: dir }), "reviewer", "changes state"));
   }
 
-  const kit = documented(".claude/agents/marshell-reviewer.md", "Probe repos", {}, ["node"]);
-  test("marshell-reviewer.md names the kit's repo command", () =>
+  const kit = documented(".claude/agents/stackade-reviewer.md", "Probe repos", {}, ["node"]);
+  test("stackade-reviewer.md names the kit's repo command", () =>
     assert.ok(kit.some((c) => c.startsWith("node .claude/hooks/test-kit.mjs repo")), kit.join("\n")));
   for (const command of kit) {
     test(`Bash: ${command} passes`, () => allowed(guard("reviewer", command, { cwd: dir })));

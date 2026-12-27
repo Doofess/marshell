@@ -17,7 +17,7 @@ describe("SettingsPage: form mode", () => {
   });
   it("locks a managed field, says who set it and gives it no editable control", () => {
     const h = renderToStaticMarkup(<SettingsPage {...base} />);
-    expect(h).toContain(esc("Set by your organisation. Marshell can't change it."));
+    expect(h).toContain(esc("Set by your organisation. StackADE can't change it."));
     expect(h).toMatch(/data-locked="true"[\s\S]*?disabled/);
   });
   it("marks the selected category with aria-current, in a nav", () => {
@@ -74,7 +74,7 @@ describe("SettingsPage: changes", () => {
     expect(h).toContain("1 change");
     expect(h).toContain("diff__lines");
     expect(h).toContain("A backup is saved first");
-    expect(h).toContain("Marshell puts that backup back, for as long as the file is unchanged since this change");
+    expect(h).toContain("StackADE puts that backup back, for as long as the file is unchanged since this change");
     const note = /<p class="change-bar__note">([\s\S]*?)<\/p>/.exec(h)![1]!;
     expect(note).not.toMatch(/only the entries|byte for byte|Advanced/);
     expect(h).toContain(">Apply<");
@@ -106,12 +106,12 @@ describe("SettingsPage: changes", () => {
 describe("SettingsPage: unsafe files", () => {
   it("read-only: says so and disables editing", () => {
     const h = renderToStaticMarkup(<SettingsPage {...base} state={{ readOnly: true, changed: true, reviewing: true }} edits={{ cleanupPeriodDays: 365 }} />);
-    expect(h).toContain(esc("This file is read-only, so Marshell can't save changes."));
+    expect(h).toContain(esc("This file is read-only, so StackADE can't save changes."));
     expect(h).not.toContain(">Apply<");
   });
   it("unparsable: fails closed, names the line, and leaves the form off", () => {
     const h = renderToStaticMarkup(<SettingsPage {...base} state={{ unparsable: true, changed: true, reviewing: true }} edits={{ model: "sonnet" }} opened={SETTINGS_TEXT_BROKEN} mode="raw" />);
-    expect(h).toContain(esc("does not parse (line 3, column ")); expect(h).toContain(esc("so Marshell won't edit it."));
+    expect(h).toContain(esc("does not parse (line 3, column ")); expect(h).toContain(esc("so StackADE won't edit it."));
     expect(h).toMatch(/Line 3/);
     expect(h).not.toContain(">Apply<");
   });

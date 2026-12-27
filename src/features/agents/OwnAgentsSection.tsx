@@ -187,7 +187,7 @@ function OwnAgentForm({ editing, onChange, onSave, onCancel }: { editing: Editin
           )}
         </div>
       ))}
-      {field("exe", "Program names to recognise", form.exeNames, (v) => set("exeNames", v), { hint: "Separate with commas or spaces. Marshell matches a running terminal to the agent by these." })}
+      {field("exe", "Program names to recognise", form.exeNames, (v) => set("exeNames", v), { hint: "Separate with commas or spaces. StackADE matches a running terminal to the agent by these." })}
       {problem && (
         <p id={ERROR_ID} className="own-agents__problem" dir="auto">
           {problem}
@@ -226,7 +226,7 @@ export function OwnAgentsSection({ endpoint, onNotice }: { endpoint: Endpoint; o
       setOwn(await ownAgents.get(endpoint));
       setMessage(null);
     } catch {
-      setMessage("Couldn't read agents.json from Marshell's core. Close this and try again.");
+      setMessage("Couldn't read agents.json from StackADE's core. Close this and try again.");
     }
   }, [endpoint]);
   useEffect(() => {
@@ -254,7 +254,7 @@ export function OwnAgentsSection({ endpoint, onNotice }: { endpoint: Endpoint; o
         const at = "remove" in change ? null : index === null ? own.agents.length : index;
         const { mine, others } = splitProblems(sent, out.problems, at);
         // The entry's own problem goes on its form; another entry's is said once for the section, naming that entry.
-        const generic = "Marshell's core refused this entry.";
+        const generic = "StackADE's core refused this entry.";
         const aside = others.length > 0 ? others.join(" ") : null;
         const onForm = editing ? (mine?.reason ?? (aside === null ? generic : undefined)) : undefined;
         if (editing) setEditing({ ...editing, busy: false, ...(onForm === undefined ? {} : { problem: onForm }) });

@@ -45,14 +45,14 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsWindowVisible};
 
 fn failed(what: &str, e: &windows_core::Error) {
-    eprintln!("Marshell: a browser page's {what} failed: {e}");
+    eprintln!("StackADE: a browser page's {what} failed: {e}");
 }
 
 /// For what an old WebView2 runtime doesn't have: said once, and the page goes on without it.
 fn missing(what: &str, e: &windows_core::Error) {
     static SAID: AtomicBool = AtomicBool::new(false);
     if !SAID.swap(true, Ordering::SeqCst) {
-        eprintln!("Marshell: this WebView2 runtime has no {what} for browser pages: {e}");
+        eprintln!("StackADE: this WebView2 runtime has no {what} for browser pages: {e}");
     }
 }
 
@@ -125,7 +125,7 @@ impl Page {
             if let Some(page) = super::page(&app, &key)
                 && let Err(e) = page.navigate(super::blank())
             {
-                eprintln!("Marshell: a browser page did not leave an address it may not be at: {e}");
+                eprintln!("StackADE: a browser page did not leave an address it may not be at: {e}");
             }
         });
     }
@@ -217,7 +217,7 @@ pub fn install(
     });
     if let Err(e) = result {
         lock(&unseen).blind();
-        eprintln!("Marshell: a browser page's handlers were not added: {e}");
+        eprintln!("StackADE: a browser page's handlers were not added: {e}");
     }
 }
 
@@ -384,7 +384,7 @@ fn focus_handlers(
     }
 }
 
-/// Marshell's keys and F12 are taken from the page (6q-0 decision 9). The key-up of a taken key is taken too, by
+/// StackADE's keys and F12 are taken from the page (6q-0 decision 9). The key-up of a taken key is taken too, by
 /// its virtual key, so a modifier let go first can't leak the release into the page. Nothing moves focus from
 /// inside this callback: what follows a taken key is posted.
 ///
@@ -525,7 +525,7 @@ fn open_devtools(app: &AppHandle, key: &str) {
         }
     });
     if let Err(e) = opened {
-        eprintln!("Marshell: a browser page's DevTools did not open: {e}");
+        eprintln!("StackADE: a browser page's DevTools did not open: {e}");
     }
 }
 
@@ -595,7 +595,7 @@ fn send_icon(app: &AppHandle, key: &str) {
         }
     });
     if let Err(e) = asked {
-        eprintln!("Marshell: a browser page's icon was not read: {e}");
+        eprintln!("StackADE: a browser page's icon was not read: {e}");
     }
 }
 
@@ -618,7 +618,7 @@ pub fn theme(page: &Webview, dark: bool) {
         }
     });
     if let Err(e) = set {
-        eprintln!("Marshell: a browser page's colour scheme was not set: {e}");
+        eprintln!("StackADE: a browser page's colour scheme was not set: {e}");
     }
 }
 

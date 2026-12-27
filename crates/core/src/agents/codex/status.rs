@@ -1,8 +1,8 @@
 //! Folds Codex CLI's hook events into a session's live status.
 
 use crate::agents::common::{DETAIL_MAX, Needed, NeededFields, WORKING, blank, wants};
-use marshell_protocol::api::{LiveState, LiveStatus, Recap, SessionMode};
 use serde_json::Value;
+use stackade_protocol::api::{LiveState, LiveStatus, Recap, SessionMode};
 
 /// The fields the status needs of each event (`common::NeededFields`). A `Stop` whose turn ended without a reply has a
 /// null `last_assistant_message`.

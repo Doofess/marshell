@@ -9,7 +9,7 @@ import "./AgentMark.css";
  * The vendor mark for a session's CLI, in the agent's brand colour. Unknown agents get the generic terminal mark.
  * `working` lets motion.css animate it with the vendor's own loop. Claude's critter is always drawn as a torso and four
  * legs in two pairs, and a working one walks (the legs step in alternate pairs while the body bobs); a working Antigravity is drawn as a bell and tentacles that move separately; a working custom agent keeps its frame and prompt still while only the underscore blinks.
- * A recognised harness's mark (`STILL_MARKS`) never works: Marshell reads no status of one, so `working` means nothing to it.
+ * A recognised harness's mark (`STILL_MARKS`) never works: StackADE reads no status of one, so `working` means nothing to it.
  */
 /** Where Antigravity's arch splits into bell and tentacles, in the 24-unit mark. Its working loop is a jellyfish swimming up. */
 const BELL_BOTTOM = 13.5;

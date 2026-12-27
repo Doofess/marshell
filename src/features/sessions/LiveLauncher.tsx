@@ -67,7 +67,7 @@ type Props = {
   onClose: () => void;
 };
 
-/** A task already made whose own marshell.json is waiting for a yes before its setup runs. */
+/** A task already made whose own stackade.json is waiting for a yes before its setup runs. */
 type Held = { task: Task; request: CreateSessionRequest; text: string; scripts: RepoScripts };
 
 /**
@@ -112,7 +112,7 @@ export function LiveLauncher({ detections, detectionFailed, endpoint, initialEle
   // What the confirm view says while it works: the worktree being made, then the program starting in it.
   const [phase, setPhase] = useState<"creating" | "starting">("creating");
   const inFlight = useRef(false);
-  // Set while the confirm view shows the worktree's own marshell.json for a yes; the task is already made.
+  // Set while the confirm view shows the worktree's own stackade.json for a yes; the task is already made.
   const held = useRef<Held | null>(null);
   const root = useRef<HTMLDivElement>(null);
 
@@ -309,7 +309,7 @@ export function LiveLauncher({ detections, detectionFailed, endpoint, initialEle
     const seq = ++planSeq.current;
     setConfirm({ state: "loading" });
     setError(reason);
-    // The repo's marshell.json is read beside the plan; a file that can't be read leaves the plan as it was, with no scripts.
+    // The repo's stackade.json is read beside the plan; a file that can't be read leaves the plan as it was, with no scripts.
     const projectPath = projects.find((p) => p.id === shown.projectId)?.path;
     const read = projectPath === undefined ? Promise.resolve(null) : getScripts(endpoint, projectPath).catch(() => null);
     Promise.all([tasksApi.plan(endpoint, taskRequest(shown, projects, taskName)), read])
@@ -347,7 +347,7 @@ export function LiveLauncher({ detections, detectionFailed, endpoint, initialEle
     onStarted(created, text);
   };
 
-  /** The task exists and its own marshell.json needs a yes before its setup runs: the card shows alone, and the two buttons are the only ways on. */
+  /** The task exists and its own stackade.json needs a yes before its setup runs: the card shows alone, and the two buttons are the only ways on. */
   const holdForAnswer = (task: Task, request: CreateSessionRequest, text: string, scripts: RepoScripts) => {
     held.current = { task, request, text, scripts };
     setConfirm({ state: "ready", commands: [], scripts: { kind: "ask", scripts, allowLabel: "Allow and run setup", cancelLabel: "Start without setup", only: true } });
@@ -371,7 +371,7 @@ export function LiveLauncher({ detections, detectionFailed, endpoint, initialEle
     }
   };
 
-  /** What happens once the worktree's own marshell.json has been read (see `afterCreate`). */
+  /** What happens once the worktree's own stackade.json has been read (see `afterCreate`). */
   const settle = async (task: Task, shownHash: string | null, request: CreateSessionRequest, text: string, fresh: RepoScripts | null): Promise<void> => {
     const next = afterCreate(shownHash, fresh);
     if (next.kind === "run") return launchSetup(task, next.hash, request, text);

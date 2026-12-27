@@ -81,7 +81,7 @@ describe("AgentsSectionView", () => {
   });
   it("renders the orphaned warning and both buttons", () => {
     const h = view({ ...SETUP, hooks: "orphaned" });
-    expect(h).toMatch(/class="agents-dialog__warning"[^>]*>[^<]*the bridge at C:\/m\/bin\/marshell-hook\.exe is missing/);
+    expect(h).toMatch(/class="agents-dialog__warning"[^>]*>[^<]*the bridge at C:\/m\/bin\/stackade-hook\.exe is missing/);
     expect(h).toContain(">Set up again</button>");
     expect(h).toContain(">Hooks off</button>");
   });
@@ -138,21 +138,21 @@ describe("AgentsSectionView", () => {
     const refused = { ...PREVIEW, can_apply: false, files: [{ ...PREVIEW.files[0]!, diff: "", status: { kind: "refused" as const, reason: "readOnly" as const, detail: "it is read-only" } }] };
     const h = view(SETUP, { kind: "setup", flow: { preview: refused, open: false, busy: false } });
     expect(h).not.toContain("consent__apply");
-    expect(h).toContain("Marshell will not edit C:/h/.claude/settings.json: it is read-only");
+    expect(h).toContain("StackADE will not edit C:/h/.claude/settings.json: it is read-only");
   });
   it("shows the core's reason for the removal, not the install wording", () => {
-    const h = view({ ...SETUP, hooks: "installed" }, { kind: "off", removal: { preview: { ...PREVIEW, reason: "Take Marshell's hooks out. Your status line was left alone." }, statusline_left: false }, busy: false });
-    expect(h).toContain("Take Marshell&#x27;s hooks out. Your status line was left alone.");
+    const h = view({ ...SETUP, hooks: "installed" }, { kind: "off", removal: { preview: { ...PREVIEW, reason: "Take StackADE's hooks out. Your status line was left alone." }, statusline_left: false }, busy: false });
+    expect(h).toContain("Take StackADE&#x27;s hooks out. Your status line was left alone.");
     expect(h).not.toContain("puts your own status line back");
   });
   it("says why a removal cannot apply, and disables Turn hooks off", () => {
     const refused = { ...PREVIEW, can_apply: false, reason: "r", files: [{ ...PREVIEW.files[0]!, diff: "", status: { kind: "refused" as const, reason: "readOnly" as const, detail: "it is read-only" } }] };
     const h = view({ ...SETUP, hooks: "installed" }, { kind: "off", removal: { preview: refused, statusline_left: false }, busy: false });
-    expect(h).toContain("Marshell will not edit C:/h/.claude/settings.json: it is read-only");
+    expect(h).toContain("StackADE will not edit C:/h/.claude/settings.json: it is read-only");
     expect(h).toMatch(/<button[^>]*disabled[^>]*>Turn hooks off</);
-    const none = { ...PREVIEW, can_apply: false, reason: "Marshell's hooks are not in the file.", files: [] };
+    const none = { ...PREVIEW, can_apply: false, reason: "StackADE's hooks are not in the file.", files: [] };
     const h2 = view({ ...SETUP, hooks: "installed" }, { kind: "off", removal: { preview: none, statusline_left: false }, busy: false });
-    expect(h2).toContain("Marshell&#x27;s hooks are not in the file.");
+    expect(h2).toContain("StackADE&#x27;s hooks are not in the file.");
   });
   it("shows the removal diff with a Turn hooks off button", () => {
     const h = view({ ...SETUP, hooks: "installed" }, { kind: "off", removal: { preview: PREVIEW, statusline_left: false }, busy: false });
@@ -206,9 +206,9 @@ describe("AgentsSectionView: Codex", () => {
     expect(withCodex(null)).not.toContain('aria-label="Codex"');
     expect(withCodex({ ...CODEX_SETUP, found: false })).not.toContain('aria-label="Codex"');
   });
-  it("keeps Codex's section with only Hooks off while Marshell's hooks outlive Codex (#62)", () => {
+  it("keeps Codex's section with only Hooks off while StackADE's hooks outlive Codex (#62)", () => {
     const h = codexSection(withCodex({ ...CODEX_SETUP, found: false, hooks: "installed" }));
-    expect(h).toContain("Codex was not found on this computer, but Marshell&#x27;s hooks are still in C:/h/.codex/hooks.json.");
+    expect(h).toContain("Codex was not found on this computer, but StackADE&#x27;s hooks are still in C:/h/.codex/hooks.json.");
     expect(h).toContain(">Hooks off</button>");
     expect(h).not.toContain(">Set up</button>");
   });
@@ -264,10 +264,10 @@ describe("AgentsSectionView: Antigravity", () => {
   it("offers status, approve and the status line, and no hand-over, each switch reachable by Tab", () => {
     const h = withAgy(AGY_SETUP, card());
     expect(h).toContain('data-agent="antigravity"');
-    expect(switchLabels(h)).toEqual(["Show status and context", "Approve from anywhere", "Keep my status line working", "Install the marshell skill"]);
-    expect(h).not.toContain("Let Marshell set the mode");
+    expect(switchLabels(h)).toEqual(["Show status and context", "Approve from anywhere", "Keep my status line working", "Install the stackade skill"]);
+    expect(h).not.toContain("Let StackADE set the mode");
     expect(h).not.toMatch(/<(input|button)[^>]*tabindex="-1"/);
-    expect(h).toContain("Add 6 hook entries in C:/h/.gemini/config/hooks.json (a new file) and chain your status line in C:/h/.gemini/antigravity-cli/settings.json. Add the marshell skill in C:/h/.gemini/config/skills/marshell/SKILL.md.");
+    expect(h).toContain("Add 6 hook entries in C:/h/.gemini/config/hooks.json (a new file) and chain your status line in C:/h/.gemini/antigravity-cli/settings.json. Add the stackade skill in C:/h/.gemini/config/skills/stackade/SKILL.md.");
   });
   it("the_antigravity_approve_toggle_says_bypass_asks_nothing", () => {
     expect(withAgy(AGY_SETUP, card())).toContain("In Bypass, Antigravity asks about nothing. In other modes it asks in its terminal.");
@@ -276,15 +276,15 @@ describe("AgentsSectionView: Antigravity", () => {
   });
   it("antigravity_removal_copy_is_exact", () => {
     expect(withAgy(AGY_SETUP, card())).toContain(
-      "Marshell removes the hook entries it added, deletes hooks.json if nothing else is in it, puts your own status line back from statusline-chain.json and deletes that file, and removes the marshell skill it added; the rest of each file stays as it is",
+      "StackADE removes the hook entries it added, deletes hooks.json if nothing else is in it, puts your own status line back from statusline-chain.json and deletes that file, and removes the stackade skill it added; the rest of each file stays as it is",
     );
     const off = withAgy({ ...AGY_SETUP, hooks: "installed" }, { kind: "off", agent: "antigravity", removal: null, busy: false });
     expect(off).toContain("Turn Antigravity hooks off");
   });
   it("a_bridge_path_refusal_shows_its_message", () => {
-    const message = "Antigravity can't run Marshell's hook from C:/100%/m/bin/marshell-hook.exe: the path holds a % or a quote.";
+    const message = "Antigravity can't run StackADE's hook from C:/100%/m/bin/stackade-hook.exe: the path holds a % or a quote.";
     const h = withAgy(AGY_SETUP, { kind: "setup", agent: "antigravity", flow: { preview: null, open: false, busy: false, error: message } });
-    expect(h).toMatch(/role="alert"[^>]*>Antigravity can&#x27;t run Marshell&#x27;s hook from C:\/100%\/m\/bin\/marshell-hook\.exe: the path holds a % or a quote\.</);
+    expect(h).toMatch(/role="alert"[^>]*>Antigravity can&#x27;t run StackADE&#x27;s hook from C:\/100%\/m\/bin\/stackade-hook\.exe: the path holds a % or a quote\.</);
     expect(h).not.toContain("consent__apply");
   });
 });
@@ -334,7 +334,7 @@ describe("AgentsSectionView WSL group", () => {
   it("the_wsl_group_lists_each_distro", () => {
     const h = wsl(["Ubuntu", "Debian"]);
     for (const agent of ["claude", "codex", "antigravity"]) expect(h).toContain(`data-wsl-group="${agent}"`);
-    expect(h).toContain("Agents you run inside a WSL distro read their own settings there. Set up writes Marshell&#x27;s hooks into that distro.");
+    expect(h).toContain("Agents you run inside a WSL distro read their own settings there. Set up writes StackADE&#x27;s hooks into that distro.");
     for (const d of ["Ubuntu", "Debian"]) {
       expect(h).toContain(`>Set up in ${d}</button>`);
       expect(h).toContain(`>Remove from ${d}</button>`);
@@ -360,7 +360,7 @@ describe("AgentsSectionView setup panel heading", () => {
     return /<h3[^>]*class="consent__name"[^>]*>([^<]*)<\/h3>/.exec(h)?.[1];
   };
   it("setup_heading_names_the_distro_for_a_distro_flow", () => {
-    expect(heading("Marshell-LC")).toBe("Claude Code in Marshell-LC");
+    expect(heading("StackADE-LC")).toBe("Claude Code in StackADE-LC");
   });
   it("setup_heading_is_unchanged_for_windows", () => {
     expect(heading()).toBe("Claude Code");
@@ -385,7 +385,7 @@ describe("AgentsSectionView with a CLI missing on Windows", () => {
       expect(card).not.toContain(">Hooks off</button>");
     });
     it(`${agent}_not_found_on_windows_keeps_its_live_status_switch`, () => {
-      // Live status is Marshell's own setting, and it governs the agent's rows in a distro too.
+      // Live status is StackADE's own setting, and it governs the agent's rows in a distro too.
       const props = agent === "codex" ? { codex: { ...CODEX_SETUP, found: false }, codexLiveStatus: true } : { antigravity: { ...AGY_SETUP, found: false }, antigravityLiveStatus: true };
       const h = renderToStaticMarkup(<AgentsSectionView setup={SETUP} {...props} panel={{ kind: "list" }} liveStatus={true} wslDistros={["Ubuntu"]} {...handlers} />);
       const from = h.indexOf(`data-agent-card="${agent}"`);

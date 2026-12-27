@@ -1,11 +1,11 @@
-//! Whether Codex trusts the hook entries Marshell added. Codex records its trust decisions in
+//! Whether Codex trusts the hook entries StackADE added. Codex records its trust decisions in
 //! `config.toml`, under `[hooks.state]`, as a hash of each hook's identity. This module only reads:
-//! it recomputes those hashes the way Codex does and compares them. Marshell never writes the file.
+//! it recomputes those hashes the way Codex does and compares them. StackADE never writes the file.
 
 use crate::agents::common::is_ours;
-use marshell_protocol::agents::HookTrust;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
+use stackade_protocol::agents::HookTrust;
 use std::path::Path;
 
 /// What Codex assumes when an entry sets no `timeout`.
@@ -64,7 +64,7 @@ pub fn hook_hash(event: &str, group: &Value, entry: &Value) -> String {
     format!("sha256:{}", hex::encode(Sha256::digest(text.as_bytes())))
 }
 
-/// Marshell's entries as (event, group index, group, handler index, entry). Codex keys its trust by
+/// StackADE's entries as (event, group index, group, handler index, entry). Codex keys its trust by
 /// the two indexes, so a user's group ahead of ours counts. Anything of an unexpected shape is skipped.
 fn ours_with_indexes(root: &Value) -> Vec<(&str, usize, &Value, usize, &Value)> {
     let mut out = Vec::new();
@@ -97,7 +97,7 @@ fn split_key(key: &str) -> Option<(&str, &str, usize, usize)> {
     Some((parts.next()?, event, group, handler))
 }
 
-/// What `config.toml` says about Marshell's entries in the hooks file at `hooks_path`. `None` when
+/// What `config.toml` says about StackADE's entries in the hooks file at `hooks_path`. `None` when
 /// `hooks` holds no entry of ours or `config_toml` does not parse. A missing `config.toml` is
 /// `Untrusted`. Every entry of ours needs a recorded hash that matches and is not disabled: any
 /// entry whose recorded hash differs makes the answer `Changed`, else any entry without a hash, a
@@ -145,9 +145,9 @@ pub fn state(hooks_path: &Path, hooks: &Value, config_toml: Option<&str>) -> Opt
 #[cfg(test)]
 mod tests {
     use super::*;
-    use marshell_protocol::agents::HookTrust;
     use serde_json::{Value, json};
     use sha2::{Digest, Sha256};
+    use stackade_protocol::agents::HookTrust;
     use std::path::Path;
 
     const CMD: &str = r#"& "C:/Users/someone/.marshell/bin/marshell-hook.exe" event --agent codex --tag mshl1"#;
@@ -162,7 +162,7 @@ mod tests {
     fn users() -> Value {
         json!({ "hooks": [{ "type": "command", "command": "echo mine" }] })
     }
-    /// Marshell's `Stop` (5 s) and `SessionEnd` (2 s) entries, after whatever groups come first.
+    /// StackADE's `Stop` (5 s) and `SessionEnd` (2 s) entries, after whatever groups come first.
     fn hooks_after(stop_before: Vec<Value>) -> Value {
         let mut stop = stop_before;
         stop.push(json!({ "hooks": [ours(5)] }));
@@ -297,7 +297,7 @@ mod tests {
     #[test]
     fn the_key_counts_the_users_groups_first() {
         let hooks = hooks_after(vec![users()]);
-        // Keyed as if Marshell's `Stop` group were first: nothing is recorded for `:1:0`.
+        // Keyed as if StackADE's `Stop` group were first: nothing is recorded for `:1:0`.
         assert_eq!(
             state_of(&hooks, Some(&config(&trusted_rows()))),
             Some(HookTrust::Untrusted)
@@ -309,7 +309,7 @@ mod tests {
 
     #[test]
     fn a_placeholder_counts_as_a_group() {
-        // Marshell's `Stop` entry sits after an empty group, so Codex keys it as `stop:1:0`.
+        // StackADE's `Stop` entry sits after an empty group, so Codex keys it as `stop:1:0`.
         let hooks = hooks_after(vec![json!({ "hooks": [] })]);
         assert_eq!(
             state_of(&hooks, Some(&config(&trusted_rows()))),
@@ -318,7 +318,7 @@ mod tests {
         let mut rows = trusted_rows();
         rows[0].0 = format!("{HOOKS_PATH}:stop:1:0");
         assert_eq!(state_of(&hooks, Some(&config(&rows))), Some(HookTrust::Trusted));
-        // An empty group is not Marshell's.
+        // An empty group is not StackADE's.
         let only_placeholder = json!({ "hooks": { "Stop": [{ "hooks": [] }] } });
         assert_eq!(state_of(&only_placeholder, Some(&config(&rows))), None);
     }

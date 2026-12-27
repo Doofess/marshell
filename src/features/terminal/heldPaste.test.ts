@@ -4,11 +4,11 @@ import { takeHeldPaste, trackHeldLines } from "./heldPaste";
 
 const NONCE = "0123456789abcdef0123456789abcdef";
 const osc = (body: string) => `\x1b]633;${body}\x1b\\`;
-/** What marshell.ps1 prints at a prompt: its marks, the prompt's text, then PSReadLine's offer as it starts to read. */
+/** What stackade.ps1 prints at a prompt: its marks, the prompt's text, then PSReadLine's offer as it starts to read. */
 const marks = `${osc(`D;0;${NONCE}`)}${osc(`P;Cwd=/C:/a;${NONCE}`)}${osc(`A;${NONCE}`)}PS C:\\a> `;
-const offer = osc(`P;MarshellAddLine=1;${NONCE}`);
+const offer = osc(`P;StackadeAddLine=1;${NONCE}`);
 const ran = `${osc(`E;python;${NONCE}`)}${osc(`C;${NONCE}`)}`;
-/** The character marshell.ps1 binds to AddLine, as `ADD_LINE` in crates/core/tests/shell_integration.rs, which a real PSReadLine reads. */
+/** The character stackade.ps1 binds to AddLine, as `ADD_LINE` in crates/core/tests/shell_integration.rs, which a real PSReadLine reads. */
 const BR = String.fromCharCode(0xfdd0);
 
 /** A real xterm.js that has parsed `output`, and what its program gets when `text` is pasted: null when xterm's own paste runs. */
@@ -87,7 +87,7 @@ describe("a paste that stays as it was", () => {
   });
   it("is several lines when a program in front printed the offer without the tab's nonce", async () => {
     const other = "f".repeat(32);
-    const t = await terminal(marks + offer + ran + osc(`A;${other}`) + osc(`P;MarshellAddLine=1;${other}`) + osc("P;MarshellAddLine=1"));
+    const t = await terminal(marks + offer + ran + osc(`A;${other}`) + osc(`P;StackadeAddLine=1;${other}`) + osc("P;StackadeAddLine=1"));
     expect(t.paste("a\nb")).toBeNull();
   });
   it("is several lines in a program that asked for bracketed paste, also one a key of the prompt started (fzf)", async () => {

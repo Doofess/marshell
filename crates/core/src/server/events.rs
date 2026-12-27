@@ -1,7 +1,7 @@
 //! `GET /v1/events`: pushes the session list and the held permission requests to the UI. Every
 //! message is a text frame: `{"type":"sessions","data":SessionsSnapshot}` and
 //! `{"type":"permissions","data":[PermissionView]}` (oldest request first) and
-//! `{"type":"opens","data":[PaneOpen]}` (what `marshell open` asked for and the app has not answered, oldest first).
+//! `{"type":"opens","data":[PaneOpen]}` (what `stade open` asked for and the app has not answered, oldest first).
 //! Each kind is sent once on connect (in that order), then once per change.
 //! The UI sends nothing; whatever text it does send is ignored.
 
@@ -11,9 +11,9 @@ use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::response::Response;
 use futures_util::SinkExt;
 use futures_util::StreamExt;
-use marshell_protocol::api::{PaneOpen, SessionsSnapshot};
-use marshell_protocol::brand;
-use marshell_protocol::hook::PermissionView;
+use stackade_protocol::api::{PaneOpen, SessionsSnapshot};
+use stackade_protocol::brand;
+use stackade_protocol::hook::PermissionView;
 use std::time::Duration;
 use tokio::sync::watch;
 

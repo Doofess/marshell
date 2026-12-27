@@ -9,7 +9,7 @@ const RETRY_MAX_MS = 5000;
 
 /**
  * The core's push channel. Every `sessions` frame is the whole list, so callers replace their state
- * on each one; so is every `permissions` frame (the requests being held) and every `opens` frame (the `marshell open` requests still waiting). Reconnects with backoff; the core sends a fresh snapshot on every connect.
+ * on each one; so is every `permissions` frame (the requests being held) and every `opens` frame (the `stade open` requests still waiting). Reconnects with backoff; the core sends a fresh snapshot on every connect.
  */
 export class EventSocket {
   private ws: WebSocket | null = null;

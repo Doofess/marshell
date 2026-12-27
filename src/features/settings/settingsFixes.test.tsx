@@ -29,7 +29,7 @@ describe("a file that does not parse", () => {
     const h = page({ state: { unparsable: true }, opened: SETTINGS_TEXT_BROKEN });
     expect(h).toContain("does not parse (line 3, column ");
     expect(h).toContain("settings.json");
-    expect(h).toContain("so Marshell won&#x27;t edit it.");
+    expect(h).toContain("so StackADE won&#x27;t edit it.");
   });
   it("says the line is unknown with an en dash when it cannot tell", () => {
     expect(page({ state: { unparsable: true }, opened: SETTINGS_TEXT })).toContain("(line –)");
@@ -63,10 +63,10 @@ describe("what the strip counts and previews", () => {
 });
 
 describe("every file a category edits has its own path", () => {
-  it("points Codex and Antigravity at their own files, not Marshell's", () => {
+  it("points Codex and Antigravity at their own files, not StackADE's", () => {
     expect(settingsPath("codex")).toContain(".codex");
     expect(settingsPath("antigravity")).toBe("C:\\Users\\Home Office\\.gemini\\antigravity-cli\\settings.json");
-    expect(settingsPath("general")).toContain(".marshell");
+    expect(settingsPath("general")).toContain(".stackade");
   });
 });
 

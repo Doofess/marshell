@@ -40,8 +40,8 @@ describe("every consent headline tells the truth about its diff", () => {
 describe("the bridge path has a space in it, so every command in every diff quotes it", () => {
   for (const [name, s] of [...Object.entries(CONSENT)]) {
     it(`${name}: no added line runs the bridge from an unquoted path`, () => {
-      const lines = added(s.plan.diff).filter((t) => t.includes("marshell-hook"));
-      for (const t of lines) expect(t, t).toMatch(/(?:\\"|")C:\/Users\/Home Office\/\.marshell\/bin\/marshell-hook\.exe(?:\\"|")/);
+      const lines = added(s.plan.diff).filter((t) => t.includes("stackade-hook"));
+      for (const t of lines) expect(t, t).toMatch(/(?:\\"|")C:\/Users\/Home Office\/\.stackade\/bin\/stackade-hook\.exe(?:\\"|")/);
     });
   }
 });
@@ -75,7 +75,7 @@ describe("the Codex diff writes hooks.json in the shape Codex documents", () => 
     expect(only("PermissionRequest").command).toContain(" permission --agent codex");
   });
   it("every command runs the bridge through PowerShell's call operator, quoted, and names the agent and the tag", () => {
-    for (const e of EVENTS) expect(only(e).command, e).toMatch(/^& "C:\/Users\/Home Office\/\.marshell\/bin\/marshell-hook\.exe" (?:event|permission) --agent codex --tag mshl1$/);
+    for (const e of EVENTS) expect(only(e).command, e).toMatch(/^& "C:\/Users\/Home Office\/\.stackade\/bin\/stackade-hook\.exe" (?:event|permission) --agent codex --tag stade1$/);
   });
   it("timeouts are explicit seconds: 5 for telemetry, 2 for SessionEnd and Interrupt, 600 for the permission decision", () => {
     for (const e of EVENTS) expect(only(e).timeout, e).toBe(e === "PermissionRequest" ? 600 : e === "SessionEnd" || e === "Interrupt" ? 2 : 5);
@@ -122,28 +122,28 @@ describe("the Antigravity diff writes ~/.gemini/config/hooks.json in the shape i
   const hooksJson = (): Record<string, Record<string, unknown>> => JSON.parse(added(section(HOOKS_PATH)).join("\n"));
   type Handler = { type: string; command: string; timeout: number };
   const handlers = (event: string): Handler[] => {
-    const v = hooksJson().marshell![event] as Array<Handler | { matcher: string; hooks: Handler[] }>;
+    const v = hooksJson().stackade![event] as Array<Handler | { matcher: string; hooks: Handler[] }>;
     return v.flatMap((x) => ("hooks" in x ? x.hooks : [x]));
   };
 
-  it("is a new file holding one named hook, marshell, that is on", () => {
+  it("is a new file holding one named hook, stackade, that is on", () => {
     expect(parseUnifiedDiff(CONSENT.antigravity.plan.diff).files).toContain(HOOKS_PATH);
     expect(section(HOOKS_PATH)).toMatch(/^--- \/dev\/null$/m);
-    expect(Object.keys(hooksJson())).toEqual(["marshell"]);
-    expect(hooksJson().marshell!.enabled).toBe(true);
+    expect(Object.keys(hooksJson())).toEqual(["stackade"]);
+    expect(hooksJson().stackade!.enabled).toBe(true);
   });
   it("groups the tool events by a matcher that takes every tool, and lists the other four flat", () => {
-    const m = hooksJson().marshell!;
+    const m = hooksJson().stackade!;
     for (const e of ["PreToolUse", "PostToolUse"]) expect(m[e], e).toEqual([{ matcher: ".*", hooks: expect.any(Array) }]);
     for (const e of ["SessionStart", "PreInvocation", "PostInvocation", "Stop"]) for (const h of m[e] as Handler[]) expect(h.type, e).toBe("command");
   });
   it("one command per event, and each names its event: Antigravity's payload does not say which event fired", () => {
     // The order core writes them in: PreToolUse, then STATUS_EVENTS (crates/core/src/agents/antigravity/hooks.rs).
     const events = ["PreToolUse", "SessionStart", "PostToolUse", "PreInvocation", "PostInvocation", "Stop"];
-    expect(Object.keys(hooksJson().marshell!).filter((k) => k !== "enabled")).toEqual(events);
+    expect(Object.keys(hooksJson().stackade!).filter((k) => k !== "enabled")).toEqual(events);
     for (const e of events) {
       expect(handlers(e), e).toHaveLength(1);
-      expect(handlers(e)[0]!.command).toMatch(new RegExp(`^"C:/Users/Home Office/\\.marshell/bin/marshell-hook\\.exe" (?:event|permission) --agent antigravity --event ${e} --tag mshl1$`));
+      expect(handlers(e)[0]!.command).toMatch(new RegExp(`^"C:/Users/Home Office/\\.stackade/bin/stackade-hook\\.exe" (?:event|permission) --agent antigravity --event ${e} --tag stade1$`));
     }
   });
   it("PreToolUse is the permission hook with a 600 s timeout (the default 30 would cut a person off); the rest are events capped at 10 s", () => {
@@ -162,7 +162,7 @@ describe("the Antigravity diff writes ~/.gemini/config/hooks.json in the shape i
       "Turn off dangerouslySkipPermissions in C:\\Users\\Home Office\\.gemini\\antigravity-cli\\settings.json.",
     );
     expect(s.plan.removal).toBe(
-      "Marshell removes the hook entries it added, deletes hooks.json if nothing else is in it, puts your own status line back from statusline-chain.json and deletes that file, and turns dangerouslySkipPermissions back on; the rest of each file stays as it is.",
+      "StackADE removes the hook entries it added, deletes hooks.json if nothing else is in it, puts your own status line back from statusline-chain.json and deletes that file, and turns dangerouslySkipPermissions back on; the rest of each file stays as it is.",
     );
   });
   it("puts no hooks in settings.json: Antigravity reads them only from hooks.json", () => {
@@ -196,26 +196,26 @@ describe("chaining the status line keeps the user's own command visible", () => 
 
 describe("undo copy says what removal does for each CLI, and promises nothing more", () => {
   it("Claude: removes the hook entries and puts the user's own status line back from the chain file", () => {
-    expect(CONSENT.claude.plan.removal).toBe("Marshell removes the hook entries it added and puts your own status line back from statusline-chain.json and deletes that file; the rest of the file stays as it is.");
+    expect(CONSENT.claude.plan.removal).toBe("StackADE removes the hook entries it added and puts your own status line back from statusline-chain.json and deletes that file; the rest of the file stays as it is.");
   });
   it("Codex: removes its hook entries, and says nothing about a status line it never chained", () => {
-    expect(CONSENT.codex.plan.removal).toBe("Marshell removes the hook entries it added; the rest of the file stays as it is.");
+    expect(CONSENT.codex.plan.removal).toBe("StackADE removes the hook entries it added; the rest of the file stays as it is.");
     expect(CONSENT.codex.plan.removal).not.toContain("status line");
   });
   it("Antigravity: removes its hook from the hooks.json it created (deleting the file only if nothing else is in it) and puts the status line back", () => {
     expect(CONSENT.antigravity.plan.removal).toBe(
-      "Marshell removes the hook entries it added, deletes hooks.json if nothing else is in it, and puts your own status line back from statusline-chain.json and deletes that file; the rest of each file stays as it is.",
+      "StackADE removes the hook entries it added, deletes hooks.json if nothing else is in it, and puts your own status line back from statusline-chain.json and deletes that file; the rest of each file stays as it is.",
     );
     expect(removalCopy("antigravity", { status: false, approve: false, statusline: true, skill: false }, { hooksFile: "hooks.json", created: true })).toBe(
-      "Marshell puts your own status line back from statusline-chain.json and deletes that file; the rest of the file stays as it is.",
+      "StackADE puts your own status line back from statusline-chain.json and deletes that file; the rest of the file stays as it is.",
     );
     expect(removalCopy("antigravity", { status: true, approve: true, statusline: false, skill: false }, { hooksFile: "hooks.json", created: false })).toBe(
-      "Marshell removes the hook entries it added; the rest of the file stays as it is.",
+      "StackADE removes the hook entries it added; the rest of the file stays as it is.",
     );
   });
   it("follows the switches: with the status line off, Claude's undo does not mention the chain file", () => {
-    expect(removalCopy("claude", { status: true, approve: true, statusline: false, skill: false })).toBe("Marshell removes the hook entries it added; the rest of the file stays as it is.");
-    expect(removalCopy("claude", { status: false, approve: false, statusline: false, skill: false })).toBe("Marshell changes nothing, so there is nothing to undo.");
+    expect(removalCopy("claude", { status: true, approve: true, statusline: false, skill: false })).toBe("StackADE removes the hook entries it added; the rest of the file stays as it is.");
+    expect(removalCopy("claude", { status: false, approve: false, statusline: false, skill: false })).toBe("StackADE changes nothing, so there is nothing to undo.");
   });
   it("never claims that only added entries are removed when a status line command was replaced, and never names a page that does not exist", () => {
     for (const s of Object.values(CONSENT)) expect(s.plan.removal).not.toMatch(/byte for byte|Remove all hooks|Advanced|removes only the entries/);
@@ -226,12 +226,12 @@ describe("a file that cannot be written is never described as about to change", 
   const readOnly = DETECTIONS.readOnly[1]!;
   it("says the file is read-only instead of 'Add 7 hook entries'", () => {
     const text = consentHeadline(readOnly, ALL);
-    expect(text).toBe(`${readOnly.configPath} is read-only, so Marshell will not edit it.`);
+    expect(text).toBe(`${readOnly.configPath} is read-only, so StackADE will not edit it.`);
     expect(text).not.toMatch(/^Add /);
   });
   it("the read-only card has no switches and gives the reason", () => {
     const h = renderToStaticMarkup(createElement(ConsentCard, { scenario: CONSENT.readOnlyCodex, on: ALL }));
-    expect(h).toContain("is read-only, so Marshell will not edit it.");
+    expect(h).toContain("is read-only, so StackADE will not edit it.");
     expect(h).toContain("The file is read-only.");
     expect(h).not.toContain('role="switch"');
     expect(h).not.toContain("View exact changes");

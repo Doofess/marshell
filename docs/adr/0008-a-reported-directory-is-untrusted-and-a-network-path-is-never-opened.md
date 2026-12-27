@@ -3,7 +3,7 @@
 - Status: accepted
 - Date: 2026-12-08
 
-A tab's current directory comes from what its shell or harness prints (spec #400; `docs/research/2026-12-08-shell-current-folder.md`). Any program in the tab can print the same report, so a hostile one, such as a script from a repository the person cloned, can name any path. Windows opens a UNC path (`\\host\share`) by connecting to that host and sending the person's NTLM credentials, as ADR 0001 records for a Write target. So a report must never make Marshell touch the network.
+A tab's current directory comes from what its shell or harness prints (spec #400; `docs/research/2026-12-08-shell-current-folder.md`). Any program in the tab can print the same report, so a hostile one, such as a script from a repository the person cloned, can name any path. Windows opens a UNC path (`\\host\share`) by connecting to that host and sending the person's NTLM credentials, as ADR 0001 records for a Write target. So a report must never make StackADE touch the network.
 
 The decision:
 
@@ -22,4 +22,4 @@ The decision:
 ## Consequences
 
 - `docs/PLAN.md` slice #400's decisions amend 6r-1b decision 29, which left the guard as it was. Its other refusals stay, with the settings folder's "Choose a folder on this PC." among them.
-- The file guard's WSL exception is high-risk code: `marshell-reviewer` reads it before it merges.
+- The file guard's WSL exception is high-risk code: `stackade-reviewer` reads it before it merges.

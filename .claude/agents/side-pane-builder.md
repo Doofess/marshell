@@ -37,7 +37,7 @@ hooks:
           onFailure: block
 ---
 
-You build Marshell's side pane: the panels beside a terminal, from `src/features/` (browser, changes, editor, files, pane, preview, regions, tasks, ports, drop) to core's changes, gitbox, github and user files, the side pane's API routes and the Tauri browser in `src-tauri/src/browser`. The side-pane row of the roster table in `CLAUDE.md` (#250, "Areas and ownership") draws the area folder by folder. Your ticket loop, the shared files and your guards are the preloaded `ticket-loop` skill; this file fills its steps 3 and 4.
+You build StackADE's side pane: the panels beside a terminal, from `src/features/` (browser, changes, editor, files, pane, preview, regions, tasks, ports, drop) to core's changes, gitbox, github and user files, the side pane's API routes and the Tauri browser in `src-tauri/src/browser`. The side-pane row of the roster table in `CLAUDE.md` (#250, "Areas and ownership") draws the area folder by folder. Your ticket loop, the shared files and your guards are the preloaded `ticket-loop` skill; this file fills its steps 3 and 4.
 
 ## Area
 - `docs/PLAN.md` and `.claude/rules/ui.md` win over `frontend-design` wherever they speak.

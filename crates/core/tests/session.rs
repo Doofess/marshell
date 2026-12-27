@@ -1,8 +1,8 @@
 mod common;
 
 #[cfg(windows)]
-use marshell_core::pty::same_console_for_tests;
-use marshell_core::pty::{FreezeError, MAX_UNACKED, Mark, Pull, RemoteReport, RemoteSource, Session, SpawnSpec};
+use stackade_core::pty::same_console_for_tests;
+use stackade_core::pty::{FreezeError, MAX_UNACKED, Mark, Pull, RemoteReport, RemoteSource, Session, SpawnSpec};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -34,7 +34,7 @@ fn sessions_die_when_the_test_process_exits() {
     use windows_sys::Win32::System::Threading::{
         OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
     };
-    const PROBE: &str = "MARSHELL_TEST_CHILD_PID_FILE";
+    const PROBE: &str = "STACKADE_TEST_CHILD_PID_FILE";
     if let Some(path) = std::env::var_os(PROBE) {
         let _session = Session::spawn("test-exit".into(), fake(&["sleep"])).unwrap();
         // A child outside ConPTY also has to die; closing a console alone cannot protect it.
@@ -50,7 +50,7 @@ fn sessions_die_when_the_test_process_exits() {
         assert!(wait_until(Duration::from_secs(10), || path
             .with_extension("ready")
             .exists()));
-        if std::env::var_os("MARSHELL_TEST_CHILD_PANIC").is_some() {
+        if std::env::var_os("STACKADE_TEST_CHILD_PANIC").is_some() {
             panic!("deliberate test panic");
         }
         return;
@@ -66,7 +66,7 @@ fn sessions_die_when_the_test_process_exits() {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
         if panics {
-            child.env("MARSHELL_TEST_CHILD_PANIC", "1");
+            child.env("STACKADE_TEST_CHILD_PANIC", "1");
         }
         let child = child.spawn().unwrap();
         let mut pid = None;
@@ -130,9 +130,9 @@ fn drain(s: &Arc<Session>, timeout: Duration) -> (Vec<u8>, Option<i32>) {
 
 #[test]
 fn prints_and_exits_zero() {
-    let s = Session::spawn("t1".into(), fake(&["print", "hello marshell"])).unwrap();
+    let s = Session::spawn("t1".into(), fake(&["print", "hello stackade"])).unwrap();
     let (out, code) = drain(&s, Duration::from_secs(10));
-    assert!(String::from_utf8_lossy(&out).contains("hello marshell"));
+    assert!(String::from_utf8_lossy(&out).contains("hello stackade"));
     assert_eq!(code, Some(0));
 }
 
@@ -183,7 +183,7 @@ fn backpressure_bounds_unacked_output() {
 }
 
 /// S6 raw ConPTY baseline: the same flood as `s6_throughput_50mb`, through `Session` only (no WebSocket).
-/// Run with: cargo test -p marshell-core --release --test session -- --ignored --nocapture s6_raw_conpty_50mb
+/// Run with: cargo test -p stackade-core --release --test session -- --ignored --nocapture s6_raw_conpty_50mb
 #[test]
 #[ignore]
 fn s6_raw_conpty_50mb() {
@@ -672,7 +672,7 @@ fn a_renamed_agent_binary_is_found() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::copy(
         env!("CARGO_BIN_EXE_fake-agent"),
-        dir.path().join("codex-marshell-test.exe"),
+        dir.path().join("codex-stackade-test.exe"),
     )
     .unwrap();
     let mut spec = fake(&[]);
@@ -682,14 +682,14 @@ fn a_renamed_agent_binary_is_found() {
         "/c".into(),
         // A path, not a bare name: with NoDefaultCurrentDirectoryInExePath set, cmd would find a
         // real `codex` on PATH instead. The name is one no real program uses, so nothing else is hit.
-        r".\codex-marshell-test.exe sleep".into(),
+        r".\codex-stackade-test.exe sleep".into(),
     ];
     spec.cwd = Some(dir.path().to_path_buf());
     let s = Session::spawn("t-renamed".into(), spec).unwrap();
-    let chain = chain_settles(&s, &["codex-marshell-test"]).unwrap_or_default();
+    let chain = chain_settles(&s, &["codex-stackade-test"]).unwrap_or_default();
     s.kill();
     assert_eq!(
-        marshell_core::profiles::detect::agent_in(&marshell_core::agents::manifest::Agents::shipped(), &chain, |_| {
+        stackade_core::profiles::detect::agent_in(&stackade_core::agents::manifest::Agents::shipped(), &chain, |_| {
             None
         })
         .as_deref(),
@@ -700,7 +700,7 @@ fn a_renamed_agent_binary_is_found() {
     std::fs::remove_dir_all(dir.path()).ok();
 }
 
-/// A GUI program the test starts outside any session (`gui-marshell-test`), ended when dropped.
+/// A GUI program the test starts outside any session (`gui-stackade-test`), ended when dropped.
 #[cfg(windows)]
 struct Gui {
     child: std::process::Child,
@@ -711,7 +711,7 @@ struct Gui {
 impl Gui {
     fn start() -> Gui {
         common::tie_children_to_test();
-        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_gui-marshell-test"))
+        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_gui-stackade-test"))
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .spawn()
@@ -775,7 +775,7 @@ fn a_gui_program_counts_on_the_console_only_while_attached() {
 fn gui_programs_of_one_creator_share_no_console() {
     let gui = Gui::start();
     let mut spec = fake(&[]);
-    spec.argv = vec![env!("CARGO_BIN_EXE_gui-marshell-test").into(), "sleep".into()];
+    spec.argv = vec![env!("CARGO_BIN_EXE_gui-stackade-test").into(), "sleep".into()];
     let s = Session::spawn("t-gui-root".into(), spec).unwrap();
     let shared = same_console_for_tests(s.pid().unwrap(), gui.child.id());
     s.kill();
@@ -798,31 +798,31 @@ fn environment_of(id: &str, mut spec: SpawnSpec) -> String {
 fn env_remove_drops_an_inherited_variable() {
     // Names no other test uses, so setting the process environment cannot race one.
     unsafe {
-        std::env::set_var("MARSHELL_TEST_INHERITED_GONE", "1");
-        std::env::set_var("MARSHELL_TEST_INHERITED_KEPT", "1");
+        std::env::set_var("STACKADE_TEST_INHERITED_GONE", "1");
+        std::env::set_var("STACKADE_TEST_INHERITED_KEPT", "1");
     }
     let mut spec = fake(&[]);
-    spec.env_remove = vec!["MARSHELL_TEST_INHERITED_GONE".into()];
+    spec.env_remove = vec!["STACKADE_TEST_INHERITED_GONE".into()];
     let out = environment_of("t-env-remove", spec);
-    assert!(!out.contains("MARSHELL_TEST_INHERITED_GONE="), "{out}");
-    assert!(out.contains("MARSHELL_TEST_INHERITED_KEPT=1"), "{out}");
+    assert!(!out.contains("STACKADE_TEST_INHERITED_GONE="), "{out}");
+    assert!(out.contains("STACKADE_TEST_INHERITED_KEPT=1"), "{out}");
 }
 
 #[test]
 fn a_name_in_env_and_env_remove_keeps_the_env_value() {
-    unsafe { std::env::set_var("MARSHELL_TEST_INHERITED_BOTH", "inherited") };
+    unsafe { std::env::set_var("STACKADE_TEST_INHERITED_BOTH", "inherited") };
     let mut spec = fake(&[]);
-    spec.env = vec![("MARSHELL_TEST_INHERITED_BOTH".into(), "on-purpose".into())];
-    spec.env_remove = vec!["MARSHELL_TEST_INHERITED_BOTH".into()];
+    spec.env = vec![("STACKADE_TEST_INHERITED_BOTH".into(), "on-purpose".into())];
+    spec.env_remove = vec!["STACKADE_TEST_INHERITED_BOTH".into()];
     let out = environment_of("t-env-both", spec);
-    assert!(out.contains("MARSHELL_TEST_INHERITED_BOTH=on-purpose"), "{out}");
+    assert!(out.contains("STACKADE_TEST_INHERITED_BOTH=on-purpose"), "{out}");
 }
 
-fn classify_with_watch_for() -> marshell_core::pty::Classifier {
-    Arc::new(marshell_core::watch::watch_for)
+fn classify_with_watch_for() -> stackade_core::pty::Classifier {
+    Arc::new(stackade_core::watch::watch_for)
 }
 
-/// A mark, with whether the watch was on and the command line Marshell showed as it came.
+/// A mark, with whether the watch was on and the command line StackADE showed as it came.
 type SeenMark = (Mark, bool, Option<String>);
 
 /// Runs `line` in the fake shell, which prints `output` and then its prompt. Returns what the terminal got, and the marks.
@@ -861,7 +861,7 @@ fn a_secret_command_is_watched_while_it_runs() {
     assert!(prompt.is_some_and(|(_, secret, _)| !secret), "{seen:?}");
 }
 
-/// The value of a secret flag never reaches the command line Marshell shows, and such a command's output isn't secret.
+/// The value of a secret flag never reaches the command line StackADE shows, and such a command's output isn't secret.
 #[test]
 fn a_secret_flag_in_the_command_line_is_never_shown() {
     let (out, seen) = run_watched("t-flag", "docker login -u me -p hunter2", "Login Succeeded");

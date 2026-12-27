@@ -1,4 +1,4 @@
-//! The recognised harnesses (`GLOSSARY.md`): the data that lets Marshell find, start and label a harness it has no
+//! The recognised harnesses (`GLOSSARY.md`): the data that lets StackADE find, start and label a harness it has no
 //! adapter for. A recognised harness starts with its plain command: no mode, first prompt or continue.
 
 use crate::agents::manifest::{AgentManifest, PromptStyle};
@@ -120,7 +120,7 @@ pub const RECOGNISED: [Recognised; 9] = [
     Recognised {
         commands: &["copilot"],
         // VS Code's `copilot-shim` folder holds a `copilot` that starts the real one as its child, and may offer to
-        // install it; Marshell never runs it (6n1 decision 11). Winget puts the real one in its own folder, which may
+        // install it; StackADE never runs it (6n1 decision 11). Winget puts the real one in its own folder, which may
         // not be on the PATH a tab gets (`docs/research/2026-11-06-copilot-cli.md`).
         reject_paths: &["\\copilot-shim\\"],
         looks_past_rejects: true,

@@ -12,21 +12,21 @@ const text = (h: string) => h.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim
 describe("SkillRow", () => {
   it("none: says it is not installed and offers the install", () => {
     const h = html("none");
-    expect(h).toContain('aria-label="marshell skill"');
-    expect(text(h)).toBe("Not installed. Install the marshell skill");
+    expect(h).toContain('aria-label="stackade skill"');
+    expect(text(h)).toBe("Not installed. Install the stackade skill");
   });
   it("installed: shows the path and offers the removal", () => {
-    expect(text(html("installed"))).toBe(`Installed in ${SETUP.skill_path}. Remove the marshell skill`);
+    expect(text(html("installed"))).toBe(`Installed in ${SETUP.skill_path}. Remove the stackade skill`);
   });
   it("outdated: says a newer version is ready", () => {
-    expect(text(html("outdated"))).toBe("A newer version is ready. Update the marshell skill");
+    expect(text(html("outdated"))).toBe("A newer version is ready. Update the stackade skill");
   });
   it("edited: says it changed and that updating shows what changes", () => {
-    expect(text(html("edited"))).toBe("Changed since Marshell wrote it. Updating shows what changes. Update the marshell skill");
+    expect(text(html("edited"))).toBe("Changed since StackADE wrote it. Updating shows what changes. Update the stackade skill");
   });
   it("unavailable: its line is the problem and there is no button", () => {
-    const h = html("unavailable", null, "Marshell will not edit X: No.");
-    expect(text(h)).toBe("Marshell will not edit X: No.");
+    const h = html("unavailable", null, "StackADE will not edit X: No.");
+    expect(text(h)).toBe("StackADE will not edit X: No.");
     expect(h).not.toContain("<button");
   });
   it("an open flow shows the diff toggle and Apply", () => {

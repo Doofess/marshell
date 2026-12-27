@@ -17,7 +17,7 @@ use std::sync::{RwLock, RwLockWriteGuard, TryLockError};
 use std::time::{Duration, SystemTime};
 
 /// The file in a sandbox that holds its checkout's path, as UTF-8 with no line break.
-pub const OWNER_FILE: &str = "marshell-checkout";
+pub const OWNER_FILE: &str = "stackade-checkout";
 pub const UNUSED_AFTER: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const TEMP_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
 pub(super) const TOUCH_EVERY: Duration = Duration::from_secs(60 * 60);
@@ -358,7 +358,7 @@ mod tests {
 
     const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
-    /// A scratch folder holding a Marshell `home/` and the checkouts, all under one temp folder.
+    /// A scratch folder holding a StackADE `home/` and the checkouts, all under one temp folder.
     struct Scratch {
         _tmp: tempfile::TempDir,
         root: PathBuf,
@@ -699,7 +699,7 @@ mod tests {
         sweep(&s.home, now);
         assert!(!exists(&ours));
         assert!(theirs.iter().all(|path| exists(path)));
-        assert!(temp_name(".index.4242-17.tmp") && temp_name(".marshell-checkout.1-2.tmp"));
+        assert!(temp_name(".index.4242-17.tmp") && temp_name(".stackade-checkout.1-2.tmp"));
         assert!(!temp_name(".index.4242-17.tmp.bak") && !temp_name("index.1-2.tmp"));
         // Uninstall takes its own temp files whatever their age, and leaves the others with the folder.
         assert_eq!(remove_all(&s.home), 1);

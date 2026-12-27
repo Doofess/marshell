@@ -4,9 +4,9 @@ mod common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use marshell_core::pty::Session;
-use marshell_core::server::{AppState, router};
-use marshell_protocol::api::ShellFamily;
+use stackade_core::pty::Session;
+use stackade_core::server::{AppState, router};
+use stackade_protocol::api::ShellFamily;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -71,7 +71,7 @@ fn write(path: &Path, text: &str) {
     std::fs::write(path, text).unwrap();
 }
 
-/// A scratch folder with an empty git config to point plain git at, and a Marshell `home/`.
+/// A scratch folder with an empty git config to point plain git at, and a StackADE `home/`.
 struct Scratch {
     _tmp: tempfile::TempDir,
     root: PathBuf,
@@ -461,7 +461,7 @@ async fn start_capture_tab(
         } else {
             matches!(
                 session.pull(0, 64 * 1024),
-                marshell_core::pty::Pull::Data { bytes, .. } if String::from_utf8_lossy(&bytes).contains("plain-ready")
+                stackade_core::pty::Pull::Data { bytes, .. } if String::from_utf8_lossy(&bytes).contains("plain-ready")
             )
         };
         if ready {
@@ -544,7 +544,7 @@ macro_rules! grok_flag {
     ($flag:ident, $reader:ident) => {
         static $flag: AtomicBool = AtomicBool::new(true);
 
-        fn $reader(_: &marshell_core::agents::manifest::Agents, _: &Session) -> Option<Option<String>> {
+        fn $reader(_: &stackade_core::agents::manifest::Agents, _: &Session) -> Option<Option<String>> {
             Some($flag.load(Ordering::SeqCst).then(|| "grok".into()))
         }
     };
@@ -560,7 +560,7 @@ grok_flag!(GROK_BEFORE_FILE_COMMENTS, grok_for_file_comments);
 fn shell_with_claude_in_front(
     dir: &Path,
     mode: &str,
-    read: marshell_core::server::ForegroundReader,
+    read: stackade_core::server::ForegroundReader,
 ) -> (tokio::runtime::Runtime, axum::Router, String, PathBuf) {
     let (rt, _state, app, tab, log) = shell_with_claude_and_state(dir, mode, read);
     (rt, app, tab, log)
@@ -570,7 +570,7 @@ fn shell_with_claude_in_front(
 fn shell_with_claude_and_state(
     dir: &Path,
     mode: &str,
-    read: marshell_core::server::ForegroundReader,
+    read: stackade_core::server::ForegroundReader,
 ) -> (tokio::runtime::Runtime, AppState, axum::Router, String, PathBuf) {
     let state = capture_state(dir, mode, ShellFamily::Posix, &[], windir_conf).with_foreground_reader(read);
     let app = router(state.clone());
@@ -580,7 +580,7 @@ fn shell_with_claude_and_state(
     state.registry().set_foreground(
         &tab,
         generation,
-        Some(marshell_protocol::api::Foreground {
+        Some(stackade_protocol::api::Foreground {
             program: "claude".into(),
             command_line: None,
             agent: Some("claude".into()),
@@ -591,7 +591,7 @@ fn shell_with_claude_and_state(
 }
 
 /// What #464's seam answers a request to type into Grok Build.
-const GROK_REFUSAL: &str = "Marshell can't tell when it is safe to type into Grok Build, so it types nothing there.";
+const GROK_REFUSAL: &str = "StackADE can't tell when it is safe to type into Grok Build, so it types nothing there.";
 
 /// The 409 of a request refused because a recognised harness is in front: `(status, reason)`.
 async fn refusal_of(res: axum::response::Response) -> (StatusCode, String) {
@@ -659,15 +659,15 @@ fn comments_by_file_never_type_into_a_recognised_harness_a_fresh_read_finds_in_f
 }
 
 static ASK_IN_REVIEW: common::AskOnRead = common::AskOnRead::new();
-fn ask_in_review(_: &marshell_core::agents::manifest::Agents, _: &Session) -> Option<Option<String>> {
+fn ask_in_review(_: &stackade_core::agents::manifest::Agents, _: &Session) -> Option<Option<String>> {
     ASK_IN_REVIEW.read()
 }
 static ASK_IN_COMMENTS: common::AskOnRead = common::AskOnRead::new();
-fn ask_in_comments(_: &marshell_core::agents::manifest::Agents, _: &Session) -> Option<Option<String>> {
+fn ask_in_comments(_: &stackade_core::agents::manifest::Agents, _: &Session) -> Option<Option<String>> {
     ASK_IN_COMMENTS.read()
 }
 static ASK_IN_FILE_COMMENTS: common::AskOnRead = common::AskOnRead::new();
-fn ask_in_file_comments(_: &marshell_core::agents::manifest::Agents, _: &Session) -> Option<Option<String>> {
+fn ask_in_file_comments(_: &stackade_core::agents::manifest::Agents, _: &Session) -> Option<Option<String>> {
     ASK_IN_FILE_COMMENTS.read()
 }
 
@@ -733,7 +733,7 @@ static FILE_COMMENTS_READS: std::sync::atomic::AtomicUsize = std::sync::atomic::
 
 /// Nothing in front on the first read, Grok Build from the second on: the person typed `grok` while the file was
 /// written.
-fn grok_from_the_second_read(_: &marshell_core::agents::manifest::Agents, _: &Session) -> Option<Option<String>> {
+fn grok_from_the_second_read(_: &stackade_core::agents::manifest::Agents, _: &Session) -> Option<Option<String>> {
     let call = FILE_COMMENTS_READS.fetch_add(1, Ordering::SeqCst) + 1;
     Some((call >= 2).then(|| "grok".into()))
 }
@@ -900,7 +900,7 @@ async fn comments_by_file_are_refused_for_a_mount_root_that_cant_be_typed() {
     assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
     assert!(
         String::from_utf8_lossy(&axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap())
-            .starts_with("Marshell can't use the drive mount root")
+            .starts_with("StackADE can't use the drive mount root")
     );
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(std::fs::read(&log).unwrap_or_default().is_empty());
@@ -957,10 +957,10 @@ fn hook_request(role: &str, tab: &str, name: &str) -> Request<Body> {
     let mut req = request("POST", "/v1/hook", None, true);
     *req.body_mut() = Body::from(std::fs::read(file).unwrap());
     let h = req.headers_mut();
-    h.insert("x-marshell-role", role.parse().unwrap());
-    h.insert("x-marshell-agent", "claude".parse().unwrap());
-    h.insert("x-marshell-tab", tab.parse().unwrap());
-    h.insert("x-marshell-version", "0.0.0".parse().unwrap());
+    h.insert("x-stackade-role", role.parse().unwrap());
+    h.insert("x-stackade-agent", "claude".parse().unwrap());
+    h.insert("x-stackade-tab", tab.parse().unwrap());
+    h.insert("x-stackade-version", "0.0.0".parse().unwrap());
     req
 }
 

@@ -202,7 +202,7 @@ describe("SidePane", () => {
   });
 });
 
-describe("SidePane: the mark on a tab that marshell open added", () => {
+describe("SidePane: the mark on a tab that stade open added", () => {
   const marked = (openedBy: string | null, unseen: boolean): StripTab[] => [{ ...tabs[0]!, openedBy, unseen }, tabs[1]!];
   const tab1 = (out: string) => out.match(/<button[^>]*id="pane-tab-t1"[\s\S]*?<\/button>/)![0];
   it("an_unseen_tab_shows_its_agents_mark", () => {
@@ -217,7 +217,7 @@ describe("SidePane: the mark on a tab that marshell open added", () => {
   it("an_unseen_shell_tab_shows_a_plain_dot", () => {
     const t = tab1(html({ tabs: marked("shell", true) }));
     expect(t).toContain('class="side-pane__new"');
-    expect(t).toContain("Opened with marshell open");
+    expect(t).toContain("Opened with stade open");
   });
   it("a_seen_tab_keeps_only_the_tooltip", () => {
     const t = tab1(html({ tabs: marked("claude", false) }));
@@ -230,7 +230,7 @@ describe("SidePane: the mark on a tab that marshell open added", () => {
     const t = tab1(html({ tabs: marked("my-agent", true) }));
     expect(t).toContain('class="side-pane__new"');
     expect(t).toContain("Opened by my-agent");
-    expect(t).not.toContain("marshell open");
+    expect(t).not.toContain("stade open");
   });
   it("a_tab_nobody_opened_keeps_its_path_as_the_title", () => {
     expect(tab1(html({ tabs: marked(null, false) }))).toContain(`title="${PATH1}"`);

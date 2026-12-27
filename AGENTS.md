@@ -1,8 +1,8 @@
-# Marshell: instructions for coding agents
+# StackADE: instructions for coding agents
 
 These instructions are shared by every coding agent working in this repo. Codex CLI and other harnesses read this file directly; Claude Code reads it through `CLAUDE.md`, which adds only Claude Code specifics. What an agent may and may not touch is in `SCOPE.md`, which is binding: read it before your first change.
 
-Marshell is a Windows-first desktop terminal session manager for AI harnesses, built with Tauri 2, Rust, React, TypeScript, and xterm.js. The product is deliberately multi-harness: the supported harnesses (Claude Code, Codex CLI, Antigravity), the recognised ones, and ordinary terminal programs are all in scope.
+StackADE is a Windows-first desktop terminal session manager for AI harnesses, built with Tauri 2, Rust, React, TypeScript, and xterm.js. The product is deliberately multi-harness: the supported harnesses (Claude Code, Codex CLI, Antigravity), the recognised ones, and ordinary terminal programs are all in scope.
 
 ## Read before changing code
 
@@ -20,10 +20,10 @@ The codebase is still being built. Treat the source as authoritative for what ex
 ## Project map
 
 - `src/`: React and TypeScript frontend; shared UI primitives live in `src/components/`, product areas in `src/features/`, and design tokens in `src/styles/`.
-- `src/generated/`: TypeScript types generated from `crates/protocol` by ts-rs. Never edit them by hand; `cargo test -p marshell-protocol` regenerates them, and the result is committed.
-- `crates/protocol/` (`marshell-protocol`): shared Rust protocol types and brand constants.
-- `crates/core/` (`marshell-core`): Rust core, local API, sessions, and terminal handling.
-- `src-tauri/` (`marshell-app`): thin Tauri application shell.
+- `src/generated/`: TypeScript types generated from `crates/protocol` by ts-rs. Never edit them by hand; `cargo test -p stackade-protocol` regenerates them, and the result is committed.
+- `crates/protocol/` (`stackade-protocol`): shared Rust protocol types and brand constants.
+- `crates/core/` (`stackade-core`): Rust core, local API, sessions, and terminal handling.
+- `src-tauri/` (`stackade-app`): thin Tauri application shell.
 - `scripts/`: check, fetch, and review scripts run through `package.json`; `scripts/release/` holds what the release workflow runs.
 - `spikes/`: spike code in its own Cargo workspace, not part of the build.
 - `docs/`: product plans, research, accessibility checks, and spikes.
@@ -36,8 +36,8 @@ Use pnpm for the frontend and Cargo for Rust; both versions are pinned (`package
 - `pnpm tauri dev`: run the desktop app.
 - `pnpm test`: frontend tests (Vitest in a node environment with no DOM; components are tested through `renderToStaticMarkup`). One file: `pnpm test <path>`.
 - `pnpm build`: TypeScript check and Vite production build.
-- `cargo test --workspace -j 4`: Rust tests. One crate: `cargo test -p marshell-core -j 4`.
-- Every cargo command but `cargo fmt`, every pnpm script that builds Rust, and a `pnpm test` that names no test file wait on one machine-wide lock, in the order they came, and cargo runs at `-j 4`: rustc ran out of memory above `-j 4`, a shared target folder breaks tests, and two full suites at once hit Vitest timeouts. A `cargo test` builds, prints "built, waiting to run the tests", then runs them, so its first `Finished` is no pass. A build and a test run may go side by side when the PC has room; a run that did ends with a "Ran beside" line, and when it failed, run it once more with `MARSHELL_CARGO_ALONE=1` in its environment (one step, with no "built" line) before acting on the failure. A project hook in `.claude/settings.json` routes each one through the lock. A harness that doesn't apply that hook's rewrite runs the wrapper itself: `node .claude/hooks/cargo-lock.mjs cargo <args>`, or `node .claude/hooks/cargo-lock.mjs pnpm <script>`.
+- `cargo test --workspace -j 4`: Rust tests. One crate: `cargo test -p stackade-core -j 4`.
+- Every cargo command but `cargo fmt`, every pnpm script that builds Rust, and a `pnpm test` that names no test file wait on one machine-wide lock, in the order they came, and cargo runs at `-j 4`: rustc ran out of memory above `-j 4`, a shared target folder breaks tests, and two full suites at once hit Vitest timeouts. A `cargo test` builds, prints "built, waiting to run the tests", then runs them, so its first `Finished` is no pass. A build and a test run may go side by side when the PC has room; a run that did ends with a "Ran beside" line, and when it failed, run it once more with `STACKADE_CARGO_ALONE=1` in its environment (one step, with no "built" line) before acting on the failure. A project hook in `.claude/settings.json` routes each one through the lock. A harness that doesn't apply that hook's rewrite runs the wrapper itself: `node .claude/hooks/cargo-lock.mjs cargo <args>`, or `node .claude/hooks/cargo-lock.mjs pnpm <script>`.
 - `pnpm check:generated`: fails when `src/generated/` is stale or uses `bigint`.
 - `cargo fmt --all` and `cargo clippy --workspace --all-targets -- -D warnings`.
 
@@ -50,7 +50,7 @@ A tag `v0.1.0-alpha.N` starts the release workflow (`.github/workflows/release.y
 - Before calling a change done, run the checks that cover it and report the command and what it printed: the crate's `cargo test` for Rust, `pnpm test <file>` for the frontend, `pnpm check:generated` after a protocol change.
 - Before a pull request, run what CI runs. Run `cargo fmt --all` before every Rust commit.
 - Don't start `pnpm tauri dev`, a release build, or the accessibility matrix unless the task calls for it (a live check or a release).
-- A live check gives Marshell and every harness it starts a scratch home, so it never touches the real ones: `MARSHELL_HOME`, `MARSHELL_DEFAULT_FOLDER`, `MARSHELL_DOWNLOADS`, `MARSHELL_CLAUDE_SETTINGS`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`, `QWEN_HOME`, and `USERPROFILE` for Antigravity's `~/.gemini`, plus `MARSHELL_LIVE_CHECK=1`, without which a dev build ignores them and writes no config. Stop only what it started, by PID.
+- A live check gives StackADE and every harness it starts a scratch home, so it never touches the real ones: `STACKADE_HOME`, `STACKADE_DEFAULT_FOLDER`, `STACKADE_DOWNLOADS`, `STACKADE_CLAUDE_SETTINGS`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`, `QWEN_HOME`, and `USERPROFILE` for Antigravity's `~/.gemini`, plus `STACKADE_LIVE_CHECK=1`, without which a dev build ignores them and writes no config. Stop only what it started, by PID.
 
 ## Working rules
 
@@ -65,7 +65,7 @@ A tag `v0.1.0-alpha.N` starts the release workflow (`.github/workflows/release.y
 - Follow nearby code style and make focused changes. New dependencies follow the policy in `SCOPE.md`.
 - Commit messages read `type(scope): what changed, as a sentence`, as in `git log`.
 - Every branch is worked in its own git worktree, and the main checkout stays on `main`. Another agent's or another slice's worktree is never yours to touch. (Where each harness keeps its worktrees is in that harness's own file; Claude Code's is in `CLAUDE.md`.)
-- A review grades by what a person using Marshell gets if the branch ships:
+- A review grades by what a person using StackADE gets if the branch ships:
   - first: data loss, a security hole, a crash, and a write to a real user config;
   - next: a broken keyboard or forced-colors path, an unmet plan decision, and behaviour the branch removes or changes that its ticket, spec or fix doesn't name;
   - style is skipped.

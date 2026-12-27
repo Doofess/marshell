@@ -80,7 +80,7 @@ export const removeRequest = (shown: RemovePlan | null): RemoveRequest | null =>
 export const conflictHeading = (files: number, base: string): string =>
   `Merging stopped: ${files} ${files === 1 ? "file conflicts" : "files conflict"} with ${base}. Nothing on ${base} was changed.`;
 
-/** One line, because the core refuses text with a line break, and Marshell never sends Enter: the user reads it and presses Enter in the agent. */
+/** One line, because the core refuses text with a line break, and StackADE never sends Enter: the user reads it and presses Enter in the agent. */
 export function conflictPrompt(task: Task, files: string[]): string {
   const names = files.map((f) => f.replace(/[\r\n]+/g, " ")).join(", ");
   return `Merging ${task.branch} into ${task.base_branch} conflicts in ${names}. Rebase this branch on ${task.base_branch} and resolve those conflicts, then commit.`;

@@ -33,7 +33,7 @@ export const SHELL_TAB_LIMIT = `The Sidebar Shell has ${PANE_LIMITS.tabs} tabs. 
 export const tabLimitText = (key: string): string => (key === SHELL_OWNER ? SHELL_TAB_LIMIT : TAB_LIMIT);
 export const FOLDER_REFUSED = "A folder can't be shown in the side pane.";
 export const openedText = (name: string, panel: PanelId) => `Opened ${name} in ${PANEL_LABEL[panel]}.`;
-/** The announcement for a tab an agent opened with `marshell open`; `who` is the agent's name. */
+/** The announcement for a tab an agent opened with `stade open`; `who` is the agent's name. */
 export const openedByText = (who: string, name: string, panel: PanelId) => `${who} opened ${name} in ${PANEL_LABEL[panel]}.`;
 export const closedText = (name: string) => `Closed ${name}.`;
 export const movedText = (name: string, to: number, count: number) => `Moved ${name} to position ${to + 1} of ${count}.`;

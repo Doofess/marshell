@@ -30,7 +30,7 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use marshell_protocol::api::{
+use stackade_protocol::api::{
     AskForm, AskReply, AskRequest, CreatePull, GithubKind, GithubReply, GithubRequest, OutgoingCommit, PullAction,
     PullMergeRequest, PullState, PullStatus, PushPlan, PushPlanRequest, PushRequest, PushStarted, ThreadAction,
     ThreadActionKind, ThreadsRequest,
@@ -51,7 +51,7 @@ struct Ctx {
     head: String,
 }
 
-/// A checkout on a repository GitHub has, that is on no branch Marshell can name.
+/// A checkout on a repository GitHub has, that is on no branch StackADE can name.
 struct Headless {
     reply: GithubReply,
     /// HEAD's commit id, when it has one.
@@ -126,7 +126,7 @@ fn find_gh(st: &AppState) -> Option<PathBuf> {
 }
 
 /// Steps 1 to 4: whether the bar is on, the checkout, its GitHub repository, gh, and a branch to ask about. Blocking.
-fn prepare(st: &AppState, row: &marshell_protocol::api::SessionInfo, cancel: &AtomicBool) -> Early {
+fn prepare(st: &AppState, row: &stackade_protocol::api::SessionInfo, cancel: &AtomicBool) -> Early {
     let reply = |r: GithubReply| Early::Reply(Box::new(r));
     if !st.settings_snapshot().changes.pull_requests {
         return reply(bare(GithubKind::Off));
@@ -450,7 +450,7 @@ pub async fn github(State(st): State<AppState>, Path(tab): Path<String>, Json(re
     }
 }
 
-/// The plan for a checkout that is on no branch Marshell can name.
+/// The plan for a checkout that is on no branch StackADE can name.
 fn headless_plan(h: Headless) -> PushPlan {
     let named = GithubReply {
         branch: h.name,
@@ -502,7 +502,7 @@ fn plan_of(reply: GithubReply, gathered: Gathered, moved: bool, create: bool) ->
 }
 
 /// POST /v1/sessions/{tab}/github/plan: what a push (or, with `create`, a push and a new pull request) would send
-/// and say, and why Marshell will not, from the reply the bar has and the checkout. It uses what GitHub last said and
+/// and say, and why StackADE will not, from the reply the bar has and the checkout. It uses what GitHub last said and
 /// asks only when nothing is kept. 404 for a tab that does not exist; every other case is an answer.
 pub async fn plan(State(st): State<AppState>, Path(tab): Path<String>, Json(req): Json<PushPlanRequest>) -> Response {
     let Some(row) = row_of(&st, &tab) else {
@@ -545,7 +545,7 @@ const MOVED_FOLDER: &str = "The terminal moved to another folder. Look again bef
 const MOVED_BRANCH: &str = "The branch moved since you looked. Check the commits again.";
 const PUSH_RUNNING: &str = "A push of this checkout is already running.";
 const NO_GIT: &str = "Git isn't installed, or isn't on the PATH a terminal gets.";
-const NO_NAME: &str = "That isn't a branch name Marshell can push.";
+const NO_NAME: &str = "That isn't a branch name StackADE can push.";
 
 /// A 409 whose body is `{reason}`.
 fn refused(reason: &str) -> Response {
@@ -583,7 +583,7 @@ fn start_push(st: &AppState, req: &PushRequest, fresh: Fresh) -> Result<PushStar
     if reply.checkout.is_empty() {
         return Err(MOVED_FOLDER.to_string());
     }
-    // Nothing refused the branch, so the reply is a Ready one about a branch Marshell can name.
+    // Nothing refused the branch, so the reply is a Ready one about a branch StackADE can name.
     let branch = reply.branch.clone().unwrap_or_default();
     let Some(repo) = repo.filter(|_| valid_branch(&branch)) else {
         return Err(NO_NAME.to_string());
@@ -707,9 +707,9 @@ const NOT_GITHUB: &str = "This checkout's origin isn't a GitHub repository.";
 
 /// What an action route found on its fresh check of the checkout.
 enum Acting {
-    /// On a branch Marshell can name, in a GitHub repository, with gh found.
+    /// On a branch StackADE can name, in a GitHub repository, with gh found.
     Go(Box<Ctx>),
-    /// The checkout is on no branch Marshell can name.
+    /// The checkout is on no branch StackADE can name.
     NoBranch,
 }
 
@@ -743,7 +743,7 @@ fn rejected(st: &AppState, rejection: Rejection) -> Response {
 /// checkout now, the origin is a GitHub repository, gh is there. `Err` is the answer to send. Blocking.
 fn acting(
     st: &AppState,
-    row: &marshell_protocol::api::SessionInfo,
+    row: &stackade_protocol::api::SessionInfo,
     cancel: &AtomicBool,
     checkout: &str,
 ) -> Result<Acting, Box<Response>> {
@@ -965,14 +965,14 @@ pub async fn thread_action(
     .await
 }
 
-const HEARD_NOTHING: &str = "Marshell hasn't heard from GitHub about this branch yet.";
+const HEARD_NOTHING: &str = "StackADE hasn't heard from GitHub about this branch yet.";
 
 /// What the text of an ask is built from, or the answer to send. It is the core's own reading of the checkout's
 /// branch and repository and of what GitHub last said; the request names only a pull request number, which must be
 /// the one the core last saw for this branch. Nothing here asks GitHub. Blocking.
 fn ask_context(
     st: &AppState,
-    row: &marshell_protocol::api::SessionInfo,
+    row: &stackade_protocol::api::SessionInfo,
     cancel: &AtomicBool,
     req: &AskRequest,
 ) -> Result<AskContext, Box<Response>> {
@@ -985,7 +985,7 @@ fn ask_context(
                 _ => refused(reply.reason.as_deref().unwrap_or(NOT_GITHUB)),
             }));
         }
-        // On no branch Marshell can name, GitHub has said nothing about one.
+        // On no branch StackADE can name, GitHub has said nothing about one.
         Early::Headless(_) => return Err(Box::new(refused(HEARD_NOTHING))),
     };
     let checkout = &ctx.target.checkout;

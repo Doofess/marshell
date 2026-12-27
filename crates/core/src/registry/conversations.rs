@@ -3,13 +3,13 @@
 //! (`SessionsSnapshot::conversations`). It is not `SessionInfo::running`, which says whether the tab takes the person's
 //! text.
 //!
-//! A conversation runs from its harness's report until Marshell learns that the harness left: the launch line's end
-//! mark, the session's own end, the shell's next prompt, or the watcher reading the harness gone. Where Marshell can't
+//! A conversation runs from its harness's report until StackADE learns that the harness left: the launch line's end
+//! mark, the session's own end, the shell's next prompt, or the watcher reading the harness gone. Where StackADE can't
 //! tell, it counts as running: a second harness on one conversation is worse than a Resume that waits.
 
 use super::{Behind, Entry, HarnessReport, Registry, Reporter, Start, Started, State};
 use crate::pty::Mark;
-use marshell_protocol::api::{CommandState, LiveState, SessionState, TabConversation};
+use stackade_protocol::api::{CommandState, LiveState, SessionState, TabConversation};
 
 /// How many conversations a tab remembers. A loop that starts harnesses in the tab keeps no more than this.
 pub(crate) const KEPT: usize = 32;
@@ -19,7 +19,7 @@ pub(crate) const KEPT: usize = 32;
 pub(super) struct Held {
     agent: String,
     id: String,
-    /// Marshell learned that its harness left, or never heard from it in this process.
+    /// StackADE learned that its harness left, or never heard from it in this process.
     left: bool,
     /// Its harness's process left the front of the shell, or is gone: more than its session's end says (`/clear` ends a
     /// session, and its process goes on). A report that says it starts again takes it back (`registry::unreadable`).
@@ -38,7 +38,7 @@ enum Front {
     Nothing,
     /// This harness.
     Harness(String),
-    /// Something that may be any harness: an own agent whose program Marshell doesn't know, or a command whose program
+    /// Something that may be any harness: an own agent whose program StackADE doesn't know, or a command whose program
     /// it can't see.
     Unknown,
 }
@@ -169,7 +169,7 @@ impl Entry {
     }
 
     /// The shell is at its prompt: nothing runs in front of it, but for what may run behind it (as above). One the tab's
-    /// own Resume started ran in front, also where Marshell couldn't tell as it reported (`Behind::CantTell`): the shell
+    /// own Resume started ran in front, also where StackADE couldn't tell as it reported (`Behind::CantTell`): the shell
     /// had marked no command yet.
     pub(super) fn back_at_the_prompt(&mut self) {
         self.leave(|entry, held| match entry.behind_of(&held.id) {
@@ -225,8 +225,8 @@ impl Entry {
         }
     }
 
-    /// The shell runs a command and Marshell sees no program of it: not read yet, not readable, or a Linux one inside
-    /// `wsl`. A harness in it that reports nothing is one Marshell can't see.
+    /// The shell runs a command and StackADE sees no program of it: not read yet, not readable, or a Linux one inside
+    /// `wsl`. A harness in it that reports nothing is one StackADE can't see.
     fn unseen_command(&self) -> bool {
         self.info.command == CommandState::Running
             && match &self.started {
@@ -235,7 +235,7 @@ impl Entry {
             }
     }
 
-    /// The conversations that run in the tab now, as far as Marshell can tell. Beside those reported and not known to
+    /// The conversations that run in the tab now, as far as StackADE can tell. Beside those reported and not known to
     /// have left, the latest one of the harness in front, or of one the tab's own Resume started: a harness that reports
     /// nothing may have resumed it.
     fn running_conversations(&self) -> Vec<TabConversation> {
@@ -397,7 +397,7 @@ impl State {
 }
 
 impl Registry {
-    /// Whether conversation `id` of `agent` still runs in a tab, as far as Marshell can tell: a Resume of it would start
+    /// Whether conversation `id` of `agent` still runs in a tab, as far as StackADE can tell: a Resume of it would start
     /// a second harness on it.
     pub(crate) fn runs_conversation(&self, agent: &str, id: &str) -> bool {
         let state = self.state.lock().unwrap();
@@ -609,7 +609,7 @@ mod tests {
     }
 
     /// One resumed by hand in the shell its harness left: by its own start, and where it reports nothing (no hooks), by
-    /// the watcher naming its harness. A harness Marshell knows is another one doesn't hold it.
+    /// the watcher naming its harness. A harness StackADE knows is another one doesn't hold it.
     #[test]
     fn a_conversation_resumed_in_the_shell_its_harness_left_runs_again() {
         for agent in SUPPORTED {
@@ -676,7 +676,7 @@ mod tests {
         assert_eq!(running(&reg), NONE);
     }
 
-    /// An own agent whose program is a harness's holds that harness's conversation; one whose program Marshell doesn't
+    /// An own agent whose program is a harness's holds that harness's conversation; one whose program StackADE doesn't
     /// know may hold any the tab ran.
     #[test]
     fn an_own_agent_holds_the_conversation_its_program_runs() {
@@ -788,7 +788,7 @@ mod tests {
     }
 
     /// The same review's finding 2: the harness of a shell tab's own Resume reports before the shell has marked any
-    /// command, so Marshell can't tell where it runs, and dies without a word. The shell's prompt frees its
+    /// command, so StackADE can't tell where it runs, and dies without a word. The shell's prompt frees its
     /// conversation. One started behind that prompt (`&`) goes on.
     #[test]
     fn the_prompt_frees_a_conversation_a_shell_tab_resumed_that_reported() {
@@ -885,7 +885,7 @@ mod tests {
 
     /// Review 3 of `2893cb1b`, finding 1: `claude -p … &` in the shell panel's shell runs on behind the prompts after it,
     /// before the shell is a tab and after, until its own end. In a shell that marks no command (cmd's `start /b`)
-    /// Marshell can't tell it from one in front, so there it is held too.
+    /// StackADE can't tell it from one in front, so there it is held too.
     #[test]
     fn a_background_run_carried_from_the_shell_panel_runs_until_its_own_end() {
         for agent in SUPPORTED {

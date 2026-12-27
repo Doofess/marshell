@@ -1,7 +1,7 @@
 //! Startup time, memory and CPU for the core and for each session's process tree.
 
 use crate::server::AppState;
-use marshell_protocol::diagnostics::{PerfSnapshot, ProcessUsage, SessionUsage};
+use stackade_protocol::diagnostics::{PerfSnapshot, ProcessUsage, SessionUsage};
 use std::collections::HashMap;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};

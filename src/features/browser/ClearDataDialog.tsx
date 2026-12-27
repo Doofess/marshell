@@ -22,7 +22,7 @@ export function ClearDataDialog({ busy, onClear, onCancel }: { busy: boolean; on
           Clear the browser's data?
         </h2>
         <p id={description} className="close-dialog__line">
-          This signs you out of every site in Marshell's browser and clears its cookies, cache and site permissions. Your own browser isn't touched.
+          This signs you out of every site in StackADE's browser and clears its cookies, cache and site permissions. Your own browser isn't touched.
         </p>
         <footer className="close-dialog__foot">
           <button type="button" className="close-dialog__btn" data-default disabled={busy} onClick={onClear}>

@@ -10,7 +10,7 @@ const scale: Array<[string, number, string]> = [
   ["--text-20", 600, "No sessions yet. Start one with Ctrl+Shift+T."],
   ["--text-15", 500, "api-server has waited 1 min to run a command"],
   ["--text-13", 500, "Wants to run npm test"],
-  ["--text-13", 400, "Marshell adds 9 entries to your Claude user settings so it can see status and approvals."],
+  ["--text-13", 400, "StackADE adds 9 entries to your Claude user settings so it can see status and approvals."],
   ["--text-12", 400, "Editing src/auth.ts · 2 subagents"],
   ["--text-11", 400, "84k / 200k · 312k in · 48k out · $1.20"],
 ];

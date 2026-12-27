@@ -2,10 +2,10 @@
 //! are held to the recordings and to the folds. A new recording that lacks one fails here, and so does a fold that reads
 //! another field every recording has.
 
-use marshell_core::agents::common::{Needed, NeededFields, readable};
-use marshell_core::agents::{antigravity, claude, codex};
-use marshell_protocol::api::{LiveState, LiveStatus};
 use serde_json::{Value, json};
+use stackade_core::agents::common::{Needed, NeededFields, readable};
+use stackade_core::agents::{antigravity, claude, codex};
+use stackade_protocol::api::{LiveState, LiveStatus};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -26,7 +26,7 @@ const LEFT_OUT: [(&str, &str, &str); 3] = [
 /// A field that is needed though no fold reads it. The list in the harness's own `status.rs` says why.
 const UNREAD: [(&str, &str, &str); 1] = [("antigravity", "Stop", "/terminationReason")];
 
-/// The field that names the session an event came from: the hook route reads it, for every event Marshell knows.
+/// The field that names the session an event came from: the hook route reads it, for every event StackADE knows.
 fn session(agent: &str) -> &'static str {
     match agent {
         "antigravity" => "/conversationId",
@@ -34,7 +34,7 @@ fn session(agent: &str) -> &'static str {
     }
 }
 
-/// The events of `agent` that Marshell knows: those it installs a hook for, and those a fold takes a status from.
+/// The events of `agent` that StackADE knows: those it installs a hook for, and those a fold takes a status from.
 fn known(agent: &str) -> BTreeSet<&'static str> {
     let (hooks, others): (&[&str], &[&str]) = match agent {
         "claude" => (&claude::hooks::STATUS_EVENTS, &["PermissionRequest", "PostToolBatch"]),
@@ -44,10 +44,10 @@ fn known(agent: &str) -> BTreeSet<&'static str> {
     hooks.iter().chain(others).copied().collect()
 }
 
-/// #690: an event that doesn't name its session may be another run's, so every event Marshell knows needs it, and one
+/// #690: an event that doesn't name its session may be another run's, so every event StackADE knows needs it, and one
 /// the status takes nothing from needs nothing.
 #[test]
-fn every_event_marshell_knows_needs_its_session_and_no_other_event_needs_a_field() {
+fn every_event_stackade_knows_needs_its_session_and_no_other_event_needs_a_field() {
     for (agent, list) in HARNESSES {
         let listed: BTreeSet<&str> = list.iter().map(|(event, _)| *event).collect();
         assert_eq!(listed, known(agent), "{agent}");
@@ -97,7 +97,7 @@ fn recordings(agent: &str) -> BTreeMap<String, Vec<(PathBuf, Value)>> {
 
 fn pointer(field: &Needed) -> &'static str {
     match field {
-        // What a recording has, where Marshell reads another in its place.
+        // What a recording has, where StackADE reads another in its place.
         Needed::Value(at) | Needed::Nullable(at) | Needed::Either(at, _) => at,
     }
 }
@@ -219,7 +219,7 @@ fn a_field_the_status_reads_and_every_recording_has_is_on_the_list() {
                     None => fields,
                 });
             }
-            // The recorded failure is one Marshell has a line for; one it hasn't is read by other fields.
+            // The recorded failure is one StackADE has a line for; one it hasn't is read by other fields.
             if event == "StopFailure" {
                 let mut unknown = bodies[0].1.clone();
                 unknown["error"] = "something_new".into();

@@ -456,7 +456,7 @@ pub struct SshInfo {
     #[ts(optional)]
     pub target: Option<SshTarget>,
     /// Where the remote shell last said it is (OSC 3008, an OSC 7 or an OSC 9;9 while `ssh` runs), exactly as it said
-    /// it. Absent while it has said nothing: Marshell never guesses a remote path.
+    /// it. Absent while it has said nothing: StackADE never guesses a remote path.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub directory: Option<String>,
@@ -464,7 +464,7 @@ pub struct SshInfo {
 
 /// Who and where an `ssh` connects to, as its command line says: the destination's host as typed (a host alias shows as
 /// the alias), with the user and port ssh takes from that line (`user@`, `-l`, `-p`, `ssh://user@host:port`,
-/// `-o User=`, `-o Port=`, the first of each). Marshell never runs `ssh -G` and never reads an SSH config file. The jump
+/// `-o User=`, `-o Port=`, the first of each). StackADE never runs `ssh -G` and never reads an SSH config file. The jump
 /// host of `-J` is never the target.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
@@ -578,7 +578,7 @@ pub struct SavedTab {
     pub harness: Option<Option<String>>,
     /// Whether someone chose the tab's name (typed in the launcher, a rename, or a name the start asked for): it then
     /// never follows the harness running in the tab. A layout.json from before this field existed has none: its tab
-    /// counts as named unless its name is the one Marshell would have given it.
+    /// counts as named unless its name is the one StackADE would have given it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub named: Option<bool>,
@@ -637,10 +637,10 @@ pub struct PaneTab {
     /// A browser tab's last title, for the strip before its page loads.
     #[serde(default)]
     pub title: Option<String>,
-    /// Who opened it with `marshell open`: an agent's id, or `shell`. None when the person opened it in the app.
+    /// Who opened it with `stade open`: an agent's id, or `shell`. None when the person opened it in the app.
     #[serde(default)]
     pub opened_by: Option<String>,
-    /// True until the tab is first selected after `marshell open` added or marked it.
+    /// True until the tab is first selected after `stade open` added or marked it.
     #[serde(default)]
     pub unseen: bool,
     /// A browser tab's chosen viewport: "phone", "tablet", "laptop" or "desktop". None is Responsive.
@@ -653,7 +653,7 @@ pub struct PaneTab {
     pub preview: Option<bool>,
 }
 
-/// The body of a `marshell open` request: one address or file for a session's side pane.
+/// The body of a `stade open` request: one address or file for a session's side pane.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct OpenRequest {
@@ -931,7 +931,7 @@ pub enum ResumeStart {
         #[ts(optional)]
         mode: Option<SessionMode>,
     },
-    /// The tab's shell, started again: no harness ran when it stopped, or a recognised one, whose conversations Marshell
+    /// The tab's shell, started again: no harness ran when it stopped, or a recognised one, whose conversations StackADE
     /// doesn't keep. `profile` is the shell profile's name.
     Shell { profile: String },
 }
@@ -958,7 +958,7 @@ pub struct RestartRequest {
     pub terminal_background: Option<String>,
 }
 
-/// One task: a git worktree on its own branch, made by Marshell.
+/// One task: a git worktree on its own branch, made by StackADE.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct Task {
@@ -1140,7 +1140,7 @@ pub struct FillRequest {
 }
 
 /// POST /v1/sessions/{tab}/send's answer (200) when nothing was typed and the caller copies the text instead: the
-/// harness in front may take typed text as the answer to a card Marshell can't see (#464). The body is a
+/// harness in front may take typed text as the answer to a card StackADE can't see (#464). The body is a
 /// `FillRequest`; the text typed is answered 204, and a refusal 409 as for `fill`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
@@ -1243,7 +1243,7 @@ pub struct FileMerged {
     pub conflicts: u32,
 }
 
-/// The unsaved edits to one file, kept in Marshell's home.
+/// The unsaved edits to one file, kept in StackADE's home.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct Draft {
@@ -1685,7 +1685,7 @@ pub struct GithubReply {
     pub auto_merge_allowed: bool,
     /// The id of a push of this checkout that is running.
     pub push: Option<String>,
-    /// Why Marshell won't push here (origin pushes elsewhere).
+    /// Why StackADE won't push here (origin pushes elsewhere).
     pub push_blocked: Option<String>,
     pub reason: Option<String>,
     #[ts(type = "number")]
@@ -2212,7 +2212,7 @@ pub struct Profile {
     pub cwd: Option<String>,
     /// Extra environment variables as (name, value) pairs.
     pub env: Vec<(String, String)>,
-    /// Start plain shell sessions through Marshell's init script (prompt marks, command status).
+    /// Start plain shell sessions through StackADE's init script (prompt marks, command status).
     #[serde(default = "default_true")]
     pub shell_integration: bool,
     /// This profile's terminal theme: "dark", "light" or an imported theme's id.
@@ -2248,7 +2248,7 @@ pub struct IntegrationInfo {
 pub enum ShellAgentProblem {
     /// The agent isn't installed in that shell (not on its PATH).
     NotInstalled,
-    /// Marshell doesn't drive the agent in that shell.
+    /// StackADE doesn't drive the agent in that shell.
     NotDrivenHere,
     /// Command Prompt can't start a program whose path has a space.
     PathHasSpace,
@@ -2261,7 +2261,7 @@ pub struct ShellAgent {
     pub id: String,
     /// None when the shell can start the agent.
     pub problem: Option<ShellAgentProblem>,
-    /// More about `problem`, as a sentence to show, when Marshell has one.
+    /// More about `problem`, as a sentence to show, when StackADE has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub note: Option<String>,
@@ -2424,18 +2424,18 @@ pub struct Settings {
     pub status_off: Vec<String>,
     /// Which events notify, and how.
     pub notifications: NotifySettings,
-    /// Whether Marshell keeps its own copy of the conversations Claude Code and Codex ran outside it.
+    /// Whether StackADE keeps its own copy of the conversations Claude Code and Codex ran outside it.
     pub history_import: bool,
     /// Images are kept up to this many GB (1024-based). None is no size limit.
     pub history_limit_gb: Option<u32>,
     /// Images older than this many days are removed. None keeps them forever.
     pub history_limit_days: Option<u32>,
-    /// A folder that holds an exact copy of the history, in a "Marshell history" folder of its own. None is no backup.
+    /// A folder that holds an exact copy of the history, in a "StackADE history" folder of its own. None is no backup.
     pub history_backup_dir: Option<String>,
-    /// Where the shell panel and new sessions start when nothing else names a folder. None is Marshell's own folder.
+    /// Where the shell panel and new sessions start when nothing else names a folder. None is StackADE's own folder.
     pub default_folder: Option<String>,
     /// Whether the one-time question about the default folder was answered (a folder chosen, or Not now). Asked only
-    /// when Marshell's own folder can't be made or written, and never again once this is true.
+    /// when StackADE's own folder can't be made or written, and never again once this is true.
     pub default_folder_asked: bool,
     /// The Browser panel's settings.
     pub browser: BrowserSettings,
@@ -2481,7 +2481,7 @@ pub enum CookieRule {
     /// Kept between runs.
     #[default]
     Always,
-    /// Kept until Marshell quits.
+    /// Kept until StackADE quits.
     UntilQuit,
     /// Never kept: private pages.
     Never,
@@ -2540,12 +2540,12 @@ pub struct DefaultFolder {
     pub path: Option<String>,
     /// Whether a folder is there now.
     pub exists: bool,
-    /// Whether the person chose it in Settings. False for Marshell's own folder.
+    /// Whether the person chose it in Settings. False for StackADE's own folder.
     pub chosen: bool,
-    /// Whether the window should ask for a folder now: Marshell's own folder couldn't be made or written at start,
+    /// Whether the window should ask for a folder now: StackADE's own folder couldn't be made or written at start,
     /// Settings names none and the question wasn't answered before. Until it is, starts use the home folder.
     pub needs_choice: bool,
-    /// Marshell's own folder, the one in use, is there but can't be written to, so the question and Settings say that
+    /// StackADE's own folder, the one in use, is there but can't be written to, so the question and Settings say that
     /// rather than that the folder couldn't be made or isn't there. Set whether or not the question was answered.
     pub unwritable: bool,
 }
@@ -2753,7 +2753,7 @@ pub enum SetupOutcome {
     Closed,
 }
 
-/// Which of a repo's `marshell.json` scripts.
+/// Which of a repo's `stackade.json` scripts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 #[ts(export)]
@@ -2763,13 +2763,13 @@ pub enum ScriptKind {
     Teardown,
 }
 
-/// A checkout's `marshell.json`, read and resolved for this OS.
+/// A checkout's `stackade.json`, read and resolved for this OS.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct RepoScripts {
     /// The checkout's own root (a linked worktree's, not the main repo's).
     pub root: String,
-    /// `<root>/marshell.json`.
+    /// `<root>/stackade.json`.
     pub file: String,
     /// SHA-256 of the file's bytes. None when there is no file or it is too large to read.
     pub hash: Option<String>,
@@ -2980,7 +2980,7 @@ mod tests {
         assert_eq!(info.stuck, None);
     }
 
-    /// A newer `marshell` CLI reads the snapshot of an app started before `subfolder` existed.
+    /// A newer `stade` CLI reads the snapshot of an app started before `subfolder` existed.
     #[test]
     fn session_info_without_subfolder_deserializes() {
         let json = r#"{"tab_id":"a","name":"A","agent":null,"profile_id":"cmd","cwd":"C:/w","project":"C:/w","mode":null,"state":{"kind":"running"},"command":{"kind":"unknown"}}"#;

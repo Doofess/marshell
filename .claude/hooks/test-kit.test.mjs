@@ -1,5 +1,5 @@
 // Tests for test-kit.mjs, the hook tests' shared code: its scratch repos, built in-process and from its command line,
-// which marshell-reviewer runs to build a probe repo (#276), and its bash parse check (#276 item 4).
+// which stackade-reviewer runs to build a probe repo (#276), and its bash parse check (#276 item 4).
 import { test, describe, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -80,8 +80,8 @@ describe("the command line", () => {
     assert.ok(fs.existsSync(path.join(r.dir, ".git", "MERGE_HEAD")));
   });
 
-  test("each kit command marshell-reviewer.md names builds a repo", () => {
-    const commands = documented(".claude/agents/marshell-reviewer.md", "Probe repos", {}, ["node"]).filter((c) => c.includes("test-kit.mjs repo"));
+  test("each kit command stackade-reviewer.md names builds a repo", () => {
+    const commands = documented(".claude/agents/stackade-reviewer.md", "Probe repos", {}, ["node"]).filter((c) => c.includes("test-kit.mjs repo"));
     assert.ok(commands.length > 0);
     for (const command of commands) {
       const [node, script, ...args] = command.split(/\s+/);

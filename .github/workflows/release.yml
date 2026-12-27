@@ -79,7 +79,7 @@ jobs:
           }
           if ($LASTEXITCODE -ne 0) { exit 1 }
           "version=$version" >> $env:GITHUB_OUTPUT
-          "Building Marshell $version"
+          "Building StackADE $version"
       - name: Build the installer
         run: pnpm tauri build --bundles nsis --config src-tauri/tauri.release.conf.json
       # Tries both waits in src-tauri/windows/hooks.nsh on stand-in files, with the NSIS the build above downloaded.
@@ -89,13 +89,13 @@ jobs:
         shell: pwsh
         run: ./scripts/release/hooks-check.ps1
       - name: Build the smoke test's fixture
-        run: cargo build --release -p marshell-cli --example smoke-fixture
+        run: cargo build --release -p stackade-cli --example smoke-fixture
       - name: Manifest, checksum and notes
         shell: pwsh
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
-          $name = "Marshell_${env:VERSION}_x64-setup.exe"
+          $name = "StackADE_${env:VERSION}_x64-setup.exe"
           New-Item -ItemType Directory out | Out-Null
           Copy-Item "target/release/bundle/nsis/$name" out/
           $sha = node scripts/release/winget-manifest.mjs --version $env:VERSION --installer "out/$name" --out out/manifest
@@ -123,7 +123,7 @@ jobs:
         shell: pwsh
         env:
           VERSION: ${{ steps.version.outputs.version }}
-        run: ./scripts/release/smoke.ps1 -Installer "out/Marshell_${env:VERSION}_x64-setup.exe" -Version $env:VERSION -Fixture out/smoke-fixture.exe
+        run: ./scripts/release/smoke.ps1 -Installer "out/StackADE_${env:VERSION}_x64-setup.exe" -Version $env:VERSION -Fixture out/smoke-fixture.exe
       # Kept when the smoke test fails too, to look at what was built. Only `publish` releases it, and
       # that needs this job to pass.
       - uses: actions/upload-artifact@v4
@@ -151,12 +151,12 @@ jobs:
           VERSION: ${{ needs.build.outputs.version }}
         run: |
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --prerelease --verify-tag \
-            --title "Marshell $VERSION" --notes-file out/notes.md \
-            "out/Marshell_${VERSION}_x64-setup.exe" \
-            "out/Marshell_${VERSION}_x64-setup.exe.sha256" \
+            --title "StackADE $VERSION" --notes-file out/notes.md \
+            "out/StackADE_${VERSION}_x64-setup.exe" \
+            "out/StackADE_${VERSION}_x64-setup.exe.sha256" \
             "out/winget-manifest-${VERSION}.zip"
 
-  # A fresh runner is a PC that never had Marshell: it installs the published release with winget, starts
+  # A fresh runner is a PC that never had StackADE: it installs the published release with winget, starts
   # it and uninstalls it with winget.
   winget-check:
     needs: publish
@@ -217,7 +217,7 @@ jobs:
           VERSION: ${{ steps.release.outputs.version }}
           SOURCE: ${{ inputs.source }}
         run: |
-          $how = if ($env:SOURCE -eq 'community') { @{ WingetId = 'Doofess.Marshell' } } else { @{ WingetManifest = 'fallback/manifest' } }
+          $how = if ($env:SOURCE -eq 'community') { @{ WingetId = 'Doofess.StackADE' } } else { @{ WingetManifest = 'fallback/manifest' } }
           if (Test-Path out/smoke-fixture.exe) { $how.Fixture = 'out/smoke-fixture.exe' }
           ./scripts/release/smoke.ps1 -Version $env:VERSION @how
 
@@ -287,11 +287,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $first = gh api -i repos/microsoft/winget-pkgs/contents/manifests/d/Doofess/Marshell 2>$null | Select-Object -First 1
+          $first = gh api -i repos/microsoft/winget-pkgs/contents/manifests/d/Doofess/StackADE 2>$null | Select-Object -First 1
           if ("$first" -match '^HTTP/\S+ 200\b') { $kind = 'New version' }
           elseif ("$first" -match '^HTTP/\S+ 404\b') { $kind = 'New package' }
           else {
-            "::error::Couldn't tell whether Doofess.Marshell is in microsoft/winget-pkgs yet. The answer began: '$first'"
+            "::error::Couldn't tell whether Doofess.StackADE is in microsoft/winget-pkgs yet. The answer began: '$first'"
             exit 1
           }
           "kind=$kind" >> $env:GITHUB_OUTPUT
@@ -354,5 +354,5 @@ jobs:
           VERSION: ${{ steps.release.outputs.version }}
           KIND: ${{ steps.title.outputs.kind }}
         run: |
-          ./wingetcreate.exe submit --prtitle "${env:KIND}: Doofess.Marshell version $env:VERSION" --no-open fallback/manifest
+          ./wingetcreate.exe submit --prtitle "${env:KIND}: Doofess.StackADE version $env:VERSION" --no-open fallback/manifest
           if ($LASTEXITCODE -ne 0) { exit 1 }

@@ -41,7 +41,7 @@ mod tests {
 
     #[test]
     fn env_var_uses_prefix() {
-        assert_eq!(brand::env_var("TAB_ID"), "MARSHELL_TAB_ID");
+        assert_eq!(brand::env_var("TAB_ID"), "STACKADE_TAB_ID");
     }
 
     #[test]
@@ -49,7 +49,7 @@ mod tests {
         let ts = constants_ts();
         assert!(ts.contains("OUTPUT: 1,"));
         assert!(ts.contains("RESUME: 19 }"));
-        assert!(ts.contains("export const APP_NAME = \"Marshell\";"));
+        assert!(ts.contains("export const APP_NAME = \"StackADE\";"));
     }
 
     /// Writes src/generated/constants.ts next to the ts-rs output.

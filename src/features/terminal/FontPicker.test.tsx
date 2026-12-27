@@ -91,7 +91,7 @@ describe("FontPicker markup", () => {
   it("offers the bundled fonts where the installed ones can't be listed and says so", () => {
     const m = html({ fonts: { listed: false, families: [] } });
     expect(options(m)).toHaveLength(3);
-    expect(m).toContain("Installed fonts can&#x27;t be listed here, so only Marshell&#x27;s own are shown.");
+    expect(m).toContain("Installed fonts can&#x27;t be listed here, so only StackADE&#x27;s own are shown.");
     expect(m).not.toContain("Not found");
     expect(html()).not.toContain("listed here");
   });

@@ -1,8 +1,8 @@
-//! The core's side of an elevated session: launch `marshell-host` through UAC, connect to it over
+//! The core's side of an elevated session: launch `stackade-host` through UAC, connect to it over
 //! two checked named pipes, and hand back the pieces a `Session` needs.
 
-use marshell_protocol::host::SpawnRequest;
-use marshell_protocol::host::{FromHost, MAX_FRAME, ToHost, read_from_host, write_to_host};
+use stackade_protocol::host::SpawnRequest;
+use stackade_protocol::host::{FromHost, MAX_FRAME, ToHost, read_from_host, write_to_host};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::Path;
@@ -19,17 +19,17 @@ pub const NON_WINDOWS_COPY: &str = "Running as administrator is available on Win
 
 /// The 409 for an API write (input, fill, paste, an approval) to a session that runs as administrator.
 pub const API_WRITE_COPY: &str =
-    "This terminal runs as administrator, so it takes input only from Marshell's own window.";
+    "This terminal runs as administrator, so it takes input only from StackADE's own window.";
 
 /// The 409 for an API create that asks to run as administrator.
-pub const API_CREATE_COPY: &str = "Only Marshell's own window can start a terminal as administrator.";
+pub const API_CREATE_COPY: &str = "Only StackADE's own window can start a terminal as administrator.";
 
 /// The 409 for an API restart, resume or reopen of a session that runs as administrator.
-pub const API_START_COPY: &str = "This terminal runs as administrator, so only Marshell's own window can start it.";
+pub const API_START_COPY: &str = "This terminal runs as administrator, so only StackADE's own window can start it.";
 
 /// The 409 for an always-allow answer on a session that runs as administrator.
 pub const ALWAYS_COPY: &str =
-    "A terminal running as administrator can't keep an always-allow rule from Marshell. Allow this once instead.";
+    "A terminal running as administrator can't keep an always-allow rule from StackADE. Allow this once instead.";
 
 /// What the window's trusted door says to a session that does not run as administrator.
 pub const NOT_ELEVATED_COPY: &str = "Not an administrator terminal.";
@@ -58,7 +58,7 @@ impl std::fmt::Display for ElevatedError {
                 "The administrator helper stopped before it connected (exit code {code}). Nothing was started."
             ),
             Self::Missing => f.write_str(
-                "The administrator helper (marshell-host) is missing next to Marshell. Reinstall Marshell.",
+                "The administrator helper (stackade-host) is missing next to StackADE. Reinstall StackADE.",
             ),
             Self::Failed(text) => f.write_str(text),
             Self::Io(e) => write!(f, "The administrator terminal could not be set up: {e}"),
@@ -320,7 +320,7 @@ fn remote_pty(down: File, up: File, pid: u32) -> RemotePty {
     // Only the flag goes to the thread, not the pipe: see `DownPipe::closing`.
     let closing = Arc::clone(&down.closing);
     let demux = std::thread::Builder::new()
-        .name("marshell-host-demux".into())
+        .name("stackade-host-demux".into())
         .spawn(move || demux(up, tx, &closing))
         .expect("a thread can be started");
     RemotePty {
@@ -399,7 +399,7 @@ mod win {
         let mut raw = [0u8; 16];
         getrandom::fill(&mut raw)
             .map_err(|e| ElevatedError::Failed(format!("The OS random number generator failed: {e}")))?;
-        Ok(format!("marshell-host-{}", hex::encode(raw)))
+        Ok(format!("stackade-host-{}", hex::encode(raw)))
     }
 
     /// The current user's SID as text, from the process token.
@@ -589,7 +589,7 @@ mod win {
                 let raw = pipe.as_raw_handle() as usize;
                 let tx = tx.clone();
                 let started = std::thread::Builder::new()
-                    .name("marshell-host-connect".into())
+                    .name("stackade-host-connect".into())
                     .spawn(move || {
                         // SAFETY: the handle stays open until this thread has reported (or is leaked).
                         let ok = unsafe { ConnectNamedPipe(raw as HANDLE, std::ptr::null_mut()) } != 0;
@@ -850,7 +850,7 @@ mod tests {
         );
         assert_eq!(
             ElevatedError::Missing.to_string(),
-            "The administrator helper (marshell-host) is missing next to Marshell. Reinstall Marshell."
+            "The administrator helper (stackade-host) is missing next to StackADE. Reinstall StackADE."
         );
         assert_eq!(
             ElevatedError::WrongPeer.to_string(),
@@ -860,7 +860,7 @@ mod tests {
 
     #[test]
     fn a_large_write_is_split_into_frames_of_at_most_max_frame() {
-        use marshell_protocol::host::{ToHost, read_to_host};
+        use stackade_protocol::host::{ToHost, read_to_host};
         use std::io::Seek;
         let file = tempfile::tempfile().unwrap();
         let mut reader = file.try_clone().unwrap();
@@ -916,7 +916,7 @@ mod tests {
             cols: 80,
             rows: 24,
         };
-        let err = connect(&Never, Path::new(r"C:\no-such-dir\marshell-host.exe"), req)
+        let err = connect(&Never, Path::new(r"C:\no-such-dir\stackade-host.exe"), req)
             .err()
             .expect("an error");
         assert!(matches!(err, ElevatedError::Missing));
@@ -991,7 +991,7 @@ pub(crate) mod stuck {
 #[cfg(test)]
 mod demux_tests {
     use super::*;
-    use marshell_protocol::host::write_from_host;
+    use stackade_protocol::host::write_from_host;
     use std::io::Cursor;
     use std::sync::atomic::AtomicUsize;
 

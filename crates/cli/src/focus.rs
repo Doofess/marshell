@@ -1,4 +1,4 @@
-//! `marshell focus <terminal>`: brings Marshell's window to a terminal.
+//! `stade focus <terminal>`: brings StackADE's window to a terminal.
 //!
 //! Exit codes: 0 asked the window to show the terminal, 1 refused, failed, or the app is closed and wasn't started.
 
@@ -58,7 +58,7 @@ pub fn run(
 #[cfg(windows)]
 fn allow_foreground(env: &dyn Fn(&str) -> Option<String>) {
     use windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
-    if let Some(pid) = marshell_hook::endpoint::discover_pid(env) {
+    if let Some(pid) = stackade_hook::endpoint::discover_pid(env) {
         // SAFETY: a plain Win32 call with a process id.
         unsafe {
             AllowSetForegroundWindow(pid);

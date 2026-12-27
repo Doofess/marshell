@@ -41,7 +41,7 @@ import "../sessions/CloseBar.css";
 /** The confirm step for a task: waiting for the core's plan, the commands it will run, or why it cannot be made. */
 export type TaskConfirm =
   | { state: "loading" }
-  /** `commands` are the git commands exactly as the core will run them; `scripts` is what the repo's marshell.json adds, shown apart from them. */
+  /** `commands` are the git commands exactly as the core will run them; `scripts` is what the repo's stackade.json adds, shown apart from them. */
   | { state: "ready"; commands: string[]; scripts?: ConfirmScripts }
   | { state: "refused"; reason: string };
 
@@ -574,7 +574,7 @@ export function Launcher({ view, onChange, onQuery, onPick, onUsePath, onBrowse,
             {asking && <ScriptsTrust scripts={asking.scripts} allowLabel={asking.allowLabel} cancelLabel={asking.cancelLabel} busy={busy} headingRef={trustHeading} onAllow={() => onAllow?.()} onCancel={() => onSkipScripts?.()} />}
             {confirm.state === "ready" && asking?.only !== true && (
               <>
-                <p className="launcher__lede">Marshell will run these commands, then start {program?.label ?? shell.label} in the new folder.</p>
+                <p className="launcher__lede">StackADE will run these commands, then start {program?.label ?? shell.label} in the new folder.</p>
                 <CommandList commands={scripts?.kind === "setup" ? [...confirm.commands, `setup: ${scripts.script}`] : confirm.commands} />
                 {scripts?.kind === "problem" && (
                   <p className="launcher__error" dir="auto">
@@ -787,7 +787,7 @@ export function Launcher({ view, onChange, onQuery, onPick, onUsePath, onBrowse,
             )}
             {modeLocked && (
               <p className="launcher__reason" id={id("admin-mode")}>
-                {program?.adminSetupFailed ? "Marshell couldn't read Antigravity's settings, so it may skip every prompt." : program?.skipsAll ? `${program.label} runs as Bypass because its own ${program.skipsAll.setting} setting skips every prompt.` : ADMIN_MODE_REASON}
+                {program?.adminSetupFailed ? "StackADE couldn't read Antigravity's settings, so it may skip every prompt." : program?.skipsAll ? `${program.label} runs as Bypass because its own ${program.skipsAll.setting} setting skips every prompt.` : ADMIN_MODE_REASON}
               </p>
             )}
 
@@ -808,7 +808,7 @@ export function Launcher({ view, onChange, onQuery, onPick, onUsePath, onBrowse,
             )}
             {offer.state === "unreached" && (
               <p className="launcher__reason" id={id("unreached")}>
-                Marshell couldn't reach {shell.label}, so only the shell is offered.
+                StackADE couldn't reach {shell.label}, so only the shell is offered.
               </p>
             )}
 

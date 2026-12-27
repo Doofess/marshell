@@ -2,8 +2,8 @@
 
 use crate::agents::common::flatten_input;
 use crate::hooks::{holds::PendingPermission, risk};
-use marshell_protocol::hook::{PermissionDetail, PermissionView};
 use serde_json::Value;
+use stackade_protocol::hook::{PermissionDetail, PermissionView};
 use std::path::Path;
 
 /// Describes known tools, keeping malformed or unknown input visible as key/value lines.
@@ -116,8 +116,8 @@ pub fn view(p: &PendingPermission) -> Option<PermissionView> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use marshell_protocol::hook::{DiffKind, PermissionBehavior, PermissionDecision, PermissionScope};
     use serde_json::json;
+    use stackade_protocol::hook::{DiffKind, PermissionBehavior, PermissionDecision, PermissionScope};
 
     fn fixture() -> Value {
         serde_json::from_str(include_str!(

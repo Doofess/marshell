@@ -1,4 +1,4 @@
-//! Decides when Marshell tells the user something: an OS banner, a sound, a taskbar flash. The core decides
+//! Decides when StackADE tells the user something: an OS banner, a sound, a taskbar flash. The core decides
 //! (`engine`) and words the banners (`copy`); the app shell shows and plays what it is handed.
 
 pub mod clock;
@@ -84,7 +84,7 @@ pub fn spawn(state: crate::server::AppState, sink: NotifySink) -> tokio::task::J
 fn poll(
     state: &crate::server::AppState,
     engine: &mut engine::Engine,
-    snapshot: &marshell_protocol::api::SessionsSnapshot,
+    snapshot: &stackade_protocol::api::SessionsSnapshot,
     minute: u16,
     now: std::time::Instant,
 ) -> Vec<NotifyRequest> {
@@ -120,7 +120,7 @@ fn poll(
 mod tests {
     use super::*;
     use crate::server::AppState;
-    use marshell_protocol::api::{
+    use stackade_protocol::api::{
         CommandState, LiveState, LiveStatus, SessionInfo, SessionState, SessionsSnapshot, UiView,
     };
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -381,7 +381,7 @@ mod tests {
         reg.set_foreground(
             "typed",
             generation,
-            Some(marshell_protocol::api::Foreground {
+            Some(stackade_protocol::api::Foreground {
                 program: "grok".into(),
                 command_line: None,
                 agent: Some("grok".into()),
@@ -450,7 +450,7 @@ mod tests {
         reg.set_foreground(
             "shell",
             generation,
-            Some(marshell_protocol::api::Foreground {
+            Some(stackade_protocol::api::Foreground {
                 program: "grok".into(),
                 command_line: None,
                 agent: Some("grok".into()),

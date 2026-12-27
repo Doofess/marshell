@@ -26,7 +26,7 @@ pub enum Mark {
     Progress(u8),
     Bell,
     /// The end mark a launch line writes once the harness it started returns to the shell
-    /// (`ESC ] 633 ; P ; MarshellEnd=<secret> BEL|ST`), with the secret it was given. Only the session that launched
+    /// (`ESC ] 633 ; P ; StackadeEnd=<secret> BEL|ST`), with the secret it was given. Only the session that launched
     /// it knows the secret, so only it can tell a real one from program output.
     HarnessEnd(String),
     /// The tab's shell sent its first mark with the tab's nonce (`Osc133Scanner::with_nonce`, #434): from here on only
@@ -73,7 +73,7 @@ pub enum ShellState {
 
 /// What comes before the secret in a launch line's end mark: a VS Code style property (OSC 633;P), which the terminal
 /// ignores, as it does every other 633.
-pub(crate) const HARNESS_END_PREFIX: &str = "633;P;MarshellEnd=";
+pub(crate) const HARNESS_END_PREFIX: &str = "633;P;StackadeEnd=";
 
 const START: &[u8] = b"133;";
 const START_LINE: &[u8] = b"633;E;";
@@ -91,7 +91,7 @@ const START_ATTESTED_RUN: &[u8] = b"633;C;";
 const START_ATTESTED_DONE: &[u8] = b"633;D;";
 const START_ATTESTED_CWD: &[u8] = b"633;P;Cwd=";
 /// What the shell's next prompt says of its C mark (#538): `1` when it will send one for the next command it runs.
-const START_RUNS: &[u8] = b"633;P;MarshellRuns=";
+const START_RUNS: &[u8] = b"633;P;StackadeRuns=";
 /// A mark is a few bytes; anything unterminated past this is not one of ours.
 const MAX_CARRY: usize = 128;
 /// A command line can be long, but a body past this is dropped.
@@ -118,7 +118,7 @@ pub struct Osc133Scanner {
     body: OscBody,
     /// The kitty notification whose last chunk has not come yet. At most one: a new id replaces it.
     kitty: Option<KittyPending>,
-    /// The tab's nonce (#434), when its shell runs Marshell's script: only a mark that carries it is the shell's own.
+    /// The tab's nonce (#434), when its shell runs StackADE's script: only a mark that carries it is the shell's own.
     nonce: Option<String>,
     /// The shell has sent a mark with the nonce (`Mark::Attested`): from then on only attested marks count.
     attests: bool,
@@ -128,12 +128,12 @@ pub struct Osc133Scanner {
     /// since a shell that never sends one (pwsh without PSReadLine, bash whose DEBUG trap is someone else's) would stay at
     /// it while a program runs.
     ran: bool,
-    /// The `MarshellRuns` property read since the last attested A, which the next attested A takes (#538).
+    /// The `StackadeRuns` property read since the last attested A, which the next attested A takes (#538).
     runs_next: bool,
-    /// The latest attested A came with `MarshellRuns=1`.
+    /// The latest attested A came with `StackadeRuns=1`.
     marks_runs: bool,
     /// A command ended whose start never came: at an attested prompt with no C since, an attested D gave an exit code
-    /// (#538, the owner's answer of 2026-12-25). From then on no `MarshellRuns` is believed, for the scanner's life, which
+    /// (#538, the owner's answer of 2026-12-25). From then on no `StackadeRuns` is believed, for the scanner's life, which
     /// is its shell's: each shell a tab starts has a scanner of its own.
     unseen_start: bool,
     /// The code of an attested D, which the attested A that follows reports: `Some(None)` for a D with no code.
@@ -177,7 +177,7 @@ impl Osc133Scanner {
     }
 
     /// Whether the shell said, in the properties before its latest attested A, that it will send a C for the next command
-    /// it runs (`MarshellRuns=1`, #538): that prompt is trusted before the shell's first C. Never again once a command
+    /// it runs (`StackadeRuns=1`, #538): that prompt is trusted before the shell's first C. Never again once a command
     /// ended whose C didn't come (`unseen_start`), as in a PowerShell whose profile calls `[Console]::SetOut`: such a
     /// shell is then judged by `ran` alone, as one that never said it.
     pub fn marks_runs(&self) -> bool {
@@ -1167,7 +1167,7 @@ mod tests {
                 "x".repeat(MAX_LINE_BODY),
                 Mark::CommandLine("x".repeat(MAX_LINE_BODY)),
             ),
-            // A directory report's body fills its bound only with fields Marshell doesn't read: its directory stays
+            // A directory report's body fills its bound only with fields StackADE doesn't read: its directory stays
             // within Windows' longest path.
             (
                 "3008;",
@@ -1298,12 +1298,12 @@ mod tests {
 
     #[test]
     fn a_launch_lines_end_mark_carries_its_secret() {
-        assert_split(b"a\x1b]633;P;MarshellEnd=0f3a\x07b", &[Mark::HarnessEnd("0f3a".into())]);
-        assert_split(b"\x1b]633;P;MarshellEnd=0f3a\x1b\\", &[Mark::HarnessEnd("0f3a".into())]);
+        assert_split(b"a\x1b]633;P;StackadeEnd=0f3a\x07b", &[Mark::HarnessEnd("0f3a".into())]);
+        assert_split(b"\x1b]633;P;StackadeEnd=0f3a\x1b\\", &[Mark::HarnessEnd("0f3a".into())]);
         // No secret, another property, and an oversized body are no end mark.
-        assert!(scan(b"\x1b]633;P;MarshellEnd=\x07").is_empty());
+        assert!(scan(b"\x1b]633;P;StackadeEnd=\x07").is_empty());
         assert!(scan(b"\x1b]633;P;Cwd=C:\\x\x07").is_empty());
-        let long = format!("\x1b]633;P;MarshellEnd={}\x07", "f".repeat(MAX_CARRY + 1));
+        let long = format!("\x1b]633;P;StackadeEnd={}\x07", "f".repeat(MAX_CARRY + 1));
         assert!(scan(long.as_bytes()).is_empty());
     }
 
@@ -1603,7 +1603,7 @@ mod tests {
         assert!(s.scan(reports.as_bytes()).is_empty(), "at a trusted prompt");
     }
 
-    /// Review round 2 of #434: a shell's first prompt, in the order `marshell.bash`'s `__marshell_prompt_end` sends it
+    /// Review round 2 of #434: a shell's first prompt, in the order `stackade.bash`'s `__stackade_prompt_end` sends it
     /// (zsh, fish and PowerShell send the same): the attested D, folder and A, then the plain D and folder report. That
     /// prompt isn't trusted yet, so the plain report comes out as a hint, naming the very folder the shell attested, in
     /// the same decoded spelling: the registry tells the shell's own plain report by that (`Entry::take_unattested`).
@@ -1657,12 +1657,12 @@ mod tests {
     #[test]
     fn a_nonce_tab_still_passes_on_a_launched_harnesss_end_mark() {
         assert_eq!(
-            attested(b"\x1b]633;P;MarshellEnd=0f3a\x07"),
+            attested(b"\x1b]633;P;StackadeEnd=0f3a\x07"),
             [Mark::HarnessEnd("0f3a".into())]
         );
     }
 
-    /// Without a nonce (cmd, a shell Marshell has no script for), the attested forms are ignored as every other 633 is.
+    /// Without a nonce (cmd, a shell StackADE has no script for), the attested forms are ignored as every other 633 is.
     #[test]
     fn without_a_nonce_the_attested_forms_are_ignored() {
         for body in ["A", "C", "D;0", "P;Cwd=/home/u"] {
@@ -1815,12 +1815,12 @@ mod tests {
     fn a_development_builds_words_of_its_input_keys_change_nothing() {
         let prompt = |keys: &str| {
             let (end, dir) = (mark("D;0"), mark("P;Cwd=/tmp"));
-            format!("{end}{dir}{keys}{}{}", mark("P;MarshellRuns=1"), mark("A"))
+            format!("{end}{dir}{keys}{}{}", mark("P;StackadeRuns=1"), mark("A"))
         };
         let marks = [Mark::Cwd("/tmp".into()), Mark::Finished(Some(0)), Mark::PromptStart];
         assert_split_attested(prompt("").as_bytes(), &marks);
-        let offer = format!("{}{}", mark("P;MarshellInput=1"), mark("P;MarshellInputSeq=4"));
-        let refusal = format!("{}{}", mark("P;MarshellInput=0"), mark("P;MarshellInputWhy=no-taken"));
+        let offer = format!("{}{}", mark("P;StackadeInput=1"), mark("P;StackadeInputSeq=4"));
+        let refusal = format!("{}{}", mark("P;StackadeInput=0"), mark("P;StackadeInputWhy=no-taken"));
         for keys in [offer, refusal] {
             let bytes = format!("{}{}", prompt(&keys), mark("Q;5;ready"));
             assert_split_attested(bytes.as_bytes(), &marks);
@@ -1838,7 +1838,7 @@ mod tests {
         let mut s = switched();
         s.scan(mark("A").as_bytes());
         assert!(!s.marks_runs());
-        let says = format!("{}{}", mark("P;MarshellRuns=1"), mark("A"));
+        let says = format!("{}{}", mark("P;StackadeRuns=1"), mark("A"));
         assert_split_attested(says.as_bytes(), &[Mark::PromptStart]);
         s.scan(says.as_bytes());
         assert!(s.marks_runs());
@@ -1846,12 +1846,12 @@ mod tests {
         // The next prompt says nothing, or that it won't.
         s.scan(mark("A").as_bytes());
         assert!(!s.marks_runs());
-        s.scan(format!("{}{}", mark("P;MarshellRuns=0"), mark("A")).as_bytes());
+        s.scan(format!("{}{}", mark("P;StackadeRuns=0"), mark("A")).as_bytes());
         assert!(!s.marks_runs());
         for forged in [
-            "\x1b]633;P;MarshellRuns=1\x1b\\",
-            "\x1b]633;P;MarshellRuns=1;deadbeef\x1b\\",
-            "\x1b]633;P;MarshellRuns=1;\x1b\\",
+            "\x1b]633;P;StackadeRuns=1\x1b\\",
+            "\x1b]633;P;StackadeRuns=1;deadbeef\x1b\\",
+            "\x1b]633;P;StackadeRuns=1;\x1b\\",
         ] {
             s.scan(format!("{forged}{}", mark("A")).as_bytes());
             assert!(!s.marks_runs(), "{forged:?}");
@@ -1863,13 +1863,13 @@ mod tests {
     }
 
     /// #538, the owner's answer of 2026-12-25: a command's end (a D with an exit code) at a prompt whose C never came ends
-    /// the belief in the shell's `MarshellRuns`, from the A it comes with on and for the shell's life. A D with no code (an
+    /// the belief in the shell's `StackadeRuns`, from the A it comes with on and for the shell's life. A D with no code (an
     /// empty Enter, a Ctrl+C), a prompt drawn again (no D), and an end whose C came don't; nor does one without the nonce,
     /// or one ahead of the shell's first prompt, where nothing was typed: PowerShell's first prompt says `D;0`, for the
-    /// `-Command` that loaded Marshell's script.
+    /// `-Command` that loaded StackADE's script.
     #[test]
     fn an_end_without_its_start_ends_the_belief_in_the_shells_promise() {
-        let says = format!("{}{}", mark("P;MarshellRuns=1"), mark("A"));
+        let says = format!("{}{}", mark("P;StackadeRuns=1"), mark("A"));
         let prompt = |done: &str| format!("{}{says}", mark(done));
         for (case, bytes, believed) in [
             ("an empty Enter or a Ctrl+C", prompt("D;"), true),

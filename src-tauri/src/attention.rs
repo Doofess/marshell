@@ -1,6 +1,6 @@
 //! The needs-you count on the taskbar, the flash and the sounds.
 
-use marshell_core::notify::SoundKind;
+use stackade_core::notify::SoundKind;
 use tauri::UserAttentionType;
 
 const SIZE: u32 = 16;
@@ -91,7 +91,7 @@ pub fn flash(app: &tauri::AppHandle) {
     if let Some(window) = crate::main_window(app)
         && let Err(e) = window.request_user_attention(Some(UserAttentionType::Informational))
     {
-        eprintln!("Marshell: could not flash the taskbar button: {e}");
+        eprintln!("StackADE: could not flash the taskbar button: {e}");
     }
 }
 
@@ -150,7 +150,7 @@ pub fn play_sound(kind: SoundKind) {
         )
     };
     if ok == 0 {
-        eprintln!("Marshell: no sound for {kind:?} ({name})");
+        eprintln!("StackADE: no sound for {kind:?} ({name})");
     }
 }
 

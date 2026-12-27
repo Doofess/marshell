@@ -147,7 +147,7 @@ describe('project settings (#251)', () => {
     const texts = { 'AGENTS.md': line, merger: readAgent('merger').body, 'test-runner': readAgent('test-runner').body };
     for (const [name, text] of Object.entries(texts)) {
       assert.ok(text.includes('"Ran beside"'), name);
-      assert.ok(text.includes('MARSHELL_CARGO_ALONE=1'), name);
+      assert.ok(text.includes('STACKADE_CARGO_ALONE=1'), name);
       assert.ok(text.includes('"built, waiting to run the tests"'), name);
     }
     assert.match(loopSkill(), /`AGENTS\.md`'s Commands/);
@@ -430,7 +430,7 @@ describe('the ticket-loop skill the builders and writers preload (#250 end revie
 
 // ---- the scout, live checker, merger, test runner and reviewer (#261) ---------------------------------------------
 
-const LIVE_CHECK = 'marshell-live-check';
+const LIVE_CHECK = 'stackade-live-check';
 // name: model, effort, preloaded skills, tools, the git guard's role, omitClaudeMd, and whether it works in its own
 // worktree. The merger, test runner and scout omit the instruction files (#250, the lead's ruling); the reviewer keeps
 // them, and so does the live checker, which needs SCOPE.md's rules on real config, sessions and processes. The scout
@@ -440,7 +440,7 @@ const SUPPORT_AGENTS = {
   'live-checker': ['sonnet', 'medium', [LIVE_CHECK], ['Bash', 'Edit', 'Glob', 'Grep', 'PowerShell', 'Read', 'Write'], 'builder', 'false', true],
   merger: ['sonnet', 'medium', [], ['Bash', 'Edit', 'Glob', 'Grep', 'Read'], 'merger', 'true', false],
   'test-runner': ['haiku', 'low', [], ['Bash', 'Read'], 'reviewer', 'true', false],
-  'marshell-reviewer': ['opus', 'xhigh', [], ['Bash', 'Glob', 'Grep', 'LSP', 'Read'], 'reviewer', 'false', false],
+  'stackade-reviewer': ['opus', 'xhigh', [], ['Bash', 'Glob', 'Grep', 'LSP', 'Read'], 'reviewer', 'false', false],
 };
 const WEBVIEW_OFF = ['mcp__webview__close_page', 'mcp__webview__new_page', 'mcp__webview__select_page'];
 
@@ -549,7 +549,7 @@ describe('the scout, live checker, merger, test runner and reviewer (#261)', () 
     assert.ok(existsSync(path.join(ROOT, '.claude', 'hooks', 'cargo-lock.mjs')));
   });
 
-  test('marshell-live-check is written for the live checker, not only for the lead', () => {
+  test('stackade-live-check is written for the live checker, not only for the lead', () => {
     const skill = readFileSync(path.join(ROOT, '.claude', 'skills', LIVE_CHECK, 'SKILL.md'), 'utf8');
     assert.match(skill, /live checker/);
     assert.doesNotMatch(skill, /never in a subagent|only in the lead|in this session/i);
@@ -590,15 +590,15 @@ describe('the scout, live checker, merger, test runner and reviewer (#261)', () 
     assert.ok(body.includes('`cargo clean --manifest-path "<path>/Cargo.toml"`'));
     assert.match(body, /"Removed[^\n]*error/);
     // Why: cargo clean deletes what it can around a locked file, so the live checker's running dev app breaks.
-    // No lead step cleans it early, so its target stays until marshell-ship removes the worktree (#493, round 3).
-    assert.match(body, /skip this step[^\n]*live checker's branch[^\n]*dev app[^\n]*target stays until the PR merges and `marshell-ship` removes the worktree/);
+    // No lead step cleans it early, so its target stays until stackade-ship removes the worktree (#493, round 3).
+    assert.match(body, /skip this step[^\n]*live checker's branch[^\n]*dev app[^\n]*target stays until the PR merges and `stackade-ship` removes the worktree/);
     // The live checker's branch is known by the brief, or by a merge that brings only its note (#493, round 2).
     assert.match(agents.merger.keys.description, /say when it is the live checker's branch/);
     assert.ok(body.includes('the brief names or whose merge (`git diff --name-only HEAD^1 HEAD`) brings only `docs/research/` files'));
-    // A cleaned target lacks conpty.dll, which only a marshell-app build puts beside marshell-host.exe (#439's note).
+    // A cleaned target lacks conpty.dll, which only a stackade-app build puts beside stackade-host.exe (#439's note).
     const conpty = readAgent('core-builder').body.split('\n').find((line) => line.includes('pnpm fetch:conpty'));
     // A resumed builder can't tell whether the merger cleaned its worktree, so the pitfall checks the file (#493, round 3).
-    assert.match(conpty, /Before the host tests, if `target\\debug\\conpty\.dll` is missing[^\n]*`pnpm fetch:conpty` and `cargo build -p marshell-app -j 4` first/);
+    assert.match(conpty, /Before the host tests, if `target\\debug\\conpty\.dll` is missing[^\n]*`pnpm fetch:conpty` and `cargo build -p stackade-app -j 4` first/);
     assert.match(body, /locked file[^\n]*never retry or stop a process/i);
     assert.match(claudeMd(), /Builder worktrees stay until the PR merges\.\*\*[^\n]*the merger empties only each merged one's cargo target/);
   });
@@ -635,11 +635,11 @@ describe('the scout, live checker, merger, test runner and reviewer (#261)', () 
     assert.match(body, /foreground/i);
     assert.match(body, /cargo lock/);
     assert.match(body, /result line/);
-    assert.ok(body.includes('.claude/skills/marshell-ship/SKILL.md')); // CI's list lives there, once
+    assert.ok(body.includes('.claude/skills/stackade-ship/SKILL.md')); // CI's list lives there, once
   });
 
-  test('marshell-reviewer reviews one high-risk ticket before the merger and grades as AGENTS.md says', () => {
-    const { body, keys } = agents['marshell-reviewer'];
+  test('stackade-reviewer reviews one high-risk ticket before the merger and grades as AGENTS.md says', () => {
+    const { body, keys } = agents['stackade-reviewer'];
     assert.match(keys.description, /high-risk ticket/i);
     assert.match(body, /before the merger/i);
     assert.match(body, /AGENTS\.md/);
@@ -662,8 +662,8 @@ describe('the scout, live checker, merger, test runner and reviewer (#261)', () 
     const unnamed = "behaviour the branch removes or changes that its ticket, spec or fix doesn't name";
     const next = agentsMd.find((line) => line.trim().startsWith('- next:'));
     assert.ok(next && next.includes(unnamed), "AGENTS.md's next tier");
-    const important = agents['marshell-reviewer'].body.split('\n').find((line) => line.startsWith('- **Important:**'));
-    assert.ok(important && important.includes(unnamed), "marshell-reviewer's Important line");
+    const important = agents['stackade-reviewer'].body.split('\n').find((line) => line.startsWith('- **Important:**'));
+    assert.ok(important && important.includes(unnamed), "stackade-reviewer's Important line");
   });
 
   test('a resumed scout, live checker or merger first confirms where it works', () => {
@@ -831,7 +831,7 @@ describe('the instruction files (#262)', () => {
       }
     };
     for (const dir of ['agents', 'hooks', 'rules']) walk(path.join('.claude', dir));
-    for (const skill of ['agy-ask', 'marshell-live-check', 'marshell-ship', 'ticket-loop']) walk(path.join('.claude', 'skills', skill));
+    for (const skill of ['agy-ask', 'stackade-live-check', 'stackade-ship', 'ticket-loop']) walk(path.join('.claude', 'skills', skill));
     walk(path.join('docs', 'agents'));
     // The one mention left is the old plans folder named as history, as AGENTS.md does; the slice's decisions list in
     // PLAN.md §9 was the old method's record too (#273).
@@ -871,31 +871,31 @@ describe("the shell guard's reach (#270)", () => {
     // hand-written start reach a real home, and one S6 requires that the script doesn't set refuses every live check.
     const guard = readFileSync(path.join(ROOT, '.claude', 'hooks', 'guard-shell.mjs'), 'utf8');
     const s6 = /const SCRATCH_SET = \[([^\]]*)\]/.exec(guard)[1].match(/[A-Z][A-Z0-9_]+/g).sort();
-    const line = readFileSync(path.join(ROOT, 'AGENTS.md'), 'utf8').split(/\r?\n/).find((l) => l.startsWith('- A live check gives Marshell'));
+    const line = readFileSync(path.join(ROOT, 'AGENTS.md'), 'utf8').split(/\r?\n/).find((l) => l.startsWith('- A live check gives StackADE'));
     assert.ok(line, "AGENTS.md's live-check line");
     const agents = [...line.matchAll(/`([A-Z][A-Z0-9_]+)`/g)].map((m) => m[1]).sort();
-    const script = readFileSync(path.join(ROOT, '.claude', 'skills', 'marshell-live-check', 'live-check.ps1'), 'utf8');
+    const script = readFileSync(path.join(ROOT, '.claude', 'skills', 'stackade-live-check', 'live-check.ps1'), 'utf8');
     const start = /^function Start-DevApp[\s\S]*?^\}/m.exec(script)[0];
     // Not homes: the build's own CARGO_HOME and RUSTUP_HOME stay the real ones, the webview flag opens CDP, and
-    // MARSHELL_LIVE_CHECK is the scratch-mode marker (the next test).
-    const notHomes = ['CARGO_HOME', 'RUSTUP_HOME', 'WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS', 'MARSHELL_LIVE_CHECK'];
+    // STACKADE_LIVE_CHECK is the scratch-mode marker (the next test).
+    const notHomes = ['CARGO_HOME', 'RUSTUP_HOME', 'WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS', 'STACKADE_LIVE_CHECK'];
     const sets = [...new Set([...start.matchAll(/\$env:([A-Z][A-Z0-9_]+)\s*=(?!=)/g)].map((m) => m[1]))].filter((n) => !notHomes.includes(n)).sort();
     assert.deepEqual(agents, s6, "AGENTS.md's list against S6's");
     assert.deepEqual(sets, s6, "live-check.ps1's Start-DevApp against S6's");
   });
 
   test('live-check.ps1 turns on scratch mode and makes its project inside a scratch root', () => {
-    // Why: a dev build reads the scratch homes and writes any config only with MARSHELL_LIVE_CHECK=1 (#307), and then
+    // Why: a dev build reads the scratch homes and writes any config only with STACKADE_LIVE_CHECK=1 (#307), and then
     // writes instruction files only inside its scratch roots, so a project beside them can't be written (#322 item 6).
-    const script = readFileSync(path.join(ROOT, '.claude', 'skills', 'marshell-live-check', 'live-check.ps1'), 'utf8');
+    const script = readFileSync(path.join(ROOT, '.claude', 'skills', 'stackade-live-check', 'live-check.ps1'), 'utf8');
     const start = /^function Start-DevApp[\s\S]*?^\}/m.exec(script)[0];
-    assert.match(start, /^\s*\$env:MARSHELL_LIVE_CHECK = '1'$/m);
-    assert.match(start, /^\s*\$env:MARSHELL_DEFAULT_FOLDER = Join-Path \$Homes\.agyHome 'Marshell'$/m);
+    assert.match(start, /^\s*\$env:STACKADE_LIVE_CHECK = '1'$/m);
+    assert.match(start, /^\s*\$env:STACKADE_DEFAULT_FOLDER = Join-Path \$Homes\.agyHome 'StackADE'$/m);
     const makes = script.split(/\r?\n/).filter((l) => /New-Item\b/.test(l) && /proj/.test(l));
     assert.equal(makes.length, 1, makes.join('\n'));
-    assert.match(makes[0], /Join-Path \$agyHome 'Marshell\\proj\\\.claude'/);
-    const line = readFileSync(path.join(ROOT, 'AGENTS.md'), 'utf8').split(/\r?\n/).find((l) => l.startsWith('- A live check gives Marshell'));
-    assert.ok(line?.includes('`MARSHELL_LIVE_CHECK=1`'), "AGENTS.md's live-check line");
+    assert.match(makes[0], /Join-Path \$agyHome 'StackADE\\proj\\\.claude'/);
+    const line = readFileSync(path.join(ROOT, 'AGENTS.md'), 'utf8').split(/\r?\n/).find((l) => l.startsWith('- A live check gives StackADE'));
+    assert.ok(line?.includes('`STACKADE_LIVE_CHECK=1`'), "AGENTS.md's live-check line");
   });
 });
 
@@ -931,7 +931,7 @@ describe('agent files and skills say what is true for each agent, once (#271)', 
     const files = {
       'test-runner': agents['test-runner'].body,
       merger: agents.merger.body,
-      'marshell-reviewer': agents['marshell-reviewer'].body,
+      'stackade-reviewer': agents['stackade-reviewer'].body,
       [LOOP]: loopSkill(),
       [LIVE_CHECK]: skillText(LIVE_CHECK),
     };
@@ -992,9 +992,9 @@ describe('agent files and skills say what is true for each agent, once (#271)', 
     assert.match(keys.description, /ticket number/);
   });
 
-  test("marshell-reviewer's binding reading names PLAN.md's sections, and it greps §9 only", () => {
+  test("stackade-reviewer's binding reading names PLAN.md's sections, and it greps §9 only", () => {
     // Why: §9 is most of PLAN.md and is history; reading it whole spent most of a review's budget.
-    const { body } = agents['marshell-reviewer'];
+    const { body } = agents['stackade-reviewer'];
     const plan = readFileSync(path.join(ROOT, 'docs', 'PLAN.md'), 'utf8');
     for (const name of ['UX and UI design', 'Microcopy', 'Visual system', 'Cross-cutting requirements', 'Accessibility safety net']) {
       assert.ok(body.includes(name), name);
@@ -1044,8 +1044,8 @@ describe('agent files and skills say what is true for each agent, once (#271)', 
     assert.doesNotMatch(skill, /experimentalIncludeAllPages/);
   });
 
-  test("marshell-ship has the lead name the two S6 throughput tests in the test runner's brief", () => {
-    const line = skillText('marshell-ship')
+  test("stackade-ship has the lead name the two S6 throughput tests in the test runner's brief", () => {
+    const line = skillText('stackade-ship')
       .split('\n')
       .find((l) => l.includes('s6_raw_conpty_50mb'));
     assert.ok(line && line.includes('s6_throughput_50mb'));
@@ -1110,7 +1110,7 @@ function ciJobs() {
 }
 
 // The two commands that make up `cargo test --workspace` in ci.yml (#590).
-const CI_OTHER_CRATES = 'cargo test --workspace --exclude marshell-core --no-fail-fast';
+const CI_OTHER_CRATES = 'cargo test --workspace --exclude stackade-core --no-fail-fast';
 const CI_CORE_PART = 'node scripts/release/core-tests.mjs ${{ matrix.part }}';
 
 describe('the instruction files agree with each other and with what the setup does (#273)', () => {
@@ -1171,10 +1171,10 @@ describe('the instruction files agree with each other and with what the setup do
       return found.lines.join('\n');
     };
     const cap = capBullet();
-    assert.match(cap, /At most two of the builders, the setup and docs writers and `marshell-reviewer` run at once/);
+    assert.match(cap, /At most two of the builders, the setup and docs writers and `stackade-reviewer` run at once/);
     assert.match(cap, /never one on Rust beside one on TypeScript/);
     assert.match(cap, /narrows the global rules' three-to-four count for them alone; `Explore` and `Plan` don't count/);
-    assert.match(cap, /the files its job changes \(for `marshell-reviewer`, the diff it reads\)/);
+    assert.match(cap, /the files its job changes \(for `stackade-reviewer`, the diff it reads\)/);
     assert.match(cap, /`\.rs` is Rust; `\.ts`, `\.tsx`, `\.js`, `\.mjs`, `\.mts` and `\.cjs` anywhere are TypeScript; `src\/generated\/` counts toward neither/);
     assert.match(cap, /changes both runs alone/);
     // A language server also starts when an agent reads code through the LSP tool, not only when it changes code.
@@ -1235,9 +1235,9 @@ describe('the instruction files agree with each other and with what the setup do
     for (const step of ['clippy', 'check:generated', 'tauri build', 'format check']) assert.ok(!line.includes(step), step);
   });
 
-  test("marshell-ship's step 1 runs ci.yml's run steps in order, but for -j 4 and the two S6 tests it names", () => {
+  test("stackade-ship's step 1 runs ci.yml's run steps in order, but for -j 4 and the two S6 tests it names", () => {
     // Why: the test runner runs this list before a PR, so a step CI adds and the list lacks first fails on GitHub.
-    const step = sectionOf(skillText('marshell-ship'), '1. Run what CI runs');
+    const step = sectionOf(skillText('stackade-ship'), '1. Run what CI runs');
     const block = step.split('```')[1].split('\n').map((l) => l.trim()).filter(Boolean);
     const s6 = [...step.split('\n').find((l) => l.includes('CI also runs')).matchAll(/`(s6_\w+)`/g)].map((m) => m[1]);
     assert.equal(s6.length, 2);
@@ -1265,7 +1265,7 @@ describe('the instruction files agree with each other and with what the setup do
     assert.ok(parts, "ci.yml's matrix lists the parts");
     const commands = parts.flatMap((part) => cargoArgs(part));
     // --no-fail-fast, so one failure doesn't keep the binaries after it from running.
-    for (const args of commands) assert.deepEqual(args.slice(0, 4), ['test', '-p', 'marshell-core', '--no-fail-fast']);
+    for (const args of commands) assert.deepEqual(args.slice(0, 4), ['test', '-p', 'stackade-core', '--no-fail-fast']);
     const targets = commands.flatMap((args) => args.slice(4).join(' ').split(/ (?=--)/));
     // Cargo's own rule for a tests folder: a test is a .rs file, or a folder with a main.rs.
     const core = path.join(ROOT, 'crates', 'core');
@@ -1288,7 +1288,7 @@ describe('the instruction files agree with each other and with what the setup do
   test("Antigravity's always-on rule points at AGENTS.md, and every path it names exists", () => {
     // Why: it named an adapter file that never existed and sent Antigravity to PLAN.md and BRIEF.md alone; AGENTS.md
     // sends every harness to the spec issues, GLOSSARY.md and the ADRs.
-    const rule = readFileSync(path.join(ROOT, '.agents', 'rules', 'marshell-development.md'), 'utf8');
+    const rule = readFileSync(path.join(ROOT, '.agents', 'rules', 'stackade-development.md'), 'utf8');
     assert.match(rule, /^trigger: always_on$/m);
     assert.ok(rule.includes('`AGENTS.md`'));
     const paths = [...rule.matchAll(/`([^`\s]+)`/g)].map((m) => m[1]).filter((p) => /\/|\.\w+$/.test(p));
@@ -1302,12 +1302,12 @@ describe('the instruction files agree with each other and with what the setup do
 const GUARD_PARSERS = ['guard-shell.mjs', 'git-guard.mjs', 'git-calls.mjs', 'shell-words.mjs', 'route-cargo.mjs'];
 
 describe("friction fixes from spec #266's build (#276)", () => {
-  test("a guard-parser PR's round budget is stated once, in marshell-ship's step 3, and CLAUDE.md's Flow points at it", () => {
+  test("a guard-parser PR's round budget is stated once, in stackade-ship's step 3, and CLAUDE.md's Flow points at it", () => {
     // Why: spec #266 ran five review rounds, each finding new edge forms; the owner's ruling on #276 (2026-12-03) caps
     // them. One statement, so the two files can't drift apart.
-    const step = sectionOf(skillText('marshell-ship'), '3. CI, review and merge');
+    const step = sectionOf(skillText('stackade-ship'), '3. CI, review and merge');
     const rule = step.split('\n').find((line) => line.includes('round budget'));
-    assert.ok(rule, "marshell-ship's step 3 states no round budget");
+    assert.ok(rule, "stackade-ship's step 3 states no round budget");
     for (const file of GUARD_PARSERS) {
       assert.ok(rule.includes(`\`${file}\``), `the rule doesn't name ${file}`);
       assert.ok(existsSync(path.join(ROOT, '.claude', 'hooks', file)), `${file} is not in .claude/hooks`);
@@ -1319,7 +1319,7 @@ describe("friction fixes from spec #266's build (#276)", () => {
     const pointer = flow.lines.find((line) => line.startsWith('- **When fix rounds on a guard'));
     assert.ok(pointer, "CLAUDE.md's Flow line on guard fix rounds");
     assert.ok(pointer.includes('take the design to the owner'), 'the Flow line keeps its own stop-and-ask rule');
-    assert.ok(pointer.includes('round budget') && pointer.includes('`marshell-ship`'), "the Flow line doesn't point at the budget");
+    assert.ok(pointer.includes('round budget') && pointer.includes('`stackade-ship`'), "the Flow line doesn't point at the budget");
     for (const part of ['#265', 'Important', 'two fix rounds']) assert.ok(!pointer.includes(part), `the pointer restates the rule: ${part}`);
   });
 
@@ -1354,8 +1354,8 @@ describe("friction fixes from spec #266's build (#276)", () => {
 // ---- the resume cap and the lead's MCP line (#277) -----------------------------------------------------------------
 
 describe('the resume cap and the lead\'s MCP line (#277)', () => {
-  test("the resume cap is stated once, in CLAUDE.md's Flow, and ticket-loop and marshell-reviewer point at it", () => {
-    // Why: on #265 the setup writer and marshell-reviewer were each resumed four times and grew to 200k-250k tokens of
+  test("the resume cap is stated once, in CLAUDE.md's Flow, and ticket-loop and stackade-reviewer point at it", () => {
+    // Why: on #265 the setup writer and stackade-reviewer were each resumed four times and grew to 200k-250k tokens of
     // context; the owner's ruling of 2026-12-03 caps the rounds. One statement, so the three files can't drift apart.
     const flow = claudeSections().find((s) => s.heading === 'Flow');
     const rule = flow.lines.find((line) => line.startsWith("- **A finding goes back to the ticket's own builder,**"));
@@ -1367,7 +1367,7 @@ describe('the resume cap and the lead\'s MCP line (#277)', () => {
     const withoutOtherCap = claudeMd().replace(capBullet(), '');
     assert.equal(withoutOtherCap.match(/two (fix )?rounds|at most two/gi)?.length, 1, 'CLAUDE.md states the cap more than once');
     const loopBody = loopSkill().slice(loopSkill().indexOf('\n---\n', 4) + 5);
-    const pointers = { 'ticket-loop': loopBody, 'marshell-reviewer': readAgent('marshell-reviewer').body };
+    const pointers = { 'ticket-loop': loopBody, 'stackade-reviewer': readAgent('stackade-reviewer').body };
     for (const [name, body] of Object.entries(pointers)) {
       const line = body.split('\n').find((l) => /resumes you/.test(l));
       assert.ok(line, `${name} doesn't describe being resumed`);
@@ -1378,8 +1378,8 @@ describe('the resume cap and the lead\'s MCP line (#277)', () => {
       }
     }
     // Why: a fix on a high-risk ticket can bring in a new bug, so a fix round keeps the area checklist.
-    const reviewerResume = readAgent('marshell-reviewer').body.split('\n').find((l) => /resumes you/.test(l));
-    assert.ok(reviewerResume.includes('the checks below'), "marshell-reviewer's fix round skips its checklist");
+    const reviewerResume = readAgent('stackade-reviewer').body.split('\n').find((l) => /resumes you/.test(l));
+    assert.ok(reviewerResume.includes('the checks below'), "stackade-reviewer's fix round skips its checklist");
   });
 
   test("CLAUDE.md's MCP line says the lead loads no project server, and keeps Claude Code's own claude-artifacts", () => {
@@ -1398,7 +1398,7 @@ describe('the resume cap and the lead\'s MCP line (#277)', () => {
 
 describe("each agent's colour (owner's request, 2026-12-05)", () => {
   // Why: the colour tells agents apart in the transcript, so builders that run in parallel differ, and so do the
-  // agents of one ticket's chain (builder or writer, then marshell-reviewer, then merger) and the two writers (owner's
+  // agents of one ticket's chain (builder or writer, then stackade-reviewer, then merger) and the two writers (owner's
   // ruling on PR #335, 2026-12-05). Claude Code accepts only these eight (code.claude.com/docs/en/sub-agents, "color"),
   // so with 13 agents one may share a colour with an agent running beside it; only those pairs are guarded.
   const COLOURS = ['red', 'blue', 'green', 'yellow', 'purple', 'orange', 'pink', 'cyan'];
@@ -1414,7 +1414,7 @@ describe("each agent's colour (owner's request, 2026-12-05)", () => {
     scout: 'cyan',
     'live-checker': 'blue',
     'test-runner': 'orange',
-    'marshell-reviewer': 'yellow',
+    'stackade-reviewer': 'yellow',
     merger: 'green',
   };
   const BUILDERS_OF_COLOUR = Object.keys(AGENT_COLOURS).filter((name) => name.endsWith('-builder'));
@@ -1437,10 +1437,10 @@ describe("each agent's colour (owner's request, 2026-12-05)", () => {
 
   test("no two agents in one ticket's chain share a colour, and the two writers differ", () => {
     const colourOf = (name) => readAgent(name).keys.color;
-    const [reviewer, merger] = [colourOf('marshell-reviewer'), colourOf('merger')];
-    assert.notEqual(reviewer, merger, 'marshell-reviewer and merger');
+    const [reviewer, merger] = [colourOf('stackade-reviewer'), colourOf('merger')];
+    assert.notEqual(reviewer, merger, 'stackade-reviewer and merger');
     for (const name of [...BUILDERS_OF_COLOUR, ...WRITERS_OF_COLOUR]) {
-      assert.notEqual(colourOf(name), reviewer, `${name} and marshell-reviewer`);
+      assert.notEqual(colourOf(name), reviewer, `${name} and stackade-reviewer`);
       assert.notEqual(colourOf(name), merger, `${name} and merger`);
     }
     assert.notEqual(colourOf('setup-writer'), colourOf('docs-writer'), 'the two writers');
@@ -1462,12 +1462,12 @@ describe('the harness wording (#368)', () => {
 });
 
 describe('probes and the pty input rule (#444)', () => {
-  test('the probe line is in ticket-loop, marshell-reviewer and the scout, worded the same, with its reason', () => {
+  test('the probe line is in ticket-loop, stackade-reviewer and the scout, worded the same, with its reason', () => {
     // Why: on 2026-12-09 a reviewer's probe passed a bare `a.js` to bun 1.4.2, which fetched `a.js@0.0.1` from npm and
     // ran it on the owner's PC (the owner's ruling 10, #444). Each agent that probes carries the same line.
     const homes = {
       'ticket-loop': sectionOf(loopSkill(), 'Commands'),
-      'marshell-reviewer': sectionOf(readAgent('marshell-reviewer').body, 'Probe repos'),
+      'stackade-reviewer': sectionOf(readAgent('stackade-reviewer').body, 'Probe repos'),
       scout: sectionOf(readAgent('scout').body, 'Pitfalls'),
     };
     const lines = Object.entries(homes).map(([name, section]) => {
@@ -1482,20 +1482,20 @@ describe('probes and the pty input rule (#444)', () => {
     }
   });
 
-  test('SCOPE.md, pty.md and marshell-reviewer say Marshell never presses Enter in a terminal (#609)', () => {
+  test('SCOPE.md, pty.md and stackade-reviewer say StackADE never presses Enter in a terminal (#609)', () => {
     // Why: from 2026-12-08 to 2026-12-25 ADR 0007 allowed a typed line, and these three lines said so. ADR 0009 takes
     // that back: an agent that reads the old wording would build, or pass in review, a write nobody may make.
     const read = (...parts) => readFileSync(path.join(ROOT, ...parts), 'utf8').replace(/\r\n/g, '\n');
     const inputLine = (text) => text.split('\n').find((l) => l.includes('presses Enter')) ?? '';
     const scope = inputLine(sectionOf(read('SCOPE.md'), 'Never'));
     const rule = inputLine(read('.claude', 'rules', 'pty.md'));
-    const reviewer = inputLine(sectionOf(readAgent('marshell-reviewer').body, 'Check every area the diff touches'));
+    const reviewer = inputLine(sectionOf(readAgent('stackade-reviewer').body, 'Check every area the diff touches'));
     // The owner's own words, agreed on 2026-12-25: this sentence ends the line.
-    assert.match(scope, / Marshell itself never presses Enter in a terminal\.$/);
+    assert.match(scope, / StackADE itself never presses Enter in a terminal\.$/);
     assert.ok(scope.includes("Don't send input to an agent session the user is running"));
     assert.ok(rule.includes('Never send input to an agent session the user is running'));
     for (const line of [rule, reviewer]) {
-      for (const part of ['Marshell never presses Enter in a terminal', 'ADR 0009', '`crates/core/tests/no_typed_lines.rs`']) {
+      for (const part of ['StackADE never presses Enter in a terminal', 'ADR 0009', '`crates/core/tests/no_typed_lines.rs`']) {
         assert.ok(line.includes(part), `"${line}" lacks "${part}"`);
       }
     }
@@ -1513,7 +1513,7 @@ describe('probes and the pty input rule (#444)', () => {
       const names = readdirSync(path.join(ROOT, folder), { recursive: true }).filter((name) => name.endsWith('.md'));
       files.push(...names.map((name) => path.join(folder, name)));
     }
-    const allows = files.filter((file) => /ADR 0007|Allow Marshell to Input/.test(readFileSync(path.join(ROOT, file), 'utf8')));
+    const allows = files.filter((file) => /ADR 0007|Allow StackADE to Input/.test(readFileSync(path.join(ROOT, file), 'utf8')));
     assert.deepEqual(allows, []);
   });
 });

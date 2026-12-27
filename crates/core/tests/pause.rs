@@ -5,8 +5,8 @@ mod common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use marshell_core::server::{AppState, router};
-use marshell_protocol::api::{Profile, ShellFamily};
+use stackade_core::server::{AppState, router};
+use stackade_protocol::api::{Profile, ShellFamily};
 use std::path::Path;
 use std::time::{Duration, Instant};
 use tower::ServiceExt;
@@ -219,5 +219,5 @@ async fn settings_keep_pause_warned() {
     assert_eq!(back["pause_warned"], true);
 
     // A later run reads it from the file.
-    assert!(marshell_core::settings::load(home.path()).pause_warned);
+    assert!(stackade_core::settings::load(home.path()).pause_warned);
 }

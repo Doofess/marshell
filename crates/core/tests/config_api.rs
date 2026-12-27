@@ -1,8 +1,8 @@
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use marshell_core::projects::{canonical, record};
-use marshell_core::server::{AppState, router};
 use serde_json::{Value, json};
+use stackade_core::projects::{canonical, record};
+use stackade_core::server::{AppState, router};
 use std::path::{Path, PathBuf};
 use tower::ServiceExt;
 
@@ -216,7 +216,7 @@ async fn config_routes_need_the_token() {
 }
 
 #[tokio::test]
-async fn file_route_reads_an_allowed_file_and_refuses_marshell_files() {
+async fn file_route_reads_an_allowed_file_and_refuses_stackade_files() {
     let e = env();
     let path = e.project.join("settings.json");
     std::fs::write(&path, "{\"a\":1}").unwrap();
@@ -235,7 +235,7 @@ async fn file_route_reads_an_allowed_file_and_refuses_marshell_files() {
 
     std::fs::write(e.home.join("managed.json"), "[]").unwrap();
     let (_, own) = get(&e.app, &uri(&e.home.join("managed.json"))).await;
-    assert_eq!(own["refused"], "marshellOwn");
+    assert_eq!(own["refused"], "stackadeOwn");
     assert_eq!(own["exists"], false);
     assert!(own.get("content").is_none());
 

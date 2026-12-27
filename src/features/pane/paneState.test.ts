@@ -1344,7 +1344,7 @@ describe("preview tabs and the tree", () => {
     expect(tabOf(s, "t1").preview).toBe(true);
     expect(tabOf(s, "t1").history).toHaveLength(2);
   });
-  it("marshell open and an agent's file never make a preview", () => {
+  it("stade open and an agent's file never make a preview", () => {
     const bg = (target: string): PaneAction => ({ type: "openBackground", session: "s", kind: "file", target, by: "shell", project: "p", onScreen: false });
     const s = run(EMPTY, bg("/a.ts"));
     expect(tabOf(s, "t1").preview).toBeUndefined();

@@ -4,7 +4,7 @@ import { copyFixes, rowLabel, stateText } from "./instructionsModel";
 
 /**
  * One row per place a doc is copied to: the CLI (and distro), the state in words, the file, and each note on its own line.
- * A copy the doc wants that was changed outside Marshell offers the two fixes; an orphan row never does.
+ * A copy the doc wants that was changed outside StackADE offers the two fixes; an orphan row never does.
  */
 export function LoadsIn({ rows, orphan = false, onCopyFix }: { rows: CopyRow[]; orphan?: boolean; onCopyFix?: (row: CopyRow, takeCopy: boolean) => void }) {
   const uid = useId();

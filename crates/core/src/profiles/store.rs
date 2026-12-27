@@ -1,9 +1,9 @@
-//! `~/.marshell/profiles.json`. Detected shells are never written unless the user edited them;
+//! `~/.stackade/profiles.json`. Detected shells are never written unless the user edited them;
 //! the file holds only edited detected profiles and custom ones.
 
 use crate::store::{self, Versioned};
-use marshell_protocol::api::{Profile, ProfilesDoc};
 use serde::{Deserialize, Serialize};
+use stackade_protocol::api::{Profile, ProfilesDoc};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
@@ -70,7 +70,7 @@ pub fn normalize(doc: &ProfilesDoc, detected: &[Profile]) -> ProfilesDoc {
 }
 
 /// Writes only the entries that differ from detection or are custom.
-/// Refuses when the existing file cannot be read (broken, or written by a newer Marshell),
+/// Refuses when the existing file cannot be read (broken, or written by a newer StackADE),
 /// so a file the user may want to repair is never overwritten.
 pub fn save(home: &Path, doc: &ProfilesDoc, detected: &[Profile]) -> anyhow::Result<()> {
     let path = file(home);
@@ -118,7 +118,7 @@ pub fn validate(doc: &ProfilesDoc) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use marshell_protocol::api::ShellFamily;
+    use stackade_protocol::api::ShellFamily;
 
     fn profile(id: &str, name: &str, detected: bool) -> Profile {
         Profile {

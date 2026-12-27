@@ -25,7 +25,7 @@ const MONITOR_TEST =
 // Why a tauri dev gets its own hint: the bare wrapper would start the dev app against the real homes, which
 // guard-shell.mjs's S6 refuses; the live-check script takes the lock and sets every scratch home.
 const MONITOR_DEV =
-  "The dev app runs only in a live check, through the live-check script, which takes the machine-wide cargo lock and sets every home to a scratch folder: from the checkout's root, pwsh -NoProfile -File .claude/skills/marshell-live-check/live-check.ps1 start -Scratch <new folder>, as the marshell-live-check skill says.";
+  "The dev app runs only in a live check, through the live-check script, which takes the machine-wide cargo lock and sets every home to a scratch folder: from the checkout's root, pwsh -NoProfile -File .claude/skills/stackade-live-check/live-check.ps1 start -Scratch <new folder>, as the stackade-live-check skill says.";
 
 // The package.json scripts that build Rust. route-cargo.test.mjs fails when an unlisted one runs cargo, a tauri dev or
 // build, or calls such a script through pnpm or npm; it reads no other form (cargo-tauri, a node script).

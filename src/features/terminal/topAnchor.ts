@@ -53,7 +53,7 @@ let reported = false;
 export function reportMissingAnchor(log: (message: string) => void = console.error): void {
   if (reported) return;
   reported = true;
-  log("Marshell: xterm no longer has BufferService.buffers.alt.y; a full-screen program's text may jump while the terminal loses rows.");
+  log("StackADE: xterm no longer has BufferService.buffers.alt.y; a full-screen program's text may jump while the terminal loses rows.");
 }
 
 /** For tests: forget that the missing cursor was reported. */

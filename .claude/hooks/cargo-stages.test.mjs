@@ -13,7 +13,7 @@ describe("the stage each command takes (#591)", () => {
     [["build"], [
       "cargo clippy --workspace --all-targets -- -D warnings",
       "cargo check",
-      "cargo build -p marshell-app -j 4",
+      "cargo build -p stackade-app -j 4",
       "cargo +nightly b",
       "cargo test --workspace --no-run",
       "C:/x/cargo.exe --color never clippy",
@@ -22,20 +22,20 @@ describe("the stage each command takes (#591)", () => {
     ]],
     [["build", "run"], [
       "cargo test --workspace -j 4",
-      "cargo t -p marshell-core -p marshell-host some_filter",
-      "cargo test -p marshell-core -- --nocapture",
+      "cargo t -p stackade-core -p stackade-host some_filter",
+      "cargo test -p stackade-core -- --nocapture",
     ]],
     [["run"], ["pnpm test", "pnpm.cmd test --reporter dot", "pnpm run test"]],
     [["both"], [
       "pnpm tauri dev",
       "pnpm tauri build",
-      "cargo run -p marshell-cli",
+      "cargo run -p stackade-cli",
       "cargo bench",
       "cargo build --release",
       "cargo clippy -r",
       "cargo test --profile release",
       "cargo test --doc",
-      "cargo test -p marshell-core -- --ignored",
+      "cargo test -p stackade-core -- --ignored",
       "cargo test -- --nocapture --include-ignored",
       "cargo nextest run",
       "cargo --version",
@@ -59,8 +59,8 @@ describe("the stage each command takes (#591)", () => {
     ]);
   });
 
-  test("MARSHELL_CARGO_ALONE=1 takes both stages in one step; what needs no turn still needs none", () => {
-    const env = { MARSHELL_CARGO_ALONE: "1" };
+  test("STACKADE_CARGO_ALONE=1 takes both stages in one step; what needs no turn still needs none", () => {
+    const env = { STACKADE_CARGO_ALONE: "1" };
     assert.deepEqual(needs("cargo test", env), ["both"]);
     assert.deepEqual(needs("cargo clippy", env), ["both"]);
     assert.deepEqual(needs("pnpm test", env), ["both"]);

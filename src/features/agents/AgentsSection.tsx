@@ -21,7 +21,7 @@ import "./AgentsSection.css";
 const agentTitle = (agent: HookAgent): string => (agent === "antigravity" ? "Antigravity" : CLI_NAME[agent]);
 
 export const SKILL_CONFLICT = "The skill file changed. Reload to see it.";
-export const SETUP_UNREADABLE = "Couldn't read the setup from Marshell's core. Close Settings and open it again.";
+export const SETUP_UNREADABLE = "Couldn't read the setup from StackADE's core. Close Settings and open it again.";
 
 /** What the dialog shows below its title: the state, the card for Set up, or the diff for turning the hooks off. */
 export type Panel =
@@ -94,7 +94,7 @@ export function AgentsSectionView({
   undoBusy?: boolean;
   /** The WSL distros the core accepts; the WSL group shows only once they are known. */
   wslDistros?: string[];
-  /** Each agent's marshell skill flow and handlers; without it the rows are left out. */
+  /** Each agent's stackade skill flow and handlers; without it the rows are left out. */
   skills?: Record<HookAgent, { flow: SkillFlow | null; on: SkillRowHandlers }>;
   rootRef?: Ref<HTMLDivElement>;
   /** Antigravity's setup; its section shows only when it was read and agy is found. */
@@ -127,7 +127,7 @@ export function AgentsSectionView({
         <>
           <AgentList setup={setup} agent="claude" liveStatus={liveStatus} error={liveStatusError} on={on} skill={skills?.claude} distros={distros} offer={hooksUndo} undoBusy={undoBusy} />
           {/* A CLI missing on Windows still gets its section when there are distros (it may be installed inside one), or while
-              Marshell's hooks are still in its files (#62), so they can be turned off. */}
+              StackADE's hooks are still in its files (#62), so they can be turned off. */}
           {codex && (codex.found || (distros?.length ?? 0) > 0 || leftover(codex) || windowsOffer(hooksUndo, "codex") !== undefined) && <AgentList setup={codex} agent="codex" liveStatus={codexLiveStatus} error={codexLiveStatusError} on={on} skill={skills?.codex} distros={distros} offer={hooksUndo} undoBusy={undoBusy} />}
           {antigravity && (antigravity.found || (distros?.length ?? 0) > 0 || leftover(antigravity) || windowsOffer(hooksUndo, "antigravity") !== undefined) && <AgentList setup={antigravity} agent="antigravity" liveStatus={antigravityLiveStatus} error={antigravityLiveStatusError} on={on} skill={skills?.antigravity} distros={distros} offer={hooksUndo} undoBusy={undoBusy} />}
           {own}
@@ -139,7 +139,7 @@ export function AgentsSectionView({
   );
 }
 
-/** What Codex says about Marshell's hook entries (docs/PLAN.md slice 6a decision 10). Absent trust says nothing. */
+/** What Codex says about StackADE's hook entries (docs/PLAN.md slice 6a decision 10). Absent trust says nothing. */
 function TrustLine({ trust }: { trust: NonNullable<AgentSetup["trust"]> }) {
   switch (trust) {
     case "trusted":
@@ -183,7 +183,7 @@ function AgentList({ setup, agent, liveStatus, error, on, skill, distros, offer,
         </p>
       )}
       {setup.found && setup.hooks === "installed" && !setup.approve_installed && <p className="agents-dialog__line">Approve from anywhere: off</p>}
-      {/* Left out until the settings have been read: an unread value is never shown as off. Marshell's own setting, so it stays for a CLI found only in a distro. */}
+      {/* Left out until the settings have been read: an unread value is never shown as off. StackADE's own setting, so it stays for a CLI found only in a distro. */}
       {liveStatus !== null && (setup.found || (distros?.length ?? 0) > 0) && (
         <Switch label="Live status" checked={liveStatus} onChange={(checked) => on.onLiveStatus(checked, agent)} reason={liveStatus ? undefined : "Rows use output activity only: Working or Idle."} />
       )}
@@ -228,7 +228,7 @@ function WslGroup({ agent, distros, on, offer, undoBusy }: { agent: HookAgent; d
   return (
     <div className="agents-dialog__wsl" role="group" aria-label="WSL" data-wsl-group={agent}>
       <h4 className="agents-dialog__wsl-head">WSL</h4>
-      <p className="agents-dialog__line">Agents you run inside a WSL distro read their own settings there. Set up writes Marshell&apos;s hooks into that distro.</p>
+      <p className="agents-dialog__line">Agents you run inside a WSL distro read their own settings there. Set up writes StackADE&apos;s hooks into that distro.</p>
       {distros.length === 0 ? (
         <p className="agents-dialog__line">No WSL distros found.</p>
       ) : (
@@ -431,7 +431,7 @@ export function AgentsSection({
     const current = setups[agent];
     const updating = typeof current === "object" && current !== null && (current.skill === "outdated" || current.skill === "edited");
     const verb = kind === "remove" ? "Removed" : updating ? "Updated" : "Installed";
-    announce?.(`${verb} the marshell skill for ${CLI_NAME[agent]}.`);
+    announce?.(`${verb} the stackade skill for ${CLI_NAME[agent]}.`);
     void load();
     onChanged?.();
   };

@@ -1,12 +1,12 @@
 # Third-party notices
 
-Marshell's Windows builds include the following third-party components.
+StackADE's Windows builds include the following third-party components.
 
 ## Microsoft ConPTY (conpty.dll and OpenConsole.exe)
 
 - Package: [Microsoft.Windows.Console.ConPTY](https://www.nuget.org/packages/Microsoft.Windows.Console.ConPTY) 1.25.260930003
 - Source: <https://github.com/microsoft/terminal>
-- Installed as `conpty.dll` and `OpenConsole.exe` next to `marshell-app.exe`. The licence is in `licenses/conpty-LICENSE.txt`.
+- Installed as `conpty.dll` and `OpenConsole.exe` next to `stackade-app.exe`. The licence is in `licenses/conpty-LICENSE.txt`.
 
 ```
 MIT License
@@ -36,7 +36,7 @@ SOFTWARE.
 
 - Package: [tracing-subscriber](https://crates.io/crates/tracing-subscriber) 0.3.23 (MIT)
 - Source: <https://github.com/tokio-rs/tracing>
-- Linked into `marshell-app.exe`; it writes Marshell's own log.
+- Linked into `stackade-app.exe`; it writes StackADE's own log.
 
 ```
 MIT License
@@ -66,7 +66,7 @@ SOFTWARE.
 
 - Package: [regex](https://crates.io/crates/regex) 1.13.1 (MIT OR Apache-2.0, used here under MIT)
 - Source: <https://github.com/rust-lang/regex>
-- Linked into `marshell-app.exe`; it finds secrets and folder names in the text the diagnostics redact.
+- Linked into `stackade-app.exe`; it finds secrets and folder names in the text the diagnostics redact.
 
 ```
 MIT License
@@ -96,7 +96,7 @@ SOFTWARE.
 
 - Packages: [ignore](https://crates.io/crates/ignore) 0.4.34 and [globset](https://crates.io/crates/globset) 0.4.21 (MIT OR Unlicense, used here under MIT)
 - Source: <https://github.com/BurntSushi/ripgrep>
-- Linked into `marshell-app.exe`; it reads `.gitignore` files for the Files panel.
+- Linked into `stackade-app.exe`; it reads `.gitignore` files for the Files panel.
 
 ```
 The MIT License (MIT)
@@ -126,7 +126,7 @@ THE SOFTWARE.
 
 - Package: [zip](https://crates.io/crates/zip) 9.0.5 (MIT)
 - Source: <https://github.com/zip-rs/zip2>
-- Linked into `marshell-app.exe`; it builds the diagnostics export in memory, deflate only.
+- Linked into `stackade-app.exe`; it builds the diagnostics export in memory, deflate only.
 
 ```
 The MIT License (MIT)
@@ -156,7 +156,7 @@ SOFTWARE.
 
 - Packages: [tauri-plugin-notification](https://crates.io/crates/tauri-plugin-notification) 2.7.0, [tauri-winrt-notification](https://crates.io/crates/tauri-winrt-notification) 0.8.1 and [notify-rust](https://crates.io/crates/notify-rust) 4.18.2 (each MIT OR Apache-2.0; used under MIT), and [windows](https://crates.io/crates/windows) 0.62.2 (MIT OR Apache-2.0; used under MIT)
 - Sources: <https://github.com/tauri-apps/plugins-workspace>, <https://github.com/tauri-apps/winrt-notification>, <https://github.com/hoodie/notify-rust>, <https://github.com/microsoft/windows-rs>
-- Linked into `marshell-app.exe`; the plugin shows the OS banners off Windows (spike S3), and `windows` builds the Windows toasts (`src-tauri/src/toast.rs`).
+- Linked into `stackade-app.exe`; the plugin shows the OS banners off Windows (spike S3), and `windows` builds the Windows toasts (`src-tauri/src/toast.rs`).
 
 ```
 MIT License
@@ -234,7 +234,7 @@ SOFTWARE.
 
 - Package: [tray-icon](https://crates.io/crates/tray-icon) 0.25.1 (MIT OR Apache-2.0; used under MIT)
 - Source: <https://github.com/tauri-apps/tray-icon>
-- Linked into `marshell-app.exe` through Tauri's `tray-icon` feature; it shows the tray icon and its menu (slice 4b).
+- Linked into `stackade-app.exe` through Tauri's `tray-icon` feature; it shows the tray icon and its menu (slice 4b).
 
 ```
 MIT License
@@ -263,7 +263,7 @@ SOFTWARE.
 ## Lucide's command icon
 
 - Icon: the `command` icon of [Lucide](https://lucide.dev) (ISC), at commit `2f44fd7c` of <https://github.com/lucide-icons/lucide> (`icons/command.svg` and `LICENSE`). Lucide lists it as derived from the Feather icon set (MIT), so both notices follow.
-- Drawn inline in the frontend bundle as `src/features/window/CommandIcon.tsx`, the Command key symbol on the palette button in the top bar. Only this one icon is used; the path is unchanged and the stroke width is Marshell's own.
+- Drawn inline in the frontend bundle as `src/features/window/CommandIcon.tsx`, the Command key symbol on the palette button in the top bar. Only this one icon is used; the path is unchanged and the stroke width is StackADE's own.
 
 Licence of Lucide:
 
@@ -486,7 +486,7 @@ THE SOFTWARE.
 ## Cascadia Mono
 
 - Font: [Cascadia Mono](https://github.com/microsoft/cascadia-code) 2407.24 (release `v2407.24`, `woff2/static/`, regular and bold)
-- Licence: SIL Open Font License 1.1 (full text below, under Atkinson Hyperlegible Mono). The font files are unmodified. The Reserved Font Name is "Cascadia Code", which Marshell does not use.
+- Licence: SIL Open Font License 1.1 (full text below, under Atkinson Hyperlegible Mono). The font files are unmodified. The Reserved Font Name is "Cascadia Code", which StackADE does not use.
 - Copyright (c) 2019 - Present, Microsoft Corporation, with Reserved Font Name Cascadia Code.
 - Bundled as `src/assets/fonts/CascadiaMono-*.woff2`; a choice in Settings → Terminal.
 

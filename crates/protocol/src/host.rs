@@ -1,4 +1,4 @@
-//! The frames between the core and `marshell-host`, the helper that runs an elevated session.
+//! The frames between the core and `stackade-host`, the helper that runs an elevated session.
 //! Plain Rust, no ts-rs: the frontend never sees these.
 //!
 //! Wire format: `[kind u8][len u32 LE][payload]`.

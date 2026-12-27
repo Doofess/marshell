@@ -1,15 +1,15 @@
 //! Folds Claude Code's hook events and status line into a session's live status.
 
 use crate::agents::common::{DETAIL_MAX, Needed, NeededFields, WORKING, blank, is_mcp_tool, wants};
-use marshell_protocol::api::{LiveState, LiveStatus, Recap, SessionMode};
 use serde_json::Value;
+use stackade_protocol::api::{LiveState, LiveStatus, Recap, SessionMode};
 
 /// The fields the status needs of each event (`common::NeededFields`): `fold_event`'s, the subagent count's
 /// (`fold_subagents`) and the stuck check's, which tells two calls apart by the whole `tool_input`.
 ///
 /// Left out: a `Stop`'s `last_assistant_message`, though each recording has it. Claude Code documents it as optional
 /// (`last_assistant_message?`, https://code.claude.com/docs/en/agent-sdk/typescript, read 2026-12-26), and without it the
-/// row only keeps the recap it had. A `StopFailure`'s is left out too: it is read where Marshell has no line for the
+/// row only keeps the recap it had. A `StopFailure`'s is left out too: it is read where StackADE has no line for the
 /// `error`, and without it the row still reads Error, with "API Error" for the words. `background_tasks` is documented as
 /// optional as well, and stays: without it a turn whose subagents still run would read Done.
 pub const NEEDED: NeededFields = &[
@@ -949,7 +949,7 @@ more"});
     }
 
     #[test]
-    fn marshells_own_phrases_are_in_title_case() {
+    fn stackades_own_phrases_are_in_title_case() {
         assert_eq!(WAITING_PHRASE, "Waiting for Subagents");
     }
 

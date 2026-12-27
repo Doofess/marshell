@@ -215,7 +215,7 @@ describe("recentProjectOf", () => {
     expect(recentFor(s, recentProjectOf(infos, "s1"), "other")).toEqual(["C:\\work\\api\\a.md"]);
   });
   it("follows the current directory: after a cd into another repository it is that repository's, not the launch one's (#413)", () => {
-    const moved = tab("s1", "C:\\Users\\me\\Marshell", { current_dir: "C:\\dev\\claude-setup\\docs", current_project: "C:\\dev\\claude-setup" });
+    const moved = tab("s1", "C:\\Users\\me\\StackADE", { current_dir: "C:\\dev\\claude-setup\\docs", current_project: "C:\\dev\\claude-setup" });
     expect(recentProjectOf([moved], "s1")).toBe("C:\\dev\\claude-setup");
   });
   it("is the launch folder's only while the tab is still there with no ssh and the core has named none", () => {

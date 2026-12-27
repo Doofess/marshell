@@ -6,7 +6,7 @@ export const HIGHLIGHT_CAP = 300 * 1024;
 export type Token = { content: string; color?: string; bold?: boolean; italic?: boolean; underline?: boolean };
 
 const PREFIX = "--code-";
-const THEME_NAME = "marshell";
+const THEME_NAME = "stackade";
 
 const colour = (name: string) => `var(${PREFIX}token-${name})`;
 

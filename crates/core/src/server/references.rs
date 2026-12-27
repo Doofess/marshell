@@ -1,13 +1,13 @@
 //! A project's references: read them for the project holding a folder, and replace them. The file lives under the
-//! Marshell home and no request names its location. A linked worktree reads and saves its main repo's references.
+//! StackADE home and no request names its location. A linked worktree reads and saves its main repo's references.
 
 use super::AppState;
 use crate::{projects, references};
 use axum::Json;
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
-use marshell_protocol::api::{ProjectReferences, ReferencesUpdate};
 use serde::Deserialize;
+use stackade_protocol::api::{ProjectReferences, ReferencesUpdate};
 use std::path::{Path, PathBuf};
 
 type ApiError = (StatusCode, String);

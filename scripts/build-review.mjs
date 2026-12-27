@@ -275,14 +275,14 @@ const terminalScripts = withTerminal
 // The Departures board's flip cells play on the batch 3c page; the markup already holds every cell's final text.
 const departuresScript = batch === "3c" ? `<script>${safeInline(readFileSync("scripts/review-departures.js", "utf8"))}</script>` : "";
 
-const html = `<title>Marshell design review</title>
+const html = `<title>StackADE design review</title>
 <style>
 ${css}
 ${chrome}
 </style>
 <main class="review">
   <header>
-    <h1>Marshell design review</h1>
+    <h1>StackADE design review</h1>
     <p class="review__lede">${meta.lede}</p>
   </header>
   <div class="review__bar">

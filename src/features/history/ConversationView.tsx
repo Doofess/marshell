@@ -12,17 +12,17 @@ import { MarkdownText, type MarkdownTextProps } from "./MarkdownText";
 import { ToolCard } from "./ToolCard";
 import "./History.css";
 
-/** For a conversation Marshell never archived. The view that fetches it shows this when the core answers 404. */
-export const NO_ARCHIVE_COPY = "Marshell has no copy of this conversation yet.";
+/** For a conversation StackADE never archived. The view that fetches it shows this when the core answers 404. */
+export const NO_ARCHIVE_COPY = "StackADE has no copy of this conversation yet.";
 
-/** The agent's name in the view's sentences, the app's own (`agentLabel`): an older Marshell's Qwen Code or Copilot CLI conversation is named as itself, never as Claude Code. */
+/** The agent's name in the view's sentences, the app's own (`agentLabel`): an older StackADE's Qwen Code or Copilot CLI conversation is named as itself, never as Claude Code. */
 const agentName = agentLabel;
 /** Only Claude Code has a fork and a title of its own; any other agent's conversations are titled by the first prompt. */
 const titledByPrompt = (agent: string) => agent !== "claude";
 
 const limitedNotice = (agent: string, version: string | undefined) =>
   version
-    ? `Status limited: ${agentName(agent)} ${version} saved this conversation, and Marshell hasn't been tested with that version. Some parts may be missing.`
+    ? `Status limited: ${agentName(agent)} ${version} saved this conversation, and StackADE hasn't been tested with that version. Some parts may be missing.`
     : `Status limited: this conversation has no ${agentName(agent)} version, so some parts may be missing.`;
 
 /** The conversation view's tabs, in order. */
@@ -85,7 +85,7 @@ export function moreActions(marks: { pinned: boolean; archived: boolean }): Menu
     { id: "copy", label: "Copy as markdown" },
     { id: "copy-resume", label: "Copy resume command" },
     { id: "open-outside", label: "Open in system terminal" },
-    { id: "delete", label: "Delete Marshell's copy…" },
+    { id: "delete", label: "Delete StackADE's copy…" },
   ];
 }
 
@@ -334,7 +334,7 @@ export function ConversationView({
       {editor === "delete" && (
         <div className="conversation__editor" onKeyDown={confirmKey}>
           <p className="conversation__confirm" id={`${uid}-confirm`} dir="auto">
-            {`Delete Marshell's copy of “${title}”? ${agentName(c.agent)}'s own file is not touched.`}
+            {`Delete StackADE's copy of “${title}”? ${agentName(c.agent)}'s own file is not touched.`}
           </p>
           {error && (
             <p className="conversation__error" id={errorId}>

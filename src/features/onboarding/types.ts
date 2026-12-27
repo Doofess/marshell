@@ -21,12 +21,12 @@ export type Detection = {
   adminUnavailable?: string;
   /** The user has a status line of their own. `false` means there is none, so a status line is added rather than chained; unset means unknown. */
   hasOwnStatusLine?: boolean;
-  /** The state of the marshell skill file and where it goes. Unset means unknown, which offers nothing. */
+  /** The state of the stackade skill file and where it goes. Unset means unknown, which offers nothing. */
   skill?: "none" | "installed" | "outdated" | "edited" | "unavailable";
   skillPath?: string;
-  /** Why the skill is unavailable: Marshell can't read the file, it is too large, or the config guard refuses its path. */
+  /** Why the skill is unavailable: StackADE can't read the file, it is too large, or the config guard refuses its path. */
   skillProblem?: string;
-  /** Marshell runs this CLI as a terminal session but has no adapter for it yet, so it has no settings to show or change here. */
+  /** StackADE runs this CLI as a terminal session but has no adapter for it yet, so it has no settings to show or change here. */
   later?: boolean;
 };
 
@@ -48,7 +48,7 @@ export type ConsentPlan = {
   needsTrust: boolean;
   /** Where the user's own status line command is kept when it is chained (shown on the card and in the diff). */
   chainPath?: string;
-  /** Turn the detection's `skipsAll` setting off, so Marshell's session mode decides (docs/PLAN.md "Session modes"). */
+  /** Turn the detection's `skipsAll` setting off, so StackADE's session mode decides (docs/PLAN.md "Session modes"). */
   handOver?: boolean;
   /** Replaces the computed headline; only a stand-in change made long on purpose says so here. */
   headline?: string;

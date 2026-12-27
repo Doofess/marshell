@@ -49,7 +49,7 @@ describe("moveWithinGroup", () => {
 
 describe("groupRows: the heading", () => {
   it("names the repository, not the folder the group's first tab is in now", () => {
-    const groups = groupRows([row("a1", "claude-setup", "C:\\Users\\Home Office\\Marshell"), row("a2", "Marshell", "C:\\Users\\Home Office\\Marshell")]);
-    expect(groups.map((g) => [g.project, g.rows.map((r) => r.id)])).toEqual([["Marshell", ["a1", "a2"]]]);
+    const groups = groupRows([row("a1", "claude-setup", "C:\\Users\\Home Office\\StackADE"), row("a2", "StackADE", "C:\\Users\\Home Office\\StackADE")]);
+    expect(groups.map((g) => [g.project, g.rows.map((r) => r.id)])).toEqual([["StackADE", ["a1", "a2"]]]);
   });
 });

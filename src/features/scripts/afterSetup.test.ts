@@ -42,7 +42,7 @@ describe("readyPending", () => {
   });
 });
 
-describe("afterCreate (the worktree's own marshell.json, read after the task is made)", () => {
+describe("afterCreate (the worktree's own stackade.json, read after the task is made)", () => {
   it("runs the setup when the worktree's file is the one the person saw", () => {
     expect(afterCreate("h1", scriptsFixture({ hash: "h1", trusted: true }))).toEqual({ kind: "run", hash: "h1" });
   });
@@ -56,10 +56,10 @@ describe("afterCreate (the worktree's own marshell.json, read after the task is 
   it("runs nothing and says so when the worktree's file has no setup, or no file", () => {
     expect(afterCreate("h1", scriptsFixture({ setup: null }))).toEqual({ kind: "none", announce: NO_WORKTREE_SETUP });
     expect(afterCreate("h1", scriptsFixture({ setup: null, hash: null }))).toEqual({ kind: "none", announce: NO_WORKTREE_SETUP });
-    expect(NO_WORKTREE_SETUP).toBe("The new worktree's marshell.json has no setup script, so none ran.");
+    expect(NO_WORKTREE_SETUP).toBe("The new worktree's stackade.json has no setup script, so none ran.");
   });
   it("runs nothing for a broken file, and says the core's own sentence", () => {
-    expect(afterCreate("h1", scriptsFixture({ problem: "marshell.json: expected a value at line 1" }))).toEqual({ kind: "none", announce: "marshell.json: expected a value at line 1" });
+    expect(afterCreate("h1", scriptsFixture({ problem: "stackade.json: expected a value at line 1" }))).toEqual({ kind: "none", announce: "stackade.json: expected a value at line 1" });
   });
   it("runs nothing when the file could not be read", () => {
     expect(afterCreate("h1", null)).toEqual({ kind: "none", announce: WORKTREE_UNREADABLE });

@@ -1,8 +1,8 @@
 mod common;
 
 use futures_util::{SinkExt, StreamExt};
-use marshell_core::server::{CoreConfig, RunningCore, start};
-use marshell_protocol::api::CreateSessionRequest;
+use stackade_core::server::{CoreConfig, RunningCore, start};
+use stackade_protocol::api::CreateSessionRequest;
 use std::time::Duration;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -37,10 +37,10 @@ async fn connect(core: &RunningCore) -> Ws {
         .unwrap();
     req.headers_mut().insert(
         "Sec-WebSocket-Protocol",
-        format!("marshell.v1, token.{}", core.endpoint.token).parse().unwrap(),
+        format!("stackade.v1, token.{}", core.endpoint.token).parse().unwrap(),
     );
     let (ws, res) = tokio_tungstenite::connect_async(req).await.unwrap();
-    assert_eq!(res.headers()["sec-websocket-protocol"], "marshell.v1");
+    assert_eq!(res.headers()["sec-websocket-protocol"], "stackade.v1");
     ws
 }
 
@@ -102,7 +102,7 @@ async fn events_send_snapshot_on_connect_and_change() {
     assert_eq!(second["type"], "permissions");
     assert_eq!(second["data"], serde_json::json!([]));
 
-    // What `marshell open` asked for comes last, nothing yet.
+    // What `stade open` asked for comes last, nothing yet.
     let third = next_event(&mut ws).await;
     assert_eq!(third, serde_json::json!({ "type": "opens", "data": [] }));
 
@@ -150,7 +150,7 @@ async fn events_sends_the_queue_at_connect_and_on_change() {
     }
     assert_eq!(next_event(&mut second).await, event);
 
-    opens.done(&[marshell_protocol::api::PaneOpenDone { id, refused: None }]);
+    opens.done(&[stackade_protocol::api::PaneOpenDone { id, refused: None }]);
     for ws in [&mut ws, &mut second] {
         assert_eq!(next_event(ws).await, serde_json::json!({ "type": "opens", "data": [] }));
     }

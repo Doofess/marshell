@@ -1,4 +1,4 @@
-//! A repo's `marshell.json`: three scripts (`setup`, `run`, `teardown`) that Marshell runs only after
+//! A repo's `stackade.json`: three scripts (`setup`, `run`, `teardown`) that StackADE runs only after
 //! the person has allowed that repo's exact file. Trust is the pair (main repo root, SHA-256 of the
 //! file's bytes) and lives in `<home>/scripts-trust.json`.
 
@@ -6,12 +6,12 @@ use crate::config::hash::hash_bytes;
 use crate::profiles::detect;
 use crate::projects;
 use crate::store::{self, Versioned};
-use marshell_protocol::api::RepoScripts;
 use serde::{Deserialize, Serialize};
+use stackade_protocol::api::RepoScripts;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-pub const FILE_NAME: &str = "marshell.json";
+pub const FILE_NAME: &str = "stackade.json";
 /// The most of the file that is read.
 pub const MAX_BYTES: u64 = 64 * 1024;
 
@@ -96,7 +96,7 @@ fn problem(why: impl std::fmt::Display) -> String {
     format!("{FILE_NAME} can't be read: {why}")
 }
 
-/// Reads, resolves and hashes the `marshell.json` of the checkout holding `dir`, and says whether
+/// Reads, resolves and hashes the `stackade.json` of the checkout holding `dir`, and says whether
 /// the repo's scripts are allowed.
 pub fn read(dir: &Path, home: &Path) -> RepoScripts {
     let root = checkout_root(dir).unwrap_or_else(|| dir.to_path_buf());
@@ -312,7 +312,7 @@ mod tests {
             let repo = repo_with(Some(bytes));
             let got = read(repo.path(), home.path());
             let problem = got.problem.expect("a problem");
-            assert!(problem.starts_with("marshell.json can't be read:"), "{problem}");
+            assert!(problem.starts_with("stackade.json can't be read:"), "{problem}");
             assert_eq!((got.setup, got.run, got.teardown), (None, None, None));
             assert!(!got.trusted);
         }
@@ -321,7 +321,7 @@ mod tests {
         let got = read(repo.path(), home.path());
         assert_eq!(
             got.problem.as_deref(),
-            Some("marshell.json can't be read: it is larger than 64 KiB.")
+            Some("stackade.json can't be read: it is larger than 64 KiB.")
         );
         assert_eq!(got.hash, None);
         assert_eq!((got.setup, got.run, got.teardown), (None, None, None));
@@ -357,7 +357,7 @@ mod tests {
         let got = read(repo.path(), home.path());
         assert_eq!(
             got.problem.as_deref(),
-            Some("marshell.json can't be read: it isn't a file.")
+            Some("stackade.json can't be read: it isn't a file.")
         );
     }
 
@@ -370,7 +370,7 @@ mod tests {
         let got = read(repo.path(), home.path());
         assert_eq!(
             got.problem.as_deref(),
-            Some("marshell.json can't be read: it isn't a file.")
+            Some("stackade.json can't be read: it isn't a file.")
         );
     }
 
@@ -389,7 +389,7 @@ mod tests {
             assert_eq!(
                 got.problem,
                 Some(format!(
-                    "marshell.json can't be read: its setup script has a hidden character ({code})."
+                    "stackade.json can't be read: its setup script has a hidden character ({code})."
                 )),
             );
             assert_eq!((got.setup, got.run, got.teardown), (None, None, None));

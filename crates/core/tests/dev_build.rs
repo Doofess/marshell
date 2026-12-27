@@ -3,18 +3,18 @@
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use marshell_core::config::guard::DevFence;
-use marshell_core::config::preview::DEV_BUILD_DETAIL;
-use marshell_core::projects::canonical;
-use marshell_core::server::{AppState, router};
 use serde_json::{Value, json};
+use stackade_core::config::guard::DevFence;
+use stackade_core::config::preview::DEV_BUILD_DETAIL;
+use stackade_core::projects::canonical;
+use stackade_core::server::{AppState, router};
 use std::path::{Path, PathBuf};
 use tower::ServiceExt;
 
 const TOKEN: &str = "test-token";
 const PORT: u16 = 5557;
 
-/// A Marshell home and a stand-in profile with Claude Code's settings file in it, the state pointed at that file.
+/// A StackADE home and a stand-in profile with Claude Code's settings file in it, the state pointed at that file.
 fn state(root: &Path) -> (AppState, PathBuf) {
     let home = root.join("home");
     let settings = root.join("me").join(".claude").join("settings.json");
@@ -77,8 +77,8 @@ async fn set_up_in_a_dev_build_names_why_it_wont_write_the_real_settings() {
     assert_eq!(std::fs::read(&settings).unwrap(), before);
 }
 
-async fn start_core(home: &Path, dev_build: bool) -> marshell_core::server::RunningCore {
-    marshell_core::server::start(marshell_core::server::CoreConfig {
+async fn start_core(home: &Path, dev_build: bool) -> stackade_core::server::RunningCore {
+    stackade_core::server::start(stackade_core::server::CoreConfig {
         home: home.to_path_buf(),
         allowed_origins: vec![],
         programs_dir: None,
@@ -97,7 +97,7 @@ async fn start_core(home: &Path, dev_build: bool) -> marshell_core::server::Runn
 }
 
 /// Calls the running core's API on its own port, off the async threads: a POST of `body`, or a GET without one.
-async fn call(core: &marshell_core::server::RunningCore, path: &str, body: Option<Value>) -> Value {
+async fn call(core: &stackade_core::server::RunningCore, path: &str, body: Option<Value>) -> Value {
     let url = format!("http://127.0.0.1:{}{path}", core.endpoint.port);
     let token = core.endpoint.token.clone();
     tokio::task::spawn_blocking(move || {
@@ -120,7 +120,7 @@ async fn the_core_is_fenced_only_when_the_app_starts_it_as_a_dev_build() {
         return;
     };
     let absent = profile
-        .join(format!("marshell-307-absent-{}", std::process::id()))
+        .join(format!("stackade-307-absent-{}", std::process::id()))
         .join("x.json");
     assert!(!absent.exists());
     let query = format!("/v1/config/file?path={}", urlencode(&absent.to_string_lossy()));
@@ -143,7 +143,7 @@ async fn the_core_is_fenced_only_when_the_app_starts_it_as_a_dev_build() {
     // A file in the real `.claude` that doesn't exist, so a regression never reads or prints the real settings.
     let settings = profile
         .join(".claude")
-        .join(format!("marshell-307-absent-{}", std::process::id()))
+        .join(format!("stackade-307-absent-{}", std::process::id()))
         .join("settings.json");
     assert!(!settings.exists());
     let change = json!({

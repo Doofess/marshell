@@ -1,4 +1,4 @@
-//! Every shell Marshell starts has `FORCE_HYPERLINK=1` (#704), so a program that doesn't know Marshell draws a link as its
+//! Every shell StackADE starts has `FORCE_HYPERLINK=1` (#704), so a program that doesn't know StackADE draws a link as its
 //! label; the person's own value wins. The shells are the fake agent, which prints what it was given. The person's
 //! Windows environment is `pty::session`'s to test: a test here would change the whole process's.
 
@@ -6,9 +6,9 @@ mod common;
 
 use axum::body::Body;
 use axum::http::{Request, header};
-use marshell_core::server::{AppState, router};
-use marshell_protocol::api::{Profile, ShellFamily};
 use serde_json::{Value, json};
+use stackade_core::server::{AppState, router};
+use stackade_protocol::api::{Profile, ShellFamily};
 use std::path::Path;
 use std::time::{Duration, Instant};
 use tower::ServiceExt;
@@ -30,7 +30,7 @@ fn plain() -> Profile {
 }
 
 fn state_of(home: &Path, shell: Profile) -> AppState {
-    // The tests may run in a terminal that sets it, a Marshell tab among them.
+    // The tests may run in a terminal that sets it, a StackADE tab among them.
     static UNSET: std::sync::Once = std::sync::Once::new();
     UNSET.call_once(|| unsafe { std::env::remove_var("FORCE_HYPERLINK") });
     AppState::new(
@@ -221,7 +221,7 @@ async fn a_wsl_tab_names_it_after_the_persons_own_wslenv() {
 #[cfg(windows)]
 #[tokio::test]
 async fn an_administrator_tab() {
-    use marshell_core::pty::Session;
+    use stackade_core::pty::Session;
     let home = tempfile::tempdir().unwrap();
     let state = state_of(home.path(), plain()).with_elevated_spawner(std::sync::Arc::new(|id, spec| {
         Session::spawn_marked_elevated_for_tests(id, spec)
@@ -241,7 +241,7 @@ async fn a_repos_script() {
     let repo = tempfile::tempdir().unwrap();
     std::fs::create_dir(repo.path().join(".git")).unwrap();
     let script = r#"Write-Output "FORCE_HYPERLINK=$env:FORCE_HYPERLINK""#;
-    std::fs::write(repo.path().join("marshell.json"), json!({ "run": script }).to_string()).unwrap();
+    std::fs::write(repo.path().join("stackade.json"), json!({ "run": script }).to_string()).unwrap();
     let state = state_of(home.path(), plain());
     let app = router(state.clone());
     let cwd = repo.path().to_string_lossy().into_owned();

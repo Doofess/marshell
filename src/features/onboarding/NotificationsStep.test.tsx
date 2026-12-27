@@ -11,7 +11,7 @@ describe("NotificationsStep", () => {
   });
   it("says what still works when notifications are blocked, and where to turn them on", () => {
     const h = renderToStaticMarkup(<NotificationsStep permission="denied" os="windows" />);
-    expect(h).toContain("Windows is blocking notifications for Marshell");
+    expect(h).toContain("Windows is blocking notifications for StackADE");
     expect(h).toContain("Settings");
     expect(h).toContain("the badge and the lane still work");
   });

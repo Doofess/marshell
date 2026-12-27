@@ -9,7 +9,7 @@ fn main() {
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
     let out = std::panic::catch_unwind(|| {
-        marshell_hook::run(&argv, &mut std::io::stdin().lock(), &|k| std::env::var(k).ok())
+        stackade_hook::run(&argv, &mut std::io::stdin().lock(), &|k| std::env::var(k).ok())
     })
     .unwrap_or_default();
     if !out.is_empty() {

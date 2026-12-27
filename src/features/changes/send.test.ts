@@ -67,7 +67,7 @@ describe("refusalNotice", () => {
     expect(refusalNotice("not_ready", "Claude", "send")).toBe("Claude isn't ready yet, so the comments are kept.");
     expect(refusalNotice("not_ready", "Claude", "review")).toBe("Claude isn't ready yet, so nothing was typed.");
     expect(refusalNotice("paused", "Claude", "send")).toBe("Claude is paused, so the comments are kept.");
-    expect(refusalNotice("elevated", "Claude", "send")).toBe("Claude runs elevated, so Marshell can't paste into it. The comments are kept.");
+    expect(refusalNotice("elevated", "Claude", "send")).toBe("Claude runs elevated, so StackADE can't paste into it. The comments are kept.");
     expect(refusalNotice("no_agent", "the shell", "send")).toBe("the shell runs no agent, so the comments are kept.");
     expect(refusalNotice("waiting", "Claude", "review")).toBe("Claude is waiting for an answer, so nothing was typed.");
     expect(refusalNotice("elevated", "Claude", "review")).toBe("Claude runs elevated, so nothing was typed.");

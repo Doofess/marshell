@@ -6,10 +6,10 @@ use crate::config::jsonc::{parse_problem, read_value};
 use crate::secrets::{scrub, shown_words, takes_secret_words};
 use jsonc_parser::ast::Value as Node;
 use jsonc_parser::{CollectOptions, CommentCollectionStrategy, ParseOptions, parse_to_ast};
-use marshell_protocol::settings_view::{
+use serde_json::Value;
+use stackade_protocol::settings_view::{
     AgentSettingsView, FieldControl, FieldLock, RawLock, SettingValue, ViewScope, ViewState,
 };
-use serde_json::Value;
 use std::borrow::Cow;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -19,7 +19,7 @@ const HIDDEN: &str = "hidden";
 /// A shown object or array is cut to this many characters, then `…`.
 const SHOWN_CHARS: usize = 200;
 
-/// The settings Marshell shows by name for an agent; a dotted key is looked up through nested objects.
+/// The settings StackADE shows by name for an agent; a dotted key is looked up through nested objects.
 pub fn curated(agent: &str) -> &'static [&'static str] {
     match agent {
         "claude" => &[
@@ -813,7 +813,7 @@ mod tests {
         assert_eq!(raw["maxTokens"], "hidden");
     }
 
-    /// Copilot CLI (#359) and Qwen Code (#360) are recognised harnesses: Marshell shows and edits none of their
+    /// Copilot CLI (#359) and Qwen Code (#360) are recognised harnesses: StackADE shows and edits none of their
     /// settings.
     #[test]
     fn a_recognised_harness_has_no_settings_form() {

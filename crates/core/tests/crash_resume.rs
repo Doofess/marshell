@@ -4,14 +4,14 @@
 //!
 //! Each test runs a first core whose tab runs a stand-in, posts the harness's SessionStart through the hook route, waits
 //! for layout.json to list the tab, then kills the process mid-run and drops the core without closing anything. A second
-//! core on the same `MARSHELL_HOME` resumes the tab with a profile whose program prints the line it was given.
+//! core on the same `STACKADE_HOME` resumes the tab with a profile whose program prints the line it was given.
 
 mod common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use marshell_core::server::{AppState, router};
-use marshell_protocol::api::{LayoutDoc, Profile, SavedTab, SessionState, ShellFamily};
+use stackade_core::server::{AppState, router};
+use stackade_protocol::api::{LayoutDoc, Profile, SavedTab, SessionState, ShellFamily};
 use std::path::Path;
 use std::time::{Duration, Instant};
 use tower::ServiceExt;
@@ -99,10 +99,10 @@ async fn session_start(app: &axum::Router, tab: &str, work: &Path) {
 /// Posts a Claude Code hook body for `tab`, as the bridge does.
 async fn post_hook(app: &axum::Router, tab: &str, body: serde_json::Value) {
     let req = request("POST", "/v1/hook")
-        .header("x-marshell-role", "event")
-        .header("x-marshell-agent", "claude")
-        .header("x-marshell-tab", tab)
-        .header("x-marshell-version", "0.0.0")
+        .header("x-stackade-role", "event")
+        .header("x-stackade-agent", "claude")
+        .header("x-stackade-tab", tab)
+        .header("x-stackade-version", "0.0.0")
         .body(Body::from(body.to_string()))
         .unwrap();
     let res = app.clone().oneshot(req).await.unwrap();
@@ -158,7 +158,7 @@ async fn run_then_quit(home: &Path, work: &Path, create: serde_json::Value, quit
     // watcher's naming is stood in for by the report a tab the watcher can't read takes (a WSL tab's), before the hook.
     first.registry().report_harness(
         tab.as_str(),
-        marshell_core::registry::HarnessReport::Running {
+        stackade_core::registry::HarnessReport::Running {
             agent: "claude",
             session_id: Some(SESSION),
             dir: Some(&work.to_string_lossy()),
@@ -343,7 +343,7 @@ fn same_dir(printed: &str, dir: &Path) -> bool {
     printed.eq_ignore_ascii_case(&dir.to_string_lossy())
 }
 
-/// marshell-reviewer's Important 3 on `d99cfc62` (#410): where the resumed process really starts, not what the row
+/// stackade-reviewer's Important 3 on `d99cfc62` (#410): where the resumed process really starts, not what the row
 /// says. A shell tab launched in the home folder ran Claude Code in the project: the resumed harness's process starts
 /// in the project, its conversation's own directory, and runs its resume.
 #[tokio::test]
@@ -397,7 +397,7 @@ async fn a_resumed_shell_starts_in_its_current_directory_not_its_launch_director
         tabs: vec![saved("t-shell", None, launch.path(), current.path(), None)],
         ..Default::default()
     };
-    marshell_core::layout::save(home.path(), &layout).unwrap();
+    stackade_core::layout::save(home.path(), &layout).unwrap();
 
     let (screen, after) = resume_after_restart_in(home.path(), "t-shell", "cwd", |_| {}).await;
     let (dir, given) = started(&screen);
@@ -421,7 +421,7 @@ async fn a_tab_whose_harness_had_exited_resumes_its_shell_in_its_current_directo
         tabs: vec![saved("t-exited", Some("claude"), work.path(), current.path(), None)],
         ..Default::default()
     };
-    marshell_core::layout::save(home.path(), &layout).unwrap();
+    stackade_core::layout::save(home.path(), &layout).unwrap();
     let transcript = work.path().join(format!("{SESSION}.jsonl"));
     std::fs::write(&transcript, "{}\n").unwrap();
     let body = serde_json::json!({

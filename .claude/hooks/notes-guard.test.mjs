@@ -87,7 +87,7 @@ describe("notes guard: every other path is refused", () => {
 });
 
 // The hook reads the temp folder from os.tmpdir(), so these cases point TEMP at a fake one and never touch the real
-// marshell-scout folder.
+// stackade-scout folder.
 const realTemp = fs.realpathSync.native(os.tmpdir());
 // On this PC TEMP holds the 8.3 form (C:\Users\HOMEOF~1\...), and so does the GitHub runner's.
 const shortTemp = process.platform === "win32" && os.tmpdir().includes("~") ? os.tmpdir() : null;
@@ -108,11 +108,11 @@ function fakeTemp({ inRepo = false } = {}) {
 /** `long` under the real temp folder, written through its 8.3 short form. */
 const short = (long) => path.join(shortTemp, path.relative(realTemp, long));
 
-describe("notes guard: a probe file under <temp>/marshell-scout/ passes", () => {
+describe("notes guard: a probe file under <temp>/stackade-scout/ passes", () => {
   const { root } = checkouts();
   const temp = fakeTemp({ inRepo: true });
   const env = tempEnv(temp);
-  const file = path.join(temp, "marshell-scout", "copilot-error-order", "probe.mjs");
+  const file = path.join(temp, "stackade-scout", "copilot-error-order", "probe.mjs");
   test("Write by the long path, into a folder not made yet", () => allowed(write(root, file, { env })));
   test("Write by the 8.3 short path", { skip: noShort }, () => allowed(write(root, short(file), { env })));
   test("TEMP in the 8.3 short form", { skip: noShort }, () => allowed(write(root, file, { env: tempEnv(short(temp)) })));
@@ -120,22 +120,22 @@ describe("notes guard: a probe file under <temp>/marshell-scout/ passes", () => 
     assert.ok(fs.existsSync(path.join(temp, "..", ".git")));
     allowed(write(root, file, { env }));
   });
-  test("a file straight in marshell-scout", () => allowed(write(root, path.join(temp, "marshell-scout", "probe.mjs"), { env })));
+  test("a file straight in stackade-scout", () => allowed(write(root, path.join(temp, "stackade-scout", "probe.mjs"), { env })));
   test("Edit, MultiEdit and NotebookEdit too", () => {
     allowed(write(root, file, { tool: "Edit", env }));
     allowed(write(root, file, { tool: "MultiEdit", env }));
-    const nb = { tool_name: "NotebookEdit", tool_input: { notebook_path: path.join(temp, "marshell-scout", "t", "a.ipynb") }, cwd: root };
+    const nb = { tool_name: "NotebookEdit", tool_input: { notebook_path: path.join(temp, "stackade-scout", "t", "a.ipynb") }, cwd: root };
     allowed(runRaw(["docs/research"], JSON.stringify(nb), env));
   });
-  test("the real temp folder, TEMP left alone", () => allowed(write(root, path.join(os.tmpdir(), "marshell-scout", "notes-guard-topic", "probe.mjs"))));
+  test("the real temp folder, TEMP left alone", () => allowed(write(root, path.join(os.tmpdir(), "stackade-scout", "notes-guard-topic", "probe.mjs"))));
   test("docs/research still passes", () => allowed(write(root, "docs/research/2026-12-04-topic.md", { env })));
 });
 
-describe("notes guard: anywhere else in temp, a checkout in marshell-scout, or a link out of it is refused", () => {
+describe("notes guard: anywhere else in temp, a checkout in stackade-scout, or a link out of it is refused", () => {
   const { root, sibling } = checkouts();
   const temp = fakeTemp();
   const env = tempEnv(temp);
-  const scout = path.join(temp, "marshell-scout");
+  const scout = path.join(temp, "stackade-scout");
   fs.mkdirSync(path.join(scout, "repo", ".git"), { recursive: true });
   // A worktree's .git is a file naming its git folder.
   fs.mkdirSync(path.join(scout, "worktree"), { recursive: true });
@@ -147,33 +147,33 @@ describe("notes guard: anywhere else in temp, a checkout in marshell-scout, or a
     ["temp's top level", path.join(temp, "a.md")],
     ["another agent's scratchpad", path.join(temp, "claude", "s", "x", "scratchpad", "f")],
     ["another temp folder", path.join(temp, "other", "f")],
-    ["marshell-scout itself, as a file", scout],
-    ["a folder whose name only starts the same", path.join(temp, "marshell-scout-old", "f")],
-    ["a climb out of marshell-scout with ..", `${scout}${sep}topic${sep}..${sep}..${sep}a.md`],
-    ["a checkout in marshell-scout", path.join(scout, "repo", "src", "a.ts")],
-    ["a checkout's folder not made yet, in marshell-scout", path.join(scout, "repo", "new", "a.ts")],
-    ["a worktree in marshell-scout", path.join(scout, "worktree", "a.ts")],
-    ["a junction in marshell-scout to a checkout", path.join(scout, "link", "src", "a.ts")],
+    ["stackade-scout itself, as a file", scout],
+    ["a folder whose name only starts the same", path.join(temp, "stackade-scout-old", "f")],
+    ["a climb out of stackade-scout with ..", `${scout}${sep}topic${sep}..${sep}..${sep}a.md`],
+    ["a checkout in stackade-scout", path.join(scout, "repo", "src", "a.ts")],
+    ["a checkout's folder not made yet, in stackade-scout", path.join(scout, "repo", "new", "a.ts")],
+    ["a worktree in stackade-scout", path.join(scout, "worktree", "a.ts")],
+    ["a junction in stackade-scout to a checkout", path.join(scout, "link", "src", "a.ts")],
     ["a .git gitdir file, which would make a worktree", path.join(scout, "x", ".git")],
     ["a file in a .git folder, which would make a repo", path.join(scout, "x", ".git", "config")],
     ["a .GIT folder in another case", path.join(scout, "x", ".GIT", "config")],
-    ["a .git straight in marshell-scout", path.join(scout, ".git", "config")],
+    ["a .git straight in stackade-scout", path.join(scout, ".git", "config")],
     ["the scout's own checkout outside its notes folder", path.join(root, "src", "a.ts")],
     ["the checkout these tests run in", path.join(repo, "AGENTS.md")],
   ];
   for (const [name, file] of cases) test(`Write: ${name}`, () => refused(write(root, file, { env }), "outside"));
 
-  test("marshell-scout that is itself a checkout", () => {
+  test("stackade-scout that is itself a checkout", () => {
     const t = fakeTemp();
-    fs.mkdirSync(path.join(t, "marshell-scout", ".git"), { recursive: true });
-    refused(write(root, path.join(t, "marshell-scout", "topic", "f"), { env: tempEnv(t) }), "outside");
+    fs.mkdirSync(path.join(t, "stackade-scout", ".git"), { recursive: true });
+    refused(write(root, path.join(t, "stackade-scout", "topic", "f"), { env: tempEnv(t) }), "outside");
   });
-  test("marshell-scout that is a junction to a folder elsewhere", () => {
+  test("stackade-scout that is a junction to a folder elsewhere", () => {
     const t = fakeTemp();
     const elsewhere = path.join(t, "..", "elsewhere");
     fs.mkdirSync(elsewhere);
-    fs.symlinkSync(elsewhere, path.join(t, "marshell-scout"), "junction");
-    refused(write(root, path.join(t, "marshell-scout", "topic", "f"), { env: tempEnv(t) }), "outside");
+    fs.symlinkSync(elsewhere, path.join(t, "stackade-scout"), "junction");
+    refused(write(root, path.join(t, "stackade-scout", "topic", "f"), { env: tempEnv(t) }), "outside");
   });
 });
 

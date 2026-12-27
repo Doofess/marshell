@@ -16,7 +16,7 @@ describe("githubCopy", () => {
     expect(METHOD_BUTTONS.squash).toBe("Squash and merge");
   });
   it("uses the decided sentences", () => {
-    expect(c.rateLimited("3:05 PM")).toBe("GitHub's limit for this sign-in is used up. Marshell asks again at 3:05 PM.");
+    expect(c.rateLimited("3:05 PM")).toBe("GitHub's limit for this sign-in is used up. StackADE asks again at 3:05 PM.");
     expect(c.conflicts(182, "main")).toBe("#182 has conflicts with main. Resolve them in the terminal.");
     expect(c.created(5)).toBe("Pull request #5 was created.");
   });

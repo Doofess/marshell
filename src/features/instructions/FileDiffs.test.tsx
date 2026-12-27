@@ -9,7 +9,7 @@ describe("FileDiffs", () => {
   it("shows one labelled diff per changed file, each under its path", () => {
     const h = diffs();
     expect((h.match(/<figure class="diff"/g) ?? []).length).toBe(2);
-    expect(h).toContain('aria-label="Exact changes to C:\\dev\\app\\.claude\\rules\\marshell-style.md"');
+    expect(h).toContain('aria-label="Exact changes to C:\\dev\\app\\.claude\\rules\\stackade-style.md"');
     expect(h).toContain('aria-label="Exact changes to /home/dev/app/AGENTS.md"');
     expect(h).toContain('<code dir="auto">/home/dev/app/AGENTS.md</code>');
   });

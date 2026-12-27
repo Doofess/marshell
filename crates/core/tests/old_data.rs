@@ -1,10 +1,10 @@
-//! What an older Marshell's Doctor left in the Marshell home is deleted when the core starts (#580): the `doctor` folder
+//! What an older StackADE's Doctor left in the StackADE home is deleted when the core starts (#580): the `doctor` folder
 //! and each project's `reference-notes.json`, and nothing else. So are the terminal recordings it saved (#699), and
 //! the bookmarks in its marks files (#701). Every home here is a temp folder.
 
 mod common;
 
-use marshell_core::server::{CoreConfig, RunningCore, start};
+use stackade_core::server::{CoreConfig, RunningCore, start};
 use std::path::{Path, PathBuf};
 
 /// Starts a core on `home` and stops it. What it deletes is gone once `start` has returned.
@@ -107,10 +107,10 @@ async fn the_doctors_folder_and_the_counters_go_and_everything_else_stays() {
     assert_kept(&home, &kept);
 }
 
-/// Where an older Marshell kept its terminal recordings.
+/// Where an older StackADE kept its terminal recordings.
 const RECORDINGS: &str = "history/recordings";
 
-/// #699: no terminal is recorded any more, and what an older Marshell recorded goes: each form a recording can have on
+/// #699: no terminal is recorded any more, and what an older StackADE recorded goes: each form a recording can have on
 /// disk, a compression that was cut short included.
 #[tokio::test]
 async fn the_saved_recordings_go_and_everything_else_stays() {
@@ -281,27 +281,27 @@ async fn the_recordings_go_from_the_backup_folder_too() {
     );
     let marker = format!(r#"{{"install_id":"{ID}"}}"#);
     let copies = [
-        ("Marshell history/.marshell-backup.json", marker.as_str()),
-        ("Marshell history/archive/claude/kept.txt", "kept"),
+        ("StackADE history/.stackade-backup.json", marker.as_str()),
+        ("StackADE history/archive/claude/kept.txt", "kept"),
         ("holiday.jpg", "photo"),
     ];
     seed(&backup, &copies);
     seed(
         &backup,
         &[(
-            "Marshell history/recordings/t000000000001-1792486800001.cast.zst",
+            "StackADE history/recordings/t000000000001-1792486800001.cast.zst",
             "copied before",
         )],
     );
-    let settings = marshell_protocol::api::Settings {
+    let settings = stackade_protocol::api::Settings {
         history_backup_dir: Some(backup.to_string_lossy().into_owned()),
         ..Default::default()
     };
-    marshell_core::settings::save(&home, &settings).unwrap();
+    stackade_core::settings::save(&home, &settings).unwrap();
 
     let core = start_on(&home).await;
     let started = std::time::Instant::now();
-    while is_there(&backup.join("Marshell history/recordings")) {
+    while is_there(&backup.join("StackADE history/recordings")) {
         assert!(
             started.elapsed() < std::time::Duration::from_secs(10),
             "the backup folder still has the recordings"
@@ -349,8 +349,8 @@ const UNMARKED: &str = r#"{
 const EARLIER: &str =
     r#"{"name":"Earlier","tags":["Bug"],"pinned":false,"archived":false,"bookmarks":[7],"version":1}"#;
 
-fn marks_of(home: &Path, id: &str) -> marshell_core::history::marks::Marks {
-    marshell_core::history::marks::try_read(home, "claude", id).expect("the marks can be read")
+fn marks_of(home: &Path, id: &str) -> stackade_core::history::marks::Marks {
+    stackade_core::history::marks::try_read(home, "claude", id).expect("the marks can be read")
 }
 
 /// The name, whether it is pinned, and its tags: what a person noted and keeps.
@@ -408,7 +408,7 @@ async fn the_bookmarks_go_from_a_marks_file_and_its_backup_and_nothing_else_does
 /// Each of the two is judged on its own: one that can't be read, or that a newer version wrote, stays byte for byte, and
 /// so does one with no bookmarks to lose. None of it is a failure to log.
 #[test]
-fn a_marks_file_that_is_not_this_marshells_to_change_stays_as_it_is() {
+fn a_marks_file_that_is_not_this_stackades_to_change_stays_as_it_is() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("home");
     let kept = [
@@ -458,7 +458,7 @@ fn a_marks_file_that_is_not_this_marshells_to_change_stays_as_it_is() {
         ("archive/claude/one.marks.json", MARKED),
     ];
     seed(&home, &kept);
-    // Beside a file that stays, its backup is still Marshell's, and what the person noted is read from it.
+    // Beside a file that stays, its backup is still StackADE's, and what the person noted is read from it.
     seed(&home, &[("history/archive/claude/cut.marks.json.bak", MARKED)]);
 
     let logged = start_in_a_process(tmp.path(), home.to_str().unwrap());
@@ -569,7 +569,7 @@ async fn marks_files_behind_a_link_stay_as_they_are() {
     }
 }
 
-/// A link in a marks file's own place is not Marshell's: it stays with what it leads to, and it isn't a failure to log.
+/// A link in a marks file's own place is not StackADE's: it stays with what it leads to, and it isn't a failure to log.
 #[test]
 fn a_link_in_a_marks_files_place_stays() {
     let tmp = tempfile::tempdir().unwrap();
@@ -637,7 +637,7 @@ fn a_marks_file_that_is_held_open_is_left_whole_for_the_next_start() {
 /// The backup folder mirrors the marks files too, so its copies lose the bookmarks with the next pass.
 #[tokio::test]
 async fn the_bookmarks_go_from_the_backup_folder_too() {
-    use marshell_core::history::storage::backup::mirror;
+    use stackade_core::history::storage::backup::mirror;
     let tmp = tempfile::tempdir().unwrap();
     let (home, backup) = (tmp.path().join("home"), tmp.path().join("backup"));
     std::fs::create_dir(&backup).unwrap();
@@ -650,8 +650,8 @@ async fn the_bookmarks_go_from_the_backup_folder_too() {
     );
     let copies = |text| {
         [
-            ("Marshell history/archive/claude/one.marks.json", text),
-            ("Marshell history/archive/claude/one.marks.json.bak", text),
+            ("StackADE history/archive/claude/one.marks.json", text),
+            ("StackADE history/archive/claude/one.marks.json.bak", text),
         ]
     };
     mirror(&home, &backup, std::time::Duration::ZERO).unwrap();
@@ -701,7 +701,7 @@ fn start_in_a_process(folder: &Path, home: &str) -> Vec<String> {
         .collect()
 }
 
-/// A home that is no absolute path is looked for from the folder Marshell was started in, which can be any folder of
+/// A home that is no absolute path is looked for from the folder StackADE was started in, which can be any folder of
 /// the person's: nothing in it goes, whatever its name.
 #[test]
 fn a_home_that_is_no_absolute_path_loses_nothing() {
@@ -751,7 +751,7 @@ fn a_persons_own_files_in_a_doctor_folder_stay_with_it() {
 }
 
 #[tokio::test]
-async fn a_counter_in_a_folder_marshell_did_not_name_stays() {
+async fn a_counter_in_a_folder_stackade_did_not_name_stays() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("home");
     let kept = [
@@ -766,7 +766,7 @@ async fn a_counter_in_a_folder_marshell_did_not_name_stays() {
 
     start_once(&home).await;
 
-    assert!(!is_there(&counter(&home, TWO)), "Marshell's own is still there");
+    assert!(!is_there(&counter(&home, TWO)), "StackADE's own is still there");
     assert_kept(&home, &kept);
 }
 
@@ -1086,9 +1086,9 @@ async fn a_file_that_is_held_open_is_left_for_the_next_start() {
     assert_eq!(
         log.of_the_deletion(),
         [
-            " WARN marshell_core::server::old_data: the Doctor's old data could not all be deleted, so the next start \
+            " WARN stackade_core::server::old_data: the Doctor's old data could not all be deleted, so the next start \
              tries again: uncategorized error (os error 32)",
-            " WARN marshell_core::server::old_data: the saved terminal recordings could not all be deleted, so the next \
+            " WARN stackade_core::server::old_data: the saved terminal recordings could not all be deleted, so the next \
              start tries again: uncategorized error (os error 32)"
         ],
         "one line for each, with the error and no path"
@@ -1127,7 +1127,7 @@ async fn a_read_only_file_goes_too() {
     assert!(!is_there(&home.join(RECORDINGS)), "the recording is still there");
 }
 
-/// Neither is what the Doctor wrote, so neither is Marshell's to delete, and leaving them is no failure to log.
+/// Neither is what the Doctor wrote, so neither is StackADE's to delete, and leaving them is no failure to log.
 #[tokio::test]
 async fn a_file_named_doctor_and_a_folder_named_like_the_counter_stay() {
     let tmp = tempfile::tempdir().unwrap();

@@ -36,16 +36,16 @@ export const liveStatusOn = (statusOff: string[], agent: string): boolean => !st
 /** The setup's file does not parse: there is nothing to set up or turn off until it is fixed. */
 const refused = (s: AgentSetup) => s.settings_state === "unparsable";
 
-/** The CLI isn't found, but Marshell's entries are still in its files (#62): its section stays, offering only Hooks off. */
+/** The CLI isn't found, but StackADE's entries are still in its files (#62): its section stays, offering only Hooks off. */
 export const leftover = (s: AgentSetup): boolean => !s.found && s.hooks !== "none";
 
 /** The agents whose card the first run offers, in order: each found one that has something to set up. One card each, never a bulk allow. */
 export const consentQueue = (setups: AgentSetup[]): AgentSetup[] => setups.filter((s) => actions(s).includes("setup"));
 
-/** One line on what Marshell's hooks are doing in an agent's settings file (Claude Code's settings, Codex's hooks.json). */
+/** One line on what StackADE's hooks are doing in an agent's settings file (Claude Code's settings, Codex's hooks.json). */
 export function setupLine(s: AgentSetup): string {
   const name = CLI_NAME[s.agent as CliId];
-  if (leftover(s)) return `${name} was not found on this computer, but Marshell's hooks are still in ${s.hooks_path ?? s.settings_path}. Turn them off to remove them.`;
+  if (leftover(s)) return `${name} was not found on this computer, but StackADE's hooks are still in ${s.hooks_path ?? s.settings_path}. Turn them off to remove them.`;
   if (!s.found) return `${name} was not found on this computer.`;
   if (refused(s)) return consentHeadline(toDetection(s), ON);
   // Antigravity keeps its hooks in a file of their own.
@@ -62,8 +62,8 @@ export function setupLine(s: AgentSetup): string {
       return `Some hooks are missing in ${file}. Set up again to repair them.`;
     case "orphaned": {
       // agy blocks a tool call whose PreToolUse command can't start (6d research, A3); the others only report it.
-      const effect = s.agent === "antigravity" ? "blocks every tool call, outside Marshell too" : "reports a failing hook each time one fires";
-      return `Marshell's hooks are in ${file}, but the bridge at ${s.bridge_path} is missing, so ${name} ${effect}. Turn the hooks off, or set up again.`;
+      const effect = s.agent === "antigravity" ? "blocks every tool call, outside StackADE too" : "reports a failing hook each time one fires";
+      return `StackADE's hooks are in ${file}, but the bridge at ${s.bridge_path} is missing, so ${name} ${effect}. Turn the hooks off, or set up again.`;
     }
   }
 }
@@ -117,7 +117,7 @@ export type InstallFlow = { preview: ConfigPreview | null; open: boolean; busy: 
 
 /** The first file the core refuses, as the sentence that says so. */
 function refusal(p: ConfigPreview): string | undefined {
-  for (const f of p.files) if (f.status.kind === "refused") return `Marshell will not edit ${f.path}: ${f.status.detail}`;
+  for (const f of p.files) if (f.status.kind === "refused") return `StackADE will not edit ${f.path}: ${f.status.detail}`;
   return undefined;
 }
 
@@ -177,7 +177,7 @@ export function consentProps(windows: AgentSetup, flow: InstallFlow) {
     needsTrust: s.needs_trust,
     chainPath: chain?.path,
     // A Partial install's repair changes only what is missing or wrong (the diff shows which), so it isn't the whole install's count.
-    headline: flow.preview ? (refusal(flow.preview) ?? (flow.distro !== undefined ? flow.preview.reason : done ? `Already set up. Nothing in ${s.hooks_path ?? s.settings_path} changes.` : unchanged ? "Nothing will change: status is off." : s.hooks === "partial" ? `Repair the hook entries Marshell added in ${repaired}.` : undefined)) : flow.error ? `Marshell will not edit ${s.settings_path}, so nothing will change.` : `Checking ${s.settings_path}…`,
+    headline: flow.preview ? (refusal(flow.preview) ?? (flow.distro !== undefined ? flow.preview.reason : done ? `Already set up. Nothing in ${s.hooks_path ?? s.settings_path} changes.` : unchanged ? "Nothing will change: status is off." : s.hooks === "partial" ? `Repair the hook entries StackADE added in ${repaired}.` : undefined)) : flow.error ? `StackADE will not edit ${s.settings_path}, so nothing will change.` : `Checking ${s.settings_path}…`,
   };
   // Allow is for a preview the core can apply; `done` is the one that has nothing left to change, whose Skip becomes Done.
   const allow = Boolean(flow.preview?.can_apply) && !flow.conflict;

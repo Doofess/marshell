@@ -1,23 +1,23 @@
-//! The delivery seam (#428): how Marshell hands text to the harness running in a tab. The tab's harness class, from
+//! The delivery seam (#428): how StackADE hands text to the harness running in a tab. The tab's harness class, from
 //! the harness tables, picks the answer, so a feature asks this seam and never which harness runs. A supported
 //! harness is typed into, as it always was: its hooks and status line say when a menu shows. A recognised harness
-//! gets a copy instead, since Marshell can't see its menus and one may take typed text as an answer (Grok Build's
+//! gets a copy instead, since StackADE can't see its menus and one may take typed text as an answer (Grok Build's
 //! permission card picks an option on any digit, `docs/research/2026-12-10-grok-card-hooks.md`). That is `delivery`, for
-//! what Marshell puts in a tab itself (`fill`, `/input`). What the person sends themselves
-//! (`marshell send`) has its own answer, `sent_delivery`, which also reads the platform.
+//! what StackADE puts in a tab itself (`fill`, `/input`). What the person sends themselves
+//! (`stade send`) has its own answer, `sent_delivery`, which also reads the platform.
 
 use super::AppState;
 use crate::agents::recognised;
 use crate::pty::Session;
-use marshell_protocol::api::SessionInfo;
+use stackade_protocol::api::SessionInfo;
 use std::sync::Arc;
 
 /// Which table a tab's harness is in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Class {
-    /// Claude Code, Codex CLI or Antigravity: an adapter tells Marshell what it shows.
+    /// Claude Code, Codex CLI or Antigravity: an adapter tells StackADE what it shows.
     Supported,
-    /// One of the recognised harnesses: Marshell knows its name and mark, never its menus.
+    /// One of the recognised harnesses: StackADE knows its name and mark, never its menus.
     Recognised,
     /// A program only an install folder names (`agent`) that a fresh read found where no install folder placed it
     /// (`recognised::unplaced`): it may be Grok Build's or Cursor CLI's, so it is copied to as they are (#509).
@@ -92,7 +92,7 @@ pub(crate) enum Platform {
     Unix,
 }
 
-/// Where `tab`'s programs run: in WSL for a tab of a WSL profile, else on the platform Marshell runs on. Asks nothing of
+/// Where `tab`'s programs run: in WSL for a tab of a WSL profile, else on the platform StackADE runs on. Asks nothing of
 /// WSL itself (`wsl_profile`).
 pub(crate) fn platform_of(st: &AppState, tab: &str) -> Platform {
     if st.wsl_profile(tab).is_some() {
@@ -111,10 +111,10 @@ pub(crate) fn platform_of(st: &AppState, tab: &str) -> Platform {
 /// (`docs/research/2026-12-07-recognised-official-install.md`, finding 3). #471 may bring them back behind a signal.
 const DIGIT_CARDS_ON_WINDOWS: [&str; 2] = ["grok", "cursor"];
 
-/// How text the person sends themselves (`marshell send`, `marshell new --prompt`) reaches a tab whose harness in front is
+/// How text the person sends themselves (`stade send`, `stade new --prompt`) reaches a tab whose harness in front is
 /// `harness`, on `platform`. Typed into every harness, a recognised one too, but those of `DIGIT_CARDS_ON_WINDOWS` on
 /// Windows itself: there it is copied, and so is an `agent` no install folder placed, which may be either (#509).
-/// Marshell's own requests ask `delivery` instead.
+/// StackADE's own requests ask `delivery` instead.
 pub(crate) fn sent_delivery(harness: Option<&str>, platform: Platform) -> Delivery {
     match harness {
         Some(id)
@@ -160,7 +160,7 @@ mod tests {
     }
 
     /// #509, the lead's ruling: an `agent` no install folder placed (`recognised::unplaced`) may be Grok Build's or
-    /// Cursor CLI's, so it is copied to as they are: always for Marshell's own requests, and for what the person sends on
+    /// Cursor CLI's, so it is copied to as they are: always for StackADE's own requests, and for what the person sends on
     /// Windows itself.
     #[test]
     fn an_agent_no_install_folder_placed_is_copied_to_as_grok_and_cursor_are() {
@@ -173,7 +173,7 @@ mod tests {
     }
 
     /// The owner's rulings of 2026-12-10 on #464: what the person sends is typed, but into Grok Build and Cursor CLI on
-    /// Windows itself, where a digit answers a card Marshell can't see. In WSL and on Linux their cards ignore it.
+    /// Windows itself, where a digit answers a card StackADE can't see. In WSL and on Linux their cards ignore it.
     #[test]
     fn what_the_person_sends_is_copied_only_for_grok_and_cursor_on_windows() {
         for id in ["grok", "cursor"] {

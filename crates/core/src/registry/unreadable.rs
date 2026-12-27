@@ -1,17 +1,17 @@
-//! A harness process whose events Marshell can't read (#687, for #685's version gate): its row stays on Status Limited,
+//! A harness process whose events StackADE can't read (#687, for #685's version gate): its row stays on Status Limited,
 //! with the sentence that says why, for as long as that process runs.
 //!
 //! The mark is the process's, not its session's: a `/clear` or a `/new` starts a session in the same process and keeps
-//! it. It goes when the process does, by what tells Marshell so: a new process of the tab (Restart, Resume, an exit),
+//! it. It goes when the process does, by what tells StackADE so: a new process of the tab (Restart, Resume, an exit),
 //! the launch line's end mark, the shell's next prompt, the watcher reading the harness gone, or a start that only a new
-//! process of the harness can send. Where Marshell sees neither the prompt nor the harness, any conversation's start
+//! process of the harness can send. Where StackADE sees neither the prompt nor the harness, any conversation's start
 //! takes it too (`Entry::starts_afresh`).
 //!
 //! It holds back the status alone. Which conversation the tab follows, its directory, the conversations that run and
-//! the history go on, as they do for a version Marshell doesn't know (`Registry::set_status_note`).
+//! the history go on, as they do for a version StackADE doesn't know (`Registry::set_status_note`).
 
 use super::{Entry, Registry, Reporter, Start, State};
-use marshell_protocol::api::SessionState;
+use stackade_protocol::api::SessionState;
 
 /// The mark (`Entry::unreadable`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -173,10 +173,10 @@ impl Entry {
     /// Whether `agent`'s session `session_id` starts where only hooks speak for the harness: the watcher doesn't name it
     /// (`wsl` typed in a PowerShell tab, a command it hasn't read yet, the shell panel) and a WSL shell marks no prompt.
     ///
-    /// The two kinds of tab differ on purpose. Where Marshell sees the prompt or the harness, it learns that the marked
+    /// The two kinds of tab differ on purpose. Where StackADE sees the prompt or the harness, it learns that the marked
     /// process left, so a start before that is a `/new` or `/clear` in it and the mark stays. Here it never learns it, and
     /// a harness quit and started again sends the same start as a `/new`. So the start takes the mark: a wrong lift mends
-    /// itself, since the process's next event Marshell can't read marks the tab again, and a wrong stay would keep the
+    /// itself, since the process's next event StackADE can't read marks the tab again, and a wrong stay would keep the
     /// new process without status for as long as it runs.
     ///
     /// Not for a start in a turn of the session the tab follows, which its own tool ran (`codex exec`), nor for one the
@@ -204,7 +204,7 @@ impl Entry {
 }
 
 impl State {
-    /// `folding_mut`, for a report that changes the status: none of a process whose events Marshell can't read.
+    /// `folding_mut`, for a report that changes the status: none of a process whose events StackADE can't read.
     pub(super) fn status_mut(&mut self, by: Reporter<'_>) -> Option<&mut Entry> {
         self.folding_mut(by).filter(|e| !e.holds_back(by.agent))
     }
@@ -216,7 +216,7 @@ impl State {
 }
 
 impl Registry {
-    /// The harness process `by` came from sends events Marshell can't read: from now on the row shows `note` and no
+    /// The harness process `by` came from sends events StackADE can't read: from now on the row shows `note` and no
     /// status, whatever that process sends, until another process of a harness takes its place. The row falls back to its
     /// output (`Entry::takes_activity`), and everything but the status goes on (this module's head). The first sentence
     /// stays: a second mark of the same process changes nothing.
@@ -396,7 +396,7 @@ mod tests {
         row.status_note
     }
 
-    /// A status event of `agent`'s session `id` that Marshell can read: whether the row took it.
+    /// A status event of `agent`'s session `id` that StackADE can read: whether the row took it.
     fn folds(reg: &Registry, agent: &str, id: &str) -> bool {
         let before = reg.row("a").unwrap().live.map_or(0, |l| l.since_ms);
         reg.update_live(by(agent, id), |_| Some(live(LiveState::Working, before + 1)));
@@ -437,7 +437,7 @@ mod tests {
     /// `/new`), keeps the mark, also when the watcher looks between the two.
     ///
     /// But in a tab of the `BLIND` kinds, where a harness that was quit and started again sends the very same, it takes
-    /// the mark: the next event Marshell can't read marks the tab again.
+    /// the mark: the next event StackADE can't read marks the tab again.
     #[test]
     fn a_new_conversation_in_the_marked_process_keeps_the_mark() {
         for agent in SUPPORTED {
@@ -498,7 +498,7 @@ mod tests {
                     assert!(reg.runs_below("a", agent, Some(other)), "{case}: {id}");
                     assert_eq!(note(reg).as_deref(), Some(NOTE), "{case}: {id}");
                     assert!(!folds(reg, agent, id), "{case}: {id}");
-                    // Its own word that Marshell can't read it changes nothing: the mark stands already.
+                    // Its own word that StackADE can't read it changes nothing: the mark stands already.
                     assert!(reg.set_unreadable(by(agent, id), "another"), "{case}: {id}");
                     report(reg, watched, turn(agent, id, false));
                     assert_eq!(note(reg).as_deref(), Some(NOTE), "{case}: {id}");

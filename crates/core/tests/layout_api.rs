@@ -2,7 +2,7 @@ mod common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use marshell_core::server::{AppState, router};
+use stackade_core::server::{AppState, router};
 use tower::ServiceExt;
 
 const TOKEN: &str = "test-token";
@@ -199,13 +199,13 @@ async fn put_view_round_trips_an_opened_tab() {
     assert_eq!(doc["view"]["pane"], body["pane"]);
 }
 
-fn sleeper_profile() -> marshell_protocol::api::Profile {
+fn sleeper_profile() -> stackade_protocol::api::Profile {
     common::tie_children_to_test();
-    marshell_protocol::api::Profile {
+    stackade_protocol::api::Profile {
         id: "sleeper".into(),
         name: "Sleeper".into(),
         command: vec![env!("CARGO_BIN_EXE_fake-agent").into(), "sleep".into()],
-        family: marshell_protocol::api::ShellFamily::Posix,
+        family: stackade_protocol::api::ShellFamily::Posix,
         cwd: None,
         env: Vec::new(),
         shell_integration: true,

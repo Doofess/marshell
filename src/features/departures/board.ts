@@ -30,7 +30,7 @@ export const GROUP_PX = 28;
 /** Status in capitals; a plain terminal says what a terminal does (at the prompt, running, exited). */
 export function statusText(status: RowStatus, manual: boolean): string {
   switch (status) {
-    // A recognised harness has no status: the cell shows a dash, as a value Marshell doesn't know does elsewhere on the board.
+    // A recognised harness has no status: the cell shows a dash, as a value StackADE doesn't know does elsewhere on the board.
     case "none":
       return "–";
     case "needs-permission":

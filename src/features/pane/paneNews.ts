@@ -1,6 +1,6 @@
 import type { PanelId } from "./panels";
 
-/** What changes the set of (panel, session) pairs that have a tab `marshell open` added and nobody has looked at. */
+/** What changes the set of (panel, session) pairs that have a tab `stade open` added and nobody has looked at. */
 export type NewsAction =
   | { type: "add"; items: readonly { session: string; panel: PanelId }[] }
   /** The panel is on screen for the session. */
