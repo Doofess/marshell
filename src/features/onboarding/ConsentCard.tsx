@@ -92,7 +92,7 @@ export function ConsentCard({
           </ul>
           {offer.includes("approve") && offer.includes("status") && CAPABILITIES[d.cli].approve.available && <p className="consent__meta">Approve from anywhere needs live status to know when a request is answered.</p>}
           {offer.includes("skill") && (d.skill === "unavailable" ? d.skillProblem !== undefined && <p className="consent__meta" dir="auto">{d.skillProblem}</p> : <p className="consent__meta">Teaches {name} the marshell command: list, send, new and focus.</p>)}
-          {d.cli === "antigravity" && offer.includes("approve") && <p className="consent__meta">Cards for risky commands in Bypass. In other modes Antigravity asks in its terminal.</p>}
+          {d.cli === "antigravity" && offer.includes("approve") && <p className="consent__meta">In Bypass, Antigravity asks about nothing. In other modes it asks in its terminal.</p>}
           {d.skipsAll && (
             <p className="consent__handover">
               {name} is set to skip every permission prompt (<code>{d.skipsAll.setting}</code>), so Marshell can&apos;t ask you about anything. Turning it off lets each
