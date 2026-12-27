@@ -24,6 +24,7 @@ import "./PromptMarks.css";
 import { pathLinkProvider } from "./pathLinks";
 import { linkTarget, urlLinkProvider, webLinkHandler } from "./urlLinks";
 import { holdLinkClicks } from "./linkClick";
+import { holdRightButton } from "./rightButton";
 import { useBrowserSettings } from "../browser/browserSettings";
 import { ReplayGate } from "./replayGate";
 import { takeHeldPaste, trackHeldLines } from "./heldPaste";
@@ -240,6 +241,8 @@ export function TerminalView({ endpoint, tabId, elevated = false, placeholder, o
     term.registerLinkProvider(linkClicks.provider(pathLinkProvider(term, tabId, endpoint.platform, (entry) => paneRef.current(entry))));
     const screen = el.querySelector<HTMLElement>(".xterm-screen");
     if (screen) linkClicks.attach(term, screen);
+    // The right button only opens the menu: a program that reads the mouse would paste on it as well (rightButton.ts).
+    if (screen && term.element) holdRightButton(term, endpoint.platform, term.element, screen);
     // Whether the terminal shows its last line, for the on-screen report, and the scroll there, for Next unread's arrival.
     const lastLine = trackLastLine(term, () => registration.changed());
     const registration = registerTerminal(tabId, {

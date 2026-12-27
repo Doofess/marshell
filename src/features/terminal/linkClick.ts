@@ -7,8 +7,9 @@ type Press = Pick<MouseEvent, "button" | "buttons" | "ctrlKey" | "metaKey" | "sh
 /** `overLink`: the pointer is on a link Marshell opens. `readsMouse`: the program asked for the mouse. `held`: the last press was Marshell's. */
 type Now = { platform: Endpoint["platform"]; overLink: boolean; readsMouse: boolean; held: boolean };
 
-/** The left button's bit in `MouseEvent.buttons`. */
+/** The left and the right button's bits in `MouseEvent.buttons`. */
 const LEFT = 1;
+const RIGHT = 2;
 
 /** Whether a press is Marshell's alone: a Ctrl+click (Cmd+click on macOS) on a link it opens, in a program that reads the mouse. */
 export function holdsPress(press: Press, now: Now): boolean {
@@ -16,8 +17,8 @@ export function holdsPress(press: Press, now: Now): boolean {
   // Another button during a held press is held with it: reporting one makes xterm report every release until all are up, the
   // held press's too, and the program would get a release without its press.
   if (press.button !== 0) return now.held && (press.buttons & LEFT) !== 0;
-  // For the same reason a press that joins a reported button is reported: its release will be.
-  if ((press.buttons & ~LEFT) !== 0) return false;
+  // For the same reason a press that joins a reported button is reported: its release will be. The right one never is (rightButton.ts).
+  if ((press.buttons & ~(LEFT | RIGHT)) !== 0) return false;
   // Off macOS xterm keeps a press with Shift for a selection and reports nothing.
   if (press.shiftKey && now.platform !== "macos") return false;
   return now.overLink && modifierHeld(now.platform, press);
