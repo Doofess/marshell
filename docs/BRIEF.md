@@ -6,7 +6,8 @@ Oct 9, 2026
 
 Where the text below disagrees with this list, this list wins. `docs/PLAN.md` holds the details and sources.
 
-- **Name.** The app is renamed **Marshell**, because Apple holds a live US AIRPORT trademark for software. Every name comes from one constants module:
+- **Name.** The app is renamed **Marshell**, because Apple holds a live US AIRPORT trademark for software (renamed again since, #722).
+- **Name (2026-12-27).** The owner chose **StackADE**, for Agentic Development Environment, with the command `stade`; #722 has the rulings. Every name comes from one constants module:
   - `stade` binary and CLI
   - `~/.stackade/` config dir
   - `STACKADE_` env prefix
@@ -111,7 +112,7 @@ Treat it as a living spec. When the plan changes a decision, change it here too.
 
 You are the lead engineer on a new desktop app. You are in plan mode: explore, ask me questions, and produce an implementation plan. Do not write code until I approve the plan.
 
-Name: **Marshell** (marshal + shell; renamed from Airport because Apple holds a live US AIRPORT trademark for software). Use `stade` for the command, `stackade` for the config directory (`~/.stackade/`), `STACKADE_` as the prefix for env vars, and `stackade-hook` for the hook bridge binary. All names live in one constants module (`crates/protocol/src/brand.rs` plus `src/brand.ts`) so a rename is one edit. The Departures board keeps its name: it is a feature, not the brand.
+Name: **StackADE** since 2026-12-27 (#722); before that **Marshell** (marshal + shell; renamed from Airport because Apple holds a live US AIRPORT trademark for software). Use `stade` for the command, `stackade` for the config directory (`~/.stackade/`), `STACKADE_` as the prefix for env vars, and `stackade-hook` for the hook bridge binary. All names live in one constants module (`crates/protocol/src/brand.rs` plus `src/brand.ts`) so a rename is one edit. The Departures board keeps its name: it is a feature, not the brand.
 
 What we are building: a desktop terminal session manager for AI coding-agent CLIs (Claude Code, Codex CLI, Antigravity CLI, and any other CLI). Each session is a real terminal tab running an agent. A terminal does not have to be an AI agent: a **manual CLI** (any program that is not an LLM agent: a shell, a dev tool, a remote tool) is a session too, with its own mark and no agent status. Every open terminal has a **session number** that stays with it until it closes, so "talk to session 6" is unambiguous. A side pane lists every session with live status, a one-line recap of what the agent is doing, its model, its effort level, how many subagents are running, and how full its context is. The app also gives one place to see everything connected to each agent (skills, MCP servers, hooks, plugins, instruction files, settings), a doctor that finds broken or wasteful config and fixes it, OS notifications when an agent finishes or needs me, and friendly editors for the config and markdown files.
 
@@ -370,7 +371,7 @@ Process: before writing UI code, produce mockups of the main window with the sid
 
 ### Brand and icon
 
-The app is called Marshell (marshal + shell). The icon is two marshalling batons raised in a V ("Night shift": a charcoal tile, grey grips and orange lights), replacing the earlier plane: one bold glyph on a rounded-square tile, flat colors with at most two tones, in the style of current terminal app icons such as the PowerShell 7 icon. The source is `assets/icon/app-night-shift.svg`. It must read clearly at 16 px and 32 px, work on light and dark backgrounds, and have a monochrome variant for the menu bar and system tray. Draw an original mark and do not copy any existing app's icon. Deliver it as an SVG plus a 1024 px PNG, and run it through Tauri's icon generator to produce every platform size. In the window the logo and a lowercase "marshell" wordmark sit in the top bar and open the app menu.
+The app is called StackADE. The icon is two marshalling batons raised in a V ("Night shift": a charcoal tile, grey grips and orange lights), replacing the earlier plane: one bold glyph on a rounded-square tile, flat colors with at most two tones, in the style of current terminal app icons such as the PowerShell 7 icon. The source is `assets/icon/app-night-shift.svg`. It must read clearly at 16 px and 32 px, work on light and dark backgrounds, and have a monochrome variant for the menu bar and system tray. Draw an original mark and do not copy any existing app's icon. Deliver it as an SVG plus a 1024 px PNG, and run it through Tauri's icon generator to produce every platform size. In the window the logo and a lowercase "marshell" wordmark sit in the top bar and open the app menu.
 
 ## 7. Phased roadmap (v1 is phases 1 to 9)
 
@@ -399,7 +400,7 @@ The app is called Marshell (marshal + shell). The icon is two marshalling batons
 8. Spikes to run first, each with a pass/fail criterion: the Linux and macOS webview gate from section 7; ConPTY and PowerShell quirks on Windows; notification click-to-focus on each OS; status line chaining; whether switching tabs inside the app triggers Claude Code's native recap; WebSocket throughput under heavy pty output with coalescing and backpressure on; SQLite FTS5 availability through rusqlite's bundled build on all three OSes; the elevated session helper on Windows (UAC prompt, integrity levels, token-protected loopback).
 9. A milestone plan with exit criteria that maps to the phases in section 7. Keep phase 1 small.
 10. A testing strategy: Rust unit tests for adapters and normalizers using recorded fixture events from each CLI, component tests for the frontend, and at least one end-to-end test per OS in CI.
-11. Risks and open questions, including a name check: the original name Airport conflicted with Apple's live AIRPORT trademark for software, which is why the app is now Marshell (a web search found no software of that name); run a formal trademark search before the first public release.
+11. Risks and open questions, including a name check: the original name Airport conflicted with Apple's live AIRPORT trademark for software, which is why the app was renamed Marshell, and later StackADE (#722); run a formal trademark search before the first public release.
 
 **Verify before you finalize.** These CLIs change monthly. Confirm against the official docs, and cite the URLs in the plan: hook event names, fields and config locations for Claude Code, Codex CLI and Antigravity CLI; the Claude Code status line fields; Tauri 2 plugin APIs; crate and package versions.
 
