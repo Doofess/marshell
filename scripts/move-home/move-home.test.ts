@@ -43,7 +43,7 @@ function picture(root: string, rel = ""): Record<string, string> {
   );
 }
 
-type Over = { processes?: () => string[]; env?: Record<string, string> };
+type Over = { userHome?: string; processes?: () => string[]; env?: Record<string, string> };
 async function move(args: string[] = ["--run"], over: Over = {}) {
   const lines: string[] = [];
   const code = await main(args, { userHome: user, env: {}, processes: () => ["explorer.exe"], print: (line: string) => lines.push(line), ...over });
@@ -638,32 +638,38 @@ describe("a run that goes wrong", () => {
     }
   }
 
-  it.skipIf(process.platform !== "win32")("or when a browser page still holds its folder, which it refuses first", async () => {
+  // Why: `held` starts Windows PowerShell, whose cold start on a busy CI runner alone comes near the 5 s default.
+  const HELD = { timeout: 30_000 };
+
+  it.skipIf(process.platform !== "win32")("or when a browser page still holds its folder, which it refuses first", HELD, async () => {
+    // Why, here and below: a test that overran goes on, and by then `user` is the next test's folder.
+    const here = { userHome: user };
     put("settings.json", "{}");
     await held(put("browser-profile/EBWebView/lockfile", ""), async () => {
-      const { code, out } = await move();
+      const { code, out } = await move(["--run"], here);
       expect(out).toContain("still closing");
       expect(code).toBe(1);
       expect(existsSync(to)).toBe(false);
     });
-    expect((await move()).code).toBe(0);
+    expect((await move(["--run"], here)).code).toBe(0);
   });
 
-  it.skipIf(process.platform !== "win32")("says which file another program holds, in a dry run too", async () => {
+  it.skipIf(process.platform !== "win32")("says which file another program holds, in a dry run too", HELD, async () => {
+    const here = { userHome: user };
     const layout = put("layout.json", "{}");
     const transcript = put("history/archive/claude/a.jsonl.zst", "x");
     const why = (file: string) => `Nothing was changed. Another program has ${file} open. Close it and run this again.`;
     for (const how of ["open", "locked"] as const) {
       await held(layout, async () => {
         for (const args of [[], ["--run"]]) {
-          const { code, out } = await move(args);
+          const { code, out } = await move(args, here);
           expect(out).toContain(why(layout));
           expect(code).toBe(1);
         }
       }, how);
     }
     await held(transcript, async () => {
-      const { code, out } = await move();
+      const { code, out } = await move(["--run"], here);
       expect(out).toContain(why(transcript));
       expect(code).toBe(1);
     });
