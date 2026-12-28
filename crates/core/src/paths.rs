@@ -58,10 +58,14 @@ pub fn os_profile() -> Option<PathBuf> {
     dirs::home_dir()
 }
 
+/// The homes under the project's old name. Guard: they are the owner's backup (#722), so no dev build may take one as a
+/// scratch home (`scratch_home_from`) or a scratch root (`config::guard`). Nothing reads them.
+pub(crate) const OLD_HOME_DIR_NAMES: [&str; 2] = [".marshell", ".marshell-dev"];
+
 /// Whether `$STACKADE_HOME` names a scratch home, as a live check sets it along with every CLI's home variable: in a
 /// live check (`live_check`), set, not empty, and neither `~/.stackade` nor the `~/.stackade-dev` a dev build defaults
-/// to and hands everything it starts. Only then does a dev build's fence open the folders the CLI home variables name
-/// (`DevFence`, the owner's rulings of 2026-12-05).
+/// to and hands everything it starts, nor a home under the old name (`OLD_HOME_DIR_NAMES`). Only then does a dev
+/// build's fence open the folders the CLI home variables name (`DevFence`, the owner's rulings of 2026-12-05).
 pub fn scratch_home() -> bool {
     scratch_home_from(
         std::env::var_os(brand::env_var("HOME")),
@@ -87,6 +91,7 @@ pub fn scratch_home_from(over: Option<std::ffi::OsString>, live_check: bool, os_
     // default home, and taking it for scratch would open the real configs the CLI home variables name.
     ![brand::HOME_DIR_NAME, brand::DEV_HOME_DIR_NAME]
         .iter()
+        .chain(&OLD_HOME_DIR_NAMES)
         .any(|name| crate::config::guard::same_folder(Path::new(&home), &profile.join(name)))
 }
 
@@ -426,16 +431,39 @@ mod tests {
         assert!(!scratch_home_from(Some(trailing.into()), true, Some(&profile)));
     }
 
-    /// Every spelling Windows opens as `~/.stackade` or `~/.stackade-dev` is no scratch home: forward slashes (Git
-    /// Bash), the `\\?\` form, a trailing `\.` or space, and a link to one. Were it scratch, a plain dev run would open
-    /// what a permanently set `CODEX_HOME` names, the person's real config.
+    /// The homes under the old name are the owner's backup (#722): in a live check neither is a scratch home, by any
+    /// case or a trailing separator, so a dev build takes `~/.stackade-dev` instead.
+    #[test]
+    fn a_home_under_the_old_name_is_no_scratch_home() {
+        let user = PathBuf::from("user-home");
+        // The old names (#722).
+        for name in [".marshell", ".marshell-dev"] {
+            let old = user.join(name).to_string_lossy().into_owned();
+            let mut spellings = vec![old.clone(), format!("{old}{}", std::path::MAIN_SEPARATOR)];
+            if cfg!(windows) {
+                spellings.push(old.to_uppercase());
+            }
+            for spelt in spellings {
+                assert_eq!(
+                    dev_home_from(Some(spelt.clone().into()), true, Some(user.clone())),
+                    Some(user.join(".stackade-dev")),
+                    "{spelt}"
+                );
+            }
+        }
+    }
+
+    /// Every spelling Windows opens as `~/.stackade` or `~/.stackade-dev`, or as a home under the old name (#722), is
+    /// no scratch home: forward slashes (Git Bash), the `\\?\` form, a trailing `\.` or space, and a link to one. Were
+    /// it scratch, a plain dev run would open what a permanently set `CODEX_HOME` names, the person's real config.
     #[cfg(windows)]
     #[test]
     fn no_spelling_of_the_default_homes_is_a_scratch_home() {
         let dir = tempfile::tempdir().unwrap();
         let tmp = crate::projects::canonical(dir.path());
         let profile = tmp.join("me");
-        for name in [".stackade", ".stackade-dev"] {
+        // The last two are the old names (#722).
+        for name in [".stackade", ".stackade-dev", ".marshell", ".marshell-dev"] {
             std::fs::create_dir_all(profile.join(name)).unwrap();
             let own = profile.join(name).to_string_lossy().into_owned();
             for spelt in [
