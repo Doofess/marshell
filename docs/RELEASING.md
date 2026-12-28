@@ -77,7 +77,7 @@ gh variable delete WINGET_HOLD
 - Re-running a held tag's run doesn't submit either: `publish` fails, because the release exists. Run `submit` by hand.
 - **Never re-run a release run from before slice 9c.** A re-run uses the workflow of the run's own commit, and that one has no hold and no fork check. alpha.1's run 43942007171 and alpha.2's run 45872192223 can still be re-run (GitHub allows it for 30 days). If the fork has been synced, re-running alpha.2's failed `winget-submit` opens a second "New package" pull request. The same goes for a tag pushed on a commit from before slice 9c.
 
-The hold was switched on when slice 9c was merged (2026-11-26), because alpha.1's new-package pull request, microsoft/winget-pkgs#482096, was still open. That one is for `Doofess.Marshell`, the id until the rename (#722), and nothing was ever published under it. `Doofess.StackADE` is a new package with a first submission of its own, so #482096 no longer decides when the hold comes off.
+The hold was switched on when slice 9c was merged (2026-11-26), because alpha.1's new-package pull request, microsoft/winget-pkgs#482096, was still open. That one is for `Doofess.Marshell`, the id until the rename (#722), and nothing was ever published under it. `Doofess.StackADE` is a new package with a first submission of its own, so #482096 no longer decides when the hold comes off: the owner does, for each release, before the tag is pushed (step 3 of [Cut a release](#cut-a-release)).
 
 ## Releases from before the rename
 

@@ -198,14 +198,13 @@ function Start-DevApp([string]$RepoPath, $Homes, [string]$LogName) {
     # Why: without it a dev build ignores every home above and writes no config (#307).
     $env:STACKADE_LIVE_CHECK = '1'
     Write-Host 'STACKADE_LIVE_CHECK=1'
-    # Why the old names too: a worktree cut before the rename still starts the old app, which reads only these, and
-    # without its own marker ignores its scratch home. They go when those worktrees are gone. `#722` on each line keeps
-    # it out of the rename script.
-    $env:MARSHELL_HOME = $env:STACKADE_HOME # #722
-    $env:MARSHELL_CLAUDE_SETTINGS = $env:STACKADE_CLAUDE_SETTINGS # #722
-    $env:MARSHELL_DOWNLOADS = $env:STACKADE_DOWNLOADS # #722
-    $env:MARSHELL_DEFAULT_FOLDER = $env:STACKADE_DEFAULT_FOLDER # #722
-    $env:MARSHELL_LIVE_CHECK = $env:STACKADE_LIVE_CHECK # #722
+    # Why the old names too: a worktree cut before the rename (#722) still starts the old app, which reads only these,
+    # and without its own marker ignores its scratch home. They go when those worktrees are gone.
+    $env:MARSHELL_HOME = $env:STACKADE_HOME
+    $env:MARSHELL_CLAUDE_SETTINGS = $env:STACKADE_CLAUDE_SETTINGS
+    $env:MARSHELL_DOWNLOADS = $env:STACKADE_DOWNLOADS
+    $env:MARSHELL_DEFAULT_FOLDER = $env:STACKADE_DEFAULT_FOLDER
+    $env:MARSHELL_LIVE_CHECK = $env:STACKADE_LIVE_CHECK
     Write-Host 'The same folders and marker are set under the app''s old name, MARSHELL_* (#722).'
     $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$Port"
     # NO_COLOR here is the calling tool's own environment, not the person's: tabs would inherit it and harnesses would

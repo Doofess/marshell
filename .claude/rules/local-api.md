@@ -16,4 +16,4 @@ paths:
 - Never hold a `MutexGuard` across `.await` or I/O. Lock, change, drop, then await. (PLAN.md §4)
 - Run blocking file reads and process sampling in `spawn_blocking`. (phase-3e2 plan)
 - A new request or response type goes in `crates/protocol`, and `pnpm check:generated` must pass. (AGENTS.md)
-- Tests and live checks use `STACKADE_HOME` or a temp folder, never the real `~/.stackade`. (SCOPE.md)
+- Tests and live checks use `STACKADE_HOME` or a temp folder, never any of the app's real homes. (SCOPE.md)
