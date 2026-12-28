@@ -10,8 +10,8 @@ Alpha builds are for people who want to try StackADE before v1. They install wit
 4. Tag it and push the tag. The tag is the version: `v0.1.0-alpha.N`, with N one more than the last release.
 
    ```sh
-   git tag v0.1.0-alpha.2
-   git push origin v0.1.0-alpha.2
+   git tag v0.1.0-alpha.4
+   git push origin v0.1.0-alpha.4
    ```
 
 5. Watch the `release` workflow. Nothing else is needed: the version is stamped into the build from the tag, and no file in the repo changes.
@@ -75,9 +75,13 @@ gh variable delete WINGET_HOLD
 - Change the variable before you push the tag, not while the run is going: when a running job reads it isn't pinned.
 - Cancelling a tagged run stops the winget jobs as well, but a cancel holds nothing once `wingetcreate` has opened the pull request, and `winget-check` can pass in about a minute. Use the variable. Until slice 9c both jobs ignored a cancel altogether (issue #216).
 - Re-running a held tag's run doesn't submit either: `publish` fails, because the release exists. Run `submit` by hand.
-- **Never re-run a release run from before slice 9c.** A re-run uses the workflow of the run's own commit, and that one has no hold and no fork check. alpha.1's run 43942007171 and alpha.2's run 45872192223 can still be re-run (GitHub allows it for 30 days). If the fork has been synced, re-running alpha.2's failed `winget-submit` opens a second "New package" pull request. The same goes for a tag pushed on a commit from before slice 9c. A release that went out before it is submitted only with `action=submit`.
+- **Never re-run a release run from before slice 9c.** A re-run uses the workflow of the run's own commit, and that one has no hold and no fork check. alpha.1's run 43942007171 and alpha.2's run 45872192223 can still be re-run (GitHub allows it for 30 days). If the fork has been synced, re-running alpha.2's failed `winget-submit` opens a second "New package" pull request. The same goes for a tag pushed on a commit from before slice 9c.
 
-The hold was switched on when slice 9c was merged (2026-11-26), until alpha.1's new-package pull request (microsoft/winget-pkgs#482096) is merged, because a submission before that would open a second "New package" pull request. Once #482096 is merged, delete the variable, sync the fork, and submit alpha.2 with `gh workflow run release.yml -f action=submit -f tag=v0.1.0-alpha.2`.
+The hold was switched on when slice 9c was merged (2026-11-26), because alpha.1's new-package pull request, microsoft/winget-pkgs#482096, was still open. That one is for `Doofess.Marshell`, the id until the rename (#722), and nothing was ever published under it. `Doofess.StackADE` is a new package with a first submission of its own, so #482096 no longer decides when the hold comes off.
+
+## Releases from before the rename
+
+v0.1.0-alpha.1 to alpha.3 went out as Marshell and stay as they are: their setup files are `Marshell_<version>_x64-setup.exe` and their manifests name `Doofess.Marshell`. The first release as StackADE is alpha.4. `action: check` from the release page and `action: submit` stop on an older tag, because this workflow would test it for StackADE's programs and submit its manifest under StackADE's title.
 
 ## The fork
 
@@ -92,7 +96,7 @@ The hold was switched on when slice 9c was merged (2026-11-26), until alpha.1's 
 Sync the fork first (see [The fork](#the-fork)), then run the workflow by hand with `action: submit` and the release's tag:
 
 ```sh
-gh workflow run release.yml -f action=submit -f tag=v0.1.0-alpha.1
+gh workflow run release.yml -f action=submit -f tag=v0.1.0-alpha.4
 ```
 
 A submission that stopped at "Bring the fork up to date" needs only that: nothing reached `microsoft/winget-pkgs`.
@@ -104,7 +108,7 @@ Review takes from hours to days, and nothing guarantees that an unsigned alpha i
 Once a version is in the community repository, check it end to end:
 
 ```sh
-gh workflow run release.yml -f action=check -f tag=v0.1.0-alpha.1 -f source=community
+gh workflow run release.yml -f action=check -f tag=v0.1.0-alpha.4 -f source=community
 ```
 
 ## Known limits of the alpha installer

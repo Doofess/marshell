@@ -5,7 +5,7 @@ import { installerUrl } from "./version.mjs";
 // @ts-expect-error plain .mjs script without types
 import { FILE_IN_USE_EXIT, manifests } from "./winget-manifest.mjs";
 
-const version = "0.1.0-alpha.1";
+const version = "0.1.0-alpha.4";
 const sha = "AB".repeat(32);
 const releaseDate = "2026-11-15";
 const make = () => manifests({ version, sha256: sha, releaseDate }) as Record<string, string>;

@@ -4,7 +4,7 @@ import { releaseNotes } from "./notes.mjs";
 const SHA = "AB".repeat(32);
 
 describe("the release notes", () => {
-  const notes = releaseNotes({ version: "0.1.0-alpha.1", sha256: SHA });
+  const notes = releaseNotes({ version: "0.1.0-alpha.4", sha256: SHA });
 
   it("carry the commands, the warning and the checksum", () => {
     for (const text of [
@@ -14,8 +14,8 @@ describe("the release notes", () => {
       "winget settings --enable LocalManifestFiles",
       "SmartScreen",
       "%USERPROFILE%\\.stackade",
-      "winget-manifest-0.1.0-alpha.1.zip",
-      "StackADE_0.1.0-alpha.1_x64-setup.exe",
+      "winget-manifest-0.1.0-alpha.4.zip",
+      "StackADE_0.1.0-alpha.4_x64-setup.exe",
       SHA,
     ]) {
       expect(notes, text).toContain(text);
@@ -72,8 +72,8 @@ describe("the release notes", () => {
   });
 
   it("name no other version", () => {
-    const other = releaseNotes({ version: "0.1.0-alpha.2", sha256: SHA });
-    expect(other).toContain("StackADE_0.1.0-alpha.2_x64-setup.exe");
-    expect(other).not.toContain("alpha.1");
+    const other = releaseNotes({ version: "0.1.0-alpha.5", sha256: SHA });
+    expect(other).toContain("StackADE_0.1.0-alpha.5_x64-setup.exe");
+    expect(other).not.toContain("alpha.4");
   });
 });

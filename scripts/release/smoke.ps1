@@ -52,7 +52,11 @@ $HklmKeys = @(
 )
 $AppName = 'stackade-app'
 $Programs = @('stackade-app.exe', 'stade.exe', 'stackade-hook.exe', 'stackade-host.exe', 'conpty.dll', 'OpenConsole.exe', 'uninstall.exe', 'LICENSE', 'THIRD_PARTY_NOTICES.md')
-$KnownText = "{`n  `"theme`": `"dark`",`n  `"statusLine`": {`"type`": `"command`", `"command`": `"my-line`"}`n}`n"
+# Marshell, the app's name until #722, may still be installed beside StackADE: its hook has to come through every
+# uninstall here untouched, so it is part of the known file. `hooks` has a line per event, the way a change to the
+# file writes it: written on one line, it would come back spread out, and the bytes would differ.
+$MarshellHook = '{"type": "command", "command": "C:/Users/someone/.marshell/bin/marshell-hook.exe", "args": ["event", "--agent", "claude", "--tag", "mshl1"], "timeout": 5}'
+$KnownText = "{`n  `"theme`": `"dark`",`n  `"hooks`": {`n    `"Stop`": [{`"hooks`": [$MarshellHook]}]`n  },`n  `"statusLine`": {`"type`": `"command`", `"command`": `"my-line`"}`n}`n"
 $KnownBytes = (New-Object System.Text.UTF8Encoding($false)).GetBytes($KnownText)
 $BrokenBytes = (New-Object System.Text.UTF8Encoding($false)).GetBytes("{ `"hooks`": [oops`n")
 
