@@ -64,14 +64,14 @@ const WRITERS: [(&str, &str); 17] = [
         "core/src/server/fill.rs",
         ".type_unless_asking(tab, || session.write_input(text.as_bytes().to_vec()))?;",
     ),
-    // `type_own_text`, which writes through the line above, and its callers. `/input`: the token's text, with no control
-    // character.
+    // `type_own_text`, which refuses a control character and writes through the line above, and its callers. `/input`: the
+    // token's text.
     (
         "core/src/server/sessions.rs",
         "match super::fill::type_own_text(&st, &tab, &session, &req.text).await {",
     ),
-    // `Trusted::type_own_text`, the window's: a request to an administrator terminal's harness the person asked for, which
-    // the window refuses with a line break (`typeText`). And its one caller.
+    // `Trusted::type_own_text`, the window's: a request to an administrator terminal's harness the person asked for. And
+    // its one caller.
     (
         "core/src/server/mod.rs",
         "fill::type_own_text(&self.0, tab, &session, text).await",

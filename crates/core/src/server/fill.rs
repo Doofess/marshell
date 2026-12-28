@@ -184,7 +184,7 @@ fn copy_only_in_front(st: &AppState, row: Option<&SessionInfo>, fresh: Option<&s
 
 /// Types text of StackADE's own ("Ask <agent> to fix them") into `tab`, or gives the reason why nothing was typed: what
 /// `/input` and the window's door to an administrator terminal (`Trusted::type_own_text`) share (#717). Never for the
-/// person's keys, which answer a question where this text must not. The caller has refused a line break.
+/// person's keys, which answer a question where this text must not, and may be any control character.
 ///
 /// Judged as `changes::agent_ready` does it: Claude Code's settings and the tab's processes are read first, and only then
 /// the tab as it is now, with no await before the write, whose own check for a question is one step with it (`write`). The
@@ -195,6 +195,11 @@ pub(super) async fn type_own_text(
     session: &Arc<crate::pty::Session>,
     text: &str,
 ) -> Result<(), String> {
+    // A control character could press a key, Enter among them, and a file name in the text can hold one. `/input` has
+    // refused it before this, as a 400; the window's door has only this check.
+    if has_control(text) {
+        return Err(TEXT_REFUSED.into());
+    }
     let hooks = match st.registry().row(tab) {
         Some(row) => hooks_of(st, &row).await.map_err(|NotReady| "not_ready")?,
         None => None,

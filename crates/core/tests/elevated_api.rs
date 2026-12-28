@@ -1163,6 +1163,44 @@ async fn stackades_own_text_never_answers_an_elevated_rows_question() {
     st.remove_session("te").unwrap().force_kill();
 }
 
+/// #717: StackADE's own text presses no key in an administrator tab either: a control character in it, which a file name
+/// can hold, is refused as `/input` refuses it and nothing reaches the terminal. The person's own Esc passes as before.
+#[tokio::test]
+async fn stackades_own_text_holds_no_control_character_in_an_elevated_row() {
+    let home = tempfile::tempdir().unwrap();
+    let st = state_in(home.path());
+    let session = elevated_row(&st, "te", "echo");
+    let trusted = st.trusted_for_tests();
+    for text in ["1\x1b", "\x1b[13u1", "1\u{9b}13u", "1\r", "1\n"] {
+        assert_eq!(
+            trusted.type_own_text("te", text).await,
+            Err("The text can't hold line breaks or other control characters: StackADE never presses Enter.".into()),
+            "{text:?}"
+        );
+    }
+    trusted.input("te", b"person\r".to_vec()).unwrap();
+    wait_for_screen(&session, "got:person").await;
+    assert!(!screen(&session).contains('1'), "screen: {}", screen(&session));
+
+    let request = serde_json::json!({"hook_event_name": "PermissionRequest"});
+    st.registry().question_asked("te", &request);
+    trusted.input("te", b"\x1b".to_vec()).unwrap();
+    assert!(!st.registry().awaits_answer("te"), "the person's Esc");
+    // A Windows console clears the line it is reading on Esc, so the screen shows that the key arrived.
+    #[cfg(windows)]
+    {
+        trusted.input("te", b"cleared".to_vec()).unwrap();
+        wait_for_screen(&session, "cleared").await;
+        trusted.input("te", b"\x1b".to_vec()).unwrap();
+        let start = Instant::now();
+        while screen(&session).contains("cleared") {
+            assert!(start.elapsed() < Duration::from_secs(10), "the Esc never arrived");
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
+    st.remove_session("te").unwrap().force_kill();
+}
+
 #[tokio::test]
 async fn stackades_own_text_goes_through_the_windows_door_only_to_an_elevated_row() {
     let home = tempfile::tempdir().unwrap();
