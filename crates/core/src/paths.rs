@@ -64,8 +64,8 @@ pub(crate) const OLD_HOME_DIR_NAMES: [&str; 2] = [".marshell", ".marshell-dev"];
 
 /// Whether `$STACKADE_HOME` names a scratch home, as a live check sets it along with every CLI's home variable: in a
 /// live check (`live_check`), set, not empty, and neither `~/.stackade` nor the `~/.stackade-dev` a dev build defaults
-/// to and hands everything it starts, nor a home under the old name (`OLD_HOME_DIR_NAMES`). Only then does a dev build's fence open the folders the CLI home variables name
-/// (`DevFence`, the owner's rulings of 2026-12-05).
+/// to and hands everything it starts, nor a home under the old name (`OLD_HOME_DIR_NAMES`). Only then does a dev
+/// build's fence open the folders the CLI home variables name (`DevFence`, the owner's rulings of 2026-12-05).
 pub fn scratch_home() -> bool {
     scratch_home_from(
         std::env::var_os(brand::env_var("HOME")),

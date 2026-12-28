@@ -203,8 +203,9 @@ fn names_of(path: &Path) -> Vec<PathBuf> {
 /// The scratch roots that count, each where it really is (`resolve_strictly`). A root counts only when it is on a
 /// drive of this PC as written and where it really is, is no drive's root, does not hold or equal the real `profile`,
 /// and is not, does not hold and is not inside any of the profile's guarded folders (`PROFILE_GUARDED` and
-/// `paths::OLD_HOME_DIR_NAMES`), each by its text and where it really is. So a "scratch" root that is really the profile, or a link to it, opens nothing, while
-/// a root inside the profile, such as a live check's folder in `%TEMP%`, counts.
+/// `paths::OLD_HOME_DIR_NAMES`), each by its text and where it really is. So a "scratch" root that is really the
+/// profile, or a link to it, opens nothing, while a root inside the profile, such as a live check's folder in `%TEMP%`,
+/// counts.
 /// A guarded folder that is a link whose target is gone is guarded where that target would be too (`guarded_names`);
 /// when that can't be told, no root counts.
 fn scratch_roots(profile: &Path, named: &[PathBuf]) -> Vec<PathBuf> {
