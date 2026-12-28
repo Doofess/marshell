@@ -1,4 +1,4 @@
-//! The one place Marshell runs the GitHub CLI: `gh api …` and `gh auth status --json hosts`, nothing else.
+//! The one place StackADE runs the GitHub CLI: `gh api …` and `gh auth status --json hosts`, nothing else.
 //!
 //! gh is found by its full path, runs in `<home>/gh` (never a checkout) with a short environment of its own, and gets
 //! a request body on standard input, never on the command line. It is given 15 seconds and 4 MiB of answer.
@@ -136,7 +136,7 @@ fn run_gh(gh: &Path, home: &Path, args: &[&str], input: Option<Vec<u8>>) -> Resu
     let dir = crate::paths::gh_dir(home);
     let dir = std::path::absolute(&dir).unwrap_or(dir);
     std::fs::create_dir_all(&dir)
-        .map_err(|e| GhError::Unreachable(format!("Marshell's folder for GitHub couldn't be made: {e}")))?;
+        .map_err(|e| GhError::Unreachable(format!("StackADE's folder for GitHub couldn't be made: {e}")))?;
     let mut cmd = Command::new(gh);
     cmd.args(args)
         .current_dir(&dir)

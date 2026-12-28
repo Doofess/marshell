@@ -87,9 +87,9 @@ export function wrapAtStart(kind: PreviewKind, path: string, firstLine: string |
 export function readOnlyLine(reason: ReadOnlyReason, name: string): string {
   switch (reason) {
     case "own":
-      return "Marshell doesn't save files in its own folder.";
+      return "StackADE doesn't save files in its own folder.";
     case "managed":
-      return "This file holds your organisation's policy settings, so Marshell doesn't save it.";
+      return "This file holds your organisation's policy settings, so StackADE doesn't save it.";
     case "attribute":
       return `${name} is read-only on disk.`;
   }

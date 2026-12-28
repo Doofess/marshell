@@ -12,9 +12,9 @@ use axum::body::Bytes;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use marshell_protocol::api::LiveState;
-use marshell_protocol::hook::{HEADER_AGENT, HEADER_GENERATION, HEADER_ROLE, HEADER_TAB, HEADER_VERSION, HookRole};
 use serde::Deserialize;
+use stackade_protocol::api::LiveState;
+use stackade_protocol::hook::{HEADER_AGENT, HEADER_GENERATION, HEADER_ROLE, HEADER_TAB, HEADER_VERSION, HookRole};
 
 /// How long after the request arrived a note may still be answered. The bridge gives an event 400 ms for the whole
 /// request (`budget` in `crates/hook/src/post.rs`), then prints nothing and lets the prompt go on as it is, so a
@@ -24,10 +24,10 @@ pub const CONTEXT_BUDGET: std::time::Duration = std::time::Duration::from_millis
 /// The note when it is ready in time to reach the agent, else None. The header chip shows what this returns, so it
 /// never claims a note the bridge had already given up on.
 fn note_in_budget(
-    found: Option<marshell_protocol::api::ReferenceNote>,
+    found: Option<stackade_protocol::api::ReferenceNote>,
     elapsed: std::time::Duration,
     budget: std::time::Duration,
-) -> Option<marshell_protocol::api::ReferenceNote> {
+) -> Option<stackade_protocol::api::ReferenceNote> {
     found.filter(|_| elapsed <= budget)
 }
 
@@ -60,7 +60,7 @@ pub async fn post(
         .ok_or((StatusCode::BAD_REQUEST, "missing agent".to_string()))?
         .to_string();
     // A harness with no adapter here changes nothing, and its body, which may carry a prompt, is kept nowhere: an
-    // older Marshell installed hooks for Copilot CLI and Qwen Code, recognised harnesses since #359 and #360, and they
+    // older StackADE installed hooks for Copilot CLI and Qwen Code, recognised harnesses since #359 and #360, and they
     // still call the bridge.
     if !matches!(agent.as_str(), "claude" | "codex" | "antigravity") {
         return Ok(StatusCode::NO_CONTENT.into_response());
@@ -208,7 +208,7 @@ pub async fn post(
     {
         return Ok(StatusCode::NO_CONTENT.into_response());
     }
-    // The harness is about to ask in its terminal, so Marshell types nothing there until that question is over. Kept
+    // The harness is about to ask in its terminal, so StackADE types nothing there until that question is over. Kept
     // before the fold, which waits for the harness's version and shows nothing with live status off. Antigravity's
     // request is its `PreToolUse`, sent for every call, asked about or not: its status line says when it asks.
     if let Some(tab) = tab.as_deref() {
@@ -219,7 +219,7 @@ pub async fn post(
             _ => {}
         }
     }
-    // A prompt that names an alias gets the note as context. Every prompt of a tab that Marshell opened sets the
+    // A prompt that names an alias gets the note as context. Every prompt of a tab that StackADE opened sets the
     // header chip, so a prompt that names nothing clears it. Antigravity has no prompt event: each model call of a
     // prompt is a `PreInvocation`, and the note a call adds stays in the model's context for the rest of the prompt,
     // so only the first call (`invocationNum` 0) is answered and the later ones leave the note and the chip alone. Only
@@ -386,13 +386,13 @@ fn turn_event(agent: &str, name: &str) -> Option<bool> {
 /// its shell last reported (a shell opened in repo A where the person ran `cd ..\B; claude` is in B), and the tab's
 /// launch directory when neither reported one.
 /// None when there is no prompt, the references are off, the file can't be read, or nothing matches: the prompt
-/// then goes on as it is. Off the async workers, it reads every project's references file under the Marshell home
+/// then goes on as it is. Off the async workers, it reads every project's references file under the StackADE home
 /// (`references::any_on`) and, only when one is on, the folder's project, its references file and its checkout.
 async fn references_for(
     st: &AppState,
     tab: &str,
     prompt: Option<String>,
-) -> Option<marshell_protocol::api::ReferenceNote> {
+) -> Option<stackade_protocol::api::ReferenceNote> {
     let prompt = prompt?;
     let (home, asker, tab) = (st.home().to_path_buf(), st.clone(), tab.to_string());
     tokio::task::spawn_blocking(move || {
@@ -418,7 +418,7 @@ async fn references_for(
 
 /// The steps of a reference note that read the disk, so a test can see which of them run.
 struct NoteSteps<'a> {
-    /// Whether any project's references may be on: reads the Marshell home alone.
+    /// Whether any project's references may be on: reads the StackADE home alone.
     any_on: &'a dyn Fn() -> bool,
     /// The folder the note reads (`note_folder`).
     folder: &'a dyn Fn() -> Option<std::path::PathBuf>,
@@ -429,12 +429,12 @@ struct NoteSteps<'a> {
     /// The checkout the folder is in, else the folder.
     checkout: &'a dyn Fn(&str) -> std::path::PathBuf,
     /// The note for the references, with paths in the checkout.
-    resolve: &'a dyn Fn(&crate::references::RefDoc, &std::path::Path) -> Option<marshell_protocol::api::ReferenceNote>,
+    resolve: &'a dyn Fn(&crate::references::RefDoc, &std::path::Path) -> Option<stackade_protocol::api::ReferenceNote>,
 }
 
 /// The note `references_for` sends, from `steps`. With references off in every project, nothing under the folder is
-/// read (#504): only the Marshell home is asked. The project's own toggle is read before its checkout is looked for.
-fn note_with(steps: &NoteSteps) -> Option<marshell_protocol::api::ReferenceNote> {
+/// read (#504): only the StackADE home is asked. The project's own toggle is read before its checkout is looked for.
+fn note_with(steps: &NoteSteps) -> Option<stackade_protocol::api::ReferenceNote> {
     if !(steps.any_on)() {
         return None;
     }
@@ -462,7 +462,7 @@ fn note_folder(st: &AppState, tab: &str) -> Option<std::path::PathBuf> {
 }
 
 /// The own agent whose conversation `agent`'s event from `tab` is (#526, the owner's comment of 2026-12-11 on #440): the
-/// one Marshell launched the tab as, while it runs in front and its program's hooks are `agent`'s
+/// one StackADE launched the tab as, while it runs in front and its program's hooks are `agent`'s
 /// (`Registry::own_agent_hooks`, as a permission request is judged), named as `agents.json` names it now. None for any
 /// other tab, and for `agent`'s session `session` when it runs below the one the tab follows (the own agent's Bash tool
 /// running `claude -p`, #478: `Registry::runs_below`), which is no conversation of the own agent's. Read from the launch,
@@ -472,19 +472,19 @@ fn own_agent_of(
     agent: &str,
     tab: &str,
     session: Option<&str>,
-) -> Option<marshell_protocol::history::OwnAgentRef> {
+) -> Option<stackade_protocol::history::OwnAgentRef> {
     if st.registry().own_agent_hooks(tab).as_deref() != Some(agent) || st.registry().runs_below(tab, agent, session) {
         return None;
     }
     let id = st.registry().row(tab)?.agent?;
     let name = super::sessions::own_agent_name(&st.agents(), &id)?;
-    Some(marshell_protocol::history::OwnAgentRef { id, name })
+    Some(stackade_protocol::history::OwnAgentRef { id, name })
 }
 
 /// The WSL distro the paths of a call from `tab` about `agent`'s session `session` are recorded under: the one the process
 /// it came from started in (`AppState::tab_distros`, #547), whatever its profile or the default distro became since.
-/// `generation` is as `record_history_of` says. Where that can't be told, the default distro Marshell remembers, which may
-/// ask `wsl.exe`. A call that names no process Marshell started in the tab is taken for the distro its profile gives now
+/// `generation` is as `record_history_of` says. Where that can't be told, the default distro StackADE remembers, which may
+/// ask `wsl.exe`. A call that names no process StackADE started in the tab is taken for the distro its profile gives now
 /// (`wsl_distro_of`), which is right only when the profile names one that every process of the tab ran in. Any other is a
 /// guess, kept with the conversation before its directory is recorded: it gets no copied line and no console while that is
 /// on the guessed distro's share (`outside::guessed`). None for a tab of any other profile.
@@ -629,7 +629,7 @@ async fn fold_live_with(
     let (asker, tab_id) = (st.clone(), tab.to_string());
     let which = agent.to_string();
     let (version, distro, server) = tokio::task::spawn_blocking(move || match asker.wsl_distro_of_tab(&tab_id) {
-        // A WSL tab's Claude Code reads its servers inside the distro, which Marshell doesn't: its MCP tools use a tool.
+        // A WSL tab's Claude Code reads its servers inside the distro, which StackADE doesn't: its MCP tools use a tool.
         Some(distro) => (asker.agent_version_in(&distro, &which), Some(distro), None),
         None => {
             let server = mcp.and_then(|(tool, project)| {
@@ -792,8 +792,8 @@ pub async fn events(State(st): State<AppState>, Query(q): Query<EventsQuery>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use marshell_protocol::api::{SessionMode, Stuck, StuckReason};
     use serde_json::json;
+    use stackade_protocol::api::{SessionMode, Stuck, StuckReason};
     use std::time::Duration;
 
     /// The steps `note_with` ran, by name, with a project whose references are `doc`.
@@ -823,7 +823,7 @@ mod tests {
             },
             resolve: &|_, _| {
                 step("resolve");
-                Some(marshell_protocol::api::ReferenceNote {
+                Some(stackade_protocol::api::ReferenceNote {
                     names: vec!["a".into()],
                     note: "References: 'a' = /p/a.".into(),
                 })
@@ -837,7 +837,7 @@ mod tests {
             root: "/p".into(),
             enabled,
             aliases: (0..aliases)
-                .map(|i| marshell_protocol::api::Alias {
+                .map(|i| stackade_protocol::api::Alias {
                     name: format!("a{i}"),
                     path: "a".into(),
                 })
@@ -846,7 +846,7 @@ mod tests {
     }
 
     // #504: with references off in every project, a prompt reads nothing under its folder: not its place, its project
-    // or its checkout. Only the Marshell home is asked.
+    // or its checkout. Only the StackADE home is asked.
     #[test]
     fn a_prompt_with_references_off_everywhere_reads_no_folder() {
         assert_eq!(note_steps(false, refs(true, 1)), (vec!["any_on"], false));
@@ -867,8 +867,8 @@ mod tests {
         );
     }
 
-    fn note() -> marshell_protocol::api::ReferenceNote {
-        marshell_protocol::api::ReferenceNote {
+    fn note() -> stackade_protocol::api::ReferenceNote {
+        stackade_protocol::api::ReferenceNote {
             names: vec!["login button".into()],
             note: "References: 'login button' = /x/login.rs.".into(),
         }
@@ -976,7 +976,7 @@ mod tests {
     /// A Claude Code tab "a" on `profile`, whose user servers are `servers` (the `mcpServers` and `projects` of
     /// `~/.claude.json`), and the phrase after one `PreToolUse` of `tool` from `cwd`.
     async fn mcp_phrase(
-        profiles: Vec<marshell_protocol::api::Profile>,
+        profiles: Vec<stackade_protocol::api::Profile>,
         profile_id: &str,
         claude_json: serde_json::Value,
         tool: &str,
@@ -1026,15 +1026,15 @@ mod tests {
         assert_eq!(phrase.as_deref(), Some("Using a Tool"));
     }
 
-    // Review of #460: a WSL tab's Claude Code reads its servers inside the distro, which Marshell doesn't, so the
+    // Review of #460: a WSL tab's Claude Code reads its servers inside the distro, which StackADE doesn't, so the
     // Windows servers aren't looked up for it: its MCP tools use a tool, even one a Windows server shares a name with.
     #[tokio::test]
     async fn an_mcp_tool_in_a_wsl_tab_uses_a_tool() {
-        let profile = marshell_protocol::api::Profile {
+        let profile = stackade_protocol::api::Profile {
             id: "wsl-ubuntu".into(),
             name: "Ubuntu".into(),
             command: vec!["wsl.exe".into(), "-d".into(), "Ubuntu".into()],
-            family: marshell_protocol::api::ShellFamily::Wsl,
+            family: stackade_protocol::api::ShellFamily::Wsl,
             cwd: None,
             env: Vec::new(),
             shell_integration: true,
@@ -1129,7 +1129,7 @@ mod tests {
         );
     }
 
-    /// A Marshell home with one project (a `.git` folder and `src/login.rs`) whose references are on, and a state
+    /// A StackADE home with one project (a `.git` folder and `src/login.rs`) whose references are on, and a state
     /// with an open Claude Code tab "a" in it.
     struct WithAReference {
         _dir: tempfile::TempDir,
@@ -1150,10 +1150,10 @@ mod tests {
             .with_context_budget(budget);
         crate::references::save(
             st.home(),
-            &marshell_protocol::api::ReferencesUpdate {
+            &stackade_protocol::api::ReferencesUpdate {
                 root: repo.to_string_lossy().into_owned(),
                 enabled: true,
-                aliases: vec![marshell_protocol::api::Alias {
+                aliases: vec![stackade_protocol::api::Alias {
                     name: "login button".into(),
                     path: "src/login.rs".into(),
                 }],
@@ -1193,10 +1193,10 @@ mod tests {
             .uri("/v1/hook")
             .header(axum::http::header::HOST, "127.0.0.1:5555")
             .header(axum::http::header::AUTHORIZATION, "Bearer test-token")
-            .header("x-marshell-role", "event")
-            .header("x-marshell-agent", "claude")
-            .header("x-marshell-tab", "a")
-            .header("x-marshell-version", "0.0.0")
+            .header("x-stackade-role", "event")
+            .header("x-stackade-agent", "claude")
+            .header("x-stackade-tab", "a")
+            .header("x-stackade-version", "0.0.0")
             .body(axum::body::Body::from(serde_json::to_vec(&body).unwrap()))
             .unwrap();
         let res = crate::server::router(st.clone()).oneshot(request).await.unwrap();
@@ -1214,10 +1214,10 @@ mod tests {
             .uri("/v1/hook")
             .header(axum::http::header::HOST, "127.0.0.1:5555")
             .header(axum::http::header::AUTHORIZATION, "Bearer test-token")
-            .header("x-marshell-role", "event")
-            .header("x-marshell-agent", "claude")
-            .header("x-marshell-tab", "a")
-            .header("x-marshell-version", "0.0.0")
+            .header("x-stackade-role", "event")
+            .header("x-stackade-agent", "claude")
+            .header("x-stackade-tab", "a")
+            .header("x-stackade-version", "0.0.0")
             .body(axum::body::Body::from(serde_json::to_vec(&body).unwrap()))
             .unwrap();
         crate::server::router(st.clone())
@@ -1247,8 +1247,8 @@ mod tests {
         json!({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": note}})
     }
 
-    /// #571: a prompt with a reference gets its note, and Marshell keeps no list of the references a person uses: the
-    /// project's folder in the Marshell home holds what it held before.
+    /// #571: a prompt with a reference gets its note, and StackADE keeps no list of the references a person uses: the
+    /// project's folder in the StackADE home holds what it held before.
     #[tokio::test]
     async fn a_prompt_with_a_reference_gets_its_note_and_writes_no_counter() {
         let c = with_a_reference(Duration::from_secs(30));
@@ -1286,10 +1286,10 @@ mod tests {
         std::fs::write(other.join("src").join("login.rs"), "fn login() {}").unwrap();
         crate::references::save(
             c.st.home(),
-            &marshell_protocol::api::ReferencesUpdate {
+            &stackade_protocol::api::ReferencesUpdate {
                 root: other.to_string_lossy().into_owned(),
                 enabled: true,
-                aliases: vec![marshell_protocol::api::Alias {
+                aliases: vec![stackade_protocol::api::Alias {
                     name: "login button".into(),
                     path: "src/login.rs".into(),
                 }],
@@ -1304,18 +1304,18 @@ mod tests {
         );
     }
 
-    /// #553: a WSL tab whose distro can't be told, while Marshell remembers no default, gets the note of its checkout on a
+    /// #553: a WSL tab whose distro can't be told, while StackADE remembers no default, gets the note of its checkout on a
     /// drive, with the paths a program in any distro opens, never their Windows spelling.
     #[cfg(windows)]
     #[tokio::test]
     async fn a_wsl_tabs_note_names_a_path_on_a_drive_as_linux_does_whatever_its_distro() {
         let mut c = with_a_reference(Duration::from_secs(30));
         c.st = c.st.with_default_distro(|| None);
-        c.st.0.profiles.lock().unwrap().profiles = vec![marshell_protocol::api::Profile {
+        c.st.0.profiles.lock().unwrap().profiles = vec![stackade_protocol::api::Profile {
             id: "test".into(),
             name: "WSL".into(),
             command: vec!["wsl.exe".into()],
-            family: marshell_protocol::api::ShellFamily::Wsl,
+            family: stackade_protocol::api::ShellFamily::Wsl,
             cwd: None,
             env: Vec::new(),
             shell_integration: true,
@@ -1344,7 +1344,7 @@ mod tests {
     }
 
     /// A reported directory is untrusted (ADR 0008): the note never reads a network share, a look-alike of a WSL one
-    /// included, nor a relative path, which would resolve against Marshell's own folder. The harness's own checkout is
+    /// included, nor a relative path, which would resolve against StackADE's own folder. The harness's own checkout is
     /// read as before.
     #[tokio::test]
     async fn the_note_reads_no_network_or_relative_directory_a_harness_reports() {
@@ -1433,12 +1433,12 @@ mod tests {
             .uri("/v1/hook")
             .header(axum::http::header::HOST, "127.0.0.1:5555")
             .header(axum::http::header::AUTHORIZATION, "Bearer test-token")
-            .header("x-marshell-role", "event")
-            .header("x-marshell-agent", agent)
-            .header("x-marshell-tab", "a")
-            .header("x-marshell-version", "0.0.0");
+            .header("x-stackade-role", "event")
+            .header("x-stackade-agent", agent)
+            .header("x-stackade-tab", "a")
+            .header("x-stackade-version", "0.0.0");
         if let Some(generation) = generation {
-            request = request.header("x-marshell-generation", generation);
+            request = request.header("x-stackade-generation", generation);
         }
         let request = request
             .body(axum::body::Body::from(serde_json::to_vec(&body).unwrap()))
@@ -1502,7 +1502,7 @@ mod tests {
     #[tokio::test]
     async fn a_call_whose_process_a_restart_replaced_meanwhile_writes_nothing() {
         let note = || {
-            Some(marshell_protocol::api::ReferenceNote {
+            Some(stackade_protocol::api::ReferenceNote {
                 names: vec!["x".into()],
                 note: "References: 'x' = /x.".into(),
             })
@@ -1673,7 +1673,7 @@ mod tests {
     }
 
     fn shell_mark(st: &AppState, mark: crate::pty::Mark) {
-        let view = marshell_protocol::api::UiView {
+        let view = stackade_protocol::api::UiView {
             window_focused: false,
             visible_tabs: Vec::new(),
             main_tab: None,
@@ -1866,7 +1866,7 @@ mod tests {
     }
 
     /// Asserts the row is as it was `before`: no harness, phrase, attention, Done, error or note.
-    fn unchanged(st: &AppState, before: &marshell_protocol::api::SessionInfo, case: &str) {
+    fn unchanged(st: &AppState, before: &stackade_protocol::api::SessionInfo, case: &str) {
         let after = row_of(st);
         assert_eq!(after.harness, None, "{case}");
         assert_eq!(after.live, None, "{case}");
@@ -2019,7 +2019,7 @@ mod tests {
         a_background_run_stays_out_once_the_watcher_names_its_harness("antigravity").await;
     }
 
-    /// The version of `agent` a WSL tab's distro is pinned to, one Marshell has status for.
+    /// The version of `agent` a WSL tab's distro is pinned to, one StackADE has status for.
     fn wsl_version_of(agent: &str) -> &'static str {
         match agent {
             "codex" => "0.163.0",
@@ -2460,10 +2460,10 @@ mod tests {
             .uri("/v1/hook")
             .header(axum::http::header::HOST, "127.0.0.1:5555")
             .header(axum::http::header::AUTHORIZATION, "Bearer test-token")
-            .header("x-marshell-role", "permission")
-            .header("x-marshell-agent", agent)
-            .header("x-marshell-tab", "a")
-            .header("x-marshell-version", "0.0.0")
+            .header("x-stackade-role", "permission")
+            .header("x-stackade-agent", agent)
+            .header("x-stackade-tab", "a")
+            .header("x-stackade-version", "0.0.0")
             .body(axum::body::Body::from(serde_json::to_vec(&body).unwrap()))
             .unwrap();
         tokio::time::timeout(
@@ -2516,11 +2516,11 @@ mod tests {
     /// launch directory `C:/work`: launched as `launched`, or a shell tab. Every harness's version in the distro is pinned
     /// to `version`.
     fn wsl_tab(home: &std::path::Path, launched: Option<&str>, version: &str) -> AppState {
-        let profile = marshell_protocol::api::Profile {
+        let profile = stackade_protocol::api::Profile {
             id: "wsl-ubuntu".into(),
             name: "Ubuntu".into(),
             command: vec!["wsl.exe".into(), "-d".into(), "Ubuntu".into()],
-            family: marshell_protocol::api::ShellFamily::Wsl,
+            family: stackade_protocol::api::ShellFamily::Wsl,
             cwd: None,
             env: Vec::new(),
             shell_integration: true,
@@ -2545,7 +2545,7 @@ mod tests {
         st
     }
 
-    fn row_of(st: &AppState) -> marshell_protocol::api::SessionInfo {
+    fn row_of(st: &AppState) -> stackade_protocol::api::SessionInfo {
         st.registry().snapshot().sessions[0].clone()
     }
 
@@ -2615,7 +2615,7 @@ mod tests {
     /// The foreground watcher's reading of tab "a": `program` in front of its shell, naming `agent`, or nothing.
     fn watcher_reads(st: &AppState, program: Option<&str>, agent: Option<&str>) {
         let generation = st.registry().generation("a").unwrap();
-        let foreground = program.map(|program| marshell_protocol::api::Foreground {
+        let foreground = program.map(|program| stackade_protocol::api::Foreground {
             program: program.into(),
             command_line: None,
             agent: agent.map(str::to_string),
@@ -2627,7 +2627,7 @@ mod tests {
     /// and the outermost is what the shell started. An empty chain is nothing in front.
     fn watcher_reads_chain(st: &AppState, chain: &[&str], agent: Option<&str>) {
         let generation = st.registry().generation("a").unwrap();
-        let foreground = chain.last().map(|program| marshell_protocol::api::Foreground {
+        let foreground = chain.last().map(|program| stackade_protocol::api::Foreground {
             program: (*program).into(),
             command_line: None,
             agent: agent.map(str::to_string),
@@ -2666,10 +2666,10 @@ mod tests {
             .uri("/v1/hook")
             .header(axum::http::header::HOST, "127.0.0.1:5555")
             .header(axum::http::header::AUTHORIZATION, "Bearer test-token")
-            .header("x-marshell-role", "permission")
-            .header("x-marshell-agent", "claude")
-            .header("x-marshell-tab", "a")
-            .header("x-marshell-version", "0.0.0")
+            .header("x-stackade-role", "permission")
+            .header("x-stackade-agent", "claude")
+            .header("x-stackade-tab", "a")
+            .header("x-stackade-version", "0.0.0")
             .body(axum::body::Body::from(serde_json::to_vec(&body).unwrap()))
             .unwrap();
         let answer = tokio::time::timeout(
@@ -2695,7 +2695,7 @@ mod tests {
         watcher_reads_chain(&st, &["wsl.exe"], None);
         let generation = st.registry().generation("a").unwrap();
         let typed = || {
-            Some(marshell_protocol::api::Foreground {
+            Some(stackade_protocol::api::Foreground {
                 program: "python".into(),
                 command_line: Some("python x.py".into()),
                 agent: None,
@@ -2746,7 +2746,7 @@ mod tests {
             watcher_reads_chain(&st, &[started, below], None);
             let below_it = row_of(&st);
             watcher_reads_chain(&st, &[started, "git.exe"], None);
-            watcher_reads_chain(&st, &[started, "marshell-hook.exe"], None);
+            watcher_reads_chain(&st, &[started, "stackade-hook.exe"], None);
             watcher_reads_chain(&st, &[started], None);
             let kept = row_of(&st);
             watcher_reads_chain(&st, &["python.exe"], None);
@@ -2969,7 +2969,7 @@ mod tests {
     /// Antigravity, which has no end hook), ends the old one and is the tab's: its directory is the tab's, its end gives
     /// the tab back to the shell, and the old one's late word moves nothing. Claude Code ends the old one first. One
     /// that starts in a turn runs below it (Claude Code's Bash tool running `claude -p`). Per harness, in a WSL tab, where
-    /// only hooks name the harness, and with a version Marshell has no status for (Codex 0.162.0), since the turns are
+    /// only hooks name the harness, and with a version StackADE has no status for (Codex 0.162.0), since the turns are
     /// read from the hooks' own events. A turn the person interrupted ends it as a `Stop` does: Codex sends `Interrupt` and
     /// no `Stop`, and Claude Code's failed turn sends `StopFailure`; neither then sends the old one's end.
     #[tokio::test]
@@ -3236,7 +3236,7 @@ mod tests {
     #[tokio::test]
     async fn a_tab_is_wsl_by_its_profiles_family_whatever_its_distro() {
         let home = tempfile::tempdir().unwrap();
-        let profile = |id: &str, family, command: &[&str]| marshell_protocol::api::Profile {
+        let profile = |id: &str, family, command: &[&str]| stackade_protocol::api::Profile {
             id: id.into(),
             name: id.into(),
             command: command.iter().map(|c| c.to_string()).collect(),
@@ -3247,7 +3247,7 @@ mod tests {
             terminal_theme: None,
             detected: true,
         };
-        use marshell_protocol::api::ShellFamily;
+        use stackade_protocol::api::ShellFamily;
         let st = AppState::new(
             "test-token".into(),
             5555,
@@ -3319,7 +3319,7 @@ mod tests {
         assert_eq!(late.current_dir.as_deref(), Some("C:/work"));
     }
 
-    /// A recognised harness gets no reports from its hooks (an older Marshell installed some for Qwen Code and Copilot
+    /// A recognised harness gets no reports from its hooks (an older StackADE installed some for Qwen Code and Copilot
     /// CLI): even in a WSL tab, where hooks name the harness, its call names none and moves no directory.
     #[tokio::test]
     async fn a_recognised_harnesss_hook_names_nothing_and_moves_no_directory() {
@@ -3350,10 +3350,10 @@ mod tests {
             .uri("/v1/hook")
             .header(axum::http::header::HOST, "127.0.0.1:5555")
             .header(axum::http::header::AUTHORIZATION, "Bearer test-token")
-            .header("x-marshell-role", "statusline")
-            .header("x-marshell-agent", agent)
-            .header("x-marshell-tab", "a")
-            .header("x-marshell-version", "0.0.0")
+            .header("x-stackade-role", "statusline")
+            .header("x-stackade-agent", agent)
+            .header("x-stackade-tab", "a")
+            .header("x-stackade-version", "0.0.0")
             .body(axum::body::Body::from(serde_json::to_vec(&body).unwrap()))
             .unwrap();
         let res = crate::server::router(st.clone()).oneshot(request).await.unwrap();
@@ -3411,16 +3411,16 @@ mod tests {
     #[cfg(windows)]
     const B: &str = "NoSuchDistro547b";
 
-    /// A state with the bare WSL profile "wsl", which names no distro. `remembered` is the default distro Marshell asked
+    /// A state with the bare WSL profile "wsl", which names no distro. `remembered` is the default distro StackADE asked
     /// for once, and `now` the one WSL's registry key names. An administrator tab's process is a stand-in that waits, and no
     /// console opens, so nothing runs `wsl.exe`.
     #[cfg(windows)]
     fn bare_wsl(home: &std::path::Path, remembered: fn() -> Option<String>, now: fn() -> Option<String>) -> AppState {
-        let profile = marshell_protocol::api::Profile {
+        let profile = stackade_protocol::api::Profile {
             id: "wsl".into(),
             name: "WSL".into(),
             command: vec!["wsl.exe".into()],
-            family: marshell_protocol::api::ShellFamily::Wsl,
+            family: stackade_protocol::api::ShellFamily::Wsl,
             cwd: None,
             env: Vec::new(),
             shell_integration: true,
@@ -3530,11 +3530,11 @@ mod tests {
         format!(r"\\wsl.localhost\{distro}\home\u")
     }
 
-    /// #547, the first order: the tab starts in A, the default becomes B, and only then Marshell first asks for the
+    /// #547, the first order: the tab starts in A, the default becomes B, and only then StackADE first asks for the
     /// default. The tab's directories stay A's, so its line, which would run in B, is refused.
     #[cfg(windows)]
     #[tokio::test]
-    async fn a_tab_keeps_its_distro_when_the_default_changes_before_marshell_first_asks() {
+    async fn a_tab_keeps_its_distro_when_the_default_changes_before_stackade_first_asks() {
         static NOW: std::sync::Mutex<&str> = std::sync::Mutex::new(A);
         let (home, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let st = bare_wsl(home.path(), || Some(B.into()), || Some(NOW.lock().unwrap().to_string()));
@@ -3556,11 +3556,11 @@ mod tests {
         assert_eq!(refused.0, StatusCode::CONFLICT, "{}", refused.1);
     }
 
-    /// #547, the second order: Marshell remembers A, a tab starts in B, and the default goes back to A. The tab's
+    /// #547, the second order: StackADE remembers A, a tab starts in B, and the default goes back to A. The tab's
     /// directories are B's, so its line, which would run in A, is refused, and one copied while B is the default isn't.
     #[cfg(windows)]
     #[tokio::test]
-    async fn a_tab_keeps_its_distro_when_the_default_goes_back_to_the_one_marshell_remembers() {
+    async fn a_tab_keeps_its_distro_when_the_default_goes_back_to_the_one_stackade_remembers() {
         static NOW: std::sync::Mutex<&str> = std::sync::Mutex::new(B);
         let (home, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let st = bare_wsl(home.path(), || Some(A.into()), || Some(NOW.lock().unwrap().to_string()));
@@ -3632,7 +3632,7 @@ mod tests {
     }
 
     /// #547: where the distro a tab started in can't be told, what it reports is recorded under the default distro
-    /// Marshell remembers, as before, and its line is refused, though the default is that one now: it is a guess.
+    /// StackADE remembers, as before, and its line is refused, though the default is that one now: it is a guess.
     /// It can't be told when WSL's registry key can't be read at the start, or names another default once the process has
     /// started (an administrator start can wait for minutes between the two).
     #[cfg(windows)]
@@ -3660,7 +3660,7 @@ mod tests {
         }
     }
 
-    /// #547: a call that names no process of the tab (its generation can't be read, or is one Marshell started no process
+    /// #547: a call that names no process of the tab (its generation can't be read, or is one StackADE started no process
     /// with) says nothing of the distro it ran in, so what it reports is a guess, and the tab's line is refused.
     #[cfg(windows)]
     #[tokio::test]
@@ -3711,7 +3711,7 @@ mod tests {
     fn assert_no_line_for_a_guess(answer: &(StatusCode, String), whose: &str) {
         assert_eq!(answer.0, StatusCode::CONFLICT, "{}", answer.1);
         let sentence =
-            format!("Marshell can't tell which WSL distro {whose}'s directory is in, so there is no command to copy.");
+            format!("StackADE can't tell which WSL distro {whose}'s directory is in, so there is no command to copy.");
         assert!(answer.1.contains(&sentence), "{}", answer.1);
     }
 
@@ -3721,7 +3721,7 @@ mod tests {
     fn assert_guess_not_opened(answer: &(StatusCode, String), whose: &str) {
         assert_eq!(answer.0, StatusCode::CONFLICT, "{}", answer.1);
         let sentence = format!(
-            "Marshell can't tell which WSL distro {whose}'s directory is in, so Open in system terminal doesn't open it."
+            "StackADE can't tell which WSL distro {whose}'s directory is in, so Open in system terminal doesn't open it."
         );
         assert!(answer.1.contains(&sentence), "{}", answer.1);
     }
@@ -3773,12 +3773,12 @@ mod tests {
     }
 
     /// #547: a process whose distro can't be told keeps it so through any edit of its profile, one that names a distro, the
-    /// guessed one too, or one to another shell: what it reports is recorded under the default Marshell remembers, and is a
+    /// guessed one too, or one to another shell: what it reports is recorded under the default StackADE remembers, and is a
     /// guess. The next process starts by the edited profile, so a conversation of its own gets its line.
     #[cfg(windows)]
     #[tokio::test]
     async fn an_edit_of_the_profile_tells_no_distro_of_a_process_that_runs() {
-        use marshell_protocol::api::ShellFamily;
+        use stackade_protocol::api::ShellFamily;
         const C: &str = "NoSuchDistro547c";
         for (family, command) in [
             (ShellFamily::Wsl, vec!["wsl.exe", "-d", C]),
@@ -3897,7 +3897,7 @@ mod tests {
             started_ms: 1,
             updated_ms: 2,
             previous_in_tab: None,
-            client: marshell_protocol::history::Client::Terminal,
+            client: stackade_protocol::history::Client::Terminal,
             preset: None,
             distro: None,
             own_agent: None,
@@ -4010,7 +4010,7 @@ mod tests {
         let in_wsl = copied(&st, &tab).await;
         {
             let mut doc = st.0.profiles.lock().unwrap();
-            doc.profiles[0].family = marshell_protocol::api::ShellFamily::PowerShell;
+            doc.profiles[0].family = stackade_protocol::api::ShellFamily::PowerShell;
             doc.profiles[0].command = vec!["pwsh.exe".into()];
         }
         let refused = copied(&st, &tab).await;
@@ -4118,7 +4118,7 @@ mod tests {
     }
 
     /// #551: a conversation imported before its tab reported it is in the distro that tab ran in, A here, while Resume's
-    /// check looks for its directory in the one the tab's last process ran in: B, or one that can't be told. Marshell can't
+    /// check looks for its directory in the one the tab's last process ran in: B, or one that can't be told. StackADE can't
     /// tell which it is, so "Open in system terminal" says so and reads no share.
     #[cfg(windows)]
     #[tokio::test]

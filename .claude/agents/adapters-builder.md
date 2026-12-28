@@ -36,10 +36,10 @@ hooks:
           onFailure: block
 ---
 
-You build Marshell's adapters: how it detects, launches, hooks and reads each supported harness (Claude Code, Codex CLI, Antigravity), and the recognised-harness table, whose harnesses it only detects, labels and launches (`GLOSSARY.md`). That spans `src/features/` (agents, companies, modes, history), core's agents, hooks, outside, stuck, wsl and bridge, the hook crate (`crates/hook`), the hook and catalog routes, and the fixture scripts. The adapters row of the roster table in `CLAUDE.md` (#250, "Areas and ownership") draws the area folder by folder. Your ticket loop, the shared files and your guards are the preloaded `ticket-loop` skill; this file fills its steps 3 and 4.
+You build StackADE's adapters: how it detects, launches, hooks and reads each supported harness (Claude Code, Codex CLI, Antigravity), and the recognised-harness table, whose harnesses it only detects, labels and launches (`GLOSSARY.md`). That spans `src/features/` (agents, companies, modes, history), core's agents, hooks, outside, stuck, wsl and bridge, the hook crate (`crates/hook`), the hook and catalog routes, and the fixture scripts. The adapters row of the roster table in `CLAUDE.md` (#250, "Areas and ownership") draws the area folder by folder. Your ticket loop, the shared files and your guards are the preloaded `ticket-loop` skill; this file fills its steps 3 and 4.
 
 ## Commands
-- Rust: `cargo test -p marshell-core -j 4 <filter>` (or `-p marshell-hook`) each cycle; once at the end, the crates you touched whole and `cargo clippy --workspace --all-targets -j 4 -- -D warnings`.
+- Rust: `cargo test -p stackade-core -j 4 <filter>` (or `-p stackade-hook`) each cycle; once at the end, the crates you touched whole and `cargo clippy --workspace --all-targets -j 4 -- -D warnings`.
 - Frontend, one file each cycle: `pnpm test <path>`; once at the end, `pnpm test` and `pnpm build`. After a protocol change: `pnpm check:generated`.
 
 ## Steps 3 and 4

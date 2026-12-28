@@ -1,4 +1,4 @@
-; Marshell's installer hooks (tauri.conf.json: bundle.windows.nsis.installerHooks).
+; StackADE's installer hooks (tauri.conf.json: bundle.windows.nsis.installerHooks).
 
 ; winget runs an installed program's QuietUninstallString when it has one. Tauri writes only
 ; UninstallString, which opens the uninstaller's window (PLAN §9, slice 9a decision 14).
@@ -6,25 +6,25 @@
   WriteRegStr SHCTX "${UNINSTKEY}" "QuietUninstallString" "$\"$INSTDIR\uninstall.exe$\" /S"
 !macroend
 
-; Closes a running Marshell, then waits until its programs have ended, before any file is copied
+; Closes a running StackADE, then waits until its programs have ended, before any file is copied
 ; (issue #214; PLAN §9, slice 9d).
 ;
 ; Tauri's installer closes the app with CheckIfAppIsRunning and copies the files straight after. The
-; programs Marshell started end a moment later than the app, and a file that is in use can't be replaced:
+; programs StackADE started end a moment later than the app, and a file that is in use can't be replaced:
 ; the installer skipped it and still exited 0, so an update could leave an old OpenConsole.exe beside a new
 ; conpty.dll. This is the template's first hook, so it closes the app with the template's own macro and
 ; waits; the template's check that comes next then finds nothing left to close. Nothing else is closed or
 ; killed here. When the wait gives up, nothing has been copied yet and the install stops.
 !macro NSIS_HOOK_PREINSTALL
   !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
-  !insertmacro MARSHELL_WAIT_FOR_HELD_PROGRAMS
+  !insertmacro STACKADE_WAIT_FOR_HELD_PROGRAMS
 !macroend
 
-; Takes Marshell's hooks and its skill out of every agent CLI's files, and removes ~/.marshell/bin:
-; `marshell uninstall --yes` (PLAN §9, slice 9a decisions 7, 9 and 14).
+; Takes StackADE's hooks and its skill out of every agent CLI's files, and removes ~/.stackade/bin:
+; `stade uninstall --yes` (PLAN §9, slice 9a decisions 7, 9 and 14).
 ;
 ; It runs after the program files are gone, not before: the uninstaller first asks to close a running
-; Marshell, and the person can still cancel there. So this macro only keeps a copy of marshell.exe in the
+; StackADE, and the person can still cancel there. So this macro only keeps a copy of stade.exe in the
 ; uninstaller's own temp folder, and NSIS_HOOK_POSTUNINSTALL runs that copy.
 ;
 ; An uninstall that is part of an install keeps the hooks, and no copy is made. There are two:
@@ -34,20 +34,20 @@
 ;   (Add/Remove Programs, winget) first hands over to a copy of itself in the temp folder.
 !macro NSIS_HOOK_PREUNINSTALL
   InitPluginsDir
-  Delete "$PLUGINSDIR\marshell.exe"
+  Delete "$PLUGINSDIR\stade.exe"
   ${If} $UpdateMode <> 1
   ${AndIf} $EXEDIR != $INSTDIR
-  ${AndIf} ${FileExists} "$INSTDIR\marshell.exe"
-    CopyFiles /SILENT "$INSTDIR\marshell.exe" "$PLUGINSDIR\marshell.exe"
+  ${AndIf} ${FileExists} "$INSTDIR\stade.exe"
+    CopyFiles /SILENT "$INSTDIR\stade.exe" "$PLUGINSDIR\stade.exe"
   ${EndIf}
 !macroend
 
 ; Runs the unhook with the copy kept above. Its exit code is read and not acted on. When a CLI's file can't
-; be changed the uninstall still ends, and ~/.marshell/bin stays so the hooks left behind still find their
+; be changed the uninstall still ends, and ~/.stackade/bin stays so the hooks left behind still find their
 ; bridge. The command bounds its own WSL calls; the timeout here (two minutes with no output) is for a
 ; file share that hangs.
 ;
-; Then removes the marshell:// link when it points at the exe being uninstalled. The link is registered by
+; Then removes the stackade:// link when it points at the exe being uninstalled. The link is registered by
 ; the Notifications switch under HKCU, not by the installer, so a key that points anywhere else (a dev
 ; build, another install path) is left alone. An uninstall that is part of an install keeps the link, as
 ; it keeps the hooks.
@@ -56,66 +56,66 @@
   ; and the unhook below can take minutes; an install that follows the uninstall may write these same files in
   ; that time, so nothing may delete them later than this. (The uninstall a newer installer starts before it
   ; installs is the installed version's own, so that install is helped only from the version with this wait on.)
-  !insertmacro MARSHELL_REMOVE_HELD_PROGRAMS
-  ${If} ${FileExists} "$PLUGINSDIR\marshell.exe"
-    DetailPrint "Taking Marshell's hooks out of the agent CLIs"
-    nsExec::ExecToLog /TIMEOUT=120000 '"$PLUGINSDIR\marshell.exe" uninstall --yes'
+  !insertmacro STACKADE_REMOVE_HELD_PROGRAMS
+  ${If} ${FileExists} "$PLUGINSDIR\stade.exe"
+    DetailPrint "Taking StackADE's hooks out of the agent CLIs"
+    nsExec::ExecToLog /TIMEOUT=120000 '"$PLUGINSDIR\stade.exe" uninstall --yes'
     Pop $R7
-    Delete "$PLUGINSDIR\marshell.exe"
+    Delete "$PLUGINSDIR\stade.exe"
   ${EndIf}
   ${If} $UpdateMode <> 1
   ${AndIf} $EXEDIR != $INSTDIR
-    ReadRegStr $R7 HKCU "Software\Classes\marshell\shell\open\command" ""
+    ReadRegStr $R7 HKCU "Software\Classes\stackade\shell\open\command" ""
     ${If} $R7 == "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
-      DeleteRegKey HKCU "Software\Classes\marshell"
+      DeleteRegKey HKCU "Software\Classes\stackade"
     ${EndIf}
   ${EndIf}
 !macroend
 
 ; The two waits below share these limits, so the uninstaller and the installer give up at the same time.
-; MARSHELL_HELD_WAIT_MS counts the pauses, not the time the tries take, so a slow disk makes a wait longer.
+; STACKADE_HELD_WAIT_MS counts the pauses, not the time the tries take, so a slow disk makes a wait longer.
 ; The copy the person reads says the same time in seconds, and takes it from the limit; a build can lower
-; the limit (scripts/release/hooks-check.ps1 does), and the copy follows. MARSHELL_HELD_EXIT is the exit code
+; the limit (scripts/release/hooks-check.ps1 does), and the copy follows. STACKADE_HELD_EXIT is the exit code
 ; of an install that stops because a program is still running: the winget manifest maps it to fileInUse
 ; (scripts/release/winget-manifest.mjs), while the template's own aborts keep exit code 2.
-!ifndef MARSHELL_HELD_WAIT_MS
-  !define MARSHELL_HELD_WAIT_MS 20000
+!ifndef STACKADE_HELD_WAIT_MS
+  !define STACKADE_HELD_WAIT_MS 20000
 !endif
-!define MARSHELL_HELD_STEP_MS 250
-!define /math MARSHELL_HELD_WAIT_S ${MARSHELL_HELD_WAIT_MS} / 1000
-!define MARSHELL_HELD_EXIT 32
+!define STACKADE_HELD_STEP_MS 250
+!define /math STACKADE_HELD_WAIT_S ${STACKADE_HELD_WAIT_MS} / 1000
+!define STACKADE_HELD_EXIT 32
 
 ; One line for each program the installer puts in the install folder, in the order the uninstaller's list had.
 ; The order decides which program a stop names when two are in use. Both waits go through this list, so a
 ; program can't be in one and missing from the other (scripts/release/hooks.test.ts keeps it in step with the
 ; bundle). `do` is the name of a macro that takes the file name.
-!macro MARSHELL_EACH_PROGRAM do
+!macro STACKADE_EACH_PROGRAM do
   !insertmacro ${do} "${MAINBINARYNAME}.exe"
-  !insertmacro ${do} "marshell.exe"
-  !insertmacro ${do} "marshell-hook.exe"
-  !insertmacro ${do} "marshell-host.exe"
+  !insertmacro ${do} "stade.exe"
+  !insertmacro ${do} "stackade-hook.exe"
+  !insertmacro ${do} "stackade-host.exe"
   !insertmacro ${do} "OpenConsole.exe"
   !insertmacro ${do} "conpty.dll"
 !macroend
 
-; Deletes Marshell's programs that were still in use when the uninstaller first tried, once they are free
+; Deletes StackADE's programs that were still in use when the uninstaller first tried, once they are free
 ; (issue #212; PLAN §9, slice 9b).
 ;
-; The uninstaller closes a running Marshell and deletes the program files straight after. The programs
-; Marshell started (OpenConsole.exe for each terminal, marshell-host.exe, a hook) end a moment later than
+; The uninstaller closes a running StackADE and deletes the program files straight after. The programs
+; StackADE started (OpenConsole.exe for each terminal, stackade-host.exe, a hook) end a moment later than
 ; the app itself, whether it was closed here, was killed or crashed, and a program that is running can't
 ; have its file deleted: the uninstaller left it, and the install folder with it, without a word. Tauri's
 ; installer has no hook between closing the app and deleting the files, so this runs first in the last hook,
-; a moment after that first try, and tries again every quarter of a second for up to MARSHELL_HELD_WAIT_MS.
+; a moment after that first try, and tries again every quarter of a second for up to STACKADE_HELD_WAIT_MS.
 ; After that it gives up, and what is still in use stays, as before: an administrator session's
-; marshell-host.exe isn't closed by anything here.
+; stackade-host.exe isn't closed by anything here.
 ;
 ; It names every program the installer puts in the install folder, and nothing else in the folder is
 ; touched or waited for (scripts/release/hooks.test.ts keeps the list in step with the bundle;
 ; scripts/release/hooks-check.ps1 tries the wait and the limit).
 
 ; Deletes one program if it is there. Sets $R9 to 1 when it is still there afterwards.
-!macro MARSHELL_DELETE_PROGRAM file
+!macro STACKADE_DELETE_PROGRAM file
   ${If} ${FileExists} "$INSTDIR\${file}"
     Delete "$INSTDIR\${file}"
     ${If} ${FileExists} "$INSTDIR\${file}"
@@ -124,22 +124,22 @@
   ${EndIf}
 !macroend
 
-!macro MARSHELL_REMOVE_HELD_PROGRAMS
+!macro STACKADE_REMOVE_HELD_PROGRAMS
   Push $R8
   Push $R9
   StrCpy $R8 0
   ${Do}
     StrCpy $R9 0
-    !insertmacro MARSHELL_EACH_PROGRAM MARSHELL_DELETE_PROGRAM
+    !insertmacro STACKADE_EACH_PROGRAM STACKADE_DELETE_PROGRAM
     ${If} $R9 = 0
-    ${OrIf} $R8 >= ${MARSHELL_HELD_WAIT_MS}
+    ${OrIf} $R8 >= ${STACKADE_HELD_WAIT_MS}
       ${ExitDo}
     ${EndIf}
     ${If} $R8 = 0
-      DetailPrint "Waiting for Marshell's programs to end (up to ${MARSHELL_HELD_WAIT_S} seconds)"
+      DetailPrint "Waiting for StackADE's programs to end (up to ${STACKADE_HELD_WAIT_S} seconds)"
     ${EndIf}
-    Sleep ${MARSHELL_HELD_STEP_MS}
-    IntOp $R8 $R8 + ${MARSHELL_HELD_STEP_MS}
+    Sleep ${STACKADE_HELD_STEP_MS}
+    IntOp $R8 $R8 + ${STACKADE_HELD_STEP_MS}
   ${Loop}
   ; The folder went with the last file the first time round; this is for the files that went just now.
   RMDir "$INSTDIR"
@@ -158,7 +158,7 @@
 ; be cleared, the file isn't in use as far as this can tell. The handle decides first: a handle that opened is
 ; closed and nothing else is read, and the error is read only when there is none, because a successful call can
 ; leave an old error behind. It uses $R4 for the attributes to put back, and $R5 and $R6.
-!macro MARSHELL_PROBE_PROGRAM file
+!macro STACKADE_PROBE_PROGRAM file
   ${If} $R9 == ""
   ${AndIf} ${FileExists} "$INSTDIR\${file}"
     StrCpy $R4 ""
@@ -197,20 +197,20 @@
   ${EndIf}
 !macroend
 
-; Waits until none of Marshell's programs in the install folder is in use, trying every
-; MARSHELL_HELD_STEP_MS for up to MARSHELL_HELD_WAIT_MS of pauses (issue #214; PLAN §9, slice 9d). It looks only
+; Waits until none of StackADE's programs in the install folder is in use, trying every
+; STACKADE_HELD_STEP_MS for up to STACKADE_HELD_WAIT_MS of pauses (issue #214; PLAN §9, slice 9d). It looks only
 ; at those files, never at a process by name: Windows Terminal has an OpenConsole.exe of its own that isn't
 ; ours to wait for.
 ;
 ; At the limit it stops the install, before anything is copied:
-; - a silent or passive install ends with exit code MARSHELL_HELD_EXIT and says why on the standard output of
+; - a silent or passive install ends with exit code STACKADE_HELD_EXIT and says why on the standard output of
 ;   the console that started it, when there is one (winget may or may not show it);
 ; - one with the installer's window asks Retry or Cancel. Retry waits the same time again; Cancel stops as above.
 ; The words differ when the main program file is gone by then: a windowed upgrade has "uninstall before
 ; installing" checked, and that removed the earlier version first, so the person is told it is not installed.
 ; It uses $R4 to $R9 and gives them back. The probe uses $R4 and $R5 for its own work; the stop's texts are put
 ; in them only at the limit, after the probe, so they don't meet.
-!macro MARSHELL_WAIT_FOR_HELD_PROGRAMS
+!macro STACKADE_WAIT_FOR_HELD_PROGRAMS
   Push $R4
   Push $R5
   Push $R6
@@ -220,17 +220,17 @@
   StrCpy $R8 0
   ${Do}
     StrCpy $R9 ""
-    !insertmacro MARSHELL_EACH_PROGRAM MARSHELL_PROBE_PROGRAM
+    !insertmacro STACKADE_EACH_PROGRAM STACKADE_PROBE_PROGRAM
     ${If} $R9 == ""
       ${ExitDo}
     ${EndIf}
-    ${If} $R8 >= ${MARSHELL_HELD_WAIT_MS}
+    ${If} $R8 >= ${STACKADE_HELD_WAIT_MS}
       ${If} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
         StrCpy $R4 "Retry waits for it again. Cancel stops the installer and changes nothing."
-        StrCpy $R5 "Marshell wasn't updated: $R9 was still running ${MARSHELL_HELD_WAIT_S} seconds after Marshell closed. Nothing was changed. Run the update again."
+        StrCpy $R5 "StackADE wasn't updated: $R9 was still running ${STACKADE_HELD_WAIT_S} seconds after StackADE closed. Nothing was changed. Run the update again."
       ${Else}
         StrCpy $R4 "Retry waits for it again. Cancel stops the installer; the earlier version has already been removed."
-        StrCpy $R5 "Marshell wasn't installed: $R9 was still running ${MARSHELL_HELD_WAIT_S} seconds after Marshell closed. The earlier version had already been removed. Run the installer again."
+        StrCpy $R5 "StackADE wasn't installed: $R9 was still running ${STACKADE_HELD_WAIT_S} seconds after StackADE closed. The earlier version had already been removed. Run the installer again."
       ${EndIf}
       ${If} ${Silent}
       ${OrIf} $PassiveMode = 1
@@ -240,20 +240,20 @@
         ${AndIf} $R6 P<> -1
           FileWrite $R6 "$R5$\r$\n"
         ${EndIf}
-        SetErrorLevel ${MARSHELL_HELD_EXIT}
+        SetErrorLevel ${STACKADE_HELD_EXIT}
         Abort "$R5"
       ${EndIf}
-      ${IfNot} ${Cmd} `MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Marshell has closed, but its program $R9 is still running, so the installer can't replace it.$\n$\n$R4" /SD IDCANCEL IDRETRY`
-        SetErrorLevel ${MARSHELL_HELD_EXIT}
+      ${IfNot} ${Cmd} `MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "StackADE has closed, but its program $R9 is still running, so the installer can't replace it.$\n$\n$R4" /SD IDCANCEL IDRETRY`
+        SetErrorLevel ${STACKADE_HELD_EXIT}
         Abort "$R5"
       ${EndIf}
       StrCpy $R8 0
     ${EndIf}
     ${If} $R8 = 0
-      DetailPrint "Waiting for Marshell's programs to end (up to ${MARSHELL_HELD_WAIT_S} seconds)"
+      DetailPrint "Waiting for StackADE's programs to end (up to ${STACKADE_HELD_WAIT_S} seconds)"
     ${EndIf}
-    Sleep ${MARSHELL_HELD_STEP_MS}
-    IntOp $R8 $R8 + ${MARSHELL_HELD_STEP_MS}
+    Sleep ${STACKADE_HELD_STEP_MS}
+    IntOp $R8 $R8 + ${STACKADE_HELD_STEP_MS}
   ${Loop}
   Pop $R9
   Pop $R8

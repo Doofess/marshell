@@ -12,7 +12,7 @@ agy (Antigravity CLI) runs on the user's own Antigravity plan, which has room to
 - **Sweeps:** a wide search over the repo or a dependency's source, such as "where is X used" or "which files handle Y", returned as paths with line numbers.
 - **Long reads:** reading long docs, logs or a big diff, and returning only what matters.
 - **Web research:** current versions, release notes, API references, and known issues with links.
-- **A second opinion:** a review of a high-risk slice after `marshell-reviewer`, from time to time. High-risk means the pty and ConPTY code, the local API guard, and config or instruction-file writes.
+- **A second opinion:** a review of a high-risk slice after `stackade-reviewer`, from time to time. High-risk means the pty and ConPTY code, the local API guard, and config or instruction-file writes.
 
 Not for: writing or editing anything, running checks or builds, live checks, choosing between options, and anything on SCOPE.md's "Ask the user first" list.
 

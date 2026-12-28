@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { runAll } from "./core-tests.mjs";
 
 // What ci.yml's split into jobs promises (#590). The file is read as text: a job runs from its "  <name>:" line to the
-// next one. That its commands are marshell-ship's list, and that every core test file is in one share, is checked in
+// next one. That its commands are stackade-ship's list, and that every core test file is in one share, is checked in
 // .claude/hooks/setup-contract.test.mjs.
 const lines = readFileSync(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8").split(/\r?\n/);
 const jobsAt = lines.indexOf("jobs:");

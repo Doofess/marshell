@@ -57,7 +57,7 @@ export type PaneAction =
    */
   | { type: "openPage"; session: string; url: string; background?: true }
   /**
-   * `marshell open`: a tab added behind the one on screen, or the tab already showing it, marked as new. It never changes `open`. It
+   * `stade open`: a tab added behind the one on screen, or the tab already showing it, marked as new. It never changes `open`. It
    * selects the tab only in a panel that had none. `onScreen`: the pane is open with this session shown.
    */
   | { type: "openBackground"; session: string; kind: "file" | "browser"; target: string; by: string; project: string; onScreen: boolean }
@@ -428,7 +428,7 @@ function openBackground(s: PaneView, a: Extract<PaneAction, { type: "openBackgro
     // The tab in front of the person needs no mark.
     const front = a.onScreen && activeIn(cur, panelOf(existing)) === existing.id;
     const marked = front ? existing : existing.opened_by === by && existing.unseen ? existing : { ...existing, opened_by: by, unseen: true };
-    // A file the agent or `marshell open` shows is kept, even from a preview tab.
+    // A file the agent or `stade open` shows is kept, even from a preview tab.
     const shown = kind === "file" ? kept(marked) : marked;
     next = shown === existing ? s : setTabs(s, session, { ...cur, tabs: cur.tabs.map((t) => (t === existing ? shown : t)) });
   } else {

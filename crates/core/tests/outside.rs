@@ -5,12 +5,12 @@ mod common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use marshell_core::outside::ConsoleProbe;
-use marshell_core::server::{AppState, router};
-#[cfg(windows)]
-use marshell_protocol::api::{LayoutDoc, SavedTab};
-use marshell_protocol::api::{Profile, ShellFamily};
 use serde_json::{Value, json};
+use stackade_core::outside::ConsoleProbe;
+use stackade_core::server::{AppState, router};
+#[cfg(windows)]
+use stackade_protocol::api::{LayoutDoc, SavedTab};
+use stackade_protocol::api::{Profile, ShellFamily};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use tower::ServiceExt;
@@ -19,11 +19,11 @@ const TOKEN: &str = "test-token";
 const PORT: u16 = 5561;
 const ORIGIN: &str = "http://tauri.localhost";
 /// What the state's tab PATH is swapped to, so no test depends on this machine's PATH.
-const TAB_PATH: &str = "/zz-marshell-tab-path";
+const TAB_PATH: &str = "/zz-stackade-tab-path";
 const OPEN_IN_TERMINAL: &str = "It's open in a system terminal.";
 
 fn key() -> Option<String> {
-    Some("sk-marshell-test-0000".into())
+    Some("sk-stackade-test-0000".into())
 }
 
 /// Every harness is found, in a folder no test looks into: Command Prompt's line names that file.
@@ -304,7 +304,7 @@ async fn resume_command_refuses_a_preset() {
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(
         reason(&body),
-        "A DeepSeek terminal needs Marshell to start it, so there is no command to copy."
+        "A DeepSeek terminal needs StackADE to start it, so there is no command to copy."
     );
 }
 
@@ -317,7 +317,7 @@ async fn open_outside_refuses_a_preset() {
     let tab = start(&app, Some("claude"), work.path(), json!({"preset": "deepseek"})).await;
     let (status, body) = post(&app, &format!("/v1/sessions/{tab}/open-outside")).await;
     assert_eq!(status, StatusCode::CONFLICT);
-    assert_eq!(reason(&body), "A DeepSeek terminal needs Marshell to start it.");
+    assert_eq!(reason(&body), "A DeepSeek terminal needs StackADE to start it.");
 }
 
 #[tokio::test]
@@ -343,10 +343,10 @@ async fn hook_with(app: &axum::Router, tab: &str, name: &str, edit: impl Fn(&mut
     let mut req = api("POST", "/v1/hook", None);
     *req.body_mut() = Body::from(body.to_string());
     let headers = req.headers_mut();
-    headers.insert("x-marshell-role", "event".parse().unwrap());
-    headers.insert("x-marshell-agent", "claude".parse().unwrap());
-    headers.insert("x-marshell-tab", tab.parse().unwrap());
-    headers.insert("x-marshell-version", "0.0.0".parse().unwrap());
+    headers.insert("x-stackade-role", "event".parse().unwrap());
+    headers.insert("x-stackade-agent", "claude".parse().unwrap());
+    headers.insert("x-stackade-tab", tab.parse().unwrap());
+    headers.insert("x-stackade-version", "0.0.0".parse().unwrap());
     let (status, text) = send(app, req).await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{name}: {text}");
 }
@@ -484,7 +484,7 @@ async fn resume_command_for_a_conversation_in_history() {
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(reason(&body), "End the terminal first.");
 
-    // A conversation Marshell has never seen, and an id that isn't one.
+    // A conversation StackADE has never seen, and an id that isn't one.
     assert_eq!(
         get(&app, "/v1/history/claude/nope-1/resume-command").await.0,
         StatusCode::NOT_FOUND
@@ -512,14 +512,14 @@ async fn resume_command_for_a_conversation_in_history() {
 /// holds its conversation until the shell is back at its prompt; copying its command works all along.
 #[tokio::test]
 async fn a_conversation_whose_harness_left_its_shell_opens_outside() {
-    use marshell_core::pty::Mark;
+    use stackade_core::pty::Mark;
     let home = tempfile::tempdir().unwrap();
     let work = tempfile::tempdir().unwrap();
     let st = state(home.path());
     let app = router(st.clone());
     let tab = start(&app, None, work.path(), json!({})).await;
     let mark = |mark| {
-        let away = marshell_protocol::api::UiView {
+        let away = stackade_protocol::api::UiView {
             window_focused: false,
             visible_tabs: Vec::new(),
             main_tab: None,
@@ -624,7 +624,7 @@ async fn open_outside_opens_the_harness_a_shell_tab_ran() {
     // The watcher's naming, stood in for by the report a tab it can't read takes (as in `resume_folder.rs`).
     st.registry().report_harness(
         &tab,
-        marshell_core::registry::HarnessReport::Running {
+        stackade_core::registry::HarnessReport::Running {
             agent: "claude",
             session_id: Some("sess-34"),
             dir: None,
@@ -772,7 +772,7 @@ async fn a_conversation_open_in_a_console_is_not_resumed_or_opened_again() {
 /// The refusal when a hook-reported transcript is reached through a link the file guard refuses for anything but a
 /// network target: too many links, a loop, an unreadable link, a volume mount point (ruling 43 on #437).
 const CANT_FOLLOW_LINK: &str =
-    "Marshell won't open this conversation: its file is reached through a link Marshell can't follow safely.";
+    "StackADE won't open this conversation: its file is reached through a link StackADE can't follow safely.";
 
 /// A new folder under `dir` reached through a chain of 45 junctions, past the file guard's 40 hops: the guard refuses
 /// every path through it as it refuses a link to `\\host\share`, while Windows still follows it to a local folder, so
@@ -800,7 +800,7 @@ fn refused_link_chain(dir: &Path) -> PathBuf {
 /// Restart, "Open in system terminal" and the resume command (copied, or the bars' `for=resume` and `for=restart`)
 /// refuse with the true reason, and none starts a blank conversation in its place (the owner's rulings 1 and 43 on
 /// #437). The chain is refused for its hops, so the reason is the one for a link that isn't to a network location.
-/// Claude's, which Marshell may hold a copy of, and Codex's, which it never does.
+/// Claude's, which StackADE may hold a copy of, and Codex's, which it never does.
 #[cfg(windows)]
 #[tokio::test]
 async fn a_conversation_reached_through_a_refused_link_is_refused_with_its_reason() {
@@ -863,7 +863,7 @@ async fn a_conversation_reached_through_a_refused_link_is_refused_with_its_reaso
 
 /// History's "Copy resume command" and "Open in system terminal" refuse a conversation whose transcript is reached
 /// through a link the file guard refuses with the same true reason as the tab's (the owner's rulings 1 and 43 on #437,
-/// #440), never "no longer has this conversation", and open no console. Claude's and Codex's, of a tab Marshell no
+/// #440), never "no longer has this conversation", and open no console. Claude's and Codex's, of a tab StackADE no
 /// longer has.
 #[cfg(windows)]
 #[tokio::test]
@@ -952,7 +952,7 @@ async fn a_conversation_opened_from_history_is_held_by_its_console() {
     let st = state(home.path());
     let app = router(st.clone());
 
-    // A conversation whose tab Marshell no longer has.
+    // A conversation whose tab StackADE no longer has.
     note(
         &st,
         "claude",
@@ -978,7 +978,7 @@ async fn a_conversation_opened_from_history_is_held_by_its_console() {
     assert!(opened(work.path()));
 }
 
-/// marshell-reviewer on `91de7b67` (#526): History's "Copy resume command" and "Open in system terminal" run the command
+/// stackade-reviewer on `91de7b67` (#526): History's "Copy resume command" and "Open in system terminal" run the command
 /// History's Resume runs (#410, the owner's rulings 23 and 34). An own agent's conversation is copied and opened as the
 /// own agent, by its id as the harness its program is takes it, never its "continue the last one". Its console holds
 /// the conversation under the conversation's harness, as History's Resume checks it, so Resume can't start a second CLI on
@@ -991,7 +991,7 @@ async fn an_own_agents_conversation_is_copied_and_opened_as_the_own_agent() {
     let app = router(st.clone());
     let dir = work.path().display().to_string();
 
-    // A Codex conversation of a tab launched as My Codex, which Marshell no longer has.
+    // A Codex conversation of a tab launched as My Codex, which StackADE no longer has.
     let rollout = work.path().join("rollout-2026-01-01T00-00-00-cdx-o.jsonl");
     std::fs::write(&rollout, "{}\n").unwrap();
     let body = json!({
@@ -1000,7 +1000,7 @@ async fn an_own_agents_conversation_is_copied_and_opened_as_the_own_agent() {
         "transcript_path": rollout.to_string_lossy(),
         "cwd": work.path().to_string_lossy(),
     });
-    let own = marshell_protocol::history::OwnAgentRef {
+    let own = stackade_protocol::history::OwnAgentRef {
         id: "my-codex".into(),
         name: "My Codex".into(),
     };
@@ -1072,7 +1072,7 @@ fn on_mnt(windows: &Path) -> String {
 }
 
 /// Indexes the Codex conversation `id` that ran in `distro` (its sidecar names it), in `cwd`, as the own agent `own` (its
-/// id and name) or as plain Codex. Its rollout is in `work`, and Marshell no longer has its tab.
+/// id and name) or as plain Codex. Its rollout is in `work`, and StackADE no longer has its tab.
 #[cfg(windows)]
 fn record_in_distro(
     st: &AppState,
@@ -1091,7 +1091,7 @@ fn record_in_distro(
         "transcript_path": rollout.to_string_lossy(),
         "cwd": cwd,
     });
-    let own = own.map(|(id, name)| marshell_protocol::history::OwnAgentRef {
+    let own = own.map(|(id, name)| stackade_protocol::history::OwnAgentRef {
         id: id.into(),
         name: name.into(),
     });
@@ -1099,7 +1099,7 @@ fn record_in_distro(
         .note_event_as("codex", id, &body, 1, None, own.as_ref(), false);
     let mut meta = st.history().latest_for_tab(id).unwrap();
     meta.distro = Some(distro.into());
-    marshell_core::history::archive::write_meta(home, &meta).unwrap();
+    stackade_core::history::archive::write_meta(home, &meta).unwrap();
 }
 
 /// #530: the WSL conversation of a plain harness, and of an own agent that no longer exists, is copied and opened in its
@@ -1279,7 +1279,7 @@ async fn a_wsl_tabs_copied_line_goes_to_its_directory_as_the_distro_names_it() {
         tabs: tabs.collect(),
         ..Default::default()
     };
-    marshell_core::layout::save(home.path(), &layout).unwrap();
+    stackade_core::layout::save(home.path(), &layout).unwrap();
     let st = state_with(home.path(), vec![sleeper(), named.clone(), default_distro.clone()]);
     let app = router(st.clone());
 
@@ -1358,7 +1358,7 @@ async fn copied_on(
         tabs: vec![tab],
         ..Default::default()
     };
-    marshell_core::layout::save(home.path(), &layout).unwrap();
+    stackade_core::layout::save(home.path(), &layout).unwrap();
     let st = state_with(home.path(), vec![sleeper(), profile.clone()])
         .with_default_distro_now(default_now)
         .with_tab_path(tab_path);
@@ -1398,7 +1398,7 @@ async fn command_prompt_goes_to(name: &str) {
     let mut shell = std::process::Command::new(r"C:\Windows\System32\cmd.exe")
         .args(["/d", "/q"])
         .env("PROMPT", "$G")
-        .env("MARSHELL_TEST_534", "expanded")
+        .env("STACKADE_TEST_534", "expanded")
         .current_dir(base.path())
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -1428,7 +1428,7 @@ async fn command_prompt_goes_to(name: &str) {
 #[cfg(windows)]
 #[tokio::test]
 async fn a_command_prompt_line_reaches_a_folder_with_a_percent_sign() {
-    for name in ["%MARSHELL_TEST_534%", "100% of a%MARSHELL_TEST_534%b", "%", "%%"] {
+    for name in ["%STACKADE_TEST_534%", "100% of a%STACKADE_TEST_534%b", "%", "%%"] {
         command_prompt_goes_to(name).await;
     }
 }
@@ -1436,7 +1436,7 @@ async fn a_command_prompt_line_reaches_a_folder_with_a_percent_sign() {
 #[cfg(windows)]
 #[tokio::test]
 async fn a_command_prompt_line_reaches_a_folder_with_a_caret() {
-    for name in ["^", "^a^", "a^%MARSHELL_TEST_534^%"] {
+    for name in ["^", "^a^", "a^%STACKADE_TEST_534^%"] {
         command_prompt_goes_to(name).await;
     }
 }
@@ -1447,7 +1447,7 @@ async fn a_command_prompt_line_reaches_a_folder_with_an_ampersand() {
     for name in [
         "a & echo INJECTED",
         "a%&echo INJECTED&%b",
-        "a^&echo INJECTED&%MARSHELL_TEST_534%",
+        "a^&echo INJECTED&%STACKADE_TEST_534%",
     ] {
         command_prompt_goes_to(name).await;
     }
@@ -1597,7 +1597,7 @@ async fn a_wsl_profile_that_may_start_another_distro_copies_no_line_for_the_defa
         &["wsl.exe", "--distribution="],
         &["wsl.exe", "--some-new-option"],
         &["wsl.exe", "--cd"],
-        &["marshell-test-distro.exe"],
+        &["stackade-test-distro.exe"],
         // A person's own wrapper, which may start any distro.
         &["wsl.cmd"],
         &["wsl.bat"],
@@ -1638,7 +1638,7 @@ async fn a_wsl_profile_with_options_that_name_no_distro_copies_its_line_for_the_
         // An id anywhere but first is the Linux command.
         &["wsl.exe", "~", "01234567-89ab-cdef-0123-456789abcdef"],
         // A first word as long as an id that can't be one, and an id with a dot after it: too long for WSL.
-        &["wsl.exe", "/usr/local/bin/marshell-test-program"],
+        &["wsl.exe", "/usr/local/bin/stackade-test-program"],
         &["wsl.exe", "01234567-89ab-cdef-0123-456789abcdef."],
         &["wsl.exe", "--cd", "~", "-u", "root", "--shell-type", "login"],
         &["wsl.exe", "--user", "me", "--", "bash", "-l"],
@@ -1682,7 +1682,7 @@ async fn a_default_distro_changed_since_the_last_line_refuses_the_next_one() {
         tabs: tabs.collect(),
         ..Default::default()
     };
-    marshell_core::layout::save(home.path(), &layout).unwrap();
+    stackade_core::layout::save(home.path(), &layout).unwrap();
     let st = state_with(home.path(), profiles.to_vec()).with_default_distro_now(|| {
         let first = READS.fetch_add(1, Ordering::SeqCst) == 0;
         Some(if first { "NoSuchDistro6k" } else { "NoSuchDistro7k" }.into())
@@ -1706,7 +1706,7 @@ async fn a_default_distro_changed_since_the_last_line_refuses_the_next_one() {
 }
 
 /// #534: a profile that names no distro starts the default one, so a directory on the share of another distro, or of any
-/// when Marshell can't tell which is the default, gets no line: the same Linux path is another directory there, where
+/// when StackADE can't tell which is the default, gets no line: the same Linux path is another directory there, where
 /// `claude --continue` would go on with another conversation. It is refused whether a hook reported the directory or the
 /// tab was launched there.
 #[cfg(windows)]
@@ -1770,7 +1770,7 @@ async fn copied_after_a_distros_hook(default_now: fn() -> Option<String>) -> Vec
         tabs: tabs.collect(),
         ..Default::default()
     };
-    marshell_core::layout::save(home.path(), &layout).unwrap();
+    stackade_core::layout::save(home.path(), &layout).unwrap();
     // No distro runs, so nothing asks WSL about one.
     let st = state_with(home.path(), profiles.to_vec())
         .with_running_distros(Vec::new)
@@ -1821,7 +1821,7 @@ async fn a_wsl_profile_with_no_distro_copies_no_line_for_a_directory_its_distros
 }
 
 /// #546: "Open in system terminal" gets the refusal a copied line has: a bare profile starts the default distro, so a tab
-/// whose directory is in another one, or in any when Marshell can't tell which is the default, opens nothing and says why,
+/// whose directory is in another one, or in any when StackADE can't tell which is the default, opens nothing and says why,
 /// from the stopped tab and from History. Said before the directory is read, which would start that other distro.
 #[cfg(windows)]
 #[tokio::test]
@@ -1929,7 +1929,7 @@ async fn open_is_refused(
         tabs: vec![tab],
         ..Default::default()
     };
-    marshell_core::layout::save(home.path(), &layout).unwrap();
+    stackade_core::layout::save(home.path(), &layout).unwrap();
     let st = state_with(home.path(), vec![profile.clone()])
         .with_default_distro_now(default_now)
         .with_tab_path(tab_path)
@@ -2301,7 +2301,7 @@ async fn open_outside_never_opens_a_network_or_relative_folder_a_hook_reported()
     let cases = [
         (
             "../../target",
-            "Marshell can't tell where ../../target is on this PC, so Open in system terminal can't open it."
+            "StackADE can't tell where ../../target is on this PC, so Open in system terminal can't open it."
                 .to_string(),
         ),
         (
@@ -2323,7 +2323,7 @@ async fn open_outside_never_opens_a_network_or_relative_folder_a_hook_reported()
         let work = tempfile::tempdir().unwrap();
         let st = state(home.path());
         let app = router(st.clone());
-        // A conversation whose tab Marshell no longer has, reported in `cwd`.
+        // A conversation whose tab StackADE no longer has, reported in `cwd`.
         note(
             &st,
             "claude",
@@ -2343,7 +2343,7 @@ async fn open_outside_never_opens_a_network_or_relative_folder_a_hook_reported()
 }
 
 /// #534: the directories the copied line is refused for open nothing either, in any shell, from History or from the stopped
-/// tab: the console would start in one as Marshell's own process sees it. `..` and `C:` are there for Marshell too.
+/// tab: the console would start in one as StackADE's own process sees it. `..` and `C:` are there for StackADE too.
 #[cfg(windows)]
 #[tokio::test]
 async fn open_outside_never_opens_a_directory_that_isnt_absolute() {
@@ -2370,7 +2370,7 @@ async fn open_outside_never_opens_a_directory_that_isnt_absolute() {
                 tabs: vec![tab],
                 ..Default::default()
             };
-            marshell_core::layout::save(home.path(), &layout).unwrap();
+            stackade_core::layout::save(home.path(), &layout).unwrap();
             let st = state_with(home.path(), vec![profile.clone()]);
             let app = router(st.clone());
             let transcript = work.path().join("sess-1.jsonl");
@@ -2379,7 +2379,7 @@ async fn open_outside_never_opens_a_directory_that_isnt_absolute() {
                 let (status, body) = post(&app, route).await;
                 assert_eq!(status, StatusCode::CONFLICT, "{} {cwd} {route}: {body}", profile.id);
                 assert!(
-                    reason(&body).starts_with(&format!("Marshell can't tell where {cwd} is on this PC")),
+                    reason(&body).starts_with(&format!("StackADE can't tell where {cwd} is on this PC")),
                     "{} {cwd} {route}: {body}",
                     profile.id
                 );
@@ -2486,7 +2486,7 @@ async fn a_failed_open_gives_the_conversation_back() {
 }
 
 /// The console gets the environment a session gets (the app's variables among them), the PATH its program is looked
-/// up on is the tab PATH, and none of Marshell's markers are in it.
+/// up on is the tab PATH, and none of StackADE's markers are in it.
 #[tokio::test]
 async fn the_console_gets_the_apps_environment_and_the_tab_path() {
     let home = tempfile::tempdir().unwrap();
@@ -2509,14 +2509,14 @@ async fn the_console_gets_the_apps_environment_and_the_tab_path() {
     // Cargo sets this in the test process only: it comes from the app's environment, not a profile.
     assert!(env.contains("CARGO_MANIFEST_DIR="), "{env}");
     for marker in [
-        "MARSHELL_TAB_ID",
-        "MARSHELL_TERMINAL_ID",
-        "MARSHELL_AGENT",
-        "MARSHELL_SESSION_NUMBER",
+        "STACKADE_TAB_ID",
+        "STACKADE_TERMINAL_ID",
+        "STACKADE_AGENT",
+        "STACKADE_SESSION_NUMBER",
     ] {
         assert!(!env.to_uppercase().contains(marker), "{marker} in the environment");
     }
-    let bin = marshell_core::paths::bin_dir(home.path());
+    let bin = stackade_core::paths::bin_dir(home.path());
     let path_line = env
         .lines()
         .find(|l| l.to_uppercase().starts_with("PATH="))
@@ -2594,7 +2594,7 @@ async fn codex_lines(codex: fn(&str) -> Option<PathBuf>, cwd: &str) -> Vec<(Stat
             tabs: vec![tab],
             ..Default::default()
         };
-        marshell_core::layout::save(home.path(), &layout).unwrap();
+        stackade_core::layout::save(home.path(), &layout).unwrap();
         let st = state_with(home.path(), vec![profile]).with_agent_path(codex);
         let rollout = work.path().join("rollout-2026-01-01T00-00-00-cdx-1.jsonl");
         note(&st, "codex", "t1", "cdx-1", &rollout, Path::new(cwd), true);

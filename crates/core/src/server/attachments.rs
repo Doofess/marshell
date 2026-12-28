@@ -11,7 +11,7 @@ use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use marshell_protocol::api::{
+use stackade_protocol::api::{
     AttachmentSaved, PastePathsRequest, PastePathsSkipped, PasteRequest, SessionInfo, ShellFamily, SkippedPath,
 };
 use std::sync::Arc;
@@ -60,7 +60,7 @@ pub(crate) fn automount_root(conf: &str) -> Result<String, String> {
         Some(root) if root.is_empty() => Ok(DEFAULT_MOUNT_ROOT.to_string()),
         Some(root) if usable(&root) => Ok(root.trim_end_matches('/').to_string()),
         Some(root) => Err(format!(
-            "Marshell can't use the drive mount root {root:?} in the distro's wsl.conf: it may hold only an absolute path of letters, digits, spaces and . _ - /."
+            "StackADE can't use the drive mount root {root:?} in the distro's wsl.conf: it may hold only an absolute path of letters, digits, spaces and . _ - /."
         )),
     }
 }
@@ -176,17 +176,17 @@ pub(crate) fn ref_target(st: &AppState, tab: &str) -> RefTarget {
     let Some(profile) = st.wsl_profile(tab) else {
         return RefTarget::Windows;
     };
-    // Reading a distro's share starts the distro if it is stopped, and one whose program has exited may be: Marshell
+    // Reading a distro's share starts the distro if it is stopped, and one whose program has exited may be: StackADE
     // never starts a distro just to ask (the owner's ruling of 2026-12-08). Nothing of WSL is asked for such a tab.
     if st.session(tab).is_none_or(|session| session.has_exited()) {
         return RefTarget::Refused(
-            "This terminal's program has exited, and Marshell never starts a WSL distro just to ask where it mounts the drives."
+            "This terminal's program has exited, and StackADE never starts a WSL distro just to ask where it mounts the drives."
                 .into(),
         );
     }
     match st.wsl_distro_of(&profile) {
         None => RefTarget::Refused(
-            "Marshell can't tell which WSL distro this terminal runs, so it can't write a file's path the way the terminal sees it."
+            "StackADE can't tell which WSL distro this terminal runs, so it can't write a file's path the way the terminal sees it."
                 .into(),
         ),
         Some(name) => match st.wsl_mount_root(tab, &name) {
@@ -205,7 +205,7 @@ pub(crate) async fn ref_target_of(st: &AppState, tab: &str) -> RefTarget {
     let (st, tab) = (st.clone(), tab.to_string());
     tokio::task::spawn_blocking(move || ref_target(&st, &tab))
         .await
-        .unwrap_or_else(|_| RefTarget::Refused("Marshell couldn't work out how this terminal sees files.".into()))
+        .unwrap_or_else(|_| RefTarget::Refused("StackADE couldn't work out how this terminal sees files.".into()))
 }
 
 /// `target.path` of each of `paths`, off the async threads: telling a drive's type is a call to Windows, and a mapped
@@ -217,7 +217,7 @@ pub(crate) async fn typed_paths(
     let (target, count) = (target.clone(), paths.len());
     tokio::task::spawn_blocking(move || paths.iter().map(|path| target.path(path)).collect())
         .await
-        .unwrap_or_else(|_| vec![Err("Marshell couldn't work out how this terminal sees files.".to_string()); count])
+        .unwrap_or_else(|_| vec![Err("StackADE couldn't work out how this terminal sees files.".to_string()); count])
 }
 
 /// `typed_paths` of one path.
@@ -309,7 +309,7 @@ pub(crate) fn paste_pieces(pieces: &[&str], bracketed: bool) -> Vec<u8> {
 }
 
 /// The refusal of a paste into a tab whose harness in front the delivery seam copies to rather than types into (#508): a
-/// recognised harness's menus are out of Marshell's sight, and one may take the paste as its answer (#464). The one the
+/// recognised harness's menus are out of StackADE's sight, and one may take the paste as its answer (#464). The one the
 /// row names, and the one a fresh read of the tab's processes finds, since the row's reading may be a second old. Asked
 /// right before the write, after every slow lookup. The row is judged after the read, with no await between that and the caller's write (`refused_in_front`). `paste` and
 /// `paste-paths` ask it; `review`, `comments` and `github/ask` judge the same way beside their readiness, in
@@ -350,7 +350,7 @@ pub async fn paste(State(st): State<AppState>, Path(tab): Path<String>, Json(req
     let Some(session) = st.session(&tab) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    // An administrator session takes input only from Marshell's own window.
+    // An administrator session takes input only from StackADE's own window.
     if session.is_elevated() {
         return cannot_resume(crate::pty::elevated::API_WRITE_COPY);
     }
@@ -416,7 +416,7 @@ pub async fn paste_paths(
     let Some(session) = st.session(&tab) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    // An administrator session takes input only from Marshell's own window.
+    // An administrator session takes input only from StackADE's own window.
     if session.is_elevated() {
         return cannot_resume(crate::pty::elevated::API_WRITE_COPY);
     }
@@ -574,7 +574,7 @@ mod tests {
         ] {
             let why = automount_root(&format!("[automount]\nroot = {root}\n")).unwrap_err();
             assert!(
-                why.starts_with("Marshell can't use the drive mount root"),
+                why.starts_with("StackADE can't use the drive mount root"),
                 "{root:?} gave {why:?}"
             );
             // The sentence itself holds no raw control character, so it can be shown anywhere.
@@ -646,8 +646,8 @@ mod tests {
     #[test]
     fn a_wsl_tab_types_a_windows_file_under_its_mount_root() {
         assert_eq!(
-            typed_as(&ubuntu("/mnt"), r"C:\Users\me\.marshell\a.png").as_deref(),
-            Ok("/mnt/c/Users/me/.marshell/a.png")
+            typed_as(&ubuntu("/mnt"), r"C:\Users\me\.stackade\a.png").as_deref(),
+            Ok("/mnt/c/Users/me/.stackade/a.png")
         );
         assert_eq!(
             typed_as(&ubuntu("/windir"), r"D:\x y\b.txt").as_deref(),

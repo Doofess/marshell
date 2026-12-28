@@ -149,7 +149,7 @@ describe("avoided words in the stories and the design-review page", () => {
   });
   it("says policy settings, not managed settings, and names the Policy scope", () => {
     expect(html).not.toMatch(/managed settings/i);
-    expect(html).not.toContain("Managed, Marshell");
+    expect(html).not.toContain("Managed, StackADE");
   });
   it("labels a list of terminals Terminals, not Sessions", () => {
     expect(html).not.toContain('aria-label="Sessions"');

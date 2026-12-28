@@ -47,7 +47,7 @@ describe("BrowserSection", () => {
     const r = radios(html);
     expect(r).toHaveLength(3);
     expect(r.map((x) => x.includes("checked"))).toEqual([false, true, false]);
-    for (const t of ["Keep always", "Keep until quit", "Never keep", "Sign-ins last until you clear browsing data.", "Cookies and site storage are cleared when Marshell quits and when it starts.", "Every Browser tab is a private page. Nothing is written to disk, and it is gone when the last Browser tab closes."]) expect(html).toContain(t);
+    for (const t of ["Keep always", "Keep until quit", "Never keep", "Sign-ins last until you clear browsing data.", "Cookies and site storage are cleared when StackADE quits and when it starts.", "Every Browser tab is a private page. Nothing is written to disk, and it is gone when the last Browser tab closes."]) expect(html).toContain(t);
   });
   it("turns the page-only settings off where there are no pages", () => {
     const html = render({ pages: false });

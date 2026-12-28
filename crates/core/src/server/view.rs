@@ -2,7 +2,7 @@ use super::AppState;
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::StatusCode;
-use marshell_protocol::api::UiView;
+use stackade_protocol::api::UiView;
 
 /// The UI reports a handful of visible tabs (at most four panes); more than this is a broken caller.
 const MAX_VISIBLE_TABS: usize = 16;

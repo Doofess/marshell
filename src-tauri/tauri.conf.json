@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Marshell",
+  "productName": "StackADE",
   "version": "0.1.0",
-  "identifier": "dev.marshell.app",
+  "identifier": "dev.stackade.app",
   "build": {
     "beforeDevCommand": "pnpm build:hook && pnpm dev",
     "devUrl": "http://localhost:1420",
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Marshell",
+        "title": "StackADE",
         "width": 1200,
         "height": 780,
         "minWidth": 720,

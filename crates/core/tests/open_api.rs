@@ -1,12 +1,12 @@
-//! `POST /v1/sessions/{tab}/open` and `POST /v1/pane/opens/done`: what `marshell open` asks for waits in the core
+//! `POST /v1/sessions/{tab}/open` and `POST /v1/pane/opens/done`: what `stade open` asks for waits in the core
 //! until the app has added the tab, and the command hears how it went.
 
 mod common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use marshell_core::server::{AppState, router};
-use marshell_protocol::api::{Foreground, PaneOpen, Profile, ShellFamily};
+use stackade_core::server::{AppState, router};
+use stackade_protocol::api::{Foreground, PaneOpen, Profile, ShellFamily};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -14,7 +14,7 @@ use tower::ServiceExt;
 
 const TOKEN: &str = "test-token";
 const PORT: u16 = 5561;
-const LATE: &str = "Marshell hasn't answered yet. The tab opens when its window does.";
+const LATE: &str = "StackADE hasn't answered yet. The tab opens when its window does.";
 const BAD_PATH: &str = "That path can't be opened in the side pane.";
 
 fn state(home: &Path) -> AppState {
@@ -451,7 +451,7 @@ async fn the_65th_waiting_request_is_refused() {
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(
         text,
-        "Too many tabs are waiting to open. Try again when Marshell's window is back."
+        "Too many tabs are waiting to open. Try again when StackADE's window is back."
     );
     assert_eq!(waiting(&st).len(), 64);
     // Each has its own id.

@@ -2,10 +2,10 @@ import type { RepoScripts } from "../../generated/RepoScripts";
 import type { SessionInfo } from "../../generated/SessionInfo";
 import type { SetupOutcome } from "../../generated/SetupOutcome";
 
-/** What the announcer says when the new worktree's `marshell.json` has no setup, though the confirm view showed one. */
-export const NO_WORKTREE_SETUP = "The new worktree's marshell.json has no setup script, so none ran.";
+/** What the announcer says when the new worktree's `stackade.json` has no setup, though the confirm view showed one. */
+export const NO_WORKTREE_SETUP = "The new worktree's stackade.json has no setup script, so none ran.";
 /** When the worktree's file could not be read at all. */
-export const WORKTREE_UNREADABLE = "Couldn't read the new worktree's marshell.json, so no setup ran.";
+export const WORKTREE_UNREADABLE = "Couldn't read the new worktree's stackade.json, so no setup ran.";
 
 /**
  * How a setup tab stands: null while it runs; Passed for exit 0; Failed{code} for any other exit; Closed when the tab is gone
@@ -47,7 +47,7 @@ export function readyPending(pending: ReadonlyMap<string, PendingSetup>, infos: 
 export type AfterCreate = { kind: "run"; hash: string } | { kind: "ask"; scripts: RepoScripts } | { kind: "none"; announce: string };
 
 /**
- * The confirm view read the main checkout's `marshell.json`, but the worktree holds its own committed copy. `shownHash` is the
+ * The confirm view read the main checkout's `stackade.json`, but the worktree holds its own committed copy. `shownHash` is the
  * hash the person saw; `fresh` is the worktree's file read after the task was made (null when it could not be read).
  * - the same file, or one already allowed, with a setup: run it;
  * - a different file with a setup: ask again for that file;

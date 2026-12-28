@@ -1,12 +1,12 @@
 //! Which paths the config service may write. Only the user's home folder, a project folder,
-//! `<marshell home>/agents`, `<marshell home>/instructions` and the agent folders of a WSL distro whose home was looked up are open.
-//! Managed and organization paths are always refused, and so is the rest of the Marshell home.
-//! The folder a CLI's home variable names is open too, unless it holds the user profile or Marshell's home: such a
+//! `<stackade home>/agents`, `<stackade home>/instructions` and the agent folders of a WSL distro whose home was looked up are open.
+//! Managed and organization paths are always refused, and so is the rest of the StackADE home.
+//! The folder a CLI's home variable names is open too, unless it holds the user profile or StackADE's home: such a
 //! variable opens nothing, and the refusal names it. Elevation is never run.
 //! A dev build writes only under its scratch roots, and never without them (`DevFence`).
 
 use crate::projects::{canonical, is_inside, same_path};
-use marshell_protocol::brand;
+use stackade_protocol::brand;
 use std::path::{Component, Path, PathBuf};
 
 /// File names an organization uses to manage a CLI. They are refused wherever they are.
@@ -17,21 +17,21 @@ pub enum Refusal {
     NotAbsolute,
     Managed,
     OutsideAllowed,
-    MarshellOwn,
+    StackadeOwn,
     /// A dev build's fence (`DevFence`): the path is outside the dev build's scratch roots.
     DevBuild,
 }
 
-/// What a dev build (`pnpm tauri dev`) may write, so a dev run never points an installed Marshell's hooks at itself
+/// What a dev build (`pnpm tauri dev`) may write, so a dev run never points an installed StackADE's hooks at itself
 /// (#307). The app says it is a dev build when it starts the core (`CoreConfig::dev_build`); nothing in the core reads
 /// `cfg(debug_assertions)`, because tests are debug builds too.
 ///
 /// An allow-list, by the owner's ruling of 2026-12-05: a dev build writes only inside a scratch root, and refuses
 /// everything else (`Refusal::DevBuild`), a project, a share and a WSL distro's folder included. A deny-list of the real
 /// profile's spellings kept opening holes (#323's reviews). The scratch roots exist only in a live check
-/// (`MARSHELL_LIVE_CHECK=1`, the owner's second ruling of that day) whose `MARSHELL_HOME` names a scratch home
-/// (`paths::scratch_home_from`): then they are `MARSHELL_HOME`,
-/// `MARSHELL_DEFAULT_FOLDER`, the folder `MARSHELL_CLAUDE_SETTINGS` is in, the folders `CLAUDE_CONFIG_DIR` and
+/// (`STACKADE_LIVE_CHECK=1`, the owner's second ruling of that day) whose `STACKADE_HOME` names a scratch home
+/// (`paths::scratch_home_from`): then they are `STACKADE_HOME`,
+/// `STACKADE_DEFAULT_FOLDER`, the folder `STACKADE_CLAUDE_SETTINGS` is in, the folders `CLAUDE_CONFIG_DIR` and
 /// `CODEX_HOME` name (as each CLI's adapter reads them), and `USERPROFILE` (`HOME`
 /// elsewhere) when it isn't the real profile. On a plain dev run there are none, so it previews but never writes.
 /// Which roots count, and how a path is matched, is `Guard::fenced`.
@@ -49,13 +49,13 @@ pub struct DevFence {
     /// Beside a scratch home: `USERPROFILE` (`HOME` elsewhere) when it names another folder than the real profile, a
     /// live check's scratch profile, where the adapters find every CLI's `~` folders. The guard opens it too.
     pub scratch_profile: Option<PathBuf>,
-    /// Beside a scratch home: `MARSHELL_CLAUDE_SETTINGS`, a scratch Claude Code settings file. The guard opens it too.
+    /// Beside a scratch home: `STACKADE_CLAUDE_SETTINGS`, a scratch Claude Code settings file. The guard opens it too.
     pub claude_settings: Option<PathBuf>,
 }
 
 impl DevFence {
     /// The fence of this process: the profile the OS reports, and the variables as they are set. `scratch`
-    /// (`paths::scratch_home`) says whether `MARSHELL_HOME` names a live check's scratch home.
+    /// (`paths::scratch_home`) says whether `STACKADE_HOME` names a live check's scratch home.
     pub fn from_env(scratch: bool) -> Self {
         Self::from_parts(&|k| std::env::var(k).ok(), dirs::home_dir(), scratch)
     }
@@ -64,8 +64,8 @@ impl DevFence {
     /// (`HOME` elsewhere) that is the real profile is no scratch one. With no profile from the OS, `USERPROFILE` is
     /// the real profile; with neither there is no profile, and the fence refuses every write (`profile` None).
     /// Roots are read only when `scratch` says so, `env` marks a live check (`paths::live_check_var`) and
-    /// `MARSHELL_HOME` in `env` is a scratch home too, so no caller opens them outside a live check or beside
-    /// `~/.marshell` or `~/.marshell-dev`.
+    /// `STACKADE_HOME` in `env` is a scratch home too, so no caller opens them outside a live check or beside
+    /// `~/.stackade` or `~/.stackade-dev`.
     pub fn from_parts(env: &dyn Fn(&str) -> Option<String>, os_profile: Option<PathBuf>, scratch: bool) -> Self {
         let named = |name: &str| {
             env(name)
@@ -93,7 +93,7 @@ impl DevFence {
             },
         };
         let home = named(&brand::env_var("HOME"));
-        // Only in a live check (`MARSHELL_LIVE_CHECK=1`): without it, a permanently set `MARSHELL_HOME` and CLI home
+        // Only in a live check (`STACKADE_LIVE_CHECK=1`): without it, a permanently set `STACKADE_HOME` and CLI home
         // variables open nothing (the owner's ruling of 2026-12-05).
         let live_check = crate::paths::live_check_from(env(&crate::paths::live_check_var()).as_deref());
         let scratch = scratch
@@ -127,13 +127,14 @@ impl DevFence {
 const PROFILE_VAR: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
 
 /// The real profile's folders and files a dev build's scratch root must not be, hold or be inside: every CLI's own
-/// config, and Marshell's own homes. A root that is one of them, or holds one, would open the real configs.
+/// config, and StackADE's own homes. A root that is one of them, or holds one, would open the real configs.
+/// `scratch_roots` guards the homes under the old name with them: the owner's backup (#722), `paths::OLD_HOME_DIR_NAMES`.
 const PROFILE_GUARDED: [&str; 9] = [
     ".claude",
     ".claude.json",
     ".codex",
     ".gemini",
-    // Kept though Marshell writes nothing for them (#353): Qwen Code and Copilot CLI, recognised harnesses a live check
+    // Kept though StackADE writes nothing for them (#353): Qwen Code and Copilot CLI, recognised harnesses a live check
     // may start, read these real folders, so no scratch root may be, hold or sit inside one.
     ".qwen",
     ".copilot",
@@ -201,16 +202,20 @@ fn names_of(path: &Path) -> Vec<PathBuf> {
 
 /// The scratch roots that count, each where it really is (`resolve_strictly`). A root counts only when it is on a
 /// drive of this PC as written and where it really is, is no drive's root, does not hold or equal the real `profile`,
-/// and is not, does not hold and is not inside any of the profile's guarded folders (`PROFILE_GUARDED`), each by its
-/// text and where it really is. So a "scratch" root that is really the profile, or a link to it, opens nothing, while
-/// a root inside the profile, such as a live check's folder in `%TEMP%`, counts.
+/// and is not, does not hold and is not inside any of the profile's guarded folders (`PROFILE_GUARDED` and
+/// `paths::OLD_HOME_DIR_NAMES`), each by its text and where it really is. So a "scratch" root that is really the
+/// profile, or a link to it, opens nothing, while a root inside the profile, such as a live check's folder in `%TEMP%`,
+/// counts.
 /// A guarded folder that is a link whose target is gone is guarded where that target would be too (`guarded_names`);
 /// when that can't be told, no root counts.
 fn scratch_roots(profile: &Path, named: &[PathBuf]) -> Vec<PathBuf> {
     let profiles = names_of(profile);
     let guarded: Option<Vec<Vec<PathBuf>>> = profiles
         .iter()
-        .flat_map(|profile| PROFILE_GUARDED.map(|name| profile.join(name)))
+        .flat_map(|profile| {
+            let names = PROFILE_GUARDED.iter().chain(&crate::paths::OLD_HOME_DIR_NAMES);
+            names.map(move |name| profile.join(name))
+        })
         .map(|folder| guarded_names(&folder))
         .collect();
     // Fails closed: a guarded folder whose place can't be told could be any root.
@@ -309,10 +314,10 @@ fn plain(path: &Path) -> PathBuf {
 }
 
 /// The folders of a WSL distro's home that hold the agent CLIs' settings: nothing else in the distro is open.
-/// Only the three supported harnesses': Marshell writes nothing for a recognised harness (#353).
+/// Only the three supported harnesses': StackADE writes nothing for a recognised harness (#353).
 const DISTRO_AGENT_FOLDERS: [&str; 3] = [".claude", ".codex", ".gemini"];
 
-/// A WSL distro whose home Marshell has looked up (through `wsl.exe`), as the config service records it.
+/// A WSL distro whose home StackADE has looked up (through `wsl.exe`), as the config service records it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DistroHome {
     pub distro: String,
@@ -331,8 +336,8 @@ pub struct Guard {
     /// path. The folder is matched by that text and never resolved, because resolving it would start the distro.
     unread: Vec<(String, String)>,
     denied: Vec<PathBuf>,
-    marshell_home: PathBuf,
-    /// The home variables refused for naming a folder that holds the profile or Marshell's home. They open nothing;
+    stackade_home: PathBuf,
+    /// The home variables refused for naming a folder that holds the profile or StackADE's home. They open nothing;
     /// they are kept so a refusal can name the variable (`wide_home_of`).
     wide: Vec<WideHome>,
     /// Set in a dev build (`fenced`): its scratch roots, each where it really is. Empty: every write is refused.
@@ -340,13 +345,13 @@ pub struct Guard {
 }
 
 impl Guard {
-    pub fn new(allowed: Vec<PathBuf>, denied: Vec<PathBuf>, marshell_home: PathBuf) -> Self {
+    pub fn new(allowed: Vec<PathBuf>, denied: Vec<PathBuf>, stackade_home: PathBuf) -> Self {
         Self {
             allowed: allowed.iter().map(|p| canonical(p)).collect(),
             distro_homes: Vec::new(),
             unread: Vec::new(),
             denied: denied.iter().map(|p| canonical(p)).collect(),
-            marshell_home: canonical(&marshell_home),
+            stackade_home: canonical(&stackade_home),
             wide: Vec::new(),
             dev_roots: None,
         }
@@ -354,7 +359,7 @@ impl Guard {
 
     /// The guard of a dev build: it writes only inside `fence`'s scratch roots that count (`scratch_roots`), and only
     /// where this guard would write anyway (`DevFence`). With no profile there are none, and every write is refused.
-    /// A scratch `USERPROFILE` and `MARSHELL_CLAUDE_SETTINGS` are opened too, when they are inside a root that counts:
+    /// A scratch `USERPROFILE` and `STACKADE_CLAUDE_SETTINGS` are opened too, when they are inside a root that counts:
     /// a release build's guard opens neither.
     pub fn fenced(mut self, fence: DevFence) -> Self {
         let roots = match &fence.profile {
@@ -402,7 +407,7 @@ impl Guard {
     /// A drive root in `projects.json` is skipped, also when it is spelt `C:\x\..` or reached through
     /// a link: it would open the whole drive.
     /// Also allowed: the folder each CLI's home variable names (`agent_homes`), except a folder that holds the user
-    /// profile or Marshell's home: it opens nothing, and a refusal under it names the variable (`wide_home_of`).
+    /// profile or StackADE's home: it opens nothing, and a refusal under it names the variable (`wide_home_of`).
     /// A project in a WSL distro that is not running is not read: it does not enter `allowed` (resolving it would start
     /// the distro) and is matched by its text instead (`with_unread`).
     /// Denied: `denied_for_os()`. The project list is read once, here.
@@ -538,9 +543,9 @@ impl Guard {
         let text = resolved.to_string_lossy();
         let opened = ["agents", "instructions"]
             .iter()
-            .any(|folder| is_inside(&text, &self.marshell_home.join(folder).to_string_lossy()));
-        if is_inside(&text, &self.marshell_home.to_string_lossy()) && !opened {
-            return Err(Refusal::MarshellOwn);
+            .any(|folder| is_inside(&text, &self.stackade_home.join(folder).to_string_lossy()));
+        if is_inside(&text, &self.stackade_home.to_string_lossy()) && !opened {
+            return Err(Refusal::StackadeOwn);
         }
         let in_denied = self.denied.iter().any(|d| is_inside(&text, &d.to_string_lossy()));
         if in_denied || resolved.file_name().is_some_and(is_managed_name) {
@@ -565,10 +570,10 @@ impl Guard {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Holds {
     Profile,
-    MarshellHome,
+    StackadeHome,
 }
 
-/// A home variable that opens nothing because its folder holds the user profile or Marshell's home.
+/// A home variable that opens nothing because its folder holds the user profile or StackADE's home.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WideHome {
     pub variable: &'static str,
@@ -585,7 +590,7 @@ pub struct AgentHomes {
 }
 
 /// The folder each of `CLAUDE_CONFIG_DIR` and `CODEX_HOME` names, for a CLI whose home its
-/// variable moves, as `agent_homes` gives them, with no Marshell home to protect. See `agent_homes` for the rule.
+/// variable moves, as `agent_homes` gives them, with no StackADE home to protect. See `agent_homes` for the rule.
 pub fn moved_agent_homes(env: &dyn Fn(&str) -> Option<String>) -> Vec<PathBuf> {
     moved_agent_homes_as(env, &canonical)
 }
@@ -605,11 +610,11 @@ fn moved_agent_homes_as(env: &dyn Fn(&str) -> Option<String>, resolve: &dyn Fn(&
 /// leads into one add nothing either.
 ///
 /// A folder that holds the user profile (both spellings: `dirs::home_dir` and `USERPROFILE`, or `HOME` elsewhere) or
-/// Marshell's home opens nothing and is recorded in `wide`, so a refusal can name the variable. The profile itself
+/// StackADE's home opens nothing and is recorded in `wide`, so a refusal can name the variable. The profile itself
 /// and the folders inside it are not wide: the guard opens the profile anyway. A drive root adds nothing, and is
-/// recorded only when it holds the profile or Marshell's home.
-pub fn agent_homes(env: &dyn Fn(&str) -> Option<String>, marshell_home: &Path) -> AgentHomes {
-    agent_homes_as(env, &canonical, &profiles_of(env), Some(marshell_home))
+/// recorded only when it holds the profile or StackADE's home.
+pub fn agent_homes(env: &dyn Fn(&str) -> Option<String>, stackade_home: &Path) -> AgentHomes {
+    agent_homes_as(env, &canonical, &profiles_of(env), Some(stackade_home))
 }
 
 /// Both spellings of the user profile, each once: where the OS says it is, and what the CLI adapters read.
@@ -634,7 +639,7 @@ fn agent_homes_as(
     env: &dyn Fn(&str) -> Option<String>,
     resolve: &dyn Fn(&Path) -> PathBuf,
     profiles: &[PathBuf],
-    marshell_home: Option<&Path>,
+    stackade_home: Option<&Path>,
 ) -> AgentHomes {
     let user_home = dirs::home_dir().unwrap_or_default();
     let mut homes = AgentHomes::default();
@@ -656,9 +661,9 @@ fn agent_homes_as(
             // 1. The profile itself adds nothing and stays open: the guard opens the whole profile whatever a
             // variable says.
             None
-        } else if marshell_home.is_some_and(|m| holds_folder(&folder, resolve, m)) {
+        } else if stackade_home.is_some_and(|m| holds_folder(&folder, resolve, m)) {
             // 3.
-            Some(Holds::MarshellHome)
+            Some(Holds::StackadeHome)
         } else {
             None
         };
@@ -677,7 +682,7 @@ fn agent_homes_as(
 }
 
 /// The folder each of `CLAUDE_CONFIG_DIR` and `CODEX_HOME` names when it is set and not blank, read by the CLI's own
-/// adapter code: the folder that CLI writes to. Only the supported harnesses' variables count: Marshell writes nothing
+/// adapter code: the folder that CLI writes to. Only the supported harnesses' variables count: StackADE writes nothing
 /// for a recognised harness, so `COPILOT_HOME` and `QWEN_HOME` open nothing (#353).
 fn named_homes(env: &dyn Fn(&str) -> Option<String>, user_home: &Path) -> [(&'static str, Option<PathBuf>); 2] {
     use crate::agents::{codex, skill};
@@ -689,7 +694,7 @@ fn named_homes(env: &dyn Fn(&str) -> Option<String>, user_home: &Path) -> [(&'st
             set("CLAUDE_CONFIG_DIR")
                 .then(|| skill::skill_path("claude", env, &user_home))
                 .flatten()
-                // `<dir>/skills/marshell/SKILL.md`: three levels up is the folder itself.
+                // `<dir>/skills/stackade/SKILL.md`: three levels up is the folder itself.
                 .and_then(|file| file.ancestors().nth(3).map(Path::to_path_buf)),
         ),
         (
@@ -892,7 +897,7 @@ mod tests {
         assert!(!odd_part(&Component::RootDir));
     }
 
-    /// `root`, plus a guard that allows `root`, denies `root/org` and keeps Marshell's home at `root/home`.
+    /// `root`, plus a guard that allows `root`, denies `root/org` and keeps StackADE's home at `root/home`.
     fn setup() -> (tempfile::TempDir, PathBuf, Guard) {
         let dir = tempfile::tempdir().unwrap();
         let root = canonical(dir.path());
@@ -942,7 +947,7 @@ mod tests {
         );
     }
 
-    /// A home whose `projects.json` holds an ordinary folder and one in the distro `MarshellTestDistro`, which no PC
+    /// A home whose `projects.json` holds an ordinary folder and one in the distro `StackadeTestDistro`, which no PC
     /// has.
     fn home_with_a_project_in_a_distro() -> (tempfile::TempDir, tempfile::TempDir) {
         let home = tempfile::tempdir().unwrap();
@@ -950,7 +955,7 @@ mod tests {
         let doc = serde_json::json!({
             "version": 1,
             "projects": [
-                { "path": r"\\wsl.localhost\MarshellTestDistro\home\me\app", "last_used_ms": 2 },
+                { "path": r"\\wsl.localhost\StackadeTestDistro\home\me\app", "last_used_ms": 2 },
                 { "path": folder.path().to_string_lossy(), "last_used_ms": 1 },
             ],
         });
@@ -973,14 +978,14 @@ mod tests {
         );
         assert_eq!(
             guard.unread,
-            [("MarshellTestDistro".to_string(), "/home/me/app".to_string())]
+            [("StackadeTestDistro".to_string(), "/home/me/app".to_string())]
         );
-        let inside = Path::new(r"\\wsl.localhost\MarshellTestDistro\home\me\app\.claude\settings.json");
+        let inside = Path::new(r"\\wsl.localhost\StackadeTestDistro\home\me\app\.claude\settings.json");
         assert!(guard.check(inside).is_ok());
         // Outside every allowed folder and the user profile: a file at the root of the temp folder's drive.
         let drive_root = home.path().ancestors().last().unwrap();
         assert_eq!(
-            guard.check(&drive_root.join("marshell-guard-probe.json")),
+            guard.check(&drive_root.join("stackade-guard-probe.json")),
             Err(Refusal::OutsideAllowed)
         );
     }
@@ -1041,7 +1046,7 @@ mod tests {
         });
         fs::write(home.path().join("projects.json"), doc.to_string()).unwrap();
         let guard = Guard::for_home(home.path());
-        let file = drive_root.join("marshell-guard-probe.json");
+        let file = drive_root.join("stackade-guard-probe.json");
         assert_eq!(guard.check(&file), Err(Refusal::OutsideAllowed));
     }
 
@@ -1058,7 +1063,7 @@ mod tests {
         });
         fs::write(home.path().join("projects.json"), doc.to_string()).unwrap();
         let guard = Guard::for_home(home.path());
-        let file = drive_root.join("marshell-guard-probe.json");
+        let file = drive_root.join("stackade-guard-probe.json");
         assert_eq!(guard.check(&file), Err(Refusal::OutsideAllowed));
     }
 
@@ -1081,13 +1086,13 @@ mod tests {
     }
 
     #[test]
-    fn marshell_home_is_closed_except_agents() {
+    fn stackade_home_is_closed_except_agents() {
         let (_dir, root, guard) = setup();
         assert_eq!(
             guard.check(&root.join("home").join("managed.json")),
-            Err(Refusal::MarshellOwn)
+            Err(Refusal::StackadeOwn)
         );
-        assert_eq!(guard.check(&root.join("home")), Err(Refusal::MarshellOwn));
+        assert_eq!(guard.check(&root.join("home")), Err(Refusal::StackadeOwn));
         let chain = root
             .join("home")
             .join("agents")
@@ -1100,7 +1105,7 @@ mod tests {
     fn instructions_folder_is_admitted() {
         let (_dir, root, _guard) = setup();
         let home = root.join("home");
-        // With the folder allowed, the Marshell-home test lets it through.
+        // With the folder allowed, the StackADE-home test lets it through.
         let guard = Guard::new(vec![home.join("instructions")], vec![], home.clone());
         assert!(guard.check(&home.join("instructions").join("a.md")).is_ok());
         // `for_home` lists it among the allowed folders (the profile's folder would let it through anyway).
@@ -1113,11 +1118,11 @@ mod tests {
         let (_dir, root, _guard) = setup();
         let home = root.join("home");
         let guard = Guard::new(vec![home.join("instructions")], vec![], home.clone());
-        assert_eq!(guard.check(&home.join("settings.json")), Err(Refusal::MarshellOwn));
+        assert_eq!(guard.check(&home.join("settings.json")), Err(Refusal::StackadeOwn));
         assert!(guard.check(&home.join("instructions-x").join("a.md")).is_err());
         assert_eq!(
             guard.check(&home.join("instructions-x").join("a.md")),
-            Err(Refusal::MarshellOwn)
+            Err(Refusal::StackadeOwn)
         );
     }
 
@@ -1223,20 +1228,20 @@ mod tests {
         ));
     }
 
-    /// #353: Qwen Code and Copilot CLI are recognised harnesses, and Marshell writes nothing of theirs, so their folders
+    /// #353: Qwen Code and Copilot CLI are recognised harnesses, and StackADE writes nothing of theirs, so their folders
     /// in a distro's home are refused like any other: only the three supported harnesses' folders are open.
     #[test]
     fn a_distro_qwen_or_copilot_folder_is_refused() {
         let home = "/home/u";
         let paths = [
             r"\\wsl.localhost\Ubuntu\home\u\.qwen\settings.json",
-            r"\\wsl.localhost\Ubuntu\home\u\.qwen\skills\marshell\SKILL.md",
+            r"\\wsl.localhost\Ubuntu\home\u\.qwen\skills\stackade\SKILL.md",
             r"\\wsl$\Ubuntu\home\u\.qwen",
             "//wsl.localhost/Ubuntu/home/u/.qwen/settings.json",
             r"\\wsl.localhost\Ubuntu\home\u\.copilot\settings.json",
-            r"\\wsl.localhost\Ubuntu\home\u\.copilot\hooks\marshell.json",
+            r"\\wsl.localhost\Ubuntu\home\u\.copilot\hooks\stackade.json",
             r"\\wsl$\Ubuntu\home\u\.copilot",
-            "//wsl.localhost/Ubuntu/home/u/.copilot/hooks/marshell.json",
+            "//wsl.localhost/Ubuntu/home/u/.copilot/hooks/stackade.json",
         ];
         for path in paths {
             assert!(!in_agent_folder("Ubuntu", home, Path::new(path)), "{path}");
@@ -1244,8 +1249,8 @@ mod tests {
         // A pinned home, a plain folder, opens them no more than a distro's share does.
         let dir = tempfile::tempdir().unwrap();
         let pinned = canonical(dir.path());
-        let guard = Guard::new(vec![], vec![], pinned.join("marshell")).with_distro_homes(&[DistroHome {
-            distro: "MarshellPinnedDistro".to_string(),
+        let guard = Guard::new(vec![], vec![], pinned.join("stackade")).with_distro_homes(&[DistroHome {
+            distro: "StackadePinnedDistro".to_string(),
             home: pinned.clone(),
             pinned: true,
         }]);
@@ -1286,7 +1291,7 @@ mod tests {
 
     #[test]
     fn a_home_outside_its_distro_opens_nothing() {
-        let guard = Guard::new(vec![], vec![], PathBuf::from("/marshell"));
+        let guard = Guard::new(vec![], vec![], PathBuf::from("/stackade"));
         let homes = [
             distro_home("Ubuntu", r"C:\Users\me"),
             distro_home("Ubuntu", r"\\server\share\home\u"),
@@ -1294,7 +1299,7 @@ mod tests {
             distro_home("Ubuntu", "relative"),
         ];
         assert!(guard.with_distro_homes(&homes).distro_homes.is_empty());
-        let opened = Guard::new(vec![], vec![], PathBuf::from("/marshell"))
+        let opened = Guard::new(vec![], vec![], PathBuf::from("/stackade"))
             .with_distro_homes(&[distro_home("Ubuntu", r"\\?\UNC\wsl$\ubuntu\home\u")]);
         assert_eq!(opened.distro_homes, [("Ubuntu".to_string(), "/home/u".to_string())]);
     }
@@ -1302,15 +1307,15 @@ mod tests {
     /// A guard with the fake distro's home open and its `locked` folder denied.
     #[cfg(windows)]
     fn distro_guard(denied: Vec<PathBuf>) -> Guard {
-        let home = distro_home("MarshellTestDistro", r"\\wsl.localhost\MarshellTestDistro\home\u");
-        Guard::new(vec![], denied, PathBuf::from(r"C:\marshell-test-home")).with_distro_homes(&[home])
+        let home = distro_home("StackadeTestDistro", r"\\wsl.localhost\StackadeTestDistro\home\u");
+        Guard::new(vec![], denied, PathBuf::from(r"C:\stackade-test-home")).with_distro_homes(&[home])
     }
 
     #[cfg(windows)]
     #[test]
     fn the_guard_checks_a_distros_paths_the_same_way() {
         let guard = distro_guard(vec![]);
-        let base = r"\\wsl.localhost\MarshellTestDistro\home\u";
+        let base = r"\\wsl.localhost\StackadeTestDistro\home\u";
         for path in [
             r".claude\settings.json",
             r".codex\hooks.json",
@@ -1321,14 +1326,14 @@ mod tests {
         for path in [r".bashrc", r"..\..\etc\x", r".claude\..\.bashrc"] {
             assert!(guard.check(Path::new(&format!(r"{base}\{path}"))).is_err(), "{path}");
         }
-        let other = r"\\wsl.localhost\MarshellOtherDistro\home\u\.claude\settings.json";
+        let other = r"\\wsl.localhost\StackadeOtherDistro\home\u\.claude\settings.json";
         assert_eq!(guard.check(Path::new(other)), Err(Refusal::OutsideAllowed));
     }
 
     #[cfg(windows)]
     #[test]
     fn managed_and_denied_rules_still_apply_in_a_distro() {
-        let base = r"\\wsl.localhost\MarshellTestDistro\home\u";
+        let base = r"\\wsl.localhost\StackadeTestDistro\home\u";
         let denied = vec![PathBuf::from(format!(r"{base}\.codex\locked"))];
         let guard = distro_guard(denied);
         for name in MANAGED_NAMES {
@@ -1360,7 +1365,7 @@ mod tests {
         move |k: &str| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string())
     }
 
-    /// A guard that allows only what `moved_agent_homes` gives for these variables, with Marshell's home at
+    /// A guard that allows only what `moved_agent_homes` gives for these variables, with StackADE's home at
     /// `D:\m\home` and `D:\org` denied.
     #[cfg(windows)]
     fn moved_guard(pairs: &[(&str, &str)]) -> Guard {
@@ -1376,7 +1381,7 @@ mod tests {
     fn a_codex_home_outside_the_profile_is_admitted() {
         let home = r"D:\work\codex-home";
         let guard = moved_guard(&[("CODEX_HOME", home)]);
-        for file in [r"config.toml", r"hooks.json", r"rules\marshell.md"] {
+        for file in [r"config.toml", r"hooks.json", r"rules\stackade.md"] {
             let path = PathBuf::from(format!(r"{home}\{file}"));
             assert!(guard.check(&path).is_ok(), "{file}");
         }
@@ -1404,10 +1409,10 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn a_codex_home_inside_marshells_home_is_still_marshells_own() {
+    fn a_codex_home_inside_stackades_home_is_still_stackades_own() {
         let guard = moved_guard(&[("CODEX_HOME", r"D:\m\home\cx")]);
         let path = Path::new(r"D:\m\home\cx\hooks.json");
-        assert_eq!(guard.check(path), Err(Refusal::MarshellOwn));
+        assert_eq!(guard.check(path), Err(Refusal::StackadeOwn));
     }
 
     #[cfg(windows)]
@@ -1505,7 +1510,7 @@ mod tests {
         );
     }
 
-    /// #353: Copilot CLI and Qwen Code are recognised harnesses, and Marshell writes nothing of theirs, so their home
+    /// #353: Copilot CLI and Qwen Code are recognised harnesses, and StackADE writes nothing of theirs, so their home
     /// variables open nothing: not in a release build, and not as a dev build's scratch roots in a live check.
     #[cfg(windows)]
     #[test]
@@ -1520,20 +1525,20 @@ mod tests {
         let homes = homes_of(&[("COPILOT_HOME", r"D:\u"), ("QWEN_HOME", "~")], &[r"D:\u\me"]);
         assert_eq!(homes, AgentHomes::default());
         let live = [
-            ("MARSHELL_HOME", r"D:\lc\home"),
+            ("STACKADE_HOME", r"D:\lc\home"),
             ("COPILOT_HOME", r"D:\lc\copilot"),
             ("QWEN_HOME", r"D:\lc\qwen"),
-            ("MARSHELL_LIVE_CHECK", "1"),
+            ("STACKADE_LIVE_CHECK", "1"),
         ];
         let fence = DevFence::from_parts(&vars(&live), Some(PathBuf::from(r"D:\u\me")), true);
         assert_eq!(fence.roots, [PathBuf::from(r"D:\lc\home")]);
     }
 
-    // ---- a home variable that names a folder holding the profile or Marshell's home (slice 6s) ----
+    // ---- a home variable that names a folder holding the profile or StackADE's home (slice 6s) ----
 
     const HOME_VARIABLES: [&str; 2] = ["CLAUDE_CONFIG_DIR", "CODEX_HOME"];
 
-    /// `agent_homes_as` with nothing resolved (a folder is where its text says) and Marshell's home at `D:\m\home`.
+    /// `agent_homes_as` with nothing resolved (a folder is where its text says) and StackADE's home at `D:\m\home`.
     #[cfg(windows)]
     fn homes_of(pairs: &[(&str, &str)], profiles: &[&str]) -> AgentHomes {
         let profiles: Vec<PathBuf> = profiles.iter().map(PathBuf::from).collect();
@@ -1596,11 +1601,11 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn a_home_variable_that_holds_marshells_home_opens_nothing() {
+    fn a_home_variable_that_holds_stackades_home_opens_nothing() {
         let homes = homes_of(&[("CODEX_HOME", r"D:\m")], &[r"D:\u\me"]);
         assert!(homes.open.is_empty());
-        assert_eq!(homes.wide, vec![wide("CODEX_HOME", r"D:\m", Holds::MarshellHome)]);
-        // Marshell's home and a folder in it are not wide: `check` calls them Marshell's own.
+        assert_eq!(homes.wide, vec![wide("CODEX_HOME", r"D:\m", Holds::StackadeHome)]);
+        // StackADE's home and a folder in it are not wide: `check` calls them StackADE's own.
         for folder in [r"D:\m\home", r"D:\m\home\x"] {
             let homes = homes_of(&[("CODEX_HOME", folder)], &[r"D:\u\me"]);
             assert!(homes.wide.is_empty(), "{folder}");
@@ -1621,16 +1626,16 @@ mod tests {
         assert_eq!(homes.wide, vec![wide("CODEX_HOME", r"D:\w", Holds::Profile)]);
     }
 
-    /// Marshell's home inside the profile (`~/.marshell`): a variable naming the profile holds Marshell's home, yet it
+    /// StackADE's home inside the profile (`~/.stackade`): a variable naming the profile holds StackADE's home, yet it
     /// is the profile, which stays open (rule 1 before rule 3).
     #[cfg(windows)]
     #[test]
-    fn a_home_variable_naming_the_profile_that_holds_marshells_home_stays_open() {
+    fn a_home_variable_naming_the_profile_that_holds_stackades_home_stays_open() {
         let homes = agent_homes_as(
             &vars(&[("CODEX_HOME", r"D:\u\me")]),
             &|p| p.to_path_buf(),
             &[PathBuf::from(r"D:\u\me")],
-            Some(Path::new(r"D:\u\me\.marshell")),
+            Some(Path::new(r"D:\u\me\.stackade")),
         );
         assert_eq!(homes.open, vec![PathBuf::from(r"D:\u\me")]);
         assert!(homes.wide.is_empty());
@@ -1765,13 +1770,13 @@ mod tests {
 
     // ---- a dev build (#307) ----
 
-    /// A stand-in for the real profile, the guard a release build makes for it (the profile open, Marshell's home in
+    /// A stand-in for the real profile, the guard a release build makes for it (the profile open, StackADE's home in
     /// it), and the fence a dev build with no scratch variable puts round it.
     fn dev_setup() -> (tempfile::TempDir, PathBuf, Guard, DevFence) {
         let dir = tempfile::tempdir().unwrap();
         let profile = canonical(dir.path()).join("me");
         fs::create_dir_all(&profile).unwrap();
-        let mh = profile.join(".marshell-dev");
+        let mh = profile.join(".stackade-dev");
         let guard = Guard::new(
             vec![profile.clone(), mh.join("agents"), mh.join("instructions")],
             vec![],
@@ -1798,7 +1803,7 @@ mod tests {
             profile.join(".gemini").join("config").join("hooks.json"),
             profile.join(".qwen").join("settings.json"),
             profile.join(".copilot").join("settings.json"),
-            profile.join(".agents").join("skills").join("marshell").join("SKILL.md"),
+            profile.join(".agents").join("skills").join("stackade").join("SKILL.md"),
         ] {
             assert_eq!(dev.check(&file), Err(Refusal::DevBuild), "{}", file.display());
             assert!(release.check(&file).is_ok(), "{}", file.display());
@@ -1806,8 +1811,8 @@ mod tests {
     }
 
     /// A scratch root that is, holds or is inside one of the real profile's CLI folders (`CODEX_HOME=~/.codex` names
-    /// the real folder, not a scratch one), or Marshell's own homes, opens nothing; nor does a scratch `USERPROFILE`
-    /// or `MARSHELL_CLAUDE_SETTINGS` there.
+    /// the real folder, not a scratch one), or StackADE's own homes, opens nothing; nor does a scratch `USERPROFILE`
+    /// or `STACKADE_CLAUDE_SETTINGS` there.
     #[test]
     fn a_scratch_root_in_a_real_cli_folder_opens_nothing() {
         let (_dir, profile, release, mut fence) = dev_setup();
@@ -1818,19 +1823,44 @@ mod tests {
             profile.join(".claude"),
             profile.join(".codex"),
             profile.join(".qwen").join("proj"),
-            profile.join(".marshell").join("agents"),
+            profile.join(".stackade").join("agents"),
         ];
         let mut allowed = release.allowed.clone();
         allowed.extend([profile.join(".codex"), profile.join(".qwen").join("proj")]);
-        let dev = Guard::new(allowed, vec![], profile.join(".marshell-dev")).fenced(fence);
+        let dev = Guard::new(allowed, vec![], profile.join(".stackade-dev")).fenced(fence);
         for file in [
             profile.join(".codex").join("hooks.json"),
             profile.join(".qwen").join("proj").join("QWEN.md"),
             profile.join(".gemini").join("config").join("hooks.json"),
             profile.join(".claude").join("settings.json"),
-            profile.join(".marshell").join("agents").join("x.md"),
+            profile.join(".stackade").join("agents").join("x.md"),
         ] {
             assert_eq!(dev.check(&file), Err(Refusal::DevBuild), "{}", file.display());
+        }
+    }
+
+    /// The homes under the old name are the owner's backup (#722): a scratch root that is one, is inside one or is a
+    /// link to one opens nothing.
+    #[test]
+    fn a_scratch_root_in_a_home_under_the_old_name_opens_nothing() {
+        // The old names (#722).
+        for name in [".marshell", ".marshell-dev"] {
+            let (_dir, profile, release, mut fence) = dev_setup();
+            let old = profile.join(name);
+            fs::create_dir_all(&old).unwrap();
+            let mut roots = vec![old.clone(), old.join("agents")];
+            let link = profile.join("link");
+            match link_dir(&link, &old) {
+                Ok(()) => roots.push(link),
+                Err(e) => eprintln!("skipped the link case: cannot create a junction here: {e}"),
+            }
+            for root in roots {
+                let file = root.join("x.md");
+                fence.roots = vec![root];
+                let dev = release.clone().fenced(fence.clone());
+                assert!(release.check(&file).is_ok(), "{}", file.display());
+                assert_eq!(dev.check(&file), Err(Refusal::DevBuild), "{}", file.display());
+            }
         }
     }
 
@@ -1841,15 +1871,15 @@ mod tests {
     fn a_dev_build_refuses_everything_in_a_wsl_distro() {
         let (_dir, profile, release, mut fence) = dev_setup();
         fence.roots = vec![profile.join("AppData").join("Local").join("Temp").join("lc")];
-        let home = r"\\wsl.localhost\MarshellTestDistro\home\me";
-        let root = r"\\wsl$\MarshellTestDistro\root";
+        let home = r"\\wsl.localhost\StackadeTestDistro\home\me";
+        let root = r"\\wsl$\StackadeTestDistro\root";
         let release = release.with_unread(&[PathBuf::from(home), PathBuf::from(root)]);
         let dev = release.clone().fenced(fence);
         for file in [
             format!(r"{home}\.claude\settings.json"),
             format!(r"{home}\.codex\hooks.json"),
             format!(r"{home}\.claude.json"),
-            r"\\?\UNC\wsl.localhost\MarshellTestDistro\home\me\.claude\settings.json".to_string(),
+            r"\\?\UNC\wsl.localhost\StackadeTestDistro\home\me\.claude\settings.json".to_string(),
             format!(r"{root}\.codex\config.toml"),
             format!(r"{home}\proj\AGENTS.md"),
             format!(r"{home}\proj\.claude\settings.json"),
@@ -1861,7 +1891,7 @@ mod tests {
     }
 
     /// A scratch root at a drive's root, or off this PC's drives (a share, a WSL distro's folder), opens nothing; nor
-    /// does a scratch `USERPROFILE` or `MARSHELL_CLAUDE_SETTINGS` there.
+    /// does a scratch `USERPROFILE` or `STACKADE_CLAUDE_SETTINGS` there.
     #[test]
     fn a_scratch_root_at_a_drive_root_or_off_the_drives_opens_nothing() {
         let (dir, _profile, release, mut fence) = dev_setup();
@@ -1874,7 +1904,7 @@ mod tests {
 
         #[cfg(windows)]
         {
-            let share = PathBuf::from(r"\\wsl.localhost\MarshellTestDistro\home\u");
+            let share = PathBuf::from(r"\\wsl.localhost\StackadeTestDistro\home\u");
             fence.roots = vec![share.clone()];
             fence.scratch_profile = Some(share.clone());
             fence.claude_settings = Some(share.join("claude.json"));
@@ -1891,13 +1921,13 @@ mod tests {
     #[test]
     fn a_dev_build_refuses_a_distros_cli_configs() {
         let (_dir, profile, release, mut fence) = dev_setup();
-        let base = r"\\wsl.localhost\MarshellTestDistro\home\u";
+        let base = r"\\wsl.localhost\StackadeTestDistro\home\u";
         let pinned = profile.join("AppData").join("Local").join("Temp").join("distro");
         fence.roots = vec![pinned.clone()];
         let homes = [
-            distro_home("MarshellTestDistro", base),
+            distro_home("StackadeTestDistro", base),
             DistroHome {
-                distro: "MarshellPinnedDistro".to_string(),
+                distro: "StackadePinnedDistro".to_string(),
                 home: pinned.clone(),
                 pinned: true,
             },
@@ -1910,7 +1940,7 @@ mod tests {
         assert!(dev.check(&pinned.join(".claude").join("settings.json")).is_ok());
     }
 
-    /// Beside a scratch home in a live check (`MARSHELL_LIVE_CHECK=1`), each variable a live check sets names a scratch
+    /// Beside a scratch home in a live check (`STACKADE_LIVE_CHECK=1`), each variable a live check sets names a scratch
     /// root; on a plain dev run, beside a default home, or without the marker, none does. A blank variable, or a
     /// `USERPROFILE` that is the real profile, names none.
     #[cfg(windows)]
@@ -1918,22 +1948,22 @@ mod tests {
     fn a_dev_fence_reads_the_scratch_roots_only_beside_a_scratch_home() {
         let os = Some(PathBuf::from(r"D:\u\me"));
         let pairs = [
-            ("MARSHELL_HOME", r"D:\lc\home"),
-            ("MARSHELL_DEFAULT_FOLDER", r"D:\lc\projects"),
-            ("MARSHELL_CLAUDE_SETTINGS", r"D:\lc\claude\settings.json"),
+            ("STACKADE_HOME", r"D:\lc\home"),
+            ("STACKADE_DEFAULT_FOLDER", r"D:\lc\projects"),
+            ("STACKADE_CLAUDE_SETTINGS", r"D:\lc\claude\settings.json"),
             ("CLAUDE_CONFIG_DIR", r"D:\lc\cc"),
             ("CODEX_HOME", r"D:\lc\codex"),
             ("COPILOT_HOME", r"D:\lc\copilot"),
             ("QWEN_HOME", r"D:\lc\qwen"),
             ("USERPROFILE", r"D:\lc\user"),
-            ("MARSHELL_LIVE_CHECK", "1"),
+            ("STACKADE_LIVE_CHECK", "1"),
         ];
         let fence = DevFence::from_parts(&vars(&pairs), os.clone(), true);
         let mut roots: Vec<String> = fence.roots.iter().map(|r| r.display().to_string()).collect();
         roots.sort();
         assert_eq!(
             roots,
-            // No `COPILOT_HOME` or `QWEN_HOME`: Marshell writes nothing for a recognised harness (#353).
+            // No `COPILOT_HOME` or `QWEN_HOME`: StackADE writes nothing for a recognised harness (#353).
             [
                 r"D:\lc\cc",
                 r"D:\lc\claude",
@@ -1949,14 +1979,14 @@ mod tests {
             Some(PathBuf::from(r"D:\lc\claude\settings.json"))
         );
 
-        // A plain dev run, one whose `MARSHELL_HOME` is a default home, and one without the live-check marker (a
-        // permanently set `MARSHELL_HOME` and `CODEX_HOME`) have no roots.
+        // A plain dev run, one whose `STACKADE_HOME` is a default home, and one without the live-check marker (a
+        // permanently set `STACKADE_HOME` and `CODEX_HOME`) have no roots.
         let mut defaulted = pairs.to_vec();
-        defaulted[0] = ("MARSHELL_HOME", r"D:\u\me\.marshell-dev");
+        defaulted[0] = ("STACKADE_HOME", r"D:\u\me\.stackade-dev");
         let mut unmarked = pairs.to_vec();
-        unmarked.retain(|(name, _)| *name != "MARSHELL_LIVE_CHECK");
+        unmarked.retain(|(name, _)| *name != "STACKADE_LIVE_CHECK");
         let mut not_one = pairs.to_vec();
-        not_one[8] = ("MARSHELL_LIVE_CHECK", "true");
+        not_one[8] = ("STACKADE_LIVE_CHECK", "true");
         for (env, scratch) in [
             (vars(&pairs), false),
             (vars(&defaulted), true),
@@ -1968,10 +1998,10 @@ mod tests {
             assert_eq!((fence.scratch_profile, fence.claude_settings), (None, None));
         }
         // Blank, or the real profile by another case: no scratch profile and no root for it.
-        let marker = ("MARSHELL_LIVE_CHECK", "1");
+        let marker = ("STACKADE_LIVE_CHECK", "1");
         for env in [
-            vars(&[("MARSHELL_HOME", r"D:\lc\home"), ("USERPROFILE", "  "), marker]),
-            vars(&[("MARSHELL_HOME", r"D:\lc\home"), ("USERPROFILE", r"d:\U\ME\"), marker]),
+            vars(&[("STACKADE_HOME", r"D:\lc\home"), ("USERPROFILE", "  "), marker]),
+            vars(&[("STACKADE_HOME", r"D:\lc\home"), ("USERPROFILE", r"d:\U\ME\"), marker]),
         ] {
             let fence = DevFence::from_parts(&env, os.clone(), true);
             assert_eq!(fence.scratch_profile, None);
@@ -2038,15 +2068,15 @@ mod tests {
         let profile = out.join("me");
         let lc = profile.join("AppData").join("Local").join("Temp").join("lc");
         let vars = vec![
-            ("MARSHELL_HOME", lc.join("home")),
-            ("MARSHELL_DEFAULT_FOLDER", lc.join("projects")),
-            ("MARSHELL_CLAUDE_SETTINGS", lc.join("claude").join("settings.json")),
+            ("STACKADE_HOME", lc.join("home")),
+            ("STACKADE_DEFAULT_FOLDER", lc.join("projects")),
+            ("STACKADE_CLAUDE_SETTINGS", lc.join("claude").join("settings.json")),
             ("CLAUDE_CONFIG_DIR", lc.join("claude-config")),
             ("CODEX_HOME", lc.join("codex")),
             (PROFILE_VAR, lc.join("user")),
         ];
         for (name, path) in &vars {
-            let folder = if *name == "MARSHELL_CLAUDE_SETTINGS" {
+            let folder = if *name == "STACKADE_CLAUDE_SETTINGS" {
                 path.parent().unwrap()
             } else {
                 path.as_path()
@@ -2055,7 +2085,7 @@ mod tests {
         }
         // A live check sets its marker beside the scratch variables; `guards`' `scratch` still says whether they count.
         let mut vars = vars;
-        vars.push(("MARSHELL_LIVE_CHECK", PathBuf::from("1")));
+        vars.push(("STACKADE_LIVE_CHECK", PathBuf::from("1")));
         Live {
             _dir: dir,
             out,
@@ -2086,11 +2116,11 @@ mod tests {
             Box::new(move |k: &str| vars.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()))
         }
 
-        /// The guard a release build makes here with these projects open, as `for_home` does (the profile, Marshell's
+        /// The guard a release build makes here with these projects open, as `for_home` does (the profile, StackADE's
         /// `agents` and `instructions`, the projects, the CLI home variables' folders), and the same guard a dev build
-        /// fences; `scratch` says whether `MARSHELL_HOME` is a scratch home.
+        /// fences; `scratch` says whether `STACKADE_HOME` is a scratch home.
         fn guards(&self, projects: &[PathBuf], scratch: bool) -> (Guard, Guard) {
-            let home = self.var("MARSHELL_HOME");
+            let home = self.var("STACKADE_HOME");
             let env = self.env();
             let mut allowed = vec![self.profile.clone(), home.join("agents"), home.join("instructions")];
             allowed.extend(projects.iter().cloned());
@@ -2107,23 +2137,23 @@ mod tests {
     #[test]
     fn a_dev_build_with_a_scratch_home_writes_under_each_scratch_root() {
         let l = live();
-        let app = l.var("MARSHELL_DEFAULT_FOLDER").join("app");
+        let app = l.var("STACKADE_DEFAULT_FOLDER").join("app");
         let sub = l.var("CODEX_HOME").join("sub");
         fs::create_dir_all(&app).unwrap();
         fs::create_dir_all(&sub).unwrap();
         let linked = app.join("linked");
         let junction = link_dir(&linked, &sub);
         let (release, dev) = l.guards(std::slice::from_ref(&app), true);
-        let home = l.var("MARSHELL_HOME");
+        let home = l.var("STACKADE_HOME");
         let mut open = vec![
             home.join("agents").join("x.md"),
             home.join("instructions").join("x.md"),
             app.join("AGENTS.md"),
             app.join(".claude").join("settings.json"),
-            l.var("MARSHELL_CLAUDE_SETTINGS"),
+            l.var("STACKADE_CLAUDE_SETTINGS"),
             l.var("CLAUDE_CONFIG_DIR")
                 .join("skills")
-                .join("marshell")
+                .join("stackade")
                 .join("SKILL.md"),
             l.var("CODEX_HOME").join("hooks.json"),
             l.var(PROFILE_VAR).join(".gemini").join("config").join("hooks.json"),
@@ -2156,7 +2186,7 @@ mod tests {
         let profile_text = l.profile.to_string_lossy().into_owned();
         let (drive, below) = profile_text.split_once(r":\").unwrap();
         let drive = drive.to_ascii_lowercase();
-        let distro = "MarshellTestDistro";
+        let distro = "StackadeTestDistro";
         let mnt = PathBuf::from(format!(r"\\wsl.localhost\{distro}\mnt\{drive}\{below}"));
         let root_mount = PathBuf::from(format!(r"\\wsl.localhost\{distro}\{drive}\{below}"));
         let unread = [mnt.clone(), root_mount.clone()];
@@ -2186,7 +2216,7 @@ mod tests {
             PathBuf::from(format!(r"\\?\{}", project.join("AGENTS.md").display())),
             through_admin_share(r"\\localhost\", &claude),
             through_admin_share(r"\\?\UNC\localhost\", &claude),
-            PathBuf::from(r"\\localhost\marshell-no-share\x.json"),
+            PathBuf::from(r"\\localhost\stackade-no-share\x.json"),
         ] {
             assert_eq!(dev.check(&file), Err(Refusal::DevBuild), "{}", file.display());
         }
@@ -2217,7 +2247,7 @@ mod tests {
         }
     }
 
-    /// A plain dev run (no scratch home) has no roots: it writes nothing, not a project, not Marshell's own folders,
+    /// A plain dev run (no scratch home) has no roots: it writes nothing, not a project, not StackADE's own folders,
     /// and not what the CLI home variables name.
     #[test]
     fn a_plain_dev_run_writes_nothing() {
@@ -2226,9 +2256,9 @@ mod tests {
         let (release, dev) = l.guards(std::slice::from_ref(&app), false);
         for file in [
             app.join("AGENTS.md"),
-            l.var("MARSHELL_HOME").join("agents").join("x.md"),
-            l.var("MARSHELL_DEFAULT_FOLDER").join("app").join("AGENTS.md"),
-            l.var("MARSHELL_CLAUDE_SETTINGS"),
+            l.var("STACKADE_HOME").join("agents").join("x.md"),
+            l.var("STACKADE_DEFAULT_FOLDER").join("app").join("AGENTS.md"),
+            l.var("STACKADE_CLAUDE_SETTINGS"),
             l.var("CODEX_HOME").join("hooks.json"),
             l.var("CLAUDE_CONFIG_DIR").join("settings.json"),
             l.var(PROFILE_VAR).join(".claude").join("settings.json"),
@@ -2256,9 +2286,9 @@ mod tests {
         }
         // The profile itself, a folder above it, a junction to it, and where its `.claude` really is.
         l.set("CODEX_HOME", l.profile.clone());
-        l.set("MARSHELL_DEFAULT_FOLDER", l.out.clone());
+        l.set("STACKADE_DEFAULT_FOLDER", l.out.clone());
         l.set("CLAUDE_CONFIG_DIR", link_me.clone());
-        l.set("MARSHELL_CLAUDE_SETTINGS", dots.join("settings.json"));
+        l.set("STACKADE_CLAUDE_SETTINGS", dots.join("settings.json"));
         let beside = l.out.join("beside");
         let (release, dev) = l.guards(&[app.clone(), beside.clone(), dots.clone()], true);
         for file in [
@@ -2297,13 +2327,13 @@ mod tests {
         assert_eq!(dev.check(&dotted.join("hooks.json")), Err(Refusal::DevBuild));
     }
 
-    /// `MARSHELL_CLAUDE_SETTINGS=<profile>\.claude.\settings.json` with no `~/.claude`: its folder is no root, and the
+    /// `STACKADE_CLAUDE_SETTINGS=<profile>\.claude.\settings.json` with no `~/.claude`: its folder is no root, and the
     /// file isn't opened.
     #[test]
     fn a_claude_settings_file_in_a_dotted_real_folder_opens_nothing() {
         let mut l = live();
         let settings = l.profile.join(".claude.").join("settings.json");
-        l.set("MARSHELL_CLAUDE_SETTINGS", settings.clone());
+        l.set("STACKADE_CLAUDE_SETTINGS", settings.clone());
         let (_release, dev) = l.guards(&[], true);
         assert!(
             counted(&dev)

@@ -15,9 +15,9 @@ describe("HistorySettingsView", () => {
   });
   it("has the switch and the hint, word for word", () => {
     const h = view(true);
-    expect(h).toContain('<span class="switch__text">Copy conversations run outside Marshell</span>');
-    expect(h).toContain("Marshell reads the conversation folders of Claude Code and Codex and keeps its own copy of each conversation. It never changes their files. Conversations run in a Marshell terminal are kept whether this is on or off.");
-    expect(h).not.toContain("Marshell tab");
+    expect(h).toContain('<span class="switch__text">Copy conversations run outside StackADE</span>');
+    expect(h).toContain("StackADE reads the conversation folders of Claude Code and Codex and keeps its own copy of each conversation. It never changes their files. Conversations run in a StackADE terminal are kept whether this is on or off.");
+    expect(h).not.toContain("StackADE tab");
   });
   it("shows the switch checked or not from the setting", () => {
     expect(view(true)).toMatch(/<input[^>]*role="switch"[^>]*checked=""/);

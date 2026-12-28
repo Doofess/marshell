@@ -1,7 +1,7 @@
 //! The frame loop after the first Spawn: only Input and Resize are accepted. Kept free of
 //! Windows types so it can be tested anywhere.
 
-use marshell_protocol::host::{ToHost, read_to_host};
+use stackade_protocol::host::{ToHost, read_to_host};
 use std::io::{self, Read};
 
 /// Where the core's input and resizes go: the pty.
@@ -27,7 +27,7 @@ pub fn serve_frames(mut down: impl Read, sink: &mut dyn PtySink) -> io::Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use marshell_protocol::host::{SpawnRequest, write_to_host};
+    use stackade_protocol::host::{SpawnRequest, write_to_host};
 
     #[derive(Default)]
     struct Rec(Vec<String>);

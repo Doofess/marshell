@@ -80,7 +80,7 @@ describe("traySessions", () => {
     const m = trayModel({ os: "windows", sessions: s, paused: false, departures: false });
     expect(m.waiting).toBe(0);
     expect(m.items.some((i) => i.kind === "session")).toBe(false);
-    expect(m.tooltip).toBe("Marshell");
+    expect(m.tooltip).toBe("StackADE");
   });
 });
 
@@ -91,11 +91,11 @@ describe("trayModel", () => {
     const m = trayModel({ ...base, sessions: Array.from({ length: 8 }, (_, i) => wait(i + 1)) });
     expect(m.waiting).toBe(8);
     expect(m.items.filter((i) => i.kind === "session")).toHaveLength(5);
-    expect(m.tooltip).toBe("Marshell · 8 need you");
+    expect(m.tooltip).toBe("StackADE · 8 need you");
   });
   it("says in the tooltip when notifications are paused", () => {
-    expect(trayModel({ ...base, paused: true }).tooltip).toBe("Marshell (notifications paused)");
-    expect(trayModel(base)).toMatchObject({ waiting: 0, tooltip: "Marshell" });
+    expect(trayModel({ ...base, paused: true }).tooltip).toBe("StackADE (notifications paused)");
+    expect(trayModel(base)).toMatchObject({ waiting: 0, tooltip: "StackADE" });
   });
 });
 
@@ -126,7 +126,7 @@ describe("useTray", () => {
     let s: TrayState | null = state();
     const h = mountHook(() => useTray(s));
     expect(invoke).toHaveBeenCalledTimes(1);
-    expect(invoke).toHaveBeenLastCalledWith("set_tray", { model: expect.objectContaining({ waiting: 0, tooltip: "Marshell" }) });
+    expect(invoke).toHaveBeenLastCalledWith("set_tray", { model: expect.objectContaining({ waiting: 0, tooltip: "StackADE" }) });
     s = state();
     h.rerender();
     expect(invoke).toHaveBeenCalledTimes(1);

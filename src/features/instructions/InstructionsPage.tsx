@@ -38,7 +38,7 @@ export type InstructionsPageProps = {
 
 /**
  * The Instructions page: the docs on the left, the open doc on the right, and a bar over both when copies are out of date or
- * were changed outside Marshell. It only draws; the parent owns the data and every handler.
+ * were changed outside StackADE. It only draws; the parent owns the data and every handler.
  */
 export function InstructionsPage(p: InstructionsPageProps) {
   const title = useId();

@@ -1,4 +1,4 @@
-use marshell_core::git::{GitOutput, GitStep, display, last_line, run, run_steps, said};
+use stackade_core::git::{GitOutput, GitStep, display, last_line, run, run_steps, said};
 use std::path::{Path, PathBuf};
 
 fn step(dir: &Path, args: &[&str]) -> GitStep {
@@ -12,14 +12,14 @@ fn step(dir: &Path, args: &[&str]) -> GitStep {
 fn display_quotes_paths_with_spaces() {
     let s = GitStep {
         dir: PathBuf::from("C:\\Users\\Home Office\\app"),
-        args: ["worktree", "add", "-b", "marshell/x", "C:\\a b\\x", "main"]
+        args: ["worktree", "add", "-b", "stackade/x", "C:\\a b\\x", "main"]
             .iter()
             .map(|a| a.to_string())
             .collect(),
     };
     assert_eq!(
         display(&s),
-        r#"git -C "C:\Users\Home Office\app" worktree add -b marshell/x "C:\a b\x" main"#
+        r#"git -C "C:\Users\Home Office\app" worktree add -b stackade/x "C:\a b\x" main"#
     );
 }
 

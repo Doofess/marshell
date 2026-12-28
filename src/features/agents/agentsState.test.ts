@@ -20,21 +20,21 @@ describe("setupLine", () => {
     expect(setupLine(s({ hooks: "installed" }))).toBe("Hooks on in C:/h/.claude/settings.json. New terminals report status.");
     expect(setupLine(s({ hooks: "partial" }))).toBe("Some hooks are missing in C:/h/.claude/settings.json. Set up again to repair them.");
     expect(setupLine(s({ hooks: "orphaned" }))).toBe(
-      "Marshell's hooks are in C:/h/.claude/settings.json, but the bridge at C:/m/bin/marshell-hook.exe is missing, so Claude Code reports a failing hook each time one fires. Turn the hooks off, or set up again.",
+      "StackADE's hooks are in C:/h/.claude/settings.json, but the bridge at C:/m/bin/stackade-hook.exe is missing, so Claude Code reports a failing hook each time one fires. Turn the hooks off, or set up again.",
     );
   });
   it("gives the consent headline for a file that does not parse", () => {
-    expect(setupLine(s({ settings_state: "unparsable", parse_error: { line: 4, message: "x" } }))).toBe("C:/h/.claude/settings.json does not parse (line 4), so Marshell will not edit it.");
+    expect(setupLine(s({ settings_state: "unparsable", parse_error: { line: 4, message: "x" } }))).toBe("C:/h/.claude/settings.json does not parse (line 4), so StackADE will not edit it.");
   });
   it("says when Claude Code was not found", () => {
     expect(setupLine(s({ found: false }))).toBe("Claude Code was not found on this computer.");
   });
-  it("says when Marshell's hooks outlive the CLI, naming the hooks file", () => {
+  it("says when StackADE's hooks outlive the CLI, naming the hooks file", () => {
     expect(setupLine(s({ found: false, hooks: "installed" }))).toBe(
-      "Claude Code was not found on this computer, but Marshell's hooks are still in C:/h/.claude/settings.json. Turn them off to remove them.",
+      "Claude Code was not found on this computer, but StackADE's hooks are still in C:/h/.claude/settings.json. Turn them off to remove them.",
     );
     expect(setupLine(s({ found: false, hooks: "partial", hooks_path: "C:/h/.gemini/config/hooks.json" }))).toBe(
-      "Claude Code was not found on this computer, but Marshell's hooks are still in C:/h/.gemini/config/hooks.json. Turn them off to remove them.",
+      "Claude Code was not found on this computer, but StackADE's hooks are still in C:/h/.gemini/config/hooks.json. Turn them off to remove them.",
     );
   });
 });
@@ -50,7 +50,7 @@ describe("actions", () => {
     expect(actions(s({ found: false }))).toEqual([]);
     expect(actions(s({ settings_state: "unparsable" }))).toEqual([]);
   });
-  it("offers only Hooks off while Marshell's hooks outlive the CLI (#62)", () => {
+  it("offers only Hooks off while StackADE's hooks outlive the CLI (#62)", () => {
     for (const hooks of ["installed", "partial", "orphaned"] as const) expect(actions(s({ found: false, hooks }))).toEqual(["hooksOff"]);
     expect(actions(s({ found: false, hooks: "installed", settings_state: "unparsable" }))).toEqual([]);
   });
@@ -72,7 +72,7 @@ describe("consentProps for a preview that cannot be applied", () => {
   const flow = (preview: ConfigPreview) => ({ preview, open: false, busy: false });
   it("names the first refused file and offers no Allow", () => {
     const p = consentProps(SETUP, flow(withFiles([{ path: "C:/x/a.json", status: { kind: "refused", reason: "tooLarge", detail: "it is over 1 MB" } }, { path: "C:/h/.claude/settings.json", status: { kind: "changes" } }], false)));
-    expect(p.scenario.plan.headline).toBe("Marshell will not edit C:/x/a.json: it is over 1 MB");
+    expect(p.scenario.plan.headline).toBe("StackADE will not edit C:/x/a.json: it is over 1 MB");
     expect(p.allow).toBe(false);
     expect(p.done).toBe(false);
   });
@@ -99,7 +99,7 @@ describe("consentProps for a preview that cannot be applied", () => {
   // Set up again on a Partial install changes only what is missing or wrong, so the whole install's count would mislead.
   it("calls Set up again on a Partial install a repair, not the whole install", () => {
     const p = consentProps(s({ hooks: "partial" }), flow(PREVIEW));
-    expect(p.scenario.plan.headline).toBe("Repair the hook entries Marshell added in C:/h/.claude/settings.json.");
+    expect(p.scenario.plan.headline).toBe("Repair the hook entries StackADE added in C:/h/.claude/settings.json.");
     expect(p.allow).toBe(true);
   });
   it("offers no Allow without a preview", () => {
@@ -120,7 +120,7 @@ describe("consentProps", () => {
   it("never describes a refused file as about to change", () => {
     const p = consentProps(SETUP, { preview: null, open: false, busy: false, error: "hooks is not an object" });
     expect(p.error).toBe("hooks is not an object");
-    expect(p.scenario.plan.headline).toBe("Marshell will not edit C:/h/.claude/settings.json, so nothing will change.");
+    expect(p.scenario.plan.headline).toBe("StackADE will not edit C:/h/.claude/settings.json, so nothing will change.");
     expect(p.scenario.plan.diff).toBe("");
   });
 });
@@ -133,14 +133,14 @@ describe("the switches the person sets", () => {
     expect(setupWant(s({ skill: "installed" }))).toEqual({ ...DEFAULT_WANT, skill: false });
     expect(setupWant(s({ hooks: "installed", skill: "installed" })).skill).toBe(false);
     expect(setupWant(s({ hooks: "installed", skill: "edited" })).skill).toBe(true);
-    // A skill Marshell can't touch is never asked for.
+    // A skill StackADE can't touch is never asked for.
     expect(setupWant(s({ skill: "unavailable", skill_problem: "No." })).skill).toBe(false);
     expect(setupWant(s({ hooks: "installed", skill: "unavailable" })).skill).toBe(false);
   });
   it("carries the skill problem to the consent card and offers no diff, undo or sentence for it", () => {
-    const p = consentProps(s({ skill: "unavailable", skill_problem: "Marshell will not edit X: No." }), { preview: PREVIEW, open: false, busy: false });
+    const p = consentProps(s({ skill: "unavailable", skill_problem: "StackADE will not edit X: No." }), { preview: PREVIEW, open: false, busy: false });
     expect(p.scenario.detection.skill).toBe("unavailable");
-    expect(p.scenario.detection.skillProblem).toBe("Marshell will not edit X: No.");
+    expect(p.scenario.detection.skillProblem).toBe("StackADE will not edit X: No.");
     expect(p.on.skill).toBe(false);
     expect(p.scenario.plan.removal).not.toContain("skill");
     expect(startsOpen({ ...DEFAULT_WANT, skill: true }, "unavailable")).toBe(false);
@@ -205,7 +205,7 @@ describe("Codex", () => {
     expect(p.scenario.plan.configPath).toBe("C:/h/.codex/hooks.json");
     expect(p.offer).toEqual(["status", "approve", "skill"]);
     expect(p.on.statusline).toBe(false);
-    expect(p.scenario.plan.removal).toBe("Marshell removes the hook entries it added and removes the marshell skill it added; the rest of the file stays as it is.");
+    expect(p.scenario.plan.removal).toBe("StackADE removes the hook entries it added and removes the stackade skill it added; the rest of the file stays as it is.");
     expect(consentProps(SETUP, flow).scenario.plan.needsTrust).toBe(false);
   });
   it("an installed Codex offers approval only", () => {
@@ -213,7 +213,7 @@ describe("Codex", () => {
   });
   it("a repair names Codex's hooks.json, which the core sends as its settings file", () => {
     const preview = { ...PREVIEW, files: [{ ...PREVIEW.files[0]!, path: "C:/h/.codex/hooks.json" }] };
-    expect(consentProps({ ...CODEX_SETUP, hooks: "partial" }, { ...flow, preview }).scenario.plan.headline).toBe("Repair the hook entries Marshell added in C:/h/.codex/hooks.json.");
+    expect(consentProps({ ...CODEX_SETUP, hooks: "partial" }, { ...flow, preview }).scenario.plan.headline).toBe("Repair the hook entries StackADE added in C:/h/.codex/hooks.json.");
   });
   it("installRequest never asks Codex for a status line", () => {
     expect(installRequest(DEFAULT_WANT, "codex")).toEqual({ status: true, statusline: false, approve: true, skill: true });
@@ -267,23 +267,23 @@ describe("Antigravity", () => {
     const on = { ...AGY_SETUP, hooks: "installed" as const };
     expect(setupLine(on)).toBe("Hooks on in C:/h/.gemini/config/hooks.json. New terminals report status.");
     expect(setupLine({ ...on, hooks: "partial" })).toContain("Some hooks are missing in C:/h/.gemini/config/hooks.json.");
-    expect(setupLine({ ...on, hooks: "orphaned" })).toContain("Marshell's hooks are in C:/h/.gemini/config/hooks.json");
+    expect(setupLine({ ...on, hooks: "orphaned" })).toContain("StackADE's hooks are in C:/h/.gemini/config/hooks.json");
   });
   it("setupLine says orphaned hooks stop every Antigravity tool call", () => {
-    // agy blocks a tool call whose PreToolUse command can't start (6d research, A3), outside Marshell too.
+    // agy blocks a tool call whose PreToolUse command can't start (6d research, A3), outside StackADE too.
     expect(setupLine({ ...AGY_SETUP, hooks: "orphaned" })).toBe(
-      "Marshell's hooks are in C:/h/.gemini/config/hooks.json, but the bridge at C:/m/bin/marshell-hook.exe is missing, so Antigravity CLI blocks every tool call, outside Marshell too. Turn the hooks off, or set up again.",
+      "StackADE's hooks are in C:/h/.gemini/config/hooks.json, but the bridge at C:/m/bin/stackade-hook.exe is missing, so Antigravity CLI blocks every tool call, outside StackADE too. Turn the hooks off, or set up again.",
     );
   });
   const previewOf = (path: string): ConfigPreview => ({ ...PREVIEW, files: [{ ...PREVIEW.files[0]!, path }] });
   it("a repair names hooks.json, the file whose hook entries change (#537)", () => {
     const p = consentProps({ ...AGY_SETUP, hooks: "partial" }, { ...flow, preview: previewOf("C:/h/.gemini/config/hooks.json") });
-    expect(p.scenario.plan.headline).toBe("Repair the hook entries Marshell added in C:/h/.gemini/config/hooks.json.");
+    expect(p.scenario.plan.headline).toBe("Repair the hook entries StackADE added in C:/h/.gemini/config/hooks.json.");
   });
-  // The hooks can be exact while Marshell's status line is stale: the core reports that as partial too, and changes settings.json only.
+  // The hooks can be exact while StackADE's status line is stale: the core reports that as partial too, and changes settings.json only.
   it("a repair that changes only settings.json names settings.json", () => {
     const p = consentProps({ ...AGY_SETUP, hooks: "partial" }, { ...flow, preview: previewOf("C:/h/.gemini/antigravity-cli/settings.json") });
-    expect(p.scenario.plan.headline).toBe("Repair the hook entries Marshell added in C:/h/.gemini/antigravity-cli/settings.json.");
+    expect(p.scenario.plan.headline).toBe("Repair the hook entries StackADE added in C:/h/.gemini/antigravity-cli/settings.json.");
   });
   it("already set up names hooks.json, the only file a rerun on installed hooks could change (#537)", () => {
     const p = consentProps({ ...AGY_SETUP, hooks: "installed" }, { ...flow, preview: { ...PREVIEW, files: [], can_apply: false } });
@@ -297,7 +297,7 @@ describe("Antigravity", () => {
 describe("the skill in the consent card", () => {
   const flow = { preview: PREVIEW, open: false, busy: false };
   it("undoes an update by putting the earlier skill back, and says nothing for an installed one", () => {
-    expect(consentProps({ ...SETUP, skill: "edited" }, flow).scenario.plan.removal).toContain("puts the earlier marshell skill back");
+    expect(consentProps({ ...SETUP, skill: "edited" }, flow).scenario.plan.removal).toContain("puts the earlier stackade skill back");
     expect(consentProps({ ...SETUP, skill: "installed" }, flow).scenario.plan.removal).not.toContain("skill");
   });
   it("opens the diff first only for an edited skill that is switched on", () => {

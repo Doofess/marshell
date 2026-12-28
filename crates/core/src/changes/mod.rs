@@ -17,7 +17,7 @@ use crate::gitbox::{BoxError, GitBox, Origin};
 use crate::server::{Ignores, walk_unignored};
 use crate::tasks::{BINARY_SNIFF, MAX_DIFF, MAX_UNTRACKED, cut_diff, untracked_diff};
 use cache::{Entry, FileStamp};
-use marshell_protocol::api::{ChangesKind, ChangesReply, DiffFile, DiffNote, DiffStatus};
+use stackade_protocol::api::{ChangesKind, ChangesReply, DiffFile, DiffNote, DiffStatus};
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Read;
@@ -629,14 +629,14 @@ pub fn reply_stamp(check: &Check, hide_whitespace: bool) -> String {
 mod tests {
     use super::*;
     use crate::gitbox::git_vars;
-    use marshell_protocol::api::{ChangesKind, ChangesReply, DiffNote, DiffStatus};
+    use stackade_protocol::api::{ChangesKind, ChangesReply, DiffNote, DiffStatus};
     use std::path::Path;
     use std::process::Command;
     use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
     use std::time::Instant;
 
-    /// A scratch folder with a `repo/` to work in, an empty git config to point plain git at, and a Marshell `home/`.
+    /// A scratch folder with a `repo/` to work in, an empty git config to point plain git at, and a StackADE `home/`.
     struct Scratch {
         _tmp: tempfile::TempDir,
         root: PathBuf,
@@ -729,13 +729,13 @@ mod tests {
         Instant::now() + Duration::from_secs(60)
     }
 
-    /// Not a test: prints what each part of a check costs on the checkout `MARSHELL_BENCH_CHECKOUT` names
+    /// Not a test: prints what each part of a check costs on the checkout `STACKADE_BENCH_CHECKOUT` names
     /// (`docs/research/2026-11-23-changes-big-checkout.md` says how to make one). Run it with
-    /// `cargo test --release -p marshell-core -j 4 --lib timing_on_a_big_checkout -- --ignored --nocapture`.
+    /// `cargo test --release -p stackade-core -j 4 --lib timing_on_a_big_checkout -- --ignored --nocapture`.
     #[test]
     #[ignore]
     fn timing_on_a_big_checkout() {
-        let Some(checkout) = std::env::var_os("MARSHELL_BENCH_CHECKOUT") else {
+        let Some(checkout) = std::env::var_os("STACKADE_BENCH_CHECKOUT") else {
             return;
         };
         let checkout = crate::projects::canonical(Path::new(&checkout));
@@ -834,7 +834,7 @@ mod tests {
         // A device path: harmless if git does follow it, and `refused` reads only its text.
         write(
             &scratch.repo.join("vendor").join("lib").join(".git"),
-            "gitdir: //?/C:/marshell-no-such-folder\n",
+            "gitdir: //?/C:/stackade-no-such-folder\n",
         );
         write(&scratch.repo.join("a.txt"), "changed\n");
         let cache = ChangesCache::new();
@@ -859,14 +859,14 @@ mod tests {
 
         assert_eq!(look(&tracked, &mut reached), Reach::Clear);
         // A fast look is not kept: the refused folder is seen on the next check.
-        write(&dot_git, "gitdir: //?/C:/marshell-no-such-folder\n");
+        write(&dot_git, "gitdir: //?/C:/stackade-no-such-folder\n");
         assert_eq!(look(&tracked, &mut reached), Reach::Refused);
         assert!(reached.of.is_none(), "a refusal is never kept");
 
         std::fs::remove_file(&dot_git).unwrap();
         assert_eq!(look(&tracked, &mut reached), Reach::Clear);
         reached.took = Duration::from_millis(251);
-        write(&dot_git, "gitdir: //?/C:/marshell-no-such-folder\n");
+        write(&dot_git, "gitdir: //?/C:/stackade-no-such-folder\n");
         assert_eq!(look(&tracked, &mut reached), Reach::Clear, "a slow clear look stands");
 
         // A new index is a new set of paths: looked at again at once.
@@ -905,7 +905,7 @@ mod tests {
         entry.reached.took = Duration::from_millis(251);
         write(
             &scratch.repo.join("vendor").join("lib").join(".git"),
-            "gitdir: //?/C:/marshell-no-such-folder\n",
+            "gitdir: //?/C:/stackade-no-such-folder\n",
         );
         assert!(!refused(&mut entry), "a slow clear look stands");
 
@@ -1328,7 +1328,7 @@ mod tests {
                 "add",
                 "-q",
                 "-b",
-                "marshell/t",
+                "stackade/t",
                 &task.to_string_lossy(),
                 "dev",
             ],
@@ -1351,7 +1351,7 @@ mod tests {
         assert_eq!(reply.base.as_deref(), Some("dev"));
         assert!(reply.moved);
         assert_eq!(reply.ahead, 1);
-        assert_eq!(reply.branch.as_deref(), Some("marshell/t"));
+        assert_eq!(reply.branch.as_deref(), Some("stackade/t"));
         assert_eq!(
             paths(&reply),
             [("a.txt", DiffStatus::Modified), ("task.txt", DiffStatus::Added)]

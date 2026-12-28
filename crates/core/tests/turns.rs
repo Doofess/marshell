@@ -5,8 +5,8 @@ mod common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use marshell_core::server::{AppState, router};
-use marshell_protocol::api::{LiveState, Turns};
+use stackade_core::server::{AppState, router};
+use stackade_protocol::api::{LiveState, Turns};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -15,15 +15,15 @@ use tower::ServiceExt;
 const TOKEN: &str = "test-token";
 const PORT: u16 = 5555;
 
-/// A Claude Code version Marshell has recorded; pinned so no test runs a real `claude`.
+/// A Claude Code version StackADE has recorded; pinned so no test runs a real `claude`.
 const KNOWN: &str = "2.1.302";
 
-fn sleeper_profile() -> marshell_protocol::api::Profile {
-    marshell_protocol::api::Profile {
+fn sleeper_profile() -> stackade_protocol::api::Profile {
+    stackade_protocol::api::Profile {
         id: "sleeper".into(),
         name: "Sleeper".into(),
         command: vec![env!("CARGO_BIN_EXE_fake-agent").into(), "sleep".into()],
-        family: marshell_protocol::api::ShellFamily::Posix,
+        family: stackade_protocol::api::ShellFamily::Posix,
         cwd: None,
         env: Vec::new(),
         shell_integration: true,
@@ -107,10 +107,10 @@ async fn claude(app: &axum::Router, tab: &str, body: serde_json::Value) {
 /// event has folded when the route answers.
 async fn hook(app: &axum::Router, agent: &str, tab: &str, body: serde_json::Value) {
     let req = base("POST", "/v1/hook")
-        .header("x-marshell-role", "event")
-        .header("x-marshell-agent", agent)
-        .header("x-marshell-tab", tab)
-        .header("x-marshell-version", "0.0.0")
+        .header("x-stackade-role", "event")
+        .header("x-stackade-agent", agent)
+        .header("x-stackade-tab", tab)
+        .header("x-stackade-version", "0.0.0")
         .body(Body::from(body.to_string()))
         .unwrap();
     assert_eq!(send(app, req).await.0, StatusCode::NO_CONTENT);
@@ -702,7 +702,7 @@ async fn a_subagent_wait_in_the_panel_when_it_is_adopted_counts_in_its_row() {
     st.registry().set_foreground(
         &adopted,
         generation,
-        Some(marshell_protocol::api::Foreground {
+        Some(stackade_protocol::api::Foreground {
             program: "claude".into(),
             command_line: None,
             agent: Some("claude".into()),
@@ -844,7 +844,7 @@ async fn a_shell_tab_where_an_agent_was_typed_counts_its_turns() {
     st.registry().set_foreground(
         &tab,
         generation,
-        Some(marshell_protocol::api::Foreground {
+        Some(stackade_protocol::api::Foreground {
             program: "codex".into(),
             command_line: None,
             agent: Some("codex".into()),

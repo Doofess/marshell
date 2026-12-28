@@ -4,7 +4,7 @@
 
 use crate::notify::NotifyRequest;
 use crate::server::{self, CoreConfig, RunningCore};
-use marshell_protocol::api::Endpoint;
+use stackade_protocol::api::Endpoint;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -345,7 +345,7 @@ mod tests {
         stop_server(&sup).await;
         assert!(sup.check_and_restart().await);
         let state = sup.current_for_test().as_ref().unwrap().state.clone();
-        let view = marshell_protocol::api::UiView {
+        let view = stackade_protocol::api::UiView {
             window_focused: true,
             visible_tabs: vec!["t1".into()],
             main_tab: None,
@@ -366,7 +366,7 @@ mod tests {
         stop_server(&sup).await;
         assert!(sup.check_and_restart().await);
         let state = sup.current_for_test().as_ref().unwrap().state.clone();
-        let view = marshell_protocol::api::UiView {
+        let view = stackade_protocol::api::UiView {
             window_focused: true,
             visible_tabs: vec!["t1".into()],
             main_tab: None,
@@ -386,7 +386,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_turn_that_finishes_in_a_window_hidden_through_the_shared_flag_stays_unread() {
-        use marshell_protocol::api::{LiveState, LiveStatus};
+        use stackade_protocol::api::{LiveState, LiveStatus};
         let (_home, sup, _events) = started().await;
         let state = sup.current_for_test().as_ref().unwrap().state.clone();
         state.registry().reserve(
@@ -401,7 +401,7 @@ mod tests {
                 preset: None,
             },
         );
-        state.report_view(marshell_protocol::api::UiView {
+        state.report_view(stackade_protocol::api::UiView {
             window_focused: true,
             visible_tabs: vec!["t1".into()],
             main_tab: Some("t1".into()),
@@ -466,7 +466,7 @@ mod tests {
         let view = {
             let current = sup.current_for_test();
             let state = &current.as_ref().unwrap().state;
-            state.report_view(marshell_protocol::api::UiView {
+            state.report_view(stackade_protocol::api::UiView {
                 window_focused: true,
                 visible_tabs: vec!["t1".into()],
                 main_tab: None,

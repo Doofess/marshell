@@ -2,20 +2,20 @@ mod common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use marshell_core::server::{AppState, router};
-use marshell_protocol::api::{LiveState, LiveStatus, SessionInfo};
-use marshell_protocol::hook::HOOK_BODY_LIMIT;
+use stackade_core::server::{AppState, router};
+use stackade_protocol::api::{LiveState, LiveStatus, SessionInfo};
+use stackade_protocol::hook::HOOK_BODY_LIMIT;
 use tower::ServiceExt;
 
 const TOKEN: &str = "test-token";
 const PORT: u16 = 5555;
 
-fn sleeper_profile() -> marshell_protocol::api::Profile {
-    marshell_protocol::api::Profile {
+fn sleeper_profile() -> stackade_protocol::api::Profile {
+    stackade_protocol::api::Profile {
         id: "sleeper".into(),
         name: "Sleeper".into(),
         command: vec![env!("CARGO_BIN_EXE_fake-agent").into(), "sleep".into()],
-        family: marshell_protocol::api::ShellFamily::Posix,
+        family: stackade_protocol::api::ShellFamily::Posix,
         cwd: None,
         env: Vec::new(),
         shell_integration: true,
@@ -24,22 +24,22 @@ fn sleeper_profile() -> marshell_protocol::api::Profile {
     }
 }
 
-/// A Claude Code version Marshell has recorded; pinned so no test runs a real `claude`.
+/// A Claude Code version StackADE has recorded; pinned so no test runs a real `claude`.
 const KNOWN: &str = "2.1.302";
 
 fn state(version: Option<&str>) -> AppState {
     state_with(version, vec![sleeper_profile()])
 }
 
-fn state_with(version: Option<&str>, profiles: Vec<marshell_protocol::api::Profile>) -> AppState {
+fn state_with(version: Option<&str>, profiles: Vec<stackade_protocol::api::Profile>) -> AppState {
     state_in(tempfile::tempdir().unwrap().keep(), version, profiles)
 }
 
-/// A state whose Marshell home is `home`, for a test that puts something there before the core opens it.
+/// A state whose StackADE home is `home`, for a test that puts something there before the core opens it.
 fn state_in(
     home: std::path::PathBuf,
     version: Option<&str>,
-    profiles: Vec<marshell_protocol::api::Profile>,
+    profiles: Vec<stackade_protocol::api::Profile>,
 ) -> AppState {
     common::tie_children_to_test();
     let user_home = home.join("user");
@@ -77,15 +77,15 @@ fn base(method: &str, path: &str) -> axum::http::request::Builder {
 fn hook(role: Option<&str>, agent: Option<&str>, tab: Option<&str>, body: Vec<u8>) -> Request<Body> {
     let mut b = base("POST", "/v1/hook");
     if let Some(r) = role {
-        b = b.header("x-marshell-role", r);
+        b = b.header("x-stackade-role", r);
     }
     if let Some(a) = agent {
-        b = b.header("x-marshell-agent", a);
+        b = b.header("x-stackade-agent", a);
     }
     if let Some(t) = tab {
-        b = b.header("x-marshell-tab", t);
+        b = b.header("x-stackade-tab", t);
     }
-    b.header("x-marshell-version", "0.0.0").body(Body::from(body)).unwrap()
+    b.header("x-stackade-version", "0.0.0").body(Body::from(body)).unwrap()
 }
 
 async fn status(app: &axum::Router, req: Request<Body>) -> StatusCode {
@@ -170,7 +170,7 @@ async fn hook_log_keeps_the_last_200() {
     assert_eq!(got[199]["body"]["n"], 205);
 }
 
-/// #359 and #360: an older Marshell's hooks for Copilot CLI and Qwen Code, recognised harnesses now, still call the
+/// #359 and #360: an older StackADE's hooks for Copilot CLI and Qwen Code, recognised harnesses now, still call the
 /// bridge. Their bodies change nothing and are kept nowhere, so the prompts they carry never reach the hook log.
 #[tokio::test]
 async fn a_hook_from_a_harness_with_no_adapter_is_kept_nowhere() {
@@ -239,8 +239,8 @@ async fn hook_requires_token() {
         .method("POST")
         .uri("/v1/hook")
         .header(header::HOST, format!("127.0.0.1:{PORT}"))
-        .header("x-marshell-role", "event")
-        .header("x-marshell-agent", "claude")
+        .header("x-stackade-role", "event")
+        .header("x-stackade-agent", "claude")
         .body(Body::from("{}"))
         .unwrap();
     assert_eq!(status(&app(), req).await, StatusCode::UNAUTHORIZED);
@@ -686,7 +686,7 @@ async fn an_unknown_version_leaves_no_status_and_says_why() {
     for (version, note) in [
         (
             Some("2.2.0-beta.1"),
-            "Claude Code 2.2.0-beta.1 is not one Marshell has recorded yet",
+            "Claude Code 2.2.0-beta.1 is not one StackADE has recorded yet",
         ),
         (None, "Claude Code's version could not be read"),
     ] {
@@ -757,7 +757,7 @@ async fn a_hook_body_with_a_permission_mode_changes_the_row_mode() {
     .await;
     let unknown = row(&st, &tab).mode;
     stop(&st, &tab);
-    assert_eq!(planned, Some(marshell_protocol::api::SessionMode::Plan));
+    assert_eq!(planned, Some(stackade_protocol::api::SessionMode::Plan));
     assert_eq!(unknown, planned);
 }
 
@@ -804,7 +804,7 @@ async fn the_switch_off_for_claude_keeps_the_launch_mode() {
     let after = row(&st, &tab).mode;
     stop(&st, &tab);
     assert_eq!(after, launched);
-    assert_ne!(after, Some(marshell_protocol::api::SessionMode::Plan));
+    assert_ne!(after, Some(stackade_protocol::api::SessionMode::Plan));
 }
 
 #[tokio::test]
@@ -941,12 +941,12 @@ async fn assert_dropped(st: &AppState, app: &axum::Router, tab: &str) {
 async fn a_claude_event_from_a_grok_tab_is_dropped() {
     // A stand-in Grok, found and named without running anything. The version cache reads its modified time, so it exists.
     fn grok_stand_in() -> std::path::PathBuf {
-        std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("hook-grok-marshell-test.exe")
+        std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("hook-grok-stackade-test.exe")
     }
     std::fs::write(grok_stand_in(), "").unwrap();
     let st = state(Some(KNOWN))
         .with_agent_path(|command| (command == "grok").then(grok_stand_in))
-        .with_agent_versions(marshell_core::agents::identify::VersionCache::with_reader(|_| {
+        .with_agent_versions(stackade_core::agents::identify::VersionCache::with_reader(|_| {
             Some("grok 1.2.3 (abc1234)\n".into())
         }));
     let app = router(st.clone());
@@ -975,8 +975,8 @@ async fn a_claude_event_from_a_shell_tab_running_grok_is_dropped() {
     st.registry().set_foreground(
         &tab,
         generation,
-        Some(marshell_protocol::api::Foreground {
-            program: "grok-marshell-test".into(),
+        Some(stackade_protocol::api::Foreground {
+            program: "grok-stackade-test".into(),
             command_line: None,
             agent: Some("grok".into()),
         }),
@@ -1037,14 +1037,14 @@ const DISTRO: &str = "NoSuchDistro6s";
 
 /// A WSL profile that starts the sleeper: only `-d <DISTRO>` in its argv makes it a tab of that distro, as
 /// `wsl.exe -d <DISTRO>` would be. No test starts a real `wsl.exe`.
-fn wsl_profile() -> marshell_protocol::api::Profile {
+fn wsl_profile() -> stackade_protocol::api::Profile {
     let mut command = sleeper_profile().command;
     command.extend(["-d".to_string(), DISTRO.to_string()]);
-    marshell_protocol::api::Profile {
+    stackade_protocol::api::Profile {
         id: "wsl-ubuntu".into(),
         name: "Ubuntu".into(),
         command,
-        family: marshell_protocol::api::ShellFamily::Wsl,
+        family: stackade_protocol::api::ShellFamily::Wsl,
         ..sleeper_profile()
     }
 }
@@ -1122,7 +1122,7 @@ async fn a_wsl_tabs_history_row_reads_its_linux_paths_under_the_distro() {
     )
     .await;
     let row = st.history().latest_for_tab(&tab);
-    let stored = marshell_core::history::archive::read_meta(st.home(), "claude", id).unwrap();
+    let stored = stackade_core::history::archive::read_meta(st.home(), "claude", id).unwrap();
     stop(&st, &tab);
 
     assert_eq!(sent, StatusCode::NO_CONTENT);
@@ -1254,19 +1254,19 @@ async fn a_non_wsl_shell_tab_is_marked_by_hooks_only_until_the_watcher_reads_it(
     let app = router(st.clone());
     let tab = start_shell(&app, "sleeper").await;
     assert_eq!(st.wsl_distro_of_tab(&tab), None);
-    let away = marshell_protocol::api::UiView {
+    let away = stackade_protocol::api::UiView {
         window_focused: false,
         visible_tabs: Vec::new(),
         main_tab: None,
     };
-    st.registry().mark(&tab, marshell_core::pty::Mark::Executed, &away);
+    st.registry().mark(&tab, stackade_core::pty::Mark::Executed, &away);
     post_fixture(&app, "event", &tab, "UserPromptSubmit").await;
     let marked = foreground_agent(&st, &tab);
     let generation = st.registry().generation(&tab).unwrap();
     st.registry().set_foreground(
         &tab,
         generation,
-        Some(marshell_protocol::api::Foreground {
+        Some(stackade_protocol::api::Foreground {
             program: "fake-agent".into(),
             command_line: None,
             agent: None,
@@ -1306,13 +1306,13 @@ async fn a_late_event_after_the_prompt_mark_does_not_mark_the_row_again() {
     let tab = start_shell(&app, "wsl-ubuntu").await;
     post_fixture(&app, "event", &tab, "UserPromptSubmit").await;
     // The agent exited and the shell is back at its prompt. This shell reports its commands (the agent was one).
-    let away = marshell_protocol::api::UiView {
+    let away = stackade_protocol::api::UiView {
         window_focused: false,
         visible_tabs: Vec::new(),
         main_tab: None,
     };
-    st.registry().mark(&tab, marshell_core::pty::Mark::Executed, &away);
-    st.registry().mark(&tab, marshell_core::pty::Mark::PromptStart, &away);
+    st.registry().mark(&tab, stackade_core::pty::Mark::Executed, &away);
+    st.registry().mark(&tab, stackade_core::pty::Mark::PromptStart, &away);
     assert_eq!(foreground_agent(&st, &tab), None);
     post_fixture(&app, "event", &tab, "PostToolUse").await;
     let agent = foreground_agent(&st, &tab);
@@ -1391,24 +1391,24 @@ struct Project {
 
 fn project() -> Project {
     let dir = tempfile::tempdir().unwrap();
-    let repo = marshell_core::projects::canonical(dir.path()).join("repo");
+    let repo = stackade_core::projects::canonical(dir.path()).join("repo");
     std::fs::create_dir_all(repo.join(".git")).unwrap();
     std::fs::create_dir_all(repo.join("src")).unwrap();
     std::fs::write(repo.join("src").join("login.rs"), "fn login() {}").unwrap();
     Project { _dir: dir, repo }
 }
 
-fn alias(name: &str, path: &str) -> marshell_protocol::api::Alias {
-    marshell_protocol::api::Alias {
+fn alias(name: &str, path: &str) -> stackade_protocol::api::Alias {
+    stackade_protocol::api::Alias {
         name: name.into(),
         path: path.into(),
     }
 }
 
-fn save_refs(st: &AppState, root: &std::path::Path, enabled: bool, aliases: Vec<marshell_protocol::api::Alias>) {
-    marshell_core::references::save(
+fn save_refs(st: &AppState, root: &std::path::Path, enabled: bool, aliases: Vec<stackade_protocol::api::Alias>) {
+    stackade_core::references::save(
         st.home(),
-        &marshell_protocol::api::ReferencesUpdate {
+        &stackade_protocol::api::ReferencesUpdate {
             root: root.to_string_lossy().into_owned(),
             enabled,
             aliases,
@@ -1464,7 +1464,7 @@ async fn submit(app: &axum::Router, agent: &str, tab: Option<&str>, prompt: &str
     (code, String::from_utf8_lossy(&bytes).into_owned())
 }
 
-fn login_button() -> Vec<marshell_protocol::api::Alias> {
+fn login_button() -> Vec<stackade_protocol::api::Alias> {
     vec![alias("login button", "src/login.rs")]
 }
 
@@ -1571,7 +1571,7 @@ fn linked_worktree(p: &Project) -> std::path::PathBuf {
     ]);
     let tree = p.repo.parent().unwrap().join("tree");
     run(&["worktree", "add", "-q", "-b", "side", &tree.to_string_lossy()]);
-    marshell_core::projects::canonical(&tree)
+    stackade_core::projects::canonical(&tree)
 }
 
 #[tokio::test]
@@ -1625,7 +1625,7 @@ async fn a_prompt_resolves_in_the_folder_the_shell_is_in() {
     // Started in repo A; the shell then moved into repo B, where the agent runs.
     let a = project();
     let b = project();
-    let reporter = marshell_protocol::api::Profile {
+    let reporter = stackade_protocol::api::Profile {
         id: "reporter".into(),
         name: "Reporter".into(),
         command: vec![
@@ -1699,17 +1699,17 @@ async fn a_disabled_project_or_unreadable_file_is_a_204() {
     let [project] = &projects[..] else {
         panic!("one project was saved: {projects:?}");
     };
-    let file = project.join(marshell_core::references::FILE_NAME);
+    let file = project.join(stackade_core::references::FILE_NAME);
     std::fs::write(&file, "{ this is not json").unwrap();
     // The `.bak` still holds a readable copy, which is the fallback and is meant: the prompt is still answered.
     assert!(
-        marshell_core::references::load(st.home(), &p.repo).is_ok(),
+        stackade_core::references::load(st.home(), &p.repo).is_ok(),
         "the .bak is read when the main file is broken"
     );
-    std::fs::write(marshell_core::store::bak_path(&file), "{ this is not json either").unwrap();
+    std::fs::write(stackade_core::store::bak_path(&file), "{ this is not json either").unwrap();
     // Neither file is readable now, so the unreadable path itself is the one taken.
     assert!(
-        marshell_core::references::load(st.home(), &p.repo).is_err(),
+        stackade_core::references::load(st.home(), &p.repo).is_err(),
         "both files must be refused for this test to reach the unreadable path"
     );
     let (code, text) = submit(&app, "claude", Some(&tab), "fix the login button").await;
@@ -1722,8 +1722,8 @@ async fn a_disabled_project_or_unreadable_file_is_a_204() {
 }
 
 /// A WSL profile whose shell reports `folder` as its folder, as a distro's shell does over OSC 7 (a Linux path).
-fn wsl_reporter(folder: &str) -> marshell_protocol::api::Profile {
-    marshell_protocol::api::Profile {
+fn wsl_reporter(folder: &str) -> stackade_protocol::api::Profile {
+    stackade_protocol::api::Profile {
         id: "wsl-reporter".into(),
         name: "Ubuntu".into(),
         command: vec![
@@ -1733,7 +1733,7 @@ fn wsl_reporter(folder: &str) -> marshell_protocol::api::Profile {
             "-d".into(),
             DISTRO.into(),
         ],
-        family: marshell_protocol::api::ShellFamily::Wsl,
+        family: stackade_protocol::api::ShellFamily::Wsl,
         ..sleeper_profile()
     }
 }
@@ -1900,7 +1900,7 @@ async fn the_prompt_is_not_kept() {
 }
 
 #[tokio::test]
-async fn a_tab_not_opened_by_marshell_gets_nothing() {
+async fn a_tab_not_opened_by_stackade_gets_nothing() {
     let st = state(Some(KNOWN)).with_codex_version(Some("0.163.0".into()));
     let app = router(st.clone());
     let p = project();
@@ -2040,7 +2040,7 @@ async fn antigravity_input_is_still_stripped() {
 fn reserve_codex(st: &AppState, cwd: &std::path::Path) -> String {
     st.registry().reserve(
         "codex-tab",
-        marshell_core::registry::Relaunch {
+        stackade_core::registry::Relaunch {
             elevated: false,
             profile_id: "none".into(),
             agent: Some("codex".into()),
@@ -2055,7 +2055,7 @@ fn reserve_codex(st: &AppState, cwd: &std::path::Path) -> String {
 
 /// Waits up to `SLOW` for the archive copy of `agent`'s session `id`, then for History to list it with turns.
 async fn listed_turns_after_copy(st: &AppState, agent: &str, id: &str) -> u32 {
-    let archive = marshell_core::history::archive::archive_paths(st.home(), agent, id).0;
+    let archive = stackade_core::history::archive::archive_paths(st.home(), agent, id).0;
     let deadline = std::time::Instant::now() + SLOW;
     loop {
         let turns = st
@@ -2128,12 +2128,12 @@ async fn a_turn_end_posted_to_the_hook_route_copies_the_tab_conversation() {
 // An HTML file an agent's file tool wrote is queued to open in its session's side pane.
 
 /// What the app would see waiting to open.
-fn waiting_opens(st: &AppState) -> Vec<marshell_protocol::api::PaneOpen> {
+fn waiting_opens(st: &AppState) -> Vec<stackade_protocol::api::PaneOpen> {
     st.opens().subscribe().borrow().clone()
 }
 
 /// The opens, once there are `count` of them (up to `SLOW`), as the spawned task fills the queue after the hook answers.
-async fn opens_when(st: &AppState, count: usize) -> Vec<marshell_protocol::api::PaneOpen> {
+async fn opens_when(st: &AppState, count: usize) -> Vec<stackade_protocol::api::PaneOpen> {
     let deadline = std::time::Instant::now() + SLOW;
     while std::time::Instant::now() < deadline {
         if waiting_opens(st).len() >= count {
@@ -2145,7 +2145,7 @@ async fn opens_when(st: &AppState, count: usize) -> Vec<marshell_protocol::api::
 }
 
 /// The opens after 300 ms, for a test that expects none.
-async fn opens_after_a_wait(st: &AppState) -> Vec<marshell_protocol::api::PaneOpen> {
+async fn opens_after_a_wait(st: &AppState) -> Vec<stackade_protocol::api::PaneOpen> {
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     waiting_opens(st)
 }

@@ -22,7 +22,7 @@ export function ChangeBar({ path, opened, edits, count, state, save, error }: { 
         <section className="change-review" aria-label="Review of the changes">
           <DiffView diff={previewChange(path, opened, edits)} label={`Changes to ${path}`} />
           <p className="change-bar__note">
-            A backup is saved first, in <code>~/.marshell/snapshots/</code>. To undo, Marshell puts that backup back, for as long as the file is unchanged since this change.
+            A backup is saved first, in <code>~/.stackade/snapshots/</code>. To undo, StackADE puts that backup back, for as long as the file is unchanged since this change.
           </p>
         </section>
       )}

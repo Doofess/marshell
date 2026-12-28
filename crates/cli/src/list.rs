@@ -1,10 +1,10 @@
-//! `marshell list [--json]`: the open terminals of the running app.
+//! `stade list [--json]`: the open terminals of the running app.
 //!
 //! Exit codes: 0 listed, 1 the app is closed or could not be reached.
 
 use crate::client::{Client, NOT_RUNNING};
-use marshell_protocol::api::{SessionInfo, SessionState, Turns};
 use serde::Serialize;
+use stackade_protocol::api::{SessionInfo, SessionState, Turns};
 use std::io::{self, Write};
 
 /// The table: a header and one row per terminal, padded with spaces. `"No terminals."` when there are none.
@@ -142,7 +142,7 @@ mod tests {
     use super::*;
     use crate::client::ended_live;
     use crate::client::sample;
-    use marshell_protocol::api::SessionState;
+    use stackade_protocol::api::SessionState;
 
     #[test]
     fn list_table_and_json() {
@@ -225,7 +225,7 @@ mod tests {
     #[test]
     fn json_carries_the_turns_and_the_table_does_not() {
         let mut unread = sample("api", "tab-a", SessionState::Running);
-        unread.turns = marshell_protocol::api::Turns {
+        unread.turns = stackade_protocol::api::Turns {
             finished: 3,
             seen: 1,
             oldest_unread_ms: Some(1_700_000_000_000),

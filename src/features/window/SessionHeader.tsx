@@ -18,7 +18,7 @@ export const modeLabel = (mode?: Mode) => (mode ? MODE_LABELS[mode] : DASH);
 /** docs/PLAN.md "Sidebar rows": the header is marked red for bypass and auto, with a tint and a start-edge bar (never a box). */
 /**
  * What the mode chip says. Claude Code reports its mode in every hook event and the row follows it; for another
- * CLI, the mode a session started in is all Marshell knows.
+ * CLI, the mode a session started in is all StackADE knows.
  */
 const TRACKED_MODE: Partial<Record<RowModel["agent"], string>> = { claude: "Claude Code" };
 

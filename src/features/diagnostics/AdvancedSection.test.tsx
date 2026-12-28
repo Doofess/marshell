@@ -11,7 +11,7 @@ const PREVIEW: ExportPreview = {
   id: "x",
   files: [
     { name: "about.json", bytes: 512 },
-    { name: "logs/marshell.log", bytes: 2048 },
+    { name: "logs/stackade.log", bytes: 2048 },
     { name: "logs/big.log", bytes: 3_250_000 },
   ],
   total_bytes: 3_252_560,
@@ -49,7 +49,7 @@ describe("formatBytes and exportName", () => {
     expect(formatBytes(3_250_000)).toBe("3.1 MB");
   });
   it("names the zip with the local date", () => {
-    expect(exportName(new Date(2026, 9, 20))).toBe("marshell-diagnostics-2026-10-20.zip");
+    expect(exportName(new Date(2026, 9, 20))).toBe("stackade-diagnostics-2026-10-20.zip");
   });
 });
 
@@ -71,7 +71,7 @@ describe("AdvancedView", () => {
   });
   it("shows a failed read of the log setting and a failed export as plain text, with no role=alert", () => {
     const logs = view("failed");
-    expect(logs).toContain(">Couldn&#x27;t read the log setting from Marshell&#x27;s core. Close this and try again.</p>");
+    expect(logs).toContain(">Couldn&#x27;t read the log setting from StackADE&#x27;s core. Close this and try again.</p>");
     expect(logs).not.toContain('role="alert"');
     const prepare = view(ON, "failed");
     expect(prepare).toContain(">Couldn&#x27;t prepare the export. Try again.</p>");
@@ -93,7 +93,7 @@ describe("AdvancedView", () => {
   it("shows the logs switch and the export copy", () => {
     const h = view(ON);
     expect(h).toContain("Detailed logs");
-    expect(h).toContain("Writes debug lines to Marshell&#x27;s log until Marshell restarts.");
+    expect(h).toContain("Writes debug lines to StackADE&#x27;s log until StackADE restarts.");
     expect(h).toContain("Export diagnostics");
     expect(h).toContain("Logs and setup only: no transcripts, prompts or hook events. Keys, tokens, your home folder and user name are replaced.");
     expect(h).toContain(">Prepare export</button>");
@@ -131,10 +131,10 @@ describe("AdvancedView", () => {
     expect(view(ON, PREVIEW)).toMatch(/<h3[^>]*id="diagnostics-export-heading"[^>]*tabindex="-1"/);
   });
   it("shows the text of the viewed file in a labelled read-only region", () => {
-    const h = view(ON, PREVIEW, { name: "logs/marshell.log", text: "line one\nline two" });
+    const h = view(ON, PREVIEW, { name: "logs/stackade.log", text: "line one\nline two" });
     expect(h).toMatch(/<pre[^>]*tabindex="0"/);
     expect(h).toContain("line one\nline two");
-    expect(h).toContain("logs/marshell.log");
+    expect(h).toContain("logs/stackade.log");
     expect(h).toContain(">Back to the files</button>");
   });
   it("says so while preparing and when it failed", () => {

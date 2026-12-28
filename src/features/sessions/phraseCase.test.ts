@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { inSentence } from "./phraseCase";
 
 describe("inSentence: a row phrase inside a sentence takes sentence case, a name keeping its capitals (#460)", () => {
-  it("lowercases Marshell's own words after the first", () => {
+  it("lowercases StackADE's own words after the first", () => {
     expect(inSentence("Exited with Code 3")).toBe("Exited with code 3");
     expect(inSentence("Waiting for You")).toBe("Waiting for you");
     expect(inSentence("Editing File")).toBe("Editing file");
@@ -23,7 +23,7 @@ describe("inSentence: a row phrase inside a sentence takes sentence case, a name
     expect(inSentence("Wants to Use context7")).toBe("Wants to use context7");
     expect(inSentence("Using a Tool")).toBe("Using a tool");
   });
-  it("recases Marshell's own tail after a dot, and never the harness's text", () => {
+  it("recases StackADE's own tail after a dot, and never the harness's text", () => {
     expect(inSentence("Status Limited · Set Up")).toBe("Status limited · set up");
     expect(inSentence("Working · Status Limited")).toBe("Working · status limited");
     expect(inSentence("Done · Edited 4 Files")).toBe("Done · Edited 4 Files");

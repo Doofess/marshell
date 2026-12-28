@@ -3,8 +3,8 @@
 
 use crate::hooks::risk::is_remote_path;
 use crate::store;
-use marshell_protocol::history::Client;
 use serde::{Deserialize, Serialize};
+use stackade_protocol::history::Client;
 use std::path::Path;
 
 pub mod archive;
@@ -16,7 +16,7 @@ pub mod marks;
 pub mod recorder;
 pub mod storage;
 
-/// What Marshell knows about one agent conversation. Stored as the `<id>.meta.json` sidecar. A sidecar from before #699
+/// What StackADE knows about one agent conversation. Stored as the `<id>.meta.json` sidecar. A sidecar from before #699
 /// can also list `recordings`, the terminal recordings the conversation ran in: they are deleted, so the list is not
 /// read, and the next write of the sidecar leaves it out.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -30,7 +30,7 @@ pub struct SessionMeta {
     pub updated_ms: u64,
     /// The session this tab had before this one (after a /clear), if any.
     pub previous_in_tab: Option<String>,
-    /// Where the conversation ran. Sidecars from before this field read as Marshell.
+    /// Where the conversation ran. Sidecars from before this field read as StackADE.
     #[serde(default)]
     pub client: Client,
     /// The preset the conversation's tab started with ("deepseek"), so Open in new tab starts it the same way. Only the
@@ -42,11 +42,11 @@ pub struct SessionMeta {
     /// None, and the index does not keep it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub distro: Option<String>,
-    /// The own agent the conversation ran as: the one Marshell launched its tab as, while that own agent ran in front and
+    /// The own agent the conversation ran as: the one StackADE launched its tab as, while that own agent ran in front and
     /// its program's hooks were this conversation's harness's (`Registry::own_agent_hooks`), never read from text. A writer
     /// that doesn't know it keeps the stored one, as for the preset. Sidecars from before this field read as None.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub own_agent: Option<marshell_protocol::history::OwnAgentRef>,
+    pub own_agent: Option<stackade_protocol::history::OwnAgentRef>,
 }
 
 impl store::Versioned for SessionMeta {
@@ -94,7 +94,7 @@ pub fn sidecar_allowed_in(agent: &str, path: &str, session_id: &str, distro: Opt
     if agent == "antigravity" {
         return antigravity_transcript_allowed(path, session_id, distro);
     }
-    // Marshell reads no recognised harness's transcript.
+    // StackADE reads no recognised harness's transcript.
     if crate::agents::recognised::get(agent).is_some() {
         return false;
     }
@@ -170,8 +170,8 @@ pub fn copy_event(agent: &str, event: &str) -> bool {
 }
 
 /// Reads the conversation in `text`, the decoded transcript of `agent`'s session. None for an agent whose
-/// transcripts Marshell doesn't read (a recognised harness among them).
-pub fn parse_for(agent: &str, text: &str, session_id: &str) -> Option<marshell_protocol::history::Conversation> {
+/// transcripts StackADE doesn't read (a recognised harness among them).
+pub fn parse_for(agent: &str, text: &str, session_id: &str) -> Option<stackade_protocol::history::Conversation> {
     match agent {
         "claude" => Some(crate::agents::claude::transcript::parse(text, session_id)),
         "codex" => Some(crate::agents::codex::rollout::parse(text, session_id)),
@@ -410,10 +410,10 @@ mod tests {
         assert!(sidecar_allowed("antigravity", &agy_path('/', &upper), &upper));
     }
 
-    /// A recognised harness's conversations are not Marshell's to read: no transcript path of one is allowed, no event
-    /// copies one and no reader parses one, Qwen Code's and Copilot CLI's included (an older Marshell read theirs).
+    /// A recognised harness's conversations are not StackADE's to read: no transcript path of one is allowed, no event
+    /// copies one and no reader parses one, Qwen Code's and Copilot CLI's included (an older StackADE read theirs).
     #[test]
-    fn a_recognised_harness_has_no_transcript_marshell_reads() {
+    fn a_recognised_harness_has_no_transcript_stackade_reads() {
         let qwen = format!("C:/Users/u/.qwen/projects/c--users-u-proj/chats/{ID}.jsonl");
         let copilot = format!("C:/Users/u/.copilot/session-state/{ID}/events.jsonl");
         let plain = format!("C:/Users/u/.cursor/{ID}.jsonl");

@@ -17,9 +17,9 @@ export type StripTab = {
   title: string;
   path: string;
   kind: TabKind;
-  /** Who `marshell open` opened it for: an agent id or `shell`; null for a tab the person opened. */
+  /** Who `stade open` opened it for: an agent id or `shell`; null for a tab the person opened. */
   openedBy: string | null;
-  /** Opened by `marshell open` and not yet in front of the person: it carries the opener's mark. */
+  /** Opened by `stade open` and not yet in front of the person: it carries the opener's mark. */
   unseen: boolean;
   /** The file has unsaved edits (a text tab): the tab shows a dot, and says so. */
   unsaved?: boolean;
@@ -31,7 +31,7 @@ export type StripTab = {
 export function tabTitle(t: Pick<StripTab, "path" | "openedBy"> & { unsaved?: boolean; preview?: boolean }): string {
   const edits = (t.preview === true ? " · Preview: double-click to keep" : "") + (t.unsaved === true ? " · Unsaved edits" : "");
   if (t.openedBy === null) return `${t.path}${edits}`;
-  if (t.openedBy === "shell") return `${t.path} · Opened with marshell open${edits}`;
+  if (t.openedBy === "shell") return `${t.path} · Opened with stade open${edits}`;
   return `${t.path} · Opened by ${agentLabel(t.openedBy)}${edits}`;
 }
 

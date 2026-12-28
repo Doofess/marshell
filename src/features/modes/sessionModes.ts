@@ -4,7 +4,7 @@ import type { CliId } from "../onboarding/types";
 import type { Mode } from "../sidebar/types";
 
 /**
- * Session modes: Marshell sets the mode, the same five for every supported harness (docs/PLAN.md "Session modes"). With Marshell's
+ * Session modes: StackADE sets the mode, the same five for every supported harness (docs/PLAN.md "Session modes"). With StackADE's
  * permission hook on, a session starts in its CLI's strictest native mode, so every request reaches the hook, and the hook
  * answers by the mode; only Plan and a CLI's own classifier (Full auto) need the native mode itself. With the hook off, each mode
  * is the CLI's own launch flag. A risky request gets a card in every mode. Flags checked against `--help` of Claude Code,
@@ -88,7 +88,7 @@ const NATIVE: Record<CliId, Record<Mode, string[] | null>> = {
 /** A stand-in that needs no hook: Codex's read-only sandbox, where nothing can change, for Plan. */
 const STAND_IN: Partial<Record<CliId, Partial<Record<Mode, string[]>>>> = { codex: { plan: STRICT.codex } };
 
-/** The modes whose meaning lives in the CLI itself, so the session must start in them even with Marshell's hook on. */
+/** The modes whose meaning lives in the CLI itself, so the session must start in them even with StackADE's hook on. */
 const KEEPS_NATIVE: Mode[] = ["plan", "full-auto"];
 
 /**
@@ -106,10 +106,10 @@ export function launchArgs(cli: string, mode: Mode, hooksOn: boolean): Launch | 
   return { args: STRICT[cli], native: mode === "manual" };
 }
 
-/** Whether the CLI judges requests itself in this mode (Full auto with a classifier of its own; none is known for Antigravity's `--mode auto`, so Marshell's risk check stands in). */
+/** Whether the CLI judges requests itself in this mode (Full auto with a classifier of its own; none is known for Antigravity's `--mode auto`, so StackADE's risk check stands in). */
 const classifies = (cli: CliId, mode: Mode) => mode === "full-auto" && cli !== "antigravity";
 
-/** What Marshell's hook answers when a CLI asks: allow, or ask (a card; the CLI's own prompt if approval is off). */
+/** What StackADE's hook answers when a CLI asks: allow, or ask (a card; the CLI's own prompt if approval is off). */
 export function decide(cli: CliId, mode: Mode, request: Request, risky: boolean): "allow" | "ask" {
   if (risky) return "ask";
   switch (mode) {
@@ -128,14 +128,14 @@ export function decide(cli: CliId, mode: Mode, request: Request, risky: boolean)
 }
 
 /**
- * Changing mode mid-session: instant when only Marshell's answer changes, native when the CLI's own mode must change too.
- * An own agent has no Marshell hook, so a mode it maps (`offered`, from the catalog) is always native and any other is unavailable;
+ * Changing mode mid-session: instant when only StackADE's answer changes, native when the CLI's own mode must change too.
+ * An own agent has no StackADE hook, so a mode it maps (`offered`, from the catalog) is always native and any other is unavailable;
  * a recognised harness is offered none (`offeredModes`).
  */
 export function switchKind(cli: string, from: Mode, to: Mode, hooksOn: boolean, offered?: readonly Mode[]): "instant" | "native" | "unavailable" {
   if (!isAdapter(cli)) return offered?.includes(to) ? "native" : "unavailable";
   if (!launchArgs(cli, to, hooksOn)) return "unavailable";
-  // Antigravity's mode is its own flag whatever Marshell's hook does, so a switch is never only Marshell's answer.
+  // Antigravity's mode is its own flag whatever StackADE's hook does, so a switch is never only StackADE's answer.
   if (!hooksOn || cli === "antigravity") return "native";
 
   const a = launchArgs(cli, from, true)!;

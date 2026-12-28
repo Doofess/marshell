@@ -1,5 +1,5 @@
 /**
- * What the person last chose for the sidebar, kept while Marshell runs and shared by every PDF tab (slice 6q-5, decision 10).
+ * What the person last chose for the sidebar, kept while StackADE runs and shared by every PDF tab (slice 6q-5, decision 10).
  * It is module state: a restart starts closed. It records choices only, so a sidebar that closed after a pick, by Esc or by a
  * click outside it, and a view shown for want of an outline, leave it as it was.
  */

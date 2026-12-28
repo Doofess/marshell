@@ -13,6 +13,6 @@ export type SshInfo = {
 target?: SshTarget, 
 /**
  * Where the remote shell last said it is (OSC 3008, an OSC 7 or an OSC 9;9 while `ssh` runs), exactly as it said
- * it. Absent while it has said nothing: Marshell never guesses a remote path.
+ * it. Absent while it has said nothing: StackADE never guesses a remote path.
  */
 directory?: string, };

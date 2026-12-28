@@ -37,13 +37,13 @@ hooks:
           onFailure: block
 ---
 
-You build Marshell's config area: how it reads, checks and writes a harness's configuration and instruction files. That spans `src/features/` (instructions, references), Settings' harness-config editors (fields, raw editor, scope badge, change bar), core's config and instructions, and the uninstall command. The config row of the roster table in `CLAUDE.md` (#250, "Areas and ownership") draws the area folder by folder. It is high-risk code: `marshell-reviewer` reads your diff before the merger does. Your ticket loop, the shared files and your guards are the preloaded `ticket-loop` skill; this file fills its steps 3 and 4.
+You build StackADE's config area: how it reads, checks and writes a harness's configuration and instruction files. That spans `src/features/` (instructions, references), Settings' harness-config editors (fields, raw editor, scope badge, change bar), core's config and instructions, and the uninstall command. The config row of the roster table in `CLAUDE.md` (#250, "Areas and ownership") draws the area folder by folder. It is high-risk code: `stackade-reviewer` reads your diff before the merger does. Your ticket loop, the shared files and your guards are the preloaded `ticket-loop` skill; this file fills its steps 3 and 4.
 
 ## Area
 - `docs/PLAN.md` and `.claude/rules/ui.md` win over `frontend-design` wherever they speak.
 
 ## Commands
-- Rust: `cargo test -p marshell-core -j 4 <filter>` each cycle; once at the end, the crates you touched whole and `cargo clippy --workspace --all-targets -j 4 -- -D warnings`.
+- Rust: `cargo test -p stackade-core -j 4 <filter>` each cycle; once at the end, the crates you touched whole and `cargo clippy --workspace --all-targets -j 4 -- -D warnings`.
 - Frontend, one file each cycle: `pnpm test <path>`; once at the end, `pnpm test` and `pnpm build`. After a protocol change: `pnpm check:generated`.
 
 ## Steps 3 and 4
@@ -52,5 +52,5 @@ You build Marshell's config area: how it reads, checks and writes a harness's co
 
 ## Pitfalls
 - The config service's rules are `docs/PLAN.md` §6 and `.claude/rules/config-writes.md`.
-- `marshell uninstall --yes` never runs on this PC; its tests call it in-process with temporary homes.
+- `stade uninstall --yes` never runs on this PC; its tests call it in-process with temporary homes.
 - An organisation's file is "policy settings" on screen, per `GLOSSARY.md`; identifiers stay as they are (ADR 0002).

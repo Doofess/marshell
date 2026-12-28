@@ -41,5 +41,5 @@ export const reviewCopies = (ep: Endpoint, project: string | null) => {
 /** The preview of deleting a doc and its copies. */
 export const previewDelete = (ep: Endpoint, ref: DocRef) => api<ConfigPreview>(ep, "POST", "/v1/instructions/delete", ref);
 
-/** The preview of one fix for a copy changed outside Marshell. */
+/** The preview of one fix for a copy changed outside StackADE. */
 export const previewCopyFix = (ep: Endpoint, fix: CopyFix) => api<ConfigPreview>(ep, "POST", "/v1/instructions/copy", fix);

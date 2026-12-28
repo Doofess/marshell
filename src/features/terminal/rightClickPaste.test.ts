@@ -72,7 +72,7 @@ describe("a right-click with Right-click pastes on", () => {
   it("holds several lines at PowerShell's prompt, with no Enter, and brackets them in a program that asks", async () => {
     clipboard.read.mockResolvedValue("one\r\ntwo\n");
     const nonce = "0123456789abcdef0123456789abcdef";
-    const t = await terminal(`\x1b]633;D;0;${nonce}\x1b\\\x1b]633;A;${nonce}\x1b\\PS> \x1b]633;P;MarshellAddLine=1;${nonce}\x1b\\`);
+    const t = await terminal(`\x1b]633;D;0;${nonce}\x1b\\\x1b]633;A;${nonce}\x1b\\PS> \x1b]633;P;StackadeAddLine=1;${nonce}\x1b\\`);
     t.rightClick();
     await settled();
     const br = String.fromCharCode(0xfdd0);

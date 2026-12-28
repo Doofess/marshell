@@ -1,4 +1,4 @@
-//! #607: Marshell writes no command line and Enter of its own into a running shell. `SCOPE.md` and ADR 0009 say why: a
+//! #607: StackADE writes no command line and Enter of its own into a running shell. `SCOPE.md` and ADR 0009 say why: a
 //! line typed for the person runs in whatever is at the prompt by then.
 //!
 //! The first test holds the list of every place that writes to a terminal, by its line of source: a new one, or a changed
@@ -10,7 +10,7 @@ mod common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use marshell_protocol::api::ShellFamily;
+use stackade_protocol::api::ShellFamily;
 use std::path::{Path, PathBuf};
 use tower::ServiceExt;
 
@@ -71,7 +71,7 @@ const WRITERS: [(&str, &str); 15] = [
         "../src-tauri/src/main.rs",
         "tauri::async_runtime::spawn_blocking(move || trusted.input(&tab_id, text.into_bytes()))",
     ),
-    // The person's own keys, from Marshell's window.
+    // The person's own keys, from StackADE's window.
     ("core/src/server/pty_ws.rs", "session.write_input(bytes);"),
     // `/input`: the token's text, with no control character.
     (
@@ -148,7 +148,7 @@ fn every_write_to_a_terminal_is_one_of_the_known_ones() {
 /// The token's text routes press no Enter: `/input`, `/fill` and `/send` (which the CLI and the skill call) refuse a line
 /// break and every key sequence, and nothing of the text reaches the terminal. The token's holder can still press one:
 /// the pty WebSocket takes the same token and carries the person's own keys, Enter among them, into any terminal but an
-/// administrator's (`pty_ws.rs`). That is a person's key from the window, never a line of Marshell's own.
+/// administrator's (`pty_ws.rs`). That is a person's key from the window, never a line of StackADE's own.
 #[tokio::test]
 async fn the_token_routes_never_press_enter() {
     let (cwd, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -183,12 +183,12 @@ async fn the_token_routes_never_press_enter() {
     assert_eq!(common::typed(&log, 2).await, b"ok");
 }
 
-/// Older windows sent "Allow Marshell to Input" (`allow_input`) with the settings. The route takes such a body, keeps the
+/// Older windows sent "Allow StackADE to Input" (`allow_input`) with the settings. The route takes such a body, keeps the
 /// rest of it, and neither saves nor answers the switch.
 #[tokio::test]
 async fn the_settings_route_keeps_nothing_of_the_old_input_switch() {
     let home = tempfile::tempdir().unwrap();
-    let app = marshell_core::server::router(marshell_core::server::AppState::new(
+    let app = stackade_core::server::router(stackade_core::server::AppState::new(
         common::TOKEN.into(),
         common::PORT,
         vec![common::ORIGIN.into()],
@@ -212,13 +212,13 @@ async fn the_settings_route_keeps_nothing_of_the_old_input_switch() {
             (status, String::from_utf8_lossy(&bytes).into_owned())
         }
     };
-    let mut settings = serde_json::to_value(marshell_protocol::api::Settings::default()).unwrap();
+    let mut settings = serde_json::to_value(stackade_protocol::api::Settings::default()).unwrap();
     settings["allow_input"] = true.into();
     settings["pause_warned"] = true.into();
     let (status, body) = call("PUT", Body::from(settings.to_string())).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let (_, now) = call("GET", Body::empty()).await;
-    let saved = std::fs::read_to_string(marshell_core::paths::settings_file(home.path())).unwrap();
+    let saved = std::fs::read_to_string(stackade_core::paths::settings_file(home.path())).unwrap();
     for text in [&now, &saved] {
         assert!(!text.contains("allow_input"), "{text}");
         let kept: serde_json::Value = serde_json::from_str(text).unwrap();

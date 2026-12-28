@@ -218,11 +218,11 @@ describe("the shell panel", () => {
   });
 
   it("posts a null cwd with no session", async () => {
-    const open = respond({ tab_id: "p1", cwd: "C:\\Users\\me\\Marshell" });
+    const open = respond({ tab_id: "p1", cwd: "C:\\Users\\me\\StackADE" });
     vi.stubGlobal("fetch", open);
     await expect(sessions.shellPanel(endpoint, null, { cols: 70, rows: 20, terminal_background: BG })).resolves.toEqual({
       tabId: "p1",
-      cwd: "C:\\Users\\me\\Marshell",
+      cwd: "C:\\Users\\me\\StackADE",
     });
     // No tab, so no `tab_id` key at all.
     expect(call(open).body).toEqual({ cwd: null, cols: 70, rows: 20, terminal_background: BG });

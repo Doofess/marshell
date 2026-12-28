@@ -5,9 +5,9 @@ use super::index::{Index, Opened};
 use super::marks::{self, Marks};
 use super::{SessionMeta, archive, sidecar_allowed_in, transcript_allowed};
 use crate::registry::Registry;
-use marshell_protocol::api::SessionState;
-use marshell_protocol::history::{ConversationMarks, HistoryEntry, HistoryPatch, HistoryQuery, SearchHit};
 use serde_json::Value;
+use stackade_protocol::api::SessionState;
+use stackade_protocol::history::{ConversationMarks, HistoryEntry, HistoryPatch, HistoryQuery, SearchHit};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -97,9 +97,9 @@ impl std::fmt::Display for DeleteRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::RunningInATab => f.write_str(
-                "This conversation is running in a terminal. Close the terminal first, then delete Marshell's copy.",
+                "This conversation is running in a terminal. Close the terminal first, then delete StackADE's copy.",
             ),
-            Self::Copying => f.write_str("Marshell is saving this conversation right now. Try again in a moment."),
+            Self::Copying => f.write_str("StackADE is saving this conversation right now. Try again in a moment."),
             Self::Failed(err) => write!(f, "{err:#}"),
         }
     }
@@ -236,7 +236,7 @@ impl History {
         self.note_event_as(agent, tab_id, body, at_ms, distro, None, false)
     }
 
-    /// `note_event`, for an event of a tab Marshell launched as the own agent `own`, whose program's hooks are `agent`'s
+    /// `note_event`, for an event of a tab StackADE launched as the own agent `own`, whose program's hooks are `agent`'s
     /// and which ran in front when the event came (the hook route decides that from the registry, never from the body).
     /// The conversation records it; None keeps what was recorded before.
     ///
@@ -251,7 +251,7 @@ impl History {
         body: &Value,
         at_ms: u64,
         distro: Option<&str>,
-        own: Option<&marshell_protocol::history::OwnAgentRef>,
+        own: Option<&stackade_protocol::history::OwnAgentRef>,
         below: bool,
     ) -> Option<SessionMeta> {
         // Codex's and Antigravity's sessions are linked by the first event that names them, whatever it is.
@@ -696,7 +696,7 @@ impl History {
     /// Reads the session's archive copy and replaces what the index holds of it. The file is read and parsed
     /// with the index free; the lock is held only for the write. An archive that can't be read in full leaves
     /// the session listed, marked limited, with nothing to search. Does nothing when there is no archive or
-    /// the agent isn't one whose transcripts Marshell reads. Blocking.
+    /// the agent isn't one whose transcripts StackADE reads. Blocking.
     pub fn reindex(&self, meta: &SessionMeta) {
         if super::parse_for(&meta.agent, "", &meta.session_id).is_none() {
             return;
@@ -732,11 +732,11 @@ impl History {
         }
     }
 
-    /// Copies a conversation the importer found outside Marshell into the archive and indexes it, on the
+    /// Copies a conversation the importer found outside StackADE into the archive and indexes it, on the
     /// caller's thread. The row goes into the index first, and the session counts as copying until the end, so
-    /// "Delete Marshell's copy" refuses meanwhile and `flush` waits for it. `Ok(false)` when nothing was
+    /// "Delete StackADE's copy" refuses meanwhile and `flush` waits for it. `Ok(false)` when nothing was
     /// done: the session is being copied by the hook path (the next scan tries again), or history is off.
-    /// A Marshell tab's ownership is kept by the index and the sidecar when `meta` has no tab. Blocking.
+    /// A StackADE tab's ownership is kept by the index and the sidecar when `meta` has no tab. Blocking.
     pub fn import(&self, meta: &SessionMeta, source: &Path) -> anyhow::Result<bool> {
         self.import_bytes(meta, &archive::read_source(source)?)
     }
@@ -853,7 +853,7 @@ impl History {
     }
 
     /// The conversation's sidecar, read now, when it still waits for a copy: it ran in a tab, its transcript is
-    /// one Marshell reads for its CLI, it has no archive file, and its copy was not deleted after it last ran
+    /// one StackADE reads for its CLI, it has no archive file, and its copy was not deleted after it last ran
     /// (a copy the user deleted stays deleted, unless the conversation ran in a tab again after the delete).
     /// Makes no file call on the transcript path, and holds no lock.
     fn waiting(&self, agent: &str, session_id: &str) -> Option<SessionMeta> {
@@ -874,7 +874,7 @@ impl History {
         }
     }
 
-    /// Copies every conversation that ran in a Marshell tab and has no copy, when its transcript is still there.
+    /// Copies every conversation that ran in a StackADE tab and has no copy, when its transcript is still there.
     /// `running_distros` lists the WSL distros that run now, within the deadline it is given. It is asked once to pick
     /// which distro conversations to try this pass, only when one is waiting, before any file call on its transcript
     /// path (a call on a stopped distro's share starts the distro), with the list's whole wait; and again right before
@@ -975,12 +975,12 @@ impl History {
                 | super::follow::Unfollowed::Late { .. },
             ) => return Ok(None),
             Err(super::follow::Unfollowed::Refused(why)) => anyhow::bail!(
-                "{} passes through a link Marshell won't follow ({why:?})",
+                "{} passes through a link StackADE won't follow ({why:?})",
                 reported.display()
             ),
             Err(super::follow::Unfollowed::OnNetwork) => {
                 anyhow::bail!(
-                    "{} is on a network location, which Marshell won't read",
+                    "{} is on a network location, which StackADE won't read",
                     reported.display()
                 )
             }
@@ -993,7 +993,7 @@ impl History {
         self.copying.lock().unwrap().is_empty()
     }
 
-    /// The Marshell home folder this history lives in.
+    /// The StackADE home folder this history lives in.
     pub fn home(&self) -> &Path {
         &self.home
     }
@@ -1087,8 +1087,8 @@ pub fn schedule_copy(history: Arc<History>, meta: SessionMeta) {
 mod tests {
     use super::*;
     use crate::paths;
-    use marshell_protocol::history::Client;
     use serde_json::{Value, json};
+    use stackade_protocol::history::Client;
     use std::path::Path;
 
     const ID: &str = "00000000-0000-4000-8000-000000000001";
@@ -1116,7 +1116,7 @@ mod tests {
     fn an_event_that_does_not_know_the_own_agent_keeps_the_one_recorded() {
         let home = tempfile::tempdir().unwrap();
         let history = History::open(home.path());
-        let own = marshell_protocol::history::OwnAgentRef {
+        let own = stackade_protocol::history::OwnAgentRef {
             id: "my-claude".into(),
             name: "My Claude".into(),
         };
@@ -1235,7 +1235,7 @@ mod tests {
                 preset: None,
             },
         );
-        registry.set_state("t1", marshell_protocol::api::SessionState::Ended);
+        registry.set_state("t1", stackade_protocol::api::SessionState::Ended);
         let _history = History::open(home.path()).with_registry(registry.clone());
         assert!(!registry.runs_conversation("claude", ID));
         registry.begin_resume("t1").unwrap();
@@ -1264,7 +1264,7 @@ mod tests {
             preset: None,
         };
         registry.reserve("t1", claude());
-        registry.set_state("t1", marshell_protocol::api::SessionState::Ended);
+        registry.set_state("t1", stackade_protocol::api::SessionState::Ended);
         let history = History::open(home.path()).with_registry(registry.clone());
         registry.reserve("t2", claude());
         history.note_event("claude", "t2", &body(STOP, home.path(), LATER), 3000, None);
@@ -1505,7 +1505,7 @@ mod tests {
         let body = codex_body(CODEX_START, home.path(), ID);
         assert_eq!(history.note_event("codex", "t1", &body, 1000, None), None);
         let row = history.get("codex", ID).unwrap().unwrap();
-        assert_eq!((row.tab_id.as_str(), row.client), ("t1", Client::Marshell));
+        assert_eq!((row.tab_id.as_str(), row.client), ("t1", Client::Stackade));
         assert_eq!(row.started_ms, 1000);
         let (_, side) = crate::history::archive::archive_paths(home.path(), "codex", ID);
         let meta = crate::history::archive::read_meta(home.path(), "codex", ID)
@@ -1514,7 +1514,7 @@ mod tests {
         assert!(side.exists());
         assert_eq!(
             (meta.agent.as_str(), meta.tab_id.as_str(), meta.client),
-            ("codex", "t1", Client::Marshell)
+            ("codex", "t1", Client::Stackade)
         );
         assert_eq!(history.latest_for_tab("t1").unwrap().session_id, ID);
     }
@@ -1551,7 +1551,7 @@ mod tests {
         assert_eq!(meta.tab_id, "t1");
         assert_eq!(meta.transcript_path, body["transcript_path"].as_str().unwrap());
         let row = history.get("codex", ID).unwrap().unwrap();
-        assert_eq!((row.tab_id.as_str(), row.client), ("t1", Client::Marshell));
+        assert_eq!((row.tab_id.as_str(), row.client), ("t1", Client::Stackade));
         let stored = crate::history::archive::read_meta(home.path(), "codex", ID)
             .unwrap()
             .unwrap();
@@ -1633,7 +1633,7 @@ mod tests {
         // The folder is the tab's: the fixture's workspacePaths is empty.
         assert_eq!(
             (row.tab_id.as_str(), row.cwd.as_str(), row.client),
-            ("t1", "C:/work/app", Client::Marshell)
+            ("t1", "C:/work/app", Client::Stackade)
         );
         assert_eq!(row.transcript_path, body["transcriptPath"].as_str().unwrap());
         assert_eq!((row.started_ms, row.updated_ms), (1000, 1000));
@@ -1667,7 +1667,7 @@ mod tests {
     }
 
     /// A recognised harness's hook events link no session and ask for no copy, Qwen Code's and Copilot CLI's included
-    /// (an older Marshell linked theirs): History keeps no row of one.
+    /// (an older StackADE linked theirs): History keeps no row of one.
     #[test]
     fn a_recognised_harness_event_links_nothing() {
         let home = tempfile::tempdir().unwrap();

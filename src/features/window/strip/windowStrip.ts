@@ -85,7 +85,7 @@ export function watchWindowStrip(controls: HTMLElement, doc: Document = document
   const send = (shown: boolean, paint: StripPaint | null) =>
     invoke<void>("set_window_strip", { shown, paint }).catch((error: unknown) => {
       // Not silent: until the next change the strip keeps its old pictures, or none.
-      console.error("Marshell: the window buttons' strip couldn't be updated.", error);
+      console.error("StackADE: the window buttons' strip couldn't be updated.", error);
       throw error;
     });
   const sync = stripSync(() => {

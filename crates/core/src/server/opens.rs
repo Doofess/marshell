@@ -1,4 +1,4 @@
-//! `marshell open`: a web address or a file for a session's side pane. The app is the only writer of the pane's
+//! `stade open`: a web address or a file for a session's side pane. The app is the only writer of the pane's
 //! tabs, so the core adds nothing itself: a request waits here, `/v1/events` shows the app what is waiting, and the
 //! app answers each one through `POST /v1/pane/opens/done` once the tab is in (or it refused it). The route that
 //! took the request waits for that answer for a few seconds, so the command can say how it went.
@@ -8,7 +8,7 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use marshell_protocol::api::{OpenRequest, PaneOpen, PaneOpenDone, PaneOpensDone};
+use stackade_protocol::api::{OpenRequest, PaneOpen, PaneOpenDone, PaneOpensDone};
 use std::sync::Mutex;
 use std::time::Duration;
 use tokio::sync::{oneshot, watch};
@@ -16,7 +16,7 @@ use tokio::sync::{oneshot, watch};
 /// How many requests may wait for the app. One more is refused.
 pub const MAX_WAITING: usize = 64;
 /// How many opens a hook asked for may wait for the app: half the queue, so an agent that writes many files can't
-/// refuse a `marshell open`.
+/// refuse a `stade open`.
 pub const MAX_AUTO_WAITING: usize = 32;
 /// The longest address or path, in characters.
 pub const TARGET_MAX: usize = 4096;
@@ -26,8 +26,8 @@ pub const DEFAULT_WAIT: Duration = Duration::from_secs(5);
 const BAD_ADDRESS: &str = "That address can't be opened in the side pane.";
 const BAD_PATH: &str = "That path can't be opened in the side pane.";
 const NO_PAGES: &str = "Browser tabs aren't available on this system yet.";
-const FULL: &str = "Too many tabs are waiting to open. Try again when Marshell's window is back.";
-const LATE: &str = "Marshell hasn't answered yet. The tab opens when its window does.";
+const FULL: &str = "Too many tabs are waiting to open. Try again when StackADE's window is back.";
+const LATE: &str = "StackADE hasn't answered yet. The tab opens when its window does.";
 
 /// How a waiting request ended.
 #[derive(Debug, PartialEq, Eq)]

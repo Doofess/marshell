@@ -4,14 +4,14 @@
 //! The key is read from `DEEPSEEK_API_KEY` at launch and goes into the one child's environment, as
 //! `ANTHROPIC_AUTH_TOKEN`. Nothing here stores, logs or returns it: `PresetLaunch` has no `Debug`.
 
-use marshell_protocol::api::ShellFamily;
+use stackade_protocol::api::ShellFamily;
 
 pub const DEEPSEEK: &str = "deepseek";
 
 /// The environment variable the key is read from.
 pub const DEEPSEEK_KEY_VAR: &str = "DEEPSEEK_API_KEY";
 
-pub const NO_KEY: &str = "Set DEEPSEEK_API_KEY, then restart Marshell to start DeepSeek.";
+pub const NO_KEY: &str = "Set DEEPSEEK_API_KEY, then restart StackADE to start DeepSeek.";
 pub const NOT_ON_WSL: &str = "DeepSeek starts from a Windows shell profile, not WSL.";
 pub const CLAUDE_ONLY: &str = "DeepSeek runs on Claude Code only.";
 
@@ -49,7 +49,7 @@ pub fn strips(name: &str) -> bool {
 
 /// The DeepSeek launch. `key` is `DEEPSEEK_API_KEY` as read now (empty or blank counts as unset). The child's inherited
 /// `ANTHROPIC_*` variables are not listed here: the spawn drops what `strips` accepts from the environment the pty
-/// really builds, which includes the registry's values that Marshell's own names would miss.
+/// really builds, which includes the registry's values that StackADE's own names would miss.
 pub fn deepseek(key: Option<String>, family: ShellFamily) -> Result<PresetLaunch, String> {
     if family == ShellFamily::Wsl {
         return Err(NOT_ON_WSL.into());
@@ -79,7 +79,7 @@ pub fn problem(id: &str, key: Option<String>) -> Option<String> {
 mod tests {
     use super::*;
 
-    const KEY: &str = "sk-marshell-test-0000";
+    const KEY: &str = "sk-stackade-test-0000";
 
     #[test]
     fn deepseek_env_is_the_documented_set() {
@@ -110,7 +110,7 @@ mod tests {
     fn deepseek_refuses_without_a_key_and_on_wsl() {
         for key in [None, Some(String::new()), Some("  ".into())] {
             let err = deepseek(key, ShellFamily::PowerShell).err().unwrap();
-            assert_eq!(err, "Set DEEPSEEK_API_KEY, then restart Marshell to start DeepSeek.");
+            assert_eq!(err, "Set DEEPSEEK_API_KEY, then restart StackADE to start DeepSeek.");
         }
         let err = deepseek(Some(KEY.into()), ShellFamily::Wsl).err().unwrap();
         assert_eq!(err, "DeepSeek starts from a Windows shell profile, not WSL.");

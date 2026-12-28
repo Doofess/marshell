@@ -1,10 +1,20 @@
-# Marshell
+# StackADE
 
-Marshell is a terminal: a desktop app that runs and watches tabs, for AI harnesses and for any other program, grouped by project.
+StackADE is a terminal: a desktop app that runs and watches tabs, for AI harnesses and for any other program, grouped by project.
 
 Until #397, the app's screen and `docs/PLAN.md` keep "terminal" and "History", new on-screen copy matches them, and a review doesn't flag those words (ADR 0006).
 
 ## Language
+
+### The product
+
+**StackADE**:
+This app: an Agentic Development Environment (ADE). In writing, "a StackADE" and "an ADE". Folders, packages and the StackADE skill's own name are spelled `stackade`.
+_Avoid_: Stackade on screen, Marshell (the name until #722)
+
+**`stade`**:
+StackADE's command, as in `stade list`. Short for the name.
+_Avoid_: `stackade` as the command, `ade`, `stk`
 
 ### Projects and tabs
 
@@ -16,7 +26,7 @@ _Avoid_: workspace, repo
 A Worktree (short for working tree) is an isolated directory workspace containing a live, editable copy of a project's files where an agent or developer performs changes, builds, and tests independently from other workspaces. Git project or not.
 
 **Terminal**:
-The window that shows text and takes your keystrokes, such as Windows Terminal, ConEmu or Cmder. Marshell is a terminal. A terminal is the program, not what runs inside it: those are a shell, a harness or another program, each in a tab.
+The window that shows text and takes your keystrokes, such as Windows Terminal, ConEmu or Cmder. StackADE is a terminal. A terminal is the program, not what runs inside it: those are a shell, a harness or another program, each in a tab.
 _Avoid_: shell, session, tab
 
 **Shell**:
@@ -24,7 +34,7 @@ A command-line program that runs in a terminal: sh, bash, zsh, fish, dash, ksh, 
 _Avoid_: terminal
 
 **Tab**:
-Each item in Marshell's list: one shell, harness or other program running, with its own screen, status and tab id. The code already says tab (`tab_id`, `docs/adr/0002-code-keeps-session-and-tab-names.md`), and Windows Terminal, ConEmu and Cmder call these tabs too. Not the side pane's tabs (see Panel tab).
+Each item in StackADE's list: one shell, harness or other program running, with its own screen, status and tab id. The code already says tab (`tab_id`, `docs/adr/0002-code-keeps-session-and-tab-names.md`), and Windows Terminal, ConEmu and Cmder call these tabs too. Not the side pane's tabs (see Panel tab).
 _Avoid_: terminal, session, pane
 
 **Tab id**:
@@ -58,7 +68,7 @@ _Avoid_: working folder, cwd
 A single, continuous run or working instance of an AI agent that tracks its conversation, state, tool calls, and results across multiple steps or user turns. One at a time per tab that runs a harness. Resume session continues one, and session history lists them. In short: an AI agent, plus its tab and its harness.
 
 **Session history**:
-The feature that lists a harness's past sessions, which Marshell reads for each supported harness, and lets you open, resume or fork one. The page's title says "History" until #397 (ADR 0006).
+The feature that lists a harness's past sessions, which StackADE reads for each supported harness, and lets you open, resume or fork one. The page's title says "History" until #397 (ADR 0006).
 _Avoid_: History
 
 **Conversation**:
@@ -75,10 +85,10 @@ The software infrastructure surrounding an AI model that turns its raw reasoning
 _Avoid_: agent CLI, runtime, company
 
 **Supported harness**:
-A harness Marshell has an adapter for, so it hooks it, configures it through the config service and reads its session history.
+A harness StackADE has an adapter for, so it hooks it, configures it through the config service and reads its session history.
 
 **Recognised harness**:
-A harness Marshell detects and labels with its mark, colour and name, and whose basic information it reads without ever writing its configuration. Marshell recognises a harness only if its vendor offers an official install of a CLI that starts a terminal UI. A terminal UI from a third party, or one you have to set up yourself, doesn't count (`docs/adr/0005-recognised-harnesses-need-an-official-install.md`).
+A harness StackADE detects and labels with its mark, colour and name, and whose basic information it reads without ever writing its configuration. StackADE recognises a harness only if its vendor offers an official install of a CLI that starts a terminal UI. A terminal UI from a third party, or one you have to set up yourself, doesn't count (`docs/adr/0005-recognised-harnesses-need-an-official-install.md`).
 _Avoid_: other agent, manifest agent
 
 **LLM**:
@@ -151,11 +161,11 @@ Language Server Protocol (LSP) is an open JSON-RPC 2.0 standard (originally crea
 The company behind a harness, whose colour and mark identify that harness's tabs.
 
 **Own agent**:
-A harness setup the user defines in Marshell, such as a preset for another model provider.
+A harness setup the user defines in StackADE, such as a preset for another model provider.
 _Avoid_: custom agent, custom CLI
 
 **Adapter**:
-Marshell's integration for one supported harness: how it is found, launched, hooked and read.
+StackADE's integration for one supported harness: how it is found, launched, hooked and read.
 
 **Skill**:
 An AI Agent Skill is a modular, self-contained directory (anchored by a SKILL.md file) that packages domain-specific instructions, workflows, scripts, and reference assets so an agent can load specialized expertise on demand—rather than stuffing everything into its permanent system prompt.
@@ -169,8 +179,8 @@ Declarative agent personas with YAML frontmatter. Comes with a list of capabilit
 **Capability**:
 What an agent can do, in all its kinds: Tools, Hooks, Skills, Plugins, MCPs, LSPs and Connectors.
 
-**Marshell skill**:
-The skill Marshell installs in each harness so its agents can drive Marshell.
+**StackADE skill**:
+The skill StackADE installs in each harness so its agents can drive StackADE.
 
 ### The window
 
@@ -194,8 +204,8 @@ One of the side pane's views: Browser, Files or Changes, each with its own panel
 One item open in a side-pane panel, such as a page in Browser, a file in Files or a diff in Changes. Not a tab in the list (see Tab).
 
 **Sidebar Shell**:
-A shell that is always there at the bottom of the sidebar, for the person and for Marshell alike, which can be moved into the tab list as a shell tab. The code's own identifiers and comments keep "shell panel", as ADR 0002 keeps "session".
-_Avoid_: shell panel, Marshell's Terminal
+A shell that is always there at the bottom of the sidebar, for the person and for StackADE alike, which can be moved into the tab list as a shell tab. The code's own identifiers and comments keep "shell panel", as ADR 0002 keeps "session".
+_Avoid_: shell panel, StackADE's Terminal
 
 **Page**:
 A full-window view, such as Session history, Instructions or Settings.
@@ -246,13 +256,13 @@ _Avoid_: unseen, Done unseen, unread on its own
 ### Configuration and instructions
 
 **Config service**:
-The one way Marshell changes a harness's configuration: every change is previewed, backed up and undoable.
+The one way StackADE changes a harness's configuration: every change is previewed, backed up and undoable.
 
 **Managed file**:
-A file Marshell writes and tracks through the config service.
+A file StackADE writes and tracks through the config service.
 
 **Policy settings**:
-An organisation's settings file that overrides the user's and that Marshell never writes.
+An organisation's settings file that overrides the user's and that StackADE never writes.
 _Avoid_: managed settings
 
 **Instructions**:
@@ -262,4 +272,4 @@ In AI agent systems, Instructions define how the agent should behave across turn
 A harness's own instructions file, such as `CLAUDE.md` or `AGENTS.md`.
 
 **Instruction library**:
-The named instruction docs Marshell keeps and copies into each harness.
+The named instruction docs StackADE keeps and copies into each harness.

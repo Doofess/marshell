@@ -9,9 +9,9 @@ mod common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use marshell_core::registry::{HarnessReport, Start};
-use marshell_core::server::{AppState, router};
-use marshell_protocol::api::{Profile, ShellFamily};
+use stackade_core::registry::{HarnessReport, Start};
+use stackade_core::server::{AppState, router};
+use stackade_protocol::api::{Profile, ShellFamily};
 use std::path::Path;
 use std::time::{Duration, Instant};
 use tower::ServiceExt;
@@ -21,7 +21,7 @@ const PORT: u16 = 5555;
 const ORIGIN: &str = "http://tauri.localhost";
 /// A copy of fake-agent that the watcher reads as Codex (the `codex-` prefix), under a name no real program uses. Never
 /// `codex.exe`: the person's own Codex runs on this machine.
-const CODEX_COPY: &str = "codex-marshell-test.exe";
+const CODEX_COPY: &str = "codex-stackade-test.exe";
 
 /// `cmd /k` running `line`: the shell stays after the program.
 fn cmd_running(id: &str, line: String) -> Profile {
@@ -153,7 +153,7 @@ async fn remove(dir: tempfile::TempDir) {
     std::fs::remove_dir_all(dir.path()).ok();
 }
 
-/// The OSC 7 report a shell prints for `dir`, its path percent-encoded as Marshell's scripts encode it.
+/// The OSC 7 report a shell prints for `dir`, its path percent-encoded as StackADE's scripts encode it.
 fn osc7(dir: &str) -> String {
     let mut path = String::new();
     for byte in dir.bytes() {
@@ -231,7 +231,7 @@ fn own_agent(home: &Path, dir: &Path, life: u32) -> std::path::PathBuf {
     std::fs::copy(env!("CARGO_BIN_EXE_fake-agent"), &program).unwrap();
     let own = serde_json::json!({
         "id": "stand-in", "name": "Stand in", "cli": "Stand in", "mark": "copilot",
-        "commands": [program.to_string_lossy()], "exe_names": ["stand-in-marshell-test"],
+        "commands": [program.to_string_lossy()], "exe_names": ["stand-in-stackade-test"],
         "prompt": {"style": "flag", "flag": "--prompt"}, "continue": null,
         "modes": {"manual": ["sleep"], "plan": ["sleep-then-exit", life.to_string()], "full-auto": ["sleep"]},
     });
@@ -244,7 +244,7 @@ fn own_agent(home: &Path, dir: &Path, life: u32) -> std::path::PathBuf {
 }
 
 /// The stand-in harness: a copy of fake-agent under a name no real program uses, run by its full path.
-const STAND_IN: &str = "stand-in-marshell-test.exe";
+const STAND_IN: &str = "stand-in-stackade-test.exe";
 
 /// cmd, as the shell a harness launches in.
 fn cmd() -> Profile {
@@ -307,7 +307,7 @@ async fn a_launched_harness_that_returns_to_its_shell_leaves_a_shell_tab() {
     assert_eq!(open_status, StatusCode::ACCEPTED);
     assert_eq!(opened_by, vec!["shell".to_string()]);
     assert_eq!(launched["harness"], "stand-in", "{launched}");
-    // Marshell launched the own agent, so the row takes its name from agents.json while it runs, and its shell's after.
+    // StackADE launched the own agent, so the row takes its name from agents.json while it runs, and its shell's after.
     assert_eq!(launched["name"], "Stand in", "{launched}");
     assert_eq!(back["name"], "cmd", "{back}");
     // What it was launched as stays, for Restart; the shell stays too.
@@ -374,7 +374,7 @@ async fn hook_reports_and_the_watcher_arriving_together_agree() {
         // The watcher's own reading, which names the copy's program, not the hooks' `codex`.
         r["harness"] == "codex"
             && r["current_dir"] == text(&worktree)
-            && r["foreground"]["program"] == "codex-marshell-test"
+            && r["foreground"]["program"] == "codex-stackade-test"
     })
     .await;
     reporter.await.unwrap();
@@ -461,7 +461,7 @@ async fn an_npm_harness_running_another_below_it_names_the_row() {
     let tab = open(&app, "Command Prompt", dir.path(), serde_json::json!({})).await;
 
     let running = until_row(&app, &tab, "the watcher read Codex below node", |r| {
-        r["foreground"]["program"] == "codex-marshell-test"
+        r["foreground"]["program"] == "codex-stackade-test"
     })
     .await;
     // A few more readings: it stays.
@@ -498,10 +498,10 @@ async fn a_typed_name_is_never_replaced() {
 }
 
 /// A name the person typed stays on a tab launched as an own agent too, while it runs and after it returns to its shell.
-/// And an own agent that a shell tab's shell runs, which Marshell only sees, names nothing: the row keeps its shell's
+/// And an own agent that a shell tab's shell runs, which StackADE only sees, names nothing: the row keeps its shell's
 /// name, as for any harness that has no name of its own.
 #[tokio::test]
-async fn an_own_agent_names_only_the_tab_marshell_launched_as_it() {
+async fn an_own_agent_names_only_the_tab_stackade_launched_as_it() {
     let home = tempfile::tempdir().unwrap();
     let work = tempfile::tempdir().unwrap();
     // Under the target folder, whose path has no space for cmd to split.
@@ -540,7 +540,7 @@ async fn an_own_agent_names_only_the_tab_marshell_launched_as_it() {
 }
 
 /// An own agent is often a supported harness's program set up another way (a preset for another model provider), so the
-/// watcher reads the launched own agent's program as that harness. It is still the own agent Marshell launched: the row
+/// watcher reads the launched own agent's program as that harness. It is still the own agent StackADE launched: the row
 /// keeps its harness and its name, not the supported harness's. Windows PowerShell runs the launch line's program as its
 /// own child, the first program of the chain the watcher reads (cmd puts a cmd between).
 #[tokio::test]
@@ -610,10 +610,10 @@ async fn codex_hook(app: &axum::Router, role: &str, tab: &str, body: &str, sessi
         .uri("/v1/hook")
         .header(header::HOST, format!("127.0.0.1:{PORT}"))
         .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
-        .header("x-marshell-role", role)
-        .header("x-marshell-agent", "codex")
-        .header("x-marshell-tab", tab)
-        .header("x-marshell-version", "0.0.0")
+        .header("x-stackade-role", role)
+        .header("x-stackade-agent", "codex")
+        .header("x-stackade-tab", tab)
+        .header("x-stackade-version", "0.0.0")
         .body(Body::from(json.to_string()))
         .unwrap();
     app.clone().oneshot(req).await.unwrap().status()
@@ -648,10 +648,10 @@ async fn an_own_agent_running_a_harness_program_shows_that_harnesss_status() {
             .and_then(|s| s.live)
             .map(|l| l.state)
     };
-    use marshell_protocol::api::LiveState;
+    use stackade_protocol::api::LiveState;
     for (case, extra, name) in [
         (
-            "named by Marshell",
+            "named by StackADE",
             serde_json::json!({ "agent": "stand-in", "mode": "full-auto" }),
             "Stand in",
         ),
@@ -662,7 +662,7 @@ async fn an_own_agent_running_a_harness_program_shows_that_harnesss_status() {
         ),
     ] {
         let tab = open(&app, "cmd", work.path(), extra).await;
-        until_runs(&st, &tab, "codex-marshell-test").await;
+        until_runs(&st, &tab, "codex-stackade-test").await;
         codex_hook(&app, "event", &tab, START, MAIN).await;
         codex_hook(&app, "event", &tab, PROMPT, MAIN).await;
         let working = live(&tab);
@@ -711,7 +711,7 @@ async fn until_saved(home: &Path, tab: &str, what: &str, done: impl Fn(&serde_js
 }
 
 /// layout.json keeps the harness running in each tab, so a core started after this one was killed lists the tab with
-/// the harness that ran in it (what Resume brings back), under its name. Marshell named it, so once the tab runs again
+/// the harness that ran in it (what Resume brings back), under its name. StackADE named it, so once the tab runs again
 /// its name follows what runs in it.
 #[tokio::test]
 async fn the_harness_running_in_a_tab_comes_back_after_the_process_was_killed() {
@@ -805,7 +805,7 @@ async fn an_own_agents_name_comes_back_after_the_process_was_killed() {
     assert_eq!(resumed["name"], "Stand in", "{resumed}");
 }
 
-/// Only the program Marshell launched as the own agent says whose hooks speak for it, not any command `agents.json` lists:
+/// Only the program StackADE launched as the own agent says whose hooks speak for it, not any command `agents.json` lists:
 /// an own agent that runs a wrapper of its own, listed before `codex`, is no preset that runs Codex. A `codex exec` the
 /// wrapper runs inside it reports from the tab, and drives nothing on the row.
 #[tokio::test]
@@ -843,7 +843,7 @@ async fn only_the_launched_program_gives_an_own_agent_its_harnesss_status() {
         serde_json::json!({ "agent": "stand-in", "mode": "full-auto" }),
     )
     .await;
-    until_runs(&st, &tab, "stand-in-marshell-test").await;
+    until_runs(&st, &tab, "stand-in-stackade-test").await;
     let before = row(&app, &tab).await;
     codex_hook(&app, "event", &tab, START, INNER).await;
     codex_hook(&app, "event", &tab, PROMPT, INNER).await;
@@ -858,7 +858,7 @@ async fn only_the_launched_program_gives_an_own_agent_its_harnesss_status() {
     assert!(after["live"].is_null(), "{after}");
 }
 
-/// The version that gates a launched own agent's status is its own program's, the one Marshell launched (a preset that
+/// The version that gates a launched own agent's status is its own program's, the one StackADE launched (a preset that
 /// runs a Codex of its own, by its full path), not that of a Codex on PATH, which here there is none of.
 #[tokio::test]
 async fn an_own_agents_status_is_gated_by_its_own_programs_version() {
@@ -868,7 +868,7 @@ async fn an_own_agents_status_is_gated_by_its_own_programs_version() {
     let work = tempfile::tempdir().unwrap();
     let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     // A fake-agent copy that answers `--version` as Codex 0.163.0 does.
-    let program = dir.path().join("codex-versioned-marshell-test.exe");
+    let program = dir.path().join("codex-versioned-stackade-test.exe");
     std::fs::copy(env!("CARGO_BIN_EXE_fake-agent"), &program).unwrap();
     let own = serde_json::json!({
         "id": "stand-in", "name": "Stand in", "cli": "Stand in", "mark": "copilot",
@@ -895,7 +895,7 @@ async fn an_own_agents_status_is_gated_by_its_own_programs_version() {
         serde_json::json!({ "agent": "stand-in", "mode": "full-auto" }),
     )
     .await;
-    until_runs(&st, &tab, "codex-versioned-marshell-test").await;
+    until_runs(&st, &tab, "codex-versioned-stackade-test").await;
     codex_hook(&app, "event", &tab, PROMPT, MAIN).await;
     let after = row(&app, &tab).await;
     stop(&st, &tab);
@@ -956,7 +956,7 @@ async fn an_own_agent_running_a_harness_program_shows_its_status_after_a_restart
     };
     // Asserted before the wait, which a refused Resume would never end.
     assert!(resumed_status.is_success(), "{resumed_status}");
-    until_runs(&second, &tab, "codex-marshell-test").await;
+    until_runs(&second, &tab, "codex-stackade-test").await;
     codex_hook(&app, "event", &tab, PROMPT, MAIN).await;
     let working = live();
     codex_hook(&app, "event", &tab, STOP, MAIN).await;
@@ -964,14 +964,14 @@ async fn an_own_agent_running_a_harness_program_shows_its_status_after_a_restart
     let after = row(&app, &tab).await;
     stop(&second, &tab);
     remove(dir).await;
-    use marshell_protocol::api::LiveState;
+    use stackade_protocol::api::LiveState;
     assert_eq!(working, Some(LiveState::Working));
     assert_eq!(done, Some(LiveState::Done));
     assert_eq!(after["harness"], "stand-in", "{after}");
     assert_eq!(after["name"], "Stand in", "{after}");
 }
 
-/// A tab closed while a harness ran under Marshell's name for it comes back, reopened, named after what runs in it
+/// A tab closed while a harness ran under StackADE's name for it comes back, reopened, named after what runs in it
 /// again: the harness's name it had at close is not taken for one someone chose.
 #[tokio::test]
 async fn a_reopened_tab_names_itself_after_what_runs_in_it_again() {

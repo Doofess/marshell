@@ -2,7 +2,7 @@ import type { RepoScripts } from "../../generated/RepoScripts";
 import type { SessionInfo } from "../../generated/SessionInfo";
 import { sessionRunning } from "../sessions/resumeState";
 
-/** What a task's confirm view says about the repo's `marshell.json`. Each variant carries the file as it was read. */
+/** What a task's confirm view says about the repo's `stackade.json`. Each variant carries the file as it was read. */
 export type ConfirmScripts =
   | { kind: "ask"; scripts: RepoScripts; allowLabel: string; cancelLabel: string; /** The task already exists: only the card shows, with no commands and no way back. */ only?: boolean }
   | { kind: "setup"; scripts: RepoScripts; script: string }

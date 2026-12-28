@@ -294,7 +294,7 @@ fn act(button: Button) {
         Button::Close => window.close(),
     };
     if let Err(e) = result {
-        eprintln!("Marshell: the window strip's {button:?} button failed: {e}");
+        eprintln!("StackADE: the window strip's {button:?} button failed: {e}");
     }
 }
 
@@ -549,17 +549,17 @@ unsafe extern "system" fn strip_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpara
 /// own buttons stay what the person sees.
 pub fn install(app: &tauri::AppHandle) {
     let Some(window) = crate::main_window(app) else {
-        eprintln!("Marshell: no window strip this run: no main window");
+        eprintln!("StackADE: no window strip this run: no main window");
         return;
     };
     let parent = match window.hwnd() {
         Ok(hwnd) => hwnd.0 as HWND,
         Err(e) => {
-            eprintln!("Marshell: no window strip this run: {e}");
+            eprintln!("StackADE: no window strip this run: {e}");
             return;
         }
     };
-    let class: Vec<u16> = "MarshellWindowStrip\0".encode_utf16().collect();
+    let class: Vec<u16> = "StackadeWindowStrip\0".encode_utf16().collect();
     let title: Vec<u16> = "Window buttons\0".encode_utf16().collect();
     // SAFETY: plain Win32 calls on the thread that owns the parent window. The class and title buffers outlive the calls
     // that read them, and the strip's state is not locked, as creating the window sends it messages.
@@ -595,7 +595,7 @@ pub fn install(app: &tauri::AppHandle) {
         )
     };
     if hwnd.is_null() {
-        eprintln!("Marshell: no window strip this run: the window was not made");
+        eprintln!("StackADE: no window strip this run: the window was not made");
         return;
     }
     clip_webviews(parent);

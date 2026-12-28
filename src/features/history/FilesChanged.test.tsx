@@ -61,15 +61,15 @@ describe("FilesChanged", () => {
     expect(out).not.toContain("Claude Code");
   });
 
-  // An older Marshell kept Qwen Code's and Copilot CLI's conversations (recognised harnesses since #359 and #360): each is
-  // named as itself, and no tools are named, since Marshell no longer reads either one's transcript.
+  // An older StackADE kept Qwen Code's and Copilot CLI's conversations (recognised harnesses since #359 and #360): each is
+  // named as itself, and no tools are named, since StackADE no longer reads either one's transcript.
   for (const [agent, name] of [
     ["qwen", "Qwen Code"],
     ["copilot", "Copilot CLI"],
   ] as const) {
     it(`names ${name}, not Claude Code or its tools, in an older ${name} conversation`, () => {
       const out = html({ ...conv([[]]), agent });
-      expect(out).toContain(`Only the edits Marshell recorded from ${name} are listed. Changes made through shell commands, such as sed or a code generator, aren&#x27;t.`);
+      expect(out).toContain(`Only the edits StackADE recorded from ${name} are listed. Changes made through shell commands, such as sed or a code generator, aren&#x27;t.`);
       expect(out).toContain(`${name} didn&#x27;t edit any files in this conversation.`);
       expect(out).not.toContain("Claude Code");
       expect(out).not.toContain("Edit and Write");

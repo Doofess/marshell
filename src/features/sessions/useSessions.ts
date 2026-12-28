@@ -33,7 +33,7 @@ export type SessionsState = {
   shellPanel: ShellPanelTurns | null;
   /** The permission requests being held, oldest first. Replaced whole by every `permissions` frame. */
   permissions: PermissionView[];
-  /** The `marshell open` requests still waiting for the app, oldest first. Replaced whole by every `opens` frame. */
+  /** The `stade open` requests still waiting for the app, oldest first. Replaced whole by every `opens` frame. */
   opens: PaneOpen[];
   selectedId: string | undefined;
   /** True once the core has sent the list on this connection, so an empty list really is empty. */
@@ -44,7 +44,7 @@ export type SessionsState = {
 };
 
 const EMPTY: SessionsState = { endpoint: null, profiles: [], defaultProfileId: "", infos: [], closed: [], conversations: [], shellPanel: null, permissions: [], opens: [], selectedId: undefined, loaded: false, restarts: 0, error: null };
-const FAILED_TEXT = "Marshell's core stopped and could not restart. Restart Marshell to continue.";
+const FAILED_TEXT = "StackADE's core stopped and could not restart. Restart StackADE to continue.";
 
 /** Which session is selected after the list changed: the newest one, else the same one, else its neighbour. */
 function nextSelection(prev: SessionInfo[], next: SessionInfo[], selectedId: string | undefined, firstSnapshot: boolean): string | undefined {
@@ -167,7 +167,7 @@ export function useSessions(setup?: Partial<Record<HookAgent, HookInstall>>, det
   conversations: TabConversation[];
   shellPanel: ShellPanelTurns | null;
   permissions: PermissionView[];
-  /** The `marshell open` requests still waiting for the app, oldest first. */
+  /** The `stade open` requests still waiting for the app, oldest first. */
   opens: PaneOpen[];
   /** The clock the rows' ages count from (it also dates the lane's waits). */
   now: number;

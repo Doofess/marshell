@@ -4,18 +4,19 @@ import { releaseNotes } from "./notes.mjs";
 const SHA = "AB".repeat(32);
 
 describe("the release notes", () => {
-  const notes = releaseNotes({ version: "0.1.0-alpha.1", sha256: SHA });
+  const notes = releaseNotes({ version: "0.1.0-alpha.4", sha256: SHA });
 
   it("carry the commands, the warning and the checksum", () => {
     for (const text of [
-      "winget install Doofess.Marshell",
-      "winget upgrade Doofess.Marshell",
-      "winget uninstall Doofess.Marshell",
+      "winget install Doofess.StackADE",
+      "winget upgrade Doofess.StackADE",
+      "winget uninstall Doofess.StackADE",
       "winget settings --enable LocalManifestFiles",
       "SmartScreen",
-      "%USERPROFILE%\\.marshell",
-      "winget-manifest-0.1.0-alpha.1.zip",
-      "Marshell_0.1.0-alpha.1_x64-setup.exe",
+      "https://github.com/Doofess/stackade/issues",
+      "%USERPROFILE%\\.stackade",
+      "winget-manifest-0.1.0-alpha.4.zip",
+      "StackADE_0.1.0-alpha.4_x64-setup.exe",
       SHA,
     ]) {
       expect(notes, text).toContain(text);
@@ -33,10 +34,10 @@ describe("the release notes", () => {
 
   it("say what an uninstall closes and what it leaves", () => {
     for (const text of [
-      "close Marshell and the sessions running in it",
+      "close StackADE and the sessions running in it",
       "QWEN_HOME",
-      "%LOCALAPPDATA%\\dev.marshell.app",
-      "%USERPROFILE%\\.marshell\\bin\\marshell.exe uninstall",
+      "%LOCALAPPDATA%\\dev.stackade.app",
+      "%USERPROFILE%\\.stackade\\bin\\stade.exe uninstall",
     ]) {
       expect(notes, text).toContain(text);
     }
@@ -44,7 +45,7 @@ describe("the release notes", () => {
 
   it("say what to do when an update stops because a program is still running", () => {
     expect(notes).toContain(
-      "so finish what your agents are doing first. If an update stops because one of Marshell's programs is still running, run it again; its message says whether the earlier version is still installed.",
+      "so finish what your agents are doing first. If an update stops because one of StackADE's programs is still running, run it again; its message says whether the earlier version is still installed.",
     );
   });
 
@@ -72,8 +73,8 @@ describe("the release notes", () => {
   });
 
   it("name no other version", () => {
-    const other = releaseNotes({ version: "0.1.0-alpha.2", sha256: SHA });
-    expect(other).toContain("Marshell_0.1.0-alpha.2_x64-setup.exe");
-    expect(other).not.toContain("alpha.1");
+    const other = releaseNotes({ version: "0.1.0-alpha.5", sha256: SHA });
+    expect(other).toContain("StackADE_0.1.0-alpha.5_x64-setup.exe");
+    expect(other).not.toContain("alpha.4");
   });
 });

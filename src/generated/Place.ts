@@ -3,4 +3,4 @@
 /**
  * The History list's "Where" filter.
  */
-export type Place = "marshell" | "outside";
+export type Place = "stackade" | "outside";

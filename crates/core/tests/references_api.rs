@@ -1,13 +1,13 @@
 //! A project's references through the real router: reading them, saving them, and the refusals. Every file lives in
-//! a temp folder, and the Marshell home is a temp folder too.
+//! a temp folder, and the StackADE home is a temp folder too.
 
 mod common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use marshell_core::projects::canonical;
-use marshell_core::server::{AppState, router};
 use serde_json::{Value, json};
+use stackade_core::projects::canonical;
+use stackade_core::server::{AppState, router};
 use std::path::{Path, PathBuf};
 use tower::ServiceExt;
 
@@ -284,10 +284,10 @@ async fn put_refuses_a_root_through_a_refused_link() {
     assert_eq!(
         body,
         format!(
-            "Marshell won't use \"{root}\" for references: it's reached through a link Marshell can't follow safely."
+            "StackADE won't use \"{root}\" for references: it's reached through a link StackADE can't follow safely."
         )
     );
-    // Nothing was saved under the Marshell home (`env`'s `home`, beside `repo`).
+    // Nothing was saved under the StackADE home (`env`'s `home`, beside `repo`).
     let home = e.repo.parent().unwrap().join("home");
     assert!(home.is_dir());
     assert!(!home.join("projects").exists());

@@ -1,7 +1,7 @@
-//! The backup mirror: an exact copy of `<home>/history` in `<backup folder>/Marshell history/`.
+//! The backup mirror: an exact copy of `<home>/history` in `<backup folder>/StackADE history/`.
 //!
-//! This is the one place Marshell deletes files in a folder the user chose, so it is strict. It writes and
-//! removes only inside `<backup folder>/Marshell history/`, and only after the marker in that folder names this
+//! This is the one place StackADE deletes files in a folder the user chose, so it is strict. It writes and
+//! removes only inside `<backup folder>/StackADE history/`, and only after the marker in that folder names this
 //! install. Nothing beside that folder is ever touched. A symbolic link or junction is never followed: the
 //! walks use `symlink_metadata`, a link in the source is not copied, and a link in the target is removed as the
 //! link it is.
@@ -16,13 +16,13 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 /// The folder inside the backup folder that holds the mirror.
-pub const TARGET_NAME: &str = "Marshell history";
+pub const TARGET_NAME: &str = "StackADE history";
 
 /// The file in the mirror that names the install it belongs to.
-const MARKER: &str = ".marshell-backup.json";
+const MARKER: &str = ".stackade-backup.json";
 
 /// Appended to a file's name while it is being copied.
-const TMP_SUFFIX: &str = ".marshell-tmp";
+const TMP_SUFFIX: &str = ".stackade-tmp";
 
 /// Two modified times this close count as the same: FAT and some cloud folders keep only every other second.
 const TIME_SLACK: Duration = Duration::from_secs(2);
@@ -37,11 +37,11 @@ struct Marker {
 pub enum BackupRefusal {
     /// It isn't a folder that exists.
     Missing,
-    /// It is inside Marshell's own folder, or holds it.
+    /// It is inside StackADE's own folder, or holds it.
     InsideHome,
-    /// Its "Marshell history" folder holds the backup of another install.
+    /// Its "StackADE history" folder holds the backup of another install.
     OtherInstall,
-    /// It already has a "Marshell history" folder with files in it that Marshell didn't make.
+    /// It already has a "StackADE history" folder with files in it that StackADE didn't make.
     NotOurs,
     /// The folder couldn't be checked just now (this install's id couldn't be read); trying again may work.
     Unchecked,
@@ -52,11 +52,11 @@ impl BackupRefusal {
     pub fn message(self) -> &'static str {
         match self {
             BackupRefusal::Missing => "That folder doesn't exist.",
-            BackupRefusal::InsideHome => "Choose a folder outside Marshell's own folder.",
-            BackupRefusal::OtherInstall => "That folder holds another Marshell's backup. Choose another folder.",
-            BackupRefusal::Unchecked => "Marshell couldn't check that folder just now. Try again in a minute.",
+            BackupRefusal::InsideHome => "Choose a folder outside StackADE's own folder.",
+            BackupRefusal::OtherInstall => "That folder holds another StackADE's backup. Choose another folder.",
+            BackupRefusal::Unchecked => "StackADE couldn't check that folder just now. Try again in a minute.",
             BackupRefusal::NotOurs => {
-                "That folder already has a \"Marshell history\" folder that Marshell didn't make. Choose another folder."
+                "That folder already has a \"StackADE history\" folder that StackADE didn't make. Choose another folder."
             }
         }
     }
@@ -130,7 +130,7 @@ pub fn install_id(home: &Path) -> anyhow::Result<String> {
         .with_context(|| format!("reading {}", file.display()))
 }
 
-/// Checks `dir` as a backup folder and returns the `Marshell history` path inside its canonical form.
+/// Checks `dir` as a backup folder and returns the `StackADE history` path inside its canonical form.
 fn checked(home: &Path, dir: &Path) -> Result<PathBuf, BackupRefusal> {
     if !dir.is_absolute() {
         return Err(BackupRefusal::Missing);
@@ -176,7 +176,7 @@ fn checked(home: &Path, dir: &Path) -> Result<PathBuf, BackupRefusal> {
 }
 
 /// Whether `dir` may hold the mirror: it exists, is outside the home folder (and doesn't hold it), and its
-/// `Marshell history` folder is absent, empty, or marked as this install's.
+/// `StackADE history` folder is absent, empty, or marked as this install's.
 pub fn check_folder(home: &Path, dir: &Path) -> Result<(), BackupRefusal> {
     checked(home, dir).map(|_| ())
 }
@@ -366,7 +366,7 @@ pub fn mirror(home: &Path, dir: &Path, settle: Duration) -> anyhow::Result<Mirro
     mirror_with(home, dir, settle, &|| false)
 }
 
-/// Makes `<dir>/Marshell history/` an exact copy of `<home>/history`, leaving out the search index, the install id,
+/// Makes `<dir>/StackADE history/` an exact copy of `<home>/history`, leaving out the search index, the install id,
 /// temp files and files modified within `settle`. Those are not copied, but a copy already in the mirror stays until
 /// the file is really gone. `stop` is asked between files.
 ///
@@ -528,7 +528,7 @@ mod tests {
         assert!(!mirrored(backup.path(), "archive/claude/gone.json").exists());
         // Stray files in the mirror go too, and the marker stays.
         std::fs::write(mirrored(backup.path(), "stray.txt"), b"x").unwrap();
-        std::fs::write(mirrored(backup.path(), "archive/claude/half.json.marshell-tmp"), b"x").unwrap();
+        std::fs::write(mirrored(backup.path(), "archive/claude/half.json.stackade-tmp"), b"x").unwrap();
         let report = run(home.path(), backup.path()).unwrap();
         assert_eq!(report.removed, 2);
         assert!(mirrored(backup.path(), MARKER).exists());
@@ -568,7 +568,7 @@ mod tests {
         }
         walk(&target, &target, &mut found);
         found.sort();
-        assert_eq!(found, [".marshell-backup.json", "archive/claude/ok.json"]);
+        assert_eq!(found, [".stackade-backup.json", "archive/claude/ok.json"]);
 
         // A copy already there stays while its file is recent, and goes once the file is gone.
         let ok = paths::history_dir(home.path()).join("archive/claude/ok.json");
@@ -624,7 +624,7 @@ mod tests {
         assert_eq!(check_folder(&home, elsewhere.path()), Ok(()));
         assert_eq!(
             BackupRefusal::InsideHome.message(),
-            "Choose a folder outside Marshell's own folder."
+            "Choose a folder outside StackADE's own folder."
         );
     }
 
@@ -652,7 +652,7 @@ mod tests {
         assert!(!target.join("recordings").join("t1-1000.cast.zst").exists());
         assert_eq!(
             BackupRefusal::OtherInstall.message(),
-            "That folder holds another Marshell's backup. Choose another folder."
+            "That folder holds another StackADE's backup. Choose another folder."
         );
 
         // The folder this install made is accepted again, also after a pass of its own.
@@ -680,7 +680,7 @@ mod tests {
         assert_eq!(check_folder(home.path(), backup.path()), Err(BackupRefusal::NotOurs));
         assert_eq!(
             BackupRefusal::NotOurs.message(),
-            "That folder already has a \"Marshell history\" folder that Marshell didn't make. Choose another folder."
+            "That folder already has a \"StackADE history\" folder that StackADE didn't make. Choose another folder."
         );
     }
 
@@ -762,7 +762,7 @@ mod tests {
         assert_eq!(check_folder(home.path(), backup.path()), Ok(()));
         assert_eq!(
             BackupRefusal::Unchecked.message(),
-            "Marshell couldn't check that folder just now. Try again in a minute."
+            "StackADE couldn't check that folder just now. Try again in a minute."
         );
     }
 

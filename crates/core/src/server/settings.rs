@@ -2,14 +2,14 @@ use super::AppState;
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
-use marshell_protocol::api::{DefaultFolder, FoundFile, InstalledFonts, Settings};
+use stackade_protocol::api::{DefaultFolder, FoundFile, InstalledFonts, Settings};
 
 pub async fn get(State(st): State<AppState>) -> Json<Settings> {
     Json(st.0.settings.lock().unwrap().clone())
 }
 
 /// The folder new sessions start in when nothing names one: where it is, whether a folder is there now, and whether
-/// Settings chose it (else it is Marshell's own).
+/// Settings chose it (else it is StackADE's own).
 pub async fn default_folder(State(st): State<AppState>) -> Json<DefaultFolder> {
     // A folder that was unusable at start may be fixed by now: try it again, so it is used without a restart.
     st.recheck_default_folder().await;
@@ -106,7 +106,7 @@ pub async fn put(
         }
         // No lock is held for the disk work below.
         drop(current);
-        // Back to Marshell's own folder: make it, if the core has one. The path comes from the core's config, never
+        // Back to StackADE's own folder: make it, if the core has one. The path comes from the core's config, never
         // from the request, and a failure is only logged: the save stands and a start falls back to the home folder.
         if back_to_builtin && let Some(own) = &state.0.default_folder {
             let made = crate::folders::make_default_folder(own);
@@ -123,7 +123,7 @@ pub async fn put(
     saved.map(Json).map_err(|message| (StatusCode::BAD_REQUEST, message))
 }
 
-/// The installed font families, read at each request, so a font installed while Marshell runs is there. Listing them
+/// The installed font families, read at each request, so a font installed while StackADE runs is there. Listing them
 /// is slow on some PCs, so it is done off the async threads and never before it is asked for. Where they can't be
 /// listed the answer says so.
 pub async fn fonts(State(st): State<AppState>) -> Json<InstalledFonts> {
@@ -150,7 +150,7 @@ pub async fn windows_terminal() -> Result<Json<Vec<FoundFile>>, (StatusCode, Str
 #[cfg(test)]
 mod tests {
     use super::*;
-    use marshell_protocol::api::AppTheme;
+    use stackade_protocol::api::AppTheme;
     use std::time::Duration;
 
     /// Two saves at once must not interleave their disk write and their memory update, or the file

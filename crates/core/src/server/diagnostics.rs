@@ -6,8 +6,8 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use marshell_protocol::diagnostics::{ExportFile, ExportPreview, LoggingState, PerfSnapshot};
 use serde::Deserialize;
+use stackade_protocol::diagnostics::{ExportFile, ExportPreview, LoggingState, PerfSnapshot};
 
 pub async fn get_logging() -> Json<LoggingState> {
     Json(log::state())

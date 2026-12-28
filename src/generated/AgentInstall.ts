@@ -2,7 +2,7 @@
 import type { InstallKind } from "./InstallKind";
 
 /**
- * `GET /v1/agents/{agent}/install`: what Marshell knows about one agent CLI's install.
+ * `GET /v1/agents/{agent}/install`: what StackADE knows about one agent CLI's install.
  */
 export type AgentInstall = { agent: string, found: boolean, 
 /**

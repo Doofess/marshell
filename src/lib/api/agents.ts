@@ -10,7 +10,7 @@ import type { WslDistros } from "../../generated/WslDistros";
 import type { ConfigState, Detection } from "../../features/onboarding/types";
 import { api, ApiError } from "./client";
 
-/** The agents whose hooks Marshell sets up through `/v1/agents/{agent}/...`. */
+/** The agents whose hooks StackADE sets up through `/v1/agents/{agent}/...`. */
 export type HookAgent = "claude" | "codex" | "antigravity";
 
 const base = (agent: string) => `/v1/agents/${encodeURIComponent(agent)}`;
@@ -28,10 +28,10 @@ export const listAgents = (ep: Endpoint) => api<AgentFound[]>(ep, "GET", "/v1/ag
 export const planInstall = (ep: Endpoint, agent: HookAgent, want: HookPlanRequest) =>
   api<ConfigPreview>(ep, "POST", `${base(agent)}/hooks/plan`, want);
 
-/** The preview of installing or updating the marshell skill file (an edited file shows its diff). */
+/** The preview of installing or updating the stackade skill file (an edited file shows its diff). */
 export const planSkill = (ep: Endpoint, agent: HookAgent) => api<ConfigPreview>(ep, "POST", `${base(agent)}/skill/plan`);
 
-/** The preview of removing the marshell skill file. */
+/** The preview of removing the stackade skill file. */
 export const planSkillRemove = (ep: Endpoint, agent: HookAgent) => api<ConfigPreview>(ep, "POST", `${base(agent)}/skill/remove-plan`);
 
 /** The preview of turning the hooks off; with `distro`, the ones inside that WSL distro (a 400 or 422 ApiError says why not). */
@@ -67,7 +67,7 @@ export async function applyPreview(ep: Endpoint, preview: ConfigPreview): Promis
       if (e.status !== 409) return { ok: false, conflict: false, message: e.message };
       const { reason, paths } = conflictBody(e.message);
       if (reason !== "refused") return { ok: false, conflict: true };
-      return { ok: false, conflict: false, message: paths.length > 0 ? `Marshell can't change ${paths.join(", ")}, so nothing was written.` : "Nothing was written: there is nothing Marshell can change here." };
+      return { ok: false, conflict: false, message: paths.length > 0 ? `StackADE can't change ${paths.join(", ")}, so nothing was written.` : "Nothing was written: there is nothing StackADE can change here." };
     }
     throw e;
   }
@@ -125,7 +125,7 @@ export function toDetection(s: AgentSetup): Detection {
     skillProblem: s.skill_problem,
     ...(s.skips_all === undefined ? {} : { skipsAll: { setting: s.skips_all } }),
     ...(s.admin_unavailable === undefined ? {} : { adminUnavailable: s.admin_unavailable }),
-    // Antigravity's hooks go in a file of their own; without a preview, hooks.json is taken as there once Marshell's hooks are.
+    // Antigravity's hooks go in a file of their own; without a preview, hooks.json is taken as there once StackADE's hooks are.
     ...(s.hooks_path === undefined ? {} : { hooks: { path: s.hooks_path, exists: s.hooks !== "none" } }),
   };
 }

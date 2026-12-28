@@ -10,6 +10,6 @@ export type ShellAgent = { id: string,
  */
 problem: ShellAgentProblem | null, 
 /**
- * More about `problem`, as a sentence to show, when Marshell has one.
+ * More about `problem`, as a sentence to show, when StackADE has one.
  */
 note?: string, };

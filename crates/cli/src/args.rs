@@ -1,34 +1,34 @@
-//! The command line, parsed by hand: `marshell list [--json]`, `send <terminal> <text>`, `new [options]`,
+//! The command line, parsed by hand: `stade list [--json]`, `send <terminal> <text>`, `new [options]`,
 //! `focus <terminal> [--start]`, `open [--terminal <terminal>] <address or file>...`, `uninstall [--yes]`, `--help`,
 //! `--version`.
 
-use marshell_protocol::api::SessionMode;
+use stackade_protocol::api::SessionMode;
 use std::path::{Path, PathBuf};
 
-pub const USAGE: &str = "Usage: marshell <command>
+pub const USAGE: &str = "Usage: stade <command>
 
 Commands:
   list [--json]       List the open terminals of the running app: id, project, name, agent, state, mode and
                       folder. --json prints them as JSON, with each terminal's id (also as tab_id).
   send <terminal> <text>
-                      Put <text> on the terminal's prompt line. Marshell never presses Enter. <terminal> is
+                      Put <text> on the terminal's prompt line. StackADE never presses Enter. <terminal> is
                       a terminal's id, such as t3fa91c02b7de. Into Grok Build or Cursor's agent on Windows, the
                       text is copied to the clipboard instead, for you to paste. Run without a console
                       (as by an agent), nothing is copied and send fails, asking for the person to paste it.
   new [--agent <agent>] [--cwd <folder>] [--prompt <text>] [--mode <mode>] [--name <name>] [--start]
                       Start a terminal. --cwd defaults to the current folder. --prompt puts <text> on the
-                      agent's prompt line once it is ready (or copies it, as send does); Marshell never
+                      agent's prompt line once it is ready (or copies it, as send does); StackADE never
                       presses Enter. <mode> is one of
-                      manual, plan, auto-edit, full-auto, bypass, dont-ask. --start starts Marshell first
+                      manual, plan, auto-edit, full-auto, bypass, dont-ask. --start starts StackADE first
                       when it is closed, without asking.
   focus <terminal> [--start]
-                      Bring Marshell's window to the terminal. --start starts Marshell first when it is
+                      Bring StackADE's window to the terminal. --start starts StackADE first when it is
                       closed, without asking.
   open [--terminal <terminal>] <address or file>...
                       Open a web address or a file as a tab in a terminal's side pane, in the background. An
                       address starts with http:// or https://; anything else is a file. --terminal defaults
                       to the terminal the command runs in.
-  uninstall [--yes]   Take Marshell's hooks and its marshell skill out of each supported harness's files,
+  uninstall [--yes]   Take StackADE's hooks and its stackade skill out of each supported harness's files,
                       in Windows and in each WSL distro (which it may start), and remove the program
                       folder <home>/bin. Shows what changes first and asks; --yes skips the question.
 

@@ -1,23 +1,23 @@
-//! `smoke-fixture <marshell home>`: puts Marshell's hooks into Claude Code's and Codex's files, the way the app does
+//! `smoke-fixture <stackade home>`: puts StackADE's hooks into Claude Code's and Codex's files, the way the app does
 //! (the app's own plans, each previewed and applied through the config service), so the release smoke test
 //! (`scripts/release/smoke.ps1`) has something for the uninstaller to take out.
 //!
-//! The files are found as the CLI finds them: from the process environment (`MARSHELL_CLAUDE_SETTINGS`, `CODEX_HOME`)
+//! The files are found as the CLI finds them: from the process environment (`STACKADE_CLAUDE_SETTINGS`, `CODEX_HOME`)
 //! and the user's home folder. Both variables must be set, so a run can never reach the real `~/.claude` or
 //! `~/.codex`; without them it changes nothing and exits 1. Claude Code's `settings.json` must exist already. Codex's
 //! `hooks.json` may be missing, but its folder must exist. It also makes one git sandbox of the Changes panel in
 //! the home (and the folder `smoke-checkout` it belongs to). Nothing else is changed. Exit 0 when both were changed,
 //! 1 with the reason on stderr.
 
-use marshell_core::agents::claude::hooks as claude;
-use marshell_core::agents::codex::hooks as codex;
-use marshell_core::agents::common::Bridge;
-use marshell_core::config::service::ConfigService;
-use marshell_core::gitbox::sandbox_dir;
-use marshell_core::gitbox::sweep::OWNER_FILE;
-use marshell_core::paths;
-use marshell_protocol::agents::HookPlanRequest;
-use marshell_protocol::config::{ApplyRequest, ChangeSet, ExpectedHash};
+use stackade_core::agents::claude::hooks as claude;
+use stackade_core::agents::codex::hooks as codex;
+use stackade_core::agents::common::Bridge;
+use stackade_core::config::service::ConfigService;
+use stackade_core::gitbox::sandbox_dir;
+use stackade_core::gitbox::sweep::OWNER_FILE;
+use stackade_core::paths;
+use stackade_protocol::agents::HookPlanRequest;
+use stackade_protocol::config::{ApplyRequest, ChangeSet, ExpectedHash};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -68,7 +68,7 @@ fn apply(service: &ConfigService, changes: ChangeSet, now_ms: u64) -> Result<(),
 }
 
 fn run(home: &Path) -> Result<(), String> {
-    for name in ["MARSHELL_CLAUDE_SETTINGS", "CODEX_HOME"] {
+    for name in ["STACKADE_CLAUDE_SETTINGS", "CODEX_HOME"] {
         if env(name).is_none_or(|v| v.trim().is_empty()) {
             return Err(format!(
                 "{name} is not set, so the real config would be changed. Nothing was changed."
@@ -135,7 +135,7 @@ fn run(home: &Path) -> Result<(), String> {
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
     let (Some(home), None) = (args.next(), args.next()) else {
-        eprintln!("usage: smoke-fixture <marshell home>");
+        eprintln!("usage: smoke-fixture <stackade home>");
         return ExitCode::from(1);
     };
     match run(Path::new(&home)) {

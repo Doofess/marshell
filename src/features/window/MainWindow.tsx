@@ -214,9 +214,10 @@ const icon = (d: string) => (
 /** The title bar's brand: the app menu's button, named for what it shows. A press opens the window's one app menu from it, under it. */
 export function BrandButton({ expanded, menuOpen, onOpenMenu }: { expanded: boolean; menuOpen: boolean; onOpenMenu?: (button: HTMLElement) => void }) {
   return (
-    <button type="button" className="window__brand" aria-label="Marshell menu" aria-haspopup="menu" aria-expanded={menuOpen} onClick={(e) => onOpenMenu?.(e.currentTarget)}>
+    <button type="button" className="window__brand" aria-label="StackADE menu" aria-haspopup="menu" aria-expanded={menuOpen} onClick={(e) => onOpenMenu?.(e.currentTarget)}>
       <Logo size={22} decorative />
-      {expanded && <Wordmark height={13} decorative />}
+      {/* 13.25 keeps the letters' size: the box is taller than the old name's, for the S's overshoot. */}
+      {expanded && <Wordmark height={13.25} decorative />}
     </button>
   );
 }

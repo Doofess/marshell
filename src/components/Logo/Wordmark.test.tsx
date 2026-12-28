@@ -11,8 +11,13 @@ describe("Wordmark", () => {
     expect(h).toContain('fill="currentColor"');
     expect(h).not.toMatch(/<text/);
   });
-  it("is a real outline of eight letters: the path has at least eight outlines (letters, plus the counters inside a and r)", () => {
-    expect((WORDMARK.d.match(/M/g) ?? []).length).toBeGreaterThanOrEqual(8);
+  it("is the outline of StackADE: eleven contours, one for each letter and one more for the counters of a, A and D", () => {
+    expect((WORDMARK.d.match(/M/g) ?? []).length).toBe(11);
+  });
+  it("has room for its capitals: the box reaches the font's cap height, 70 units over the baseline, and past it for the S", () => {
+    const [, y, , h] = WORDMARK.viewBox.split(" ").map(Number);
+    expect(y).toBeLessThan(-70);
+    expect(y! + h!).toBeGreaterThan(0);
   });
   it("keeps its proportions from the height", () => {
     const [, , w, h] = WORDMARK.viewBox.split(" ").map(Number);
@@ -20,8 +25,8 @@ describe("Wordmark", () => {
     expect(out).toContain('height="14"');
     expect(out).toContain(`width="${Math.round((14 * w!) / h! * 100) / 100}"`);
   });
-  it("is named Marshell, or hidden when the control around it already says so", () => {
-    expect(renderToStaticMarkup(<Wordmark />)).toContain('aria-label="Marshell"');
+  it("is named StackADE, or hidden when the control around it already says so", () => {
+    expect(renderToStaticMarkup(<Wordmark />)).toContain('aria-label="StackADE"');
     const d = renderToStaticMarkup(<Wordmark decorative />);
     expect(d).toContain('aria-hidden="true"');
     expect(d).not.toContain("aria-label");

@@ -1,8 +1,8 @@
-//! The `marshell` program against a real in-process core on a temp home. The program is run as a child with
-//! `MARSHELL_HOME` and `MARSHELL_LIVE_CHECK=1` set on that child only, so nothing reads the real `~/.marshell` or
-//! `~/.marshell-dev`, or this test's own environment.
+//! The `stade` program against a real in-process core on a temp home. The program is run as a child with
+//! `STACKADE_HOME` and `STACKADE_LIVE_CHECK=1` set on that child only, so nothing reads the real `~/.stackade` or
+//! `~/.stackade-dev`, or this test's own environment.
 
-use marshell_core::server::{CoreConfig, RunningCore, start};
+use stackade_core::server::{CoreConfig, RunningCore, start};
 use std::path::Path;
 use std::process::Command;
 use std::sync::Once;
@@ -15,14 +15,14 @@ struct Output {
     err: String,
 }
 
-/// Runs `marshell <args>` with `MARSHELL_HOME` set to `home`, a scratch home, and the live-check marker.
-fn marshell(home: &Path, args: &[&str]) -> Output {
-    let output = Command::new(env!("CARGO_BIN_EXE_marshell"))
+/// Runs `stade <args>` with `STACKADE_HOME` set to `home`, a scratch home, and the live-check marker.
+fn stade(home: &Path, args: &[&str]) -> Output {
+    let output = Command::new(env!("CARGO_BIN_EXE_stade"))
         .args(args)
-        .env("MARSHELL_HOME", home)
-        // Required: the test binary is a dev build, which ignores `MARSHELL_HOME` without the marker and would use the
-        // real `~/.marshell-dev`, talking to (or `--start`ing) a real dev app there (#323's review).
-        .env("MARSHELL_LIVE_CHECK", "1")
+        .env("STACKADE_HOME", home)
+        // Required: the test binary is a dev build, which ignores `STACKADE_HOME` without the marker and would use the
+        // real `~/.stackade-dev`, talking to (or `--start`ing) a real dev app there (#323's review).
+        .env("STACKADE_LIVE_CHECK", "1")
         .output()
         .unwrap();
     Output {
@@ -37,9 +37,9 @@ async fn core(home: &Path) -> RunningCore {
 }
 
 /// A core whose focus route hands the tab to `focus`, as the app shell does.
-async fn core_with_focus(home: &Path, focus: Option<marshell_core::server::FocusSink>) -> RunningCore {
+async fn core_with_focus(home: &Path, focus: Option<stackade_core::server::FocusSink>) -> RunningCore {
     static TIE: Once = Once::new();
-    TIE.call_once(|| marshell_core::job::tie_children_to_app().expect("could not tie children to the test process"));
+    TIE.call_once(|| stackade_core::job::tie_children_to_app().expect("could not tie children to the test process"));
     start(CoreConfig {
         home: home.to_path_buf(),
         allowed_origins: vec![],
@@ -60,7 +60,7 @@ async fn core_with_focus(home: &Path, focus: Option<marshell_core::server::Focus
 
 /// Runs the program without holding up the core's runtime.
 async fn run(home: &Path, args: &[&str]) -> Output {
-    tokio::task::block_in_place(|| marshell(home, args))
+    tokio::task::block_in_place(|| stade(home, args))
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -76,7 +76,7 @@ async fn closed_app_says_so() {
     ] {
         let o = run(home.path(), args).await;
         assert_eq!((o.code, o.out.as_str()), (1, ""), "{args:?}");
-        assert_eq!(o.err.trim_end(), "Marshell isn't running.", "{args:?}");
+        assert_eq!(o.err.trim_end(), "StackADE isn't running.", "{args:?}");
     }
     // A file left behind by a crash, naming a port nobody listens on, is the same.
     std::fs::create_dir_all(home.path().join("run")).unwrap();
@@ -87,7 +87,7 @@ async fn closed_app_says_so() {
     .unwrap();
     let o = run(home.path(), &["list"]).await;
     assert_eq!(o.code, 1);
-    assert_eq!(o.err.trim_end(), "Marshell isn't running.");
+    assert_eq!(o.err.trim_end(), "StackADE isn't running.");
     assert!(!o.out.contains("never-printed-token") && !o.err.contains("never-printed-token"));
 }
 
@@ -100,11 +100,11 @@ async fn start_without_an_app_says_what_is_missing() {
         assert_eq!((o.code, o.out.as_str()), (1, ""), "{args:?}");
         assert_eq!(
             o.err.trim_end(),
-            "Couldn't start Marshell: open it once from the Start menu first.",
+            "Couldn't start StackADE: open it once from the Start menu first.",
             "{args:?}"
         );
     }
-    let gone = home.path().join("gone").join("marshell-app.exe");
+    let gone = home.path().join("gone").join("stackade-app.exe");
     std::fs::create_dir_all(home.path().join("bin")).unwrap();
     std::fs::write(
         home.path().join("bin").join("app.json"),
@@ -115,7 +115,7 @@ async fn start_without_an_app_says_what_is_missing() {
     assert_eq!(o.code, 1);
     assert_eq!(
         o.err.trim_end(),
-        format!("Couldn't start Marshell: {} isn't there.", gone.display())
+        format!("Couldn't start StackADE: {} isn't there.", gone.display())
     );
 }
 
@@ -141,7 +141,7 @@ async fn usage_errors_exit_2() {
 /// An old number habit gets a pointer, never another terminal. It comes before the app is asked.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_bare_number_is_pointed_at_ids() {
-    let pointer = "Terminal numbers are gone. Use the ID from `marshell list`.";
+    let pointer = "Terminal numbers are gone. Use the ID from `stade list`.";
     // With no app running: nothing is started either, so `--start` has nothing to complain about.
     let closed = tempfile::tempdir().unwrap();
     for args in [
@@ -360,7 +360,7 @@ async fn send_refuses_controls_and_ended() {
     assert_eq!((o.code, o.out.as_str()), (1, ""));
     assert_eq!(
         o.err.trim_end(),
-        "The text can't hold line breaks or other control characters: Marshell never presses Enter."
+        "The text can't hold line breaks or other control characters: StackADE never presses Enter."
     );
     let o = run(home.path(), &["send", &tab, &"x".repeat(4001)]).await;
     assert_eq!((o.code, o.err.trim_end()), (1, "The text is over 4000 characters."));
@@ -403,7 +403,7 @@ b",
     assert_eq!((o.code, o.out.as_str()), (1, ""));
     assert_eq!(
         o.err.trim_end(),
-        "The text can't hold line breaks or other control characters: Marshell never presses Enter."
+        "The text can't hold line breaks or other control characters: StackADE never presses Enter."
     );
     let core = core(home.path()).await;
     let o = run(home.path(), &["new", "--prompt", &"x".repeat(4001)]).await;
@@ -419,7 +419,7 @@ b",
     core.shutdown();
 }
 
-/// `marshell new --agent qwen` starts Qwen Code, a recognised harness, as its plain command, and `list` names it with
+/// `stade new --agent qwen` starts Qwen Code, a recognised harness, as its plain command, and `list` names it with
 /// no mode and no turns. The default shell is a stand-in on the WSL path, which looks nothing up on PATH: `cmd /k echo`
 /// prints the line it was given and stays open, so no real Qwen Code runs.
 #[cfg(windows)]
@@ -546,7 +546,7 @@ async fn focus_posts_the_tab() {
     let focused = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
     let sink = {
         let focused = focused.clone();
-        std::sync::Arc::new(move |tab: String| focused.lock().unwrap().push(tab)) as marshell_core::server::FocusSink
+        std::sync::Arc::new(move |tab: String| focused.lock().unwrap().push(tab)) as stackade_core::server::FocusSink
     };
     let windowed = core_with_focus(home.path(), Some(sink)).await;
     let tab = start_cmd(&windowed, work.path()).await;
@@ -570,7 +570,7 @@ async fn focus_posts_the_tab() {
     let o = run(home.path(), &["focus", &bare_tab]).await;
     assert_eq!(
         (o.code, o.err.trim_end()),
-        (1, "Marshell's window isn't there to focus.")
+        (1, "StackADE's window isn't there to focus.")
     );
     bare.shutdown();
 }

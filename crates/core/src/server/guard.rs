@@ -4,7 +4,7 @@ use axum::extract::{Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use marshell_protocol::brand;
+use stackade_protocol::brand;
 
 /// Outermost check, runs before CORS so even preflights need a good `Host`.
 /// `Host` must be present exactly once and equal `127.0.0.1:<port>` (blocks DNS rebinding).

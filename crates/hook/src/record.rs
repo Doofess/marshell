@@ -17,9 +17,9 @@ fn clean(s: &str) -> String {
     if s.is_empty() { "unknown".into() } else { s }
 }
 
-/// The folder a recording goes in: `MARSHELL_RECORD_DIR`, else `<home>/fixtures/<agent>`.
+/// The folder a recording goes in: `STACKADE_RECORD_DIR`, else `<home>/fixtures/<agent>`.
 pub fn dir(env: &dyn Fn(&str) -> Option<String>, home: &Path, agent: &str) -> PathBuf {
-    match env(&marshell_protocol::brand::env_var("RECORD_DIR")).filter(|d| !d.is_empty()) {
+    match env(&stackade_protocol::brand::env_var("RECORD_DIR")).filter(|d| !d.is_empty()) {
         Some(d) => PathBuf::from(d),
         None => home.join("fixtures").join(clean(agent)),
     }

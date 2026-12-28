@@ -8,7 +8,7 @@ pub mod stand_in;
 /// On other platforms the app's job helper does nothing.
 pub fn tie_children_to_test() {
     static INIT: Once = Once::new();
-    INIT.call_once(|| marshell_core::job::tie_children_to_app().expect("could not tie children to the test process"));
+    INIT.call_once(|| stackade_core::job::tie_children_to_app().expect("could not tie children to the test process"));
 }
 
 /// A process started in a new process group ignores Ctrl+C, and so do its children: a test run under such a parent
@@ -32,7 +32,7 @@ pub fn allow_ctrl_c_in_children() {
 #[allow(dead_code)]
 pub struct AskOnRead {
     calls: std::sync::atomic::AtomicUsize,
-    armed: std::sync::Mutex<Option<(marshell_core::server::AppState, String, usize)>>,
+    armed: std::sync::Mutex<Option<(stackade_core::server::AppState, String, usize)>>,
 }
 
 #[allow(dead_code)]
@@ -45,7 +45,7 @@ impl AskOnRead {
     }
 
     /// From now on, the harness of `tab` asks during the `nth` read (1 for the next).
-    pub fn arm(&self, state: &marshell_core::server::AppState, tab: &str, nth: usize) {
+    pub fn arm(&self, state: &stackade_core::server::AppState, tab: &str, nth: usize) {
         self.calls.store(0, std::sync::atomic::Ordering::SeqCst);
         *self.armed.lock().unwrap() = Some((state.clone(), tab.to_string(), nth));
     }
@@ -62,7 +62,7 @@ impl AskOnRead {
         Some(None)
     }
 
-    /// Whether the harness asked and its question still waits: nothing Marshell did counts as its answer.
+    /// Whether the harness asked and its question still waits: nothing StackADE did counts as its answer.
     pub fn still_asks(&self) -> bool {
         let Some((state, tab, _)) = self.armed.lock().unwrap().clone() else {
             return false;
@@ -88,10 +88,10 @@ pub const ORIGIN: &str = "http://tauri.localhost";
 pub fn family_profile(
     id: &str,
     command: Vec<String>,
-    family: marshell_protocol::api::ShellFamily,
-) -> marshell_protocol::api::Profile {
+    family: stackade_protocol::api::ShellFamily,
+) -> stackade_protocol::api::Profile {
     tie_children_to_test();
-    marshell_protocol::api::Profile {
+    stackade_protocol::api::Profile {
         id: id.into(),
         name: id.into(),
         command,
@@ -105,13 +105,13 @@ pub fn family_profile(
 }
 
 /// A session whose program turns bracketed paste on and appends every byte typed to it to a file, started in
-/// `cwd` with `home` as the Marshell home and a profile of the shell `family`. Returns the router, the tab and
+/// `cwd` with `home` as the StackADE home and a profile of the shell `family`. Returns the router, the tab and
 /// that file (`typed.log` in `cwd`).
 #[allow(dead_code)]
 pub async fn capturing_in(
     cwd: &std::path::Path,
     home: &std::path::Path,
-    family: marshell_protocol::api::ShellFamily,
+    family: stackade_protocol::api::ShellFamily,
 ) -> (axum::Router, String, std::path::PathBuf) {
     capturing_with(cwd, home, family, |state| state).await
 }
@@ -121,8 +121,8 @@ pub async fn capturing_in(
 pub async fn capturing_with(
     cwd: &std::path::Path,
     home: &std::path::Path,
-    family: marshell_protocol::api::ShellFamily,
-    adjust: impl FnOnce(marshell_core::server::AppState) -> marshell_core::server::AppState,
+    family: stackade_protocol::api::ShellFamily,
+    adjust: impl FnOnce(stackade_core::server::AppState) -> stackade_core::server::AppState,
 ) -> (axum::Router, String, std::path::PathBuf) {
     use axum::body::Body;
     use axum::http::{Request, StatusCode, header};
@@ -131,14 +131,14 @@ pub async fn capturing_with(
     let log = cwd.join("typed.log");
     let fake = env!("CARGO_BIN_EXE_fake-agent");
     let command = vec![fake.into(), "capture-input".into(), log.to_string_lossy().into_owned()];
-    let state = adjust(marshell_core::server::AppState::new(
+    let state = adjust(stackade_core::server::AppState::new(
         TOKEN.into(),
         PORT,
         vec![ORIGIN.into()],
         home.to_path_buf(),
         vec![family_profile("capture", command, family)],
     ));
-    let app = marshell_core::server::router(state.clone());
+    let app = stackade_core::server::router(state.clone());
     let body = serde_json::json!({
         "cols": 80, "rows": 24, "profile_id": "capture", "cwd": cwd.to_string_lossy(), "agent": null,
     });

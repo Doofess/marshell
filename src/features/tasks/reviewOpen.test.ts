@@ -8,7 +8,7 @@ const tab = (patch: Partial<SessionInfo>) => ({ tab_id: "t1", name: "one", agent
 
 describe("reviewTarget", () => {
   it("opens the review of the task's folder for a tab in a folder inside it", () => {
-    const task: Task = { id: "a", name: "a", branch: "marshell/a", base_branch: "main", repo_root: "C:\\dev\\app", path: "C:\\dev\\worktrees\\a", created_ms: 1, folder_missing: false };
+    const task: Task = { id: "a", name: "a", branch: "stackade/a", base_branch: "main", repo_root: "C:\\dev\\app", path: "C:\\dev\\worktrees\\a", created_ms: 1, folder_missing: false };
     expect(reviewTarget([tab({ current_dir: "C:\\dev\\worktrees\\a\\src" })], "t1", [task])).toEqual({ kind: "open", tabId: "t1", task });
   });
 });

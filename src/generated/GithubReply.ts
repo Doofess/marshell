@@ -20,6 +20,6 @@ closed: number | null, on_github: boolean, to_push: number, github_ahead: boolea
  */
 push: string | null, 
 /**
- * Why Marshell won't push here (origin pushes elsewhere).
+ * Why StackADE won't push here (origin pushes elsewhere).
  */
 push_blocked: string | null, reason: string | null, next_ms: number, };

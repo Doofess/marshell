@@ -103,22 +103,22 @@ export function listQuery(filters: HistoryFilters, now: number): HistoryQuery {
 
 const RECENT_MS = 10 * 60_000;
 
-/** The question before resuming a conversation that ran outside Marshell and changed under 10 minutes ago, so it may still be open in another terminal. Null when none applies. */
+/** The question before resuming a conversation that ran outside StackADE and changed under 10 minutes ago, so it may still be open in another terminal. Null when none applies. */
 export function resumeWarning(client: Client, updatedMs: number, now: number): string | null {
   const age = now - updatedMs;
-  if (client === "marshell" || age >= RECENT_MS) return null;
+  if (client === "stackade" || age >= RECENT_MS) return null;
   const minutes = Math.floor(age / 60_000);
   const when = minutes < 1 ? "less than a minute ago" : `${minutes} min ago`;
   return `This conversation changed ${when} and may still be open in another terminal. Resume here anyway?`;
 }
 
-/** The mark on a row for where the conversation ran; none for one run in Marshell. */
+/** The mark on a row for where the conversation ran; none for one run in StackADE. */
 export function clientMark(c: Client): string | null {
   switch (c) {
-    case "marshell":
+    case "stackade":
       return null;
     case "terminal":
-      return "Outside Marshell";
+      return "Outside StackADE";
     case "vscode":
       return "VS Code";
     case "desktop":
@@ -129,7 +129,7 @@ export function clientMark(c: Client): string | null {
 }
 
 const AGENT_NAMES: Record<string, string> = { claude: "Claude Code", codex: "Codex CLI" };
-/** An agent's name in the Agent filter; any other is the app's own name for it (`agentLabel`: an older Marshell's Qwen Code and Copilot CLI conversations), else its id. */
+/** An agent's name in the Agent filter; any other is the app's own name for it (`agentLabel`: an older StackADE's Qwen Code and Copilot CLI conversations), else its id. */
 export const historyAgentLabel = (agent: string): string => AGENT_NAMES[agent] ?? agentLabel(agent);
 
 /** The progress line while the import copies files; null when it isn't copying (or not yet known). */

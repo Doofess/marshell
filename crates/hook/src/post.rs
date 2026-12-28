@@ -1,8 +1,8 @@
 use std::io::Read;
 use std::time::Duration;
 
-use marshell_protocol::brand;
-use marshell_protocol::hook::{
+use stackade_protocol::brand;
+use stackade_protocol::hook::{
     HEADER_AGENT, HEADER_GENERATION, HEADER_ROLE, HEADER_TAB, HEADER_VERSION, HOOK_BODY_LIMIT, HookRole,
 };
 
@@ -26,8 +26,8 @@ pub enum PostError {
     Failed(String),
 }
 
-/// The tab a call comes from: its id (`MARSHELL_TAB_ID`), and the generation of the tab's process when its environment
-/// names one (`MARSHELL_TAB_GENERATION`), so the core takes no call from a process a Restart replaced (#423).
+/// The tab a call comes from: its id (`STACKADE_TAB_ID`), and the generation of the tab's process when its environment
+/// names one (`STACKADE_TAB_GENERATION`), so the core takes no call from a process a Restart replaced (#423).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tab {
     pub id: String,

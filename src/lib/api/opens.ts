@@ -2,7 +2,7 @@ import type { Endpoint } from "../../generated/Endpoint";
 import type { PaneOpenDone } from "../../generated/PaneOpenDone";
 import { coreFetch } from "./client";
 
-/** The `marshell open` requests: the core queues them and sends the list on the event stream; the app answers each one here. */
+/** The `stade open` requests: the core queues them and sends the list on the event stream; the app answers each one here. */
 export const opensApi = {
   /** Reports each request taken: added, marked, or refused. The core ignores an id it doesn't have, so an answer may be sent again. */
   async done(ep: Endpoint, done: PaneOpenDone[]): Promise<void> {

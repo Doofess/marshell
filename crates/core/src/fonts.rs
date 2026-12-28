@@ -2,7 +2,7 @@
 //! (`src-tauri/src/fonts.rs`, DirectWrite) and names that reader here at start; this module says what each family is
 //! called and whether it is fixed-width.
 
-use marshell_protocol::api::{InstalledFont, InstalledFonts};
+use stackade_protocol::api::{InstalledFont, InstalledFonts};
 use std::sync::OnceLock;
 
 /// One installed family as the system tells of it.

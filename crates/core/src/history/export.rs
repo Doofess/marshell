@@ -2,8 +2,8 @@
 //! field by field before the text is built, so the JSON still parses and the markdown keeps its shape.
 
 use crate::diagnostics::redact::{self, Redactor};
-use marshell_protocol::history::{Conversation, TurnItem};
 use serde::Deserialize;
+use stackade_protocol::history::{Conversation, TurnItem};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -133,7 +133,7 @@ fn export_with(mut c: Conversation, format: ExportFormat, redactor: Option<&Reda
 mod tests {
     use super::*;
     use crate::agents::claude::transcript;
-    use marshell_protocol::history::{ConversationMarks, ToolCard, Turn};
+    use stackade_protocol::history::{ConversationMarks, ToolCard, Turn};
     use std::path::PathBuf;
 
     const TOOLS: &str = include_str!("../../tests/fixtures/claude/transcripts/2.1.309/tools.jsonl");

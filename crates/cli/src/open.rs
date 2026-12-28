@@ -1,10 +1,10 @@
-//! `marshell open [--terminal <terminal>] <address or file>...`: asks the app to open each one as a tab in a
+//! `stade open [--terminal <terminal>] <address or file>...`: asks the app to open each one as a tab in a
 //! terminal's side pane, in the background.
 //!
 //! Exit codes: 0 every target was opened or is waiting for the window, 1 any was refused or the app is closed.
 
 use crate::client::{Client, NOT_RUNNING, NUMBERS_GONE, number_form, resolve};
-use marshell_protocol::api::{OpenRequest, SessionsSnapshot};
+use stackade_protocol::api::{OpenRequest, SessionsSnapshot};
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 
@@ -117,11 +117,11 @@ pub fn run(
         let _ = writeln!(err, "{NUMBERS_GONE}");
         return 1;
     }
-    // The caller's own terminal is its tab id, which the app sets in `MARSHELL_TAB_ID`.
-    let own = env("MARSHELL_TAB_ID").filter(|v| !v.is_empty());
+    // The caller's own terminal is its tab id, which the app sets in `STACKADE_TAB_ID`.
+    let own = env("STACKADE_TAB_ID").filter(|v| !v.is_empty());
     let typed = terminal;
     let Some(terminal) = typed.map(str::to_string).or_else(|| own.clone()) else {
-        let _ = writeln!(err, "Outside a Marshell terminal, open needs --terminal <terminal>.");
+        let _ = writeln!(err, "Outside a StackADE terminal, open needs --terminal <terminal>.");
         return 1;
     };
     let Some(client) = client else {
@@ -190,7 +190,7 @@ pub fn run(
 mod tests {
     use super::*;
     use crate::client::sample;
-    use marshell_protocol::api::SessionState;
+    use stackade_protocol::api::SessionState;
     use std::cell::RefCell;
 
     struct Fake {
@@ -285,11 +285,11 @@ mod tests {
     }
 
     #[test]
-    fn open_run_outside_marshell_needs_a_terminal() {
+    fn open_run_outside_stackade_needs_a_terminal() {
         let fake = Fake::new(vec![]);
         let (code, err) = go(&[], &["a.md"], None, Some(&fake));
         assert_eq!(code, 1);
-        assert_eq!(err, "Outside a Marshell terminal, open needs --terminal <terminal>.\n");
+        assert_eq!(err, "Outside a StackADE terminal, open needs --terminal <terminal>.\n");
         assert!(fake.asked.borrow().is_empty());
     }
 
@@ -297,7 +297,7 @@ mod tests {
     fn open_run_uses_the_callers_terminal() {
         let fake = Fake::new(vec![Opened::Done, Opened::Done]);
         let (code, err) = go(
-            &[("MARSHELL_TAB_ID", "tab-b")],
+            &[("STACKADE_TAB_ID", "tab-b")],
             &["https://x.dev/", "a.md"],
             None,
             Some(&fake),
@@ -311,7 +311,7 @@ mod tests {
         // --terminal wins and takes an id.
         let fake = Fake::new(vec![Opened::Done]);
         let (code, _) = go(
-            &[("MARSHELL_TAB_ID", "tab-z")],
+            &[("STACKADE_TAB_ID", "tab-z")],
             &["https://x.dev/"],
             Some("tab-b"),
             Some(&fake),
@@ -346,7 +346,7 @@ mod tests {
     fn open_in_the_panel_shell_posts_to_its_own_tab() {
         let fake = Fake::new(vec![Opened::Done]);
         let (code, err) = go(
-            &[("MARSHELL_TAB_ID", "t-panel")],
+            &[("STACKADE_TAB_ID", "t-panel")],
             &["https://x.dev/"],
             None,
             Some(&fake),
@@ -362,7 +362,7 @@ mod tests {
     fn a_typed_terminal_that_isnt_listed_is_still_refused() {
         let fake = Fake::new(vec![]);
         let (code, err) = go(
-            &[("MARSHELL_TAB_ID", "tab-b")],
+            &[("STACKADE_TAB_ID", "tab-b")],
             &["https://x.dev/"],
             Some("t-panel"),
             Some(&fake),
@@ -375,7 +375,7 @@ mod tests {
     fn a_panel_shell_that_is_gone_reads_no_terminal() {
         let fake = Fake::new(vec![Opened::Refused("No such terminal.".into())]);
         let (code, err) = go(
-            &[("MARSHELL_TAB_ID", "t-panel")],
+            &[("STACKADE_TAB_ID", "t-panel")],
             &["https://x.dev/"],
             None,
             Some(&fake),
@@ -385,7 +385,7 @@ mod tests {
 
     #[test]
     fn open_run_a_late_answer_exits_0() {
-        let late = "Marshell hasn't answered yet. The tab opens when its window does.";
+        let late = "StackADE hasn't answered yet. The tab opens when its window does.";
         let fake = Fake::new(vec![Opened::Late(late.into())]);
         let (code, err) = go(&[], &["http://a"], Some("tab-b"), Some(&fake));
         assert_eq!((code, err), (0, format!("{late}\n")));
@@ -431,11 +431,11 @@ mod tests {
     }
 
     #[test]
-    fn open_run_says_when_marshell_is_closed() {
+    fn open_run_says_when_stackade_is_closed() {
         let (code, err) = go(&[], &["http://a"], Some("tab-b"), None);
-        assert_eq!((code, err.as_str()), (1, "Marshell isn't running.\n"));
+        assert_eq!((code, err.as_str()), (1, "StackADE isn't running.\n"));
         let (code, err) = go(&[], &["http://a"], Some("tab-b"), Some(&Closed));
-        assert_eq!((code, err.as_str()), (1, "Marshell isn't running.\n"));
+        assert_eq!((code, err.as_str()), (1, "StackADE isn't running.\n"));
     }
 
     #[test]
@@ -445,7 +445,7 @@ mod tests {
             let (code, err) = go(&[], &["a.md"], Some(arg), None);
             assert_eq!((code, err), (1, format!("{NUMBERS_GONE}\n")), "{arg}");
             let fake = Fake::new(vec![]);
-            let (code, err) = go(&[("MARSHELL_TAB_ID", "tab-b")], &["a.md"], Some(arg), Some(&fake));
+            let (code, err) = go(&[("STACKADE_TAB_ID", "tab-b")], &["a.md"], Some(arg), Some(&fake));
             assert_eq!((code, err), (1, format!("{NUMBERS_GONE}\n")), "{arg}");
             assert!(fake.asked.borrow().is_empty());
         }

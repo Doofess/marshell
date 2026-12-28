@@ -2,7 +2,7 @@
 //!
 //! A repository's own config can run a program (`core.fsmonitor`, a `filter.*.clean`, `diff.external`) and
 //! can include a file from a network path, and no `-c` flag switches off every such setting. So git runs
-//! against a git folder of Marshell's own, one per checkout, under Marshell's home: its `HEAD` and `config`
+//! against a git folder of StackADE's own, one per checkout, under StackADE's home: its `HEAD` and `config`
 //! are written here, and the repository contributes only a copy of its index, its shallow file and its
 //! `info/attributes`, plus its object folder by path. The few settings that change how a file compares
 //! come from `config::ALLOWED`. Git is never given a file it could treat as config but this one.
@@ -734,7 +734,7 @@ impl GitBox {
             .env("GIT_OPTIONAL_LOCKS", "0")
             .env("GIT_TERMINAL_PROMPT", "0");
         #[cfg(debug_assertions)]
-        if let Some(trace) = std::env::var_os(marshell_protocol::brand::env_var("GIT_TRACE")) {
+        if let Some(trace) = std::env::var_os(stackade_protocol::brand::env_var("GIT_TRACE")) {
             cmd.env("GIT_TRACE2_EVENT", trace);
         }
         no_window(&mut cmd);
@@ -823,7 +823,7 @@ mod tests {
     const EMPTY_SHA1: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
     const EMPTY_SHA256: &str = "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321";
 
-    /// A scratch folder with a `repo/` to work in, an empty git config to point plain git at, and a Marshell `home/`.
+    /// A scratch folder with a `repo/` to work in, an empty git config to point plain git at, and a StackADE `home/`.
     struct Scratch {
         _tmp: tempfile::TempDir,
         root: PathBuf,
@@ -943,9 +943,9 @@ mod tests {
         git(&scratch.repo, &["add", ".gitattributes"]);
         git(&scratch.repo, &["commit", "-q", "-m", "attributes"]);
         let include = if cfg!(windows) {
-            r"\\\\127.0.0.1\\marshell-no-share\\x.cfg"
+            r"\\\\127.0.0.1\\stackade-no-share\\x.cfg"
         } else {
-            "/marshell-no-such-folder/x.cfg"
+            "/stackade-no-such-folder/x.cfg"
         };
         append(
             &scratch.repo.join(".git").join("config"),

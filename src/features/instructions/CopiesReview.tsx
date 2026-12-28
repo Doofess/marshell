@@ -28,7 +28,7 @@ export function CopiesReview({ title, preview, busy, conflict, onApply, onCancel
         {preview.files.map((f) =>
           f.status.kind === "refused" ? (
             <p key={`refused-${f.path}`} className="instructions-sheet__note">
-              Marshell will not edit <code dir="auto">{f.path}</code>: {f.status.detail}
+              StackADE will not edit <code dir="auto">{f.path}</code>: {f.status.detail}
             </p>
           ) : null,
         )}

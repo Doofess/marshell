@@ -11,7 +11,7 @@
 use super::remote::{RemoteRepo, parse_remote};
 use super::{GithubState, plain, same, valid_branch};
 use crate::git::{Ended, Pipe, run_watched};
-use marshell_protocol::api::{PushProgress, PushState};
+use stackade_protocol::api::{PushProgress, PushState};
 use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -105,7 +105,7 @@ impl Transcript {
         (start, lines, total)
     }
 
-    /// A line of Marshell's own, after what is there.
+    /// A line of StackADE's own, after what is there.
     fn note(&mut self, text: &str) {
         self.start_line(Pipe::Err);
         self.open = false;
@@ -264,7 +264,7 @@ impl Transcript {
 /// push --progress --porcelain -u origin refs/heads/<branch>:refs/heads/<branch>`. Settings on the command line win
 /// over the repository's, and `GIT_ALLOW_PROTOCOL=https:ssh` wins over a `protocol.<name>.allow` in any file, so no
 /// `file`, `ext` or other helper transport can run. The refspec is always the full one:
-/// no force, no tags, no other remote. `env` is Marshell's own environment, less what points git somewhere else
+/// no force, no tags, no other remote. `env` is StackADE's own environment, less what points git somewhere else
 /// (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`,
 /// `GIT_COMMON_DIR`, `GIT_NAMESPACE`, every `GIT_CONFIG*`, its own `GIT_ALLOW_PROTOCOL`), with the prompt for a
 /// password off. `extra` is empty
@@ -278,7 +278,7 @@ pub fn push_command(
 ) -> Command {
     assert!(
         valid_branch(branch),
-        "{branch:?} is never a branch Marshell pushes: callers check it first"
+        "{branch:?} is never a branch StackADE pushes: callers check it first"
     );
     const POINTERS: [&str; 8] = [
         "GIT_DIR",
@@ -542,11 +542,11 @@ impl GithubState {
         }
         let guard = EndGuard::new(self.clone(), shared.clone(), launch.checkout.clone());
         let spawned = std::thread::Builder::new()
-            .name("marshell-push".to_string())
+            .name("stackade-push".to_string())
             .spawn(move || run(guard, launch));
         if spawned.is_err() {
             // The closure was dropped with its guard, which ended the push as failed; say why.
-            shared.data().reason = Some("Marshell couldn't start the push.".to_string());
+            shared.data().reason = Some("StackADE couldn't start the push.".to_string());
         }
         Ok(id)
     }
@@ -828,7 +828,7 @@ mod tests {
                 "refs/heads/feat/login:refs/heads/feat/login",
             ]
         );
-        // A test's settings come after Marshell's own and before `push`, each behind its own `-c`.
+        // A test's settings come after StackADE's own and before `push`, each behind its own `-c`.
         let extra = vec!["protocol.file.allow=always".to_string(), "x.y=z".to_string()];
         let cmd = push_command(
             Path::new("git"),
@@ -900,7 +900,7 @@ mod tests {
         assert!(names.contains(&"PATH") && names.contains(&"SYSTEMROOT"), "{names:?}");
         assert!(
             names.contains(&"GIT_SSH_COMMAND"),
-            "the rest is Marshell's own: {names:?}"
+            "the rest is StackADE's own: {names:?}"
         );
         let prompt: Vec<&str> = got
             .iter()
@@ -1007,7 +1007,7 @@ mod tests {
     fn a_push_whose_git_cannot_start_ends_failed() {
         let github = Arc::new(GithubState::default());
         let id = github
-            .start_push(launch("/work/repo", "marshell-no-such-git-program"))
+            .start_push(launch("/work/repo", "stackade-no-such-git-program"))
             .unwrap();
         let ended = wait_for_the_end(&github, &id);
         assert_eq!(ended.state, PushState::Failed);

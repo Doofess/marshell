@@ -16,7 +16,7 @@ pub enum PromptStyle {
     None,
 }
 
-/// Everything Marshell needs to find, launch and recognise an agent CLI that has no Rust adapter.
+/// Everything StackADE needs to find, launch and recognise an agent CLI that has no Rust adapter.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
 #[ts(export)]
@@ -62,9 +62,9 @@ pub struct OwnAgentProblem {
 #[serde(rename_all = "kebab-case")]
 #[ts(export)]
 pub enum HarnessKind {
-    /// Marshell has an adapter for it: it starts with every option the launcher has.
+    /// StackADE has an adapter for it: it starts with every option the launcher has.
     Supported,
-    /// Marshell detects, labels and starts it, with no mode, first prompt or continue.
+    /// StackADE detects, labels and starts it, with no mode, first prompt or continue.
     Recognised,
 }
 

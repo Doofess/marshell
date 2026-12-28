@@ -3,4 +3,4 @@
 /**
  * Where a conversation ran.
  */
-export type Client = "marshell" | "terminal" | "vscode" | "desktop" | "headless";
+export type Client = "stackade" | "terminal" | "vscode" | "desktop" | "headless";

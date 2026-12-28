@@ -103,12 +103,12 @@ const reportOnce = (message: string, log: (message: string) => void) => {
 
 /** Says, once per page load, that the private redraw is gone. */
 export function reportMissingRedraw(log: (message: string) => void = console.error): void {
-  reportOnce("Marshell: xterm no longer has RenderService._renderRows; the terminal falls back to the next-frame fit and may flicker while resizing.", log);
+  reportOnce("StackADE: xterm no longer has RenderService._renderRows; the terminal falls back to the next-frame fit and may flicker while resizing.", log);
 }
 
 /** Says, once per page load, that the renderer's own draw, used during synchronized output, is gone. */
 export function reportMissingMidUpdateDraw(log: (message: string) => void = console.error): void {
-  reportOnce("Marshell: xterm no longer has RenderService._renderer.value.renderRows; a terminal resized while a program holds synchronized output may show empty for a moment.", log);
+  reportOnce("StackADE: xterm no longer has RenderService._renderer.value.renderRows; a terminal resized while a program holds synchronized output may show empty for a moment.", log);
 }
 
 /** For tests: forget what was reported. */

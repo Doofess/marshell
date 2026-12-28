@@ -4,8 +4,8 @@ mod common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use marshell_core::server::{AppState, router};
-use marshell_protocol::api::{Profile, ShellFamily};
+use stackade_core::server::{AppState, router};
+use stackade_protocol::api::{Profile, ShellFamily};
 use std::path::Path;
 use std::time::{Duration, Instant};
 use tower::ServiceExt;
@@ -298,7 +298,7 @@ async fn resume_of_an_agent_that_is_not_installed_starts_the_shell() {
     stop_all(&state, &[&a, &b]);
 }
 
-/// Ruling 18: Marshell held a copy of the tab's Claude Code conversation, and Claude Code's own file is gone. The bar
+/// Ruling 18: StackADE held a copy of the tab's Claude Code conversation, and Claude Code's own file is gone. The bar
 /// says so, and Resume starts the shell in the tab's last current directory. (Before the ruling Resume refused.)
 #[tokio::test]
 async fn resume_of_a_conversation_claude_no_longer_has_starts_the_shell() {
@@ -316,8 +316,8 @@ async fn resume_of_a_conversation_claude_no_longer_has_starts_the_shell() {
     std::fs::write(&transcript, "{}\n").unwrap();
     assert!(state.history().note_event("claude", &b, &body, 1, None).is_none());
     let meta = state.history().latest_for_tab(&b).unwrap();
-    // Marshell holds a copy of it, then Claude's file goes: we had it and it was lost.
-    marshell_core::history::archive::copy_transcript(home.path(), &meta).unwrap();
+    // StackADE holds a copy of it, then Claude's file goes: we had it and it was lost.
+    stackade_core::history::archive::copy_transcript(home.path(), &meta).unwrap();
     std::fs::remove_file(&transcript).unwrap();
 
     let shown = plan(&app, &b).await;

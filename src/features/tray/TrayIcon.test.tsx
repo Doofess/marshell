@@ -24,9 +24,9 @@ describe("TrayIcon", () => {
     expect(h.match(/<circle /g)).toHaveLength(1);
     expect(h).toContain('fill="var(--accent)"');
     expect(h).toContain('role="img"');
-    expect(h).toContain('aria-label="Marshell, 2 need you"');
-    expect(renderToStaticMarkup(<TrayIcon size={32} waiting={1} />)).toContain('aria-label="Marshell, 1 needs you"');
-    expect(renderToStaticMarkup(<TrayIcon size={16} />)).toContain('aria-label="Marshell"');
+    expect(h).toContain('aria-label="StackADE, 2 need you"');
+    expect(renderToStaticMarkup(<TrayIcon size={32} waiting={1} />)).toContain('aria-label="StackADE, 1 needs you"');
+    expect(renderToStaticMarkup(<TrayIcon size={16} />)).toContain('aria-label="StackADE"');
     expect(renderToStaticMarkup(<TrayIcon size={16} />).match(/<circle /g)).toBeNull();
   });
   it("hides the drawing from assistive technology (the wrapper carries the name) and has no live region", () => {

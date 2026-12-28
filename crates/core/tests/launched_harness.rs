@@ -12,8 +12,8 @@ mod common;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use common::stand_in::{STAND_IN, StandInReaper};
-use marshell_core::server::{AppState, router};
-use marshell_protocol::api::{Profile, ShellFamily};
+use stackade_core::server::{AppState, router};
+use stackade_protocol::api::{Profile, ShellFamily};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use tower::ServiceExt;
@@ -37,7 +37,7 @@ fn stand_in_dir() -> tempfile::TempDir {
 fn own_agent(home: &Path, program: &Path) {
     let own = serde_json::json!({
         "id": "stand-in", "name": "Stand in", "cli": "Stand in", "mark": "copilot",
-        "commands": [program.to_string_lossy()], "exe_names": ["stand-in-marshell-test"],
+        "commands": [program.to_string_lossy()], "exe_names": ["stand-in-stackade-test"],
         "prompt": {"style": "flag", "flag": "--prompt"}, "continue": null,
         "modes": {
             "manual": ["exit", "0"],
@@ -195,7 +195,7 @@ async fn follow(state: &AppState, tab: &str, limit: Duration) -> (bool, bool) {
             .and_then(|s| s.foreground_chain())
             .unwrap_or_default();
         let value = state.registry().harness_running(tab);
-        if value == Some(true) && chain.iter().any(|p| p == "stand-in-marshell-test") {
+        if value == Some(true) && chain.iter().any(|p| p == "stand-in-stackade-test") {
             running_seen = true;
         }
         if value == Some(false) {
@@ -213,7 +213,7 @@ fn screen(state: &AppState, tab: &str) -> String {
 
 /// Whether anything of an end mark shows: its name, its OSC number, or a control character drawn as text.
 fn shows_a_mark(text: &str) -> bool {
-    text.contains("633") || text.to_lowercase().contains("marshell") || text.contains('\u{1b}') || text.contains('←')
+    text.contains("633") || text.to_lowercase().contains("stackade") || text.contains('\u{1b}') || text.contains('←')
 }
 
 fn stop(state: &AppState, tab: &str) {
@@ -368,7 +368,7 @@ fn no_console(
     _: &[(String, String)],
     _: Option<&std::ffi::OsStr>,
     _: &Path,
-) -> std::io::Result<marshell_core::outside::ConsoleProbe> {
+) -> std::io::Result<stackade_core::outside::ConsoleProbe> {
     Err(std::io::Error::other("a console would have opened"))
 }
 
@@ -470,7 +470,7 @@ async fn a_click_with_a_live_tabs_older_plan_starts_nothing() {
             "mode": "plan",
         },
         "directory": f.work.path().to_string_lossy(),
-        "note": "Allow Marshell to Input is off, so Resume restarts the tab with this command.",
+        "note": "Allow StackADE to Input is off, so Resume restarts the tab with this command.",
     });
     let before = f.state.registry().generation(&tab);
     let click = serde_json::json!({ "mode": "plan", "cols": 80, "rows": 24, "shown": older });
@@ -559,7 +559,7 @@ async fn an_elevated_launch_reports_its_end_the_same_way() {
     for profile in shells() {
         let f = fixture_with(vec![profile.clone()], |state| {
             state.with_elevated_spawner(std::sync::Arc::new(|id, spec| {
-                marshell_core::pty::Session::spawn_marked_elevated_for_tests(id, spec)
+                stackade_core::pty::Session::spawn_marked_elevated_for_tests(id, spec)
             }))
         });
         // Only the window's own door starts a terminal as administrator. It starts the agent in its own mode (Manual
@@ -604,7 +604,7 @@ async fn ctrl_c_in_the_harness_still_reads_as_exited() {
         let start = Instant::now();
         while !session
             .foreground_chain()
-            .is_some_and(|c| c.iter().any(|p| p == "stand-in-marshell-test"))
+            .is_some_and(|c| c.iter().any(|p| p == "stand-in-stackade-test"))
             && start.elapsed() < Duration::from_secs(20)
         {
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -613,7 +613,7 @@ async fn ctrl_c_in_the_harness_still_reads_as_exited() {
         let gone = || {
             session
                 .foreground_chain()
-                .is_some_and(|c| !c.iter().any(|p| p == "stand-in-marshell-test"))
+                .is_some_and(|c| !c.iter().any(|p| p == "stand-in-stackade-test"))
         };
         for sent in 1..=3 {
             tokio::time::sleep(Duration::from_millis(500)).await;
@@ -671,7 +671,7 @@ async fn a_harness_that_catches_ctrl_c_still_runs_until_it_exits() {
         let caught = screen(&f.state, &tab).contains("caught");
         let still = session
             .foreground_chain()
-            .is_some_and(|c| c.iter().any(|p| p == "stand-in-marshell-test"));
+            .is_some_and(|c| c.iter().any(|p| p == "stand-in-stackade-test"));
         let during = f.state.registry().harness_running(&tab);
         let (_, exited) = follow(&f.state, &tab, Duration::from_secs(10)).await;
         let text = screen(&f.state, &tab);
@@ -701,7 +701,7 @@ fn fixture_through_a_batch_file(profiles: Vec<Profile>) -> Fixture {
     let home = tempfile::tempdir().unwrap();
     let work = tempfile::tempdir().unwrap();
     let dir = stand_in_dir();
-    let wrapper = dir.path().join("stand-in-marshell-test.cmd");
+    let wrapper = dir.path().join("stand-in-stackade-test.cmd");
     let exe = dir.path().join(STAND_IN);
     std::fs::write(&wrapper, format!("@echo off\r\n\"{}\" %*\r\n", exe.display())).unwrap();
     own_agent(home.path(), &wrapper);
@@ -730,7 +730,7 @@ async fn ctrl_c_at_cmds_terminate_batch_job_prompt_still_reads_as_exited() {
         let stand_in_runs = || {
             session
                 .foreground_chain()
-                .is_some_and(|c| c.iter().any(|p| p == "stand-in-marshell-test"))
+                .is_some_and(|c| c.iter().any(|p| p == "stand-in-stackade-test"))
         };
         let start = Instant::now();
         while !stand_in_runs() {
@@ -766,7 +766,7 @@ async fn ctrl_c_at_cmds_terminate_batch_job_prompt_still_reads_as_exited() {
         let at_mark = session.foreground_chain();
         let stand_in_at_mark = at_mark
             .as_ref()
-            .is_some_and(|c| c.iter().any(|p| p == "stand-in-marshell-test"));
+            .is_some_and(|c| c.iter().any(|p| p == "stand-in-stackade-test"));
         // The mark is the prompt of the launch line's second cmd, drawn before it reads `nul` and ends: what runs below
         // the shell is read once that cmd has gone (#438).
         let mut chain = at_mark;
@@ -858,8 +858,8 @@ fn find_recognised(command: &str) -> Option<PathBuf> {
 /// notifier follows the end mark's value (`harness_running`) and tells that stop once, naming the harness's terminal.
 #[tokio::test]
 async fn a_recognised_harness_started_from_the_launcher_raises_a_stop_when_it_exits() {
-    use marshell_core::notify::{NotifyRequest, NotifySink};
-    use marshell_protocol::api::UiView;
+    use stackade_core::notify::{NotifyRequest, NotifySink};
+    use stackade_protocol::api::UiView;
 
     let dir = stand_in_dir();
     let wrapper = dir.path().join("aider.cmd");
@@ -891,7 +891,7 @@ async fn a_recognised_harness_started_from_the_launcher_raises_a_stop_when_it_ex
             let got = got.clone();
             std::sync::Arc::new(move |req| got.lock().unwrap().push(req))
         };
-        let notifier = marshell_core::notify::spawn(state.clone(), sink);
+        let notifier = stackade_core::notify::spawn(state.clone(), sink);
         // The notifier's first look only records: let it have it before the harness starts.
         tokio::time::sleep(Duration::from_millis(500)).await;
         let body = serde_json::json!({
@@ -1016,10 +1016,10 @@ async fn a_conversation_whose_harness_left_its_shell_resumes_from_history() {
             });
             let mut hook = api("POST", "/v1/hook", Some(start));
             for (name, value) in [
-                ("x-marshell-role", "event"),
-                ("x-marshell-agent", agent),
-                ("x-marshell-tab", &tab),
-                ("x-marshell-version", "0.0.0"),
+                ("x-stackade-role", "event"),
+                ("x-stackade-agent", agent),
+                ("x-stackade-tab", &tab),
+                ("x-stackade-version", "0.0.0"),
             ] {
                 hook.headers_mut().insert(name, value.parse().unwrap());
             }
@@ -1135,8 +1135,8 @@ async fn a_shell_tabs_own_resume_holds_its_conversation_until_its_shells_prompt(
         let home = tempfile::tempdir().unwrap();
         let work = tempfile::tempdir().unwrap();
         let cwd = work.path().to_string_lossy().into_owned();
-        let layout = marshell_protocol::api::LayoutDoc {
-            tabs: vec![marshell_protocol::api::SavedTab {
+        let layout = stackade_protocol::api::LayoutDoc {
+            tabs: vec![stackade_protocol::api::SavedTab {
                 tab_id: "t1".into(),
                 name: "Tab".into(),
                 agent: None,
@@ -1153,7 +1153,7 @@ async fn a_shell_tabs_own_resume_holds_its_conversation_until_its_shells_prompt(
             }],
             ..Default::default()
         };
-        marshell_core::layout::save(home.path(), &layout).unwrap();
+        stackade_core::layout::save(home.path(), &layout).unwrap();
         let state = state_in(home.path(), vec![profile.clone()])
             .with_claude_version(None)
             .with_agent_path(find_resumed);
@@ -1177,7 +1177,7 @@ async fn a_shell_tabs_own_resume_holds_its_conversation_until_its_shells_prompt(
         let runs = || !state.registry().snapshot().conversations.is_empty();
         let in_front = || {
             let chain = state.session("t1").and_then(|s| s.foreground_chain());
-            chain.is_some_and(|c| c.iter().any(|p| p == "stand-in-marshell-test"))
+            chain.is_some_and(|c| c.iter().any(|p| p == "stand-in-stackade-test"))
         };
         // Held at every look from the click until the harness runs in front.
         let (clicked, mut held) = (Instant::now(), true);
@@ -1281,13 +1281,13 @@ fn leftover_fixture(profiles: impl FnOnce(&Path) -> Vec<Profile>) -> (Fixture, V
     let exe = dir.path().join(STAND_IN);
     let own = serde_json::json!({
         "id": "stand-in", "name": "Stand in", "cli": "Stand in", "mark": "copilot",
-        "commands": [exe.to_string_lossy()], "exe_names": ["stand-in-marshell-test"],
+        "commands": [exe.to_string_lossy()], "exe_names": ["stand-in-stackade-test"],
         "prompt": {"style": "flag", "flag": "--prompt"}, "continue": null,
         "modes": {
             "manual": ["exit", "0"],
             "plan": ["sleep-then-exit", LIFE],
             "auto-edit": ["osc133"],
-            "full-auto": ["env-present", "MARSHELL_NONCE", "__marshell_n"],
+            "full-auto": ["env-present", "STACKADE_NONCE", "__stackade_n"],
             "bypass": ["catch-ctrl-c", "4"],
         },
     });
@@ -1318,7 +1318,7 @@ async fn leftover_prompt(f: &Fixture, profile: &Profile, tab: &str) -> bool {
         let at_prompt = if profile.family == ShellFamily::Cmd {
             row(&f.app, tab).await["command"]["kind"] == "prompt"
         } else {
-            f.state.session(tab).and_then(|s| s.shell_state()) == Some(marshell_core::pty::ShellState::Prompt)
+            f.state.session(tab).and_then(|s| s.shell_state()) == Some(stackade_core::pty::ShellState::Prompt)
         };
         if at_prompt {
             return true;
@@ -1376,13 +1376,13 @@ async fn a_launched_harness_never_gets_the_tabs_nonce() {
         });
         let tab = create(&f, &profile.id, "full-auto", serde_json::json!({})).await;
         let start = Instant::now();
-        while !screen(&f.state, &tab).contains("MARSHELL_NONCE=") && start.elapsed() < Duration::from_secs(20) {
+        while !screen(&f.state, &tab).contains("STACKADE_NONCE=") && start.elapsed() < Duration::from_secs(20) {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         let text = screen(&f.state, &tab);
         let prompt = leftover_prompt(&f, &profile, &tab).await;
         stop(&f.state, &tab);
-        assert!(text.contains("MARSHELL_NONCE=absent"), "{}: {text:?}", profile.id);
+        assert!(text.contains("STACKADE_NONCE=absent"), "{}: {text:?}", profile.id);
         assert!(prompt, "{}: the shell left behind never attested", profile.id);
     }
 }
@@ -1407,14 +1407,14 @@ async fn a_login_profile_that_exports_every_variable_still_keeps_the_nonce_from_
     });
     let tab = create(&f, "git-bash", "full-auto", serde_json::json!({})).await;
     let start = Instant::now();
-    while !screen(&f.state, &tab).contains("__marshell_n=") && start.elapsed() < Duration::from_secs(20) {
+    while !screen(&f.state, &tab).contains("__stackade_n=") && start.elapsed() < Duration::from_secs(20) {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     let text = screen(&f.state, &tab);
     let prompt = leftover_prompt(&f, &profiles[0], &tab).await;
     stop(&f.state, &tab);
-    assert!(text.contains("MARSHELL_NONCE=absent"), "{text:?}");
-    assert!(text.contains("__marshell_n=absent"), "{text:?}");
+    assert!(text.contains("STACKADE_NONCE=absent"), "{text:?}");
+    assert!(text.contains("__stackade_n=absent"), "{text:?}");
     assert!(prompt, "the shell left behind never attested");
 }
 
@@ -1454,7 +1454,7 @@ async fn a_harness_typed_in_a_launched_tabs_shell_leaves_the_row_at_its_shells_n
         // A program the tab knows as no agent, standing in for the typed harness, which only its hook names. It runs
         // until the test stops it by its PID, after its hook: a life of its own (three seconds) could end before a
         // hook that came late under load, and then no later prompt took the name back (#438).
-        let plain = f._dir.path().join("plain-marshell-test.exe");
+        let plain = f._dir.path().join("plain-stackade-test.exe");
         std::fs::copy(env!("CARGO_BIN_EXE_fake-agent"), &plain).unwrap();
         // Dropped before `f`, so on an unwind too the program is stopped before its folder goes.
         let plain_reaper = StandInReaper::new(&plain);
@@ -1476,9 +1476,9 @@ async fn a_harness_typed_in_a_launched_tabs_shell_leaves_the_row_at_its_shells_n
             loop {
                 let in_front = session
                     .foreground_chain()
-                    .is_some_and(|c| c.iter().any(|p| p == "plain-marshell-test"))
+                    .is_some_and(|c| c.iter().any(|p| p == "plain-stackade-test"))
                     && (profile.family == ShellFamily::Cmd
-                        || row(&f.app, &tab).await["foreground"]["program"] == "plain-marshell-test");
+                        || row(&f.app, &tab).await["foreground"]["program"] == "plain-stackade-test");
                 if in_front {
                     break;
                 }
@@ -1495,11 +1495,11 @@ async fn a_harness_typed_in_a_launched_tabs_shell_leaves_the_row_at_its_shells_n
                 .uri("/v1/hook")
                 .header(header::HOST, format!("127.0.0.1:{PORT}"))
                 .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
-                .header("x-marshell-role", "event")
-                .header("x-marshell-agent", *agent)
-                .header("x-marshell-tab", tab.as_str())
-                .header("x-marshell-generation", generation.as_str())
-                .header("x-marshell-version", "0.0.0")
+                .header("x-stackade-role", "event")
+                .header("x-stackade-agent", *agent)
+                .header("x-stackade-tab", tab.as_str())
+                .header("x-stackade-generation", generation.as_str())
+                .header("x-stackade-version", "0.0.0")
                 .body(Body::from(start_report.to_string()))
                 .unwrap();
             let res = f.app.clone().oneshot(request).await.unwrap();
@@ -1534,12 +1534,12 @@ async fn a_harness_typed_in_a_launched_tabs_shell_leaves_the_row_at_its_shells_n
 
 /// #423 in WSL: the shell a launched harness leaves behind attests its prompt, the harness never got the tab's nonce, and
 /// the plain mark it printed never reached the row. The harness is the distro's own `sh`, run as an own agent. Runs the
-/// default distro, with `HOME` in a temp folder so no rc of the person's loads, and only when `MARSHELL_TEST_WSL=1` asks:
+/// default distro, with `HOME` in a temp folder so no rc of the person's loads, and only when `STACKADE_TEST_WSL=1` asks:
 /// it starts the distro's VM.
 #[tokio::test]
 async fn a_wsl_launch_leaves_a_shell_that_attests_while_its_harness_never_gets_the_nonce() {
-    if std::env::var_os("MARSHELL_TEST_WSL").is_none_or(|v| v != "1") {
-        eprintln!("skipped WSL (set MARSHELL_TEST_WSL=1)");
+    if std::env::var_os("STACKADE_TEST_WSL").is_none_or(|v| v != "1") {
+        eprintln!("skipped WSL (set STACKADE_TEST_WSL=1)");
         return;
     }
     let home = tempfile::tempdir().unwrap();
@@ -1548,12 +1548,12 @@ async fn a_wsl_launch_leaves_a_shell_that_attests_while_its_harness_never_gets_t
     let dir = stand_in_dir();
     let own = serde_json::json!({
         "id": "stand-in", "name": "Stand in", "cli": "Stand in", "mark": "copilot",
-        "commands": ["sh"], "exe_names": ["sh-marshell-test"],
+        "commands": ["sh"], "exe_names": ["sh-stackade-test"],
         "prompt": {"style": "none"}, "continue": null,
         "modes": {
             "manual": [
                 "-c",
-                r#"printf 'nonce=%s.\n' "${MARSHELL_NONCE-unset}"; [ -e /proc/$$/fd/9 ] || echo "fd=$((4+5))-closed"; printf '\033]133;D;7\007'"#,
+                r#"printf 'nonce=%s.\n' "${STACKADE_NONCE-unset}"; [ -e /proc/$$/fd/9 ] || echo "fd=$((4+5))-closed"; printf '\033]133;D;7\007'"#,
             ],
         },
     });
@@ -1594,7 +1594,7 @@ async fn a_wsl_launch_leaves_a_shell_that_attests_while_its_harness_never_gets_t
 
 /// A copy of the stand-in that the watcher reads as Codex (the `codex-` prefix), under a name no real program uses.
 /// Never `codex.exe`: the person's own Codex runs on this machine.
-const CODEX_COPY: &str = "codex-marshell-test.exe";
+const CODEX_COPY: &str = "codex-stackade-test.exe";
 
 /// The ids of the PowerShells with integration on (`integrated_shells`): Windows PowerShell 5.1, and PowerShell 7 where
 /// it is on PATH.
@@ -1659,7 +1659,7 @@ async fn wait_until(state: &AppState, tab: &str, ok: impl Fn(&AppState, &str) ->
 async fn fresh_prompt(state: &AppState, tab: &str, since: u64) -> bool {
     let at = wait_until(state, tab, |st, tab| {
         st.session(tab).is_some_and(|s| {
-            s.command_epoch() > since && s.shell_state() == Some(marshell_core::pty::ShellState::Prompt)
+            s.command_epoch() > since && s.shell_state() == Some(stackade_core::pty::ShellState::Prompt)
         })
     })
     .await;
@@ -1697,7 +1697,7 @@ impl AtPrompt {
         let reader = tokio::spawn(async move {
             loop {
                 if let Some(row) = state.registry().row(&tab)
-                    && (!marked || matches!(row.command, marshell_protocol::api::CommandState::Prompt { .. }))
+                    && (!marked || matches!(row.command, stackade_protocol::api::CommandState::Prompt { .. }))
                     && let Some(foreground) = row.foreground
                 {
                     let mut seen = into.lock().unwrap();
@@ -1729,8 +1729,8 @@ async fn shows_program(f: &Fixture, tab: &str, program: &str) -> bool {
     .await
 }
 
-/// A program that is no agent of Marshell's, as the watcher names it (`plain_program`).
-const PLAIN: &str = "plain-marshell-test";
+/// A program that is no agent of StackADE's, as the watcher names it (`plain_program`).
+const PLAIN: &str = "plain-stackade-test";
 
 /// `PLAIN` in the fixture's folder, as Git Bash writes its path, and what stops it. A Windows program, whose parent is
 /// the shell that ran it: one of Git Bash's own (`sleep`) leaves the shell's process tree as Cygwin starts it, unless the
@@ -1741,10 +1741,10 @@ fn plain_program(f: &Fixture) -> (String, StandInReaper) {
     (exe.to_string_lossy().replace('\\', "/"), StandInReaper::new(&exe))
 }
 
-/// A program a `.bash_profile` of these tests can start by `"$HOME/prompt-marshell-test.exe"`: the stand-in, copied there.
-const IN_PROMPT: &str = "prompt-marshell-test";
+/// A program a `.bash_profile` of these tests can start by `"$HOME/prompt-stackade-test.exe"`: the stand-in, copied there.
+const IN_PROMPT: &str = "prompt-stackade-test";
 
-/// A Git Bash tab that came to its prompt as `came` says, with `bash_profile` as its home's `.bash_profile` and Marshell's
+/// A Git Bash tab that came to its prompt as `came` says, with `bash_profile` as its home's `.bash_profile` and StackADE's
 /// integration on or off, its fixture, and what its row showed at its prompt from the tab's start on (without integration,
 /// which has no mark to tell the prompt by, from a second and a half after its prompt was drawn on). Its folder is a git
 /// checkout, so Git Bash's own prompt text runs `git`. `None` where Git Bash isn't installed.
@@ -1788,8 +1788,8 @@ async fn git_bash_at_its_first_prompt(
         }
         Came::Resumed => {
             let work = f.work.path().to_string_lossy().into_owned();
-            let layout = marshell_protocol::api::LayoutDoc {
-                tabs: vec![marshell_protocol::api::SavedTab {
+            let layout = stackade_protocol::api::LayoutDoc {
+                tabs: vec![stackade_protocol::api::SavedTab {
                     tab_id: "t-resumed".into(),
                     name: "Git Bash".into(),
                     agent: None,
@@ -1806,7 +1806,7 @@ async fn git_bash_at_its_first_prompt(
                 }],
                 ..Default::default()
             };
-            marshell_core::layout::save(f._home.path(), &layout).unwrap();
+            stackade_core::layout::save(f._home.path(), &layout).unwrap();
             // The core after the restart: it reads the layout as it starts.
             f.state = state_in(f._home.path(), profiles);
             f.app = router(f.state.clone());
@@ -1834,7 +1834,7 @@ async fn git_bash_at_its_first_prompt(
     let prompt = wait_until(&f.state, &tab, |st, tab| {
         let attested = st.session(tab).and_then(|s| s.shell_state());
         // Without integration only the screen says it: Git Bash's own prompt ends in a line of `$`.
-        (!integration || attested == Some(marshell_core::pty::ShellState::Prompt))
+        (!integration || attested == Some(stackade_core::pty::ShellState::Prompt))
             && screen(st, tab).trim_end().ends_with('$')
     })
     .await;
@@ -1850,7 +1850,7 @@ async fn git_bash_at_its_first_prompt(
 
 /// #538: Git Bash's own start (the launcher's `usr\bin\bash.exe`, and the two more a launched harness's line leaves) is
 /// no program in front of its shell. A Git Bash at its prompt that has run nothing shows none, whether the tab is new,
-/// resumed after a restart or left behind by the harness it was launched as, with Marshell's integration on or off. A
+/// resumed after a restart or left behind by the harness it was launched as, with StackADE's integration on or off. A
 /// program it then runs is shown, so the watcher did read the tab.
 #[tokio::test]
 async fn a_git_bash_that_has_run_nothing_shows_no_program_in_front() {
@@ -1903,7 +1903,7 @@ async fn a_program_git_bashs_prompt_starts_is_never_shown_in_front() {
             "a prompt hook",
             format!("PS1='$ '\nPROMPT_COMMAND='\"$HOME/{IN_PROMPT}.exe\" sleep-then-exit 2'\n"),
         ),
-        // Marshell's marks come before the hook, so what they say of PS0 was said of the one the hook then replaces (#651).
+        // StackADE's marks come before the hook, so what they say of PS0 was said of the one the hook then replaces (#651).
         (
             "a prompt hook that replaces PS0",
             format!("PS1='$ '\nPROMPT_COMMAND='PS0=mine; \"$HOME/{IN_PROMPT}.exe\" sleep-then-exit 2'\n"),
@@ -1952,7 +1952,7 @@ async fn a_program_git_bashs_prompt_starts_is_never_shown_in_front() {
 }
 
 /// #538 with #478's shell: a Git Bash that sends no Executed mark (`promptvars` off and a DEBUG trap of the person's) is
-/// at its prompt for all Marshell can tell. It shows no program there, before its first command and after one, and the
+/// at its prompt for all StackADE can tell. It shows no program there, before its first command and after one, and the
 /// program that really runs in it is shown, a `bash` the person started included.
 #[tokio::test]
 async fn a_git_bash_that_sends_no_executed_mark_shows_the_program_it_runs_and_never_its_own_start() {
@@ -2044,7 +2044,7 @@ async fn comes_to_name_nothing(state: &AppState, tab: &str) -> (bool, Vec<String
     let mut unnamed = Instant::now();
     loop {
         let row = state.registry().row(tab).unwrap();
-        if row.command != marshell_protocol::api::CommandState::Running {
+        if row.command != stackade_protocol::api::CommandState::Running {
             return (false, shown);
         }
         if let Some(foreground) = row.foreground {
@@ -2065,7 +2065,7 @@ async fn comes_to_name_nothing(state: &AppState, tab: &str) -> (bool, Vec<String
 /// Windows program in the same tab is still named, alone and in a pipeline with one of Git Bash's own tools.
 #[tokio::test]
 async fn a_git_bash_that_runs_its_own_tool_names_no_program_and_still_runs_a_command() {
-    use marshell_protocol::api::CommandState;
+    use stackade_protocol::api::CommandState;
     let Some((f, tab, first)) = git_bash_at_its_first_prompt(Came::New, true, "").await else {
         return;
     };
@@ -2153,7 +2153,7 @@ async fn a_harness_in_a_powershell_whose_marks_never_come_is_named_from_its_seco
         let (state, app) = powershell_core(home.path(), &id, &path);
         // The person's profile, which this test can't put where PowerShell looks for it (the real Documents folder): its
         // lines go before the installed script's own, which PowerShell runs right after the profile.
-        let script = marshell_core::paths::shell_dir(home.path()).join("marshell.ps1");
+        let script = stackade_core::paths::shell_dir(home.path()).join("stackade.ps1");
         let history = home.path().join("history.txt").to_string_lossy().replace('\'', "''");
         let own = std::fs::read_to_string(&script).unwrap();
         std::fs::write(

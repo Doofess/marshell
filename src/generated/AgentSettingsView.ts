@@ -8,7 +8,7 @@ import type { ViewState } from "./ViewState";
  */
 export type AgentSettingsView = { agent: string, path: string, state: ViewState, 
 /**
- * The settings Marshell knows by name, in a fixed order.
+ * The settings StackADE knows by name, in a fixed order.
  */
 curated: Array<SettingValue>, 
 /**

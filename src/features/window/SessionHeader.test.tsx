@@ -118,7 +118,7 @@ describe("SessionHeader", () => {
 });
 
 describe("the row and the header follow the tab's harness and directory (#413)", () => {
-  const launch = "C:\\Users\\Home Office\\Marshell";
+  const launch = "C:\\Users\\Home Office\\StackADE";
   const profile = { id: "pwsh", name: "PowerShell 7", command: ["pwsh"], family: "power_shell", cwd: null, env: [], shell_integration: true, detected: true } as Profile;
   const tab = (patch: Partial<SessionInfo>): SessionInfo =>
     ({ tab_id: "t1", name: "PowerShell 7", agent: null, profile_id: "pwsh", cwd: launch, project: launch, subfolder: "", mode: null, state: { kind: "running" }, command: { kind: "unknown" }, paused: false, elevated: false, foreground: null, live: null, activity: null, status_note: null, muted: false, attention: null, stuck: null, ...patch }) as SessionInfo;
@@ -129,7 +129,7 @@ describe("the row and the header follow the tab's harness and directory (#413)",
     expect(header).toContain('data-agent="claude"');
     expect(header).toContain(">Claude Code<");
     expect(header).toContain(">claude-setup<");
-    expect(header).not.toContain("Marshell");
+    expect(header).not.toContain("StackADE");
     const line = renderToStaticMarkup(<SessionRow row={m} density="comfortable" />);
     expect(line).toContain('data-agent="claude"');
     expect(line).toContain(">claude-setup<");

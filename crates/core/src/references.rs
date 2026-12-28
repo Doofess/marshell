@@ -6,8 +6,8 @@
 use crate::config::hash::hash_bytes;
 use crate::projects;
 use crate::store::{self, Versioned};
-use marshell_protocol::api::{Alias, AliasInfo, ProjectReferences, ReferenceNote, ReferencesUpdate};
 use serde::{Deserialize, Serialize};
+use stackade_protocol::api::{Alias, AliasInfo, ProjectReferences, ReferenceNote, ReferencesUpdate};
 use std::path::{Path, PathBuf};
 
 pub const FILE_NAME: &str = "references.json";
@@ -46,7 +46,7 @@ pub(crate) struct Guard<'a> {
 pub(crate) enum Refusal {
     /// It is, or a link on the way leads to, a network location.
     Network,
-    /// Any other refusal: a link Marshell can't follow safely.
+    /// Any other refusal: a link StackADE can't follow safely.
     Link,
 }
 
@@ -54,9 +54,9 @@ pub(crate) enum Refusal {
 pub(crate) fn refusal_sentence(root: &str, refusal: Refusal) -> String {
     let why = match refusal {
         Refusal::Network => "it's on a network location",
-        Refusal::Link => "it's reached through a link Marshell can't follow safely",
+        Refusal::Link => "it's reached through a link StackADE can't follow safely",
     };
-    format!("Marshell won't use \"{root}\" for references: {why}.")
+    format!("StackADE won't use \"{root}\" for references: {why}.")
 }
 
 /// The kind of a refusal by the text check: a network path, or any other the guard refuses (a device path).
@@ -170,8 +170,8 @@ fn load_with(home: &Path, root: &Path, guard: &Guard) -> anyhow::Result<RefDoc> 
     }))
 }
 
-/// Whether any project's references may be on: a references file under the Marshell home that is turned on, or one
-/// that can't be read (it may be). Reads the Marshell home alone, never a project's folder, so a prompt asks it before
+/// Whether any project's references may be on: a references file under the StackADE home that is turned on, or one
+/// that can't be read (it may be). Reads the StackADE home alone, never a project's folder, so a prompt asks it before
 /// it looks for the folder's project: with references off everywhere, nothing under the folder is read.
 pub fn any_on(home: &Path) -> bool {
     let mut entries = match std::fs::read_dir(home.join("projects")) {
@@ -379,7 +379,7 @@ fn resolve_with(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use marshell_protocol::api::{Alias, ReferencesUpdate};
+    use stackade_protocol::api::{Alias, ReferencesUpdate};
     use std::path::{Path, PathBuf};
 
     fn alias(name: &str, path: &str) -> Alias {
@@ -723,7 +723,7 @@ mod tests {
             (Refusal::Network, "it's on a network location"),
             (
                 Refusal::Link,
-                "it's reached through a link Marshell can't follow safely",
+                "it's reached through a link StackADE can't follow safely",
             ),
         ] {
             let walk = |_: &Path| Some(refusal);
@@ -733,7 +733,7 @@ mod tests {
             };
             assert_eq!(
                 save_with(home.path(), &update(&root, true, vec![alias("a", "src/a.rs")]), &guard),
-                Err(format!("Marshell won't use \"{shown}\" for references: {why}."))
+                Err(format!("StackADE won't use \"{shown}\" for references: {why}."))
             );
         }
         assert!(!home.path().join("projects").exists());
@@ -750,7 +750,7 @@ mod tests {
         assert_eq!(guard.refusal(Path::new(r"\\?\Volume{x}\p")), Some(Refusal::Link));
     }
 
-    // #504: whether any project has its references on is read from the Marshell home alone, so a prompt with them off
+    // #504: whether any project has its references on is read from the StackADE home alone, so a prompt with them off
     // everywhere reads nothing under its folder.
     #[test]
     fn any_on_reads_the_home_alone() {

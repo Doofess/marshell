@@ -20,7 +20,7 @@ function splitTopLevel(s: string): string[] {
 
 /**
  * Reads the custom properties of the first rule whose selector list contains `selector`.
- * Only for Marshell's own token files: flat rules, no nesting, no comments inside values.
+ * Only for StackADE's own token files: flat rules, no nesting, no comments inside values.
  */
 export function parseTokens(css: string, selector: string): Record<string, ThemeValue> {
   const noComments = css.replace(/\/\*[\s\S]*?\*\//g, "");

@@ -1,4 +1,4 @@
-//! `<home>/managed.json`: the entries Marshell wrote into CLI config files, so the UI can show
+//! `<home>/managed.json`: the entries StackADE wrote into CLI config files, so the UI can show
 //! what is ours and a restore can forget what it undid.
 
 use crate::projects::same_path;
@@ -9,7 +9,7 @@ use std::path::Path;
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct ManagedEntry {
     pub path: String,
-    /// The JSON pointer Marshell set; `None` for a whole file it created.
+    /// The JSON pointer StackADE set; `None` for a whole file it created.
     pub pointer: Option<String>,
     pub changeset_id: String,
     pub applied_ms: u64,
@@ -38,7 +38,7 @@ pub enum Change<'a> {
         changeset_id: &'a str,
         records: Option<&'a [ManagedEntry]>,
     },
-    /// A file the person keeps as their own, after Marshell's last entries left it: nothing in it is Marshell's, so
+    /// A file the person keeps as their own, after StackADE's last entries left it: nothing in it is StackADE's, so
     /// every record of it goes, as for a deleted file. The file itself stays.
     HandedBack {
         path: &'a Path,
@@ -63,7 +63,7 @@ pub fn list(home: &Path) -> anyhow::Result<Vec<ManagedEntry>> {
 
 /// Records that `changeset_id` set the pointer. An entry that is there already stays as it is, so the change that
 /// first set it is the one an undo of a later change that sets it again does not forget. An entry this same change
-/// removed earlier comes back as it was, for the same reason: a repair removes Marshell's entry and appends it again.
+/// removed earlier comes back as it was, for the same reason: a repair removes StackADE's entry and appends it again.
 fn upsert(
     entries: &mut Vec<ManagedEntry>,
     dropped: &mut Vec<ManagedEntry>,
@@ -136,7 +136,7 @@ pub fn updated(home: &Path, changeset_id: &str, changes: &[Change], now_ms: u64)
                 changeset_id,
                 now_ms,
             ),
-            // Nothing of Marshell's is left in a file that is gone, so its entries go.
+            // Nothing of StackADE's is left in a file that is gone, so its entries go.
             Change::Deleted { path } => {
                 let path = path.to_string_lossy();
                 entries.retain(|e| !same_path(&e.path, &path));
@@ -148,8 +148,8 @@ pub fn updated(home: &Path, changeset_id: &str, changes: &[Change], now_ms: u64)
             } => {
                 let path = path.to_string_lossy();
                 match records {
-                    // The file holds what it held before the undone change, so what was Marshell's in it then is
-                    // Marshell's again: an undo of Hooks off brings back the records Hooks off took out.
+                    // The file holds what it held before the undone change, so what was StackADE's in it then is
+                    // StackADE's again: an undo of Hooks off brings back the records Hooks off took out.
                     Some(before) => {
                         entries.retain(|e| !same_path(&e.path, &path));
                         entries.extend(before.iter().cloned());
@@ -199,7 +199,7 @@ mod tests {
             "c1",
             &[
                 Change::Created { path: file() },
-                // An event Marshell added whole: taking its entry out by index leaves this record behind.
+                // An event StackADE added whole: taking its entry out by index leaves this record behind.
                 Change::Set {
                     path: file(),
                     pointer: "/hooks/Stop",
@@ -349,7 +349,7 @@ mod tests {
             .into_iter()
             .filter(|e| same_path(&e.path, &file().to_string_lossy()))
             .collect();
-        // c2 takes Marshell's entries out and sets one of its own.
+        // c2 takes StackADE's entries out and sets one of its own.
         apply(
             home.path(),
             "c2",
@@ -409,7 +409,7 @@ mod tests {
         assert_eq!(pointers(home.path()), ["/hooks/Stop", "/statusLine"]);
     }
 
-    // Found in the 7a final review: a repair removes Marshell's entry and appends it again in one change. The remove
+    // Found in the 7a final review: a repair removes StackADE's entry and appends it again in one change. The remove
     // dropped the setup's record and the append made a new one under the repair, so undoing the repair forgot the
     // entry the file still held.
     #[test]

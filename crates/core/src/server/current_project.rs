@@ -16,7 +16,7 @@
 //! up yet is looked up again once a process starts, and while its program runs, a few times over about half a minute.
 
 use super::AppState;
-use marshell_protocol::api::{SessionInfo, SessionState, ShellFamily};
+use stackade_protocol::api::{SessionInfo, SessionState, ShellFamily};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -48,7 +48,7 @@ impl Key {
 /// What a lookup of a tab's current project came to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Looked {
-    /// The project, or None: there is none Marshell opens there.
+    /// The project, or None: there is none StackADE opens there.
     Found(Option<String>),
     /// It may not look yet (the tab's program isn't live, or a distro it names isn't running, or `wsl.exe` didn't say),
     /// so it has no project for now, and it looks again once a process starts.
@@ -59,7 +59,7 @@ enum Looked {
 enum May {
     /// Its folders, and the shares of these distros.
     Read(Vec<String>),
-    /// Nothing ever: the tab has no project Marshell opens.
+    /// Nothing ever: the tab has no project StackADE opens.
     Never,
     /// Nothing for now.
     NotYet,
@@ -394,7 +394,7 @@ fn look_up_once(st: &AppState, row: &SessionInfo, look_up: LookUp, at: u64, epoc
 mod tests {
     use super::*;
     use crate::registry::Relaunch;
-    use marshell_protocol::api::{Profile, ShellFamily};
+    use stackade_protocol::api::{Profile, ShellFamily};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
@@ -443,7 +443,7 @@ mod tests {
     async fn a_tab_that_moves_away_and_back_is_named_again() {
         let home = tempfile::tempdir().unwrap();
         let st = state_in(home.path(), Vec::new());
-        let generation = st.registry().reserve("t", relaunch("C:/nowhere-marshell-test"));
+        let generation = st.registry().reserve("t", relaunch("C:/nowhere-stackade-test"));
         st.registry().report_dir("t", generation, "C:/one");
         spawn_follower_with(&st, named_by_text);
         until_named(&st, "t", "project of C:/one", "the first lookup").await;
@@ -476,7 +476,7 @@ mod tests {
     async fn a_lookup_a_move_away_and_back_overtook_never_sticks() {
         let home = tempfile::tempdir().unwrap();
         let st = state_in(home.path(), Vec::new());
-        let generation = st.registry().reserve("t", relaunch("C:/nowhere-marshell-test"));
+        let generation = st.registry().reserve("t", relaunch("C:/nowhere-stackade-test"));
         st.registry().report_dir("t", generation, "C:/a");
         FIRST_HELD.store(true, Ordering::SeqCst);
         spawn_follower_with(&st, first_is_old);
@@ -526,8 +526,8 @@ mod tests {
     async fn a_slow_lookup_holds_up_no_other_tab() {
         let home = tempfile::tempdir().unwrap();
         let st = state_in(home.path(), Vec::new());
-        let slow = st.registry().reserve("slow", relaunch("C:/nowhere-marshell-test"));
-        let fast = st.registry().reserve("fast", relaunch("C:/nowhere-marshell-test"));
+        let slow = st.registry().reserve("slow", relaunch("C:/nowhere-stackade-test"));
+        let fast = st.registry().reserve("fast", relaunch("C:/nowhere-stackade-test"));
         st.registry().report_dir("slow", slow, "C:/slow");
         st.registry().report_dir("fast", fast, "C:/fast");
         SLOW_HELD.store(true, Ordering::SeqCst);
@@ -567,7 +567,7 @@ mod tests {
     async fn a_lookup_runs_off_the_async_threads_and_outside_the_registrys_lock() {
         let home = tempfile::tempdir().unwrap();
         let st = state_in(home.path(), Vec::new());
-        let generation = st.registry().reserve("t", relaunch("C:/nowhere-marshell-test"));
+        let generation = st.registry().reserve("t", relaunch("C:/nowhere-stackade-test"));
         st.registry().report_dir("t", generation, "C:/one");
         spawn_follower_with(&st, checks_where_it_runs);
         let start = Instant::now();
@@ -605,13 +605,13 @@ mod tests {
         let repo = scratch.path().join("repo");
         std::fs::create_dir_all(repo.join(".git")).unwrap();
         std::fs::create_dir_all(repo.join("src")).unwrap();
-        let share = r"\\wsl.localhost\MarshellNoSuchDistro\home\me";
+        let share = r"\\wsl.localhost\StackadeNoSuchDistro\home\me";
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
             .build()
             .unwrap();
-        let st = state_in(home.path(), Vec::new()).with_running_distros(|| vec!["MarshellNoSuchDistro".into()]);
+        let st = state_in(home.path(), Vec::new()).with_running_distros(|| vec!["StackadeNoSuchDistro".into()]);
         // The row's own lookup of its launch folder's project, before the follower, asks a WSL that lists none.
         let generation =
             crate::server::files::fake_wsl::with(no_distro, || st.registry().reserve("t", relaunch(share)));
@@ -675,7 +675,7 @@ mod tests {
         std::fs::create_dir_all(repo.join(".git")).unwrap();
         std::fs::create_dir_all(repo.join("src")).unwrap();
         let text = |p: &std::path::Path| p.to_string_lossy().into_owned();
-        let saved = |id: &str, profile: &str, current: &str| marshell_protocol::api::SavedTab {
+        let saved = |id: &str, profile: &str, current: &str| stackade_protocol::api::SavedTab {
             tab_id: id.into(),
             name: id.into(),
             agent: None,
@@ -690,10 +690,10 @@ mod tests {
             named: None,
             terminal_background: None,
         };
-        let doc = marshell_protocol::api::LayoutDoc {
+        let doc = stackade_protocol::api::LayoutDoc {
             tabs: vec![
                 saved("linux", "wsl", "/home/me/proj"),
-                saved("share", "pwsh", r"\\wsl.localhost\MarshellNoSuchDistro\home\me\proj"),
+                saved("share", "pwsh", r"\\wsl.localhost\StackadeNoSuchDistro\home\me\proj"),
                 saved("local", "pwsh", &text(&repo.join("src"))),
             ],
             ..Default::default()
@@ -711,7 +711,7 @@ mod tests {
             detected: true,
         };
         let profiles = vec![
-            profile("wsl", &["wsl.exe", "-d", "MarshellNoSuchDistro"], ShellFamily::Wsl),
+            profile("wsl", &["wsl.exe", "-d", "StackadeNoSuchDistro"], ShellFamily::Wsl),
             profile("pwsh", &["pwsh.exe"], ShellFamily::PowerShell),
         ];
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -787,7 +787,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let scratch = tempfile::tempdir().unwrap();
         let (want, src) = checkout_in(scratch.path());
-        let share = r"\\wsl.localhost\MarshellStoppedDistro\home\me";
+        let share = r"\\wsl.localhost\StackadeStoppedDistro\home\me";
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -834,9 +834,9 @@ mod tests {
         let drive = launch.as_bytes()[0].to_ascii_uppercase();
         assert_eq!(launch.as_bytes()[1], b':', "the scratch folder has a drive: {launch}");
         let gone = if drive == b'Q' {
-            r"R:\marshell-gone-test"
+            r"R:\stackade-gone-test"
         } else {
-            r"Q:\marshell-gone-test"
+            r"Q:\stackade-gone-test"
         };
         static DRIVE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
         DRIVE.store(drive, Ordering::SeqCst);
@@ -875,7 +875,7 @@ mod tests {
     async fn a_stuck_lookup_holds_up_no_later_move() {
         let home = tempfile::tempdir().unwrap();
         let st = state_in(home.path(), Vec::new());
-        let generation = st.registry().reserve("t", relaunch("C:/nowhere-marshell-test"));
+        let generation = st.registry().reserve("t", relaunch("C:/nowhere-stackade-test"));
         st.registry().report_dir("t", generation, "C:/stuck");
         STUCK_HELD.store(true, Ordering::SeqCst);
         spawn_follower_with(&st, held_while_stuck);
@@ -912,7 +912,7 @@ mod tests {
     async fn a_lookup_that_panics_runs_once() {
         let home = tempfile::tempdir().unwrap();
         let st = state_in(home.path(), Vec::new());
-        let generation = st.registry().reserve("t", relaunch("C:/nowhere-marshell-test"));
+        let generation = st.registry().reserve("t", relaunch("C:/nowhere-stackade-test"));
         st.registry().report_dir("t", generation, "C:/one");
         spawn_follower_with(&st, panics);
         let start = Instant::now();
@@ -951,7 +951,7 @@ mod tests {
     async fn a_tab_has_at_most_two_lookups_running() {
         let home = tempfile::tempdir().unwrap();
         let st = state_in(home.path(), Vec::new());
-        let generation = st.registry().reserve("t", relaunch("C:/nowhere-marshell-test"));
+        let generation = st.registry().reserve("t", relaunch("C:/nowhere-stackade-test"));
         HELD_ONE.store(true, Ordering::SeqCst);
         HELD_TWO.store(true, Ordering::SeqCst);
         st.registry().report_dir("t", generation, "C:/held-one");
@@ -1019,7 +1019,7 @@ mod tests {
     async fn an_overtaken_lookup_never_sets_the_project() {
         let home = tempfile::tempdir().unwrap();
         let st = state_in(home.path(), Vec::new());
-        let generation = st.registry().reserve("t", relaunch("C:/nowhere-marshell-test"));
+        let generation = st.registry().reserve("t", relaunch("C:/nowhere-stackade-test"));
         st.registry().report_dir("t", generation, "C:/one");
         RUNNING_HELD.store(true, Ordering::SeqCst);
         spawn_follower_with(&st, slow_while_running);
@@ -1068,7 +1068,7 @@ mod tests {
     fn late_running() -> Vec<String> {
         LATE_ASKED.fetch_add(1, Ordering::SeqCst);
         if LATE_RUNS.load(Ordering::SeqCst) {
-            vec!["MarshellLateDistro".into()]
+            vec!["StackadeLateDistro".into()]
         } else {
             Vec::new()
         }
@@ -1086,7 +1086,7 @@ mod tests {
         let wsl = Profile {
             id: "wsl".into(),
             name: "wsl".into(),
-            command: ["wsl.exe", "-d", "MarshellLateDistro"].map(String::from).to_vec(),
+            command: ["wsl.exe", "-d", "StackadeLateDistro"].map(String::from).to_vec(),
             family: ShellFamily::Wsl,
             cwd: None,
             env: Vec::new(),

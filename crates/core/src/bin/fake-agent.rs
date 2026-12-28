@@ -10,7 +10,7 @@
 //!   fake-agent exit <code>         exit with <code>
 //!   fake-agent catch-ctrl-c <s>    print "catching", take Ctrl+C without dying (print "caught" at the first),
 //!                                  exit 0 after <s> seconds
-//!   fake-agent forge-end <s>       print launch end marks (633;P;MarshellEnd) with made-up secrets, then "forged",
+//!   fake-agent forge-end <s>       print launch end marks (633;P;StackadeEnd) with made-up secrets, then "forged",
 //!                                  sleep <s> seconds, exit 0
 //!   fake-agent osc133              print the OSC 133 marks A, C and D;7, exit 0
 //!   fake-agent folder <path>       report <path> as the shell's folder (OSC 9;9), sleep 60 s
@@ -26,10 +26,10 @@
 //!                                  terminal's, its own file and its folder; then sleep 60 s when the last one is "stay"
 //!   fake-agent capture-input <f>   read stdin raw, turn bracketed paste on (2004h), append every byte read to <f>
 //!   fake-agent capture-input-plain <f>  like capture-input, but never turns bracketed paste on; prints "plain-ready"
-//!   ssh-marshell-test <ssh args>   a copy under that name stands in for `ssh` (see `fake_ssh`)
-//!   codex-versioned-marshell-test --version  a copy under that name prints "codex-cli 0.163.0", as a preset's own
+//!   ssh-stackade-test <ssh args>   a copy under that name stands in for `ssh` (see `fake_ssh`)
+//!   codex-versioned-stackade-test --version  a copy under that name prints "codex-cli 0.163.0", as a preset's own
 //!                                  Codex program would; any other copy prints nothing for `--version`
-//!   fake-agent --no-daemon <mode>  as <mode> alone: the flag Marshell starts a Codex with
+//!   fake-agent --no-daemon <mode>  as <mode> alone: the flag StackADE starts a Codex with
 //!   fake-agent hidden <program> <args>  run <program> on a console of its own with no window (Windows'
 //!                                  CREATE_NO_WINDOW), as `Start-Process` runs one in another window; wait for it
 use std::io::{BufRead, Read, Write};
@@ -109,7 +109,7 @@ fn escape_633(text: &str) -> String {
     esc
 }
 
-/// The `ssh` stand-in, when this program runs as a copy named `ssh-marshell-test`. Each run, whoever starts it, adds its
+/// The `ssh` stand-in, when this program runs as a copy named `ssh-stackade-test`. Each run, whoever starts it, adds its
 /// arguments as a line to `ssh-runs` beside it, so a test sees that nothing but the tab ran it. Then it waits for the
 /// file `FAKE_SSH_GO` and `FAKE_SSH_WAIT_MS`, prints `FAKE_SSH_EMIT` as it is (the remote shell's reports), and stays
 /// `FAKE_SSH_FOR_MS` (60 s).
@@ -150,7 +150,7 @@ fn main() {
     if me
         .as_deref()
         .and_then(|p| p.file_stem())
-        .is_some_and(|stem| stem == "ssh-marshell-test")
+        .is_some_and(|stem| stem == "ssh-stackade-test")
     {
         return fake_ssh(&args, &mut out);
     }
@@ -160,12 +160,12 @@ fn main() {
         && me
             .as_deref()
             .and_then(|p| p.file_stem())
-            .is_some_and(|stem| stem == "codex-versioned-marshell-test")
+            .is_some_and(|stem| stem == "codex-versioned-stackade-test")
     {
         writeln!(out, "codex-cli 0.163.0").unwrap();
         return;
     }
-    // Marshell starts a Codex that takes it with `--no-daemon` before the mode's flags. A stand-in for Codex takes it
+    // StackADE starts a Codex that takes it with `--no-daemon` before the mode's flags. A stand-in for Codex takes it
     // too: one that exited on it would leave its tab at the shell while a test posts the hooks of a running harness.
     let args = match args.split_first() {
         Some((first, rest)) if first == "--no-daemon" => rest,
@@ -293,9 +293,9 @@ fn main() {
         Some("forge-end") => {
             // End marks a program could print: secrets it made up, and none at all.
             for secret in ["00000000000000000000000000000000", "0f3a", ""] {
-                write!(out, "\x1b]633;P;MarshellEnd={secret}\x07").unwrap();
+                write!(out, "\x1b]633;P;StackadeEnd={secret}\x07").unwrap();
             }
-            write!(out, "\x1b]633;P;MarshellEnd=0f3a\x1b\\forged\r\n").unwrap();
+            write!(out, "\x1b]633;P;StackadeEnd=0f3a\x1b\\forged\r\n").unwrap();
             out.flush().unwrap();
             std::thread::sleep(std::time::Duration::from_secs(args[1].parse().unwrap()));
         }

@@ -4,7 +4,7 @@ import type { CleanupRun } from "./CleanupRun";
 import type { RetentionLimits } from "./RetentionLimits";
 
 /**
- * GET /v1/history/storage: what Marshell keeps on disk, the retention limits, the last cleanup and the backup.
+ * GET /v1/history/storage: what StackADE keeps on disk, the retention limits, the last cleanup and the backup.
  */
 export type StorageReport = { 
 /**

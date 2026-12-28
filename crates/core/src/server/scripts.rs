@@ -1,4 +1,4 @@
-//! A repo's `marshell.json`: read it, allow it, and start `setup` or `run` as a session. The core runs a script
+//! A repo's `stackade.json`: read it, allow it, and start `setup` or `run` as a session. The core runs a script
 //! only when the hash the person was shown is the file's current hash and that exact file was allowed.
 
 use super::AppState;
@@ -8,13 +8,13 @@ use crate::{projects, scripts};
 use axum::Json;
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
-use marshell_protocol::api::{AllowScriptsRequest, CreateSessionResponse, RepoScripts, RunScriptRequest, ScriptKind};
 use serde::Deserialize;
+use stackade_protocol::api::{AllowScriptsRequest, CreateSessionResponse, RepoScripts, RunScriptRequest, ScriptKind};
 use std::path::{Path, PathBuf};
 
 type ApiError = (StatusCode, String);
 
-const CHANGED: &str = "marshell.json changed. Check the scripts again.";
+const CHANGED: &str = "stackade.json changed. Check the scripts again.";
 const NOT_ALLOWED: &str = "This repo's scripts aren't allowed yet.";
 
 #[derive(Deserialize)]
@@ -99,7 +99,7 @@ pub async fn run(
         let which = if kind == ScriptKind::Setup { "setup" } else { "run" };
         return Err((
             StatusCode::UNPROCESSABLE_ENTITY,
-            format!("marshell.json has no {which} script for this computer."),
+            format!("stackade.json has no {which} script for this computer."),
         ));
     };
     let argv = scripts::argv(&scripts::default_shell(), &script);

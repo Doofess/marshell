@@ -5,8 +5,8 @@ use crate::attention;
 #[cfg(not(windows))]
 use crate::tray;
 #[cfg(not(windows))]
-use marshell_core::notify::BannerAction;
-use marshell_core::notify::{Banner, NotifyRequest};
+use stackade_core::notify::BannerAction;
+use stackade_core::notify::{Banner, NotifyRequest};
 #[cfg(not(windows))]
 use std::collections::HashMap;
 #[cfg(not(windows))]
@@ -16,9 +16,9 @@ use tauri_plugin_notification::{Action, ActionType, NotificationExt};
 
 /// The action types a banner can carry; their actions become its buttons.
 #[cfg(not(windows))]
-const OPEN: &str = "marshell-open";
+const OPEN: &str = "stackade-open";
 #[cfg(not(windows))]
-const REVIEW: &str = "marshell-review";
+const REVIEW: &str = "stackade-review";
 
 /// On Windows the shell builds its toasts itself (toast.rs), so there is nothing to register.
 #[cfg(windows)]
@@ -45,7 +45,7 @@ pub fn init(app: &tauri::AppHandle) -> tauri_plugin_notification::Result<()> {
             .and_then(|n| n.extra().get("tab_id"))
             .and_then(|v| v.as_str())
             .map(str::to_string);
-        eprintln!("Marshell: banner clicked ({}), tab {tab_id:?}", performed.action_id());
+        eprintln!("StackADE: banner clicked ({}), tab {tab_id:?}", performed.action_id());
         tray::show_main(&handle);
         let _ = handle.emit("focus-session", HashMap::from([("tab_id", tab_id)]));
     })
@@ -57,7 +57,7 @@ pub fn deliver(app: &tauri::AppHandle, request: NotifyRequest) {
     if let Some(banner) = &request.banner
         && let Err(e) = show(app, banner)
     {
-        eprintln!("Marshell: could not show a banner: {e}");
+        eprintln!("StackADE: could not show a banner: {e}");
     }
     if request.sound.is_none() && !request.flash {
         return;
@@ -82,7 +82,7 @@ pub(crate) fn body_of(banner: &Banner) -> String {
     )
 }
 
-/// Windows banners are Marshell's own toasts, which carry the session's link.
+/// Windows banners are StackADE's own toasts, which carry the session's link.
 #[cfg(windows)]
 fn show(app: &tauri::AppHandle, banner: &Banner) -> windows::core::Result<()> {
     crate::toast::show(app, banner)
@@ -109,7 +109,7 @@ fn show(app: &tauri::AppHandle, banner: &Banner) -> tauri_plugin_notification::R
 #[cfg(test)]
 mod tests {
     use super::*;
-    use marshell_core::notify::BannerAction;
+    use stackade_core::notify::BannerAction;
 
     #[test]
     fn the_body_names_the_session_under_what_happened() {

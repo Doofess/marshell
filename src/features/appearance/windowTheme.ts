@@ -1,5 +1,5 @@
 // The native window's theme follows the Appearance theme. WebView2 draws what the page can't style in the window's theme: the
-// right-click menu above all. Left alone the window keeps the system's theme, so a light Marshell on a dark Windows showed a
+// right-click menu above all. Left alone the window keeps the system's theme, so a light StackADE on a dark Windows showed a
 // dark menu.
 import { invoke } from "@tauri-apps/api/core";
 import { inTauri } from "../../lib/window/appWindow";
@@ -38,7 +38,7 @@ export function watchWindowTheme(doc: Document = document): () => void {
     (theme) =>
       invoke<void>("set_window_theme", { theme }).catch((error: unknown) => {
         // Not silent: until the next theme change the right-click menu keeps the old theme.
-        console.error("Marshell: the window's theme couldn't be set.", error);
+        console.error("StackADE: the window's theme couldn't be set.", error);
         throw error;
       }),
   );

@@ -1,6 +1,6 @@
 //! How an agent CLI was installed, and the command that updates it.
 
-use marshell_protocol::install::InstallKind;
+use stackade_protocol::install::InstallKind;
 use std::path::{Component, Path};
 use std::sync::LazyLock;
 
@@ -261,7 +261,7 @@ mod tests {
         assert_eq!(kind("codex", r"C:\Users\u\.local\bin\claude.exe"), InstallKind::Unknown);
     }
 
-    /// Qwen Code is a recognised harness (#360): Marshell tells no install type for it, so it offers no update.
+    /// Qwen Code is a recognised harness (#360): StackADE tells no install type for it, so it offers no update.
     #[test]
     fn qwen_code_has_no_install_type_now_it_is_only_recognised() {
         for exe in [
@@ -286,7 +286,7 @@ mod tests {
         assert_eq!(found, InstallKind::Unknown);
     }
 
-    /// Copilot CLI is a recognised harness (#359): Marshell tells no install type for it, so it offers no update.
+    /// Copilot CLI is a recognised harness (#359): StackADE tells no install type for it, so it offers no update.
     #[test]
     fn copilot_cli_has_no_install_type_now_it_is_only_recognised() {
         let exe = Path::new(r"C:\Users\u\AppData\Local\GitHubCopilotCLI\copilot.exe");

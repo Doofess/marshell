@@ -70,14 +70,14 @@ export const history = {
     if (headless) params.set("headless", "true");
     return api<SearchHit[]>(ep, "GET", `/v1/history/search?${params.toString()}`);
   },
-  /** The copy of conversations run outside Marshell: whether it is on, and its progress while copying. */
+  /** The copy of conversations run outside StackADE: whether it is on, and its progress while copying. */
   importStatus: (ep: Endpoint) => api<ImportStatus>(ep, "GET", "/v1/history/import"),
   /** Rejects with a 404 ApiError ("No such conversation.") when there is none. */
   get: (ep: Endpoint, agent: string, id: string) => api<Conversation>(ep, "GET", conversation(agent, id)),
   /** Changes the supplied marks. A 400 (a tag the core refuses) comes back as `{ ok: false, reason }` in the core's words. */
   patch: (ep: Endpoint, agent: string, id: string, p: HistoryPatch) =>
     refused(async () => ({ entry: await api<HistoryEntry>(ep, "PATCH", conversation(agent, id), p) })),
-  /** Deletes Marshell's copy only. A 409 (running in a tab, copy in progress) comes back as `{ ok: false, reason }`. */
+  /** Deletes StackADE's copy only. A 409 (running in a tab, copy in progress) comes back as `{ ok: false, reason }`. */
   remove: (ep: Endpoint, agent: string, id: string) =>
     refused(async () => {
       await api<void>(ep, "DELETE", conversation(agent, id));

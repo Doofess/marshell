@@ -1,5 +1,5 @@
 /**
- * The common words Marshell's row phrases write in Title Case (`toRow.ts` and the adapters' `status.rs` lines). A word that is
+ * The common words StackADE's row phrases write in Title Case (`toRow.ts` and the adapters' `status.rs` lines). A word that is
  * not here is a name (Bash, PowerShell, Claude, API, a configured server or a program) or text the harness wrote, and keeps its
  * capitals.
  */
@@ -11,12 +11,12 @@ const COMMON = new Set([
   "Subagents", "Thinking", "Time", "Tool", "Up", "Use", "Using", "Wants", "Waiting", "Web", "Working", "You", "Your",
 ]);
 
-/** The parts after a " · " that are Marshell's own and not a harness's text (a recap, a note): only these are recased. */
+/** The parts after a " · " that are StackADE's own and not a harness's text (a recap, a note): only these are recased. */
 const OWN_TAILS = new Set(["Status Limited", "Set Up"]);
 
 const lowerFirst = (word: string): string => word.replace(/^(\W*)([A-Z])/, (_, lead: string, c: string) => lead + c.toLowerCase());
 
-/** Words after the first, each lowercased when it is one of Marshell's common words. */
+/** Words after the first, each lowercased when it is one of StackADE's common words. */
 function lowerCommon(text: string): string {
   return text
     .split(" ")
@@ -25,7 +25,7 @@ function lowerCommon(text: string): string {
 }
 
 /**
- * A row phrase as it reads inside a sentence ("Wants to run Bash"): the owner's ruling on #460. Marshell's own words take sentence
+ * A row phrase as it reads inside a sentence ("Wants to run Bash"): the owner's ruling on #460. StackADE's own words take sentence
  * case and a name keeps its capitals. An MCP server's configured name ("Using My Server") and the harness's text after a " · "
  * (a recap) are never recased.
  */

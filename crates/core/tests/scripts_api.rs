@@ -1,14 +1,14 @@
-//! A repo's `marshell.json` through the real router: reading it, allowing it, and starting setup or run as a
-//! session. Every file lives in a temp folder, and the Marshell home is a temp folder too.
+//! A repo's `stackade.json` through the real router: reading it, allowing it, and starting setup or run as a
+//! session. Every file lives in a temp folder, and the StackADE home is a temp folder too.
 
 mod common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use marshell_core::projects::canonical;
-use marshell_core::server::{AppState, router};
-use marshell_protocol::api::{Profile, ShellFamily};
 use serde_json::{Value, json};
+use stackade_core::projects::canonical;
+use stackade_core::server::{AppState, router};
+use stackade_protocol::api::{Profile, ShellFamily};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use tower::ServiceExt;
@@ -16,7 +16,7 @@ use tower::ServiceExt;
 const TOKEN: &str = "test-token";
 const PORT: u16 = 5571;
 
-const CHANGED: &str = "marshell.json changed. Check the scripts again.";
+const CHANGED: &str = "stackade.json changed. Check the scripts again.";
 const NOT_ALLOWED: &str = "This repo's scripts aren't allowed yet.";
 
 struct Env {
@@ -38,7 +38,7 @@ fn env() -> Env {
     let shell = Profile {
         id: "shell".into(),
         name: "Shell".into(),
-        command: vec![marshell_core::scripts::default_shell()],
+        command: vec![stackade_core::scripts::default_shell()],
         family: ShellFamily::Posix,
         cwd: None,
         env: Vec::new(),
@@ -116,7 +116,7 @@ async fn run(app: &axum::Router, cwd: &Path, script: &str, hash: &str) -> (Statu
 }
 
 fn write_file(repo: &Path, body: &Value) {
-    std::fs::write(repo.join("marshell.json"), body.to_string()).unwrap();
+    std::fs::write(repo.join("stackade.json"), body.to_string()).unwrap();
 }
 
 /// A script that writes `ok` to `marker.txt` in its folder.
@@ -181,7 +181,7 @@ async fn get_reports_the_file_and_untrusted() {
     assert_eq!(body["run"], "pnpm dev");
     assert_eq!(body["teardown"], Value::Null);
     assert_eq!(body["hash"].as_str().unwrap().len(), 64);
-    assert!(body["file"].as_str().unwrap().ends_with("marshell.json"));
+    assert!(body["file"].as_str().unwrap().ends_with("stackade.json"));
     assert_eq!(body["problem"], Value::Null);
 }
 
@@ -221,7 +221,7 @@ async fn allow_with_an_old_hash_is_409_and_trusts_nothing() {
 #[tokio::test]
 async fn allow_refuses_a_file_that_cannot_be_read() {
     let e = env();
-    std::fs::write(e.repo.join("marshell.json"), "{ not json").unwrap();
+    std::fs::write(e.repo.join("stackade.json"), "{ not json").unwrap();
     let (_, body, _) = get_scripts(&e.app, &e.repo).await;
     let hash = body["hash"].as_str().unwrap().to_string();
     let problem = body["problem"].as_str().unwrap().to_string();
@@ -251,7 +251,7 @@ async fn run_refuses_untrusted_changed_missing_and_teardown() {
         (status, text.as_str()),
         (
             StatusCode::UNPROCESSABLE_ENTITY,
-            "marshell.json has no run script for this computer."
+            "stackade.json has no run script for this computer."
         )
     );
 

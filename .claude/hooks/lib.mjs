@@ -118,7 +118,7 @@ export function findGitRoot(start) {
 }
 
 /** A git root is a checkout of this repo only if it has both crates/protocol and src-tauri. */
-export function isMarshellRoot(root) {
+export function isStackadeRoot(root) {
   try {
     return fs.existsSync(P.join(root, "crates", "protocol")) && fs.existsSync(P.join(root, "src-tauri"));
   } catch {

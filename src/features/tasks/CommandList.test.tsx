@@ -5,10 +5,10 @@ import { CommandList } from "./CommandList";
 const count = (s: string, re: RegExp) => (s.match(re) ?? []).length;
 
 describe("CommandList", () => {
-  const cmds = ['git -C "C:/dev/my-app" worktree add -b marshell/x "C:/w/x" main', "git -C C:/w/x status"];
+  const cmds = ['git -C "C:/dev/my-app" worktree add -b stackade/x "C:/w/x" main', "git -C C:/w/x status"];
   const h = renderToStaticMarkup(<CommandList commands={cmds} />);
   it("is an ordered list labelled for a screen reader", () => {
-    expect(h).toMatch(/^<ol[^>]*aria-label="Commands Marshell will run"/);
+    expect(h).toMatch(/^<ol[^>]*aria-label="Commands StackADE will run"/);
   });
   it("shows each command as its own code item", () => {
     expect(count(h, /<li[ >]/g)).toBe(2);

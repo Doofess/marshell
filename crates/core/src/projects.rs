@@ -1,9 +1,9 @@
-//! Recent project folders, kept in `~/.marshell/projects.json` for the launcher.
+//! Recent project folders, kept in `~/.stackade/projects.json` for the launcher.
 //! The branch is read from the folder's git files when the list is asked for, not stored.
 
 use crate::store::{self, Versioned};
-use marshell_protocol::api::ProjectInfo;
 use serde::{Deserialize, Serialize};
+use stackade_protocol::api::ProjectInfo;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -306,7 +306,7 @@ pub(crate) fn wsl_worktree_for_tests(dir: &Path) -> PathBuf {
     std::fs::create_dir_all(&work).unwrap();
     std::fs::write(
         work.join(".git"),
-        "gitdir: //wsl.localhost/MarshellNoSuchDistro/home/me/repo/.git/worktrees/wt\n",
+        "gitdir: //wsl.localhost/StackadeNoSuchDistro/home/me/repo/.git/worktrees/wt\n",
     )
     .unwrap();
     work
@@ -403,7 +403,7 @@ fn posix_forms(folder: &str) -> Vec<String> {
 }
 
 /// Puts `cwd` at the top of the recent list. The user's home folder and a drive root are never recorded.
-/// Refuses when the file cannot be read (broken, or written by a newer Marshell),
+/// Refuses when the file cannot be read (broken, or written by a newer StackADE),
 /// so a file the user may want to repair is never overwritten.
 pub fn record(home: &Path, cwd: &Path, now_ms: u64) -> anyhow::Result<()> {
     // Root-ness is judged on the resolved path: `C:\x\..` and a link to a drive root are roots too.
@@ -969,7 +969,7 @@ mod tests {
         }
     }
 
-    // #503, marshell-reviewer's round 2: on a cold start WSL has listed nothing yet, and the checkout finder's list
+    // #503, stackade-reviewer's round 2: on a cold start WSL has listed nothing yet, and the checkout finder's list
     // (`listed_or_asked_distros`, on a cache of the test's own here) waits for WSL's answer once, so a worktree on a drive
     // whose `gitdir:` names an installed distro keeps its checkout and its git folder, and an absolute `commondir` into
     // the distro is followed too. Once WSL has answered, the next lookup reads the list without waiting. The walk is
@@ -1179,8 +1179,8 @@ mod tests {
             .unwrap();
         // An existing folder and a missing one, then `..` back to the root; and a nested climb.
         let existing = drive_root.join(first.as_os_str()).join("..");
-        let missing = drive_root.join("marshell-missing-probe").join("..");
-        let nested = drive_root.join("marshell-a").join("marshell-b").join("..").join("..");
+        let missing = drive_root.join("stackade-missing-probe").join("..");
+        let nested = drive_root.join("stackade-a").join("stackade-b").join("..").join("..");
         for cwd in [existing, missing, nested] {
             record(home.path(), &cwd, 1).unwrap();
             assert!(!file(home.path()).exists(), "{}", cwd.display());

@@ -18,11 +18,11 @@ kind: string, history: Array<PaneEntry>, index: number,
  */
 title: string | null, 
 /**
- * Who opened it with `marshell open`: an agent's id, or `shell`. None when the person opened it in the app.
+ * Who opened it with `stade open`: an agent's id, or `shell`. None when the person opened it in the app.
  */
 opened_by: string | null, 
 /**
- * True until the tab is first selected after `marshell open` added or marked it.
+ * True until the tab is first selected after `stade open` added or marked it.
  */
 unseen: boolean, 
 /**

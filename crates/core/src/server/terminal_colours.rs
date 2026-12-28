@@ -3,7 +3,7 @@
 //! High contrast, an imported theme, a profile's override), so the core takes the value from it, keeps it with the tab,
 //! and says nothing where it has none.
 
-use marshell_protocol::api::ColorScheme;
+use stackade_protocol::api::ColorScheme;
 
 /// Tool-neutral on purpose: the tools that read it name no terminal (the owner's decision of 2026-12-25 on #344).
 pub(super) const BACKGROUND: &str = "TERMINAL_BACKGROUND";

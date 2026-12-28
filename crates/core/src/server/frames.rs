@@ -1,5 +1,5 @@
-use marshell_protocol::api::Resize;
-use marshell_protocol::frames as op;
+use stackade_protocol::api::Resize;
+use stackade_protocol::frames as op;
 
 pub fn encode_output(seq: u64, bytes: &[u8]) -> Vec<u8> {
     let mut f = Vec::with_capacity(9 + bytes.len());

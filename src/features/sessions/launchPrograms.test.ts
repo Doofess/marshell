@@ -99,8 +99,8 @@ describe("liveAgents from the catalog", () => {
     expect(own[0]).toMatchObject({ id: "mine", kind: "generic", label: "Mine" });
   });
   it("lists the DeepSeek preset with its problem, started through Claude Code", () => {
-    const p = liveAgents(catalogWith(CATALOG.agents, [{ ...DEEPSEEK, problem: "Set DEEPSEEK_API_KEY, then restart Marshell to start DeepSeek." }])).find((x) => x.id === "preset:deepseek")!;
-    expect(p).toMatchObject({ id: "preset:deepseek", label: "DeepSeek", cli: "DeepSeek", kind: "deepseek", group: "Agents", preset: "deepseek", agent: "claude", problem: "Set DEEPSEEK_API_KEY, then restart Marshell to start DeepSeek." });
+    const p = liveAgents(catalogWith(CATALOG.agents, [{ ...DEEPSEEK, problem: "Set DEEPSEEK_API_KEY, then restart StackADE to start DeepSeek." }])).find((x) => x.id === "preset:deepseek")!;
+    expect(p).toMatchObject({ id: "preset:deepseek", label: "DeepSeek", cli: "DeepSeek", kind: "deepseek", group: "Agents", preset: "deepseek", agent: "claude", problem: "Set DEEPSEEK_API_KEY, then restart StackADE to start DeepSeek." });
     expect(byId("preset:deepseek").problem).toBeUndefined();
     expect(byId("preset:deepseek").modes).toEqual(byId("claude").modes);
   });
@@ -128,14 +128,14 @@ describe("liveShells", () => {
 
 describe("starting from the catalog's programs", () => {
   const programs = liveAgents(CATALOG);
-  const withProblem = liveAgents(catalogWith(CATALOG.agents, [{ ...DEEPSEEK, problem: "Set DEEPSEEK_API_KEY, then restart Marshell to start DeepSeek." }]));
+  const withProblem = liveAgents(catalogWith(CATALOG.agents, [{ ...DEEPSEEK, problem: "Set DEEPSEEK_API_KEY, then restart StackADE to start DeepSeek." }]));
   it("the preset sends Claude Code with the preset, and the key is not part of the request", () => {
     const req = launchRequest(choice("preset:deepseek"), "fix it", programs, DOC, PROJECTS, SIZE);
     expect(req).toEqual({ agent: "claude", preset: "deepseek", profile_id: "pwsh", cwd: "C:/dev/my-app", mode: "manual", prompt: "fix it", cols: 120, rows: 30, elevated: false });
     expect(JSON.stringify(req)).not.toMatch(/key|token/i);
   });
   it("a preset that can't start shows its problem, and a program that can has none", () => {
-    expect(startProblem(choice("preset:deepseek"), withProblem)).toBe("Set DEEPSEEK_API_KEY, then restart Marshell to start DeepSeek.");
+    expect(startProblem(choice("preset:deepseek"), withProblem)).toBe("Set DEEPSEEK_API_KEY, then restart StackADE to start DeepSeek.");
     expect(startProblem(choice("preset:deepseek"), programs)).toBeUndefined();
     expect(startProblem(choice("claude"), withProblem)).toBeUndefined();
     expect(startProblem(choice("profile:cmd"), withProblem)).toBeUndefined();
@@ -355,7 +355,7 @@ describe("preselectMode", () => {
 
 describe("starting a task in a worktree", () => {
   const programs = liveAgents(null);
-  const task: Task = { id: "t1", name: "fix-login", branch: "marshell/fix-login", base_branch: "main", repo_root: "C:/dev/my-app", path: "C:/dev/.marshell/my-app/fix-login", created_ms: 1, folder_missing: false };
+  const task: Task = { id: "t1", name: "fix-login", branch: "stackade/fix-login", base_branch: "main", repo_root: "C:/dev/my-app", path: "C:/dev/.stackade/my-app/fix-login", created_ms: 1, folder_missing: false };
   const on = (program: ProgramId): LauncherChoice => ({ ...choice(program), worktree: true });
   const NO_GIT: Project[] = [{ id: "C:/dev/scratch", name: "scratch", path: "C:/dev/scratch", lastUsedMs: 1 }];
 
@@ -380,7 +380,7 @@ describe("starting a task in a worktree", () => {
 
   it("creates with the commands the confirm view shows, and not before it shows them", () => {
     const plan = taskRequest(on("claude"), PROJECTS, "fix-login");
-    const commands = ["git -C C:/dev/my-app worktree add -b marshell/fix-login C:/dev/.marshell/my-app/fix-login main"];
+    const commands = ["git -C C:/dev/my-app worktree add -b stackade/fix-login C:/dev/.stackade/my-app/fix-login main"];
     expect(createRequest(plan, { state: "ready", commands })).toEqual({ cwd: "C:/dev/my-app", name: "fix-login", commands });
     expect(createRequest(plan, { state: "loading" })).toBeNull();
     expect(createRequest(plan, { state: "refused", reason: "No." })).toBeNull();
@@ -407,7 +407,7 @@ describe("starting a task in a worktree", () => {
     expect(launch).not.toHaveBeenCalled();
     release(task);
     await expect(done).resolves.toBe("started");
-    expect(log).toEqual(["launch C:/dev/.marshell/my-app/fix-login"]);
+    expect(log).toEqual(["launch C:/dev/.stackade/my-app/fix-login"]);
   });
 
   it("does not launch when the create fails, and passes the failure on", async () => {

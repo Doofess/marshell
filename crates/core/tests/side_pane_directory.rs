@@ -10,8 +10,8 @@ mod common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use marshell_core::server::{AppState, router};
-use marshell_protocol::api::{Profile, ShellFamily};
+use stackade_core::server::{AppState, router};
+use stackade_protocol::api::{Profile, ShellFamily};
 use std::path::Path;
 use std::time::{Duration, Instant};
 use tower::ServiceExt;
@@ -427,7 +427,7 @@ async fn a_path_with_no_form_on_this_pc_is_unopenable_with_a_sentence_in_files_a
         (status, body.as_str()),
         (
             StatusCode::NOT_FOUND,
-            "Marshell can't tell where /usr/bin is on this PC, so Files can't open it."
+            "StackADE can't tell where /usr/bin is on this PC, so Files can't open it."
         )
     );
     let changes = changes_reply(&app, &tab).await;
@@ -435,7 +435,7 @@ async fn a_path_with_no_form_on_this_pc_is_unopenable_with_a_sentence_in_files_a
     assert_eq!(changes["folder"], "/usr/bin");
     assert_eq!(
         changes["reason"],
-        "Marshell can't tell where /usr/bin is on this PC, so Changes can't open it."
+        "StackADE can't tell where /usr/bin is on this PC, so Changes can't open it."
     );
     stop(&st, &tab);
 }

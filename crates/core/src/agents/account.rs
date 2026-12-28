@@ -1,6 +1,6 @@
 //! Sign-in state, read from each CLI's own status command. The raw output is parsed here and never leaves.
 
-use marshell_protocol::account::SignIn;
+use stackade_protocol::account::SignIn;
 
 /// A non-empty string field of `value`.
 fn text_field(value: &serde_json::Value, key: &str) -> Option<String> {

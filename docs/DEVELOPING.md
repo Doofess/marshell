@@ -1,6 +1,6 @@
-# Developing Marshell
+# Developing StackADE
 
-This is for people who build Marshell from source. If you only want to use it,
+This is for people who build StackADE from source. If you only want to use it,
 see the [README](../README.md).
 
 Rules for coding agents, and for people working with one, are in
@@ -67,9 +67,9 @@ list of what it checks.
 | --- | --- |
 | `crates/core` | The Rust core: tabs, PTYs, the local API, adapters, config writes, history |
 | `crates/protocol` | Types shared with the front end. `ts-rs` writes them to `src/generated/` |
-| `crates/hook` | `marshell-hook`, which agents run from their hook settings |
+| `crates/hook` | `stackade-hook`, which agents run from their hook settings |
 | `crates/host` | The helper that runs administrator tabs |
-| `crates/cli` | The `marshell` command |
+| `crates/cli` | The `stade` command |
 | `src-tauri` | The Tauri app around the core |
 | `src` | The React front end. Each folder in `src/features/` is one area |
 
@@ -77,12 +77,12 @@ list of what it checks.
 flowchart LR
     UI["React front end<br/>src/"]
     Shell["Tauri app<br/>window, tray, toasts"]
-    Core["marshell-core<br/>axum on 127.0.0.1"]
-    Host["marshell-host<br/>admin tabs"]
+    Core["stackade-core<br/>axum on 127.0.0.1"]
+    Host["stackade-host<br/>admin tabs"]
     PTY["Programs in ConPTY"]
-    Hook["marshell-hook"]
-    CLI["marshell CLI"]
-    Home[("~/.marshell")]
+    Hook["stackade-hook"]
+    CLI["stade CLI"]
+    Home[("~/.stackade")]
     Cfg[("Agent config<br/>and transcripts")]
 
     UI -->|"HTTP /v1, token"| Core

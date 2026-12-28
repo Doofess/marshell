@@ -7,9 +7,9 @@ use crate::agents::common::{Bridge, PlanError, TAG, is_ours};
 use crate::config::hash::hash_bytes;
 use crate::config::jsonc::{parse_problem, read_value};
 use crate::profiles::detect::{posix_quote, powershell_quote};
-use marshell_protocol::agents::{HookInstall, HookPlanRequest};
-use marshell_protocol::config::{Applies, ChangeSet, ConfigScope, EditOp, FileEdit};
 use serde_json::{Value, json};
+use stackade_protocol::agents::{HookInstall, HookPlanRequest};
+use stackade_protocol::config::{Applies, ChangeSet, ConfigScope, EditOp, FileEdit};
 use std::path::{Path, PathBuf};
 
 /// The events whose hooks carry live status, in the order they are installed.
@@ -156,7 +156,7 @@ fn ours_of(root: &Value) -> Vec<(&str, &Value)> {
     entries_of(root).filter(|(_, e)| is_ours(e)).collect()
 }
 
-/// A group made only of Marshell's entries, with nothing else in it.
+/// A group made only of StackADE's entries, with nothing else in it.
 fn is_whole(group: &Value) -> bool {
     let Some(entries) = group.get("hooks").and_then(Value::as_array) else {
         return false;
@@ -166,8 +166,8 @@ fn is_whole(group: &Value) -> bool {
 
 /// What happens to one event's groups. Codex keys its trust by group position, so a group may only
 /// leave when nothing after it stays: otherwise every later group would shift, and Codex would ask
-/// the person to trust them again. A Marshell group with a group after it that stays becomes
-/// `{"hooks": []}`, which Codex accepts and counts. With `wanted`, the first Marshell group is set
+/// the person to trust them again. A StackADE group with a group after it that stays becomes
+/// `{"hooks": []}`, which Codex accepts and counts. With `wanted`, the first StackADE group is set
 /// to it where it stands. An entry sharing a group with the user's own comes out alone, and the
 /// group stays.
 struct EventChange {
@@ -175,7 +175,7 @@ struct EventChange {
     ops: Vec<EditOp>,
     found: bool,
     groups_gone: usize,
-    /// `wanted` was set at an existing Marshell group.
+    /// `wanted` was set at an existing StackADE group.
     replaced: bool,
 }
 
@@ -222,8 +222,8 @@ fn event_change(event_pointer: &str, groups: &[Value], wanted: Option<&Value>) -
     change
 }
 
-/// The edits that take Marshell's entries out of the events `in_scope` names. `wanted` gives an
-/// event's group to set at its first Marshell group instead; the events where it did are returned.
+/// The edits that take StackADE's entries out of the events `in_scope` names. `wanted` gives an
+/// event's group to set at its first StackADE group instead; the events where it did are returned.
 /// With `prune`, an event whose groups all went goes, and `/hooks` itself when every event in it went.
 fn removal_ops(
     root: &Value,
@@ -243,7 +243,7 @@ fn removal_ops(
         };
         let event_pointer = format!("/hooks/{}", esc(event));
         let change = event_change(&event_pointer, groups, wanted(event).as_ref());
-        // An empty approval list is what an earlier approvals-off install left behind: it counts as Marshell's.
+        // An empty approval list is what an earlier approvals-off install left behind: it counts as StackADE's.
         if !change.found && !(event == PERMISSION_EVENT && groups.is_empty()) {
             continue;
         }
@@ -338,9 +338,9 @@ fn remove_op(pointer: String) -> EditOp {
 /// The plan for status hooks and optional approval hooks. Status off leaves status alone, and
 /// `want.statusline` is ignored, because Codex has no status line.
 ///
-/// Where an event already has a Marshell group, the wanted group is set at that position and the
-/// user's groups stay where they are (Codex keys its trust by position). Other Marshell entries come
-/// out as in `remove_plan`, and an event without a Marshell group gets one at the end, after the
+/// Where an event already has a StackADE group, the wanted group is set at that position and the
+/// user's groups stay where they are (Codex keys its trust by position). Other StackADE entries come
+/// out as in `remove_plan`, and an event without a StackADE group gets one at the end, after the
 /// user's own. A file that already holds exactly what is asked for gets no edits.
 ///
 /// In a distro (`Bridge::Distro`) the entries run the Linux path of the bridge, and the reason sends the person
@@ -374,7 +374,7 @@ pub fn install_plan(
     if in_place && (want.status || want.approve == had_permission) {
         return Ok(ChangeSet {
             title,
-            reason: "The Codex hooks Marshell needs are already in place, so nothing changes.".to_string(),
+            reason: "The Codex hooks StackADE needs are already in place, so nothing changes.".to_string(),
             edits: Vec::new(),
         });
     }
@@ -383,7 +383,7 @@ pub fn install_plan(
     let (mut ops, replaced_in_place) = removal_ops(&root, false, &replaced, &|event| {
         events.contains(&event).then(|| group_of(event))
     });
-    // An approval list that loses every Marshell group goes whole, so no empty `PermissionRequest` is left.
+    // An approval list that loses every StackADE group goes whole, so no empty `PermissionRequest` is left.
     if !want.approve {
         let permission_pointer = format!("/hooks/{PERMISSION_EVENT}");
         let groups = root.pointer(&permission_pointer).and_then(Value::as_array);
@@ -410,7 +410,7 @@ pub fn install_plan(
     let approval = if want.approve {
         "Adds the PermissionRequest hook for Approve from anywhere"
     } else if had_permission {
-        "Removes Marshell's PermissionRequest hook"
+        "Removes StackADE's PermissionRequest hook"
     } else {
         ""
     };
@@ -421,11 +421,11 @@ pub fn install_plan(
     };
     let mut reason = match (want.status, approval.is_empty()) {
         (true, true) => format!(
-            "Adds {} hook entries so Marshell can show what Codex is doing. {trust}",
+            "Adds {} hook entries so StackADE can show what Codex is doing. {trust}",
             STATUS_EVENTS.len()
         ),
         (true, false) => format!(
-            "Adds {} hook entries so Marshell can show what Codex is doing. {approval}. {trust}",
+            "Adds {} hook entries so StackADE can show what Codex is doing. {approval}. {trust}",
             STATUS_EVENTS.len()
         ),
         (false, true) => "Nothing was asked for, so nothing changes.".to_string(),
@@ -441,8 +441,8 @@ pub fn install_plan(
     })
 }
 
-/// The plan that takes Marshell's entries out and leaves the user's own, each at the position it
-/// had: a Marshell group with one of the user's after it becomes an empty group.
+/// The plan that takes StackADE's entries out and leaves the user's own, each at the position it
+/// had: a StackADE group with one of the user's after it becomes an empty group.
 pub fn remove_plan(path: &Path, text: Option<&str>, _home: &Path) -> Result<ChangeSet, PlanError> {
     let title = "Turn Codex hooks off".to_string();
     let root = parse_hooks(path, text)?;
@@ -450,14 +450,14 @@ pub fn remove_plan(path: &Path, text: Option<&str>, _home: &Path) -> Result<Chan
     if ops.is_empty() {
         return Ok(ChangeSet {
             title,
-            reason: "Marshell has no hook entries in this file, so nothing changes.".to_string(),
+            reason: "StackADE has no hook entries in this file, so nothing changes.".to_string(),
             edits: Vec::new(),
         });
     }
     let reason = match ours_of(&root).len() {
-        0 => "Removes the empty PermissionRequest hook list left by an earlier Marshell.".to_string(),
-        1 => "Removes the hook entry Marshell added.".to_string(),
-        n => format!("Removes the {n} hook entries Marshell added."),
+        0 => "Removes the empty PermissionRequest hook list left by an earlier StackADE.".to_string(),
+        1 => "Removes the hook entry StackADE added.".to_string(),
+        n => format!("Removes the {n} hook entries StackADE added."),
     };
     Ok(ChangeSet {
         title,
@@ -472,9 +472,9 @@ mod tests {
     use crate::config::hash::hash_bytes;
     use crate::config::jsonc::{JsonOp, apply_ops, read_value};
     use crate::paths;
-    use marshell_protocol::agents::{HookInstall, HookPlanRequest};
-    use marshell_protocol::config::{Applies, ChangeSet, ConfigScope, EditOp};
     use serde_json::{Value, json};
+    use stackade_protocol::agents::{HookInstall, HookPlanRequest};
+    use stackade_protocol::config::{Applies, ChangeSet, ConfigScope, EditOp};
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -498,13 +498,13 @@ mod tests {
         PathBuf::from("C:/Users/test user/.codex/hooks.json")
     }
     fn fake_home() -> PathBuf {
-        PathBuf::from("C:/Users/test user/.marshell")
+        PathBuf::from("C:/Users/test user/.stackade")
     }
-    /// A scratch Marshell home whose bridge exists.
+    /// A scratch StackADE home whose bridge exists.
     fn real_home() -> PathBuf {
         static N: AtomicUsize = AtomicUsize::new(0);
         let home = std::env::temp_dir().join(format!(
-            "marshell-codex-hooks-{}-{}",
+            "stackade-codex-hooks-{}-{}",
             std::process::id(),
             N.fetch_add(1, Ordering::SeqCst)
         ));
@@ -569,7 +569,7 @@ mod tests {
             let entry = &groups[0]["hooks"][0];
             assert_eq!(entry["type"], "command");
             let command = entry["command"].as_str().unwrap();
-            assert!(command.contains("--agent codex --tag mshl1"), "{command}");
+            assert!(command.contains("--agent codex --tag stade1"), "{command}");
             let (role, timeout) = match event {
                 "PermissionRequest" => ("permission", 600),
                 "SessionEnd" | "Interrupt" => ("event", 2),
@@ -584,19 +584,19 @@ mod tests {
     fn hook_command_quotes_the_bridge_with_forward_slashes() {
         let command = hook_command(&fake_home(), "event");
         let bridge = format!(
-            "C:/Users/test user/.marshell/bin/marshell-hook{}",
+            "C:/Users/test user/.stackade/bin/stackade-hook{}",
             std::env::consts::EXE_SUFFIX
         );
         let prefix = if cfg!(windows) { "& " } else { "" };
-        assert_eq!(command, format!("{prefix}'{bridge}' event --agent codex --tag mshl1"));
+        assert_eq!(command, format!("{prefix}'{bridge}' event --agent codex --tag stade1"));
     }
 
     #[test]
     fn hook_command_never_lets_the_shell_expand_the_path() {
-        let home = PathBuf::from("C:/Users/a$b `c` it's/.marshell");
+        let home = PathBuf::from("C:/Users/a$b `c` it's/.stackade");
         let command = hook_command(&home, "event");
         let bridge = format!(
-            "C:/Users/a$b `c` it's/.marshell/bin/marshell-hook{}",
+            "C:/Users/a$b `c` it's/.stackade/bin/stackade-hook{}",
             std::env::consts::EXE_SUFFIX
         );
         let quoted = if cfg!(windows) {
@@ -607,14 +607,14 @@ mod tests {
             bridge.replace('\'', "'\\''")
         };
         let prefix = if cfg!(windows) { "& " } else { "" };
-        assert_eq!(command, format!("{prefix}'{quoted}' event --agent codex --tag mshl1"));
+        assert_eq!(command, format!("{prefix}'{quoted}' event --agent codex --tag stade1"));
         assert!(!command.contains('"'), "{command}");
     }
 
     /// The command the first 6a builds wrote: the path in double quotes.
     fn old_command(home: &Path, role: &str) -> String {
         let call = if cfg!(windows) { "& " } else { "" };
-        format!("{call}\"{}\" {role} --agent codex --tag mshl1", bridge_path(home))
+        format!("{call}\"{}\" {role} --agent codex --tag stade1", bridge_path(home))
     }
 
     fn old_form_file(home: &Path) -> String {
@@ -647,7 +647,7 @@ mod tests {
         let before = old_form_file(&home);
         let cs = remove_plan(&file(), Some(&before), &home).unwrap();
         let after = apply(&cs, Some(&before)).unwrap();
-        assert!(!after.contains("mshl1"), "{after}");
+        assert!(!after.contains("stade1"), "{after}");
         assert_eq!(
             value(&after)["hooks"]["Stop"],
             json!([{ "hooks": [{ "type": "command", "command": "echo mine" }] }])
@@ -712,7 +712,7 @@ mod tests {
         assert!(value(&apply(&cs, Some(only)).unwrap()).get("hooks").is_none());
         assert_eq!(
             cs.reason,
-            "Removes the empty PermissionRequest hook list left by an earlier Marshell."
+            "Removes the empty PermissionRequest hook list left by an earlier StackADE."
         );
 
         let text = r#"{"hooks":{"PermissionRequest":[],"Notification":[],"Stop":[{"hooks":[{"type":"command","command":"mine"}]}]}}"#;
@@ -762,7 +762,7 @@ mod tests {
             let (_, after) = install(Some(&text), &fake_home(), &STATUS);
             let after = after.unwrap();
             // The BOM, the line endings, the comments and the user's group, byte for byte, then
-            // the comma that now separates it from Marshell's group.
+            // the comma that now separates it from StackADE's group.
             assert!(after.starts_with(&format!("{head},")), "{after:?}");
             assert!(after.ends_with(&tail), "{after:?}");
             if text.contains("/* mine */") {
@@ -805,7 +805,7 @@ mod tests {
         }
     }
 
-    /// Marshell's `Stop` group, as compact JSON.
+    /// StackADE's `Stop` group, as compact JSON.
     fn ours_stop(home: &Path) -> String {
         json!({ "hooks": [hook_entry(home, "Stop")] }).to_string()
     }
@@ -822,7 +822,7 @@ mod tests {
             assert!(after.contains(USER_GROUP));
             assert_eq!(after.starts_with('\u{feff}'), text.starts_with('\u{feff}'));
             assert_eq!(after.contains("\r\n"), text.contains("\r\n"));
-            // Only Marshell's group changed, into the empty placeholder; the text on both sides is
+            // Only StackADE's group changed, into the empty placeholder; the text on both sides is
             // the user's, byte for byte.
             let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
             let (head, tail) = before.split_once(&ours_stop(&home)).unwrap();
@@ -916,7 +916,7 @@ mod tests {
 
     #[test]
     fn a_distro_plan_writes_the_linux_bridge() {
-        let linux = "/mnt/c/Users/x y/.marshell/bin/marshell-hook.exe";
+        let linux = "/mnt/c/Users/x y/.stackade/bin/stackade-hook.exe";
         let cs = install_plan(&file(), None, &distro_bridge(linux), &BOTH).unwrap();
         let after = value(&apply(&cs, None).unwrap());
         for event in STATUS_EVENTS.into_iter().chain(["PermissionRequest"]) {
@@ -929,7 +929,7 @@ mod tests {
             // A shell string for `sh`: the path in single quotes, no PowerShell call operator.
             assert_eq!(
                 command,
-                format!("'{linux}' {role} --agent codex --tag mshl1"),
+                format!("'{linux}' {role} --agent codex --tag stade1"),
                 "{event}"
             );
         }
@@ -943,11 +943,11 @@ mod tests {
         assert_eq!(cs.reason.matches("trust them").count(), 1, "{}", cs.reason);
 
         // A quote in the path is closed, escaped and opened again.
-        let cs = install_plan(&file(), None, &distro_bridge("/mnt/c/it's/marshell-hook.exe"), &STATUS).unwrap();
+        let cs = install_plan(&file(), None, &distro_bridge("/mnt/c/it's/stackade-hook.exe"), &STATUS).unwrap();
         let after = value(&apply(&cs, None).unwrap());
         assert_eq!(
             after["hooks"]["Stop"][0]["hooks"][0]["command"],
-            r"'/mnt/c/it'\''s/marshell-hook.exe' event --agent codex --tag mshl1"
+            r"'/mnt/c/it'\''s/stackade-hook.exe' event --agent codex --tag stade1"
         );
     }
 

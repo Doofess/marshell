@@ -4,7 +4,7 @@ import { FIXTURES } from "../sidebar/fixtures";
 import { SessionHeader } from "../window/SessionHeader";
 import { ReferencesChip } from "./ReferencesChip";
 
-const NOTE = "Marshell added a note: api is C:/code/api.";
+const NOTE = "StackADE added a note: api is C:/code/api.";
 
 describe("ReferencesChip", () => {
   it("says 1 reference for one name", () => {

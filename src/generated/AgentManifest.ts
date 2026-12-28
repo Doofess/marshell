@@ -3,7 +3,7 @@ import type { PromptStyle } from "./PromptStyle";
 import type { SessionMode } from "./SessionMode";
 
 /**
- * Everything Marshell needs to find, launch and recognise an agent CLI that has no Rust adapter.
+ * Everything StackADE needs to find, launch and recognise an agent CLI that has no Rust adapter.
  */
 export type AgentManifest = { id: string, name: string, cli: string, mark: string, 
 /**

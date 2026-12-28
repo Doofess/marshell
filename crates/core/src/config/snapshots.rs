@@ -8,8 +8,8 @@ use crate::config::managed::ManagedEntry;
 use crate::projects::same_path;
 use crate::store::{self, Versioned};
 use anyhow::Context;
-use marshell_protocol::config::{Applies, ConfigScope, SnapshotFileInfo, SnapshotInfo};
 use serde::{Deserialize, Serialize};
+use stackade_protocol::config::{Applies, ConfigScope, SnapshotFileInfo, SnapshotInfo};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -322,11 +322,11 @@ mod tests {
     }
 
     fn a() -> PathBuf {
-        std::env::temp_dir().join("marshell-snap-a").join("settings.json")
+        std::env::temp_dir().join("stackade-snap-a").join("settings.json")
     }
 
     fn b() -> PathBuf {
-        std::env::temp_dir().join("marshell-snap-b").join("config.toml")
+        std::env::temp_dir().join("stackade-snap-b").join("config.toml")
     }
 
     #[test]

@@ -4,14 +4,14 @@ import { modifierHeld, opensWeb } from "./urlLinks";
 
 type Press = Pick<MouseEvent, "button" | "buttons" | "ctrlKey" | "metaKey" | "shiftKey">;
 
-/** `overLink`: the pointer is on a link Marshell opens. `readsMouse`: the program asked for the mouse. `held`: the last press was Marshell's. */
+/** `overLink`: the pointer is on a link StackADE opens. `readsMouse`: the program asked for the mouse. `held`: the last press was StackADE's. */
 type Now = { platform: Endpoint["platform"]; overLink: boolean; readsMouse: boolean; held: boolean };
 
 /** The left and the right button's bits in `MouseEvent.buttons`. */
 const LEFT = 1;
 const RIGHT = 2;
 
-/** Whether a press is Marshell's alone: a Ctrl+click (Cmd+click on macOS) on a link it opens, in a program that reads the mouse. */
+/** Whether a press is StackADE's alone: a Ctrl+click (Cmd+click on macOS) on a link it opens, in a program that reads the mouse. */
 export function holdsPress(press: Press, now: Now): boolean {
   if (!now.readsMouse) return false;
   // Another button during a held press is held with it: reporting one makes xterm report every release until all are up, the
@@ -29,13 +29,13 @@ export function holdsPress(press: Press, now: Now): boolean {
  * link too, so one that opens links itself, as Claude Code does, opened the address a second time (#369).
  *
  * The links say through their own `hover` and `leave` when the pointer is on one, which is also when xterm would activate it. A
- * link whose provider hasn't answered yet is no link to either: Marshell opens nothing and the program gets the whole click.
+ * link whose provider hasn't answered yet is no link to either: StackADE opens nothing and the program gets the whole click.
  */
 export function holdLinkClicks(platform: Endpoint["platform"]) {
   let overLink = false;
   let held = false;
   return {
-    /** The provider, whose links all open in Marshell. */
+    /** The provider, whose links all open in StackADE. */
     provider: (inner: ILinkProvider): ILinkProvider => ({
       provideLinks: (y, callback) =>
         inner.provideLinks(y, (links) =>
@@ -54,7 +54,7 @@ export function holdLinkClicks(platform: Endpoint["platform"]) {
           ),
         ),
     }),
-    /** The handler of the links a program draws (OSC 8), which can name an address Marshell doesn't open. */
+    /** The handler of the links a program draws (OSC 8), which can name an address StackADE doesn't open. */
     handler: (inner: ILinkHandler): ILinkHandler => ({
       ...inner,
       hover(event, text, range) {

@@ -109,10 +109,10 @@ describe("reopenBarText", () => {
     expect(reopenBarText(row, detection)).toBe("Reopen billing · claude as administrator? Antigravity's own dangerouslySkipPermissions setting skips every prompt, so it runs in Bypass.");
   });
   it("explains a pending settings read", () => {
-    expect(reopenBarText(row)).toBe("Reopen billing · claude as administrator? Marshell couldn't read Antigravity's settings, so it may skip every prompt.");
+    expect(reopenBarText(row)).toBe("Reopen billing · claude as administrator? StackADE couldn't read Antigravity's settings, so it may skip every prompt.");
   });
   it("explains a failed read even when an older detection says the setting is on", () => {
-    expect(reopenBarText(row, detection, true)).toBe("Reopen billing · claude as administrator? Marshell couldn't read Antigravity's settings, so it may skip every prompt.");
+    expect(reopenBarText(row, detection, true)).toBe("Reopen billing · claude as administrator? StackADE couldn't read Antigravity's settings, so it may skip every prompt.");
   });
   it("keeps the conservative copy when the closed row is unknown", () => {
     expect(reopenBarText(undefined, detection)).toBe("Reopen the closed terminal as administrator? Antigravity may skip every prompt, so this terminal may run in Bypass.");
@@ -426,7 +426,7 @@ describe("a session running as administrator", () => {
   });
   it("reopen_of_a_closed_administrator_row_goes_through_the_window: the API's 409 sends the same reopen to the window", async () => {
     const { actions, reopen, ask } = adminSetup();
-    reopen.mockRejectedValueOnce(new ApiError(409, "This session runs as administrator, so only Marshell's own window can start it."));
+    reopen.mockRejectedValueOnce(new ApiError(409, "This session runs as administrator, so only StackADE's own window can start it."));
     await actions.reopenLast();
     expect(ask).toHaveBeenCalledWith("elevated_reopen", { tabId: null });
     expect(actions.getState().toast).toBeNull();
@@ -4126,7 +4126,7 @@ it("does not use Windows settings to request acknowledgement for a WSL Manual re
 describe("the close prompt reads the harness running now (#413)", () => {
   const tab = (patch: Partial<SessionInfo>): SessionInfo => ({ ...info("a"), ...patch }) as SessionInfo;
   it("asks for a shell tab that started a harness, naming it and the folder it is in", () => {
-    const running = tab({ harness: "codex", cwd: "C:\\Users\\Home Office\\Marshell", current_dir: "C:\\dev\\claude-setup" });
+    const running = tab({ harness: "codex", cwd: "C:\\Users\\Home Office\\StackADE", current_dir: "C:\\dev\\claude-setup" });
     expect(needsCloseConfirm(running)).toBe(true);
     expect(closeBarText(running)).toBe("Codex may be mid-task in claude-setup.");
   });
@@ -4187,7 +4187,7 @@ describe("a terminal named in a bar is named as its row is (#413)", () => {
 
 describe("every start says the background its terminal is drawn with (#344)", () => {
   const plan: ResumePlan = { start: { kind: "harness", harness: "claude", command: "claude --resume a1", form: "by_id" } };
-  const refusal = () => new ApiError(409, "This session runs as administrator, so only Marshell's own window can start it.");
+  const refusal = () => new ApiError(409, "This session runs as administrator, so only StackADE's own window can start it.");
   /** A tab of a profile with a theme of its own, and one that follows the app. */
   const row = (tab_id: string, profile_id: string, elevated = false) =>
     ({ ...info(tab_id), profile_id, agent: "claude", mode: "manual", elevated, state: { kind: "ended" } }) as SessionInfo;

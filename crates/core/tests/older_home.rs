@@ -1,4 +1,4 @@
-//! The Doctor's removal, end to end (#571): a core started on a home an older Marshell left deletes the Doctor's data,
+//! The Doctor's removal, end to end (#571): a core started on a home an older StackADE left deletes the Doctor's data,
 //! answers nothing about it, and does everything beside it as before.
 //!
 //! This file holds one test and no other: it sets this process's environment, so that the core finds the harnesses'
@@ -7,12 +7,12 @@
 mod common;
 
 use futures_util::StreamExt;
-use marshell_core::config::hash::hash_bytes;
-use marshell_core::projects::{canonical, record};
-use marshell_core::pty::Mark;
-use marshell_core::server::{CoreConfig, RunningCore, start};
-use marshell_protocol::api::{Alias, ReferencesUpdate, UiView};
 use serde_json::{Value, json};
+use stackade_core::config::hash::hash_bytes;
+use stackade_core::projects::{canonical, record};
+use stackade_core::pty::Mark;
+use stackade_core::server::{CoreConfig, RunningCore, start};
+use stackade_protocol::api::{Alias, ReferencesUpdate, UiView};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -31,15 +31,15 @@ fn read(path: &Path) -> String {
     std::fs::read_to_string(path).unwrap()
 }
 
-/// A copy of a doc whose text was "Be careful.", byte for byte as an older Marshell wrote it.
-const COPY: &str = "<!-- marshell:doc security 82e0757e52fd from .marshell/instructions/security.md; edit it in \
-                    Marshell -->\nBe careful.\n";
+/// A copy of a doc whose text was "Be careful.", byte for byte as an older StackADE wrote it.
+const COPY: &str = "<!-- stackade:doc security 82e0757e52fd from .stackade/instructions/security.md; edit it in \
+                    StackADE -->\nBe careful.\n";
 const SNAPSHOT: &str = "s0123456789ab";
 /// Claude Code's settings in the project before and after the change the snapshot is of.
 const BEFORE: &str = "{\n  \"cleanupPeriodDays\": 30\n}\n";
 const AFTER: &str = "{\n  \"cleanupPeriodDays\": 90\n}\n";
 
-/// What an older Marshell left: its home, with the Doctor's data beside a person's, and one project.
+/// What an older StackADE left: its home, with the Doctor's data beside a person's, and one project.
 struct Older {
     home: PathBuf,
     repo: PathBuf,
@@ -70,7 +70,7 @@ impl Older {
                 path: "src/login.rs".into(),
             }],
         };
-        marshell_core::references::save(&home, &references).unwrap();
+        stackade_core::references::save(&home, &references).unwrap();
         let projects: Vec<PathBuf> = std::fs::read_dir(home.join("projects"))
             .unwrap()
             .map(|entry| entry.unwrap().path())
@@ -86,10 +86,10 @@ impl Older {
 
         // A doc of the instruction library, changed since its copy was written.
         write(
-            &repo.join(".marshell").join("instructions").join("security.md"),
+            &repo.join(".stackade").join("instructions").join("security.md"),
             "---\nclis: [claude]\n---\nBe careful.\nAsk first.\n",
         );
-        write(&repo.join(".claude").join("rules").join("marshell-security.md"), COPY);
+        write(&repo.join(".claude").join("rules").join("stackade-security.md"), COPY);
 
         // A change of a harness's settings, with the snapshot that undoes it.
         let settings = repo.join(".claude").join("settings.json");
@@ -190,7 +190,7 @@ async fn listen(core: &RunningCore) -> Arc<Mutex<Vec<String>>> {
         .unwrap();
     req.headers_mut().insert(
         "Sec-WebSocket-Protocol",
-        format!("marshell.v1, token.{}", core.endpoint.token).parse().unwrap(),
+        format!("stackade.v1, token.{}", core.endpoint.token).parse().unwrap(),
     );
     let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
     let heard = Arc::new(Mutex::new(Vec::new()));
@@ -217,7 +217,7 @@ fn a_home_an_older_version_left_loses_the_doctors_data_and_all_else_works() {
         for name in ["USERPROFILE", "HOME"] {
             std::env::set_var(name, &user);
         }
-        for name in ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "MARSHELL_CLAUDE_SETTINGS"] {
+        for name in ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "STACKADE_CLAUDE_SETTINGS"] {
             std::env::remove_var(name);
         }
     }
@@ -281,10 +281,10 @@ fn a_home_an_older_version_left_loses_the_doctors_data_and_all_else_works() {
     let prompt =
         json!({ "hook_event_name": "UserPromptSubmit", "session_id": "one", "prompt": "fix the login button" });
     let headers = [
-        ("x-marshell-role", "event"),
-        ("x-marshell-agent", "claude"),
-        ("x-marshell-tab", tab.as_str()),
-        ("x-marshell-version", "0.0.0"),
+        ("x-stackade-role", "event"),
+        ("x-stackade-agent", "claude"),
+        ("x-stackade-tab", tab.as_str()),
+        ("x-stackade-version", "0.0.0"),
     ];
     // A note that takes longer than a harness waits (350 ms) is left out of that prompt, which a busy machine can do:
     // the next prompt asks again.
@@ -324,7 +324,7 @@ fn a_home_an_older_version_left_loses_the_doctors_data_and_all_else_works() {
         (&copy["cli"], &copy["path"], &copy["state"]),
         (
             &json!("claude"),
-            &json!(".claude/rules/marshell-security.md"),
+            &json!(".claude/rules/stackade-security.md"),
             &json!("out_of_date")
         ),
         "{view}"
@@ -333,7 +333,7 @@ fn a_home_an_older_version_left_loses_the_doctors_data_and_all_else_works() {
     assert_eq!(preview["can_apply"], true, "{preview}");
     let files = preview["files"].as_array().unwrap();
     assert_eq!(files.len(), 1, "{preview}");
-    let copy_file = older.repo.join(".claude").join("rules").join("marshell-security.md");
+    let copy_file = older.repo.join(".claude").join("rules").join("stackade-security.md");
     assert_eq!(files[0]["path"], json!(copy_file.to_string_lossy()));
     let diff = files[0]["diff"].as_str().unwrap();
     assert!(diff.contains("\n+Ask first."), "{diff}");

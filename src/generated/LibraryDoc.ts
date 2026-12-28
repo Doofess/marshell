@@ -10,7 +10,7 @@ export type LibraryDoc = { name: string, scope: DocScope,
  */
 path: string, description: string, 
 /**
- * The CLIs the doc is for, in Marshell's CLI order.
+ * The CLIs the doc is for, in StackADE's CLI order.
  */
 clis: Array<string>, globs: Array<string>, 
 /**

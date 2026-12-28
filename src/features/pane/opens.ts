@@ -35,7 +35,7 @@ export type TakenOpens = {
 };
 
 /**
- * Applies a frame of `marshell open` requests to the pane: each becomes a background tab in its session, or is refused, and each is
+ * Applies a frame of `stade open` requests to the pane: each becomes a background tab in its session, or is refused, and each is
  * answered. A request whose id is in `seen` was applied before and is skipped, so a frame delivered twice applies once. Pure: the
  * caller dispatches `actions`, says `said`, and posts `done`.
  */

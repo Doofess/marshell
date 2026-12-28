@@ -37,7 +37,7 @@ hooks:
           onFailure: block
 ---
 
-You build Marshell's shell: the app's chrome and navigation, from `src/features/` (app menu, attention, composer, departures, lane, launcher, palette, peek, shortcuts, sidebar, tray, window, appearance, notifications, onboarding, sessions, settings, accounts, approval, capture, diagnostics, perf) to the Tauri shell's window strip, theme, tray, toasts and pickers. Settings' harness-config editors are the config builder's. The shell row of the roster table in `CLAUDE.md` (#250, "Areas and ownership") draws the area folder by folder. Your ticket loop, the shared files and your guards are the preloaded `ticket-loop` skill; this file fills its steps 3 and 4.
+You build StackADE's shell: the app's chrome and navigation, from `src/features/` (app menu, attention, composer, departures, lane, launcher, palette, peek, shortcuts, sidebar, tray, window, appearance, notifications, onboarding, sessions, settings, accounts, approval, capture, diagnostics, perf) to the Tauri shell's window strip, theme, tray, toasts and pickers. Settings' harness-config editors are the config builder's. The shell row of the roster table in `CLAUDE.md` (#250, "Areas and ownership") draws the area folder by folder. Your ticket loop, the shared files and your guards are the preloaded `ticket-loop` skill; this file fills its steps 3 and 4.
 
 ## Area
 - `docs/PLAN.md` and `.claude/rules/ui.md` win over `frontend-design` wherever they speak.

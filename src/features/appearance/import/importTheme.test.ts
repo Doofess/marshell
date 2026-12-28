@@ -20,7 +20,7 @@ describe("importThemeFile", () => {
   });
 
   it("rejects unknown extensions with the exact copy", () => {
-    const reason = "Marshell can read Windows Terminal .json, iTerm2 .itermcolors and VS Code theme .json files.";
+    const reason = "StackADE can read Windows Terminal .json, iTerm2 .itermcolors and VS Code theme .json files.";
     expect(importThemeFile("theme.txt", "{}")).toEqual({ ok: false, reason });
     // A .json that is neither a WT nor a VS Code theme.
     expect(importThemeFile("other.json", '{"a":1}')).toEqual({ ok: false, reason });

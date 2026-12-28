@@ -38,7 +38,7 @@ describe("ChangesSection", () => {
     const html = render();
     expect(html).toContain("Show pull requests from GitHub");
     expect(switchOf(html, "Show pull requests from GitHub")).toMatch(/checked=""/);
-    expect(html).toContain("Asks GitHub through the GitHub CLI while Changes shows a checkout whose origin is on GitHub. Off, Marshell never runs gh.");
+    expect(html).toContain("Asks GitHub through the GitHub CLI while Changes shows a checkout whose origin is on GitHub. Off, StackADE never runs gh.");
     state.settings = { hide_whitespace: false, wrap: true, pull_requests: false, resolved_comments: false };
     expect(switchOf(render(), "Show pull requests from GitHub")).not.toContain("checked");
   });

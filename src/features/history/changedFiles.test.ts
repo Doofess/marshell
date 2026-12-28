@@ -60,8 +60,8 @@ describe("editDiff", () => {
 
   it("uses the hunks of a card that holds a whole patch, as Copilot CLI's and Qwen Code's edits do", () => {
     // Copilot CLI 1.0.106's recorded shape: a blank line, git's headers with the full path, one hunk, a last blank context line.
-    const copilot = ["", "diff --git a/C:/p/notes.txt b/C:/p/notes.txt", "index 0000000..0000000 100644", "--- a/C:/p/notes.txt", "+++ b/C:/p/notes.txt", "@@ -1,2 +1,2 @@", "-marshell", "+marshell edited", " ", ""].join("\n");
-    const qwen = ["Index: notes.txt", "=".repeat(67), "--- notes.txt\tCurrent", "+++ notes.txt\tProposed", "@@ -1,2 +1,2 @@", "-marshell", "+marshell edited", " ", ""].join("\n");
+    const copilot = ["", "diff --git a/C:/p/notes.txt b/C:/p/notes.txt", "index 0000000..0000000 100644", "--- a/C:/p/notes.txt", "+++ b/C:/p/notes.txt", "@@ -1,2 +1,2 @@", "-stackade", "+stackade edited", " ", ""].join("\n");
+    const qwen = ["Index: notes.txt", "=".repeat(67), "--- notes.txt\tCurrent", "+++ notes.txt\tProposed", "@@ -1,2 +1,2 @@", "-stackade", "+stackade edited", " ", ""].join("\n");
     for (const detail of [copilot, qwen]) {
       const p = parseUnifiedDiff(editDiff("notes.txt", card({ path: "notes.txt", detail })));
       expect(p.files).toEqual(["notes.txt"]);

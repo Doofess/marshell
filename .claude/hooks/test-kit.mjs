@@ -1,11 +1,11 @@
 // The hook tests' shared code, imported by the *.test.mjs files beside it, and a command line over its scratch repos
-// for marshell-reviewer's probes (#276). Test code only: no hook imports it. A helper that more than one hook test
+// for stackade-reviewer's probes (#276). Test code only: no hook imports it. A helper that more than one hook test
 // needs goes here.
 //
 //   node .claude/hooks/test-kit.mjs repo [options]    builds a scratch repo under the temp folder and prints its path
 //   node .claude/hooks/test-kit.mjs --help            lists the options
 //
-// Why marshell-reviewer builds probe repos only with this: its git guard refuses every git command that changes state,
+// Why stackade-reviewer builds probe repos only with this: its git guard refuses every git command that changes state,
 // in a scratch repo too (the owner's ruling on #276), so the kit's git runs here, out of the guard's sight, and the
 // reviewer's own command holds no git text.
 import { spawn, spawnSync } from "node:child_process";
@@ -71,7 +71,7 @@ export function scratchRepo({
   tags = [],
   remoteBranches = [],
   conflict = false,
-  prefix = "marshell-probe-",
+  prefix = "stackade-probe-",
 } = {}) {
   if (!Number.isInteger(commits) || commits < 1) throw new Error(`commits must be a whole number from 1, not ${commits}`);
   if (conflict && (branch === integration || integration === "main")) {

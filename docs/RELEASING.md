@@ -1,6 +1,6 @@
 # Releasing an alpha
 
-Alpha builds are for people who want to try Marshell before v1. They install with winget, cost nothing to publish and are not signed. The decisions are in `docs/PLAN.md` §9, "Slice 9a decisions"; the evidence is in `docs/research/2026-11-14-winget-alpha.md` and `docs/research/2026-11-14-alpha-installer.md`.
+Alpha builds are for people who want to try StackADE before v1. They install with winget, cost nothing to publish and are not signed. The decisions are in `docs/PLAN.md` §9, "Slice 9a decisions"; the evidence is in `docs/research/2026-11-14-winget-alpha.md` and `docs/research/2026-11-14-alpha-installer.md`.
 
 ## Cut a release
 
@@ -10,8 +10,8 @@ Alpha builds are for people who want to try Marshell before v1. They install wit
 4. Tag it and push the tag. The tag is the version: `v0.1.0-alpha.N`, with N one more than the last release.
 
    ```sh
-   git tag v0.1.0-alpha.2
-   git push origin v0.1.0-alpha.2
+   git tag v0.1.0-alpha.4
+   git push origin v0.1.0-alpha.4
    ```
 
 5. Watch the `release` workflow. Nothing else is needed: the version is stamped into the build from the tag, and no file in the repo changes.
@@ -29,7 +29,7 @@ A tag of any other form stops the workflow before it builds.
 | `winget-check` | After `publish`, or a manual `check` | On a fresh runner: installs the release with winget from its manifest folder, starts the app and uninstalls it with winget. |
 | `winget-submit` | After `winget-check` passes, or a manual `submit` | Syncs the owner's fork with `microsoft/winget-pkgs`, then opens the pull request there with Microsoft's `wingetcreate`, titled "New package:" until the package has a folder there and "New version:" after. Without the token, or on a tag's run while `WINGET_HOLD` is set, it submits nothing, says so and ends green. When the fork can't be synced, it stops with what to do. |
 
-The smoke test is `scripts/release/smoke.ps1`. It installs silently, checks the uninstall entry and the installed files, starts the app and asks it for its sessions, updates over the running app, uninstalls, and checks what is left: no hooks in the CLI files, no program files, and `~/.marshell` kept without its `bin` folder. It runs on GitHub's runners and nowhere else: each uninstall in it is a real one, which also takes Marshell's hooks out of `~/.gemini`, `~/.agents` and every WSL distro, and no variable moves those. The script refuses to start outside GitHub Actions (a VM that is thrown away afterwards can pass `-ThrowawayMachine`), and where Marshell is installed or running.
+The smoke test is `scripts/release/smoke.ps1`. It installs silently, checks the uninstall entry and the installed files, starts the app and asks it for its sessions, updates over the running app, uninstalls, and checks what is left: no hooks in the CLI files, no program files, and `~/.stackade` kept without its `bin` folder. It runs on GitHub's runners and nowhere else: each uninstall in it is a real one, which also takes StackADE's hooks out of `~/.gemini`, `~/.agents` and every WSL distro, and no variable moves those. The script refuses to start outside GitHub Actions (a VM that is thrown away afterwards can pass `-ThrowawayMachine`), and where StackADE is installed or running.
 
 `scripts/release/hooks-check.ps1` tries both of the hooks' waits for program files that are still in use (`src-tauri/windows/hooks.nsh`) on stand-in files in the temp folder. In the uninstaller's, a file that frees up is deleted, and a file that never does is given up on at the limit. In the installer's, the stand-ins are written over only once none is in use, and a file that never frees up stops the install with exit code 32 and the line a person would read. That holds for a read-only file that is held or loaded too, and its flag is put back. A read-only file that nothing holds, or a missing one, isn't waited for. It installs nothing, so it runs on a development PC once an installer has been built there (it uses the NSIS that Tauri downloads). The `build` job runs it straight after building the installer; run it by hand after a change to the hooks file.
 
@@ -37,9 +37,9 @@ To try a change to the installer without releasing, open a pull request (the dry
 
 ## An installer for your own PC
 
-Build it with `pnpm build:installer`, after `pnpm fetch:conpty`. Only the `build` job's build step matches: `src-tauri/tauri.release.conf.json` stages `marshell-hook.exe`, `marshell.exe` and `marshell-host.exe` in `src-tauri/staged/` and bundles them. The version stamp, the hooks check and the smoke test don't run. The installer carries the dry run's version, `0.1.0-alpha.0` (`scripts/release/local-installer.conf.json`), so every published alpha upgrades it, and no file in the tree changes. Only the installer and `marshell-app.exe` carry that version: the app's core and the helper programs report `0.1.0` from `Cargo.toml`, in the diagnostics export's `app_version`, `/health`, the hook's `x-marshell-version` header and `marshell --version`. Over a published alpha or an unstamped `0.1.0` it is a downgrade, which the installer allows: run by hand, it asks first, with "Uninstall before installing" chosen, so keep that choice.
+Build it with `pnpm build:installer`, after `pnpm fetch:conpty`. Only the `build` job's build step matches: `src-tauri/tauri.release.conf.json` stages `stackade-hook.exe`, `stade.exe` and `stackade-host.exe` in `src-tauri/staged/` and bundles them. The version stamp, the hooks check and the smoke test don't run. The installer carries the dry run's version, `0.1.0-alpha.0` (`scripts/release/local-installer.conf.json`), so every published alpha upgrades it, and no file in the tree changes. Only the installer and `stackade-app.exe` carry that version: the app's core and the helper programs report `0.1.0` from `Cargo.toml`, in the diagnostics export's `app_version`, `/health`, the hook's `x-stackade-version` header and `stade --version`. Over a published alpha or an unstamped `0.1.0` it is a downgrade, which the installer allows: run by hand, it asks first, with "Uninstall before installing" chosen, so keep that choice.
 
-Never build an installer with `pnpm tauri build` without the release config: that installer carries only `marshell-app.exe` and ConPTY, and onboarding's Set up then refuses, because the hook program is missing (issue #305).
+Never build an installer with `pnpm tauri build` without the release config: that installer carries only `stackade-app.exe` and ConPTY, and onboarding's Set up then refuses, because the hook program is missing (issue #305).
 
 ## The winget token
 
@@ -75,9 +75,13 @@ gh variable delete WINGET_HOLD
 - Change the variable before you push the tag, not while the run is going: when a running job reads it isn't pinned.
 - Cancelling a tagged run stops the winget jobs as well, but a cancel holds nothing once `wingetcreate` has opened the pull request, and `winget-check` can pass in about a minute. Use the variable. Until slice 9c both jobs ignored a cancel altogether (issue #216).
 - Re-running a held tag's run doesn't submit either: `publish` fails, because the release exists. Run `submit` by hand.
-- **Never re-run a release run from before slice 9c.** A re-run uses the workflow of the run's own commit, and that one has no hold and no fork check. alpha.1's run 43942007171 and alpha.2's run 45872192223 can still be re-run (GitHub allows it for 30 days). If the fork has been synced, re-running alpha.2's failed `winget-submit` opens a second "New package" pull request. The same goes for a tag pushed on a commit from before slice 9c. A release that went out before it is submitted only with `action=submit`.
+- **Never re-run a release run from before slice 9c.** A re-run uses the workflow of the run's own commit, and that one has no hold and no fork check. alpha.1's run 43942007171 and alpha.2's run 45872192223 can still be re-run (GitHub allows it for 30 days). If the fork has been synced, re-running alpha.2's failed `winget-submit` opens a second "New package" pull request. The same goes for a tag pushed on a commit from before slice 9c.
 
-The hold was switched on when slice 9c was merged (2026-11-26), until alpha.1's new-package pull request (microsoft/winget-pkgs#482096) is merged, because a submission before that would open a second "New package" pull request. Once #482096 is merged, delete the variable, sync the fork, and submit alpha.2 with `gh workflow run release.yml -f action=submit -f tag=v0.1.0-alpha.2`.
+The hold was switched on when slice 9c was merged (2026-11-26), because alpha.1's new-package pull request, microsoft/winget-pkgs#482096, was still open. That one is for `Doofess.Marshell`, the id until the rename (#722), and nothing was ever published under it. `Doofess.StackADE` is a new package with a first submission of its own, so #482096 no longer decides when the hold comes off: the owner does, for each release, before the tag is pushed (step 3 of [Cut a release](#cut-a-release)).
+
+## Releases from before the rename
+
+v0.1.0-alpha.1 to alpha.3 went out as Marshell and stay as they are: their setup files are `Marshell_<version>_x64-setup.exe` and their manifests name `Doofess.Marshell`. The first release as StackADE is alpha.4. `action: check` from the release page and `action: submit` stop on an older tag, because this workflow would test it for StackADE's programs and submit its manifest under StackADE's title.
 
 ## The fork
 
@@ -92,7 +96,7 @@ The hold was switched on when slice 9c was merged (2026-11-26), until alpha.1's 
 Sync the fork first (see [The fork](#the-fork)), then run the workflow by hand with `action: submit` and the release's tag:
 
 ```sh
-gh workflow run release.yml -f action=submit -f tag=v0.1.0-alpha.1
+gh workflow run release.yml -f action=submit -f tag=v0.1.0-alpha.4
 ```
 
 A submission that stopped at "Bring the fork up to date" needs only that: nothing reached `microsoft/winget-pkgs`.
@@ -104,20 +108,20 @@ Review takes from hours to days, and nothing guarantees that an unsigned alpha i
 Once a version is in the community repository, check it end to end:
 
 ```sh
-gh workflow run release.yml -f action=check -f tag=v0.1.0-alpha.1 -f source=community
+gh workflow run release.yml -f action=check -f tag=v0.1.0-alpha.4 -f source=community
 ```
 
 ## Known limits of the alpha installer
 
 The release notes (`scripts/release/notes.mjs`) tell friends about each of these.
 
-- Uninstalling from Windows' Settings runs with Explorer's environment. A `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME` or `QWEN_HOME` that is set only in a shell isn't seen, and what Marshell put in that folder stays: Claude Code's skill (its hooks file doesn't follow `CLAUDE_CONFIG_DIR`), Codex's hooks, Copilot CLI's hooks and status line, Qwen Code's hooks, status line and skill. `~/.marshell/bin` is removed all the same, so those hooks then point at a bridge that is gone. `winget uninstall` from that shell sees the variable: winget passes its environment to the uninstaller (`docs/research/2026-11-14-alpha-installer.md` section 3).
-- A CLI file that can't be read or doesn't parse is left as it is, and `~/.marshell/bin` stays so the hooks in it keep working.
-- Uninstalling with the setup program itself (running the installer over an install and choosing to uninstall, or cancelling right after its "uninstall before installing" step) removes the program and leaves the hooks. The uninstaller can't tell that from an update by hand, which must keep them. `%USERPROFILE%\.marshell\bin\marshell.exe uninstall` takes them out.
-- The installer and the uninstaller close a running Marshell, and the sessions in it, before they replace or remove files. They don't close an administrator session's helper (`marshell-host.exe`) or a hook that is running at that moment. The programs Marshell started end a moment after the app, and a running program's file can't be deleted or replaced. So both wait for up to 20 seconds until none of Marshell's program files in the install folder is in use. The uninstaller then gives up without a word: a program that is still running keeps its file, and the install folder stays with it. The installer stops before it copies anything and exits 32, which the winget manifest maps to winget's "One or more files are being used" message (issue #214); before slice 9d it skipped the file and exited 0. With its window it asks Retry or Cancel. A windowed upgrade that had "uninstall before installing" checked has already removed the earlier version by then, and its message says so. With `/P` the stop leaves the progress page open until someone presses Close. Nothing runs the Retry dialog or watches an administrator session's helper; the release notes tell a person to run a stopped update again.
+- Uninstalling from Windows' Settings runs with Explorer's environment. A `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME` or `QWEN_HOME` that is set only in a shell isn't seen, and what StackADE put in that folder stays: Claude Code's skill (its hooks file doesn't follow `CLAUDE_CONFIG_DIR`), Codex's hooks, Copilot CLI's hooks and status line, Qwen Code's hooks, status line and skill. `~/.stackade/bin` is removed all the same, so those hooks then point at a bridge that is gone. `winget uninstall` from that shell sees the variable: winget passes its environment to the uninstaller (`docs/research/2026-11-14-alpha-installer.md` section 3).
+- A CLI file that can't be read or doesn't parse is left as it is, and `~/.stackade/bin` stays so the hooks in it keep working.
+- Uninstalling with the setup program itself (running the installer over an install and choosing to uninstall, or cancelling right after its "uninstall before installing" step) removes the program and leaves the hooks. The uninstaller can't tell that from an update by hand, which must keep them. `%USERPROFILE%\.stackade\bin\stade.exe uninstall` takes them out.
+- The installer and the uninstaller close a running StackADE, and the sessions in it, before they replace or remove files. They don't close an administrator session's helper (`stackade-host.exe`) or a hook that is running at that moment. The programs StackADE started end a moment after the app, and a running program's file can't be deleted or replaced. So both wait for up to 20 seconds until none of StackADE's program files in the install folder is in use. The uninstaller then gives up without a word: a program that is still running keeps its file, and the install folder stays with it. The installer stops before it copies anything and exits 32, which the winget manifest maps to winget's "One or more files are being used" message (issue #214); before slice 9d it skipped the file and exited 0. With its window it asks Retry or Cancel. A windowed upgrade that had "uninstall before installing" checked has already removed the earlier version by then, and its message says so. With `/P` the stop leaves the progress page open until someone presses Close. Nothing runs the Retry dialog or watches an administrator session's helper; the release notes tell a person to run a stopped update again.
 - Windows SmartScreen warns when the installer is run by hand, because it isn't signed. It warns the same way when winget starts the installer for an install from the manifest folder: winget marks the file it downloaded as coming from the internet and starts it through the shell, and it then waits, without a limit, at "Starting package install..." until the dialog is answered. On a runner nobody answers, so the smoke test sets `SEE_MASK_NOZONECHECKS=1` for winget, which makes the shell skip that check. With SmartScreen turned off by policy the shell shows "Open File - Security Warning" instead, and winget waits on that. Whether an install from the community repository meets the dialog isn't known until Microsoft accepts a version.
-- An uninstall returns before it has finished, as every NSIS uninstaller does: it hands over to a copy of itself, which then removes the files and takes the hooks out (up to a couple of minutes when a WSL distro has to start). A `winget install` that meets it can lose the files it just wrote. Wait until `winget list Marshell` no longer shows it; when a program of Marshell's was still ending, the files can go up to 20 seconds after that.
-- An install from the release page's manifest folder isn't tied to the package id until Microsoft accepts the package, so `winget upgrade Doofess.Marshell` and `winget uninstall Doofess.Marshell` don't find it. The notes give the forms that work.
+- An uninstall returns before it has finished, as every NSIS uninstaller does: it hands over to a copy of itself, which then removes the files and takes the hooks out (up to a couple of minutes when a WSL distro has to start). A `winget install` that meets it can lose the files it just wrote. Wait until `winget list StackADE` no longer shows it; when a program of StackADE's was still ending, the files can go up to 20 seconds after that.
+- An install from the release page's manifest folder isn't tied to the package id until Microsoft accepts the package, so `winget upgrade Doofess.StackADE` and `winget uninstall Doofess.StackADE` don't find it. The notes give the forms that work.
 - The installer carries `LICENSE` and `THIRD_PARTY_NOTICES.md` as they are in the repo. The full licence list for every bundled crate and package is phase 9 work that this slice doesn't do.
 
 ## Moving to a newer wingetcreate

@@ -16,7 +16,7 @@ export const MANUAL_UPDATE: Record<CompanyAgent, { update: string; npm: string |
 /** What to say when the install type is unknown and so there is no Update button. */
 export function manualUpdateLine(agent: CompanyAgent, name: string): string {
   const m = MANUAL_UPDATE[agent];
-  return `Marshell can't tell how ${name} was installed. Update it with ${m.update}${m.npm ? `, or ${m.npm} for an npm install` : ""}.`;
+  return `StackADE can't tell how ${name} was installed. Update it with ${m.update}${m.npm ? `, or ${m.npm} for an npm install` : ""}.`;
 }
 
 export function runningNote(name: string, count: number): string | null {
@@ -35,9 +35,9 @@ export function fileLine(view: AgentSettingsView): string | null {
     case "missing":
       return `${view.path} doesn't exist yet, so every setting has its default.`;
     case "unparsable":
-      return `${view.path} doesn't parse (line ${view.state.line}), so Marshell shows nothing from it.`;
+      return `${view.path} doesn't parse (line ${view.state.line}), so StackADE shows nothing from it.`;
     case "unreadable":
-      return `Marshell can't read ${view.path}.`;
+      return `StackADE can't read ${view.path}.`;
     default:
       return null;
   }

@@ -1,5 +1,5 @@
 //! Codex's library copies (slice 8a): tagged blocks in the user `AGENTS.md`, and tagged sections inside
-//! `developer_instructions` in a project's `.codex/config.toml`. Text outside Marshell's lines survives byte for byte
+//! `developer_instructions` in a project's `.codex/config.toml`. Text outside StackADE's lines survives byte for byte
 //! (`AGENTS.md`) or by decoded value (the TOML string); every other TOML key and comment stays.
 
 use crate::instructions::copy::{Judged, Unwanted, normalized, parse_end, parse_marker, payload_hash};
@@ -7,9 +7,9 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use toml_edit::{DocumentMut, Item, Value};
 
-const BEGIN: &str = "<!-- marshell:begin doc ";
-const UNREADABLE: &str = "Codex's .codex/config.toml can't be read, so Marshell doesn't change it.";
-const NOT_TEXT: &str = "developer_instructions in .codex/config.toml isn't text, so Marshell doesn't change it.";
+const BEGIN: &str = "<!-- stackade:begin doc ";
+const UNREADABLE: &str = "Codex's .codex/config.toml can't be read, so StackADE doesn't change it.";
+const NOT_TEXT: &str = "developer_instructions in .codex/config.toml isn't text, so StackADE doesn't change it.";
 const KEY: &str = "developer_instructions";
 const MAX_BYTES: u64 = 4 * 1024 * 1024;
 
@@ -31,7 +31,7 @@ pub fn block_text(name: &str, source: &str, body: &str) -> String {
         body.push('\n');
     }
     format!(
-        "{BEGIN}{name} {} from {source}; edit it in Marshell -->\n{body}<!-- marshell:end doc {name} -->\n",
+        "{BEGIN}{name} {} from {source}; edit it in StackADE -->\n{body}<!-- stackade:end doc {name} -->\n",
         payload_hash(&body)
     )
 }
@@ -181,7 +181,7 @@ pub(crate) fn with_blocks(text: &str, wanted: &[(String, String)], keep: &[Strin
     (!blank(&out)).then_some(out)
 }
 
-/// The text with every Marshell block taken out.
+/// The text with every StackADE block taken out.
 pub(crate) fn person_text(text: &str) -> String {
     rewrite(text, &[], &[])
 }
@@ -198,7 +198,7 @@ fn override_text(path: &Path) -> String {
     std::fs::read_to_string(path).unwrap_or_default()
 }
 
-/// `AGENTS.override.md` when its text, with Marshell's blocks taken out, holds more than whitespace, else `AGENTS.md`
+/// `AGENTS.override.md` when its text, with StackADE's blocks taken out, holds more than whitespace, else `AGENTS.md`
 /// (decision 45).
 pub(crate) fn user_file(codex_home: &Path) -> PathBuf {
     let over = codex_home.join("AGENTS.override.md");
@@ -347,7 +347,7 @@ mod tests {
         assert_eq!(
             got.unwrap(),
             format!(
-                "Mine\n\n<!-- marshell:begin doc security {h} from ~/s.md; edit it in Marshell -->\nBody\n<!-- marshell:end doc security -->\n"
+                "Mine\n\n<!-- stackade:begin doc security {h} from ~/s.md; edit it in StackADE -->\nBody\n<!-- stackade:end doc security -->\n"
             )
         );
     }
@@ -402,7 +402,7 @@ mod tests {
         let b = block_text("security", "~/s.md", "Old\n");
         let text = format!("A\r\nB\r\n\r\n{b}\r\nC\r\n");
         let got = with_blocks(&text, &[sec("New\n")], &[]).unwrap();
-        assert!(got.starts_with("A\r\nB\r\n\r\n<!-- marshell:begin doc security "));
+        assert!(got.starts_with("A\r\nB\r\n\r\n<!-- stackade:begin doc security "));
         assert!(got.ends_with("-->\n\r\nC\r\n"));
         assert_eq!(person_text(&text), "A\r\nB\r\n\r\nC\r\n");
         let crlf_block = b.replace('\n', "\r\n");
@@ -421,7 +421,7 @@ mod tests {
         let two = format!("{begin}\nMine\n{b}");
         assert_eq!(blocks_in(&two).len(), 1);
         assert_eq!(
-            blocks_in("<!-- marshell:begin doc x nothash from s; edit it in Marshell -->\n").len(),
+            blocks_in("<!-- stackade:begin doc x nothash from s; edit it in StackADE -->\n").len(),
             0
         );
     }
@@ -441,7 +441,7 @@ mod tests {
     }
 
     #[test]
-    fn override_with_only_marshell_blocks_is_empty() {
+    fn override_with_only_stackade_blocks_is_empty() {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path();
         assert_eq!(user_file(home), home.join("AGENTS.md"));
@@ -472,7 +472,7 @@ mod tests {
         let got = with_sections(Some("developer_instructions = \"Be brief.\"\n"), &[sec("Body\n")], &[])
             .unwrap()
             .unwrap();
-        assert!(decoded(&got).starts_with("Be brief.\n\n<!-- marshell:begin doc security "));
+        assert!(decoded(&got).starts_with("Be brief.\n\n<!-- stackade:begin doc security "));
         let back = with_sections(Some(&got), &[], &[]).unwrap().unwrap();
         assert_eq!(decoded(&back), "Be brief.");
     }
@@ -505,7 +505,7 @@ mod tests {
         let got = with_sections(Some(&text), &[sec("New\n")], &[]).unwrap().unwrap();
         let d = decoded(&got);
         assert!(!d.contains('\r'));
-        assert!(d.starts_with("Mine\n\n<!-- marshell:begin doc security "));
+        assert!(d.starts_with("Mine\n\n<!-- stackade:begin doc security "));
         assert!(d.contains("New\n"));
     }
 
@@ -531,11 +531,11 @@ mod tests {
     fn bad_toml_is_refused() {
         assert_eq!(
             with_sections(Some("x = ["), &[], &[]),
-            Err("Codex's .codex/config.toml can't be read, so Marshell doesn't change it.".to_string())
+            Err("Codex's .codex/config.toml can't be read, so StackADE doesn't change it.".to_string())
         );
         assert_eq!(
             with_sections(Some("developer_instructions = 3\n"), &[sec("B\n")], &[]),
-            Err("developer_instructions in .codex/config.toml isn't text, so Marshell doesn't change it.".to_string())
+            Err("developer_instructions in .codex/config.toml isn't text, so StackADE doesn't change it.".to_string())
         );
         assert!(sections_in("x = [").is_err());
         assert!(sections_in("developer_instructions = 3\n").is_err());

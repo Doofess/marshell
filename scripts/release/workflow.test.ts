@@ -97,6 +97,19 @@ describe("the release workflow and the winget hold", () => {
     expect(lines.join("\n")).not.toContain("outputs.token");
   });
 
+  // v0.1.0-alpha.1 to alpha.3 went out as Marshell. This workflow would test them for StackADE's programs, and submit
+  // their manifests under StackADE's title.
+  it("a release from before the rename stops once its manifest is there, before winget sees it", () => {
+    for (const name of ["winget-check", "winget-submit"]) {
+      const download = trimmed(step(name, "Download the release's manifest folder"));
+      const expand = download.findIndex((line) => line.startsWith("Expand-Archive "));
+      expect(expand, name).toBeGreaterThan(-1);
+      const guard = download.slice(expand + 1).filter((line) => !line.startsWith("#"));
+      expect(guard[0], name).toBe("if (-not (Test-Path fallback/manifest/Doofess.StackADE.yaml)) {");
+      expect(guard[1], name).toContain("::error::$env:TAG went out under the old name");
+      expect(guard[2], name).toBe("exit 1");    }
+  });
+
   it("the fork is synced before the submission", () => {
     const sync = step("winget-submit", "Bring the fork up to date");
     expect(trimmed(sync)).toContain("GH_TOKEN: ${{ secrets.WINGET_TOKEN }}");

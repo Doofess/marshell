@@ -3,7 +3,7 @@ import { CAPABILITIES, CLI_NAME, fileName, removalCopy, skillUndo, type Capabili
 
 const HOME = "C:\\Users\\Home Office";
 const CLAUDE_PATH = `${HOME}\\.claude\\settings.json`;
-// Marshell writes only Codex's hooks.json (never config.toml, where Codex keeps its trust).
+// StackADE writes only Codex's hooks.json (never config.toml, where Codex keeps its trust).
 const CODEX_PATH = `${HOME}\\.codex\\hooks.json`;
 const ANTIGRAVITY_PATH = `${HOME}\\.gemini\\antigravity-cli\\settings.json`;
 // Antigravity reads global hooks from the shared ~/.gemini/config/ folder, not from its settings (agy 1.3.3's bundled hooks doc).
@@ -24,7 +24,7 @@ const antigravity: Detection = {
 };
 const absent = (d: Detection): Detection => ({ ...d, installed: false, version: undefined, exePath: undefined, configState: "missing" });
 
-/** The scenarios the stories show. A list is what detection returns: one entry per CLI Marshell knows. */
+/** The scenarios the stories show. A list is what detection returns: one entry per CLI StackADE knows. */
 export const DETECTIONS: Record<"allThree" | "onlyClaude" | "none" | "unparsable" | "readOnly" | "managedPresent", Detection[]> = {
   allThree: [claude, codex, antigravity],
   onlyClaude: [claude, absent(codex), absent(antigravity)],
@@ -34,7 +34,7 @@ export const DETECTIONS: Record<"allThree" | "onlyClaude" | "none" | "unparsable
   managedPresent: [{ ...claude, managed: MANAGED }, codex, antigravity],
 };
 
-const BRIDGE = '"C:/Users/Home Office/.marshell/bin/marshell-hook.exe"';
+const BRIDGE = '"C:/Users/Home Office/.stackade/bin/stackade-hook.exe"';
 const EVENTS = ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Notification", "SubagentStart", "SubagentStop", "Stop", "StopFailure", "SessionEnd"];
 
 const claudeBefore = `{
@@ -47,21 +47,21 @@ const claudeBefore = `{
 const claudeAfter = `{
   "model": "opus",
   "cleanupPeriodDays": 30,
-  "statusLine": { "type": "command", "command": "${BRIDGE.replace(/"/g, '\\"')} statusline --agent claude --tag mshl1" },
+  "statusLine": { "type": "command", "command": "${BRIDGE.replace(/"/g, '\\"')} statusline --agent claude --tag stade1" },
   "hooks": {
-${EVENTS.map((e) => `    "${e}": [{ "hooks": [{ "type": "command", "command": "${BRIDGE.replace(/"/g, '\\"')} event --agent claude --tag mshl1" }] }],`).join("\n")}
-    "PermissionRequest": [{ "hooks": [{ "type": "command", "command": "${BRIDGE.replace(/"/g, '\\"')} permission --agent claude --tag mshl1", "timeout": 600 }] }]
+${EVENTS.map((e) => `    "${e}": [{ "hooks": [{ "type": "command", "command": "${BRIDGE.replace(/"/g, '\\"')} event --agent claude --tag stade1" }] }],`).join("\n")}
+    "PermissionRequest": [{ "hooks": [{ "type": "command", "command": "${BRIDGE.replace(/"/g, '\\"')} permission --agent claude --tag stade1", "timeout": 600 }] }]
   },
   "theme": "dark"
 }
 `;
 
 // Codex's hooks.json (docs/research/codex-cli.md, and the recording of Task 1): `{"hooks": {"<Event>": [{"hooks": [handler]}]}}`, with no
-// matcher because Marshell wants every source and every tool. Timeouts are seconds: 5 for telemetry, 2 for SessionEnd and Interrupt (Codex
+// matcher because StackADE wants every source and every tool. Timeouts are seconds: 5 for telemetry, 2 for SessionEnd and Interrupt (Codex
 // caps them at 3), 600 for the permission decision (a person is in the loop). Codex runs a hook command through PowerShell on Windows,
 // where a quoted path followed by arguments is a parse error, so the command is `& "<bridge>" ...`.
 const CODEX_TIMEOUT: Record<string, number> = { PermissionRequest: 600, SessionEnd: 2, Interrupt: 2 };
-const codexHandler = (event: string, role: "event" | "permission") => ({ type: "command", command: `& ${BRIDGE} ${role} --agent codex --tag mshl1`, timeout: CODEX_TIMEOUT[event] ?? 5 });
+const codexHandler = (event: string, role: "event" | "permission") => ({ type: "command", command: `& ${BRIDGE} ${role} --agent codex --tag stade1`, timeout: CODEX_TIMEOUT[event] ?? 5 });
 // The seven status events, then the permission request: the eight entries the card promises.
 const CODEX_HOOKS: Array<[event: string, role: "event" | "permission"]> = [
   ["SessionStart", "event"],
@@ -95,9 +95,9 @@ const ANTIGRAVITY_HOOKS: Array<[event: string, role: "event" | "permission", gro
   ["Stop", "event", false],
 ];
 const agyHandler = (event: string, role: "event" | "permission") =>
-  `{ "type": "command", "command": "${BRIDGE.replace(/"/g, '\\"')} ${role} --agent antigravity --event ${event} --tag mshl1", "timeout": ${role === "permission" ? 600 : 10} }`;
+  `{ "type": "command", "command": "${BRIDGE.replace(/"/g, '\\"')} ${role} --agent antigravity --event ${event} --tag stade1", "timeout": ${role === "permission" ? 600 : 10} }`;
 const antigravityHooks = `{
-  "marshell": {
+  "stackade": {
     "enabled": true,
 ${ANTIGRAVITY_HOOKS.map(([e, role, grouped]) => `    "${e}": [${grouped ? `{ "matcher": ".*", "hooks": [${agyHandler(e, role)}] }` : agyHandler(e, role)}]`).join(",\n")}
   }
@@ -105,7 +105,7 @@ ${ANTIGRAVITY_HOOKS.map(([e, role, grouped]) => `    "${e}": [${grouped ? `{ "ma
 `;
 
 // Antigravity's status line (antigravity.google/docs/cli/statusline: `statusLine` is `{ "type": "command", "command": ... }` in
-// ~/.gemini/antigravity-cli/settings.json). The user's own command is the one the docs show; Marshell puts the bridge in front
+// ~/.gemini/antigravity-cli/settings.json). The user's own command is the one the docs show; StackADE puts the bridge in front
 // of it and keeps it in the chain file.
 const antigravityLine = "~/.gemini/antigravity-cli/statusline.sh";
 const antigravityBefore = `{
@@ -113,15 +113,15 @@ const antigravityBefore = `{
 }
 `;
 const antigravityAfter = `{
-  "statusLine": { "type": "command", "command": "${BRIDGE.replace(/"/g, '\\"')} statusline --agent antigravity --tag mshl1" }
+  "statusLine": { "type": "command", "command": "${BRIDGE.replace(/"/g, '\\"')} statusline --agent antigravity --tag stade1" }
 }
 `;
 
-/** Where the user's own status line command is kept when Marshell chains it: one file per CLI, named on the card and in the diff. */
-const chainPath = (cli: CliId) => `${HOME}\\.marshell\\agents\\${cli}\\statusline-chain.json`;
+/** Where the user's own status line command is kept when StackADE chains it: one file per CLI, named on the card and in the diff. */
+const chainPath = (cli: CliId) => `${HOME}\\.stackade\\agents\\${cli}\\statusline-chain.json`;
 // The user's own status line is saved verbatim in a new file, so the diff shows it is kept and where.
 const chainFile = '{ "type": "command", "command": "python ~/.claude/statusline.py" }\n';
-// The dev machine's own settings skip every prompt; handing the mode to Marshell removes that one line (docs/PLAN.md "Session modes").
+// The dev machine's own settings skip every prompt; handing the mode to StackADE removes that one line (docs/PLAN.md "Session modes").
 const antigravitySkipsBefore = antigravityBefore.replace(/^\{\n/, '{\n  "dangerouslySkipPermissions": true,\n');
 if (antigravitySkipsBefore === antigravityBefore) throw new Error("antigravityBefore must start with an opening brace on its own line");
 const antigravityChainFile = `{ "type": "command", "command": "${antigravityLine}" }\n`;
@@ -149,7 +149,7 @@ const plan = (d: Detection, diff: string, on: Record<Capability, boolean> = ALL_
   on,
   handOver: d.skipsAll ? handOver : undefined,
   configPath: d.configPath,
-  backupPath: `${HOME}\\.marshell\\snapshots\\2026-10-10T20-15\\${CLI_NAME[d.cli].toLowerCase().replace(/ /g, "-")}-${fileName(d.configPath)}`,
+  backupPath: `${HOME}\\.stackade\\snapshots\\2026-10-10T20-15\\${CLI_NAME[d.cli].toLowerCase().replace(/ /g, "-")}-${fileName(d.configPath)}`,
   removal: removalCopy(d.cli, on, d.hooks && { hooksFile: fileName(d.hooks.path), created: !d.hooks.exists }, handOver ? d.skipsAll?.setting : undefined, false, skillUndo(on.skill, d.skill)),
   diff,
   oneLineSpread: false,
@@ -157,7 +157,7 @@ const plan = (d: Detection, diff: string, on: Record<Capability, boolean> = ALL_
   chainPath: on.statusline && CAPABILITIES[d.cli].statusline.available ? chainPath(d.cli) : undefined,
 });
 
-/** A consent card's input: what was found, and what Marshell proposes. */
+/** A consent card's input: what was found, and what StackADE proposes. */
 export const CONSENT: Record<"claude" | "codex" | "codexLong" | "antigravity" | "antigravityHandOver" | "unparsableAntigravity" | "readOnlyCodex" | "claudeManaged", { detection: Detection; plan: ConsentPlan }> = {
   antigravityHandOver: { detection: antigravitySkips, plan: plan(antigravitySkips, CONSENT_DIFFS.antigravityHandOver, ALL_ON, true) },
   claude: { detection: claude, plan: plan(claude, CONSENT_DIFFS.claude) },

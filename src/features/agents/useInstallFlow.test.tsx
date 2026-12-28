@@ -56,7 +56,7 @@ describe("useInstallFlow: Antigravity", () => {
     expect(planInstall).toHaveBeenLastCalledWith(endpoint, "antigravity", { status: true, statusline: true, approve: true, skill: true });
   });
   it("shows a bridge-path refusal's own message", () => {
-    const message = "Antigravity can't run Marshell's hook from C:/100%/m/bin/marshell-hook.exe: the path holds a % or a quote.";
+    const message = "Antigravity can't run StackADE's hook from C:/100%/m/bin/stackade-hook.exe: the path holds a % or a quote.";
     expect(failureText(new ApiError(422, message))).toBe(message);
   });
 });

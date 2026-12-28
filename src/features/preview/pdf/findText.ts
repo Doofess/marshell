@@ -97,7 +97,7 @@ type FindEvent = { state: number; previous: boolean; matchesCount: { current: nu
 
 /**
  * pdf.js's find controller over the tab's own pages. A small stand-in for pdf.js's link service gives it the view's
- * page and page count, and its "updatetextlayermatches" events tint the attached text layers with Marshell's own
+ * page and page count, and its "updatetextlayermatches" events tint the attached text layers with StackADE's own
  * highlighter. `lib` is pdf.js's viewer module, loaded on first use unless a test passes one.
  */
 export async function createPdfFind(view: FindView, lib?: ViewerLib): Promise<PdfFind> {

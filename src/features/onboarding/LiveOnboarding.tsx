@@ -10,7 +10,7 @@ import type { Capability } from "./consent";
 import { Detected } from "./Detected";
 import { OnboardingFrame } from "./OnboardingFrame";
 
-export const SETUP_UNREADABLE = "Couldn't read the setup from Marshell's core. You can set up Claude Code later from the Agents dialog.";
+export const SETUP_UNREADABLE = "Couldn't read the setup from StackADE's core. You can set up Claude Code later from the Agents dialog.";
 
 /** Where the live onboarding is: reading the setup, the Detected screen, the consent card on the core's preview, or a setup it could not read. */
 export type OnboardingState =
@@ -55,7 +55,7 @@ export function OnboardingView({ state, ...on }: { state: OnboardingState } & On
   const { allow, done, ...card } = consentProps(setup, flow);
   const ready = allow && !flow.busy;
   return (
-    <OnboardingFrame step="consent" agent={setup.agent} title="What Marshell may change" primary="Allow these changes" primaryDisabled={!ready} onPrimary={on.onAllow} onBack={on.onBack}>
+    <OnboardingFrame step="consent" agent={setup.agent} title="What StackADE may change" primary="Allow these changes" primaryDisabled={!ready} onPrimary={on.onAllow} onBack={on.onBack}>
       <ConsentCard {...card} onSkip={on.onSkip} skipLabel={done ? "Done" : undefined} onToggleDiff={on.onToggleDiff} onSwitch={on.onSwitch} conflict={flow.conflict ? { onReload: on.onReload } : undefined} />
     </OnboardingFrame>
   );

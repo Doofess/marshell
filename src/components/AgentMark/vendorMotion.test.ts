@@ -7,7 +7,7 @@ const motion = readFileSync(new URL("../../styles/motion.css", import.meta.url),
 const tokens = readFileSync(new URL("../../styles/tokens.css", import.meta.url), "utf8");
 
 /**
- * The marks of the recognised harnesses (`crates/core/src/agents/recognised.rs`) never work: Marshell reads no status of one, so
+ * The marks of the recognised harnesses (`crates/core/src/agents/recognised.rs`) never work: StackADE reads no status of one, so
  * it has no loop to draw for them (#364, recognisedMarks.test.tsx). Aider and Crush draw the generic mark, whose loop is the person's own agents'.
  */
 const STILL = ["copilot", "cursor", "opencode", "amp", "qwen", "grok", "kimi"];

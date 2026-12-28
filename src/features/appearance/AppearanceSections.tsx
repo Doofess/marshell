@@ -145,7 +145,7 @@ export function AppearanceView({ state, handlers }: { state: AppearanceViewState
       <div className="appearance__section">
         <Choice legend="Theme" name="theme" value={a.theme} options={[["follow-system", "Follow system"], ["dark", "Dark"], ["light", "Light"]]} onPick={(theme) => set({ theme }, "theme")} />
         <Choice legend="High contrast" help="Follow system turns this on when Windows asks for more contrast." name="contrast" value={a.contrast} options={[["follow-system", "Follow system"], ["on", "On"], ["off", "Off"]]} onPick={(contrast) => set({ contrast }, "theme")} />
-        <Choice legend="Text size" help="Changes the size of Marshell's text. The terminal font size is set in Terminal." name="text-size" value={a.text_size} options={[["default", "Default"], ["large", "Large"], ["larger", "Larger"]]} onPick={(text_size) => set({ text_size }, "theme")} />
+        <Choice legend="Text size" help="Changes the size of StackADE's text. The terminal font size is set in Terminal." name="text-size" value={a.text_size} options={[["default", "Default"], ["large", "Large"], ["larger", "Larger"]]} onPick={(text_size) => set({ text_size }, "theme")} />
         <ErrorAt at="theme" error={error} />
       </div>
     </div>
@@ -185,7 +185,7 @@ export function TerminalView({ state, handlers }: { state: AppearanceViewState; 
             </select>
             <div className="appearance__preview" style={{ background: preview.background, color: preview.foreground, fontFamily: fontStack(font.family, wtFont(state.wtFiles ?? [])?.family) }} role="img" aria-label="Preview of the terminal theme's colours">
               <span className="appearance__preview-text" aria-hidden="true">
-                ~/marshell $ ls
+                ~/stackade $ ls
               </span>
               <span className="appearance__ansi" aria-hidden="true">
                 {ANSI_KEYS.map((k) => (

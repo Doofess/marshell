@@ -9,9 +9,9 @@ use crate::config::jsonc::{parse_problem, read_value};
 #[cfg(test)]
 use crate::paths;
 use crate::profiles::detect::posix_quote;
-use marshell_protocol::agents::{HookInstall, HookPlanRequest};
-use marshell_protocol::config::{Applies, ChangeSet, ConfigScope, EditOp, FileEdit};
 use serde_json::{Value, json};
+use stackade_protocol::agents::{HookInstall, HookPlanRequest};
+use stackade_protocol::config::{Applies, ChangeSet, ConfigScope, EditOp, FileEdit};
 use std::path::{Path, PathBuf};
 
 /// The events whose hooks carry live status, in the order they are installed.
@@ -42,9 +42,9 @@ pub struct RemovePlan {
     pub statusline_left: bool,
 }
 
-/// `MARSHELL_CLAUDE_SETTINGS` when it is set and not empty, else `<user home>/.claude/settings.json`.
+/// `STACKADE_CLAUDE_SETTINGS` when it is set and not empty, else `<user home>/.claude/settings.json`.
 pub fn settings_path(env: &dyn Fn(&str) -> Option<String>, user_home: &Path) -> PathBuf {
-    match env("MARSHELL_CLAUDE_SETTINGS") {
+    match env("STACKADE_CLAUDE_SETTINGS") {
         Some(path) if !path.trim().is_empty() => PathBuf::from(path),
         _ => user_home.join(".claude").join("settings.json"),
     }
@@ -110,7 +110,7 @@ const DISTRO_SH: &str = "/bin/sh";
 /// harness's call for Claude Code's (`runs_for_another` in the bridge).
 const DISTRO_WSLENV: &str = r#"WSLENV="${WSLENV:+$WSLENV:}GROK_HOOK_EVENT/w:COPILOT_CLI/w" exec "$0" "$@""#;
 
-/// Marshell's hook entry for `event` where `bridge` is: on Windows the exec form with the bare bridge path
+/// StackADE's hook entry for `event` where `bridge` is: on Windows the exec form with the bare bridge path
 /// (`hook_entry_at`), in a distro one shell string with no `args` (`distro_command`), so that a harness that drops
 /// `args` never runs a bare `sh` that would read the hook's JSON on stdin as a script.
 fn hook_entry_for(bridge: &Bridge, event: &str) -> Value {
@@ -201,7 +201,7 @@ fn parse_settings(path: &Path, text: Option<&str>) -> Result<Value, PlanError> {
     Ok(settings)
 }
 
-/// How many of Marshell's entries the settings hold, in any event.
+/// How many of StackADE's entries the settings hold, in any event.
 fn ours_total(settings: &Value) -> usize {
     entries_of(settings).filter(|(_, e)| is_ours(e)).count()
 }
@@ -223,7 +223,7 @@ fn entries_of(settings: &Value) -> impl Iterator<Item = (&str, &Value)> {
         })
 }
 
-/// The pointers that take Marshell's entries out, highest index first so none shifts another.
+/// The pointers that take StackADE's entries out, highest index first so none shifts another.
 /// A group holding nothing else goes whole. With `prune`, an event left without groups goes, and
 /// `/hooks` itself when every event in it went.
 fn removal_pointers(settings: &Value, prune: bool) -> Vec<String> {
@@ -254,7 +254,7 @@ fn removal_pointers(settings: &Value, prune: bool) -> Vec<String> {
                 ops.extend(ours.iter().rev().map(|ei| format!("{event_pointer}/{gi}/hooks/{ei}")));
             }
         }
-        // An empty approval list is what an earlier approvals-off install left behind: it counts as Marshell's.
+        // An empty approval list is what an earlier approvals-off install left behind: it counts as StackADE's.
         if !found && !(event == PERMISSION_EVENT && groups.is_empty()) {
             continue;
         }
@@ -271,7 +271,7 @@ fn removal_pointers(settings: &Value, prune: bool) -> Vec<String> {
     out
 }
 
-/// A command that is Marshell's status line.
+/// A command that is StackADE's status line.
 fn line_is_ours(line: &Value) -> bool {
     line.get("command")
         .and_then(Value::as_str)
@@ -284,7 +284,7 @@ pub struct Found {
     pub install: HookInstall,
     /// The PermissionRequest hook is in place.
     pub approve_installed: bool,
-    /// A status line that is not Marshell's, or the one the chain keeps.
+    /// A status line that is not StackADE's, or the one the chain keeps.
     pub has_own_statusline: bool,
     /// Ours is in place and the chain holds the user's.
     pub chained: bool,
@@ -380,13 +380,13 @@ fn remove_op(pointer: String) -> EditOp {
 
 /// The plan for status hooks, the status line and optional approval. Status off leaves status alone.
 ///
-/// Marshell's existing entries come out first (so a rerun never duplicates), then one group per
-/// event goes in at the end, after the user's own. A status line that is already Marshell's keeps its
+/// StackADE's existing entries come out first (so a rerun never duplicates), then one group per
+/// event goes in at the end, after the user's own. A status line that is already StackADE's keeps its
 /// place and is only pointed at this home's bridge. The chain is written only when it has nothing usable,
-/// and then as null, so the chain never holds Marshell's own command.
+/// and then as null, so the chain never holds StackADE's own command.
 ///
 /// `chain` is the chain file, `None` in a distro (see `Bridge::Distro`): there the chain is neither read nor
-/// written, a status line that is not Marshell's stays as it is, and Marshell's own line says `--no-chain`.
+/// written, a status line that is not StackADE's stays as it is, and StackADE's own line says `--no-chain`.
 pub fn install_plan(
     settings_path: &Path,
     user_home: &Path,
@@ -437,7 +437,7 @@ pub fn install_plan(
     let approval = if want.approve {
         "Adds the PermissionRequest hook for Approve from anywhere"
     } else if entries_of(&settings).any(|(event, entry)| event == PERMISSION_EVENT && is_ours(entry)) {
-        "Removes Marshell's PermissionRequest hook"
+        "Removes StackADE's PermissionRequest hook"
     } else {
         ""
     };
@@ -457,7 +457,7 @@ pub fn install_plan(
     let mut chain_edit = None;
     let line = settings.get("statusLine").filter(|l| !l.is_null());
     let how = format!(
-        "Adds {} hook entries so Marshell can show what Claude Code is doing",
+        "Adds {} hook entries so StackADE can show what Claude Code is doing",
         STATUS_EVENTS.len()
     );
     let mut tail = "";
@@ -472,14 +472,14 @@ pub fn install_plan(
             let saved = chain_text.and_then(|t| read_value(t).ok());
             if chain.is_some() && !chain_usable(saved.as_ref()) {
                 chain_edit = Some(set("/statusLine", &Value::Null));
-                tail = ", and runs Marshell's status line on its own, because the saved copy of yours is missing";
+                tail = ", and runs StackADE's status line on its own, because the saved copy of yours is missing";
             }
         }
         Some(_) if chain.is_none() => left_alone = bridge.distro().map(statusline_left_note),
         Some(line) if want.statusline => {
             ops.push(set("/statusLine/command", &json!(ours)));
             chain_edit = Some(set("/statusLine", line));
-            tail = ", and passes your status line through Marshell, which runs it as before";
+            tail = ", and passes your status line through StackADE, which runs it as before";
         }
         Some(_) => {}
         None => {
@@ -491,7 +491,7 @@ pub fn install_plan(
 
     let mut edits: Vec<FileEdit> = ops.into_iter().map(|op| edit(settings_path, scope, op, text)).collect();
     if let (Some(op), Some(chain)) = (chain_edit, chain) {
-        edits.push(edit(chain, ConfigScope::Marshell, op, chain_text));
+        edits.push(edit(chain, ConfigScope::Stackade, op, chain_text));
     }
     let mut reason = if approval.is_empty() {
         format!("{how}{tail}.")
@@ -510,7 +510,7 @@ enum Saved {
     Command(String),
     /// The user had no status line.
     Nothing,
-    /// Missing, unreadable, or naming Marshell's own command.
+    /// Missing, unreadable, or naming StackADE's own command.
     Unusable,
 }
 
@@ -531,13 +531,13 @@ fn saved_line(chain_text: Option<&str>, in_distro: bool) -> Saved {
     }
 }
 
-/// The plan that takes Marshell's entries out and puts the user's status line back.
+/// The plan that takes StackADE's entries out and puts the user's status line back.
 ///
 /// The chain file is read for the status line to put back, and goes in the same change set, so one undo
-/// brings back both files. A status line that is no longer Marshell's was changed by the person since the
+/// brings back both files. A status line that is no longer StackADE's was changed by the person since the
 /// install and is left alone.
 ///
-/// In a distro (`distro` is its name) there is no chain: a status line of Marshell's was added by it, and goes,
+/// In a distro (`distro` is its name) there is no chain: a status line of StackADE's was added by it, and goes,
 /// and any other is the person's, left alone.
 pub fn remove_plan(
     settings_path: &Path,
@@ -573,7 +573,7 @@ pub fn remove_plan(
         Some(line) if !line.is_null() && (chain_text.is_some() || distro.is_some()) => {
             statusline_left = true;
             line_note = if distro.is_some() {
-                "leaves your status line alone, because it is not Marshell's"
+                "leaves your status line alone, because it is not StackADE's"
             } else {
                 "leaves your status line alone, because it was changed since the setup"
             };
@@ -586,7 +586,7 @@ pub fn remove_plan(
         return Ok(RemovePlan {
             changes: ChangeSet {
                 title,
-                reason: "Marshell has no hook entries or status line in this file, so nothing changes.".to_string(),
+                reason: "StackADE has no hook entries or status line in this file, so nothing changes.".to_string(),
                 edits: Vec::new(),
             },
             statusline_left,
@@ -594,22 +594,22 @@ pub fn remove_plan(
     }
     let entries = match removed {
         0 => String::new(),
-        1 => "Removes the hook entry Marshell added".to_string(),
-        n => format!("Removes the {n} hook entries Marshell added"),
+        1 => "Removes the hook entry StackADE added".to_string(),
+        n => format!("Removes the {n} hook entries StackADE added"),
     };
     let mut reason = match (entries.is_empty(), line_note.is_empty()) {
         (false, false) => format!("{entries} and {line_note}."),
         (false, true) => format!("{entries}."),
         (true, false) => format!("It {line_note}."),
         (true, true) if !ops.is_empty() => {
-            "Removes the empty PermissionRequest hook list left by an earlier Marshell.".to_string()
+            "Removes the empty PermissionRequest hook list left by an earlier StackADE.".to_string()
         }
         (true, true) => String::new(),
     };
     let mut edits: Vec<FileEdit> = ops.into_iter().map(|op| edit(settings_path, scope, op, text)).collect();
     if let Some(chain_edit) = chain_edit {
         edits.push(chain_edit);
-        let note = "Deletes the saved copy of the status line in Marshell's own folder.";
+        let note = "Deletes the saved copy of the status line in StackADE's own folder.";
         reason = if reason.is_empty() {
             note.to_string()
         } else {
@@ -627,7 +627,7 @@ mod tests {
     use super::*;
     use crate::config::jsonc::{JsonOp, apply_ops};
 
-    const HOME: &str = "C:/Users/test user/.marshell";
+    const HOME: &str = "C:/Users/test user/.stackade";
     const BOTH: HookPlanRequest = HookPlanRequest {
         status: true,
         statusline: true,
@@ -649,16 +649,16 @@ mod tests {
         paths::statusline_chain(&home(), "claude")
     }
     fn bridge() -> String {
-        format!("{HOME}/bin/marshell-hook{}", std::env::consts::EXE_SUFFIX)
+        format!("{HOME}/bin/stackade-hook{}", std::env::consts::EXE_SUFFIX)
     }
     fn ours_statusline() -> String {
-        format!("\"{}\" statusline --agent claude --tag mshl1", bridge())
+        format!("\"{}\" statusline --agent claude --tag stade1", bridge())
     }
     fn entry(event: &str) -> Value {
         json!({
             "type": "command",
             "command": bridge(),
-            "args": ["event", "--agent", "claude", "--tag", "mshl1"],
+            "args": ["event", "--agent", "claude", "--tag", "stade1"],
             "timeout": if event == "SessionEnd" { 2 } else { 5 },
         })
     }
@@ -699,7 +699,7 @@ mod tests {
             let is_settings = e.path == sfile().to_string_lossy();
             let is_chain = e.path == chain_path().to_string_lossy();
             assert!(is_settings || is_chain, "unexpected path {}", e.path);
-            assert_eq!(e.scope == ConfigScope::Marshell, is_chain, "scope of {}", e.path);
+            assert_eq!(e.scope == ConfigScope::Stackade, is_chain, "scope of {}", e.path);
             let original = if is_settings { &before.settings } else { &before.chain };
             assert_eq!(
                 e.expected_hash,
@@ -779,7 +779,7 @@ mod tests {
         v["hooks"].to_string().matches("\"--tag\"").count()
     }
     fn tagged(v: &Value) -> bool {
-        v.to_string().contains("--tag mshl1") || v.to_string().contains("\"--tag\",\"mshl1\"")
+        v.to_string().contains("--tag stade1") || v.to_string().contains("\"--tag\",\"stade1\"")
     }
 
     #[test]
@@ -787,7 +787,7 @@ mod tests {
         let user = user_home();
         let default = user.join(".claude").join("settings.json");
         let with = |v: Option<&'static str>| {
-            move |k: &str| (k == "MARSHELL_CLAUDE_SETTINGS").then(|| v.map(String::from)).flatten()
+            move |k: &str| (k == "STACKADE_CLAUDE_SETTINGS").then(|| v.map(String::from)).flatten()
         };
         assert_eq!(
             super::settings_path(&with(Some("D:/x/settings.local.json")), &user),
@@ -815,7 +815,7 @@ mod tests {
         let cs = try_install(&Files::settings("{}\n"), BOTH, &home()).unwrap();
         let scopes: Vec<_> = cs.edits.iter().map(|e| (e.path.clone(), e.scope)).collect();
         assert!(scopes.contains(&(sfile().to_string_lossy().into_owned(), ConfigScope::Local)));
-        assert!(scopes.contains(&(chain_path().to_string_lossy().into_owned(), ConfigScope::Marshell)));
+        assert!(scopes.contains(&(chain_path().to_string_lossy().into_owned(), ConfigScope::Stackade)));
     }
 
     #[test]
@@ -857,7 +857,7 @@ mod tests {
             settings: Some(settings.to_string()),
             chain: Some(chain.to_string()),
         };
-        // The install replaces Marshell's own entries, so the new group is the only change to
+        // The install replaces StackADE's own entries, so the new group is the only change to
         // the result: every event has one group and SubagentStart is the one that is new.
         let after = installed_over(&before, &home);
         let v = after.settings_value();
@@ -928,7 +928,7 @@ mod tests {
     fn permission_entry() -> Value {
         json!({
             "type": "command", "command": bridge(),
-            "args": ["permission", "--agent", "claude", "--tag", "mshl1"],
+            "args": ["permission", "--agent", "claude", "--tag", "stade1"],
             "timeout": 600,
         })
     }
@@ -1025,7 +1025,7 @@ mod tests {
 
     #[test]
     fn a_users_own_empty_permission_list_goes_with_a_status_install() {
-        // The known limit: an empty list is taken for Marshell's, because it cannot be told apart.
+        // The known limit: an empty list is taken for StackADE's, because it cannot be told apart.
         let (_, after) = install(
             &Files::settings(r#"{"hooks":{"PermissionRequest":[]}}"#),
             HookPlanRequest { approve: false, ..BOTH },
@@ -1045,7 +1045,7 @@ mod tests {
             .collect();
         assert_eq!(chains.len(), 1);
         assert_eq!(chains[0].op, EditOp::DeleteFile);
-        assert_eq!(chains[0].scope, ConfigScope::Marshell);
+        assert_eq!(chains[0].scope, ConfigScope::Stackade);
         assert_eq!(
             chains[0].expected_hash,
             installed.chain.as_ref().map(|t| hash_bytes(t.as_bytes()))
@@ -1256,7 +1256,7 @@ mod tests {
         assert!(!tagged(&original_chain));
 
         // Entries of another home's bridge are replaced, not kept beside the new ones.
-        let other = PathBuf::from("D:/old home/.marshell");
+        let other = PathBuf::from("D:/old home/.stackade");
         let cs = try_install(&before, BOTH, &other).unwrap();
         let other_files = Files {
             settings: Some(apply_for(&cs, &before.settings)),
@@ -1296,7 +1296,7 @@ mod tests {
     }
 
     #[test]
-    fn install_never_writes_marshells_own_command_into_the_chain() {
+    fn install_never_writes_stackades_own_command_into_the_chain() {
         // Ours is in place and the chain file is gone: the user's line is not known, so the chain says
         // null. The status line command is never copied into it.
         let (_, once) = install(&Files::settings(&fixture("user-hooks.json")), BOTH);
@@ -1318,11 +1318,11 @@ mod tests {
         };
         let (cs, again) = install(&lost, BOTH);
         assert_eq!(pointers(&cs, &chain_path()), ["/statusLine"]);
-        let chain_edit = cs.edits.iter().find(|e| e.scope == ConfigScope::Marshell).unwrap();
+        let chain_edit = cs.edits.iter().find(|e| e.scope == ConfigScope::Stackade).unwrap();
         assert!(matches!(&chain_edit.op, EditOp::JsonSet { value, .. } if value == "null"));
         assert!(
             cs.reason
-                .ends_with(", and runs Marshell's status line on its own, because the saved copy of yours is missing."),
+                .ends_with(", and runs StackADE's status line on its own, because the saved copy of yours is missing."),
             "{}",
             cs.reason
         );
@@ -1337,7 +1337,7 @@ mod tests {
 
     #[test]
     fn reinstall_repoints_a_line_from_another_home() {
-        let other = PathBuf::from("D:/old home/.marshell");
+        let other = PathBuf::from("D:/old home/.stackade");
         let moved = installed_for(&fixture("user-hooks.json"), &other);
         let original_chain = moved.chain_value();
         assert_ne!(moved.settings_value()["statusLine"]["command"], ours_statusline());
@@ -1466,18 +1466,18 @@ mod tests {
             "hooks": {
                 "Stop": [
                     { "hooks": [{
-                        "type": "command", "command": "C:/gone/bin/marshell-hook.exe",
-                        "args": ["event", "--agent", "claude", "--tag", "mshl1"], "timeout": 5
+                        "type": "command", "command": "C:/gone/bin/stackade-hook.exe",
+                        "args": ["event", "--agent", "claude", "--tag", "stade1"], "timeout": 5
                     }] }
                 ],
                 "PreToolUse": [
                     { "matcher": "Bash", "hooks": [
                         { "type": "command", "command": "python ./guard.py" },
-                        { "type": "command", "command": "\"C:/gone/bin/marshell-hook.exe\" event --agent claude --tag mshl1" }
+                        { "type": "command", "command": "\"C:/gone/bin/stackade-hook.exe\" event --agent claude --tag stade1" }
                     ] }
                 ],
                 "Notification": [
-                    { "hooks": [{ "type": "command", "command": "echo --tag mshl2" }] }
+                    { "hooks": [{ "type": "command", "command": "echo --tag stade2" }] }
                 ]
             }
         })
@@ -1541,7 +1541,7 @@ mod tests {
         let chain_edits: Vec<FileEdit> = cs
             .edits
             .iter()
-            .filter(|e| e.scope == ConfigScope::Marshell)
+            .filter(|e| e.scope == ConfigScope::Stackade)
             .cloned()
             .collect();
         let settings = apply_for(&cs, &before.settings);
@@ -1626,7 +1626,7 @@ mod tests {
         let chain = cs
             .edits
             .iter()
-            .find(|e| e.scope == ConfigScope::Marshell)
+            .find(|e| e.scope == ConfigScope::Stackade)
             .map(|e| match &e.op {
                 EditOp::JsonSet { pointer, value } => {
                     assert_eq!(pointer, "/statusLine");
@@ -1644,7 +1644,7 @@ mod tests {
     #[test]
     fn every_partial_state_installs_to_installed() {
         let (_keep, home) = scratch_home(true);
-        let other = PathBuf::from("D:/old home/.marshell");
+        let other = PathBuf::from("D:/old home/.stackade");
         let other_line = statusline_command(&other);
         let other_bridge = bridge_path(&other);
 
@@ -1743,7 +1743,7 @@ mod tests {
 
     // ---- inside a WSL distro ----
 
-    const LINUX_BRIDGE: &str = "/mnt/c/Users/x y/.marshell/bin/marshell-hook.exe";
+    const LINUX_BRIDGE: &str = "/mnt/c/Users/x y/.stackade/bin/stackade-hook.exe";
     const THEIRS: &str = r#"{"statusLine":{"type":"command","command":"echo mine"}}"#;
 
     fn distro_bridge() -> Bridge {
@@ -1804,7 +1804,7 @@ mod tests {
                 assert_eq!(
                     value["command"],
                     format!(
-                        "/bin/sh -c '{WSLENV_SH}' '{LINUX_BRIDGE}' statusline --agent claude --tag mshl1 --no-chain"
+                        "/bin/sh -c '{WSLENV_SH}' '{LINUX_BRIDGE}' statusline --agent claude --tag stade1 --no-chain"
                     )
                 );
                 continue;
@@ -1823,7 +1823,7 @@ mod tests {
                 *entry,
                 json!({
                     "type": "command",
-                    "command": format!("/bin/sh -c '{WSLENV_SH}' '{LINUX_BRIDGE}' {role} --agent claude --tag mshl1"),
+                    "command": format!("/bin/sh -c '{WSLENV_SH}' '{LINUX_BRIDGE}' {role} --agent claude --tag stade1"),
                     "timeout": timeout,
                 }),
                 "{pointer}"
@@ -1839,7 +1839,7 @@ mod tests {
     fn a_distro_path_with_a_quote_is_quoted_for_sh() {
         let bridge = Bridge::Distro {
             name: "Ubuntu".into(),
-            path: "/mnt/c/Users/it's/bin/marshell-hook.exe".into(),
+            path: "/mnt/c/Users/it's/bin/stackade-hook.exe".into(),
         };
         let cs = install_plan(
             &distro_settings(),
@@ -1855,7 +1855,7 @@ mod tests {
         assert_eq!(
             line.1["command"],
             format!(
-                r"/bin/sh -c '{WSLENV_SH}' '/mnt/c/Users/it'\''s/bin/marshell-hook.exe' statusline --agent claude --tag mshl1 --no-chain"
+                r"/bin/sh -c '{WSLENV_SH}' '/mnt/c/Users/it'\''s/bin/stackade-hook.exe' statusline --agent claude --tag stade1 --no-chain"
             )
         );
     }
@@ -1910,7 +1910,7 @@ mod tests {
     /// `command` is whole on its own, and starts `sh -c`, which takes its script from the command, never from stdin.
     #[test]
     fn a_distro_entry_runs_whole_from_its_command_and_never_reads_stdin_as_a_script() {
-        for path in [LINUX_BRIDGE, "/mnt/c/Users/it's x/.marshell/bin/marshell-hook.exe"] {
+        for path in [LINUX_BRIDGE, "/mnt/c/Users/it's x/.stackade/bin/stackade-hook.exe"] {
             let bridge = Bridge::Distro {
                 name: "Ubuntu".into(),
                 path: path.into(),
@@ -1926,7 +1926,7 @@ mod tests {
                 assert_eq!(&words[..2], ["/bin/sh", "-c"], "{pointer}: {entry}");
                 assert_eq!(
                     &words[3..],
-                    [path, role, "--agent", "claude", "--tag", "mshl1"],
+                    [path, role, "--agent", "claude", "--tag", "stade1"],
                     "{pointer}: {entry}"
                 );
                 assert!(is_ours(&entry), "{pointer}");
@@ -1948,14 +1948,14 @@ mod tests {
         }
     }
 
-    /// A distro whose hooks Marshell set up before they named Grok Build's and Copilot CLI's markers in `WSLENV` (the
+    /// A distro whose hooks StackADE set up before they named Grok Build's and Copilot CLI's markers in `WSLENV` (the
     /// bridge run bare), or with `sh` in `command` and its script in `args`, shows partial until it is set up again, and
     /// then shows installed.
     #[cfg(windows)]
     #[test]
     fn a_distro_setup_without_the_wslenv_markers_is_partial_until_it_is_set_up_again() {
         let dir = tempfile::tempdir().unwrap();
-        let exe = dir.path().join("marshell-hook.exe");
+        let exe = dir.path().join("stackade-hook.exe");
         std::fs::write(&exe, "").unwrap();
         let linux = crate::wsl::to_linux("Ubuntu", &exe).unwrap();
         let bridge = Bridge::Distro {
@@ -1983,11 +1983,11 @@ mod tests {
         let olds = [
             settings(
                 &bare,
-                format!("'{linux}' statusline --agent claude --tag mshl1 --no-chain"),
+                format!("'{linux}' statusline --agent claude --tag stade1 --no-chain"),
             ),
             settings(
                 &sh_in_args,
-                format!("/bin/sh -c '{WSLENV_SH}' '{linux}' statusline --agent claude --tag mshl1 --no-chain"),
+                format!("/bin/sh -c '{WSLENV_SH}' '{linux}' statusline --agent claude --tag stade1 --no-chain"),
             ),
         ];
         for old in olds {
@@ -2003,7 +2003,7 @@ mod tests {
             let found = inspect_for(&again, None, &bridge);
             assert_eq!(found.install, HookInstall::Installed, "{again}");
             assert!(found.approve_installed);
-            // Set up again, the person's settings hold Marshell's entries once each, and none takes `args`.
+            // Set up again, the person's settings hold StackADE's entries once each, and none takes `args`.
             assert_eq!(ours_total(&again), STATUS_EVENTS.len() + 1);
             assert!(entries_of(&again).all(|(_, e)| e.get("args").is_none()), "{again}");
         }
@@ -2018,7 +2018,7 @@ mod tests {
                 "statusline={statusline}: the person's status line is not touched"
             );
             assert!(cs.reason.ends_with(
-                "Ubuntu already has a status line, so Marshell leaves it. The row won't show the model or context use."
+                "Ubuntu already has a status line, so StackADE leaves it. The row won't show the model or context use."
             ));
             // The hook entries still go in.
             assert_eq!(set_values(&cs).len(), STATUS_EVENTS.len());
@@ -2027,11 +2027,11 @@ mod tests {
 
     #[test]
     fn a_distro_plan_writes_no_chain_file() {
-        // Nothing there, the person's own line, and a line of Marshell's from a Windows setup.
+        // Nothing there, the person's own line, and a line of StackADE's from a Windows setup.
         let ours = json!({ "statusLine": { "type": "command", "command": ours_statusline() } }).to_string();
         for text in [None, Some(THEIRS.to_string()), Some(ours)] {
             let cs = distro_install(text.as_deref(), &BOTH);
-            assert!(cs.edits.iter().all(|e| e.scope != ConfigScope::Marshell), "{text:?}");
+            assert!(cs.edits.iter().all(|e| e.scope != ConfigScope::Stackade), "{text:?}");
             assert!(
                 cs.edits.iter().all(|e| !e.path.contains("statusline-chain")),
                 "{text:?}"

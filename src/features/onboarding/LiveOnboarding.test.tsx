@@ -46,7 +46,7 @@ describe("OnboardingView", () => {
     expect(h).toContain('data-agent="antigravity"');
     expect(h).toContain("Add 6 hook entries in C:/h/.gemini/config/hooks.json (a new file) and chain your status line in C:/h/.gemini/antigravity-cli/settings.json.");
     expect(h).toContain("In Bypass, Antigravity asks about nothing. In other modes it asks in its terminal.");
-    expect(h).not.toContain("Let Marshell set the mode");
+    expect(h).not.toContain("Let StackADE set the mode");
     expect(h).toContain(">Allow these changes</button>");
   });
   it("renders the consent card with the preview diff", () => {

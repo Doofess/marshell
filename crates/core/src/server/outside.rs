@@ -19,14 +19,14 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use marshell_protocol::api::{
+use stackade_protocol::api::{
     OpenedOutside, Profile, ResumeCommand, ResumeForm, SessionInfo, SessionMode, ShellFamily,
 };
 use std::path::PathBuf;
 
 /// Why a running session can't be opened outside: two CLIs must not write one conversation.
 const END_FIRST: &str = "End the terminal first.";
-/// Why a conversation can't be resumed or opened again while the console Marshell opened for it still runs.
+/// Why a conversation can't be resumed or opened again while the console StackADE opened for it still runs.
 pub(super) const OPEN_IN_TERMINAL: &str = "It's open in a system terminal.";
 const NO_AGENT: &str = "A plain terminal has no resume command.";
 /// Whether `GET .../resume-command` (the copy line, and the bars' `for=resume` and `for=restart` commands) reads a WSL
@@ -45,7 +45,7 @@ const CONTROL_IN_COMMAND: &str =
 
 /// The conversation a start of `agent` with `resume` in `folder` would write, if it is one. A plain shell has none,
 /// and a start with no resume flag is a new conversation, so neither is kept. "Continue the last conversation" is
-/// keyed by agent and folder, which is as close as Marshell can say which one that is.
+/// keyed by agent and folder, which is as close as StackADE can say which one that is.
 pub(super) fn console_key(agent: Option<&str>, resume: &Resume, folder: &str) -> Option<ConversationKey> {
     let agent = agent?;
     match resume {
@@ -55,7 +55,7 @@ pub(super) fn console_key(agent: Option<&str>, resume: &Resume, folder: &str) ->
     }
 }
 
-/// Whether a console Marshell opened still holds the conversation `resume` would start. A Resume or a Restart asks
+/// Whether a console StackADE opened still holds the conversation `resume` would start. A Resume or a Restart asks
 /// this before it starts anything.
 pub(super) fn in_console(st: &AppState, agent: Option<&str>, resume: &Resume, folder: &str) -> bool {
     console_key(agent, resume, folder).is_some_and(|key| st.0.consoles.is_open(&key))
@@ -121,18 +121,18 @@ fn guess_refusal(whose: Whose, so: &str) -> String {
         Whose::Tab | Whose::Launch => "this tab's",
         Whose::Conversation => "this conversation's",
     };
-    format!("Marshell can't tell which WSL distro {whose} directory is in, so {so}.")
+    format!("StackADE can't tell which WSL distro {whose} directory is in, so {so}.")
 }
 
-/// The refusal for a preset's session: it needs the environment Marshell builds for it, which never leaves Marshell.
+/// The refusal for a preset's session: it needs the environment StackADE builds for it, which never leaves StackADE.
 fn preset_refusal(preset: &str, purpose: Purpose) -> String {
     let name = match preset {
         presets::DEEPSEEK => "DeepSeek",
         other => other,
     };
     match purpose {
-        Purpose::Copy => format!("A {name} terminal needs Marshell to start it, so there is no command to copy."),
-        Purpose::Open => format!("A {name} terminal needs Marshell to start it."),
+        Purpose::Copy => format!("A {name} terminal needs StackADE to start it, so there is no command to copy."),
+        Purpose::Open => format!("A {name} terminal needs StackADE to start it."),
     }
 }
 
@@ -288,7 +288,7 @@ fn history_profile(
     meta: &crate::history::SessionMeta,
     purpose: Purpose,
 ) -> Result<Option<String>, String> {
-    // The conversation's tab, if Marshell still has it: a DeepSeek conversation needs DeepSeek again.
+    // The conversation's tab, if StackADE still has it: a DeepSeek conversation needs DeepSeek again.
     let preset = meta
         .preset
         .clone()
@@ -560,7 +560,7 @@ impl WslStart {
 /// Whether a tab that runs `command`, whose word is `wsl` or `wsl.exe` (`wsl::starts_default_distro`), runs another file
 /// for it, such as a person's own `wsl.cmd` in a folder ahead of System32 (#546): that may start any distro. The PATH and
 /// its endings are the ones in `env`, the profile's own, else what every tab gets, as a tab's start takes them. False when
-/// no file is found: a tab then runs no wrapper either, and `Sysnative`, which Marshell can't see, passes by its name.
+/// no file is found: a tab then runs no wrapper either, and `Sysnative`, which StackADE can't see, passes by its name.
 fn runs_a_wrapper(st: &AppState, command: &[String], env: &[(String, String)]) -> bool {
     let own = |wanted: &str| {
         let mut set = env.iter().rev();
@@ -582,7 +582,7 @@ fn runs_a_wrapper(st: &AppState, command: &[String], env: &[(String, String)]) -
 
 /// The distro whose share `dir` is on, by its text, in any spelling Windows opens it by: doubled separators, `\\?\UNC\`,
 /// `\\.\UNC\` and `\??\UNC\` too. Looser than `wsl_distro` on purpose, and only for a refusal: a copied line's `cd` fails
-/// in a spelling Marshell doesn't know, but a console has no `cd`, so `wsl.exe` would start in the wrong distro there.
+/// in a spelling StackADE doesn't know, but a console has no `cd`, so `wsl.exe` would start in the wrong distro there.
 fn distro_share_of(dir: &str) -> Option<&str> {
     let rest = after_two_separators(dir).or_else(|| dir.strip_prefix(r"\??\"))?;
     // What stands before the server in those spellings; the server is the next part, never a folder further on.
@@ -670,7 +670,7 @@ async fn opens_elsewhere(
 /// `in_another_distro` for the harness Resume brings back in the stopped tab `info`, in the directory it was
 /// recorded in (`resume_plan::harness_starts_in`), before `resume_plan::pick` reads that directory: reading another
 /// distro's share starts that distro. So it comes before what `pick` says of the conversation's file (gone, or one
-/// Marshell won't open), which can be on that share too. None for a tab with no harness to bring back, which keeps its own
+/// StackADE won't open), which can be on that share too. None for a tab with no harness to bring back, which keeps its own
 /// sentence. Blocking: it reads the History index.
 pub(super) fn unread_in_another_distro(st: &AppState, info: &SessionInfo, so: &str) -> Option<String> {
     use super::place::{Why, opened_as};
@@ -700,7 +700,7 @@ pub(super) fn unread_in_another_distro(st: &AppState, info: &SessionInfo, so: &s
     }
     let opened = opened_as(st, info, &recorded);
     // `place::place_of` has no place for a Linux one of a distro that can't be told (#553), and `pick` would only say that
-    // Marshell can't tell where it is, after it looked for the conversation's file: it is refused as any other guess, which
+    // StackADE can't tell where it is, after it looked for the conversation's file: it is refused as any other guess, which
     // names the distro as the reason. One on a drive is the same from any distro, so it opens.
     let guessed_linux = guessed && is_linux(&dir) && crate::wsl::to_windows("", &dir).is_none();
     if guessed_linux || opened == Err(Why::NoDistro) {
@@ -790,7 +790,7 @@ fn wsl_directory(st: &AppState, profile: &Profile, plan: &Plan) -> Result<String
 }
 
 /// The line that starts a harness whose word is `word` and whose file in `profile`'s shell is `file`, for a terminal
-/// Marshell didn't start: `start_line`'s, but where Windows PowerShell and PowerShell 7 read a path with brackets each in
+/// StackADE didn't start: `start_line`'s, but where Windows PowerShell and PowerShell 7 read a path with brackets each in
 /// its own way, the line has both and the one it is pasted into takes its own. `write` writes the line of a profile. A
 /// program whose word is its full path keeps the line of the profile's own PowerShell.
 fn pasted_line(
@@ -1027,7 +1027,7 @@ pub async fn history_resume_command(
 }
 
 /// Runs the resume in a new console window: the profile's shell runs the agent and stays open after it. The profile's
-/// own variables are all it gets (a preset never reaches here), and none of Marshell's session markers. It runs the
+/// own variables are all it gets (a preset never reaches here), and none of StackADE's session markers. It runs the
 /// command Resume runs (#410, the owner's ruling 23): Codex is told the conversation's folder with `-C`, which
 /// `resolve_with` leaves out on Command Prompt (ruling 49), as Resume's start does.
 async fn open(st: &AppState, plan: Plan) -> Response {
@@ -1150,7 +1150,7 @@ pub async fn history_open_outside(
 mod tests {
     use super::*;
     use crate::profiles::detect::ResumeTarget;
-    use marshell_protocol::api::Profile;
+    use stackade_protocol::api::Profile;
 
     fn profile(id: &str, family: ShellFamily, command: &[&str]) -> Profile {
         Profile {
@@ -1254,13 +1254,13 @@ mod tests {
         wsl.cwd = folder.map(str::to_string);
         // Names this call's console: the opener is a plain function, and tests run beside each other.
         wsl.env
-            .push(("MARSHELL_TEST_HOME".into(), home.path().display().to_string()));
+            .push(("STACKADE_TEST_HOME".into(), home.path().display().to_string()));
         let st = AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), vec![wsl])
             .with_agent_check(|_| true)
-            .with_tab_path(|| Some("/zz-marshell-tab-path".into()))
+            .with_tab_path(|| Some("/zz-stackade-tab-path".into()))
             .with_default_distro_now(default_now)
             .with_console(|_, env, _, _| {
-                let named = env.iter().find(|(name, _)| name == "MARSHELL_TEST_HOME").unwrap();
+                let named = env.iter().find(|(name, _)| name == "STACKADE_TEST_HOME").unwrap();
                 CONSOLES.lock().unwrap().push(PathBuf::from(&named.1));
                 Ok(Box::new(|| false))
             });
@@ -1291,11 +1291,11 @@ mod tests {
     }
 
     /// What "Open in system terminal" says of a tab's directory whose distro is a guess (#567).
-    const GUESS_NOT_OPENED: &str = "Marshell can't tell which WSL distro this tab's directory is in, so Open in system \
+    const GUESS_NOT_OPENED: &str = "StackADE can't tell which WSL distro this tab's directory is in, so Open in system \
                                     terminal doesn't open it.";
 
     /// #547: a Linux directory the tab reported, with no conversation recorded, is the distro's its last process started in,
-    /// not the default's that Marshell remembers, on whose share `resume_plan::pick` would look for it. So with the default
+    /// not the default's that StackADE remembers, on whose share `resume_plan::pick` would look for it. So with the default
     /// back at that one, "Open in system terminal" opens nothing. A start that failed changes no directory.
     #[cfg(windows)]
     #[test]
@@ -1352,9 +1352,9 @@ mod tests {
         }
     }
 
-    /// #553: a Linux directory the tab reported, with no conversation recorded, in a distro Marshell can't tell is refused as
+    /// #553: a Linux directory the tab reported, with no conversation recorded, in a distro StackADE can't tell is refused as
     /// a guess before anything reads it: the tab's process started in one it can't tell, or no process of the tab started
-    /// since Marshell did and its profile names none. One on a drive, or of a profile that names its distro, goes on.
+    /// since StackADE did and its profile names none. One on a drive, or of a profile that names its distro, goes on.
     #[cfg(windows)]
     #[test]
     fn a_linux_directory_of_a_distro_that_cant_be_told_opens_nothing() {
@@ -1549,7 +1549,7 @@ mod tests {
     /// ran one that recorded no conversation, none runs, or a recognised one) keeps its sentence. `(launched as, harness that ran, default distro, refused)`; no conversation is recorded.
     #[test]
     fn the_check_before_the_directory_is_read_speaks_only_for_a_harness_in_another_distro() {
-        use marshell_protocol::api::{LayoutDoc, SavedTab};
+        use stackade_protocol::api::{LayoutDoc, SavedTab};
         for (agent, harness, default_now, refused) in [
             (
                 Some("claude"),
@@ -1585,7 +1585,7 @@ mod tests {
             crate::layout::save(home.path(), &layout).unwrap();
             let wsl = profile("wsl", ShellFamily::Wsl, &["wsl.exe"]);
             let st = AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), vec![wsl])
-                .with_tab_path(|| Some("/zz-marshell-tab-path".into()))
+                .with_tab_path(|| Some("/zz-stackade-tab-path".into()))
                 .with_default_distro_now(default_now);
             let info = st.registry().row("t1").unwrap();
             let said = unread_in_another_distro(&st, &info, NOT_OPENED);
@@ -1608,7 +1608,7 @@ mod tests {
         cwd: &str,
         current: Option<&str>,
     ) -> AppState {
-        use marshell_protocol::api::{LayoutDoc, SavedTab};
+        use stackade_protocol::api::{LayoutDoc, SavedTab};
         let tab = SavedTab {
             tab_id: "t1".into(),
             name: "tab".into(),
@@ -1632,7 +1632,7 @@ mod tests {
         let wsl = profile("wsl", ShellFamily::Wsl, command);
         AppState::new("t".into(), 1, Vec::new(), home.to_path_buf(), vec![wsl])
             .with_agent_check(|_| true)
-            .with_tab_path(|| Some("/zz-marshell-tab-path".into()))
+            .with_tab_path(|| Some("/zz-stackade-tab-path".into()))
             .with_default_distro_now(|| Some("NoSuchDistro7k".into()))
             .with_console(|_, _, _, _| Ok(Box::new(|| false)))
     }
@@ -1688,7 +1688,7 @@ mod tests {
                 let (home, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
                 let st = stopped_in_wsl(home.path(), &["wsl.exe"], (Some("claude"), "claude"), IN_6K, None)
                     .with_agent_path(|command| Some(PathBuf::from(command)));
-                st.0.profiles.lock().unwrap().profiles[0] = profile("wsl", family, &["marshell-no-such-shell-551.exe"]);
+                st.0.profiles.lock().unwrap().profiles[0] = profile("wsl", family, &["stackade-no-such-shell-551.exe"]);
                 let gone = work.path().join("proj").to_string_lossy().into_owned();
                 if elsewhere {
                     converses(&st, work.path(), &gone);
@@ -1713,7 +1713,7 @@ mod tests {
         let launched = (Some("claude"), "claude");
         let st = stopped_in_wsl(home.path(), &["wsl.exe"], launched, IN_6K, Some(&reported))
             .with_agent_path(|command| Some(PathBuf::from(command)));
-        let shell = profile("wsl", ShellFamily::PowerShell, &["marshell-no-such-shell-677.exe"]);
+        let shell = profile("wsl", ShellFamily::PowerShell, &["stackade-no-such-shell-677.exe"]);
         st.0.profiles.lock().unwrap().profiles[0] = shell;
         let answer =
             with_no_distros(async { refusal_of(tab_open_outside(State(st.clone()), Path("t1".into())).await).await });
@@ -1772,7 +1772,7 @@ mod tests {
         assert_eq!(opened, Ok(dir.to_string_lossy().into_owned()));
     }
 
-    /// #551: a default distro that changes while Marshell checks is a refusal, never a console in another directory, and
+    /// #551: a default distro that changes while StackADE checks is a refusal, never a console in another directory, and
     /// nothing is read: here the tab's directory, the one it was launched in, is the default's at the first look and another's
     /// from then on.
     #[cfg(windows)]
@@ -2071,7 +2071,7 @@ mod tests {
         st.tab_distros().started("t1", 1, None);
         st.tab_distros()
             .guess(&ConversationKey::by_id("claude", "other"), "NoSuchDistro6k");
-        let sentence = "Marshell can't tell which WSL distro this tab's directory is in, so Resume doesn't open it.";
+        let sentence = "StackADE can't tell which WSL distro this tab's directory is in, so Resume doesn't open it.";
         assert_eq!(with_no_distros(resume_refusals(&st)), refused_everywhere(sentence));
     }
 
@@ -2100,7 +2100,7 @@ mod tests {
                 .guess(&ConversationKey::by_id("claude", "abc-1"), "NoSuchDistro6k");
             if refused {
                 let sentence =
-                    "Marshell can't tell which WSL distro this tab's directory is in, so Resume doesn't open it.";
+                    "StackADE can't tell which WSL distro this tab's directory is in, so Resume doesn't open it.";
                 let given = with_no_distros(resume_refusals(&st));
                 assert_eq!(given, refused_everywhere(sentence), "{command:?} {dir}");
             } else {
@@ -2109,13 +2109,13 @@ mod tests {
                 let plan = with_no_distros(ask).unwrap();
                 assert_eq!(plan.agent(), None);
                 assert_eq!(plan.dir.unwrap().1, launch);
-                let note = "Marshell can't tell where /home/u is on this PC, so the shell opens where the tab started.";
+                let note = "StackADE can't tell where /home/u is on this PC, so the shell opens where the tab started.";
                 assert_eq!(plan.note.as_deref(), Some(note));
             }
         }
     }
 
-    /// #552: a tab that Marshell started from a command of its own, on no profile, resumes as this PC's default shell, which
+    /// #552: a tab that StackADE started from a command of its own, on no profile, resumes as this PC's default shell, which
     /// is no WSL one: the default profile's distro says nothing of it.
     #[cfg(windows)]
     #[tokio::test]
@@ -2155,7 +2155,7 @@ mod tests {
     /// Why the Restart that the row menu or a change of mode starts is refused for the tab `t1`, None when it started.
     #[cfg(windows)]
     async fn restart_refusal(st: &AppState) -> Option<String> {
-        let req = marshell_protocol::api::RestartRequest {
+        let req = stackade_protocol::api::RestartRequest {
             mode: Some(SessionMode::Manual),
             cols: 80,
             rows: 24,
@@ -2177,7 +2177,7 @@ mod tests {
         let wsl = profile("wsl", ShellFamily::Wsl, command);
         let st = AppState::new("t".into(), 1, Vec::new(), home.to_path_buf(), vec![wsl])
             .with_agent_check(|_| true)
-            .with_tab_path(|| Some("/zz-marshell-tab-path".into()))
+            .with_tab_path(|| Some("/zz-stackade-tab-path".into()))
             .with_default_distro_now(default_now);
         let relaunch = crate::registry::Relaunch {
             elevated: false,
@@ -2305,7 +2305,7 @@ mod tests {
 
         let refused = |sentence: &str| (StatusCode::CONFLICT, sentence.to_string());
         assert_eq!(no_profile, refused("No WSL profile for NoSuchDistro6k."));
-        let sentence = "Marshell can't tell which WSL distro this conversation's directory is in, so Open in system \
+        let sentence = "StackADE can't tell which WSL distro this conversation's directory is in, so Open in system \
                         terminal doesn't open it.";
         assert_eq!(guess, refused(sentence));
         assert_eq!(fake::asked("history-guess"), 0);
@@ -2351,7 +2351,7 @@ mod tests {
 
         assert_eq!(no_profile, both_refused("No WSL profile for NoSuchDistro6k."));
         let sentence =
-            "Marshell can't tell which WSL distro this conversation's directory is in, so {action} doesn't open it.";
+            "StackADE can't tell which WSL distro this conversation's directory is in, so {action} doesn't open it.";
         assert_eq!(guess, both_refused(sentence));
         assert_eq!(fake::asked("history-unasked"), 0);
     }
@@ -2406,7 +2406,7 @@ mod tests {
     fn historys_resume_and_fork_start_nothing_in_a_profiles_folder_in_another_distro() {
         let (home, work) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         // No program on this PC, so a start that a refusal missed starts nothing.
-        let command = ["marshell-no-such-shell-552.exe", "-d", "NoSuchDistro7k"];
+        let command = ["stackade-no-such-shell-552.exe", "-d", "NoSuchDistro7k"];
         let st = stopped_in_wsl(home.path(), &command, (Some("claude"), "claude"), r"C:\", None);
         st.0.profiles.lock().unwrap().profiles[0].cwd = Some(IN_6K.into());
         converses(&st, work.path(), "");
@@ -2500,7 +2500,7 @@ mod tests {
     #[tokio::test]
     async fn the_resume_command_never_touches_a_stopped_distros_share() {
         use crate::history::follow::fake;
-        use marshell_protocol::api::{LayoutDoc, SavedTab};
+        use stackade_protocol::api::{LayoutDoc, SavedTab};
         let home = tempfile::tempdir().unwrap();
         let work = tempfile::tempdir().unwrap();
         fake::link_to_share("commander");
@@ -2562,7 +2562,7 @@ mod tests {
         assert_eq!(fake::asked("commander"), 0);
     }
 
-    /// marshell-reviewer's Minor 2 on `5247c9bf` (issuecomment-7630560519 on #437): for a stopped distro WSL no longer
+    /// stackade-reviewer's Minor 2 on `5247c9bf` (issuecomment-7630560519 on #437): for a stopped distro WSL no longer
     /// lists, the resume command shows the fresh command, as the click starts fresh, not the by-id command. Listing
     /// the installed distros starts none, so it is asked before the running list.
     #[tokio::test]
@@ -2642,7 +2642,7 @@ mod tests {
 
     /// The sentence a conversation reached through a link to a network location is refused with (ruling 43 on #437).
     const TO_NETWORK: &str =
-        "Marshell won't open this conversation: its file is reached through a link to a network location.";
+        "StackADE won't open this conversation: its file is reached through a link to a network location.";
 
     /// The fake distro, listed as running.
     fn distro_runs() -> Vec<String> {
@@ -2682,7 +2682,7 @@ mod tests {
         links: crate::history::follow::Links,
     ) -> (AppState, tempfile::TempDir, tempfile::TempDir) {
         use crate::history::follow::fake;
-        use marshell_protocol::api::{LayoutDoc, SavedTab};
+        use stackade_protocol::api::{LayoutDoc, SavedTab};
         let home = tempfile::tempdir().unwrap();
         let work = tempfile::tempdir().unwrap();
         let tab = SavedTab {
@@ -2713,7 +2713,7 @@ mod tests {
             vec![profile(
                 "ps",
                 ShellFamily::PowerShell,
-                &["marshell-no-such-shell-410.exe"],
+                &["stackade-no-such-shell-410.exe"],
             )],
         )
         .with_agent_check(|_| true)
@@ -2758,7 +2758,7 @@ mod tests {
     async fn restart_asks_the_distro_and_refuses_a_link_to_a_network_mount() {
         use crate::history::follow::fake;
         let (st, _home, _work) = ended_tab_on_a_share("restart-route", none_runs);
-        let req = marshell_protocol::api::RestartRequest {
+        let req = stackade_protocol::api::RestartRequest {
             mode: Some(SessionMode::Manual),
             cols: 80,
             rows: 24,
@@ -2791,7 +2791,7 @@ mod tests {
     #[tokio::test]
     async fn every_click_refuses_a_distro_that_doesnt_answer_in_time() {
         use crate::history::follow::fake;
-        const LATE: &str = "Marshell won't open this conversation: NoSuchDistro6k didn't answer in time. Try again.";
+        const LATE: &str = "StackADE won't open this conversation: NoSuchDistro6k didn't answer in time. Try again.";
         let (st, _home, _work) = ended_tab_in_the_fake_distro_with("late-clicks", none_runs, fake::silent());
         let req = crate::server::sessions::ResumeRequest {
             cols: 80,
@@ -2803,7 +2803,7 @@ mod tests {
             Ok(_) => panic!("Resume started the tab"),
             Err(refusal) => assert_eq!(refusal.into_text(), LATE),
         }
-        let req = marshell_protocol::api::RestartRequest {
+        let req = stackade_protocol::api::RestartRequest {
             mode: Some(SessionMode::Manual),
             cols: 80,
             rows: 24,
@@ -2861,7 +2861,7 @@ mod tests {
     /// on this PC.
     fn add_the_fake_distros_profile(st: &AppState) {
         let command = [
-            "marshell-no-such-shell-530.exe",
+            "stackade-no-such-shell-530.exe",
             "-d",
             crate::history::follow::fake::DISTRO,
         ];
@@ -2908,7 +2908,7 @@ mod tests {
     #[tokio::test]
     async fn history_clicks_refuse_a_file_on_a_network_mount_with_its_own_sentence() {
         use crate::history::follow::fake;
-        const ON_A_SHARE: &str = "Marshell won't open this conversation: its file is on a network location.";
+        const ON_A_SHARE: &str = "StackADE won't open this conversation: its file is on a network location.";
         fake::home_on_share("history-on-share");
         let (st, _home, _work) = ended_tab_in_the_fake_distro("history-on-share", distro_runs);
         add_the_fake_distros_profile(&st);
@@ -2922,7 +2922,7 @@ mod tests {
     /// (ruling 2 of issuecomment-7630560519 on #437).
     #[tokio::test]
     async fn history_clicks_refuse_a_distro_that_doesnt_answer_in_time() {
-        const LATE: &str = "Marshell won't open this conversation: NoSuchDistro6k didn't answer in time. Try again.";
+        const LATE: &str = "StackADE won't open this conversation: NoSuchDistro6k didn't answer in time. Try again.";
         let (st, _home, _work) =
             ended_tab_in_the_fake_distro_with("history-late", none_runs, crate::history::follow::fake::silent());
         add_the_fake_distros_profile(&st);
@@ -3005,7 +3005,7 @@ mod tests {
     #[tokio::test]
     async fn a_file_on_a_network_mount_with_no_link_is_refused_with_its_own_sentence() {
         use crate::history::follow::fake;
-        const ON_A_SHARE: &str = "Marshell won't open this conversation: its file is on a network location.";
+        const ON_A_SHARE: &str = "StackADE won't open this conversation: its file is on a network location.";
         fake::home_on_share("home-on-share");
         let (st, _home, _work) = ended_tab_in_the_fake_distro("home-on-share", distro_runs);
         let req = crate::server::sessions::ResumeRequest {
@@ -3018,7 +3018,7 @@ mod tests {
             Ok(_) => panic!("Resume started the tab"),
             Err(refusal) => assert_eq!(refusal.into_text(), ON_A_SHARE),
         }
-        let req = marshell_protocol::api::RestartRequest {
+        let req = stackade_protocol::api::RestartRequest {
             mode: Some(SessionMode::Manual),
             cols: 80,
             rows: 24,

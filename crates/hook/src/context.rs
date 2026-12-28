@@ -85,7 +85,7 @@ mod tests {
         }
     }
 
-    /// Copilot CLI (#359) and Qwen Code (#360) are recognised harnesses: Marshell writes no hooks for them, so no
+    /// Copilot CLI (#359) and Qwen Code (#360) are recognised harnesses: StackADE writes no hooks for them, so no
     /// answer is theirs.
     #[test]
     fn a_recognised_harness_takes_no_answer() {

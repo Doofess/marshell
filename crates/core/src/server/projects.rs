@@ -2,7 +2,7 @@ use super::AppState;
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
-use marshell_protocol::api::ProjectInfo;
+use stackade_protocol::api::ProjectInfo;
 
 pub async fn get(State(st): State<AppState>) -> Result<Json<Vec<ProjectInfo>>, (StatusCode, String)> {
     // Listing reads files and checks folders: keep it off the async worker threads.

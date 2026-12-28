@@ -19,10 +19,10 @@ describe("trayItems", () => {
   });
   it("opens the window first, lists who needs you by project and name, then the actions, then quits last", () => {
     const items = trayItems(state);
-    expect(items[0]).toMatchObject({ id: "open", label: "Open Marshell" });
+    expect(items[0]).toMatchObject({ id: "open", label: "Open StackADE" });
     expect(items.filter((i) => i.kind === "session").map((i) => `${i.id} · ${i.label}`)).toEqual(["session-tab-a · my-app · api-server: Wants to run `npm test`", "session-tab-b · terraform · infra: Has a question"]);
     expect(items.find((i) => i.id === "session-tab-a")).toEqual({ id: "session-tab-a", label: "my-app · api-server: Wants to run `npm test`", kind: "session" });
-    expect(items[items.length - 1]).toMatchObject({ id: "quit", label: "Quit Marshell" });
+    expect(items[items.length - 1]).toMatchObject({ id: "quit", label: "Quit StackADE" });
   });
   it("says nothing needs you when that is so, as a disabled line", () => {
     const items = trayItems({ ...state, sessions: [] });
@@ -42,7 +42,7 @@ describe("trayItems", () => {
     expect(trayItems(state).find((i) => i.id === "pause")!.label).toBe("Pause notifications");
     expect(trayItems({ ...state, paused: true }).find((i) => i.id === "pause")!.label).toBe("Resume notifications");
   });
-  it("offers Open Departures right after Open Marshell, named for the board", () => {
+  it("offers Open Departures right after Open StackADE, named for the board", () => {
     const items = trayItems(state);
     expect(items[1]).toMatchObject({ id: "departures", label: "Open Departures", kind: "item" });
   });
@@ -63,10 +63,10 @@ describe("trayItems", () => {
 
 describe("trayTooltip", () => {
   it("says how many need you, and when notifications are paused", () => {
-    expect(trayTooltip(state)).toBe("Marshell · 2 need you");
-    expect(trayTooltip({ ...state, sessions: [wait("t1", "p", "a")] })).toBe("Marshell · 1 needs you");
-    expect(trayTooltip({ ...state, sessions: [] })).toBe("Marshell");
-    expect(trayTooltip({ ...state, paused: true })).toBe("Marshell · 2 need you (notifications paused)");
+    expect(trayTooltip(state)).toBe("StackADE · 2 need you");
+    expect(trayTooltip({ ...state, sessions: [wait("t1", "p", "a")] })).toBe("StackADE · 1 needs you");
+    expect(trayTooltip({ ...state, sessions: [] })).toBe("StackADE");
+    expect(trayTooltip({ ...state, paused: true })).toBe("StackADE · 2 need you (notifications paused)");
   });
 });
 

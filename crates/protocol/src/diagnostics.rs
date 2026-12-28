@@ -7,7 +7,7 @@ use ts_rs::TS;
 pub struct LoggingState {
     /// False when the core was started without a log (the detailed switch has nothing to act on).
     pub available: bool,
-    /// Marshell's own crates log at debug until the app exits. Never saved.
+    /// StackADE's own crates log at debug until the app exits. Never saved.
     pub detailed: bool,
 }
 
@@ -50,7 +50,7 @@ pub struct PerfSnapshot {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct ExportFile {
-    /// A path inside the zip, such as `about.json` or `logs/marshell.log`.
+    /// A path inside the zip, such as `about.json` or `logs/stackade.log`.
     pub name: String,
     #[ts(type = "number")]
     pub bytes: u64,

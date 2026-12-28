@@ -175,7 +175,7 @@ fn mcp_json_of(project: &Path) -> PathBuf {
 
 /// The files of a project folder that say which servers it has and which of them are on: `.claude/settings.local.json`,
 /// `.claude/settings.json` and `.mcp.json`. Only `.mcp.json` is read here. The guard walks all three, on purpose: a
-/// folder with any of them behind a refused link is one Marshell doesn't read (#502), whichever file it needs today.
+/// folder with any of them behind a refused link is one StackADE doesn't read (#502), whichever file it needs today.
 fn project_files(project: &Path) -> [PathBuf; 3] {
     let claude = project.join(".claude");
     [

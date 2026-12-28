@@ -12,7 +12,7 @@ use std::sync::{LazyLock, Mutex};
 const RUNTIME: &str = "msys-2.0.dll";
 
 /// Whether the program `file` runs on Git's own runtime. False where the file can't be read: what isn't known to be
-/// Git's is named. Each file is read once and its answer kept until Marshell ends, since a command that runs asks every
+/// Git's is named. Each file is read once and its answer kept until StackADE ends, since a command that runs asks every
 /// second. Blocking.
 pub(crate) fn on_git_runtime(file: &Path) -> bool {
     static KEPT: LazyLock<Kept> = LazyLock::new(Kept::default);

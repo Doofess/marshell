@@ -1,12 +1,12 @@
 <#
 .SYNOPSIS
-Starts and stops the dev Marshell app for a live check, with every home redirected to a scratch folder.
+Starts and stops the dev StackADE app for a live check, with every home redirected to a scratch folder.
 
 .DESCRIPTION
-start: creates <Scratch>\mh (MARSHELL_HOME), <Scratch>\cc (CLAUDE_CONFIG_DIR, for the Claude sessions the
+start: creates <Scratch>\mh (STACKADE_HOME), <Scratch>\cc (CLAUDE_CONFIG_DIR, for the Claude sessions the
        check starts and the transcripts History copies), <Scratch>\cx (CODEX_HOME, so History never reads the
-       real ~/.codex) and <Scratch>\home\Marshell\proj\.claude\settings.local.json seeded with {}
-       (MARSHELL_CLAUDE_SETTINGS, where Marshell installs Claude's hooks, so onboarding's "Set up" never writes the
+       real ~/.codex) and <Scratch>\home\StackADE\proj\.claude\settings.local.json seeded with {}
+       (STACKADE_CLAUDE_SETTINGS, where StackADE installs Claude's hooks, so onboarding's "Set up" never writes the
        real ~/.claude; proj sits in the scratch default folder, where a dev build may write its instruction files), starts
        `pnpm tauri dev` in this checkout through the machine-wide cargo lock (.claude/hooks/cargo-lock.mjs) with CDP
        on 127.0.0.1:9333, and records the root PID (the lock's node.exe) in <Scratch>\pids.json.
@@ -22,17 +22,19 @@ Nothing here deletes a folder. With -CodexAuth, start copies ~/.codex/auth.json 
        start always creates <Scratch>\home\.gemini, with Desktop, Documents and Downloads beside it (the system's
        file dialogs open there), and starts the app with USERPROFILE=<Scratch>\home, so agy and
        the core's reads and writes of agy's settings.json use the scratch home; CARGO_HOME and RUSTUP_HOME are pinned
-       to the real ones first. start and restart also set MARSHELL_DOWNLOADS to <Scratch>\home\Downloads, where
+       to the real ones first. start and restart also set STACKADE_DOWNLOADS to <Scratch>\home\Downloads, where
        "Save screenshot" then writes (the core's Downloads folder doesn't follow USERPROFILE), and
-       MARSHELL_DEFAULT_FOLDER to <Scratch>\home\Marshell, the default folder the app then makes and starts
+       STACKADE_DEFAULT_FOLDER to <Scratch>\home\StackADE, the default folder the app then makes and starts
        shells in (the home folder Windows reports doesn't follow USERPROFILE either), QWEN_HOME to
        <Scratch>\home\.qwen and COPILOT_HOME to <Scratch>\home\.copilot (Qwen Code and Copilot CLI, recognised
-       harnesses a check may start, read their home variable before the profile), and MARSHELL_LIVE_CHECK=1 (without
-       it a dev build ignores every scratch home and writes no config). With -AgyAuth, it also copies
+       harnesses a check may start, read their home variable before the profile), and STACKADE_LIVE_CHECK=1 (without
+       it a dev build ignores every scratch home and writes no config).
+       The app's four variables and the marker are set under its old name too, MARSHELL_*, to the same values (#722):
+       a worktree cut before the rename still starts the old app. With -AgyAuth, it also copies
        ~/.gemini/oauth_creds.json and google_accounts.json into <Scratch>\home\.gemini (nothing else), and stop deletes
        those two copies.
        With -CodexHomeWide, start makes no cx folder and sets CODEX_HOME=<Scratch> itself, the folder that holds the
-       scratch USERPROFILE (home) and the scratch MARSHELL_HOME (mh), to show the config guard refusing a home that
+       scratch USERPROFILE (home) and the scratch STACKADE_HOME (mh), to show the config guard refusing a home that
        wide (slice 6s decision 6). <Scratch> must then be outside the real user profile, for example C:\lc-6s-wide:
        the guard always allows the real profile, so under %TEMP% nothing would be refused.
 restart: starts `pnpm tauri dev` again on a scratch that start used and stop has stopped, with the homes pids.json
@@ -56,7 +58,7 @@ param(
     # start only: a new, short literal folder (at most 60 characters) to use as CODEX_HOME instead of <Scratch>\cx.
     # Codex 0.163 can't start its app-server under a longer one ("path must be shorter than SUN_LEN").
     [string]$CodexHome,
-    # start only: CODEX_HOME is <Scratch> itself, a folder that holds the scratch profile and the scratch Marshell home.
+    # start only: CODEX_HOME is <Scratch> itself, a folder that holds the scratch profile and the scratch StackADE home.
     # <Scratch> must be outside the real user profile.
     [switch]$CodexHomeWide,
     # start only: copies ~/.gemini/oauth_creds.json and google_accounts.json (and nothing else) into the scratch
@@ -84,14 +86,15 @@ if ($CodexHome) {
 }
 # Why: no scratch folder sits inside a real home. .qwen and .copilot stay: Qwen Code and Copilot CLI, recognised
 # harnesses a check may start, read QWEN_HOME and COPILOT_HOME and their real folders, so start points the variables
-# at scratch folders and refuses a scratch inside the real ones.
-foreach ($real in @("$HOME\.marshell", "$HOME\.claude", "$HOME\.codex", "$HOME\.gemini", "$HOME\.qwen", "$HOME\.copilot")) {
+# at scratch folders and refuses a scratch inside the real ones. The app's homes under its old name stay too: they hold
+# the owner's data as the backup.
+foreach ($real in @("$HOME\.stackade", "$HOME\.stackade-dev", "$HOME\.marshell", "$HOME\.marshell-dev", "$HOME\.claude", "$HOME\.codex", "$HOME\.gemini", "$HOME\.qwen", "$HOME\.copilot")) {
     $r = [System.IO.Path]::GetFullPath($real).TrimEnd('\')
     foreach ($path in @($Scratch, $CodexHome) | Where-Object { $_ }) {
         if ($path -ieq $r -or $path.StartsWith("$r\", 'OrdinalIgnoreCase')) { throw "$path is inside a real config folder: $real" }
     }
 }
-if ((Split-Path $Scratch -Leaf) -ieq '.marshell') { throw 'Never name the scratch folder .marshell.' }
+if ((Split-Path $Scratch -Leaf) -ieq '.stackade') { throw 'Never name the scratch folder .stackade.' }
 if ($CodexHomeWide) {
     if ($Mode -ne 'start') { throw '-CodexHomeWide is for start only.' }
     if ($CodexHome -or $CodexAuth -or $Seed) { throw '-CodexHomeWide makes CODEX_HOME the scratch folder itself; it does not go with -CodexHome, -CodexAuth or -Seed.' }
@@ -169,10 +172,10 @@ function Remove-AuthCopy($rec) {
 # Sets the homes the app and its tabs read and starts `pnpm tauri dev`. Returns the root PID and its creation time.
 # Write-Host here, not Write-Output: output would become part of the return value.
 function Start-DevApp([string]$RepoPath, $Homes, [string]$LogName) {
-    $env:MARSHELL_HOME = $Homes.marshellHome
+    $env:STACKADE_HOME = $Homes.stackadeHome
     $env:CLAUDE_CONFIG_DIR = $Homes.claudeConfigDir
     $env:CODEX_HOME = $Homes.codexHome
-    $env:MARSHELL_CLAUDE_SETTINGS = $Homes.claudeSettings
+    $env:STACKADE_CLAUDE_SETTINGS = $Homes.claudeSettings
     # Why: Copilot CLI, a recognised harness a check may start, reads COPILOT_HOME, so one in the caller's env would
     # reach a real Copilot home.
     $env:COPILOT_HOME = $Homes.copilotHome
@@ -186,15 +189,23 @@ function Start-DevApp([string]$RepoPath, $Homes, [string]$LogName) {
     Write-Host "QWEN_HOME=$($env:QWEN_HOME)"
     # The core asks the system for the Downloads folder, which doesn't follow USERPROFILE: a page's screenshot would
     # land in the person's real Downloads. start made this folder; restart finds it there.
-    $env:MARSHELL_DOWNLOADS = Join-Path $Homes.agyHome 'Downloads'
-    Write-Host "MARSHELL_DOWNLOADS=$($env:MARSHELL_DOWNLOADS)"
-    # The core's default folder is <home>\Marshell, and it asks the system for the home folder, which doesn't follow
-    # USERPROFILE: the app would make Marshell in the person's real profile. The app makes this folder itself.
-    $env:MARSHELL_DEFAULT_FOLDER = Join-Path $Homes.agyHome 'Marshell'
-    Write-Host "MARSHELL_DEFAULT_FOLDER=$($env:MARSHELL_DEFAULT_FOLDER)"
+    $env:STACKADE_DOWNLOADS = Join-Path $Homes.agyHome 'Downloads'
+    Write-Host "STACKADE_DOWNLOADS=$($env:STACKADE_DOWNLOADS)"
+    # The core's default folder is <home>\StackADE, and it asks the system for the home folder, which doesn't follow
+    # USERPROFILE: the app would make StackADE in the person's real profile. The app makes this folder itself.
+    $env:STACKADE_DEFAULT_FOLDER = Join-Path $Homes.agyHome 'StackADE'
+    Write-Host "STACKADE_DEFAULT_FOLDER=$($env:STACKADE_DEFAULT_FOLDER)"
     # Why: without it a dev build ignores every home above and writes no config (#307).
-    $env:MARSHELL_LIVE_CHECK = '1'
-    Write-Host 'MARSHELL_LIVE_CHECK=1'
+    $env:STACKADE_LIVE_CHECK = '1'
+    Write-Host 'STACKADE_LIVE_CHECK=1'
+    # Why the old names too: a worktree cut before the rename (#722) still starts the old app, which reads only these,
+    # and without its own marker ignores its scratch home. They go when those worktrees are gone.
+    $env:MARSHELL_HOME = $env:STACKADE_HOME
+    $env:MARSHELL_CLAUDE_SETTINGS = $env:STACKADE_CLAUDE_SETTINGS
+    $env:MARSHELL_DOWNLOADS = $env:STACKADE_DOWNLOADS
+    $env:MARSHELL_DEFAULT_FOLDER = $env:STACKADE_DEFAULT_FOLDER
+    $env:MARSHELL_LIVE_CHECK = $env:STACKADE_LIVE_CHECK
+    Write-Host 'The same folders and marker are set under the app''s old name, MARSHELL_* (#722).'
     $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$Port"
     # NO_COLOR here is the calling tool's own environment, not the person's: tabs would inherit it and harnesses would
     # drop colour (Qwen's /theme refuses to change). The app never sets it, so a real user's NO_COLOR still
@@ -268,23 +279,23 @@ switch ($Mode) {
         $copilotDir = (New-Item -ItemType Directory -Path (Join-Path $agyHome '.copilot')).FullName
         # Under the default folder Start-DevApp sets: a dev build writes instruction files only inside its scratch
         # roots (#322 item 6). The app makes that folder at start anyway, so making it first changes nothing.
-        $settings = Join-Path (New-Item -ItemType Directory -Path (Join-Path $agyHome 'Marshell\proj\.claude')).FullName 'settings.local.json'
+        $settings = Join-Path (New-Item -ItemType Directory -Path (Join-Path $agyHome 'StackADE\proj\.claude')).FullName 'settings.local.json'
         Set-Content -LiteralPath $settings -Value '{}' -Encoding utf8NoBOM
         $repo = (Resolve-Path -LiteralPath $Repo).Path
-        if (-not (Test-Path -LiteralPath (Join-Path $repo 'src-tauri\tauri.conf.json'))) { throw "Not a Marshell checkout: $repo" }
+        if (-not (Test-Path -LiteralPath (Join-Path $repo 'src-tauri\tauri.conf.json'))) { throw "Not a StackADE checkout: $repo" }
         $proc = Start-DevApp $repo ([pscustomobject]@{
-                marshellHome = $mh.FullName; claudeConfigDir = $cc.FullName; codexHome = $cx.FullName
+                stackadeHome = $mh.FullName; claudeConfigDir = $cc.FullName; codexHome = $cx.FullName
                 claudeSettings = $settings; agyHome = $agyHome; copilotHome = $copilotDir
             }) 'dev'
         [ordered]@{
             root = $proc.Id; name = $proc.Name; created = $proc.Created
-            repo = $repo; marshellHome = $mh.FullName; claudeConfigDir = $cc.FullName; codexHome = $cx.FullName; codexAuth = [bool]$CodexAuth; agyAuth = [bool]$AgyAuth; agyHome = $agyHome; copilotHome = $copilotDir; claudeSettings = $settings; cdp = "http://127.0.0.1:$Port"
+            repo = $repo; stackadeHome = $mh.FullName; claudeConfigDir = $cc.FullName; codexHome = $cx.FullName; codexAuth = [bool]$CodexAuth; agyAuth = [bool]$AgyAuth; agyHome = $agyHome; copilotHome = $copilotDir; claudeSettings = $settings; cdp = "http://127.0.0.1:$Port"
         } | ConvertTo-Json | Set-Content -LiteralPath $PidsFile -Encoding utf8NoBOM
         Write-Output "Started pnpm tauri dev in $repo, root PID $($proc.Id)."
-        Write-Output "MARSHELL_HOME=$($mh.FullName)"
+        Write-Output "STACKADE_HOME=$($mh.FullName)"
         Write-Output "CLAUDE_CONFIG_DIR=$($cc.FullName)"
         Write-Output "CODEX_HOME=$($cx.FullName)"
-        Write-Output "MARSHELL_CLAUDE_SETTINGS=$settings"
+        Write-Output "STACKADE_CLAUDE_SETTINGS=$settings"
         Write-Output "USERPROFILE=$agyHome (agy's and Qwen's scratch home)"
         Write-Output "COPILOT_HOME=$copilotDir"
         Write-Output "Logs: $Scratch\dev.out.log, $Scratch\dev.err.log. CDP: http://127.0.0.1:$Port/json/version"
@@ -297,7 +308,7 @@ switch ($Mode) {
         if ($p -and $p.Name -eq $rec.name -and [math]::Abs(($p.CreationDate.ToUniversalTime() - $recorded).TotalMilliseconds) -le 1) {
             throw "The app this scratch recorded still runs (root PID $($rec.root)). Stop it first."
         }
-        foreach ($need in 'repo', 'marshellHome', 'claudeConfigDir', 'codexHome', 'claudeSettings', 'agyHome', 'copilotHome') {
+        foreach ($need in 'repo', 'stackadeHome', 'claudeConfigDir', 'codexHome', 'claudeSettings', 'agyHome', 'copilotHome') {
             if (-not $rec.$need -or -not (Test-Path -LiteralPath $rec.$need)) { throw "pids.json names no $need that exists; start a new scratch instead." }
         }
         $proc = Start-DevApp $rec.repo $rec 'dev2'

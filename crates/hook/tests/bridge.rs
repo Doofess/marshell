@@ -4,7 +4,7 @@ use std::io::Cursor;
 use std::time::{Duration, Instant};
 
 use common::{Reply, argv, env_of, refused_port, serve, write_endpoint};
-use marshell_hook::{run, run_with};
+use stackade_hook::{run, run_with};
 
 const WAIT: Duration = Duration::from_secs(2);
 
@@ -25,7 +25,7 @@ fn the_test_endpoint_is_one_an_elevated_bridge_answers() {
     let home = tempfile::tempdir().unwrap();
     write_endpoint(home.path(), 4242, "t");
     let env = env_of(home.path(), &[]);
-    let found = marshell_hook::endpoint::discover_elevated(&env, &marshell_hook::ancestor_pids());
+    let found = stackade_hook::endpoint::discover_elevated(&env, &stackade_hook::ancestor_pids());
     assert_eq!(found.map(|(_, port, _)| port), Some(4242));
 }
 
@@ -36,7 +36,7 @@ fn event_posts_stdin_with_headers_and_prints_nothing() {
     write_endpoint(home.path(), fake.port, "t");
     let out = go(
         home.path(),
-        &[("MARSHELL_TAB_ID", "tab1")],
+        &[("STACKADE_TAB_ID", "tab1")],
         argv("event"),
         br#"{"a":1}"#,
     );
@@ -44,10 +44,10 @@ fn event_posts_stdin_with_headers_and_prints_nothing() {
     let c = fake.captured(WAIT).expect("no request");
     assert!(c.request_line.starts_with("POST /v1/hook "), "{}", c.request_line);
     assert_eq!(c.headers["authorization"], "Bearer t");
-    assert_eq!(c.headers["x-marshell-role"], "event");
-    assert_eq!(c.headers["x-marshell-agent"], "claude");
-    assert_eq!(c.headers["x-marshell-tab"], "tab1");
-    assert!(!c.headers["x-marshell-version"].is_empty());
+    assert_eq!(c.headers["x-stackade-role"], "event");
+    assert_eq!(c.headers["x-stackade-agent"], "claude");
+    assert_eq!(c.headers["x-stackade-tab"], "tab1");
+    assert!(!c.headers["x-stackade-version"].is_empty());
     assert_eq!(c.body, br#"{"a":1}"#);
     assert!(log_lines(home.path()).is_empty());
 }
@@ -59,7 +59,7 @@ fn no_tab_env_sends_no_tab_header() {
     write_endpoint(home.path(), fake.port, "t");
     go(home.path(), &[], argv("event"), b"{}");
     let c = fake.captured(WAIT).expect("no request");
-    assert!(!c.headers.contains_key("x-marshell-tab"));
+    assert!(!c.headers.contains_key("x-stackade-tab"));
 }
 
 /// #423: the call says which process of the tab it came from, so the core takes no call from a process a Restart
@@ -71,18 +71,18 @@ fn the_tabs_process_generation_goes_with_the_tab() {
     write_endpoint(home.path(), fake.port, "t");
     go(
         home.path(),
-        &[("MARSHELL_TAB_ID", "tab1"), ("MARSHELL_TAB_GENERATION", "7")],
+        &[("STACKADE_TAB_ID", "tab1"), ("STACKADE_TAB_GENERATION", "7")],
         argv("event"),
         b"{}",
     );
     let c = fake.captured(WAIT).expect("no request");
-    assert_eq!(c.headers["x-marshell-generation"], "7");
+    assert_eq!(c.headers["x-stackade-generation"], "7");
 
     let fake = serve(Reply::new(204, ""));
     write_endpoint(home.path(), fake.port, "t");
-    go(home.path(), &[("MARSHELL_TAB_GENERATION", "7")], argv("event"), b"{}");
+    go(home.path(), &[("STACKADE_TAB_GENERATION", "7")], argv("event"), b"{}");
     let c = fake.captured(WAIT).expect("no request");
-    assert!(!c.headers.contains_key("x-marshell-generation"));
+    assert!(!c.headers.contains_key("x-stackade-generation"));
 }
 
 #[test]
@@ -121,7 +121,7 @@ fn non_2xx_answer_prints_nothing_and_logs_one_line() {
     assert!(!lines[0].contains("stdin-body-marker"));
 }
 
-const TAB: &[(&str, &str)] = &[("MARSHELL_TAB_ID", "tab1")];
+const TAB: &[(&str, &str)] = &[("STACKADE_TAB_ID", "tab1")];
 const SUGGESTED: &str = r#"{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"node *"}],"behavior":"allow","destination":"localSettings"}"#;
 
 fn permission_request() -> String {
@@ -145,7 +145,7 @@ fn permission_answer(body: &str) -> (Vec<u8>, Vec<String>) {
 fn permission_prints_an_allow_or_a_deny_verbatim() {
     for body in [
         decision(r#"{"behavior":"allow"}"#),
-        decision(r#"{"behavior":"deny","message":"Denied in Marshell."}"#),
+        decision(r#"{"behavior":"deny","message":"Denied in StackADE."}"#),
         decision(&format!(r#"{{"behavior":"allow","updatedPermissions":[{SUGGESTED}]}}"#)),
         decision(&format!(
             r#"{{"behavior":"allow","updatedPermissions":[{}]}}"#,
@@ -155,7 +155,7 @@ fn permission_prints_an_allow_or_a_deny_verbatim() {
         let (out, log) = permission_answer(&body);
         // A bridge that runs as administrator (as on CI's Windows runners) passes on no saved rules
         // (slice 6j2 decision 12), so it prints nothing for an answer that carries them.
-        if marshell_hook::elevation::is_elevated() && body.contains("updatedPermissions") {
+        if stackade_hook::elevation::is_elevated() && body.contains("updatedPermissions") {
             assert!(out.is_empty(), "printed {body}");
             assert_eq!(log.len(), 1, "{body}: {log:?}");
             continue;
@@ -180,11 +180,11 @@ fn permission_without_a_tab_asks_nothing() {
 
 #[test]
 fn a_codex_permission_without_tab_prints_nothing() {
-    // Codex run outside Marshell: no tab, so no connection is tried and Codex asks the person itself.
+    // Codex run outside StackADE: no tab, so no connection is tried and Codex asks the person itself.
     let home = tempfile::tempdir().unwrap();
     let fake = serve(Reply::new(200, &decision(r#"{"behavior":"allow"}"#)));
     write_endpoint(home.path(), fake.port, "t");
-    let args: Vec<String> = ["permission", "--agent", "codex", "--tag", "mshl1"]
+    let args: Vec<String> = ["permission", "--agent", "codex", "--tag", "stade1"]
         .map(String::from)
         .to_vec();
     let started = Instant::now();
@@ -220,7 +220,7 @@ fn go_under(home: &std::path::Path, chain: &[&str], args: Vec<String>, stdin: &[
 }
 
 fn codex(role: &str) -> Vec<String> {
-    [role, "--agent", "codex", "--tag", "mshl1"].map(String::from).to_vec()
+    [role, "--agent", "codex", "--tag", "stade1"].map(String::from).to_vec()
 }
 
 #[test]
@@ -231,8 +231,8 @@ fn a_codex_event_from_the_shared_daemon_posts_with_no_tab() {
     write_endpoint(home.path(), fake.port, "t");
     assert!(go_under(home.path(), DAEMON_CHAIN, codex("event"), b"{}").is_empty());
     let c = fake.captured(WAIT).expect("no request");
-    assert_eq!(c.headers["x-marshell-agent"], "codex");
-    assert!(!c.headers.contains_key("x-marshell-tab"));
+    assert_eq!(c.headers["x-stackade-agent"], "codex");
+    assert!(!c.headers.contains_key("x-stackade-tab"));
 }
 
 #[test]
@@ -257,14 +257,14 @@ fn the_tab_stands_for_codex_without_the_daemon_and_for_claude() {
         write_endpoint(home.path(), fake.port, "t");
         go_under(home.path(), chain, args, b"{}");
         assert_eq!(
-            fake.captured(WAIT).expect("no request").headers["x-marshell-tab"],
+            fake.captured(WAIT).expect("no request").headers["x-stackade-tab"],
             "tab1"
         );
     }
 }
 
 #[test]
-fn permission_prints_nothing_for_an_answer_marshell_never_gives() {
+fn permission_prints_nothing_for_an_answer_stackade_never_gives() {
     // Whatever answers on the port might not be the core (ADR 0001, reviewed for 3d): only the core's own shapes pass.
     let other_rule = SUGGESTED.replace("node *", "*");
     for body in [
@@ -359,7 +359,7 @@ fn agy_answer(body: &str) -> (Vec<u8>, Vec<String>) {
         "--event",
         "PreInvocation",
         "--tag",
-        "mshl1",
+        "stade1",
     ]
     .map(String::from)
     .to_vec();
@@ -437,14 +437,14 @@ fn record_saves_stdin_and_still_posts() {
     let home = tempfile::tempdir().unwrap();
     let rec = tempfile::tempdir().unwrap();
     let rec_dir = rec.path().to_string_lossy().into_owned();
-    let extra = [("MARSHELL_RECORD_DIR", rec_dir.as_str())];
+    let extra = [("STACKADE_RECORD_DIR", rec_dir.as_str())];
     let stdin = br#"{"hook_event_name":"Stop"}"#;
 
     let fake = serve(Reply::new(204, ""));
     write_endpoint(home.path(), fake.port, "t");
     assert!(go(home.path(), &extra, argv("record"), stdin).is_empty());
     assert_eq!(std::fs::read(rec.path().join("Stop.json")).unwrap(), stdin);
-    assert_eq!(fake.captured(WAIT).unwrap().headers["x-marshell-role"], "record");
+    assert_eq!(fake.captured(WAIT).unwrap().headers["x-stackade-role"], "record");
 
     let fake = serve(Reply::new(204, ""));
     write_endpoint(home.path(), fake.port, "t");
@@ -485,7 +485,7 @@ fn big_log_rotates_to_dot_1() {
 
 #[test]
 fn grok_hook_env_makes_the_claude_bridge_exit_quietly() {
-    let extra = [("MARSHELL_TAB_ID", "tab1"), ("GROK_HOOK_EVENT", "pre_tool_use")];
+    let extra = [("STACKADE_TAB_ID", "tab1"), ("GROK_HOOK_EVENT", "pre_tool_use")];
     for role in ["permission", "event"] {
         let home = tempfile::tempdir().unwrap();
         let fake = serve(Reply::new(200, &decision(r#"{"behavior":"allow"}"#)));
@@ -510,7 +510,7 @@ fn agy(role: &str, event: Option<&str>) -> Vec<String> {
     if let Some(event) = event {
         v.extend(["--event".to_string(), event.to_string()]);
     }
-    v.extend(["--tag".to_string(), "mshl1".to_string()]);
+    v.extend(["--tag".to_string(), "stade1".to_string()]);
     v
 }
 
@@ -567,7 +567,7 @@ fn record_saves_the_body_as_posted_under_the_event_name() {
     let home = tempfile::tempdir().unwrap();
     let rec = tempfile::tempdir().unwrap();
     let rec_dir = rec.path().to_string_lossy().into_owned();
-    let extra = [("MARSHELL_RECORD_DIR", rec_dir.as_str())];
+    let extra = [("STACKADE_RECORD_DIR", rec_dir.as_str())];
     let fake = serve(Reply::new(204, ""));
     write_endpoint(home.path(), fake.port, "t");
     go(
@@ -588,15 +588,15 @@ fn record_saves_the_body_as_posted_under_the_event_name() {
     assert_eq!(std::fs::read(rec.path().join("Stop.json")).unwrap(), b"not json");
 }
 
-/// Runs the real bridge with only `MARSHELL_HOME` and `extra` in its environment, and returns what it
+/// Runs the real bridge with only `STACKADE_HOME` and `extra` in its environment, and returns what it
 /// printed and its exit code.
 fn run_binary(home: &std::path::Path, extra: &[(&str, &str)], args: &[String], stdin: &[u8]) -> (Vec<u8>, Option<i32>) {
     use std::io::Write;
     use std::process::{Command, Stdio};
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_marshell-hook"));
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_stackade-hook"));
     cmd.args(args)
         .env_clear()
-        .env("MARSHELL_HOME", home)
+        .env("STACKADE_HOME", home)
         .envs(extra.iter().copied())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -652,7 +652,7 @@ fn antigravity_with_a_server_error_prints_nothing() {
 #[test]
 fn antigravity_prints_a_deny_the_core_gives_and_nothing_for_other_answers() {
     for (body, printed) in [
-        (r#"{"decision":"deny","reason":"Denied in Marshell."}"#, true),
+        (r#"{"decision":"deny","reason":"Denied in StackADE."}"#, true),
         (r#"{}"#, false),
         (r#"{"decision":"allow","overwrite":{}}"#, false),
         (
@@ -745,7 +745,7 @@ fn statusline_no_chain_skips_the_chain() {
     assert!(go(home.path(), &[], statusline(false), b"{}").is_empty());
     assert_eq!(log_lines(home.path()).len(), 1);
 
-    // A chain that holds a command is not run either: Marshell's own line is empty.
+    // A chain that holds a command is not run either: StackADE's own line is empty.
     write_chain(home.path(), r#"{"statusLine":{"type":"command","command":"echo ran"}}"#);
     assert!(go(home.path(), &[], statusline(true), b"{}").is_empty());
 }
@@ -760,7 +760,7 @@ fn no_chain_is_for_the_status_line_only() {
 }
 
 fn qwen(role: &str) -> Vec<String> {
-    [role, "--agent", "qwen", "--tag", "mshl1"]
+    [role, "--agent", "qwen", "--tag", "stade1"]
         .iter()
         .map(|s| s.to_string())
         .collect()
@@ -770,7 +770,7 @@ const QWEN_REQUEST: &[u8] = br#"{"hook_event_name":"PermissionRequest","tool_nam
 
 #[test]
 fn a_qwen_event_with_no_core_prints_nothing() {
-    // Qwen run with Marshell closed: no endpoint, so every role prints nothing and Qwen goes on as with no hook.
+    // Qwen run with StackADE closed: no endpoint, so every role prints nothing and Qwen goes on as with no hook.
     let home = tempfile::tempdir().unwrap();
     for role in ["event", "permission", "context"] {
         let out = go(
@@ -783,13 +783,13 @@ fn a_qwen_event_with_no_core_prints_nothing() {
     }
 }
 
-/// Qwen Code is a recognised harness since #360: it has no approve cards, so an entry an older Marshell left in its
+/// Qwen Code is a recognised harness since #360: it has no approve cards, so an entry an older StackADE left in its
 /// settings prints nothing, whatever answers on the port.
 #[test]
 fn a_qwen_permission_call_prints_nothing_whatever_the_core_answers() {
     for body in [
         decision(r#"{"behavior":"allow"}"#),
-        decision(r#"{"behavior":"deny","message":"Denied in Marshell."}"#),
+        decision(r#"{"behavior":"deny","message":"Denied in StackADE."}"#),
         decision(
             r#"{"behavior":"allow","updatedPermissions":[{"type":"addRules","rules":[{"toolName":"write_file"}],"behavior":"allow","destination":"session"}]}"#,
         ),
@@ -809,7 +809,7 @@ fn copilot(role: &str, event: Option<&str>) -> Vec<String> {
     if let Some(event) = event {
         v.extend(["--event".to_string(), event.to_string()]);
     }
-    v.extend(["--tag".to_string(), "mshl1".to_string()]);
+    v.extend(["--tag".to_string(), "stade1".to_string()]);
     v
 }
 
@@ -818,7 +818,7 @@ fn a_copilot_call_with_no_core_prints_nothing_and_exits_0() {
     // Copilot denies a tool call when a preToolUse hook exits non-zero (research Q3), so the bridge never does.
     let home = tempfile::tempdir().unwrap();
     for args in [copilot("event", Some("preToolUse")), copilot("permission", None)] {
-        let (out, code) = run_binary(home.path(), &[("MARSHELL_TAB_ID", "tab1")], &args, b"{}");
+        let (out, code) = run_binary(home.path(), &[("STACKADE_TAB_ID", "tab1")], &args, b"{}");
         assert!(out.is_empty(), "{args:?}");
         assert_eq!(code, Some(0), "{args:?}");
     }
@@ -837,7 +837,7 @@ fn a_copilot_permission_call_prints_nothing_whatever_the_core_answers() {
         write_endpoint(home.path(), fake.port, "t");
         let (out, code) = run_binary(
             home.path(),
-            &[("MARSHELL_TAB_ID", "tab1")],
+            &[("STACKADE_TAB_ID", "tab1")],
             &copilot("permission", None),
             br#"{"toolName":"bash","toolArgs":"{}"}"#,
         );
@@ -850,7 +850,7 @@ fn a_copilot_permission_call_prints_nothing_whatever_the_core_answers() {
 fn a_claude_call_made_by_copilot_prints_nothing() {
     // Copilot runs a trusted project's .claude/settings.json hooks with COPILOT_CLI set but no COPILOT_HOOK_DIR
     // (spike Q14), so the Claude bridge it starts stays quiet.
-    let extra = [("MARSHELL_TAB_ID", "tab1"), ("COPILOT_CLI", "1")];
+    let extra = [("STACKADE_TAB_ID", "tab1"), ("COPILOT_CLI", "1")];
     for role in ["permission", "event"] {
         let home = tempfile::tempdir().unwrap();
         let fake = serve(Reply::new(200, &decision(r#"{"behavior":"allow"}"#)));

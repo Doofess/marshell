@@ -79,7 +79,7 @@ Go to the **Settings** section.
 
 | # | Do | You should hear | Narrator | NVDA |
 | --- | --- | --- | :-: | :-: |
-| E5 | Tab to a scope badge in Settings | "Managed" with its description "Set by your organisation. Marshell can't change it." | ☐ | ☐ |
+| E5 | Tab to a scope badge in Settings | "Managed" with its description "Set by your organisation. StackADE can't change it." | ☐ | ☐ |
 | E6 | Tab to a locked value | It is read as unavailable, followed by the reason | ☐ | ☐ |
 | E7 | Move through "Edit as" | "Edit as, radio group, Form, selected"; arrows move between Form and Raw | ☐ | ☐ |
 | E8 | In Raw mode with a mistake, Tab into the text area | The line and column of the mistake are read as the description ("Line 3, column 23: ...") | ☐ | ☐ |
@@ -94,20 +94,20 @@ Go to the **Departures** section, then **Notifications**, then **Tray and icon**
 | F2 | Press Y on a row that needs you | The request opens inline under the row and is read as an approve card; Enter on the row jumps to the session and never answers it | ☐ | ☐ |
 | F3 | Press Replay animations | Nothing is announced: the flipping cells are not a live region; the new status is read only when you move to the row | ☐ | ☐ |
 | F4 | Read a banner (Notifications section) | The title, then the body ("api-server needs you. Wants to run npm test"), then the buttons Allow and Deny (Linux: Open); a risky one reads Review only | ☐ | ☐ |
-| F5 | Move through the tray menu | "Open Marshell, menu item", then each waiting terminal as "project · name: phrase", "Go to the oldest waiting terminal, Ctrl+Shift+N", and the disabled line as unavailable | ☐ | ☐ |
-| F6 | Move to the tray icon | "Marshell, 2 need you" as one image, with no drawing details read | ☐ | ☐ |
+| F5 | Move through the tray menu | "Open StackADE, menu item", then each waiting terminal as "project · name: phrase", "Go to the oldest waiting terminal, Ctrl+Shift+N", and the disabled line as unavailable | ☐ | ☐ |
+| F6 | Move to the tray icon | "StackADE, 2 need you" as one image, with no drawing details read | ☐ | ☐ |
 
 ## G. The live tray and the close dialog (phase 4b, at release sign-off)
 
-Run this one in the installed app, not the review page. Have two sessions waiting, and no close choice saved yet. To reset the choice, delete `close_to_tray` from `settings.json` in a scratch `MARSHELL_HOME`.
+Run this one in the installed app, not the review page. Have two sessions waiting, and no close choice saved yet. To reset the choice, delete `close_to_tray` from `settings.json` in a scratch `STACKADE_HOME`.
 
 | # | Do | You should hear | Narrator | NVDA |
 | --- | --- | --- | :-: | :-: |
-| G1 | Press Win+B, arrow to the Marshell icon | "Marshell · 2 need you", read once | ☐ | ☐ |
-| G2 | Press Shift+F10 or the Menu key, then move through the menu | "Open Marshell", then each waiting terminal as "project · name: phrase", then "Go to the oldest waiting terminal" with Ctrl+Shift+N, then "Pause notifications", "Notifications…" and "Quit Marshell" | ☐ | ☐ |
-| G3 | Close the window with Alt+F4 | A dialog: "Marshell keeps running in the tray, so your sessions keep going.", with focus on "Keep running in the tray" | ☐ | ☐ |
+| G1 | Press Win+B, arrow to the StackADE icon | "StackADE · 2 need you", read once | ☐ | ☐ |
+| G2 | Press Shift+F10 or the Menu key, then move through the menu | "Open StackADE", then each waiting terminal as "project · name: phrase", then "Go to the oldest waiting terminal" with Ctrl+Shift+N, then "Pause notifications", "Notifications…" and "Quit StackADE" | ☐ | ☐ |
+| G3 | Close the window with Alt+F4 | A dialog: "StackADE keeps running in the tray, so your sessions keep going.", with focus on "Keep running in the tray" | ☐ | ☐ |
 | G4 | Press Escape | The dialog closes, focus is back where it was, and the window stays open | ☐ | ☐ |
-| G5 | Alt+Tab to the window | Its title starts with the count: "(2) …, Marshell" | ☐ | ☐ |
+| G5 | Alt+Tab to the window | Its title starts with the count: "(2) …, StackADE" | ☐ | ☐ |
 
 ## H. The live Departures board (phase 4c, at release sign-off)
 
@@ -122,7 +122,7 @@ Run this one in the installed app, not the review page. Have three sessions open
 
 ## I. Terminal attention and stuck (phase 4d, at release sign-off)
 
-Run this one in the installed app, not the review page, with a scratch `MARSHELL_HOME`. Have a plain PowerShell session without hook status and a hooked agent session open. Keep another session selected while the shell prints its notification; opening the notifying session clears its attention.
+Run this one in the installed app, not the review page, with a scratch `STACKADE_HOME`. Have a plain PowerShell session without hook status and a hooked agent session open. Keep another session selected while the shell prints its notification; opening the notifying session clears its attention.
 
 | # | Do | You should hear | Narrator | NVDA |
 | --- | --- | --- | :-: | :-: |
@@ -133,7 +133,7 @@ Run this one in the installed app, not the review page, with a scratch `MARSHELL
 
 ## J. The text editor (slice 6q-4a, at release sign-off)
 
-Run this one in the installed app, not the review page, with a scratch `MARSHELL_HOME`. Have a small text file `notes.txt` and a Markdown file to open, and a second program, such as Notepad, to change `notes.txt` on disk.
+Run this one in the installed app, not the review page, with a scratch `STACKADE_HOME`. Have a small text file `notes.txt` and a Markdown file to open, and a second program, such as Notepad, to change `notes.txt` on disk.
 
 | # | Do | You should hear | Narrator | NVDA |
 | --- | --- | --- | :-: | :-: |

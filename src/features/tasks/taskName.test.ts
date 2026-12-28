@@ -33,11 +33,11 @@ describe("taskNameFor", () => {
 
 describe("branchHint", () => {
   it("names the branch the core will make", () => {
-    expect(branchHint("fix-login")).toBe("Branch marshell/fix-login");
-    expect(branchHint("Fix Login!")).toBe("Branch marshell/fix-login");
+    expect(branchHint("fix-login")).toBe("Branch stackade/fix-login");
+    expect(branchHint("Fix Login!")).toBe("Branch stackade/fix-login");
   });
   it("says task-… while the name is empty", () => {
-    expect(branchHint("")).toBe("Branch marshell/task-…");
-    expect(branchHint("🙂")).toBe("Branch marshell/task-…");
+    expect(branchHint("")).toBe("Branch stackade/task-…");
+    expect(branchHint("🙂")).toBe("Branch stackade/task-…");
   });
 });

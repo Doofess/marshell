@@ -1,5 +1,5 @@
 //! The browser tab's pages (slice 6q-3a): each one a WebView2 child webview of the main window, on one profile
-//! under the Marshell home, apart from the person's own browser.
+//! under the StackADE home, apart from the person's own browser.
 //!
 //! A page gets no command, no plugin and no event of the app's: the capability names the app's own webview only
 //! (main.rs's tests), and everything here is sent to that webview alone. Where a page may go is `rules`'s
@@ -51,7 +51,7 @@ pub struct BrowserState {
     start_clear: tauri::async_runtime::Mutex<()>,
     /// The blank pages made so far: each gets a label of its own.
     blanks: AtomicU32,
-    /// Marshell is quitting: a second ask to quit starts nothing.
+    /// StackADE is quitting: a second ask to quit starts nothing.
     quitting: AtomicBool,
     /// The key the app last asked to show, which may not have its page yet.
     wanted: Mutex<Option<String>>,
@@ -197,7 +197,7 @@ fn focus_app(app: &AppHandle) {
     if let Some(main) = app.get_webview("main")
         && let Err(e) = main.set_focus()
     {
-        eprintln!("Marshell: the window did not take the keyboard back from a page: {e}");
+        eprintln!("StackADE: the window did not take the keyboard back from a page: {e}");
     }
 }
 
@@ -229,7 +229,7 @@ fn on_drag(app: &AppHandle, key: &str, event: &tauri::WebviewEvent) {
 /// Sends to the app's own webview only. A page has no listener and nothing to listen with.
 fn emit<S: Serialize + Clone>(app: &AppHandle, event: &str, payload: S) {
     if let Err(e) = app.emit_to("main", event, payload) {
-        eprintln!("Marshell: the window did not hear {event}: {e}");
+        eprintln!("StackADE: the window did not hear {event}: {e}");
     }
 }
 
@@ -321,7 +321,7 @@ fn set_bounds(page: &Webview, to: Rect) {
         size: LogicalSize::new(to.width.max(0.0), to.height.max(0.0)).into(),
     };
     if let Err(e) = page.set_bounds(bounds) {
-        eprintln!("Marshell: a browser page was not placed: {e}");
+        eprintln!("StackADE: a browser page was not placed: {e}");
     }
 }
 
@@ -454,12 +454,12 @@ fn show(app: &AppHandle, key: Option<&str>) {
         settle(app, key, &page, slot);
     }
     if let Err(e) = page.show() {
-        eprintln!("Marshell: a browser page was not shown: {e}");
+        eprintln!("StackADE: a browser page was not shown: {e}");
     }
 }
 
 /// Whether the app's window is still the one in front. A page taking the keyboard inside the window takes the
-/// focus from the window's own handle, and that is not the person leaving Marshell.
+/// focus from the window's own handle, and that is not the person leaving StackADE.
 pub fn still_in_front(window: &tauri::Window) -> bool {
     #[cfg(windows)]
     {
@@ -492,7 +492,7 @@ fn browser_gone(app: &AppHandle) {
     emit(app, "browser://gone", Gone {});
 }
 
-/// Closes every page before Marshell exits, and waits for their browser process to end: a sign-in survives only a
+/// Closes every page before StackADE exits, and waits for their browser process to end: a sign-in survives only a
 /// clean close (S12 finding 12). On the main thread; nothing to do, and no wait, with no page open.
 pub fn close_all(app: &AppHandle) {
     let Some(state) = app.try_state::<BrowserState>() else {
@@ -516,7 +516,7 @@ pub fn close_all(app: &AppHandle) {
     if let Some(browser) = browser
         && !browser.wait(QUIT_WAIT)
     {
-        eprintln!("Marshell: the browser pages were still closing at exit; a sign-in from the last minute may be lost");
+        eprintln!("StackADE: the browser pages were still closing at exit; a sign-in from the last minute may be lost");
     }
 }
 
@@ -532,7 +532,7 @@ fn supported() -> Result<(), String> {
 /// and storage live in memory, shared with the other private pages, and end with the last of them (S14, result 3).
 fn create(app: &AppHandle, key: &str, label: &str, url: Url, private: bool) -> Result<(), String> {
     let state = app.state::<BrowserState>();
-    let window = crate::main_window(app).ok_or("Marshell's window is gone.")?;
+    let window = crate::main_window(app).ok_or("StackADE's window is gone.")?;
     // Whether a navigation is running. The builder's own handlers keep it, since they hear the first navigation
     // too, which starts before the COM handlers are in. A page is made on its way to its first address, so it
     // starts as loading: its first state, sent while it still says `about:blank`, must not read as a page that
@@ -676,12 +676,12 @@ async fn start_clear(app: &AppHandle) -> Option<Blank> {
     {
         Ok(page) => Blank(page),
         Err(e) => {
-            eprintln!("Marshell: the last run's cookies were not cleared: {e}");
+            eprintln!("StackADE: the last run's cookies were not cleared: {e}");
             return None;
         }
     };
     if let Err(e) = com::clear_site_data(&blank.0, START_CLEAR_WAIT).await {
-        eprintln!("Marshell: the last run's cookies were not cleared: {e}");
+        eprintln!("StackADE: the last run's cookies were not cleared: {e}");
     }
     Some(blank)
 }
@@ -912,7 +912,7 @@ fn kept_page(app: &AppHandle) -> Option<Webview> {
 #[cfg(windows)]
 const QUIT_CLEAR_WAIT: Duration = Duration::from_secs(3);
 
-/// Before Marshell quits: under "until quit" once a page that kept data was made in this run, or under "never" after
+/// Before StackADE quits: under "until quit" once a page that kept data was made in this run, or under "never" after
 /// a page was made under "until quit" and "always" was not chosen since, the cookies and site
 /// data are cleared, through such a page or a blank one made for it, and `then` runs on the main thread when the
 /// clear has answered or `QUIT_CLEAR_WAIT` has passed, whichever is first; otherwise `then` runs at once. A second
@@ -936,7 +936,7 @@ pub fn before_quit(app: &AppHandle, then: impl FnOnce(&AppHandle) + Send + 'stat
             };
             let on_main = app.clone();
             if app.run_on_main_thread(move || then(&on_main)).is_err() {
-                eprintln!("Marshell: quitting could not go on after the cookies were cleared");
+                eprintln!("StackADE: quitting could not go on after the cookies were cleared");
                 // `then` is gone with the call that failed, so the next quit asked for starts over.
                 if let Some(state) = app.try_state::<BrowserState>() {
                     state.quitting.store(false, Ordering::SeqCst);
@@ -959,7 +959,7 @@ pub fn before_quit(app: &AppHandle, then: impl FnOnce(&AppHandle) + Send + 'stat
                 },
             };
             if let Err(e) = cleared {
-                eprintln!("Marshell: the cookies were not cleared at quit; the next start clears them: {e}");
+                eprintln!("StackADE: the cookies were not cleared at quit; the next start clears them: {e}");
             }
             finish(&app, &then);
         });
@@ -971,7 +971,7 @@ pub fn before_quit(app: &AppHandle, then: impl FnOnce(&AppHandle) + Send + 'stat
 #[cfg(windows)]
 fn blank_page(app: &AppHandle) -> Result<Webview, String> {
     let state = app.state::<BrowserState>();
-    let window = crate::main_window(app).ok_or("Marshell's window is gone.")?;
+    let window = crate::main_window(app).ok_or("StackADE's window is gone.")?;
     let blank = Url::parse("about:blank").map_err(|e| e.to_string())?;
     // A label of its own each time: two clears can meet (a start's and the person's), and a label is one page's.
     let label = format!("blank-{}", state.blanks.fetch_add(1, Ordering::SeqCst) + 1);

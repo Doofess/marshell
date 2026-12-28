@@ -6,7 +6,7 @@ import type { LibraryDoc } from "../../generated/LibraryDoc";
 import { CLI_NAME } from "../onboarding/consent";
 import type { CliId } from "../onboarding/types";
 
-/** The CLIs in Marshell's order. */
+/** The CLIs in StackADE's order. */
 const CLIS: CliId[] = ["claude", "codex", "antigravity"];
 const inOrder = (clis: string[]) => [...CLIS.filter((c) => clis.includes(c)), ...clis.filter((c) => !(CLIS as string[]).includes(c))];
 
@@ -35,7 +35,7 @@ export const draftOf = (doc: LibraryDoc): Draft => ({
   hash: doc.hash,
 });
 
-/** A new doc: a user doc is for the CLIs found on this PC, a project doc for all of Marshell's CLIs (decision 10). */
+/** A new doc: a user doc is for the CLIs found on this PC, a project doc for all of StackADE's CLIs (decision 10). */
 export const newDraft = (scope: DocScope, found: string[]): Draft => ({
   scope,
   name: "",
@@ -80,7 +80,7 @@ export function toggleCli(d: Draft, cli: string): Draft {
 /** The bar over the page; null when there is nothing to say. */
 export function barText(outOfDate: number, changed: number): string | null {
   const out = outOfDate > 0 ? (outOfDate === 1 ? "1 copy is out of date" : `${outOfDate} copies are out of date`) : null;
-  const chg = changed > 0 ? (changed === 1 ? "1 copy was changed outside Marshell; its row has the fixes." : `${changed} copies were changed outside Marshell; their rows have the fixes.`) : null;
+  const chg = changed > 0 ? (changed === 1 ? "1 copy was changed outside StackADE; its row has the fixes." : `${changed} copies were changed outside StackADE; their rows have the fixes.`) : null;
   if (out && chg) return `${out}. ${chg}`;
   return out ?? chg;
 }
@@ -89,12 +89,12 @@ const STATE: Record<CopyRow["state"], string> = {
   in_sync: "Up to date",
   out_of_date: "Out of date",
   missing: "No copy yet",
-  changed_outside: "Changed outside Marshell",
+  changed_outside: "Changed outside StackADE",
   extra: "Review removes this copy",
-  taken: "Not Marshell's file",
+  taken: "Not StackADE's file",
   no_copy: "No copy",
   waiting: "Waiting for the distro",
-  refused: "Marshell can't write this copy",
+  refused: "StackADE can't write this copy",
 };
 export const stateText = (row: CopyRow): string => STATE[row.state];
 

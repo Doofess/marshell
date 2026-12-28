@@ -6,7 +6,7 @@
 use super::Open;
 use crate::history::{archive, marks};
 use crate::paths;
-use marshell_protocol::history::{CleanupRun, RetentionLimits};
+use stackade_protocol::history::{CleanupRun, RetentionLimits};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -205,7 +205,7 @@ fn remove_empty_tab_folder(file: &Path) {
 mod tests {
     use super::*;
     use crate::history::SessionMeta;
-    use marshell_protocol::history::Client;
+    use stackade_protocol::history::Client;
     use std::fs::File;
 
     const MIB: u64 = 1024 * 1024;
@@ -371,8 +371,8 @@ mod tests {
         assert_eq!(&items[chosen[0]], image_of(&items, "tm"));
     }
 
-    /// A pinned conversation of a recognised harness (an older Marshell recorded Qwen Code's and Copilot CLI's) keeps its
-    /// images, though Marshell no longer reads its transcript.
+    /// A pinned conversation of a recognised harness (an older StackADE recorded Qwen Code's and Copilot CLI's) keeps its
+    /// images, though StackADE no longer reads its transcript.
     #[test]
     fn collect_protects_a_recognised_harness_conversation() {
         let home = tempfile::tempdir().unwrap();

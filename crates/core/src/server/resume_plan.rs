@@ -13,8 +13,8 @@
 //!   conversation recorded for the tab included: the shell, in its last current directory.
 //! - A supported harness whose conversation is gone, or that isn't installed: one sentence says so, and the shell starts
 //!   in the tab's last current directory (ruling 18).
-//! - A directory that no longer exists, that is a network location (ruling 20), or that Marshell can't place on this PC
-//!   (ruling 32: it has no Windows form, or it is in a WSL distro Marshell can't tell, #553) is said, and the shell starts
+//! - A directory that no longer exists, that is a network location (ruling 20), or that StackADE can't place on this PC
+//!   (ruling 32: it has no Windows form, or it is in a WSL distro StackADE can't tell, #553) is said, and the shell starts
 //!   in the launch directory instead. A harness never starts anywhere else.
 //! - A directory in a WSL distro that the tab's profile doesn't start, or on a distro's share by a guess, starts nothing,
 //!   the shell included, and one sentence says why (#552). So does a launch directory there that would take another's place.
@@ -30,7 +30,7 @@ use super::outside::{NOT_RESUMED, Whose, guessed_start, in_another_distro, unrea
 use super::place::{Place, Why, in_untold_distro, is_launch_dir, opened_as, place_of};
 use super::sessions::{Ask, NO_CONVERSATION, Resume, agent_display_name, recognised, resume_session};
 use crate::registry::ClickFound;
-use marshell_protocol::api::{SessionInfo, ShellFamily};
+use stackade_protocol::api::{SessionInfo, ShellFamily};
 use std::path::PathBuf;
 
 /// What a Resume starts.
@@ -99,8 +99,8 @@ impl Unusable {
     pub(super) fn sentence(&self) -> String {
         match self {
             Unusable::Gone(dir) => format!("Its directory no longer exists: {dir}"),
-            Unusable::Network(dir) => format!("{dir} is a network location, which Marshell won't open."),
-            Unusable::NoForm(dir) => format!("Marshell can't tell where {dir} is on this PC."),
+            Unusable::Network(dir) => format!("{dir} is a network location, which StackADE won't open."),
+            Unusable::NoForm(dir) => format!("StackADE can't tell where {dir} is on this PC."),
         }
     }
 
@@ -112,33 +112,33 @@ impl Unusable {
             }
             (Unusable::Gone(dir), Unusable::Network(launch)) => format!(
                 "Its directory {dir} no longer exists, and the directory it started in, {launch}, is a network \
-                 location, which Marshell won't open."
+                 location, which StackADE won't open."
             ),
             (Unusable::Network(dir), Unusable::Gone(launch)) => format!(
-                "{dir} is a network location, which Marshell won't open, and the directory it started in, {launch}, \
+                "{dir} is a network location, which StackADE won't open, and the directory it started in, {launch}, \
                  no longer exists."
             ),
             (Unusable::Network(dir), Unusable::Network(launch)) => format!(
-                "{dir} and the directory it started in, {launch}, are network locations, which Marshell won't open."
+                "{dir} and the directory it started in, {launch}, are network locations, which StackADE won't open."
             ),
             (Unusable::Gone(dir), Unusable::NoForm(launch)) => format!(
-                "Its directory {dir} no longer exists, and Marshell can't tell where the directory it started in, \
+                "Its directory {dir} no longer exists, and StackADE can't tell where the directory it started in, \
                  {launch}, is on this PC."
             ),
             (Unusable::Network(dir), Unusable::NoForm(launch)) => format!(
-                "{dir} is a network location, which Marshell won't open, and Marshell can't tell where the directory \
+                "{dir} is a network location, which StackADE won't open, and StackADE can't tell where the directory \
                  it started in, {launch}, is on this PC."
             ),
             (Unusable::NoForm(dir), Unusable::Gone(launch)) => format!(
-                "Marshell can't tell where {dir} is on this PC, and the directory it started in, {launch}, no longer \
+                "StackADE can't tell where {dir} is on this PC, and the directory it started in, {launch}, no longer \
                  exists."
             ),
             (Unusable::NoForm(dir), Unusable::Network(launch)) => format!(
-                "Marshell can't tell where {dir} is on this PC, and the directory it started in, {launch}, is a \
-                 network location, which Marshell won't open."
+                "StackADE can't tell where {dir} is on this PC, and the directory it started in, {launch}, is a \
+                 network location, which StackADE won't open."
             ),
             (Unusable::NoForm(dir), Unusable::NoForm(launch)) => {
-                format!("Marshell can't tell where {dir} or the directory it started in, {launch}, is on this PC.")
+                format!("StackADE can't tell where {dir} or the directory it started in, {launch}, is on this PC.")
             }
         }
     }
@@ -147,8 +147,8 @@ impl Unusable {
     fn why(&self) -> String {
         match self {
             Unusable::Gone(dir) => format!("Its directory {dir} no longer exists"),
-            Unusable::Network(dir) => format!("{dir} is a network location, which Marshell won't open"),
-            Unusable::NoForm(dir) => format!("Marshell can't tell where {dir} is on this PC"),
+            Unusable::Network(dir) => format!("{dir} is a network location, which StackADE won't open"),
+            Unusable::NoForm(dir) => format!("StackADE can't tell where {dir} is on this PC"),
         }
     }
 
@@ -283,7 +283,7 @@ pub(super) fn found_by_a_click(st: &AppState, info: &SessionInfo, what: &str) ->
 }
 
 /// The drive of this PC's temp folder, which a test takes for a mapped network drive (`AppState::with_drive_is_remote`):
-/// a local disk, so no test reads a real network drive (marshell-reviewer's Minor on `10f87257`, #410).
+/// a local disk, so no test reads a real network drive (stackade-reviewer's Minor on `10f87257`, #410).
 #[cfg(test)]
 pub(super) fn temp_drive_is_remote(letter: char) -> bool {
     let temp = std::env::temp_dir();
@@ -393,7 +393,7 @@ pub(super) fn starts_in(
 
 /// The supported harness whose conversations the own agent `agent` files: the one its program is, by the command that
 /// launches it on the tab's profile, the first of its commands the search finds (as `sessions::program_of` and
-/// `sessions::own_agent_hooks` read the program it starts), or its first command in a WSL distro, whose PATH Marshell
+/// `sessions::own_agent_hooks` read the program it starts), or its first command in a WSL distro, whose PATH StackADE
 /// doesn't search. None for any other id, and when no command is found. Blocking: the search touches the disk, and may
 /// run a program's `--version`.
 fn filed_under(st: &AppState, info: &SessionInfo, agent: &str) -> Option<&'static str> {
@@ -578,7 +578,7 @@ pub(super) enum Pick {
 }
 
 /// What harness `plan` starts for the stopped tab `info`: the supported harness that ran when it stopped, or the own agent
-/// the tab was launched as. Err is a refusal said first (a conversation file Marshell won't open). Blocking, as `plan`.
+/// the tab was launched as. Err is a refusal said first (a conversation file StackADE won't open). Blocking, as `plan`.
 pub(super) fn pick(st: &AppState, info: &SessionInfo, ask: Ask) -> Result<Pick, String> {
     let launched_own = |h: &str| {
         info.agent.as_deref() == Some(h) && recognised(Some(h)).is_none() && st.agents().manifest(h).is_some()
@@ -594,7 +594,7 @@ pub(super) fn pick(st: &AppState, info: &SessionInfo, ask: Ask) -> Result<Pick, 
     };
     let supported = agent_display_name(&agent).is_some();
     let name = agent_display_name(&agent).unwrap_or(&agent).to_string();
-    // A conversation file Marshell won't open (a link it can't follow, a network location, a distro that didn't answer)
+    // A conversation file StackADE won't open (a link it can't follow, a network location, a distro that didn't answer)
     // stays a refusal, whatever else holds: it is said first.
     let resume = match resume_session(st, ask, &info.tab_id, Some(&agent)) {
         Ok(resume) => Ok(resume),
@@ -688,15 +688,15 @@ pub(super) async fn resolve_plan(
 
 /// The mode `plan` starts the stopped tab `info`'s harness in: the one the tab was launched with when it is the
 /// launched one (Manual for an administrator agent), else none.
-fn mode_of(info: &SessionInfo, plan: &Plan) -> Option<marshell_protocol::api::SessionMode> {
+fn mode_of(info: &SessionInfo, plan: &Plan) -> Option<stackade_protocol::api::SessionMode> {
     let agent = plan.agent();
     let launched = agent.is_some() && agent == info.agent.as_deref();
     agent.and_then(|agent| super::sessions::launch_mode(info.elevated, Some(agent), info.mode.filter(|_| launched)))
 }
 
 /// How a Resume of `session` picks up its conversation, as the bar says it.
-fn form_of(session: &Resume) -> marshell_protocol::api::ResumeForm {
-    use marshell_protocol::api::ResumeForm;
+fn form_of(session: &Resume) -> stackade_protocol::api::ResumeForm {
+    use stackade_protocol::api::ResumeForm;
     match session {
         Resume::Session(_) => ResumeForm::ById,
         Resume::Last => ResumeForm::ContinueLast,
@@ -710,8 +710,8 @@ pub(super) fn shown(
     info: &SessionInfo,
     plan: &Plan,
     run: &super::sessions::Resolved,
-) -> marshell_protocol::api::ResumePlan {
-    use marshell_protocol::api::{ResumePlan, ResumeStart};
+) -> stackade_protocol::api::ResumePlan {
+    use stackade_protocol::api::{ResumePlan, ResumeStart};
     let start = match (&plan.starts, run.bare_command()) {
         (Starts::Harness { agent, resume }, Some(command)) => ResumeStart::Harness {
             harness: agent.clone(),
@@ -749,7 +749,7 @@ pub async fn resume_plan(
 /// asking a WSL distro and reading what the bar doesn't, keeps what that check finds, and answers the fresh plan as
 /// `GET .../resume-plan` does (a plan, or 409 with the reason there is none). It starts and types nothing. It sits behind
 /// the token, which never starts an administrator tab (`sessions::start_door`), so it refuses one as the token's Restart
-/// does, before it reads or drops anything of it (marshell-reviewer's Minor 2 on `b97c8398`).
+/// does, before it reads or drops anything of it (stackade-reviewer's Minor 2 on `b97c8398`).
 pub async fn recheck(
     axum::extract::State(st): axum::extract::State<AppState>,
     axum::extract::Path(tab): axum::extract::Path<String>,
@@ -768,7 +768,7 @@ pub(super) async fn recheck_as(
     st: &AppState,
     tab: &str,
     window: bool,
-) -> Result<marshell_protocol::api::ResumePlan, super::sessions::Refusal> {
+) -> Result<stackade_protocol::api::ResumePlan, super::sessions::Refusal> {
     if let Some(info) = st.registry().row(tab) {
         super::sessions::start_door(&info, window)?;
     }
@@ -790,9 +790,9 @@ async fn plan_of(
     st: &AppState,
     tab: &str,
     ask: Ask,
-) -> Result<marshell_protocol::api::ResumePlan, super::sessions::Refusal> {
+) -> Result<stackade_protocol::api::ResumePlan, super::sessions::Refusal> {
     use super::sessions::Refusal;
-    use marshell_protocol::api::SessionState;
+    use stackade_protocol::api::SessionState;
     let st = st.clone();
     let Some(info) = st.registry().row(tab) else {
         return Err(Refusal::not_found());
@@ -820,9 +820,9 @@ pub(super) async fn plan_blocking(st: &AppState, info: &SessionInfo, ask: Ask) -
 #[cfg(test)]
 mod tests {
     use super::*;
-    use marshell_protocol::api::{LayoutDoc, Profile, SavedTab};
+    use stackade_protocol::api::{LayoutDoc, Profile, SavedTab};
 
-    /// marshell-reviewer's Minor on `d99cfc62` (#410): an own agent's conversations are filed under the harness its
+    /// stackade-reviewer's Minor on `d99cfc62` (#410): an own agent's conversations are filed under the harness its
     /// program is, by the command that launches it, the first of its commands the search finds (as `sessions::program_of`
     /// starts it). A wrapper listed first that isn't found is not its program, so it doesn't hide the conversation.
     #[test]
@@ -926,7 +926,7 @@ mod tests {
         let ps = Profile {
             id: "ps".into(),
             name: "PowerShell".into(),
-            command: vec!["marshell-no-such-shell-410.exe".into()],
+            command: vec!["stackade-no-such-shell-410.exe".into()],
             family: ShellFamily::PowerShell,
             cwd: None,
             env: Vec::new(),
@@ -951,7 +951,7 @@ mod tests {
         let unread = shell_where(plan_blocking(&st, &info, Ask::IfRunning).await);
         let click = shell_where(plan_blocking(&st, &info, Ask::Distro).await);
         let note = format!(
-            "{project} is a network location, which Marshell won't open, so Resume opens the shell in the directory it \
+            "{project} is a network location, which StackADE won't open, so Resume opens the shell in the directory it \
              started in."
         );
         let offered = Ok((true, Some(launch.to_string()), Some(note)));
@@ -963,7 +963,7 @@ mod tests {
         assert_eq!(
             click,
             Err(format!(
-                "{project} is a network location, which Marshell won't open, and the directory it started in, \
+                "{project} is a network location, which StackADE won't open, and the directory it started in, \
                  {launch}, no longer exists."
             ))
         );
@@ -999,7 +999,7 @@ mod tests {
         let ps = Profile {
             id: "ps".into(),
             name: "PowerShell".into(),
-            command: vec!["marshell-no-such-shell-410.exe".into()],
+            command: vec!["stackade-no-such-shell-410.exe".into()],
             family: ShellFamily::PowerShell,
             cwd: None,
             env: Vec::new(),
@@ -1026,7 +1026,7 @@ mod tests {
         assert_eq!(click, opened, "the click");
     }
 
-    /// marshell-reviewer's Important 1 on `b97c8398` (#410, the owner's rulings 44 and 48): the drive judged is the one
+    /// stackade-reviewer's Important 1 on `b97c8398` (#410, the owner's rulings 44 and 48): the drive judged is the one
     /// the recorded directory opens through, never its text, so a Git Bash `/<drive>/…` on a mapped network drive is a
     /// network location too. The bar and the click never read it: both offer the shell in the launch directory with
     /// ruling 20's sentence. The directory is there, so a read would have opened it.
@@ -1086,7 +1086,7 @@ mod tests {
         let sh = Profile {
             id: "sh".into(),
             name: "Shell".into(),
-            command: vec!["marshell-no-such-shell-410.exe".into()],
+            command: vec!["stackade-no-such-shell-410.exe".into()],
             family,
             cwd: None,
             env: Vec::new(),
@@ -1109,7 +1109,7 @@ mod tests {
         let bar = shell_where(plan_blocking(&st, &info, Ask::IfRunning).await);
         let click = shell_where(plan_blocking(&st, &info, Ask::Distro).await);
         let note = format!(
-            "{reported} is a network location, which Marshell won't open, so Resume opens the shell in the directory \
+            "{reported} is a network location, which StackADE won't open, so Resume opens the shell in the directory \
              it started in."
         );
         let offered = Ok((true, Some(launch), Some(note)));
@@ -1178,7 +1178,7 @@ mod tests {
     #[cfg(windows)]
     #[tokio::test]
     async fn a_linux_directory_that_differs_from_the_launch_one_in_case_is_where_resume_goes() {
-        const NO_SHELL: &str = "marshell-no-such-shell-677.exe";
+        const NO_SHELL: &str = "stackade-no-such-shell-677.exe";
         let home = tempfile::tempdir().unwrap();
         let command = ["wsl.exe", "-d", "NoSuchDistro677"];
         let st = stopped_shell(home.path(), ShellFamily::Wsl, &command, "/home/u/App", "/home/u/app");
@@ -1209,7 +1209,7 @@ mod tests {
         for (family, reported) in spellings(&launch) {
             std::fs::create_dir(&launch).unwrap();
             let home = tempfile::tempdir().unwrap();
-            let command = ["marshell-no-such-shell-677.exe"];
+            let command = ["stackade-no-such-shell-677.exe"];
             let st = stopped_shell(home.path(), family, &command, launch.to_str().unwrap(), &reported)
                 .with_drive_is_remote(super::temp_drive_is_remote);
             let info = st.registry().row("t1").unwrap();
@@ -1227,7 +1227,7 @@ mod tests {
         }
     }
 
-    /// #553: after Marshell restarts, the tab of a WSL profile that names no distro (`command`) stopped in `/home/u/proj`:
+    /// #553: after StackADE restarts, the tab of a WSL profile that names no distro (`command`) stopped in `/home/u/proj`:
     /// its plan at the bar, then at the click, as (the shell, where, the note), for a tab launched as `agent`, with a
     /// conversation recorded in that directory when `recorded`.
     async fn plans_after_a_restart(
@@ -1306,14 +1306,14 @@ mod tests {
     }
 
     /// #553, as the owner's ruling 32 has it for a directory with no Windows form: a stopped tab in a directory of a distro
-    /// Marshell can't tell opens the shell where the tab started, and the bar says so before the click. A harness never
+    /// StackADE can't tell opens the shell where the tab started, and the bar says so before the click. A harness never
     /// starts there in its place, neither its conversation nor its "continue the last one".
     #[cfg(windows)]
     #[tokio::test]
     async fn a_directory_of_a_distro_that_cant_be_told_gives_the_shell_where_the_tab_started() {
         let work = tempfile::tempdir().unwrap();
         let launch = work.path().to_string_lossy().into_owned();
-        let note = "Marshell can't tell where /home/u/proj is on this PC, so the shell opens where the tab started.";
+        let note = "StackADE can't tell where /home/u/proj is on this PC, so the shell opens where the tab started.";
         let offered = Ok((true, Some(launch.clone()), Some(note.to_string())));
         let cases = [
             ("a shell", None, false),
@@ -1360,7 +1360,7 @@ mod tests {
         assert_eq!(plans(Some("claude"))[0], Ok((false, there(), None)), "a harness");
     }
 
-    /// #410, the owner's ruling 41 (marshell-reviewer's Important 2 on `9bc7a698`), the reboot case: a Claude Code
+    /// #410, the owner's ruling 41 (stackade-reviewer's Important 2 on `9bc7a698`), the reboot case: a Claude Code
     /// tab's conversation ran in a WSL distro, and its transcript was deleted while the distro was stopped. The bar never
     /// asks a stopped distro, so it shows the by-id Resume; the click asks it, finds the file missing and refuses under
     /// ruling 17. The core remembers that for the tab, so the next bar shows the true plan, still asking nothing, and a
@@ -1402,7 +1402,7 @@ mod tests {
         let ps = Profile {
             id: "ps".into(),
             name: "PowerShell".into(),
-            command: vec!["marshell-no-such-shell-410.exe".into()],
+            command: vec!["stackade-no-such-shell-410.exe".into()],
             family: ShellFamily::PowerShell,
             cwd: None,
             env: Vec::new(),
@@ -1447,11 +1447,11 @@ mod tests {
         let second = bar().await;
         let asked_again = fake::asked(USER);
         let after = click(second.clone()).await;
-        let form = |plan: &marshell_protocol::api::ResumePlan| match &plan.start {
-            marshell_protocol::api::ResumeStart::Harness { form, .. } => Some(*form),
+        let form = |plan: &stackade_protocol::api::ResumePlan| match &plan.start {
+            stackade_protocol::api::ResumeStart::Harness { form, .. } => Some(*form),
             _ => None,
         };
-        use marshell_protocol::api::ResumeForm;
+        use stackade_protocol::api::ResumeForm;
         assert_eq!(form(&first), Some(ResumeForm::ById), "{first:?}");
         assert_eq!(asked, 0, "the bar asked the stopped distro");
         assert_eq!(refused, super::super::sessions::PLAN_CHANGED);
@@ -1460,7 +1460,7 @@ mod tests {
         assert_ne!(after, super::super::sessions::PLAN_CHANGED);
     }
 
-    /// marshell-reviewer's Important 2 on `b97c8398` (#410, the owner's ruling 46): "Check again" drops every finding of
+    /// stackade-reviewer's Important 2 on `b97c8398` (#410, the owner's ruling 46): "Check again" drops every finding of
     /// the tab's clicks, not only the ones its own check reads again. A click on a stopped WSL tab finds its last
     /// directory and its launch directory gone, and both are made again. The recheck opens the shell in the last one, so
     /// it never reads the launch one, whose finding goes all the same. The same at the token's door and, for an
@@ -1501,7 +1501,7 @@ mod tests {
             let wsl = Profile {
                 id: "wsl".into(),
                 name: "WSL".into(),
-                command: vec!["marshell-no-such-shell-410.exe".into()],
+                command: vec!["stackade-no-such-shell-410.exe".into()],
                 family: ShellFamily::Wsl,
                 cwd: None,
                 env: Vec::new(),

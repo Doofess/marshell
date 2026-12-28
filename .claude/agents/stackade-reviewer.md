@@ -1,5 +1,5 @@
 ---
-name: marshell-reviewer
+name: stackade-reviewer
 description: Reviewer of one high-risk ticket's diff (pty and ConPTY, the local API's guard or token, config and instruction-file writes, parsers, anything concurrent) before the merger merges it. Read-only. Give it the ticket, the builder's branch and reported head, the builder's worktree path and the integration branch.
 model: opus
 effort: xhigh
@@ -49,7 +49,7 @@ When the lead resumes you for a fix round, within the cap in `CLAUDE.md`'s Flow,
   - children stay in the session's Job Object;
   - processes are stopped by PID, never by name;
   - test binaries never carry a real CLI's name;
-  - Marshell never presses Enter in a terminal, nor types a command line of its own there: judge each write to a terminal that the diff adds or changes, and its entry in `crates/core/tests/no_typed_lines.rs`, by ADR 0009.
+  - StackADE never presses Enter in a terminal, nor types a command line of its own there: judge each write to a terminal that the diff adds or changes, and its entry in `crates/core/tests/no_typed_lines.rs`, by ADR 0009.
 - **Config and instruction-file writes:**
   - preview, then diff, then apply;
   - a per-path lock and `expected_hash`;
@@ -72,7 +72,7 @@ When the lead resumes you for a fix round, within the cap in `CLAUDE.md`'s Flow,
   - `u64` and `i64` carry `#[ts(type = "number")]`.
 - **Tests:**
   - each acceptance criterion has a test that would fail without it, but for one the builder marked "needs a live check";
-  - tests use `MARSHELL_HOME` or temp folders, never real config folders.
+  - tests use `STACKADE_HOME` or temp folders, never real config folders.
 
 Check each acceptance criterion deliberately. Look for the input or condition it names in the code, and say whether it's handled.
 
@@ -84,7 +84,7 @@ A probe hands a package runner (bun, bunx, npx, deno, `pnpm dlx`, uvx, pipx) no 
 
 ## Report
 
-Grade as `AGENTS.md` (Working rules) says, by what a person using Marshell gets if the branch ships as is:
+Grade as `AGENTS.md` (Working rules) says, by what a person using StackADE gets if the branch ships as is:
 - **Critical:** its first tier: data loss, a security hole, a crash, or a write to a real user config.
 - **Important:** its next tier: a broken keyboard or forced-colors path, a spec decision not met, behaviour the branch removes or changes that its ticket, spec or fix doesn't name, and with them a wrong result or a criterion with no test.
 - **Minor:** anything else that isn't style; style is skipped.

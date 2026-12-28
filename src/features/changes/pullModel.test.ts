@@ -111,7 +111,7 @@ describe("barOf", () => {
     expect(barOf(replyOf({ kind: "signed_out" }), null)!.main).toMatchObject({ id: "copy_sign_in", text: "gh auth login" });
     expect(barOf(replyOf({ kind: "not_found" }), null)!.line).toBe("GitHub has no repository octo-org/widgets that this sign-in can see.");
     expect(barOf(replyOf({ kind: "default_branch", branch: "main" }), null)!.line).toBe("main is the default branch on GitHub, so it has no pull request.");
-    expect(barOf(replyOf({ kind: "rate_limited", next_ms: 60_000 }), null, Date.UTC(2026, 0, 1, 12, 0))!.line).toMatch(/^GitHub's limit for this sign-in is used up\. Marshell asks again at .+\.$/);
+    expect(barOf(replyOf({ kind: "rate_limited", next_ms: 60_000 }), null, Date.UTC(2026, 0, 1, 12, 0))!.line).toMatch(/^GitHub's limit for this sign-in is used up\. StackADE asks again at .+\.$/);
   });
   it("words a merged pull request, a fork and a running push", () => {
     const m = barOf(withPull({ state: "merged" }), "Claude Code")!;

@@ -19,7 +19,7 @@ limited: boolean, turns: number, started_ms: number, updated_ms: number, tags: A
  */
 client: Client, 
 /**
- * The own agent the conversation ran as, when Marshell launched its tab as one. `agent` is then the supported
+ * The own agent the conversation ran as, when StackADE launched its tab as one. `agent` is then the supported
  * harness its program is. Absent for anything else, an imported conversation and one recorded before #526 among them.
  */
 own_agent?: OwnAgentRef, };

@@ -5,15 +5,15 @@
 //! personal: `strip_personal` takes them out at the door, and nothing here reads or copies any of them.
 
 use crate::agents::common::{DETAIL_MAX, Needed, NeededFields, WORKING, blank};
-use marshell_protocol::api::{LiveState, LiveStatus};
 use serde_json::Value;
+use stackade_protocol::api::{LiveState, LiveStatus};
 
 /// The fields the status needs of each hook event (`common::NeededFields`).
 ///
 /// Left out: a `Stop`'s `error`, though each recording has it (`""` in a good one) and it alone tells a failed turn.
 /// Antigravity's own hook docs, inside its binary, say "Present if stopped due to error" (as #690's review read them), so
 /// a version that keeps to them would lose its status at the first good turn; a `Stop` without it reads as a good one. `terminationReason` is needed in
-/// its place, which nothing reads: every recording has it, and a `Stop` without it is not the event Marshell knows.
+/// its place, which nothing reads: every recording has it, and a `Stop` without it is not the event StackADE knows.
 pub const NEEDED: NeededFields = &[
     ("SessionStart", &[SESSION]),
     ("PreInvocation", &[SESSION]),
@@ -276,7 +276,7 @@ mod tests {
     #[test]
     fn stop_is_done_with_no_recap() {
         let mut working = fold(None, &hook!("PreToolUse-run_command", "PreToolUse"), 10);
-        working.recap = Some(marshell_protocol::api::Recap {
+        working.recap = Some(stackade_protocol::api::Recap {
             text: "an earlier turn".into(),
             at_ms: 5,
         });

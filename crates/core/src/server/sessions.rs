@@ -18,15 +18,15 @@ use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use marshell_protocol::api::{
+use serde::Deserialize;
+use stackade_protocol::api::{
     CliTask, CliTaskKind, CreateSessionRequest, CreateSessionResponse, InputRequest, RenameRequest, ReopenRequest,
     ReorderRequest, RestartRequest, ResumeError, ScriptKind, SessionInfo, SessionMode, SessionState, SessionsSnapshot,
     SetupResult, ShellFamily,
 };
-use marshell_protocol::brand;
-use marshell_protocol::hook::PeekRows;
-use marshell_protocol::install::InstallKind;
-use serde::Deserialize;
+use stackade_protocol::brand;
+use stackade_protocol::hook::PeekRows;
+use stackade_protocol::install::InstallKind;
 use std::path::PathBuf;
 
 type ApiError = (StatusCode, String);
@@ -146,9 +146,9 @@ pub(super) fn recognised(agent: Option<&str>) -> Option<&'static crate::agents::
 
 /// The variables a session starts with before ours: the terminal's `colours` (`COLORFGBG` and `TERMINAL_BACKGROUND`,
 /// neither when they are unknown), then the profile's own, which come after so a profile can override them. `PATH` has
-/// Marshell's `bin` folder in front (the profile's own `PATH` if it sets one, else `tab_path`, the PATH a new
+/// StackADE's `bin` folder in front (the profile's own `PATH` if it sets one, else `tab_path`, the PATH a new
 /// tab gets, which on Windows has the registry's current value; the app's own if that can't be read), so an agent in
-/// the session runs `marshell` by name. That is this session's environment only; nothing is written to the
+/// the session runs `stade` by name. That is this session's environment only; nothing is written to the
 /// person's own PATH. A WSL session is a Linux that can't run it (slice 6j).
 fn spawn_env(
     colours: &Colours,
@@ -242,7 +242,7 @@ pub(super) struct Resolved {
     /// that runs the script (`marks`) hands it on.
     nonce: Option<crate::shell::Nonce>,
     /// For an agent: the argv that also writes the end mark once the agent returns to its shell, and that mark's secret.
-    /// Only a session Marshell hosts runs it (`spawn_into_map`); a console outside Marshell runs the plain `argv`.
+    /// Only a session StackADE hosts runs it (`spawn_into_map`); a console outside StackADE runs the plain `argv`.
     pub(super) end: Option<EndMarked>,
 }
 
@@ -287,7 +287,7 @@ pub(super) async fn resolve(
     resolve_with(st, profile_id, agent, prompt, resume, mode, preset, true, false).await
 }
 
-/// `resolve`, where `daemonless` says whether it is for a session Marshell starts, whose Codex gets `--no-daemon`. A
+/// `resolve`, where `daemonless` says whether it is for a session StackADE starts, whose Codex gets `--no-daemon`. A
 /// console the person opens outside runs the command without it, as the copied line does. Either line names the file its
 /// shell starts (`start_line`; #563, #564).
 #[allow(clippy::too_many_arguments)]
@@ -317,7 +317,7 @@ pub(super) async fn resolve_with(
             return Err((
                 StatusCode::BAD_REQUEST,
                 format!(
-                    "{} starts with its plain command, so Marshell can't resume its conversations.",
+                    "{} starts with its plain command, so StackADE can't resume its conversations.",
                     r.cli
                 ),
             ));
@@ -637,7 +637,7 @@ pub(super) fn cli_task_argv(
         CliTaskKind::Update => update_argv(agent, install, exe).ok_or_else(|| {
             (
                 StatusCode::CONFLICT,
-                format!("Marshell can't tell how {name} was installed."),
+                format!("StackADE can't tell how {name} was installed."),
             )
         }),
     }
@@ -850,7 +850,7 @@ async fn start_session_as(
     let cwd = start_folder(&run, cwd, None);
     // The base name: the requested one, else the agent, else the profile.
     // A requested name follows the rename rules, whoever asks: control characters dropped, trimmed, 120 characters. It
-    // stays; Marshell's own name follows the harness running in the tab, and goes back to the profile's when it exits.
+    // stays; StackADE's own name follows the harness running in the tab, and goes back to the profile's when it exits.
     let requested = name.and_then(|n| crate::history::marks::normalize_name(&n));
     let naming = match requested {
         Some(_) => Naming::Kept,
@@ -1049,7 +1049,7 @@ pub(super) async fn spawn_into_map(
     let attests = nonce.is_some();
     let registry = st.0.registry.clone();
     let exited_tab = tab_id.to_string();
-    // Every session passes on terminal notifications, bells and directory reports (a shell Marshell has no script for
+    // Every session passes on terminal notifications, bells and directory reports (a shell StackADE has no script for
     // may report its own, as the session's `current_cwd` already takes); only one with shell integration has prompt
     // marks. A directory report carries this process's generation, so one the replaced process sends late moves
     // nothing. A remote shell's report (`Mark::Remote`) is not this PC's directory: it is the remote directory of the
@@ -1153,7 +1153,7 @@ pub(super) async fn spawn_into_map(
     // The command in front of the shell is read at each command line, for the secrets it prints and for a login.
     let classify: crate::pty::Classifier = std::sync::Arc::new(crate::watch::watch_for);
     // `spec` takes the cwd; the closure below records the same folder.
-    let marshell_home = st.0.home.clone();
+    let stackade_home = st.0.home.clone();
     let project = cwd.clone();
     // The exit callback runs on the PTY wait thread; preserve the caller's subscriber there.
     let exit_dispatch = tracing::dispatcher::get_default(Clone::clone);
@@ -1164,7 +1164,7 @@ pub(super) async fn spawn_into_map(
         // Every session, shell or agent: the markers would reach a shell's children too. The profile's
         // env still wins, since it is applied after. A preset's list follows the markers. The session number that
         // builds before slice 6aa-1 set goes too, in case the app was started from a terminal one of them opened. So does
-        // the background of the terminal Marshell was started from, which isn't this one's (#344).
+        // the background of the terminal StackADE was started from, which isn't this one's (#344).
         env_remove: crate::agents::INHERITED_MARKERS
             .iter()
             .map(|k| k.to_string())
@@ -1211,7 +1211,7 @@ pub(super) async fn spawn_into_map(
             let now_ms = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_millis() as u64);
-            if let Err(err) = crate::projects::record(&marshell_home, std::path::Path::new(&project), now_ms) {
+            if let Err(err) = crate::projects::record(&stackade_home, std::path::Path::new(&project), now_ms) {
                 tracing::warn!("could not record the project: {err:#}");
             }
         }
@@ -1495,7 +1495,7 @@ pub async fn input(State(st): State<AppState>, Path(tab): Path<String>, Json(req
     let Some(session) = st.session(&tab) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    // An administrator session takes input only from Marshell's own window.
+    // An administrator session takes input only from StackADE's own window.
     if session.is_elevated() {
         return cannot_resume(crate::pty::elevated::API_WRITE_COPY);
     }
@@ -1508,7 +1508,7 @@ pub async fn input(State(st): State<AppState>, Path(tab): Path<String>, Json(req
     if super::fill::has_control(&req.text) {
         return (StatusCode::BAD_REQUEST, super::fill::TEXT_REFUSED).into_response();
     }
-    // A recognised harness's menus are out of Marshell's sight, and one may take the text as its answer (#464), as for
+    // A recognised harness's menus are out of StackADE's sight, and one may take the text as its answer (#464), as for
     // `fill`: the one the row names, and the one a fresh read of the tab's processes finds, since the row's reading may
     // be a second old and the Sidebar Shell's tab has no row. Before the held card is released below.
     let harness = st
@@ -1589,7 +1589,7 @@ pub(super) async fn reopen_as(
         st.0.registry.background_of(&closed_id),
     );
     // The window resizes the terminal as soon as it attaches.
-    // A name someone chose comes back; Marshell's own is given again, and follows the harness as before.
+    // A name someone chose comes back; StackADE's own is given again, and follows the harness as before.
     let name = st.0.registry.name_kept(&closed_id).then_some(saved.name);
     let created = start_session_as(
         st,
@@ -1625,7 +1625,7 @@ pub struct ResumeRequest {
     /// plan out again and refuses when it differs (the owner's ruling 17). The token's route takes a request without it
     /// and starts the plan as it is now; the window's door refuses one (`NO_PLAN`). History's Resume ignores it.
     #[serde(default)]
-    pub(super) shown: Option<marshell_protocol::api::ResumePlan>,
+    pub(super) shown: Option<stackade_protocol::api::ResumePlan>,
     /// The background the terminal draws right now, as `#rrggbb` (`CreateSessionRequest::terminal_background`). Absent:
     /// the one the tab's last shell started with; for History's Resume and Fork, whose tab is a new one, none.
     #[serde(default)]
@@ -1638,7 +1638,7 @@ pub(super) const PLAN_CHANGED: &str = "The Resume command changed. Check the bar
 /// The refusal at the window's doors (`Trusted`) when a click from Resume doesn't send what its bar showed (the owner's
 /// rulings 37 and 45 on #410): without it the click could start something the person never saw.
 pub(super) const NO_PLAN: &str =
-    "Marshell's window didn't say what the Resume bar showed, so nothing was started. Check the bar and try again.";
+    "StackADE's window didn't say what the Resume bar showed, so nothing was started. Check the bar and try again.";
 
 /// A 409 whose body tells the user why Resume cannot start the tab.
 pub(super) fn cannot_resume(reason: impl Into<String>) -> Response {
@@ -1671,29 +1671,29 @@ pub(super) fn profile_removed(st: &AppState, info: &SessionInfo) -> Option<Strin
     (!profile_known).then(|| "Its shell profile was removed.".into())
 }
 
-/// The refusal when Marshell holds a copy of the tab's Claude conversation but Claude's transcript file is gone.
+/// The refusal when StackADE holds a copy of the tab's Claude conversation but Claude's transcript file is gone.
 pub(super) const NO_CONVERSATION: &str = "Claude Code no longer has this conversation, so it can't be resumed.";
 
 /// The refusal when the transcript path a hook reported is reached through a link to a network location (ADR 0008).
 const LINK_TO_NETWORK: &str =
-    "Marshell won't open this conversation: its file is reached through a link to a network location.";
+    "StackADE won't open this conversation: its file is reached through a link to a network location.";
 
 /// The refusal when the transcript path a hook reported is reached through a link the file guard refuses for any other
 /// reason: too many links, a loop, an unreadable link, a volume mount point.
 const LINK_NOT_FOLLOWED: &str =
-    "Marshell won't open this conversation: its file is reached through a link Marshell can't follow safely.";
+    "StackADE won't open this conversation: its file is reached through a link StackADE can't follow safely.";
 
 /// The refusal when the transcript itself is on a network location with no link on its way: a mapped network drive,
 /// or a network mount inside a WSL distro (ruling 3 of issuecomment-7624903659 on #437).
-pub(super) const ON_NETWORK: &str = "Marshell won't open this conversation: its file is on a network location.";
+pub(super) const ON_NETWORK: &str = "StackADE won't open this conversation: its file is on a network location.";
 
 /// The refusal when a folder or file on the way to the transcript couldn't be read, twice, and nothing says it is a
 /// link (the owner's ruling 1 of 2026-12-11 on #437).
-const FOLDER_UNREAD: &str = "Marshell won't open this conversation: a folder on the way to its file couldn't be read.";
+const FOLDER_UNREAD: &str = "StackADE won't open this conversation: a folder on the way to its file couldn't be read.";
 
 /// The sentence a Resume, Restart or "Open in system terminal" refuses with when the file guard refuses the
 /// transcript's path, by why it refused (ruling 43 on #437), History's included (#440). A Linux link that is still one
-/// here is one whose distro Marshell may not ask, so it is a link it can't follow.
+/// here is one whose distro StackADE may not ask, so it is a link it can't follow.
 pub(super) fn linked_conversation(why: &super::files::LinkRefusal) -> &'static str {
     use super::files::LinkRefusal;
     match why {
@@ -1732,7 +1732,7 @@ impl Ask {
 /// The sentence a click is refused with when `distro`, by the name WSL lists it under, didn't answer within
 /// `CLICK_WAIT` (ruling 2 of issuecomment-7630560519 on #437).
 pub(super) fn distro_late(distro: &str) -> String {
-    format!("Marshell won't open this conversation: {distro} didn't answer in time. Try again.")
+    format!("StackADE won't open this conversation: {distro} didn't answer in time. Try again.")
 }
 
 /// What a Resume or Restart starts.
@@ -1778,21 +1778,21 @@ impl Resume {
 }
 
 /// Which conversation a Resume or Restart of `tab` should pick up, from the sessions index: the tab's latest
-/// conversation of its own agent. It never falls back to another conversation: `Err(message)` means Marshell
+/// conversation of its own agent. It never falls back to another conversation: `Err(message)` means StackADE
 /// had this one and Claude has lost it, or won't open it.
 /// - A recognised harness: `Resume::Fresh`, its plain command.
 /// - No row of the tab's agent, a row that fails the id and path check, or an own agent: `Resume::Last`.
 /// - The transcript path passes through a link the file guard refuses: `Err`, its sentence by why
 ///   (`linked_conversation`), and nothing follows it.
 /// - The transcript (Codex's rollout, agy's `transcript_full.jsonl`) is a file: `Resume::Session(id)`.
-/// - Claude's transcript is missing and Marshell holds an archive of it: `Err`, the conversation is lost.
+/// - Claude's transcript is missing and StackADE holds an archive of it: `Err`, the conversation is lost.
 /// - Claude's transcript is missing and there is no archive: the session never wrote anything (Claude may create
 ///   the file only at the first message, after the SessionStart that indexed it), so `Resume::Fresh`.
-/// - Codex's rollout is missing: `Resume::Fresh`. Marshell keeps no copy of a rollout, so a deleted one can't be
+/// - Codex's rollout is missing: `Resume::Fresh`. StackADE keeps no copy of a rollout, so a deleted one can't be
 ///   told from one Codex never wrote (slice 6a2 decision 4). So is agy's transcript: the file exists from the
 ///   first prompt, so a missing one starts fresh.
 pub(super) fn resume_session(st: &AppState, ask: Ask, tab: &str, agent: Option<&str>) -> Result<Resume, String> {
-    // A recognised harness starts again as its plain command: Marshell reads none of its conversations.
+    // A recognised harness starts again as its plain command: StackADE reads none of its conversations.
     if recognised(agent).is_some() {
         return Ok(Resume::Fresh);
     }
@@ -1806,7 +1806,7 @@ pub(super) fn resume_session(st: &AppState, ask: Ask, tab: &str, agent: Option<&
     if !crate::history::valid_session_id(&meta.session_id) {
         return Ok(Resume::Last);
     }
-    // The row lives in the Marshell home and is checked again before its id reaches a command line or its
+    // The row lives in the StackADE home and is checked again before its id reaches a command line or its
     // path a filesystem call. A row that fails counts as unknown.
     // A WSL row's transcript is on its distro's share, which only the distro the sidecar names admits; the index row
     // doesn't keep it.
@@ -1863,7 +1863,7 @@ pub(super) fn resume_session(st: &AppState, ask: Ask, tab: &str, agent: Option<&
     if present {
         return Ok(Resume::Session(meta.session_id));
     }
-    // Marshell keeps no copy of an agy transcript either; agy writes the file from the first prompt.
+    // StackADE keeps no copy of an agy transcript either; agy writes the file from the first prompt.
     if agent != "claude" {
         return Ok(Resume::Fresh);
     }
@@ -2016,7 +2016,7 @@ pub(super) async fn resume_as(
         return Err(Refusal::reason(PLAN_CHANGED));
     }
     check_agent_installed(st, &run, plan.agent()).map_err(|(_, message)| Refusal::reason(message))?;
-    // A console Marshell opened for the conversation still runs: two CLIs must not write one conversation.
+    // A console StackADE opened for the conversation still runs: two CLIs must not write one conversation.
     let folder = match &plan.dir {
         Some((dir, _)) => dir.to_string_lossy().into_owned(),
         None => start_folder(&run, None, None),
@@ -2248,7 +2248,7 @@ pub async fn focus(State(st): State<AppState>, Path(tab): Path<String>) -> Respo
     let Some(sink) = st.focus_sink() else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
-            "Marshell's window isn't there to focus.",
+            "StackADE's window isn't there to focus.",
         )
             .into_response();
     };
@@ -2260,7 +2260,7 @@ pub async fn focus(State(st): State<AppState>, Path(tab): Path<String>) -> Respo
 mod tests {
     use super::*;
 
-    /// #503, marshell-reviewer's round 3: a new tab's row is reserved off the async thread, since finding its launch
+    /// #503, stackade-reviewer's round 3: a new tab's row is reserved off the async thread, since finding its launch
     /// folder's project may wait for WSL's list of distros. The fake WSL answers with no distro, so no share is read,
     /// and the elevated spawner fails, so no process starts.
     #[test]
@@ -2388,7 +2388,7 @@ mod tests {
     }
 
     fn resolved_codex(version: Option<&str>, resume: Option<ResumeTarget<'_>>) -> Resolved {
-        let pwsh = marshell_protocol::api::Profile {
+        let pwsh = stackade_protocol::api::Profile {
             id: "pwsh".into(),
             name: "pwsh".into(),
             command: vec!["pwsh.exe".into()],
@@ -2419,8 +2419,8 @@ mod tests {
         };
         assert_eq!(a.secret.len(), 32);
         assert_ne!(a.secret, b.secret, "a new secret for each start");
-        assert!(a.argv.last().unwrap().contains(&format!("MarshellEnd={}", a.secret)));
-        // The plain argv (a console outside Marshell runs it), the bar's command and the bare command never hold it.
+        assert!(a.argv.last().unwrap().contains(&format!("StackadeEnd={}", a.secret)));
+        // The plain argv (a console outside StackADE runs it), the bar's command and the bare command never hold it.
         assert_eq!(first.argv.last().unwrap(), "& codex --no-daemon");
         assert!(!first.command.as_deref().unwrap().contains(&a.secret));
         assert!(!first.bare_command().unwrap().contains(&a.secret));
@@ -2591,15 +2591,15 @@ mod tests {
             argv_of("codex", CliTaskKind::Update, r"C:\x\codex.exe", &InstallKind::Unknown).unwrap_err(),
             (
                 StatusCode::CONFLICT,
-                "Marshell can't tell how Codex was installed.".to_string()
+                "StackADE can't tell how Codex was installed.".to_string()
             )
         );
     }
 
-    const TEST_KEY: &str = "sk-marshell-test-0000";
+    const TEST_KEY: &str = "sk-stackade-test-0000";
 
     fn preset_state(family: ShellFamily, key: fn() -> Option<String>) -> AppState {
-        let profile = marshell_protocol::api::Profile {
+        let profile = stackade_protocol::api::Profile {
             id: "p".into(),
             name: "p".into(),
             command: vec!["pwsh.exe".into()],
@@ -2677,7 +2677,7 @@ mod tests {
             refused(resolve_preset(&keyless, Some("claude"), Some("deepseek"))),
             (
                 StatusCode::BAD_REQUEST,
-                "Set DEEPSEEK_API_KEY, then restart Marshell to start DeepSeek.".to_string()
+                "Set DEEPSEEK_API_KEY, then restart StackADE to start DeepSeek.".to_string()
             )
         );
         let wsl = preset_state(ShellFamily::Wsl, || Some(TEST_KEY.into()));
@@ -2737,7 +2737,7 @@ mod tests {
         assert_eq!(resume_session(&st, Ask::Distro, "t2", Some("claude")), Ok(Resume::Last));
         assert_eq!(resume_session(&st, Ask::Distro, "t1", Some("codex")), Ok(Resume::Last));
         assert_eq!(resume_session(&st, Ask::Distro, "t1", None), Ok(Resume::Last));
-        // Marshell holds a copy of it, but Claude's file is gone: the conversation is lost.
+        // StackADE holds a copy of it, but Claude's file is gone: the conversation is lost.
         let meta = st.history().latest_for_tab("t1").unwrap();
         crate::history::archive::copy_transcript(home.path(), &meta).unwrap();
         std::fs::remove_file(&transcript).unwrap();
@@ -2863,7 +2863,7 @@ mod tests {
         let (st, _home, _work) = tab_in("never-answers", fake::silent());
         assert_eq!(
             resume_session(&st, Ask::Distro, "t1", Some("claude")),
-            Err("Marshell won't open this conversation: NoSuchDistro6k didn't answer in time. Try again.".into())
+            Err("StackADE won't open this conversation: NoSuchDistro6k didn't answer in time. Try again.".into())
         );
     }
 
@@ -2915,7 +2915,7 @@ mod tests {
     #[test]
     fn resume_session_refuses_a_file_on_a_network_location_with_its_own_sentence() {
         use crate::history::follow::fake;
-        const ON_A_SHARE: &str = "Marshell won't open this conversation: its file is on a network location.";
+        const ON_A_SHARE: &str = "StackADE won't open this conversation: its file is on a network location.";
         let home = tempfile::tempdir().unwrap();
         fake::home_on_share("on-share");
         let st =
@@ -2958,7 +2958,7 @@ mod tests {
     #[test]
     fn resume_session_never_follows_the_transcript_path_through_a_link_the_guard_refuses() {
         const CANT_FOLLOW: &str =
-            "Marshell won't open this conversation: its file is reached through a link Marshell can't follow safely.";
+            "StackADE won't open this conversation: its file is reached through a link StackADE can't follow safely.";
         let home = tempfile::tempdir().unwrap();
         let work = tempfile::tempdir().unwrap();
         let st = AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), Vec::new());
@@ -2982,22 +2982,22 @@ mod tests {
     }
 
     /// Ruling 43 on #437: the sentence names a network location only when the refused link leads to one. Every other
-    /// refusal (too many links, a loop, an unreadable link, a volume mount point) says Marshell can't follow it safely.
+    /// refusal (too many links, a loop, an unreadable link, a volume mount point) says StackADE can't follow it safely.
     #[test]
     fn a_refused_link_is_refused_with_the_sentence_for_its_reason() {
         use super::super::files::LinkRefusal;
         assert_eq!(
             linked_conversation(&LinkRefusal::Network),
-            "Marshell won't open this conversation: its file is reached through a link to a network location."
+            "StackADE won't open this conversation: its file is reached through a link to a network location."
         );
         assert_eq!(
             linked_conversation(&LinkRefusal::Other),
-            "Marshell won't open this conversation: its file is reached through a link Marshell can't follow safely."
+            "StackADE won't open this conversation: its file is reached through a link StackADE can't follow safely."
         );
         // Ruling 1 of 2026-12-11: a folder the guard couldn't read, twice, is no link at all.
         assert_eq!(
             linked_conversation(&LinkRefusal::UnreadableFolder),
-            "Marshell won't open this conversation: a folder on the way to its file couldn't be read."
+            "StackADE won't open this conversation: a folder on the way to its file couldn't be read."
         );
     }
 
@@ -3117,7 +3117,7 @@ mod tests {
         assert_eq!(resume_session(&st, Ask::Distro, "t1", Some("codex")), Ok(Resume::Last));
     }
 
-    /// Marshell keeps no copy of a Codex rollout, so a missing file can't be told from one Codex never wrote:
+    /// StackADE keeps no copy of a Codex rollout, so a missing file can't be told from one Codex never wrote:
     /// Codex starts fresh, and never with another tab's conversation (slice 6a2 decision 4).
     #[test]
     fn a_codex_tab_whose_rollout_is_gone_starts_fresh() {
@@ -3303,7 +3303,7 @@ mod tests {
     /// conversation to resume is refused, and a WSL distro runs its own program by name.
     #[test]
     fn a_recognised_harness_resolves_to_its_plain_command() {
-        let profile = |id: &str, family| marshell_protocol::api::Profile {
+        let profile = |id: &str, family| stackade_protocol::api::Profile {
             id: id.into(),
             name: id.into(),
             command: vec!["pwsh.exe".into()],
@@ -3340,7 +3340,7 @@ mod tests {
                 run("p", Some(target), None).err(),
                 Some((
                     StatusCode::BAD_REQUEST,
-                    "Copilot CLI starts with its plain command, so Marshell can't resume its conversations.".into()
+                    "Copilot CLI starts with its plain command, so StackADE can't resume its conversations.".into()
                 ))
             );
         }
@@ -3348,7 +3348,7 @@ mod tests {
 
     /// A dark terminal's colours, as a window that sends no background says them.
     fn dark() -> Colours {
-        Colours::sent(None, Some(marshell_protocol::api::ColorScheme::Dark))
+        Colours::sent(None, Some(stackade_protocol::api::ColorScheme::Dark))
     }
 
     /// The env without `PATH`, which `spawn_env` always adds.

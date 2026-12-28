@@ -54,7 +54,7 @@ const untouched = (command, tool = "Bash") => assert.equal(route(command, tool).
 
 describe("route-cargo: rewrites cargo to run through the lock (#259)", () => {
   test("a plain cargo command keeps every other field of the input", () =>
-    rewritten("cargo test -p marshell-core -j 4", `${L}cargo test -p marshell-core -j 4`));
+    rewritten("cargo test -p stackade-core -j 4", `${L}cargo test -p stackade-core -j 4`));
 
   const bash = [
     ["CARGO_BUILD_JOBS=4 cargo clippy --workspace -- -D warnings", `CARGO_BUILD_JOBS=4 ${L}cargo clippy --workspace -- -D warnings`],
@@ -107,8 +107,8 @@ describe("route-cargo: rewrites cargo to run through the lock (#259)", () => {
   for (const [from, to] of blocks) test(`PowerShell: ${from}`, () => rewritten(from, to, "PowerShell"));
 
   // A command after an assignment (PowerShell) or a prefix command (Bash).
-  test("PowerShell: $out = cargo test -p marshell-core 2>&1", () =>
-    rewritten("$out = cargo test -p marshell-core 2>&1", `$out = ${L}cargo test -p marshell-core 2>&1`, "PowerShell"));
+  test("PowerShell: $out = cargo test -p stackade-core 2>&1", () =>
+    rewritten("$out = cargo test -p stackade-core 2>&1", `$out = ${L}cargo test -p stackade-core 2>&1`, "PowerShell"));
   test("PowerShell: $null = cargo build", () => rewritten("$null = cargo build", `$null = ${L}cargo build`, "PowerShell"));
   test("Bash: timeout 600 cargo test", () => rewritten("timeout 600 cargo test", `timeout 600 ${L}cargo test`));
   test("Bash: env -u X cargo test", () => rewritten("env -u X cargo test", `env -u X ${L}cargo test`));
@@ -228,7 +228,7 @@ describe("route-cargo: a pnpm test that names no test file goes through the lock
   test("PowerShell: pnpm test src\\foo.test.ts", () => untouched("pnpm test src\\foo.test.ts", "PowerShell"));
 
   test("a cargo run and a full pnpm test take the same lock, so they wait on each other", () =>
-    rewritten("cargo test -p marshell-core -j 4 && pnpm test", `${L}cargo test -p marshell-core -j 4 && ${L}pnpm test`));
+    rewritten("cargo test -p stackade-core -j 4 && pnpm test", `${L}cargo test -p stackade-core -j 4 && ${L}pnpm test`));
 
   // A full suite gets its own reason in Monitor; a command that also builds Rust keeps cargo's.
   const MONITOR_TEST = `Monitor commands can't be rerouted, so run a full pnpm test there through the machine-wide cargo lock, which keeps two full Vitest suites from timing each other out: ${L}pnpm test <args>.`;
@@ -319,14 +319,14 @@ describe("route-cargo: a lock path with a ' in it is quoted for each shell", () 
 describe("route-cargo never approves: every routed command gets no permission decision (the owner's decision)", () => {
   // Routing only rewrites; the normal permission flow (another hook's ask or deny, the settings' rules) decides the call.
   const commands = [
-    ["Bash", "cargo test -p marshell-core"],
+    ["Bash", "cargo test -p stackade-core"],
     ["Bash", "cargo publish"],
     ["Bash", "cargo build && cargo test"],
     ["Bash", 'cargo test "$(rm -rf target2)"'],
     ["Bash", "cargo test > ~/.bashrc"],
     ["Bash", 'env -S "rm -rf x" cargo test'],
     ["Bash", "pnpm tauri build --no-bundle"],
-    ["PowerShell", "cargo test -p marshell-core"],
+    ["PowerShell", "cargo test -p stackade-core"],
     ["PowerShell", "& {cargo build}"],
     ["PowerShell", "cargo test --target-dir ${env:TEMP}/t"],
   ];
@@ -354,14 +354,14 @@ describe("route-cargo: a tauri dev in Monitor is refused with the live-check scr
   // Why: the bare wrapper would start the dev app against the real homes, which guard-shell's S6 refuses; the
   // live-check script takes the lock and sets every scratch home, so it is the safe next try.
   const LIVE =
-    "The dev app runs only in a live check, through the live-check script, which takes the machine-wide cargo lock and sets every home to a scratch folder: from the checkout's root, pwsh -NoProfile -File .claude/skills/marshell-live-check/live-check.ps1 start -Scratch <new folder>, as the marshell-live-check skill says.";
+    "The dev app runs only in a live check, through the live-check script, which takes the machine-wide cargo lock and sets every home to a scratch folder: from the checkout's root, pwsh -NoProfile -File .claude/skills/stackade-live-check/live-check.ps1 start -Scratch <new folder>, as the stackade-live-check skill says.";
   const refused = (command) =>
     assert.deepEqual(JSON.parse(route(command, "Monitor").out), {
       hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: LIVE },
     });
   test("pnpm tauri dev, with a hint that names a script that exists", () => {
     refused("pnpm tauri dev");
-    assert.ok(fs.existsSync(path.join(ROOT, ".claude", "skills", "marshell-live-check", "live-check.ps1")));
+    assert.ok(fs.existsSync(path.join(ROOT, ".claude", "skills", "stackade-live-check", "live-check.ps1")));
   });
   test("pnpm run tauri dev, with its output piped", () => refused("pnpm run tauri dev 2>&1 | grep -m1 error"));
   test("cargo tauri dev", () => refused("cargo tauri dev"));

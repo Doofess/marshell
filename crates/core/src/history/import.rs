@@ -1,4 +1,4 @@
-//! Copies the conversations Claude Code and Codex CLI ran outside Marshell into the history archive. A recognised
+//! Copies the conversations Claude Code and Codex CLI ran outside StackADE into the history archive. A recognised
 //! harness's conversations are not read.
 //!
 //! The importer owns one thread. It scans `<claude root>/<folder>/<uuid>.jsonl` and
@@ -12,10 +12,10 @@ use super::{SessionMeta, archive, sidecar_allowed, valid_session_id};
 use crate::agents::codex::rollout;
 use crate::agents::common::rfc3339_ms;
 use crate::{paths, store};
-use marshell_protocol::history::{Client, ImportStatus};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use stackade_protocol::history::{Client, ImportStatus};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -404,7 +404,7 @@ impl Worker {
             if root_refused(&root, self.walk, self.drive_is_remote) {
                 if self.refused_logged.insert(root.clone()) {
                     tracing::info!(
-                        "history import: {} is on a network location or reached through a link Marshell won't \
+                        "history import: {} is on a network location or reached through a link StackADE won't \
                          follow, so it isn't imported; it is checked again at each rescan",
                         root.display()
                     );
@@ -537,7 +537,7 @@ impl Worker {
         self.shared.copying.store(false, Ordering::SeqCst);
     }
 
-    /// False when the switch is off, the importer is stopping or Marshell is shutting down.
+    /// False when the switch is off, the importer is stopping or StackADE is shutting down.
     fn can_start(&self) -> bool {
         self.shared.on.load(Ordering::SeqCst)
             && !self.shared.stopped.load(Ordering::SeqCst)
@@ -975,8 +975,8 @@ fn codex_meta(path: &Path, text: &str, md: &std::fs::Metadata) -> Prepared {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use marshell_protocol::history::HistoryQuery;
     use serde_json::json;
+    use stackade_protocol::history::HistoryQuery;
     use std::time::SystemTime;
 
     const CLAUDE_A: &str = "00000000-0000-4000-8000-0000000000a1";
@@ -1321,7 +1321,7 @@ mod tests {
         wait_idle(&importer, 1);
         wait_for("the import's copy to end", || rig.history.is_idle());
         let side = rig.sidecar("codex", CODEX_A).unwrap();
-        assert_eq!((side.tab_id.as_str(), side.client), ("t1", Client::Marshell));
+        assert_eq!((side.tab_id.as_str(), side.client), ("t1", Client::Stackade));
         assert_eq!(rig.archived("codex", CODEX_A).as_deref(), Some(source.as_str()));
         let listed = rig.history.list(&HistoryQuery::default()).unwrap();
         assert_eq!(listed.iter().filter(|e| e.session_id == CODEX_A).count(), 1);
@@ -1329,7 +1329,7 @@ mod tests {
     }
 
     #[test]
-    fn a_marshell_session_seen_by_the_importer_stays_marshell() {
+    fn a_stackade_session_seen_by_the_importer_stays_stackade() {
         let rig = rig();
         let path = write_claude(&rig, CLAUDE_A, "cli", "2026-10-20T09:00:00.000Z");
         // The hook path saw it first, in tab t1.
@@ -1345,13 +1345,13 @@ mod tests {
         wait_idle(&importer, 1);
         let meta = rig.sidecar("claude", CLAUDE_A).unwrap();
         assert_eq!(meta.tab_id, "t1");
-        assert_eq!(meta.client, Client::Marshell);
+        assert_eq!(meta.client, Client::Stackade);
         let row = rig.history.get("claude", CLAUDE_A).unwrap().unwrap();
-        assert_eq!((row.tab_id.as_str(), row.client), ("t1", Client::Marshell));
+        assert_eq!((row.tab_id.as_str(), row.client), ("t1", Client::Stackade));
     }
 
     #[test]
-    fn the_importer_keeps_a_codex_tab_session_marshells() {
+    fn the_importer_keeps_a_codex_tab_session_stackades() {
         for note_first in [true, false] {
             let rig = rig();
             let path = write_codex(&rig, CODEX_A, "user", "2026-10-21T09:00:00.000Z", false);
@@ -1372,9 +1372,9 @@ mod tests {
                 note();
             }
             let meta = rig.sidecar("codex", CODEX_A).unwrap();
-            assert_eq!((meta.tab_id.as_str(), meta.client), ("t1", Client::Marshell));
+            assert_eq!((meta.tab_id.as_str(), meta.client), ("t1", Client::Stackade));
             let row = rig.history.get("codex", CODEX_A).unwrap().unwrap();
-            assert_eq!((row.tab_id.as_str(), row.client), ("t1", Client::Marshell));
+            assert_eq!((row.tab_id.as_str(), row.client), ("t1", Client::Stackade));
         }
     }
 

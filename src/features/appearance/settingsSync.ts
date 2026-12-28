@@ -60,7 +60,7 @@ export class SettingsSync {
     this.changesValue = next;
   }
 
-  /** Whether conversations run outside Marshell are copied. Kept from the last read, so every save sends it back unchanged. */
+  /** Whether conversations run outside StackADE are copied. Kept from the last read, so every save sends it back unchanged. */
   private importOn = true;
   /** The size limit on images, in GB. Kept from the last read, so every save sends it back unchanged. */
   private limitGb: number | null = null;
@@ -68,7 +68,7 @@ export class SettingsSync {
   private limitDays: number | null = null;
   /** The backup folder for the history. Kept from the last read, so every save sends it back unchanged. */
   private backupDir: string | null = null;
-  /** The default folder the person chose, or null for Marshell's own. Kept from the last read, so every save sends it back unchanged. */
+  /** The default folder the person chose, or null for StackADE's own. Kept from the last read, so every save sends it back unchanged. */
   private defaultFolderValue: string | null = null;
   /** Whether the one-time default-folder question was answered. Kept from the last read, so every save sends it back unchanged. */
   private defaultFolderAsked = false;
@@ -214,7 +214,7 @@ export class SettingsSync {
     this.filesValue = next;
   }
 
-  /** Whether conversations run outside Marshell are copied, as of the last read or write. True until a read works. */
+  /** Whether conversations run outside StackADE are copied, as of the last read or write. True until a read works. */
   get historyImport(): boolean {
     return this.importOn;
   }
@@ -229,7 +229,7 @@ export class SettingsSync {
     return this.backupDir;
   }
 
-  /** The default folder the person chose, as of the last read or write: null for Marshell's own. */
+  /** The default folder the person chose, as of the last read or write: null for StackADE's own. */
   get defaultFolder(): string | null {
     return this.defaultFolderValue;
   }
@@ -326,7 +326,7 @@ export class SettingsSync {
     await this.writeFlags({ right_click_pastes: on });
   }
 
-  /** Saves whether conversations run outside Marshell are copied. Reads first, like `save`, and sends every other field back unchanged, so a later appearance save keeps it. */
+  /** Saves whether conversations run outside StackADE are copied. Reads first, like `save`, and sends every other field back unchanged, so a later appearance save keeps it. */
   async setHistoryImport(on: boolean): Promise<void> {
     await this.writeFlags({ history_import: on });
   }
@@ -341,13 +341,13 @@ export class SettingsSync {
     await this.writeFlags({ history_backup_dir: dir });
   }
 
-  /** Saves the default folder, or goes back to Marshell's own with null. Reads first, like `save`, and sends every other field back unchanged. A refusal (400) rejects with the core's body as the message. */
+  /** Saves the default folder, or goes back to StackADE's own with null. Reads first, like `save`, and sends every other field back unchanged. A refusal (400) rejects with the core's body as the message. */
   async setDefaultFolder(dir: string | null): Promise<void> {
     await this.writeFlags({ default_folder: dir });
   }
 
   /**
-   * Answers the one-time question that comes when Marshell's own folder can't be made: a folder saves it as the default folder, null only
+   * Answers the one-time question that comes when StackADE's own folder can't be made: a folder saves it as the default folder, null only
    * records that the question was asked. Reads first, like `save`, and sends every other field back unchanged. A refusal (400) rejects
    * with the core's body as the message, and the question stays open.
    */

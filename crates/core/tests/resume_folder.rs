@@ -9,8 +9,8 @@ mod common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use marshell_core::server::{AppState, router};
-use marshell_protocol::api::{Profile, ShellFamily};
+use stackade_core::server::{AppState, router};
+use stackade_protocol::api::{Profile, ShellFamily};
 use std::path::Path;
 use std::time::{Duration, Instant};
 use tower::ServiceExt;
@@ -83,10 +83,10 @@ async fn open(app: &axum::Router, cwd: &Path) -> String {
 /// Posts one hook body of `agent` for `tab`, as the bridge does (`event` is agy's `--event`, which the bridge adds).
 async fn hook(app: &axum::Router, agent: &str, tab: &str, body: serde_json::Value) {
     let req = request("POST", "/v1/hook")
-        .header("x-marshell-role", "event")
-        .header("x-marshell-agent", agent)
-        .header("x-marshell-tab", tab)
-        .header("x-marshell-version", "0.0.0")
+        .header("x-stackade-role", "event")
+        .header("x-stackade-agent", agent)
+        .header("x-stackade-tab", tab)
+        .header("x-stackade-version", "0.0.0")
         .body(Body::from(body.to_string()))
         .unwrap();
     let res = app.clone().oneshot(req).await.unwrap();
@@ -265,7 +265,7 @@ async fn codexs_resume_goes_to_its_rollouts_folder_and_says_so_with_dash_c() {
     );
 }
 
-/// marshell-reviewer's Important 1 on `d99cfc62`: Command Prompt can't pass a folder that needs quoting, so on a Command
+/// stackade-reviewer's Important 1 on `d99cfc62`: Command Prompt can't pass a folder that needs quoting, so on a Command
 /// Prompt profile Codex is never told its folder with `-C`, which made every path below refuse. History's "Copy resume
 /// command", the tab's copied line, the bar's plan and `?for=resume`, History's Open in new tab and the tab's Resume all
 /// start Codex by its conversation's id, in a folder whose name has a space.
@@ -434,7 +434,7 @@ async fn antigravitys_resume_goes_to_the_workspace_its_cache_maps_to_the_convers
 fn names_harness(st: &AppState, tab: &str, agent: &str, session: &str) {
     st.registry().report_harness(
         tab,
-        marshell_core::registry::HarnessReport::Running {
+        stackade_core::registry::HarnessReport::Running {
             agent,
             session_id: Some(session),
             dir: None,
@@ -560,7 +560,7 @@ async fn moved_then_stopped(st: &AppState, tab: &str, dir: &str) {
     until("the tab stopped", || {
         st.registry()
             .row(tab)
-            .is_some_and(|r| r.state != marshell_protocol::api::SessionState::Running)
+            .is_some_and(|r| r.state != stackade_protocol::api::SessionState::Running)
     })
     .await;
 }
@@ -572,7 +572,7 @@ async fn plan_answer(app: &axum::Router, tab: &str) -> (StatusCode, serde_json::
 
 /// A reported directory is untrusted (ADR 0008), and the owner's ruling 20 on #410 treats a network location like a
 /// gone directory: a shell tab whose last current directory is a network share is never started there. The bar says
-/// it is a network location Marshell won't open, and Resume starts the shell in the launch directory. (Before ruling
+/// it is a network location StackADE won't open, and Resume starts the shell in the launch directory. (Before ruling
 /// 20 the whole Resume was refused.)
 #[tokio::test]
 async fn a_shell_whose_current_directory_is_a_network_share_starts_in_its_launch_directory() {
@@ -594,7 +594,7 @@ async fn a_shell_whose_current_directory_is_a_network_share_starts_in_its_launch
     assert_eq!(
         plan["note"],
         format!(
-            "{SHARE} is a network location, which Marshell won't open, so Resume opens the shell in the directory it \
+            "{SHARE} is a network location, which StackADE won't open, so Resume opens the shell in the directory it \
              started in."
         ),
         "{plan}"
@@ -626,7 +626,7 @@ async fn a_share_and_a_gone_launch_directory_are_both_named_and_nothing_starts()
     let after = row(&app, &tab).await;
     stop(&st, &tab);
     let both = format!(
-        "{SHARE} is a network location, which Marshell won't open, and the directory it started in, {}, no longer \
+        "{SHARE} is a network location, which StackADE won't open, and the directory it started in, {}, no longer \
          exists.",
         launch.display()
     );
@@ -668,8 +668,8 @@ async fn a_gone_current_and_a_gone_launch_directory_are_both_named() {
     );
 }
 
-/// The owner's ruling 18 on #410 (marshell-reviewer's Important 2 on `d99cfc62`): a shell tab ran Claude Code, whose
-/// conversation is gone (Marshell holds a copy, Claude Code's own file went). Resume isn't refused: one sentence says
+/// The owner's ruling 18 on #410 (stackade-reviewer's Important 2 on `d99cfc62`): a shell tab ran Claude Code, whose
+/// conversation is gone (StackADE holds a copy, Claude Code's own file went). Resume isn't refused: one sentence says
 /// so, and the shell starts in the tab's last current directory.
 #[tokio::test]
 async fn a_shell_tab_whose_harness_lost_its_conversation_offers_the_shell_where_it_was() {
@@ -694,7 +694,7 @@ async fn a_shell_tab_whose_harness_lost_its_conversation_offers_the_shell_where_
     })
     .await;
     let meta = st.history().latest_for_tab_of(&tab, "claude").unwrap();
-    marshell_core::history::archive::copy_transcript(home.path(), &meta).unwrap();
+    stackade_core::history::archive::copy_transcript(home.path(), &meta).unwrap();
     std::fs::remove_file(&transcript).unwrap();
     moved_then_stopped(&st, &tab, &current.path().to_string_lossy()).await;
 
@@ -864,7 +864,7 @@ fn no_console(
     _: &[(String, String)],
     _: Option<&std::ffi::OsStr>,
     _: &Path,
-) -> std::io::Result<marshell_core::outside::ConsoleProbe> {
+) -> std::io::Result<stackade_core::outside::ConsoleProbe> {
     Err(std::io::Error::other("no console opens in a test"))
 }
 
@@ -902,7 +902,7 @@ async fn open_outside(app: &axum::Router, tab: &str) -> (StatusCode, serde_json:
     (status, json_of(res).await)
 }
 
-/// The owner's ruling 32 on #410 (marshell-reviewer's Important A on `ab98c3ff`): a shell's last directory with no
+/// The owner's ruling 32 on #410 (stackade-reviewer's Important A on `ab98c3ff`): a shell's last directory with no
 /// Windows form (Git Bash's `/tmp`) is treated like a network location: the bar says so in the ruling's words, and
 /// Resume starts the shell in the launch directory. (Before, the whole Resume was refused.)
 #[tokio::test]
@@ -923,7 +923,7 @@ async fn a_shell_whose_last_directory_has_no_windows_form_starts_in_its_launch_d
     assert_eq!(plan["directory"], launch.path().to_string_lossy().as_ref(), "{plan}");
     assert!(plan["gone"].is_null(), "{plan}");
     assert_eq!(
-        plan["note"], "Marshell can't tell where /tmp is on this PC, so the shell opens where the tab started.",
+        plan["note"], "StackADE can't tell where /tmp is on this PC, so the shell opens where the tab started.",
         "{plan}"
     );
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -956,19 +956,19 @@ async fn a_harness_whose_last_directory_has_no_windows_form_gives_the_shell_its_
     assert_eq!(plan["start"]["kind"], "shell", "{plan}");
     assert_eq!(plan["directory"], launch.path().to_string_lossy().as_ref(), "{plan}");
     assert_eq!(
-        plan["note"], "Marshell can't tell where /usr/bin is on this PC, so the shell opens where the tab started.",
+        plan["note"], "StackADE can't tell where /usr/bin is on this PC, so the shell opens where the tab started.",
         "{plan}"
     );
     assert_eq!(open_status, StatusCode::CONFLICT, "{opened}");
     assert_eq!(
-        opened["reason"], "Marshell can't tell where /usr/bin is on this PC.",
+        opened["reason"], "StackADE can't tell where /usr/bin is on this PC.",
         "{opened}"
     );
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(after["harness"].is_null(), "{after}");
 }
 
-/// The owner's ruling 33 on #410 (marshell-reviewer's Important B on `ab98c3ff`): the bar's plan never reads a WSL
+/// The owner's ruling 33 on #410 (stackade-reviewer's Important B on `ab98c3ff`): the bar's plan never reads a WSL
 /// share, so a WSL tab's last directory shows as recorded; the click, which reads it, finds it gone and refuses under
 /// ruling 17. The core remembers that for the tab: the next bar shows the shell in the launch directory with the gone
 /// sentence, unread, and a click that sends it starts that shell. (Before, every click refused.) The directory is a
@@ -1045,7 +1045,7 @@ async fn a_directory_with_no_windows_form_and_a_gone_launch_directory_are_both_n
     assert_eq!(
         plan["reason"],
         format!(
-            "Marshell can't tell where /tmp is on this PC, and the directory it started in, {}, no longer exists.",
+            "StackADE can't tell where /tmp is on this PC, and the directory it started in, {}, no longer exists.",
             launch.display()
         ),
         "{plan}"
@@ -1113,13 +1113,13 @@ async fn a_directory_with_no_windows_form_the_bar_cant_read_is_remembered_for_th
     );
     assert_eq!(
         second["note"],
-        format!("Marshell can't tell where {odd} is on this PC, so the shell opens where the tab started."),
+        format!("StackADE can't tell where {odd} is on this PC, so the shell opens where the tab started."),
         "{second}"
     );
     assert_eq!(status, StatusCode::OK, "{body}");
 }
 
-/// #553: a WSL tab's last directory is in a distro Marshell can't tell (its profile's program is no `wsl.exe`), so it is
+/// #553: a WSL tab's last directory is in a distro StackADE can't tell (its profile's program is no `wsl.exe`), so it is
 /// opened nowhere. Unlike a directory the click must read, the first bar knows it: it shows the shell in the launch
 /// directory with ruling 32's sentence, and the first click starts that shell, for a tab launched as a harness with no
 /// conversation recorded too.
@@ -1147,7 +1147,7 @@ async fn a_directory_of_a_distro_that_cant_be_told_starts_the_shell_in_the_launc
         assert!(plan["gone"].is_null(), "{agent:?}: {plan}");
         assert_eq!(
             plan["note"],
-            "Marshell can't tell where /home/someone/proj is on this PC, so the shell opens where the tab started.",
+            "StackADE can't tell where /home/someone/proj is on this PC, so the shell opens where the tab started.",
             "{agent:?}: {plan}"
         );
         assert_eq!(status, StatusCode::OK, "{agent:?}: {body}");
@@ -1160,7 +1160,7 @@ async fn a_directory_of_a_distro_that_cant_be_told_starts_the_shell_in_the_launc
     }
 }
 
-/// The owner's ruling 41 on #410 for a network location (marshell-reviewer's Important 2 on `10f87257`): a WSL tab's
+/// The owner's ruling 41 on #410 for a network location (stackade-reviewer's Important 2 on `10f87257`): a WSL tab's
 /// last directory is a network share. The bar reads no WSL tab's directory, so it shows it as recorded; the click finds
 /// it a network location and refuses under ruling 17. The next bar shows ruling 20's sentence and the shell in the
 /// launch directory, unread, and a click that sends it starts that shell.
@@ -1197,7 +1197,7 @@ async fn a_network_directory_the_bar_cant_read_is_remembered_for_the_next_bar() 
     assert_eq!(
         second["note"],
         format!(
-            "{SHARE} is a network location, which Marshell won't open, so Resume opens the shell in the directory it \
+            "{SHARE} is a network location, which StackADE won't open, so Resume opens the shell in the directory it \
              started in."
         ),
         "{second}"
@@ -1254,7 +1254,7 @@ async fn a_recheck_drops_what_a_click_found_and_answers_the_true_plan() {
     assert_eq!(after, rechecked);
 }
 
-/// marshell-reviewer's Important 2 on `b97c8398` (#410, the owner's ruling 46): the recheck reads what the bar can't, as
+/// stackade-reviewer's Important 2 on `b97c8398` (#410, the owner's ruling 46): the recheck reads what the bar can't, as
 /// a click does. A WSL tab's last directory and its launch directory are gone, and stay gone: the bar, which reads
 /// neither, offers the shell there, and the recheck finds both gone and names both.
 #[tokio::test]
@@ -1294,7 +1294,7 @@ async fn a_recheck_reads_what_the_bar_cant_and_names_both_gone_directories() {
     assert_eq!(rechecked["reason"], both.as_str(), "{rechecked}");
 }
 
-/// marshell-reviewer's Minor 1 on `b97c8398` (#410): the recheck sits behind the token, as every route does.
+/// stackade-reviewer's Minor 1 on `b97c8398` (#410): the recheck sits behind the token, as every route does.
 #[tokio::test]
 async fn the_resume_plan_recheck_is_refused_without_the_bearer() {
     let home = tempfile::tempdir().unwrap();
@@ -1313,7 +1313,7 @@ async fn the_resume_plan_recheck_is_refused_without_the_bearer() {
     assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
 }
 
-/// marshell-reviewer's Minor on `9bc7a698` (#410): what a click found is the tab's only until the tab tells otherwise.
+/// stackade-reviewer's Minor on `9bc7a698` (#410): what a click found is the tab's only until the tab tells otherwise.
 /// A click finds the WSL tab's directory D gone; D is made again, the resumed shell goes into it and the tab stops
 /// there. The bar shows the shell in D, never "gone" from the old finding.
 #[tokio::test]
@@ -1340,7 +1340,7 @@ async fn a_directory_found_gone_then_made_again_and_entered_is_not_gone() {
     until("the tab runs again", || {
         st.registry()
             .row(&tab)
-            .is_some_and(|r| r.state == marshell_protocol::api::SessionState::Running)
+            .is_some_and(|r| r.state == stackade_protocol::api::SessionState::Running)
     })
     .await;
     moved_then_stopped(&st, &tab, &linux).await;
@@ -1403,7 +1403,7 @@ async fn a_launch_directory_a_restart_found_gone_is_the_next_bars_refusal() {
     until("the tab stopped", || {
         st.registry()
             .row(&tab)
-            .is_some_and(|r| r.state != marshell_protocol::api::SessionState::Running)
+            .is_some_and(|r| r.state != stackade_protocol::api::SessionState::Running)
     })
     .await;
     std::fs::remove_dir(&launch).unwrap();
@@ -1435,7 +1435,7 @@ async fn a_launch_directory_a_restart_found_gone_is_the_next_bars_refusal() {
 }
 
 /// The owner's ruling 35 on #410: in a shell tab, a recorded conversation whose file is gone (a Codex rollout, a Claude
-/// Code transcript Marshell holds no copy of, an Antigravity transcript) falls under ruling 18: one sentence, and the
+/// Code transcript StackADE holds no copy of, an Antigravity transcript) falls under ruling 18: one sentence, and the
 /// shell in the tab's last current directory, never the harness started fresh in its place. One test per harness, so
 /// each shows its own failure without the fix.
 #[tokio::test]
@@ -1455,7 +1455,7 @@ async fn a_shell_tabs_codex_rollout_that_is_gone_offers_the_shell_where_it_was()
     .await;
 }
 
-/// Ruling 35 for Claude Code: its transcript goes, and Marshell holds no copy of it.
+/// Ruling 35 for Claude Code: its transcript goes, and StackADE holds no copy of it.
 #[tokio::test]
 async fn a_shell_tabs_claude_code_transcript_that_is_gone_offers_the_shell_where_it_was() {
     lost_in_a_shell_tab("claude", "Claude Code", |app, st, tab, files, current| async move {

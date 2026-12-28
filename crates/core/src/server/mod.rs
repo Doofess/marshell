@@ -64,8 +64,8 @@ use axum::extract::DefaultBodyLimit;
 use axum::http::{HeaderName, HeaderValue, Method, header};
 use axum::routing::{get, patch, post, put};
 use axum::{Json, Router};
-use marshell_protocol::api::{Endpoint, Health, LayoutDoc, Platform, Profile, ProfilesDoc, Settings, ShellFamily};
-use marshell_protocol::brand;
+use stackade_protocol::api::{Endpoint, Health, LayoutDoc, Platform, Profile, ProfilesDoc, Settings, ShellFamily};
+use stackade_protocol::brand;
 use std::collections::{HashMap, HashSet};
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
@@ -100,10 +100,10 @@ fn production_elevated_spawner() -> ElevatedSpawner {
     })
 }
 
-/// Asked to bring Marshell's window forward and select a session's tab.
+/// Asked to bring StackADE's window forward and select a session's tab.
 pub type FocusSink = Arc<dyn Fn(String) + Send + Sync>;
 
-/// Whether Marshell's window is the one in front, asked of the system at each read of the view. It must answer at once
+/// Whether StackADE's window is the one in front, asked of the system at each read of the view. It must answer at once
 /// from any thread, without waiting on the shell's event loop.
 pub type InFront = Arc<dyn Fn() -> bool + Send + Sync>;
 
@@ -113,7 +113,7 @@ pub struct CoreConfig {
     pub home: PathBuf,
     /// Webview origins allowed to call the API, e.g. `http://tauri.localhost`.
     pub allowed_origins: Vec<String>,
-    /// The folder holding marshell-hook and marshell, next to the app's exe. None in tests: set up then never
+    /// The folder holding stackade-hook and stade, next to the app's exe. None in tests: set up then never
     /// copies them.
     pub programs_dir: Option<PathBuf>,
     /// Where the notifier hands what it decided (banners, sounds, flashes). None in tests that don't care:
@@ -130,14 +130,14 @@ pub struct CoreConfig {
     /// The folders of Claude Code's and Codex's conversations, for the importer. None in tests: then no importer runs,
     /// so nothing reads the real `~/.claude` or `~/.codex`.
     pub import: Option<crate::history::import::ImportRoots>,
-    /// Marshell's own default folder (`paths::builtin_default_folder()`). None in tests: then this core has none,
+    /// StackADE's own default folder (`paths::builtin_default_folder()`). None in tests: then this core has none,
     /// makes none, and a start with no folder falls back to the home folder.
     pub default_folder: Option<PathBuf>,
     /// The app is a dev build (`pnpm tauri dev`), so the config service never writes the real CLI configs
     /// (`AppState::with_dev_build`, #307). The app says so; the core never asks `cfg(debug_assertions)`, since every
     /// test is a debug build. false in tests unless a test is about it.
     pub dev_build: bool,
-    /// With `dev_build`: `MARSHELL_HOME` names a scratch home (`paths::scratch_home`), as a live check sets it along
+    /// With `dev_build`: `STACKADE_HOME` names a scratch home (`paths::scratch_home`), as a live check sets it along
     /// with every CLI's home variable, so the fence opens the folders those variables name. false on a plain dev run:
     /// there they name the person's real configs, and the fence refuses them (the owner's ruling, 2026-12-05).
     pub dev_scratch_home: bool,
@@ -149,10 +149,10 @@ pub struct CoreConfig {
 /// order of that report and the blur no longer matters. `main_tab` stays as reported: hiding to the tray never
 /// releases Mark unread's hold.
 fn effective(
-    reported: &marshell_protocol::api::UiView,
+    reported: &stackade_protocol::api::UiView,
     hidden: bool,
     in_front: Option<&InFront>,
-) -> marshell_protocol::api::UiView {
+) -> stackade_protocol::api::UiView {
     let mut view = reported.clone();
     if hidden {
         view.window_focused = false;
@@ -168,10 +168,10 @@ fn effective(
 /// `effective` of the channel's current view, for a reader that outlives the call: it holds the channel, the flag and
 /// the shell's probe, not the state. Each read borrows the channel only to clone the view.
 fn view_reader_of(
-    view: tokio::sync::watch::Receiver<marshell_protocol::api::UiView>,
+    view: tokio::sync::watch::Receiver<stackade_protocol::api::UiView>,
     hidden: Arc<AtomicBool>,
     in_front: Option<InFront>,
-) -> impl Fn() -> marshell_protocol::api::UiView + Send + Sync + 'static {
+) -> impl Fn() -> stackade_protocol::api::UiView + Send + Sync + 'static {
     move || effective(&view.borrow(), hidden.load(Ordering::SeqCst), in_front.as_ref())
 }
 
@@ -203,7 +203,7 @@ type WslVersion = (std::time::Instant, Option<String>);
 /// distro that doesn't answer.
 pub type DistroWhich = fn(&str, &[String]) -> Option<Vec<String>>;
 
-/// Where Marshell's hooks go in a WSL distro: its home as a Windows (UNC) path the core can read and write, and the
+/// Where StackADE's hooks go in a WSL distro: its home as a Windows (UNC) path the core can read and write, and the
 /// bridge's path as the distro's Linux sees it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DistroTarget {
@@ -273,7 +273,7 @@ fn wsl_distros(doc: &ProfilesDoc) -> Vec<String> {
     for distro in doc
         .profiles
         .iter()
-        .filter(|p| matches!(p.family, marshell_protocol::api::ShellFamily::Wsl))
+        .filter(|p| matches!(p.family, stackade_protocol::api::ShellFamily::Wsl))
         .filter_map(|p| crate::wsl::distro_of_argv(&p.command))
     {
         if !distros.iter().any(|d| d.to_lowercase() == distro.to_lowercase()) {
@@ -338,7 +338,7 @@ struct Inner {
     /// Runs an agent's status command (`claude auth status`, `codex login status`) and returns its exit code and output.
     /// Tests swap it, so none runs a real CLI.
     status_runner: StatusRunner,
-    /// `~/.marshell/agents.json`, read again when the file's modified time changes. `AppState::agents` adds the shipped
+    /// `~/.stackade/agents.json`, read again when the file's modified time changes. `AppState::agents` adds the shipped
     /// manifests to the valid entries.
     own_agents: crate::agents::own::OwnCache,
     /// One save of `agents.json` at a time, so the changed-since-read check and the write are not interleaved.
@@ -366,7 +366,7 @@ struct Inner {
     subagent_wait: Duration,
     /// How long a Stop is held before the row reads Done.
     done_settle: Duration,
-    /// What `marshell open` asked for and the app has not answered yet.
+    /// What `stade open` asked for and the app has not answered yet.
     opens: opens::Opens,
     /// How long the open route waits for the app's answer.
     open_wait: Duration,
@@ -374,12 +374,12 @@ struct Inner {
     config: crate::config::service::ConfigService,
     /// The sessions index and the transcript archive.
     history: Arc<crate::history::recorder::History>,
-    /// Copies conversations run outside Marshell; started once, after the backfill.
+    /// Copies conversations run outside StackADE; started once, after the backfill.
     importer: std::sync::OnceLock<Arc<crate::history::import::Importer>>,
     /// Keeps the history within its limits and its backup folder up to date; started once, at startup.
     storage: std::sync::OnceLock<Arc<crate::history::storage::Storage>>,
     /// Claude Code's settings file when a test or a caller names one; None means
-    /// `MARSHELL_CLAUDE_SETTINGS`, else `~/.claude/settings.json`.
+    /// `STACKADE_CLAUDE_SETTINGS`, else `~/.claude/settings.json`.
     claude_settings: Option<PathBuf>,
     /// Codex's `hooks.json` when a test or a caller names one; None means `$CODEX_HOME`, else `~/.codex`.
     codex_hooks: Option<PathBuf>,
@@ -392,16 +392,16 @@ struct Inner {
     /// folder is then at its default under it and the environment is not read. None means the user's home and the
     /// environment.
     ext_home: Option<PathBuf>,
-    /// The user home the `marshell` skill files are planned under when a test names one; None means the user's
+    /// The user home the `stackade` skill files are planned under when a test names one; None means the user's
     /// home, and `CLAUDE_CONFIG_DIR` from the environment. A named home also stops the environment from being read.
     skill_home: Option<PathBuf>,
     /// Home and managed settings paths for reading Claude's compact window; tests supply scratch paths.
     claude_compact_paths: Option<(PathBuf, Vec<PathBuf>)>,
     /// Where the app's own programs sit, so setting up hooks can put a missing bridge back. None in tests.
     programs_dir: Option<PathBuf>,
-    /// Marshell's own default folder, used when `settings.json` names none. None in tests that don't name one.
+    /// StackADE's own default folder, used when `settings.json` names none. None in tests that don't name one.
     default_folder: Option<PathBuf>,
-    /// Set when Marshell's own default folder couldn't be made or written (at start, or when Settings went back to it).
+    /// Set when StackADE's own default folder couldn't be made or written (at start, or when Settings went back to it).
     /// With Settings naming no folder and the question not yet answered, that is the window's cue to ask for one.
     default_folder_unusable: AtomicBool,
     /// `--version` of each agent executable with the stamp it was read at (the file's modified time). A different
@@ -448,7 +448,7 @@ struct Inner {
     /// How a hook-reported transcript path is checked and followed through a WSL distro's Linux links (#437). Tests
     /// swap it, so none asks a real distro.
     links: crate::history::follow::Links,
-    /// The distros that are running now, which the instruction library asks only when a distro holds Marshell's hooks.
+    /// The distros that are running now, which the instruction library asks only when a distro holds StackADE's hooks.
     /// Tests swap it, so none runs `wsl.exe`.
     running_distros: fn() -> Vec<String>,
     /// The running distros asked within a deadline (`follow::running_by`), for a check with a time budget (#437). None
@@ -459,7 +459,7 @@ struct Inner {
     /// The diagnostics export waiting to be read and saved.
     previews: crate::diagnostics::export::Previews,
     /// What the UI last reported it shows, for the notifier to read.
-    view: tokio::sync::watch::Sender<marshell_protocol::api::UiView>,
+    view: tokio::sync::watch::Sender<stackade_protocol::api::UiView>,
     /// Taken by `report_view` across storing a report and applying it to the registry, so two reports that race are
     /// applied in the order they were stored. Lock order: this, then the registry's lock; nothing takes them the other
     /// way round.
@@ -477,7 +477,7 @@ struct Inner {
     merge_slot: Arc<tokio::sync::Semaphore>,
 }
 
-/// How long a Working agent can go without a hook event before it reads Stuck, when `MARSHELL_STUCK_QUIET_SECS` is not set.
+/// How long a Working agent can go without a hook event before it reads Stuck, when `STACKADE_STUCK_QUIET_SECS` is not set.
 pub const DEFAULT_STUCK_QUIET: Duration = Duration::from_secs(600);
 
 /// How long a look at the default folder may take before it reads as not there.
@@ -558,7 +558,7 @@ impl AppState {
                 registry.refind_projects(again, crate::projects::project_of)
             }));
         }
-        let (view, _) = tokio::sync::watch::channel(marshell_protocol::api::UiView {
+        let (view, _) = tokio::sync::watch::channel(stackade_protocol::api::UiView {
             window_focused: false,
             visible_tabs: Vec::new(),
             main_tab: None,
@@ -769,7 +769,7 @@ impl AppState {
         self
     }
 
-    /// Names the user home under which the `marshell` skill files of all three CLIs are planned, in place of the
+    /// Names the user home under which the `stackade` skill files of all three CLIs are planned, in place of the
     /// environment. The process environment is not read either, so a `CLAUDE_CONFIG_DIR` of the developer's cannot
     /// move Claude Code's skill out of it. Call it before the state is cloned.
     pub fn with_skill_home(mut self, user_home: PathBuf) -> Self {
@@ -815,7 +815,7 @@ impl AppState {
             .programs_dir = Some(dir);
         self
     }
-    /// Names Marshell's own default folder, the one used when Settings names none. Call it before the state is
+    /// Names StackADE's own default folder, the one used when Settings names none. Call it before the state is
     /// cloned.
     pub fn with_default_folder(mut self, dir: PathBuf) -> Self {
         Arc::get_mut(&mut self.0)
@@ -823,11 +823,11 @@ impl AppState {
             .default_folder = Some(dir);
         self
     }
-    /// Records whether Marshell's own default folder could be made and written, the last time it was tried.
+    /// Records whether StackADE's own default folder could be made and written, the last time it was tried.
     pub(crate) fn set_default_folder_usable(&self, usable: bool) {
         self.0.default_folder_unusable.store(!usable, Ordering::Relaxed);
     }
-    /// Whether the window should ask for a folder now: Marshell's own couldn't be made or written, Settings names no
+    /// Whether the window should ask for a folder now: StackADE's own couldn't be made or written, Settings names no
     /// folder, and the question wasn't answered before. Doesn't look at the disk.
     pub(crate) fn default_folder_needs_choice(&self) -> bool {
         let settings = self.0.settings.lock().unwrap();
@@ -835,13 +835,13 @@ impl AppState {
             && settings.default_folder.is_none()
             && !settings.default_folder_asked
     }
-    /// The folder Settings names, else Marshell's own: the folder the window shows and the question names, whether or
+    /// The folder Settings names, else StackADE's own: the folder the window shows and the question names, whether or
     /// not terminals can start in it. Doesn't look at the disk.
     pub(crate) fn default_folder_named(&self) -> Option<PathBuf> {
         let chosen = self.0.settings.lock().unwrap().default_folder.clone();
         chosen.map(PathBuf::from).or_else(|| self.0.default_folder.clone())
     }
-    /// The folder new terminals start in: the folder Settings names, else Marshell's own, unless its last try failed
+    /// The folder new terminals start in: the folder Settings names, else StackADE's own, unless its last try failed
     /// (it isn't there, or can't be written to). Then none: terminals start in the home folder, as the question says.
     /// Doesn't look at the disk.
     pub(crate) fn default_folder_path(&self) -> Option<PathBuf> {
@@ -857,7 +857,7 @@ impl AppState {
     pub(crate) async fn default_folder_now(&self) -> Option<String> {
         folder_there(self.default_folder_path()?).await
     }
-    /// Whether Marshell's own folder is there but couldn't be written to, and is the one in use (Settings names no
+    /// Whether StackADE's own folder is there but couldn't be written to, and is the one in use (Settings names no
     /// other): the dialog and Settings then say it can't be written to, rather than that it couldn't be made or isn't
     /// there. Whether the question to the person was answered makes no difference.
     pub(crate) async fn default_folder_unwritable(&self) -> bool {
@@ -871,7 +871,7 @@ impl AppState {
             None => false,
         }
     }
-    /// Tries Marshell's own folder again when its last try failed, so a folder an administrator fixed is used again
+    /// Tries StackADE's own folder again when its last try failed, so a folder an administrator fixed is used again
     /// without a restart. Only a try that works changes anything. Looked at off the async threads and for at most 2
     /// seconds, as every look at the folder is.
     pub(crate) async fn recheck_default_folder(&self) {
@@ -1086,8 +1086,8 @@ impl AppState {
         self.0.open_wait
     }
     /// The cards of the held requests, oldest first. Each was built when its hold opened.
-    /// A card of an administrator session has no always-allow rule: Marshell can't keep one for it.
-    pub fn permission_views(&self) -> Vec<marshell_protocol::hook::PermissionView> {
+    /// A card of an administrator session has no always-allow rule: StackADE can't keep one for it.
+    pub fn permission_views(&self) -> Vec<stackade_protocol::hook::PermissionView> {
         let mut views = self.0.holds.views();
         for view in &mut views {
             if view.always_rule.is_some() && self.tab_is_elevated(&view.tab) {
@@ -1173,7 +1173,7 @@ impl AppState {
             .github = Arc::new(crate::github::GithubState::default().with_gh(path));
         self
     }
-    /// Gives a push's git these `-c` settings, after Marshell's own, so a test's push lands in a local repository while
+    /// Gives a push's git these `-c` settings, after StackADE's own, so a test's push lands in a local repository while
     /// the checkout still reads a GitHub address. Call it before the state is cloned. For tests: outside them there are
     /// none.
     pub fn with_push_config(mut self, settings: Vec<String>) -> Self {
@@ -1253,10 +1253,10 @@ impl AppState {
     }
 
     /// What `GET /v1/history/import` says. Without an importer: the switch from the settings and no work.
-    pub fn import_status(&self) -> marshell_protocol::history::ImportStatus {
+    pub fn import_status(&self) -> stackade_protocol::history::ImportStatus {
         match self.0.importer.get() {
             Some(importer) => importer.status(),
-            None => marshell_protocol::history::ImportStatus {
+            None => stackade_protocol::history::ImportStatus {
                 on: self.settings_snapshot().history_import,
                 copying: false,
                 done: 0,
@@ -1265,7 +1265,7 @@ impl AppState {
         }
     }
 
-    /// The folder holding `profiles.json`, `tasks.json` and the other files Marshell keeps.
+    /// The folder holding `profiles.json`, `tasks.json` and the other files StackADE keeps.
     pub fn home(&self) -> &std::path::Path {
         &self.0.home
     }
@@ -1290,11 +1290,11 @@ impl AppState {
         self.0.github.clone()
     }
     /// What the UI last reported it shows. Starts as an unfocused window with no visible tab.
-    pub fn view(&self) -> tokio::sync::watch::Receiver<marshell_protocol::api::UiView> {
+    pub fn view(&self) -> tokio::sync::watch::Receiver<stackade_protocol::api::UiView> {
         self.0.view.subscribe()
     }
     /// Records what the UI reports it shows.
-    pub fn report_view(&self, view: marshell_protocol::api::UiView) {
+    pub fn report_view(&self, view: stackade_protocol::api::UiView) {
         let _order = self.0.view_order.lock().unwrap();
         let applied = effective(
             &view,
@@ -1313,7 +1313,7 @@ impl AppState {
     pub fn set_window_hidden(&self, hidden: bool) {
         self.0.window_hidden.store(hidden, Ordering::SeqCst);
     }
-    pub(crate) fn effective_view(&self) -> marshell_protocol::api::UiView {
+    pub(crate) fn effective_view(&self) -> stackade_protocol::api::UiView {
         effective(
             &self.0.view.borrow(),
             self.0.window_hidden.load(Ordering::SeqCst),
@@ -1322,7 +1322,7 @@ impl AppState {
     }
     /// `effective_view` for a callback that outlives the call. It holds the channel, the flag and the probe, not
     /// the state: the state owns the sessions that own the callback.
-    pub(crate) fn view_reader(&self) -> impl Fn() -> marshell_protocol::api::UiView + Send + Sync + 'static {
+    pub(crate) fn view_reader(&self) -> impl Fn() -> stackade_protocol::api::UiView + Send + Sync + 'static {
         view_reader_of(
             self.0.view.subscribe(),
             self.0.window_hidden.clone(),
@@ -1374,7 +1374,7 @@ impl AppState {
         &self.0.previews
     }
     /// A copy of the notification settings, from memory: the notifier reads them every tick.
-    pub(crate) fn notify_settings(&self) -> marshell_protocol::api::NotifySettings {
+    pub(crate) fn notify_settings(&self) -> stackade_protocol::api::NotifySettings {
         self.0
             .settings
             .lock()
@@ -1430,7 +1430,7 @@ impl AppState {
             .profiles
             .into_iter()
             .find(|p| p.id == profile_id)
-            .filter(|p| matches!(p.family, marshell_protocol::api::ShellFamily::Wsl))
+            .filter(|p| matches!(p.family, stackade_protocol::api::ShellFamily::Wsl))
     }
     /// A WSL profile's distro: the one its command names, else the default one, which may ask `wsl.exe`. Never a
     /// shell's mark (#432).
@@ -1461,7 +1461,7 @@ impl AppState {
             Ok(conf) => attachments::automount_root(&conf),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => attachments::automount_root(""),
             Err(_) => Err(format!(
-                "Marshell couldn't read {distro}'s wsl.conf, so it can't tell where {distro} mounts the Windows drives."
+                "StackADE couldn't read {distro}'s wsl.conf, so it can't tell where {distro} mounts the Windows drives."
             )),
         };
         // Stored only if the tab wasn't removed while the share was read: the answer belongs to the tab it was asked for,
@@ -1578,8 +1578,8 @@ impl Trusted {
     /// must ask for it: an ordinary session starts through the API. An administrator agent starts in Manual.
     pub async fn create(
         &self,
-        req: marshell_protocol::api::CreateSessionRequest,
-    ) -> Result<marshell_protocol::api::CreateSessionResponse, String> {
+        req: stackade_protocol::api::CreateSessionRequest,
+    ) -> Result<stackade_protocol::api::CreateSessionResponse, String> {
         sessions::create_as(&self.0, req, true).await.map_err(|(_, text)| text)
     }
 
@@ -1588,8 +1588,8 @@ impl Trusted {
     pub async fn restart(
         &self,
         tab: &str,
-        req: marshell_protocol::api::RestartRequest,
-    ) -> Result<marshell_protocol::api::CreateSessionResponse, String> {
+        req: stackade_protocol::api::RestartRequest,
+    ) -> Result<stackade_protocol::api::CreateSessionResponse, String> {
         // The mode bar always names one, so this isn't a click it sent.
         if req.mode.is_none() {
             return Err(sessions::NO_PLAN.to_string());
@@ -1607,9 +1607,9 @@ impl Trusted {
         tab: &str,
         cols: u16,
         rows: u16,
-        shown: Option<marshell_protocol::api::ResumePlan>,
+        shown: Option<stackade_protocol::api::ResumePlan>,
         terminal_background: Option<String>,
-    ) -> Result<marshell_protocol::api::CreateSessionResponse, String> {
+    ) -> Result<stackade_protocol::api::CreateSessionResponse, String> {
         if shown.is_none() {
             return Err(sessions::NO_PLAN.to_string());
         }
@@ -1628,7 +1628,7 @@ impl Trusted {
     /// refuses one, as its Restart does, so the window asks here. It drops what the tab's clicks found, checks the plan
     /// as a click does, and answers it, or the reason there is none, as the route does. It refuses a tab that is not an
     /// administrator's, as every call here does, and nothing else.
-    pub async fn recheck(&self, tab: &str) -> Result<marshell_protocol::api::ResumePlan, String> {
+    pub async fn recheck(&self, tab: &str) -> Result<stackade_protocol::api::ResumePlan, String> {
         resume_plan::recheck_as(&self.0, tab, true)
             .await
             .map_err(sessions::Refusal::into_text)
@@ -1640,8 +1640,8 @@ impl Trusted {
         &self,
         tab: Option<String>,
         terminal_background: Option<String>,
-    ) -> Result<marshell_protocol::api::CreateSessionResponse, String> {
-        let req = marshell_protocol::api::ReopenRequest {
+    ) -> Result<stackade_protocol::api::CreateSessionResponse, String> {
+        let req = stackade_protocol::api::ReopenRequest {
             tab_id: tab,
             terminal_background,
         };
@@ -1652,7 +1652,7 @@ impl Trusted {
     pub async fn decide(
         &self,
         rid: &str,
-        decision: marshell_protocol::hook::PermissionDecision,
+        decision: stackade_protocol::hook::PermissionDecision,
     ) -> Result<(), (u16, String)> {
         let pending = self.0.holds().get(rid);
         let Some(pending) = pending else {
@@ -1965,7 +1965,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/shell-panel/adopt", post(shell_panel::adopt))
         .route(
             "/v1/hook",
-            post(hook::post).layer(DefaultBodyLimit::max(marshell_protocol::hook::HOOK_BODY_LIMIT)),
+            post(hook::post).layer(DefaultBodyLimit::max(stackade_protocol::hook::HOOK_BODY_LIMIT)),
         )
         .route(
             "/v1/diagnostics/logging",
@@ -2158,7 +2158,7 @@ impl RunningCore {
     }
 }
 
-/// `MARSHELL_STUCK_QUIET_SECS` clamped to 5..=3600 s, or the default when unset or not a number.
+/// `STACKADE_STUCK_QUIET_SECS` clamped to 5..=3600 s, or the default when unset or not a number.
 fn stuck_quiet_from_env(value: Option<&str>) -> Duration {
     match value.and_then(|v| v.trim().parse::<u64>().ok()) {
         Some(secs) => Duration::from_secs(secs.clamp(5, 3600)),
@@ -2215,9 +2215,9 @@ pub async fn start(cfg: CoreConfig) -> anyhow::Result<RunningCore> {
     // runs off the async threads.
     let home = cfg.home.clone();
     match tokio::task::spawn_blocking(move || private::secure_home(&home)).await? {
-        Ok(private::HomeAcl::Fixed) => tracing::info!("made the Marshell home owner-only"),
+        Ok(private::HomeAcl::Fixed) => tracing::info!("made the StackADE home owner-only"),
         Ok(private::HomeAcl::AlreadyPrivate) => {}
-        Err(e) => tracing::warn!("could not make the Marshell home owner-only: {e:#}"),
+        Err(e) => tracing::warn!("could not make the StackADE home owner-only: {e:#}"),
     }
     old_data::delete(&cfg.home).await;
     let endpoint_file = paths::endpoint_file(&cfg.home);
@@ -2225,7 +2225,7 @@ pub async fn start(cfg: CoreConfig) -> anyhow::Result<RunningCore> {
         .with_notification_flags(cfg.notify_paused, cfg.window_hidden)
         .with_dev_build(cfg.dev_build, cfg.dev_scratch_home)
         .with_stuck_quiet(stuck_quiet_from_env(
-            std::env::var("MARSHELL_STUCK_QUIET_SECS").ok().as_deref(),
+            std::env::var("STACKADE_STUCK_QUIET_SECS").ok().as_deref(),
         ));
     if let Some(in_front) = cfg.in_front {
         state = state.with_window_in_front(in_front);
@@ -2234,7 +2234,7 @@ pub async fn start(cfg: CoreConfig) -> anyhow::Result<RunningCore> {
         state = state.with_programs_dir(dir);
     }
     if let Some(dir) = cfg.default_folder {
-        // Marshell's own folder is made here, before the endpoint is advertised, so the first shell the window asks
+        // StackADE's own folder is made here, before the endpoint is advertised, so the first shell the window asks
         // for already finds it. Only when Settings names no folder: a chosen folder lies where the person put it,
         // possibly on a drive that isn't there now, and is never made.
         let makes = state.0.settings.lock().unwrap().default_folder.is_none();
@@ -2323,7 +2323,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_slow_folder_reads_as_not_there() {
         let home = tempfile::tempdir().unwrap();
-        let folder = home.path().join("Marshell");
+        let folder = home.path().join("StackADE");
         std::fs::create_dir_all(&folder).unwrap();
         let st = AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), Vec::new())
             .with_default_folder(folder.clone());
@@ -2340,7 +2340,7 @@ mod tests {
         assert!(took >= Duration::from_secs(2), "{took:?}");
     }
 
-    /// #503, marshell-reviewer's round 3: the start never waits for WSL, and a restored tab whose checkout needed WSL's
+    /// #503, stackade-reviewer's round 3: the start never waits for WSL, and a restored tab whose checkout needed WSL's
     /// list of distros has its project found again beside the start, which waits for WSL. The fake WSL answers with no
     /// distro, so no share is read, and runs no ask beside the readers, so only that second look asks it.
     #[test]
@@ -2353,7 +2353,7 @@ mod tests {
         }
         let home = tempfile::tempdir().unwrap();
         let work = crate::projects::wsl_worktree_for_tests(home.path());
-        let tab = marshell_protocol::api::SavedTab {
+        let tab = stackade_protocol::api::SavedTab {
             tab_id: "w".into(),
             name: "Worktree".into(),
             agent: None,
@@ -2368,7 +2368,7 @@ mod tests {
             named: None,
             terminal_background: None,
         };
-        let doc = marshell_protocol::api::LayoutDoc {
+        let doc = stackade_protocol::api::LayoutDoc {
             tabs: vec![tab],
             ..Default::default()
         };
@@ -2387,12 +2387,12 @@ mod tests {
         assert!(!asked.contains(&here), "{asked:?}");
     }
 
-    /// Marshell's own folder that is there but can't be written to is not a place terminals start in: the home folder
+    /// StackADE's own folder that is there but can't be written to is not a place terminals start in: the home folder
     /// is, as the question to the person says, until Settings names a folder.
     #[tokio::test]
     async fn an_unusable_own_folder_is_not_started_in_unless_settings_names_a_folder() {
         let home = tempfile::tempdir().unwrap();
-        let own = home.path().join("Marshell");
+        let own = home.path().join("StackADE");
         std::fs::create_dir_all(&own).unwrap();
         let st = AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), Vec::new())
             .with_default_folder(own.clone());
@@ -2421,7 +2421,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let blocker = home.path().join("blocker");
         std::fs::write(&blocker, "a file").unwrap();
-        let own = blocker.join("Marshell");
+        let own = blocker.join("StackADE");
         let st = AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), Vec::new())
             .with_default_folder(own.clone());
         st.set_default_folder_usable(false);
@@ -2464,7 +2464,7 @@ mod tests {
         let a = settings::default_folder(axum::extract::State(st.clone())).await.0;
         assert!(!a.needs_choice && !a.exists && a.unwritable && !a.chosen);
 
-        // A folder Settings names says nothing of Marshell's own.
+        // A folder Settings names says nothing of StackADE's own.
         let chosen = home.path().join("chosen");
         std::fs::create_dir_all(&chosen).unwrap();
         st.0.settings.lock().unwrap().default_folder = Some(chosen.to_string_lossy().into_owned());
@@ -2504,7 +2504,7 @@ mod tests {
 
     #[test]
     fn wsl_distros_lists_each_distro_once_in_the_first_spelling() {
-        use marshell_protocol::api::{Profile, ShellFamily};
+        use stackade_protocol::api::{Profile, ShellFamily};
         let profile = |id: &str, command: &[&str]| Profile {
             id: id.into(),
             name: id.into(),
@@ -2530,7 +2530,7 @@ mod tests {
 
     #[test]
     fn a_wsl_tab_names_its_distro_and_no_other_tab_does() {
-        use marshell_protocol::api::{Profile, ShellFamily};
+        use stackade_protocol::api::{Profile, ShellFamily};
         let profile = |id: &str, command: &[&str], family| Profile {
             id: id.into(),
             name: id.into(),

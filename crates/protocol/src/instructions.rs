@@ -1,17 +1,17 @@
 //! The instruction library's types (slice 8a): named docs at user and project level, and the copies
-//! Marshell writes of them into each CLI's own rule files.
+//! StackADE writes of them into each CLI's own rule files.
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-/// Where a library doc lives: in the Marshell home (every project) or in one project's repo.
+/// Where a library doc lives: in the StackADE home (every project) or in one project's repo.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 #[ts(export)]
 pub enum DocScope {
-    /// `<Marshell home>/instructions/<name>.md`, loaded in every project.
+    /// `<StackADE home>/instructions/<name>.md`, loaded in every project.
     User,
-    /// `<project>/.marshell/instructions/<name>.md`, committed with the repo.
+    /// `<project>/.stackade/instructions/<name>.md`, committed with the repo.
     Project,
 }
 
@@ -24,7 +24,7 @@ pub struct LibraryDoc {
     /// The doc's file, as the page shows it.
     pub path: String,
     pub description: String,
-    /// The CLIs the doc is for, in Marshell's CLI order.
+    /// The CLIs the doc is for, in StackADE's CLI order.
     pub clis: Vec<String>,
     pub globs: Vec<String>,
     /// A project doc's On switch; always true for a user doc.
@@ -46,21 +46,21 @@ pub struct LibraryDoc {
 pub enum CopyState {
     /// The copy is what the doc renders now.
     InSync,
-    /// The copy is as Marshell wrote it, from an older version of the doc.
+    /// The copy is as StackADE wrote it, from an older version of the doc.
     OutOfDate,
     /// The doc wants a copy here and there is none yet.
     Missing,
-    /// The copy doesn't hash to its marker: someone edited it after Marshell wrote it.
+    /// The copy doesn't hash to its marker: someone edited it after StackADE wrote it.
     ChangedOutside,
-    /// A copy no doc wants any more, as Marshell wrote it; Review removes it.
+    /// A copy no doc wants any more, as StackADE wrote it; Review removes it.
     Extra,
-    /// A file of the copy's name that Marshell didn't write; Marshell leaves it.
+    /// A file of the copy's name that StackADE didn't write; StackADE leaves it.
     Taken,
     /// The doc gets no copy in this CLI; the row's notes say why.
     NoCopy,
     /// A stopped distro: its copies wait until it runs again.
     Waiting,
-    /// Marshell may not write this copy.
+    /// StackADE may not write this copy.
     Refused,
 }
 
@@ -84,7 +84,7 @@ pub struct CopyRow {
     /// Sentences the row shows under its state.
     pub notes: Vec<String>,
     /// The row offers "Put the doc's text back" and "Use this copy's text": a copy the doc wants, changed outside
-    /// Marshell. A copy no doc wants, edited by hand, is left as it is and offers neither.
+    /// StackADE. A copy no doc wants, edited by hand, is left as it is and offers neither.
     #[serde(default, skip_serializing_if = "is_false")]
     #[ts(optional, as = "Option<bool>")]
     pub fixes: bool,
@@ -120,7 +120,7 @@ pub struct LibraryView {
     pub project_orphans: Vec<CopyRow>,
     /// Copies Review would write or remove.
     pub out_of_date: u32,
-    /// Copies of docs that exist, edited outside Marshell.
+    /// Copies of docs that exist, edited outside StackADE.
     pub changed_outside: u32,
     /// The CLIs found on this PC.
     pub found: Vec<String>,
@@ -179,7 +179,7 @@ pub struct LibraryReview {
     pub project: Option<String>,
 }
 
-/// One of the two fixes for a copy changed outside Marshell.
+/// One of the two fixes for a copy changed outside StackADE.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct CopyFix {
@@ -208,7 +208,7 @@ mod tests {
         );
         let row = CopyRow {
             cli: None,
-            distro: Some("MarshellTestDistro".into()),
+            distro: Some("StackadeTestDistro".into()),
             path: None,
             state: CopyState::Waiting,
             notes: vec![],
@@ -216,7 +216,7 @@ mod tests {
         };
         assert_eq!(
             serde_json::to_string(&row).unwrap(),
-            r#"{"distro":"MarshellTestDistro","state":"waiting","notes":[]}"#
+            r#"{"distro":"StackadeTestDistro","state":"waiting","notes":[]}"#
         );
     }
 }

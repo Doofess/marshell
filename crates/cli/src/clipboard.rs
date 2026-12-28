@@ -129,7 +129,7 @@ pub fn copy_text(text: &str) -> Result<(), String> {
 /// Only Windows answers Copy (`sent_delivery` in the core), so elsewhere there is nothing to copy for.
 #[cfg(not(windows))]
 pub fn copy_text(_text: &str) -> Result<(), String> {
-    Err("Marshell can't reach the clipboard here.".into())
+    Err("StackADE can't reach the clipboard here.".into())
 }
 
 #[cfg(test)]

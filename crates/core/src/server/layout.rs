@@ -2,7 +2,7 @@ use super::AppState;
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
-use marshell_protocol::api::{LayoutDoc, ViewLayout};
+use stackade_protocol::api::{LayoutDoc, ViewLayout};
 
 pub async fn get(State(st): State<AppState>) -> Json<LayoutDoc> {
     Json(st.0.layout.lock().unwrap().clone())

@@ -9,7 +9,7 @@ import { useAnnounceOnce } from "../../lib/useAnnounceOnce";
 import "./AdvancedSection.css";
 
 export const EXPIRED = "This export has expired. Prepare it again.";
-export const LOGGING_UNREADABLE = "Couldn't read the log setting from Marshell's core. Close this and try again.";
+export const LOGGING_UNREADABLE = "Couldn't read the log setting from StackADE's core. Close this and try again.";
 export const PREPARE_FAILED = "Couldn't prepare the export. Try again.";
 
 export function exportReadyMessage(preview: ExportPreview): string {
@@ -92,7 +92,7 @@ export function AdvancedView({
                 checked={logging.available && logging.detailed}
                 disabled={!logging.available}
                 onChange={on.onDetailed}
-                reason={logging.available ? "Writes debug lines to Marshell's log until Marshell restarts." : "Logging isn't running in this build."}
+                reason={logging.available ? "Writes debug lines to StackADE's log until StackADE restarts." : "Logging isn't running in this build."}
               />
             )}
           </section>

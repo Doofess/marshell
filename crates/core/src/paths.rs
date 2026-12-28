@@ -1,14 +1,14 @@
-use marshell_protocol::brand;
+use stackade_protocol::brand;
 use std::path::{Path, PathBuf};
 
-/// Root of everything Marshell stores: `$MARSHELL_HOME` if set and not empty (tests, and a dev build: `dev_home`), else
-/// `~/.marshell`.
+/// Root of everything StackADE stores: `$STACKADE_HOME` if set and not empty (tests, and a dev build: `dev_home`), else
+/// `~/.stackade`.
 pub fn home_dir() -> anyhow::Result<PathBuf> {
     home_dir_from(std::env::var_os(brand::env_var("HOME")), dirs::home_dir())
         .ok_or_else(|| anyhow::anyhow!("could not find the user's home directory"))
 }
 
-/// `home_dir` with `$MARSHELL_HOME` and the OS's profile passed in.
+/// `home_dir` with `$STACKADE_HOME` and the OS's profile passed in.
 fn home_dir_from(over: Option<std::ffi::OsString>, user_home: Option<PathBuf>) -> Option<PathBuf> {
     match over.filter(|dir| !dir.is_empty()) {
         Some(dir) => Some(PathBuf::from(dir)),
@@ -16,7 +16,7 @@ fn home_dir_from(over: Option<std::ffi::OsString>, user_home: Option<PathBuf>) -
     }
 }
 
-/// The variable that marks a live check, `MARSHELL_LIVE_CHECK`: a dev build is in scratch mode only when it is `1`
+/// The variable that marks a live check, `STACKADE_LIVE_CHECK`: a dev build is in scratch mode only when it is `1`
 /// (the owner's ruling of 2026-12-05). `live-check.ps1` sets it. Release builds never read it.
 pub fn live_check_var() -> String {
     brand::env_var("LIVE_CHECK")
@@ -33,15 +33,15 @@ pub fn live_check_from(marker: Option<&str>) -> bool {
 }
 
 /// The home a dev build (`pnpm tauri dev`) sets for itself and everything it starts, or `None` to leave it be:
-/// `~/.marshell-dev`, so a dev run never shares an installed Marshell's home, even when `$MARSHELL_HOME` is set. Only
+/// `~/.stackade-dev`, so a dev run never shares an installed StackADE's home, even when `$STACKADE_HOME` is set. Only
 /// in a live check (`live_check`) does a set home win, and only a scratch one (`scratch_home_from`). Without the marker
-/// a permanently set `MARSHELL_HOME=D:\MarshellData` would make a plain dev run share an installed Marshell's home; and
-/// with it, `MARSHELL_HOME=~/.marshell` would (#323's review).
+/// a permanently set `STACKADE_HOME=D:\StackadeData` would make a plain dev run share an installed StackADE's home; and
+/// with it, `STACKADE_HOME=~/.stackade` would (#323's review).
 pub fn dev_home() -> Option<PathBuf> {
     dev_home_from(std::env::var_os(brand::env_var("HOME")), live_check(), dirs::home_dir())
 }
 
-/// `dev_home` with `$MARSHELL_HOME`, the live-check marker and the OS's profile passed in.
+/// `dev_home` with `$STACKADE_HOME`, the live-check marker and the OS's profile passed in.
 pub fn dev_home_from(
     over: Option<std::ffi::OsString>,
     live_check: bool,
@@ -58,10 +58,14 @@ pub fn os_profile() -> Option<PathBuf> {
     dirs::home_dir()
 }
 
-/// Whether `$MARSHELL_HOME` names a scratch home, as a live check sets it along with every CLI's home variable: in a
-/// live check (`live_check`), set, not empty, and neither `~/.marshell` nor the `~/.marshell-dev` a dev build defaults
-/// to and hands everything it starts. Only then does a dev build's fence open the folders the CLI home variables name
-/// (`DevFence`, the owner's rulings of 2026-12-05).
+/// The homes under the project's old name. Guard: they are the owner's backup (#722), so no dev build may take one as a
+/// scratch home (`scratch_home_from`) or a scratch root (`config::guard`). Nothing reads them.
+pub(crate) const OLD_HOME_DIR_NAMES: [&str; 2] = [".marshell", ".marshell-dev"];
+
+/// Whether `$STACKADE_HOME` names a scratch home, as a live check sets it along with every CLI's home variable: in a
+/// live check (`live_check`), set, not empty, and neither `~/.stackade` nor the `~/.stackade-dev` a dev build defaults
+/// to and hands everything it starts, nor a home under the old name (`OLD_HOME_DIR_NAMES`). Only then does a dev
+/// build's fence open the folders the CLI home variables name (`DevFence`, the owner's rulings of 2026-12-05).
 pub fn scratch_home() -> bool {
     scratch_home_from(
         std::env::var_os(brand::env_var("HOME")),
@@ -70,9 +74,9 @@ pub fn scratch_home() -> bool {
     )
 }
 
-/// `scratch_home` with `$MARSHELL_HOME`, the live-check marker and the OS's profile passed in.
+/// `scratch_home` with `$STACKADE_HOME`, the live-check marker and the OS's profile passed in.
 pub fn scratch_home_from(over: Option<std::ffi::OsString>, live_check: bool, os_profile: Option<&Path>) -> bool {
-    // Outside a live check no home is scratch, whatever `MARSHELL_HOME` says.
+    // Outside a live check no home is scratch, whatever `STACKADE_HOME` says.
     if !live_check {
         return false;
     }
@@ -83,14 +87,15 @@ pub fn scratch_home_from(over: Option<std::ffi::OsString>, live_check: bool, os_
     let Some(profile) = os_profile else {
         return false;
     };
-    // By every spelling Windows opens alike, and where a link leads: `C:/Users/me/.marshell-dev` (Git Bash) is the
+    // By every spelling Windows opens alike, and where a link leads: `C:/Users/me/.stackade-dev` (Git Bash) is the
     // default home, and taking it for scratch would open the real configs the CLI home variables name.
     ![brand::HOME_DIR_NAME, brand::DEV_HOME_DIR_NAME]
         .iter()
+        .chain(&OLD_HOME_DIR_NAMES)
         .any(|name| crate::config::guard::same_folder(Path::new(&home), &profile.join(name)))
 }
 
-/// Where a picture of a page is saved: `$MARSHELL_DOWNLOADS` when set and not empty (tests and live checks),
+/// Where a picture of a page is saved: `$STACKADE_DOWNLOADS` when set and not empty (tests and live checks),
 /// else the person's Downloads folder. `dirs` asks the system for the known folder and doesn't follow `USERPROFILE`.
 pub fn downloads_dir() -> Option<PathBuf> {
     downloads_dir_from(std::env::var_os(brand::env_var("DOWNLOADS")))
@@ -103,9 +108,9 @@ fn downloads_dir_from(over: Option<std::ffi::OsString>) -> Option<PathBuf> {
     }
 }
 
-/// Marshell's own default folder: `$MARSHELL_DEFAULT_FOLDER` when set and not empty (live checks), else on Windows
-/// `Marshell` at the root of the system drive (`C:\Marshell`: a standard user can make a folder there), else
-/// `<home>/Marshell` in the person's home folder. None when there is neither a drive nor a home folder.
+/// StackADE's own default folder: `$STACKADE_DEFAULT_FOLDER` when set and not empty (live checks), else on Windows
+/// `StackADE` at the root of the system drive (`C:\StackADE`: a standard user can make a folder there), else
+/// `<home>/StackADE` in the person's home folder. None when there is neither a drive nor a home folder.
 pub fn builtin_default_folder() -> Option<PathBuf> {
     builtin_default_folder_from(
         std::env::var_os(brand::env_var("DEFAULT_FOLDER")),
@@ -114,7 +119,7 @@ pub fn builtin_default_folder() -> Option<PathBuf> {
     )
 }
 
-/// `system_drive` is the root of the system drive, given only where Marshell's folder lies there (Windows).
+/// `system_drive` is the root of the system drive, given only where StackADE's folder lies there (Windows).
 fn builtin_default_folder_from(
     over: Option<std::ffi::OsString>,
     home: Option<PathBuf>,
@@ -156,9 +161,9 @@ pub fn agents_file(home: &Path) -> PathBuf {
     home.join("agents.json")
 }
 
-/// `<home>/logs/marshell.log`: the core's own log. Older copies are `marshell.log.1` to `.4`.
-pub fn marshell_log(home: &Path) -> PathBuf {
-    home.join("logs").join("marshell.log")
+/// `<home>/logs/stackade.log`: the core's own log. Older copies are `stackade.log.1` to `.4`.
+pub fn stackade_log(home: &Path) -> PathBuf {
+    home.join("logs").join("stackade.log")
 }
 
 /// `<home>/logs/crash.log`: one line per panic.
@@ -191,7 +196,7 @@ pub fn index_file(home: &Path) -> PathBuf {
     history_dir(home).join("index.sqlite")
 }
 
-/// `<home>/history/recordings`: where Marshell recorded terminals until #699, one asciicast file per session run,
+/// `<home>/history/recordings`: where StackADE recorded terminals until #699, one asciicast file per session run,
 /// `<tab>-<unix ms>.cast`. Nothing writes there, and each start deletes what is left (`server::old_data`).
 pub fn recordings_dir(home: &Path) -> PathBuf {
     home.join("history").join("recordings")
@@ -202,7 +207,7 @@ pub fn attachments_dir(home: &Path) -> PathBuf {
     home.join("attachments")
 }
 
-/// `<home>/shell`: the shell integration scripts, owned and rewritten by Marshell.
+/// `<home>/shell`: the shell integration scripts, owned and rewritten by StackADE.
 pub fn shell_dir(home: &Path) -> PathBuf {
     home.join("shell")
 }
@@ -217,12 +222,12 @@ pub fn app_record(home: &Path) -> PathBuf {
     bin_dir(home).join("app.json")
 }
 
-/// `<home>/bin/marshell-hook` (`.exe` on Windows).
+/// `<home>/bin/stackade-hook` (`.exe` on Windows).
 pub fn bridge_exe(home: &Path) -> PathBuf {
-    bin_dir(home).join(format!("marshell-hook{}", std::env::consts::EXE_SUFFIX))
+    bin_dir(home).join(format!("stackade-hook{}", std::env::consts::EXE_SUFFIX))
 }
 
-/// `<home>/bin/marshell` (`.exe` on Windows): the command line program.
+/// `<home>/bin/stade` (`.exe` on Windows): the command line program.
 pub fn cli_exe(home: &Path) -> PathBuf {
     bin_dir(home).join(format!("{}{}", brand::CLI_BIN, std::env::consts::EXE_SUFFIX))
 }
@@ -252,7 +257,7 @@ pub fn drafts_dir(home: &Path) -> PathBuf {
     home.join("drafts")
 }
 
-/// `<home>/git-sandbox`: one git folder of Marshell's own per checkout, which the Changes panel runs git
+/// `<home>/git-sandbox`: one git folder of StackADE's own per checkout, which the Changes panel runs git
 /// against so that no config of the repository is read (spike S15).
 pub fn git_sandbox_dir(home: &Path) -> PathBuf {
     home.join("git-sandbox")
@@ -263,7 +268,7 @@ pub fn gh_dir(home: &Path) -> PathBuf {
     home.join("gh")
 }
 
-/// `<home>/managed.json`: the config entries Marshell wrote.
+/// `<home>/managed.json`: the config entries StackADE wrote.
 pub fn managed_file(home: &Path) -> PathBuf {
     home.join("managed.json")
 }
@@ -272,11 +277,11 @@ pub fn managed_file(home: &Path) -> PathBuf {
 mod tests {
     use super::*;
 
-    /// An empty `MARSHELL_HOME` taken as a home would be the folder Marshell was started from (#580's review).
+    /// An empty `STACKADE_HOME` taken as a home would be the folder StackADE was started from (#580's review).
     #[test]
-    fn an_empty_marshell_home_counts_as_not_set() {
+    fn an_empty_stackade_home_counts_as_not_set() {
         let user = PathBuf::from("user");
-        let default = Some(user.join(".marshell"));
+        let default = Some(user.join(".stackade"));
         assert_eq!(home_dir_from(Some("".into()), Some(user.clone())), default);
         assert_eq!(home_dir_from(None, Some(user.clone())), default);
         assert_eq!(home_dir_from(Some("".into()), None), None);
@@ -295,7 +300,7 @@ mod tests {
     }
 
     #[test]
-    fn the_builtin_default_folder_is_the_override_else_the_system_drive_else_home_marshell() {
+    fn the_builtin_default_folder_is_the_override_else_the_system_drive_else_home_stackade() {
         let home = PathBuf::from("home-dir");
         let drive = Some(PathBuf::from("S:\\"));
         // The override wins over everything.
@@ -303,8 +308,8 @@ mod tests {
             builtin_default_folder_from(Some("D:/x".into()), Some(home.clone()), drive.clone()),
             Some(PathBuf::from("D:/x"))
         );
-        // Where there is a system drive, Marshell's folder is at its root, never the home folder's `Marshell`.
-        let at_root = PathBuf::from("S:\\").join("Marshell");
+        // Where there is a system drive, StackADE's folder is at its root, never the home folder's `StackADE`.
+        let at_root = PathBuf::from("S:\\").join("StackADE");
         assert_eq!(
             builtin_default_folder_from(Some("".into()), Some(home.clone()), drive.clone()),
             Some(at_root.clone())
@@ -314,20 +319,20 @@ mod tests {
             Some(at_root.clone())
         );
         assert_eq!(builtin_default_folder_from(None, None, drive.clone()), Some(at_root));
-        // Nothing points at the home folder's `Marshell`: that folder and its files stay as they are.
+        // Nothing points at the home folder's `StackADE`: that folder and its files stay as they are.
         assert_ne!(
             builtin_default_folder_from(None, Some(home.clone()), drive),
-            Some(home.join("Marshell"))
+            Some(home.join("StackADE"))
         );
-        // Elsewhere it is the home folder's `Marshell`.
-        let marshell = home.join("Marshell");
+        // Elsewhere it is the home folder's `StackADE`.
+        let stackade = home.join("StackADE");
         assert_eq!(
             builtin_default_folder_from(None, Some(home.clone()), None),
-            Some(marshell.clone())
+            Some(stackade.clone())
         );
         assert_eq!(
             builtin_default_folder_from(Some("".into()), Some(home), None),
-            Some(marshell)
+            Some(stackade)
         );
         assert_eq!(builtin_default_folder_from(None, None, None), None);
     }
@@ -341,7 +346,7 @@ mod tests {
         assert_eq!(system_drive_root(None), PathBuf::from("C:\\"));
     }
 
-    /// Only `MARSHELL_LIVE_CHECK=1` marks a live check (the owner's ruling of 2026-12-05).
+    /// Only `STACKADE_LIVE_CHECK=1` marks a live check (the owner's ruling of 2026-12-05).
     #[test]
     fn only_a_marker_of_1_is_a_live_check() {
         assert!(live_check_from(Some("1")));
@@ -351,13 +356,13 @@ mod tests {
         }
     }
 
-    /// In a live check (the marker set), a set home wins; outside one, a dev build takes `~/.marshell-dev` whatever
-    /// `MARSHELL_HOME` says, so a permanently set `MARSHELL_HOME` never makes a plain dev run share an installed
-    /// Marshell's home (#323's review).
+    /// In a live check (the marker set), a set home wins; outside one, a dev build takes `~/.stackade-dev` whatever
+    /// `STACKADE_HOME` says, so a permanently set `STACKADE_HOME` never makes a plain dev run share an installed
+    /// StackADE's home (#323's review).
     #[test]
-    fn a_dev_build_takes_marshell_dev_unless_a_live_check_sets_a_home() {
+    fn a_dev_build_takes_stackade_dev_unless_a_live_check_sets_a_home() {
         let user = PathBuf::from("user-home");
-        let dev = user.join(".marshell-dev");
+        let dev = user.join(".stackade-dev");
         for live in [false, true] {
             assert_eq!(dev_home_from(None, live, Some(user.clone())), Some(dev.clone()));
             assert_eq!(
@@ -373,13 +378,13 @@ mod tests {
     }
 
     /// In a live check a set home wins only when it is a scratch home (`scratch_home_from`): the installed
-    /// `~/.marshell`, or the dev `~/.marshell-dev`, by any case or a trailing separator, gives `~/.marshell-dev`, so a
-    /// dev app never shares an installed Marshell's home or overwrites its `run/endpoint.json` (#323's review, round 3).
+    /// `~/.stackade`, or the dev `~/.stackade-dev`, by any case or a trailing separator, gives `~/.stackade-dev`, so a
+    /// dev app never shares an installed StackADE's home or overwrites its `run/endpoint.json` (#323's review, round 3).
     #[test]
     fn a_live_check_keeps_only_a_scratch_home() {
         let user = PathBuf::from("user-home");
-        let dev = user.join(".marshell-dev");
-        for name in [".marshell", ".marshell-dev"] {
+        let dev = user.join(".stackade-dev");
+        for name in [".stackade", ".stackade-dev"] {
             let own = user.join(name).to_string_lossy().into_owned();
             let mut spellings = vec![own.clone(), format!("{own}{}", std::path::MAIN_SEPARATOR)];
             if cfg!(windows) {
@@ -403,8 +408,8 @@ mod tests {
         assert_eq!(dev_home_from(Some("scratch-home".into()), true, None), None);
     }
 
-    /// Only a `MARSHELL_HOME` set to a home of its own, in a live check, is a scratch home: not an unset or empty one,
-    /// not the `~/.marshell-dev` a dev app hands the programs it starts, nor the real `~/.marshell`, by any spelling,
+    /// Only a `STACKADE_HOME` set to a home of its own, in a live check, is a scratch home: not an unset or empty one,
+    /// not the `~/.stackade-dev` a dev app hands the programs it starts, nor the real `~/.stackade`, by any spelling,
     /// and none at all without the marker.
     #[test]
     fn only_a_home_of_its_own_is_a_scratch_home() {
@@ -416,26 +421,49 @@ mod tests {
         assert!(!scratch_home_from(Some("scratch-home".into()), true, None));
         assert!(!scratch_home_from(None, true, Some(&profile)));
         assert!(!scratch_home_from(Some("".into()), true, Some(&profile)));
-        assert!(!scratch_home_from(own(".marshell-dev"), true, Some(&profile)));
-        assert!(!scratch_home_from(own(".marshell"), true, Some(&profile)));
+        assert!(!scratch_home_from(own(".stackade-dev"), true, Some(&profile)));
+        assert!(!scratch_home_from(own(".stackade"), true, Some(&profile)));
         let trailing = format!(
             "{}{}",
-            profile.join(".marshell-dev").display(),
+            profile.join(".stackade-dev").display(),
             std::path::MAIN_SEPARATOR
         );
         assert!(!scratch_home_from(Some(trailing.into()), true, Some(&profile)));
     }
 
-    /// Every spelling Windows opens as `~/.marshell` or `~/.marshell-dev` is no scratch home: forward slashes (Git
-    /// Bash), the `\\?\` form, a trailing `\.` or space, and a link to one. Were it scratch, a plain dev run would open
-    /// what a permanently set `CODEX_HOME` names, the person's real config.
+    /// The homes under the old name are the owner's backup (#722): in a live check neither is a scratch home, by any
+    /// case or a trailing separator, so a dev build takes `~/.stackade-dev` instead.
+    #[test]
+    fn a_home_under_the_old_name_is_no_scratch_home() {
+        let user = PathBuf::from("user-home");
+        // The old names (#722).
+        for name in [".marshell", ".marshell-dev"] {
+            let old = user.join(name).to_string_lossy().into_owned();
+            let mut spellings = vec![old.clone(), format!("{old}{}", std::path::MAIN_SEPARATOR)];
+            if cfg!(windows) {
+                spellings.push(old.to_uppercase());
+            }
+            for spelt in spellings {
+                assert_eq!(
+                    dev_home_from(Some(spelt.clone().into()), true, Some(user.clone())),
+                    Some(user.join(".stackade-dev")),
+                    "{spelt}"
+                );
+            }
+        }
+    }
+
+    /// Every spelling Windows opens as `~/.stackade` or `~/.stackade-dev`, or as a home under the old name (#722), is
+    /// no scratch home: forward slashes (Git Bash), the `\\?\` form, a trailing `\.` or space, and a link to one. Were
+    /// it scratch, a plain dev run would open what a permanently set `CODEX_HOME` names, the person's real config.
     #[cfg(windows)]
     #[test]
     fn no_spelling_of_the_default_homes_is_a_scratch_home() {
         let dir = tempfile::tempdir().unwrap();
         let tmp = crate::projects::canonical(dir.path());
         let profile = tmp.join("me");
-        for name in [".marshell", ".marshell-dev"] {
+        // The last two are the old names (#722).
+        for name in [".stackade", ".stackade-dev", ".marshell", ".marshell-dev"] {
             std::fs::create_dir_all(profile.join(name)).unwrap();
             let own = profile.join(name).to_string_lossy().into_owned();
             for spelt in [
@@ -475,20 +503,20 @@ mod tests {
         assert!(scratch_home_from(Some(scratch.clone().into()), true, Some(&profile)));
         let slashes = scratch.to_string_lossy().replace('\\', "/");
         assert!(scratch_home_from(Some(slashes.into()), true, Some(&profile)));
-        // `.marshell-dev2` beside the default is a home of its own.
-        let beside = profile.join(".marshell-dev2");
+        // `.stackade-dev2` beside the default is a home of its own.
+        let beside = profile.join(".stackade-dev2");
         assert!(scratch_home_from(Some(beside.into()), true, Some(&profile)));
     }
 
     #[test]
     fn app_record_is_in_bin() {
-        let p = app_record(Path::new("/x/.marshell"));
+        let p = app_record(Path::new("/x/.stackade"));
         assert!(p.ends_with("bin/app.json") || p.ends_with(r"bin\app.json"));
     }
 
     #[test]
     fn endpoint_file_is_under_run() {
-        let p = endpoint_file(Path::new("/x/.marshell"));
+        let p = endpoint_file(Path::new("/x/.stackade"));
         assert!(p.ends_with("run/endpoint.json") || p.ends_with("run\\endpoint.json"));
     }
 }

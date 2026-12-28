@@ -31,7 +31,7 @@ function pdfjsType(file: string): string {
 function pdfjsAssets(): Plugin {
   const root = join(dirname(createRequire(import.meta.url).resolve("pdfjs-dist/package.json")));
   return {
-    name: "marshell-pdfjs-assets",
+    name: "stackade-pdfjs-assets",
     configureServer(server) {
       server.middlewares.use("/pdfjs", (req, res, next) => {
         const rel = decodeURIComponent((req.url ?? "").split("?")[0]!).replace(/^\/+/, "");
@@ -57,7 +57,7 @@ export default defineConfig({
   plugins: [react(), pdfjsAssets()],
   clearScreen: false,
   server: { port: 1420, strictPort: true },
-  // cssTarget: the webviews Marshell ships on (WebView2, WKWebView, WebKitGTK) all handle light-dark() and oklch()
+  // cssTarget: the webviews StackADE ships on (WebView2, WKWebView, WebKitGTK) all handle light-dark() and oklch()
   // natively. An older target makes the minifier rewrite light-dark() into variables that ignore a nested
   // color-scheme, which breaks forced-dark or side-by-side light panels.
   build: { target: "es2022", cssTarget: ["chrome123", "safari17.5"] },

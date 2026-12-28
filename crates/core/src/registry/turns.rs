@@ -2,7 +2,7 @@
 //! Everything here runs under the registry's lock, so a hook task, a settle timer and a view report each see the
 //! others' changes whole.
 
-use marshell_protocol::api::{LiveState, LiveStatus, Turns, UiView};
+use stackade_protocol::api::{LiveState, LiveStatus, Turns, UiView};
 
 /// A live status's identity as a turn: its state and when that state began. A report that keeps both is the same turn.
 pub(super) fn key(live: Option<&LiveStatus>) -> Option<(LiveState, u64)> {
@@ -88,7 +88,7 @@ pub(super) fn on_screen(view: &UiView, tab: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::super::{Registry, Relaunch};
-    use marshell_protocol::api::{LiveState, LiveStatus, Turns};
+    use stackade_protocol::api::{LiveState, LiveStatus, Turns};
 
     fn agent(name: &str) -> Relaunch {
         Relaunch {
@@ -159,7 +159,7 @@ mod tests {
 
     #[test]
     fn a_new_process_starts_from_no_turns_and_no_hold() {
-        use marshell_protocol::api::{SessionMode, UiView};
+        use stackade_protocol::api::{SessionMode, UiView};
         let reg = Registry::new();
         reg.reserve("a", agent("A"));
         let on_screen = UiView {
@@ -199,7 +199,7 @@ mod tests {
                 ..agent("pwsh")
             },
         );
-        let away = marshell_protocol::api::UiView {
+        let away = stackade_protocol::api::UiView {
             window_focused: false,
             visible_tabs: Vec::new(),
             main_tab: None,

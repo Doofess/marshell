@@ -3,7 +3,7 @@
 //! names no command (#460).
 
 use super::{Banner, BannerAction};
-use marshell_protocol::api::SessionInfo;
+use stackade_protocol::api::SessionInfo;
 
 /// The longest permission phrase a banner shows; longer, or with a line break, it is cut with "…".
 const PHRASE_MAX: usize = 160;
@@ -133,7 +133,7 @@ pub fn done(who: &Who, recap: Option<&str>) -> Banner {
     who.banner(format!("{} is done", who.name), line.to_string(), BannerAction::Open)
 }
 
-/// A session that stopped on an error; `phrase` is why, the row's line. A line Marshell wrote for the row's harness
+/// A session that stopped on an error; `phrase` is why, the row's line. A line StackADE wrote for the row's harness
 /// reads in sentence case inside the sentence; the harness's own text stays as it is.
 pub fn error(who: &Who, phrase: &str) -> Banner {
     let why = phrase.trim().trim_end_matches('.');
@@ -149,7 +149,7 @@ pub fn error(who: &Who, phrase: &str) -> Banner {
     )
 }
 
-/// A recognised harness's process exited. Marshell reads no status of one, so the notice says only that it stopped,
+/// A recognised harness's process exited. StackADE reads no status of one, so the notice says only that it stopped,
 /// and names the terminal by its label.
 pub fn stopped(who: &Who) -> Banner {
     who.banner(
@@ -232,8 +232,8 @@ mod tests {
             current_project: None,
             subfolder: String::new(),
             mode: None,
-            state: marshell_protocol::api::SessionState::Running,
-            command: marshell_protocol::api::CommandState::Unknown,
+            state: stackade_protocol::api::SessionState::Running,
+            command: stackade_protocol::api::CommandState::Unknown,
             paused: false,
             foreground: None,
             live: None,
@@ -386,7 +386,7 @@ mod tests {
         assert_eq!(done(&api(), Some("  \n ")).body, "Done");
     }
 
-    /// `api()` running Claude Code, whose error lines are Marshell's own.
+    /// `api()` running Claude Code, whose error lines are StackADE's own.
     fn claude_api() -> Who {
         Who {
             harness: Some("claude".into()),
@@ -429,7 +429,7 @@ mod tests {
         assert_eq!(error(&claude_api(), "Quota Exceeded").body, "Stopped: Quota Exceeded.");
     }
 
-    // Review of #460: only the lines Marshell wrote for Claude Code's errors are recased. Antigravity's `error` is its own
+    // Review of #460: only the lines StackADE wrote for Claude Code's errors are recased. Antigravity's `error` is its own
     // text, even when it reads like one of them.
     #[test]
     fn only_a_claude_code_row_is_recased() {

@@ -5,7 +5,7 @@ import type { Endpoint } from "../../generated/Endpoint";
 import { applyPreview, planSkill, planSkillRemove, type HookAgent } from "../../lib/api/agents";
 import { failureText } from "./useInstallFlow";
 
-/** Where the marshell skill's install, update or removal is: the preview the core made, and what the row says about it. */
+/** Where the stackade skill's install, update or removal is: the preview the core made, and what the row says about it. */
 export type SkillFlow = { kind: "install" | "remove"; preview: ConfigPreview | null; open: boolean; busy: boolean; error?: string; conflict?: boolean };
 
 /** Whether a new flow starts with its diff open: replacing an edited skill file shows what changes first. */
@@ -16,7 +16,7 @@ export const skillFlowOpens = (kind: SkillFlow["kind"], skill: AgentSetup["skill
   skillFlowStartsOpen(kind, skill) || (kind === "install" && preview.files.some((f) => f.before_hash !== undefined));
 
 /**
- * Install, update or remove one agent's marshell skill file: plan, apply through the same config apply as the hooks, and re-plan after a
+ * Install, update or remove one agent's stackade skill file: plan, apply through the same config apply as the hooks, and re-plan after a
  * conflict. Nothing is applied without a preview whose file hashes the core checks; a conflict offers a reload, never an overwrite.
  */
 export function useSkillFlow(endpoint: Endpoint, agent: HookAgent, onApplied: (kind: SkillFlow["kind"]) => void, skill?: AgentSetup["skill"], onReload?: () => void) {

@@ -1,8 +1,8 @@
 use std::path::PathBuf;
 
-use marshell_protocol::{api::Endpoint, brand};
+use stackade_protocol::{api::Endpoint, brand};
 
-/// `MARSHELL_HOME` if set and not empty, else `<user home>/.marshell`.
+/// `STACKADE_HOME` if set and not empty, else `<user home>/.stackade`.
 pub fn home(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
     match env(&brand::env_var("HOME")).filter(|h| !h.is_empty()) {
         Some(h) => Some(PathBuf::from(h)),
@@ -10,7 +10,7 @@ pub fn home(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
     }
 }
 
-/// Whether a process with this id is running. Marshell deletes `endpoint.json` when it closes cleanly, but a
+/// Whether a process with this id is running. StackADE deletes `endpoint.json` when it closes cleanly, but a
 /// crash leaves it behind, and its port may then belong to someone else.
 #[cfg(windows)]
 fn process_alive(pid: u32) -> bool {
@@ -69,7 +69,7 @@ pub fn discover(env: &dyn Fn(&str) -> Option<String>) -> Option<(PathBuf, u16, S
 
 /// `discover` for a bridge that runs as administrator (slice 6j2 decision 12). `endpoint.json` is a file
 /// the user can write, so its `pid` must be set, running, and one of `ancestors` (this process's ancestor
-/// ids): the Marshell that started the administrator session. A file left by another or a closed Marshell,
+/// ids): the StackADE that started the administrator session. A file left by another or a closed StackADE,
 /// or one without `pid`, gives `None`.
 pub fn discover_elevated(env: &dyn Fn(&str) -> Option<String>, ancestors: &[u32]) -> Option<(PathBuf, u16, String)> {
     let (home, ep, pid) = read(env)?;
@@ -101,7 +101,7 @@ mod tests {
         )
         .unwrap();
         let path = home.path().to_string_lossy().into_owned();
-        f(&|k| (k == "MARSHELL_HOME").then(|| path.clone()))
+        f(&|k| (k == "STACKADE_HOME").then(|| path.clone()))
     }
 
     /// The id of a process that has already exited.
@@ -153,12 +153,12 @@ mod tests {
         // No file: the app is closed.
         let home = tempfile::tempdir().unwrap();
         let path = home.path().to_string_lossy().into_owned();
-        assert_eq!(discover_pid(&|k| (k == "MARSHELL_HOME").then(|| path.clone())), None);
+        assert_eq!(discover_pid(&|k| (k == "STACKADE_HOME").then(|| path.clone())), None);
     }
 
     #[test]
-    fn an_elevated_bridge_uses_only_an_endpoint_its_own_marshell_wrote() {
-        // This test process stands in for the Marshell that is an ancestor of the bridge.
+    fn an_elevated_bridge_uses_only_an_endpoint_its_own_stackade_wrote() {
+        // This test process stands in for the StackADE that is an ancestor of the bridge.
         let me = std::process::id();
         let elevated = |pid_field: &str, ancestors: &[u32]| {
             discover_in_home(pid_field, |env| {

@@ -1,4 +1,4 @@
-//! On Windows, puts Marshell in a Job Object that kills every process in it when Marshell crashes
+//! On Windows, puts StackADE in a Job Object that kills every process in it when StackADE crashes
 //! or is killed (Task Manager included). Children join the job when they start, so no shell, agent
 //! or OpenConsole is left behind. On a normal exit `release_children` switches that off: sessions
 //! end on their own, and programs the user started from a shell (VS Code, a browser) keep running.
@@ -11,7 +11,7 @@ pub fn tie_children_to_app() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Call on a normal exit, after the sessions have ended, so closing Marshell does not kill
+/// Call on a normal exit, after the sessions have ended, so closing StackADE does not kill
 /// programs the user started from a shell. Does nothing if `tie_children_to_app` failed.
 pub fn release_children() {
     #[cfg(windows)]
@@ -200,9 +200,9 @@ mod windows {
             let err = std::io::Error::last_os_error();
             // SAFETY: `job` is a valid handle that nothing else uses.
             unsafe { CloseHandle(job) };
-            anyhow::bail!("could not put Marshell in a job object: {err}");
+            anyhow::bail!("could not put StackADE in a job object: {err}");
         }
-        // The handle is never closed on purpose: Windows closes it when Marshell ends, and that kills the job.
+        // The handle is never closed on purpose: Windows closes it when StackADE ends, and that kills the job.
         let _ = JOB.set(job as usize);
         Ok(())
     }
@@ -212,7 +212,7 @@ mod windows {
             && !set_limits(job as HANDLE, JOB_OBJECT_LIMIT_BREAKAWAY_OK)
         {
             eprintln!(
-                "Marshell: could not release child processes: {}",
+                "StackADE: could not release child processes: {}",
                 std::io::Error::last_os_error()
             );
         }

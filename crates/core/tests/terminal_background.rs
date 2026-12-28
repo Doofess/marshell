@@ -1,13 +1,13 @@
-//! Every shell Marshell starts has `TERMINAL_BACKGROUND`, its terminal's background as `#rrggbb` (#344), with
+//! Every shell StackADE starts has `TERMINAL_BACKGROUND`, its terminal's background as `#rrggbb` (#344), with
 //! `COLORFGBG` beside it: one test per way a shell starts. The shells are the fake agent, which prints what it was given.
 
 mod common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use marshell_core::server::{AppState, router};
-use marshell_protocol::api::{Profile, ShellFamily};
 use serde_json::{Value, json};
+use stackade_core::server::{AppState, router};
+use stackade_protocol::api::{Profile, ShellFamily};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use tower::ServiceExt;
@@ -41,7 +41,7 @@ fn presence() -> Profile {
 }
 
 fn state_of(home: &Path, shell: Profile) -> AppState {
-    // As if Marshell itself was started from a terminal that sets the variable, one of its own tabs say: no shell may
+    // As if StackADE itself was started from a terminal that sets the variable, one of its own tabs say: no shell may
     // take that terminal's background for its own. Every test here runs under it.
     static STARTED_FROM_A_TAB: std::sync::Once = std::sync::Once::new();
     STARTED_FROM_A_TAB.call_once(|| unsafe {
@@ -352,7 +352,7 @@ async fn a_repos_script() {
     let repo = tempfile::tempdir().unwrap();
     std::fs::create_dir(repo.path().join(".git")).unwrap();
     let script = r#"Write-Output "TERMINAL_BACKGROUND=$env:TERMINAL_BACKGROUND" "COLORFGBG=$env:COLORFGBG""#;
-    std::fs::write(repo.path().join("marshell.json"), json!({ "run": script }).to_string()).unwrap();
+    std::fs::write(repo.path().join("stackade.json"), json!({ "run": script }).to_string()).unwrap();
     let state = state_of(home.path(), values());
     let app = router(state.clone());
     let cwd = repo.path().to_string_lossy().into_owned();
@@ -399,7 +399,7 @@ async fn a_sign_in_tab() {
 #[cfg(windows)]
 #[tokio::test]
 async fn an_administrator_tab_started_restarted_resumed_and_reopened() {
-    use marshell_core::pty::Session;
+    use stackade_core::pty::Session;
     let home = tempfile::tempdir().unwrap();
     let state = state_of(home.path(), values()).with_elevated_spawner(std::sync::Arc::new(|id, spec| {
         Session::spawn_marked_elevated_for_tests(id, spec)
@@ -441,7 +441,7 @@ async fn an_administrator_tab_started_restarted_resumed_and_reopened() {
 #[cfg(windows)]
 #[tokio::test]
 async fn a_start_that_fails_leaves_the_tabs_last_colour() {
-    use marshell_core::pty::Session;
+    use stackade_core::pty::Session;
     use std::sync::atomic::{AtomicBool, Ordering};
     static REFUSED: AtomicBool = AtomicBool::new(false);
     let home = tempfile::tempdir().unwrap();
@@ -617,7 +617,7 @@ async fn a_wsl_tab_names_the_variable_after_the_persons_own_wslenv() {
 #[cfg(windows)]
 #[tokio::test]
 async fn a_wsl_profiles_other_spelling_reaches_the_distro_under_the_name_it_is_read_by() {
-    use marshell_core::pty::Session;
+    use stackade_core::pty::Session;
     static NAMES: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
     let home = tempfile::tempdir().unwrap();
     let mut shell = values();

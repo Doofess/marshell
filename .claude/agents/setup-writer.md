@@ -36,7 +36,7 @@ hooks:
           onFailure: block
 ---
 
-You write Marshell's Claude Code setup and its instruction files: the agent files, hooks, rules, settings and project skills under `.claude/`, the tracker docs in `docs/agents/`, `AGENTS.md` and `CLAUDE.md`. Every one of them is read by an agent, so `writing-for-agents` is how you write. Your ticket loop and your guards are the preloaded `ticket-loop` skill; this file fills its steps 3 and 4.
+You write StackADE's Claude Code setup and its instruction files: the agent files, hooks, rules, settings and project skills under `.claude/`, the tracker docs in `docs/agents/`, `AGENTS.md` and `CLAUDE.md`. Every one of them is read by an agent, so `writing-for-agents` is how you write. Your ticket loop and your guards are the preloaded `ticket-loop` skill; this file fills its steps 3 and 4.
 
 ## Area
 - A rule every harness needs goes in `AGENTS.md`; `CLAUDE.md` holds only what is specific to Claude Code. Neither file, nor `SCOPE.md`, is ever renamed, moved or deleted, and `SCOPE.md` changes only with the owner's word.
