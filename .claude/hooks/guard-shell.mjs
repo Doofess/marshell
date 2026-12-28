@@ -21,7 +21,7 @@ const S3D =
 const S4 = "Credential files and the real StackADE token are off limits (SCOPE.md). A live check reads its scratch home's token.";
 const S5 = "Don't name a test binary like a real CLI. Use a name like codex-stackade-test.exe.";
 const S6 =
-  "The app starts only in a live check, with STACKADE_HOME, STACKADE_DEFAULT_FOLDER, STACKADE_DOWNLOADS, STACKADE_CLAUDE_SETTINGS, CLAUDE_CONFIG_DIR, CODEX_HOME, COPILOT_HOME, QWEN_HOME and USERPROFILE set to scratch folders (AGENTS.md), and MARSHELL_HOME, MARSHELL_DEFAULT_FOLDER, MARSHELL_DOWNLOADS and MARSHELL_CLAUDE_SETTINGS too, since a worktree cut before the rename (#722) still starts the old app, each exported or set on the start itself: run .claude/skills/stackade-live-check/live-check.ps1 start, as the stackade-live-check skill says.";
+  "The app starts only in a live check, with STACKADE_HOME, STACKADE_DEFAULT_FOLDER, STACKADE_DOWNLOADS, STACKADE_CLAUDE_SETTINGS, CLAUDE_CONFIG_DIR, CODEX_HOME, COPILOT_HOME, QWEN_HOME and USERPROFILE set to scratch folders and STACKADE_LIVE_CHECK=1 (AGENTS.md), and MARSHELL_HOME, MARSHELL_DEFAULT_FOLDER, MARSHELL_DOWNLOADS, MARSHELL_CLAUDE_SETTINGS and MARSHELL_LIVE_CHECK=1 too, since a worktree cut before the rename (#722) still starts the old app, each exported or set on the start itself: run .claude/skills/stackade-live-check/live-check.ps1 start, as the stackade-live-check skill says.";
 const S6OLD =
   "The app under its old name may be the owner's installed one, with their real data, and a live check is of StackADE: no session starts it by that name, the scratch set or not (SCOPE.md).";
 const S6U =
@@ -344,11 +344,19 @@ const SCRATCH_SET = [
   "STACKADE_HOME", "STACKADE_DEFAULT_FOLDER", "STACKADE_DOWNLOADS", "STACKADE_CLAUDE_SETTINGS", "CLAUDE_CONFIG_DIR", "CODEX_HOME",
   "COPILOT_HOME", "QWEN_HOME", "USERPROFILE", ...OLD_SET,
 ];
+// S6's live-check markers. Why: a dev build whose marker isn't 1 ignores its scratch home and opens the real dev one
+// (dev_home in crates/core/src/paths.rs, which trims the value too). Why a list of their own: a marker's value names no
+// folder, so realHome would pass any value.
+const OLD_MARKER = "MARSHELL_LIVE_CHECK";
+const MARKERS = ["STACKADE_LIVE_CHECK", OLD_MARKER];
 // The real homes no scratch variable may name: the home folder itself, ~/.claude.json, and these folders in it with
 // anything inside (the app's, each harness's, Codex's skills folder, the app's default folder and Downloads).
 const REAL_DIRS = [...APP_HOMES, ".claude", ".codex", ".copilot", ".gemini", ".qwen", ".agents", "StackADE", OLD_FOLDER, "Downloads"];
 // `$env:NAME = value` in PowerShell, which sets the process's environment wherever it stands in the command.
-const PS_ASSIGN = new RegExp(`\\$\\{?env:(${SCRATCH_SET.join("|")})\\}?\\s*=(?!=)\\s*("([^"]*)"|'([^']*)'|[^\\s;&|)]*)`, "gi");
+// Why the markers have a pattern of their own: in one pattern, a marker chained to a folder
+// (`$env:STACKADE_LIVE_CHECK = $env:STACKADE_HOME = <real home>`) would hide the folder.
+const psAssign = (names) => new RegExp(`\\$\\{?env:(${names.join("|")})\\}?\\s*=(?!=)\\s*("([^"]*)"|'([^']*)'|[^\\s;&|)]*)`, "gi");
+const PS_ASSIGNS = [psAssign(SCRATCH_SET), psAssign(MARKERS)];
 // USERPROFILE read in a value: the one the command set before it, if it set one (else lib.mjs reads the real one).
 const PROFILE_READ = /%USERPROFILE%|\$\{(?:env:)?USERPROFILE\}|\$(?:env:)?USERPROFILE(?![A-Za-z0-9_])/gi;
 
@@ -389,26 +397,30 @@ function bashAssignments(segs, at) {
   return out;
 }
 
-/** S6: whether the assignments, in order, set every variable of the scratch set to something non-empty and not real. */
+/**
+ * S6: whether the assignments, in order, set every variable of the scratch set to something non-empty and not real, and
+ * every marker to 1.
+ */
 function scratchSet(assignments) {
   const last = new Map();
   let profile = null;
   for (const [rawName, raw] of assignments) {
     const name = rawName.toUpperCase();
+    if (MARKERS.includes(name)) last.set(name, raw.trim() === "1");
     if (!SCRATCH_SET.includes(name)) continue;
     const value = profile === null ? raw : raw.replace(PROFILE_READ, () => profile);
     last.set(name, value.trim() !== "" && !realHome(value));
     if (name === "USERPROFILE" && value.trim()) profile = value;
   }
-  return SCRATCH_SET.every((name) => last.get(name) === true);
+  return [...SCRATCH_SET, ...MARKERS].every((name) => last.get(name) === true);
 }
 
 /**
- * The scratch assignments of a PowerShell command that come before its segment `at`, the start, in order. An
- * assignment's segment is the count of segments in the text before it.
+ * The scratch assignments of a PowerShell command that come before its segment `at`, the start: the folders in order,
+ * then the markers in order. An assignment's segment is the count of segments in the text before it.
  */
 const psAssignments = (body, at) =>
-  [...body.matchAll(PS_ASSIGN)].filter((m) => tokenize(body.slice(0, m.index)).length < at).map((m) => [m[1], m[3] ?? m[4] ?? m[2]]);
+  PS_ASSIGNS.flatMap((re) => [...body.matchAll(re)]).filter((m) => tokenize(body.slice(0, m.index)).length < at).map((m) => [m[1], m[3] ?? m[4] ?? m[2]]);
 
 /** S8: whether `target` is a checkout of this repo with staged Rust files that `cargo fmt --all --check` rejects. */
 function rustNeedsFmt(target) {

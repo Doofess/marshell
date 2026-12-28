@@ -19,7 +19,7 @@ const R = {
   S3D: "The stash is shared by every session and worktree, so clear or an unnamed drop can destroy another session's work. Drop a stash by its SHA, and only your own.",
   S4: "Credential files and the real StackADE token are off limits (SCOPE.md). A live check reads its scratch home's token.",
   S5: "Don't name a test binary like a real CLI. Use a name like codex-stackade-test.exe.",
-  S6: "The app starts only in a live check, with STACKADE_HOME, STACKADE_DEFAULT_FOLDER, STACKADE_DOWNLOADS, STACKADE_CLAUDE_SETTINGS, CLAUDE_CONFIG_DIR, CODEX_HOME, COPILOT_HOME, QWEN_HOME and USERPROFILE set to scratch folders (AGENTS.md), and MARSHELL_HOME, MARSHELL_DEFAULT_FOLDER, MARSHELL_DOWNLOADS and MARSHELL_CLAUDE_SETTINGS too, since a worktree cut before the rename (#722) still starts the old app, each exported or set on the start itself: run .claude/skills/stackade-live-check/live-check.ps1 start, as the stackade-live-check skill says.",
+  S6: "The app starts only in a live check, with STACKADE_HOME, STACKADE_DEFAULT_FOLDER, STACKADE_DOWNLOADS, STACKADE_CLAUDE_SETTINGS, CLAUDE_CONFIG_DIR, CODEX_HOME, COPILOT_HOME, QWEN_HOME and USERPROFILE set to scratch folders and STACKADE_LIVE_CHECK=1 (AGENTS.md), and MARSHELL_HOME, MARSHELL_DEFAULT_FOLDER, MARSHELL_DOWNLOADS, MARSHELL_CLAUDE_SETTINGS and MARSHELL_LIVE_CHECK=1 too, since a worktree cut before the rename (#722) still starts the old app, each exported or set on the start itself: run .claude/skills/stackade-live-check/live-check.ps1 start, as the stackade-live-check skill says.",
   S6OLD:
     "The app under its old name may be the owner's installed one, with their real data, and a live check is of StackADE: no session starts it by that name, the scratch set or not (SCOPE.md).",
   S6U: "stade uninstall with --yes, -y or piped input writes the real harness configs, Codex's ~/.agents skill, ~/.gemini and the WSL distros, which no scratch variable fully redirects, so no session runs it. Plain stade uninstall only shows what would change; the uninstall code is tested in-process with temporary homes.",
@@ -146,8 +146,12 @@ const NO_SHORT = !SHORT_HOME && "no 8.3 short name for the temp home on this mac
 // The app's four variables under its old name, which a worktree cut before the rename still reads.
 const OLD_VARS = ["MARSHELL_HOME", "MARSHELL_DEFAULT_FOLDER", "MARSHELL_DOWNLOADS", "MARSHELL_CLAUDE_SETTINGS"];
 const [OLD_HOME, OLD_DEFAULT_FOLDER, OLD_DOWNLOADS, OLD_CLAUDE_SETTINGS] = OLD_VARS;
-// S6's scratch set, as AGENTS.md lists it for a live check: each variable with a scratch value and a real one.
+const OLD_MARKER = "MARSHELL_LIVE_CHECK";
+const MARKERS = ["STACKADE_LIVE_CHECK", OLD_MARKER];
+// S6's scratch set, as AGENTS.md lists it for a live check: each variable with a scratch value and a real one. A marker
+// names no folder: its value is 1, and its "real" one is a value that leaves the app out of scratch mode.
 const SCRATCH_SET = {
+  ...Object.fromEntries(MARKERS.map((name) => [name, { bash: "1", ps: "1", realBash: "0", realPs: "true" }])),
   [OLD_HOME]: { bash: "/tmp/mh", ps: "C:\\s\\mh", realBash: `~/.${OLD_NAME}`, realPs: `$HOME\\.${OLD_NAME}-dev` },
   [OLD_DEFAULT_FOLDER]: { bash: "/tmp/home/StackADE", ps: "C:\\s\\home\\StackADE", realBash: `$HOME/${OLD_FOLDER}`, realPs: `$HOME\\${OLD_FOLDER}` },
   [OLD_DOWNLOADS]: { bash: "/tmp/home/Downloads", ps: "C:\\s\\home\\Downloads", realBash: "~/Downloads", realPs: "$HOME\\Downloads" },
@@ -191,7 +195,7 @@ function scratchPs(over = {}) {
 const SCRATCH_BASH = scratchBash();
 const SCRATCH_PS = scratchPs();
 // The set without the old names: the old app started with it would use the owner's real homes.
-const NO_OLD = Object.fromEntries(OLD_VARS.map((name) => [name, undefined]));
+const NO_OLD = Object.fromEntries([...OLD_VARS, OLD_MARKER].map((name) => [name, undefined]));
 const NEW_ONLY_BASH = scratchBash(NO_OLD);
 const NEW_ONLY_PS = scratchPs(NO_OLD);
 // The cargo-lock wrapper as AGENTS.md gives it to the other harnesses, and as route-cargo.mjs writes it.
@@ -799,6 +803,37 @@ describe("S6: the whole scratch set, each variable set and not a real home", () 
   });
 });
 
+describe("S6: each live-check marker is 1, as the app reads it", () => {
+  // Why: a dev build whose marker isn't 1 ignores its scratch homes and opens the real dev home (crates/core/src/paths.rs).
+  for (const name of MARKERS) {
+    const none1 = { [name]: undefined };
+    for (const value of ["/tmp/mh", "10", "yes", "$ONE", '"1 1"']) {
+      test(`Bash: ${name}=${value}`, () => denied(shell(`${scratchBash({ [name]: value })} pnpm tauri dev`), R.S6));
+    }
+    for (const value of ["C:\\s\\mh", "10", "$true", "$null", ""]) {
+      test(`PowerShell: ${name} = "${value}"`, () => denied(ps(`${scratchPs({ [name]: value })} pnpm tauri dev`), R.S6));
+    }
+    // The value is trimmed, as paths.rs trims it.
+    for (const value of ['"1"', "'1'", '" 1 "']) {
+      test(`Bash: ${name}=${value} passes`, () => none(shell(`${scratchBash({ [name]: value })} pnpm tauri dev`)));
+      test(`PowerShell: ${name} = ${value} passes`, () => none(ps(`${scratchPs(none1)} $env:${name} = ${value}; pnpm tauri dev`)));
+    }
+    test(`PowerShell: ${name}=1, unquoted, passes`, () => none(ps(`${scratchPs(none1)} $env:${name}=1; pnpm tauri dev`)));
+
+    test(`Bash: ${name} set, not exported`, () => denied(shell(`${name}=1; ${scratchBash(none1)} pnpm tauri dev`), R.S6));
+    test(`Bash: ${name} exported, the rest as a prefix, passes`, () => none(shell(`export ${name}=1; ${scratchBash(none1)} pnpm tauri dev`)));
+    test(`Monitor: ${name} exported by name passes`, () =>
+      none(monitor(`${name}=1; export ${name}; ${scratchBash(none1)} stade new --start`)));
+    test(`PowerShell: ${name} set after the start`, () => denied(ps(`${scratchPs(none1)} pnpm tauri dev; $env:${name} = "1"`), R.S6));
+    // The last value is the one the app gets.
+    test(`Bash: ${name}=1, then 0`, () => denied(shell(`export ${name}=1; ${scratchBash({ [name]: "0" })} pnpm tauri dev`), R.S6));
+    test(`PowerShell: ${name} = 1, then 0`, () => denied(ps(`${SCRATCH_PS} $env:${name} = 0; pnpm tauri dev`), R.S6));
+    // Reading the markers hides no folder the guard read before them.
+    test(`PowerShell: ${name} chained to a real home`, () =>
+      denied(ps(`${SCRATCH_PS} $env:${name} = $env:STACKADE_HOME = "$HOME\\.stackade"; $env:${name} = 1; pnpm tauri dev`), R.S6));
+  }
+});
+
 describe("S6: the live-check script's own dev start passes", () => {
   // Start-DevApp in .claude/skills/stackade-live-check/live-check.ps1, typed out with a scratch folder under %TEMP%.
   const t = `${FAKE_HOME}\\AppData\\Local\\Temp\\lc-270`;
@@ -819,6 +854,7 @@ describe("S6: the live-check script's own dev start passes", () => {
     `$env:${OLD_CLAUDE_SETTINGS} = '${t}\\home\\StackADE\\proj\\.claude\\settings.local.json'`,
     `$env:${OLD_DOWNLOADS} = '${t}\\home\\Downloads'`,
     `$env:${OLD_DEFAULT_FOLDER} = '${t}\\home\\StackADE'`,
+    `$env:${OLD_MARKER} = '1'`,
     '$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=9333"',
     `${LOCK} pnpm tauri dev`,
   ];
@@ -962,6 +998,7 @@ describe("S6: $USERPROFILE in a value is the one the command set", () => {
       `$env:${OLD_CLAUDE_SETTINGS} = 'C:\\s\\proj\\.claude\\settings.local.json'`,
       `$env:${OLD_DOWNLOADS} = "$env:USERPROFILE\\Downloads"`,
       `$env:${OLD_DEFAULT_FOLDER} = "$env:USERPROFILE\\StackADE"`,
+      ...MARKERS.map((name) => `$env:${name} = '1'`),
     ];
     const up = "$env:USERPROFILE = 'C:\\s\\home'";
     return (userprofileFirst ? [up, ...rest] : [...rest, up]).join("; ");

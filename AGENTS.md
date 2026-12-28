@@ -4,6 +4,8 @@ These instructions are shared by every coding agent working in this repo. Codex 
 
 StackADE is a Windows-first desktop terminal session manager for AI harnesses, built with Tauri 2, Rust, React, TypeScript, and xterm.js. The product is deliberately multi-harness: the supported harnesses (Claude Code, Codex CLI, Antigravity), the recognised ones, and ordinary terminal programs are all in scope.
 
+The project was called Marshell until 2026-12-28 (#722): dated notes and plans, ADR file names and recorded fixtures keep that name.
+
 ## Read before changing code
 
 - The spec issue of the slice you work on, on GitHub: its decisions and acceptance criteria, with its tickets as sub-issues (`docs/agents/issue-tracker.md` says how to read one). What comes next, and what blocks it, is the road map, pinned issue #236.
