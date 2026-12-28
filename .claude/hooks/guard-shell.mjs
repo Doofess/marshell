@@ -23,7 +23,7 @@ const S5 = "Don't name a test binary like a real CLI. Use a name like codex-stac
 const S6 =
   "The app starts only in a live check, with STACKADE_HOME, STACKADE_DEFAULT_FOLDER, STACKADE_DOWNLOADS, STACKADE_CLAUDE_SETTINGS, CLAUDE_CONFIG_DIR, CODEX_HOME, COPILOT_HOME, QWEN_HOME and USERPROFILE set to scratch folders (AGENTS.md), each exported or set on the start itself: run .claude/skills/stackade-live-check/live-check.ps1 start, as the stackade-live-check skill says.";
 const S6OLD =
-  "The app under its old name reads its own variables, so the scratch set doesn't move it off the owner's real data: no session starts it (SCOPE.md).";
+  "This starts the app under its old name, or from a folder whose src-tauri/Cargo.toml doesn't show it is stackade-app. The old app reads its own variables, so the scratch set doesn't move it off the owner's real data: no session starts it (SCOPE.md). Start StackADE from its own checkout, named by a literal path.";
 const S6U =
   "stade uninstall with --yes, -y or piped input writes the real harness configs, Codex's ~/.agents skill, ~/.gemini and the WSL distros, which no scratch variable fully redirects, so no session runs it. Plain stade uninstall only shows what would change; the uninstall code is tested in-process with temporary homes.";
 const S7 = "This can't be undone. Confirm with the user first.";
@@ -320,11 +320,54 @@ function startsApp(cmd, dir) {
   return !!cli && ["new", "focus"].includes((cli[0] ?? "").toLowerCase()) && cli.includes("--start");
 }
 
-/** S6OLD: whether a command that starts the app names a program or a crate of its old name. */
-function namesOldApp(cmd) {
+// A runner's own flags that name the folder it runs in: pnpm's -C and --dir, npm's --prefix, yarn's --cwd, cargo's -C.
+const FOLDER_FLAG = /^(?:-C|--dir|--prefix|--cwd)(?:=(.*))?$/;
+
+/** The folder that a `tauri dev` or a `cargo run`, typed in `dir`, builds the app from. */
+function buildFolder(cmd, dir, run) {
+  if (run?.manifest) return P.dirname(toAbs(run.manifest, dir));
+  // Only the words before the subcommand are the runner's: what follows `tauri dev` is the app's or the script's.
+  const end = cmd.args.findIndex((a) => ["tauri", "run", "r"].includes(a.toLowerCase()));
+  let from = dir;
+  for (let i = 0; i < end; i++) {
+    const m = FOLDER_FLAG.exec(cmd.args[i]);
+    if (m) from = toAbs(m[1] ?? cmd.args[i + 1], dir);
+  }
+  return from;
+}
+
+/**
+ * Whether the app built in `dir` may be the old one: the checkout around `dir` has an app crate that doesn't say it is
+ * stackade-app (another name, or a manifest that can't be read), or `dir` holds a variable the guard can't read. Why:
+ * a worktree cut before the rename still starts the old app, whose real homes the scratch set doesn't cover.
+ */
+function buildsOldApp(dir) {
+  if (/[$`%]/.test(dir)) return true;
+  let root = dir;
+  while (!isStackadeRoot(root)) {
+    const up = P.dirname(root);
+    if (up === root) return false;
+    root = up;
+  }
+  try {
+    const name = /^name\s*=\s*["']([^"']*)["']/m.exec(fs.readFileSync(P.join(root, "src-tauri", "Cargo.toml"), "utf8"));
+    return name?.[1] !== "stackade-app";
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * S6OLD: whether a command that starts the app, run in `dir`, starts the one of the old name: it names that app's
+ * program or crate, or it builds the app of a checkout that still has it.
+ */
+function startsOldApp(cmd, dir) {
+  const run = cargoRun(cmd.name, cmd.args);
   const old = [OLD_NAME, `${OLD_NAME}-app`, `${OLD_NAME}-cli`];
-  const named = [cmd.word, ...launched(cmd).map(pathPart), ...(cargoRun(cmd.name, cmd.args)?.targets ?? [])];
-  return named.some((word) => old.includes(programName(word, true)));
+  const named = [cmd.word, ...launched(cmd).map(pathPart), ...(run?.targets ?? [])];
+  if (named.some((word) => old.includes(programName(word, true)))) return true;
+  if (!run && !isTauriDev(cmd.name, cmd.args)) return false;
+  return buildsOldApp(buildFolder(cmd, dir, run));
 }
 
 /** S6U: `stade uninstall`, run in `dir`, with consent: --yes, -y, or input piped (`piped`) or redirected in. */
@@ -542,7 +585,7 @@ function evaluate(command, cwd, lang) {
     // through the cargo-lock wrapper.
     const run = throughLock(cmd);
     if (startsApp(run, dir)) {
-      if (namesOldApp(run)) found(deny(S6OLD));
+      if (startsOldApp(run, dir)) found(deny(S6OLD));
       else if (!scratchSet(lang === "PowerShell" ? psAssignments(body, at) : bashAssignments(segs, at))) found(deny(S6));
     }
     if (uninstallsWithConsent(run, dir, seg.sep === "|")) found(deny(S6U));

@@ -18,6 +18,12 @@ use common::{ORIGIN, PORT, TOKEN};
 #[test]
 fn gh_runs_in_stackades_folder_with_the_body_on_stdin() {
     common::tie_children_to_test();
+    // One of each kind that gh must not get, so the check below means something wherever the test runs. Only this test
+    // names them, and neither StackADE nor git reads them, so setting the process environment can't race another test.
+    unsafe {
+        std::env::set_var("STACKADE_TEST_NOT_FOR_GH", "1");
+        std::env::set_var("GIT_STACKADE_TEST_NOT_FOR_GH", "1");
+    }
     let home = tempfile::tempdir().unwrap();
     let gh_dir = home.path().join("gh");
     std::fs::create_dir_all(&gh_dir).unwrap();

@@ -414,8 +414,8 @@ mod tests {
             Some(PathBuf::from(r"D:\StackADE Home")),
             None,
         )
-        .with_folder_aliases([PathBuf::from(r"C:\Users\JANEDO~1")], [PathBuf::from(r"D:\MARSHE~1")]);
-        assert_eq!(r.redact(r"D:\MARSHE~1\logs"), r"<stackade-home>\logs");
+        .with_folder_aliases([PathBuf::from(r"C:\Users\JANEDO~1")], [PathBuf::from(r"D:\STACKA~1")]);
+        assert_eq!(r.redact(r"D:\STACKA~1\logs"), r"<stackade-home>\logs");
     }
 
     #[cfg(windows)]

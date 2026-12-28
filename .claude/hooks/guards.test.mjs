@@ -21,7 +21,7 @@ const R = {
   S5: "Don't name a test binary like a real CLI. Use a name like codex-stackade-test.exe.",
   S6: "The app starts only in a live check, with STACKADE_HOME, STACKADE_DEFAULT_FOLDER, STACKADE_DOWNLOADS, STACKADE_CLAUDE_SETTINGS, CLAUDE_CONFIG_DIR, CODEX_HOME, COPILOT_HOME, QWEN_HOME and USERPROFILE set to scratch folders (AGENTS.md), each exported or set on the start itself: run .claude/skills/stackade-live-check/live-check.ps1 start, as the stackade-live-check skill says.",
   S6OLD:
-    "The app under its old name reads its own variables, so the scratch set doesn't move it off the owner's real data: no session starts it (SCOPE.md).",
+    "This starts the app under its old name, or from a folder whose src-tauri/Cargo.toml doesn't show it is stackade-app. The old app reads its own variables, so the scratch set doesn't move it off the owner's real data: no session starts it (SCOPE.md). Start StackADE from its own checkout, named by a literal path.",
   S6U: "stade uninstall with --yes, -y or piped input writes the real harness configs, Codex's ~/.agents skill, ~/.gemini and the WSL distros, which no scratch variable fully redirects, so no session runs it. Plain stade uninstall only shows what would change; the uninstall code is tested in-process with temporary homes.",
   S7: "This can't be undone. Confirm with the user first.",
   S8: "Run cargo fmt --all before a Rust commit.",
@@ -104,8 +104,11 @@ function git(dir, ...args) {
   return r.stdout;
 }
 
-/** A temp git repo. With `stackade`, it has crates/protocol and src-tauri, which makes it look like a checkout of this repo. */
-function mkRepo({ stackade = true } = {}) {
+/**
+ * A temp git repo. With `stackade`, it has crates/protocol and src-tauri, which makes it look like a checkout of this repo.
+ * `app` is the name its app crate's manifest gives; null leaves the manifest out.
+ */
+function mkRepo({ stackade = true, app = "stackade-app" } = {}) {
   const dir = tmp("guards-repo-");
   git(dir, "init", "-q");
   if (stackade) {
@@ -113,6 +116,7 @@ function mkRepo({ stackade = true } = {}) {
       fs.mkdirSync(path.join(dir, d), { recursive: true });
       fs.writeFileSync(path.join(dir, d, ".gitkeep"), "");
     }
+    if (app) fs.writeFileSync(path.join(dir, "src-tauri", "Cargo.toml"), `[package]\nname = "${app}"\nversion.workspace = true\n`);
   }
   return dir;
 }
@@ -372,6 +376,56 @@ describe("the app's real homes are guarded under both names, the dev ones too", 
   for (const c of [`${OLD_NAME} list --json`, `${OLD_NAME} uninstall`, `ls ~/.${OLD_NAME}`, `git log --grep ${OLD_NAME}`]) {
     test(`no decision: ${c}`, () => none(shell(c)));
   }
+});
+
+describe("S6: a start from a checkout whose app has its old name is refused, the scratch set or not", () => {
+  const now = mkRepo();
+  const refused = { "an old checkout": mkRepo({ app: `${OLD_NAME}-app` }), "a checkout with no app manifest": mkRepo({ app: null }) };
+  // A manifest that is there but can't be read as a file.
+  refused["a checkout with an unreadable app manifest"] = mkRepo({ app: null });
+  fs.mkdirSync(path.join(refused["a checkout with an unreadable app manifest"], "src-tauri", "Cargo.toml"));
+  for (const dir of [now, ...Object.values(refused)]) fs.mkdirSync(path.join(dir, "crates", "cli"), { recursive: true });
+
+  /** Every form that builds the app of the checkout `at`, run from `cwd`, with `set` in front of the start. */
+  const forms = (at, set) => [
+    [at, `${set} pnpm tauri dev`],
+    [at, `${set} cargo tauri dev`],
+    [at, `${set} ${LOCK} pnpm tauri dev`],
+    [path.join(at, "src-tauri"), `${set} cargo run`],
+    [path.join(at, "src-tauri"), `${set} ${LOCK} cargo run --release`],
+    [at, `${set} cargo run --manifest-path src-tauri/Cargo.toml`],
+    [at, `${set} ${LOCK} cargo run --manifest-path=src-tauri/Cargo.toml`],
+    [path.join(at, "crates", "cli"), `${set} cargo run -- new --start`],
+    // From the other checkout, by its path.
+    [now, `cd "${fwd(at)}"; ${set} pnpm tauri dev`],
+    [now, `cd "${fwd(at)}/src-tauri"; ${set} ${LOCK} cargo run`],
+    [now, `${set} pnpm -C "${fwd(at)}" tauri dev`],
+    [now, `${set} pnpm --dir="${fwd(at)}" tauri dev`],
+    [now, `${set} npm --prefix "${fwd(at)}" run tauri dev`],
+    [now, `${set} cargo run --manifest-path "${fwd(at)}/src-tauri/Cargo.toml"`],
+  ];
+  const tools = { Bash: [shell, SCRATCH_BASH], PowerShell: [ps, SCRATCH_PS], Monitor: [monitor, SCRATCH_BASH] };
+  for (const [tool, [run, set]] of Object.entries(tools)) {
+    const say = (c) => c.replace(set, "<set>").replaceAll(LOCK, "<lock>").replace(/"[^"]*guards-repo-[^"/]*/g, '"<checkout>');
+    for (const [what, at] of Object.entries(refused)) {
+      for (const [cwd, c] of forms(at, set)) test(`${tool}, ${what}: ${say(c)}`, () => denied(run(c, { cwd }), R.S6OLD));
+    }
+    for (const [cwd, c] of forms(now, set)) test(`no decision (${tool}), this checkout: ${say(c)}`, () => none(run(c, { cwd })));
+  }
+
+  const old = refused["an old checkout"];
+  test("without the scratch set", () => denied(shell("pnpm tauri dev", { cwd: old }), R.S6OLD));
+  test("a runner's folder flag after tauri dev is the app's own argument", () =>
+    denied(shell(`${SCRATCH_BASH} pnpm tauri dev -- -C "${fwd(now)}"`, { cwd: old }), R.S6OLD));
+  test("a folder the guard can't read, from a variable", () => {
+    denied(shell(`cd "$OLD" && ${SCRATCH_BASH} pnpm tauri dev`, { cwd: now }), R.S6OLD);
+    denied(ps(`Set-Location $old; ${SCRATCH_PS} pnpm tauri dev`, { cwd: now }), R.S6OLD);
+  });
+  test("no decision: a build or a test in an old checkout", () => {
+    none(shell("cargo test", { cwd: path.join(old, "src-tauri") }));
+    none(shell("pnpm tauri build --no-bundle", { cwd: old }));
+    none(shell("cargo run -- list --json", { cwd: path.join(old, "crates", "cli") }));
+  });
 });
 
 // ---- S4 ----------------------------------------------------------------------------------------------------------
