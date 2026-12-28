@@ -28,7 +28,7 @@ This file says what a coding agent working in this repo may change on its own, w
 
 ## Never
 
-- **Real configuration.** Don't edit a real CLI configuration or StackADE's real data while developing: `~/.claude/`, `~/.codex/`, other agents' config folders, and `~/.stackade/`.
+- **Real configuration.** Don't edit a real CLI configuration or StackADE's real data while developing: `~/.claude/`, `~/.codex/`, other agents' config folders, `~/.stackade/` and `~/.stackade-dev/`, and the homes under the old name, `~/.marshell/` and `~/.marshell-dev/`, which hold the owner's data as the backup (#722).
   - Tests and live checks use `STACKADE_HOME` and temporary folders.
   - StackADE's own writes to a CLI configuration go through the config service: preview, backup, atomic write, undo (`docs/PLAN.md` §6).
 - **Credentials.** Don't read or copy credential files (`~/.claude/.credentials.json`, `~/.codex/auth.json`, keychains), `.env` files, or the token in a running StackADE's `run/endpoint.json`.
