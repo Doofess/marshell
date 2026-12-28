@@ -1,7 +1,8 @@
 mod common;
 
-use std::io::Cursor;
+use std::io::{Cursor, Write};
 use std::path::Path;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use common::{Reply, argv, env_of, refused_port, serve, write_endpoint};
@@ -11,7 +12,11 @@ const WAIT: Duration = Duration::from_secs(2);
 const STDIN: &[u8] = b"{\"model\":{\"display_name\":\"Opus\"}}\n";
 
 fn write_chain(home: &Path, command: &str) {
-    let dir = home.join("agents").join("claude");
+    write_chain_of(home, "claude", command);
+}
+
+fn write_chain_of(home: &Path, agent: &str, command: &str) {
+    let dir = home.join("agents").join(agent);
     std::fs::create_dir_all(&dir).unwrap();
     let chain = serde_json::json!({"version":1,"statusLine":{"type":"command","command":command}});
     std::fs::write(dir.join("statusline-chain.json"), chain.to_string()).unwrap();
@@ -216,4 +221,140 @@ fn slow_core_does_not_delay_output() {
     eprintln!("slow_core_does_not_delay_output took {took:?}");
     assert_eq!(out, STDIN);
     assert!(took < Duration::from_secs(1), "took {took:?}");
+}
+
+/// A stand-in for the app under its old name (#722), whose bridge can't be changed: it runs its own chain, `then`,
+/// whatever StackADE set in its environment. It notes the start and the end of each pass in `passes`, and gives up
+/// after five, so a round without end can't outlive a failing test.
+struct OldBridge {
+    dir: tempfile::TempDir,
+    script: String,
+}
+
+impl OldBridge {
+    fn new(then: &str) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let (name, text) = if cfg!(windows) {
+            (
+                "old-bridge.cmd",
+                format!(
+                    "@echo off\r\nset /a OLD_BRIDGE_DEPTH+=1\r\nif %OLD_BRIDGE_DEPTH% GTR 5 exit /b 0\r\n\
+                     echo start>>\"%~dp0passes\"\r\n{then}\r\necho end>>\"%~dp0passes\"\r\n"
+                ),
+            )
+        } else {
+            (
+                "old-bridge.sh",
+                format!(
+                    "export OLD_BRIDGE_DEPTH=$((OLD_BRIDGE_DEPTH + 1))\n[ $OLD_BRIDGE_DEPTH -gt 5 ] && exit 0\n\
+                     echo start >>\"${{0%/*}}/passes\"\n{then}\necho end >>\"${{0%/*}}/passes\"\n"
+                ),
+            )
+        };
+        std::fs::write(dir.path().join(name), text).unwrap();
+        let script = dir.path().join(name).display().to_string().replace('\\', "/");
+        Self { dir, script }
+    }
+
+    /// The status line command that starts it, for Git Bash or `sh`.
+    fn command(&self) -> String {
+        if cfg!(windows) {
+            format!("'{}'", self.script)
+        } else {
+            format!("sh '{}'", self.script)
+        }
+    }
+
+    fn passes(&self) -> String {
+        std::fs::read_to_string(self.dir.path().join("passes"))
+            .unwrap_or_default()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+}
+
+/// The real bridge as `agent`'s status line command.
+fn bridge_command(agent: &str) -> String {
+    let bridge = env!("CARGO_BIN_EXE_stackade-hook");
+    format!("\"{bridge}\" statusline --agent {agent} --tag stade1")
+}
+
+/// Runs the real bridge as `agent`'s status line, in this process's environment and `extra`.
+fn run_bridge(home: &Path, agent: &str, extra: &[(&str, &str)]) -> Vec<u8> {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_stackade-hook"))
+        .args(["statusline", "--agent", agent, "--tag", "stade1"])
+        .env("STACKADE_HOME", home)
+        .envs(extra.iter().copied())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let _ = child.stdin.take().unwrap().write_all(STDIN);
+    child.wait_with_output().unwrap().stdout
+}
+
+/// StackADE set up over the old app's status line, and the old app then over StackADE's: each chain names the other's
+/// bridge, so without a stop every refresh runs one from the other until the time limit.
+fn ends_after_one_pass(agent: &str, command: impl Fn(&OldBridge) -> String, extra: &[(&str, &str)]) {
+    let home = tempfile::tempdir().unwrap();
+    let old = OldBridge::new(&bridge_command(agent));
+    write_chain_of(home.path(), agent, &command(&old));
+    let out = run_bridge(home.path(), agent, extra);
+    // An end for each start: each waited for what it ran, so nothing of the round is left running.
+    assert_eq!(old.passes(), "start end");
+    assert!(out.is_empty(), "{:?}", String::from_utf8_lossy(&out));
+    let lines = log_lines(home.path());
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("comes back to"), "{}", lines[0]);
+}
+
+#[test]
+fn a_chain_that_comes_back_to_the_bridge_ends_after_one_pass() {
+    ends_after_one_pass("claude", OldBridge::command, &[]);
+}
+
+/// Antigravity runs its line under cmd, with the quoting StackADE writes for it.
+#[cfg(windows)]
+#[test]
+fn a_chain_that_comes_back_under_cmd_ends_after_one_pass() {
+    let command = |old: &OldBridge| {
+        let (dir, name) = old.script.rsplit_once('/').unwrap();
+        format!("{}\"{}\"/{name}", &dir[..2], &dir[2..])
+    };
+    ends_after_one_pass("antigravity", command, &[]);
+}
+
+/// Claude Code's shell where there is no Git Bash.
+#[cfg(windows)]
+#[test]
+fn a_chain_that_comes_back_under_powershell_ends_after_one_pass() {
+    let root = std::env::var("SystemRoot").unwrap();
+    // It takes `-c <command>` as bash does, so naming it as the bash runs the chain with it where there is one.
+    let shell = format!("{root}/System32/WindowsPowerShell/v1.0/powershell.exe");
+    let command = |old: &OldBridge| format!("& '{}'", old.script);
+    ends_after_one_pass("claude", command, &[("CLAUDE_CODE_GIT_BASH_PATH", &shell)]);
+}
+
+/// StackADE set up over the old app's status line, which was set up over the person's own: theirs still prints.
+#[test]
+fn a_line_behind_the_old_apps_still_prints() {
+    let home = tempfile::tempdir().unwrap();
+    let old = OldBridge::new("echo mine");
+    write_chain(home.path(), &old.command());
+    assert_eq!(run_bridge(home.path(), "claude", &[]).trim_ascii(), b"mine");
+    assert_eq!(old.passes(), "start end");
+    assert!(log_lines(home.path()).is_empty());
+}
+
+/// A line that runs another harness's line comes back to the bridge but not to the same chain, so it still prints.
+#[test]
+fn a_line_inside_another_harnesss_line_still_prints() {
+    let home = tempfile::tempdir().unwrap();
+    let old = OldBridge::new(&bridge_command("antigravity"));
+    write_chain(home.path(), &old.command());
+    write_chain_of(home.path(), "antigravity", "echo mine");
+    assert_eq!(run_bridge(home.path(), "claude", &[]).trim_ascii(), b"mine");
+    assert!(log_lines(home.path()).is_empty());
 }
