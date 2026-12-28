@@ -74,7 +74,10 @@ export async function indexAgainstRecords(from) {
   }
 }
 
-/** A line on the tasks whose worktree stays in the old home, which must not be deleted before they are finished. */
+/**
+ * A line on the old app's tasks. StackADE removes only stackade/ branches, so it can remove none of these: not the
+ * worktree, which stays in the old home, not the branch, and not the row, which is all that's left of some.
+ */
 export function tasksLeftBehind(from) {
   let tasks;
   try {
@@ -82,11 +85,14 @@ export function tasksLeftBehind(from) {
   } catch {
     return [];
   }
-  const there = tasks.filter((task) => fs.existsSync(task.path)).length;
-  if (there === 0) return [];
+  const old = tasks.filter((task) => task.branch?.startsWith("marshell/"));
+  if (old.length === 0) return [];
+  const there = old.filter((task) => fs.existsSync(task.path)).length;
   return [
-    `${there} task${there === 1 ? " has its worktree" : "s have their worktrees"} in the old home and will go on working there. ` +
-      "Finish them before that folder is deleted: StackADE doesn't remove a marshell/ branch.",
+    `Tasks left from Marshell: ${old.length}${there > 0 ? `, of them ${there} with a worktree in the old home` : ""}. ` +
+      "Finish and remove them in Marshell before the move: StackADE can go on working in a worktree that is still there, " +
+      "but it can't remove any of these tasks, so they would stay in its list for good." +
+      (there > 0 ? " Don't delete the old home while you work there." : ""),
   ];
 }
 
