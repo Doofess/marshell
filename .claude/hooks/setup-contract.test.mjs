@@ -844,6 +844,9 @@ describe('the instruction files (#262)', () => {
   });
 });
 
+// How a checkout cut before the rename spells the app's variables.
+const OLD_PREFIX = 'MARSHELL_';
+
 describe("the shell guard's reach (#270)", () => {
   const shellGuards = () =>
     (settings.hooks?.PreToolUse ?? []).flatMap((group) =>
@@ -870,18 +873,36 @@ describe("the shell guard's reach (#270)", () => {
     // Why: S6 refuses an app start without each variable, so a home the script sets and S6 doesn't require lets a
     // hand-written start reach a real home, and one S6 requires that the script doesn't set refuses every live check.
     const guard = readFileSync(path.join(ROOT, '.claude', 'hooks', 'guard-shell.mjs'), 'utf8');
-    const s6 = /const SCRATCH_SET = \[([^\]]*)\]/.exec(guard)[1].match(/[A-Z][A-Z0-9_]+/g).sort();
-    const line = readFileSync(path.join(ROOT, 'AGENTS.md'), 'utf8').split(/\r?\n/).find((l) => l.startsWith('- A live check gives StackADE'));
-    assert.ok(line, "AGENTS.md's live-check line");
-    const agents = [...line.matchAll(/`([A-Z][A-Z0-9_]+)`/g)].map((m) => m[1]).sort();
+    const names = (list) => new RegExp(`const ${list} = \\[([^\\]]*)\\]`).exec(guard)[1].match(/"[A-Z][A-Z0-9_]+"/g).map((n) => n.slice(1, -1));
+    assert.match(guard, /const SCRATCH_SET = \[[^\]]*\.\.\.OLD_SET,?\s*\]/, "S6's set holds the old names");
+    const s6 = [...names('SCRATCH_SET'), ...names('OLD_SET')].sort();
+    // The line, and the one after it, which gives the app's variables under its old name.
+    const lines = readFileSync(path.join(ROOT, 'AGENTS.md'), 'utf8').split(/\r?\n/);
+    const at = lines.findIndex((l) => l.startsWith('- A live check gives StackADE'));
+    assert.ok(at > 0 && lines[at + 1].startsWith('- It sets '), "AGENTS.md's live-check lines");
+    const agents = [...`${lines[at]}\n${lines[at + 1]}`.matchAll(/`([A-Z][A-Z0-9_]+)`/g)].map((m) => m[1]).sort();
     const script = readFileSync(path.join(ROOT, '.claude', 'skills', 'stackade-live-check', 'live-check.ps1'), 'utf8');
     const start = /^function Start-DevApp[\s\S]*?^\}/m.exec(script)[0];
     // Not homes: the build's own CARGO_HOME and RUSTUP_HOME stay the real ones, the webview flag opens CDP, and
-    // STACKADE_LIVE_CHECK is the scratch-mode marker (the next test).
-    const notHomes = ['CARGO_HOME', 'RUSTUP_HOME', 'WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS', 'STACKADE_LIVE_CHECK'];
+    // STACKADE_LIVE_CHECK is the scratch-mode marker, under the old name too (the next two tests).
+    const notHomes = ['CARGO_HOME', 'RUSTUP_HOME', 'WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS', 'STACKADE_LIVE_CHECK', `${OLD_PREFIX}LIVE_CHECK`];
     const sets = [...new Set([...start.matchAll(/\$env:([A-Z][A-Z0-9_]+)\s*=(?!=)/g)].map((m) => m[1]))].filter((n) => !notHomes.includes(n)).sort();
     assert.deepEqual(agents, s6, "AGENTS.md's list against S6's");
     assert.deepEqual(sets, s6, "live-check.ps1's Start-DevApp against S6's");
+  });
+
+  test('live-check.ps1 gives the old names the same scratch folders and marker, once the new ones are set', () => {
+    // Why: a worktree cut before the rename still starts the old app, which reads only its old names and ignores its
+    // scratch home without its own marker. A `$env:` copy made before the new one is set would copy the caller's.
+    const script = readFileSync(path.join(ROOT, '.claude', 'skills', 'stackade-live-check', 'live-check.ps1'), 'utf8');
+    const start = /^function Start-DevApp[\s\S]*?^\}/m.exec(script)[0];
+    for (const name of ['HOME', 'DEFAULT_FOLDER', 'DOWNLOADS', 'CLAUDE_SETTINGS', 'LIVE_CHECK']) {
+      const copy = start.search(new RegExp(`^\\s*\\$env:${OLD_PREFIX}${name} = \\$env:STACKADE_${name}\\b`, 'm'));
+      const set = start.search(new RegExp(`^\\s*\\$env:STACKADE_${name} = `, 'm'));
+      assert.ok(set > 0 && copy > set, name);
+    }
+    assert.ok(start.indexOf('Start-Process') > start.lastIndexOf(`$env:${OLD_PREFIX}`), 'before the start');
+    assert.ok(readFileSync(path.join(ROOT, 'AGENTS.md'), 'utf8').includes(`\`${OLD_PREFIX}LIVE_CHECK=1\``), "AGENTS.md's old marker");
   });
 
   test('live-check.ps1 turns on scratch mode and makes its project inside a scratch root', () => {

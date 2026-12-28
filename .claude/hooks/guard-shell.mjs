@@ -21,9 +21,9 @@ const S3D =
 const S4 = "Credential files and the real StackADE token are off limits (SCOPE.md). A live check reads its scratch home's token.";
 const S5 = "Don't name a test binary like a real CLI. Use a name like codex-stackade-test.exe.";
 const S6 =
-  "The app starts only in a live check, with STACKADE_HOME, STACKADE_DEFAULT_FOLDER, STACKADE_DOWNLOADS, STACKADE_CLAUDE_SETTINGS, CLAUDE_CONFIG_DIR, CODEX_HOME, COPILOT_HOME, QWEN_HOME and USERPROFILE set to scratch folders (AGENTS.md), each exported or set on the start itself: run .claude/skills/stackade-live-check/live-check.ps1 start, as the stackade-live-check skill says.";
+  "The app starts only in a live check, with STACKADE_HOME, STACKADE_DEFAULT_FOLDER, STACKADE_DOWNLOADS, STACKADE_CLAUDE_SETTINGS, CLAUDE_CONFIG_DIR, CODEX_HOME, COPILOT_HOME, QWEN_HOME and USERPROFILE set to scratch folders (AGENTS.md), and MARSHELL_HOME, MARSHELL_DEFAULT_FOLDER, MARSHELL_DOWNLOADS and MARSHELL_CLAUDE_SETTINGS too, since a worktree cut before the rename (#722) still starts the old app, each exported or set on the start itself: run .claude/skills/stackade-live-check/live-check.ps1 start, as the stackade-live-check skill says.";
 const S6OLD =
-  "This starts the app under its old name, or from a folder whose src-tauri/Cargo.toml doesn't show it is stackade-app. The old app reads its own variables, so the scratch set doesn't move it off the owner's real data: no session starts it (SCOPE.md). Start StackADE from its own checkout, named by a literal path.";
+  "The app under its old name may be the owner's installed one, with their real data, and a live check is of StackADE: no session starts it by that name, the scratch set or not (SCOPE.md).";
 const S6U =
   "stade uninstall with --yes, -y or piped input writes the real harness configs, Codex's ~/.agents skill, ~/.gemini and the WSL distros, which no scratch variable fully redirects, so no session runs it. Plain stade uninstall only shows what would change; the uninstall code is tested in-process with temporary homes.";
 const S7 = "This can't be undone. Confirm with the user first.";
@@ -320,54 +320,11 @@ function startsApp(cmd, dir) {
   return !!cli && ["new", "focus"].includes((cli[0] ?? "").toLowerCase()) && cli.includes("--start");
 }
 
-// A runner's own flags that name the folder it runs in: pnpm's -C and --dir, npm's --prefix, yarn's --cwd, cargo's -C.
-const FOLDER_FLAG = /^(?:-C|--dir|--prefix|--cwd)(?:=(.*))?$/;
-
-/** The folder that a `tauri dev` or a `cargo run`, typed in `dir`, builds the app from. */
-function buildFolder(cmd, dir, run) {
-  if (run?.manifest) return P.dirname(toAbs(run.manifest, dir));
-  // Only the words before the subcommand are the runner's: what follows `tauri dev` is the app's or the script's.
-  const end = cmd.args.findIndex((a) => ["tauri", "run", "r"].includes(a.toLowerCase()));
-  let from = dir;
-  for (let i = 0; i < end; i++) {
-    const m = FOLDER_FLAG.exec(cmd.args[i]);
-    if (m) from = toAbs(m[1] ?? cmd.args[i + 1], dir);
-  }
-  return from;
-}
-
-/**
- * Whether the app built in `dir` may be the old one: the checkout around `dir` has an app crate that doesn't say it is
- * stackade-app (another name, or a manifest that can't be read), or `dir` holds a variable the guard can't read. Why:
- * a worktree cut before the rename still starts the old app, whose real homes the scratch set doesn't cover.
- */
-function buildsOldApp(dir) {
-  if (/[$`%]/.test(dir)) return true;
-  let root = dir;
-  while (!isStackadeRoot(root)) {
-    const up = P.dirname(root);
-    if (up === root) return false;
-    root = up;
-  }
-  try {
-    const name = /^name\s*=\s*["']([^"']*)["']/m.exec(fs.readFileSync(P.join(root, "src-tauri", "Cargo.toml"), "utf8"));
-    return name?.[1] !== "stackade-app";
-  } catch {
-    return true;
-  }
-}
-
-/**
- * S6OLD: whether a command that starts the app, run in `dir`, starts the one of the old name: it names that app's
- * program or crate, or it builds the app of a checkout that still has it.
- */
-function startsOldApp(cmd, dir) {
-  const run = cargoRun(cmd.name, cmd.args);
+/** S6OLD: whether a command that starts the app names a program or a crate of its old name. */
+function namesOldApp(cmd) {
   const old = [OLD_NAME, `${OLD_NAME}-app`, `${OLD_NAME}-cli`];
-  const named = [cmd.word, ...launched(cmd).map(pathPart), ...(run?.targets ?? [])];
-  if (named.some((word) => old.includes(programName(word, true)))) return true;
-  if (!run && !isTauriDev(cmd.name, cmd.args)) return false;
-  return buildsOldApp(buildFolder(cmd, dir, run));
+  const named = [cmd.word, ...launched(cmd).map(pathPart), ...(cargoRun(cmd.name, cmd.args)?.targets ?? [])];
+  return named.some((word) => old.includes(programName(word, true)));
 }
 
 /** S6U: `stade uninstall`, run in `dir`, with consent: --yes, -y, or input piped (`piped`) or redirected in. */
@@ -380,9 +337,12 @@ function uninstallsWithConsent(cmd, dir, piped) {
 // S6: the scratch set AGENTS.md lists for a live check, which the live-check script sets (setup-contract.test.mjs
 // keeps the three equal). Why all of them: a brief that named four once let a run write the real
 // ~/.claude/settings.json, and each of the others moves real files.
+// Why the old names too: a worktree cut before the rename still starts the old app, which reads only these, and which
+// checkout a start builds can't be read from its text (#729). They go when those worktrees are gone.
+const OLD_SET = ["MARSHELL_HOME", "MARSHELL_DEFAULT_FOLDER", "MARSHELL_DOWNLOADS", "MARSHELL_CLAUDE_SETTINGS"];
 const SCRATCH_SET = [
   "STACKADE_HOME", "STACKADE_DEFAULT_FOLDER", "STACKADE_DOWNLOADS", "STACKADE_CLAUDE_SETTINGS", "CLAUDE_CONFIG_DIR", "CODEX_HOME",
-  "COPILOT_HOME", "QWEN_HOME", "USERPROFILE",
+  "COPILOT_HOME", "QWEN_HOME", "USERPROFILE", ...OLD_SET,
 ];
 // The real homes no scratch variable may name: the home folder itself, ~/.claude.json, and these folders in it with
 // anything inside (the app's, each harness's, Codex's skills folder, the app's default folder and Downloads).
@@ -585,7 +545,7 @@ function evaluate(command, cwd, lang) {
     // through the cargo-lock wrapper.
     const run = throughLock(cmd);
     if (startsApp(run, dir)) {
-      if (startsOldApp(run, dir)) found(deny(S6OLD));
+      if (namesOldApp(run)) found(deny(S6OLD));
       else if (!scratchSet(lang === "PowerShell" ? psAssignments(body, at) : bashAssignments(segs, at))) found(deny(S6));
     }
     if (uninstallsWithConsent(run, dir, seg.sep === "|")) found(deny(S6U));

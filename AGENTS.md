@@ -51,6 +51,7 @@ A tag `v0.1.0-alpha.N` starts the release workflow (`.github/workflows/release.y
 - Before a pull request, run what CI runs. Run `cargo fmt --all` before every Rust commit.
 - Don't start `pnpm tauri dev`, a release build, or the accessibility matrix unless the task calls for it (a live check or a release).
 - A live check gives StackADE and every harness it starts a scratch home, so it never touches the real ones: `STACKADE_HOME`, `STACKADE_DEFAULT_FOLDER`, `STACKADE_DOWNLOADS`, `STACKADE_CLAUDE_SETTINGS`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`, `QWEN_HOME`, and `USERPROFILE` for Antigravity's `~/.gemini`, plus `STACKADE_LIVE_CHECK=1`, without which a dev build ignores them and writes no config. Stop only what it started, by PID.
+- It sets `MARSHELL_HOME`, `MARSHELL_DEFAULT_FOLDER`, `MARSHELL_DOWNLOADS`, `MARSHELL_CLAUDE_SETTINGS` and `MARSHELL_LIVE_CHECK=1` to the same values too: worktrees cut before the rename (#722) still start the old app, and these go when those worktrees are gone.
 
 ## Working rules
 

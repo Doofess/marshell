@@ -19,9 +19,9 @@ const R = {
   S3D: "The stash is shared by every session and worktree, so clear or an unnamed drop can destroy another session's work. Drop a stash by its SHA, and only your own.",
   S4: "Credential files and the real StackADE token are off limits (SCOPE.md). A live check reads its scratch home's token.",
   S5: "Don't name a test binary like a real CLI. Use a name like codex-stackade-test.exe.",
-  S6: "The app starts only in a live check, with STACKADE_HOME, STACKADE_DEFAULT_FOLDER, STACKADE_DOWNLOADS, STACKADE_CLAUDE_SETTINGS, CLAUDE_CONFIG_DIR, CODEX_HOME, COPILOT_HOME, QWEN_HOME and USERPROFILE set to scratch folders (AGENTS.md), each exported or set on the start itself: run .claude/skills/stackade-live-check/live-check.ps1 start, as the stackade-live-check skill says.",
+  S6: "The app starts only in a live check, with STACKADE_HOME, STACKADE_DEFAULT_FOLDER, STACKADE_DOWNLOADS, STACKADE_CLAUDE_SETTINGS, CLAUDE_CONFIG_DIR, CODEX_HOME, COPILOT_HOME, QWEN_HOME and USERPROFILE set to scratch folders (AGENTS.md), and MARSHELL_HOME, MARSHELL_DEFAULT_FOLDER, MARSHELL_DOWNLOADS and MARSHELL_CLAUDE_SETTINGS too, since a worktree cut before the rename (#722) still starts the old app, each exported or set on the start itself: run .claude/skills/stackade-live-check/live-check.ps1 start, as the stackade-live-check skill says.",
   S6OLD:
-    "This starts the app under its old name, or from a folder whose src-tauri/Cargo.toml doesn't show it is stackade-app. The old app reads its own variables, so the scratch set doesn't move it off the owner's real data: no session starts it (SCOPE.md). Start StackADE from its own checkout, named by a literal path.",
+    "The app under its old name may be the owner's installed one, with their real data, and a live check is of StackADE: no session starts it by that name, the scratch set or not (SCOPE.md).",
   S6U: "stade uninstall with --yes, -y or piped input writes the real harness configs, Codex's ~/.agents skill, ~/.gemini and the WSL distros, which no scratch variable fully redirects, so no session runs it. Plain stade uninstall only shows what would change; the uninstall code is tested in-process with temporary homes.",
   S7: "This can't be undone. Confirm with the user first.",
   S8: "Run cargo fmt --all before a Rust commit.",
@@ -73,7 +73,7 @@ function run(hook, stdin, { env, realHome } = {}) {
 }
 
 function shell(command, { cwd = FAKE_HOME, tool = "Bash", env, realHome } = {}) {
-  return { ...run("guard-shell.mjs", JSON.stringify({ tool_name: tool, tool_input: { command }, cwd }), { env, realHome }), call: { command, tool } };
+  return { ...run("guard-shell.mjs", JSON.stringify({ tool_name: tool, tool_input: { command }, cwd }), { env, realHome }), call: { command, tool, cwd } };
 }
 const ps = (command, opts = {}) => shell(command, { ...opts, tool: "PowerShell" });
 
@@ -87,13 +87,20 @@ function decision(r, kind, reason) {
     hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: kind, permissionDecisionReason: reason },
   });
 }
-const denied = (r, reason) => decision(r, "deny", reason);
+// The calls S6 refused, and the ones guard-shell.mjs let through, which the check of the starts at the end compares.
+const refusedStarts = [];
+const allowedCalls = [];
+function denied(r, reason) {
+  decision(r, "deny", reason);
+  if (reason === R.S6) refusedStarts.push(r.call);
+}
 const asked = (r, reason) => decision(r, "ask", reason);
 // The Bash commands guard-shell.mjs let through in a test, which the bash parse check at the end parses.
 const letThrough = [];
 function none(r) {
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.stdout, "");
+  if (r.call) allowedCalls.push(r.call);
   if (r.call?.tool === "Bash") letThrough.push(r.call.command);
 }
 
@@ -104,11 +111,8 @@ function git(dir, ...args) {
   return r.stdout;
 }
 
-/**
- * A temp git repo. With `stackade`, it has crates/protocol and src-tauri, which makes it look like a checkout of this repo.
- * `app` is the name its app crate's manifest gives; null leaves the manifest out.
- */
-function mkRepo({ stackade = true, app = "stackade-app" } = {}) {
+/** A temp git repo. With `stackade`, it has crates/protocol and src-tauri, which makes it look like a checkout of this repo. */
+function mkRepo({ stackade = true } = {}) {
   const dir = tmp("guards-repo-");
   git(dir, "init", "-q");
   if (stackade) {
@@ -116,7 +120,6 @@ function mkRepo({ stackade = true, app = "stackade-app" } = {}) {
       fs.mkdirSync(path.join(dir, d), { recursive: true });
       fs.writeFileSync(path.join(dir, d, ".gitkeep"), "");
     }
-    if (app) fs.writeFileSync(path.join(dir, "src-tauri", "Cargo.toml"), `[package]\nname = "${app}"\nversion.workspace = true\n`);
   }
   return dir;
 }
@@ -140,8 +143,20 @@ function shortPath(p) {
 const SHORT_HOME = shortPath(FAKE_HOME);
 const NO_SHORT = !SHORT_HOME && "no 8.3 short name for the temp home on this machine";
 
+// The app's four variables under its old name, which a worktree cut before the rename still reads.
+const OLD_VARS = ["MARSHELL_HOME", "MARSHELL_DEFAULT_FOLDER", "MARSHELL_DOWNLOADS", "MARSHELL_CLAUDE_SETTINGS"];
+const [OLD_HOME, OLD_DEFAULT_FOLDER, OLD_DOWNLOADS, OLD_CLAUDE_SETTINGS] = OLD_VARS;
 // S6's scratch set, as AGENTS.md lists it for a live check: each variable with a scratch value and a real one.
 const SCRATCH_SET = {
+  [OLD_HOME]: { bash: "/tmp/mh", ps: "C:\\s\\mh", realBash: `~/.${OLD_NAME}`, realPs: `$HOME\\.${OLD_NAME}-dev` },
+  [OLD_DEFAULT_FOLDER]: { bash: "/tmp/home/StackADE", ps: "C:\\s\\home\\StackADE", realBash: `$HOME/${OLD_FOLDER}`, realPs: `$HOME\\${OLD_FOLDER}` },
+  [OLD_DOWNLOADS]: { bash: "/tmp/home/Downloads", ps: "C:\\s\\home\\Downloads", realBash: "~/Downloads", realPs: "$HOME\\Downloads" },
+  [OLD_CLAUDE_SETTINGS]: {
+    bash: "/tmp/proj/.claude/settings.local.json",
+    ps: "C:\\s\\proj\\.claude\\settings.local.json",
+    realBash: "~/.claude/settings.json",
+    realPs: "$HOME\\.claude\\settings.json",
+  },
   STACKADE_HOME: { bash: "/tmp/mh", ps: "C:\\s\\mh", realBash: "~/.stackade", realPs: "$HOME\\.stackade" },
   STACKADE_DEFAULT_FOLDER: { bash: "/tmp/home/StackADE", ps: "C:\\s\\home\\StackADE", realBash: "$HOME/StackADE", realPs: "$HOME\\StackADE" },
   STACKADE_CLAUDE_SETTINGS: {
@@ -175,6 +190,10 @@ function scratchPs(over = {}) {
 }
 const SCRATCH_BASH = scratchBash();
 const SCRATCH_PS = scratchPs();
+// The set without the old names: the old app started with it would use the owner's real homes.
+const NO_OLD = Object.fromEntries(OLD_VARS.map((name) => [name, undefined]));
+const NEW_ONLY_BASH = scratchBash(NO_OLD);
+const NEW_ONLY_PS = scratchPs(NO_OLD);
 // The cargo-lock wrapper as AGENTS.md gives it to the other harnesses, and as route-cargo.mjs writes it.
 const LOCK = `node '${fwd(path.join(HERE, "cargo-lock.mjs"))}'`;
 const monitor = (command, opts = {}) => shell(command, { ...opts, tool: "Monitor" });
@@ -337,7 +356,9 @@ describe("the app's real homes are guarded under both names, the dev ones too", 
     test(`S4, Bash: cat ~/${home}/run/endpoint.json`, () => denied(shell(`cat ~/${home}/run/endpoint.json`), R.S4));
     test(`S4, PowerShell: ${home}\\run\\endpoint.json`, () =>
       denied(ps(`Get-Content $env:USERPROFILE\\${home}\\run\\endpoint.json`), R.S4));
-    test(`S6: STACKADE_HOME=~/${home}`, () => denied(shell(`${scratchBash({ STACKADE_HOME: `~/${home}` })} pnpm tauri dev`), R.S6));
+    for (const name of ["STACKADE_HOME", OLD_HOME]) {
+      test(`S6: ${name}=~/${home}`, () => denied(shell(`${scratchBash({ [name]: `~/${home}` })} pnpm tauri dev`), R.S6));
+    }
     test(`F4: a write in ~/${home}`, () => {
       denied(edit(path.join(FAKE_HOME, home, "settings.json"), { tool: "Write" }), R.F4);
       denied(edit(`~/${home}/run/endpoint.json`), R.F4);
@@ -353,8 +374,12 @@ describe("the app's real homes are guarded under both names, the dev ones too", 
       assert.ok(real.includes(`"$HOME\\${home}"`), real);
     });
   }
-  test(`S6: the old default folder, ~/${OLD_FOLDER}, is a real one`, () =>
-    denied(shell(`${scratchBash({ STACKADE_DEFAULT_FOLDER: `~/${OLD_FOLDER}` })} pnpm tauri dev`), R.S6));
+  for (const name of ["STACKADE_DEFAULT_FOLDER", OLD_DEFAULT_FOLDER]) {
+    for (const folder of ["StackADE", OLD_FOLDER]) {
+      test(`S6: ${name}=~/${folder} is a real folder`, () =>
+        denied(shell(`${scratchBash({ [name]: `~/${folder}` })} pnpm tauri dev`), R.S6));
+    }
+  }
 
   for (const c of [
     `${OLD_NAME} uninstall --yes`,
@@ -364,7 +389,7 @@ describe("the app's real homes are guarded under both names, the dev ones too", 
   ]) {
     test(`S6U: ${c}`, () => denied(ps(c), R.S6U));
   }
-  // The scratch set names the new variables, which the app under its old name doesn't read.
+  // By its own name the old app is refused whatever is set: it may be the owner's installed one.
   for (const c of [`${OLD_NAME} new --start`, `target/debug/${OLD_NAME}-app.exe`, `cargo run -p ${OLD_NAME}-app`]) {
     test(`S6: ${c}, with the scratch set or without`, () => {
       denied(shell(c), R.S6OLD);
@@ -378,54 +403,49 @@ describe("the app's real homes are guarded under both names, the dev ones too", 
   }
 });
 
-describe("S6: a start from a checkout whose app has its old name is refused, the scratch set or not", () => {
-  const now = mkRepo();
-  const refused = { "an old checkout": mkRepo({ app: `${OLD_NAME}-app` }), "a checkout with no app manifest": mkRepo({ app: null }) };
-  // A manifest that is there but can't be read as a file.
-  refused["a checkout with an unreadable app manifest"] = mkRepo({ app: null });
-  fs.mkdirSync(path.join(refused["a checkout with an unreadable app manifest"], "src-tauri", "Cargo.toml"));
-  for (const dir of [now, ...Object.values(refused)]) fs.mkdirSync(path.join(dir, "crates", "cli"), { recursive: true });
-
-  /** Every form that builds the app of the checkout `at`, run from `cwd`, with `set` in front of the start. */
-  const forms = (at, set) => [
-    [at, `${set} pnpm tauri dev`],
-    [at, `${set} cargo tauri dev`],
-    [at, `${set} ${LOCK} pnpm tauri dev`],
-    [path.join(at, "src-tauri"), `${set} cargo run`],
-    [path.join(at, "src-tauri"), `${set} ${LOCK} cargo run --release`],
-    [at, `${set} cargo run --manifest-path src-tauri/Cargo.toml`],
-    [at, `${set} ${LOCK} cargo run --manifest-path=src-tauri/Cargo.toml`],
-    [path.join(at, "crates", "cli"), `${set} cargo run -- new --start`],
-    // From the other checkout, by its path.
-    [now, `cd "${fwd(at)}"; ${set} pnpm tauri dev`],
-    [now, `cd "${fwd(at)}/src-tauri"; ${set} ${LOCK} cargo run`],
-    [now, `${set} pnpm -C "${fwd(at)}" tauri dev`],
-    [now, `${set} pnpm --dir="${fwd(at)}" tauri dev`],
-    [now, `${set} npm --prefix "${fwd(at)}" run tauri dev`],
-    [now, `${set} cargo run --manifest-path "${fwd(at)}/src-tauri/Cargo.toml"`],
+describe("S6: a start needs the set under both names, whichever checkout it builds from", () => {
+  // Why both: which checkout a start builds can't be read from its text (each of these led a guard that tried to the
+  // wrong one), and one cut before the rename starts the old app, which reads only the old names.
+  const cwd = mkRepo();
+  const bash = (set) => [
+    `${set} pnpm tauri dev`,
+    `cd C:/dev/old && ${set} pnpm tauri dev`,
+    `${set} npm run --prefix C:/dev/old tauri dev`,
+    `${set} pnpm run -C C:/dev/old tauri dev`,
+    `${set} pnpm -C C:/dev/old tauri dev`,
+    `env -C C:/dev/old ${set} pnpm tauri dev`,
+    `env --chdir=C:/dev/old ${set} pnpm tauri dev`,
+    `(cd C:/dev/new && git log -1); ${set} pnpm tauri dev`,
+    `pushd C:/dev/new; popd; ${set} pnpm tauri dev`,
+    `pushd C:/dev/old && ${set} pnpm tauri dev`,
+    `cd C:/dev/new; cd -; ${set} pnpm tauri dev`,
+    `cd "$OLD" && ${set} pnpm tauri dev`,
+    `cd src-tauri && ${set} cargo run`,
+    `${set} cargo run --manifest-path src-tauri/Cargo.toml`,
+    `${set} ${LOCK} cargo run -p stackade-app`,
   ];
-  const tools = { Bash: [shell, SCRATCH_BASH], PowerShell: [ps, SCRATCH_PS], Monitor: [monitor, SCRATCH_BASH] };
-  for (const [tool, [run, set]] of Object.entries(tools)) {
-    const say = (c) => c.replace(set, "<set>").replaceAll(LOCK, "<lock>").replace(/"[^"]*guards-repo-[^"/]*/g, '"<checkout>');
-    for (const [what, at] of Object.entries(refused)) {
-      for (const [cwd, c] of forms(at, set)) test(`${tool}, ${what}: ${say(c)}`, () => denied(run(c, { cwd }), R.S6OLD));
+  const powershell = (set) => [
+    `${set} pnpm tauri dev`,
+    `Set-Location C:\\dev\\old; ${set} pnpm tauri dev`,
+    `${set} npm run --prefix C:\\dev\\old tauri dev`,
+    `${set} pnpm run -C C:\\dev\\old tauri dev`,
+    `Push-Location C:\\dev\\new; Pop-Location; ${set} pnpm tauri dev`,
+    `Set-Location C:\\dev\\new; Set-Location -; ${set} pnpm tauri dev`,
+    `Set-Location $old; ${set} pnpm tauri dev`,
+    `Set-Location src-tauri; ${set} cargo run`,
+  ];
+  const tools = {
+    Bash: [shell, bash, NEW_ONLY_BASH, SCRATCH_BASH],
+    PowerShell: [ps, powershell, NEW_ONLY_PS, SCRATCH_PS],
+    Monitor: [monitor, bash, NEW_ONLY_BASH, SCRATCH_BASH],
+  };
+  for (const [tool, [run, forms, newOnly, both]] of Object.entries(tools)) {
+    for (const [i, shown] of forms("<set>").entries()) {
+      const name = shown.replace(LOCK, "<lock>");
+      test(`${tool}, the new names alone: ${name}`, () => denied(run(forms(newOnly)[i], { cwd }), R.S6));
+      test(`${tool}, both: ${name}`, () => none(run(forms(both)[i], { cwd })));
     }
-    for (const [cwd, c] of forms(now, set)) test(`no decision (${tool}), this checkout: ${say(c)}`, () => none(run(c, { cwd })));
   }
-
-  const old = refused["an old checkout"];
-  test("without the scratch set", () => denied(shell("pnpm tauri dev", { cwd: old }), R.S6OLD));
-  test("a runner's folder flag after tauri dev is the app's own argument", () =>
-    denied(shell(`${SCRATCH_BASH} pnpm tauri dev -- -C "${fwd(now)}"`, { cwd: old }), R.S6OLD));
-  test("a folder the guard can't read, from a variable", () => {
-    denied(shell(`cd "$OLD" && ${SCRATCH_BASH} pnpm tauri dev`, { cwd: now }), R.S6OLD);
-    denied(ps(`Set-Location $old; ${SCRATCH_PS} pnpm tauri dev`, { cwd: now }), R.S6OLD);
-  });
-  test("no decision: a build or a test in an old checkout", () => {
-    none(shell("cargo test", { cwd: path.join(old, "src-tauri") }));
-    none(shell("pnpm tauri build --no-bundle", { cwd: old }));
-    none(shell("cargo run -- list --json", { cwd: path.join(old, "crates", "cli") }));
-  });
 });
 
 // ---- S4 ----------------------------------------------------------------------------------------------------------
@@ -761,6 +781,10 @@ describe("S6: the whole scratch set, each variable set and not a real home", () 
     // Quoted: the temp folder's path may hold a space.
     const t = (rel) => `"${fwd(FAKE_HOME)}/AppData/Local/Temp/lc-270/${rel}"`;
     const set = {
+      [OLD_HOME]: t("mh"),
+      [OLD_DEFAULT_FOLDER]: t("home/StackADE"),
+      [OLD_CLAUDE_SETTINGS]: t("home/StackADE/proj/.claude/settings.local.json"),
+      [OLD_DOWNLOADS]: t("home/Downloads"),
       STACKADE_HOME: t("mh"),
       STACKADE_DEFAULT_FOLDER: t("home/StackADE"),
       STACKADE_CLAUDE_SETTINGS: t("home/StackADE/proj/.claude/settings.local.json"),
@@ -791,6 +815,10 @@ describe("S6: the live-check script's own dev start passes", () => {
     `$env:STACKADE_DOWNLOADS = '${t}\\home\\Downloads'`,
     `$env:STACKADE_DEFAULT_FOLDER = '${t}\\home\\StackADE'`,
     "$env:STACKADE_LIVE_CHECK = '1'",
+    `$env:${OLD_HOME} = '${t}\\mh'`,
+    `$env:${OLD_CLAUDE_SETTINGS} = '${t}\\home\\StackADE\\proj\\.claude\\settings.local.json'`,
+    `$env:${OLD_DOWNLOADS} = '${t}\\home\\Downloads'`,
+    `$env:${OLD_DEFAULT_FOLDER} = '${t}\\home\\StackADE'`,
     '$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=9333"',
     `${LOCK} pnpm tauri dev`,
   ];
@@ -930,6 +958,10 @@ describe("S6: $USERPROFILE in a value is the one the command set", () => {
       '$env:QWEN_HOME = "$env:USERPROFILE\\.qwen"',
       '$env:STACKADE_DOWNLOADS = "$env:USERPROFILE\\Downloads"',
       '$env:STACKADE_DEFAULT_FOLDER = "$env:USERPROFILE\\StackADE"',
+      `$env:${OLD_HOME} = 'C:\\s\\mh'`,
+      `$env:${OLD_CLAUDE_SETTINGS} = 'C:\\s\\proj\\.claude\\settings.local.json'`,
+      `$env:${OLD_DOWNLOADS} = "$env:USERPROFILE\\Downloads"`,
+      `$env:${OLD_DEFAULT_FOLDER} = "$env:USERPROFILE\\StackADE"`,
     ];
     const up = "$env:USERPROFILE = 'C:\\s\\home'";
     return (userprofileFirst ? [up, ...rest] : [...rest, up]).join("; ");
@@ -1896,6 +1928,35 @@ describe("file rules", () => {
       none(edit(path.join(home, ".gemini-notes", "a.md")));
       none(edit(path.join(home, ".qwenish", "a.md")));
     });
+  });
+});
+
+// ---- S6 allows no start that the guard before the rename refused ---------------------------------------------------
+
+describe("S6: each start that this file saw allowed sets what the guard before the rename asked for", () => {
+  // Why: that guard still runs in every checkout cut before the rename, and what it asked for is what kept the old app
+  // off the owner's real homes. Its list, as it stood on main.
+  const asked = [...OLD_VARS, "CLAUDE_CONFIG_DIR", "CODEX_HOME", "COPILOT_HOME", "QWEN_HOME", "USERPROFILE"];
+  // A command with its assignments taken out: `NAME=value`, `$env:NAME = value;`, and `export` left with names alone.
+  const value = `(?:"[^"]*"|'[^']*'|[^\\s;]*)`;
+  const bare = (command) =>
+    command
+      .replace(new RegExp(`\\$env:\\w+ ?= ?${value};?`, "g"), "")
+      .replace(new RegExp(`(^|\\s)[A-Z][A-Z0-9_]*=${value}`, "g"), "$1")
+      .replace(/\bexport(?: [A-Z][A-Z0-9_]*)*\s*(?=;|\n|$)/g, "")
+      .replace(/^[\s;]+|[\s;]+$/g, "")
+      .replace(/\s+/g, " ");
+  const where = (call) => `${call.tool === "PowerShell" ? "PowerShell" : "Bash"}\n${call.cwd}\n${bare(call.command)}`;
+
+  test("over every start in this file", () => {
+    const starts = new Set(refusedStarts.map(where));
+    const allowed = allowedCalls.filter((call) => starts.has(where(call)));
+    // Not vacuous: each list of starts above runs with the set and without it.
+    assert.ok(allowed.length > 150, `${allowed.length} starts allowed`);
+    const lacks = allowed.flatMap(({ command }) =>
+      asked.filter((name) => !new RegExp(`(?:^|\\s|\\$env:)${name} ?= ?["']?(?:/tmp/|C:\\\\s\\\\|"?${fwd(FAKE_HOME)}/AppData/|\\$\\{?(?:env:)?USERPROFILE)`, "m").test(command))
+        .map((name) => `${name}: ${command}`));
+    assert.deepEqual(lacks, []);
   });
 });
 
