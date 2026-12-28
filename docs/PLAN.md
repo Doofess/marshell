@@ -16,7 +16,7 @@ Every CLI fact below was checked against current docs on 2026-10-09; sources are
 **Rename.** Apple holds a live US AIRPORT registration in class 9 (software), registration 2640080. The app was then renamed **Marshell** (marshal + shell); a web search found no software of that name (renamed again since, #722).
 **Renamed again.** On 2026-12-27 the owner chose **StackADE**, for Agentic Development Environment, with the command `stade`; #722 has the rulings (`docs/adr/0010-the-project-is-stackade-and-its-command-is-stade.md`). The names today:
 - Names: `stade` CLI, `stackade-app` app, `~/.stackade/` config dir, `STACKADE_` env prefix, `stackade-hook` bridge.
-- Every name lives in one constants module (`crates/protocol/src/brand.rs` plus `src/brand.ts`), so a future rename is one edit.
+- Every name lives in one constants module (`crates/protocol/src/brand.rs`; the frontend reads `src/generated/constants.ts`, generated from it), so a future rename is one edit.
 - The Departures board keeps its name; it is a feature, not the brand.
 
 **Decisions taken in this session:**

@@ -16,4 +16,4 @@ paths:
 - `tauri-plugin-store` is dropped; the core owns app settings in `~/.stackade/`. (PLAN.md §Corrections 7)
 - Enabling Tauri's native file drop disables in-page HTML5 drag and drop on Windows. (AGENTS.md, Gotchas)
 - Don't start `pnpm tauri dev` or a release build unless the task is a live check or a release. (AGENTS.md)
-- A live check uses scratch homes for StackADE and each CLI, never `~/.stackade`. Stop what you started by PID. (AGENTS.md, Verifying a change; the `stackade-live-check` skill)
+- A live check uses scratch homes for StackADE and each CLI, never any of the app's real homes. Stop what you started by PID. (SCOPE.md; AGENTS.md, Verifying a change; the `stackade-live-check` skill)
