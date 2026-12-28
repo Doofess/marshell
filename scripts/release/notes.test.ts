@@ -13,6 +13,7 @@ describe("the release notes", () => {
       "winget uninstall Doofess.StackADE",
       "winget settings --enable LocalManifestFiles",
       "SmartScreen",
+      "https://github.com/Doofess/stackade/issues",
       "%USERPROFILE%\\.stackade",
       "winget-manifest-0.1.0-alpha.4.zip",
       "StackADE_0.1.0-alpha.4_x64-setup.exe",

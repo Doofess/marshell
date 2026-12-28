@@ -31,7 +31,7 @@ export function manifests({ version, sha256, releaseDate }) {
     `PackageVersion: ${version}`,
   ];
   const tail = (type) => [`ManifestType: ${type}`, `ManifestVersion: ${MANIFEST_VERSION}`, ""];
-  const repo = "https://github.com/Doofess/marshell";
+  const repo = "https://github.com/Doofess/stackade";
   return {
     [`${ID}.yaml`]: [...head("version"), "DefaultLocale: en-US", ...tail("version")].join("\n"),
     [`${ID}.installer.yaml`]: [

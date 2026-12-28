@@ -51,5 +51,5 @@ export function installerName(version) {
 }
 
 export function installerUrl(version) {
-  return `https://github.com/Doofess/marshell/releases/download/v${version}/${installerName(version)}`;
+  return `https://github.com/Doofess/stackade/releases/download/v${version}/${installerName(version)}`;
 }

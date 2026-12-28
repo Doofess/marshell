@@ -53,7 +53,7 @@ describe("version", () => {
   it("the installer's name and address", () => {
     expect(installerName("0.1.0-alpha.4")).toBe("StackADE_0.1.0-alpha.4_x64-setup.exe");
     expect(installerUrl("0.1.0-alpha.4")).toBe(
-      "https://github.com/Doofess/marshell/releases/download/v0.1.0-alpha.4/StackADE_0.1.0-alpha.4_x64-setup.exe",
+      "https://github.com/Doofess/stackade/releases/download/v0.1.0-alpha.4/StackADE_0.1.0-alpha.4_x64-setup.exe",
     );
   });
 });

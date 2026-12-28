@@ -53,6 +53,7 @@ describe("winget manifest", () => {
     const text = make()["Doofess.StackADE.locale.en-US.yaml"];
     expect(text).toContain("Publisher: Doofess");
     expect(text).toContain("PackageName: StackADE");
+    expect(text.split("\n")).toContain("PackageUrl: https://github.com/Doofess/stackade");
   });
 
   it("every file names the id, the version and the manifest version", () => {
