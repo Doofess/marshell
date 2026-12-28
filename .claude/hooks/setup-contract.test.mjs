@@ -884,11 +884,34 @@ describe("the shell guard's reach (#270)", () => {
     const script = readFileSync(path.join(ROOT, '.claude', 'skills', 'stackade-live-check', 'live-check.ps1'), 'utf8');
     const start = /^function Start-DevApp[\s\S]*?^\}/m.exec(script)[0];
     // Not homes: the build's own CARGO_HOME and RUSTUP_HOME stay the real ones, the webview flag opens CDP, and
-    // STACKADE_LIVE_CHECK is the scratch-mode marker, under the old name too (the next two tests).
+    // STACKADE_LIVE_CHECK is the scratch-mode marker, under the old name too (the end of this test).
     const notHomes = ['CARGO_HOME', 'RUSTUP_HOME', 'WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS', 'STACKADE_LIVE_CHECK', `${OLD_PREFIX}LIVE_CHECK`];
     const sets = [...new Set([...start.matchAll(/\$env:([A-Z][A-Z0-9_]+)\s*=(?!=)/g)].map((m) => m[1]))].filter((n) => !notHomes.includes(n)).sort();
     assert.deepEqual(agents, s6, "AGENTS.md's list against S6's");
     assert.deepEqual(sets, s6, "live-check.ps1's Start-DevApp against S6's");
+    // The markers are a list of their own in S6, since their value is 1 and no folder.
+    const markers = ['STACKADE_LIVE_CHECK', `${OLD_PREFIX}LIVE_CHECK`];
+    assert.match(guard, /const MARKERS = \["STACKADE_LIVE_CHECK", OLD_MARKER\];/);
+    assert.ok(guard.includes(`const OLD_MARKER = "${OLD_PREFIX}LIVE_CHECK";`));
+    for (const name of markers) {
+      assert.ok(`${lines[at]}\n${lines[at + 1]}`.includes(`\`${name}=1\``), `AGENTS.md's ${name}`);
+      assert.match(start, new RegExp(`^\\s*\\$env:${name} = `, 'm'));
+    }
+  });
+
+  test("SCOPE.md names the app's real homes under both names, the dev ones too, as off limits", () => {
+    // Why: the homes under the old name hold the owner's data as the backup until they say to delete it (#722).
+    const line = readFileSync(path.join(ROOT, 'SCOPE.md'), 'utf8').split(/\r?\n/).find((l) => l.startsWith('- **Real configuration.**'));
+    const old = `.${OLD_PREFIX.slice(0, -1).toLowerCase()}`;
+    for (const home of ['.stackade', '.stackade-dev', old, `${old}-dev`]) assert.ok(line?.includes(`\`~/${home}/\``), home);
+  });
+
+  test('AGENTS.md says once what the project was called, and the scout, who loads no AGENTS.md, says it too', () => {
+    // Why: dated notes, plans and ADR file names keep the old name, and an agent that meets it there must know it.
+    for (const file of ['AGENTS.md', '.claude/agents/scout.md']) {
+      const said = readFileSync(path.join(ROOT, file), 'utf8').split(/\r?\n/).filter((l) => /Marshell[^\n]*2026-12-28 \(#722\)/.test(l)); // #722
+      assert.equal(said.length, 1, file);
+    }
   });
 
   test('live-check.ps1 gives the old names the same scratch folders and marker, once the new ones are set', () => {

@@ -5,7 +5,7 @@ description: Use when a spec's criteria need the real StackADE app (pnpm tauri d
 
 # StackADE live check
 
-A live check runs the dev app against scratch homes, drives the webview over CDP, writes what it found to `docs/research/`, and stops only what it started. The person's desktop runs real work beside it (other Claude sessions, Photoshop, the Codex app), and their real `~/.claude`, `~/.codex` and `~/.stackade` must come out untouched.
+A live check runs the dev app against scratch homes, drives the webview over CDP, writes what it found to `docs/research/`, and stops only what it started. The person's desktop runs real work beside it (other Claude sessions, Photoshop, the Codex app), and the real homes `SCOPE.md` names must come out untouched.
 
 The live checker agent runs it, under its own file's rules. Where a step below says to ask the user, the live checker stops and reports the question, leaving the app running. A check that needs real input (see Desktop input) is left to the lead, who runs it with the user.
 

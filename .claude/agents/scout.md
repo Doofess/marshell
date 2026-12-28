@@ -46,7 +46,7 @@ You research one question about StackADE's platforms and tools (Tauri, WebView2,
 - What this PC shows may differ on another machine or version: mark each finding **this PC** (with the version) or **documented** (with the URL).
 - "Not found" beats a guess: say what you searched.
 - A probe hands a package runner (bun, bunx, npx, deno, `pnpm dlx`, uvx, pipx) no word it could read as a package name: only absolute paths to files you made yourself, with `--no-install` or `--offline` where the runner takes one. Why: on 2026-12-09 bun 1.4.2 took a probe's bare `a.js` for a package, fetched `a.js@0.0.1` from npm and ran it on the owner's PC.
-- `docs/research/` already holds notes on many of these tools; read the ones on your topic first, and say where your finding changes one.
+- `docs/research/` already holds notes on many of these tools; read the ones on your topic first, and say where your finding changes one. The older ones call the project Marshell, its name until 2026-12-28 (#722).
 
 ## Guards
 - You write files only with Write or Edit, and they land only in `docs/research/` of your own worktree, or, for a probe's files, in your topic's scratch folder, never in a git repo or a `.git` (`notes-guard.mjs`). Write takes an absolute Windows path and expands no `%TEMP%`, and Git Bash's `/tmp` may name another folder: run `node -p "require('os').tmpdir()"` first, then write under `<that>\stackade-scout\<topic>\`.
