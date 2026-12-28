@@ -36,8 +36,8 @@ describe("separatorFor", () => {
 
 describe("displayPath", () => {
   it("writes git's path with the separator", () => {
-    expect(displayPath(".claude/agents/marshell-reviewer.md", "\\")).toBe(".claude\\agents\\marshell-reviewer.md");
-    expect(displayPath(".claude/agents/marshell-reviewer.md", "/")).toBe(".claude/agents/marshell-reviewer.md");
+    expect(displayPath(".claude/agents/stackade-reviewer.md", "\\")).toBe(".claude\\agents\\stackade-reviewer.md");
+    expect(displayPath(".claude/agents/stackade-reviewer.md", "/")).toBe(".claude/agents/stackade-reviewer.md");
   });
 });
 

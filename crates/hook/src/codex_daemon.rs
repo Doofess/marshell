@@ -1,11 +1,11 @@
 //! Whether a Codex hook runs inside Codex's shared app-server daemon (slice 6a decision 12). Codex
 //! 0.163 runs hooks in the daemon unless it was started with `--no-daemon`, and the daemon keeps the
-//! environment of the Codex that started it, so its `MARSHELL_TAB_ID` names that first tab whatever
+//! environment of the Codex that started it, so its `STACKADE_TAB_ID` names that first tab whatever
 //! session the hook is for. The bridge then reports to no tab rather than to the wrong one.
 
 /// How far up the parent chain to look for Codex: the hook's shell, then Codex, with room to spare.
 const MAX_DEPTH: usize = 6;
-/// Deep enough for an agent that runs its hooks through a shell or two under `marshell-host`.
+/// Deep enough for an agent that runs its hooks through a shell or two under `stackade-host`.
 const MAX_PID_DEPTH: usize = 16;
 
 /// True when the nearest `codex` among `ancestors` (image paths, parent first) is the daemon's: its
@@ -58,7 +58,7 @@ fn parents() -> std::collections::HashMap<u32, u32> {
 }
 
 /// The ids of this process's ancestors, parent first, up to `MAX_PID_DEPTH`. An elevated bridge sits a few
-/// levels under the Marshell that started its session: agent, shell, `marshell-host`, then Marshell.
+/// levels under the StackADE that started its session: agent, shell, `stackade-host`, then StackADE.
 #[cfg(windows)]
 pub fn ancestor_pids() -> Vec<u32> {
     let parents = parents();

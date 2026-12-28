@@ -1,17 +1,17 @@
-//! Starting Marshell for a command that needs it: `new` and `focus` ask first (or take `--start`), then run the
-//! app the one Marshell wrote down in `<home>/bin/app.json` and wait until it answers.
+//! Starting StackADE for a command that needs it: `new` and `focus` ask first (or take `--start`), then run the
+//! app the one StackADE wrote down in `<home>/bin/app.json` and wait until it answers.
 
 use crate::client::{Client, NOT_RUNNING};
-use marshell_protocol::brand;
+use stackade_protocol::brand;
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 /// Asked when the app is closed and a person is at the terminal. No newline: the answer follows on the same line.
-pub const QUESTION: &str = "Marshell isn't running. Start it? [y/N] ";
-const NO_RECORD: &str = "Couldn't start Marshell: open it once from the Start menu first.";
-const TIMED_OUT: &str = "Marshell didn't start within 30 s.";
+pub const QUESTION: &str = "StackADE isn't running. Start it? [y/N] ";
+const NO_RECORD: &str = "Couldn't start StackADE: open it once from the Start menu first.";
+const TIMED_OUT: &str = "StackADE didn't start within 30 s.";
 /// How long the app has to answer after it is started, and how often it is asked.
 const LIMIT: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(250);
@@ -53,7 +53,7 @@ fn ensure(
         }
     }
     let exe = app_exe(env)?;
-    spawn(&exe).map_err(|e| format!("Couldn't start Marshell: {e}."))?;
+    spawn(&exe).map_err(|e| format!("Couldn't start StackADE: {e}."))?;
     let deadline = Instant::now() + limit;
     loop {
         if let Some(client) = answering(env) {
@@ -73,15 +73,15 @@ fn answering(env: &dyn Fn(&str) -> Option<String>) -> Option<Client> {
 
 /// The app's exe from `<home>/bin/app.json`, which the app writes each time it starts.
 fn app_exe(env: &dyn Fn(&str) -> Option<String>) -> Result<PathBuf, String> {
-    let home = marshell_hook::endpoint::home(env).ok_or(NO_RECORD)?;
-    let text = std::fs::read_to_string(marshell_core::paths::app_record(&home)).map_err(|_| NO_RECORD)?;
+    let home = stackade_hook::endpoint::home(env).ok_or(NO_RECORD)?;
+    let text = std::fs::read_to_string(stackade_core::paths::app_record(&home)).map_err(|_| NO_RECORD)?;
     let exe = serde_json::from_str::<serde_json::Value>(&text)
         .ok()
         .and_then(|v| v.get("exe")?.as_str().map(PathBuf::from))
         .filter(|p| !p.as_os_str().is_empty())
         .ok_or(NO_RECORD)?;
     if !exe.is_file() {
-        return Err(format!("Couldn't start Marshell: {} isn't there.", exe.display()));
+        return Err(format!("Couldn't start StackADE: {} isn't there.", exe.display()));
     }
     Ok(exe)
 }
@@ -134,18 +134,18 @@ fn spawn_app(exe: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use marshell_core::server::{CoreConfig, RunningCore, start};
+    use stackade_core::server::{CoreConfig, RunningCore, start};
     use std::cell::RefCell;
     use std::ffi::OsStr;
     use std::io::Cursor;
 
     fn env_for(home: &Path) -> impl Fn(&str) -> Option<String> + use<> {
         let home = home.to_string_lossy().into_owned();
-        move |name: &str| (name == "MARSHELL_HOME").then(|| home.clone())
+        move |name: &str| (name == "STACKADE_HOME").then(|| home.clone())
     }
 
     fn write_record(home: &Path, json: &str) {
-        let path = marshell_core::paths::app_record(home);
+        let path = stackade_core::paths::app_record(home);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, json).unwrap();
     }
@@ -182,29 +182,29 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         // A person at the terminal answers n: the question was printed once, and nothing starts.
         let (r, out) = run(home.path(), true, "n\n", false, &no_spawn, LIMIT);
-        assert_eq!(r.err().as_deref(), Some("Marshell isn't running."));
-        assert_eq!(out, "Marshell isn't running. Start it? [y/N] ");
+        assert_eq!(r.err().as_deref(), Some("StackADE isn't running."));
+        assert_eq!(out, "StackADE isn't running. Start it? [y/N] ");
         // An empty answer (just Enter, or the end of input) is a no.
         let (r, _) = run(home.path(), true, "\n", false, &no_spawn, LIMIT);
-        assert_eq!(r.err().as_deref(), Some("Marshell isn't running."));
+        assert_eq!(r.err().as_deref(), Some("StackADE isn't running."));
         let (r, _) = run(home.path(), true, "", false, &no_spawn, LIMIT);
-        assert_eq!(r.err().as_deref(), Some("Marshell isn't running."));
+        assert_eq!(r.err().as_deref(), Some("StackADE isn't running."));
         // No terminal and no --start: it doesn't ask.
         let (r, out) = run(home.path(), false, "y\n", false, &no_spawn, LIMIT);
-        assert_eq!(r.err().as_deref(), Some("Marshell isn't running."));
+        assert_eq!(r.err().as_deref(), Some("StackADE isn't running."));
         assert_eq!(out, "");
         // Yes: with no record of the app, it says to open it once.
         let (r, out) = run(home.path(), true, "y\n", false, &no_spawn, LIMIT);
         assert_eq!(
             r.err().as_deref(),
-            Some("Couldn't start Marshell: open it once from the Start menu first.")
+            Some("Couldn't start StackADE: open it once from the Start menu first.")
         );
         assert_eq!(out, QUESTION);
         // --start never asks.
         let (r, out) = run(home.path(), true, "", true, &no_spawn, LIMIT);
         assert_eq!(
             r.err().as_deref(),
-            Some("Couldn't start Marshell: open it once from the Start menu first.")
+            Some("Couldn't start StackADE: open it once from the Start menu first.")
         );
         assert_eq!(out, "");
     }
@@ -212,19 +212,19 @@ mod tests {
     #[test]
     fn a_bad_record_is_not_a_start() {
         let home = tempfile::tempdir().unwrap();
-        let missing = home.path().join("nowhere").join("marshell-app.exe");
+        let missing = home.path().join("nowhere").join("stackade-app.exe");
         write_record(home.path(), &serde_json::json!({ "exe": missing }).to_string());
         let (r, _) = run(home.path(), false, "", true, &no_spawn, LIMIT);
         assert_eq!(
             r.err().unwrap(),
-            format!("Couldn't start Marshell: {} isn't there.", missing.display())
+            format!("Couldn't start StackADE: {} isn't there.", missing.display())
         );
         for junk in ["not json", "{}", r#"{"exe":""}"#, r#"{"exe":7}"#] {
             write_record(home.path(), junk);
             let (r, _) = run(home.path(), false, "", true, &no_spawn, LIMIT);
             assert_eq!(
                 r.err().as_deref(),
-                Some("Couldn't start Marshell: open it once from the Start menu first."),
+                Some("Couldn't start StackADE: open it once from the Start menu first."),
                 "{junk}"
             );
         }
@@ -242,12 +242,12 @@ mod tests {
             Ok(())
         };
         let (r, _) = run(home.path(), false, "", true, &spawn, Duration::from_millis(600));
-        assert_eq!(r.err().as_deref(), Some("Marshell didn't start within 30 s."));
+        assert_eq!(r.err().as_deref(), Some("StackADE didn't start within 30 s."));
         assert_eq!(*spawned.borrow(), vec![exe.clone()]);
         // A spawn that fails says why, in one line.
         let fail = |_: &Path| Err(io::Error::other("no luck"));
         let (r, _) = run(home.path(), false, "", true, &fail, Duration::from_millis(600));
-        assert_eq!(r.err().as_deref(), Some("Couldn't start Marshell: no luck."));
+        assert_eq!(r.err().as_deref(), Some("Couldn't start StackADE: no luck."));
     }
 
     #[test]
@@ -260,7 +260,7 @@ mod tests {
         )
         .unwrap();
         let (r, _) = run(home.path(), false, "", false, &no_spawn, LIMIT);
-        assert_eq!(r.err().as_deref(), Some("Marshell isn't running."));
+        assert_eq!(r.err().as_deref(), Some("StackADE isn't running."));
     }
 
     #[test]
@@ -309,18 +309,18 @@ mod tests {
             .map(|(name, _)| name)
             .collect();
         for name in [
-            "MARSHELL_TAB_ID",
-            "MARSHELL_TERMINAL_ID",
-            "MARSHELL_AGENT",
-            "MARSHELL_SESSION_NUMBER",
-            "MARSHELL_TAB_GENERATION",
+            "STACKADE_TAB_ID",
+            "STACKADE_TERMINAL_ID",
+            "STACKADE_AGENT",
+            "STACKADE_SESSION_NUMBER",
+            "STACKADE_TAB_GENERATION",
         ] {
             assert!(
                 removed.contains(&OsStr::new(name)),
                 "{name} stays in the app's environment"
             );
         }
-        // Nothing else is touched: MARSHELL_HOME and the rest pass through.
+        // Nothing else is touched: STACKADE_HOME and the rest pass through.
         assert_eq!(removed.len(), 5);
     }
 

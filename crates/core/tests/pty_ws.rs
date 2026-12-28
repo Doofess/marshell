@@ -1,9 +1,9 @@
 mod common;
 
 use futures_util::{SinkExt, StreamExt};
-use marshell_core::pty::Pull;
-use marshell_core::server::{CoreConfig, RunningCore, start};
-use marshell_protocol::api::{CreateSessionRequest, CreateSessionResponse};
+use stackade_core::pty::Pull;
+use stackade_core::server::{CoreConfig, RunningCore, start};
+use stackade_protocol::api::{CreateSessionRequest, CreateSessionResponse};
 use std::time::{Duration, Instant};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -84,10 +84,10 @@ async fn connect(core: &RunningCore, tab: &str, resume_from: u64) -> Ws {
         .unwrap();
     req.headers_mut().insert(
         "Sec-WebSocket-Protocol",
-        format!("marshell.v1, token.{}", core.endpoint.token).parse().unwrap(),
+        format!("stackade.v1, token.{}", core.endpoint.token).parse().unwrap(),
     );
     let (mut ws, res) = tokio_tungstenite::connect_async(req).await.unwrap();
-    assert_eq!(res.headers()["sec-websocket-protocol"], "marshell.v1");
+    assert_eq!(res.headers()["sec-websocket-protocol"], "stackade.v1");
     let mut resume = vec![0x13];
     resume.extend_from_slice(&resume_from.to_be_bytes());
     ws.send(Message::Binary(resume.into())).await.unwrap();
@@ -189,19 +189,19 @@ async fn cwd_with_space() {
 #[tokio::test]
 async fn session_env_has_terminal_id() {
     // No other test in this binary reads or sets it, so setting the process environment cannot race one.
-    unsafe { std::env::set_var("MARSHELL_SESSION_NUMBER", "3") };
+    unsafe { std::env::set_var("STACKADE_SESSION_NUMBER", "3") };
     let (core, _home) = core().await;
     let shell = vec![
         "cmd".to_string(),
         "/c".to_string(),
-        "echo env=%MARSHELL_TERMINAL_ID%,%MARSHELL_AGENT%,%MARSHELL_SESSION_NUMBER%,%MARSHELL_TAB_GENERATION%"
+        "echo env=%STACKADE_TERMINAL_ID%,%STACKADE_AGENT%,%STACKADE_SESSION_NUMBER%,%STACKADE_TAB_GENERATION%"
             .to_string(),
     ];
     let tab = create(&core, shell, None).await.unwrap();
     // The generation of the tab's process, which its hooks' bridge sends with each call (#423).
     let generation = core.state.registry().generation(&tab).unwrap();
     // cmd leaves an unset variable as its own name.
-    let want = format!("env={tab},shell,%MARSHELL_SESSION_NUMBER%,{generation}");
+    let want = format!("env={tab},shell,%STACKADE_SESSION_NUMBER%,{generation}");
     let mut ws = connect(&core, &tab, 0).await;
     let got = read_until(&mut ws, Duration::from_secs(10), |b| text(b).contains(&want)).await;
     assert!(text(&got.bytes).contains(&want), "output: {}", text(&got.bytes));
@@ -214,7 +214,7 @@ async fn session_env_has_terminal_id() {
     let shell = vec![
         "sh".to_string(),
         "-c".to_string(),
-        "echo env=$MARSHELL_TERMINAL_ID,$MARSHELL_AGENT,$MARSHELL_SESSION_NUMBER.$MARSHELL_TAB_GENERATION".to_string(),
+        "echo env=$STACKADE_TERMINAL_ID,$STACKADE_AGENT,$STACKADE_SESSION_NUMBER.$STACKADE_TAB_GENERATION".to_string(),
     ];
     let tab = create(&core, shell, None).await.unwrap();
     let generation = core.state.registry().generation(&tab).unwrap();
@@ -628,7 +628,7 @@ async fn no_resume_closes_socket() {
         .unwrap();
     req.headers_mut().insert(
         "Sec-WebSocket-Protocol",
-        format!("marshell.v1, token.{}", core.endpoint.token).parse().unwrap(),
+        format!("stackade.v1, token.{}", core.endpoint.token).parse().unwrap(),
     );
     let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
     let closed = tokio::time::timeout(Duration::from_secs(7), async {
@@ -665,14 +665,14 @@ async fn refused_upgrade(core: &RunningCore, tab: &str, protocols: &str, origin:
 async fn websocket_with_wrong_token_is_unauthorized() {
     let (core, _home) = core().await;
     let tab = create(&core, fake(&["exit", "0"]), None).await.unwrap();
-    assert_eq!(refused_upgrade(&core, &tab, "marshell.v1, token.nope", None).await, 401);
+    assert_eq!(refused_upgrade(&core, &tab, "stackade.v1, token.nope", None).await, 401);
 }
 
 #[tokio::test]
 async fn websocket_without_token_is_unauthorized() {
     let (core, _home) = core().await;
     let tab = create(&core, fake(&["exit", "0"]), None).await.unwrap();
-    assert_eq!(refused_upgrade(&core, &tab, "marshell.v1", None).await, 401);
+    assert_eq!(refused_upgrade(&core, &tab, "stackade.v1", None).await, 401);
 }
 
 #[tokio::test]
@@ -695,7 +695,7 @@ async fn websocket_from_foreign_origin_is_forbidden() {
     .await
     .unwrap();
     let tab = create(&core, fake(&["exit", "0"]), None).await.unwrap();
-    let protocols = format!("marshell.v1, token.{}", core.endpoint.token);
+    let protocols = format!("stackade.v1, token.{}", core.endpoint.token);
     assert_eq!(
         refused_upgrade(&core, &tab, &protocols, Some("https://evil.example")).await,
         403
@@ -709,7 +709,7 @@ async fn try_connect(core: &RunningCore, tab: &str) -> (Result<Ws, u16>, Duratio
         .unwrap();
     req.headers_mut().insert(
         "Sec-WebSocket-Protocol",
-        format!("marshell.v1, token.{}", core.endpoint.token).parse().unwrap(),
+        format!("stackade.v1, token.{}", core.endpoint.token).parse().unwrap(),
     );
     let started = Instant::now();
     let outcome = match tokio_tungstenite::connect_async(req).await {
@@ -775,7 +775,7 @@ async fn a_socket_for_an_unknown_or_ended_tab_gets_404_at_once() {
     assert!(took < Duration::from_millis(100), "took {took:?}");
 }
 
-/// S6 throughput. Run with: cargo test -p marshell-core --release --test pty_ws -- --ignored --nocapture
+/// S6 throughput. Run with: cargo test -p stackade-core --release --test pty_ws -- --ignored --nocapture
 #[tokio::test]
 #[ignore]
 async fn s6_throughput_50mb() {

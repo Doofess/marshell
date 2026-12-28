@@ -1,5 +1,5 @@
 use crate::agents::manifest::{Agents, PromptStyle};
-use marshell_protocol::api::{Profile, SessionMode, ShellFamily};
+use stackade_protocol::api::{Profile, SessionMode, ShellFamily};
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
@@ -35,14 +35,14 @@ pub fn command_on_path(name: &str) -> bool {
     command_path(name).is_some()
 }
 
-/// The file `name` runs from Marshell's own PATH, as `command_on_path` finds it.
+/// The file `name` runs from StackADE's own PATH, as `command_on_path` finds it.
 pub fn command_path(name: &str) -> Option<PathBuf> {
     command_path_in(&std::env::var_os("PATH")?, name)
 }
 
-/// The PATH a session's program is looked up on. It is not Marshell's own: portable-pty builds a child's environment from
-/// the process plus the registry's `Environment` values (PATH merged), so a CLI installed while Marshell runs is on it, and
-/// one that only Marshell's PATH holds is not. It is read from portable-pty itself, so the two cannot drift. Reads the
+/// The PATH a session's program is looked up on. It is not StackADE's own: portable-pty builds a child's environment from
+/// the process plus the registry's `Environment` values (PATH merged), so a CLI installed while StackADE runs is on it, and
+/// one that only StackADE's PATH holds is not. It is read from portable-pty itself, so the two cannot drift. Reads the
 /// registry on Windows: take it once per request.
 pub fn tab_path() -> Option<std::ffi::OsString> {
     portable_pty::CommandBuilder::new("x")
@@ -77,7 +77,7 @@ pub fn tab_program(word: &str, path: &std::ffi::OsStr, pathext: &std::ffi::OsStr
     })
 }
 
-/// The environment a session's process starts from, before Marshell's own changes: the process's, plus the registry's
+/// The environment a session's process starts from, before StackADE's own changes: the process's, plus the registry's
 /// system and user variables on Windows (PATH merged). It is read from portable-pty itself, as `tab_path` is, so a
 /// console opened outside gets what a session gets. A name or value that isn't valid Unicode is left out. Reads the
 /// registry on Windows: take it once per request, off the async workers.
@@ -1743,7 +1743,7 @@ const LOOKUP_VAR: &str = "NoDefaultCurrentDirectoryInExePath";
 ///
 /// A word with a folder is looked for in the same way, the whole path or below a folder of `path`. (Of a whole path with
 /// no ending PowerShell takes the file with none first, which it can't start: here it is still last.) None where nothing is
-/// found, off Windows, and for a WSL distro, whose PATH Marshell can't read. In Command Prompt a harness's word is its
+/// found, off Windows, and for a WSL distro, whose PATH StackADE can't read. In Command Prompt a harness's word is its
 /// file's full path already (`AgentFinder::launch_word`). Known limit: what a shell's own startup files change (its PATH, a
 /// function or an alias of that name) isn't seen. Blocking: it touches the disk.
 pub(crate) fn shell_file(
@@ -1994,7 +1994,7 @@ fn starts_windows_files(profile: &Profile) -> bool {
 ///
 /// - A program's line has the word as it is, a name or a full path.
 /// - Any other file is named by its full path, and so is a program whose word is a relative path: no shell looks for that
-///   on PATH, where Marshell found it.
+///   on PATH, where StackADE found it.
 /// - A shell that starts no file by its Windows path gets the word (`starts_windows_files`).
 ///
 /// Err is the reason there is no line.
@@ -2017,7 +2017,7 @@ pub(crate) fn start_line(
         },
         // A guard: no shell looks for such a word on PATH, so the word alone would never be the harness found there.
         None if relative && cfg!(windows) => Err(format!(
-            "Marshell found no file for \"{word}\" that it can start by its full path. Give the agent's command as a \
+            "StackADE found no file for \"{word}\" that it can start by its full path. Give the agent's command as a \
              program name on PATH, or a full path."
         )),
         _ => write(Program::of_command(word)),
@@ -2270,7 +2270,7 @@ pub(crate) fn build_line(
 
 /// The line that starts `agent` again for a person to paste into a terminal: its own command with the resume
 /// arguments for `target` (None starts a new conversation) and the flags of `mode`. Never `--no-daemon`: that is for
-/// the sessions Marshell starts. Refused where the shell can't quote a word (Command Prompt).
+/// the sessions StackADE starts. Refused where the shell can't quote a word (Command Prompt).
 pub fn resume_line(
     profile: &Profile,
     agents: &Agents,
@@ -2323,7 +2323,7 @@ pub(crate) fn line_argv(profile: &Profile, mut line: String) -> Vec<String> {
     argv
 }
 
-/// `line_argv` for a harness Marshell hosts: once the line's program returns, the shell writes the end mark with
+/// `line_argv` for a harness StackADE hosts: once the line's program returns, the shell writes the end mark with
 /// `secret` (`Mark::HarnessEnd`) before it takes over. PowerShell writes it in a `finally`, so a Ctrl+C that stops the
 /// line writes it too; cmd after `&`, whatever the exit code; a POSIX shell (WSL too) before its `exec`. The mark is an
 /// OSC the terminal ignores, so nothing shows. `secret` is hex, so no shell needs it quoted. Each shell makes the escape
@@ -2911,7 +2911,7 @@ mod tests {
         assert_eq!(started(&bash, "codex", None).as_deref(), Ok("codex resume ID"));
     }
 
-    /// No shell looks for a word with a folder on PATH, so the line has the file Marshell found there.
+    /// No shell looks for a word with a folder on PATH, so the line has the file StackADE found there.
     #[cfg(windows)]
     #[test]
     fn a_word_with_a_folder_gives_way_to_its_file() {
@@ -2936,7 +2936,7 @@ mod tests {
                 assert_eq!(
                     started(shell, word, None),
                     Err(format!(
-                        "Marshell found no file for \"{word}\" that it can start by its full path. Give the agent's \
+                        "StackADE found no file for \"{word}\" that it can start by its full path. Give the agent's \
                          command as a program name on PATH, or a full path."
                     ))
                 );
@@ -3142,7 +3142,7 @@ mod tests {
             // The end mark's line has one inner cmd, not two.
             assert_eq!(
                 line_with_end(&cmd, line.clone(), "0f3a"),
-                format!(r"{line} & %SystemRoot%\System32\cmd.exe /d /k prompt $E]633;P;MarshellEnd=0f3a$E\$E[A<nul")
+                format!(r"{line} & %SystemRoot%\System32\cmd.exe /d /k prompt $E]633;P;StackadeEnd=0f3a$E\$E[A<nul")
             );
         }
     }
@@ -3186,7 +3186,7 @@ mod tests {
                 "/d",
                 "/k",
                 "prompt",
-                r"$E]633;P;MarshellEnd=0f3a$E\$E[A<nul"
+                r"$E]633;P;StackadeEnd=0f3a$E\$E[A<nul"
             ]
         );
     }
@@ -3223,7 +3223,7 @@ mod tests {
         }
     }
 
-    const PICK: &str = "pick-marshell-test";
+    const PICK: &str = "pick-stackade-test";
 
     /// Folders of files named `PICK`, each folder named by what it holds (`sh+cmd`): the kinds of `picked_kind`. The
     /// files are never run.
@@ -3302,7 +3302,7 @@ mod tests {
     /// PowerShell itself says which file it starts for each word on each PATH.
     #[cfg(windows)]
     #[test]
-    fn powershell_starts_the_file_marshell_names() {
+    fn powershell_starts_the_file_stackade_names() {
         const PATHEXT: &str = ".COM;.EXE;.BAT;.CMD;.VBS";
         let folders: Vec<&str> = PICK_PATHS.concat();
         let base = folders_of_picks(&folders);
@@ -3352,7 +3352,7 @@ mod tests {
     /// so what the file starts with is compared too. Where it finds none, only a batch file is named.
     #[cfg(windows)]
     #[test]
-    fn git_bash_starts_the_file_marshell_names() {
+    fn git_bash_starts_the_file_stackade_names() {
         const PATHEXT: &str = ".COM;.EXE;.BAT;.CMD;.VBS";
         let bash = Path::new(r"C:\Program Files\Git\bin\bash.exe");
         if !bash.is_file() {
@@ -3536,7 +3536,7 @@ mod tests {
 
     #[test]
     fn attachment_ref_quotes_the_absolute_path() {
-        let p = Path::new(r"C:\Users\Home Office\.marshell\attachments\t1\1.png");
+        let p = Path::new(r"C:\Users\Home Office\.stackade\attachments\t1\1.png");
         let quoted = format!("\"{}\"", p.display());
         for agent in [Some("claude"), Some("codex"), Some("antigravity"), Some("other"), None] {
             assert_eq!(attachment_ref(agent, p), quoted);
@@ -3640,7 +3640,7 @@ mod tests {
         );
     }
 
-    /// marshell-reviewer's Important 1 on `d99cfc62` (#410): Command Prompt can't pass a folder that needs quoting, so
+    /// stackade-reviewer's Important 1 on `d99cfc62` (#410): Command Prompt can't pass a folder that needs quoting, so
     /// Codex there is never told its folder with `-C`, as in a WSL distro that can't name it. The process already starts
     /// in that folder (the copied line `cd`s there first), so the conversation by id is all it needs.
     #[test]
@@ -3888,7 +3888,7 @@ mod tests {
 
     #[test]
     fn antigravity_launches_keep_their_native_mode_flags() {
-        // With Marshell's hooks installed or not, agy starts with its own flags: a call the core passes goes
+        // With StackADE's hooks installed or not, agy starts with its own flags: a call the core passes goes
         // back to agy's mode, and in Bypass only the flag makes agy run what a card allowed.
         let ps = profile("pwsh", &["pwsh.exe"], ShellFamily::PowerShell);
         for (mode, flags) in [
@@ -4290,7 +4290,7 @@ mod tests {
     #[test]
     fn foreground_names_come_from_manifests() {
         let chain = |names: &[&str]| names.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        let agents = Agents::with_own(vec![own_agent("my-agent-marshell-test")]);
+        let agents = Agents::with_own(vec![own_agent("my-agent-stackade-test")]);
         // `node` is the own command line of each `node` in the chain.
         let agent = |names: &[&str], node: Option<&str>| super::agent_in(&agents, &chain(names), |_| node.map(words));
         assert_eq!(agent(&["pwsh", "grok"], None).as_deref(), Some("grok"));
@@ -5233,7 +5233,7 @@ mod tests {
                 assert!(!word.chars().any(|c| c < ' '), "{id}: {word:?}");
             }
             assert!(
-                argv.last().unwrap().contains("633;P;MarshellEnd=0f3a"),
+                argv.last().unwrap().contains("633;P;StackadeEnd=0f3a"),
                 "{id}: {argv:?}"
             );
         }
@@ -5244,7 +5244,7 @@ mod tests {
         let line = |p: &Profile| line_argv_with_end(p, "tool go".into(), "0f3a");
         // PowerShell (7 and Windows PowerShell 5 alike): in a `finally`, so a Ctrl+C that stops the line writes it too.
         // `[char]27`, since Windows PowerShell 5 has no `e escape.
-        let ps_line = "try { tool go } finally { [Console]::Write([char]27 + ']633;P;MarshellEnd=0f3a' + [char]7) }";
+        let ps_line = "try { tool go } finally { [Console]::Write([char]27 + ']633;P;StackadeEnd=0f3a' + [char]7) }";
         let pwsh = profile("pwsh", &["pwsh.exe", "-NoLogo"], ShellFamily::PowerShell);
         assert_eq!(line(&pwsh), ["pwsh.exe", "-NoLogo", "-NoExit", "-Command", ps_line]);
         let ps5 = profile("powershell", &["powershell.exe"], ShellFamily::PowerShell);
@@ -5260,12 +5260,12 @@ mod tests {
                 "/k",
                 concat!(
                     r"%SystemRoot%\System32\cmd.exe /d /c tool go & ",
-                    r"%SystemRoot%\System32\cmd.exe /d /k prompt $E]633;P;MarshellEnd=0f3a$E\$E[A<nul"
+                    r"%SystemRoot%\System32\cmd.exe /d /k prompt $E]633;P;StackadeEnd=0f3a$E\$E[A<nul"
                 )
             ]
         );
         // POSIX shells and WSL: before the shell replaces itself.
-        let printf = r"printf '\033]633;P;MarshellEnd=0f3a\007'";
+        let printf = r"printf '\033]633;P;StackadeEnd=0f3a\007'";
         let sh = profile("bash", &["bash", "-l"], ShellFamily::Posix);
         assert_eq!(
             line(&sh),
@@ -5360,7 +5360,7 @@ mod tests {
         }
     }
 
-    /// `run_wsl` against a stand-in for `wsl.exe`: a copy of Windows PowerShell named `wsl-marshell-test.exe`, run by its
+    /// `run_wsl` against a stand-in for `wsl.exe`: a copy of Windows PowerShell named `wsl-stackade-test.exe`, run by its
     /// full path. A real `wsl.exe` is never run.
     #[cfg(windows)]
     mod wsl_stand_in {
@@ -5374,7 +5374,7 @@ mod tests {
         fn stand_in(dir: &Path) -> PathBuf {
             let root = std::env::var_os("SystemRoot").expect("SystemRoot is set");
             let powershell = Path::new(&root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
-            let copy = dir.join("wsl-marshell-test.exe");
+            let copy = dir.join("wsl-stackade-test.exe");
             std::fs::copy(powershell, &copy).expect("copy Windows PowerShell");
             copy
         }
@@ -5387,7 +5387,7 @@ mod tests {
                     "/FI",
                     &format!("PID eq {pid}"),
                     "/FI",
-                    "IMAGENAME eq wsl-marshell-test.exe",
+                    "IMAGENAME eq wsl-stackade-test.exe",
                     "/NH",
                     "/FO",
                     "CSV",

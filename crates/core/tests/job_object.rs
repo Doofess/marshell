@@ -60,7 +60,7 @@ fn child_outlives_a_normal_exit() {
 /// is in the probe's job from the first instant, so `kill` ends it with the probe.
 #[test]
 fn a_tree_started_in_its_job_ends_whole() {
-    use marshell_core::job::ProcessTree;
+    use stackade_core::job::ProcessTree;
 
     /// Ends exactly the `ping` with this PID, if the test left it running.
     struct EndPing(String);
@@ -92,6 +92,6 @@ fn a_tree_started_in_its_job_ends_whole() {
 
 #[test]
 fn job_failure_is_not_fatal() {
-    let _ = marshell_core::job::tie_children_to_app();
-    let _ = marshell_core::job::tie_children_to_app();
+    let _ = stackade_core::job::tie_children_to_app();
+    let _ = stackade_core::job::tie_children_to_app();
 }

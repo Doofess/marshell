@@ -20,7 +20,7 @@ use crate::pty::{
 use crate::registry::{SshWatch, Started};
 use crate::ssh::{SshProcess, first_ssh};
 use crate::watch::{Watch, watch_for, watch_for_argv};
-use marshell_protocol::api::Foreground;
+use stackade_protocol::api::Foreground;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -381,7 +381,7 @@ fn apply_ssh(st: &AppState, tab: &str, generation: u64, ssh: SshReading, read_fr
 /// agent, nothing displaces it, whatever it runs below itself: its Bash tool may start `qwen` and its hooks stay its own.
 /// Only when the launched agent is gone, and the chain's outermost program (what the shell itself runs) is another agent,
 /// does that agent take its place. An own agent's program is one of its commands too, which may be a supported harness's
-/// program set up another way (a preset for another model provider): there it is still the own agent Marshell launched.
+/// program set up another way (a preset for another model provider): there it is still the own agent StackADE launched.
 /// A process is named as `read` names one (`Agents::agent_of_process`, with `file` reading its program file), so Grok
 /// Build's or Cursor CLI's `agent` is named by where it is installed.
 fn displacing_agent(
@@ -1232,7 +1232,7 @@ mod tests {
         const SLEEP: &str = r"C:\Program Files\Git\usr\bin\sleep.exe";
         const CODEX: &str = r"node C:\npm\node_modules\@openai\codex\bin\codex.js";
         const NODE: &str = r"C:\tools\node.exe";
-        let (plain, line) = ("bash --init-file marshell.bash -i", "bash -l -c claude;exec");
+        let (plain, line) = ("bash --init-file stackade.bash -i", "bash -l -c claude;exec");
         for (files, first, program) in [
             (vec![OWN], plain, None),
             (vec![OWN, OWN], plain, None),
@@ -1278,7 +1278,7 @@ mod tests {
         const OWN: &str = GIT_BASHS_OWN;
         const NATIVE: &str = r"C:\Program Files\Git\usr\bin\make.exe";
         const SLEEP: &str = r"C:\Program Files\Git\usr\bin\sleep.exe";
-        let plain = "bash --init-file marshell.bash -i";
+        let plain = "bash --init-file stackade.bash -i";
         for (files, program) in [
             (vec![OWN, OWN, NATIVE], "make"),
             (vec![OWN, NATIVE], "make"),
@@ -1306,7 +1306,7 @@ mod tests {
         const OWN: &str = GIT_BASHS_OWN;
         const SLEEP: &str = r"C:\Program Files\Git\usr\bin\sleep.exe";
         const GONE_BASH: &str = r"gone\bash.exe";
-        let plain = "bash --init-file marshell.bash -i";
+        let plain = "bash --init-file stackade.bash -i";
         for (files, program) in [
             (vec![OWN, GONE_BASH], None),
             (vec![OWN, GONE_BASH, SLEEP], None),
@@ -1339,7 +1339,7 @@ mod tests {
         const USR: &str = r"C:\Program Files\Git\usr\bin\bash.exe";
         const NODE: &str = r"C:\tools\node.exe";
         const CODEX: &str = r"node C:\npm\node_modules\@openai\codex\bin\codex.js";
-        let (plain, line) = ("bash --init-file marshell.bash -i", "bash -l -c claude;exec");
+        let (plain, line) = ("bash --init-file stackade.bash -i", "bash -l -c claude;exec");
         for (files, words) in [
             (vec![USR, NODE], vec![plain, CODEX]),
             (vec![USR, BIN, USR, NODE], vec![line, "bash", plain, CODEX]),
@@ -1397,7 +1397,7 @@ mod tests {
         const USR: &str = r"C:\Program Files\Git\usr\bin\bash.exe";
         const OTHER: &str = r"D:\other\Git\usr\bin\bash.exe";
         const PROGRAM: &str = r"C:\tools\vim.exe";
-        let (plain, line) = ("bash --init-file marshell.bash -i", "bash -l -c claude;exec");
+        let (plain, line) = ("bash --init-file stackade.bash -i", "bash -l -c claude;exec");
         for (shell, files, first, program) in [
             (BIN, vec![USR], plain, None),
             (BIN, vec![USR, PROGRAM], plain, Some("vim")),

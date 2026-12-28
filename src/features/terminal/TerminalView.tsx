@@ -233,7 +233,7 @@ export function TerminalView({ endpoint, tabId, elevated = false, placeholder, o
       page(url);
       return Promise.resolve();
     };
-    // A Ctrl+click on a link is Marshell's alone: a program that reads the mouse would open it a second time (linkClick.ts).
+    // A Ctrl+click on a link is StackADE's alone: a program that reads the mouse would open it a second time (linkClick.ts).
     const linkClicks = holdLinkClicks(endpoint.platform);
     const linkHandler = linkClicks.handler(webLinkHandler(endpoint.platform, () => termRef.current?.element, openWeb, inPane));
     const term = new Terminal(terminalOptions({ fontFamily, fontSize, theme: first.theme, minimumContrastRatio: first.minimumContrastRatio, linkHandler }));
@@ -250,7 +250,7 @@ export function TerminalView({ endpoint, tabId, elevated = false, placeholder, o
     term.registerLinkProvider(linkClicks.provider(pathLinkProvider(term, tabId, endpoint.platform, (entry) => paneRef.current(entry))));
     const screen = el.querySelector<HTMLElement>(".xterm-screen");
     if (screen) linkClicks.attach(term, screen);
-    // The right button is Marshell's, for the menu or its own paste: a program that reads the mouse would paste on it as well (rightButton.ts).
+    // The right button is StackADE's, for the menu or its own paste: a program that reads the mouse would paste on it as well (rightButton.ts).
     if (screen && term.element) holdRightButton(term, endpoint.platform, term.element, screen);
     // Whether the terminal shows its last line, for the on-screen report, and the scroll there, for Next unread's arrival.
     const lastLine = trackLastLine(term, () => registration.changed());

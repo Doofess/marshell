@@ -1,9 +1,9 @@
 //! Helpers the agents' conversation parsers share: truncation, paths, card wording and timestamps.
 
 use crate::profiles::detect::posix_quote;
-use marshell_protocol::api::{LiveState, LiveStatus};
-use marshell_protocol::hook::{DiffKind, DiffLine, PermissionDetail};
 use serde_json::Value;
+use stackade_protocol::api::{LiveState, LiveStatus};
+use stackade_protocol::hook::{DiffKind, DiffLine, PermissionDetail};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -13,14 +13,14 @@ pub fn chain_delete(
     chain: Option<&Path>,
     chain_text: Option<&str>,
     distro: Option<&str>,
-) -> Option<marshell_protocol::config::FileEdit> {
-    use marshell_protocol::config::{Applies, ConfigScope, EditOp, FileEdit};
+) -> Option<stackade_protocol::config::FileEdit> {
+    use stackade_protocol::config::{Applies, ConfigScope, EditOp, FileEdit};
     if distro.is_some() {
         return None;
     }
     Some(FileEdit {
         path: chain?.to_string_lossy().into_owned(),
-        scope: ConfigScope::Marshell,
+        scope: ConfigScope::Stackade,
         op: EditOp::DeleteFile,
         expected_hash: Some(crate::config::hash::hash_bytes(chain_text?.as_bytes())),
         applies: Applies::NewSessions,
@@ -31,7 +31,7 @@ pub fn chain_delete(
 pub const DETAIL_CAP: usize = 4_000;
 
 /// What a denial says when the person gave no reason.
-pub const DENIED_TEXT: &str = "Denied in Marshell.";
+pub const DENIED_TEXT: &str = "Denied in StackADE.";
 
 /// A tool's input as `key: value` lines: an object's fields, or the whole value as `input`.
 pub fn flatten_input(input: &Value) -> Vec<(String, String)> {
@@ -189,13 +189,13 @@ pub fn rfc3339_ms(s: &str) -> Option<u64> {
     u64::try_from(secs).ok().map(|s| s * 1_000 + ms as u64)
 }
 
-/// What marks a hook entry or a status line as Marshell's.
-pub const TAG: &str = "mshl1";
+/// What marks a hook entry or a status line as StackADE's.
+pub const TAG: &str = "stade1";
 
 /// The bridge a plan's hook entries run, and so where the plan is for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Bridge {
-    /// Windows: the bridge under the Marshell home.
+    /// Windows: the bridge under the StackADE home.
     Local(PathBuf),
     /// Inside a WSL distro: the bridge as the distro's Linux sees it (`/mnt/c/...`), run through interop.
     Distro { name: String, path: String },
@@ -240,7 +240,7 @@ const REASON_NO_DRIVE: &str = "the path has no drive letter";
 /// On Windows these agents run `cmd /c "<command>"` and escape every `"` inside the command to `\"`, so a
 /// command that starts with a quote fails. What runs, with a space and `& ( ) ; , = ^` in the path, is
 /// the folder in quotes from just after the drive to just before the file name, with forward
-/// slashes: `C:"/Users/Home Office/.marshell/bin"/marshell-hook.exe`. A `%` can't be protected from
+/// slashes: `C:"/Users/Home Office/.stackade/bin"/stackade-hook.exe`. A `%` can't be protected from
 /// cmd, and a `"` is safe only next to a separator, so a path with either is refused, and so is one
 /// with no drive letter (a UNC path). A `\?\C:\` prefix is dropped, and `\?\UNC\...` refused as
 /// any other UNC path. Elsewhere the path is single-quoted for `sh`.
@@ -284,7 +284,7 @@ pub fn cmd_form(agent: &'static str, exe: &Path, forward: &str) -> Result<String
 
 /// What a plan says of a status line it leaves in a distro, where there is no chain to keep it in.
 pub fn statusline_left_note(distro: &str) -> String {
-    format!("{distro} already has a status line, so Marshell leaves it. The row won't show the model or context use.")
+    format!("{distro} already has a status line, so StackADE leaves it. The row won't show the model or context use.")
 }
 
 #[derive(Debug, PartialEq)]
@@ -299,9 +299,9 @@ pub enum PlanError {
         path: PathBuf,
         reason: &'static str,
     },
-    /// A file Marshell would own whole holds hooks it didn't write (or isn't shaped like its own), so it stays.
-    NotMarshells { path: PathBuf },
-    /// An agent Marshell has no distro removal plan for.
+    /// A file StackADE would own whole holds hooks it didn't write (or isn't shaped like its own), so it stays.
+    NotStackades { path: PathBuf },
+    /// An agent StackADE has no distro removal plan for.
     UnknownAgent { agent: String },
 }
 
@@ -325,17 +325,17 @@ impl fmt::Display for PlanError {
                 )
             }
             PlanError::BridgePath { agent, path, reason } => {
-                write!(f, "{agent} can't run Marshell's hook from {}: {reason}", path.display())
+                write!(f, "{agent} can't run StackADE's hook from {}: {reason}", path.display())
             }
-            PlanError::NotMarshells { path } => {
+            PlanError::NotStackades { path } => {
                 write!(
                     f,
-                    "{} holds hooks Marshell didn't write, so Marshell leaves it as it is.",
+                    "{} holds hooks StackADE didn't write, so StackADE leaves it as it is.",
                     path.display()
                 )
             }
             PlanError::UnknownAgent { agent } => {
-                write!(f, "Marshell has no plan for {agent} inside a WSL distro.")
+                write!(f, "StackADE has no plan for {agent} inside a WSL distro.")
             }
         }
     }
@@ -343,7 +343,7 @@ impl fmt::Display for PlanError {
 
 impl std::error::Error for PlanError {}
 
-/// Marshell's own hook entry: `args` hold `--tag` then the tag, or the command string says so. The
+/// StackADE's own hook entry: `args` hold `--tag` then the tag, or the command string says so. The
 /// bridge's path is not part of the match, so an orphan from another home is still found.
 pub fn is_ours(entry: &Value) -> bool {
     let in_args = entry.get("args").and_then(Value::as_array).is_some_and(|args| {
@@ -417,11 +417,11 @@ pub enum Needed {
     Value(&'static str),
     /// A recording has null there: the field must be there, not filled.
     Nullable(&'static str),
-    /// Every recording has a value at the first, and Marshell reads the second in its place: either will do.
+    /// Every recording has a value at the first, and StackADE reads the second in its place: either will do.
     Either(&'static str, &'static str),
 }
 
-/// The events of a harness that Marshell knows, and the fields each needs beside its name (#690): those its hooks are
+/// The events of a harness that StackADE knows, and the fields each needs beside its name (#690): those its hooks are
 /// installed for and those its fold reads.
 ///
 /// The rule: a field is needed when the fold of that event reads it, for the status the row shows, and every recording
@@ -434,7 +434,7 @@ pub type NeededFields = &'static [(&'static str, &'static [Needed])];
 /// Whether hook event `body` has the fields its fold needs. It looks whether they are there, not at what they hold: a
 /// false alarm costs the person the tab's status until the harness is started again.
 ///
-/// The event's name is needed too. One Marshell doesn't know is readable: the fold ignores it.
+/// The event's name is needed too. One StackADE doesn't know is readable: the fold ignores it.
 pub fn readable(needed: NeededFields, body: &Value) -> bool {
     let Some(name) = body.get("hook_event_name").and_then(Value::as_str) else {
         return false;
@@ -450,7 +450,7 @@ pub fn readable(needed: NeededFields, body: &Value) -> bool {
     })
 }
 
-/// Whether Marshell may fold an agent's events into live status.
+/// Whether StackADE may fold an agent's events into live status.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Gate {
     Known,
@@ -482,12 +482,12 @@ pub fn version_gate(name: &str, known: &[(u32, u32, u32)], version: Option<&str>
     };
     match known.iter().find(|f| f.0 == major && f.1 == minor) {
         Some(f) if patch >= f.2 && !prerelease => Gate::Known,
-        Some(f) if patch > f.2 => Gate::Unknown(format!("{name} {v} is not one Marshell has recorded yet")),
-        Some(_) => Gate::Unknown(format!("{name} {v} is older than the versions Marshell knows")),
+        Some(f) if patch > f.2 => Gate::Unknown(format!("{name} {v} is not one StackADE has recorded yet")),
+        Some(_) => Gate::Unknown(format!("{name} {v} is older than the versions StackADE knows")),
         None if known.iter().all(|f| (major, minor) < (f.0, f.1)) => {
-            Gate::Unknown(format!("{name} {v} is older than the versions Marshell knows"))
+            Gate::Unknown(format!("{name} {v} is older than the versions StackADE knows"))
         }
-        None if prerelease => Gate::Unknown(format!("{name} {v} is not one Marshell has recorded yet")),
-        None => Gate::Newer(format!("{name} {v} sends events Marshell can't read")),
+        None if prerelease => Gate::Unknown(format!("{name} {v} is not one StackADE has recorded yet")),
+        None => Gate::Newer(format!("{name} {v} sends events StackADE can't read")),
     }
 }

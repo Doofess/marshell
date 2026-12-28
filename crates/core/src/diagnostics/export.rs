@@ -1,4 +1,4 @@
-//! The diagnostics export: Marshell's own logs and setup, redacted, held in memory for the person to read
+//! The diagnostics export: StackADE's own logs and setup, redacted, held in memory for the person to read
 //! before it is zipped. Nothing here writes to disk; the app saves the zip where the person chooses.
 
 use crate::diagnostics::redact::Redactor;
@@ -16,7 +16,7 @@ pub const PREVIEW_TTL: Duration = Duration::from_secs(15 * 60);
 /// The agents `about.json` lists, in this order.
 const CLIS: [&str; 3] = ["claude", "codex", "antigravity"];
 
-const README: &str = "Marshell diagnostics. This holds Marshell's logs and setup only: no transcripts, prompts or hook events. Keys, tokens, your home folder and user name were replaced before saving. Read the files before you share them.\n";
+const README: &str = "StackADE diagnostics. This holds StackADE's logs and setup only: no transcripts, prompts or hook events. Keys, tokens, your home folder and user name were replaced before saving. Read the files before you share them.\n";
 
 /// One file of the bundle: its name inside the zip and its redacted bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,7 +64,7 @@ pub(crate) fn collect_with(st: &AppState, redactor: &Redactor) -> Vec<BundleFile
 
     let home = st.home();
     let logs = [
-        ("logs/marshell.log", paths::marshell_log(home), 4),
+        ("logs/stackade.log", paths::stackade_log(home), 4),
         ("logs/crash.log", paths::crash_log(home), 1),
         ("logs/bridge.log", paths::bridge_log(home), 1),
     ];
@@ -219,7 +219,7 @@ impl Previews {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use marshell_protocol::api::{Profile, ShellFamily};
+    use stackade_protocol::api::{Profile, ShellFamily};
     use std::io::{Cursor, Read, Write};
     use std::path::Path;
 
@@ -271,7 +271,7 @@ mod tests {
         }
         assert_eq!(about["app_version"], env!("CARGO_PKG_VERSION"));
         let readme = text_of(&files, "README.txt");
-        assert!(readme.starts_with("Marshell diagnostics. This holds"));
+        assert!(readme.starts_with("StackADE diagnostics. This holds"));
         assert!(!readme.contains("recording"), "{readme}");
     }
 
@@ -335,7 +335,7 @@ mod tests {
         let mut writer = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
-            .open(logs.join("marshell.log"))
+            .open(logs.join("stackade.log"))
             .unwrap();
         writeln!(
             writer,
@@ -344,7 +344,7 @@ mod tests {
         )
         .unwrap();
         writer.flush().unwrap();
-        std::fs::write(logs.join("marshell.log.2"), "older line\n").unwrap();
+        std::fs::write(logs.join("stackade.log.2"), "older line\n").unwrap();
         std::fs::write(logs.join("crash.log"), "panic at 1\n").unwrap();
         std::fs::write(logs.join("bridge.log.1"), "bridge failed\n").unwrap();
 
@@ -356,13 +356,13 @@ mod tests {
         assert_eq!(
             names(&files)[6..],
             [
-                "logs/marshell.log",
-                "logs/marshell.log.2",
+                "logs/stackade.log",
+                "logs/stackade.log.2",
                 "logs/crash.log",
                 "logs/bridge.log.1"
             ]
         );
-        let log = text_of(&files, "logs/marshell.log");
+        let log = text_of(&files, "logs/stackade.log");
         assert!(log.starts_with("started in ~ with <token>"), "{log}");
         assert!(!log.contains(&home.path().display().to_string()), "{log}");
         drop(writer);
@@ -376,7 +376,7 @@ mod tests {
                 bytes: b"hello hello hello hello hello hello".to_vec(),
             },
             BundleFile {
-                name: "logs/marshell.log".into(),
+                name: "logs/stackade.log".into(),
                 bytes: "line\n".repeat(500).into_bytes(),
             },
             BundleFile {
@@ -428,7 +428,7 @@ mod tests {
         let key = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
         assert!(registry_string(key, "CurrentBuild").is_some());
         assert!(os_version().unwrap().contains("build"));
-        assert_eq!(registry_string(key, "NoSuchValueMarshell"), None);
-        assert_eq!(registry_string(r"SOFTWARE\NoSuchKeyMarshell", "x"), None);
+        assert_eq!(registry_string(key, "NoSuchValueStackade"), None);
+        assert_eq!(registry_string(r"SOFTWARE\NoSuchKeyStackade", "x"), None);
     }
 }

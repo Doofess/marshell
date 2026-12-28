@@ -266,30 +266,30 @@ describe("Palette: the pointer and the keys", () => {
 });
 
 describe("Palette: quick open", () => {
-  const files = { seen: ["src/manual.ts"], list: ["src/main.rs", "docs/mainly.md"], folder: "marshell" };
+  const files = { seen: ["src/manual.ts"], list: ["src/main.rs", "docs/mainly.md"], folder: "stackade" };
   const withFiles = (query: string, f: { only?: boolean; truncated?: boolean } = {}) =>
     renderToStaticMarkup(<Palette view={{ query, activeIndex: 0 }} sessions={PALETTE_SESSIONS} files={{ ...files, ...f }} />);
   it("lists seen paths, then the folder's files, after sessions and commands once 2 characters are typed", () => {
     const h = withFiles("ma");
     expect(h).toContain("Seen in output");
-    expect(h).toContain("Files in marshell");
-    expect(h.indexOf("Seen in output")).toBeLessThan(h.indexOf("Files in marshell"));
-    expect(h.lastIndexOf('data-kind="session"')).toBeLessThan(h.indexOf("Files in marshell"));
+    expect(h).toContain("Files in stackade");
+    expect(h.indexOf("Seen in output")).toBeLessThan(h.indexOf("Files in stackade"));
+    expect(h.lastIndexOf('data-kind="session"')).toBeLessThan(h.indexOf("Files in stackade"));
     expect(h).toContain("main.rs, src");
   });
   it("shows no file group for one character", () => {
     const h = withFiles("m");
-    expect(h).not.toContain("Files in marshell");
+    expect(h).not.toContain("Files in stackade");
     expect(h).not.toContain("Seen in output");
   });
   it("shows only file groups in the Open file mode, the seen paths for an empty query", () => {
     const h = withFiles("", { only: true });
     expect(h).toContain("Seen in output");
-    expect(h).not.toContain("Files in marshell");
+    expect(h).not.toContain("Files in stackade");
     expect(h).not.toContain("Go to session");
     expect(options(h)).toBe(1);
     const q = withFiles("m", { only: true });
-    expect(q).toContain("Files in marshell");
+    expect(q).toContain("Files in stackade");
     expect(q).not.toContain("Go to session");
   });
   it("names a file option by its name and folder", () => {
@@ -311,7 +311,7 @@ describe("Palette: quick open while the list loads or fails", () => {
     expect(h).not.toContain("No file matches");
   });
   it("says it can't list the folder on an error", () => {
-    expect(only("zzz", { status: "error", folder: "marshell", seen: [] })).toContain("Can&#x27;t list the files in marshell.");
+    expect(only("zzz", { status: "error", folder: "stackade", seen: [] })).toContain("Can&#x27;t list the files in stackade.");
     const h = only("zzz", { status: "error", seen: [] });
     expect(h).toContain("Can&#x27;t list the files.");
     expect(h).not.toContain("No file matches");

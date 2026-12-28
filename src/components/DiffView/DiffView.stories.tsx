@@ -8,7 +8,7 @@ export default meta;
 
 const SETTINGS = "C:/Users/Home Office/.claude/settings.json";
 const BEFORE = '{\n  "model": "opus",\n  "cleanupPeriodDays": 30,\n  "theme": "dark"\n}\n';
-const AFTER = '{\n  "model": "opus",\n  "cleanupPeriodDays": 365,\n  "hooks": {\n    "Stop": [{ "command": "\\"C:/Users/Home Office/.marshell/bin/marshell-hook\\" event --agent claude --tag mshl1" }]\n  },\n  "theme": "dark"\n}\n';
+const AFTER = '{\n  "model": "opus",\n  "cleanupPeriodDays": 365,\n  "hooks": {\n    "Stop": [{ "command": "\\"C:/Users/Home Office/.stackade/bin/stackade-hook\\" event --agent claude --tag stade1" }]\n  },\n  "theme": "dark"\n}\n';
 
 const SMALL = unifiedDiff(SETTINGS, BEFORE, AFTER);
 const LONG_BEFORE = Array.from({ length: 20 }, (_, i) => `  "key${i}": ${i},`).join("\n");

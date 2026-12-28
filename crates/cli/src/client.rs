@@ -2,7 +2,7 @@
 //! hook bridge does, and sends the token as a bearer. The token is never printed: it is replaced in any error text.
 
 use crate::open::Opened;
-use marshell_protocol::api::{
+use stackade_protocol::api::{
     CreateSessionRequest, CreateSessionResponse, FillRequest, OpenRequest, SendCopy, SessionInfo, SessionsSnapshot,
 };
 use std::io;
@@ -13,10 +13,10 @@ use std::time::Duration;
 pub struct NotRunning;
 
 /// Printed when the app is closed.
-pub const NOT_RUNNING: &str = "Marshell isn't running.";
+pub const NOT_RUNNING: &str = "StackADE isn't running.";
 
 /// Printed for a bare number where a terminal is wanted: terminals were numbered once, and have ids now.
-pub const NUMBERS_GONE: &str = "Terminal numbers are gone. Use the ID from `marshell list`.";
+pub const NUMBERS_GONE: &str = "Terminal numbers are gone. Use the ID from `stade list`.";
 
 /// Why the core did not fill a prompt line. Each one prints as one line.
 #[derive(Debug, PartialEq, Eq)]
@@ -50,7 +50,7 @@ impl Refusal {
 pub enum Sent {
     /// It is on the terminal's prompt line.
     Typed,
-    /// Nothing was typed: the harness in front may take typed text as an answer Marshell can't see (#464). The CLI
+    /// Nothing was typed: the harness in front may take typed text as an answer StackADE can't see (#464). The CLI
     /// copies the text, to paste into `paste_into`, the program's own name.
     Copy { paste_into: String },
 }
@@ -71,7 +71,7 @@ const CREATE_TIMEOUT: Duration = Duration::from_secs(30);
 
 impl Client {
     pub fn connect(env: &dyn Fn(&str) -> Option<String>) -> Result<Client, NotRunning> {
-        let (_, port, token) = marshell_hook::endpoint::discover(env).ok_or(NotRunning)?;
+        let (_, port, token) = stackade_hook::endpoint::discover(env).ok_or(NotRunning)?;
         Ok(Client { port, token })
     }
 
@@ -79,9 +79,9 @@ impl Client {
     pub fn sessions(&self) -> io::Result<SessionsSnapshot> {
         let (status, body) = self.request("/v1/sessions", None, TIMEOUT)?;
         if status != 200 {
-            return Err(io::Error::other(format!("Marshell answered {status}: {}", body.trim())));
+            return Err(io::Error::other(format!("StackADE answered {status}: {}", body.trim())));
         }
-        serde_json::from_str(&body).map_err(|e| io::Error::other(format!("Marshell's answer didn't parse: {e}")))
+        serde_json::from_str(&body).map_err(|e| io::Error::other(format!("StackADE's answer didn't parse: {e}")))
     }
 
     /// `POST /v1/sessions/{tab}/send`: the text the person sends, typed, or answered with where to paste it.
@@ -98,7 +98,7 @@ impl Client {
                 .map(|copy| Sent::Copy {
                     paste_into: copy.paste_into,
                 })
-                .map_err(|e| Refusal::Line(format!("Marshell's answer didn't parse: {e}"))),
+                .map_err(|e| Refusal::Line(format!("StackADE's answer didn't parse: {e}"))),
             Ok((409, body)) => Err(refusal(&body)),
             Ok((_, body)) => Err(Refusal::Line(body.trim().to_string())),
             Err(e) => Err(Refusal::Line(e.to_string())),
@@ -114,7 +114,7 @@ impl Client {
     pub fn create(&self, req: &CreateSessionRequest) -> Result<CreateSessionResponse, String> {
         let body = serde_json::to_value(req).map_err(|e| e.to_string())?;
         match self.request("/v1/sessions", Some(&body), CREATE_TIMEOUT) {
-            Ok((200, body)) => serde_json::from_str(&body).map_err(|e| format!("Marshell's answer didn't parse: {e}")),
+            Ok((200, body)) => serde_json::from_str(&body).map_err(|e| format!("StackADE's answer didn't parse: {e}")),
             Ok((_, body)) => Err(body.trim().to_string()),
             Err(e) => Err(e.to_string()),
         }
@@ -216,7 +216,7 @@ fn refusal(body: &str) -> Refusal {
 
 /// A live status whose agent has ended (its hooks reported SessionEnd).
 #[cfg(test)]
-pub fn ended_live() -> marshell_protocol::api::LiveStatus {
+pub fn ended_live() -> stackade_protocol::api::LiveStatus {
     serde_json::from_value(serde_json::json!({
         "state": "ended", "phrase": "Ended", "since_ms": 0, "recap": null, "model": null, "effort": null,
         "context_pct": null, "five_hour_pct": null, "five_hour_resets_at": null, "seven_day_pct": null,
@@ -226,7 +226,7 @@ pub fn ended_live() -> marshell_protocol::api::LiveStatus {
 }
 
 #[cfg(test)]
-pub fn sample(name: &str, tab: &str, state: marshell_protocol::api::SessionState) -> SessionInfo {
+pub fn sample(name: &str, tab: &str, state: stackade_protocol::api::SessionState) -> SessionInfo {
     let mut row: SessionInfo = serde_json::from_value(serde_json::json!({
         "tab_id": tab, "name": name, "agent": "claude",
         "profile_id": "claude", "cwd": "C:\\work\\app", "project": "C:\\work", "subfolder": "app", "mode": "plan",
@@ -240,7 +240,7 @@ pub fn sample(name: &str, tab: &str, state: marshell_protocol::api::SessionState
 #[cfg(test)]
 mod tests {
     use super::*;
-    use marshell_protocol::api::SessionState;
+    use stackade_protocol::api::SessionState;
 
     #[test]
     fn resolve_matches_open_ids() {

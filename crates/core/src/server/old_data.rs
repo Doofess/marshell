@@ -1,14 +1,14 @@
-//! Deletes what an older Marshell's Doctor left in the Marshell home (#571, decision 4, narrowed by #580's rulings): the
+//! Deletes what an older StackADE's Doctor left in the StackADE home (#571, decision 4, narrowed by #580's rulings): the
 //! Doctor's own files in the `doctor` folder, that folder when nothing else is in it, and in each project's folder its
 //! `reference-notes.json`, the count of the notes its references added, with that file's `.bak`. A
 //! `.reference-notes.json.*.tmp` that an interrupted write left stays: only exact names go, never a pattern.
 //!
-//! It also deletes the terminal recordings an older Marshell saved (#699, the owner's ruling of 2026-12-26): the files in
+//! It also deletes the terminal recordings an older StackADE saved (#699, the owner's ruling of 2026-12-26): the files in
 //! `history/recordings` whose names only its recorder gave (`is_recording`), and that folder when nothing else is in it.
 //! `server::start` waits for it before it starts the storage thread, so the backup's first pass already finds them gone
 //! and takes them out of the backup folder too.
 //!
-//! And it takes the bookmarks an older Marshell saved out of the marks files (#701, the owner's ruling of 2026-12-26 on
+//! And it takes the bookmarks an older StackADE saved out of the marks files (#701, the owner's ruling of 2026-12-26 on
 //! #392), which hold a conversation's name, tags, pin and archived mark as well: those stay (`take_bookmarks`). Nothing
 //! else of this core writes there yet: `server::start` waits for this before it opens the history, whose index is made
 //! from these files, and before the start-up copies, the importer and the storage thread. Another core on the same home
@@ -40,7 +40,7 @@ const COUNTER_FILES: &[&str] = &["reference-notes.json", "reference-notes.json.b
 /// Returns once it is done, off the async threads. A failure, a panic included, is one log line for each of the three and
 /// never stops the start: the next start finds what is left. The line has no path in it.
 pub(super) async fn delete(home: &Path) {
-    // Any other path starts at the folder Marshell was started in, where a `doctor` folder is the person's own.
+    // Any other path starts at the folder StackADE was started in, where a `doctor` folder is the person's own.
     if !home.is_absolute() {
         return;
     }
@@ -94,7 +94,7 @@ fn delete_recordings(home: &Path) -> io::Result<()> {
     })
 }
 
-/// Whether `name` is one only Marshell's recorder gave: `<tab id>-<unix ms>.cast`, `.cast.zst` once the storage thread had
+/// Whether `name` is one only StackADE's recorder gave: `<tab id>-<unix ms>.cast`, `.cast.zst` once the storage thread had
 /// compressed it, and `.cast.zst.tmp` when that was cut short, which holds what a terminal showed as well. The tab id is
 /// `auth::new_id("t")`'s, a `t` and 12 lower-case hex digits, and the time has 13 digits. Any looser and a person's own
 /// `demo-1.cast` would go, for good.
@@ -184,7 +184,7 @@ fn take_bookmarks(file: &Path) -> io::Result<()> {
 }
 
 /// The marks file `bytes` without its bookmarks, and with all else as it was. None for one with no bookmarks, and for one
-/// that is not this Marshell's to change: a newer version wrote it, or it can't be read as marks. Such a file may be all
+/// that is not this StackADE's to change: a newer version wrote it, or it can't be read as marks. Such a file may be all
 /// that is left of what the person noted, so it stays byte for byte.
 fn without_bookmarks(bytes: &[u8]) -> Option<Vec<u8>> {
     let mut doc: Value = serde_json::from_slice(bytes).ok()?;
@@ -236,7 +236,7 @@ fn delete_counters(projects: &Path) -> io::Result<()> {
     result
 }
 
-/// Whether `name` is one Marshell gives a project's folder (`references::id_of`). It wrote a counter in no other.
+/// Whether `name` is one StackADE gives a project's folder (`references::id_of`). It wrote a counter in no other.
 fn is_project_id(name: &OsStr) -> bool {
     name.len() == 16
         && name
@@ -297,7 +297,7 @@ fn remove_link(path: &Path) -> io::Result<()> {
     )
 }
 
-/// `removed`, but no failure when nothing is at `path` any more. Two Marshells that start on one home at the same moment
+/// `removed`, but no failure when nothing is at `path` any more. Two StackADEs that start on one home at the same moment
 /// can still each log a failure, because Windows denies one what the other is deleting; what is left is nothing.
 fn unless_gone(path: &Path, removed: io::Result<()>) -> io::Result<()> {
     match removed {
@@ -365,7 +365,7 @@ mod tests {
 
         let held = hold(&project).unwrap().expect("a real folder");
         assert!(std::fs::rename(&project, projects.join("away")).is_err());
-        // Another Marshell that starts on this home holds it too.
+        // Another StackADE that starts on this home holds it too.
         assert!(hold(&project).unwrap().is_some());
 
         drop(held);

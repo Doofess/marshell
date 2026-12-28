@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 /// Files are highest precedence first; a model setting wins over that file's top-level setting.
 /// `auto` stops the search and leaves the status line's percentage in charge.
 /// `CLAUDE_CODE_AUTO_COMPACT_WINDOW` is deliberately not read: this resolver follows settings
-/// files only. Marshell strips inherited Claude session markers, not all `CLAUDE_CODE_*` settings.
+/// files only. StackADE strips inherited Claude session markers, not all `CLAUDE_CODE_*` settings.
 pub fn compact_window(model_id: Option<&str>, files: &[Value]) -> Option<u64> {
     for file in files {
         let model = model_id.and_then(|id| file.get("modelSettings")?.get(id)?.get("autoCompactWindow"));
@@ -23,7 +23,7 @@ pub fn compact_window(model_id: Option<&str>, files: &[Value]) -> Option<u64> {
 }
 
 /// Reads managed, project-local, project and user settings in that order. Missing or invalid JSON
-/// is skipped. The user file always lives under `user_home`, regardless of `MARSHELL_CLAUDE_SETTINGS`.
+/// is skipped. The user file always lives under `user_home`, regardless of `STACKADE_CLAUDE_SETTINGS`.
 pub fn read_settings(user_home: &Path, project_dir: Option<&Path>, managed: &[PathBuf]) -> Vec<Value> {
     let mut paths = managed.to_vec();
     if let Some(project) = project_dir {

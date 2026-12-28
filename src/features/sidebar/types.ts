@@ -6,12 +6,12 @@ import type { GlyphKind } from "../../components/StatusGlyph/glyphs";
 
 export type { AgentId, SessionKind };
 export type Density = "comfortable" | "expanded";
-/** The five modes Marshell offers, and "dont-ask", a mode Claude Code can report that Marshell never offers. */
+/** The five modes StackADE offers, and "dont-ask", a mode Claude Code can report that StackADE never offers. */
 export type Mode = "manual" | "plan" | "auto-edit" | "full-auto" | "bypass" | "dont-ask";
 export type Usage = { inContext?: number; window?: number; tokensIn?: number; tokensOut?: number; costUsd?: number };
 
 /**
- * A row's status: one of the glyphs, or `none` for a recognised harness's terminal, which Marshell never reads a status of
+ * A row's status: one of the glyphs, or `none` for a recognised harness's terminal, which StackADE never reads a status of
  * (docs/PLAN.md: no guessed status values). `none` draws no glyph and says nothing in the row's accessible name.
  */
 export type RowStatus = GlyphKind | "none";

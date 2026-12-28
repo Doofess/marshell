@@ -2,7 +2,7 @@
 import type { DocScope } from "./DocScope";
 
 /**
- * One of the two fixes for a copy changed outside Marshell.
+ * One of the two fixes for a copy changed outside StackADE.
  */
 export type CopyFix = { scope: DocScope, project?: string, name: string, cli: string, distro?: string, 
 /**

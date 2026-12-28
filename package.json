@@ -1,5 +1,5 @@
 {
-  "name": "marshell",
+  "name": "stackade",
   "private": true,
   "version": "0.1.0",
   "license": "MIT",
@@ -11,8 +11,8 @@
     "test": "vitest run",
     "test:claude": "node --test \".claude/hooks/*.test.mjs\"",
     "tauri": "tauri",
-    "build:hook": "cargo build -p marshell-hook -p marshell-cli -p marshell-host",
-    "build:hook:release": "cargo build --release -p marshell-hook -p marshell-cli -p marshell-host",
+    "build:hook": "cargo build -p stackade-hook -p stackade-cli -p stackade-host",
+    "build:hook:release": "cargo build --release -p stackade-hook -p stackade-cli -p stackade-host",
     "build:installer": "tauri build --bundles nsis --config src-tauri/tauri.release.conf.json --config scripts/release/local-installer.conf.json",
     "check:generated": "node scripts/check-generated.mjs",
     "fetch:conpty": "node scripts/fetch-conpty.mjs",

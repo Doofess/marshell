@@ -4,7 +4,7 @@ use crate::profiles::store;
 use axum::Json;
 use axum::extract::{Path as UrlPath, State};
 use axum::http::StatusCode;
-use marshell_protocol::api::{
+use stackade_protocol::api::{
     IntegrationInfo, Profile, ProfilesDoc, ShellAgent, ShellAgentProblem, ShellAgents, ShellFamily,
 };
 
@@ -107,7 +107,7 @@ async fn wsl_agents(st: &AppState, profile: &Profile) -> Result<(bool, Vec<Shell
         return Ok((false, Vec::new()));
     };
     let entries = catalog::wsl_words(st);
-    // An agent Marshell doesn't drive in WSL has no word, and is not asked about.
+    // An agent StackADE doesn't drive in WSL has no word, and is not asked about.
     let asked: Vec<String> = entries.iter().filter_map(|(_, word)| word.clone()).collect();
     let asker = st.clone();
     let found = tokio::task::spawn_blocking(move || asker.agents_in_distro(&distro, &asked))
@@ -139,7 +139,7 @@ mod tests {
     use super::super::{AppState, router};
     use axum::body::Body;
     use axum::http::{Request, StatusCode, header};
-    use marshell_protocol::api::{Profile, ShellAgentProblem, ShellAgents, ShellFamily};
+    use stackade_protocol::api::{Profile, ShellAgentProblem, ShellAgents, ShellFamily};
     use std::path::PathBuf;
     use tower::ServiceExt;
 
@@ -330,7 +330,7 @@ mod tests {
         let mut renamed = cmd.clone();
         renamed.name = "My prompt".into();
         renamed.detected = false;
-        let doc = marshell_protocol::api::ProfilesDoc {
+        let doc = stackade_protocol::api::ProfilesDoc {
             default_id: "cmd".into(),
             profiles: vec![renamed],
         };
@@ -340,7 +340,7 @@ mod tests {
 
         st.adopt_detected(vec![cmd, distro]);
 
-        let doc: marshell_protocol::api::ProfilesDoc = get_json(st.clone(), "/v1/profiles").await;
+        let doc: stackade_protocol::api::ProfilesDoc = get_json(st.clone(), "/v1/profiles").await;
         let ids: Vec<&str> = doc.profiles.iter().map(|p| p.id.as_str()).collect();
         assert_eq!(ids, ["cmd", "wsl-ubuntu"]);
         assert_eq!(doc.profiles[0].name, "My prompt", "the saved rename is kept");

@@ -14,7 +14,7 @@ const entry = (over: Partial<HistoryEntry>): HistoryEntry => ({
   pinned: false,
   archived: false,
   named: false,
-  client: "marshell",
+  client: "stackade",
   turns: 2,
   started_ms: 0,
   updated_ms: 0,
@@ -177,14 +177,14 @@ describe("where a conversation ran", () => {
   const f = { when: "any", archived: false, place: "any", headless: false } as const;
   it("sends place only when it is not Any, and headless only when on", () => {
     expect(listQuery({ ...f, place: "outside" }, 0).place).toBe("outside");
-    expect(listQuery({ ...f, place: "marshell" }, 0).place).toBe("marshell");
+    expect(listQuery({ ...f, place: "stackade" }, 0).place).toBe("stackade");
     expect("place" in listQuery(f, 0)).toBe(false);
     expect(listQuery({ ...f, headless: true }, 0).headless).toBe(true);
     expect("headless" in listQuery(f, 0)).toBe(false);
   });
-  it("marks each client but Marshell", () => {
-    expect(clientMark("marshell")).toBeNull();
-    expect(clientMark("terminal")).toBe("Outside Marshell");
+  it("marks each client but StackADE", () => {
+    expect(clientMark("stackade")).toBeNull();
+    expect(clientMark("terminal")).toBe("Outside StackADE");
     expect(clientMark("vscode")).toBe("VS Code");
     expect(clientMark("desktop")).toBe("Desktop app");
     expect(clientMark("headless")).toBe("Headless");
@@ -192,7 +192,7 @@ describe("where a conversation ran", () => {
   it("names the agents", () => {
     expect(historyAgentLabel("claude")).toBe("Claude Code");
     expect(historyAgentLabel("codex")).toBe("Codex CLI");
-    // Recognised harnesses since #359 and #360, whose conversations an older Marshell kept: each by its own name.
+    // Recognised harnesses since #359 and #360, whose conversations an older StackADE kept: each by its own name.
     expect(historyAgentLabel("qwen")).toBe("Qwen Code");
     expect(historyAgentLabel("copilot")).toBe("Copilot CLI");
     expect(historyAgentLabel("other")).toBe("other");
@@ -214,8 +214,8 @@ describe("where a conversation ran", () => {
 describe("resumeWarning", () => {
   const now = 10_000_000;
   const copy = (when: string) => `This conversation changed ${when} and may still be open in another terminal. Resume here anyway?`;
-  it("is null for a Marshell conversation", () => {
-    expect(resumeWarning("marshell", now - 1000, now)).toBeNull();
+  it("is null for a StackADE conversation", () => {
+    expect(resumeWarning("stackade", now - 1000, now)).toBeNull();
   });
   it("names whole minutes for an outside conversation", () => {
     expect(resumeWarning("terminal", now - 3 * 60_000 - 20_000, now)).toBe(copy("3 min ago"));

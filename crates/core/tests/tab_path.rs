@@ -1,15 +1,15 @@
 //! Which PATH an agent's command is looked up on: the one a tab's program will really run under (the process plus the
-//! registry, read through `with_tab_path` here), never Marshell's own. A test binary of its own, so the one test may set
+//! registry, read through `with_tab_path` here), never StackADE's own. A test binary of its own, so the one test may set
 //! this process's PATH without another thread reading it. The agent is an own agent whose command is an empty file named
-//! `tabpath-marshell-test`, never run: its session starts the fake agent in `sleep` mode.
+//! `tabpath-stackade-test`, never run: its session starts the fake agent in `sleep` mode.
 
 mod common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use marshell_core::server::{AppState, router};
-use marshell_protocol::api::{Profile, ShellFamily};
 use serde_json::{Value, json};
+use stackade_core::server::{AppState, router};
+use stackade_protocol::api::{Profile, ShellFamily};
 use std::ffi::OsString;
 use std::path::Path;
 use std::sync::Mutex;
@@ -18,7 +18,7 @@ use tower::ServiceExt;
 const TOKEN: &str = "test-token";
 const PORT: u16 = 5559;
 const ID: &str = "tabpath";
-const COMMAND: &str = "tabpath-marshell-test";
+const COMMAND: &str = "tabpath-stackade-test";
 
 /// What the injected tab PATH reads now.
 static TAB: Mutex<Option<OsString>> = Mutex::new(None);
@@ -132,13 +132,13 @@ async fn found_and_create(st: &AppState, work: &Path) -> (bool, StatusCode, Stri
 }
 
 #[tokio::test]
-async fn an_agent_is_looked_up_on_the_tab_path_not_on_marshells_own() {
+async fn an_agent_is_looked_up_on_the_tab_path_not_on_stackades_own() {
     let work = tempfile::tempdir().unwrap();
     let holder = folder_with_agent();
     let elsewhere = tempfile::tempdir().unwrap();
     let not_installed = "Tab path isn't installed, or isn't on PATH.";
 
-    // Installed while Marshell runs: only the tab's PATH holds it. Marshell's own PATH never will.
+    // Installed while StackADE runs: only the tab's PATH holds it. StackADE's own PATH never will.
     set_tab(Some(holder.path()));
     let home = tempfile::tempdir().unwrap();
     let st = state(home.path(), profile(Vec::new()));
@@ -146,7 +146,7 @@ async fn an_agent_is_looked_up_on_the_tab_path_not_on_marshells_own() {
     assert!(found, "the catalog reads it as not found");
     assert_eq!(status, StatusCode::OK, "{text}");
 
-    // On Marshell's PATH only: the tab would print "not recognized", so it reads as not found.
+    // On StackADE's PATH only: the tab would print "not recognized", so it reads as not found.
     set_tab(Some(elsewhere.path()));
     let old = std::env::var_os("PATH").unwrap_or_default();
     let mut dirs = vec![holder.path().to_path_buf()];

@@ -1,8 +1,8 @@
 //! Test helper for `tests/session.rs`: a GUI program (Windows subsystem, so it starts on no console) that opens no window
 //! and can put itself on another process's console (#536).
 //!
-//!   gui-marshell-test sleep   does nothing for 60 s
-//!   gui-marshell-test         reads one command per line from stdin and answers each with one line, until stdin ends:
+//!   gui-stackade-test sleep   does nothing for 60 s
+//!   gui-stackade-test         reads one command per line from stdin and answers each with one line, until stdin ends:
 //!                             "attach <pid>" joins the console process <pid> is on and "free" leaves it. The answer is
 //!                             the pids on this program's console, as the console itself lists them ("" for none), or
 //!                             "err <message>".

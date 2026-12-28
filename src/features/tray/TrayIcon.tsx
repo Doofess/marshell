@@ -3,7 +3,7 @@
  * light or a dark panel, with an accent dot when something waits. The wrapper carries the name; the drawing is hidden.
  */
 export function TrayIcon({ size, waiting = 0 }: { size: 16 | 32; waiting?: number }) {
-  const label = waiting > 0 ? `Marshell, ${waiting} ${waiting === 1 ? "needs" : "need"} you` : "Marshell";
+  const label = waiting > 0 ? `StackADE, ${waiting} ${waiting === 1 ? "needs" : "need"} you` : "StackADE";
   return (
     <span className="tray-icon" role="img" aria-label={label}>
       <svg aria-hidden="true" width={size} height={size} viewBox="0 0 1024 1024">

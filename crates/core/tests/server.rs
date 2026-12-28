@@ -2,8 +2,8 @@ mod common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use marshell_core::fonts::SystemFont;
-use marshell_core::server::{AppState, router};
+use stackade_core::fonts::SystemFont;
+use stackade_core::server::{AppState, router};
 use tower::ServiceExt;
 
 const TOKEN: &str = "test-token";
@@ -34,15 +34,15 @@ fn test_apps_write_nothing_into_the_crate() {
     let _ = app();
     let _ = sessions_app();
     // The core installs its shell scripts into the home at start; a relative home put them in this crate.
-    assert!(!std::path::Path::new("no-such-marshell-home").exists());
+    assert!(!std::path::Path::new("no-such-stackade-home").exists());
 }
 
-fn detected_profile() -> marshell_protocol::api::Profile {
-    marshell_protocol::api::Profile {
+fn detected_profile() -> stackade_protocol::api::Profile {
+    stackade_protocol::api::Profile {
         id: "cmd".into(),
         name: "Command Prompt".into(),
         command: vec!["cmd.exe".into()],
-        family: marshell_protocol::api::ShellFamily::Cmd,
+        family: stackade_protocol::api::ShellFamily::Cmd,
         cwd: None,
         env: Vec::new(),
         shell_integration: true,
@@ -217,7 +217,7 @@ fn system_font(names: &[(&str, &str)], windows_names: &[&str], width: fn(char) -
         names: names.iter().map(|(l, n)| (l.to_string(), n.to_string())).collect(),
         windows_names: windows_names.iter().map(|n| n.to_string()).collect(),
         symbol: false,
-        widths: marshell_core::fonts::plain_characters().map(width).collect(),
+        widths: stackade_core::fonts::plain_characters().map(width).collect(),
     }
 }
 
@@ -225,7 +225,7 @@ fn even(_: char) -> Option<u32> {
     Some(600)
 }
 
-async fn fonts_from(reader: marshell_core::fonts::FontReader) -> serde_json::Value {
+async fn fonts_from(reader: stackade_core::fonts::FontReader) -> serde_json::Value {
     let state =
         AppState::new(TOKEN.into(), PORT, vec![ORIGIN.into()], temp_home(), Vec::new()).with_font_reader(reader);
     let res = router(state).oneshot(api("GET", "/v1/fonts", None)).await.unwrap();
@@ -298,7 +298,7 @@ async fn a_family_is_fixed_width_only_when_every_plain_character_is_there_and_as
 }
 
 #[tokio::test]
-async fn a_font_installed_while_marshell_runs_is_in_the_next_answer() {
+async fn a_font_installed_while_stackade_runs_is_in_the_next_answer() {
     static READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let state =
         AppState::new(TOKEN.into(), PORT, vec![ORIGIN.into()], temp_home(), Vec::new()).with_font_reader(|| {
@@ -320,7 +320,7 @@ async fn a_font_installed_while_marshell_runs_is_in_the_next_answer() {
 #[tokio::test]
 async fn a_font_listing_that_fails_says_so_and_nothing_else_breaks() {
     for reader in [
-        (|| Err("DirectWrite is gone".to_string())) as marshell_core::fonts::FontReader,
+        (|| Err("DirectWrite is gone".to_string())) as stackade_core::fonts::FontReader,
         || panic!("the reader panics"),
     ] {
         assert_eq!(
@@ -531,7 +531,7 @@ async fn foreign_origin_is_forbidden() {
 #[tokio::test]
 async fn token_in_websocket_subprotocol_is_accepted() {
     let req = get("/v1/health")
-        .header(header::SEC_WEBSOCKET_PROTOCOL, format!("marshell.v1, token.{TOKEN}"))
+        .header(header::SEC_WEBSOCKET_PROTOCOL, format!("stackade.v1, token.{TOKEN}"))
         .body(Body::empty())
         .unwrap();
     assert_eq!(app().oneshot(req).await.unwrap().status(), StatusCode::OK);
@@ -554,7 +554,7 @@ async fn cors_preflight_from_allowed_origin() {
 #[tokio::test]
 async fn start_writes_endpoint_file_and_serves() {
     let home = tempfile::tempdir().unwrap();
-    let core = marshell_core::server::start(marshell_core::server::CoreConfig {
+    let core = stackade_core::server::start(stackade_core::server::CoreConfig {
         home: home.path().to_path_buf(),
         allowed_origins: vec![],
         programs_dir: None,
@@ -570,7 +570,7 @@ async fn start_writes_endpoint_file_and_serves() {
     })
     .await
     .unwrap();
-    let ep: marshell_protocol::api::Endpoint =
+    let ep: stackade_protocol::api::Endpoint =
         serde_json::from_slice(&std::fs::read(home.path().join("run/endpoint.json")).unwrap()).unwrap();
     assert_eq!(ep.port, core.endpoint.port);
     let url = format!("http://127.0.0.1:{}/v1/health", ep.port);
@@ -588,8 +588,8 @@ async fn start_writes_endpoint_file_and_serves() {
     core.shutdown();
 }
 
-async fn start_core(home: &std::path::Path) -> marshell_core::server::RunningCore {
-    marshell_core::server::start(marshell_core::server::CoreConfig {
+async fn start_core(home: &std::path::Path) -> stackade_core::server::RunningCore {
+    stackade_core::server::start(stackade_core::server::CoreConfig {
         home: home.to_path_buf(),
         allowed_origins: vec![],
         programs_dir: None,
@@ -652,7 +652,7 @@ async fn bad_bearer_token_is_unauthorized() {
 #[tokio::test]
 async fn bad_subprotocol_token_is_unauthorized() {
     let req = get("/v1/health")
-        .header(header::SEC_WEBSOCKET_PROTOCOL, "marshell.v1, token.nope")
+        .header(header::SEC_WEBSOCKET_PROTOCOL, "stackade.v1, token.nope")
         .body(Body::empty())
         .unwrap();
     assert_eq!(app().oneshot(req).await.unwrap().status(), StatusCode::UNAUTHORIZED);
@@ -661,7 +661,7 @@ async fn bad_subprotocol_token_is_unauthorized() {
 #[tokio::test]
 async fn empty_subprotocol_token_is_unauthorized() {
     let req = get("/v1/health")
-        .header(header::SEC_WEBSOCKET_PROTOCOL, "marshell.v1, token.")
+        .header(header::SEC_WEBSOCKET_PROTOCOL, "stackade.v1, token.")
         .body(Body::empty())
         .unwrap();
     assert_eq!(app().oneshot(req).await.unwrap().status(), StatusCode::UNAUTHORIZED);
@@ -729,13 +729,13 @@ async fn empty_shell_argv_is_a_bad_request() {
 // ---- session endpoints ----
 
 /// A profile that starts the fake agent in `sleep` mode, so a session stays open until closed.
-fn sleeper_profile() -> marshell_protocol::api::Profile {
+fn sleeper_profile() -> stackade_protocol::api::Profile {
     common::tie_children_to_test();
-    marshell_protocol::api::Profile {
+    stackade_protocol::api::Profile {
         id: "sleeper".into(),
         name: "Sleeper".into(),
         command: vec![env!("CARGO_BIN_EXE_fake-agent").into(), "sleep".into()],
-        family: marshell_protocol::api::ShellFamily::Posix,
+        family: stackade_protocol::api::ShellFamily::Posix,
         cwd: None,
         env: Vec::new(),
         shell_integration: true,
@@ -1318,7 +1318,7 @@ async fn ui_view_put_is_visible_through_the_state() {
     let view = state.view();
     assert_eq!(
         *view.borrow(),
-        marshell_protocol::api::UiView {
+        stackade_protocol::api::UiView {
             window_focused: false,
             visible_tabs: vec![],
             main_tab: None
@@ -1329,7 +1329,7 @@ async fn ui_view_put_is_visible_through_the_state() {
     assert!(view.has_changed().unwrap());
     assert_eq!(
         *view.borrow(),
-        marshell_protocol::api::UiView {
+        stackade_protocol::api::UiView {
             window_focused: true,
             visible_tabs: vec!["a".into(), "b".into()],
             main_tab: None

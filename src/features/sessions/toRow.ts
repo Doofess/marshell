@@ -133,7 +133,7 @@ export function planRing(infos: SessionInfo[], now = Date.now()): { pct: number;
 
 const isHookAgent = (agent: string): agent is HookAgent => agent === "claude" || agent === "codex" || agent === "antigravity";
 
-/** The agents with a Rust adapter. Any other agent (an own agent) is a manifest: Marshell writes no hooks for it, so there are none to wait for. A recognised harness is no manifest row: it has no status at all. */
+/** The agents with a Rust adapter. Any other agent (an own agent) is a manifest: StackADE writes no hooks for it, so there are none to wait for. A recognised harness is no manifest row: it has no status at all. */
 const isManifestAgent = (agent: string): boolean => !isHookAgent(agent);
 
 /** The pty fallback of an agent without live status: Working or Idle from its output, noted as limited. Undefined without activity. */
@@ -184,7 +184,7 @@ function rowOf(info: SessionInfo, profiles: Profile[], setup: Partial<Record<Hoo
   const launched = harness !== null && harness === info.agent;
   // The foreground only names what a shell runs: one with no harness in front, that is running and not paused.
   const fg = harness === null && info.state.kind === "running" && !info.paused ? info.foreground : null;
-  // A recognised harness, launched as one or typed into a shell: Marshell shows its mark and name, and no status.
+  // A recognised harness, launched as one or typed into a shell: StackADE shows its mark and name, and no status.
   const recognised = isRecognised(harness);
   // A shell tab wears its profile's shell, whatever runs in it: only a harness changes the mark.
   const agent: SessionKind =
@@ -229,7 +229,7 @@ function rowOf(info: SessionInfo, profiles: Profile[], setup: Partial<Record<Hoo
   }
   if (launched && harness !== null) {
     if (info.live !== null) return { ...base, ...liveRow(info.live, info.stuck, now) };
-    // A hook agent (Claude Code, Codex, Antigravity) without Marshell's hooks: say so and offer the setup, ahead of the output fallback. An unknown state (not fetched yet) says and offers nothing.
+    // A hook agent (Claude Code, Codex, Antigravity) without StackADE's hooks: say so and offer the setup, ahead of the output fallback. An unknown state (not fetched yet) says and offers nothing.
     // Installed hooks offer nothing, even for a Codex that has not trusted them yet: the row keeps the limited fallback and never claims they work.
     // The setup state is the Windows files'; it says nothing about a WSL tab's distro, so a WSL tab never offers the Windows setup.
     const hooks = isHookAgent(harness) && profile?.family !== "wsl" ? setup?.[harness] : undefined;

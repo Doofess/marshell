@@ -4,9 +4,9 @@ mod common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use marshell_core::pty::{Pull, Session};
-use marshell_core::server::{AppState, router};
-use marshell_protocol::api::{Profile, ShellFamily};
+use stackade_core::pty::{Pull, Session};
+use stackade_core::server::{AppState, router};
+use stackade_protocol::api::{Profile, ShellFamily};
 use std::path::Path;
 use std::time::{Duration, Instant};
 use tower::ServiceExt;
@@ -119,10 +119,10 @@ fn hook_request(role: &str, tab: &str, name: &str) -> Request<Body> {
     let mut req = api("POST", "/v1/hook", None);
     *req.body_mut() = Body::from(std::fs::read(file).unwrap());
     let h = req.headers_mut();
-    h.insert("x-marshell-role", role.parse().unwrap());
-    h.insert("x-marshell-agent", "claude".parse().unwrap());
-    h.insert("x-marshell-tab", tab.parse().unwrap());
-    h.insert("x-marshell-version", "0.0.0".parse().unwrap());
+    h.insert("x-stackade-role", role.parse().unwrap());
+    h.insert("x-stackade-agent", "claude".parse().unwrap());
+    h.insert("x-stackade-tab", tab.parse().unwrap());
+    h.insert("x-stackade-version", "0.0.0".parse().unwrap());
     req
 }
 
@@ -161,7 +161,7 @@ async fn fill_without_wait_writes_the_text() {
     assert_eq!(res.status(), StatusCode::BAD_REQUEST);
     assert_eq!(
         body_of(res).await,
-        "The text can't hold line breaks or other control characters: Marshell never presses Enter."
+        "The text can't hold line breaks or other control characters: StackADE never presses Enter."
     );
     let res = app
         .clone()
@@ -240,10 +240,10 @@ async fn fill_refuses_a_row_whose_agent_has_ended() {
     let live = || st.registry().row(&tab).unwrap().live.map(|l| l.state);
     let res = app.clone().oneshot(hook("SessionStart")).await.unwrap();
     assert_eq!(res.status(), StatusCode::NO_CONTENT);
-    assert_eq!(live(), Some(marshell_protocol::api::LiveState::Idle));
+    assert_eq!(live(), Some(stackade_protocol::api::LiveState::Idle));
     let res = app.clone().oneshot(hook("SessionEnd")).await.unwrap();
     assert_eq!(res.status(), StatusCode::NO_CONTENT);
-    assert_eq!(live(), Some(marshell_protocol::api::LiveState::Ended));
+    assert_eq!(live(), Some(stackade_protocol::api::LiveState::Ended));
     // The pty is still alive; only the agent ended.
     assert!(st.session(&tab).is_some_and(|s| !s.has_exited()));
     for wait in [false, true] {
@@ -362,7 +362,7 @@ async fn fill_refuses_a_session_waiting_for_an_answer() {
     let res = app.clone().oneshot(asked_call_ran(&tab)).await.unwrap();
     assert_eq!(res.status(), StatusCode::NO_CONTENT);
     let live = st.registry().row(&tab).unwrap().live.map(|l| l.state);
-    assert_ne!(live, Some(marshell_protocol::api::LiveState::NeedsPermission));
+    assert_ne!(live, Some(stackade_protocol::api::LiveState::NeedsPermission));
     let res = app
         .clone()
         .oneshot(api("POST", &route, fill_body("hello", false)))
@@ -412,7 +412,7 @@ async fn fill_goes_on_once_the_person_typed_after_the_question() {
         );
     }
     let live = st.registry().row(&tab).unwrap().live.map(|l| l.state);
-    assert_eq!(live, Some(marshell_protocol::api::LiveState::NeedsQuestion));
+    assert_eq!(live, Some(stackade_protocol::api::LiveState::NeedsQuestion));
     let route = format!("/v1/sessions/{tab}/fill");
     let res = app
         .clone()
@@ -440,7 +440,7 @@ async fn fill_goes_on_once_the_person_typed_after_the_question() {
     };
     assert_eq!(status, StatusCode::NO_CONTENT);
     let live = st.registry().row(&tab).unwrap().live.map(|l| l.state);
-    assert_eq!(live, Some(marshell_protocol::api::LiveState::NeedsQuestion));
+    assert_eq!(live, Some(stackade_protocol::api::LiveState::NeedsQuestion));
     if let Some(session) = st.remove_session(&tab) {
         session.force_kill();
     }
@@ -451,8 +451,8 @@ async fn fill_goes_on_once_the_person_typed_after_the_question() {
 #[tokio::test]
 async fn enter_pressed_in_the_pane_turns_a_permission_request_to_working() {
     use futures_util::SinkExt;
-    use marshell_protocol::api::LiveState;
-    use marshell_protocol::frames::INPUT;
+    use stackade_protocol::api::LiveState;
+    use stackade_protocol::frames::INPUT;
     common::tie_children_to_test();
     let tmp = tempfile::tempdir().unwrap();
     let st = claude_state(&tmp.path().join("home"));
@@ -489,7 +489,7 @@ async fn press_in_pane(
     keys: &[u8],
 ) -> tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>> {
     use futures_util::SinkExt;
-    use marshell_protocol::frames::{INPUT, RESUME};
+    use stackade_protocol::frames::{INPUT, RESUME};
     use std::future::IntoFuture;
     use tokio_tungstenite::tungstenite::Message;
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -504,7 +504,7 @@ async fn press_in_pane(
         .insert(header::HOST, format!("127.0.0.1:{PORT}").parse().unwrap());
     req.headers_mut().insert(
         "Sec-WebSocket-Protocol",
-        format!("marshell.v1, token.{TOKEN}").parse().unwrap(),
+        format!("stackade.v1, token.{TOKEN}").parse().unwrap(),
     );
     let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
     let mut resume = vec![RESUME];
@@ -521,18 +521,18 @@ async fn body_of_request(req: &mut Request<Body>) -> String {
     String::from_utf8(axum::body::to_bytes(body, usize::MAX).await.unwrap().to_vec()).unwrap()
 }
 
-/// A Claude state with Marshell's hooks installed in the scratch settings, the way the app does it: plan, then
+/// A Claude state with StackADE's hooks installed in the scratch settings, the way the app does it: plan, then
 /// apply what was shown.
 async fn hooked_claude_state(tmp: &Path) -> (AppState, axum::Router) {
     let home = tmp.join("home");
     // Settings may be written only in a recorded project folder.
-    let project = marshell_core::projects::canonical(tmp);
+    let project = stackade_core::projects::canonical(tmp);
     std::fs::create_dir_all(&home).unwrap();
-    marshell_core::projects::record(&home, &project, 1).unwrap();
+    stackade_core::projects::record(&home, &project, 1).unwrap();
     let st = claude_state(&home).with_claude_settings(project.join("settings.json"));
     let app = router(st.clone());
     // Install the hooks the way the app does: plan, then apply what was shown.
-    let bridge = marshell_core::paths::bridge_exe(&home);
+    let bridge = stackade_core::paths::bridge_exe(&home);
     std::fs::create_dir_all(bridge.parent().unwrap()).unwrap();
     std::fs::write(&bridge, "").unwrap();
     let post_json = |uri: &str, body: serde_json::Value| {
@@ -567,7 +567,7 @@ async fn hooked_claude_state(tmp: &Path) -> (AppState, axum::Router) {
     (st, app)
 }
 
-/// A Claude row with Marshell's hooks installed is not ready until its SessionStart arrives, however quiet it is.
+/// A Claude row with StackADE's hooks installed is not ready until its SessionStart arrives, however quiet it is.
 #[tokio::test]
 async fn fill_with_wait_holds_for_session_start_when_the_hooks_are_installed() {
     let tmp = tempfile::tempdir().unwrap();
@@ -676,8 +676,8 @@ async fn fill_holds_for_the_session_start_of_the_claude_running_in_the_tab_now()
 /// Where the injected lookup says an agent's `command` is: an empty file of a name no real program has, made by
 /// `agent_state`, and never run.
 fn stand_in(command: &str) -> Option<std::path::PathBuf> {
-    let dir = std::env::temp_dir().join(format!("marshell-fill-test-{}", std::process::id()));
-    Some(dir.join(format!("{command}-marshell-test.exe")))
+    let dir = std::env::temp_dir().join(format!("stackade-fill-test-{}", std::process::id()));
+    Some(dir.join(format!("{command}-stackade-test.exe")))
 }
 
 /// A state whose agent lookups are injected, so no test depends on what this PC has installed or runs a real program:
@@ -692,7 +692,7 @@ fn agent_state(home: &Path) -> AppState {
         .with_agent_check(|_| true)
         .with_tab_path(|| None)
         .with_agent_path(stand_in)
-        .with_agent_versions(marshell_core::agents::identify::VersionCache::with_reader(|_| {
+        .with_agent_versions(stackade_core::agents::identify::VersionCache::with_reader(|_| {
             Some("grok 1.2.3 (abc1234)\n".into())
         }))
 }
@@ -725,7 +725,7 @@ async fn fill_answer(app: &axum::Router, tab: &str, text: &str, wait: bool) -> (
 
 /// The refusal `fill` and `/input` answer a tab running the recognised harness named `cli` with.
 fn recognised_refusal(cli: &str) -> (StatusCode, String) {
-    let line = format!("Marshell can't tell when it is safe to type into {cli}, so it types nothing there.");
+    let line = format!("StackADE can't tell when it is safe to type into {cli}, so it types nothing there.");
     (StatusCode::CONFLICT, serde_json::json!({ "reason": line }).to_string())
 }
 
@@ -759,7 +759,7 @@ async fn types_nothing_into(app: &axum::Router, st: &AppState, tab: &str, id: &s
     );
 }
 
-/// #464: Marshell can't see a recognised harness's menus (Grok Build's permission card picks an option on any digit,
+/// #464: StackADE can't see a recognised harness's menus (Grok Build's permission card picks an option on any digit,
 /// `docs/research/2026-12-10-grok-card-hooks.md`), so `fill` types nothing into a tab launched as one. A tab launched
 /// as a supported harness is still typed into.
 #[tokio::test]
@@ -874,7 +874,7 @@ fn fill_never_types_into_a_recognised_harness_run_in_front_of_a_shell() {
             st.registry().set_foreground(
                 &shell,
                 generation,
-                Some(marshell_protocol::api::Foreground {
+                Some(stackade_protocol::api::Foreground {
                     program: program.into(),
                     command_line: None,
                     agent: Some(program.into()),
@@ -920,7 +920,7 @@ async fn input_answer(app: &axum::Router, tab: &str, text: &str) -> (StatusCode,
 
 /// A fresh reading of a tab's processes that finds Grok Build in front, as one would right after the person typed `grok`
 /// into the tab's shell, before the watcher's next reading.
-fn grok_read_now(_: &marshell_core::agents::manifest::Agents, _: &Session) -> Option<Option<String>> {
+fn grok_read_now(_: &stackade_core::agents::manifest::Agents, _: &Session) -> Option<Option<String>> {
     Some(Some("grok".into()))
 }
 
@@ -983,7 +983,7 @@ fn a_harness_the_watcher_has_not_read_yet_is_judged_by_a_fresh_reading() {
 }
 
 static ASK_IN_FILL: common::AskOnRead = common::AskOnRead::new();
-fn ask_in_fill(_: &marshell_core::agents::manifest::Agents, _: &Session) -> Option<Option<String>> {
+fn ask_in_fill(_: &stackade_core::agents::manifest::Agents, _: &Session) -> Option<Option<String>> {
     ASK_IN_FILL.read()
 }
 
@@ -1018,8 +1018,8 @@ fn fill_never_types_behind_a_question_asked_while_the_tab_is_read() {
 
 /// A fresh reading that finds an `agent` no install folder placed in front (#509): its file can't be read, or is in no
 /// folder Grok Build or Cursor CLI installs it in.
-fn unplaced_agent_read_now(_: &marshell_core::agents::manifest::Agents, _: &Session) -> Option<Option<String>> {
-    Some(Some(marshell_core::agents::recognised::unplaced("agent")))
+fn unplaced_agent_read_now(_: &stackade_core::agents::manifest::Agents, _: &Session) -> Option<Option<String>> {
+    Some(Some(stackade_core::agents::recognised::unplaced("agent")))
 }
 
 /// #509, the lead's ruling: an `agent` a fresh reading can't place may be Grok Build's or Cursor CLI's, so `fill` and
@@ -1058,7 +1058,7 @@ fn an_agent_a_fresh_reading_cannot_place_is_never_typed_into() {
     });
 }
 
-/// Sends `text` to `tab` as `marshell send` does: the status and the body.
+/// Sends `text` to `tab` as `stade send` does: the status and the body.
 async fn send_answer(app: &axum::Router, tab: &str, text: &str, wait: bool) -> (StatusCode, String) {
     let req = api("POST", &format!("/v1/sessions/{tab}/send"), fill_body(text, wait));
     let res = app.clone().oneshot(req).await.unwrap();
@@ -1066,7 +1066,7 @@ async fn send_answer(app: &axum::Router, tab: &str, text: &str, wait: bool) -> (
     (status, body_of(res).await)
 }
 
-/// The owner's rulings of 2026-12-10 on #464: what the person sends through `marshell send` is typed into a recognised
+/// The owner's rulings of 2026-12-10 on #464: what the person sends through `stade send` is typed into a recognised
 /// harness, as into a supported one: only `fill` and `/input` refuse it.
 #[tokio::test]
 async fn send_types_into_a_recognised_harness_and_a_supported_one() {
@@ -1199,7 +1199,7 @@ async fn send_keeps_fills_refusals() {
         send_answer(&app, &tab, "a\rb", false).await,
         (
             StatusCode::BAD_REQUEST,
-            "The text can't hold line breaks or other control characters: Marshell never presses Enter.".into()
+            "The text can't hold line breaks or other control characters: StackADE never presses Enter.".into()
         )
     );
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -1253,7 +1253,7 @@ fn put_in_front(st: &AppState, tab: &str, program: &str) {
     st.registry().set_foreground(
         tab,
         generation,
-        Some(marshell_protocol::api::Foreground {
+        Some(stackade_protocol::api::Foreground {
             program: program.into(),
             command_line: None,
             agent: Some(program.into()),
@@ -1302,7 +1302,7 @@ fn fill_refuses_a_recognised_harness_that_comes_to_the_front_while_wait_holds() 
 
 /// The owner's ruling of 2026-12-10 on #464, at the route: in a WSL distro Grok Build's cards ignore a paste, so what the
 /// person sends to Grok Build in front of a WSL tab's shell is typed, on Windows too (`platform_of`). `fill` still
-/// refuses it there: Marshell's own requests copy for every recognised harness. Built outside a runtime, where no
+/// refuses it there: StackADE's own requests copy for every recognised harness. Built outside a runtime, where no
 /// watcher takes the forged reading back. The distro and host lookups are stand-ins, as in the attachments tests.
 #[test]
 fn send_types_into_grok_in_front_of_a_wsl_tab() {
@@ -1369,10 +1369,10 @@ fn agy_request(role: &str, tab: &str, dir: &str, name: &str, event: Option<&str>
     let mut req = api("POST", "/v1/hook", None);
     *req.body_mut() = Body::from(body.to_string());
     let h = req.headers_mut();
-    h.insert("x-marshell-role", role.parse().unwrap());
-    h.insert("x-marshell-agent", "antigravity".parse().unwrap());
-    h.insert("x-marshell-tab", tab.parse().unwrap());
-    h.insert("x-marshell-version", "0.0.0".parse().unwrap());
+    h.insert("x-stackade-role", role.parse().unwrap());
+    h.insert("x-stackade-agent", "antigravity".parse().unwrap());
+    h.insert("x-stackade-tab", tab.parse().unwrap());
+    h.insert("x-stackade-version", "0.0.0".parse().unwrap());
     req
 }
 

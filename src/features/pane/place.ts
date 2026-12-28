@@ -35,7 +35,7 @@ export function scriptsDirOf(info: SessionInfo | undefined): string | undefined 
 /**
  * Where a tab's file dialogs, Instructions page and references start: its launch directory (a string) while it hasn't
  * moved, and then the project the core found for its current directory (`scriptsDirOf`, so never the reported directory).
- * Null: it moved and the core names no project, so Marshell picks none. Undefined: there is no tab.
+ * Null: it moved and the core names no project, so StackADE picks none. Undefined: there is no tab.
  */
 export type StartDir = string | { project: string } | null | undefined;
 

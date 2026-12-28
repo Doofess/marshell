@@ -1,6 +1,6 @@
 //! Hook progress and repeated tool calls, independent of the session's live state.
 
-use marshell_protocol::api::{Stuck, StuckReason};
+use stackade_protocol::api::{Stuck, StuckReason};
 use std::collections::VecDeque;
 
 const WINDOW_MS: u64 = 240_000;
@@ -85,7 +85,7 @@ impl StuckTracker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use marshell_protocol::api::{Stuck, StuckReason};
+    use stackade_protocol::api::{Stuck, StuckReason};
 
     fn call() -> StuckSignal {
         StuckSignal::Call("pwd".into())

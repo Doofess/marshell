@@ -8,7 +8,7 @@ pub struct Conversation {
     /// The agent's id, such as "claude".
     pub agent: String,
     pub session_id: String,
-    /// The Marshell tab the conversation ran in.
+    /// The StackADE tab the conversation ran in.
     pub tab_id: String,
     /// The person's own title, else the agent's, else the first prompt's first line.
     pub title: String,
@@ -27,7 +27,7 @@ pub struct Conversation {
     pub turns: Vec<Turn>,
     #[serde(default)]
     pub marks: ConversationMarks,
-    /// The own agent the conversation ran as, when Marshell launched its tab as one. Absent for anything else.
+    /// The own agent the conversation ran as, when StackADE launched its tab as one. Absent for anything else.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub own_agent: Option<OwnAgentRef>,
@@ -152,10 +152,10 @@ pub struct EditedFile {
 #[ts(export)]
 #[serde(rename_all = "kebab-case")]
 pub enum Client {
-    /// In a Marshell tab.
+    /// In a StackADE tab.
     #[default]
-    Marshell,
-    /// In a terminal outside Marshell.
+    Stackade,
+    /// In a terminal outside StackADE.
     Terminal,
     /// In the VS Code extension.
     Vscode,
@@ -169,7 +169,7 @@ impl Client {
     /// The name stored in the index.
     pub fn as_str(self) -> &'static str {
         match self {
-            Client::Marshell => "marshell",
+            Client::Stackade => "stackade",
             Client::Terminal => "terminal",
             Client::Vscode => "vscode",
             Client::Desktop => "desktop",
@@ -177,23 +177,23 @@ impl Client {
         }
     }
 
-    /// The client named `name`; anything unknown reads as `Marshell`.
+    /// The client named `name`; anything unknown reads as `Stackade`.
     pub fn from_name(name: &str) -> Client {
         match name {
             "terminal" => Client::Terminal,
             "vscode" => Client::Vscode,
             "desktop" => Client::Desktop,
             "headless" => Client::Headless,
-            _ => Client::Marshell,
+            _ => Client::Stackade,
         }
     }
 }
 
-/// GET /v1/history/import: the copy of conversations run outside Marshell.
+/// GET /v1/history/import: the copy of conversations run outside StackADE.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct ImportStatus {
-    /// The switch "Copy conversations run outside Marshell".
+    /// The switch "Copy conversations run outside StackADE".
     pub on: bool,
     /// True while a batch of files is being copied.
     pub copying: bool,
@@ -251,7 +251,7 @@ pub struct BackupStatus {
     pub error: Option<String>,
 }
 
-/// GET /v1/history/storage: what Marshell keeps on disk, the retention limits, the last cleanup and the backup.
+/// GET /v1/history/storage: what StackADE keeps on disk, the retention limits, the last cleanup and the backup.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct StorageReport {
@@ -279,7 +279,7 @@ pub struct StorageReport {
 #[ts(export)]
 #[serde(rename_all = "kebab-case")]
 pub enum Place {
-    Marshell,
+    Stackade,
     Outside,
 }
 
@@ -320,7 +320,7 @@ pub struct HistoryEntry {
     /// Where the conversation ran.
     #[serde(default)]
     pub client: Client,
-    /// The own agent the conversation ran as, when Marshell launched its tab as one. `agent` is then the supported
+    /// The own agent the conversation ran as, when StackADE launched its tab as one. `agent` is then the supported
     /// harness its program is. Absent for anything else, an imported conversation and one recorded before #526 among them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

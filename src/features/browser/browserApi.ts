@@ -96,7 +96,7 @@ export function onBrowser<E extends keyof BrowserEvents>(event: E, handler: (pay
       if (stopped) fn();
       else unlisten = fn;
     })
-    .catch((error: unknown) => console.error(`Marshell: couldn't listen to browser://${event}.`, error));
+    .catch((error: unknown) => console.error(`StackADE: couldn't listen to browser://${event}.`, error));
   return () => {
     stopped = true;
     unlisten?.();

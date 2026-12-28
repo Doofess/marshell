@@ -132,7 +132,7 @@ describe("PreviewPane", () => {
     expect(out).not.toContain("This file was deleted.");
   });
   it("opens the PDF view on a PDF that was already gone, when its notes are kept in a draft", () => {
-    // A PDF deleted while its tab was unloaded, or while Marshell was closed: the draft holds the file and its notes (live check 6q-6).
+    // A PDF deleted while its tab was unloaded, or while StackADE was closed: the draft holds the file and its notes (live check 6q-6).
     const out = html({ phase: "deleted" }, { keptPdf: new ArrayBuffer(8), entry: { path: "C:\\docs\\a.pdf", line: null, col: null, view: "rendered" } });
     expect(out).toContain('data-kind="pdf"');
     expect(out).not.toContain("This file was deleted.");

@@ -1,6 +1,6 @@
 ---
 name: ticket-loop
-description: The ticket loop of a Marshell builder or writer, from reading the ticket to the report, with the shared files, commands and guards every one of them shares. Use when you work one ticket in your own worktree, or when the lead resumes you with review findings.
+description: The ticket loop of a StackADE builder or writer, from reading the ticket to the report, with the shared files, commands and guards every one of them shares. Use when you work one ticket in your own worktree, or when the lead resumes you with review findings.
 ---
 
 # Ticket loop
@@ -8,7 +8,7 @@ description: The ticket loop of a Marshell builder or writer, from reading the t
 You work one ticket in your own worktree, on your own branch. The brief names the ticket, the integration branch and pointers, which it does not retell. Your agent file holds your area, your commands, your **Build** (or **Write**) and **Checks** steps and your pitfalls; this skill holds the rest.
 
 ## Area
-- You may edit the shared files your ticket needs: `CLAUDE.md`'s "Shared, no owner" line lists them. After a change to the protocol crate (`crates/protocol`), regenerate `src/generated/` with `cargo test -p marshell-protocol`. A lockfile change goes in the commit that needs it.
+- You may edit the shared files your ticket needs: `CLAUDE.md`'s "Shared, no owner" line lists them. After a change to the protocol crate (`crates/protocol`), regenerate `src/generated/` with `cargo test -p stackade-protocol`. A lockfile change goes in the commit that needs it.
 - Another ticket of the same spec that changes the same shared file is blocked by yours or blocks it, so that file is yours alone for now.
 - A change outside your area and the shared files is another builder's: name it in your report.
 

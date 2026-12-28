@@ -56,7 +56,7 @@ function onlyInstallFolder(body: string[]): string | null {
   return null;
 }
 
-const WAIT = "!insertmacro MARSHELL_REMOVE_HELD_PROGRAMS";
+const WAIT = "!insertmacro STACKADE_REMOVE_HELD_PROGRAMS";
 
 /**
  * Whether the wait is a macro's first line, and its only one. First, so that nothing can come before it: not a
@@ -64,12 +64,12 @@ const WAIT = "!insertmacro MARSHELL_REMOVE_HELD_PROGRAMS";
  * follows the uninstall writes the same files.
  */
 function runsFirstAndOnce(body: string[]): boolean {
-  return body[0] === WAIT && body.filter((line) => line.includes("MARSHELL_REMOVE_HELD_PROGRAMS")).length === 1;
+  return body[0] === WAIT && body.filter((line) => line.includes("STACKADE_REMOVE_HELD_PROGRAMS")).length === 1;
 }
 
 describe("the installer's and the uninstaller's waits for programs that are still ending (issues #212 and #214)", () => {
   it("names every program the installer puts in the install folder, once", () => {
-    const named = macroBody("MARSHELL_EACH_PROGRAM")
+    const named = macroBody("STACKADE_EACH_PROGRAM")
       .map((l) => l.match(/^!insertmacro \$\{do\} "([^"]+)"$/)?.[1])
       .filter((n): n is string => !!n)
       .sort();
@@ -77,26 +77,26 @@ describe("the installer's and the uninstaller's waits for programs that are stil
   });
 
   it("goes through that list in both waits, and names no program itself", () => {
-    expect(macroBody("MARSHELL_REMOVE_HELD_PROGRAMS")).toContain("!insertmacro MARSHELL_EACH_PROGRAM MARSHELL_DELETE_PROGRAM");
-    expect(macroBody("MARSHELL_WAIT_FOR_HELD_PROGRAMS")).toContain("!insertmacro MARSHELL_EACH_PROGRAM MARSHELL_PROBE_PROGRAM");
-    const naming = hooks.split(/\r?\n/).filter((line) => /!insertmacro MARSHELL_(DELETE|PROBE)_PROGRAM "/.test(line));
+    expect(macroBody("STACKADE_REMOVE_HELD_PROGRAMS")).toContain("!insertmacro STACKADE_EACH_PROGRAM STACKADE_DELETE_PROGRAM");
+    expect(macroBody("STACKADE_WAIT_FOR_HELD_PROGRAMS")).toContain("!insertmacro STACKADE_EACH_PROGRAM STACKADE_PROBE_PROGRAM");
+    const naming = hooks.split(/\r?\n/).filter((line) => /!insertmacro STACKADE_(DELETE|PROBE)_PROGRAM "/.test(line));
     expect(naming).toEqual([]);
   });
 
   it("closes the app the template's way in the installer's first hook, then waits, and does nothing else first", () => {
     expect(macroBody("NSIS_HOOK_PREINSTALL")).toEqual([
       '!insertmacro CheckIfAppIsRunning "$INSTDIR\\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"',
-      "!insertmacro MARSHELL_WAIT_FOR_HELD_PROGRAMS",
+      "!insertmacro STACKADE_WAIT_FOR_HELD_PROGRAMS",
     ]);
   });
 
   it("looks only at files in the install folder, never at a process", () => {
     for (const name of [
-      "MARSHELL_EACH_PROGRAM",
-      "MARSHELL_DELETE_PROGRAM",
-      "MARSHELL_PROBE_PROGRAM",
-      "MARSHELL_REMOVE_HELD_PROGRAMS",
-      "MARSHELL_WAIT_FOR_HELD_PROGRAMS",
+      "STACKADE_EACH_PROGRAM",
+      "STACKADE_DELETE_PROGRAM",
+      "STACKADE_PROBE_PROGRAM",
+      "STACKADE_REMOVE_HELD_PROGRAMS",
+      "STACKADE_WAIT_FOR_HELD_PROGRAMS",
     ]) {
       const body = macroBody(name);
       expect(body.length, `${name} has a body`).toBeGreaterThan(0);
@@ -134,34 +134,34 @@ describe("the installer's and the uninstaller's waits for programs that are stil
   });
 
   it("says what the person is told (PLAN §9, slice 9d decision 3)", () => {
-    const secs = "${MARSHELL_HELD_WAIT_S}";
+    const secs = "${STACKADE_HELD_WAIT_S}";
     for (const text of [
-      `Waiting for Marshell's programs to end (up to ${secs} seconds)`,
-      "Marshell has closed, but its program $R9 is still running, so the installer can't replace it.$\\n$\\n$R4",
+      `Waiting for StackADE's programs to end (up to ${secs} seconds)`,
+      "StackADE has closed, but its program $R9 is still running, so the installer can't replace it.$\\n$\\n$R4",
       "Retry waits for it again. Cancel stops the installer and changes nothing.",
       "Retry waits for it again. Cancel stops the installer; the earlier version has already been removed.",
-      `Marshell wasn't updated: $R9 was still running ${secs} seconds after Marshell closed. Nothing was changed. Run the update again.`,
-      `Marshell wasn't installed: $R9 was still running ${secs} seconds after Marshell closed. The earlier version had already been removed. Run the installer again.`,
+      `StackADE wasn't updated: $R9 was still running ${secs} seconds after StackADE closed. Nothing was changed. Run the update again.`,
+      `StackADE wasn't installed: $R9 was still running ${secs} seconds after StackADE closed. The earlier version had already been removed. Run the installer again.`,
     ]) {
       expect(hooks, text).toContain(text);
     }
-    expect(hooks).not.toContain("Waiting for Marshell's programs to end\"");
+    expect(hooks).not.toContain("Waiting for StackADE's programs to end\"");
     // The details line is in both waits.
-    const detail = `DetailPrint "Waiting for Marshell's programs to end (up to ${secs} seconds)"`;
-    expect(macroBody("MARSHELL_REMOVE_HELD_PROGRAMS")).toContain(detail);
-    expect(macroBody("MARSHELL_WAIT_FOR_HELD_PROGRAMS")).toContain(detail);
+    const detail = `DetailPrint "Waiting for StackADE's programs to end (up to ${secs} seconds)"`;
+    expect(macroBody("STACKADE_REMOVE_HELD_PROGRAMS")).toContain(detail);
+    expect(macroBody("STACKADE_WAIT_FOR_HELD_PROGRAMS")).toContain(detail);
   });
 
   it("takes the copy's seconds from the limit", () => {
-    expect(hooks).toMatch(/^!define \/math MARSHELL_HELD_WAIT_S \$\{MARSHELL_HELD_WAIT_MS\} \/ 1000$/m);
+    expect(hooks).toMatch(/^!define \/math STACKADE_HELD_WAIT_S \$\{STACKADE_HELD_WAIT_MS\} \/ 1000$/m);
   });
 
   it("exits 32 when a stop gives up, and only then", () => {
-    expect(hooks).toMatch(/^!define MARSHELL_HELD_EXIT 32$/m);
-    const body = macroBody("MARSHELL_WAIT_FOR_HELD_PROGRAMS");
+    expect(hooks).toMatch(/^!define STACKADE_HELD_EXIT 32$/m);
+    const body = macroBody("STACKADE_WAIT_FOR_HELD_PROGRAMS");
     const aborts = body.map((line, i) => (/\bAbort\b/.test(line) ? i : -1)).filter((i) => i >= 0);
     expect(aborts).toHaveLength(2);
-    for (const i of aborts) expect(body[i - 1]).toBe("SetErrorLevel ${MARSHELL_HELD_EXIT}");
+    for (const i of aborts) expect(body[i - 1]).toBe("SetErrorLevel ${STACKADE_HELD_EXIT}");
   });
 
   it("counts a program however a config bundles it: a resource by its target name, a sidecar by its file name", () => {
@@ -175,7 +175,7 @@ describe("the installer's and the uninstaller's waits for programs that are stil
   });
 
   it("gives up after 20 seconds unless a build says otherwise", () => {
-    expect(hooks).toMatch(/^!ifndef MARSHELL_HELD_WAIT_MS\r?\n\s*!define MARSHELL_HELD_WAIT_MS 20000\r?\n!endif/m);
+    expect(hooks).toMatch(/^!ifndef STACKADE_HELD_WAIT_MS\r?\n\s*!define STACKADE_HELD_WAIT_MS 20000\r?\n!endif/m);
   });
 
   it("runs first in the uninstaller's last hook, before the hooks are taken out, whatever started the uninstall", () => {

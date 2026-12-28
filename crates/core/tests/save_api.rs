@@ -2,9 +2,9 @@
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use marshell_core::config::hash::hash_bytes;
-use marshell_core::server::{AppState, router};
-use marshell_core::userfiles::history::History;
+use stackade_core::config::hash::hash_bytes;
+use stackade_core::server::{AppState, router};
+use stackade_core::userfiles::history::History;
 use std::path::{Path, PathBuf};
 use tower::ServiceExt;
 
@@ -13,7 +13,7 @@ const PORT: u16 = 5555;
 const ORIGIN: &str = "http://tauri.localhost";
 const TEXT_CAP: usize = 2 * 1024 * 1024;
 
-/// Marshell's home and a project folder, each in its own temp folder, with the app's router.
+/// StackADE's home and a project folder, each in its own temp folder, with the app's router.
 struct Setup {
     home: tempfile::TempDir,
     _proj: tempfile::TempDir,
@@ -327,7 +327,7 @@ async fn save_refuses_a_bad_path() {
 }
 
 #[tokio::test]
-async fn save_refuses_marshells_own_folder() {
+async fn save_refuses_stackades_own_folder() {
     let s = setup();
     let home = canon(s.home.path());
     let own = home.join("settings.json");
@@ -343,7 +343,7 @@ async fn save_refuses_marshells_own_folder() {
         let existed = path.exists();
         let (status, body) = save(&s, &path, &expect, b"mine").await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{path:?}");
-        assert_eq!(text(&body), "Marshell doesn't save files in its own folder.");
+        assert_eq!(text(&body), "StackADE doesn't save files in its own folder.");
         assert_eq!(path.exists(), existed);
         if existed {
             assert_eq!(std::fs::read(&path).unwrap(), b"{}");
@@ -366,7 +366,7 @@ async fn save_refuses_a_managed_name() {
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(
         text(&body),
-        "This file holds your organisation's policy settings, so Marshell doesn't save it."
+        "This file holds your organisation's policy settings, so StackADE doesn't save it."
     );
     assert_eq!(std::fs::read(&file).unwrap(), b"{}");
     assert!(no_snapshots(&s));
@@ -415,7 +415,7 @@ async fn two_saves_of_one_file_run_one_after_the_other() {
 }
 
 #[tokio::test]
-async fn a_save_through_a_link_into_marshells_home_is_refused() {
+async fn a_save_through_a_link_into_stackades_home_is_refused() {
     let s = setup();
     let home = canon(s.home.path());
     std::fs::write(home.join("settings.json"), "{}").unwrap();
@@ -551,14 +551,14 @@ async fn unsave_of_a_malformed_id_is_a_404() {
 }
 
 #[tokio::test]
-async fn unsave_refuses_marshells_own_folder() {
+async fn unsave_refuses_stackades_own_folder() {
     let s = setup();
     let (_, snapshot) = saved_file(&s, "a.txt").await;
     let own = canon(s.home.path()).join("settings.json");
     std::fs::write(&own, "new").unwrap();
     let (status, body) = unsave(&s, &own, &snapshot).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    assert_eq!(text(&body), "Marshell doesn't save files in its own folder.");
+    assert_eq!(text(&body), "StackADE doesn't save files in its own folder.");
     assert_eq!(std::fs::read(&own).unwrap(), b"new");
 }
 

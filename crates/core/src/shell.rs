@@ -1,30 +1,30 @@
-//! Shell integration: Marshell's own init scripts, which mark prompts and commands with OSC 133.
-//! The scripts live in `~/.marshell/shell` and are loaded through the shell's command line or
+//! Shell integration: StackADE's own init scripts, which mark prompts and commands with OSC 133.
+//! The scripts live in `~/.stackade/shell` and are loaded through the shell's command line or
 //! environment. No user profile or rc file is ever written: each script loads the user's own
 //! startup files itself, or runs after the shell has loaded them.
 
 use crate::profiles::detect::{cmd_words, line_argv, posix_quote, powershell_quote};
-use marshell_protocol::api::{IntegrationInfo, Profile};
+use stackade_protocol::api::{IntegrationInfo, Profile};
 use std::path::{Path, PathBuf};
 
 /// Every file in the script folder, as (path under the folder, text). Built into the binary.
 const FILES: [(&str, &str); 9] = [
-    ("marshell.ps1", include_str!("../shell/marshell.ps1")),
-    ("marshell.bash", include_str!("../shell/marshell.bash")),
-    ("marshell.zsh", include_str!("../shell/marshell.zsh")),
-    ("marshell.fish", include_str!("../shell/marshell.fish")),
+    ("stackade.ps1", include_str!("../shell/stackade.ps1")),
+    ("stackade.bash", include_str!("../shell/stackade.bash")),
+    ("stackade.zsh", include_str!("../shell/stackade.zsh")),
+    ("stackade.fish", include_str!("../shell/stackade.fish")),
     ("zsh/.zshenv", include_str!("../shell/zsh/.zshenv")),
     ("zsh/.zprofile", include_str!("../shell/zsh/.zprofile")),
     ("zsh/.zshrc", include_str!("../shell/zsh/.zshrc")),
     ("zsh/.zlogin", include_str!("../shell/zsh/.zlogin")),
-    ("marshell-open", include_str!("../shell/marshell-open")),
+    ("stackade-open", include_str!("../shell/stackade-open")),
 ];
 
 const OFF: &str = "Shell integration is off for this profile.";
-const OWN_ARGS: &str = "This command has its own arguments, so Marshell runs it as written.";
+const OWN_ARGS: &str = "This command has its own arguments, so StackADE runs it as written.";
 const NOT_WRITTEN: &str = "The integration scripts could not be written.";
 const WSL_BASH: &str =
-    "This bash may be WSL's launcher, which can't read Marshell's script. Use a WSL profile, or Git Bash's full path.";
+    "This bash may be WSL's launcher, which can't read StackADE's script. Use a WSL profile, or Git Bash's full path.";
 
 /// Writes the scripts to `<home>/shell`, touching only files whose text differs. Returns the folder.
 pub fn install(home: &Path) -> anyhow::Result<PathBuf> {
@@ -57,12 +57,12 @@ pub struct Applied {
 #[derive(Clone, PartialEq, Eq)]
 pub struct Nonce {
     pub value: String,
-    /// `MARSHELL_NONCE`, which the script reads and clears before anything else runs. Set after every other variable
+    /// `STACKADE_NONCE`, which the script reads and clears before anything else runs. Set after every other variable
     /// of the start.
     pub env: Vec<(String, String)>,
-    /// For WSL, the entry that lets the variable into the distro: `MARSHELL_NONCE/u`, which the spawn puts at the end of
+    /// For WSL, the entry that lets the variable into the distro: `STACKADE_NONCE/u`, which the spawn puts at the end of
     /// the `WSLENV` the child really gets (`pty::SpawnNonce::wslenv`). Not a whole `WSLENV` value: the person's own is
-    /// only known at the spawn, once portable-pty has laid the registry's over Marshell's.
+    /// only known at the spawn, once portable-pty has laid the registry's over StackADE's.
     pub wslenv: Option<String>,
 }
 
@@ -78,7 +78,7 @@ fn nonce_for(kind: Kind) -> Option<Nonce> {
     if kind == Kind::Cmd {
         return None;
     }
-    let name = marshell_protocol::brand::env_var("NONCE");
+    let name = stackade_protocol::brand::env_var("NONCE");
     let value = crate::auth::random_hex(16);
     // `/u`: only from Windows into the distro; WSL doesn't hand it on to a Windows program the distro starts. That
     // program still sees it, in the Windows environment `wsl.exe` started with (spike S11): a known limit the owner
@@ -101,7 +101,7 @@ enum Kind {
     Wsl,
 }
 
-/// The shell a profile runs and whether Marshell can integrate it. Err is the reason it can't.
+/// The shell a profile runs and whether StackADE can integrate it. Err is the reason it can't.
 fn kind(profile: &Profile) -> Result<Kind, String> {
     if !profile.shell_integration {
         return Err(OFF.into());
@@ -118,7 +118,7 @@ fn kind(profile: &Profile) -> Result<Kind, String> {
         "zsh" => Kind::Zsh,
         "fish" => Kind::Fish,
         "wsl" => Kind::Wsl,
-        _ => return Err(format!("Marshell has no integration script for {name}.")),
+        _ => return Err(format!("StackADE has no integration script for {name}.")),
     };
     let args = &profile.command[1..];
     let known = match kind {
@@ -149,7 +149,7 @@ pub(crate) fn may_be_wsl_launcher(exe: &str) -> bool {
             .any(|d| path.contains(d))
 }
 
-/// The value of `name` in the profile's env, else in Marshell's own environment.
+/// The value of `name` in the profile's env, else in StackADE's own environment.
 fn env_or_outer(
     profile: &Profile,
     name: &str,
@@ -185,28 +185,28 @@ fn cmd_prompt(profile: &Profile, outer_env: &dyn Fn(&str) -> Option<String>) -> 
     format!(r"$e]133;D$e\$e]133;A$e\$e]9;9;$P$e\{inner}")
 }
 
-/// The dispatcher's line that sets `BROWSER` to Marshell's opener when the distro has no opener of its own: a bare distro
+/// The dispatcher's line that sets `BROWSER` to StackADE's opener when the distro has no opener of its own: a bare distro
 /// can't open an agent's sign-in page. Reads `$d`, the script folder as the distro sees it.
-const WSL_BROWSER: &str = r#"[ -z "${BROWSER:-}" ] && ! command -v wslview >/dev/null 2>&1 && ! command -v xdg-open >/dev/null 2>&1 && export BROWSER="$d/marshell-open""#;
+const WSL_BROWSER: &str = r#"[ -z "${BROWSER:-}" ] && ! command -v wslview >/dev/null 2>&1 && ! command -v xdg-open >/dev/null 2>&1 && export BROWSER="$d/stackade-open""#;
 
 /// A `/bin/sh` script, run inside the distro, that starts the user's shell with the matching script. Its first act
-/// takes the tab's nonce out of its environment; the shell's script then gets it on fd 9 (`MARSHELL_NONCE_FD`), so it is
+/// takes the tab's nonce out of its environment; the shell's script then gets it on fd 9 (`STACKADE_NONCE_FD`), so it is
 /// never in the shell's own environment, which `/proc/<pid>/environ` keeps after an `unset` (review 4.3, #434).
 fn wsl_dispatcher(dir: &Path) -> String {
     let win_dir = posix_quote(&dir.to_string_lossy());
     [
-        r#"n=${MARSHELL_NONCE-}; unset MARSHELL_NONCE"#.to_string(),
+        r#"n=${STACKADE_NONCE-}; unset STACKADE_NONCE"#.to_string(),
         r#"s=${SHELL:-$(getent passwd "$(id -un)" | cut -d: -f7)}; s=${s:-/bin/sh}"#.to_string(),
         format!("d=$(wslpath -u {win_dir} 2>/dev/null) || d="),
         r#"[ -n "$d" ] || exec "$s" -l"#.to_string(),
-        // A bare distro can't open an agent's sign-in page: Marshell's opener stands in for the missing one.
+        // A bare distro can't open an agent's sign-in page: StackADE's opener stands in for the missing one.
         WSL_BROWSER.to_string(),
         r#"case "${s##*/}" in"#.to_string(),
-        r#"bash) MARSHELL_NONCE_FD=9 MARSHELL_BASH_LOGIN=1 exec "$s" --init-file "$d/marshell.bash" -i ;;"#.to_string(),
-        r#"zsh) MARSHELL_NONCE_FD=9 MARSHELL_USER_ZDOTDIR="${ZDOTDIR:-}" ZDOTDIR="$d/zsh" exec "$s" -l ;;"#.to_string(),
-        r#"fish) MARSHELL_NONCE_FD=9 MARSHELL_FISH_SCRIPT="$d/marshell.fish" exec "$s" -l -C 'source $MARSHELL_FISH_SCRIPT' ;;"#
+        r#"bash) STACKADE_NONCE_FD=9 STACKADE_BASH_LOGIN=1 exec "$s" --init-file "$d/stackade.bash" -i ;;"#.to_string(),
+        r#"zsh) STACKADE_NONCE_FD=9 STACKADE_USER_ZDOTDIR="${ZDOTDIR:-}" ZDOTDIR="$d/zsh" exec "$s" -l ;;"#.to_string(),
+        r#"fish) STACKADE_NONCE_FD=9 STACKADE_FISH_SCRIPT="$d/stackade.fish" exec "$s" -l -C 'source $STACKADE_FISH_SCRIPT' ;;"#
             .to_string(),
-        // A shell with no script of Marshell's would never read it: it gets no descriptor.
+        // A shell with no script of StackADE's would never read it: it gets no descriptor.
         r#"*) exec "$s" -l 9<&- ;;"#.to_string(),
         // The nonce, as the here-document the case reads on fd 9.
         "esac 9<<EOF\n$n\nEOF".to_string(),
@@ -222,7 +222,7 @@ fn build(kind: Kind, profile: &Profile, dir: &Path, outer_env: &dyn Fn(&str) -> 
         Kind::PowerShell => {
             // Dot-sourcing a scriptblock made from the file's text works under a Restricted
             // ExecutionPolicy, which only blocks script files.
-            let path = powershell_quote(&dir.join("marshell.ps1").to_string_lossy());
+            let path = powershell_quote(&dir.join("stackade.ps1").to_string_lossy());
             argv.extend([
                 "-NoExit".into(),
                 "-Command".into(),
@@ -232,22 +232,22 @@ fn build(kind: Kind, profile: &Profile, dir: &Path, outer_env: &dyn Fn(&str) -> 
         Kind::Cmd => env.push(("PROMPT".into(), cmd_prompt(profile, outer_env))),
         Kind::Bash => {
             if command[1..].iter().any(|a| a == "-l" || a == "--login") {
-                env.push(("MARSHELL_BASH_LOGIN".into(), "1".into()));
+                env.push(("STACKADE_BASH_LOGIN".into(), "1".into()));
             }
             argv = vec![
                 command[0].clone(),
                 "--init-file".into(),
-                format!("{}/marshell.bash", slashed(dir)),
+                format!("{}/stackade.bash", slashed(dir)),
                 "-i".into(),
             ];
         }
         Kind::Zsh => {
             let user = env_or_outer(profile, "ZDOTDIR", false, outer_env).unwrap_or_default();
             env.push(("ZDOTDIR".into(), format!("{}/zsh", slashed(dir))));
-            env.push(("MARSHELL_USER_ZDOTDIR".into(), user));
+            env.push(("STACKADE_USER_ZDOTDIR".into(), user));
         }
         Kind::Fish => {
-            let path = format!("{}/marshell.fish", slashed(dir));
+            let path = format!("{}/stackade.fish", slashed(dir));
             argv.extend(["-C".into(), format!("source {}", posix_quote(&path))]);
         }
         Kind::Wsl => argv.extend(["--exec".into(), "/bin/sh".into(), "-c".into(), wsl_dispatcher(dir)]),
@@ -301,7 +301,7 @@ pub fn integrate_with_command(
 }
 
 /// The reason a launch in zsh or fish runs its harness without integration after it.
-const NOT_AFTER: &str = "Marshell starts this shell with its integration only as a plain shell, not after a harness.";
+const NOT_AFTER: &str = "StackADE starts this shell with its integration only as a plain shell, not after a harness.";
 
 /// The argv and env that run `line`, a launched harness's line that already ends in its end mark
 /// (`detect::line_with_end`), in `profile`'s shell, and leave that shell with integration once the harness returns
@@ -311,12 +311,12 @@ const NOT_AFTER: &str = "Marshell starts this shell with its integration only as
 ///
 /// - PowerShell loads the script, then runs the line (as `integrate_with_command`); the script reads and clears the nonce
 ///   first. Known limit, as a plain tab's: the person's profile runs before it.
-/// - cmd runs the line after `/k` with Marshell's `PROMPT`; it has no nonce.
+/// - cmd runs the line after `/k` with StackADE's `PROMPT`; it has no nonce.
 /// - Bash moves the nonce into a variable no child gets, runs the line, then becomes the shell the launch left before
-///   (Git Bash's own, else `$SHELL`) with Marshell's script when that is a bash. Known limit, as a plain tab's: a login
+///   (Git Bash's own, else `$SHELL`) with StackADE's script when that is a bash. Known limit, as a plain tab's: a login
 ///   bash's profile runs before the line, with the nonce in the environment.
 /// - WSL: `/bin/sh` takes the nonce out of the environment and hands it to the login bash that runs the line on fd 9,
-///   which the line runs without; that bash then becomes bash with Marshell's script, which reads it there. The bash is
+///   which the line runs without; that bash then becomes bash with StackADE's script, which reads it there. The bash is
 ///   the one the launch left before, whatever the person's `$SHELL`. A failed `wslpath` leaves that bash unintegrated.
 ///   Known limit: the login bash's profile runs before the line with fd 9 open.
 /// - zsh and fish: Err, and the launch runs as it did (`line_argv`).
@@ -342,10 +342,10 @@ pub fn integrate_after(
             applied.argv.extend(cmd_words(line));
         }
         Kind::Bash => {
-            let script = posix_quote(&format!("{}/marshell.bash", slashed(dir)));
+            let script = posix_quote(&format!("{}/stackade.bash", slashed(dir)));
             // The nonce leaves the environment before the line and comes back for the shell after it, so the harness
             // doesn't get it.
-            let back = r#"export MARSHELL_NONCE="$__marshell_n" MARSHELL_BASH_LOGIN=1"#;
+            let back = r#"export STACKADE_NONCE="$__stackade_n" STACKADE_BASH_LOGIN=1"#;
             let shell = if profile.id == "git-bash" {
                 let bash = profile.command.first().map(String::as_str).unwrap_or("bash");
                 format!(r#"{back}; exec {} --init-file {script} -i"#, posix_quote(bash))
@@ -359,7 +359,7 @@ pub fn integrate_after(
                 "-c".into(),
                 // `export -n`: a login profile that leaves `set -a` on would export the variable to the harness.
                 format!(
-                    r#"__marshell_n=${{MARSHELL_NONCE-}}; export -n __marshell_n; unset MARSHELL_NONCE; {line}; {shell}"#
+                    r#"__stackade_n=${{STACKADE_NONCE-}}; export -n __stackade_n; unset STACKADE_NONCE; {line}; {shell}"#
                 ),
             ]);
             applied.env.clear();
@@ -371,12 +371,12 @@ pub fn integrate_after(
                 format!("d=$(wslpath -u {win_dir} 2>/dev/null) || d="),
                 r#"[ -n "$d" ] || exec bash -l 9<&-"#.to_string(),
                 WSL_BROWSER.to_string(),
-                r#"export MARSHELL_NONCE_FD=9 MARSHELL_BASH_LOGIN=1; exec bash --init-file "$d/marshell.bash" -i"#
+                r#"export STACKADE_NONCE_FD=9 STACKADE_BASH_LOGIN=1; exec bash --init-file "$d/stackade.bash" -i"#
                     .to_string(),
             ]
             .join("\n");
             let outer = format!(
-                "n=${{MARSHELL_NONCE-}}; unset MARSHELL_NONCE\nexec bash -lc {} 9<<EOF\n$n\nEOF",
+                "n=${{STACKADE_NONCE-}}; unset STACKADE_NONCE\nexec bash -lc {} 9<<EOF\n$n\nEOF",
                 posix_quote(&inner)
             );
             applied.argv = profile.command.clone();
@@ -409,10 +409,10 @@ pub fn describe(profile: &Profile, dir: Option<&Path>, outer_env: &dyn Fn(&str) 
         (Some(dir.join(name).to_string_lossy().into_owned()), text)
     };
     let (script_path, script) = match kind {
-        Kind::PowerShell => file("marshell.ps1"),
-        Kind::Bash => file("marshell.bash"),
-        Kind::Zsh => file("marshell.zsh"),
-        Kind::Fish => file("marshell.fish"),
+        Kind::PowerShell => file("stackade.ps1"),
+        Kind::Bash => file("stackade.bash"),
+        Kind::Zsh => file("stackade.zsh"),
+        Kind::Fish => file("stackade.fish"),
         Kind::Cmd => (None, Some(cmd_prompt(profile, outer_env))),
         Kind::Wsl => (None, Some(wsl_dispatcher(dir))),
     };
@@ -427,7 +427,7 @@ pub fn describe(profile: &Profile, dir: Option<&Path>, outer_env: &dyn Fn(&str) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use marshell_protocol::api::{Profile, ShellFamily};
+    use stackade_protocol::api::{Profile, ShellFamily};
     use std::path::Path;
 
     fn profile(command: &[&str], family: ShellFamily) -> Profile {
@@ -452,7 +452,7 @@ mod tests {
         applied.env.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
     }
 
-    const DIR: &str = r"C:\Users\O'Brien Home\.marshell\shell";
+    const DIR: &str = r"C:\Users\O'Brien Home\.stackade\shell";
 
     #[test]
     fn windows_bash_that_may_be_wsl_launcher_is_refused() {
@@ -535,8 +535,8 @@ mod tests {
         assert_eq!(applied.argv[..4], ["pwsh.exe", "-NoLogo", "-NoExit", "-Command"]);
         let last = applied.argv.last().unwrap();
         assert!(last.contains("ReadAllText("), "{last}");
-        assert!(last.contains(r"'C:\Users\O''Brien Home\.marshell\shell"), "{last}");
-        assert!(last.contains("marshell.ps1'"), "{last}");
+        assert!(last.contains(r"'C:\Users\O''Brien Home\.stackade\shell"), "{last}");
+        assert!(last.contains("stackade.ps1'"), "{last}");
         assert!(applied.env.is_empty());
     }
 
@@ -545,7 +545,7 @@ mod tests {
         let p = profile(&["powershell.exe", "-File", "x.ps1"], ShellFamily::PowerShell);
         assert_eq!(
             integrate(&p, Path::new(DIR), &no_env).unwrap_err(),
-            "This command has its own arguments, so Marshell runs it as written."
+            "This command has its own arguments, so StackADE runs it as written."
         );
         let p = profile(&["PowerShell.EXE", "-noprofile", "-NOLOGO"], ShellFamily::PowerShell);
         assert!(integrate(&p, Path::new(DIR), &no_env).is_ok());
@@ -602,42 +602,42 @@ mod tests {
             [
                 r"C:\Program Files\Git\bin\bash.exe",
                 "--init-file",
-                "C:/Users/O'Brien Home/.marshell/shell/marshell.bash",
+                "C:/Users/O'Brien Home/.stackade/shell/stackade.bash",
                 "-i"
             ]
         );
-        assert_eq!(env_value(&applied, "MARSHELL_BASH_LOGIN"), Some("1"));
+        assert_eq!(env_value(&applied, "STACKADE_BASH_LOGIN"), Some("1"));
         let p = profile(&["C:/Program Files/Git/bin/bash.exe"], ShellFamily::Posix);
         let applied = integrate(&p, Path::new(DIR), &no_env).unwrap();
-        assert_eq!(env_value(&applied, "MARSHELL_BASH_LOGIN"), None);
+        assert_eq!(env_value(&applied, "STACKADE_BASH_LOGIN"), None);
     }
 
     #[test]
     fn zsh_sets_zdotdir_and_keeps_user_one() {
         let p = profile(&["/bin/zsh", "-l"], ShellFamily::Posix);
         let outer = |name: &str| (name == "ZDOTDIR").then(|| "/home/me/.config/zsh".to_string());
-        let applied = integrate(&p, Path::new("/home/me/.marshell/shell"), &outer).unwrap();
+        let applied = integrate(&p, Path::new("/home/me/.stackade/shell"), &outer).unwrap();
         assert_eq!(applied.argv, ["/bin/zsh", "-l"]);
-        assert_eq!(env_value(&applied, "ZDOTDIR"), Some("/home/me/.marshell/shell/zsh"));
+        assert_eq!(env_value(&applied, "ZDOTDIR"), Some("/home/me/.stackade/shell/zsh"));
         assert_eq!(
-            env_value(&applied, "MARSHELL_USER_ZDOTDIR"),
+            env_value(&applied, "STACKADE_USER_ZDOTDIR"),
             Some("/home/me/.config/zsh")
         );
-        let applied = integrate(&p, Path::new("/home/me/.marshell/shell"), &no_env).unwrap();
-        assert_eq!(env_value(&applied, "MARSHELL_USER_ZDOTDIR"), Some(""));
+        let applied = integrate(&p, Path::new("/home/me/.stackade/shell"), &no_env).unwrap();
+        assert_eq!(env_value(&applied, "STACKADE_USER_ZDOTDIR"), Some(""));
     }
 
     #[test]
     fn fish_sources_with_c() {
         let p = profile(&["/usr/bin/fish", "-l"], ShellFamily::Posix);
-        let applied = integrate(&p, Path::new("/home/o'b/.marshell/shell"), &no_env).unwrap();
+        let applied = integrate(&p, Path::new("/home/o'b/.stackade/shell"), &no_env).unwrap();
         assert_eq!(
             applied.argv,
             [
                 "/usr/bin/fish",
                 "-l",
                 "-C",
-                r"source '/home/o'\''b/.marshell/shell/marshell.fish'"
+                r"source '/home/o'\''b/.stackade/shell/stackade.fish'"
             ]
         );
     }
@@ -645,7 +645,7 @@ mod tests {
     #[test]
     fn wsl_dispatcher_quotes_space_path() {
         let p = profile(&["wsl.exe", "-d", "Ubuntu"], ShellFamily::Wsl);
-        let dir = r"C:\Users\Home Office\.marshell\shell";
+        let dir = r"C:\Users\Home Office\.stackade\shell";
         let applied = integrate(&p, Path::new(dir), &no_env).unwrap();
         assert_eq!(
             applied.argv[..6],
@@ -653,7 +653,7 @@ mod tests {
         );
         let dispatcher = &applied.argv[6];
         assert!(
-            dispatcher.contains(r"wslpath -u 'C:\Users\Home Office\.marshell\shell'"),
+            dispatcher.contains(r"wslpath -u 'C:\Users\Home Office\.stackade\shell'"),
             "{dispatcher}"
         );
         let p = profile(&["wsl.exe", "--cd", "~"], ShellFamily::Wsl);
@@ -666,7 +666,7 @@ mod tests {
         let applied = integrate(&p, Path::new(DIR), &no_env).unwrap();
         let dispatcher = &applied.argv[6];
         let set = dispatcher
-            .find(r#"export BROWSER="$d/marshell-open""#)
+            .find(r#"export BROWSER="$d/stackade-open""#)
             .expect(dispatcher);
         let guard = dispatcher.find(r#"[ -z "${BROWSER:-}" ]"#).expect(dispatcher);
         assert!(guard < set);
@@ -679,19 +679,19 @@ mod tests {
 
     #[test]
     fn the_opener_refuses_non_http_urls() {
-        let (_, text) = FILES.iter().find(|(name, _)| *name == "marshell-open").unwrap();
+        let (_, text) = FILES.iter().find(|(name, _)| *name == "stackade-open").unwrap();
         assert!(text.starts_with("#!/bin/sh\n"));
         assert!(text.contains(r#"case "$1" in http://*|https://*) ;; *) exit 1 ;; esac"#));
         assert!(!text.contains('\r'));
         let home = tempfile::tempdir().unwrap();
         let dir = install(home.path()).unwrap();
-        assert!(!std::fs::read(dir.join("marshell-open")).unwrap().contains(&b'\r'));
+        assert!(!std::fs::read(dir.join("stackade-open")).unwrap().contains(&b'\r'));
     }
 
     /// Windows isn't always on C:, so the opener asks for `%SystemRoot%` before it falls back to `C:\Windows`.
     #[test]
     fn the_opener_finds_windows_through_systemroot() {
-        let (_, text) = FILES.iter().find(|(name, _)| *name == "marshell-open").unwrap();
+        let (_, text) = FILES.iter().find(|(name, _)| *name == "stackade-open").unwrap();
         assert!(text.contains("%SystemRoot%"));
         assert!(!text.contains(r"'C:\Windows\System32\rundll32.exe'"));
     }
@@ -701,7 +701,7 @@ mod tests {
         let p = profile(&["nu"], ShellFamily::Posix);
         assert_eq!(
             integrate(&p, Path::new(DIR), &no_env).unwrap_err(),
-            "Marshell has no integration script for nu."
+            "StackADE has no integration script for nu."
         );
     }
 
@@ -732,14 +732,14 @@ mod tests {
         let info = describe(&p, Some(Path::new(DIR)), &no_env);
         assert!(info.applies && info.reason.is_none());
         assert!(info.script.unwrap().contains("133;A"));
-        assert!(info.script_path.unwrap().ends_with("marshell.ps1"));
+        assert!(info.script_path.unwrap().ends_with("stackade.ps1"));
     }
 
-    /// #434: every shell Marshell has a script for but cmd gets a nonce of its own at each start, 32 hex characters, in
-    /// `MARSHELL_NONCE` and never on the command line. cmd has no script to read one.
+    /// #434: every shell StackADE has a script for but cmd gets a nonce of its own at each start, 32 hex characters, in
+    /// `STACKADE_NONCE` and never on the command line. cmd has no script to read one.
     #[test]
     fn each_start_of_a_scripted_shell_gets_its_own_nonce_in_the_environment() {
-        let name = marshell_protocol::brand::env_var("NONCE");
+        let name = stackade_protocol::brand::env_var("NONCE");
         for (command, family) in [
             (&["pwsh.exe", "-NoLogo"][..], ShellFamily::PowerShell),
             (&[r"C:\Program Files\Git\bin\bash.exe", "-l"], ShellFamily::Posix),
@@ -771,7 +771,7 @@ mod tests {
     /// Review amendment (b): WSL passes the nonce in only when `WSLENV` names it, `/u` so it goes from Windows into the
     /// distro and WSL doesn't hand it on to a Windows program the distro starts (which still sees it in `wsl.exe`'s own
     /// environment, a known limit the owner accepted on 2026-12-09, #423). Only the entry: the spawn puts it after the
-    /// person's own (review finding 3; `pty::SpawnNonce::wslenv`), since Marshell's start-time environment isn't what the
+    /// person's own (review finding 3; `pty::SpawnNonce::wslenv`), since StackADE's start-time environment isn't what the
     /// child gets. No start sets a whole `WSLENV` here.
     #[test]
     fn wsl_names_its_nonce_for_wslenv_and_sets_no_wslenv_itself() {
@@ -780,7 +780,7 @@ mod tests {
         p.env.push(("WslEnv".into(), "TERM_X/u".into()));
         let applied = integrate(&p, Path::new(DIR), &outer).unwrap();
         let nonce = applied.nonce.unwrap();
-        assert_eq!(nonce.wslenv.as_deref(), Some("MARSHELL_NONCE/u"));
+        assert_eq!(nonce.wslenv.as_deref(), Some("STACKADE_NONCE/u"));
         let sets_wslenv = |env: &[(String, String)]| env.iter().any(|(k, _)| k.eq_ignore_ascii_case("WSLENV"));
         assert!(!sets_wslenv(&nonce.env));
         assert!(!sets_wslenv(&applied.env));
@@ -795,19 +795,19 @@ mod tests {
     #[test]
     fn the_wsl_dispatcher_hands_the_nonce_over_on_a_file_descriptor() {
         let d = wsl_dispatcher(Path::new(DIR));
-        let take = d.find(r#"n=${MARSHELL_NONCE-}; unset MARSHELL_NONCE"#).expect(&d);
+        let take = d.find(r#"n=${STACKADE_NONCE-}; unset STACKADE_NONCE"#).expect(&d);
         assert_eq!(take, 0, "{d}");
         assert!(d.trim_end().ends_with("esac 9<<EOF\n$n\nEOF"), "{d}");
         for shell in ["bash) ", "zsh) ", "fish) "] {
             let arm = &d[d.find(shell).unwrap()..];
             let arm = &arm[..arm.find(";;").unwrap()];
-            assert!(arm.starts_with(&format!("{shell}MARSHELL_NONCE_FD=9 ")), "{arm}");
+            assert!(arm.starts_with(&format!("{shell}STACKADE_NONCE_FD=9 ")), "{arm}");
         }
-        // A shell Marshell has no script for gets neither the flag nor the descriptor.
+        // A shell StackADE has no script for gets neither the flag nor the descriptor.
         assert!(d.contains(r#"*) exec "$s" -l 9<&- ;;"#), "{d}");
     }
 
-    /// #423: a launch in WSL runs its line in a login bash, as before, then that bash becomes bash with Marshell's script.
+    /// #423: a launch in WSL runs its line in a login bash, as before, then that bash becomes bash with StackADE's script.
     /// The nonce never reaches the line: `/bin/sh` takes it out of the environment first and hands it over on fd 9, which
     /// the line runs without. A failed `wslpath` leaves today's plain `bash -l`.
     #[test]
@@ -821,7 +821,7 @@ mod tests {
         assert_eq!(applied.argv.len(), 7);
         let outer = &applied.argv[6];
         assert!(
-            outer.starts_with("n=${MARSHELL_NONCE-}; unset MARSHELL_NONCE\nexec bash -lc '"),
+            outer.starts_with("n=${STACKADE_NONCE-}; unset STACKADE_NONCE\nexec bash -lc '"),
             "{outer}"
         );
         assert!(outer.ends_with(" 9<<EOF\n$n\nEOF"), "{outer}");
@@ -840,13 +840,13 @@ mod tests {
         assert_eq!(lines[3], WSL_BROWSER);
         assert_eq!(
             lines[4],
-            r#"export MARSHELL_NONCE_FD=9 MARSHELL_BASH_LOGIN=1; exec bash --init-file "$d/marshell.bash" -i"#
+            r#"export STACKADE_NONCE_FD=9 STACKADE_BASH_LOGIN=1; exec bash --init-file "$d/stackade.bash" -i"#
         );
     }
 
     /// #423: Git Bash runs the line where it did, with the nonce out of the environment first, then becomes itself with
-    /// Marshell's script; another bash becomes `$SHELL` as before, with the script only when that is a bash. PowerShell
-    /// runs the line after its script, and cmd after `/k` with Marshell's `PROMPT`. zsh and fish run the line as before.
+    /// StackADE's script; another bash becomes `$SHELL` as before, with the script only when that is a bash. PowerShell
+    /// runs the line after its script, and cmd after `/k` with StackADE's `PROMPT`. zsh and fish run the line as before.
     #[test]
     fn each_shell_runs_a_launch_then_stays_with_its_integration() {
         let mut git = profile(&[r"C:\Program Files\Git\bin\bash.exe", "-l"], ShellFamily::Posix);
@@ -855,7 +855,7 @@ mod tests {
         assert_eq!(applied.argv[..3], [r"C:\Program Files\Git\bin\bash.exe", "-l", "-c"]);
         assert_eq!(
             applied.argv[3],
-            r#"__marshell_n=${MARSHELL_NONCE-}; export -n __marshell_n; unset MARSHELL_NONCE; tool go; printf x; export MARSHELL_NONCE="$__marshell_n" MARSHELL_BASH_LOGIN=1; exec 'C:\Program Files\Git\bin\bash.exe' --init-file 'C:/Users/O'\''Brien Home/.marshell/shell/marshell.bash' -i"#
+            r#"__stackade_n=${STACKADE_NONCE-}; export -n __stackade_n; unset STACKADE_NONCE; tool go; printf x; export STACKADE_NONCE="$__stackade_n" STACKADE_BASH_LOGIN=1; exec 'C:\Program Files\Git\bin\bash.exe' --init-file 'C:/Users/O'\''Brien Home/.stackade/shell/stackade.bash' -i"#
         );
         assert!(applied.env.is_empty(), "nothing the harness would inherit");
         assert!(applied.nonce.is_some());
@@ -863,7 +863,7 @@ mod tests {
         let applied = integrate_after(&other, Path::new("/s"), &no_env, "tool").unwrap();
         assert!(
             applied.argv[2].ends_with(
-                r#"case "${SHELL##*/}" in bash) export MARSHELL_NONCE="$__marshell_n" MARSHELL_BASH_LOGIN=1; exec "$SHELL" --init-file '/s/marshell.bash' -i ;; *) exec "$SHELL" -l ;; esac"#
+                r#"case "${SHELL##*/}" in bash) export STACKADE_NONCE="$__stackade_n" STACKADE_BASH_LOGIN=1; exec "$SHELL" --init-file '/s/stackade.bash' -i ;; *) exec "$SHELL" -l ;; esac"#
             ),
             "{}",
             applied.argv[2]
@@ -893,7 +893,7 @@ mod tests {
         ] {
             assert!(integrate_after(&p, Path::new(DIR), &no_env, "tool").is_err());
         }
-        // A profile Marshell integrates in no way runs the launch as before too.
+        // A profile StackADE integrates in no way runs the launch as before too.
         let mut off = profile(&["pwsh.exe"], ShellFamily::PowerShell);
         off.shell_integration = false;
         assert!(integrate_after(&off, Path::new(DIR), &no_env, "tool").is_err());
@@ -901,7 +901,7 @@ mod tests {
 
     #[test]
     fn ps1_reports_the_command_line_before_c() {
-        let ps1 = FILES.iter().find(|(name, _)| *name == "marshell.ps1").unwrap().1;
+        let ps1 = FILES.iter().find(|(name, _)| *name == "stackade.ps1").unwrap().1;
         let line = ps1.find("]633;E;").expect("ps1 reports the command line");
         let c = ps1.find("]133;C").expect("ps1 marks C");
         assert!(line < c);
@@ -1003,13 +1003,13 @@ mod tests {
     /// included) reaches the screen or the scrollback as text.
     #[test]
     fn fish_prints_each_mark_as_one_whole_sequence() {
-        let formats = fish_printf_formats(script("marshell.fish"));
+        let formats = fish_printf_formats(script("stackade.fish"));
         assert!(formats.iter().any(|(_, f)| f.contains("]633;A;")), "{formats:?}");
         let broken: Vec<String> = formats
             .iter()
             .filter_map(|(line, format)| {
                 let whole = printf(format, &["x"; 8]).and_then(|bytes| whole_oscs(&bytes));
-                whole.err().map(|e| format!("marshell.fish:{line}: {e}"))
+                whole.err().map(|e| format!("stackade.fish:{line}: {e}"))
             })
             .collect();
         assert!(broken.is_empty(), "{broken:#?}");
@@ -1021,13 +1021,13 @@ mod tests {
     #[test]
     fn fish_attests_its_prompt_with_the_nonce() {
         let nonce = "0123456789abcdef0123456789abcdef";
-        let formats = fish_printf_formats(script("marshell.fish"));
+        let formats = fish_printf_formats(script("stackade.fish"));
         let print = |holds: &str, args: &[&str]| {
             let (line, format) = formats.iter().find(|(_, f)| f.contains(holds)).unwrap();
-            printf(format, args).unwrap_or_else(|e| panic!("marshell.fish:{line}: {e}"))
+            printf(format, args).unwrap_or_else(|e| panic!("stackade.fish:{line}: {e}"))
         };
         let mut bytes = print("]633;D;", &["1", nonce, "/tmp/a%20b", nonce]);
-        bytes.extend(print("]633;P;MarshellRuns=1;", &[nonce]));
+        bytes.extend(print("]633;P;StackadeRuns=1;", &[nonce]));
         bytes.extend(print("]633;A;", &[nonce]));
         let mut scanner = crate::pty::osc133::Osc133Scanner::with_nonce(Some(nonce.into()));
         assert_eq!(

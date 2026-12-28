@@ -14,10 +14,10 @@ use crate::registry::{Registry, Relaunch};
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
-use marshell_protocol::api::{
+use serde::Serialize;
+use stackade_protocol::api::{
     CommandState, SessionInfo, SessionState, ShellFamily, ShellPanelRequest, ShellPanelResponse,
 };
-use serde::Serialize;
 
 type ApiError = (StatusCode, String);
 
@@ -381,7 +381,7 @@ fn adopt_session(registry: &Registry, session: &Session, relaunch: Relaunch, pro
 mod tests {
     use super::*;
     use crate::pty::SpawnSpec;
-    use marshell_protocol::api::SessionState;
+    use stackade_protocol::api::SessionState;
 
     #[test]
     fn a_shell_that_exited_before_adoption_is_adopted_as_exited() {
@@ -629,8 +629,8 @@ mod tests {
             start_directory(&st, &row, ShellFamily::PowerShell, &place_of).as_deref(),
             Some(here.as_str())
         );
-        row.ssh = Some(marshell_protocol::api::SshInfo {
-            target: Some(marshell_protocol::api::SshTarget {
+        row.ssh = Some(stackade_protocol::api::SshInfo {
+            target: Some(stackade_protocol::api::SshTarget {
                 user: Some("me".into()),
                 host: "box.example".into(),
                 port: None,

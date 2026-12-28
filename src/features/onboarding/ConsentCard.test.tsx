@@ -37,7 +37,7 @@ describe("ConsentCard", () => {
     expect(card.changes).toEqual([["approve", true]]);
   });
   it("says under the diff when a one-line file is laid out over several lines", () => {
-    const sentence = "This file was on one line. Marshell lays it out over several lines.";
+    const sentence = "This file was on one line. StackADE lays it out over several lines.";
     const spread = { ...CONSENT.claude, plan: { ...CONSENT.claude.plan, oneLineSpread: true } };
     expect(renderToStaticMarkup(<ConsentCard scenario={spread} on={on} open />)).toContain(sentence);
     expect(renderToStaticMarkup(<ConsentCard scenario={CONSENT.claude} on={on} open />)).not.toContain(sentence);
@@ -46,7 +46,7 @@ describe("ConsentCard", () => {
     const h = renderToStaticMarkup(<ConsentCard scenario={CONSENT.claude} on={on} />);
     expect(h).toContain("Add 11 hook entries and chain your status line");
     expect(h).toContain("A backup is saved first");
-    expect(h).toContain(".marshell\\snapshots");
+    expect(h).toContain(".stackade\\snapshots");
     expect(h).toContain("removes the hook entries it added and puts your own status line back from statusline-chain.json and deletes that file");
     expect(h).toContain("Skip: use limited status");
   });
@@ -59,17 +59,17 @@ describe("ConsentCard", () => {
     expect(h.match(/role="switch"/g)).toHaveLength(4);
     expect(h).toContain("Codex has no status line to chain.");
   });
-  it("shows the skill problem in place of the switch for a skill Marshell can't touch", () => {
-    const d = { ...CONSENT.claude.detection, skill: "unavailable" as const, skillPath: "C:\h\SKILL.md", skillProblem: "Marshell will not edit C:\h\SKILL.md: No." };
+  it("shows the skill problem in place of the switch for a skill StackADE can't touch", () => {
+    const d = { ...CONSENT.claude.detection, skill: "unavailable" as const, skillPath: "C:\h\SKILL.md", skillProblem: "StackADE will not edit C:\h\SKILL.md: No." };
     const h = renderToStaticMarkup(<ConsentCard scenario={{ ...CONSENT.claude, detection: d }} on={{ ...on, skill: true }} open />);
-    expect(h).not.toContain("Install the marshell skill");
+    expect(h).not.toContain("Install the stackade skill");
     expect(h).not.toContain("Teaches");
-    expect(h).toContain("Marshell will not edit C:\h\SKILL.md: No.");
+    expect(h).toContain("StackADE will not edit C:\h\SKILL.md: No.");
     expect(h).toContain('class="consent__meta"');
     expect(h).not.toContain(`Exact changes to ${d.configPath} and`);
   });
   it("names the skill file in the diff label when the skill is added or updated", () => {
-    const skill = { ...CONSENT.claude.detection, skill: "none" as const, skillPath: "C:\h\.claude\skills\marshell\SKILL.md" };
+    const skill = { ...CONSENT.claude.detection, skill: "none" as const, skillPath: "C:\h\.claude\skills\stackade\SKILL.md" };
     const one = renderToStaticMarkup(<ConsentCard scenario={{ ...CONSENT.claude, detection: skill }} on={{ ...on, skill: true }} open />);
     expect(one).toContain(`Exact changes to ${skill.configPath} and ${skill.skillPath}`);
     const agy = { ...CONSENT.antigravity.detection, skill: "outdated" as const, skillPath: "C:\h\skills\SKILL.md" };
@@ -90,23 +90,23 @@ describe("ConsentCard", () => {
   it("backs up an existing hooks.json too, and names files the same way with either slash", () => {
     const d = CONSENT.antigravity.detection;
     const h = renderToStaticMarkup(<ConsentCard scenario={{ ...CONSENT.antigravity, detection: { ...d, hooks: { path: "/home/u/.gemini/config/hooks.json", exists: true } } }} on={on} />);
-    expect(h).toContain("Backups of both files are saved first, in <code>C:\\Users\\Home Office\\.marshell\\snapshots\\2026-10-10T20-15</code>.");
+    expect(h).toContain("Backups of both files are saved first, in <code>C:\\Users\\Home Office\\.stackade\\snapshots\\2026-10-10T20-15</code>.");
     expect(h).not.toContain("is a new file");
     const fresh = renderToStaticMarkup(<ConsentCard scenario={{ ...CONSENT.antigravity, detection: { ...d, hooks: { path: "/home/u/.gemini/config/hooks.json", exists: false } } }} on={on} />);
     expect(fresh).toContain("<code>hooks.json</code> is a new file, so it needs no backup.");
   });
-  it("offers to hand the mode to Marshell when the CLI's own settings skip every prompt, and says what that setting does", () => {
+  it("offers to hand the mode to StackADE when the CLI's own settings skip every prompt, and says what that setting does", () => {
     const h = renderToStaticMarkup(<ConsentCard scenario={CONSENT.antigravityHandOver} on={on} />);
-    expect(h).toContain("Let Marshell set the mode");
-    expect(h).toContain("Antigravity CLI is set to skip every permission prompt (<code>dangerouslySkipPermissions</code>), so Marshell can&#x27;t ask you about anything.");
+    expect(h).toContain("Let StackADE set the mode");
+    expect(h).toContain("Antigravity CLI is set to skip every permission prompt (<code>dangerouslySkipPermissions</code>), so StackADE can&#x27;t ask you about anything.");
     expect(h).toContain("Turning it off lets each terminal&#x27;s mode decide; Bypass keeps today&#x27;s behaviour.");
     expect(h.match(/role="switch"/g)).toHaveLength(5);
     // The switch shows the plan's choice: on here, so the headline and the diff turn the setting off.
-    const handOver = /<input([^>]*)>(?:(?!<input)[\s\S])*?Let Marshell set the mode/.exec(h)![1]!;
+    const handOver = /<input([^>]*)>(?:(?!<input)[\s\S])*?Let StackADE set the mode/.exec(h)![1]!;
     expect(handOver).toContain('checked=""');
     // Without such a setting there is nothing to hand over.
-    expect(renderToStaticMarkup(<ConsentCard scenario={CONSENT.antigravity} on={on} />)).not.toContain("Let Marshell set the mode");
-    expect(renderToStaticMarkup(<ConsentCard scenario={CONSENT.claude} on={on} />)).not.toContain("Let Marshell set the mode");
+    expect(renderToStaticMarkup(<ConsentCard scenario={CONSENT.antigravity} on={on} />)).not.toContain("Let StackADE set the mode");
+    expect(renderToStaticMarkup(<ConsentCard scenario={CONSENT.claude} on={on} />)).not.toContain("Let StackADE set the mode");
   });
   it("a_deleted_file_is_named_as_deleted", () => {
     const plan = { ...CONSENT.antigravity.plan, deleted: ["C:\\Users\\Home Office\\.gemini\\config\\hooks.json"] };
@@ -119,7 +119,7 @@ describe("ConsentCard", () => {
     expect(renderToStaticMarkup(<ConsentCard scenario={CONSENT.claude} on={on} />)).not.toContain("diff__lines");
     const h = renderToStaticMarkup(<ConsentCard scenario={CONSENT.claude} on={on} open />);
     expect(h).toContain("diff__lines");
-    expect(h).toContain("marshell-hook.exe");
+    expect(h).toContain("stackade-hook.exe");
   });
   it("adds the trust step for Codex", () => {
     const h = renderToStaticMarkup(<ConsentCard scenario={CONSENT.codex} on={on} />);
@@ -128,14 +128,14 @@ describe("ConsentCard", () => {
   it("replaces the controls with the reason when the file cannot be edited", () => {
     const h = renderToStaticMarkup(<ConsentCard scenario={CONSENT.unparsableAntigravity} on={on} />);
     expect(h).toContain("does not parse");
-    expect(h).toContain("Marshell leaves it alone. Fix the file, then set it up in Settings &gt; Agents, or skip.</p>");
+    expect(h).toContain("StackADE leaves it alone. Fix the file, then set it up in Settings &gt; Agents, or skip.</p>");
     expect(h).not.toContain('role="switch"');
     expect(h).toContain("Skip: use limited status");
   });
   it("lists a managed file read-only and offers no control for it", () => {
     const h = renderToStaticMarkup(<ConsentCard scenario={CONSENT.claudeManaged} on={on} />);
     expect(h).toContain("managed-settings.json");
-    expect(h).toContain("Marshell can&#x27;t change it");
+    expect(h).toContain("StackADE can&#x27;t change it");
   });
   it("names its buttons from the text they show", () => {
     const h = renderToStaticMarkup(<ConsentCard scenario={CONSENT.claude} on={on} />);

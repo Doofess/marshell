@@ -18,7 +18,7 @@ cwd: string | null,
  */
 env: Array<[string, string]>, 
 /**
- * Start plain shell sessions through Marshell's init script (prompt marks, command status).
+ * Start plain shell sessions through StackADE's init script (prompt marks, command status).
  */
 shell_integration: boolean, 
 /**

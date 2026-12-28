@@ -1,20 +1,20 @@
 //! The core's `connect` against the real helper, started unelevated through `PlainLaunch`.
 #![cfg(windows)]
 
-use marshell_core::pty::dsr::DSR_REPLY;
-use marshell_core::pty::elevated::{ElevatedError, HostLauncher, LaunchedHost, PlainLaunch, RemotePty, connect};
-use marshell_protocol::host::SpawnRequest;
+use stackade_core::pty::dsr::DSR_REPLY;
+use stackade_core::pty::elevated::{ElevatedError, HostLauncher, LaunchedHost, PlainLaunch, RemotePty, connect};
+use stackade_protocol::host::SpawnRequest;
 use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-const HOST: &str = env!("CARGO_BIN_EXE_marshell-host");
+const HOST: &str = env!("CARGO_BIN_EXE_stackade-host");
 
 fn plain() -> PlainLaunch {
     PlainLaunch {
-        env: vec![("MARSHELL_HOST_ALLOW_UNELEVATED".into(), "1".into())],
+        env: vec![("STACKADE_HOST_ALLOW_UNELEVATED".into(), "1".into())],
     }
 }
 
@@ -105,8 +105,8 @@ fn first_prompt_renders_with_no_input() {
 #[test]
 fn the_shell_sees_the_core_computed_environment() {
     let p = start(
-        &["cmd", "/d", "/c", "echo %MARSHELL_TAB_ID% %ZZ_PROFILE%"],
-        &[("MARSHELL_TAB_ID", "t-elev"), ("ZZ_PROFILE", "1")],
+        &["cmd", "/d", "/c", "echo %STACKADE_TAB_ID% %ZZ_PROFILE%"],
+        &[("STACKADE_TAB_ID", "t-elev"), ("ZZ_PROFILE", "1")],
     );
     let seen = wait_for(&p.output, "t-elev 1", Duration::from_secs(5));
     assert!(seen.is_ok(), "env missing; saw {:?}", seen.err());
@@ -200,7 +200,7 @@ fn a_helper_that_exits_before_connecting_fails_fast() {
 #[test]
 fn a_missing_cwd_comes_back_as_the_helpers_words() {
     let mut req = request(&["cmd.exe"], &[]);
-    req.cwd = Some(r"Z:\no-such-marshell-folder".into());
+    req.cwd = Some(r"Z:\no-such-stackade-folder".into());
     let err = connect(&plain(), Path::new(HOST), req).err().expect("an error");
     match err {
         ElevatedError::Failed(t) => assert!(t.starts_with("The folder Z:"), "got {t}"),
@@ -216,8 +216,8 @@ mod win;
 #[test]
 fn the_helper_refuses_unelevated_without_the_switch() {
     let status = std::process::Command::new(HOST)
-        .args(["--pipe", "marshell-host-none", "--core-pid", "1"])
-        .env_remove("MARSHELL_HOST_ALLOW_UNELEVATED")
+        .args(["--pipe", "stackade-host-none", "--core-pid", "1"])
+        .env_remove("STACKADE_HOST_ALLOW_UNELEVATED")
         .status()
         .expect("the helper starts");
     if win::is_elevated() {
@@ -232,13 +232,13 @@ fn the_helper_refuses_unelevated_without_the_switch() {
 fn the_helper_drops_variables_the_request_does_not_carry() {
     // `request()` copies this process's variables, so the env is built here without the helper's switch.
     let req = SpawnRequest {
-        argv: ["cmd", "/d", "/c", "echo [%MARSHELL_HOST_ALLOW_UNELEVATED%] [%ZZ_KEPT%]"]
+        argv: ["cmd", "/d", "/c", "echo [%STACKADE_HOST_ALLOW_UNELEVATED%] [%ZZ_KEPT%]"]
             .iter()
             .map(|s| s.to_string())
             .collect(),
         cwd: None,
         env: std::env::vars()
-            .filter(|(k, _)| !k.eq_ignore_ascii_case("MARSHELL_HOST_ALLOW_UNELEVATED"))
+            .filter(|(k, _)| !k.eq_ignore_ascii_case("STACKADE_HOST_ALLOW_UNELEVATED"))
             .chain([("ZZ_KEPT".to_string(), "1".to_string())])
             .collect(),
         cols: 80,
@@ -248,7 +248,7 @@ fn the_helper_drops_variables_the_request_does_not_carry() {
     let p = play_core(pty);
     let seen = wait_for(
         &p.output,
-        "[%MARSHELL_HOST_ALLOW_UNELEVATED%] [1]",
+        "[%STACKADE_HOST_ALLOW_UNELEVATED%] [1]",
         Duration::from_secs(5),
     );
     assert!(seen.is_ok(), "the helper's own variable leaked; saw {:?}", seen.err());

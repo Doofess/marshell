@@ -5,6 +5,6 @@
  */
 export type ExportFile = { 
 /**
- * A path inside the zip, such as `about.json` or `logs/marshell.log`.
+ * A path inside the zip, such as `about.json` or `logs/stackade.log`.
  */
 name: string, bytes: number, };

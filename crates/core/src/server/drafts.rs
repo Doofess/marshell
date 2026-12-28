@@ -1,4 +1,4 @@
-//! The drafts of text tabs: the unsaved edits a tab keeps in Marshell's home. These routes never
+//! The drafts of text tabs: the unsaved edits a tab keeps in StackADE's home. These routes never
 //! touch the file a draft is about, so they only read the path as a string.
 
 use super::{AppState, files};
@@ -8,13 +8,13 @@ use axum::body::Bytes;
 use axum::extract::{Query, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use marshell_protocol::api::{Draft, DraftList};
 use serde::Deserialize;
+use stackade_protocol::api::{Draft, DraftList};
 use std::path::Path;
 
 const BAD_PATH: &str = "That path can't be saved.";
-const FULL: &str = "Marshell keeps at most 500 drafts. Save some files first.";
-const PDF_FULL: &str = "Marshell keeps at most 1 GB of unsaved PDF notes. Save some PDFs first.";
+const FULL: &str = "StackADE keeps at most 500 drafts. Save some files first.";
+const PDF_FULL: &str = "StackADE keeps at most 1 GB of unsaved PDF notes. Save some PDFs first.";
 /// The most bytes a draft's text may take. A draft holds text as UTF-8, and a UTF-16 file at the cap
 /// (two bytes a character on disk) can take three bytes a character here.
 pub(super) const DRAFT_TEXT_CAP: u64 = files::TEXT_CAP / 2 * 3;
@@ -32,10 +32,10 @@ fn invalid(draft: &Draft, admitted: bool) -> Option<Response> {
         return Some((StatusCode::BAD_REQUEST, BAD_PATH).into_response());
     }
     if !["utf-8", "utf-8-bom", "utf-16le", "utf-16be"].contains(&draft.encoding.as_str()) {
-        return Some((StatusCode::BAD_REQUEST, "The encoding is not one Marshell knows.").into_response());
+        return Some((StatusCode::BAD_REQUEST, "The encoding is not one StackADE knows.").into_response());
     }
     if !["lf", "crlf"].contains(&draft.eol.as_str()) {
-        return Some((StatusCode::BAD_REQUEST, "The eol is not one Marshell knows.").into_response());
+        return Some((StatusCode::BAD_REQUEST, "The eol is not one StackADE knows.").into_response());
     }
     if draft.text.len() as u64 > DRAFT_TEXT_CAP || draft.base_text.len() as u64 > DRAFT_TEXT_CAP {
         return Some(StatusCode::PAYLOAD_TOO_LARGE.into_response());
@@ -123,7 +123,7 @@ pub async fn put_pdf(State(st): State<AppState>, Query(q): Query<PdfPut>, body: 
         return (StatusCode::BAD_REQUEST, BAD_PATH).into_response();
     }
     if !hex && q.base != "none" {
-        return (StatusCode::BAD_REQUEST, "The base hash is not one Marshell knows.").into_response();
+        return (StatusCode::BAD_REQUEST, "The base hash is not one StackADE knows.").into_response();
     }
     let home = st.home().to_path_buf();
     let done = tokio::task::spawn_blocking(move || {

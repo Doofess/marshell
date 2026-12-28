@@ -6,7 +6,7 @@ import "./Logo.css";
  * which swaps in the "Daylight" colours (alt-daylight.svg) in the light theme.
  */
 export function Logo({ size = 24, decorative = false }: { size?: number; decorative?: boolean }) {
-  const a11y = decorative ? ({ "aria-hidden": true } as const) : ({ role: "img", "aria-label": "Marshell" } as const);
+  const a11y = decorative ? ({ "aria-hidden": true } as const) : ({ role: "img", "aria-label": "StackADE" } as const);
   return (
     <svg className="logo" width={size} height={size} viewBox="0 0 1024 1024" {...a11y}>
       <rect width="1024" height="1024" rx="230" style={{ fill: "var(--logo-tile)" }} />

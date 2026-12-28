@@ -21,8 +21,8 @@ export type FileState = { readOnly?: boolean; unparsable?: boolean };
 /** Whether a field may be changed, and if not, the reason in words (shown beside it). */
 export function isEditable(f: SettingField, file: FileState = {}): { ok: boolean; reason?: string } {
   if (isReadOnlyScope(f.scope) || f.lockedBy) return { ok: false, reason: SCOPE_NOTE.managed };
-  if (file.unparsable) return { ok: false, reason: "This file does not parse, so Marshell won't edit it." };
-  if (file.readOnly) return { ok: false, reason: "This file is read-only, so Marshell can't save changes." };
+  if (file.unparsable) return { ok: false, reason: "This file does not parse, so StackADE won't edit it." };
+  if (file.readOnly) return { ok: false, reason: "This file is read-only, so StackADE can't save changes." };
   return { ok: true };
 }
 export const appliesNote = (f: SettingField) => ({ live: "Applies at once.", "new-sessions": "Applies to new terminals.", restart: "Applies after you restart the terminal." })[f.applies];
@@ -31,7 +31,7 @@ export const appliesNote = (f: SettingField) => ({ live: "Applies at once.", "ne
 export function fileReason(file: FileState, path?: string, at?: { line: number; column: number }): string | undefined {
   if (file.unparsable) {
     const where = at ? `line ${at.line}, column ${at.column}` : "line –";
-    return `${path ?? "This file"} does not parse (${where}), so Marshell won't edit it.`;
+    return `${path ?? "This file"} does not parse (${where}), so StackADE won't edit it.`;
   }
-  return file.readOnly ? "This file is read-only, so Marshell can't save changes." : undefined;
+  return file.readOnly ? "This file is read-only, so StackADE can't save changes." : undefined;
 }

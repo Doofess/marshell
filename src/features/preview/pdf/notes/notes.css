@@ -1,6 +1,6 @@
 /*
  * pdf.js's note editor over a drawn page (notes/editor.ts): the draw layer's highlights between the canvas and the text,
- * and the editor layer's notes above the text. The class names are pdf.js's, the rules are Marshell's.
+ * and the editor layer's notes above the text. The class names are pdf.js's, the rules are StackADE's.
  */
 
 :root {

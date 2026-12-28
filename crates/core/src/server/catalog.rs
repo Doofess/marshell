@@ -10,8 +10,8 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use marshell_protocol::api::SessionMode;
-use marshell_protocol::manifest::{AgentCatalog, CatalogAgent, CatalogPreset, HarnessKind, OwnAgents, OwnAgentsSave};
+use stackade_protocol::api::SessionMode;
+use stackade_protocol::manifest::{AgentCatalog, CatalogAgent, CatalogPreset, HarnessKind, OwnAgents, OwnAgentsSave};
 
 /// The supported harnesses, in launcher order: id, name, CLI, first-prompt style.
 fn adapters() -> [(&'static str, &'static str, &'static str, PromptStyle); 3] {
@@ -139,7 +139,7 @@ pub(super) fn build_for(st: &AppState, profile_env: &[(String, String)], version
 }
 
 /// What a WSL distro is asked for, per catalog agent in catalog order: the id and the word its shell starts, or None for
-/// an agent Marshell doesn't drive in WSL. A recognised harness's or an own agent's word is its first command.
+/// an agent StackADE doesn't drive in WSL. A recognised harness's or an own agent's word is its first command.
 pub(super) fn wsl_words(st: &AppState) -> Vec<(String, Option<String>)> {
     let mut list: Vec<(String, Option<String>)> = adapters()
         .into_iter()

@@ -29,7 +29,7 @@ export type ProfilesHandlers = {
   onToggleScript: () => void;
 };
 
-const field = (key: string, label: string, help: string): SettingField => ({ category: "profiles", key, label, help, kind: "text", scope: "marshell", applies: "new-sessions" });
+const field = (key: string, label: string, help: string): SettingField => ({ category: "profiles", key, label, help, kind: "text", scope: "stackade", applies: "new-sessions" });
 const NAME = field("name", "Name", "How the profile is listed when you open a terminal.");
 const COMMAND = field("command", "Command", "The program and its arguments. Put quotes around a path that has spaces.");
 const FOLDER = field("cwd", "Folder", "Where terminals start. Empty means the default folder.");
@@ -73,7 +73,7 @@ function EnvRows({ env, onPatch }: { env: Array<[string, string]>; onPatch: (pat
           Environment variables
         </span>
       </div>
-      <p className="field__help">Set in every terminal started from this profile, on top of Marshell&apos;s own.</p>
+      <p className="field__help">Set in every terminal started from this profile, on top of StackADE&apos;s own.</p>
       <ul className="profiles__env" aria-labelledby="profile-env-label">
         {env.map(([k, v], i) => (
           <li key={i} className="profiles__env-row">
@@ -106,7 +106,7 @@ function IntegrationRow({ on, script, onPatch, onToggleScript }: { on: boolean; 
   return (
     <li className="field">
       <Switch label="Shell integration" checked={on} onChange={(checked) => onPatch({ shell_integration: checked })} />
-      <p className="field__help">Marshell loads a small script of its own when the shell starts, so it can tell when a command runs, how it ended, and where each prompt is. Your shell&apos;s own files are left as they are.</p>
+      <p className="field__help">StackADE loads a small script of its own when the shell starts, so it can tell when a command runs, how it ended, and where each prompt is. Your shell&apos;s own files are left as they are.</p>
       <div>
         <button type="button" className="settings__btn" aria-expanded={open} aria-controls="profile-script" onClick={onToggleScript}>
           View script
@@ -234,7 +234,7 @@ export function ProfilesView({ state, handlers, themes = [] }: { state: Profiles
             <p className="field__help">{KIND_NOTE[kind]}</p>
           </section>
           <ChangeBar
-            path="~/.marshell/profiles.json"
+            path="~/.stackade/profiles.json"
             opened=""
             count={count}
             state={{ changed: dirty }}

@@ -2,7 +2,7 @@
 //! project) and plans each change as config-service file edits. Nothing here writes to disk.
 //!
 //! Which files get written or deleted is decided here, so every path is read only when it is a plain file
-//! (`copy::read_disk`), every edit path passes `editable`, and a copy the person edited or a file Marshell didn't write
+//! (`copy::read_disk`), every edit path passes `editable`, and a copy the person edited or a file StackADE didn't write
 //! is left as it is unless the pick names it.
 
 use super::copy::{Disk, Judged, Unwanted, copy_body, file_copy, judge_file, judge_unwanted, read_disk, source_of};
@@ -10,13 +10,13 @@ use super::doc::{self, CLIS, Doc};
 use super::roots::{Roots, display};
 use crate::agents::codex::library as codex;
 use crate::agents::{antigravity, claude};
-use marshell_protocol::config::{Applies, ChangeSet, ConfigScope, EditOp, FileEdit};
-use marshell_protocol::instructions::{CopyRow, CopyState, DocScope};
+use stackade_protocol::config::{Applies, ChangeSet, ConfigScope, EditOp, FileEdit};
+use stackade_protocol::instructions::{CopyRow, CopyState, DocScope};
 use std::path::{Path, PathBuf};
 
-const NOT_WRITABLE: &str = "Marshell may not write here, so this copy is left out.";
+const NOT_WRITABLE: &str = "StackADE may not write here, so this copy is left out.";
 const BROKEN: &str = "The doc's frontmatter can't be read, so its copies are left as they are.";
-const HOLDS_A_MARKER: &str = "The doc holds a line that marks Marshell's copies, so its copies are left as they are.";
+const HOLDS_A_MARKER: &str = "The doc holds a line that marks StackADE's copies, so its copies are left as they are.";
 /// Decision 40's and 27's sentences start "Not installed on this PC"; in a distro they name the distro instead, since
 /// the CLI may well be installed on Windows.
 fn not_installed(distro: Option<&str>) -> String {
@@ -37,7 +37,7 @@ const NO_GLOBS: &str = "Codex has no globs, so this doc doesn't load in Codex.";
 const NOT_TICKED: &str = "Not ticked for this doc.";
 const OFF: &str = "This doc is off, so it gets no copy.";
 const CODEX_USER_WARNING: &str = "Your developer_instructions in ~/.codex/config.toml stop loading in this project, because the project sets its own.";
-const EDITED: &str = "It was edited, so Marshell leaves it; delete it yourself if you don't need it.";
+const EDITED: &str = "It was edited, so StackADE leaves it; delete it yourself if you don't need it.";
 
 /// Where a level's copies live.
 #[derive(Debug, Clone)]
@@ -95,7 +95,7 @@ struct Vendor {
 }
 
 /// The CLIs whose copies are one file each, in the order of `CLIS`. A recognised harness has none, and the copies an
-/// earlier Marshell wrote for Copilot CLI or Qwen Code are left where they are (#353).
+/// earlier StackADE wrote for Copilot CLI or Qwen Code are left where they are (#353).
 static VENDORS: [Vendor; 2] = [
     Vendor {
         cli: "claude",
@@ -138,7 +138,7 @@ fn thousands(n: usize) -> String {
 
 fn doc_scope(doc: &Doc) -> ConfigScope {
     match doc.scope {
-        DocScope::User => ConfigScope::Marshell,
+        DocScope::User => ConfigScope::Stackade,
         DocScope::Project => ConfigScope::Project,
     }
 }
@@ -339,7 +339,7 @@ fn want(ctx: &Ctx, doc: &Doc, cli: &'static str) -> Want {
 enum Kind {
     /// A copy the doc wants, with the file text (or Codex block) it should hold.
     Wanted(String),
-    /// A copy no doc wants; `ours` when its hash holds, so Marshell wrote it and nobody edited it.
+    /// A copy no doc wants; `ours` when its hash holds, so StackADE wrote it and nobody edited it.
     Unwanted { ours: bool },
     /// A copy of a doc that can't be read, left as it is; `ours` as above, for a delete.
     Kept { ours: bool },
@@ -373,7 +373,7 @@ impl Item {
     }
 }
 
-/// A Codex file Marshell reads blocks from.
+/// A Codex file StackADE reads blocks from.
 struct CFile {
     path: PathBuf,
     text: Option<String>,
@@ -442,7 +442,7 @@ fn state_of(j: Judged) -> CopyState {
     }
 }
 
-/// An existing copy no doc wants now (or a broken doc's): None when Marshell didn't write it.
+/// An existing copy no doc wants now (or a broken doc's): None when StackADE didn't write it.
 #[allow(clippy::too_many_arguments)]
 fn unwanted_item(
     doc: &str,
@@ -503,7 +503,7 @@ fn file_items(ctx: &Ctx, doc: &Doc, v: &Vendor, w: &Want) -> Vec<Item> {
         match state {
             CopyState::Refused => notes.push(NOT_WRITABLE.to_string()),
             CopyState::Taken => notes.push(format!(
-                "{} isn't a copy Marshell wrote, so Marshell leaves it.",
+                "{} isn't a copy StackADE wrote, so StackADE leaves it.",
                 ctx.show(&path)
             )),
             _ => {}
@@ -653,7 +653,7 @@ fn orphan_row(ctx: &Ctx, it_cli: &str, path: &Path, name: &str, ours: bool) -> C
         format!("From {name}, a doc that is gone. Review removes it.")
     } else {
         format!(
-            "From {name}, a doc that is gone. It was edited, so Marshell leaves it; delete it yourself if you don't need it."
+            "From {name}, a doc that is gone. It was edited, so StackADE leaves it; delete it yourself if you don't need it."
         )
     };
     let state = if ours {
@@ -665,7 +665,7 @@ fn orphan_row(ctx: &Ctx, it_cli: &str, path: &Path, name: &str, ours: bool) -> C
 }
 
 /// Copies whose doc is gone, in the CLI's folder or Codex's files. A name that any doc has, without case, belongs
-/// to that doc, so a `marshell-security-old.md` backup (whose own name is `security-old`) is no orphan and a file whose
+/// to that doc, so a `stackade-security-old.md` backup (whose own name is `security-old`) is no orphan and a file whose
 /// name differs only by case is never both a wanted copy and an orphan.
 fn orphans(ctx: &Ctx, cfiles: &[CFile], items: &mut Vec<Item>) -> Vec<CopyRow> {
     let known = |name: &str| ctx.place.docs.iter().any(|d| same(&d.name, name));
@@ -927,7 +927,7 @@ pub fn review_plan(places: &[Place], user_home: &Path, editable: &dyn Fn(&Path) 
     }
 }
 
-/// The doc's own file: a user doc is in the Marshell home, a project doc in its repo.
+/// The doc's own file: a user doc is in the StackADE home, a project doc in its repo.
 pub fn save_plan(doc: &Doc, old: Option<&Doc>, expected: Option<&str>) -> ChangeSet {
     let scope = doc_scope(doc);
     let content = doc::render(doc);
@@ -951,7 +951,7 @@ pub fn save_plan(doc: &Doc, old: Option<&Doc>, expected: Option<&str>) -> Change
     }
 }
 
-/// The doc's file once, then every copy of it that is still as Marshell wrote it, in each place.
+/// The doc's file once, then every copy of it that is still as StackADE wrote it, in each place.
 pub fn delete_plan(places: &[Place], name: &str, user_home: &Path, editable: &dyn Fn(&Path) -> bool) -> ChangeSet {
     let doc = places.iter().find_map(|p| doc::find(&p.docs, name));
     let mut edits = Vec::new();
@@ -963,7 +963,7 @@ pub fn delete_plan(places: &[Place], name: &str, user_home: &Path, editable: &dy
     }
     ChangeSet {
         title: format!("Delete {} and its copies", doc.map_or(name, |d| d.name.as_str())),
-        reason: "Remove the doc and the copies Marshell wrote of it.".to_string(),
+        reason: "Remove the doc and the copies StackADE wrote of it.".to_string(),
         edits,
     }
 }
@@ -997,7 +997,7 @@ pub fn put_back_plan(
     };
     Some(ChangeSet {
         title: format!("Put the doc's text back in {}", ctx.show(&it.path)),
-        reason: "Write the doc's text over what was changed outside Marshell.".to_string(),
+        reason: "Write the doc's text over what was changed outside StackADE.".to_string(),
         edits,
     })
 }
@@ -1005,9 +1005,9 @@ pub fn put_back_plan(
 /// Why "Use this copy's text" has no plan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CantTake {
-    /// The copy is no longer changed outside Marshell, or its doc or CLI is gone.
+    /// The copy is no longer changed outside StackADE, or its doc or CLI is gone.
     Gone,
-    /// The copy's text holds a line Marshell's copies use as a marker, which a doc can't hold (as a save refuses one).
+    /// The copy's text holds a line StackADE's copies use as a marker, which a doc can't hold (as a save refuses one).
     Marker,
 }
 
@@ -1072,13 +1072,13 @@ pub fn take_copy_plan(
 
 pub struct Uninstall {
     pub changes: ChangeSet,
-    /// Copies and blocks that were edited after Marshell wrote them, so they stay.
+    /// Copies and blocks that were edited after StackADE wrote them, so they stay.
     pub left: Vec<String>,
 }
 
-/// Removes every copy Marshell wrote in Claude Code's and Antigravity's user folders and Codex's two user files (a
+/// Removes every copy StackADE wrote in Claude Code's and Antigravity's user folders and Codex's two user files (a
 /// recognised harness's folder is never looked in, #353): a file or block whose hash
-/// holds is Ours and goes; an edited one stays and is listed; a file Marshell didn't write is never touched or listed.
+/// holds is Ours and goes; an edited one stays and is listed; a file StackADE didn't write is never touched or listed.
 pub fn uninstall_plan(roots: &Roots) -> Uninstall {
     let show = |p: &Path| display(p, None, &roots.home);
     let mut edits = Vec::new();
@@ -1101,7 +1101,7 @@ pub fn uninstall_plan(roots: &Roots) -> Uninstall {
             };
             match judge_unwanted(&text, &name) {
                 Unwanted::Ours => edits.push(edit(ConfigScope::User, &path, EditOp::DeleteFile, Some(hash))),
-                Unwanted::Edited => left.push(format!("Left {}: it was edited after Marshell wrote it.", show(&path))),
+                Unwanted::Edited => left.push(format!("Left {}: it was edited after StackADE wrote it.", show(&path))),
                 Unwanted::NotOurs => {}
             }
         }
@@ -1117,7 +1117,7 @@ pub fn uninstall_plan(roots: &Roots) -> Uninstall {
                 Unwanted::Ours => ours = true,
                 _ => {
                     left.push(format!(
-                        "Left the {} block in {}: it was edited after Marshell wrote it.",
+                        "Left the {} block in {}: it was edited after StackADE wrote it.",
                         b.name,
                         show(&path)
                     ));
@@ -1142,7 +1142,7 @@ pub fn uninstall_plan(roots: &Roots) -> Uninstall {
     Uninstall {
         changes: ChangeSet {
             title: "Remove the instruction library's copies".to_string(),
-            reason: "Take out each copy Marshell wrote in the harnesses' folders.".to_string(),
+            reason: "Take out each copy StackADE wrote in the harnesses' folders.".to_string(),
             edits,
         },
         left,
@@ -1156,17 +1156,17 @@ mod tests {
     use crate::config::hash::hash_file;
     use crate::instructions::copy::file_copy;
     use crate::instructions::doc::{self, CLIS};
-    use marshell_protocol::config::EditOp;
-    use marshell_protocol::instructions::DocScope;
+    use stackade_protocol::config::EditOp;
+    use stackade_protocol::instructions::DocScope;
     use std::fs;
 
     const ALL: [&str; 3] = CLIS;
-    const CLAUDE: &str = ".claude/rules/marshell-security.md";
-    const AGY: &str = ".agents/rules/marshell-security.md";
-    const QWEN: &str = ".qwen/rules/marshell-security.md";
+    const CLAUDE: &str = ".claude/rules/stackade-security.md";
+    const AGY: &str = ".agents/rules/stackade-security.md";
+    const QWEN: &str = ".qwen/rules/stackade-security.md";
     const CODEX: &str = ".codex/config.toml";
-    const GITHUB: &str = ".github/instructions/marshell-security.instructions.md";
-    const DOC: &str = ".marshell/instructions/security.md";
+    const GITHUB: &str = ".github/instructions/stackade-security.instructions.md";
+    const DOC: &str = ".stackade/instructions/security.md";
 
     fn yes(_: &Path) -> bool {
         true
@@ -1177,7 +1177,7 @@ mod tests {
     }
 
     fn project_doc(root: &Path, name: &str, text: &str) -> Doc {
-        let path = root.join(".marshell").join("instructions").join(format!("{name}.md"));
+        let path = root.join(".stackade").join("instructions").join(format!("{name}.md"));
         doc::parse(name, DocScope::Project, path, text.as_bytes())
     }
 
@@ -1296,14 +1296,14 @@ mod tests {
 
     #[test]
     fn a_doc_naming_a_recognised_harness_leaves_its_folders_alone() {
-        // Copies an earlier Marshell wrote for Copilot CLI and Qwen Code stay where they are: no row, no edit (#353).
+        // Copies an earlier StackADE wrote for Copilot CLI and Qwen Code stay where they are: no row, no edit (#353).
         let t = tempfile::tempdir().unwrap();
         let root = t.path();
         write(root, QWEN, &file_copy("", "security", "s", "Be careful.\n"));
         write(root, GITHUB, &file_copy("", "security", "s", "Be careful.\n"));
         write(
             root,
-            ".qwen/rules/marshell-gone.md",
+            ".qwen/rules/stackade-gone.md",
             &file_copy("", "gone", "s", "Old\n"),
         );
         let d = project_doc(
@@ -1411,18 +1411,18 @@ mod tests {
         let root = t.path();
         write(
             root,
-            ".agents/rules/marshell-gone.md",
+            ".agents/rules/stackade-gone.md",
             &file_copy("", "gone", "s", "Old\n"),
         );
         let p = place(root, vec![], &ALL);
         let edits = review(&p);
-        assert_eq!(rels(root, &edits), [".agents/rules/marshell-gone.md"]);
+        assert_eq!(rels(root, &edits), [".agents/rules/stackade-gone.md"]);
         assert!(matches!(edits[0].op, EditOp::DeleteFile));
         let st = state(&p);
         assert_eq!(st.orphans.len(), 1);
         assert_eq!(st.orphans[0].state, CopyState::Extra);
         assert_eq!(st.orphans[0].cli.as_deref(), Some("antigravity"));
-        assert_eq!(st.orphans[0].path.as_deref(), Some(".agents/rules/marshell-gone.md"));
+        assert_eq!(st.orphans[0].path.as_deref(), Some(".agents/rules/stackade-gone.md"));
         assert_eq!(
             st.orphans[0].notes,
             ["From gone, a doc that is gone. Review removes it."]
@@ -1435,7 +1435,7 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let root = t.path();
         let copy = file_copy("", "gone", "s", "Old\n").replace("Old", "Mine");
-        write(root, ".agents/rules/marshell-gone.md", &copy);
+        write(root, ".agents/rules/stackade-gone.md", &copy);
         let p = place(root, vec![], &ALL);
         assert!(review(&p).is_empty());
         let st = state(&p);
@@ -1444,7 +1444,7 @@ mod tests {
         assert_eq!(
             st.orphans[0].notes,
             [
-                "From gone, a doc that is gone. It was edited, so Marshell leaves it; delete it yourself if you don't need it."
+                "From gone, a doc that is gone. It was edited, so StackADE leaves it; delete it yourself if you don't need it."
             ]
         );
         assert_eq!(st.out_of_date, 0);
@@ -1457,7 +1457,7 @@ mod tests {
         let root = t.path();
         write(
             root,
-            ".agents/rules/marshell-security-old.md",
+            ".agents/rules/stackade-security-old.md",
             &file_copy("", "security", "s", "Old\n"),
         );
         let p = place(root, vec![], &ALL);
@@ -1498,7 +1498,7 @@ mod tests {
         let doc = project_doc(
             root,
             "security",
-            "---\nclis: [claude]\n---\nBe careful.\n<!-- marshell:end doc security -->\n",
+            "---\nclis: [claude]\n---\nBe careful.\n<!-- stackade:end doc security -->\n",
         );
         assert!(doc.error.is_some());
         let p = place(root, vec![doc], &ALL);
@@ -1508,7 +1508,7 @@ mod tests {
         for row in &st.rows[0].1 {
             assert_eq!(
                 row.notes,
-                ["The doc holds a line that marks Marshell's copies, so its copies are left as they are."]
+                ["The doc holds a line that marks StackADE's copies, so its copies are left as they are."]
             );
         }
     }
@@ -1520,7 +1520,7 @@ mod tests {
         write(root, CLAUDE, "Mine\n");
         let p = place(root, vec![security(root)], &ALL);
         let st = state(&p);
-        let note = ".claude/rules/marshell-security.md isn't a copy Marshell wrote, so Marshell leaves it.";
+        let note = ".claude/rules/stackade-security.md isn't a copy StackADE wrote, so StackADE leaves it.";
         assert_eq!(st.rows[0].1[0].state, CopyState::Taken);
         assert_eq!(st.rows[0].1[0].notes, [note]);
         let edits = review(&p);
@@ -1664,7 +1664,7 @@ Be careful.
             agy.notes,
             [
                 "Not ticked for this doc.",
-                "It was edited, so Marshell leaves it; delete it yourself if you don't need it."
+                "It was edited, so StackADE leaves it; delete it yourself if you don't need it."
             ]
         );
         assert_eq!((st.out_of_date, st.changed_outside), (0, 0));
@@ -1697,9 +1697,9 @@ Be careful.
         fs::create_dir_all(&root).unwrap();
         let outside = t.path().join("outside");
         fs::create_dir_all(outside.join("rules")).unwrap();
-        // A copy Marshell wrote elsewhere, which Review would otherwise take for an orphan here.
+        // A copy StackADE wrote elsewhere, which Review would otherwise take for an orphan here.
         let theirs = file_copy("", "gone", "s", "Theirs.\n");
-        fs::write(outside.join("rules").join("marshell-gone.md"), &theirs).unwrap();
+        fs::write(outside.join("rules").join("stackade-gone.md"), &theirs).unwrap();
         if let Err(e) = link_dir(&root.join(".agents"), &outside) {
             eprintln!("skipped: cannot create a folder link here: {e}");
             return;
@@ -1711,7 +1711,7 @@ Be careful.
         let edits = review(&p);
         assert!(edits.iter().all(|e| !e.path.contains(".agents")), "{edits:?}");
         assert_eq!(
-            fs::read_to_string(outside.join("rules").join("marshell-gone.md")).unwrap(),
+            fs::read_to_string(outside.join("rules").join("stackade-gone.md")).unwrap(),
             theirs
         );
     }
@@ -1760,11 +1760,11 @@ Be careful.
         }
         fs::remove_dir(&outside).unwrap();
         assert!(!stays_inside(
-            &root.join(".agents").join("rules").join("marshell-a.md"),
+            &root.join(".agents").join("rules").join("stackade-a.md"),
             &root
         ));
         assert!(stays_inside(
-            &root.join(".claude").join("rules").join("marshell-a.md"),
+            &root.join(".claude").join("rules").join("stackade-a.md"),
             &root
         ));
     }
@@ -1779,7 +1779,7 @@ Be careful.
         assert_eq!(st.rows[0].1[2].state, CopyState::Refused);
         assert_eq!(
             st.rows[0].1[2].notes,
-            ["Marshell may not write here, so this copy is left out."]
+            ["StackADE may not write here, so this copy is left out."]
         );
         assert_eq!(st.out_of_date, 2);
         let edits = plan_edits(&p, &Pick::Review, user(), &editable);
@@ -1796,7 +1796,7 @@ Be careful.
         assert_eq!(st.rows[0].1[2].state, CopyState::Refused);
         assert_eq!(rels(root, &review(&p)), [CLAUDE, CODEX]);
         // A too big file no doc wants is ignored: no row, no edit.
-        write(root, ".claude/rules/marshell-gone.md", &"x".repeat(4 * 1024 * 1024 + 1));
+        write(root, ".claude/rules/stackade-gone.md", &"x".repeat(4 * 1024 * 1024 + 1));
         let q = place(root, vec![], &ALL);
         assert!(review(&q).is_empty());
         assert!(state(&q).orphans.is_empty());
@@ -1836,7 +1836,7 @@ Be careful.
         let p = Place {
             level: Level::User {
                 roots: Roots::under(&home),
-                distro: Some("MarshellTestDistro".into()),
+                distro: Some("StackadeTestDistro".into()),
             },
             docs: vec![d],
             found: vec!["claude"],
@@ -1845,12 +1845,12 @@ Be careful.
         let agy = &st.rows[0].1[2];
         assert_eq!(agy.state, CopyState::NoCopy);
         // The CLI may be installed on Windows: the note names the distro, where it isn't.
-        assert_eq!(agy.notes, ["Not installed in MarshellTestDistro, so it gets no copy."]);
-        assert_eq!(agy.distro.as_deref(), Some("MarshellTestDistro"));
+        assert_eq!(agy.notes, ["Not installed in StackadeTestDistro, so it gets no copy."]);
+        assert_eq!(agy.distro.as_deref(), Some("StackadeTestDistro"));
         assert_eq!(st.rows[0].1[0].state, CopyState::Missing);
         assert_eq!(
             st.rows[0].1[0].path.as_deref(),
-            Some("~/.claude/rules/marshell-security.md")
+            Some("~/.claude/rules/stackade-security.md")
         );
         assert_eq!(st.out_of_date, 1);
     }
@@ -1872,13 +1872,13 @@ Be careful.
 
     #[test]
     fn a_distro_projects_teammates_note_names_the_distro() {
-        let root = Path::new(r"\\wsl.localhost\MarshellTestDistro\tmp\p");
+        let root = Path::new(r"\\wsl.localhost\StackadeTestDistro\tmp\p");
         let p = place(root, vec![security(root)], &["claude"]);
         let st = state(&p);
-        // The share doesn't exist here, so the row also says Marshell may not write it; only the teammates note counts.
+        // The share doesn't exist here, so the row also says StackADE may not write it; only the teammates note counts.
         let notes = &st.rows[0].1[1].notes;
         assert!(
-            notes.contains(&"Not installed in MarshellTestDistro. The copy is for teammates who use it.".to_string())
+            notes.contains(&"Not installed in StackadeTestDistro. The copy is for teammates who use it.".to_string())
         );
         assert!(!notes.iter().any(|n| n.contains("on this PC")));
     }
@@ -1954,12 +1954,12 @@ Be careful.
         let edits = plan_edits(&p, &Pick::Review, &home, &yes);
         assert_eq!(
             rels(&home, &edits),
-            [".claude/rules/marshell-security.md", ".codex/AGENTS.md"]
+            [".claude/rules/stackade-security.md", ".codex/AGENTS.md"]
         );
         assert!(edits.iter().all(|e| e.scope == ConfigScope::User));
         let agents = content(edit_of(&home, &edits, ".codex/AGENTS.md"));
-        assert!(agents.starts_with("<!-- marshell:begin doc security "));
-        assert!(agents.contains("Be careful.\n<!-- marshell:end doc security -->"));
+        assert!(agents.starts_with("<!-- stackade:begin doc security "));
+        assert!(agents.contains("Be careful.\n<!-- stackade:end doc security -->"));
         apply(&edits);
         let st = level_state(&p, &home, &yes);
         assert_eq!(
@@ -1973,7 +1973,7 @@ Be careful.
         let t = tempfile::tempdir().unwrap();
         let (p, home) = user_place(t.path(), "Be careful.\n", &ALL);
         apply(&plan_edits(&p, &Pick::Review, &home, &yes));
-        let agy = ".gemini/config/rules/marshell-security.md";
+        let agy = ".gemini/config/rules/stackade-security.md";
         assert!(home.join(agy).exists());
         let q = Place {
             found: vec!["claude", "codex"],
@@ -2002,7 +2002,7 @@ Be careful.
         ));
         let over = content(edit_of(&home, &edits, ".codex/AGENTS.override.md"));
         assert!(over.starts_with("My own text.\n"));
-        assert!(over.contains("marshell:begin doc security"));
+        assert!(over.contains("stackade:begin doc security"));
         apply(&edits);
         let st = level_state(&p, &home, &yes);
         assert_eq!(st.rows[0].1[1].state, CopyState::InSync);
@@ -2022,7 +2022,7 @@ Be careful.
         let edits = review(&p);
         assert_eq!(edits.len(), 1);
         let text = content(&edits[0]);
-        assert!(text.contains("marshell:begin doc a ") && text.contains("marshell:begin doc b "));
+        assert!(text.contains("stackade:begin doc a ") && text.contains("stackade:begin doc b "));
         apply(&edits);
         let by_hand = read(root, CODEX)
             .replace("A body", "A hand")
@@ -2036,8 +2036,8 @@ Be careful.
         let text = content(&one[0]);
         assert!(text.contains("A body") && !text.contains("A hand"));
         assert!(text.contains("B hand"), "b's section stays as it is");
-        let b_before = by_hand.find("marshell:begin doc b ").unwrap();
-        let b_after = text.find("marshell:begin doc b ").unwrap();
+        let b_before = by_hand.find("stackade:begin doc b ").unwrap();
+        let b_after = text.find("stackade:begin doc b ").unwrap();
         assert_eq!(by_hand[b_before..], text[b_after..], "b's section is byte for byte");
     }
 
@@ -2073,7 +2073,7 @@ Be careful.
     /// `security` applied, its doc file on disk, and the docs read back.
     fn on_disk(root: &Path) -> Place {
         write(root, DOC, "Be careful.\n");
-        let docs = doc::read_dir(&root.join(".marshell/instructions"), DocScope::Project);
+        let docs = doc::read_dir(&root.join(".stackade/instructions"), DocScope::Project);
         let p = place(root, docs, &ALL);
         apply(&review(&p));
         p
@@ -2115,7 +2115,7 @@ Be careful.
         let cs = put_back_plan(&p, "security", "antigravity", user(), &yes).unwrap();
         assert_eq!(
             cs.title,
-            "Put the doc's text back in .agents/rules/marshell-security.md"
+            "Put the doc's text back in .agents/rules/stackade-security.md"
         );
         assert_eq!(cs.edits.len(), 1);
         assert_eq!(content(&cs.edits[0]), original);
@@ -2139,7 +2139,7 @@ Be careful.
 
     #[test]
     fn a_copy_fix_for_a_recognised_harness_has_no_plan() {
-        // An earlier Marshell's Qwen Code copy, edited since: neither fix reaches it.
+        // An earlier StackADE's Qwen Code copy, edited since: neither fix reaches it.
         let t = tempfile::tempdir().unwrap();
         let root = t.path();
         let p = on_disk(root);
@@ -2162,7 +2162,7 @@ Be careful.
         let cs = take_copy_plan(&p, "security", "antigravity", user(), &yes).unwrap();
         assert_eq!(
             cs.title,
-            "Use the text of .agents/rules/marshell-security.md in security"
+            "Use the text of .agents/rules/stackade-security.md in security"
         );
         assert_eq!(
             cs.reason,
@@ -2174,7 +2174,7 @@ Be careful.
         assert!(content(&cs.edits[0]).ends_with("---\nMine.\n"));
         assert_eq!(rel(root, &cs.edits[1]), AGY);
         apply(&cs.edits);
-        let docs = doc::read_dir(&root.join(".marshell/instructions"), DocScope::Project);
+        let docs = doc::read_dir(&root.join(".stackade/instructions"), DocScope::Project);
         assert_eq!(docs[0].body, "Mine.\n");
         let st = state(&place(root, docs, &ALL));
         assert_eq!(
@@ -2189,7 +2189,7 @@ Be careful.
         let t = tempfile::tempdir().unwrap();
         let root = t.path();
         let p = on_disk(root);
-        let edited = read(root, AGY).replace("Be careful.", "Mine.\n<!-- marshell:end doc security -->");
+        let edited = read(root, AGY).replace("Be careful.", "Mine.\n<!-- stackade:end doc security -->");
         write(root, AGY, &edited);
         assert_eq!(
             take_copy_plan(&p, "security", "antigravity", user(), &yes).err(),
@@ -2201,14 +2201,14 @@ Be careful.
     fn take_copy_plan_for_a_codex_section() {
         let t = tempfile::tempdir().unwrap();
         let root = t.path();
-        write(root, ".marshell/instructions/a.md", "---\nclis: [codex]\n---\nA body\n");
-        let docs = doc::read_dir(&root.join(".marshell/instructions"), DocScope::Project);
+        write(root, ".stackade/instructions/a.md", "---\nclis: [codex]\n---\nA body\n");
+        let docs = doc::read_dir(&root.join(".stackade/instructions"), DocScope::Project);
         let p = place(root, docs, &ALL);
         apply(&review(&p));
         write(root, CODEX, &read(root, CODEX).replace("A body", "A hand"));
         let cs = take_copy_plan(&p, "a", "codex", user(), &yes).unwrap();
         apply(&cs.edits);
-        let docs = doc::read_dir(&root.join(".marshell/instructions"), DocScope::Project);
+        let docs = doc::read_dir(&root.join(".stackade/instructions"), DocScope::Project);
         assert_eq!(docs[0].body, "A hand\n");
         assert_eq!(states(&state(&place(root, docs, &ALL)), 0)[1], CopyState::InSync);
     }
@@ -2222,7 +2222,7 @@ Be careful.
         let cs = save_plan(&new, Some(&old), Some("abc"));
         assert_eq!(cs.title, "Save secrets");
         assert_eq!(cs.edits.len(), 2);
-        assert_eq!(rel(root, &cs.edits[0]), ".marshell/instructions/secrets.md");
+        assert_eq!(rel(root, &cs.edits[0]), ".stackade/instructions/secrets.md");
         assert!(matches!(cs.edits[0].op, EditOp::CreateFile { .. }));
         assert_eq!(cs.edits[0].expected_hash, None);
         assert_eq!(content(&cs.edits[0]), doc::render(&new));
@@ -2246,7 +2246,7 @@ Be careful.
         assert!(matches!(replaced.edits[0].op, EditOp::ReplaceText { .. }));
         assert_eq!(replaced.edits[0].expected_hash.as_deref(), Some("abc"));
         let u = doc::parse("security", DocScope::User, t.path().join("security.md"), b"x\n");
-        assert_eq!(save_plan(&u, None, None).edits[0].scope, ConfigScope::Marshell);
+        assert_eq!(save_plan(&u, None, None).edits[0].scope, ConfigScope::Stackade);
     }
 
     #[test]
@@ -2255,17 +2255,17 @@ Be careful.
         let home = t.path().join("home");
         let roots = Roots::under(&home);
         let copy = |name: &str| file_copy("", name, "s", "A\n");
-        write(&home, ".claude/rules/marshell-a.md", &copy("a"));
-        write(&home, ".gemini/config/rules/marshell-a.md", &copy("a"));
-        // An earlier Marshell's copies for Copilot CLI and Qwen Code are left (#353).
-        write(&home, ".qwen/rules/marshell-a.md", &copy("a"));
-        write(&home, ".copilot/instructions/marshell-a.instructions.md", &copy("a"));
+        write(&home, ".claude/rules/stackade-a.md", &copy("a"));
+        write(&home, ".gemini/config/rules/stackade-a.md", &copy("a"));
+        // An earlier StackADE's copies for Copilot CLI and Qwen Code are left (#353).
+        write(&home, ".qwen/rules/stackade-a.md", &copy("a"));
+        write(&home, ".copilot/instructions/stackade-a.instructions.md", &copy("a"));
         write(
             &home,
-            ".claude/rules/marshell-b.md",
+            ".claude/rules/stackade-b.md",
             &copy("b").replace("A\n", "Mine\n"),
         );
-        write(&home, ".claude/rules/marshell-mine.md", "Mine\n");
+        write(&home, ".claude/rules/stackade-mine.md", "Mine\n");
         write(&home, ".claude/rules/style.md", &copy("style"));
         let a = block_text("a", "s", "A\n");
         let c = block_text("c", "s", "C\n").replace("\nC\n", "\nEdited\n");
@@ -2274,7 +2274,7 @@ Be careful.
         assert_eq!(un.changes.title, "Remove the instruction library's copies");
         assert_eq!(
             un.changes.reason,
-            "Take out each copy Marshell wrote in the harnesses' folders."
+            "Take out each copy StackADE wrote in the harnesses' folders."
         );
         let deletes: Vec<String> = un
             .changes
@@ -2285,7 +2285,7 @@ Be careful.
             .collect();
         assert_eq!(
             deletes,
-            [".claude/rules/marshell-a.md", ".gemini/config/rules/marshell-a.md"]
+            [".claude/rules/stackade-a.md", ".gemini/config/rules/stackade-a.md"]
         );
         assert_eq!(un.changes.edits.len(), 3);
         assert!(un.changes.edits.iter().all(|e| e.scope == ConfigScope::User));
@@ -2294,16 +2294,16 @@ Be careful.
         assert_eq!(
             un.left,
             [
-                "Left ~/.claude/rules/marshell-b.md: it was edited after Marshell wrote it.",
-                "Left the c block in ~/.codex/AGENTS.md: it was edited after Marshell wrote it."
+                "Left ~/.claude/rules/stackade-b.md: it was edited after StackADE wrote it.",
+                "Left the c block in ~/.codex/AGENTS.md: it was edited after StackADE wrote it."
             ]
         );
         apply(&un.changes.edits);
-        assert_eq!(read(&home, ".claude/rules/marshell-mine.md"), "Mine\n");
+        assert_eq!(read(&home, ".claude/rules/stackade-mine.md"), "Mine\n");
         assert!(home.join(".claude/rules/style.md").exists());
-        assert!(home.join(".claude/rules/marshell-b.md").exists());
-        assert!(home.join(".qwen/rules/marshell-a.md").exists());
-        assert!(home.join(".copilot/instructions/marshell-a.instructions.md").exists());
+        assert!(home.join(".claude/rules/stackade-b.md").exists());
+        assert!(home.join(".qwen/rules/stackade-a.md").exists());
+        assert!(home.join(".copilot/instructions/stackade-a.instructions.md").exists());
     }
 
     #[test]

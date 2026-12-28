@@ -23,7 +23,7 @@ export function trayItems(s: TrayState): TrayItem[] {
   const waiting = s.sessions.filter((x) => WAITING.has(x.status));
   const shown = waiting.slice(0, MAX_TRAY_SESSIONS);
   const next = COMMANDS.find((c) => c.id === "next-waiting")!;
-  const items: TrayItem[] = [{ id: "open", label: "Open Marshell", kind: "item" }];
+  const items: TrayItem[] = [{ id: "open", label: "Open StackADE", kind: "item" }];
   if (s.departures) items.push({ id: "departures", label: "Open Departures", kind: "item" });
   items.push(sep(1));
   if (waiting.length === 0) items.push({ id: "none", label: "Nothing needs you", kind: "item", disabled: true });
@@ -34,14 +34,14 @@ export function trayItems(s: TrayState): TrayItem[] {
     sep(2),
     { id: "pause", label: s.paused ? "Resume notifications" : "Pause notifications", kind: "item" },
   );
-  items.push({ id: "settings", label: "Settings…", kind: "item" }, sep(3), { id: "quit", label: "Quit Marshell", kind: "item" });
+  items.push({ id: "settings", label: "Settings…", kind: "item" }, sep(3), { id: "quit", label: "Quit StackADE", kind: "item" });
   return items;
 }
 
 /** The tooltip on the tray icon: how many need you, and when notifications are paused. */
 export function trayTooltip(s: TrayState): string {
   const n = s.sessions.filter((x) => WAITING.has(x.status)).length;
-  const base = n === 0 ? "Marshell" : `Marshell · ${n} ${n === 1 ? "needs" : "need"} you`;
+  const base = n === 0 ? "StackADE" : `StackADE · ${n} ${n === 1 ? "needs" : "need"} you`;
   return s.paused ? `${base} (notifications paused)` : base;
 }
 

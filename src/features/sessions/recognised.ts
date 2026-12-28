@@ -1,5 +1,5 @@
 /**
- * The recognised harnesses (`GLOSSARY.md`): harnesses Marshell labels with a mark, colour and name and starts with their plain
+ * The recognised harnesses (`GLOSSARY.md`): harnesses StackADE labels with a mark, colour and name and starts with their plain
  * command, but never hooks and never reads a status of. The table is the core's `RECOGNISED` table
  * (`crates/core/src/agents/recognised.rs`, which a test here compares), and an own agent can never take one of its ids.
  * A row is built before the catalog arrives, so the row model reads this list and not the catalog's `harness` field.

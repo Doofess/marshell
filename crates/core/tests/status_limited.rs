@@ -1,4 +1,4 @@
-//! #687: a harness process whose events Marshell can't read stays on Status Limited until another process of a harness
+//! #687: a harness process whose events StackADE can't read stays on Status Limited until another process of a harness
 //! takes its place. Through the hook route, as its later events come in, for each supported harness.
 //!
 //! #690: which version's process that is. One newer than the recorded ones has full status until an event of it lacks a
@@ -6,18 +6,18 @@
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use marshell_core::pty::Mark;
-use marshell_core::registry::{Relaunch, Reporter};
-use marshell_core::server::{AppState, router};
-use marshell_protocol::api::{Activity, LiveState, Profile, SessionInfo, SessionMode, ShellFamily, UiView};
 use serde_json::{Value, json};
+use stackade_core::pty::Mark;
+use stackade_core::registry::{Relaunch, Reporter};
+use stackade_core::server::{AppState, router};
+use stackade_protocol::api::{Activity, LiveState, Profile, SessionInfo, SessionMode, ShellFamily, UiView};
 use std::time::Duration;
 use tower::ServiceExt;
 
 const TOKEN: &str = "test-token";
 const PORT: u16 = 5555;
 const AGENTS: [&str; 3] = ["claude", "codex", "antigravity"];
-const NOTE: &str = "This version sends events Marshell can't read";
+const NOTE: &str = "This version sends events StackADE can't read";
 
 /// A state with the open tab "a" in `C:/work`, launched as `launched` or a shell tab, with no process behind it. Each
 /// harness's version is a recorded one, so its events drive the row.
@@ -25,7 +25,7 @@ fn state(home: &std::path::Path, launched: Option<&str>) -> AppState {
     let profile = Profile {
         id: "test".into(),
         name: "Test".into(),
-        command: vec!["no-shell-marshell-test".into()],
+        command: vec!["no-shell-stackade-test".into()],
         family: ShellFamily::Posix,
         cwd: None,
         env: Vec::new(),
@@ -75,11 +75,11 @@ async fn post(st: &AppState, agent: &str, generation: u64, (role, body): (&str, 
         .uri("/v1/hook")
         .header(header::HOST, format!("127.0.0.1:{PORT}"))
         .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
-        .header("x-marshell-role", role)
-        .header("x-marshell-agent", agent)
-        .header("x-marshell-tab", "a")
-        .header("x-marshell-version", "0.0.0")
-        .header("x-marshell-generation", generation.to_string())
+        .header("x-stackade-role", role)
+        .header("x-stackade-agent", agent)
+        .header("x-stackade-tab", "a")
+        .header("x-stackade-version", "0.0.0")
+        .header("x-stackade-generation", generation.to_string())
         .body(Body::from(body.to_string()))
         .unwrap();
     let res = router(st.clone()).oneshot(request).await.unwrap();
@@ -268,7 +268,7 @@ async fn a_restarted_harness_starts_unmarked_and_a_late_event_of_the_old_one_mar
     }
 }
 
-/// The row falls back to what it shows for a version Marshell doesn't know: Working and Idle from its output, in the same
+/// The row falls back to what it shows for a version StackADE doesn't know: Working and Idle from its output, in the same
 /// words but for the sentence.
 #[tokio::test]
 async fn a_marked_row_shows_what_an_unknown_versions_row_shows() {
@@ -294,7 +294,7 @@ async fn a_marked_row_shows_what_an_unknown_versions_row_shows() {
     }
 }
 
-/// What goes on for a version Marshell doesn't know goes on: the tab follows the conversation in front and its
+/// What goes on for a version StackADE doesn't know goes on: the tab follows the conversation in front and its
 /// directory, session history records it, and "Copy resume command" names it.
 #[tokio::test]
 async fn a_marked_processs_conversations_are_still_followed_recorded_and_copied() {
@@ -406,7 +406,7 @@ fn recorded_turn(agent: &str) -> [(&'static str, LiveState, &'static str); 3] {
 }
 
 /// #690: a version newer than the oldest recorded one, one between two recorded lines included, has full status as long
-/// as its events have the fields Marshell reads.
+/// as its events have the fields StackADE reads.
 #[tokio::test]
 async fn a_newer_version_has_full_status_while_its_events_can_be_read() {
     for (agent, version) in [
@@ -436,12 +436,12 @@ async fn a_newer_version_has_full_status_while_its_events_can_be_read() {
 
 /// Each harness at a newer version, and the sentence its row shows once an event can't be read.
 const NEWER: [(&str, &str, &str); 3] = [
-    ("claude", "2.2.0", "Claude Code 2.2.0 sends events Marshell can't read"),
-    ("codex", "0.180.0", "Codex 0.180.0 sends events Marshell can't read"),
+    ("claude", "2.2.0", "Claude Code 2.2.0 sends events StackADE can't read"),
+    ("codex", "0.180.0", "Codex 0.180.0 sends events StackADE can't read"),
     (
         "antigravity",
         "1.7.0",
-        "Antigravity 1.7.0 sends events Marshell can't read",
+        "Antigravity 1.7.0 sends events StackADE can't read",
     ),
 ];
 
@@ -568,7 +568,7 @@ async fn a_null_in_a_needed_field_limits_the_tab_where_no_recording_has_one() {
     }
 }
 
-/// #690: an event Marshell doesn't know is ignored whatever it holds, without a session's id too, and one it takes no
+/// #690: an event StackADE doesn't know is ignored whatever it holds, without a session's id too, and one it takes no
 /// status from changes none. So is what a status line leaves out ignored, which is unknown on the row.
 #[tokio::test]
 async fn a_newer_versions_unknown_events_and_status_lines_are_no_reason_to_limit_the_tab() {
@@ -654,8 +654,8 @@ async fn older_pre_release_and_unreadable_versions_read_as_before() {
         ("codex", "Codex"),
         ("antigravity", "Antigravity"),
     ];
-    let older = "is older than the versions Marshell knows";
-    let unrecorded = "is not one Marshell has recorded yet";
+    let older = "is older than the versions StackADE knows";
+    let unrecorded = "is not one StackADE has recorded yet";
     for (agent, version, why) in [
         ("claude", "2.1.301", older),
         ("claude", "2.2.0-beta.1", unrecorded),
@@ -770,7 +770,7 @@ async fn live_status_switched_off_on_a_marked_tab_reads_off_until_it_is_on_again
 }
 
 /// The session's id says whose event it is. Another run of the harness below the tab's (its shell tool's `claude -p`)
-/// ends its turn and its session without a word on the row; with the ids gone Marshell can't tell the two apart, so the
+/// ends its turn and its session without a word on the row; with the ids gone StackADE can't tell the two apart, so the
 /// tab is limited and never shows the other run's Done.
 #[tokio::test]
 async fn an_event_that_doesnt_say_whose_it_is_limits_the_tab_and_shows_no_done() {
@@ -903,7 +903,7 @@ fn stop_readable(agent: &str, session: &str) -> (&'static str, Value) {
     (role, body)
 }
 
-/// Where Marshell sees neither the prompt nor the harness, a new conversation takes the sentence off, since it may be
+/// Where StackADE sees neither the prompt nor the harness, a new conversation takes the sentence off, since it may be
 /// another process's. Its next event that can't be read puts it back.
 #[tokio::test]
 async fn a_sentence_a_new_conversation_took_off_comes_back_with_its_next_unreadable_event() {
@@ -947,10 +947,10 @@ async fn a_question_still_waits_in_a_marked_row_and_an_answer_leaves_the_row_alo
             .header(header::HOST, format!("127.0.0.1:{PORT}"))
             .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
             .header(header::CONTENT_TYPE, "application/json")
-            .header("x-marshell-role", "permission")
-            .header("x-marshell-agent", "claude")
-            .header("x-marshell-tab", "a")
-            .header("x-marshell-generation", process.to_string())
+            .header("x-stackade-role", "permission")
+            .header("x-stackade-agent", "claude")
+            .header("x-stackade-tab", "a")
+            .header("x-stackade-generation", process.to_string())
             .body(Body::from(body.to_string()))
             .unwrap()
     };
@@ -983,7 +983,7 @@ async fn a_question_still_waits_in_a_marked_row_and_an_answer_leaves_the_row_alo
     assert_eq!(answered.status(), StatusCode::NO_CONTENT);
     assert!(matches!(
         answer.await.unwrap(),
-        marshell_core::hooks::holds::Outcome::Decided(_)
+        stackade_core::hooks::holds::Outcome::Decided(_)
     ));
     assert_eq!(row(&st), marked);
 }

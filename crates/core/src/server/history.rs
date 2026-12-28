@@ -15,11 +15,11 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use marshell_protocol::api::CreateSessionResponse;
-use marshell_protocol::history::{
+use serde::Deserialize;
+use stackade_protocol::api::CreateSessionResponse;
+use stackade_protocol::history::{
     Conversation, HistoryEntry, HistoryPatch, HistoryQuery, RetentionLimits, RetentionPreview, SearchHit,
 };
-use serde::Deserialize;
 use std::sync::Arc;
 
 /// The agents whose conversations the History view opens.
@@ -31,7 +31,7 @@ pub(super) const RUNNING_IN_A_TAB: &str = "This conversation is already running 
 /// Fork starts from a Claude Code conversation only.
 const FORK_CLAUDE_ONLY: &str = "Fork works only for Claude Code conversations.";
 
-const NO_COPY: &str = "Marshell has no copy of this conversation yet.";
+const NO_COPY: &str = "StackADE has no copy of this conversation yet.";
 
 /// A status and the message the route replies with.
 type Fail = (StatusCode, String);
@@ -68,8 +68,8 @@ fn require_on(history: &History) -> Result<(), Fail> {
     if history.is_on() { Ok(()) } else { Err(off()) }
 }
 
-/// The copy of conversations run outside Marshell: the switch and the progress. Reads atomics only.
-pub async fn import_status(State(st): State<AppState>) -> Json<marshell_protocol::history::ImportStatus> {
+/// The copy of conversations run outside StackADE: the switch and the progress. Reads atomics only.
+pub async fn import_status(State(st): State<AppState>) -> Json<stackade_protocol::history::ImportStatus> {
     Json(st.import_status())
 }
 
@@ -85,11 +85,11 @@ pub async fn storage_preview(
     Ok(Json(preview))
 }
 
-/// What Marshell keeps on disk, with the saved limits, the last cleanup and the backup. 503 when history is
+/// What StackADE keeps on disk, with the saved limits, the last cleanup and the backup. 503 when history is
 /// off for this run, as there is no storage thread then.
 pub async fn storage_report(
     State(st): State<AppState>,
-) -> Result<Json<marshell_protocol::history::StorageReport>, Fail> {
+) -> Result<Json<stackade_protocol::history::StorageReport>, Fail> {
     let storage = st.storage().ok_or_else(off)?;
     let settings = st.settings_snapshot();
     let limits = RetentionLimits {
@@ -101,7 +101,7 @@ pub async fn storage_report(
     // The folder is the saved one, so a change shows at once. The thread's last copy and error count only when
     // they were for that same folder.
     let same = report.backup.dir == backup_dir;
-    report.backup = marshell_protocol::history::BackupStatus {
+    report.backup = stackade_protocol::history::BackupStatus {
         dir: backup_dir,
         last_copy_ms: report.backup.last_copy_ms.filter(|_| same),
         error: report.backup.error.filter(|_| same),
@@ -149,7 +149,7 @@ pub async fn search(
     Ok(Json(hits))
 }
 
-/// The conversation from Marshell's archive copy. A copy that can't be read in full (too big, or damaged)
+/// The conversation from StackADE's archive copy. A copy that can't be read in full (too big, or damaged)
 /// answers with the session's row from the index: its title and folder, marked limited, with no turns.
 pub async fn conversation(
     State(st): State<AppState>,
@@ -162,7 +162,7 @@ pub async fn conversation(
     Ok(Json(conversation))
 }
 
-/// The conversation from Marshell's copy, for the view and for export. Blocking.
+/// The conversation from StackADE's copy, for the view and for export. Blocking.
 fn load_conversation(
     history: &History,
     home: &std::path::Path,
@@ -342,7 +342,7 @@ pub(super) enum Found {
     /// Claude's transcript file is gone.
     Gone,
     RunningInATab,
-    /// Marshell won't open the transcript, and the sentence says why: a link on its way the file guard refuses, a file
+    /// StackADE won't open the transcript, and the sentence says why: a link on its way the file guard refuses, a file
     /// on a network location, or a WSL distro that didn't answer a click in time (the owner's rulings 1 and 43 on
     /// #437, #440). The tab's Resume refuses with the same sentences. Or the caller's own reason (`look_up`'s `refuse`).
     Refused(String),
@@ -357,8 +357,8 @@ fn fork_name(name: &str) -> Option<String> {
 
 /// Finds the conversation a Resume, a Fork, a copied command or an outside terminal starts from: its sidecar, the
 /// preset it ran with and the name its tab opens under. `refuse_running` answers `RunningInATab` when it still runs in
-/// a tab, as far as Marshell can tell (`Registry::runs_conversation`). `Gone` is a transcript that fails the id and
-/// path check or is no longer a file, and `Refused` one Marshell won't open, with why.
+/// a tab, as far as StackADE can tell (`Registry::runs_conversation`). `Gone` is a transcript that fails the id and
+/// path check or is no longer a file, and `Refused` one StackADE won't open, with why.
 /// `ask` says whether a WSL distro may be asked about the transcript's path,
 /// as for the tab's Resume (`sessions::follow_transcript`): a click asks it, and what only shows a command asks only a
 /// running one and otherwise takes the conversation as there, so it shows the by-id command the click will check.
@@ -389,7 +389,7 @@ pub(super) async fn look_up(
         if refuse_running && asker.registry().runs_conversation(&meta.agent, &meta.session_id) {
             return Ok(Found::RunningInATab);
         }
-        // The row lives in the Marshell home: its path is checked again before a file call.
+        // The row lives in the StackADE home: its path is checked again before a file call.
         if !sidecar_allowed_in(&agent, &meta.transcript_path, &meta.session_id, meta.distro.as_deref()) {
             return Ok(Found::Gone);
         }
@@ -521,8 +521,8 @@ pub(super) fn folder_sentence(found: &crate::registry::ClickFound, folder: &str,
 }
 
 /// A row for `place_of` that has reported `folder` and has no launch folder to fall back on.
-fn folder_row(profile_id: &str, folder: &str) -> marshell_protocol::api::SessionInfo {
-    use marshell_protocol::api::{CommandState, SessionInfo, SessionState};
+fn folder_row(profile_id: &str, folder: &str) -> stackade_protocol::api::SessionInfo {
+    use stackade_protocol::api::{CommandState, SessionInfo, SessionState};
     SessionInfo {
         tab_id: String::new(),
         name: String::new(),
@@ -562,7 +562,7 @@ pub(super) fn wsl_profile_of(st: &AppState, distro: &str) -> Option<String> {
         .profiles
         .into_iter()
         .find(|p| {
-            matches!(p.family, marshell_protocol::api::ShellFamily::Wsl)
+            matches!(p.family, stackade_protocol::api::ShellFamily::Wsl)
                 && crate::wsl::distro_of_argv(&p.command).is_some_and(|d| d.eq_ignore_ascii_case(distro))
         })
         .map(|p| p.id)
@@ -645,7 +645,7 @@ async fn open_in_new_tab(
         Found::RunningInATab => return Err(Box::new(cannot_resume(RUNNING_IN_A_TAB))),
         Found::Refused(sentence) => return Err(Box::new(cannot_resume(sentence))),
     };
-    // A console Marshell opened for it still runs: a Resume would be a second CLI on one conversation. A fork
+    // A console StackADE opened for it still runs: a Resume would be a second CLI on one conversation. A fork
     // starts a new conversation, so it may go on.
     if !fork
         && super::outside::in_console(
@@ -694,7 +694,7 @@ async fn open_in_new_tab(
     } = starting_agent(&st, profile_id.as_deref(), &agent_name, meta.own_agent.as_ref(), what)
         .await
         .map_err(boxed)?;
-    // The conversation's tab, if Marshell still has it: a DeepSeek conversation opens on DeepSeek again. A preset is a way
+    // The conversation's tab, if StackADE still has it: a DeepSeek conversation opens on DeepSeek again. A preset is a way
     // to start Claude Code, so an own agent starts with none.
     let preset = if starting == agent_name {
         meta.preset
@@ -770,13 +770,13 @@ pub(super) struct Starting {
 /// profile `profile_id` would start it, is `harness`'s, whose conversation it can open by its id. One that no longer
 /// exists, or whose program is now another, starts `harness`, with a sentence that ends `{what} in {harness's name}.`
 /// ("Resume opens this conversation"). An own agent whose program isn't found is refused as its own launch is. The
-/// recorded id came from a sidecar in the Marshell home: it is only looked up among the own agents, so one that names a
+/// recorded id came from a sidecar in the StackADE home: it is only looked up among the own agents, so one that names a
 /// harness is no own agent, and the recorded name is only shown, cut as a tab name is.
 pub(super) async fn starting_agent(
     st: &AppState,
     profile_id: Option<&str>,
     harness: &str,
-    ran_as: Option<&marshell_protocol::history::OwnAgentRef>,
+    ran_as: Option<&stackade_protocol::history::OwnAgentRef>,
     what: &str,
 ) -> Result<Starting, (StatusCode, String)> {
     let falls_back = |note: String| Starting {

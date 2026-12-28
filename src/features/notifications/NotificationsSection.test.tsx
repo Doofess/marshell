@@ -74,11 +74,11 @@ describe("NotificationsView", () => {
     expect(g).toMatch(/<label[^>]*>(?:(?!<\/label>)[\s\S])*From(?:(?!<\/label>)[\s\S])*<input/);
     expect(g).toMatch(/<label[^>]*>(?:(?!<\/label>)[\s\S])*To(?:(?!<\/label>)[\s\S])*<input/);
   });
-  it("has a Close button group with one checkbox for keeping Marshell in the tray, checked unless the choice is no", () => {
+  it("has a Close button group with one checkbox for keeping StackADE in the tray, checked unless the choice is no", () => {
     const withChoice = (closeToTray: boolean | null) => renderToStaticMarkup(<NotificationsView settings={DEFAULTS} closeToTray={closeToTray} error={null} onChange={none} />);
     for (const [choice, checked] of [[null, true], [true, true], [false, false]] as const) {
       const g = group(withChoice(choice), "Close button");
-      expect(switchLabels(g)).toEqual(["Keep Marshell running in the tray when I close the window"]);
+      expect(switchLabels(g)).toEqual(["Keep StackADE running in the tray when I close the window"]);
       expect(g).toContain('type="checkbox"');
       expect(g.includes('checked=""')).toBe(checked);
     }
@@ -103,18 +103,18 @@ describe("NotificationsView", () => {
     const h = withLink(false);
     expect(h).toContain("Notification centre");
     expect(h).toContain("Open terminals from the notification centre");
-    expect(h).toContain("Adds a marshell:// link for your Windows account. It can only bring Marshell forward and select a terminal.");
+    expect(h).toContain("Adds a stackade:// link for your Windows account. It can only bring StackADE forward and select a terminal.");
     expect(h.indexOf("Notification centre")).toBeGreaterThan(h.indexOf('aria-label="Terminal programs"'));
     expect(h.indexOf("Notification centre")).toBeLessThan(h.indexOf('aria-label="Close button"'));
     expect(group(withLink(true), "Notification centre")).toMatch(/<input[^>]*role="switch"[^>]*checked=""/);
     for (const none of [null, undefined]) expect(withLink(none)).not.toContain("Notification centre");
   });
-  it("fixes the switch off in a dev build and says it leaves links to the installed Marshell", () => {
+  it("fixes the switch off in a dev build and says it leaves links to the installed StackADE", () => {
     const dev = group(renderToStaticMarkup(<NotificationsView settings={DEFAULTS} error={null} link={false} devBuild onChange={none} />), "Notification centre");
     expect(dev).toMatch(/<input[^>]*role="switch"[^>]*disabled=""/);
     expect(dev).not.toMatch(/<input[^>]*checked=""/);
-    expect(dev).toContain("A dev build leaves links to the installed Marshell.");
-    expect(dev).not.toContain("Adds a marshell:// link");
+    expect(dev).toContain("A dev build leaves links to the installed StackADE.");
+    expect(dev).not.toContain("Adds a stackade:// link");
     // A release build keeps its switch and its own reason.
     const release = group(renderToStaticMarkup(<NotificationsView settings={DEFAULTS} error={null} link={false} onChange={none} />), "Notification centre");
     expect(release).not.toMatch(/disabled=""/);

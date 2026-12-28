@@ -103,13 +103,13 @@ mod tests {
         for v in ["1.5.0", "1.7.0"] {
             assert_eq!(
                 version_gate(Some(v)),
-                Gate::Newer(format!("Antigravity {v} sends events Marshell can't read"))
+                Gate::Newer(format!("Antigravity {v} sends events StackADE can't read"))
             );
         }
         // A patch of a recorded line, older than the one recorded.
         assert_eq!(
             version_gate(Some("1.6.3")),
-            Gate::Unknown("Antigravity 1.6.3 is older than the versions Marshell knows".to_string())
+            Gate::Unknown("Antigravity 1.6.3 is older than the versions StackADE knows".to_string())
         );
     }
 
@@ -117,11 +117,11 @@ mod tests {
     fn an_earlier_version_is_older() {
         assert_eq!(
             version_gate(Some("1.4.6")),
-            Gate::Unknown("Antigravity 1.4.6 is older than the versions Marshell knows".to_string())
+            Gate::Unknown("Antigravity 1.4.6 is older than the versions StackADE knows".to_string())
         );
         assert_eq!(
             version_gate(Some("1.3.9")),
-            Gate::Unknown("Antigravity 1.3.9 is older than the versions Marshell knows".to_string())
+            Gate::Unknown("Antigravity 1.3.9 is older than the versions StackADE knows".to_string())
         );
     }
 

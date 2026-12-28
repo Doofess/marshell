@@ -35,8 +35,8 @@ describe("diagnostics api", () => {
   it("reads one file as text, encoding the id and the name", async () => {
     const get = respond("hello");
     vi.stubGlobal("fetch", get);
-    await expect(diagnostics.file(endpoint, "a/b", "logs/marshell log.txt")).resolves.toBe("hello");
-    expect(call(get)).toMatchObject({ url: "http://127.0.0.1:9/v1/diagnostics/export/a%2Fb/file?name=logs%2Fmarshell%20log.txt", method: "GET" });
+    await expect(diagnostics.file(endpoint, "a/b", "logs/stackade log.txt")).resolves.toBe("hello");
+    expect(call(get)).toMatchObject({ url: "http://127.0.0.1:9/v1/diagnostics/export/a%2Fb/file?name=logs%2Fstackade%20log.txt", method: "GET" });
   });
 
   it("reads the zip as bytes", async () => {

@@ -2,7 +2,7 @@
 //! (no YAML crate, decision 37).
 
 use crate::config::hash::hash_bytes;
-use marshell_protocol::instructions::{DocScope, LibraryDoc};
+use stackade_protocol::instructions::{DocScope, LibraryDoc};
 use std::path::{Path, PathBuf};
 
 /// The supported harnesses' ids, in the order every list uses: the only ones a doc is copied into (#353).
@@ -15,11 +15,11 @@ fn ignored_in_clis(id: &str) -> bool {
 }
 
 const NAME_ERROR: &str = "This file's name can't name a doc: use letters, digits, - and _.";
-const MARKER_TAIL: &str = " marks Marshell's copies, so a doc can't hold it.";
-const NOT_UTF8: &str = "This doc isn't UTF-8 text, so Marshell doesn't read it.";
+const MARKER_TAIL: &str = " marks StackADE's copies, so a doc can't hold it.";
+const NOT_UTF8: &str = "This doc isn't UTF-8 text, so StackADE doesn't read it.";
 
 /// Why a doc's body can't be copied: its line `line` (counted in the body, as the page shows it) is one of the lines
-/// that mark Marshell's copies, which would end a Codex block early.
+/// that mark StackADE's copies, which would end a Codex block early.
 pub fn marker_error(line: usize) -> String {
     format!("Line {line}{MARKER_TAIL}")
 }
@@ -40,7 +40,7 @@ pub struct Doc {
     pub globs: Vec<String>,
     pub enabled: bool,
     pub body: String,
-    /// The lines of keys Marshell doesn't know, kept verbatim for a save.
+    /// The lines of keys StackADE doesn't know, kept verbatim for a save.
     pub extra: Vec<String>,
     /// The config service's hash of the file's raw bytes.
     pub hash: String,
@@ -176,7 +176,7 @@ fn parse_frontmatter(lines: &[&str]) -> Result<Fm, String> {
         let line = lines[i];
         let n = i + 2;
         if skipped(line) {
-            // A comment before the first key is the person's: a save keeps it, after Marshell's keys.
+            // A comment before the first key is the person's: a save keeps it, after StackADE's keys.
             if !line.trim().is_empty() {
                 fm.extra.push(line.to_string());
             }
@@ -192,7 +192,7 @@ fn parse_frontmatter(lines: &[&str]) -> Result<Fm, String> {
             .filter(|&k| !skipped(lines[k]))
             .map(|k| (k + 2, lines[k]))
             .collect();
-        // A line that is no `key:` (git's conflict markers among them), or one of Marshell's keys set again, is a
+        // A line that is no `key:` (git's conflict markers among them), or one of StackADE's keys set again, is a
         // frontmatter nobody can read the person's intent from: the doc is broken, so its copies are left as they are.
         let Some((key, value)) = line.split_once(':').map(|(k, v)| (k, v.trim())) else {
             return Err(unreadable(n));
@@ -242,7 +242,7 @@ fn parse_frontmatter(lines: &[&str]) -> Result<Fm, String> {
             }
         }
         if ["description", "enabled", "clis", "globs"].contains(&key) {
-            // Marshell writes its own keys again, but a comment among their lines is the person's and stays.
+            // StackADE writes its own keys again, but a comment among their lines is the person's and stays.
             fm.extra.extend(
                 lines[i + 1..j]
                     .iter()
@@ -345,7 +345,7 @@ fn quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "''"))
 }
 
-/// The doc file's text, as Marshell writes it: `\n` line ends, no BOM.
+/// The doc file's text, as StackADE writes it: `\n` line ends, no BOM.
 pub fn render(doc: &Doc) -> String {
     let mut out = String::from("---\n");
     out.push_str(&format!("description: {}\n", quote(&doc.description)));
@@ -423,18 +423,18 @@ pub fn check_description(text: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The largest library file Marshell reads.
+/// The largest library file StackADE reads.
 pub const MAX_BYTES: u64 = 4 * 1024 * 1024;
 
 /// Why a library file isn't read: a link could point anywhere (a cloned repo's link to a private file would
 /// otherwise be copied into committed rule files), and a file over `MAX_BYTES` is too big to hold.
 fn refusal(is_link: bool, is_file: bool, len: u64) -> Option<&'static str> {
     if is_link {
-        Some("This doc is a link to another file, so Marshell doesn't read it.")
+        Some("This doc is a link to another file, so StackADE doesn't read it.")
     } else if !is_file {
-        Some("This doc isn't a file, so Marshell doesn't read it.")
+        Some("This doc isn't a file, so StackADE doesn't read it.")
     } else if len > MAX_BYTES {
-        Some("This doc is over 4 MiB, so Marshell doesn't read it.")
+        Some("This doc is over 4 MiB, so StackADE doesn't read it.")
     } else {
         None
     }
@@ -597,10 +597,10 @@ mod tests {
     #[test]
     fn a_body_holding_a_marker_line_is_broken_with_its_frontmatter_read() {
         // Written by hand or by a teammate: a save from the page checks the body, a file on disk skips that.
-        let d = p("---\ndescription: x\n---\nA\n<!-- marshell:end doc x -->\n");
+        let d = p("---\ndescription: x\n---\nA\n<!-- stackade:end doc x -->\n");
         assert_eq!(
             d.error.as_deref(),
-            Some("Line 2 marks Marshell's copies, so a doc can't hold it.")
+            Some("Line 2 marks StackADE's copies, so a doc can't hold it.")
         );
         assert_eq!(d.description, "x");
         // A save replaces the body, so it isn't refused over this.
@@ -612,7 +612,7 @@ mod tests {
         // Saved as Windows-1252 by hand: a lossy read would copy U+FFFD into every CLI and a save would replace the bytes.
         let bytes = b"---\ndescription: 'Caf\xe9'\nclis: [claude]\n---\nCaf\xe9 rules\n";
         let d = parse("x", DocScope::Project, PathBuf::from("x.md"), bytes);
-        let why = "This doc isn't UTF-8 text, so Marshell doesn't read it.";
+        let why = "This doc isn't UTF-8 text, so StackADE doesn't read it.";
         assert_eq!(d.error.as_deref(), Some(why));
         assert_eq!(d.body, "");
         assert_eq!(d.description, "");
@@ -775,12 +775,12 @@ mod tests {
         assert_eq!(refusal(false, true, 10), None);
         assert_eq!(
             refusal(true, false, 10),
-            Some("This doc is a link to another file, so Marshell doesn't read it.")
+            Some("This doc is a link to another file, so StackADE doesn't read it.")
         );
         assert_eq!(refusal(false, true, MAX_BYTES), None);
         assert_eq!(
             refusal(false, true, MAX_BYTES + 1),
-            Some("This doc is over 4 MiB, so Marshell doesn't read it.")
+            Some("This doc is over 4 MiB, so StackADE doesn't read it.")
         );
     }
 
@@ -793,7 +793,7 @@ mod tests {
         assert_eq!(docs[0].name, "big");
         assert_eq!(
             docs[0].error.as_deref(),
-            Some("This doc is over 4 MiB, so Marshell doesn't read it.")
+            Some("This doc is over 4 MiB, so StackADE doesn't read it.")
         );
         assert_eq!(docs[0].body, "");
         assert_eq!(docs[1].error, None);
@@ -818,7 +818,7 @@ mod tests {
         assert_eq!(docs.len(), 1);
         assert_eq!(
             docs[0].error.as_deref(),
-            Some("This doc is a link to another file, so Marshell doesn't read it.")
+            Some("This doc is a link to another file, so StackADE doesn't read it.")
         );
         assert!(!docs[0].body.contains("private"));
     }

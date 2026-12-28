@@ -71,7 +71,7 @@ describe("pdfjsTakesKey", () => {
     expect(pdfjsTakesKey("Enter", t(scroller), "highlight")).toBe(false);
   });
 
-  it("Marshell's own controls over the pages keep their keys: the comment popup and the selection bar", () => {
+  it("StackADE's own controls over the pages keep their keys: the comment popup and the selection bar", () => {
     const list = el(scroller, [".pdf__pagelist"]);
     const popupButton = el(el(list, [".pdf-comment"]), ["button"]);
     const barButton = el(el(list, [".pdf-selbar"]), ["button"]);

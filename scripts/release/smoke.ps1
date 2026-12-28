@@ -2,29 +2,29 @@
 <#
 .SYNOPSIS
   Release smoke test: installs the alpha, starts it, updates over it, uninstalls it, and checks what each step left
-  behind. It runs on the release workflow's runner. It installs and uninstalls Marshell for the current user, and each
-  uninstall takes Marshell's hooks out of the CLI files the way a real one does: also out of ~/.gemini, ~/.agents and
+  behind. It runs on the release workflow's runner. It installs and uninstalls StackADE for the current user, and each
+  uninstall takes StackADE's hooks out of the CLI files the way a real one does: also out of ~/.gemini, ~/.agents and
   every WSL distro, which no variable moves. So it refuses to run anywhere but GitHub Actions unless
-  -ThrowawayMachine says the machine holds nothing to lose, and it refuses where Marshell is installed or running.
+  -ThrowawayMachine says the machine holds nothing to lose, and it refuses where StackADE is installed or running.
 
 .DESCRIPTION
   Exit 0 when every check passed, 1 otherwise. Every check prints exactly one PASS, FAIL or SKIP line. A failed check
   does not stop the later ones unless they cannot run without it. The scratch folder is left in place.
 
-  Everything the script starts runs with MARSHELL_HOME, MARSHELL_CLAUDE_SETTINGS, CLAUDE_CONFIG_DIR, CODEX_HOME,
+  Everything the script starts runs with STACKADE_HOME, STACKADE_CLAUDE_SETTINGS, CLAUDE_CONFIG_DIR, CODEX_HOME,
   COPILOT_HOME and QWEN_HOME pointing into the scratch folder. The script never reads run/endpoint.json or a token: it asks the app
-  only through `marshell list --json`.
+  only through `stade list --json`.
 
 .PARAMETER Version
-  The version the installer carries, as DisplayVersion and `marshell --version` show it.
+  The version the installer carries, as DisplayVersion and `stade --version` show it.
 .PARAMETER Installer
-  The setup file (Marshell_<version>_x64-setup.exe). Runs with /S.
+  The setup file (StackADE_<version>_x64-setup.exe). Runs with /S.
 .PARAMETER WingetManifest
   A folder with a winget manifest; installs with `winget install --manifest`.
 .PARAMETER WingetId
-  A package id (Doofess.Marshell); installs with `winget install --id <id> --version <v>`.
+  A package id (Doofess.StackADE); installs with `winget install --id <id> --version <v>`.
 .PARAMETER Fixture
-  smoke-fixture.exe (cargo build --release -p marshell-cli --example smoke-fixture). Without it the hook checks SKIP.
+  smoke-fixture.exe (cargo build --release -p stackade-cli --example smoke-fixture). Without it the hook checks SKIP.
 .PARAMETER ThrowawayMachine
   Allows a run outside GitHub Actions. Only for a VM that is thrown away afterwards.
 .PARAMETER Scratch
@@ -45,13 +45,13 @@ param(
 $ErrorActionPreference = 'Stop'
 $global:LASTEXITCODE = 0
 
-$UninstKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Marshell'
+$UninstKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\StackADE'
 $HklmKeys = @(
-    'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Marshell',
-    'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Marshell'
+    'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\StackADE',
+    'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\StackADE'
 )
-$AppName = 'marshell-app'
-$Programs = @('marshell-app.exe', 'marshell.exe', 'marshell-hook.exe', 'marshell-host.exe', 'conpty.dll', 'OpenConsole.exe', 'uninstall.exe', 'LICENSE', 'THIRD_PARTY_NOTICES.md')
+$AppName = 'stackade-app'
+$Programs = @('stackade-app.exe', 'stade.exe', 'stackade-hook.exe', 'stackade-host.exe', 'conpty.dll', 'OpenConsole.exe', 'uninstall.exe', 'LICENSE', 'THIRD_PARTY_NOTICES.md')
 $KnownText = "{`n  `"theme`": `"dark`",`n  `"statusLine`": {`"type`": `"command`", `"command`": `"my-line`"}`n}`n"
 $KnownBytes = (New-Object System.Text.UTF8Encoding($false)).GetBytes($KnownText)
 $BrokenBytes = (New-Object System.Text.UTF8Encoding($false)).GetBytes("{ `"hooks`": [oops`n")
@@ -322,7 +322,7 @@ function Stop-Hold($Hold, [switch]$Now) {
 
 # winget's install took 22 s on a runner. Its limit is 300 s, so that an install that hangs in both cycles is over
 # after 10 minutes, well inside the workflow step's 20, and the step ends with this script's own result.
-function Install-Marshell {
+function Install-Stackade {
     switch ($script:Mode) {
         'installer' {
             $code = Invoke-Setup $Installer '/S' 300
@@ -347,7 +347,7 @@ function Get-UninstallerCopies {
 # it takes the hooks out after the key is gone. Gives the first command's result.
 # With -HoldUntil (the open app), OpenConsole.exe is held from before the uninstall until 8 s after the app has
 # ended, so the uninstaller's wait for programs still in use (slice 9b) has something to wait for.
-function Uninstall-Marshell([System.Diagnostics.Process]$HoldUntil = $null) {
+function Uninstall-Stackade([System.Diagnostics.Process]$HoldUntil = $null) {
     $hold = $null
     if ($HoldUntil) {
         $dir = Get-InstallDir
@@ -383,8 +383,8 @@ function Invoke-Uninstall {
             # repository, so the release notes give this form. What `winget list` says about the id is printed.
             # winget asks about its sources' agreements for `list` and `uninstall` too, and with interactivity off it
             # stops there (0x8A150046) unless they are accepted on the command line.
-            $listed = Invoke-Winget @('list', '--id', 'Doofess.Marshell', '--exact', '--accept-source-agreements', '--disable-interactivity') 120
-            Write-Host "NOTE winget list --id Doofess.Marshell --exact exited $($listed.Code) after an install from a manifest folder"
+            $listed = Invoke-Winget @('list', '--id', 'Doofess.StackADE', '--exact', '--accept-source-agreements', '--disable-interactivity') 120
+            Write-Host "NOTE winget list --id Doofess.StackADE --exact exited $($listed.Code) after an install from a manifest folder"
             $res = Invoke-Winget @('uninstall', '--manifest', $WingetManifest, '--silent', '--accept-source-agreements', '--disable-interactivity') 300
         }
         default {
@@ -404,29 +404,29 @@ function Start-App([string]$Dir) {
         foreach ($e in $existing) { if (-not $script:Started.Contains($e.Id)) { $script:Started.Add($e.Id) } }
         return $existing[0]
     }
-    $p = Start-Process -FilePath (Join-Path $Dir 'marshell-app.exe') -WorkingDirectory $Dir -PassThru
+    $p = Start-Process -FilePath (Join-Path $Dir 'stackade-app.exe') -WorkingDirectory $Dir -PassThru
     $script:Started.Add($p.Id)
     return $p
 }
 
-# True when the installed marshell.exe gets an answer from the app within 90 s; else the reason.
+# True when the installed stade.exe gets an answer from the app within 90 s; else the reason.
 function Wait-AppReady($Proc, [string]$Dir) {
-    $cli = Join-Path $Dir 'marshell.exe'
+    $cli = Join-Path $Dir 'stade.exe'
     $script:AppWhy = ''
     $ok = Wait-Until {
-        if (-not (Test-AppAlive $Proc.Id)) { $script:AppWhy = "marshell-app (PID $($Proc.Id)) is not running"; return $true }
+        if (-not (Test-AppAlive $Proc.Id)) { $script:AppWhy = "stackade-app (PID $($Proc.Id)) is not running"; return $true }
         (Invoke-Native $cli @('list', '--json') 30).Code -eq 0
     } 90 2000
     if ($script:AppWhy) { return $script:AppWhy }
     if ($ok) { return $true }
-    return 'marshell list --json did not exit 0 within 90 s'
+    return 'stade list --json did not exit 0 within 90 s'
 }
 
 function Stop-Started {
     foreach ($id in $script:Started) {
         if (Test-AppAlive $id) {
             Stop-Process -Id $id -Force -ErrorAction SilentlyContinue
-            Write-Host "NOTE stopped marshell-app PID $id, which this script started"
+            Write-Host "NOTE stopped stackade-app PID $id, which this script started"
         }
     }
 }
@@ -434,7 +434,7 @@ function Stop-Started {
 # ---------------------------------------------------------------- checks run before anything
 
 if ($env:GITHUB_ACTIONS -ne 'true' -and -not $ThrowawayMachine) {
-    Write-Host 'FAIL refused to run: this is not a GitHub Actions runner. The uninstalls take Marshell hooks out of the real ~/.gemini, ~/.agents and WSL distros. Nothing was changed.'
+    Write-Host 'FAIL refused to run: this is not a GitHub Actions runner. The uninstalls take StackADE hooks out of the real ~/.gemini, ~/.agents and WSL distros. Nothing was changed.'
     exit 1
 }
 if (-not $Version.Trim()) { Write-Host 'FAIL arguments: -Version is empty'; exit 1 }
@@ -455,16 +455,16 @@ if ($WingetManifest) { $WingetManifest = (Resolve-Path -LiteralPath $WingetManif
 if ($Fixture) { $Fixture = (Resolve-Path -LiteralPath $Fixture).ProviderPath }
 
 if (Test-Path -LiteralPath $UninstKey) {
-    Write-Host "FAIL refused to run: Marshell is installed already ($UninstKey exists). Nothing was changed."
+    Write-Host "FAIL refused to run: StackADE is installed already ($UninstKey exists). Nothing was changed."
     exit 1
 }
 $already = @(Get-Process -Name $AppName -ErrorAction SilentlyContinue)
 if ($already.Count -gt 0) {
-    Write-Host "FAIL refused to run: marshell-app is running (PID $($already[0].Id)). Nothing was changed."
+    Write-Host "FAIL refused to run: stackade-app is running (PID $($already[0].Id)). Nothing was changed."
     exit 1
 }
 
-if (-not $Scratch) { $Scratch = Join-Path $env:TEMP ('marshell-smoke-' + [guid]::NewGuid().ToString('N').Substring(0, 8)) }
+if (-not $Scratch) { $Scratch = Join-Path $env:TEMP ('stackade-smoke-' + [guid]::NewGuid().ToString('N').Substring(0, 8)) }
 $Scratch = [System.IO.Path]::GetFullPath($Scratch)
 if (Test-Path -LiteralPath $Scratch) { Write-Host "FAIL arguments: the scratch folder $Scratch exists already"; exit 1 }
 if (-not $Scratch.StartsWith($env:USERPROFILE.TrimEnd('\') + '\', [System.StringComparison]::OrdinalIgnoreCase)) {
@@ -472,7 +472,7 @@ if (-not $Scratch.StartsWith($env:USERPROFILE.TrimEnd('\') + '\', [System.String
     exit 1
 }
 
-$MHome = Join-Path $Scratch 'marshell-home'
+$MHome = Join-Path $Scratch 'stackade-home'
 $ClaudeDir = Join-Path $Scratch 'claude'
 $ClaudeFile = Join-Path $ClaudeDir 'settings.json'
 $CodexDir = Join-Path $Scratch 'codex'
@@ -481,8 +481,8 @@ $CopilotDir = Join-Path $Scratch 'copilot'
 $QwenDir = Join-Path $Scratch 'qwen'
 foreach ($d in @($Scratch, $MHome, $ClaudeDir, $CodexDir, $CopilotDir, $QwenDir)) { $null = New-Item -ItemType Directory -Path $d }
 
-$env:MARSHELL_HOME = $MHome
-$env:MARSHELL_CLAUDE_SETTINGS = $ClaudeFile
+$env:STACKADE_HOME = $MHome
+$env:STACKADE_CLAUDE_SETTINGS = $ClaudeFile
 $env:CLAUDE_CONFIG_DIR = $ClaudeDir
 $env:CODEX_HOME = $CodexDir
 $env:COPILOT_HOME = $CopilotDir
@@ -502,7 +502,7 @@ function Test-InstallState {
         foreach ($k in $HklmKeys) { if (Test-Path -LiteralPath $k) { return "found $k" } }
         $true
     }
-    Check 'install: DisplayName is Marshell' { $v = (Get-Uninst).DisplayName; if ($v -eq 'Marshell') { $true } else { "it is '$v'" } }
+    Check 'install: DisplayName is StackADE' { $v = (Get-Uninst).DisplayName; if ($v -eq 'StackADE') { $true } else { "it is '$v'" } }
     Check 'install: Publisher is Doofess' { $v = (Get-Uninst).Publisher; if ($v -eq 'Doofess') { $true } else { "it is '$v'" } }
     Check 'install: DisplayVersion is the version' { $v = (Get-Uninst).DisplayVersion; if ($v -eq $Version) { $true } else { "it is '$v', wanted '$Version'" } }
     $script:Inst = Get-InstallDir
@@ -520,29 +520,29 @@ function Test-InstallState {
         $missing = @($Programs | Where-Object { -not (Test-Path -LiteralPath (Join-Path $script:Inst $_) -PathType Leaf) })
         if ($missing.Count -eq 0) { $true } else { 'missing ' + ($missing -join ', ') }
     }
-    Check 'install: marshell.exe --version prints the version' {
-        $r = Invoke-Native (Join-Path $script:Inst 'marshell.exe') @('--version')
-        if ($r.Code -eq 0 -and $r.Output -eq "marshell $Version") { $true } else { "exit $($r.Code), printed '$($r.Output)'" }
+    Check 'install: stade.exe --version prints the version' {
+        $r = Invoke-Native (Join-Path $script:Inst 'stade.exe') @('--version')
+        if ($r.Code -eq 0 -and $r.Output -eq "stade $Version") { $true } else { "exit $($r.Code), printed '$($r.Output)'" }
     }
 }
 
 # Install, check the install, start the app and wait for it. Gives $true when the app answers.
 function Start-Cycle([string]$Label) {
-    $r = Install-Marshell
+    $r = Install-Stackade
     Check "$Label install: the installer exited 0" {
         if ($r.Code -eq 0) { $true } else { "exit code '$($r.Code)' $(Short $r.Output)" }
     }
     Test-InstallState
-    if (-not $script:Inst -or -not (Test-Path -LiteralPath (Join-Path $script:Inst 'marshell-app.exe'))) {
+    if (-not $script:Inst -or -not (Test-Path -LiteralPath (Join-Path $script:Inst 'stackade-app.exe'))) {
         Report-Fail "$Label start: the app" 'there is no installed app to start'
         return $false
     }
     $script:App = Start-App $script:Inst
     $ready = Wait-AppReady $script:App $script:Inst
-    Check "$Label start: marshell list --json answers within 90 s" { $ready }
-    Check "$Label start: the home bin holds marshell-hook.exe and marshell.exe" {
+    Check "$Label start: stade list --json answers within 90 s" { $ready }
+    Check "$Label start: the home bin holds stackade-hook.exe and stade.exe" {
         $bin = Join-Path $MHome 'bin'
-        $missing = @('marshell-hook.exe', 'marshell.exe' | Where-Object { -not (Test-Path -LiteralPath (Join-Path $bin $_) -PathType Leaf) })
+        $missing = @('stackade-hook.exe', 'stade.exe' | Where-Object { -not (Test-Path -LiteralPath (Join-Path $bin $_) -PathType Leaf) })
         if ($missing.Count -eq 0) { $true } else { 'missing ' + ($missing -join ', ') }
     }
     return ($ready -is [bool] -and $ready)
@@ -595,8 +595,8 @@ function Invoke-CycleA {
     if ($Fixture) {
         $fx = Invoke-Native $Fixture @($MHome)
         Check 'A4 fixture: smoke-fixture exited 0' { if ($fx.Code -eq 0) { $true } else { "exit $($fx.Code): $(Short $fx.Output)" } }
-        Check "A4 fixture: Claude Code's settings.json names marshell-hook" { Test-Contains $ClaudeFile 'marshell-hook' }
-        Check "A4 fixture: Codex's hooks.json names marshell-hook" { Test-Contains $CodexFile 'marshell-hook' }
+        Check "A4 fixture: Claude Code's settings.json names stackade-hook" { Test-Contains $ClaudeFile 'stackade-hook' }
+        Check "A4 fixture: Codex's hooks.json names stackade-hook" { Test-Contains $CodexFile 'stackade-hook' }
     } else {
         Report-Skip 'A4 fixture: smoke-fixture and the hook checks' 'no -Fixture given'
     }
@@ -638,7 +638,7 @@ function Invoke-CycleA {
             if ($setupEnd -gt $released) { $true } else { "it exited $([int]($released - $setupEnd).TotalMilliseconds) ms before the file was let go" }
         }
         if ($Fixture) {
-            Check "A5 reinstall over the running app: Claude Code's file still names marshell-hook" { Test-Contains $ClaudeFile 'marshell-hook' }
+            Check "A5 reinstall over the running app: Claude Code's file still names stackade-hook" { Test-Contains $ClaudeFile 'stackade-hook' }
         } else {
             Report-Skip "A5 reinstall over the running app: Claude Code's file" 'no -Fixture given'
         }
@@ -651,12 +651,12 @@ function Invoke-CycleA {
             $code = Invoke-Setup (Join-Path $dir 'uninstall.exe') "/S _?=$dir" 300
             Check 'A5b in-place uninstall: uninstall.exe exited 0' { if ($code -eq 0) { $true } else { "exit code '$code'" } }
             if ($Fixture) {
-                Check "A5b in-place uninstall: Claude Code's file still names marshell-hook" { Test-Contains $ClaudeFile 'marshell-hook' }
-                Check 'A5b in-place uninstall: the home bin still holds marshell-hook.exe' { Test-Path -LiteralPath (Join-Path $MHome 'bin\marshell-hook.exe') -PathType Leaf }
+                Check "A5b in-place uninstall: Claude Code's file still names stackade-hook" { Test-Contains $ClaudeFile 'stackade-hook' }
+                Check 'A5b in-place uninstall: the home bin still holds stackade-hook.exe' { Test-Path -LiteralPath (Join-Path $MHome 'bin\stackade-hook.exe') -PathType Leaf }
             } else {
                 Report-Skip 'A5b in-place uninstall: the hook checks' 'no -Fixture given'
             }
-            $r = Install-Marshell
+            $r = Install-Stackade
             Check 'A5b setup again: the installer exited 0' { if ($r.Code -eq 0) { $true } else { "exit code '$($r.Code)'" } }
             Check 'A5b setup again: the uninstall key is back' { [bool](Get-Uninst) }
             $script:Inst = Get-InstallDir
@@ -679,16 +679,16 @@ function Invoke-CycleA {
         $script:App = $app
     }
     $ready = Wait-AppReady $app $script:Inst
-    Check 'A6 start again: marshell list --json answers within 90 s' { $ready }
+    Check 'A6 start again: stade list --json answers within 90 s' { $ready }
 
     # 7 and 8: uninstall with the app open. The hooks must still be there, or step 8 would prove nothing.
     if ($Fixture) {
-        Check "A6 before the uninstall: Claude Code's and Codex's files still name marshell-hook" {
-            (Test-Contains $ClaudeFile 'marshell-hook') -and (Test-Contains $CodexFile 'marshell-hook')
+        Check "A6 before the uninstall: Claude Code's and Codex's files still name stackade-hook" {
+            (Test-Contains $ClaudeFile 'stackade-hook') -and (Test-Contains $CodexFile 'stackade-hook')
         }
         Check 'A6 the fixture git sandbox is still there' {
             $boxes = Get-ChildItem -LiteralPath (Join-Path $MHome 'git-sandbox') -Directory -ErrorAction SilentlyContinue
-            @($boxes | Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'marshell-checkout') -PathType Leaf }).Count -ge 1
+            @($boxes | Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'stackade-checkout') -PathType Leaf }).Count -ge 1
         }
     }
     $instDir = $script:Inst
@@ -697,16 +697,16 @@ function Invoke-CycleA {
     # from the folder, and then the note after the uninstall says nothing either. The programs the app starts
     # show up here only when they are already running.
     Write-Host "NOTE A6 before the uninstall, running from the install folder: $(Get-RunningFrom $instDir)"
-    $res = Uninstall-Marshell -HoldUntil $app
+    $res = Uninstall-Stackade -HoldUntil $app
     Test-Uninstalled 'A7' $instDir $res $appId
     if ($Fixture) {
         Check "A8 after uninstall: Claude Code's settings.json is the known one, byte for byte" {
             if (Test-FileBytes $ClaudeFile $KnownBytes) { $true } else { 'the bytes differ' }
         }
-        Check "A8 after uninstall: Codex's hooks.json is gone or doesn't name marshell-hook" {
+        Check "A8 after uninstall: Codex's hooks.json is gone or doesn't name stackade-hook" {
             if (-not (Test-Path -LiteralPath $CodexFile)) { return $true }
-            if (-not (Test-Contains $CodexFile 'marshell-hook')) { return $true }
-            'it still names marshell-hook'
+            if (-not (Test-Contains $CodexFile 'stackade-hook')) { return $true }
+            'it still names stackade-hook'
         }
         # The fixture's changes are what puts backups in the home's snapshots folder. Without it nothing made one.
         Check 'A8 after uninstall: the home snapshots folder is still there' { Test-Path -LiteralPath (Join-Path $MHome 'snapshots') -PathType Container }
@@ -718,15 +718,15 @@ function Invoke-CycleA {
         $bin = Join-Path $MHome 'bin'
         if (Wait-Until { -not (Test-Path -LiteralPath $bin) } 30) { $true } else { "$bin is still there" }
     }
-    Check 'A8 after uninstall: HKCU Classes marshell does not point into the install folder' {
-        $k = 'HKCU:\Software\Classes\marshell\shell\open\command'
+    Check 'A8 after uninstall: HKCU Classes stackade does not point into the install folder' {
+        $k = 'HKCU:\Software\Classes\stackade\shell\open\command'
         if (-not (Test-Path -LiteralPath $k)) { return $true }
         $v = [string](Get-Item -LiteralPath $k).GetValue('')
         if ($instDir -and $v.IndexOf($instDir, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) { "it is $v" } else { $true }
     }
-    Check 'A8 after uninstall: the Start menu has no Marshell.lnk' {
+    Check 'A8 after uninstall: the Start menu has no StackADE.lnk' {
         $menu = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs'
-        $found = @(Get-ChildItem -LiteralPath $menu -Recurse -Filter 'Marshell.lnk' -ErrorAction SilentlyContinue)
+        $found = @(Get-ChildItem -LiteralPath $menu -Recurse -Filter 'StackADE.lnk' -ErrorAction SilentlyContinue)
         if ($found.Count -eq 0) { $true } else { "found $($found[0].FullName)" }
     }
 }
@@ -739,7 +739,7 @@ function Invoke-CycleB {
         return
     }
     if (Test-Path -LiteralPath $UninstKey) {
-        Report-Skip 'B: a file that cannot be changed' 'cycle A left Marshell installed'
+        Report-Skip 'B: a file that cannot be changed' 'cycle A left StackADE installed'
         return
     }
     $up = Start-Cycle 'B1'
@@ -763,7 +763,7 @@ function Invoke-CycleB {
     [System.IO.File]::WriteAllBytes($CodexFile, $BrokenBytes)
 
     $instDir = $script:Inst
-    $res = Uninstall-Marshell
+    $res = Uninstall-Stackade
     Test-Uninstalled 'B4' $instDir $res 0
     Check "B5 after uninstall: Claude Code's settings.json is the known one, byte for byte" {
         if (Test-FileBytes $ClaudeFile $KnownBytes) { $true } else { 'the bytes differ' }
@@ -771,8 +771,8 @@ function Invoke-CycleB {
     Check "B5 after uninstall: Codex's hooks.json is the broken file, byte for byte" {
         if (Test-FileBytes $CodexFile $BrokenBytes) { $true } else { 'the bytes differ' }
     }
-    Check 'B5 after uninstall: the home bin still holds marshell-hook.exe' {
-        Test-Path -LiteralPath (Join-Path $MHome 'bin\marshell-hook.exe') -PathType Leaf
+    Check 'B5 after uninstall: the home bin still holds stackade-hook.exe' {
+        Test-Path -LiteralPath (Join-Path $MHome 'bin\stackade-hook.exe') -PathType Leaf
     }
 }
 
@@ -788,7 +788,7 @@ try {
 }
 
 if (Test-Path -LiteralPath $UninstKey) {
-    Write-Host "NOTE Marshell is still installed ($UninstKey exists)."
+    Write-Host "NOTE StackADE is still installed ($UninstKey exists)."
 }
 Write-Host "RESULT $($script:Pass) passed, $($script:Fail) failed, $($script:Skip) skipped"
 Write-Host "Scratch folder: $Scratch"

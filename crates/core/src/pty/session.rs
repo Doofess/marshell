@@ -5,8 +5,8 @@ use super::freeze::{self, FreezeError, Frozen};
 use super::osc133::{Mark, Osc133Scanner, ShellState};
 use crate::secrets;
 use crate::watch::Watch;
-use marshell_protocol::host::SpawnRequest;
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
+use stackade_protocol::host::SpawnRequest;
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -32,7 +32,7 @@ pub struct SpawnSpec {
     /// Variables the child must not inherit. Applied before `env`, so a name in both keeps its `env` value.
     pub env_remove: Vec<String>,
     /// Also drops every inherited variable whose name this accepts. portable-pty fills a child's environment from
-    /// Marshell's own and from the registry's `Environment` values, so a list of Marshell's own names would miss a
+    /// StackADE's own and from the registry's `Environment` values, so a list of StackADE's own names would miss a
     /// variable that only the registry holds. Decided at spawn, before `env` is applied.
     pub env_strip: Option<fn(&str) -> bool>,
     pub cols: u16,
@@ -50,7 +50,7 @@ pub struct SpawnSpec {
     /// (`Osc133Scanner::with_nonce`).
     pub nonce: Option<SpawnNonce>,
     /// For a WSL tab, the child's variables its distro gets too (`TERMINAL_BACKGROUND`, #344, and `HYPERLINKS`): `WSLENV`
-    /// names them after the person's own entries. Apart from the nonce's, since a tab whose shell runs no script of Marshell's has none.
+    /// names them after the person's own entries. Apart from the nonce's, since a tab whose shell runs no script of StackADE's has none.
     /// Empty for any other tab.
     pub wslenv: Vec<String>,
 }
@@ -59,9 +59,9 @@ pub struct SpawnSpec {
 #[derive(Clone, PartialEq, Eq)]
 pub struct SpawnNonce {
     pub value: String,
-    /// For a WSL tab, the entry (`MARSHELL_NONCE/u`) that goes at the end of the `WSLENV` the child really gets, after
-    /// every other step (`apply_env`): portable-pty lays the registry's `Environment` values over Marshell's own at each
-    /// spawn, so a value the person set with `setx` while Marshell runs is only known there.
+    /// For a WSL tab, the entry (`STACKADE_NONCE/u`) that goes at the end of the `WSLENV` the child really gets, after
+    /// every other step (`apply_env`): portable-pty lays the registry's `Environment` values over StackADE's own at each
+    /// spawn, so a value the person set with `setx` while StackADE runs is only known there.
     pub wslenv: Option<String>,
 }
 
@@ -114,13 +114,13 @@ impl PtyControl for LocalControl {
     }
 }
 
-/// The names Windows Terminal gives the programs it starts. Marshell inherits them when it is started from a shell in
+/// The names Windows Terminal gives the programs it starts. StackADE inherits them when it is started from a shell in
 /// Windows Terminal, and a session must not: a tab is not a Windows Terminal session, and a program that reads them
 /// takes it for one (Copilot CLI then offers to set Windows Terminal up).
 pub const HOST_TERMINAL_MARKERS: &[&str] = &["WT_SESSION", "WT_PROFILE_ID"];
 
 /// Tells every program in a tab that its terminal opens links (OSC 8), `1` unless the person has a value of their own:
-/// Claude Code and others don't know Marshell, and without it write a link's whole address after its label (#704).
+/// Claude Code and others don't know StackADE, and without it write a link's whole address after its label (#704).
 pub const HYPERLINKS: &str = "FORCE_HYPERLINK";
 
 /// Applies the spec's environment steps to `cmd`, in this order: `HOST_TERMINAL_MARKERS` and `env_remove`, then the
@@ -191,7 +191,7 @@ fn passed_into_wsl(wslenv: &str, name: &str) -> bool {
     })
 }
 
-/// The whole environment the child gets: Marshell's own, with `apply_env`'s steps. The elevated helper starts with
+/// The whole environment the child gets: StackADE's own, with `apply_env`'s steps. The elevated helper starts with
 /// a fresh environment block, so the core sends it this.
 pub(crate) fn child_env(spec: &SpawnSpec) -> Vec<(String, String)> {
     let mut cmd = CommandBuilder::new("");
@@ -725,7 +725,7 @@ impl Session {
     }
 
     /// Every write to the terminal comes here: keys from the window, the token routes, and the core's own answer to a
-    /// cursor query. Nothing of Marshell's own is a command line with an Enter: `SCOPE.md` and ADR 0009 say why, and
+    /// cursor query. Nothing of StackADE's own is a command line with an Enter: `SCOPE.md` and ADR 0009 say why, and
     /// `tests/no_typed_lines.rs` lists the callers.
     pub fn write_input(&self, bytes: Vec<u8>) {
         let _ = self.input.send(bytes);
@@ -1187,16 +1187,16 @@ mod tests {
         let mut cmd = CommandBuilder::new("");
         cmd.env("WT_SESSION", "x");
         cmd.env("WT_PROFILE_ID", "y");
-        cmd.env("MARSHELL_6Y_KEEP", "z");
+        cmd.env("STACKADE_6Y_KEEP", "z");
         apply_env(&mut cmd, &env_spec(vec![], vec![], None));
         assert_eq!(cmd.get_env("WT_SESSION"), None);
         assert_eq!(cmd.get_env("WT_PROFILE_ID"), None);
-        assert_eq!(cmd.get_env("MARSHELL_6Y_KEEP").and_then(|v| v.to_str()), Some("z"));
+        assert_eq!(cmd.get_env("STACKADE_6Y_KEEP").and_then(|v| v.to_str()), Some("z"));
     }
 
     /// Review finding 3 of #434: a WSL tab's nonce reaches the distro only through `WSLENV`, and portable-pty lays the
-    /// registry's `Environment` values over Marshell's own at each spawn. So the entry joins the value the child really
-    /// gets: one the person set with `setx` after Marshell started (set on the command here, as portable-pty does), or
+    /// registry's `Environment` values over StackADE's own at each spawn. So the entry joins the value the child really
+    /// gets: one the person set with `setx` after StackADE started (set on the command here, as portable-pty does), or
     /// the profile's own, which wins over both. The elevated helper gets the same (`child_env`).
     #[test]
     fn a_wsl_tabs_nonce_joins_the_wslenv_the_child_really_gets() {
@@ -1204,7 +1204,7 @@ mod tests {
             let mut spec = env_spec(env, vec![], None);
             spec.nonce = Some(SpawnNonce {
                 value: "0123".into(),
-                wslenv: Some("MARSHELL_NONCE/u".into()),
+                wslenv: Some("STACKADE_NONCE/u".into()),
             });
             spec
         };
@@ -1212,24 +1212,24 @@ mod tests {
         let mut cmd = CommandBuilder::new("");
         cmd.env("WSLENV", "FROM_SETX/p:");
         apply_env(&mut cmd, &wsl(vec![]));
-        assert_eq!(wslenv(&cmd).as_deref(), Some("FROM_SETX/p:MARSHELL_NONCE/u"));
+        assert_eq!(wslenv(&cmd).as_deref(), Some("FROM_SETX/p:STACKADE_NONCE/u"));
 
         let mut cmd = CommandBuilder::new("");
         cmd.env("WSLENV", "FROM_SETX/p");
         apply_env(&mut cmd, &wsl(vec![("WSLENV".into(), "MINE/u".into())]));
-        assert_eq!(wslenv(&cmd).as_deref(), Some("MINE/u:MARSHELL_NONCE/u"));
+        assert_eq!(wslenv(&cmd).as_deref(), Some("MINE/u:STACKADE_NONCE/u"));
 
         let mut cmd = CommandBuilder::new("");
         cmd.env_remove("WSLENV");
         apply_env(&mut cmd, &wsl(vec![]));
-        assert_eq!(wslenv(&cmd).as_deref(), Some("MARSHELL_NONCE/u"));
+        assert_eq!(wslenv(&cmd).as_deref(), Some("STACKADE_NONCE/u"));
 
         let env = child_env(&wsl(vec![("WSLENV".into(), "MINE/u".into())]));
         let got = env
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case("WSLENV"))
             .map(|(_, v)| v.as_str());
-        assert_eq!(got, Some("MINE/u:MARSHELL_NONCE/u"));
+        assert_eq!(got, Some("MINE/u:STACKADE_NONCE/u"));
 
         // A tab that isn't WSL keeps WSLENV as it is.
         let mut cmd = CommandBuilder::new("");
@@ -1259,19 +1259,19 @@ mod tests {
         spec.wslenv = vec!["TERMINAL_BACKGROUND".into()];
         spec.nonce = Some(SpawnNonce {
             value: "0123".into(),
-            wslenv: Some("MARSHELL_NONCE/u".into()),
+            wslenv: Some("STACKADE_NONCE/u".into()),
         });
         let env = child_env(&spec);
         let get = |name: &str| env.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str());
         assert_eq!(get("TERMINAL_BACKGROUND"), Some("#242424"));
-        assert_eq!(get("WSLENV"), Some("MINE/u:TERMINAL_BACKGROUND/u:MARSHELL_NONCE/u"));
+        assert_eq!(get("WSLENV"), Some("MINE/u:TERMINAL_BACKGROUND/u:STACKADE_NONCE/u"));
     }
 
     /// #704: the person's own value, in whichever case they wrote its name. Their Windows environment's is set on the
     /// command here, as portable-pty does it, the registry's included. The child gets the name as programs look for it:
     /// Windows takes every case for one variable, but a WSL distro and Git Bash don't.
     #[test]
-    fn a_persons_own_hyperlink_value_wins_over_marshells() {
+    fn a_persons_own_hyperlink_value_wins_over_stackades() {
         let spellings: &[&str] = if cfg!(windows) {
             &["FORCE_HYPERLINK", "Force_Hyperlink", "force_hyperlink"]
         } else {
@@ -1328,7 +1328,7 @@ mod tests {
                 "--nocapture".into(),
             ],
             cwd: Some(dir.path().to_path_buf()),
-            env: vec![("MARSHELL_TEST_LIVE_CHILD".into(), "1".into())],
+            env: vec![("STACKADE_TEST_LIVE_CHILD".into(), "1".into())],
             env_remove: vec![],
             env_strip: None,
             cols: 80,
@@ -1340,7 +1340,7 @@ mod tests {
             nonce: None,
             wslenv: vec![],
         };
-        if std::env::var_os("MARSHELL_TEST_LIVE_CHILD").is_some() {
+        if std::env::var_os("STACKADE_TEST_LIVE_CHILD").is_some() {
             // The child: output, then a query cut short, which the filter holds as its carry.
             print!("some output\x1b[6");
             std::io::Write::flush(&mut std::io::stdout()).unwrap();
@@ -1430,8 +1430,8 @@ mod tests {
         assert_eq!(plain.shell_state(), None);
     }
 
-    /// #607: what a development build's shell script said of its input keys (`MarshellInput`, `Q;<seq>;<state>`), which no
-    /// script of Marshell's has since #608, moves nothing: the tab's state is its marks' alone, and nothing goes back to the shell.
+    /// #607: what a development build's shell script said of its input keys (`StackadeInput`, `Q;<seq>;<state>`), which no
+    /// script of StackADE's has since #608, moves nothing: the tab's state is its marks' alone, and nothing goes back to the shell.
     #[test]
     fn a_scripts_answer_to_an_input_key_moves_nothing_and_gets_no_key() {
         const NONCE: &str = "0123456789abcdef0123456789abcdef";
@@ -1442,8 +1442,8 @@ mod tests {
         s.ingest(
             format!(
                 "{}{}{}",
-                attested("P;MarshellInput=1"),
-                attested("P;MarshellInputSeq=4"),
+                attested("P;StackadeInput=1"),
+                attested("P;StackadeInputSeq=4"),
                 attested("A")
             )
             .as_bytes(),

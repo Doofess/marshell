@@ -1,7 +1,7 @@
 //! Refs read from a repository's own files, never by running git.
 //!
 //! Git is run only on a copy of the index in a sandbox that reads no repository config (spike S15), so
-//! Marshell finds HEAD, a branch and the main branch itself: a loose ref file first, then `packed-refs`.
+//! StackADE finds HEAD, a branch and the main branch itself: a loose ref file first, then `packed-refs`.
 //! Every read is capped: a single-ref file at 4 KiB, `packed-refs` line by line.
 
 use std::io::{BufRead, BufReader, Read};
@@ -56,12 +56,12 @@ pub struct Base {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RefError {
-    /// The repository stores its refs as reftable, which Marshell doesn't read.
+    /// The repository stores its refs as reftable, which StackADE doesn't read.
     Reftable,
     Unreadable(&'static str),
 }
 
-/// Whether `name` is a ref name Marshell reads: `HEAD` or one under `refs/`, with no component that
+/// Whether `name` is a ref name StackADE reads: `HEAD` or one under `refs/`, with no component that
 /// is empty, starts with `.` or ends with `.lock`, and none of the characters git forbids.
 pub(crate) fn valid_name(name: &str) -> bool {
     if name.len() > MAX_NAME_BYTES || !(name == "HEAD" || name.starts_with("refs/")) {

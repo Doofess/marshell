@@ -32,7 +32,7 @@ export function offerFor(agents: LaunchProgram[], answer: ShellAgents | "failed"
 
 const REASONS: Record<ShellAgentProblem, string> = {
   not_installed: "not installed",
-  not_driven_here: "Marshell runs it in WSL later",
+  not_driven_here: "StackADE runs it in WSL later",
   path_has_space: "its path has a space, which Command Prompt can't start",
 };
 

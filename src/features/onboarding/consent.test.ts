@@ -56,28 +56,28 @@ describe("consentHeadline", () => {
     expect(consentHeadline(claude, { status: false, approve: false, statusline: false, skill: false })).toBe("Change nothing. Claude Code will show limited status.");
   });
   it("adds the skill sentence for a skill that is not there, or that needs an update", () => {
-    const skillPath = String.raw`C:\u\.claude\skills\marshell\SKILL.md`;
+    const skillPath = String.raw`C:\u\.claude\skills\stackade\SKILL.md`;
     const none = consentHeadline({ ...claude, skill: "none", skillPath }, all);
-    expect(none.endsWith(` Add the marshell skill in ${skillPath}.`)).toBe(true);
-    expect(consentHeadline({ ...claude, skill: "edited", skillPath }, all).endsWith(` Update the marshell skill in ${skillPath}.`)).toBe(true);
-    expect(consentHeadline({ ...claude, skill: "outdated", skillPath }, all)).toContain("Update the marshell skill in");
-    expect(consentHeadline({ ...claude, skill: "installed", skillPath }, all)).not.toContain("marshell skill");
+    expect(none.endsWith(` Add the stackade skill in ${skillPath}.`)).toBe(true);
+    expect(consentHeadline({ ...claude, skill: "edited", skillPath }, all).endsWith(` Update the stackade skill in ${skillPath}.`)).toBe(true);
+    expect(consentHeadline({ ...claude, skill: "outdated", skillPath }, all)).toContain("Update the stackade skill in");
+    expect(consentHeadline({ ...claude, skill: "installed", skillPath }, all)).not.toContain("stackade skill");
   });
-  it("adds no skill sentence for a skill Marshell can't touch", () => {
+  it("adds no skill sentence for a skill StackADE can't touch", () => {
     const h = consentHeadline({ ...claude, skill: "unavailable", skillPath: "/s", skillProblem: "No." }, all);
-    expect(h).not.toContain("marshell skill");
+    expect(h).not.toContain("stackade skill");
     expect(h).toBe(consentHeadline(claude, all));
   });
   it("says only the skill sentence when nothing else is on", () => {
     const off = { status: false, approve: false, statusline: false, skill: true };
-    expect(consentHeadline({ ...claude, skill: "none", skillPath: "/s" }, off)).toBe("Add the marshell skill in /s.");
+    expect(consentHeadline({ ...claude, skill: "none", skillPath: "/s" }, off)).toBe("Add the stackade skill in /s.");
   });
   it("offers the skill for the three CLIs that have one", () => {
     for (const c of Object.values(CAPABILITIES)) expect(c.skill).toEqual({ available: true, entries: 0 });
   });
   it("fails closed on a file that does not parse, naming the line", () => {
     const d: Detection = { ...claude, configState: "unparsable", parseError: { line: 14, message: "Unexpected token }" } };
-    expect(consentHeadline(d, all)).toBe("C:\Users\Home Office\.claude\settings.json does not parse (line 14), so Marshell will not edit it.");
+    expect(consentHeadline(d, all)).toBe("C:\Users\Home Office\.claude\settings.json does not parse (line 14), so StackADE will not edit it.");
     expect(canEdit(d)).toEqual({ ok: false, reason: "The file does not parse." });
   });
   it("never offers to edit a read-only file, and a managed file does not stop the user-level edit", () => {
@@ -99,15 +99,15 @@ describe("a status line added rather than chained", () => {
     expect(consentHeadline({ ...claude, hasOwnStatusLine: true }, { ...on, statusline: true })).toContain("chain your status line");
   });
   it("removal says it removes what it added", () => {
-    expect(removalCopy("claude", on, undefined, undefined, true)).toBe("Marshell removes the hook entries and the status line it added; the rest of the file stays as it is.");
+    expect(removalCopy("claude", on, undefined, undefined, true)).toBe("StackADE removes the hook entries and the status line it added; the rest of the file stays as it is.");
   });
   it("says how the skill is undone, alone or with the hooks", () => {
     const off = { status: false, approve: false, statusline: false, skill: true };
-    expect(removalCopy("claude", off, undefined, undefined, false, "add")).toBe("Marshell removes the marshell skill it added.");
-    expect(removalCopy("claude", off, undefined, undefined, false, "update")).toBe("Marshell puts the earlier marshell skill back.");
-    expect(removalCopy("claude", off)).toBe("Marshell changes nothing, so there is nothing to undo.");
+    expect(removalCopy("claude", off, undefined, undefined, false, "add")).toBe("StackADE removes the stackade skill it added.");
+    expect(removalCopy("claude", off, undefined, undefined, false, "update")).toBe("StackADE puts the earlier stackade skill back.");
+    expect(removalCopy("claude", off)).toBe("StackADE changes nothing, so there is nothing to undo.");
     expect(removalCopy("claude", { ...off, status: true }, undefined, undefined, false, "add")).toBe(
-      "Marshell removes the hook entries it added and removes the marshell skill it added; the rest of the file stays as it is.",
+      "StackADE removes the hook entries it added and removes the stackade skill it added; the rest of the file stays as it is.",
     );
   });
   it("maps the switch and the skill state to the undo part and the diff", () => {

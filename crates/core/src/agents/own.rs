@@ -1,4 +1,4 @@
-//! The agents the person defined themselves, in `~/.marshell/agents.json` (`{"version":1,"agents":[...]}`).
+//! The agents the person defined themselves, in `~/.stackade/agents.json` (`{"version":1,"agents":[...]}`).
 //!
 //! Reading never repairs or rewrites the file: one that can't be read gives no agents and one problem, and a save is refused
 //! until the person fixes it. One entry that does not fit is that entry's problem, listed at its place, and the others load. Writing goes through `crate::store` (versioned, atomic) after a changed-since-read check.
@@ -6,10 +6,10 @@
 use crate::agents::manifest::{AgentManifest, Agents, OwnAgentProblem, Reserved, validate_own};
 use crate::paths;
 use crate::store::{self, Versioned};
-use marshell_protocol::manifest::{OwnAgents, OwnAgentsSave, PromptStyle};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use stackade_protocol::manifest::{OwnAgents, OwnAgentsSave, PromptStyle};
 use std::io::ErrorKind;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -85,7 +85,7 @@ fn parse(bytes: &[u8]) -> Result<Vec<Slot>, String> {
     let value: Value = serde_json::from_slice(bytes).map_err(|e| format!("it isn't valid JSON (line {})", e.line()))?;
     let version = value.get("version").and_then(Value::as_u64).unwrap_or(0);
     if version > u64::from(FileDoc::VERSION) {
-        return Err("it was written by a newer Marshell".into());
+        return Err("it was written by a newer StackADE".into());
     }
     let Some(agents) = value.get("agents") else {
         return Err("it has an unexpected shape (missing field `agents`)".into());

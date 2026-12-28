@@ -4,7 +4,7 @@ mod common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use marshell_core::server::{AppState, router};
+use stackade_core::server::{AppState, router};
 use std::path::Path;
 use std::time::{Duration, Instant};
 use tower::ServiceExt;
@@ -13,12 +13,12 @@ const TOKEN: &str = "test-token";
 const PORT: u16 = 5555;
 const ORIGIN: &str = "http://tauri.localhost";
 
-fn sleeper_profile() -> marshell_protocol::api::Profile {
-    marshell_protocol::api::Profile {
+fn sleeper_profile() -> stackade_protocol::api::Profile {
+    stackade_protocol::api::Profile {
         id: "sleeper".into(),
         name: "Sleeper".into(),
         command: vec![env!("CARGO_BIN_EXE_fake-agent").into(), "sleep".into()],
-        family: marshell_protocol::api::ShellFamily::Posix,
+        family: stackade_protocol::api::ShellFamily::Posix,
         cwd: None,
         env: Vec::new(),
         shell_integration: true,
@@ -28,8 +28,8 @@ fn sleeper_profile() -> marshell_protocol::api::Profile {
 }
 
 /// Prints the line it was given (`print -c <line>`) and exits, so the screen shows what a start ran.
-fn printer_profile() -> marshell_protocol::api::Profile {
-    marshell_protocol::api::Profile {
+fn printer_profile() -> stackade_protocol::api::Profile {
+    stackade_protocol::api::Profile {
         id: "printer".into(),
         name: "Printer".into(),
         command: vec![env!("CARGO_BIN_EXE_fake-agent").into(), "print".into()],
@@ -282,7 +282,7 @@ async fn an_ended_recognised_harness_tab_lists_with_no_mode() {
     assert_eq!(mode_of("tk"), "manual");
 }
 
-/// Tabs of recognised harnesses saved by the old launcher with a mode ("Ended last time" after a restart of Marshell)
+/// Tabs of recognised harnesses saved by the old launcher with a mode ("Ended last time" after a restart of StackADE)
 /// come back with the mode dropped, in their folder: Resume as the tab's shell (#410), Reopen once closed as their
 /// plain command.
 #[tokio::test]
@@ -307,7 +307,7 @@ async fn an_ended_recognised_harness_tab_resumes_as_its_shell_and_reopens_as_its
     let rows = sessions(&app).await;
     assert_eq!(rows["sessions"][0]["state"]["kind"], "ended");
 
-    // #410: Marshell keeps no conversation of a recognised harness, so Resume offers its shell, in its last current
+    // #410: StackADE keeps no conversation of a recognised harness, so Resume offers its shell, in its last current
     // directory, never the harness's command (spec #400, Resume); the mode the old launcher saved goes with it.
     for (id, program) in [("tq", "qwen"), ("tc", "copilot"), ("tu", "cursor-agent")] {
         let plan = json_of(
@@ -356,7 +356,7 @@ async fn an_ended_recognised_harness_tab_resumes_as_its_shell_and_reopens_as_its
     // Closed, then reopened: a new row of the same harness, its plain command again, no mode.
     state
         .registry()
-        .set_mode("tu", Some(marshell_protocol::api::SessionMode::Manual));
+        .set_mode("tu", Some(stackade_protocol::api::SessionMode::Manual));
     let res = app
         .clone()
         .oneshot(api("DELETE", "/v1/sessions/tu", None))
@@ -411,8 +411,8 @@ async fn a_file_from_before_6q_2_loads_with_an_empty_pane() {
     let res = app.oneshot(api("GET", "/v1/layout", None)).await.unwrap();
     assert_eq!(res.status(), StatusCode::OK);
     let doc = json_of(res).await;
-    let pane: marshell_protocol::api::PaneView = serde_json::from_value(doc["view"]["pane"].clone()).unwrap();
-    assert_eq!(pane, marshell_protocol::api::PaneView::default());
+    let pane: stackade_protocol::api::PaneView = serde_json::from_value(doc["view"]["pane"].clone()).unwrap();
+    assert_eq!(pane, stackade_protocol::api::PaneView::default());
     assert_eq!(doc["view"]["panes"], serde_json::json!(["t1"]));
     assert_eq!(doc["view"]["sidebar"], "rail");
     assert_eq!(doc["view"]["sidebar_width"], 300);

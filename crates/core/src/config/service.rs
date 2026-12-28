@@ -25,7 +25,7 @@ use crate::config::snapshots::{SnapshotInput, Snapshots};
 use crate::config::watch::Watcher;
 use crate::config::write;
 use anyhow::anyhow;
-use marshell_protocol::config::{
+use stackade_protocol::config::{
     AppliedFile, ApplyRequest, ApplyResult, ChangeSet, ConfigPreview, EditOp, FileEdit, FilePreview, FileStatus,
 };
 use std::collections::HashMap;
@@ -152,7 +152,7 @@ impl Shared {
     /// the flag: apply plans again from disk and refuses a file whose hash moved, whatever the flag says.
     fn on_change(&self, path: PathBuf) {
         // Only the files of stored previews matter. Events for anything else in the folder, such as
-        // our own `.<name>.marshell-<pid>-<n>.tmp`, match no target.
+        // our own `.<name>.stackade-<pid>-<n>.tmp`, match no target.
         let wanted = lock(&self.previews).map.values().any(|s| s.targets.contains(&path));
         if !wanted {
             return;
@@ -328,20 +328,20 @@ impl ConfigService {
         self.store_preview(cs, shown, &|_| false)
     }
 
-    /// `preview_shown` for the person's own edit of a file: the keys it sets and removes are theirs, not Marshell's
+    /// `preview_shown` for the person's own edit of a file: the keys it sets and removes are theirs, not StackADE's
     /// entries, so applying it records nothing in `managed.json`.
     pub fn preview_own(&self, cs: ChangeSet, shown: &dyn Fn(&PlannedFile) -> Option<String>) -> ConfigPreview {
         self.store_preview(cs, shown, &|_| true)
     }
 
     /// `preview` for a ChangeSet that holds both: an edit for which `own` is true is the person's, and applying it
-    /// records none of its JSON keys in `managed.json`; the other edits are Marshell's, as with `preview`.
+    /// records none of its JSON keys in `managed.json`; the other edits are StackADE's, as with `preview`.
     pub fn preview_mixed(&self, cs: ChangeSet, own: &dyn Fn(&FileEdit) -> bool) -> ConfigPreview {
         self.store_preview(cs, &|_| None, own)
     }
 
-    /// `preview` for a change that takes Marshell's last entries out of files the person keeps as their own: once it
-    /// is applied, `managed.json` holds no record of the files in `paths` (the edits' paths), as if Marshell had
+    /// `preview` for a change that takes StackADE's last entries out of files the person keeps as their own: once it
+    /// is applied, `managed.json` holds no record of the files in `paths` (the edits' paths), as if StackADE had
     /// deleted them. The records of the change's other files are kept as with `preview`.
     pub fn preview_handing_back(&self, cs: ChangeSet, paths: &[PathBuf]) -> ConfigPreview {
         let preview = self.preview(cs);
@@ -510,7 +510,7 @@ impl ConfigService {
         };
         if preview.stale {
             return Err(conflict(
-                "changed outside Marshell",
+                "changed outside StackADE",
                 paths_where(&|s| *s == FileStatus::Changes),
             ));
         }
@@ -660,11 +660,11 @@ impl ConfigService {
             }
             for (op, &own) in file.ops.iter().zip(own) {
                 changes.push(match op {
-                    // The person's own TOML keys and whole-text edits aren't Marshell's entries, so
+                    // The person's own TOML keys and whole-text edits aren't StackADE's entries, so
                     // `managed.json` records nothing for them.
                     EditOp::TomlSet { .. } | EditOp::TomlRemove { .. } | EditOp::ReplaceText { .. } => continue,
                     // A file the person creates, such as a new doc of the instruction library, is theirs too: an
-                    // uninstall must never treat it as Marshell's.
+                    // uninstall must never treat it as StackADE's.
                     EditOp::JsonSet { .. } | EditOp::JsonRemove { .. } | EditOp::CreateFile { .. } if own => continue,
                     EditOp::JsonSet { pointer, .. } => Change::Set {
                         path: &file.target,
@@ -686,8 +686,8 @@ impl ConfigService {
                 });
             }
         }
-        // After every file's own changes: nothing in a handed-back file is Marshell's from here on. That holds too
-        // when this change set changes nothing in it, because the person had already taken Marshell's entries out.
+        // After every file's own changes: nothing in a handed-back file is StackADE's from here on. That holds too
+        // when this change set changes nothing in it, because the person had already taken StackADE's entries out.
         for path in &handed_back {
             let target = files.iter().find(|f| f.path == *path).map_or(path, |f| &f.target);
             changes.push(Change::HandedBack { path: target });
@@ -726,7 +726,7 @@ impl ConfigService {
 
         drop(managed_lock);
 
-        // A removed skill leaves its `marshell` folder empty: take that folder too. `remove_dir` refuses a
+        // A removed skill leaves its `stackade` folder empty: take that folder too. `remove_dir` refuses a
         // folder that holds anything else, which is then left as it is.
         for file in &changing {
             let deletes = file.ops.iter().any(|op| matches!(op, EditOp::DeleteFile));
@@ -820,7 +820,7 @@ mod tests {
     use super::*;
     use crate::config::hash::hash_bytes;
     use crate::projects::canonical;
-    use marshell_protocol::config::{Applies, ConfigScope, EditOp, ExpectedHash, FileEdit};
+    use stackade_protocol::config::{Applies, ConfigScope, EditOp, ExpectedHash, FileEdit};
     use std::path::Path;
     use std::sync::{Arc, Barrier};
 
@@ -883,29 +883,29 @@ mod tests {
         let seen = detected.clone();
         let names: DetectedDistros = Arc::new(move || {
             if seen.load(Ordering::SeqCst) {
-                vec!["MarshellTestDistro".to_string()]
+                vec!["StackadeTestDistro".to_string()]
             } else {
                 Vec::new()
             }
         });
         let dir = tempfile::tempdir().unwrap();
         let svc = ConfigService::with_distros(dir.path().to_path_buf(), names);
-        let file = Path::new(r"\\wsl.localhost\MarshellTestDistro\home\u\.claude\settings.json");
+        let file = Path::new(r"\\wsl.localhost\StackadeTestDistro\home\u\.claude\settings.json");
         assert!(svc.guard().check(file).is_err(), "not looked up yet");
         svc.record_distro_home(
-            "MarshellTestDistro",
-            Path::new(r"\\wsl.localhost\MarshellTestDistro\home\u"),
+            "StackadeTestDistro",
+            Path::new(r"\\wsl.localhost\StackadeTestDistro\home\u"),
             false,
         );
-        assert!(svc.has_distro_home("marshelltestdistro"));
+        assert!(svc.has_distro_home("stackadetestdistro"));
         assert!(svc.guard().check(file).is_ok());
         detected.store(false, Ordering::SeqCst);
         assert!(svc.guard().check(file).is_err(), "no longer detected");
         // A service that detects no distro (`new`) opens none, however it was told.
         let plain = ConfigService::new(dir.path().to_path_buf());
         plain.record_distro_home(
-            "MarshellTestDistro",
-            Path::new(r"\\wsl.localhost\MarshellTestDistro\home\u"),
+            "StackadeTestDistro",
+            Path::new(r"\\wsl.localhost\StackadeTestDistro\home\u"),
             false,
         );
         assert!(plain.guard().check(file).is_err());
@@ -1031,7 +1031,7 @@ mod tests {
     }
 
     #[test]
-    fn a_file_the_person_creates_is_not_recorded_as_marshells() {
+    fn a_file_the_person_creates_is_not_recorded_as_stackades() {
         let e = env();
         let path = e.root.join("config.toml");
         let preview = e.svc.preview_mixed(
@@ -1049,7 +1049,7 @@ mod tests {
     }
 
     #[test]
-    fn a_mixed_preview_records_only_marshells_keys() {
+    fn a_mixed_preview_records_only_stackades_keys() {
         let e = env();
         let path = e.root.join("settings.json");
         write(&path, "{}\n");
@@ -1485,7 +1485,7 @@ mod tests {
         deliver(&e, &path);
         assert!(is_stale(&e, &preview));
         match apply_shown(&e.svc, &preview) {
-            Err(ApplyError::Conflict { reason, .. }) => assert_eq!(reason, "changed outside Marshell"),
+            Err(ApplyError::Conflict { reason, .. }) => assert_eq!(reason, "changed outside StackADE"),
             other => panic!("{other:?}"),
         }
         assert_eq!(read(&path), "{\"mine\": 1}\n");
@@ -1612,7 +1612,7 @@ mod tests {
     fn a_dev_build_preview_refuses_a_real_cli_config_and_says_why() {
         use crate::config::guard::DevFence;
         use crate::config::preview::DEV_BUILD_DETAIL;
-        use marshell_protocol::config::{FileStatus, RefuseReason};
+        use stackade_protocol::config::{FileStatus, RefuseReason};
         let e = env();
         let profile = e.root.join("me");
         let settings = profile.join(".claude").join("settings.json");
@@ -1640,12 +1640,12 @@ mod tests {
     }
 
     /// A file a release build refuses for its own reason keeps that reason in a dev build: a managed policy file and
-    /// Marshell's own data are not "outside the scratch folders", they are never written at all.
+    /// StackADE's own data are not "outside the scratch folders", they are never written at all.
     #[test]
     fn a_dev_build_preview_keeps_the_release_reason_first() {
         use crate::config::guard::DevFence;
         use crate::config::preview::DEV_BUILD_DETAIL;
-        use marshell_protocol::config::{FileStatus, RefuseReason};
+        use stackade_protocol::config::{FileStatus, RefuseReason};
         let e = env();
         let managed = e.root.join("me").join(".claude").join("managed-settings.json");
         let own = crate::paths::endpoint_file(&e.home);
@@ -1657,7 +1657,7 @@ mod tests {
             scratch_profile: None,
             claude_settings: None,
         });
-        for (file, reason) in [(&managed, RefuseReason::Managed), (&own, RefuseReason::MarshellOwn)] {
+        for (file, reason) in [(&managed, RefuseReason::Managed), (&own, RefuseReason::StackadeOwn)] {
             let release = e.svc.preview(changeset(vec![edit(file, set("/a", "1"))]));
             let dev = dev.preview(changeset(vec![edit(file, set("/a", "1"))]));
             assert_eq!(dev.files[0].status, release.files[0].status, "{}", file.display());

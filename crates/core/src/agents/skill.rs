@@ -1,9 +1,9 @@
-//! The built-in `marshell` skill: its text, where each CLI keeps it, whether the file on disk is ours, and the
+//! The built-in `stackade` skill: its text, where each CLI keeps it, whether the file on disk is ours, and the
 //! plans that install, update and remove it. The plans go through `ConfigService` like every other write.
 
 use crate::config::hash::hash_bytes;
-use marshell_protocol::agents::SkillInstall;
-use marshell_protocol::config::{Applies, ChangeSet, ConfigScope, EditOp, FileEdit};
+use stackade_protocol::agents::SkillInstall;
+use stackade_protocol::config::{Applies, ChangeSet, ConfigScope, EditOp, FileEdit};
 use std::path::{Path, PathBuf};
 
 /// The one `SKILL.md` all the CLIs read.
@@ -41,7 +41,7 @@ pub fn skill_path(agent: &str, env: &dyn Fn(&str) -> Option<String>, user_home: 
         "antigravity" => user_home.join(".gemini").join("config"),
         _ => return None,
     };
-    Some(root.join("skills").join("marshell").join("SKILL.md"))
+    Some(root.join("skills").join("stackade").join("SKILL.md"))
 }
 
 /// What the file at the skill path holds, judged by its bytes. None for a missing file.
@@ -84,16 +84,16 @@ pub fn install_plan(agent_name: &str, path: &Path, bytes: Option<&[u8]>) -> Chan
         SkillInstall::Outdated | SkillInstall::Edited => "Update",
     };
     ChangeSet {
-        title: format!("{verb} the marshell skill for {agent_name}"),
-        reason: format!("So {agent_name} knows how to use the marshell command."),
+        title: format!("{verb} the stackade skill for {agent_name}"),
+        reason: format!("So {agent_name} knows how to use the stade command."),
         edits: install_edit(path, bytes).into_iter().collect(),
     }
 }
 
 pub fn remove_plan(agent_name: &str, path: &Path, bytes: Option<&[u8]>) -> ChangeSet {
     ChangeSet {
-        title: format!("Remove the marshell skill for {agent_name}"),
-        reason: format!("Marshell takes out the skill it installed for {agent_name}."),
+        title: format!("Remove the stackade skill for {agent_name}"),
+        reason: format!("StackADE takes out the skill it installed for {agent_name}."),
         edits: bytes
             .map(|_| edit(path, EditOp::DeleteFile, bytes))
             .into_iter()
@@ -105,8 +105,8 @@ pub fn remove_plan(agent_name: &str, path: &Path, bytes: Option<&[u8]>) -> Chang
 mod tests {
     use super::*;
     use crate::config::hash::hash_bytes;
-    use marshell_protocol::agents::SkillInstall;
-    use marshell_protocol::config::EditOp;
+    use stackade_protocol::agents::SkillInstall;
+    use stackade_protocol::config::EditOp;
     use std::path::Path;
 
     fn no_env(_: &str) -> Option<String> {
@@ -115,7 +115,7 @@ mod tests {
 
     #[test]
     fn skill_text_fits_every_cli() {
-        assert!(SKILL_TEXT.starts_with("---\nname: marshell\ndescription: \""));
+        assert!(SKILL_TEXT.starts_with("---\nname: stackade\ndescription: \""));
         let front: Vec<&str> = SKILL_TEXT.lines().skip(1).take_while(|l| *l != "---").collect();
         assert_eq!(front.len(), 2, "frontmatter keys: {front:?}");
         assert!(front[1].len() < 1024);
@@ -128,14 +128,14 @@ mod tests {
     fn skill_paths_per_cli() {
         let home = Path::new("/h");
         let p = |agent: &str, env: &dyn Fn(&str) -> Option<String>| skill_path(agent, env, home);
-        let tail = |root: &str| Path::new(root).join("skills/marshell/SKILL.md");
+        let tail = |root: &str| Path::new(root).join("skills/stackade/SKILL.md");
         assert_eq!(p("claude", &no_env), Some(tail("/h/.claude")));
         let set = |v: &'static str| move |k: &str| (k == "CLAUDE_CONFIG_DIR").then(|| v.to_string());
         assert_eq!(p("claude", &set("/c")), Some(tail("/c")));
         assert_eq!(p("claude", &set(" ")), Some(tail("/h/.claude")));
         assert_eq!(p("codex", &no_env), Some(tail("/h/.agents")));
         assert_eq!(p("antigravity", &no_env), Some(tail("/h/.gemini/config")));
-        // Copilot CLI (#359) and Qwen Code (#360) are recognised harnesses: Marshell puts no skill there.
+        // Copilot CLI (#359) and Qwen Code (#360) are recognised harnesses: StackADE puts no skill there.
         assert_eq!(p("copilot", &no_env), None);
         assert_eq!(p("qwen", &no_env), None);
         assert_eq!(p("grok", &no_env), None);
@@ -163,7 +163,7 @@ mod tests {
     #[test]
     fn the_skill_names_every_command() {
         for name in ["list", "send", "new", "focus", "open"] {
-            assert!(SKILL_TEXT.contains(&format!("`marshell {name}")), "{name}");
+            assert!(SKILL_TEXT.contains(&format!("`stade {name}")), "{name}");
         }
     }
 
@@ -183,11 +183,11 @@ mod tests {
 
     #[test]
     fn the_skill_names_ids_not_numbers() {
-        for wanted in ["MARSHELL_TERMINAL_ID", "## Finding a terminal", "--terminal"] {
+        for wanted in ["STACKADE_TERMINAL_ID", "## Finding a terminal", "--terminal"] {
             assert!(SKILL_TEXT.contains(wanted), "{wanted}");
         }
         assert!(SKILL_TEXT.contains("such as `t3fa91c02b7de`"));
-        for gone in ["MARSHELL_SESSION_NUMBER", "--session", "`t7`", "or a tab id"] {
+        for gone in ["STACKADE_SESSION_NUMBER", "--session", "`t7`", "or a tab id"] {
             assert!(!SKILL_TEXT.contains(gone), "{gone}");
         }
     }
@@ -210,16 +210,16 @@ mod tests {
 
     #[test]
     fn plans_create_replace_or_nothing() {
-        let path = Path::new("/h/.agents/skills/marshell/SKILL.md");
+        let path = Path::new("/h/.agents/skills/stackade/SKILL.md");
 
         let plan = install_plan("Codex", path, None);
-        assert_eq!(plan.title, "Install the marshell skill for Codex");
+        assert_eq!(plan.title, "Install the stackade skill for Codex");
         assert_eq!(plan.edits.len(), 1);
         assert!(matches!(plan.edits[0].op, EditOp::CreateFile { .. }));
         assert_eq!(plan.edits[0].expected_hash, None);
 
         let plan = install_plan("Codex", path, Some(b"mine"));
-        assert_eq!(plan.title, "Update the marshell skill for Codex");
+        assert_eq!(plan.title, "Update the stackade skill for Codex");
         assert_eq!(plan.edits.len(), 1);
         assert!(matches!(plan.edits[0].op, EditOp::ReplaceText { .. }));
         assert_eq!(plan.edits[0].expected_hash, Some(hash_bytes(b"mine")));
@@ -234,7 +234,7 @@ mod tests {
         assert_eq!(plan.edits.len(), 1);
         assert!(matches!(plan.edits[0].op, EditOp::DeleteFile));
         assert_eq!(plan.edits[0].expected_hash, Some(hash_bytes(SKILL_TEXT.as_bytes())));
-        assert_eq!(plan.reason, "Marshell takes out the skill it installed for Codex.");
+        assert_eq!(plan.reason, "StackADE takes out the skill it installed for Codex.");
 
         assert!(remove_plan("Codex", path, None).edits.is_empty());
     }

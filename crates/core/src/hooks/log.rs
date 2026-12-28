@@ -1,5 +1,5 @@
-use marshell_protocol::hook::HookRole;
 use serde::Serialize;
+use stackade_protocol::hook::HookRole;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
 

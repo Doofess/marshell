@@ -1,4 +1,4 @@
-//! Windows toasts built by Marshell, so one banner carries the session's `marshell://` link everywhere a click
+//! Windows toasts built by StackADE, so one banner carries the session's `stackade://` link everywhere a click
 //! can land: the toast body, its button and, through `launch`, the notification centre entry that outlives the app.
 //!
 //! The XML skeleton holds no text of the person's. Titles, bodies and links are set through `SetInnerText` and
@@ -7,7 +7,7 @@
 #![cfg(windows)]
 
 use crate::{link, notify};
-use marshell_core::notify::{Banner, BannerAction};
+use stackade_core::notify::{Banner, BannerAction};
 use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::Mutex;
@@ -45,7 +45,7 @@ pub fn app_aumid(app: &tauri::AppHandle) -> String {
 }
 
 /// The toast for a banner. `protocol` is whether the link is registered for this exe: a click then runs the
-/// link as a protocol launch, so it reaches Marshell even from the notification centre after Marshell closed.
+/// link as a protocol launch, so it reaches StackADE even from the notification centre after StackADE closed.
 /// Otherwise the click activates the running app in the foreground.
 pub fn toast_xml(banner: &Banner, link: &str, protocol: bool) -> windows::core::Result<XmlDocument> {
     let kind = if protocol { h!("protocol") } else { h!("foreground") };
@@ -89,7 +89,7 @@ pub fn toast_xml(banner: &Banner, link: &str, protocol: bool) -> windows::core::
 }
 
 /// The toast for a banner. Its link is protocol-activated when the switch reads on (`link::state`): a dev build
-/// reads off and registers nothing, so its banners carry no `marshell:` link, whatever `registry` holds (#310).
+/// reads off and registers nothing, so its banners carry no `stackade:` link, whatever `registry` holds (#310).
 pub fn banner_xml(
     banner: &Banner,
     link: &str,
@@ -114,7 +114,7 @@ pub fn show(app: &tauri::AppHandle, banner: &Banner) -> windows::core::Result<()
                 .and_then(|a| a.cast::<ToastActivatedEventArgs>().ok())
                 .and_then(|a| a.Arguments().ok())
                 .map(|a| a.to_string());
-            eprintln!("Marshell: banner clicked, link {arguments:?}");
+            eprintln!("StackADE: banner clicked, link {arguments:?}");
             link::open(&handle, arguments.as_deref().and_then(link::parse));
             Ok(())
         },
@@ -152,7 +152,7 @@ mod tests {
     }
 
     fn xml(banner: &Banner, protocol: bool) -> String {
-        toast_xml(banner, "marshell://focus/t3", protocol)
+        toast_xml(banner, "stackade://focus/t3", protocol)
             .unwrap()
             .GetXml()
             .unwrap()
@@ -163,14 +163,14 @@ mod tests {
     fn the_toast_carries_the_link_everywhere() {
         let xml = xml(&banner("api needs you", BannerAction::Open), true);
         println!("{xml}");
-        assert!(xml.contains(r#"launch="marshell://focus/t3""#), "{xml}");
+        assert!(xml.contains(r#"launch="stackade://focus/t3""#), "{xml}");
         assert!(
-            xml.starts_with(r#"<toast launch="marshell://focus/t3" activationType="protocol">"#),
+            xml.starts_with(r#"<toast launch="stackade://focus/t3" activationType="protocol">"#),
             "{xml}"
         );
         assert_eq!(xml.matches("<action ").count(), 1, "{xml}");
         assert!(
-            xml.contains(r#"<action content="Open" arguments="marshell://focus/t3" activationType="protocol"/>"#),
+            xml.contains(r#"<action content="Open" arguments="stackade://focus/t3" activationType="protocol"/>"#),
             "{xml}"
         );
         assert!(xml.contains(r#"<audio silent="true"/>"#), "{xml}");
@@ -191,19 +191,19 @@ mod tests {
         }
     }
 
-    /// A dev build's banners carry no `marshell:` link, even when the key is registered to this exe (a key an
+    /// A dev build's banners carry no `stackade:` link, even when the key is registered to this exe (a key an
     /// earlier build wrote): its switch reads off, so the banners agree (#310). A release build still uses it.
     #[test]
     fn a_dev_build_banner_has_no_protocol_link_even_when_registered_here() {
         let b = banner("api needs you", BannerAction::Open);
-        let dev = banner_xml(&b, "marshell://focus/t3", &RegisteredHere, true)
+        let dev = banner_xml(&b, "stackade://focus/t3", &RegisteredHere, true)
             .unwrap()
             .GetXml()
             .unwrap()
             .to_string();
         assert!(!dev.contains("protocol"), "{dev}");
         assert_eq!(dev.matches(r#"activationType="foreground""#).count(), 2, "{dev}");
-        let release = banner_xml(&b, "marshell://focus/t3", &RegisteredHere, false)
+        let release = banner_xml(&b, "stackade://focus/t3", &RegisteredHere, false)
             .unwrap()
             .GetXml()
             .unwrap()
@@ -229,7 +229,7 @@ mod tests {
     fn text_stays_text() {
         let title = r#"x</text><action activationType="protocol" arguments="https://example.com"/>"#;
         let b = banner(title, BannerAction::Open);
-        let doc = toast_xml(&b, "marshell://focus/t3", true).unwrap();
+        let doc = toast_xml(&b, "stackade://focus/t3", true).unwrap();
         assert_eq!(doc.GetElementsByTagName(h!("action")).unwrap().Length().unwrap(), 1);
         let texts = doc.GetElementsByTagName(h!("text")).unwrap();
         assert_eq!(texts.Length().unwrap(), 2);
@@ -251,16 +251,16 @@ mod tests {
     #[test]
     fn aumid_follows_the_plugin() {
         assert_eq!(
-            aumid(Path::new(r"C:\r\target\debug"), "dev.marshell.app"),
+            aumid(Path::new(r"C:\r\target\debug"), "dev.stackade.app"),
             POWERSHELL_AUMID
         );
         assert_eq!(
-            aumid(Path::new(r"C:\r\target\release"), "dev.marshell.app"),
+            aumid(Path::new(r"C:\r\target\release"), "dev.stackade.app"),
             POWERSHELL_AUMID
         );
         assert_eq!(
-            aumid(Path::new(r"C:\Program Files\Marshell"), "dev.marshell.app"),
-            "dev.marshell.app"
+            aumid(Path::new(r"C:\Program Files\StackADE"), "dev.stackade.app"),
+            "dev.stackade.app"
         );
     }
 }

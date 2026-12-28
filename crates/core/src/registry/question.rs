@@ -1,7 +1,7 @@
 //! Whether a question of the harness waits for the person in a tab's terminal, and the one step that writes to a terminal
 //! only while none does (#510, #715).
 //!
-//! Marshell passes a permission request on at once, so the harness asks in its own terminal, and text typed there then
+//! StackADE passes a permission request on at once, so the harness asks in its own terminal, and text typed there then
 //! would answer it (a digit, `y`). The row's status says that a question waits, but the harness goes on reporting whatever
 //! runs beside it (another tool, a subagent), and with live status off there is no status. So the request itself is kept
 //! here, until something says that it is over, and the row goes on saying what it wants meanwhile (`Entry::keep_asking`).
@@ -11,11 +11,11 @@
 use super::{Entry, Registry, Reporter};
 use crate::agents::claude::status::is_question_tool;
 use crate::agents::common::WORKING;
-use marshell_protocol::api::{LiveState, LiveStatus, SessionMode, SessionState};
 use serde_json::Value;
+use stackade_protocol::api::{LiveState, LiveStatus, SessionMode, SessionState};
 
 /// How long after a permission request its `permission_prompt` notification may come: Claude Code sends it about six
-/// seconds after it asked. No longer than that needs, since a prompt whose request never reached Marshell is told by the
+/// seconds after it asked. No longer than that needs, since a prompt whose request never reached StackADE is told by the
 /// notification alone.
 const NOTICE_MS: u64 = 10_000;
 
@@ -31,7 +31,7 @@ pub enum Typed {
     /// An arrow, Tab, Page Up or Page Down, or a mouse button, which only moves in a prompt or brings the focus to the
     /// terminal: every question stays open.
     Step,
-    /// Anything else: a letter, a paste, text Marshell fills in. It may have answered (Codex CLI takes `y`), so Marshell
+    /// Anything else: a letter, a paste, text StackADE fills in. It may have answered (Codex CLI takes `y`), so StackADE
     /// types there again and the harness's next event sets the row, but the row itself claims nothing.
     Text,
 }
@@ -81,7 +81,7 @@ impl Questions {
     }
 }
 
-/// A permission request Marshell passed on.
+/// A permission request StackADE passed on.
 #[derive(Debug)]
 struct Asked {
     /// The call it asks about.
@@ -162,7 +162,7 @@ impl Asked {
 }
 
 impl Entry {
-    /// Whether a question waits for the person in the terminal, as far as Marshell can tell. Any key typed since counts as
+    /// Whether a question waits for the person in the terminal, as far as StackADE can tell. Any key typed since counts as
     /// the answer to one that only the status tells: a dialog dismissed with Escape sends no hook, so the row goes on
     /// saying that it waits.
     fn awaits_answer(&self) -> bool {
@@ -230,11 +230,11 @@ impl Entry {
         })
     }
 
-    /// Whether hook event `body` ends the turn of a Codex CLI that reviews its own requests: one Marshell launched in Full
+    /// Whether hook event `body` ends the turn of a Codex CLI that reviews its own requests: one StackADE launched in Full
     /// auto (`--approve-for-me`). Its reviewer may have refused a request with no event, so the end of the turn is what
     /// says that its questions are over. In no other mode: there Codex sent a `Stop` while an approval was still open
     /// (`docs/research/2026-12-26-harness-status-live-check.md`, finding 4), and text typed then would answer it. Nor for
-    /// a Codex typed in the tab, whose mode Marshell doesn't know.
+    /// a Codex typed in the tab, whose mode StackADE doesn't know.
     fn ends_reviewed_turn(&self, body: &Value) -> bool {
         body.get("hook_event_name").and_then(Value::as_str) == Some("Stop")
             && body.get("agent_id").is_none()
@@ -284,7 +284,7 @@ impl Entry {
 }
 
 impl Registry {
-    /// Keeps permission request `request`, which Marshell passes on, until its question is over. Only for a row that takes
+    /// Keeps permission request `request`, which StackADE passes on, until its question is over. Only for a row that takes
     /// the reports of the session it came from.
     pub fn question_asked<'a>(&self, by: impl Into<Reporter<'a>>, request: &Value) {
         if let Some(entry) = self.state.lock().unwrap().open_folding_mut(by.into()) {
@@ -415,7 +415,7 @@ mod tests {
         })
     }
 
-    /// #715: a request Marshell passed on is a question in the terminal, and nothing is written behind it, though the row
+    /// #715: a request StackADE passed on is a question in the terminal, and nothing is written behind it, though the row
     /// has no status (live status off). A tool that ran beside it, a subagent's events and a `Stop` don't end it.
     #[test]
     fn nothing_is_written_while_a_passed_request_waits() {
@@ -535,7 +535,7 @@ mod tests {
     /// (`docs/research/2026-12-26-harness-status-live-check.md`, finding 4), and Claude Code's Full auto has no such reviewer.
     #[test]
     fn a_turns_end_ends_a_question_only_where_codex_reviews_its_own() {
-        use marshell_protocol::api::SessionMode::*;
+        use stackade_protocol::api::SessionMode::*;
         let stopped = |reg: &Registry| {
             reg.question_asked("a", &request());
             reg.question_followed("a", &event("Stop"));
@@ -575,7 +575,7 @@ mod tests {
     fn a_codex_typed_in_a_tab_launched_in_full_auto_keeps_its_question_past_its_stop() {
         let full_auto = |agent: &str| {
             let reg = launched(agent);
-            reg.set_mode("a", Some(marshell_protocol::api::SessionMode::FullAuto));
+            reg.set_mode("a", Some(stackade_protocol::api::SessionMode::FullAuto));
             reg
         };
         let displaced = full_auto("claude");
@@ -617,7 +617,7 @@ mod tests {
         assert!(!reg.awaits_answer("a"));
     }
 
-    /// A key typed while a request is on its way to the row can't be its answer: the harness shows its prompt once Marshell
+    /// A key typed while a request is on its way to the row can't be its answer: the harness shows its prompt once StackADE
     /// has passed the request on, after the fold. So the row asks all the same, and the next answer key ends it.
     #[test]
     fn an_answer_key_before_the_row_shows_the_request_leaves_it_asking() {
@@ -633,7 +633,7 @@ mod tests {
     }
 
     /// Claude Code's `permission_prompt` notification comes about six seconds after its request, answered or not by then. One
-    /// that comes later is of a prompt whose request never reached Marshell: it is a wait, right after an answer too.
+    /// that comes later is of a prompt whose request never reached StackADE: it is a wait, right after an answer too.
     #[test]
     fn a_permission_prompt_is_a_wait_again_once_the_answered_ones_time_is_past() {
         use crate::agents::claude::status::fold_event;
@@ -695,7 +695,7 @@ mod tests {
         }
     }
 
-    /// The text Marshell types counts as typed, but never as the answer to a request that comes after it, whatever their
+    /// The text StackADE types counts as typed, but never as the answer to a request that comes after it, whatever their
     /// clocks say: a request is folded a moment after it arrived.
     #[test]
     fn text_typed_before_a_request_is_no_answer_to_it() {

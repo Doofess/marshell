@@ -6,10 +6,10 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { installerUrl } from "./version.mjs";
 
-const ID = "Doofess.Marshell";
+const ID = "Doofess.StackADE";
 const MANIFEST_VERSION = "1.10.0";
 
-// An update that stops because a program is still running exits with this code (MARSHELL_HELD_EXIT in
+// An update that stops because a program is still running exits with this code (STACKADE_HELD_EXIT in
 // src-tauri/windows/hooks.nsh), and winget then prints its own file-in-use message. winget has no default
 // return codes for NSIS installers.
 export const FILE_IN_USE_EXIT = 32;
@@ -50,7 +50,7 @@ export function manifests({ version, sha256, releaseDate }) {
       "- Architecture: x64",
       `  InstallerUrl: ${installerUrl(version)}`,
       `  InstallerSha256: ${sha256}`,
-      "  ProductCode: Marshell",
+      "  ProductCode: StackADE",
       ...tail("installer"),
     ].join("\n"),
     [`${ID}.locale.en-US.yaml`]: [
@@ -59,7 +59,7 @@ export function manifests({ version, sha256, releaseDate }) {
       "Publisher: Doofess",
       "PublisherUrl: https://github.com/Doofess",
       `PublisherSupportUrl: ${repo}/issues`,
-      "PackageName: Marshell",
+      "PackageName: StackADE",
       `PackageUrl: ${repo}`,
       "License: MIT",
       `LicenseUrl: ${repo}/blob/main/LICENSE`,

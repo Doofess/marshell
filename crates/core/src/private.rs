@@ -1,4 +1,4 @@
-//! Makes the Marshell home owner-only, so the endpoint token, the history and the attachments under it are
+//! Makes the StackADE home owner-only, so the endpoint token, the history and the attachments under it are
 //! unreadable to other local accounts. Run once on every start, before anything is written there.
 
 use std::path::Path;

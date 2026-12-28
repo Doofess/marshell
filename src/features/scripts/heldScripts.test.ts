@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { RepoScripts } from "../../generated/RepoScripts";
 import { heldFor, reread, type HeldScripts } from "./heldScripts";
 
-const scripts = (root: string, patch: Partial<RepoScripts> = {}): RepoScripts => ({ root, file: `${root}\\marshell.json`, hash: "h", setup: null, run: "pnpm dev", teardown: null, trusted: false, problem: null, ...patch });
+const scripts = (root: string, patch: Partial<RepoScripts> = {}): RepoScripts => ({ root, file: `${root}\\stackade.json`, hash: "h", setup: null, run: "pnpm dev", teardown: null, trusted: false, problem: null, ...patch });
 const held: HeldScripts = { id: "t1", dir: "C:\\dev\\app", scripts: scripts("C:\\dev\\app") };
 
 describe("heldFor", () => {

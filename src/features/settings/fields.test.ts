@@ -6,12 +6,12 @@ const f = (o: Partial<SettingField> = {}): SettingField => ({ key: "theme", labe
 describe("isEditable", () => {
   it("allows an ordinary field", () => expect(isEditable(f())).toEqual({ ok: true }));
   it("locks a managed field and says who set it", () => {
-    expect(isEditable(f({ scope: "managed" }))).toEqual({ ok: false, reason: "Set by your organisation. Marshell can't change it." });
+    expect(isEditable(f({ scope: "managed" }))).toEqual({ ok: false, reason: "Set by your organisation. StackADE can't change it." });
     expect(isEditable(f({ lockedBy: "managed" })).ok).toBe(false);
   });
   it("locks everything in a read-only or unparsable file, with the reason", () => {
-    expect(isEditable(f(), { readOnly: true })).toEqual({ ok: false, reason: "This file is read-only, so Marshell can't save changes." });
-    expect(isEditable(f(), { unparsable: true })).toEqual({ ok: false, reason: "This file does not parse, so Marshell won't edit it." });
+    expect(isEditable(f(), { readOnly: true })).toEqual({ ok: false, reason: "This file is read-only, so StackADE can't save changes." });
+    expect(isEditable(f(), { unparsable: true })).toEqual({ ok: false, reason: "This file does not parse, so StackADE won't edit it." });
   });
 });
 describe("appliesNote", () => {

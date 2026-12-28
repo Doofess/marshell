@@ -1,13 +1,13 @@
 use crate::paths;
-use marshell_protocol::brand;
+use stackade_protocol::brand;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The bridge program the agents' hooks run.
-pub const BRIDGE_EXE: &str = "marshell-hook";
-/// The `marshell` command line program (`marshell uninstall`).
+pub const BRIDGE_EXE: &str = "stackade-hook";
+/// The `stade` command line program (`stade uninstall`).
 pub const CLI_EXE: &str = brand::CLI_BIN;
 
 /// What `install` did to `<home>/bin/<name>`.
@@ -24,8 +24,8 @@ pub fn source_next_to(exe: &Path, name: &str) -> Option<PathBuf> {
     source.is_file().then_some(source)
 }
 
-/// Puts the bridge and the `marshell` program from `source_dir` into `<home>/bin`. A missing bridge is a
-/// `NotFound` error naming the path, since hooks would fail without it; a missing `marshell` is skipped. One
+/// Puts the bridge and the `stade` program from `source_dir` into `<home>/bin`. A missing bridge is a
+/// `NotFound` error naming the path, since hooks would fail without it; a missing `stade` is skipped. One
 /// call at a time, so the launch thread and a plan request cannot both stage the same `.new` copy.
 pub fn ensure(source_dir: &Path, home: &Path) -> io::Result<()> {
     static LOCK: Mutex<()> = Mutex::new(());
@@ -150,7 +150,7 @@ mod tests {
     #[test]
     fn app_record_holds_the_exe() {
         let home = tempfile::tempdir().unwrap();
-        let exe = home.path().join("Marshell.exe");
+        let exe = home.path().join("StackADE.exe");
         write_app_record(home.path(), &exe).unwrap();
         let json: serde_json::Value =
             serde_json::from_slice(&std::fs::read(paths::app_record(home.path())).unwrap()).unwrap();

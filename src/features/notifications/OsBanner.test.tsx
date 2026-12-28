@@ -14,7 +14,7 @@ describe("OsBanner", () => {
       const h = html(os);
       expect(h).toContain(`data-os="${os}"`);
       expect(h).toContain('data-raises-window="false"');
-      expect(h).toContain(">Marshell<");
+      expect(h).toContain(">StackADE<");
       expect(h).toContain("api-server needs you");
       expect(h).toContain("Wants to run `npm test`");
       expect(h).toContain("my-app · api-server");

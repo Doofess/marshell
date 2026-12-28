@@ -15,7 +15,7 @@ use crate::changes::{Check, Halt, READ_BUDGET, collect};
 use crate::gitbox::GitBox;
 use crate::gitbox::refs::{self, Oid};
 use gh::GhError;
-use marshell_protocol::api::GithubKind;
+use stackade_protocol::api::GithubKind;
 use status::{NEXT_IDLE_MS, Snapshot};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -36,7 +36,7 @@ pub const COMMITS_MAX: usize = 100;
 /// The most (checkout, branch) keys kept; a key with an ask in flight is never dropped.
 const MAX_KEYS: usize = 64;
 
-/// Whether `b` is a branch name Marshell hands to git or GitHub: a valid ref under `refs/heads/` (which
+/// Whether `b` is a branch name StackADE hands to git or GitHub: a valid ref under `refs/heads/` (which
 /// `refs::valid_name` checks as a whole ref, never a bare branch), not starting with `-` (an option) or
 /// `+` (a forced refspec), and holding nothing git reads as a revision (`~`, `^`, `@{`, a lone `@`), so
 /// `refs/heads/<b>` on a push's left side can only ever name that branch.
@@ -88,7 +88,7 @@ pub(crate) fn hides(c: char) -> bool {
     )
 }
 
-/// `text` as one line of plain characters, for anything from GitHub or from git that Marshell shows: every control
+/// `text` as one line of plain characters, for anything from GitHub or from git that StackADE shows: every control
 /// character, and every character `hides` names, becomes one space, and the result is cut at `max` characters (not
 /// bytes).
 pub fn plain(text: &str, max: usize) -> String {
@@ -354,7 +354,7 @@ impl GithubState {
         branch: &str,
         pull: &str,
         number: u32,
-    ) -> Option<marshell_protocol::api::PullThreads> {
+    ) -> Option<stackade_protocol::api::PullThreads> {
         let inner = self.lock();
         let at = inner.position(checkout, branch)?;
         let (read_at, read) = inner.keys[at].threads.as_ref()?;
@@ -411,7 +411,7 @@ impl GithubState {
                 .find(|c| {
                     matches!(
                         c.status.state,
-                        marshell_protocol::api::PullState::Open | marshell_protocol::api::PullState::Draft
+                        stackade_protocol::api::PullState::Open | stackade_protocol::api::PullState::Draft
                     )
                 })
                 .map(|c| c.status.base.clone()),
@@ -808,7 +808,7 @@ mod tests {
     /// A read of pull request `pull` (#`number`) with the threads `T1` (can resolve and reply, first comment 11) and
     /// `T2` (resolved, can unresolve, first comment 22).
     fn read_of_pull(pull: &str, number: u32) -> threads::Read {
-        use marshell_protocol::api::{CommentSide, PullThreads, ReviewThread};
+        use stackade_protocol::api::{CommentSide, PullThreads, ReviewThread};
         let thread = |id: &str, resolved: bool| ReviewThread {
             id: id.to_string(),
             path: "a.txt".to_string(),

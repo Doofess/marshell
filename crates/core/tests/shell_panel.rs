@@ -4,8 +4,8 @@ mod common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use marshell_core::server::{AppState, router};
-use marshell_protocol::api::{Profile, ShellFamily};
+use stackade_core::server::{AppState, router};
+use stackade_protocol::api::{Profile, ShellFamily};
 use std::path::Path;
 use std::time::{Duration, Instant};
 use tower::ServiceExt;
@@ -19,7 +19,7 @@ fn state_in(home: &Path) -> AppState {
 }
 
 /// A state whose profile starts in `profile_cwd` and whose core has `default_folder` (None: no default folder).
-/// Tests name scratch folders only; none reads or makes the real `~/Marshell`.
+/// Tests name scratch folders only; none reads or makes the real `~/StackADE`.
 fn state_with(home: &Path, profile_cwd: Option<&Path>, default_folder: Option<&Path>) -> AppState {
     common::tie_children_to_test();
     let profile = Profile {
@@ -607,7 +607,7 @@ async fn the_panel_shell_keeps_its_id_when_adopted() {
         command: vec![
             env!("CARGO_BIN_EXE_fake-agent").into(),
             "env-value".into(),
-            "MARSHELL_TERMINAL_ID".into(),
+            "STACKADE_TERMINAL_ID".into(),
         ],
         family: ShellFamily::Posix,
         cwd: None,
@@ -628,7 +628,7 @@ async fn the_panel_shell_keeps_its_id_when_adopted() {
 
     // The shell is not listed, and it already knows the id it will keep: its tab id.
     let start = Instant::now();
-    let want = format!("MARSHELL_TERMINAL_ID={panel}");
+    let want = format!("STACKADE_TERMINAL_ID={panel}");
     while !screen_of(&state, &panel).contains(&want) {
         assert!(
             start.elapsed() < Duration::from_secs(10),

@@ -5,7 +5,7 @@
 //! is built only here, from the request's few fields and from what the core read itself (`AskContext`).
 
 use super::{command_safe, plain};
-use marshell_protocol::api::AskRequest;
+use stackade_protocol::api::AskRequest;
 
 /// What the text needs that a request can't supply: the core reads it from the checkout and from GitHub's last answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,11 +21,11 @@ pub struct AskContext {
 }
 
 /// The refusal for a check whose name is empty once cleaned.
-pub const NO_CHECK_NAME: &str = "That check has no name Marshell can type.";
+pub const NO_CHECK_NAME: &str = "That check has no name StackADE can type.";
 /// The refusal for a plain-shell copy of a default branch that can't go in a command.
 pub const NO_COMMAND_NAME: &str = "The default branch's name can't be put in a command safely.";
 /// The refusal for a branch or base with no name left once cleaned.
-pub const NO_BRANCH_NAME: &str = "That branch has no name Marshell can type.";
+pub const NO_BRANCH_NAME: &str = "That branch has no name StackADE can type.";
 
 /// The longest name put in prose.
 const NAME_MAX: usize = 200;

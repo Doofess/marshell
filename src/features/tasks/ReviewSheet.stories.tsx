@@ -10,7 +10,7 @@ import { initialReview, type ReviewStep } from "./reviewState";
 const meta: Meta = { title: "Tasks/Review sheet", parameters: { layout: "fullscreen" } };
 export default meta;
 
-const TASK: Task = { id: "t1", name: "fix-login", branch: "marshell/fix-login", base_branch: "main", repo_root: "C:\\dev\\my-app", path: "C:\\Users\\me\\.marshell\\worktrees\\my-app\\fix-login", created_ms: 1, folder_missing: false };
+const TASK: Task = { id: "t1", name: "fix-login", branch: "stackade/fix-login", base_branch: "main", repo_root: "C:\\dev\\my-app", path: "C:\\Users\\me\\.stackade\\worktrees\\my-app\\fix-login", created_ms: 1, folder_missing: false };
 
 const MODIFIED = [
   "diff --git a/src/login.ts b/src/login.ts",
@@ -60,8 +60,8 @@ export const BinaryFile: StoryObj = { render: () => show("A binary file: a sente
 export const Truncated: StoryObj = { render: () => show("The diff was cut at the size limit", { ...CHANGES, truncated: true }, 3) };
 export const Empty: StoryObj = { render: () => show("No changes yet: Merge back is disabled", { files: [], diff: "", truncated: false, ahead: 0, uncommitted: false }) };
 
-const MERGE_PLAN: MergePlan = { blocker: null, warnings: [], commands: ["git add -A", 'git merge --no-ff -m "Fix login" marshell/fix-login'] };
-const REMOVE_PLAN: RemovePlan = { warnings: [], sessions: 0, commands: ["git worktree remove C:\Users\me\.marshell\worktrees\my-app\fix-login", "git branch -d marshell/fix-login"] };
+const MERGE_PLAN: MergePlan = { blocker: null, warnings: [], commands: ["git add -A", 'git merge --no-ff -m "Fix login" stackade/fix-login'] };
+const REMOVE_PLAN: RemovePlan = { warnings: [], sessions: 0, commands: ["git worktree remove C:\Users\me\.stackade\worktrees\my-app\fix-login", "git branch -d stackade/fix-login"] };
 const merge = (over: Partial<NonNullable<ReviewViewProps["merge"]>> = {}) => ({ message: "Fix login", remove: true, plan: MERGE_PLAN, ready: true, error: null, onMessage: noop, onRemoveChange: noop, onConfirm: noop, ...over });
 
 export const MergeStep: StoryObj = { render: () => show("Merge: the message, the checkbox and the commands that will run", CHANGES, 3, "merge", { merge: merge() }) };
@@ -72,5 +72,5 @@ export const Conflict: StoryObj = {
   render: () => show("Merging stopped on a conflict, with the agent's button", CHANGES, 3, "conflict", { conflictFiles: ["src/login.ts", "src/session.ts"], agentName: "Claude Code", onAskAgent: noop }),
 };
 export const RemoveWithWarnings: StoryObj = {
-  render: () => show("Remove with warnings: the button says Remove anyway", CHANGES, 3, "remove", { remove: { plan: { ...REMOVE_PLAN, warnings: ["2 commits on marshell/fix-login are not merged."] }, ready: true, error: null, onConfirm: noop } }),
+  render: () => show("Remove with warnings: the button says Remove anyway", CHANGES, 3, "remove", { remove: { plan: { ...REMOVE_PLAN, warnings: ["2 commits on stackade/fix-login are not merged."] }, ready: true, error: null, onConfirm: noop } }),
 };

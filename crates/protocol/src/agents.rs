@@ -1,12 +1,12 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-/// How far an agent's settings file carries Marshell's hooks.
+/// How far an agent's settings file carries StackADE's hooks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub enum HookInstall {
-    /// No Marshell entries.
+    /// No StackADE entries.
     None,
     /// All entries and the status line are in place.
     Installed,
@@ -16,25 +16,25 @@ pub enum HookInstall {
     Orphaned,
 }
 
-/// Whether the `marshell` skill file is in place for an agent, judged by the file's hash.
+/// Whether the `stackade` skill file is in place for an agent, judged by the file's hash.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 #[ts(export)]
 pub enum SkillInstall {
     /// No skill file.
     None,
-    /// The file holds the text this Marshell ships.
+    /// The file holds the text this StackADE ships.
     Installed,
-    /// The file holds a text an earlier Marshell shipped.
+    /// The file holds a text an earlier StackADE shipped.
     Outdated,
-    /// The file holds anything else: the person edited it, or Marshell didn't write it.
+    /// The file holds anything else: the person edited it, or StackADE didn't write it.
     Edited,
-    /// Marshell can't touch the file: it can't be read, it is too large, or the config guard refuses its path.
+    /// StackADE can't touch the file: it can't be read, it is too large, or the config guard refuses its path.
     /// `AgentSetup::skill_problem` says why.
     Unavailable,
 }
 
-/// Whether Codex trusts the hook entries Marshell added, as its `config.toml` records it.
+/// Whether Codex trusts the hook entries StackADE added, as its `config.toml` records it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
@@ -67,7 +67,7 @@ pub struct ParseProblem {
     pub message: String,
 }
 
-/// What Marshell knows about one agent's setup: the CLI, its settings file and the hooks in it.
+/// What StackADE knows about one agent's setup: the CLI, its settings file and the hooks in it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct AgentSetup {
@@ -82,7 +82,7 @@ pub struct AgentSetup {
     #[ts(optional)]
     pub exe_path: Option<String>,
     pub settings_path: String,
-    /// The agent's own setting that skips every prompt unless Marshell's explicit mode flags override it.
+    /// The agent's own setting that skips every prompt unless StackADE's explicit mode flags override it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub skips_all: Option<String>,
@@ -101,22 +101,22 @@ pub struct AgentSetup {
     pub hooks: HookInstall,
     /// The PermissionRequest hook is in place.
     pub approve_installed: bool,
-    /// A status line that is not Marshell's, or the one the chain keeps.
+    /// A status line that is not StackADE's, or the one the chain keeps.
     pub has_own_statusline: bool,
     /// Ours is in place and the chain holds the user's.
     pub chained: bool,
     /// The person has to trust the hooks inside the agent before it runs them (Codex).
     pub needs_trust: bool,
-    /// What the agent's own config says about Marshell's hook entries; absent when it holds none of ours
+    /// What the agent's own config says about StackADE's hook entries; absent when it holds none of ours
     /// or when the agent has no such trust.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub trust: Option<HookTrust>,
     pub bridge_path: String,
     pub snapshots_dir: String,
-    /// What the file at `skill_path` holds: none, Marshell's current skill, an older one, or other text.
+    /// What the file at `skill_path` holds: none, StackADE's current skill, an older one, or other text.
     pub skill: SkillInstall,
-    /// Where this agent's user-level `marshell` skill file goes.
+    /// Where this agent's user-level `stackade` skill file goes.
     pub skill_path: String,
     /// Why the skill is `unavailable`; absent for every other state.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -124,7 +124,7 @@ pub struct AgentSetup {
     pub skill_problem: Option<String>,
 }
 
-/// Whether one agent's CLI is on this machine, which is all Marshell knows about an agent it has no adapter for.
+/// Whether one agent's CLI is on this machine, which is all StackADE knows about an agent it has no adapter for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct AgentFound {
@@ -152,10 +152,10 @@ pub struct HookPlanRequest {
     pub status: bool,
     /// Keep the user's own status line working through the chain.
     pub statusline: bool,
-    /// Add the PermissionRequest hook so requests can be answered from Marshell.
+    /// Add the PermissionRequest hook so requests can be answered from StackADE.
     #[serde(default)]
     pub approve: bool,
-    /// Add the `marshell` skill file to the same preview.
+    /// Add the `stackade` skill file to the same preview.
     #[serde(default)]
     pub skill: bool,
     /// Plan inside this WSL distro, whose files and bridge path are the distro's, instead of for Windows. It must

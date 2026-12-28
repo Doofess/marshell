@@ -13,7 +13,7 @@ export function OsBanner({ os, banner, caption = false }: { os: Os; banner: Bann
       <article className="os-banner" data-os={os} data-raises-window="false" aria-label={`${banner.title}. ${banner.body}`}>
         <header className="os-banner__head">
           <Logo size={16} decorative />
-          <p className="os-banner__app">Marshell</p>
+          <p className="os-banner__app">StackADE</p>
           <p className="os-banner__meta" dir="auto">
             {banner.meta}
           </p>

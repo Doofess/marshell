@@ -87,7 +87,7 @@ describe("MainWindow: layouts", () => {
 describe("MainWindow: logo and accent", () => {
   it("shows the app logo and its name in the bar, as the app menu button named for what it shows", () => {
     const h = html();
-    expect(h).toMatch(/<button[^>]*aria-label="Marshell menu"[^>]*aria-haspopup="menu"[^>]*><svg class="logo"[\s\S]*?<svg class="wordmark"/);
+    expect(h).toMatch(/<button[^>]*aria-label="StackADE menu"[^>]*aria-haspopup="menu"[^>]*><svg class="logo"[\s\S]*?<svg class="wordmark"/);
   });
   it("drops the name when the sidebar is the rail, keeping the icon", () => {
     const h = html({ sidebarPref: "rail" });
@@ -95,7 +95,7 @@ describe("MainWindow: logo and accent", () => {
     expect(h).not.toContain('class="wordmark"');
   });
   it("hides the logo's own name inside that button, so it is not announced twice", () => {
-    expect(html()).not.toContain('aria-label="Marshell"');
+    expect(html()).not.toContain('aria-label="StackADE"');
   });
   it("keeps the logo when the sidebar is the rail, with the palette button as an icon only", () => {
     const h = html({ sidebarPref: "rail" });
@@ -312,7 +312,7 @@ describe("MainWindow: with no sessions", () => {
   });
   it("still has the bar and the window controls", () => {
     const h = html({ rows: [], requests: [], selectedId: "none" });
-    for (const s of ["Marshell menu", "Minimize", "Command palette"]) expect(h, s).toContain(`aria-label="${s}"`);
+    for (const s of ["StackADE menu", "Minimize", "Command palette"]) expect(h, s).toContain(`aria-label="${s}"`);
     expect(h).not.toContain("session-header");
   });
 });
@@ -321,12 +321,12 @@ describe("MainWindow: the brand button in focus mode", () => {
   it("is not rendered when the bar's side column is hidden, so keyboard focus can never land on something nobody sees", () => {
     const h = html({ layout: "focus", sidebarPref: "focus" });
     expect(h).not.toContain("window__brand");
-    expect(h).not.toContain("Marshell menu");
+    expect(h).not.toContain("StackADE menu");
     expect(h).not.toContain("Command palette");
   });
   it("is there in the expanded sidebar and in the rail", () => {
-    expect(html()).toContain("Marshell menu");
-    expect(html({ layout: "rail" })).toContain("Marshell menu");
+    expect(html()).toContain("StackADE menu");
+    expect(html({ layout: "rail" })).toContain("StackADE menu");
   });
   it("says whether the app menu is open, as the Menu button in the sidebar does", () => {
     const brand = (p: Parameters<typeof html>[0]) => html(p).match(/<button[^>]*class="window__brand"[^>]*>/)![0];
@@ -348,7 +348,7 @@ describe("MainWindow: the brand button in focus mode", () => {
   it("keeps aria-haspopup and its name", () => {
     const tag = html().match(/<button[^>]*class="window__brand"[^>]*>/)![0];
     expect(tag).toContain('aria-haspopup="menu"');
-    expect(tag).toContain('aria-label="Marshell menu"');
+    expect(tag).toContain('aria-label="StackADE menu"');
   });
 });
 

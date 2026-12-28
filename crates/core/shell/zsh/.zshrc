@@ -1,12 +1,12 @@
-# Marshell: loads your .zshrc, then Marshell's prompt marks. See .zshenv here.
+# StackADE: loads your .zshrc, then StackADE's prompt marks. See .zshenv here.
 
-ZDOTDIR=$__marshell_user
+ZDOTDIR=$__stackade_user
 [[ -r $ZDOTDIR/.zshrc ]] && source "$ZDOTDIR/.zshrc"
-__marshell_user=$ZDOTDIR
-source "${__marshell_shim:h}/marshell.zsh"
+__stackade_user=$ZDOTDIR
+source "${__stackade_shim:h}/stackade.zsh"
 
 if [[ -o login ]]; then
-    ZDOTDIR=$__marshell_shim
+    ZDOTDIR=$__stackade_shim
 else
-    __marshell_restore
+    __stackade_restore
 fi

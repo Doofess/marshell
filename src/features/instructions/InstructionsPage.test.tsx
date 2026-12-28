@@ -10,7 +10,7 @@ import { InstructionsPage } from "./InstructionsPage";
 import { type Draft, newDraft } from "./instructionsModel";
 
 const noop = () => {};
-const row = (over: Partial<CopyRow> = {}): CopyRow => ({ cli: "claude", path: ".claude/rules/marshell-style.md", state: "in_sync", notes: [], ...over });
+const row = (over: Partial<CopyRow> = {}): CopyRow => ({ cli: "claude", path: ".claude/rules/stackade-style.md", state: "in_sync", notes: [], ...over });
 const docView = (name: string, rows: CopyRow[] = [row()]): DocView => ({
   doc: { name, scope: "project", path: `docs/instructions/${name}.md`, description: "How we write", clis: ["claude", "codex"], globs: [], enabled: true, body: "Be brief.", hash: "abc" },
   rows,
@@ -158,9 +158,9 @@ describe("CopiesReview", () => {
     expect(h).not.toContain(">Apply<");
   });
   it("says why a refused file can't change, and offers no working Apply", () => {
-    const refusedFile = { ...COPIES_PREVIEW.files[0]!, path: "C:/p/.claude/rules/marshell-a.md", diff: "", status: { kind: "refused" as const, reason: "readOnly" as const, detail: "it is read-only" } };
+    const refusedFile = { ...COPIES_PREVIEW.files[0]!, path: "C:/p/.claude/rules/stackade-a.md", diff: "", status: { kind: "refused" as const, reason: "readOnly" as const, detail: "it is read-only" } };
     const h = sheet({ preview: { ...COPIES_PREVIEW, can_apply: false, files: [...COPIES_PREVIEW.files, refusedFile] } });
-    expect(h).toContain('Marshell will not edit <code dir="auto">C:/p/.claude/rules/marshell-a.md</code>: it is read-only');
+    expect(h).toContain('StackADE will not edit <code dir="auto">C:/p/.claude/rules/stackade-a.md</code>: it is read-only');
 
     expect(h).toMatch(/aria-disabled="true">Apply</);
   });

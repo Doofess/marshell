@@ -5,7 +5,7 @@ import { applyPreview, planInstall, type HookAgent } from "../../lib/api/agents"
 import type { Capability } from "../onboarding/consent";
 import { DEFAULT_WANT, installRequest, startsOpen, type InstallFlow, type Want } from "./agentsState";
 
-export const UNREACHABLE = "Couldn't reach Marshell's core. Try again in a moment.";
+export const UNREACHABLE = "Couldn't reach StackADE's core. Try again in a moment.";
 
 /** The text to show for a request that failed: the core's own words for a refusal, a plain line for anything else. */
 export const failureText = (e: unknown): string => (e instanceof ApiError ? e.message : UNREACHABLE);

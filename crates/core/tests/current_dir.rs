@@ -9,8 +9,8 @@ mod common;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use futures_util::StreamExt;
-use marshell_core::server::{AppState, CoreConfig, RunningCore, router, start};
-use marshell_protocol::api::{Profile, ShellFamily};
+use stackade_core::server::{AppState, CoreConfig, RunningCore, router, start};
+use stackade_protocol::api::{Profile, ShellFamily};
 use std::path::Path;
 use std::time::{Duration, Instant};
 use tokio_tungstenite::tungstenite::Message;
@@ -92,7 +92,7 @@ fn text(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
-/// The OSC 7 report a shell prints for `dir` on `host`, its path percent-encoded as Marshell's scripts encode it.
+/// The OSC 7 report a shell prints for `dir` on `host`, its path percent-encoded as StackADE's scripts encode it.
 fn osc7(host: &str, dir: &str) -> String {
     let mut path = String::new();
     for byte in dir.bytes() {
@@ -145,8 +145,8 @@ async fn a_tab_that_has_reported_nothing_is_in_its_launch_directory() {
     stop(&st, &tab);
 }
 
-/// A shell Marshell has no integration script for still reports its directory (a prompt theme's own OSC 7), and the
-/// tab follows it as it follows one of Marshell's own shells.
+/// A shell StackADE has no integration script for still reports its directory (a prompt theme's own OSC 7), and the
+/// tab follows it as it follows one of StackADE's own shells.
 #[tokio::test]
 async fn the_shells_report_moves_the_current_directory_and_the_launch_directory_stays() {
     let home = tempfile::tempdir().unwrap();
@@ -312,7 +312,7 @@ async fn a_resume_that_cannot_start_keeps_the_saved_current_directory() {
     });
     std::fs::write(home.path().join("layout.json"), doc.to_string()).unwrap();
     let missing = Profile {
-        command: vec![text(&home.path().join("no-such-shell-marshell-test.exe"))],
+        command: vec![text(&home.path().join("no-such-shell-stackade-test.exe"))],
         ..profile("gone", &[])
     };
     let st = state_in(home.path(), vec![missing]);
@@ -431,7 +431,7 @@ async fn the_current_project_is_pushed_on_the_events_socket() {
     core.shutdown();
 }
 
-/// ADR 0008: a network directory is no project Marshell opens, so a tab there names none, not the share's text. A
+/// ADR 0008: a network directory is no project StackADE opens, so a tab there names none, not the share's text. A
 /// tab beside it in a checkout shows the lookups have run.
 #[tokio::test]
 async fn a_tab_in_a_network_directory_has_no_current_project() {
@@ -490,7 +490,7 @@ async fn wsl_tab_in_a_checkout(
     let report = osc7("localhost", &linux);
     let wsl = Profile {
         family: ShellFamily::Wsl,
-        ..profile("wsl", &["emit", &report, "-d", "MarshellNoSuchDistro"])
+        ..profile("wsl", &["emit", &report, "-d", "StackadeNoSuchDistro"])
     };
     let st = state_in(home.path(), vec![wsl])
         .with_running_distros(running)
@@ -530,7 +530,7 @@ async fn a_wsl_tab_names_a_current_project_only_while_its_distro_runs() {
     assert!(info.get("current_project").is_none(), "{info}");
     stop(&st, &tab);
 
-    let (st, app, tab, repo, _dirs) = wsl_tab_in_a_checkout(|| vec!["MarshellNoSuchDistro".into()]).await;
+    let (st, app, tab, repo, _dirs) = wsl_tab_in_a_checkout(|| vec!["StackadeNoSuchDistro".into()]).await;
     until_row(&app, &tab, "the tab names its checkout", |r| {
         r["current_project"] == repo.as_str()
     })
@@ -568,10 +568,10 @@ async fn a_resumed_wsl_tab_names_its_current_project_once_its_process_starts() {
     std::fs::write(home.path().join("layout.json"), doc.to_string()).unwrap();
     let wsl = Profile {
         family: ShellFamily::Wsl,
-        ..profile("wsl", &["sleep", "-d", "MarshellNoSuchDistro"])
+        ..profile("wsl", &["sleep", "-d", "StackadeNoSuchDistro"])
     };
     let st = state_in(home.path(), vec![wsl])
-        .with_running_distros(|| vec!["MarshellNoSuchDistro".into()])
+        .with_running_distros(|| vec!["StackadeNoSuchDistro".into()])
         .with_default_distro(|| None);
     let app = router(st.clone());
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -656,7 +656,7 @@ async fn a_wsl_tab_of_the_default_distro_never_has_it_asked() {
         .with_running_distros(Vec::new)
         .with_default_distro(|| {
             DEFAULT_ASKED.fetch_add(1, Ordering::SeqCst);
-            Some("MarshellNoSuchDistro".into())
+            Some("StackadeNoSuchDistro".into())
         });
     let app = router(st.clone());
     let tab = open(&app, "wsl", launch.path()).await;
@@ -737,7 +737,7 @@ async fn events(core: &RunningCore) -> Ws {
         .unwrap();
     req.headers_mut().insert(
         "Sec-WebSocket-Protocol",
-        format!("marshell.v1, token.{}", core.endpoint.token).parse().unwrap(),
+        format!("stackade.v1, token.{}", core.endpoint.token).parse().unwrap(),
     );
     let (ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
     ws

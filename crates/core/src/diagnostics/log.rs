@@ -1,9 +1,9 @@
-//! Marshell's own log: `<home>/logs/marshell.log`, redacted, capped at 5 files of 2 MiB.
+//! StackADE's own log: `<home>/logs/stackade.log`, redacted, capped at 5 files of 2 MiB.
 
 use crate::diagnostics::redact::{self, Redactor};
 use crate::{paths, store};
 use anyhow::Context;
-use marshell_protocol::diagnostics::LoggingState;
+use stackade_protocol::diagnostics::LoggingState;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -211,7 +211,7 @@ type FilterHandle = reload::Handle<Targets, Registry>;
 static HANDLE: OnceLock<FilterHandle> = OnceLock::new();
 static DETAILED: AtomicBool = AtomicBool::new(false);
 
-/// Marshell's crates log at info (debug when detailed); everything else only at warn.
+/// StackADE's crates log at info (debug when detailed); everything else only at warn.
 fn targets(detailed: bool) -> Targets {
     let level = if detailed {
         LevelFilter::DEBUG
@@ -219,18 +219,18 @@ fn targets(detailed: bool) -> Targets {
         LevelFilter::INFO
     };
     Targets::new()
-        .with_target("marshell_core", level)
-        .with_target("marshell_app", level)
+        .with_target("stackade_core", level)
+        .with_target("stackade_app", level)
         .with_default(LevelFilter::WARN)
 }
 
-/// Installs the global `tracing` subscriber, writing to `<home>/logs/marshell.log`. Errors when it already
+/// Installs the global `tracing` subscriber, writing to `<home>/logs/stackade.log`. Errors when it already
 /// ran, or when something else installed a subscriber first.
 pub fn init(home: &Path) -> anyhow::Result<()> {
     if HANDLE.get().is_some() {
         anyhow::bail!("logging is already running");
     }
-    let sink = Arc::new(RotatingFile::new(paths::marshell_log(home), MAX_BYTES, KEEP));
+    let sink = Arc::new(RotatingFile::new(paths::stackade_log(home), MAX_BYTES, KEEP));
     let writer = RedactingWriter::new(sink, redact::global());
     let (filter, handle) = reload::Layer::new(targets(false));
     let layer = fmt::layer().with_ansi(false).with_writer(writer).with_filter(filter);
@@ -244,7 +244,7 @@ pub fn init(home: &Path) -> anyhow::Result<()> {
         .map_err(|_| anyhow::anyhow!("logging is already running"))
 }
 
-/// Switches Marshell's crates to debug (or back to info). False when `init` never ran.
+/// Switches StackADE's crates to debug (or back to info). False when `init` never ran.
 pub fn set_detailed(on: bool) -> bool {
     let Some(handle) = HANDLE.get() else {
         return false;
@@ -274,7 +274,7 @@ mod tests {
         let mut found: Vec<_> = std::fs::read_dir(dir)
             .unwrap()
             .map(|e| e.unwrap().path())
-            .filter(|p| p.file_name().unwrap().to_string_lossy().starts_with("marshell.log"))
+            .filter(|p| p.file_name().unwrap().to_string_lossy().starts_with("stackade.log"))
             .collect();
         found.sort();
         found
@@ -283,7 +283,7 @@ mod tests {
     #[test]
     fn writes_lines_and_rotates_at_the_cap() {
         let dir = tempfile::tempdir().unwrap();
-        let log = RotatingFile::new(dir.path().join("marshell.log"), 100, 5);
+        let log = RotatingFile::new(dir.path().join("stackade.log"), 100, 5);
         for i in 0..30 {
             // 20 bytes with the newline.
             let line = format!("line {i:02} xxxxxxxxxxx\n");
@@ -298,17 +298,17 @@ mod tests {
         assert_eq!(
             names,
             [
-                "marshell.log",
-                "marshell.log.1",
-                "marshell.log.2",
-                "marshell.log.3",
-                "marshell.log.4"
+                "stackade.log",
+                "stackade.log.1",
+                "stackade.log.2",
+                "stackade.log.3",
+                "stackade.log.4"
             ]
         );
         for f in &files {
             assert!(std::fs::metadata(f).unwrap().len() <= 100, "{f:?}");
         }
-        let newest = std::fs::read_to_string(dir.path().join("marshell.log")).unwrap();
+        let newest = std::fs::read_to_string(dir.path().join("stackade.log")).unwrap();
         assert_eq!(newest.lines().last().unwrap(), "line 29 xxxxxxxxxxx");
     }
 
@@ -319,7 +319,7 @@ mod tests {
         use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
 
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("marshell.log");
+        let path = dir.path().join("stackade.log");
         let log = RotatingFile::new(path.clone(), 128 * 1024, 5);
         for n in 1..5 {
             std::fs::write(log.numbered(n), format!("older {n}\n")).unwrap();
@@ -351,7 +351,7 @@ mod tests {
         }
         let files = files_in(dir.path());
         assert_eq!(files.len(), 5);
-        assert!(!dir.path().join("marshell.log.rotating").exists());
+        assert!(!dir.path().join("stackade.log.rotating").exists());
         let text = files
             .iter()
             .map(|p| std::fs::read_to_string(p).unwrap())
@@ -365,8 +365,8 @@ mod tests {
     #[test]
     fn a_leftover_rotation_is_recovered_before_appending() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("marshell.log");
-        std::fs::write(dir.path().join("marshell.log.rotating"), "before crash\n").unwrap();
+        let path = dir.path().join("stackade.log");
+        std::fs::write(dir.path().join("stackade.log.rotating"), "before crash\n").unwrap();
         std::fs::write(&path, "after crash\n").unwrap();
         let log = RotatingFile::new(path.clone(), 100, 5);
         for n in 1..5 {
@@ -381,7 +381,7 @@ mod tests {
     #[test]
     fn rotation_keeps_five_whole_files_under_the_cap() {
         let dir = tempfile::tempdir().unwrap();
-        let log = Arc::new(RotatingFile::new(dir.path().join("marshell.log"), 4096, 5));
+        let log = Arc::new(RotatingFile::new(dir.path().join("stackade.log"), 4096, 5));
         let threads: Vec<_> = (0..8)
             .map(|n| {
                 let log = log.clone();
@@ -410,14 +410,14 @@ mod tests {
     #[test]
     fn log_lines_are_redacted() {
         let dir = tempfile::tempdir().unwrap();
-        let file = Arc::new(RotatingFile::new(dir.path().join("marshell.log"), 4096, 5));
+        let file = Arc::new(RotatingFile::new(dir.path().join("stackade.log"), 4096, 5));
         let redactor: &'static crate::diagnostics::redact::Redactor =
             Box::leak(Box::new(crate::diagnostics::redact::Redactor::new(None, None, None)));
         let make = RedactingWriter::new(file, redactor);
         let mut w = make.make_writer();
         w.write_all(b"key sk-ant-abcdefghij").unwrap();
         drop(w);
-        let text = std::fs::read_to_string(dir.path().join("marshell.log")).unwrap();
+        let text = std::fs::read_to_string(dir.path().join("stackade.log")).unwrap();
         assert_eq!(text, "key <anthropic-key>\n");
     }
 }

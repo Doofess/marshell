@@ -1,4 +1,4 @@
-//! `marshell-host --pipe <base> --core-pid <pid>`: the helper that runs one elevated session.
+//! `stackade-host --pipe <base> --core-pid <pid>`: the helper that runs one elevated session.
 //! It connects to the two pipes the core created, takes one Spawn frame, runs the program in a
 //! pty and pumps bytes. It accepts nothing but its frames (see the slice 6j2 plan).
 //!
@@ -46,18 +46,18 @@ fn parse_args(args: impl Iterator<Item = String>) -> Option<Args> {
 
 #[cfg(not(windows))]
 fn main() {
-    println!("marshell-host runs on Windows only.");
+    println!("stackade-host runs on Windows only.");
     std::process::exit(2);
 }
 
 #[cfg(windows)]
 fn main() {
     let Some(args) = parse_args(std::env::args().skip(1)) else {
-        eprintln!("usage: marshell-host --pipe <name> --core-pid <pid>");
+        eprintln!("usage: stackade-host --pipe <name> --core-pid <pid>");
         std::process::exit(2);
     };
     if !elevation_ok() {
-        eprintln!("marshell-host must run as administrator.");
+        eprintln!("stackade-host must run as administrator.");
         std::process::exit(3);
     }
     // Held until the process ends: closing it kills the whole tree.
@@ -82,7 +82,7 @@ fn main() {
 #[cfg(windows)]
 fn elevation_ok() -> bool {
     #[cfg(debug_assertions)]
-    if std::env::var("MARSHELL_HOST_ALLOW_UNELEVATED").as_deref() == Ok("1") {
+    if std::env::var("STACKADE_HOST_ALLOW_UNELEVATED").as_deref() == Ok("1") {
         return true;
     }
     win::is_elevated()
@@ -91,8 +91,8 @@ fn elevation_ok() -> bool {
 #[cfg(windows)]
 mod session {
     use super::{missing_cwd_message, pump, win};
-    use marshell_protocol::host::{FromHost, ToHost, read_to_host, write_from_host};
     use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
+    use stackade_protocol::host::{FromHost, ToHost, read_to_host, write_from_host};
     use std::ffi::OsString;
     use std::fs::File;
     use std::io::{Read, Write};
@@ -247,9 +247,9 @@ mod tests {
     #[test]
     fn a_missing_cwd_fails_with_the_copy() {
         assert_eq!(
-            missing_cwd_message(r"Z:\no-such-marshell-folder").as_deref(),
+            missing_cwd_message(r"Z:\no-such-stackade-folder").as_deref(),
             Some(
-                r"The folder Z:\no-such-marshell-folder can't be reached as administrator. A mapped or substituted drive is visible only to your own sessions. Nothing was started."
+                r"The folder Z:\no-such-stackade-folder can't be reached as administrator. A mapped or substituted drive is visible only to your own sessions. Nothing was started."
             )
         );
         assert_eq!(missing_cwd_message(r"C:\Windows"), None);

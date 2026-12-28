@@ -108,7 +108,7 @@ describe("toRow", () => {
   });
   it("a recognised harness's row shows no status however its terminal has been busy", () => {
     const live: LiveStatus = { state: "working", phrase: "Editing", since_ms: 0, recap: null, model: null, effort: null, context_pct: null, five_hour_pct: null, five_hour_resets_at: null, seven_day_pct: null, subagents: 0 };
-    for (const patch of [{ activity: "working" }, { activity: "idle" }, { status_note: "Copilot CLI 0.9 is older than Marshell knows" }, { live }, { attention: { message: "Asks", since_ms: 1, limited: true } }, { attention: { message: "Bell", since_ms: 1, limited: false } }, { attention: { message: null, since_ms: 1 } }, { stuck: { reason: "repeat", since_ms: 1 } }] satisfies Partial<SessionInfo>[]) {
+    for (const patch of [{ activity: "working" }, { activity: "idle" }, { status_note: "Copilot CLI 0.9 is older than StackADE knows" }, { live }, { attention: { message: "Asks", since_ms: 1, limited: true } }, { attention: { message: "Bell", since_ms: 1, limited: false } }, { attention: { message: null, since_ms: 1 } }, { stuck: { reason: "repeat", since_ms: 1 } }] satisfies Partial<SessionInfo>[]) {
       expect(toRow(info({ agent: "grok", ...(patch as Partial<SessionInfo>) }), PROFILES), JSON.stringify(patch)).toMatchObject({ status: "none", phrase: "" });
     }
   });
@@ -347,7 +347,7 @@ describe("toRow", () => {
       expect(toRow(info({ agent: "mine", activity: "idle" }), PROFILES)).toMatchObject({ status: "idle", phrase: "Idle · Status Limited" });
     });
     it("keeps the core's own note when it gives one", () => {
-      expect(toRow(info({ agent: "mine", status_note: "Mine 0.9 is older than Marshell knows" }), PROFILES).phrase).toBe("Mine 0.9 is older than Marshell knows");
+      expect(toRow(info({ agent: "mine", status_note: "Mine 0.9 is older than StackADE knows" }), PROFILES).phrase).toBe("Mine 0.9 is older than StackADE knows");
     });
     it("a shell whose foreground is an own agent gets the same fallback", () => {
       expect(toRow(info({ foreground: fg("mine", "mine") }), PROFILES)).toMatchObject({ status: "limited", phrase: "Status Limited" });
@@ -409,7 +409,7 @@ describe("toRow", () => {
     });
     it("wsl_shell_row_with_a_hook_agent_foreground_shows_the_status_note", () => {
       const foreground = { program: "codex", command_line: null, agent: "codex" };
-      expect(toRow(info({ profile_id: "wsl-ubuntu", foreground, status_note: "Codex 0.166.0 is not one Marshell has recorded yet" }), PROFILES)).toMatchObject({ status: "limited", phrase: "Codex 0.166.0 is not one Marshell has recorded yet" });
+      expect(toRow(info({ profile_id: "wsl-ubuntu", foreground, status_note: "Codex 0.166.0 is not one StackADE has recorded yet" }), PROFILES)).toMatchObject({ status: "limited", phrase: "Codex 0.166.0 is not one StackADE has recorded yet" });
       expect(toRow(info({ profile_id: "wsl-ubuntu", foreground }), PROFILES).phrase).toBe("Status Arrives with Hooks");
     });
     it("an installed claude row has no link", () => {
@@ -692,9 +692,9 @@ it("does not apply the Windows skip-every-prompt setting to a WSL session", () =
 });
 
 describe("toRow: the tab's current harness and directory (#413)", () => {
-  const launch = "C:\\Users\\Home Office\\Marshell";
+  const launch = "C:\\Users\\Home Office\\StackADE";
 
-  it("the owner's dogfood case: a shell tab launched in Marshell's folder runs Claude Code in claude-setup, and the row says both", () => {
+  it("the owner's dogfood case: a shell tab launched in StackADE's folder runs Claude Code in claude-setup, and the row says both", () => {
     const row = toRow(info({ name: "Claude Code", harness: "claude", cwd: launch, project: launch, current_dir: "C:\\dev\\claude-setup" }), PROFILES);
     expect(row).toMatchObject({ agent: "claude", name: "Claude Code", project: "claude-setup", projectKey: launch });
     expect(rowLabel(row)).toContain("Claude Code, claude-setup");

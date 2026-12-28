@@ -44,7 +44,7 @@ harness?: string | null,
 /**
  * Whether someone chose the tab's name (typed in the launcher, a rename, or a name the start asked for): it then
  * never follows the harness running in the tab. A layout.json from before this field existed has none: its tab
- * counts as named unless its name is the one Marshell would have given it.
+ * counts as named unless its name is the one StackADE would have given it.
  */
 named?: boolean, 
 /**

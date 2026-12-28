@@ -1,9 +1,9 @@
-//! Agent manifests: the data that lets Marshell find, launch and recognise a harness without a Rust adapter, for the
+//! Agent manifests: the data that lets StackADE find, launch and recognise a harness without a Rust adapter, for the
 //! recognised harnesses (`recognised.rs`) and the person's own agents.
 
 use crate::agents::recognised::{RECOGNISED, installed_as, named_by_install};
-use marshell_protocol::api::SessionMode;
-pub use marshell_protocol::manifest::{AgentManifest, OwnAgentProblem, PromptStyle};
+use stackade_protocol::api::SessionMode;
+pub use stackade_protocol::manifest::{AgentManifest, OwnAgentProblem, PromptStyle};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -229,8 +229,8 @@ pub fn validate_own(list: &[AgentManifest], reserved: &Reserved) -> (Vec<AgentMa
 #[cfg(test)]
 mod tests {
     use super::*;
-    use marshell_protocol::api::SessionMode;
-    use marshell_protocol::manifest::PromptStyle;
+    use stackade_protocol::api::SessionMode;
+    use stackade_protocol::manifest::PromptStyle;
 
     fn own(id: &str) -> AgentManifest {
         AgentManifest {

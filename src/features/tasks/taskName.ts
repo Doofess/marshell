@@ -27,5 +27,5 @@ export const taskNameFor = (edited: string | null, prompt: string): string => ed
 
 /** The line under the field. An empty name reads `task-…` because the core picks the number. */
 export function branchHint(name: string): string {
-  return `Branch marshell/${slugify(name) || "task-…"}`;
+  return `Branch stackade/${slugify(name) || "task-…"}`;
 }

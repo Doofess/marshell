@@ -5,4 +5,4 @@ export const SESSION_ENDED = "Terminal ended. Close it with Ctrl+Shift+W.";
 export const ENDED_LINE = `\r\n\x1b[2m${SESSION_ENDED}\x1b[0m\r\n`;
 
 /** Written into the terminal when the core gave up after too many restarts. */
-export const FAILED_LINE = "\r\n\x1b[2mMarshell's core stopped and could not restart. Restart Marshell to continue.\x1b[0m\r\n";
+export const FAILED_LINE = "\r\n\x1b[2mStackADE's core stopped and could not restart. Restart StackADE to continue.\x1b[0m\r\n";

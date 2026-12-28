@@ -28,7 +28,7 @@ pub fn version_gate(version: Option<&str>) -> Gate {
 /// The first Codex verified to accept `--no-daemon` (slice 6a decision 14).
 const NO_DAEMON_SINCE: (u32, u32, u32) = (0, 163, 0);
 
-/// Whether Marshell starts this Codex with `--no-daemon`: its version is 0.163.0 or newer. An older
+/// Whether StackADE starts this Codex with `--no-daemon`: its version is 0.163.0 or newer. An older
 /// version, a pre-release of 0.163.0 itself, or one that can't be read gets no flag.
 pub fn supports_no_daemon(version: Option<&str>) -> bool {
     let Some((triple, prerelease)) = no_daemon_version(version) else {
@@ -45,9 +45,9 @@ pub fn admin_unavailable(version: Option<&str>) -> Option<String> {
     }
     match version.filter(|_| no_daemon_version(version).is_some()) {
         Some(version) => Some(format!(
-            "Codex {version} can't run as administrator. Marshell needs Codex 0.163.0 or newer to keep an administrator Codex apart from your other Codex sessions. Update Codex, then try again."
+            "Codex {version} can't run as administrator. StackADE needs Codex 0.163.0 or newer to keep an administrator Codex apart from your other Codex sessions. Update Codex, then try again."
         )),
-        None => Some("Marshell couldn't read this Codex's version, so it can't start it as administrator.".into()),
+        None => Some("StackADE couldn't read this Codex's version, so it can't start it as administrator.".into()),
     }
 }
 
@@ -113,7 +113,7 @@ mod tests {
         for v in ["0.170.0", "0.180.0", "1.0.0"] {
             assert_eq!(
                 version_gate(Some(v)),
-                Gate::Newer(format!("Codex {v} sends events Marshell can't read"))
+                Gate::Newer(format!("Codex {v} sends events StackADE can't read"))
             );
         }
     }
@@ -122,7 +122,7 @@ mod tests {
     fn codex_0_162_is_older() {
         assert_eq!(
             version_gate(Some("0.162.9")),
-            Gate::Unknown("Codex 0.162.9 is older than the versions Marshell knows".to_string())
+            Gate::Unknown("Codex 0.162.9 is older than the versions StackADE knows".to_string())
         );
     }
 
@@ -130,7 +130,7 @@ mod tests {
     fn a_prerelease_of_a_newer_line_is_not_recorded() {
         assert_eq!(
             version_gate(Some("0.164.0-alpha.1")),
-            Gate::Unknown("Codex 0.164.0-alpha.1 is not one Marshell has recorded yet".to_string())
+            Gate::Unknown("Codex 0.164.0-alpha.1 is not one StackADE has recorded yet".to_string())
         );
     }
 
@@ -138,15 +138,15 @@ mod tests {
     fn a_prerelease_is_never_known() {
         assert_eq!(
             version_gate(Some("0.163.0-alpha.1")),
-            Gate::Unknown("Codex 0.163.0-alpha.1 is older than the versions Marshell knows".to_string())
+            Gate::Unknown("Codex 0.163.0-alpha.1 is older than the versions StackADE knows".to_string())
         );
         assert_eq!(
             version_gate(Some("0.163.4-pre")),
-            Gate::Unknown("Codex 0.163.4-pre is not one Marshell has recorded yet".to_string())
+            Gate::Unknown("Codex 0.163.4-pre is not one StackADE has recorded yet".to_string())
         );
         assert_eq!(
             version_gate(Some("0.100.0-beta")),
-            Gate::Unknown("Codex 0.100.0-beta is older than the versions Marshell knows".to_string())
+            Gate::Unknown("Codex 0.100.0-beta is older than the versions StackADE knows".to_string())
         );
     }
 

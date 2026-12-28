@@ -1,7 +1,7 @@
 //! Finds Windows Terminal's settings files so the user can import its colour schemes.
-//! Read-only: Marshell never writes to another program's config.
+//! Read-only: StackADE never writes to another program's config.
 
-use marshell_protocol::api::FoundFile;
+use stackade_protocol::api::FoundFile;
 use std::path::{Path, PathBuf};
 
 /// Files larger than this are skipped: a real settings file is far smaller.

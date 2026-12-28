@@ -7,7 +7,7 @@ import { ReviewSheet, ReviewView, statusWord, type ReviewViewProps } from "./Rev
 import type { MergeView, RemoveView, ReviewApi } from "./reviewRun";
 import { initialReview, type ReviewState } from "./reviewState";
 
-const TASK: Task = { id: "t1", name: "fix-login", branch: "marshell/fix-login", base_branch: "main", repo_root: "C:\\dev\\app", path: "C:\\w\\app\\fix-login", created_ms: 1, folder_missing: false };
+const TASK: Task = { id: "t1", name: "fix-login", branch: "stackade/fix-login", base_branch: "main", repo_root: "C:\\dev\\app", path: "C:\\w\\app\\fix-login", created_ms: 1, folder_missing: false };
 const A = "diff --git a/src/a.ts b/src/a.ts\nindex 1..2 100644\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,1 +1,1 @@\n-one\n+two\n";
 const C = "diff --git a/new dir/c.txt b/new dir/c.txt\nnew file mode 100644\n--- /dev/null\n+++ b/new dir/c.txt\n@@ -0,0 +1,1 @@\n+hello\n";
 const BIN = "diff --git a/img/logo.png b/img/logo.png\nnew file mode 100644\nBinary file img/logo.png\n";
@@ -30,7 +30,7 @@ const view = (selected: number, changes: Partial<TaskChanges> = {}, sep?: "/" | 
   renderToStaticMarkup(<ReviewView task={TASK} changes={{ ...CHANGES, ...changes }} state={{ ...initialReview(), selected }} dispatch={() => {}} sep={sep} />);
 
 const noop = () => {};
-const CMDS = ['git -C "C:\\w\\app\\fix-login" add -A', 'git -C "C:\\w\\app\\fix-login" commit -q -m "Fix login"', 'git -C "C:\\dev\\app" merge --squash --ff marshell/fix-login'];
+const CMDS = ['git -C "C:\\w\\app\\fix-login" add -A', 'git -C "C:\\w\\app\\fix-login" commit -q -m "Fix login"', 'git -C "C:\\dev\\app" merge --squash --ff stackade/fix-login'];
 const MERGE: MergeView = { message: "Fix login", remove: true, plan: { commands: CMDS, warnings: [], blocker: null }, ready: true, error: null, onMessage: noop, onRemoveChange: noop, onConfirm: noop };
 const REMOVE: RemoveView = { plan: { commands: ['git -C "C:\\dev\\app" worktree remove "C:\\w\\app\\fix-login"'], warnings: [], sessions: 0 }, ready: true, error: null, onConfirm: noop };
 const stepProps = (step: ReviewState["step"], extra: Partial<ReviewViewProps> = {}): ReviewViewProps => ({ task: TASK, changes: CHANGES, state: { step, selected: 0 }, dispatch: noop, onClose: noop, ...extra });
@@ -61,7 +61,7 @@ describe("ReviewSheet: the heading", () => {
   const h = sheet();
   it("is a modal dialog titled with the branch", () => {
     expect(h).toMatch(/role="dialog"[^>]*aria-modal="true"/);
-    expect(h).toContain("Changes in marshell/fix-login");
+    expect(h).toContain("Changes in stackade/fix-login");
   });
   it("says what the changes are measured against", () => {
     expect(h).toContain("Against main · 2 commits ahead · uncommitted changes");
@@ -237,7 +237,7 @@ describe("the merge step", () => {
   });
   it("shows the commands from the plan", () => {
     expect(h).toContain('class="command-list"');
-    expect(h).toContain("merge --squash --ff marshell/fix-login");
+    expect(h).toContain("merge --squash --ff stackade/fix-login");
   });
   it("shows a teardown as the first command, and none when the plan has none", () => {
     const withTeardown = step("merge", { merge: { ...MERGE, plan: { commands: CMDS, warnings: [], blocker: null, teardown: "pnpm run stop" } } });
@@ -252,7 +252,7 @@ describe("the merge step", () => {
     expect(h).not.toContain("<ul");
   });
   it("names the step in the heading, with the branch and what it merges into", () => {
-    expect(h).toContain("Merge marshell/fix-login into main");
+    expect(h).toContain("Merge stackade/fix-login into main");
   });
   it("enables Merge when the shown commands are current", () => {
     expect(h.match(/<button[^>]*>Merge<\/button>/)![0]).not.toContain("aria-disabled");
@@ -354,7 +354,7 @@ describe("the conflict step", () => {
     const onAskAgent = vi.fn();
     const onClose = vi.fn();
     click(stepProps("conflict", { conflictFiles: ["a.txt"], agentName: "Claude Code", onAskAgent, onClose }), "Ask Claude Code to fix them");
-    expect(onAskAgent).toHaveBeenCalledWith("Merging marshell/fix-login into main conflicts in a.txt. Rebase this branch on main and resolve those conflicts, then commit.");
+    expect(onAskAgent).toHaveBeenCalledWith("Merging stackade/fix-login into main conflicts in a.txt. Rebase this branch on main and resolve those conflicts, then commit.");
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(onAskAgent.mock.invocationCallOrder[0]).toBeLessThan(onClose.mock.invocationCallOrder[0]!);
   });
@@ -377,7 +377,7 @@ describe("the remove step", () => {
     expect(h).toContain("worktree remove");
     expect(h).toContain(">Remove</button>");
     expect(h).toContain(">Back</button>");
-    expect(h).toContain("Remove marshell/fix-login");
+    expect(h).toContain("Remove stackade/fix-login");
   });
   it("shows a teardown as the first command, and none when the plan has none", () => {
     const withTeardown = step("remove", { remove: { ...REMOVE, plan: { ...REMOVE.plan!, teardown: "pnpm run stop" } } });
@@ -444,7 +444,7 @@ describe("ReviewSheet: a task whose folder is gone", () => {
   const EMPTY: TaskChanges = { files: [], diff: "", truncated: false, ahead: 0, uncommitted: false };
   it("opens on the remove step, says why, and offers Close instead of Back", () => {
     const out = renderToStaticMarkup(<ReviewView {...stepProps("remove", { task: GONE, changes: EMPTY, remove: REMOVE })} />);
-    expect(out).toContain("Remove marshell/fix-login");
+    expect(out).toContain("Remove stackade/fix-login");
     expect(out).toContain("The task folder is gone, so there is nothing to review or merge.");
     expect(out).toContain("Close");
     expect(out).not.toContain("Back");
@@ -452,7 +452,7 @@ describe("ReviewSheet: a task whose folder is gone", () => {
   });
   it("starts the sheet there", () => {
     const out = renderToStaticMarkup(<ReviewSheet task={GONE} tabId="tab1" changes={EMPTY} agentName={null} api={API} onClose={() => {}} onDone={() => {}} onAskAgent={() => {}} />);
-    expect(out).toContain("Remove marshell/fix-login");
+    expect(out).toContain("Remove stackade/fix-login");
     expect(out).not.toContain("Merge back");
   });
   it("Close closes it", () => {

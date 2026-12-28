@@ -1,30 +1,30 @@
-//! `marshell uninstall`: shows what taking Marshell out of each agent CLI (on Windows and in the WSL distros) would
+//! `stade uninstall`: shows what taking StackADE out of each agent CLI (on Windows and in the WSL distros) would
 //! change, asks, and does it through the config service (so it is hashed, snapshotted and undoable), then removes
 //! `<home>/bin`.
 //!
 //! Exit codes: 0 done or nothing to do, 1 refused, failed or declined, or a WSL distro that didn't answer.
 
-use marshell_core::agents::antigravity::hooks as agy_hooks;
-use marshell_core::agents::claude::hooks::{RemovePlan, remove_plan, settings_path};
-use marshell_core::agents::codex::hooks as codex_hooks;
-use marshell_core::agents::distro as distro_hooks;
-use marshell_core::agents::skill;
-use marshell_core::config::guard::{DevFence, unverbatim};
-use marshell_core::config::managed;
-use marshell_core::config::preview::{DEV_BUILD_DETAIL, MAX_CONFIG_BYTES, TOO_LARGE_DETAIL};
-use marshell_core::config::service::{ApplyError, ConfigService};
-use marshell_core::gitbox::sweep;
-use marshell_core::instructions::library::uninstall_plan;
-use marshell_core::instructions::roots::Roots;
-use marshell_core::{paths, wsl};
-use marshell_protocol::agents::SkillInstall;
-use marshell_protocol::config::{ApplyRequest, ChangeSet, ConfigPreview, ExpectedHash, FileStatus};
+use stackade_core::agents::antigravity::hooks as agy_hooks;
+use stackade_core::agents::claude::hooks::{RemovePlan, remove_plan, settings_path};
+use stackade_core::agents::codex::hooks as codex_hooks;
+use stackade_core::agents::distro as distro_hooks;
+use stackade_core::agents::skill;
+use stackade_core::config::guard::{DevFence, unverbatim};
+use stackade_core::config::managed;
+use stackade_core::config::preview::{DEV_BUILD_DETAIL, MAX_CONFIG_BYTES, TOO_LARGE_DETAIL};
+use stackade_core::config::service::{ApplyError, ConfigService};
+use stackade_core::gitbox::sweep;
+use stackade_core::instructions::library::uninstall_plan;
+use stackade_core::instructions::roots::Roots;
+use stackade_core::{paths, wsl};
+use stackade_protocol::agents::SkillInstall;
+use stackade_protocol::config::{ApplyRequest, ChangeSet, ConfigPreview, ExpectedHash, FileStatus};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// The harnesses uninstall takes Marshell out of: the supported ones. Guard: the shared distro and skill tables list
+/// The harnesses uninstall takes StackADE out of: the supported ones. Guard: the shared distro and skill tables list
 /// only these since #360, and this filter stays so that a harness added there is never touched by uninstall unless it
 /// is supported, as the owner ruled (#353).
 const SUPPORTED: [&str; 3] = ["claude", "codex", "antigravity"];
@@ -48,7 +48,7 @@ fn distro_of_share(path: &Path) -> Option<String> {
     (on_wsl && wsl::under_distro(share, &path)).then(|| share.to_string())
 }
 
-/// The distros `managed.json` has entries in: Marshell wrote hooks there.
+/// The distros `managed.json` has entries in: StackADE wrote hooks there.
 fn managed_distros(home: &Path) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     for entry in managed::list(home).unwrap_or_default() {
@@ -151,7 +151,7 @@ fn remove_bin(home: &Path, out: &mut dyn Write) {
     }
     #[cfg(windows)]
     if failed.len() == 1 && defer_self_removal(&bin) {
-        let _ = writeln!(out, "marshell.exe will be removed when this window closes.");
+        let _ = writeln!(out, "stade.exe will be removed when this window closes.");
     } else {
         for path in failed {
             let _ = writeln!(
@@ -165,7 +165,7 @@ fn remove_bin(home: &Path, out: &mut dyn Write) {
 }
 
 /// Removes the Changes panel's sandboxes through `sweep::remove_all`, which deletes nothing else. Says so when
-/// `git-sandbox` is still there afterwards, because it holds files Marshell did not make.
+/// `git-sandbox` is still there afterwards, because it holds files StackADE did not make.
 fn remove_sandboxes(home: &Path, out: &mut dyn Write) {
     sweep::remove_all(home);
     let root = paths::git_sandbox_dir(home);
@@ -195,13 +195,13 @@ fn self_removal_command(pid: u32, exe: &str, bin: &str) -> String {
 #[cfg(windows)]
 fn checked_self_removal_command(pid: u32, exe: &Path, bin: &Path) -> Option<String> {
     // The plain `C:\dir` form, not `\\?\C:\dir`, so PowerShell gets an ordinary path.
-    let exe = marshell_core::projects::canonical(exe);
-    let bin = marshell_core::projects::canonical(bin);
+    let exe = stackade_core::projects::canonical(exe);
+    let bin = stackade_core::projects::canonical(bin);
     if exe.parent()?.to_str()?.to_lowercase() != bin.to_str()?.to_lowercase() {
         return None;
     }
     let mut entries = std::fs::read_dir(&bin).ok()?;
-    let remaining = marshell_core::projects::canonical(&entries.next()?.ok()?.path());
+    let remaining = stackade_core::projects::canonical(&entries.next()?.ok()?.path());
     if entries.next().is_some() || remaining.to_str()?.to_lowercase() != exe.to_str()?.to_lowercase() {
         return None;
     }
@@ -307,7 +307,7 @@ pub fn run(
             if !changes.edits.is_empty() {
                 extras.push(changes);
             } else if text.is_some() {
-                let _ = writeln!(out, "Marshell has no hooks in {}.", codex_file.display());
+                let _ = writeln!(out, "StackADE has no hooks in {}.", codex_file.display());
             }
         }
         Err(e) => {
@@ -337,7 +337,7 @@ pub fn run(
             if !changes.edits.is_empty() {
                 extras.push(changes);
             } else if text.is_some() {
-                let _ = writeln!(out, "Marshell has no hooks in {}.", agy_file.display());
+                let _ = writeln!(out, "StackADE has no hooks in {}.", agy_file.display());
             }
         }
         Err(e) => {
@@ -346,8 +346,8 @@ pub fn run(
         }
     }
     // Qwen Code and Copilot CLI are recognised harnesses now: uninstall reads and writes nothing of theirs, and builds
-    // no cleanup of entries an older Marshell left there (#353, the owner's ruling).
-    // The instruction library's copies in the user-level folders: the ones Marshell wrote and nobody edited go, an
+    // no cleanup of entries an older StackADE left there (#353, the owner's ruling).
+    // The instruction library's copies in the user-level folders: the ones StackADE wrote and nobody edited go, an
     // edited one stays and is said so. The docs in `<home>/instructions` are never part of it.
     let library = uninstall_plan(&Roots::from_env(env, user_home));
     for line in &library.left {
@@ -390,10 +390,10 @@ pub fn run(
     // A distro that didn't answer, or whose files can't all be removed, may still have hooks pointing at bin.
     let mut distro_kept: Vec<String> = Vec::new();
     let mut distro_unanswered = false;
-    // A library copy Marshell can't remove points at nothing, so it only counts in the exit code.
+    // A library copy StackADE can't remove points at nothing, so it only counts in the exit code.
     let mut copies_refused = false;
     // A dev build's fence refused a file previewed on its own: the run changes nothing at all, rather than take half of
-    // an installed Marshell out (#307).
+    // an installed StackADE out (#307).
     let mut dev_refused = false;
     // Previewed on its own, as a skill is: a copy the config service refuses keeps the library's copies, not the hooks.
     if !library.changes.edits.is_empty() {
@@ -405,10 +405,10 @@ pub fn run(
             extras.push(library.changes);
         } else {
             for (path, detail) in &refused {
-                let _ = writeln!(out, "Marshell can't change {path}: {detail}");
+                let _ = writeln!(out, "StackADE can't change {path}: {detail}");
             }
             if refused.is_empty() {
-                let _ = writeln!(out, "Marshell can't change the instruction library copies.");
+                let _ = writeln!(out, "StackADE can't change the instruction library copies.");
             }
             copies_refused = true;
         }
@@ -421,7 +421,7 @@ pub fn run(
                 let _ = writeln!(out, "{name} isn't installed in WSL any more: nothing to remove there.");
                 continue;
             }
-            let _ = writeln!(out, "{name} didn't answer. Start it and run marshell uninstall again.");
+            let _ = writeln!(out, "{name} didn't answer. Start it and run stade uninstall again.");
             distro_unanswered = true;
             if managed_names.iter().any(|m| m.eq_ignore_ascii_case(name)) {
                 distro_kept.push(name.clone());
@@ -448,10 +448,10 @@ pub fn run(
                         found = true;
                     } else {
                         for (path, detail) in &refused {
-                            let _ = writeln!(out, "Marshell can't change {path}: {detail}");
+                            let _ = writeln!(out, "StackADE can't change {path}: {detail}");
                         }
                         if refused.is_empty() {
-                            let _ = writeln!(out, "{name}: Marshell can't change the {agent} files.");
+                            let _ = writeln!(out, "{name}: StackADE can't change the {agent} files.");
                         }
                         failed = true;
                     }
@@ -471,10 +471,10 @@ pub fn run(
                 library_found = true;
             } else {
                 for (path, detail) in &refused {
-                    let _ = writeln!(out, "Marshell can't change {path}: {detail}");
+                    let _ = writeln!(out, "StackADE can't change {path}: {detail}");
                 }
                 if refused.is_empty() {
-                    let _ = writeln!(out, "{name}: Marshell can't change the instruction library copies.");
+                    let _ = writeln!(out, "{name}: StackADE can't change the instruction library copies.");
                 }
                 library_refused = true;
                 copies_refused = true;
@@ -484,15 +484,15 @@ pub fn run(
             let _ = writeln!(out, "{name}: instruction library copies found.");
         }
         if found {
-            let _ = writeln!(out, "{name}: Marshell's hooks found.");
+            let _ = writeln!(out, "{name}: StackADE's hooks found.");
         } else if !failed && !library_found && !library_refused {
-            let _ = writeln!(out, "{name}: nothing of Marshell's.");
+            let _ = writeln!(out, "{name}: nothing of StackADE's.");
         }
         if failed {
             distro_kept.push(name.clone());
         }
     }
-    // The marshell skill each CLI has: one Marshell wrote joins the removal, an edited one is left. Each removal
+    // The stackade skill each CLI has: one StackADE wrote joins the removal, an edited one is left. Each removal
     // is previewed on its own first, so a skill the config service refuses is left out and the rest goes on.
     for (agent, name) in skill::AGENTS.into_iter().filter(|(agent, _)| SUPPORTED.contains(agent)) {
         let Some(path) = skill::skill_path(agent, env, user_home) else {
@@ -525,14 +525,14 @@ pub fn run(
                     extras.push(changes);
                 } else {
                     for (path, detail) in refused {
-                        let _ = writeln!(out, "Marshell can't change {path}: {detail}");
+                        let _ = writeln!(out, "StackADE can't change {path}: {detail}");
                     }
                 }
             }
             SkillInstall::Edited => {
                 let _ = writeln!(
                     out,
-                    "Left {}: it was edited after Marshell installed it.",
+                    "Left {}: it was edited after StackADE installed it.",
                     path.display()
                 );
             }
@@ -544,7 +544,7 @@ pub fn run(
             plan.changes = changes;
         } else {
             plan.changes = ChangeSet {
-                title: "Turn Marshell's hooks off".to_string(),
+                title: "Turn StackADE's hooks off".to_string(),
                 reason: format!("{} {}", plan.changes.reason, changes.reason),
                 edits: plan.changes.edits.into_iter().chain(changes.edits).collect(),
             };
@@ -560,7 +560,7 @@ pub fn run(
         paths::git_sandbox_dir(home).display()
     );
     // Non-zero when another CLI's hooks were left, so a script notices. A `git-sandbox` kept for a file
-    // Marshell didn't make is not counted: nothing of Marshell's is left in it.
+    // StackADE didn't make is not counted: nothing of StackADE's is left in it.
     let ok = i32::from(others_failed || distro_unanswered || copies_refused);
     let keep_note = |out: &mut dyn Write| {
         if claude_failed && bin.exists() {
@@ -603,7 +603,7 @@ pub fn run(
             return 1;
         }
         if claude_empty && !claude_failed {
-            let _ = writeln!(out, "Marshell has no hooks in {}.", settings.display());
+            let _ = writeln!(out, "StackADE has no hooks in {}.", settings.display());
         }
         if plan.statusline_left {
             let _ = writeln!(out, "{left_note}");
@@ -647,7 +647,7 @@ pub fn run(
     let refused = refusals(&preview);
     if !refused.is_empty() || !preview.can_apply || dev_refused {
         for (path, detail) in &refused {
-            let _ = writeln!(out, "Marshell can't change {path}: {detail}");
+            let _ = writeln!(out, "StackADE can't change {path}: {detail}");
         }
         let _ = writeln!(out, "Nothing was changed.");
         return 1;
@@ -738,11 +738,11 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use marshell_core::agents::claude::hooks::{install_plan, settings_path};
-    use marshell_core::agents::common::Bridge;
-    use marshell_core::config::service::ConfigService;
-    use marshell_protocol::agents::HookPlanRequest;
-    use marshell_protocol::config::{ApplyRequest, ExpectedHash};
+    use stackade_core::agents::claude::hooks::{install_plan, settings_path};
+    use stackade_core::agents::common::Bridge;
+    use stackade_core::config::service::ConfigService;
+    use stackade_protocol::agents::HookPlanRequest;
+    use stackade_protocol::config::{ApplyRequest, ExpectedHash};
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
 
@@ -752,13 +752,13 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn self_removal_quotes_exact_paths_without_recursion_or_wildcards() {
-        let command = self_removal_command(123, r"C:\Marshell's home\bin\marshell.exe", r"C:\Marshell's home\bin");
+        let command = self_removal_command(123, r"C:\StackADE's home\bin\stade.exe", r"C:\StackADE's home\bin");
         assert_eq!(
             command,
             "Wait-Process -Id 123 -ErrorAction SilentlyContinue; \
-             Remove-Item -LiteralPath 'C:\\Marshell''s home\\bin\\marshell.exe' -ErrorAction Stop; \
-             if (-not (Get-ChildItem -LiteralPath 'C:\\Marshell''s home\\bin' -Force -ErrorAction Stop)) { \
-             Remove-Item -LiteralPath 'C:\\Marshell''s home\\bin' -ErrorAction Stop }"
+             Remove-Item -LiteralPath 'C:\\StackADE''s home\\bin\\stade.exe' -ErrorAction Stop; \
+             if (-not (Get-ChildItem -LiteralPath 'C:\\StackADE''s home\\bin' -Force -ErrorAction Stop)) { \
+             Remove-Item -LiteralPath 'C:\\StackADE''s home\\bin' -ErrorAction Stop }"
         );
         assert!(!command.to_lowercase().contains("-recurse"));
         assert!(!command.contains(['*', '?', '[', ']']));
@@ -772,9 +772,9 @@ mod tests {
         let outside = dir.path().join("bin-other");
         std::fs::create_dir(&bin).unwrap();
         std::fs::create_dir(&outside).unwrap();
-        let exe = outside.join("marshell.exe");
+        let exe = outside.join("stade.exe");
         std::fs::write(&exe, b"exe").unwrap();
-        std::fs::write(bin.join("marshell.exe"), b"exe").unwrap();
+        std::fs::write(bin.join("stade.exe"), b"exe").unwrap();
         assert!(checked_self_removal_command(123, &exe, &bin).is_none());
     }
 
@@ -784,10 +784,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let bin = paths::bin_dir(dir.path());
         std::fs::create_dir(&bin).unwrap();
-        let exe = bin.join("marshell.exe");
+        let exe = bin.join("stade.exe");
         std::fs::write(&exe, b"exe").unwrap();
         assert!(checked_self_removal_command(123, &exe, &bin).is_some());
-        let other = bin.join("marshell-hook.exe");
+        let other = bin.join("stackade-hook.exe");
         std::fs::write(&other, b"hook").unwrap();
         assert!(checked_self_removal_command(123, &exe, &bin).is_none());
         std::fs::remove_file(&exe).unwrap();
@@ -800,15 +800,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let bin = paths::bin_dir(dir.path());
         std::fs::create_dir(&bin).unwrap();
-        let exe = bin.join("marshell.exe");
+        let exe = bin.join("stade.exe");
         std::fs::write(&exe, b"exe").unwrap();
         let upper = PathBuf::from(exe.to_str().unwrap().to_uppercase());
         assert_eq!(
             checked_self_removal_command(123, &upper, &bin.join("..\\bin")),
             Some(self_removal_command(
                 123,
-                marshell_core::projects::canonical(&exe).to_str().unwrap(),
-                marshell_core::projects::canonical(&bin).to_str().unwrap(),
+                stackade_core::projects::canonical(&exe).to_str().unwrap(),
+                stackade_core::projects::canonical(&bin).to_str().unwrap(),
             ))
         );
     }
@@ -825,10 +825,10 @@ mod tests {
         None
     }
 
-    /// A temp Marshell home and user home, with the hooks installed by the real install plan and config service.
+    /// A temp StackADE home and user home, with the hooks installed by the real install plan and config service.
     fn installed(original: &str) -> Fixture {
         let dir = tempfile::tempdir().unwrap();
-        let home = dir.path().join("marshell-home");
+        let home = dir.path().join("stackade-home");
         let user_home = dir.path().join("user");
         let settings = settings_path(&no_env, &user_home);
         std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
@@ -869,10 +869,10 @@ mod tests {
         let applied = service.apply(&request, 1).unwrap();
         assert_ne!(std::fs::read_to_string(&settings).unwrap(), original);
         // The programs the app copies in at startup.
-        let bin = marshell_core::paths::bin_dir(&home);
+        let bin = stackade_core::paths::bin_dir(&home);
         std::fs::create_dir_all(&bin).unwrap();
-        std::fs::write(marshell_core::paths::bridge_exe(&home), b"hook").unwrap();
-        std::fs::write(marshell_core::paths::cli_exe(&home), b"cli").unwrap();
+        std::fs::write(stackade_core::paths::bridge_exe(&home), b"hook").unwrap();
+        std::fs::write(stackade_core::paths::cli_exe(&home), b"cli").unwrap();
         Fixture {
             _dir: dir,
             home,
@@ -903,7 +903,7 @@ mod tests {
 
     /// Installs Codex's hooks into `<user home>/.codex/hooks.json` through the real plan and service.
     fn install_codex(f: &Fixture, original: Option<&str>) -> PathBuf {
-        use marshell_core::agents::codex::hooks as ch;
+        use stackade_core::agents::codex::hooks as ch;
         let path = ch::hooks_path(&no_env, &f.user_home);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         if let Some(text) = original {
@@ -932,7 +932,7 @@ mod tests {
                 .collect(),
         };
         service.apply(&request, 2).unwrap();
-        assert!(std::fs::read_to_string(&path).unwrap().contains("mshl1"));
+        assert!(std::fs::read_to_string(&path).unwrap().contains("stade1"));
         path
     }
 
@@ -952,13 +952,13 @@ mod tests {
         assert!(out.contains("hooks.json"), "{out}");
         assert_eq!(std::fs::read_to_string(&f.settings).unwrap(), ORIGINAL);
         let after = std::fs::read_to_string(&codex).unwrap();
-        assert!(after.contains("my-stop") && !after.contains("mshl1"), "{after}");
+        assert!(after.contains("my-stop") && !after.contains("stade1"), "{after}");
     }
 
-    /// A `hooks.json` Marshell can't plan from, in the place Codex's hooks go.
+    /// A `hooks.json` StackADE can't plan from, in the place Codex's hooks go.
     fn broken_codex(f: &Fixture) -> (PathBuf, &'static str) {
         let broken = "{ \"hooks\": [oops\n";
-        let path = marshell_core::agents::codex::hooks::hooks_path(&no_env, &f.user_home);
+        let path = stackade_core::agents::codex::hooks::hooks_path(&no_env, &f.user_home);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, broken).unwrap();
         (path, broken)
@@ -979,7 +979,7 @@ mod tests {
         assert_eq!(out.matches("Apply these changes?").count(), 1, "{out}");
         assert_eq!(std::fs::read_to_string(&f.settings).unwrap(), ORIGINAL);
         // Codex's entries may still point at the bridge, so bin stays, and the exit says so.
-        assert!(marshell_core::paths::bridge_exe(&f.home).exists());
+        assert!(stackade_core::paths::bridge_exe(&f.home).exists());
         assert!(out.contains("left in place"), "{out}");
         assert_ne!(code, 0, "{out}");
     }
@@ -994,7 +994,7 @@ mod tests {
         assert!(out.contains("Nothing changed."), "{out}");
         assert_eq!(std::fs::read_to_string(&f.settings).unwrap(), installed_text);
         assert_eq!(std::fs::read_to_string(&codex).unwrap(), broken);
-        assert!(marshell_core::paths::bridge_exe(&f.home).exists());
+        assert!(stackade_core::paths::bridge_exe(&f.home).exists());
     }
 
     #[test]
@@ -1004,7 +1004,7 @@ mod tests {
         let (_, broken) = broken_codex(&f);
         let (code, out) = run_with(&f, "y\n", false);
         assert_ne!(code, 0, "{out}");
-        assert!(marshell_core::paths::bridge_exe(&f.home).exists(), "{out}");
+        assert!(stackade_core::paths::bridge_exe(&f.home).exists(), "{out}");
         assert!(out.contains("left in place"), "{out}");
         assert!(!out.contains("will be removed"), "{out}");
         let _ = broken;
@@ -1020,20 +1020,20 @@ mod tests {
         let (code, out) = run_with(&f, "", true);
         // Claude Code's file is reported by name and left byte for byte as it was.
         assert!(out.contains(&*f.settings.to_string_lossy()), "{out}");
-        assert!(!out.contains("Marshell has no hooks in"), "{out}");
+        assert!(!out.contains("StackADE has no hooks in"), "{out}");
         assert_eq!(std::fs::read_to_string(&f.settings).unwrap(), broken);
         // Codex's hooks still came out.
         let after = std::fs::read_to_string(&codex).unwrap();
-        assert!(after.contains("my-stop") && !after.contains("mshl1"), "{after}");
+        assert!(after.contains("my-stop") && !after.contains("stade1"), "{after}");
         // Claude Code's entries may still point at the bridge, so bin stays, and the exit says so.
-        assert!(marshell_core::paths::bridge_exe(&f.home).exists(), "{out}");
+        assert!(stackade_core::paths::bridge_exe(&f.home).exists(), "{out}");
         assert!(out.contains("left in place") && out.contains("Claude Code's"), "{out}");
         assert_ne!(code, 0, "{out}");
     }
 
     /// Installs Antigravity's hooks under the fixture's user home with the real plan and config service.
     fn install_agy(f: &Fixture, mine: Option<&str>) -> PathBuf {
-        use marshell_core::agents::antigravity::hooks as ah;
+        use stackade_core::agents::antigravity::hooks as ah;
         let path = ah::hooks_path(&f.user_home);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         if let Some(text) = mine {
@@ -1064,7 +1064,7 @@ mod tests {
                 .collect(),
         };
         service.apply(&request, 3).unwrap();
-        assert!(std::fs::read_to_string(&path).unwrap().contains("mshl1"));
+        assert!(std::fs::read_to_string(&path).unwrap().contains("stade1"));
         path
     }
 
@@ -1078,13 +1078,13 @@ mod tests {
         assert_eq!(out.matches("Apply these changes?").count(), 1, "{out}");
         assert!(out.contains("hooks.json"), "{out}");
         let after = std::fs::read_to_string(&agy).unwrap();
-        assert!(after.contains("my-stop") && !after.contains("mshl1"), "{after}");
+        assert!(after.contains("my-stop") && !after.contains("stade1"), "{after}");
         assert_eq!(std::fs::read_to_string(&f.settings).unwrap(), ORIGINAL);
-        assert!(!marshell_core::paths::bin_dir(&f.home).exists(), "{out}");
+        assert!(!stackade_core::paths::bin_dir(&f.home).exists(), "{out}");
     }
 
     // #353: Qwen Code and Copilot CLI are recognised harnesses, and uninstall has no step for either. Their files, with
-    // entries an older Marshell wrote or ones that don't parse, are neither read for a plan nor changed, and they keep
+    // entries an older StackADE wrote or ones that don't parse, are neither read for a plan nor changed, and they keep
     // nothing (the bridge included) from going.
     #[test]
     fn uninstall_leaves_qwen_codes_and_copilot_clis_files_alone() {
@@ -1092,12 +1092,12 @@ mod tests {
         let bridge = paths::bridge_exe(&f.home).to_string_lossy().replace('\\', "/");
         let qwen = f.user_home.join(".qwen").join("settings.json");
         let qwen_text = format!(
-            "{{\"hooks\": {{\"Stop\": [{{\"hooks\": [{{\"type\": \"command\", \"command\": \"\\\"{bridge}\\\" event --agent qwen --tag mshl1\"}}]}}]}}}}\n"
+            "{{\"hooks\": {{\"Stop\": [{{\"hooks\": [{{\"type\": \"command\", \"command\": \"\\\"{bridge}\\\" event --agent qwen --tag stade1\"}}]}}]}}}}\n"
         );
         let copilot = f.user_home.join(".copilot");
-        let copilot_hooks = copilot.join("hooks").join("marshell.json");
+        let copilot_hooks = copilot.join("hooks").join("stackade.json");
         let copilot_hooks_text = format!(
-            "{{\"version\": 1, \"hooks\": {{\"sessionStart\": [{{\"type\": \"command\", \"bash\": \"'{bridge}' event --agent copilot --tag mshl1\"}}]}}}}\n"
+            "{{\"version\": 1, \"hooks\": {{\"sessionStart\": [{{\"type\": \"command\", \"bash\": \"'{bridge}' event --agent copilot --tag stade1\"}}]}}}}\n"
         );
         let copilot_settings = copilot.join("settings.json");
         let broken = "{ \"statusLine\": [oops\n";
@@ -1105,9 +1105,9 @@ mod tests {
             f.user_home
                 .join(".qwen")
                 .join("skills")
-                .join("marshell")
+                .join("stackade")
                 .join("SKILL.md"),
-            copilot.join("skills").join("marshell").join("SKILL.md"),
+            copilot.join("skills").join("stackade").join("SKILL.md"),
         ];
         let seeded: Vec<(PathBuf, Vec<u8>)> = [
             (qwen.clone(), qwen_text.into_bytes()),
@@ -1115,11 +1115,11 @@ mod tests {
             (copilot_settings.clone(), broken.as_bytes().to_vec()),
             (
                 skills[0].clone(),
-                marshell_core::agents::skill::SKILL_TEXT.as_bytes().to_vec(),
+                stackade_core::agents::skill::SKILL_TEXT.as_bytes().to_vec(),
             ),
             (
                 skills[1].clone(),
-                marshell_core::agents::skill::SKILL_TEXT.as_bytes().to_vec(),
+                stackade_core::agents::skill::SKILL_TEXT.as_bytes().to_vec(),
             ),
         ]
         .into_iter()
@@ -1137,14 +1137,14 @@ mod tests {
         }
         assert!(!out.contains("Qwen") && !out.contains("Copilot"), "{out}");
         assert_eq!(std::fs::read_to_string(&f.settings).unwrap(), ORIGINAL);
-        assert!(!marshell_core::paths::bin_dir(&f.home).exists(), "{out}");
+        assert!(!stackade_core::paths::bin_dir(&f.home).exists(), "{out}");
     }
 
     #[test]
     fn uninstall_goes_on_past_an_unreadable_hooks_json() {
         let f = installed(ORIGINAL);
         // A folder where the file should be: it can't be read.
-        let agy = marshell_core::agents::antigravity::hooks::hooks_path(&f.user_home);
+        let agy = stackade_core::agents::antigravity::hooks::hooks_path(&f.user_home);
         std::fs::create_dir_all(&agy).unwrap();
         let (code, out) = run_with(&f, "y\n", false);
         assert!(out.contains("hooks.json"), "{out}");
@@ -1152,7 +1152,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&f.settings).unwrap(), ORIGINAL);
         assert!(agy.is_dir());
         // The bridge may still be what its entries run, so bin stays and the exit says so.
-        assert!(marshell_core::paths::bridge_exe(&f.home).exists());
+        assert!(stackade_core::paths::bridge_exe(&f.home).exists());
         assert!(out.contains("left in place"), "{out}");
         assert_ne!(code, 0, "{out}");
     }
@@ -1169,7 +1169,7 @@ mod tests {
         );
         assert_eq!(code, 0, "{out}");
         assert!(out.contains("hooks.json"), "{out}");
-        assert!(!std::fs::read_to_string(&codex).unwrap().contains("mshl1"));
+        assert!(!std::fs::read_to_string(&codex).unwrap().contains("stade1"));
         assert_eq!(std::fs::read_to_string(&f2.settings).unwrap(), ORIGINAL);
     }
 
@@ -1181,10 +1181,10 @@ mod tests {
         assert_eq!(code, 1, "{out}");
         assert_eq!(std::fs::read_to_string(&f.settings).unwrap(), installed_text);
         assert!(out.contains("@@"), "the unified diff is missing: {out}");
-        assert!(out.contains("marshell-hook"), "{out}");
+        assert!(out.contains("stackade-hook"), "{out}");
         assert!(out.contains("Apply these changes? [y/N] "), "{out}");
         assert!(out.contains("Nothing changed."), "{out}");
-        assert!(marshell_core::paths::bridge_exe(&f.home).exists());
+        assert!(stackade_core::paths::bridge_exe(&f.home).exists());
     }
 
     #[test]
@@ -1201,7 +1201,7 @@ mod tests {
         let (code, out) = run_with(&f, "", true);
         assert_eq!(code, 0, "{out}");
         assert_eq!(std::fs::read_to_string(&f.settings).unwrap(), ORIGINAL);
-        assert!(!marshell_core::paths::bin_dir(&f.home).exists(), "{out}");
+        assert!(!stackade_core::paths::bin_dir(&f.home).exists(), "{out}");
         assert!(f.home.join("managed.json").exists(), "the rest of the home stays");
         assert!(f.home.join("snapshots").exists(), "the rest of the home stays");
         let service = ConfigService::new(f.home.clone());
@@ -1236,7 +1236,7 @@ mod tests {
     #[test]
     fn nothing_installed_says_so() {
         let dir = tempfile::tempdir().unwrap();
-        let home = dir.path().join("marshell-home");
+        let home = dir.path().join("stackade-home");
         let user_home = dir.path().join("user");
         let settings = settings_path(&no_env, &user_home);
         std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
@@ -1255,7 +1255,7 @@ mod tests {
         let out = String::from_utf8(out).unwrap();
         assert_eq!(code, 0, "{out}");
         assert!(
-            out.contains(&format!("Marshell has no hooks in {}.", settings.display())),
+            out.contains(&format!("StackADE has no hooks in {}.", settings.display())),
             "{out}"
         );
         assert_eq!(std::fs::read_to_string(&settings).unwrap(), ORIGINAL);
@@ -1281,10 +1281,10 @@ mod tests {
     #[test]
     fn nothing_installed_still_offers_to_remove_bin() {
         let dir = tempfile::tempdir().unwrap();
-        let home = dir.path().join("marshell-home");
-        let bin = marshell_core::paths::bin_dir(&home);
+        let home = dir.path().join("stackade-home");
+        let bin = stackade_core::paths::bin_dir(&home);
         std::fs::create_dir_all(&bin).unwrap();
-        std::fs::write(bin.join("marshell-hook.exe"), b"x").unwrap();
+        std::fs::write(bin.join("stackade-hook.exe"), b"x").unwrap();
         let user_home = dir.path().join("user");
         let mut out = Vec::new();
         let code = run(
@@ -1320,22 +1320,22 @@ mod tests {
     fn sandbox(home: &Path) -> PathBuf {
         let checkout = home.join("smoke-checkout");
         std::fs::create_dir_all(&checkout).unwrap();
-        let dir = marshell_core::gitbox::sandbox_dir(home, &checkout);
+        let dir = stackade_core::gitbox::sandbox_dir(home, &checkout);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("HEAD"), "ref: refs/heads/none\n").unwrap();
         let text = std::path::absolute(&checkout).unwrap();
         std::fs::write(
-            dir.join(marshell_core::gitbox::sweep::OWNER_FILE),
+            dir.join(stackade_core::gitbox::sweep::OWNER_FILE),
             text.to_str().unwrap(),
         )
         .unwrap();
         dir
     }
 
-    /// A Marshell home with nothing installed in it and a user home with no CLI files.
+    /// A StackADE home with nothing installed in it and a user home with no CLI files.
     fn bare() -> (tempfile::TempDir, PathBuf, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
-        let home = dir.path().join("marshell-home");
+        let home = dir.path().join("stackade-home");
         let user_home = dir.path().join("user");
         std::fs::create_dir_all(&home).unwrap();
         (dir, home, user_home)
@@ -1403,7 +1403,7 @@ mod tests {
         sandbox(&f.home);
         let (code, out) = run_with(&f, "", true);
         assert_ne!(code, 0, "{out}");
-        assert!(marshell_core::paths::bridge_exe(&f.home).exists(), "{out}");
+        assert!(stackade_core::paths::bridge_exe(&f.home).exists(), "{out}");
         assert!(out.contains("left in place"), "{out}");
         assert!(!paths::git_sandbox_dir(&f.home).exists(), "{out}");
     }
@@ -1413,10 +1413,10 @@ mod tests {
         // Nothing of Claude Code's to change, bin kept for Codex's file, and a sandbox: the one question is
         // about the sandbox.
         let (_dir, home, user_home) = bare();
-        let bridge = marshell_core::paths::bridge_exe(&home);
+        let bridge = stackade_core::paths::bridge_exe(&home);
         std::fs::create_dir_all(bridge.parent().unwrap()).unwrap();
         std::fs::write(&bridge, "x").unwrap();
-        let codex = marshell_core::agents::codex::hooks::hooks_path(&no_env, &user_home);
+        let codex = stackade_core::agents::codex::hooks::hooks_path(&no_env, &user_home);
         std::fs::create_dir_all(codex.parent().unwrap()).unwrap();
         std::fs::write(&codex, "{ \"hooks\": [oops\n").unwrap();
         sandbox(&home);
@@ -1442,7 +1442,7 @@ mod tests {
     }
 
     #[test]
-    fn a_file_marshell_did_not_make_keeps_the_folder() {
+    fn a_file_stackade_did_not_make_keeps_the_folder() {
         let (_dir, home, user_home) = bare();
         let dir = sandbox(&home);
         let root = paths::git_sandbox_dir(&home);
@@ -1479,18 +1479,18 @@ mod tests {
         assert_eq!(code, 1, "{out}");
         assert!(out.contains("does not parse"), "{out}");
         assert_eq!(std::fs::read_to_string(&f.settings).unwrap(), "{ \"hooks\": ");
-        assert!(marshell_core::paths::bin_dir(&f.home).exists());
+        assert!(stackade_core::paths::bin_dir(&f.home).exists());
     }
 
     #[test]
     fn a_file_the_service_refuses_exits_1() {
         let f = installed(ORIGINAL);
-        // Enterprise-managed settings are never written, even though they hold Marshell's entries.
+        // Enterprise-managed settings are never written, even though they hold StackADE's entries.
         let managed = f.settings.with_file_name("managed-settings.json");
         std::fs::copy(&f.settings, &managed).unwrap();
         let before = std::fs::read(&managed).unwrap();
         let path = managed.to_string_lossy().into_owned();
-        let env = move |name: &str| (name == "MARSHELL_CLAUDE_SETTINGS").then(|| path.clone());
+        let env = move |name: &str| (name == "STACKADE_CLAUDE_SETTINGS").then(|| path.clone());
         let mut out = Vec::new();
         let code = run(
             &f.home,
@@ -1506,7 +1506,7 @@ mod tests {
         assert_eq!(code, 1, "{out}");
         assert!(out.contains("managed-settings.json"), "{out}");
         assert_eq!(std::fs::read(&managed).unwrap(), before);
-        assert!(marshell_core::paths::bin_dir(&f.home).exists(), "nothing is removed");
+        assert!(stackade_core::paths::bin_dir(&f.home).exists(), "nothing is removed");
     }
 
     #[test]
@@ -1523,20 +1523,20 @@ mod tests {
         assert!(out.contains("left as it is"), "{out}");
         let after = std::fs::read_to_string(&f.settings).unwrap();
         assert!(after.contains("their-new-line"), "{after}");
-        assert!(!after.contains("marshell-hook"), "{after}");
+        assert!(!after.contains("stackade-hook"), "{after}");
     }
 
     fn put_skill(f: &Fixture, agent: &str, bytes: &[u8]) -> PathBuf {
-        let path = marshell_core::agents::skill::skill_path(agent, &no_env, &f.user_home).unwrap();
+        let path = stackade_core::agents::skill::skill_path(agent, &no_env, &f.user_home).unwrap();
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, bytes).unwrap();
         path
     }
 
     #[test]
-    fn uninstall_removes_skills_marshell_wrote() {
+    fn uninstall_removes_skills_stackade_wrote() {
         let f = installed(ORIGINAL);
-        let text = marshell_core::agents::skill::SKILL_TEXT.as_bytes();
+        let text = stackade_core::agents::skill::SKILL_TEXT.as_bytes();
         let claude = put_skill(&f, "claude", text);
         let codex = put_skill(&f, "codex", text);
         let (code, out) = run_with(&f, "", true);
@@ -1553,7 +1553,7 @@ mod tests {
     fn uninstall_removes_a_skill_when_there_are_no_hooks() {
         let f = installed(ORIGINAL);
         std::fs::write(&f.settings, ORIGINAL).unwrap();
-        let path = put_skill(&f, "antigravity", marshell_core::agents::skill::SKILL_TEXT.as_bytes());
+        let path = put_skill(&f, "antigravity", stackade_core::agents::skill::SKILL_TEXT.as_bytes());
         let (code, out) = run_with(
             &f, "y
 ", false,
@@ -1566,9 +1566,9 @@ mod tests {
     fn a_recognised_harnesss_skill_is_never_read_or_removed() {
         let f = installed(ORIGINAL);
         for agent in ["qwen", "copilot"] {
-            for bytes in [marshell_core::agents::skill::SKILL_TEXT.as_bytes(), b"mine"] {
-                // The skill table names neither path since #359 and #360: an older Marshell wrote each there.
-                let path = f.user_home.join(format!(".{agent}/skills/marshell/SKILL.md"));
+            for bytes in [stackade_core::agents::skill::SKILL_TEXT.as_bytes(), b"mine"] {
+                // The skill table names neither path since #359 and #360: an older StackADE wrote each there.
+                let path = f.user_home.join(format!(".{agent}/skills/stackade/SKILL.md"));
                 std::fs::create_dir_all(path.parent().unwrap()).unwrap();
                 std::fs::write(&path, bytes).unwrap();
                 let (code, out) = run_with(&f, "", true);
@@ -1588,14 +1588,14 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), b"mine");
         assert!(
             out.contains(&format!(
-                "Left {}: it was edited after Marshell installed it.",
+                "Left {}: it was edited after StackADE installed it.",
                 path.display()
             )),
             "{out}"
         );
     }
 
-    /// An environment that moves Claude Code's skill folder under Marshell's own data folder, which the config
+    /// An environment that moves Claude Code's skill folder under StackADE's own data folder, which the config
     /// guard refuses.
     fn refusing_env(f: &Fixture) -> impl Fn(&str) -> Option<String> + use<> {
         let dir = f.home.join("claude-config").to_string_lossy().into_owned();
@@ -1606,10 +1606,10 @@ mod tests {
     fn a_skill_the_guard_refuses_is_left_and_the_rest_goes_on() {
         let f = installed(ORIGINAL);
         let env = refusing_env(&f);
-        let refused = marshell_core::agents::skill::skill_path("claude", &env, &f.user_home).unwrap();
+        let refused = stackade_core::agents::skill::skill_path("claude", &env, &f.user_home).unwrap();
         std::fs::create_dir_all(refused.parent().unwrap()).unwrap();
-        std::fs::write(&refused, marshell_core::agents::skill::SKILL_TEXT).unwrap();
-        let codex = put_skill(&f, "codex", marshell_core::agents::skill::SKILL_TEXT.as_bytes());
+        std::fs::write(&refused, stackade_core::agents::skill::SKILL_TEXT).unwrap();
+        let codex = put_skill(&f, "codex", stackade_core::agents::skill::SKILL_TEXT.as_bytes());
         let mut out = Vec::new();
         let code = run(
             &f.home,
@@ -1625,7 +1625,7 @@ mod tests {
         assert_eq!(code, 0, "{out}");
         assert!(
             out.contains(&format!(
-                "Marshell can't change {}: This is Marshell's own data folder.",
+                "StackADE can't change {}: This is StackADE's own data folder.",
                 refused.display()
             )),
             "{out}"
@@ -1633,9 +1633,9 @@ mod tests {
         assert!(refused.exists(), "the refused skill stays: {out}");
         assert!(!codex.exists(), "the other skill goes: {out}");
         let after = std::fs::read_to_string(&f.settings).unwrap();
-        assert!(!after.contains("marshell-hook"), "the hooks are removed: {after}");
+        assert!(!after.contains("stackade-hook"), "the hooks are removed: {after}");
         assert!(
-            !marshell_core::paths::bin_dir(&f.home).exists(),
+            !stackade_core::paths::bin_dir(&f.home).exists(),
             "a skill does not point at bin"
         );
     }
@@ -1644,13 +1644,13 @@ mod tests {
     fn an_unreadable_skill_keeps_bin_without_blaming_the_other_hooks() {
         let f = installed(ORIGINAL);
         // A folder named SKILL.md cannot be read as a file.
-        let path = marshell_core::agents::skill::skill_path("codex", &no_env, &f.user_home).unwrap();
+        let path = stackade_core::agents::skill::skill_path("codex", &no_env, &f.user_home).unwrap();
         std::fs::create_dir_all(&path).unwrap();
         let (code, out) = run_with(&f, "", true);
         assert_eq!(code, 1, "{out}");
         assert!(out.contains(&format!("Couldn't read {}", path.display())), "{out}");
         assert!(!out.contains("Codex's or Antigravity's"), "{out}");
-        assert!(marshell_core::paths::bin_dir(&f.home).exists(), "{out}");
+        assert!(stackade_core::paths::bin_dir(&f.home).exists(), "{out}");
     }
 
     #[test]
@@ -1658,7 +1658,7 @@ mod tests {
         let f = installed(ORIGINAL);
         let path = put_skill(&f, "codex", b"");
         let big = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
-        big.set_len(marshell_core::config::preview::MAX_CONFIG_BYTES + 1)
+        big.set_len(stackade_core::config::preview::MAX_CONFIG_BYTES + 1)
             .unwrap();
         drop(big);
         let (code, out) = run_with(&f, "", true);
@@ -1671,7 +1671,7 @@ mod tests {
             "{out}"
         );
         assert!(path.exists());
-        assert!(marshell_core::paths::bin_dir(&f.home).exists(), "{out}");
+        assert!(stackade_core::paths::bin_dir(&f.home).exists(), "{out}");
     }
 
     #[test]
@@ -1707,7 +1707,7 @@ mod tests {
 
     /// A fake distro home that is not under the user's home, so a missing guard wiring shows as a refusal.
     fn fake_distro_home() -> tempfile::TempDir {
-        let target = marshell_core::projects::canonical(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target"));
+        let target = stackade_core::projects::canonical(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target"));
         tempfile::tempdir_in(target).unwrap()
     }
 
@@ -1716,9 +1716,9 @@ mod tests {
         "{\"hooks\": {\"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"my-stop\"}]}]}}\n";
     const MINE_AGY: &str =
         "{\"mine\": {\"enabled\": true, \"Stop\": [{\"type\": \"command\", \"command\": \"my-stop\"}]}}\n";
-    /// Qwen Code's settings in a distro, holding an entry an older Marshell wrote: a recognised harness's file that
+    /// Qwen Code's settings in a distro, holding an entry an older StackADE wrote: a recognised harness's file that
     /// uninstall never changes (#353).
-    const OLD_QWEN: &str = "{\"hooks\": {\"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"/mnt/c/Users/x/.marshell/bin/marshell-hook.exe\", \"args\": [\"event\", \"--agent\", \"qwen\", \"--tag\", \"mshl1\"]}]}]}}\n";
+    const OLD_QWEN: &str = "{\"hooks\": {\"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"/mnt/c/Users/x/.stackade/bin/stackade-hook.exe\", \"args\": [\"event\", \"--agent\", \"qwen\", \"--tag\", \"stade1\"]}]}]}}\n";
 
     fn apply_pinned(service: &ConfigService, changes: ChangeSet, at: u64) {
         let preview = service.preview(changes);
@@ -1737,7 +1737,7 @@ mod tests {
         service.apply(&request, at).unwrap();
     }
 
-    /// The three supported harnesses' files in a distro home: the person's own entries, with Marshell's hooks installed
+    /// The three supported harnesses' files in a distro home: the person's own entries, with StackADE's hooks installed
     /// beside them through the real plans and a pinned service, as the Agents dialog does. Returns the three files.
     fn install_in_distro(f: &Fixture, home: &Path) -> [PathBuf; 3] {
         install_in_named_distro(f, "Ubuntu", home)
@@ -1745,14 +1745,14 @@ mod tests {
 
     /// `install_in_distro` for the distro `name`.
     fn install_in_named_distro(f: &Fixture, name: &str, home: &Path) -> [PathBuf; 3] {
-        use marshell_core::agents::antigravity::hooks as ah;
-        use marshell_core::agents::codex::hooks as ch;
+        use stackade_core::agents::antigravity::hooks as ah;
+        use stackade_core::agents::codex::hooks as ch;
         let listed = name.to_string();
         let service = ConfigService::with_distros(f.home.clone(), Arc::new(move || vec![listed.clone()]));
         service.record_distro_home(name, home, true);
         let bridge = Bridge::Distro {
             name: name.to_string(),
-            path: "/mnt/c/Users/x/.marshell/bin/marshell-hook.exe".to_string(),
+            path: "/mnt/c/Users/x/.stackade/bin/stackade-hook.exe".to_string(),
         };
         let want = HookPlanRequest {
             status: true,
@@ -1768,7 +1768,7 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, text).unwrap();
         }
-        let changes = marshell_core::agents::claude::hooks::install_plan(
+        let changes = stackade_core::agents::claude::hooks::install_plan(
             &claude,
             home,
             Some(MINE_CLAUDE),
@@ -1785,7 +1785,7 @@ mod tests {
         apply_pinned(&service, changes, 12);
         for path in [&claude, &codex, &agy] {
             assert!(
-                std::fs::read_to_string(path).unwrap().contains("mshl1"),
+                std::fs::read_to_string(path).unwrap().contains("stade1"),
                 "{}",
                 path.display()
             );
@@ -1825,7 +1825,7 @@ mod tests {
 
     /// Adds a `managed.json` entry for a file under a distro's share, as a real distro install leaves.
     fn manage_in_distro(f: &Fixture, distro: &str) {
-        let file = marshell_core::paths::managed_file(&f.home);
+        let file = stackade_core::paths::managed_file(&f.home);
         let mut json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
         json["entries"].as_array_mut().unwrap().push(serde_json::json!({
             "path": format!(r"\\wsl.localhost\{distro}\home\u\.claude\settings.json"),
@@ -1837,11 +1837,11 @@ mod tests {
     }
 
     fn bin_exists(f: &Fixture) -> bool {
-        marshell_core::paths::bridge_exe(&f.home).exists()
+        stackade_core::paths::bridge_exe(&f.home).exists()
     }
 
     #[test]
-    fn removes_marshells_hooks_inside_a_distro() {
+    fn removes_stackades_hooks_inside_a_distro() {
         let f = installed(ORIGINAL);
         let distro = fake_distro_home();
         let files = install_in_distro(&f, distro.path());
@@ -1851,14 +1851,14 @@ mod tests {
         let (code, out, asked) = run_in_wsl(&f, &["Ubuntu"], &[("Ubuntu", distro.path())]);
         assert_eq!(code, 0, "{out}");
         assert_eq!(asked, ["Ubuntu"]);
-        // A recognised harness's file in the distro is left as it was, Marshell's old entry and all.
+        // A recognised harness's file in the distro is left as it was, StackADE's old entry and all.
         assert_eq!(std::fs::read_to_string(&qwen).unwrap(), OLD_QWEN, "{out}");
         assert!(!out.contains(&*qwen.to_string_lossy()), "{out}");
         assert!(out.contains("Looking in WSL distros: Ubuntu."), "{out}");
-        assert!(out.contains("Ubuntu: Marshell's hooks found."), "{out}");
+        assert!(out.contains("Ubuntu: StackADE's hooks found."), "{out}");
         for file in &files {
             let after = std::fs::read_to_string(file).unwrap();
-            assert!(!after.contains("mshl1"), "{}: {after}", file.display());
+            assert!(!after.contains("stade1"), "{}: {after}", file.display());
         }
         let claude = std::fs::read_to_string(&files[0]).unwrap();
         assert!(claude.contains("my-stop") && claude.contains("my-line"), "{claude}");
@@ -1866,7 +1866,7 @@ mod tests {
         assert!(std::fs::read_to_string(&files[2]).unwrap().contains("my-stop"));
         // The Windows hooks came out too, and the program folder with them.
         assert_eq!(std::fs::read_to_string(&f.settings).unwrap(), ORIGINAL);
-        assert!(!marshell_core::paths::bin_dir(&f.home).exists(), "{out}");
+        assert!(!stackade_core::paths::bin_dir(&f.home).exists(), "{out}");
     }
 
     #[test]
@@ -1876,11 +1876,11 @@ mod tests {
         let (code, out, _) = run_in_wsl(&f, &["Ubuntu"], &[]);
         assert_eq!(code, 1, "{out}");
         assert!(
-            out.contains("Ubuntu didn't answer. Start it and run marshell uninstall again."),
+            out.contains("Ubuntu didn't answer. Start it and run stade uninstall again."),
             "{out}"
         );
         assert_eq!(std::fs::read_to_string(&f.settings).unwrap(), ORIGINAL);
-        assert!(!marshell_core::paths::bin_dir(&f.home).exists(), "{out}");
+        assert!(!stackade_core::paths::bin_dir(&f.home).exists(), "{out}");
 
         // Named in managed.json: hooks in it may still point at the bridge, so bin stays.
         let f = installed(ORIGINAL);
@@ -1909,7 +1909,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&files[1]).unwrap(), broken);
         for file in [&files[0], &files[2]] {
             let after = std::fs::read_to_string(file).unwrap();
-            assert!(!after.contains("mshl1"), "{}: {after}", file.display());
+            assert!(!after.contains("stade1"), "{}: {after}", file.display());
         }
         assert_eq!(std::fs::read_to_string(&f.settings).unwrap(), ORIGINAL);
         assert!(bin_exists(&f), "{out}");
@@ -1963,23 +1963,23 @@ mod tests {
         // Ubuntu's other files, all of Debian's and the Windows hooks come out.
         for file in ubuntu_files[1..].iter().chain(&debian_files) {
             let after = std::fs::read_to_string(file).unwrap();
-            assert!(!after.contains("mshl1"), "{}: {after}", file.display());
+            assert!(!after.contains("stade1"), "{}: {after}", file.display());
         }
         assert_eq!(std::fs::read_to_string(&f.settings).unwrap(), ORIGINAL);
         // The hooks left in Ubuntu may still point at the bridge, so bin stays, and the note names Ubuntu only.
         assert!(bin_exists(&f), "{out}");
         assert!(out.contains("because hooks in Ubuntu may still point at it."), "{out}");
-        assert!(out.contains("Debian: Marshell's hooks found."), "{out}");
+        assert!(out.contains("Debian: StackADE's hooks found."), "{out}");
     }
 
     #[cfg(windows)]
     #[test]
     fn uninstalls_service_admits_a_recorded_distro_home() {
         let dir = tempfile::tempdir().unwrap();
-        let home = PathBuf::from(r"\\wsl.localhost\MarshellTestDistro\home\u");
+        let home = PathBuf::from(r"\\wsl.localhost\StackadeTestDistro\home\u");
         let file = home.join(".claude").join("settings.json");
-        let homes = [("MarshellTestDistro".to_string(), home.clone())];
-        let service = uninstall_service(dir.path(), &["MarshellTestDistro".to_string()], &homes, false, None);
+        let homes = [("StackadeTestDistro".to_string(), home.clone())];
+        let service = uninstall_service(dir.path(), &["StackadeTestDistro".to_string()], &homes, false, None);
         assert_eq!(service.path_refusal(&file), None);
         let service = uninstall_service(dir.path(), &[], &homes, false, None);
         assert!(service.path_refusal(&file).is_some());
@@ -2008,7 +2008,7 @@ mod tests {
             "{out}"
         );
         assert!(!out.contains("Gone didn't answer"), "{out}");
-        assert!(!marshell_core::paths::bin_dir(&f.home).exists(), "{out}");
+        assert!(!stackade_core::paths::bin_dir(&f.home).exists(), "{out}");
 
         // An empty list may be WSL failing to answer, not a distro gone: the managed one still keeps bin.
         let f = installed(ORIGINAL);
@@ -2029,7 +2029,7 @@ mod tests {
     }
 
     fn library_copy(name: &str) -> String {
-        marshell_core::instructions::copy::file_copy("", name, "~/.marshell/instructions/x.md", "Be careful.\n")
+        stackade_core::instructions::copy::file_copy("", name, "~/.stackade/instructions/x.md", "Be careful.\n")
     }
 
     fn write(path: &Path, text: &str) {
@@ -2040,12 +2040,12 @@ mod tests {
     #[test]
     fn uninstall_removes_library_copies() {
         let f = installed(ORIGINAL);
-        let copy = f.user_home.join(".claude/rules/marshell-security.md");
+        let copy = f.user_home.join(".claude/rules/stackade-security.md");
         write(&copy, &library_copy("security"));
         let agents = f.user_home.join(".codex/AGENTS.md");
-        let block = marshell_core::agents::codex::library::block_text(
+        let block = stackade_core::agents::codex::library::block_text(
             "security",
-            "~/.marshell/instructions/x.md",
+            "~/.stackade/instructions/x.md",
             "Be careful.\n",
         );
         write(&agents, &format!("Mine\n{block}"));
@@ -2059,16 +2059,16 @@ mod tests {
     #[test]
     fn uninstall_leaves_edited_and_unmarked_files() {
         let f = installed(ORIGINAL);
-        let edited = f.user_home.join(".claude/rules/marshell-b.md");
+        let edited = f.user_home.join(".claude/rules/stackade-b.md");
         let text = format!("{}Edited.\n", library_copy("b"));
         write(&edited, &text);
-        let mine = f.user_home.join(".claude/rules/marshell-mine.md");
+        let mine = f.user_home.join(".claude/rules/stackade-mine.md");
         write(&mine, "My own rule.\n");
         let (_, out) = run_with(&f, "", true);
         assert_eq!(std::fs::read_to_string(&edited).unwrap(), text);
         assert_eq!(std::fs::read_to_string(&mine).unwrap(), "My own rule.\n");
         assert!(
-            out.contains("Left ~/.claude/rules/marshell-b.md: it was edited after Marshell wrote it."),
+            out.contains("Left ~/.claude/rules/stackade-b.md: it was edited after StackADE wrote it."),
             "{out}"
         );
     }
@@ -2079,7 +2079,7 @@ mod tests {
         let doc = f.home.join("instructions").join("security.md");
         write(&doc, "Be careful.\n");
         write(
-            &f.user_home.join(".claude/rules/marshell-security.md"),
+            &f.user_home.join(".claude/rules/stackade-security.md"),
             &library_copy("security"),
         );
         let (_, out) = run_with(&f, "", true);
@@ -2091,34 +2091,34 @@ mod tests {
     fn uninstall_removes_distro_copies() {
         let f = installed(ORIGINAL);
         let distro = fake_distro_home();
-        let copy = distro.path().join(".gemini/config/rules/marshell-security.md");
+        let copy = distro.path().join(".gemini/config/rules/stackade-security.md");
         write(&copy, &library_copy("security"));
-        // A copy an older Marshell wrote for Qwen Code: a recognised harness's folder, left alone (#353).
-        let old = distro.path().join(".qwen/rules/marshell-security.md");
+        // A copy an older StackADE wrote for Qwen Code: a recognised harness's folder, left alone (#353).
+        let old = distro.path().join(".qwen/rules/stackade-security.md");
         write(&old, &library_copy("security"));
-        let name = "MarshellTestDistro";
+        let name = "StackadeTestDistro";
         let (_, out, _) = run_in_wsl(&f, &[name], &[(name, distro.path())]);
         assert!(!copy.exists(), "{out}");
         assert_eq!(std::fs::read_to_string(&old).unwrap(), library_copy("security"));
         assert!(
-            out.contains("MarshellTestDistro: instruction library copies found."),
+            out.contains("StackadeTestDistro: instruction library copies found."),
             "{out}"
         );
-        assert!(!out.contains("nothing of Marshell's."), "{out}");
-        assert!(!out.contains("MarshellTestDistro: Marshell's hooks found."), "{out}");
+        assert!(!out.contains("nothing of StackADE's."), "{out}");
+        assert!(!out.contains("StackadeTestDistro: StackADE's hooks found."), "{out}");
     }
 
     #[test]
     fn a_refused_distro_copy_does_not_keep_bin() {
-        // Only hooks point at bin: a library copy Marshell can't remove is said and counted, and bin still goes.
+        // Only hooks point at bin: a library copy StackADE can't remove is said and counted, and bin still goes.
         let f = installed(ORIGINAL);
         let distro = fake_distro_home();
-        let copy = distro.path().join(".gemini/config/rules/marshell-security.md");
+        let copy = distro.path().join(".gemini/config/rules/stackade-security.md");
         write(&copy, &library_copy("security"));
         let mut permissions = std::fs::metadata(&copy).unwrap().permissions();
         permissions.set_readonly(true);
         std::fs::set_permissions(&copy, permissions).unwrap();
-        let name = "MarshellTestDistro";
+        let name = "StackadeTestDistro";
         let (code, out, _) = run_in_wsl(&f, &[name], &[(name, distro.path())]);
         let mut permissions = std::fs::metadata(&copy).unwrap().permissions();
         #[allow(clippy::permissions_set_readonly_false)]
@@ -2128,17 +2128,17 @@ mod tests {
         assert!(copy.exists(), "{out}");
         assert!(out.contains("The file is read-only."), "{out}");
         assert!(!out.contains("may still point at it"), "{out}");
-        assert!(!out.contains("nothing of Marshell's."), "{out}");
+        assert!(!out.contains("nothing of StackADE's."), "{out}");
         assert!(!bin_exists(&f), "{out}");
     }
 
     #[test]
     fn a_refused_windows_copy_leaves_the_rest_to_go() {
-        // One library copy Marshell can't remove is said and counted; the hooks and bin go all the same.
+        // One library copy StackADE can't remove is said and counted; the hooks and bin go all the same.
         let f = installed(ORIGINAL);
-        let copy = f.user_home.join(".claude/rules/marshell-security.md");
+        let copy = f.user_home.join(".claude/rules/stackade-security.md");
         write(&copy, &library_copy("security"));
-        let other = f.user_home.join(".claude/rules/marshell-style.md");
+        let other = f.user_home.join(".claude/rules/stackade-style.md");
         write(&other, &library_copy("style"));
         let mut permissions = std::fs::metadata(&copy).unwrap().permissions();
         permissions.set_readonly(true);
@@ -2203,7 +2203,7 @@ mod tests {
         (code, String::from_utf8(out).unwrap())
     }
 
-    /// A dev build's `marshell uninstall` would otherwise take the installed Marshell's hooks (any `--tag mshl1`) out
+    /// A dev build's `stade uninstall` would otherwise take the installed StackADE's hooks (any `--tag stade1`) out
     /// of the real CLI configs: it refuses, says why, exits non-zero and changes nothing, bin included.
     #[test]
     fn a_dev_build_refuses_the_real_cli_configs_and_changes_nothing() {
@@ -2221,11 +2221,11 @@ mod tests {
         assert_eq!(std::fs::read(&codex).unwrap(), codex_before, "{out}");
         assert!(bin_exists(&f), "{out}");
 
-        // A release build, on the same files, is unchanged: it takes Marshell out.
+        // A release build, on the same files, is unchanged: it takes StackADE out.
         let (code, out) = run_with(&f, "", true);
         assert_eq!(code, 0, "{out}");
         assert_eq!(std::fs::read_to_string(&f.settings).unwrap(), ORIGINAL, "{out}");
-        assert!(!std::fs::read_to_string(&codex).unwrap().contains("mshl1"), "{out}");
+        assert!(!std::fs::read_to_string(&codex).unwrap().contains("stade1"), "{out}");
         assert!(!bin_exists(&f), "{out}");
     }
 
@@ -2235,7 +2235,7 @@ mod tests {
     fn a_dev_build_that_refuses_only_a_skill_changes_nothing() {
         let f = installed(ORIGINAL);
         std::fs::write(&f.settings, ORIGINAL).unwrap();
-        let skill = put_skill(&f, "claude", marshell_core::agents::skill::SKILL_TEXT.as_bytes());
+        let skill = put_skill(&f, "claude", stackade_core::agents::skill::SKILL_TEXT.as_bytes());
         let (code, out) = run_dev(&f, &no_env);
         assert_ne!(code, 0, "{out}");
         assert!(
@@ -2247,8 +2247,8 @@ mod tests {
         assert!(bin_exists(&f), "{out}");
     }
 
-    /// A dev build's run whose fence is built as the dev `marshell` builds it (`DevFence::from_parts`), from these
-    /// variables, with the fixture's user home as the real profile. `scratch`: `MARSHELL_HOME` is the fixture's own
+    /// A dev build's run whose fence is built as the dev `stade` builds it (`DevFence::from_parts`), from these
+    /// variables, with the fixture's user home as the real profile. `scratch`: `STACKADE_HOME` is the fixture's own
     /// home, a scratch home, with the live-check marker, as a live check sets them.
     fn run_fenced(f: &Fixture, pairs: &[(&str, &Path)], scratch: bool) -> (i32, String) {
         let mut vars: Vec<(String, String)> = pairs
@@ -2256,8 +2256,8 @@ mod tests {
             .map(|(name, path)| (name.to_string(), path.to_string_lossy().into_owned()))
             .collect();
         if scratch {
-            vars.push(("MARSHELL_HOME".to_string(), f.home.to_string_lossy().into_owned()));
-            vars.push(("MARSHELL_LIVE_CHECK".to_string(), "1".to_string()));
+            vars.push(("STACKADE_HOME".to_string(), f.home.to_string_lossy().into_owned()));
+            vars.push(("STACKADE_LIVE_CHECK".to_string(), "1".to_string()));
         }
         let env = move |k: &str| vars.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
         let fence = DevFence::from_parts(&env, Some(f.user_home.clone()), scratch);
@@ -2338,14 +2338,14 @@ mod tests {
         assert!(bin_exists(f), "{out}");
     }
 
-    /// Beside a scratch home, `MARSHELL_CLAUDE_SETTINGS` in a scratch folder is a scratch root, and a dev build takes
-    /// Marshell out of it, as a live check needs.
+    /// Beside a scratch home, `STACKADE_CLAUDE_SETTINGS` in a scratch folder is a scratch root, and a dev build takes
+    /// StackADE out of it, as a live check needs.
     #[test]
     fn a_dev_build_with_a_scratch_home_writes_a_scratch_settings_file() {
         let f = installed(ORIGINAL);
         let scratch = f.user_home.parent().unwrap().join("lc").join("claude-settings.json");
         move_settings(&f, &scratch);
-        let (code, out) = run_fenced(&f, &[("MARSHELL_CLAUDE_SETTINGS", &scratch)], true);
+        let (code, out) = run_fenced(&f, &[("STACKADE_CLAUDE_SETTINGS", &scratch)], true);
         assert_eq!(code, 0, "{out}");
         assert_eq!(std::fs::read_to_string(&scratch).unwrap(), ORIGINAL, "{out}");
         assert!(!bin_exists(&f), "{out}");
@@ -2357,18 +2357,18 @@ mod tests {
         let f = installed(ORIGINAL);
         let scratch = f.user_home.parent().unwrap().join("lc").join("claude-settings.json");
         let before = move_settings(&f, &scratch);
-        let ran = run_fenced(&f, &[("MARSHELL_CLAUDE_SETTINGS", &scratch)], false);
+        let ran = run_fenced(&f, &[("STACKADE_CLAUDE_SETTINGS", &scratch)], false);
         assert_refused(&f, ran, &scratch, &before);
     }
 
-    /// Beside a scratch home, a `MARSHELL_CLAUDE_SETTINGS` file directly in the real profile names the profile as its
+    /// Beside a scratch home, a `STACKADE_CLAUDE_SETTINGS` file directly in the real profile names the profile as its
     /// folder: that root opens nothing, so the file is refused and nothing changes.
     #[test]
     fn a_dev_build_refuses_a_settings_file_whose_folder_is_the_real_profile() {
         let f = installed(ORIGINAL);
         let in_profile = f.user_home.join("claude-settings.json");
         let before = move_settings(&f, &in_profile);
-        let ran = run_fenced(&f, &[("MARSHELL_CLAUDE_SETTINGS", &in_profile)], true);
+        let ran = run_fenced(&f, &[("STACKADE_CLAUDE_SETTINGS", &in_profile)], true);
         assert_refused(&f, ran, &in_profile, &before);
     }
 }

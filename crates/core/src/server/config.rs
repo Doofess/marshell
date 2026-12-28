@@ -10,10 +10,10 @@ use axum::Json;
 use axum::extract::{Path as UrlPath, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use marshell_protocol::config::{
+use serde::Deserialize;
+use stackade_protocol::config::{
     ApplyConflict, ApplyRequest, ChangeSet, ConfigFile, ConfigPreview, RefuseReason, SnapshotInfo,
 };
-use serde::Deserialize;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
@@ -69,7 +69,7 @@ fn read_file(guard: &Guard, given: String) -> ConfigFile {
         Ok(_) => {}
         Err(Refusal::NotAbsolute) => return refused_file(given, RefuseReason::NotAbsolute),
         Err(Refusal::OutsideAllowed) => return refused_file(given, RefuseReason::OutsideAllowed),
-        Err(Refusal::MarshellOwn) => return refused_file(given, RefuseReason::MarshellOwn),
+        Err(Refusal::StackadeOwn) => return refused_file(given, RefuseReason::StackadeOwn),
         Err(Refusal::Managed) => refused = Some(RefuseReason::Managed),
         // `check_unfenced` never gives it.
         Err(Refusal::DevBuild) => return refused_file(given, RefuseReason::OutsideAllowed),
@@ -216,8 +216,8 @@ mod tests {
     use super::*;
     use crate::config::guard::DevFence;
 
-    /// A stand-in profile with a CLI config in it, a credentials-like file outside every allowed folder and Marshell's
-    /// own endpoint file, and the release guard for them: the profile open, Marshell's home beside it.
+    /// A stand-in profile with a CLI config in it, a credentials-like file outside every allowed folder and StackADE's
+    /// own endpoint file, and the release guard for them: the profile open, StackADE's home beside it.
     fn files() -> (tempfile::TempDir, Guard, DevFence, [PathBuf; 3]) {
         let dir = tempfile::tempdir().unwrap();
         let root = canonical(dir.path());
@@ -249,7 +249,7 @@ mod tests {
     }
 
     /// A dev build reads by the release rules alone: what a release build won't read (a file outside the allowed
-    /// folders, Marshell's own data) comes back the same, with no content, and what it reads is marked unwritable.
+    /// folders, StackADE's own data) comes back the same, with no content, and what it reads is marked unwritable.
     #[test]
     fn a_dev_build_reads_only_what_a_release_build_reads() {
         let (_dir, release, fence, [config, secret, endpoint]) = files();
@@ -262,7 +262,7 @@ mod tests {
             assert_eq!(d.exists, r.exists, "{}", file.display());
         }
         assert_eq!(read(&dev, &secret).refused, Some(RefuseReason::OutsideAllowed));
-        assert_eq!(read(&dev, &endpoint).refused, Some(RefuseReason::MarshellOwn));
+        assert_eq!(read(&dev, &endpoint).refused, Some(RefuseReason::StackadeOwn));
         let shown = read(&dev, &config);
         assert_eq!(shown.content.as_deref(), Some("{\"model\":\"opus\"}"));
         assert_eq!(shown.refused, Some(RefuseReason::OutsideAllowed));
@@ -285,8 +285,8 @@ mod tests {
         );
         for path in [
             verbatim,
-            PathBuf::from(r"\\wsl.localhost\MarshellTestDistro\home\me\.codex\config.toml"),
-            PathBuf::from(r"\\marshell-test-server\share\.claude\settings.json"),
+            PathBuf::from(r"\\wsl.localhost\StackadeTestDistro\home\me\.codex\config.toml"),
+            PathBuf::from(r"\\stackade-test-server\share\.claude\settings.json"),
         ] {
             let file = read(&dev, &path);
             assert_eq!(file.content, None, "{}", path.display());

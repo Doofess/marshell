@@ -1,13 +1,13 @@
-//! `~/.marshell/layout.json`: the tabs that were open and how the window was laid out. A missing,
+//! `~/.stackade/layout.json`: the tabs that were open and how the window was laid out. A missing,
 //! broken or newer-version file means the defaults, and `load` never writes.
 
 use crate::github::actions::valid_node_id;
 use crate::store::{self, Versioned};
-use marshell_protocol::api::{
+use serde::{Deserialize, Serialize};
+use stackade_protocol::api::{
     ChangesDrafts, DraftComment, LauncherChoice, LayoutDoc, PaneTab, PaneView, Panels, PickedComment, RecentFile,
     SavedTab, SentComment, SessionMode, TreeState, TreeView, ViewLayout,
 };
-use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -929,7 +929,7 @@ pub fn validate_pane(p: &PaneView) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use marshell_protocol::api::{CommentSide, PaneEntry, PaneTab, PaneView, RecentFile, SavedTab, SessionTabs};
+    use stackade_protocol::api::{CommentSide, PaneEntry, PaneTab, PaneView, RecentFile, SavedTab, SessionTabs};
     use std::collections::BTreeMap;
 
     fn tab(id: &str) -> SavedTab {
@@ -1929,14 +1929,14 @@ mod tests {
         assert_eq!(doc, LayoutDoc::default());
     }
 
-    fn stack(shown: &[&str], weights: &[(&str, u32)]) -> marshell_protocol::api::Panels {
-        marshell_protocol::api::Panels {
+    fn stack(shown: &[&str], weights: &[(&str, u32)]) -> stackade_protocol::api::Panels {
+        stackade_protocol::api::Panels {
             shown: shown.iter().map(|s| s.to_string()).collect(),
             weights: weights.iter().map(|(k, v)| (k.to_string(), *v)).collect(),
         }
     }
 
-    fn repaired_stack(panels: marshell_protocol::api::Panels) -> Option<marshell_protocol::api::Panels> {
+    fn repaired_stack(panels: stackade_protocol::api::Panels) -> Option<stackade_protocol::api::Panels> {
         let mut doc = doc_with("a");
         doc.view.pane.panels = Some(panels);
         repair(doc).view.pane.panels
@@ -2071,7 +2071,7 @@ mod tests {
 
     #[test]
     fn validate_names_the_stack_field() {
-        let check = |panels: marshell_protocol::api::Panels, starts: &str| {
+        let check = |panels: stackade_protocol::api::Panels, starts: &str| {
             let pane = PaneView {
                 panels: Some(panels),
                 ..PaneView::default()

@@ -7,6 +7,6 @@ describe("core restart lines", () => {
   });
 
   it("says the core could not restart and what to do", () => {
-    expect(FAILED_LINE).toBe("\r\n\x1b[2mMarshell's core stopped and could not restart. Restart Marshell to continue.\x1b[0m\r\n");
+    expect(FAILED_LINE).toBe("\r\n\x1b[2mStackADE's core stopped and could not restart. Restart StackADE to continue.\x1b[0m\r\n");
   });
 });

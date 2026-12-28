@@ -8,7 +8,7 @@ export const COMPANY_FIELDS: Record<CompanyAgent, CompanyField[]> = {
     { key: "model", label: "Default model", help: "The model a new Claude Code terminal starts with." },
     { key: "effortLevel", label: "Effort", help: "How hard Claude Code thinks by default." },
     { key: "permissions.defaultMode", label: "Default permission mode", help: "How Claude Code asks before it acts." },
-    { key: "cleanupPeriodDays", label: "Delete transcripts after (days)", help: "Claude deletes its own transcripts after this long. Marshell keeps its own copy." },
+    { key: "cleanupPeriodDays", label: "Delete transcripts after (days)", help: "Claude deletes its own transcripts after this long. StackADE keeps its own copy." },
     { key: "autoUpdatesChannel", label: "Update channel", help: "Which releases Claude Code updates itself to." },
     { key: "theme", label: "Theme", help: "Claude Code's own colours in the terminal." },
   ],

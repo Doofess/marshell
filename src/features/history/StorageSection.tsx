@@ -17,12 +17,12 @@ const AGE_CHOICES: [number | null, string][] = [[null, "Forever"], [30, "30 days
 
 export const LIMITS_HINT = "Transcripts are always kept. Images of pinned conversations are never removed.";
 const QUESTION_ID = "storage-removal-question";
-export const BACKUP_HINT = 'Marshell keeps an exact copy of its history in a "Marshell history" folder there. A conversation removed here is removed there too.';
+export const BACKUP_HINT = 'StackADE keeps an exact copy of its history in a "StackADE history" folder there. A conversation removed here is removed there too.';
 /** The core's reasons for refusing a backup folder that waiting won't fix. One of them in the status is shown as it is; any other error, a folder gone missing (an unplugged drive) included, reads as Can't reach. */
 const REFUSALS = [
-  "Choose a folder outside Marshell's own folder.",
-  "That folder holds another Marshell's backup. Choose another folder.",
-  'That folder already has a "Marshell history" folder that Marshell didn\'t make. Choose another folder.',
+  "Choose a folder outside StackADE's own folder.",
+  "That folder holds another StackADE's backup. Choose another folder.",
+  'That folder already has a "StackADE history" folder that StackADE didn\'t make. Choose another folder.',
 ];
 
 function cleanupLine(run: NonNullable<StorageReport["last_cleanup"]>, now: number): string {
@@ -32,7 +32,7 @@ function cleanupLine(run: NonNullable<StorageReport["last_cleanup"]>, now: numbe
 }
 
 function backupLine(b: StorageReport["backup"], now: number): string {
-  if (b.error) return REFUSALS.includes(b.error) ? b.error : `Can't reach ${b.dir}. Marshell will try again in a minute.`;
+  if (b.error) return REFUSALS.includes(b.error) ? b.error : `Can't reach ${b.dir}. StackADE will try again in a minute.`;
   return b.last_copy_ms === null ? "Not copied yet." : `Last copy ${relativeTime(now - b.last_copy_ms)}.`;
 }
 
@@ -60,7 +60,7 @@ export type StorageSectionViewProps = {
   onStop: () => void;
 };
 
-/** Settings → History → Storage: what Marshell keeps on disk, the limits on images, and the backup folder. */
+/** Settings → History → Storage: what StackADE keeps on disk, the limits on images, and the backup folder. */
 export function StorageSectionView({ report, pending, chosen = null, error, busy, now, sizeRef, ageRef, onLimits, onConfirm, onCancel, onChoose, onStop }: StorageSectionViewProps) {
   const bytes = (n: number | undefined) => (n === undefined ? DASH : formatBytes(n));
   const rows: [string, number | undefined][] = [

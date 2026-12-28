@@ -78,7 +78,7 @@ export function critterSnapsToPixels(size: number): boolean {
 
 /**
  * The marks of the recognised harnesses that have a mark of their own (`crates/core/src/agents/recognised.rs`; Aider and Crush draw
- * the generic one). Marshell reads no status of a recognised harness, so these marks never work: no loop, whatever `working` says.
+ * the generic one). StackADE reads no status of a recognised harness, so these marks never work: no loop, whatever `working` says.
  */
 export const STILL_MARKS: readonly AgentId[] = ["copilot", "cursor", "opencode", "amp", "qwen", "grok", "kimi"];
 

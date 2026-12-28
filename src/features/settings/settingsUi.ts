@@ -21,7 +21,7 @@ export function settingsAnnouncement(state: SettingsState, changes: Record<strin
   return { text: `Applied ${changeSummary(n).toLowerCase()} to ${label} settings. A backup was saved.`, kind: "action-result" };
 }
 
-/** The file a category edits. Phase 0 shows Claude Code's; Marshell's own settings live in ~/.marshell/settings.json. */
+/** The file a category edits. Phase 0 shows Claude Code's; StackADE's own settings live in ~/.stackade/settings.json. */
 export const settingsPath = (category: string): string =>
   category === "claude"
     ? "C:\\Users\\Home Office\\.claude\\settings.json"
@@ -29,4 +29,4 @@ export const settingsPath = (category: string): string =>
       ? "C:\\Users\\Home Office\\.codex\\config.toml"
       : category === "antigravity"
         ? "C:\\Users\\Home Office\\.gemini\\antigravity-cli\\settings.json"
-        : "~/.marshell/settings.json";
+        : "~/.stackade/settings.json";

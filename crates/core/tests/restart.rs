@@ -5,8 +5,8 @@ mod common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use marshell_core::server::{AppState, router};
-use marshell_protocol::api::{Profile, ShellFamily};
+use stackade_core::server::{AppState, router};
+use stackade_protocol::api::{Profile, ShellFamily};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -194,11 +194,11 @@ async fn a_recognised_harness_restarts_and_resumes_as_its_plain_command() {
         wait_until_stopped(&app, &tab).await;
         stop(&state, &tab);
 
-        // #410: Marshell keeps no conversation of a recognised harness, so Resume offers its shell, in its last current
+        // #410: StackADE keeps no conversation of a recognised harness, so Resume offers its shell, in its last current
         // directory, never the harness's command (spec #400, Resume). A mode the old launcher saved goes with it.
         state
             .registry()
-            .set_mode(&tab, Some(marshell_protocol::api::SessionMode::Manual));
+            .set_mode(&tab, Some(stackade_protocol::api::SessionMode::Manual));
         let plan = app
             .clone()
             .oneshot(api("GET", &format!("/v1/sessions/{tab}/resume-plan"), None))
@@ -271,7 +271,7 @@ fn searching_state(home: &Path, tab_path: fn() -> Option<std::ffi::OsString>, lo
     )
     .with_tab_path(tab_path)
     .with_local_app_data(local_app_data.to_path_buf())
-    .with_agent_versions(marshell_core::agents::identify::VersionCache::with_reader(
+    .with_agent_versions(stackade_core::agents::identify::VersionCache::with_reader(
         grok_build_version,
     ))
 }
@@ -624,7 +624,7 @@ async fn the_bars_name_the_bare_command_on_a_powershell_profile() {
     stop(&state, &tab);
 }
 
-/// marshell-reviewer on `9bc7a698` (#410): `?for=restart` with no mode is what `POST .../restart` with no mode runs, the
+/// stackade-reviewer on `9bc7a698` (#410): `?for=restart` with no mode is what `POST .../restart` with no mode runs, the
 /// tab's harness as it was launched, with none, never refused for wanting one.
 #[tokio::test]
 async fn restart_command_with_no_mode_is_the_launch_without_one() {
@@ -784,7 +784,7 @@ async fn restart_starts_a_new_process_in_the_same_row_in_the_new_mode() {
 
 /// Waits until `session`'s reader has folded a C, D or A mark past `epoch`, and answers how many it has then.
 #[cfg(windows)]
-async fn marks_past(session: &marshell_core::pty::Session, epoch: u64) -> u64 {
+async fn marks_past(session: &stackade_core::pty::Session, epoch: u64) -> u64 {
     let start = Instant::now();
     while session.command_epoch() <= epoch {
         assert!(
@@ -805,7 +805,7 @@ async fn marks_past(session: &marshell_core::pty::Session, epoch: u64) -> u64 {
 #[cfg(windows)]
 #[tokio::test]
 async fn a_replaced_shells_late_prompt_never_reaches_the_new_processs_row() {
-    use marshell_protocol::api::CommandState;
+    use stackade_protocol::api::CommandState;
     common::tie_children_to_test();
     let home = tempfile::tempdir().unwrap();
     let work = tempfile::tempdir().unwrap();

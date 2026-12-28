@@ -9,10 +9,10 @@ use tauri_plugin_dialog::DialogExt;
 
 const NOT_AN_EXPORT: &str = "Not a diagnostics export.";
 
-/// The name is `marshell-diagnostics-YYYY-MM-DD.zip` and the bytes start like a zip.
+/// The name is `stackade-diagnostics-YYYY-MM-DD.zip` and the bytes start like a zip.
 fn check(name: &str, bytes: &[u8]) -> Result<(), String> {
     let date = name
-        .strip_prefix("marshell-diagnostics-")
+        .strip_prefix("stackade-diagnostics-")
         .and_then(|rest| rest.strip_suffix(".zip"));
     let date_ok = date.is_some_and(|d| {
         d.len() == 10
@@ -90,7 +90,7 @@ mod tests {
     use super::*;
 
     fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("marshell-export-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("stackade-export-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -99,23 +99,23 @@ mod tests {
     #[test]
     fn checks_name_and_zip_magic() {
         let zip = b"PK\x03\x04rest";
-        assert_eq!(check("marshell-diagnostics-2026-10-20.zip", zip), Ok(()));
+        assert_eq!(check("stackade-diagnostics-2026-10-20.zip", zip), Ok(()));
         for name in [
             "",
-            "marshell-diagnostics-2026-10-20.zip.exe",
-            "marshell-diagnostics-2026-1-20.zip",
-            "marshell-diagnostics-2026-10-2a.zip",
-            "../marshell-diagnostics-2026-10-20.zip",
-            r"..\marshell-diagnostics-2026-10-20.zip",
-            "Marshell-diagnostics-2026-10-20.zip",
-            "marshell-diagnostics-2026-10-20.ZIP",
-            "marshell-diagnostics-２０２６-10-20.zip",
+            "stackade-diagnostics-2026-10-20.zip.exe",
+            "stackade-diagnostics-2026-1-20.zip",
+            "stackade-diagnostics-2026-10-2a.zip",
+            "../stackade-diagnostics-2026-10-20.zip",
+            r"..\stackade-diagnostics-2026-10-20.zip",
+            "StackADE-diagnostics-2026-10-20.zip",
+            "stackade-diagnostics-2026-10-20.ZIP",
+            "stackade-diagnostics-２０２６-10-20.zip",
         ] {
             assert_eq!(check(name, zip), Err(NOT_AN_EXPORT.to_string()), "{name}");
         }
         for bytes in [&b""[..], b"PK", b"PK\x05\x06", b"MZ\x90\x00"] {
             assert_eq!(
-                check("marshell-diagnostics-2026-10-20.zip", bytes),
+                check("stackade-diagnostics-2026-10-20.zip", bytes),
                 Err(NOT_AN_EXPORT.to_string())
             );
         }
@@ -124,7 +124,7 @@ mod tests {
     #[test]
     fn write_export_replaces_and_leaves_no_part() {
         let dir = scratch("replace");
-        let target = dir.join("marshell-diagnostics-2026-10-20.zip");
+        let target = dir.join("stackade-diagnostics-2026-10-20.zip");
         std::fs::write(&target, b"old").unwrap();
         write_export(&target, b"PK\x03\x04new").unwrap();
         assert_eq!(std::fs::read(&target).unwrap(), b"PK\x03\x04new");
@@ -141,7 +141,7 @@ mod tests {
         let dir = scratch("fail");
         let not_a_folder = dir.join("file");
         std::fs::write(&not_a_folder, b"x").unwrap();
-        let target = not_a_folder.join("marshell-diagnostics-2026-10-20.zip");
+        let target = not_a_folder.join("stackade-diagnostics-2026-10-20.zip");
         assert!(write_export(&target, b"PK\x03\x04").is_err());
         let names: Vec<_> = std::fs::read_dir(&dir)
             .unwrap()

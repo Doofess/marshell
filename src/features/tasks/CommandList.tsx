@@ -1,12 +1,12 @@
 import "./CommandList.css";
 
 /**
- * The git commands Marshell is about to run, one per line, exactly as the core will run them (docs/PLAN.md: a command is
+ * The git commands StackADE is about to run, one per line, exactly as the core will run them (docs/PLAN.md: a command is
  * always shown before it runs). Text only: a command is never interpreted as markup.
  */
 export function CommandList({ commands, teardown }: { commands: string[]; teardown?: string }) {
   return (
-    <ol className="command-list" aria-label="Commands Marshell will run">
+    <ol className="command-list" aria-label="Commands StackADE will run">
       {teardown !== undefined && (
         <li className="command-list__item">
           <code dir="ltr">teardown: {teardown}</code>

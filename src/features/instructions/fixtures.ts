@@ -2,7 +2,7 @@ import type { ConfigPreview } from "../../generated/ConfigPreview";
 import type { FilePreview } from "../../generated/FilePreview";
 import { unifiedDiff } from "../../lib/diff";
 
-const RULE = "C:\\dev\\app\\.claude\\rules\\marshell-style.md";
+const RULE = "C:\\dev\\app\\.claude\\rules\\stackade-style.md";
 const AGENTS = "/home/dev/app/AGENTS.md";
 
 /** One file of a preview: a change to it, or its delete. */
@@ -24,5 +24,5 @@ export const COPIES_PREVIEW: ConfigPreview = {
   files: [copyPreview(RULE, unifiedDiff(RULE, "Be brief.\n", "Be brief.\nUse plain words.\n", 1)), copyPreview(AGENTS, unifiedDiff(AGENTS, "# app\n\nBe brief.\n", "# app\n\nBe brief.\nUse plain words.\n", 1))],
   stale: false,
   can_apply: true,
-  snapshots_dir: "~/.marshell/snapshots/",
+  snapshots_dir: "~/.stackade/snapshots/",
 };

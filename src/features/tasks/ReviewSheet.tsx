@@ -194,7 +194,7 @@ function MergeStep({ merge, busy }: { merge: MergeView; busy: boolean }) {
       <Warnings warnings={merge.plan?.warnings ?? []} />
       {merge.plan && (
         <>
-          <p className="review__lede">Marshell will run these commands.</p>
+          <p className="review__lede">StackADE will run these commands.</p>
           <Commands commands={merge.plan.commands} teardown={merge.plan.teardown} stale={!busy && isStale(merge.plan, merge.ready)} />
         </>
       )}
@@ -213,7 +213,7 @@ function RemoveStep({ remove, busy, folderMissing }: { remove: RemoveView; busy:
       <Warnings warnings={warnings} />
       {remove.plan && (
         <>
-          <p className="review__lede">Marshell will run these commands.</p>
+          <p className="review__lede">StackADE will run these commands.</p>
           <Commands commands={remove.plan.commands} teardown={remove.plan.teardown} stale={!busy && isStale(remove.plan, remove.ready)} />
         </>
       )}
@@ -372,7 +372,7 @@ export type ReviewSheetProps = {
   api: ReviewApi;
   /** Closes the sheet. Called by Close and Esc, never while the core is merging or removing. */
   onClose: () => void;
-  /** A merge or a removal finished: the receipt to show as a toast ("Merged marshell/fix-login into main."). The sheet closes right after. */
+  /** A merge or a removal finished: the receipt to show as a toast ("Merged stackade/fix-login into main."). The sheet closes right after. */
   onDone: (message: string) => void;
   /** Types a prompt into the task's agent session, without Enter. The sheet closes right after; the caller moves focus to that terminal. */
   onAskAgent: (text: string) => void;

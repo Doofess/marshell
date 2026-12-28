@@ -8,7 +8,7 @@ const programs = [...LAUNCH_PROGRAMS, { ...LAUNCH_PROGRAMS[2]!, id: "preset:agy"
 
 describe("launcher setup read state", () => {
   it("carries an administrator refusal to the agent and presets that use it", () => {
-    const reason = "Marshell couldn't read this Codex's version, so it can't start it as administrator.";
+    const reason = "StackADE couldn't read this Codex's version, so it can't start it as administrator.";
     const codex: Detection = { cli: "codex", installed: true, configPath: "config.toml", configState: "ok", adminUnavailable: reason };
     const choices = [...programs, { ...LAUNCH_PROGRAMS[1]!, id: "preset:codex", agent: "codex", group: "Agents" as const }];
     const result = launcherSetup(choices, false, [codex]);

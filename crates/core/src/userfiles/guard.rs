@@ -1,5 +1,5 @@
 //! Which of the person's files a text tab's save may write. A save reaches any file the person can
-//! write, except Marshell's own folder and what an organization manages. The path's shape (UNC,
+//! write, except StackADE's own folder and what an organization manages. The path's shape (UNC,
 //! device names, links to them) is checked before this, by the files API's own rules.
 
 use crate::config::guard::{MANAGED_NAMES, denied_for_os};
@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 /// Why a save is refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SaveRefusal {
-    /// The file is in Marshell's own folder.
+    /// The file is in StackADE's own folder.
     Own,
     /// An organization manages the file: its name or its folder says so.
     Managed,
@@ -27,15 +27,15 @@ impl SaveRefusal {
     /// The line a person reads.
     pub fn line(self) -> &'static str {
         match self {
-            SaveRefusal::Own => "Marshell doesn't save files in its own folder.",
-            SaveRefusal::Managed => "This file holds your organisation's policy settings, so Marshell doesn't save it.",
+            SaveRefusal::Own => "StackADE doesn't save files in its own folder.",
+            SaveRefusal::Managed => "This file holds your organisation's policy settings, so StackADE doesn't save it.",
         }
     }
 }
 
 /// Why a save of `path` is refused, or None when it may go ahead. It reads the disk to resolve links.
-pub fn save_refusal(path: &Path, marshell_home: &Path) -> Option<SaveRefusal> {
-    save_refusal_with(path, marshell_home, &denied_for_os())
+pub fn save_refusal(path: &Path, stackade_home: &Path) -> Option<SaveRefusal> {
+    save_refusal_with(path, stackade_home, &denied_for_os())
 }
 
 /// The file `path` names once every link on the way is followed. A file that isn't there yet is
@@ -68,10 +68,10 @@ fn managed_name(name: &std::ffi::OsStr) -> bool {
     })
 }
 
-fn save_refusal_with(path: &Path, marshell_home: &Path, denied: &[PathBuf]) -> Option<SaveRefusal> {
+fn save_refusal_with(path: &Path, stackade_home: &Path, denied: &[PathBuf]) -> Option<SaveRefusal> {
     let real = resolved(path);
     let text = real.to_string_lossy();
-    if is_inside(&text, &marshell_home.to_string_lossy()) {
+    if is_inside(&text, &stackade_home.to_string_lossy()) {
         return Some(SaveRefusal::Own);
     }
     let in_denied = denied.iter().any(|d| is_inside(&text, &d.to_string_lossy()));
@@ -86,7 +86,7 @@ mod tests {
     use crate::projects::canonical;
     use std::fs;
 
-    /// `root`, with Marshell's home at `root/home` and an organization's folder at `root/org`.
+    /// `root`, with StackADE's home at `root/home` and an organization's folder at `root/org`.
     fn setup() -> (tempfile::TempDir, PathBuf, PathBuf, Vec<PathBuf>) {
         let dir = tempfile::tempdir().unwrap();
         let root = canonical(dir.path());
@@ -129,7 +129,7 @@ mod tests {
     }
 
     #[test]
-    fn guard_refuses_marshells_home_and_its_agents_folder() {
+    fn guard_refuses_stackades_home_and_its_agents_folder() {
         let (_dir, _root, home, denied) = setup();
         for path in [
             home.join("settings.json"),
@@ -179,7 +179,7 @@ mod tests {
     }
 
     #[test]
-    fn guard_refuses_a_link_into_marshells_home() {
+    fn guard_refuses_a_link_into_stackades_home() {
         let (_dir, root, home, denied) = setup();
         fs::write(home.join("settings.json"), "{}").unwrap();
         let link = root.join("proj").join("inside");

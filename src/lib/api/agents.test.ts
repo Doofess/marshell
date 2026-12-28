@@ -25,17 +25,17 @@ const setup: AgentSetup = {
   chained: false,
   needs_trust: false,
 
-  bridge_path: "C:/m/bin/marshell-hook.exe",
+  bridge_path: "C:/m/bin/stackade-hook.exe",
   snapshots_dir: "C:/m/snapshots",
   skill: "none",
-  skill_path: "C:/h/.claude/skills/marshell/SKILL.md",
+  skill_path: "C:/h/.claude/skills/stackade/SKILL.md",
 };
 
 afterEach(() => vi.unstubAllGlobals());
 
 describe("agents api", () => {
   it("carries an agent's administrator refusal into its detection", () => {
-    const reason = "Marshell couldn't read this Codex's version, so it can't start it as administrator.";
+    const reason = "StackADE couldn't read this Codex's version, so it can't start it as administrator.";
     expect(toDetection({ ...setup, agent: "codex", admin_unavailable: reason }).adminUnavailable).toBe(reason);
     expect(toDetection(setup).adminUnavailable).toBeUndefined();
   });
@@ -107,13 +107,13 @@ describe("agents api", () => {
 
   it("applyPreview says a refused file was not written, and is no conflict", async () => {
     vi.stubGlobal("fetch", reply({ reason: "refused", paths: ["a.json", "b.json"] }, 409));
-    await expect(applyPreview(endpoint, preview([file("a.json", "d", "h1")]))).resolves.toEqual({ ok: false, conflict: false, message: "Marshell can't change a.json, b.json, so nothing was written." });
+    await expect(applyPreview(endpoint, preview([file("a.json", "d", "h1")]))).resolves.toEqual({ ok: false, conflict: false, message: "StackADE can't change a.json, b.json, so nothing was written." });
     vi.stubGlobal("fetch", reply({ reason: "refused", paths: [] }, 409));
-    await expect(applyPreview(endpoint, preview([]))).resolves.toEqual({ ok: false, conflict: false, message: "Nothing was written: there is nothing Marshell can change here." });
+    await expect(applyPreview(endpoint, preview([]))).resolves.toEqual({ ok: false, conflict: false, message: "Nothing was written: there is nothing StackADE can change here." });
   });
 
   it("applyPreview treats each change reason, an unparsable 409 and an expired preview as a conflict", async () => {
-    for (const reason of ["changed", "changed outside Marshell", "not what was shown"]) {
+    for (const reason of ["changed", "changed outside StackADE", "not what was shown"]) {
       vi.stubGlobal("fetch", reply({ reason, paths: ["a.json"] }, 409));
       await expect(applyPreview(endpoint, preview([]))).resolves.toEqual({ ok: false, conflict: true });
     }

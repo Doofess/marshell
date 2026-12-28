@@ -26,10 +26,10 @@ export const diagnostics = {
 export const saveExport = (bytes: ArrayBuffer, name: string): Promise<string | null> =>
   invoke<string | null>("save_diagnostics", new Uint8Array(bytes), { headers: { "x-file-name": name } });
 
-/** `marshell-diagnostics-YYYY-MM-DD.zip`, in local time. */
+/** `stackade-diagnostics-YYYY-MM-DD.zip`, in local time. */
 export function exportName(now: Date): string {
   const two = (n: number) => String(n).padStart(2, "0");
-  return `marshell-diagnostics-${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}.zip`;
+  return `stackade-diagnostics-${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}.zip`;
 }
 
 /** A file size: bytes, then KB and MB with one decimal. */

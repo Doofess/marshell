@@ -74,7 +74,7 @@ after(() => {
 /** Starts the lock around `program args`; resolves with its exit code and stderr when it closes. */
 function wrap(s, program, args, { env = {}, cwd } = {}) {
   const child = spawn(process.execPath, [LOCK, program, ...args], {
-    env: plainEnv({ MARSHELL_CARGO_LOCK_DIR: s.lockDir, ...env }),
+    env: plainEnv({ STACKADE_CARGO_LOCK_DIR: s.lockDir, ...env }),
     windowsHide: true,
     cwd,
   });
@@ -89,7 +89,7 @@ function wrap(s, program, args, { env = {}, cwd } = {}) {
 /** Starts the stand-in through the lock; resolves with its exit code and stderr when it closes. */
 function locked(s, name, ms, { code = 0, env = {} } = {}) {
   const child = spawn(process.execPath, [LOCK, process.execPath, s.standIn, s.log, name, String(ms), String(code)], {
-    env: plainEnv({ MARSHELL_CARGO_LOCK_DIR: s.lockDir, ...env }),
+    env: plainEnv({ STACKADE_CARGO_LOCK_DIR: s.lockDir, ...env }),
     windowsHide: true,
   });
   started.push(child);
@@ -175,9 +175,9 @@ describe("cargo lock (#259)", () => {
     const out = path.join(dir, "argv.json");
     fs.writeFileSync(path.join(dir, "argv.mjs"), `import fs from "node:fs";\nfs.writeFileSync(process.argv[2], JSON.stringify(process.argv.slice(3)));\n`);
     // A %* shim, as pnpm.cmd is: cmd parses the arguments a second time when it expands %*.
-    fs.writeFileSync(path.join(bin, "argv-marshell-test.cmd"), `@"${process.execPath}" "${path.join(dir, "argv.mjs")}" %*\r\n`);
+    fs.writeFileSync(path.join(bin, "argv-stackade-test.cmd"), `@"${process.execPath}" "${path.join(dir, "argv.mjs")}" %*\r\n`);
     const args = [out, 'a"&b|c<d>"', '{"build":{"x":"<y>"}}', 'x"&echo INJECTED>marker.txt&rem "'];
-    const r = await wrap(s, path.join(bin, "argv-marshell-test.cmd"), args, { cwd: dir }).done;
+    const r = await wrap(s, path.join(bin, "argv-stackade-test.cmd"), args, { cwd: dir }).done;
     assert.equal(r.status, 0, r.stderr);
     assert.deepEqual(JSON.parse(fs.readFileSync(out, "utf8")), args.slice(1));
     assert.equal(fs.existsSync(path.join(dir, "marker.txt")), false, "an argument ran as a command");
@@ -188,10 +188,10 @@ describe("cargo lock (#259)", () => {
     const s = setup();
     const bin = path.join(path.dirname(s.log), "bin");
     fs.mkdirSync(bin);
-    fs.writeFileSync(path.join(bin, "standin-marshell-test.cmd"), `@"${process.execPath}" "${s.standIn}" %*\r\n`);
+    fs.writeFileSync(path.join(bin, "standin-stackade-test.cmd"), `@"${process.execPath}" "${s.standIn}" %*\r\n`);
     const pathKey = Object.keys(process.env).find((k) => k.toLowerCase() === "path") ?? "PATH";
-    const child = spawn(process.execPath, [LOCK, "standin-marshell-test", s.log, "A b", "0", "5"], {
-      env: plainEnv({ MARSHELL_CARGO_LOCK_DIR: s.lockDir, [pathKey]: `${bin};${process.env[pathKey]}` }),
+    const child = spawn(process.execPath, [LOCK, "standin-stackade-test", s.log, "A b", "0", "5"], {
+      env: plainEnv({ STACKADE_CARGO_LOCK_DIR: s.lockDir, [pathKey]: `${bin};${process.env[pathKey]}` }),
       windowsHide: true,
     });
     let stderr = "";
@@ -287,7 +287,7 @@ function queue({ overlap = false, headroom = ROOMY } = {}) {
     const program = path.join(bin, process.platform === "win32" ? `${tool}.cmd` : tool);
     const job = wrap(s, program, args, {
       cwd: folder,
-      env: { STAND_DIR: s.dir, STAND_NAME: name, MARSHELL_CARGO_HEADROOM: path.join(s.dir, "headroom.mjs"), MARSHELL_CARGO_ALONE: "", ...env },
+      env: { STAND_DIR: s.dir, STAND_NAME: name, STACKADE_CARGO_HEADROOM: path.join(s.dir, "headroom.mjs"), STACKADE_CARGO_ALONE: "", ...env },
     });
     s.jobs.push(job);
     s.names.add(name);
@@ -369,7 +369,7 @@ describe("two stages, at most one job in each (#591)", () => {
     s.end("B");
     const [ra, rb, rc] = await Promise.all([a.done, b.done, c.done]);
     assert.deepEqual([ra.status, rb.status, rc.status], [0, 0, 1]);
-    assert.match(ra.stderr.trim().split("\n").pop(), /^Ran beside PID \d+ \(.*pnpm\S* test\).*MARSHELL_CARGO_ALONE=1/);
+    assert.match(ra.stderr.trim().split("\n").pop(), /^Ran beside PID \d+ \(.*pnpm\S* test\).*STACKADE_CARGO_ALONE=1/);
     assert.match(rc.stderr.trim().split("\n").pop(), /^Ran beside PID \d+ \(.*cargo\S* clippy\)/);
   });
 
@@ -461,9 +461,9 @@ describe("two stages, at most one job in each (#591)", () => {
     });
   }
 
-  test("MARSHELL_CARGO_ALONE=1 runs with nothing beside it", QUEUE, async () => {
+  test("STACKADE_CARGO_ALONE=1 runs with nothing beside it", QUEUE, async () => {
     const s = queue({ overlap: true });
-    const t = s.run("T", "cargo test", { env: { MARSHELL_CARGO_ALONE: "1" } });
+    const t = s.run("T", "cargo test", { env: { STACKADE_CARGO_ALONE: "1" } });
     await s.started("T:run");
     const b = s.run("B", "cargo clippy");
     await b.waiting();

@@ -4,10 +4,10 @@
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use marshell_core::agents::skill::SKILL_TEXT;
-use marshell_core::projects::{canonical, record};
-use marshell_core::server::{AppState, router};
 use serde_json::{Value, json};
+use stackade_core::agents::skill::SKILL_TEXT;
+use stackade_core::projects::{canonical, record};
+use stackade_core::server::{AppState, router};
 use std::path::PathBuf;
 use tower::ServiceExt;
 
@@ -22,13 +22,13 @@ struct Env {
     settings: PathBuf,
 }
 
-/// A temp Marshell home and a recorded project that holds the user home, the settings file and Codex's hooks, so
+/// A temp StackADE home and a recorded project that holds the user home, the settings file and Codex's hooks, so
 /// the config service may write them. The skill home, Codex's hooks and Antigravity's home are all handed over.
 fn env() -> Env {
     env_with(|_home, user| user.to_path_buf())
 }
 
-/// `env`, with the skill home chosen from the Marshell home and the user home.
+/// `env`, with the skill home chosen from the StackADE home and the user home.
 fn env_with(skill_home: impl FnOnce(&std::path::Path, &std::path::Path) -> PathBuf) -> Env {
     let dir = tempfile::tempdir().unwrap();
     let root = canonical(dir.path());
@@ -104,7 +104,7 @@ fn skill_file(user: &std::path::Path, agent: &str) -> PathBuf {
         "codex" => user.join(".agents"),
         _ => user.join(".gemini").join("config"),
     };
-    root.join("skills").join("marshell").join("SKILL.md")
+    root.join("skills").join("stackade").join("SKILL.md")
 }
 
 fn paths_of(preview: &Value) -> Vec<String> {
@@ -179,11 +179,11 @@ async fn skill_installs_updates_and_removes_through_the_config_service() {
             preview["title"]
                 .as_str()
                 .unwrap()
-                .starts_with("Update the marshell skill")
+                .starts_with("Update the stackade skill")
         );
         let diff = preview["files"][0]["diff"].as_str().unwrap();
         assert!(
-            diff.contains("-mine") && diff.contains("+name: marshell"),
+            diff.contains("-mine") && diff.contains("+name: stackade"),
             "{agent}: {diff}"
         );
         let (status, applied) = post(&e.app, "/v1/config/apply", shown(&preview)).await;
@@ -198,7 +198,7 @@ async fn skill_installs_updates_and_removes_through_the_config_service() {
         let (status, applied) = post(&e.app, "/v1/config/apply", shown(&preview)).await;
         assert_eq!(status, StatusCode::OK, "{agent}: {applied}");
         assert!(!file.exists(), "{agent}");
-        assert!(!file.parent().unwrap().exists(), "{agent}: the marshell folder goes");
+        assert!(!file.parent().unwrap().exists(), "{agent}: the stackade folder goes");
         assert!(
             file.parent().unwrap().parent().unwrap().is_dir(),
             "{agent}: skills stays"
@@ -221,7 +221,7 @@ async fn skill_installs_updates_and_removes_through_the_config_service() {
 }
 
 #[tokio::test]
-async fn removing_keeps_a_marshell_folder_that_holds_other_files() {
+async fn removing_keeps_a_stackade_folder_that_holds_other_files() {
     let e = env();
     let file = skill_file(&e.user, "codex");
     let (_, preview) = post(&e.app, "/v1/agents/codex/skill/plan", json!({})).await;
@@ -298,14 +298,14 @@ async fn remove_plan_refuses_an_edited_skill() {
     let bytes = axum::body::to_bytes(res.into_body(), 1 << 22).await.unwrap();
     let body = String::from_utf8_lossy(&bytes);
     let message = format!(
-        "{} was edited after Marshell installed it, so Marshell leaves it.",
+        "{} was edited after StackADE installed it, so StackADE leaves it.",
         file.display()
     );
     assert!(body.contains(&message), "{body}");
     assert_eq!(std::fs::read(&file).unwrap(), b"mine");
 }
 
-/// A skill path under Marshell's own data folder: the config guard refuses it.
+/// A skill path under StackADE's own data folder: the config guard refuses it.
 fn refused_env() -> Env {
     env_with(|home, _| home.to_path_buf())
 }
@@ -324,7 +324,7 @@ async fn a_skill_the_guard_refuses_is_unavailable_and_does_not_block_the_hooks()
     let path = setup["skill_path"].as_str().unwrap();
     assert_eq!(
         problem,
-        format!("Marshell will not edit {path}: This is Marshell's own data folder.")
+        format!("StackADE will not edit {path}: This is StackADE's own data folder.")
     );
 
     // A stale request that still asks for the skill: the hooks plan goes on without it.
@@ -353,7 +353,7 @@ async fn a_skill_file_that_cannot_be_read_is_unavailable() {
     let problem = setup["skill_problem"].as_str().unwrap();
     assert!(
         problem.starts_with(&format!("{} can't be read (", file.display()))
-            && problem.ends_with("), so Marshell will not change it."),
+            && problem.ends_with("), so StackADE will not change it."),
         "{problem}"
     );
     let (status, preview) = post(&e.app, "/v1/agents/claude/hooks/plan", hooks_want(true)).await;
@@ -370,7 +370,7 @@ async fn a_skill_file_over_the_size_limit_is_unavailable() {
     let file = skill_file(&e.user, "codex");
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     let big = std::fs::File::create(&file).unwrap();
-    big.set_len(marshell_core::config::preview::MAX_CONFIG_BYTES + 1)
+    big.set_len(stackade_core::config::preview::MAX_CONFIG_BYTES + 1)
         .unwrap();
     drop(big);
     let (_, setup) = get(&e.app, "/v1/agents/codex/setup").await;
@@ -378,7 +378,7 @@ async fn a_skill_file_over_the_size_limit_is_unavailable() {
     assert_eq!(
         setup["skill_problem"],
         format!(
-            "Marshell will not edit {}: The file is larger than 4 MiB.",
+            "StackADE will not edit {}: The file is larger than 4 MiB.",
             file.display()
         ),
         "{setup}"

@@ -55,7 +55,7 @@ export async function forkConversation(endpoint: Endpoint, target: Target, size:
 }
 
 /**
- * Deletes Marshell's copy. Once it is gone the conversation closes, focus goes to the list and the list is loaded again; a refusal
+ * Deletes StackADE's copy. Once it is gone the conversation closes, focus goes to the list and the list is loaded again; a refusal
  * (running in a tab, copy in progress) or a failure leaves it open and goes to `refuse`.
  */
 export async function deleteConversation(
@@ -70,7 +70,7 @@ export async function deleteConversation(
     to.closed();
     to.focusList();
     to.refresh();
-    to.announce(`Deleted Marshell's copy of “${title}”.`);
+    to.announce(`Deleted StackADE's copy of “${title}”.`);
   } catch (e) {
     to.refuse(`Couldn't delete: ${message(e)}`);
   }

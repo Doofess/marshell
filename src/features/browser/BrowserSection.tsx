@@ -19,7 +19,7 @@ const NOT_SAVED = "The setting wasn't saved.";
 
 const COOKIE_LINES: Record<CookieRule, string> = {
   always: "Sign-ins last until you clear browsing data.",
-  "until-quit": "Cookies and site storage are cleared when Marshell quits and when it starts.",
+  "until-quit": "Cookies and site storage are cleared when StackADE quits and when it starts.",
   never: "Every Browser tab is a private page. Nothing is written to disk, and it is gone when the last Browser tab closes.",
 };
 

@@ -1,4 +1,4 @@
-use marshell_protocol::hook::HookRole;
+use stackade_protocol::hook::HookRole;
 
 /// The command line of one bridge call: `<role> --agent <name> [--event <Name>] [--tag <marker>]`, and for the
 /// `statusline` role `--no-chain`.
@@ -10,7 +10,7 @@ pub struct Args {
     pub tag: Option<String>,
     /// The hook's event name, for an agent whose payload doesn't carry one (Antigravity's).
     pub event: Option<String>,
-    /// `statusline` only: print only Marshell's own line, never run or read the chain. A distro has no chain file.
+    /// `statusline` only: print only StackADE's own line, never run or read the chain. A distro has no chain file.
     pub no_chain: bool,
 }
 
@@ -65,10 +65,10 @@ mod tests {
 
     #[test]
     fn parses_role_agent_and_tag() {
-        let a = parse(&v(&["permission", "--agent", "claude", "--tag", "mshl1"])).unwrap();
+        let a = parse(&v(&["permission", "--agent", "claude", "--tag", "stade1"])).unwrap();
         assert_eq!(a.role, HookRole::Permission);
         assert_eq!(a.agent, "claude");
-        assert_eq!(a.tag.as_deref(), Some("mshl1"));
+        assert_eq!(a.tag.as_deref(), Some("stade1"));
         let a = parse(&v(&["event", "--agent", "codex"])).unwrap();
         assert_eq!(a.tag, None);
     }
@@ -96,17 +96,25 @@ mod tests {
             "--event",
             "PreInvocation",
             "--tag",
-            "mshl1",
+            "stade1",
         ]))
         .unwrap();
         assert_eq!(a.event.as_deref(), Some("PreInvocation"));
-        assert_eq!(a.tag.as_deref(), Some("mshl1"));
+        assert_eq!(a.tag.as_deref(), Some("stade1"));
         assert_eq!(parse(&v(&["event", "--agent", "claude"])).unwrap().event, None);
     }
 
     #[test]
     fn no_chain_is_a_flag_of_the_status_line_only() {
-        let line = parse(&v(&["statusline", "--agent", "claude", "--tag", "mshl1", "--no-chain"])).unwrap();
+        let line = parse(&v(&[
+            "statusline",
+            "--agent",
+            "claude",
+            "--tag",
+            "stade1",
+            "--no-chain",
+        ]))
+        .unwrap();
         assert!(line.no_chain);
         assert!(!parse(&v(&["statusline", "--agent", "claude"])).unwrap().no_chain);
         assert!(parse(&v(&["event", "--agent", "claude", "--no-chain"])).is_err());

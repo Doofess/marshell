@@ -7,7 +7,7 @@
 //! It reads the stream end that `Session::counters` keeps, so there is no extra reader thread.
 
 use super::AppState;
-use marshell_protocol::api::Activity;
+use stackade_protocol::api::Activity;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};

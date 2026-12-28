@@ -245,9 +245,9 @@ mod tests {
         let linked = tempfile::tempdir().unwrap();
         let link = linked.path().join(".github");
         #[cfg(windows)]
-        let made = std::os::windows::fs::symlink_dir(r"\\marshell-test-host\share\gh", &link).is_ok();
+        let made = std::os::windows::fs::symlink_dir(r"\\stackade-test-host\share\gh", &link).is_ok();
         #[cfg(unix)]
-        let made = std::os::unix::fs::symlink("//marshell-test-host/share/gh", &link).is_ok();
+        let made = std::os::unix::fs::symlink("//stackade-test-host/share/gh", &link).is_ok();
         if made {
             put(linked.path(), "docs/pull_request_template.md", "docs");
             assert_eq!(pull_template(linked.path()).as_deref(), Some("docs"));

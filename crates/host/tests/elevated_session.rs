@@ -1,17 +1,17 @@
 //! `Session::spawn_elevated` against the real helper, started unelevated through `PlainLaunch`.
 #![cfg(windows)]
 
-use marshell_core::pty::elevated::PlainLaunch;
-use marshell_core::pty::{FreezeError, Session, SpawnSpec};
+use stackade_core::pty::elevated::PlainLaunch;
+use stackade_core::pty::{FreezeError, Session, SpawnSpec};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-const HOST: &str = env!("CARGO_BIN_EXE_marshell-host");
+const HOST: &str = env!("CARGO_BIN_EXE_stackade-host");
 
 fn plain() -> PlainLaunch {
     PlainLaunch {
-        env: vec![("MARSHELL_HOST_ALLOW_UNELEVATED".into(), "1".into())],
+        env: vec![("STACKADE_HOST_ALLOW_UNELEVATED".into(), "1".into())],
     }
 }
 

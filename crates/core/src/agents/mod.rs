@@ -19,9 +19,9 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// A row phrase of `harness`'s as it reads inside a sentence ("Stopped: sign-in failed."): Marshell's own lines in
+/// A row phrase of `harness`'s as it reads inside a sentence ("Stopped: sign-in failed."): StackADE's own lines in
 /// sentence case, a name keeping its capitals. Any other text, the harness's own included, is never recased. Only Claude
-/// Code's error lines are Marshell's own among the phrases a sentence holds: Codex sends no error, and Antigravity's is
+/// Code's error lines are StackADE's own among the phrases a sentence holds: Codex sends no error, and Antigravity's is
 /// its own text, even one that reads like Claude Code's lines ("Server Error").
 pub fn phrase_in_sentence<'a>(harness: Option<&str>, phrase: &'a str) -> &'a str {
     match harness {
@@ -230,7 +230,7 @@ pub fn parse_any_version(stdout: &str) -> Option<String> {
     })
 }
 
-/// Variables that identify the Claude Code session Marshell itself may have been started from;
+/// Variables that identify the Claude Code session StackADE itself may have been started from;
 /// user settings such as `CLAUDE_CODE_GIT_BASH_PATH` are not in it.
 pub const INHERITED_MARKERS: &[&str] = &[
     "CLAUDECODE",
@@ -246,10 +246,10 @@ pub const INHERITED_MARKERS: &[&str] = &[
 ];
 
 use crate::hooks::holds::PendingPermission;
-use marshell_protocol::hook::{PermissionDecision, PermissionView};
 use serde_json::Value;
+use stackade_protocol::hook::{PermissionDecision, PermissionView};
 
-/// Whether Marshell can show and answer this agent's permission requests.
+/// Whether StackADE can show and answer this agent's permission requests.
 pub fn supports_permissions(agent: &str) -> bool {
     matches!(agent, "claude" | "codex" | "antigravity")
 }

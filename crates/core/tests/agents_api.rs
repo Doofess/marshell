@@ -1,10 +1,10 @@
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use marshell_core::paths;
-use marshell_core::projects::{canonical, record};
-use marshell_core::server::{AppState, DistroTarget, router};
-use marshell_protocol::api::{Profile, ShellFamily};
 use serde_json::{Value, json};
+use stackade_core::paths;
+use stackade_core::projects::{canonical, record};
+use stackade_core::server::{AppState, DistroTarget, router};
+use stackade_protocol::api::{Profile, ShellFamily};
 use std::path::PathBuf;
 use tower::ServiceExt;
 
@@ -18,7 +18,7 @@ struct Env {
     settings: PathBuf,
 }
 
-/// A temp Marshell home, a project holding the settings file, no detected profiles and nothing on
+/// A temp StackADE home, a project holding the settings file, no detected profiles and nothing on
 /// PATH, so no `claude` is ever run. The settings path is handed to the state, never read from the
 /// environment.
 fn env() -> Env {
@@ -31,7 +31,7 @@ fn env_with(agent_path: fn(&str) -> Option<PathBuf>) -> Env {
 
 /// What the state is told sits next to the app's exe.
 enum Programs {
-    /// A folder holding fake `marshell-hook` and `marshell`.
+    /// A folder holding fake `stackade-hook` and `stade`.
     Both,
     /// A folder with neither.
     Empty,
@@ -63,7 +63,7 @@ fn build(agent_path: fn(&str) -> Option<PathBuf>, programs: Option<Programs>) ->
         let programs_dir = root.join("programs");
         std::fs::create_dir_all(&programs_dir).unwrap();
         if matches!(programs, Programs::Both) {
-            for name in ["marshell-hook", "marshell"] {
+            for name in ["stackade-hook", "stade"] {
                 let file = programs_dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
                 std::fs::write(file, name).unwrap();
             }
@@ -192,7 +192,7 @@ async fn plan_then_apply_writes_the_hooks() {
     assert_eq!(written["model"], "opus");
     assert_eq!(
         written["hooks"].as_object().unwrap().len(),
-        marshell_core::agents::claude::hooks::STATUS_EVENTS.len(),
+        stackade_core::agents::claude::hooks::STATUS_EVENTS.len(),
         "{written}"
     );
 
@@ -302,15 +302,15 @@ async fn hooks_off_can_be_undone_through_the_snapshot_while_the_files_are_unchan
     assert_eq!(setup_after, setup_before);
 }
 
-/// What `managed.json` records as Marshell's, in a fixed order.
-fn records(e: &Env) -> Vec<marshell_core::config::managed::ManagedEntry> {
-    let mut entries = marshell_core::config::managed::list(&e.home).unwrap();
+/// What `managed.json` records as StackADE's, in a fixed order.
+fn records(e: &Env) -> Vec<stackade_core::config::managed::ManagedEntry> {
+    let mut entries = stackade_core::config::managed::list(&e.home).unwrap();
     entries.sort_by(|a, b| (&a.path, &a.pointer).cmp(&(&b.path, &b.pointer)));
     entries
 }
 
 #[tokio::test]
-async fn an_undo_of_hooks_off_puts_the_records_of_what_is_marshells_back() {
+async fn an_undo_of_hooks_off_puts_the_records_of_what_is_stackades_back() {
     let (e, _, _, _, _) = claude_set_up().await;
     let set_up = records(&e);
     assert!(!set_up.is_empty(), "set-up recorded nothing");
@@ -331,11 +331,11 @@ async fn an_undo_of_hooks_off_puts_the_records_of_what_is_marshells_back() {
 }
 
 // Found in the 7a final review: with the person's own hooks in an event, a repair (Set up again, over a file whose
-// Marshell entries went by hand) removes Marshell's entries and appends them again, and undoing it dropped the setup's
-// records while the file still held the entries. Antigravity is left out: its repair sets the one `marshell` hook whole.
+// StackADE entries went by hand) removes StackADE's entries and appends them again, and undoing it dropped the setup's
+// records while the file still held the entries. Antigravity is left out: its repair sets the one `stackade` hook whole.
 #[tokio::test]
 async fn an_undone_repair_beside_the_persons_own_hooks_keeps_the_setups_records_after_a_restart() {
-    use marshell_core::agents::{claude, codex};
+    use stackade_core::agents::{claude, codex};
     for (agent, events) in [
         ("claude", claude::hooks::STATUS_EVENTS.to_vec()),
         ("codex", codex::hooks::STATUS_EVENTS.to_vec()),
@@ -366,14 +366,14 @@ async fn an_undone_repair_beside_the_persons_own_hooks_keeps_the_setups_records_
         let set_up_records = records(&e);
         assert!(!set_up_records.is_empty(), "{agent}: set-up recorded nothing");
 
-        // Marshell's group in one event gone by hand; the person's own group there stays.
+        // StackADE's group in one event gone by hand; the person's own group there stays.
         let mut hooks: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
         let (event, groups) = hooks["hooks"]
             .as_object_mut()
             .unwrap()
             .iter_mut()
             .find(|(_, groups)| groups.as_array().is_some_and(|g| g.len() == 2))
-            .unwrap_or_else(|| panic!("{agent}: no event with the person's group and Marshell's"));
+            .unwrap_or_else(|| panic!("{agent}: no event with the person's group and StackADE's"));
         let mine = own(event);
         groups
             .as_array_mut()
@@ -541,7 +541,7 @@ async fn unparsable_settings_is_422_with_the_line() {
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     let message = String::from_utf8(bytes).unwrap();
     assert!(
-        message.ends_with("(line 3), so Marshell will not edit it."),
+        message.ends_with("(line 3), so StackADE will not edit it."),
         "{message}"
     );
     assert!(message.starts_with(&*e.settings.to_string_lossy()), "{message}");
@@ -563,7 +563,7 @@ async fn plan_puts_a_missing_bridge_back_from_the_programs_folder() {
 
     let (status, preview) = post(&e.app, "/v1/agents/claude/hooks/plan", WANT()).await;
     assert_eq!(status, StatusCode::OK, "{preview}");
-    assert_eq!(std::fs::read(paths::bridge_exe(&e.home)).unwrap(), b"marshell-hook");
+    assert_eq!(std::fs::read(paths::bridge_exe(&e.home)).unwrap(), b"stackade-hook");
     assert!(paths::cli_exe(&e.home).is_file());
 }
 
@@ -580,7 +580,7 @@ async fn plan_is_refused_when_the_bridge_cannot_be_put_back() {
         message.contains(&*paths::bridge_exe(&e.home).to_string_lossy()),
         "{message}"
     );
-    assert!(message.ends_with("Reinstall Marshell, then set up again."), "{message}");
+    assert!(message.ends_with("Reinstall StackADE, then set up again."), "{message}");
     assert_eq!(std::fs::read_to_string(&e.settings).unwrap(), "{}\n");
     assert!(!paths::bridge_exe(&e.home).exists());
 }
@@ -604,7 +604,7 @@ struct AgyEnv {
 }
 
 /// A state whose Antigravity user home is a folder inside the recorded project, so the config service may write
-/// it. `home_name` is the Marshell home's folder name; the bridge file exists when `bridge` is set.
+/// it. `home_name` is the StackADE home's folder name; the bridge file exists when `bridge` is set.
 fn agy_env_in(dir: tempfile::TempDir, home_name: &str, bridge: bool) -> AgyEnv {
     let root = canonical(dir.path());
     let home = root.join(home_name);
@@ -632,8 +632,8 @@ fn agy_env_in(dir: tempfile::TempDir, home_name: &str, bridge: bool) -> AgyEnv {
         _dir: dir,
         app: router(st),
         home,
-        hooks: marshell_core::agents::antigravity::hooks::hooks_path(&user_home),
-        settings: marshell_core::agents::antigravity::hooks::settings_path(&user_home),
+        hooks: stackade_core::agents::antigravity::hooks::hooks_path(&user_home),
+        settings: stackade_core::agents::antigravity::hooks::settings_path(&user_home),
     }
 }
 
@@ -747,7 +747,7 @@ async fn antigravity_install_then_remove_round_trips() {
     assert!(!e.hooks.exists(), "hooks.json should be gone");
     if e.settings.exists() {
         let left = std::fs::read_to_string(&e.settings).unwrap();
-        assert!(!left.contains("mshl1"), "{left}");
+        assert!(!left.contains("stade1"), "{left}");
     }
     let (_, setup) = get(&e.app, "/v1/agents/antigravity/setup").await;
     assert_eq!(setup["hooks"], "none", "{setup}");
@@ -763,7 +763,7 @@ async fn antigravity_install_then_remove_round_trips() {
     std::fs::write(&e.settings, settings).unwrap();
     install_agy(&e).await;
     let during = std::fs::read_to_string(&e.hooks).unwrap();
-    assert!(during.contains("my-stop") && during.contains("mshl1"), "{during}");
+    assert!(during.contains("my-stop") && during.contains("stade1"), "{during}");
     let (_, removal) = post(&e.app, "/v1/agents/antigravity/hooks/remove-plan", json!({})).await;
     let (status, applied) = post(&e.app, "/v1/config/apply", shown(&removal["preview"])).await;
     assert_eq!(status, StatusCode::OK, "{applied}");
@@ -793,7 +793,7 @@ async fn antigravity_plan_with_a_bridge_path_agy_cant_run_is_422() {
     let text = String::from_utf8_lossy(&body);
     if cfg!(windows) {
         assert!(
-            text.contains("Antigravity can't run Marshell's hook from")
+            text.contains("Antigravity can't run StackADE's hook from")
                 && text.contains("the path holds a % or a quote"),
             "{text}"
         );
@@ -805,12 +805,12 @@ async fn antigravity_plan_with_a_bridge_path_agy_cant_run_is_422() {
 async fn antigravity_entries_from_another_home_are_orphaned() {
     let e = agy_env();
     install_agy(&e).await;
-    // The hooks stay while the bridge they run is gone (a moved Marshell home, a half-finished uninstall).
+    // The hooks stay while the bridge they run is gone (a moved StackADE home, a half-finished uninstall).
     std::fs::remove_file(paths::bridge_exe(&e.home)).unwrap();
     let (_, setup) = get(&e.app, "/v1/agents/antigravity/setup").await;
     assert_eq!(setup["hooks"], "orphaned", "{setup}");
 
-    // A second app, another Marshell home with a bridge, over the same hooks.json.
+    // A second app, another StackADE home with a bridge, over the same hooks.json.
     let other = {
         let dir = tempfile::tempdir().unwrap();
         let root = canonical(dir.path());
@@ -954,16 +954,16 @@ async fn codex_setup_reports_why_administrator_is_unavailable() {
         (
             Some("0.162.9"),
             Some(
-                "Codex 0.162.9 can't run as administrator. Marshell needs Codex 0.163.0 or newer to keep an administrator Codex apart from your other Codex sessions. Update Codex, then try again.",
+                "Codex 0.162.9 can't run as administrator. StackADE needs Codex 0.163.0 or newer to keep an administrator Codex apart from your other Codex sessions. Update Codex, then try again.",
             ),
         ),
         (
             None,
-            Some("Marshell couldn't read this Codex's version, so it can't start it as administrator."),
+            Some("StackADE couldn't read this Codex's version, so it can't start it as administrator."),
         ),
         (
             Some("garbage"),
-            Some("Marshell couldn't read this Codex's version, so it can't start it as administrator."),
+            Some("StackADE couldn't read this Codex's version, so it can't start it as administrator."),
         ),
         (Some("0.163.0"), None),
         (Some("0.170.2"), None),
@@ -1007,7 +1007,7 @@ async fn codex_remove_plan_after_install_leaves_the_users_hooks() {
     install_codex(&e).await;
     let installed = std::fs::read_to_string(&hooks).unwrap();
     assert!(
-        installed.contains("my-stop") && installed.contains("mshl1"),
+        installed.contains("my-stop") && installed.contains("stade1"),
         "{installed}"
     );
 
@@ -1018,21 +1018,21 @@ async fn codex_remove_plan_after_install_leaves_the_users_hooks() {
     assert_eq!(status, StatusCode::OK, "{applied}");
     let after = std::fs::read_to_string(&hooks).unwrap();
     assert!(after.contains("my-stop"), "{after}");
-    assert!(!after.contains("mshl1"), "{after}");
+    assert!(!after.contains("stade1"), "{after}");
     let (_, setup) = get(&e.app, "/v1/agents/codex/setup").await;
     assert_eq!(setup["hooks"], "none", "{setup}");
 }
 
-/// A `config.toml` that records `hash_of` for each of Marshell's entries in `hooks_path`.
+/// A `config.toml` that records `hash_of` for each of StackADE's entries in `hooks_path`.
 fn trust_toml(hooks_path: &std::path::Path, alter: Option<usize>) -> String {
-    use marshell_core::agents::codex::trust::{hook_hash, snake_case};
+    use stackade_core::agents::codex::trust::{hook_hash, snake_case};
     let root: Value = serde_json::from_str(&std::fs::read_to_string(hooks_path).unwrap()).unwrap();
     let mut out = String::new();
     let mut n = 0;
     for (event, groups) in root["hooks"].as_object().unwrap() {
         for (g, group) in groups.as_array().unwrap().iter().enumerate() {
             for (h, entry) in group["hooks"].as_array().unwrap().iter().enumerate() {
-                if !entry["command"].as_str().unwrap().contains("mshl1") {
+                if !entry["command"].as_str().unwrap().contains("stade1") {
                     continue;
                 }
                 let mut hash = hook_hash(event, group, entry);
@@ -1091,7 +1091,7 @@ fn codex_live(version: Option<&str>) -> (AppState, axum::Router) {
     .with_agent_path(|_| None);
     st.registry().reserve(
         "cx",
-        marshell_core::registry::Relaunch {
+        stackade_core::registry::Relaunch {
             elevated: false,
             profile_id: "test".into(),
             agent: Some("codex".into()),
@@ -1111,10 +1111,10 @@ async fn codex_event(app: &axum::Router, event: Value) -> StatusCode {
 
 async fn codex_post(app: &axum::Router, role: &str, event: Value) -> StatusCode {
     let req = base("POST", "/v1/hook")
-        .header("x-marshell-role", role)
-        .header("x-marshell-agent", "codex")
-        .header("x-marshell-tab", "cx")
-        .header("x-marshell-version", "0.0.0")
+        .header("x-stackade-role", role)
+        .header("x-stackade-agent", "codex")
+        .header("x-stackade-tab", "cx")
+        .header("x-stackade-version", "0.0.0")
         .body(Body::from(event.to_string()))
         .unwrap();
     send(app, req).await.0
@@ -1127,10 +1127,10 @@ fn recorded(path: &str) -> Value {
         .join("tests/fixtures")
         .join(path);
     let text = std::fs::read_to_string(file).unwrap();
-    serde_json::from_str(&text.replace("lc-675", "nowhere-marshell-test")).unwrap()
+    serde_json::from_str(&text.replace("lc-675", "nowhere-stackade-test")).unwrap()
 }
 
-fn codex_row(st: &AppState) -> marshell_protocol::api::SessionInfo {
+fn codex_row(st: &AppState) -> stackade_protocol::api::SessionInfo {
     st.registry()
         .snapshot()
         .sessions
@@ -1149,7 +1149,7 @@ async fn a_codex_event_folds_into_its_tab() {
     let live = row.live.expect("the row has a live status");
     assert_eq!(
         (live.state, live.phrase.as_str()),
-        (marshell_protocol::api::LiveState::Working, "Thinking")
+        (stackade_protocol::api::LiveState::Working, "Thinking")
     );
     assert_eq!(row.status_note, None);
 
@@ -1157,14 +1157,14 @@ async fn a_codex_event_folds_into_its_tab() {
     let stop: Value = serde_json::from_str(include_str!("fixtures/codex/hooks/0.163.0/Stop-recap.json")).unwrap();
     codex_event(&app, stop).await;
     let live = codex_row(&st).live.unwrap();
-    assert_eq!(live.state, marshell_protocol::api::LiveState::Done);
+    assert_eq!(live.state, stackade_protocol::api::LiveState::Done);
     assert!(live.recap.is_some());
 }
 
 // #675: Codex 0.174 shows the status a recorded version does.
 #[tokio::test]
 async fn codex_0_174_shows_working_needs_you_and_done() {
-    use marshell_protocol::api::LiveState;
+    use stackade_protocol::api::LiveState;
     let (st, app) = codex_live(Some("0.174.0"));
     // The recordings come from two Codex sessions: here they are one turn of one.
     let one = |name: &str| {
@@ -1197,7 +1197,7 @@ async fn an_unrecorded_codex_version_leaves_no_status_and_says_why() {
     for (version, note) in [
         (
             Some("0.170.0-alpha.1"),
-            "Codex 0.170.0-alpha.1 is not one Marshell has recorded yet",
+            "Codex 0.170.0-alpha.1 is not one StackADE has recorded yet",
         ),
         (None, "Codex's version could not be read"),
     ] {
@@ -1250,7 +1250,7 @@ fn agy_live(version: Option<&str>) -> (AppState, axum::Router) {
     .with_agent_path(|_| None);
     st.registry().reserve(
         "ag",
-        marshell_core::registry::Relaunch {
+        stackade_core::registry::Relaunch {
             elevated: false,
             profile_id: "test".into(),
             agent: Some("antigravity".into()),
@@ -1270,16 +1270,16 @@ async fn agy_post(app: &axum::Router, role: &str, event: Option<&str>, mut body:
         body["hook_event_name"] = json!(event);
     }
     let req = base("POST", "/v1/hook")
-        .header("x-marshell-role", role)
-        .header("x-marshell-agent", "antigravity")
-        .header("x-marshell-tab", "ag")
-        .header("x-marshell-version", "0.0.0")
+        .header("x-stackade-role", role)
+        .header("x-stackade-agent", "antigravity")
+        .header("x-stackade-tab", "ag")
+        .header("x-stackade-version", "0.0.0")
         .body(Body::from(body.to_string()))
         .unwrap();
     send(app, req).await.0
 }
 
-fn agy_row(st: &AppState) -> marshell_protocol::api::SessionInfo {
+fn agy_row(st: &AppState) -> stackade_protocol::api::SessionInfo {
     st.registry()
         .snapshot()
         .sessions
@@ -1307,7 +1307,7 @@ fn agy_statusline(name: &str) -> Value {
 
 #[tokio::test]
 async fn an_antigravity_event_folds_into_its_tab() {
-    use marshell_protocol::api::LiveState;
+    use stackade_protocol::api::LiveState;
     let (st, app) = agy_live(Some("1.4.7"));
     let pre = agy_hook("PreToolUse-run_command");
     assert_eq!(
@@ -1342,7 +1342,7 @@ async fn an_antigravity_event_folds_into_its_tab() {
 // #675: Antigravity 1.6 shows the status a recorded version does. agy says Needs you in its status line alone.
 #[tokio::test]
 async fn antigravity_1_6_4_shows_working_needs_you_and_done() {
-    use marshell_protocol::api::LiveState;
+    use stackade_protocol::api::LiveState;
     let (st, app) = agy_live(Some("1.6.4"));
     let hook = |name: &str| recorded(&format!("antigravity/hooks/1.6.4/{name}.json"));
     let line = |name: &str| recorded(&format!("antigravity/statusline/1.6.4/{name}.json"));
@@ -1387,7 +1387,7 @@ async fn an_unrecorded_antigravity_version_leaves_no_status_and_says_why() {
     for (version, note) in [
         (
             Some("1.5.0-rc.1"),
-            "Antigravity 1.5.0-rc.1 is not one Marshell has recorded yet",
+            "Antigravity 1.5.0-rc.1 is not one StackADE has recorded yet",
         ),
         (None, "Antigravity's version could not be read"),
     ] {
@@ -1582,7 +1582,7 @@ async fn agy_line(st: &AppState, id: &str, name: &str) {
 }
 
 /// The row's state, and how many turns have finished in it: what a Done, its notification and its unread mark come from.
-fn agy_shows(st: &AppState) -> (Option<marshell_protocol::api::LiveState>, u32) {
+fn agy_shows(st: &AppState) -> (Option<stackade_protocol::api::LiveState>, u32) {
     let row = agy_row(st);
     (row.live.map(|live| live.state), row.turns.finished)
 }
@@ -1602,7 +1602,7 @@ async fn agy_copies(st: &AppState, id: &str) {
 /// status lines at the pick, then a whole turn of B with no start of it. Until that turn the row stays on A's Done.
 #[tokio::test]
 async fn a_tab_follows_the_conversation_picked_in_antigravitys_resume_from_its_first_turn() {
-    use marshell_protocol::api::LiveState;
+    use stackade_protocol::api::LiveState;
     let (st, _) = agy_live(Some("1.6.4"));
     agy_events(&st, CONVERSATION_A, &["SessionStart", "PreInvocation"]).await;
     assert_eq!(agy_shows(&st), (Some(LiveState::Working), 0));
@@ -1629,7 +1629,7 @@ const AGY_TURN: [&str; 3] = ["PreInvocation", "PostInvocation", "Stop"];
 
 #[tokio::test]
 async fn a_tab_follows_antigravitys_resume_there_and_back() {
-    use marshell_protocol::api::LiveState;
+    use stackade_protocol::api::LiveState;
     let (st, _) = agy_live(Some("1.6.4"));
     agy_events(&st, CONVERSATION_A, &["SessionStart"]).await;
     let picked = [CONVERSATION_A, CONVERSATION_B, CONVERSATION_A, CONVERSATION_B];
@@ -1648,7 +1648,7 @@ async fn a_tab_follows_antigravitys_resume_there_and_back() {
 /// sends a start.
 #[tokio::test]
 async fn another_antigravity_conversation_in_a_turn_leaves_the_tab_on_the_one_in_front() {
-    use marshell_protocol::api::LiveState;
+    use stackade_protocol::api::LiveState;
     for starts in [true, false] {
         let (st, _) = agy_live(Some("1.6.4"));
         agy_events(
@@ -1704,7 +1704,7 @@ async fn a_turn_of_an_antigravity_conversation_that_belongs_to_another_is_no_pic
 /// A root that is null or empty names no conversation, as one that is absent, so the turn is the person's pick.
 #[tokio::test]
 async fn a_turn_of_an_antigravity_conversation_that_names_no_root_is_a_pick() {
-    use marshell_protocol::api::LiveState;
+    use stackade_protocol::api::LiveState;
     for root in [json!(null), json!("")] {
         let (st, app) = agy_live(Some("1.6.4"));
         agy_events(&st, CONVERSATION_A, &["SessionStart"]).await;
@@ -1720,7 +1720,7 @@ async fn a_turn_of_an_antigravity_conversation_that_names_no_root_is_a_pick() {
 /// start: the next line that names it says which one the tab follows, before its first turn.
 #[tokio::test]
 async fn a_resumed_antigravity_conversation_is_followed_from_the_first_status_line_that_names_it() {
-    use marshell_protocol::api::LiveState;
+    use stackade_protocol::api::LiveState;
     let (st, _) = agy_live(Some("1.6.4"));
     for name in ["authenticating", "initializing"] {
         agy_line(&st, "", name).await;
@@ -2128,7 +2128,7 @@ async fn settings_view_reads_the_claude_file() {
     assert_eq!(body["editable"], true);
     assert_eq!(body["text"], Value::Null);
     let bytes = std::fs::read(&e.claude).unwrap();
-    assert_eq!(body["hash"], marshell_core::config::hash::hash_bytes(&bytes));
+    assert_eq!(body["hash"], stackade_core::config::hash::hash_bytes(&bytes));
     let text = body.to_string();
     for secret in [
         "sk-ant-secret",
@@ -2173,7 +2173,7 @@ async fn settings_view_gives_the_text_of_a_file_without_secrets() {
         assert_eq!(body["editable"], true, "{agent}");
         assert_eq!(
             body["hash"],
-            marshell_core::config::hash::hash_bytes(text.as_bytes()),
+            stackade_core::config::hash::hash_bytes(text.as_bytes()),
             "{agent}"
         );
     }
@@ -2297,7 +2297,7 @@ impl PlanEnv {
     /// The hash a form sends: the file's now, or null when it is missing.
     fn hash(&self, agent: &str) -> Value {
         match std::fs::read(self.path(agent)) {
-            Ok(bytes) => json!(marshell_core::config::hash::hash_bytes(&bytes)),
+            Ok(bytes) => json!(stackade_core::config::hash::hash_bytes(&bytes)),
             Err(_) => Value::Null,
         }
     }
@@ -2459,7 +2459,7 @@ async fn undo_puts_back_the_identical_bytes() {
         let result = json_of(&bytes);
         assert_eq!(
             result["files"][0]["after_hash"],
-            marshell_core::config::hash::hash_bytes(&before),
+            stackade_core::config::hash::hash_bytes(&before),
             "{agent}"
         );
         assert_eq!(std::fs::read(e.path(agent)).unwrap(), before, "{agent}");
@@ -2529,7 +2529,7 @@ async fn a_plan_against_an_old_hash_is_409() {
     let e = plan_env();
     e.write("claude", "{\"model\": \"opus\"}\n");
     let body = json!({
-        "expected_hash": marshell_core::config::hash::hash_bytes(b"something else"),
+        "expected_hash": stackade_core::config::hash::hash_bytes(b"something else"),
         "change": {"kind": "form", "edits": edit("model", "\"sonnet\"")}
     });
     let (status, bytes) = post_raw(&e.app, "/v1/agents/claude/settings/plan", body).await;
@@ -2658,7 +2658,7 @@ async fn bad_form_edits_are_422_with_the_exact_message() {
             "claude",
             "{}",
             edit("theme", "\"dark\""),
-            format!("theme is set by {managed_path}, so Marshell can't change it here."),
+            format!("theme is set by {managed_path}, so StackADE can't change it here."),
         ),
         (
             "codex",
@@ -2745,7 +2745,7 @@ async fn an_unparsable_file_and_an_empty_change_are_422() {
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     let message = text(&bytes);
     assert!(
-        message.starts_with("The file doesn't parse (line ") && message.ends_with("), so Marshell doesn't change it."),
+        message.starts_with("The file doesn't parse (line ") && message.ends_with("), so StackADE doesn't change it."),
         "{message}"
     );
     assert!(!message.contains("sk-broken"));
@@ -2754,7 +2754,7 @@ async fn an_unparsable_file_and_an_empty_change_are_422() {
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(
         text(&bytes),
-        "The file doesn't parse (line 1), so Marshell doesn't change it."
+        "The file doesn't parse (line 1), so StackADE doesn't change it."
     );
     // The value is already there, and removing a key that isn't there changes nothing.
     e.write("claude", "{\"model\": \"opus\"}\n");
@@ -2798,7 +2798,7 @@ async fn raw_that_adds_a_secret_is_masked_in_the_diff() {
 #[tokio::test]
 async fn raw_on_a_file_with_secrets_is_422() {
     let e = plan_env();
-    let message = "This file holds secret values, so Marshell doesn't edit it as text.";
+    let message = "This file holds secret values, so StackADE doesn't edit it as text.";
     e.write("claude", &format!("{{\"env\": {{\"K\": \"{SECRET}\"}}}}\n"));
     let (status, bytes) = e.raw("claude", "{}").await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
@@ -2856,7 +2856,7 @@ async fn raw_on_a_missing_file_is_422() {
 /// The hash a form sends for the file at `path`: the file's now, or null when it is missing.
 fn hash_at(path: &std::path::Path) -> Value {
     match std::fs::read(path) {
-        Ok(bytes) => json!(marshell_core::config::hash::hash_bytes(&bytes)),
+        Ok(bytes) => json!(stackade_core::config::hash::hash_bytes(&bytes)),
         Err(_) => Value::Null,
     }
 }
@@ -3048,7 +3048,7 @@ async fn a_raw_save_is_refused_for_each_raw_lock() {
     let cases = [
         (
             "{\n  // mine\n  \"model\": \"a\"\n}\n",
-            "Raw editing is off: this file isn't plain JSON, and Marshell saves it as plain JSON.",
+            "Raw editing is off: this file isn't plain JSON, and StackADE saves it as plain JSON.",
         ),
         (
             "{\"model\": \"a\", \"model\": \"b\"}",
@@ -3056,7 +3056,7 @@ async fn a_raw_save_is_refused_for_each_raw_lock() {
         ),
         (
             secret.as_str(),
-            "This file holds secret values, so Marshell doesn't edit it as text.",
+            "This file holds secret values, so StackADE doesn't edit it as text.",
         ),
     ];
     for (file, message) in cases {
@@ -3082,7 +3082,7 @@ async fn a_row_whose_value_masking_changed_is_locked_in_the_view() {
 
 // ---- hooks inside a WSL distro ----
 
-const LINUX_BRIDGE: &str = "/mnt/c/Users/x y/.marshell/bin/marshell-hook.exe";
+const LINUX_BRIDGE: &str = "/mnt/c/Users/x y/.stackade/bin/stackade-hook.exe";
 
 struct DistroEnv {
     _dir: tempfile::TempDir,
@@ -3307,7 +3307,7 @@ async fn remove_plan_for_a_distro_targets_its_home() {
     let (_, preview) = post(&e.app, "/v1/agents/claude/hooks/plan", distro_want("Ubuntu")).await;
     let (status, applied) = post(&e.app, "/v1/config/apply", shown(&preview)).await;
     assert_eq!(status, StatusCode::OK, "{applied}");
-    // The person's status line stays: Marshell's hooks are in and its own status line is not.
+    // The person's status line stays: StackADE's hooks are in and its own status line is not.
     let written = std::fs::read_to_string(&file).unwrap();
     assert!(
         written.contains("echo mine") && written.contains(LINUX_BRIDGE),
@@ -3316,7 +3316,7 @@ async fn remove_plan_for_a_distro_targets_its_home() {
     assert!(!written.contains("--no-chain"), "{written}");
     assert!(
         preview["reason"].as_str().unwrap().ends_with(
-            "Ubuntu already has a status line, so Marshell leaves it. The row won't show the model or context use."
+            "Ubuntu already has a status line, so StackADE leaves it. The row won't show the model or context use."
         ),
         "{preview}"
     );
@@ -3403,22 +3403,22 @@ async fn plan_is_refused_without_the_bearer() {
 
 #[test]
 fn codex_hooks_plan_under_a_wide_home_is_refused_by_name() {
-    use marshell_core::agents::codex::hooks as codex_hooks;
-    use marshell_core::agents::common::Bridge;
-    use marshell_core::config::guard::{Guard, Holds, WideHome};
-    use marshell_core::config::service::ConfigService;
-    use marshell_protocol::agents::HookPlanRequest;
-    use marshell_protocol::config::{FileStatus, RefuseReason};
+    use stackade_core::agents::codex::hooks as codex_hooks;
+    use stackade_core::agents::common::Bridge;
+    use stackade_core::config::guard::{Guard, Holds, WideHome};
+    use stackade_core::config::service::ConfigService;
+    use stackade_protocol::agents::HookPlanRequest;
+    use stackade_protocol::config::{FileStatus, RefuseReason};
 
     let dir = tempfile::tempdir().unwrap();
     let root = canonical(dir.path());
-    // `CODEX_HOME` names `root`, which holds Marshell's home: the guard refuses it by name.
+    // `CODEX_HOME` names `root`, which holds StackADE's home: the guard refuses it by name.
     let home = root.join("mh");
     std::fs::create_dir_all(&home).unwrap();
     let guard = Guard::new(vec![], vec![], home.clone()).with_wide_homes(vec![WideHome {
         variable: "CODEX_HOME",
         folder: root.clone(),
-        holds: Holds::MarshellHome,
+        holds: Holds::StackadeHome,
     }]);
     let service = ConfigService::with_guard(home.clone(), guard);
 
@@ -3442,7 +3442,7 @@ fn codex_hooks_plan_under_a_wide_home_is_refused_by_name() {
         .find(|f| f.path == hooks.to_string_lossy())
         .unwrap();
     let detail = format!(
-        "CODEX_HOME names {}, a folder that holds Marshell's own folder.",
+        "CODEX_HOME names {}, a folder that holds StackADE's own folder.",
         root.display()
     );
     assert_eq!(

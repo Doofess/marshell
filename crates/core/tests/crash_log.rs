@@ -1,7 +1,7 @@
 //! Its own test binary, because the panic hook is process-global. The hook is installed once for
 //! one home, and the tests take turns (a panic in one would otherwise land in the other's log).
 
-use marshell_core::{crash, paths};
+use stackade_core::{crash, paths};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 

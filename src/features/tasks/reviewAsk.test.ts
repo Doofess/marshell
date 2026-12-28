@@ -32,7 +32,7 @@ describe("askAgentText: the review sheet's Ask <agent> to fix them", () => {
   it("an_administrator_tab_running_a_recognised_harness_is_never_typed_into: nothing goes through elevated_input, and #464's sentence is the reason", async () => {
     const { ask, viaApi } = setup();
     const grok = info({ elevated: true, agent: "claude", harness: "grok" });
-    await expect(askAgentText(grok, "t1", "fix it", viaApi, ask)).rejects.toThrow("Marshell can't tell when it is safe to type into Grok Build, so it types nothing there.");
+    await expect(askAgentText(grok, "t1", "fix it", viaApi, ask)).rejects.toThrow("StackADE can't tell when it is safe to type into Grok Build, so it types nothing there.");
     expect(ask).not.toHaveBeenCalled();
     expect(viaApi).not.toHaveBeenCalled();
   });

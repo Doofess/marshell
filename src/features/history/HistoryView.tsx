@@ -66,7 +66,7 @@ export type HistoryViewProps = {
   onSettings?: () => void;
 } & Partial<Pick<ConversationViewProps, "resumeWarning" | "onFork" | "onPatch" | "onExport" | "onCopyMarkdown" | "onCopyResume" | "onOpenOutside" | "onDelete" | "editor" | "onEditor" | "error" | "tab" | "onTab">>;
 
-export const EMPTY_LIST_COPY = "No conversations yet. Claude Code sessions you run in Marshell show up here when their first turn ends.";
+export const EMPTY_LIST_COPY = "No conversations yet. Claude Code sessions you run in StackADE show up here when their first turn ends.";
 export const noHitsCopy = (query: string) => `Nothing matches “${query}”.`;
 
 /** A hit's row key: one session can match in several turns. */
@@ -78,8 +78,8 @@ const UNTITLED = "Untitled conversation";
 
 const PLACE_LABELS: ["any" | Place, string][] = [
   ["any", "Any"],
-  ["marshell", "Marshell"],
-  ["outside", "Outside Marshell"],
+  ["stackade", "StackADE"],
+  ["outside", "Outside StackADE"],
 ];
 
 const WHEN_LABELS: [When, string][] = [

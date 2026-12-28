@@ -22,8 +22,8 @@ describe("the five modes", () => {
   });
 });
 
-describe("launchArgs: with Marshell's hooks on, a session starts strict and the hook relaxes it", () => {
-  it("Manual, Auto-edit and Bypass start each CLI in its strictest native mode, so every request reaches Marshell", () => {
+describe("launchArgs: with StackADE's hooks on, a session starts strict and the hook relaxes it", () => {
+  it("Manual, Auto-edit and Bypass start each CLI in its strictest native mode, so every request reaches StackADE", () => {
     for (const mode of ["manual", "auto-edit", "bypass"] as const) {
       expect(launchArgs("claude", mode, true), mode).toEqual({ args: ["--permission-mode", "manual"], native: mode === "manual" });
       expect(launchArgs("codex", mode, true), mode).toEqual({ args: ["--sandbox", "read-only", "--ask-for-approval", "on-request"], native: mode === "manual" });
@@ -58,7 +58,7 @@ describe("launchArgs: with the hooks off, each mode is the CLI's own flag, or no
   });
 });
 
-describe("decide: what Marshell's hook answers when a CLI asks", () => {
+describe("decide: what StackADE's hook answers when a CLI asks", () => {
   it("a risky request always gets a card, in every mode, Bypass included (the guard rail)", () => {
     for (const mode of MODES) for (const cli of ["claude", "codex", "antigravity"] as const) expect(decide(cli, mode, command, true), `${cli} ${mode}`).toBe("ask");
   });
@@ -70,7 +70,7 @@ describe("decide: what Marshell's hook answers when a CLI asks", () => {
     expect(decide("codex", "auto-edit", editOutside, false)).toBe("ask");
     expect(decide("codex", "auto-edit", command, false)).toBe("ask");
   });
-  it("Full auto: where the CLI's classifier already let the rest through, what reaches Marshell asks; without one, Marshell allows", () => {
+  it("Full auto: where the CLI's classifier already let the rest through, what reaches StackADE asks; without one, StackADE allows", () => {
     expect(decide("claude", "full-auto", command, false)).toBe("ask");
     expect(decide("codex", "full-auto", command, false)).toBe("ask");
     expect(decide("antigravity", "full-auto", command, false)).toBe("allow");
@@ -81,7 +81,7 @@ describe("decide: what Marshell's hook answers when a CLI asks", () => {
 });
 
 describe("switchKind: changing mode mid-session", () => {
-  it("is instant when the session's native start stays the same (only Marshell's answer changes)", () => {
+  it("is instant when the session's native start stays the same (only StackADE's answer changes)", () => {
     expect(switchKind("claude", "manual", "bypass", true)).toBe("instant");
   });
   it("needs the CLI's own mode when the native start differs (Plan, or a classifier)", () => {
@@ -179,7 +179,7 @@ describe("offeredModes", () => {
   });
 });
 
-describe("Antigravity never starts or switches in a Marshell-held strict mode (slice 6d decision 7)", () => {
+describe("Antigravity never starts or switches in a StackADE-held strict mode (slice 6d decision 7)", () => {
   it("antigravity_launches_natively_with_hooks_on", () => {
     for (const hooksOn of [true, false]) {
       expect(launchArgs("antigravity", "manual", hooksOn), `manual ${hooksOn}`).toEqual({ args: [], native: true });

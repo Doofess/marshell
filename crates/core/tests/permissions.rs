@@ -5,9 +5,9 @@ mod common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use marshell_core::hooks::holds::{Hold, Outcome};
-use marshell_core::server::{AppState, router};
-use marshell_protocol::api::{LiveState, SessionMode};
+use stackade_core::hooks::holds::{Hold, Outcome};
+use stackade_core::server::{AppState, router};
+use stackade_protocol::api::{LiveState, SessionMode};
 use std::time::Duration;
 use tokio::sync::oneshot::Receiver;
 use tower::ServiceExt;
@@ -46,7 +46,7 @@ fn app_running(port: u16, codex_version: &str, agent: &str) -> (axum::Router, Ap
     for tab in ["t0", "t1", "t2"] {
         st.registry().reserve(
             tab,
-            marshell_core::registry::Relaunch {
+            stackade_core::registry::Relaunch {
                 elevated: false,
                 profile_id: "none".into(),
                 agent: None,
@@ -75,11 +75,11 @@ fn base_on(port: u16, method: &str, path: &str) -> axum::http::request::Builder 
 
 fn hook_request(port: u16, role: &str, agent: &str, tab: Option<&str>, body: &serde_json::Value) -> Request<Body> {
     let mut b = base_on(port, "POST", "/v1/hook")
-        .header("x-marshell-role", role)
-        .header("x-marshell-agent", agent)
-        .header("x-marshell-version", "0.0.0");
+        .header("x-stackade-role", role)
+        .header("x-stackade-agent", agent)
+        .header("x-stackade-version", "0.0.0");
     if let Some(t) = tab {
-        b = b.header("x-marshell-tab", t);
+        b = b.header("x-stackade-tab", t);
     }
     b.body(Body::from(body.to_string())).unwrap()
 }
@@ -172,11 +172,11 @@ fn codex_request(command: &str) -> serde_json::Value {
         "tool_input":{"command":command,"description":"Allow running the requested command?"}})
 }
 
-fn row_of(st: &AppState, tab: &str) -> marshell_protocol::api::SessionInfo {
+fn row_of(st: &AppState, tab: &str) -> stackade_protocol::api::SessionInfo {
     st.registry().row(tab).unwrap()
 }
 
-fn live_of(st: &AppState, tab: &str) -> marshell_protocol::api::LiveStatus {
+fn live_of(st: &AppState, tab: &str) -> stackade_protocol::api::LiveStatus {
     row_of(st, tab).live.unwrap()
 }
 
@@ -212,7 +212,7 @@ async fn a_request_is_passed_on_at_once_in_every_mode_and_the_row_needs_you() {
             let tab = format!("{agent}-{mode:?}");
             st.registry().reserve(
                 &tab,
-                marshell_core::registry::Relaunch {
+                stackade_core::registry::Relaunch {
                     elevated: false,
                     profile_id: "none".into(),
                     agent: Some(agent.into()),
@@ -229,7 +229,7 @@ async fn a_request_is_passed_on_at_once_in_every_mode_and_the_row_needs_you() {
     assert!(st.permission_views().is_empty());
 }
 
-/// Codex's request on a version Marshell has no status for is passed on too; the row keeps its note and guesses nothing.
+/// Codex's request on a version StackADE has no status for is passed on too; the row keeps its note and guesses nothing.
 #[tokio::test]
 async fn a_codex_request_of_an_unrecorded_version_is_passed_on() {
     let (app, st) = app_with_codex("0.170.0-alpha.1");
@@ -240,7 +240,7 @@ async fn a_codex_request_of_an_unrecorded_version_is_passed_on() {
 }
 
 /// A second request, once the person answered the first with a key, is a new wait with its own time: nothing told
-/// Marshell of the answer, so the row said "needs you" all along.
+/// StackADE of the answer, so the row said "needs you" all along.
 #[tokio::test]
 async fn a_request_after_an_answer_is_a_new_wait() {
     for (agent, request) in asking_harnesses() {
@@ -408,7 +408,7 @@ async fn the_next_event_sets_the_row_once_text_was_typed() {
         passes(&app, agent, Some("t1"), &request).await;
         st.typed_in_terminal("t1", b"y");
         assert_needs_you(&st, "t1", "npm test");
-        assert!(!st.registry().awaits_answer("t1"), "{agent}: Marshell types again");
+        assert!(!st.registry().awaits_answer("t1"), "{agent}: StackADE types again");
         event(&app, agent, "t1", ran("cargo check")).await;
         assert_eq!(live_of(&st, "t1").phrase, "Thinking", "{agent}");
     }
@@ -523,7 +523,7 @@ async fn an_answer_key_leaves_a_question_that_is_no_permission_request() {
     }
 }
 
-/// Without a status (live status off, or a version whose events Marshell can't read) the kept request alone says that it
+/// Without a status (live status off, or a version whose events StackADE can't read) the kept request alone says that it
 /// is a question: a key that answers one step leaves it open, and it ends as it does with a status.
 #[tokio::test]
 async fn an_answer_key_leaves_a_question_open_on_a_row_with_no_status() {
@@ -567,7 +567,7 @@ async fn an_answer_key_leaves_a_question_open_on_a_row_with_no_status() {
     }
 }
 
-/// Esc dismisses a question with no event, and any request open beside it: Marshell types there again at once, and the row
+/// Esc dismisses a question with no event, and any request open beside it: StackADE types there again at once, and the row
 /// keeps the question's words until the next event.
 #[tokio::test]
 async fn esc_gives_a_question_to_the_next_event() {
@@ -727,7 +727,7 @@ async fn a_stop_that_settles_late_leaves_an_open_question_on_the_row() {
         .with_done_settle(Duration::from_millis(20));
     st.registry().reserve(
         "t1",
-        marshell_core::registry::Relaunch {
+        stackade_core::registry::Relaunch {
             elevated: false,
             profile_id: "none".into(),
             agent: Some("claude".into()),
@@ -814,12 +814,12 @@ async fn permissions_require_the_token() {
     assert_eq!(app.oneshot(req).await.unwrap().status(), StatusCode::UNAUTHORIZED);
 }
 
-// ---- What Marshell types while a question waits ----
+// ---- What StackADE types while a question waits ----
 
 /// A router whose one profile runs the fake agent asleep, and a session started in it that runs Claude Code in front.
 async fn app_with_session() -> (axum::Router, AppState, String, tempfile::TempDir) {
     common::tie_children_to_test();
-    use marshell_protocol::api::{Profile, ShellFamily};
+    use stackade_protocol::api::{Profile, ShellFamily};
     let dir = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap().keep();
     let sleeper = Profile {
@@ -936,7 +936,7 @@ async fn a_codex_permission_shows_a_card_with_no_always_rule() {
     assert_eq!(views[0].always_rule, None);
     assert_eq!(
         views[0].detail,
-        marshell_protocol::hook::PermissionDetail::Bash {
+        stackade_protocol::hook::PermissionDetail::Bash {
             command: "Set-Content out.txt hi".into(),
             cwd: None
         }
@@ -960,7 +960,7 @@ async fn a_codex_project_decision_is_409() {
         &app,
         &mut answer,
         r#"{"behavior":"allow","scope":"project"}"#,
-        "Codex can't keep an always-allow rule from Marshell. Allow once, or answer in the terminal.",
+        "Codex can't keep an always-allow rule from StackADE. Allow once, or answer in the terminal.",
     )
     .await;
 }
@@ -973,7 +973,7 @@ async fn an_antigravity_project_decision_is_409() {
         &app,
         &mut answer,
         r#"{"behavior":"allow","scope":"project"}"#,
-        "Antigravity can't keep an always-allow rule from Marshell. Allow this once instead.",
+        "Antigravity can't keep an always-allow rule from StackADE. Allow this once instead.",
     )
     .await;
 }
@@ -1022,7 +1022,7 @@ async fn second_decision_gets_404() {
     let Outcome::Decided(decision) = answer.await.unwrap() else {
         panic!("released");
     };
-    assert_eq!(decision.behavior, marshell_protocol::hook::PermissionBehavior::Deny);
+    assert_eq!(decision.behavior, stackade_protocol::hook::PermissionBehavior::Deny);
 
     let (_held, answer) = hold(&st, "claude", "t0", bash_request());
     let rid = the_rid(&app).await;
@@ -1153,7 +1153,7 @@ async fn events_app() -> (u16, axum::Router, AppState, Ws) {
         .unwrap();
     req.headers_mut().insert(
         "Sec-WebSocket-Protocol",
-        format!("marshell.v1, token.{TOKEN}").parse().unwrap(),
+        format!("stackade.v1, token.{TOKEN}").parse().unwrap(),
     );
     let (ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
     (port, app, st, ws)
@@ -1298,7 +1298,7 @@ fn agy_app(agy_version: &str) -> (axum::Router, AppState) {
     ] {
         st.registry().reserve(
             tab,
-            marshell_core::registry::Relaunch {
+            stackade_core::registry::Relaunch {
                 elevated: false,
                 profile_id: "none".into(),
                 agent: agent.map(str::to_owned),
@@ -1329,7 +1329,7 @@ const SAFE: &str = "echo hi";
 
 /// In every mode, Bypass too, a call passes at once with nothing, so none is held or denied; the row says that the
 /// command runs, and never that it needs the person, whom agy's own prompt asks where its mode does (#711). A call
-/// Marshell can't read passes as any other.
+/// StackADE can't read passes as any other.
 #[tokio::test]
 async fn an_antigravity_call_passes_at_once_in_every_mode() {
     let (app, st) = agy_app("1.4.7");
@@ -1364,7 +1364,7 @@ async fn an_antigravity_call_of_an_unrecorded_version_passes_in_bypass() {
     let row = row_of(&st, "a1");
     assert_eq!(
         row.status_note.as_deref(),
-        Some("Antigravity 1.9.0-rc.1 is not one Marshell has recorded yet")
+        Some("Antigravity 1.9.0-rc.1 is not one StackADE has recorded yet")
     );
     assert!(row.live.is_none());
 }
@@ -1386,7 +1386,7 @@ async fn an_antigravity_request_from_a_shell_tab_passes() {
 /// program: `oc` Claude Code's, `ox` Codex's and `oa` Antigravity's. `ma` is a plain Antigravity tab in Manual. Every
 /// version is pinned, and no harness is on PATH.
 fn own_agent_app() -> (axum::Router, AppState) {
-    use marshell_core::registry::{Naming, Relaunch};
+    use stackade_core::registry::{Naming, Relaunch};
     let home = tempfile::tempdir().unwrap().keep();
     let st = AppState::new(
         TOKEN.into(),
@@ -1467,7 +1467,7 @@ fn shell_app() -> (axum::Router, AppState) {
     for (tab, agent) in [("s1", None), ("tc", Some("claude"))] {
         st.registry().reserve(
             tab,
-            marshell_core::registry::Relaunch {
+            stackade_core::registry::Relaunch {
                 elevated: false,
                 profile_id: "none".into(),
                 agent: agent.map(str::to_owned),
@@ -1512,11 +1512,11 @@ async fn a_request_from_a_shell_tab_whose_foreground_is_that_agent_needs_you() {
 #[tokio::test]
 async fn a_request_from_a_wsl_tab_marked_by_the_agents_hook_needs_you() {
     for (agent, request) in asking_harnesses() {
-        let profile = marshell_protocol::api::Profile {
+        let profile = stackade_protocol::api::Profile {
             id: "wsl-ubuntu".into(),
             name: "Ubuntu".into(),
             command: vec!["wsl.exe".into(), "-d".into(), "Ubuntu".into()],
-            family: marshell_protocol::api::ShellFamily::Wsl,
+            family: stackade_protocol::api::ShellFamily::Wsl,
             cwd: None,
             env: Vec::new(),
             shell_integration: true,
@@ -1545,7 +1545,7 @@ async fn a_request_from_a_wsl_tab_marked_by_the_agents_hook_needs_you() {
         .with_agent_path(|_| None);
         st.registry().reserve(
             "w1",
-            marshell_core::registry::Relaunch {
+            stackade_core::registry::Relaunch {
                 elevated: false,
                 profile_id: "wsl-ubuntu".into(),
                 agent: None,
@@ -1566,12 +1566,12 @@ async fn a_request_from_a_wsl_tab_marked_by_the_agents_hook_needs_you() {
 #[tokio::test]
 async fn a_recognised_harness_permission_request_is_never_held() {
     // Copilot CLI and Qwen Code ask in their own terminals, and no card is made for either: they have no adapter
-    // since #359 and #360, so a body from hooks an older Marshell installed is answered at once and held nowhere.
+    // since #359 and #360, so a body from hooks an older StackADE installed is answered at once and held nowhere.
     let copilot = serde_json::json!({
         "hook_event_name": "permissionRequest",
         "sessionId": "00000000-0000-4000-8000-000000000001",
         "toolName": "powershell",
-        "toolInput": {"command": "echo marshell"}
+        "toolInput": {"command": "echo stackade"}
     });
     // Qwen Code's bodies are Claude-shaped.
     let qwen = serde_json::json!({
@@ -1594,7 +1594,7 @@ async fn a_recognised_harness_permission_request_is_never_held() {
         // A row that runs the agent, with no process: an open tab of the requesting agent, so only the agent decides.
         st.registry().reserve(
             "t0",
-            marshell_core::registry::Relaunch {
+            stackade_core::registry::Relaunch {
                 elevated: false,
                 profile_id: "none".into(),
                 agent: Some(agent.into()),

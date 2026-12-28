@@ -5,7 +5,7 @@ import { Switch } from "../../components/Switch/Switch";
 import { canEdit, CAPABILITIES, CLI_NAME, consentHeadline, fileName, folderOf, type Capability, type ConsentPlan, type Detection } from "./consent";
 import "./Onboarding.css";
 
-const CAP_LABEL: Record<Capability, string> = { status: "Show status and context", approve: "Approve from anywhere", statusline: "Keep my status line working", skill: "Install the marshell skill" };
+const CAP_LABEL: Record<Capability, string> = { status: "Show status and context", approve: "Approve from anywhere", statusline: "Keep my status line working", skill: "Install the stackade skill" };
 
 const ALL: Capability[] = ["status", "approve", "statusline", "skill"];
 
@@ -86,16 +86,16 @@ export function ConsentCard({
             ))}
             {d.skipsAll && (
               <li>
-                <Switch label="Let Marshell set the mode" checked={plan.handOver ?? false} />
+                <Switch label="Let StackADE set the mode" checked={plan.handOver ?? false} />
               </li>
             )}
           </ul>
           {offer.includes("approve") && offer.includes("status") && CAPABILITIES[d.cli].approve.available && <p className="consent__meta">Approve from anywhere needs live status to know when a request is answered.</p>}
-          {offer.includes("skill") && (d.skill === "unavailable" ? d.skillProblem !== undefined && <p className="consent__meta" dir="auto">{d.skillProblem}</p> : <p className="consent__meta">Teaches {name} the marshell command: list, send, new and focus.</p>)}
+          {offer.includes("skill") && (d.skill === "unavailable" ? d.skillProblem !== undefined && <p className="consent__meta" dir="auto">{d.skillProblem}</p> : <p className="consent__meta">Teaches {name} the stade command: list, send, new and focus.</p>)}
           {d.cli === "antigravity" && offer.includes("approve") && <p className="consent__meta">In Bypass, Antigravity asks about nothing. In other modes it asks in its terminal.</p>}
           {d.skipsAll && (
             <p className="consent__handover">
-              {name} is set to skip every permission prompt (<code>{d.skipsAll.setting}</code>), so Marshell can&apos;t ask you about anything. Turning it off lets each
+              {name} is set to skip every permission prompt (<code>{d.skipsAll.setting}</code>), so StackADE can&apos;t ask you about anything. Turning it off lets each
               terminal&apos;s mode decide; Bypass keeps today&apos;s behaviour.
             </p>
           )}
@@ -109,11 +109,11 @@ export function ConsentCard({
               </p>
             ))}
           {open && <DiffView diff={plan.diff} label={`Exact changes to ${listFiles(changedFiles(d, on.skill))}`} />}
-          {open && plan.oneLineSpread && <p className="consent__meta">This file was on one line. Marshell lays it out over several lines.</p>}
+          {open && plan.oneLineSpread && <p className="consent__meta">This file was on one line. StackADE lays it out over several lines.</p>}
           {plan.chainPath && on.statusline && d.hasOwnStatusLine !== false
  && CAPABILITIES[d.cli].statusline.available && (
             <p className="consent__chain">
-              Your own status line command is saved in <code>{plan.chainPath}</code> and keeps running: Marshell&apos;s runs first and then yours.
+              Your own status line command is saved in <code>{plan.chainPath}</code> and keeps running: StackADE&apos;s runs first and then yours.
             </p>
           )}
           <p className="consent__meta">
@@ -146,11 +146,11 @@ export function ConsentCard({
           )}
         </>
       ) : (
-        <p className="consent__why">{edit.reason} Marshell leaves it alone. Fix the file, then set it up in Settings &gt; Agents, or skip.</p>
+        <p className="consent__why">{edit.reason} StackADE leaves it alone. Fix the file, then set it up in Settings &gt; Agents, or skip.</p>
       )}
       {d.managed && (
         <p className="consent__managed">
-          <code>{d.managed.path}</code> holds your organisation&apos;s policy settings. Marshell can&apos;t change it.
+          <code>{d.managed.path}</code> holds your organisation&apos;s policy settings. StackADE can&apos;t change it.
         </p>
       )}
       {conflict && (

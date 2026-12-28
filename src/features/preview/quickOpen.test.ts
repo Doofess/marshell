@@ -39,8 +39,8 @@ describe("rankFiles", () => {
 
 describe("paths", () => {
   it("shows a path inside the root relative to it, and keeps one outside absolute", () => {
-    expect(displayPath("C:\\p\\Marshell\\src\\a.ts", "C:\\p\\Marshell")).toBe("src/a.ts");
-    expect(displayPath("c:/p/marshell/a.ts", "C:\\p\\Marshell")).toBe("a.ts");
+    expect(displayPath("C:\\p\\StackADE\\src\\a.ts", "C:\\p\\StackADE")).toBe("src/a.ts");
+    expect(displayPath("c:/p/stackade/a.ts", "C:\\p\\StackADE")).toBe("a.ts");
     expect(displayPath("/home/u/x.ts", "/home/me/proj")).toBe("/home/u/x.ts");
     expect(displayPath("/home/me/projx/x.ts", "/home/me/proj")).toBe("/home/me/projx/x.ts");
   });

@@ -1,11 +1,11 @@
 //! The unsaved edits of text tabs: one draft per file in `<home>/drafts/<key>.json`, so a tab that
-//! is closed or a Marshell that quits does not lose them. The draft routes never touch the file the
-//! draft is about; a draft is kept only in Marshell's home.
+//! is closed or a StackADE that quits does not lose them. The draft routes never touch the file the
+//! draft is about; a draft is kept only in StackADE's home.
 
 use crate::store::{self, Versioned};
-use marshell_protocol::api::{Draft, DraftInfo};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use stackade_protocol::api::{Draft, DraftInfo};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 

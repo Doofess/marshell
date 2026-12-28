@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { DefaultFolder } from "../../generated/DefaultFolder";
 import { DefaultFolderRowView } from "./DefaultFolderRow";
 
-const own: DefaultFolder = { path: "C:\\Marshell", exists: true, chosen: false, needs_choice: false, unwritable: false };
+const own: DefaultFolder = { path: "C:\\StackADE", exists: true, chosen: false, needs_choice: false, unwritable: false };
 const mine: DefaultFolder = { path: "D:\\Work\\Start", exists: true, chosen: true, needs_choice: false, unwritable: false };
 const noop = () => {};
 const html = (p: Partial<Parameters<typeof DefaultFolderRowView>[0]> = {}) => renderToStaticMarkup(<DefaultFolderRowView folder={own} error={null} busy={false} onChoose={noop} onReset={noop} {...p} />);
@@ -11,13 +11,13 @@ const html = (p: Partial<Parameters<typeof DefaultFolderRowView>[0]> = {}) => re
 describe("DefaultFolderRowView", () => {
   it("shows the full path, the label and the help line", () => {
     const h = html();
-    expect(h).toContain("C:\\Marshell");
+    expect(h).toContain("C:\\StackADE");
     expect(h).toContain("Default folder");
-    expect(h).toContain("Where the Sidebar Shell and new terminals start when no folder is chosen and the shell profile sets none. Marshell makes it when it&#x27;s missing.");
+    expect(h).toContain("Where the Sidebar Shell and new terminals start when no folder is chosen and the shell profile sets none. StackADE makes it when it&#x27;s missing.");
     expect(h).toContain("Choose folder…");
   });
-  it("says Marshell makes the folder only for its own", () => {
-    const makes = "Marshell makes it when it&#x27;s missing.";
+  it("says StackADE makes the folder only for its own", () => {
+    const makes = "StackADE makes it when it&#x27;s missing.";
     const where = "Where the Sidebar Shell and new terminals start when no folder is chosen and the shell profile sets none.";
     for (const folder of [mine, { ...mine, exists: false }, { path: null, exists: false, chosen: false, needs_choice: false, unwritable: false }, null]) {
       const h = html({ folder });
@@ -27,8 +27,8 @@ describe("DefaultFolderRowView", () => {
     expect(html({ folder: { ...own, exists: false } })).toContain(makes);
   });
   it("shows the reset button only for a chosen folder", () => {
-    expect(html()).not.toContain("Use Marshell&#x27;s folder");
-    expect(html({ folder: mine })).toContain("Use Marshell&#x27;s folder");
+    expect(html()).not.toContain("Use StackADE&#x27;s folder");
+    expect(html({ folder: mine })).toContain("Use StackADE&#x27;s folder");
   });
   it("says the folder is not there", () => {
     const h = html({ folder: { ...mine, exists: false } });

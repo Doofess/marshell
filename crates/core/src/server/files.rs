@@ -17,8 +17,8 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderName, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use marshell_protocol::api::{FileList, FileMissing, FileStat, ResolveRequest, ResolveResponse, SessionInfo};
 use serde::Deserialize;
+use stackade_protocol::api::{FileList, FileMissing, FileStat, ResolveRequest, ResolveResponse, SessionInfo};
 use std::io::Read;
 use std::path::{Path as FsPath, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1656,7 +1656,7 @@ mod tests {
     use super::*;
 
     fn row_in(cwd: &FsPath) -> SessionInfo {
-        use marshell_protocol::api::{CommandState, SessionState};
+        use stackade_protocol::api::{CommandState, SessionState};
         let text = cwd.to_string_lossy().into_owned();
         SessionInfo {
             tab_id: "t1".into(),

@@ -73,7 +73,7 @@
   inline-size: 14px;
   block-size: 14px;
 }
-/* A tab `marshell open` added and nobody has looked at yet: the opener's mark (12 px, in the tab's text color) or a plain dot. */
+/* A tab `stade open` added and nobody has looked at yet: the opener's mark (12 px, in the tab's text color) or a plain dot. */
 .side-pane__mark {
   display: grid;
   flex: none;

@@ -453,7 +453,7 @@ describe("Toast", () => {
   });
 });
 
-const TASK: Task = { id: "k1", name: "fix-login", branch: "marshell/fix-login", base_branch: "main", repo_root: "C:\\dev\\my-app", path: "C:\\dev\\my-app-task", created_ms: 1, folder_missing: false };
+const TASK: Task = { id: "k1", name: "fix-login", branch: "stackade/fix-login", base_branch: "main", repo_root: "C:\\dev\\my-app", path: "C:\\dev\\my-app-task", created_ms: 1, folder_missing: false };
 const inTask = (n: number, patch: Partial<SessionInfo> = {}) => claude(n, { cwd: "C:\\dev\\my-app-task", ...patch });
 
 /** A key event that records preventDefault, like a real one's defaultPrevented. */
@@ -602,7 +602,7 @@ describe("LiveApp: a task whose folder is gone", () => {
 });
 
 describe("LiveApp: the task list", () => {
-  const other: Task = { ...TASK, id: "k2", branch: "marshell/other" };
+  const other: Task = { ...TASK, id: "k2", branch: "stackade/other" };
   it("asks the core every time it is refreshed (on start, and after every create, merge or remove)", async () => {
     const list = vi.fn(async () => [TASK]);
     const seen: Task[][] = [];
@@ -636,8 +636,8 @@ describe("LiveApp: the task list", () => {
 describe("LiveApp: the sheet hands the focus to the agent's terminal", () => {
   it("notify shows the receipt as a toast with no action", () => {
     const { actions } = setup([claude(1)]);
-    actions.notify("Merged marshell/fix-login into main.");
-    expect(actions.getState().toast).toMatchObject({ text: "Merged marshell/fix-login into main." });
+    actions.notify("Merged stackade/fix-login into main.");
+    expect(actions.getState().toast).toMatchObject({ text: "Merged stackade/fix-login into main." });
     expect(actions.getState().toast?.reopenId).toBeUndefined();
     actions.dispose();
   });

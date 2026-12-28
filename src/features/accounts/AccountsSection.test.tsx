@@ -44,6 +44,6 @@ describe("AccountsView", () => {
     expect(h).toMatch(/<button[^>]*disabled[^>]*>Check again/);
   });
   it("shows the failure line", () => {
-    expect(view([{ agent: "codex", status: "failed" }])).toContain("Couldn&#x27;t reach the Marshell core.");
+    expect(view([{ agent: "codex", status: "failed" }])).toContain("Couldn&#x27;t reach the StackADE core.");
   });
 });

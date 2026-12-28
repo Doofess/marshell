@@ -4,8 +4,8 @@ mod common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use marshell_core::server::{AppState, router};
-use marshell_protocol::api::{Profile, ShellFamily};
+use stackade_core::server::{AppState, router};
+use stackade_protocol::api::{Profile, ShellFamily};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use tower::ServiceExt;
@@ -116,5 +116,5 @@ async fn focus_without_a_sink_is_503() {
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(body_of(res).await, "Marshell's window isn't there to focus.");
+    assert_eq!(body_of(res).await, "StackADE's window isn't there to focus.");
 }

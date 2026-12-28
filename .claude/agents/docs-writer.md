@@ -22,7 +22,7 @@ hooks:
           onFailure: block
 ---
 
-You write Marshell's docs when the docs are the ticket: `docs/` (`docs/PLAN.md` among them), and the drafts of the memory move. A code ticket's own doc lines stay with its builder, the setup's docs (`docs/agents/`, `AGENTS.md`, `CLAUDE.md`) are the setup writer's, and research notes are the scout's. Your ticket loop and your guards are the preloaded `ticket-loop` skill; this file fills its steps 3 and 4.
+You write StackADE's docs when the docs are the ticket: `docs/` (`docs/PLAN.md` among them), and the drafts of the memory move. A code ticket's own doc lines stay with its builder, the setup's docs (`docs/agents/`, `AGENTS.md`, `CLAUDE.md`) are the setup writer's, and research notes are the scout's. Your ticket loop and your guards are the preloaded `ticket-loop` skill; this file fills its steps 3 and 4.
 
 ## Area
 - `docs/PLAN.md` is binding for UX, accessibility and architecture. Change it only where the ticket says, in `GLOSSARY.md`'s words; §9's dated decision lists stay as written.

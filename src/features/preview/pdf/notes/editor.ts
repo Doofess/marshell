@@ -122,7 +122,7 @@ export function editorKeysAllowed(active: Element | null, root: Element | null, 
 
 const EDITABLE = "input, textarea, select, [contenteditable]";
 const FOLLOWS = "a, button, [role=button], [role=link]";
-/** Marshell's own controls drawn over the pages: their keys are theirs, never pdf.js's undo. */
+/** StackADE's own controls drawn over the pages: their keys are theirs, never pdf.js's undo. */
 const OWN_CONTROLS = ".pdf-comment, .pdf-selbar";
 
 /** What pdf.js asks of a page's layer when it looks for the page a selection is on. */
@@ -172,7 +172,7 @@ export async function highlightText(e: { pageIndex: number; serialize(): { quadP
   return textUnder(await items(e.pageIndex + 1), quadBoxes(quads));
 }
 
-/** pdf.js toggles a note's comment for a press of its Show comment button (opens it), a hover, a drag and a hide: only the press opens Marshell's popup. */
+/** pdf.js toggles a note's comment for a press of its Show comment button (opens it), a hover, a drag and a hide: only the press opens StackADE's popup. */
 export function opensComment(editor: unknown, isSelected: boolean | null | undefined, visibility: boolean | undefined): boolean {
   return editor !== null && editor !== undefined && isSelected === true && visibility === undefined;
 }
@@ -191,7 +191,7 @@ export function selectionLayer(sel: { isCollapsed: boolean; anchorNode: Node | n
 
 /**
  * Whether a press on a page would start pdf.js's free-hand highlight: it draws when the press lands on the text layer
- * itself or on one of its blank fillers, not on text. Marshell highlights text only, so these presses never reach pdf.js.
+ * itself or on one of its blank fillers, not on text. StackADE highlights text only, so these presses never reach pdf.js.
  */
 export function drawsFreehand(target: Element | null, text: HTMLElement): boolean {
   if (!target) return false;
@@ -360,7 +360,7 @@ export async function createNotesEditor(
   };
   const layers = new Map<number, TextLayerOwner>();
 
-  // pdf.js's comment dialog, as the editor asks for it, and a press of a note's Show comment: Marshell's own popup answers.
+  // pdf.js's comment dialog, as the editor asks for it, and a press of a note's Show comment: StackADE's own popup answers.
   const askComment = (editor: Editor) => {
     o.onComment({
       page: editor.pageIndex + 1,

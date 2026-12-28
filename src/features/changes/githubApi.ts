@@ -64,7 +64,7 @@ export async function cancelPush(id: string): Promise<void> {
   await send("POST", `${push(id)}/cancel`);
 }
 
-/** Stops every push Marshell runs. */
+/** Stops every push StackADE runs. */
 export async function stopPushes(): Promise<void> {
   await send("POST", "/v1/pushes/stop");
 }

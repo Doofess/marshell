@@ -13,7 +13,7 @@ describe("ClearDataDialog", () => {
     expect(h).toMatch(/role="dialog"[^>]*aria-modal="true"/);
     const id = h.match(/aria-labelledby="([^"]+)"/)![1];
     expect(h).toMatch(new RegExp(`<h2[^>]*id="${id}"[^>]*>Clear the browser&#x27;s data\\?</h2>`));
-    expect(h).toContain("This signs you out of every site in Marshell&#x27;s browser and clears its cookies, cache and site permissions. Your own browser isn&#x27;t touched.");
+    expect(h).toContain("This signs you out of every site in StackADE&#x27;s browser and clears its cookies, cache and site permissions. Your own browser isn&#x27;t touched.");
     expect(buttons(h)).toEqual(["Clear data", "Cancel"]);
   });
   it("describes the dialog with the body text", () => {

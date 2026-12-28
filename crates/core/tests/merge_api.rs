@@ -2,7 +2,7 @@
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use marshell_core::server::{AppState, router};
+use stackade_core::server::{AppState, router};
 use tower::ServiceExt;
 
 const TOKEN: &str = "test-token";
@@ -11,7 +11,7 @@ const ORIGIN: &str = "http://tauri.localhost";
 /// The most bytes one text may take: a draft's cap.
 const TEXT_CAP: usize = 3 * 1024 * 1024;
 
-/// The app's router over a Marshell home in a temp folder.
+/// The app's router over a StackADE home in a temp folder.
 struct Setup {
     _home: tempfile::TempDir,
     app: axum::Router,

@@ -1,27 +1,27 @@
-//! `marshell send <terminal> <text>`: puts text on a terminal's prompt line. Marshell never presses Enter, so the
+//! `stade send <terminal> <text>`: puts text on a terminal's prompt line. StackADE never presses Enter, so the
 //! person does that themselves.
 //!
-//! Where a digit typed there could answer a prompt Marshell can't see (Grok Build or Cursor CLI on Windows, #464), the
+//! Where a digit typed there could answer a prompt StackADE can't see (Grok Build or Cursor CLI on Windows, #464), the
 //! core types nothing and the text goes to the clipboard instead, but only when a person runs `send` at their own
 //! console: run by an agent, it copies nothing and says to ask the person to paste it.
 //!
 //! Exit codes: 0 filled or copied, 1 refused, failed, not copied for an agent, or the app is closed.
 
 use crate::client::{Client, NOT_RUNNING, NUMBERS_GONE, Refusal, Sent, number_form, resolve};
-use marshell_protocol::api::SessionInfo;
+use stackade_protocol::api::SessionInfo;
 use std::io::{self, Write};
 
 /// Whether a person runs this at their own console, from the facts the CLI can check: its stdin and its stdout are
 /// both a terminal (a console, or Git Bash's mintty). An agent's shell tool pipes them to read the output, so its run
-/// is no person's. `GetConsoleWindow` can't tell: under ConPTY, as in a Marshell tab, it is never null.
+/// is no person's. `GetConsoleWindow` can't tell: under ConPTY, as in a StackADE tab, it is never null.
 pub fn run_by_a_person(stdin_is_tty: bool, stdout_is_tty: bool) -> bool {
     stdin_is_tty && stdout_is_tty
 }
 
 /// Whether the core's Copy answer names a program only an install folder tells apart (`agent`) that none placed: it
-/// may be Grok Build's or Cursor CLI's, so Marshell can't tell whether typing into it is safe (#512).
+/// may be Grok Build's or Cursor CLI's, so StackADE can't tell whether typing into it is safe (#512).
 fn unplaced(paste_into: &str) -> bool {
-    marshell_core::agents::recognised::named_by_install(paste_into)
+    stackade_core::agents::recognised::named_by_install(paste_into)
 }
 
 /// What a run that sent `text` to terminal `id` prints for the core's answer, and its exit code: 0 when the text is on
@@ -46,9 +46,9 @@ pub fn report(
         // replaced behind their back (the owner's ruling of 2026-12-12 on #464).
         Ok(Sent::Copy { paste_into }) if !person => {
             let why = if unplaced(&paste_into) {
-                format!("Marshell can't tell when it is safe to type into {paste_into}.")
+                format!("StackADE can't tell when it is safe to type into {paste_into}.")
             } else {
-                format!("Marshell won't type into {paste_into} on Windows.")
+                format!("StackADE won't type into {paste_into} on Windows.")
             };
             let _ = writeln!(err, "{why} Ask the person to paste it.");
             1
@@ -56,9 +56,9 @@ pub fn report(
         Ok(Sent::Copy { paste_into }) => match copy(text) {
             Ok(()) => {
                 let why = if unplaced(&paste_into) {
-                    format!("Marshell can't tell when it is safe to type into {paste_into}.")
+                    format!("StackADE can't tell when it is safe to type into {paste_into}.")
                 } else {
-                    format!("{paste_into} on Windows can take typed text as the answer to a prompt Marshell can't see.")
+                    format!("{paste_into} on Windows can take typed text as the answer to a prompt StackADE can't see.")
                 };
                 let _ = writeln!(
                     out,
@@ -70,7 +70,7 @@ pub fn report(
             Err(why) => {
                 let _ = writeln!(
                     err,
-                    "Marshell doesn't type into {paste_into} on Windows, and nothing was copied: {why}"
+                    "StackADE doesn't type into {paste_into} on Windows, and nothing was copied: {why}"
                 );
                 1
             }
@@ -134,7 +134,7 @@ pub fn run(
 mod tests {
     use super::*;
     use crate::client::{ended_live, sample};
-    use marshell_protocol::api::SessionState;
+    use stackade_protocol::api::SessionState;
 
     #[test]
     fn an_ended_exited_or_agent_ended_row_is_refused() {
@@ -186,7 +186,7 @@ mod tests {
             (
                 0,
                 "Copied the text instead of typing it: Grok Build on Windows can take typed text as the answer to a \
-                 prompt Marshell can't see. Paste it into terminal t3 with Ctrl+V. It replaced what was on the \
+                 prompt StackADE can't see. Paste it into terminal t3 with Ctrl+V. It replaced what was on the \
                  clipboard.\n"
                     .into(),
                 String::new()
@@ -204,7 +204,7 @@ mod tests {
             (
                 1,
                 String::new(),
-                "Marshell doesn't type into Grok Build on Windows, and nothing was copied: another program is holding \
+                "StackADE doesn't type into Grok Build on Windows, and nothing was copied: another program is holding \
                  the clipboard.\n"
                     .into()
             )
@@ -230,17 +230,17 @@ mod tests {
                 (
                     1,
                     String::new(),
-                    format!("Marshell won't type into {paste_into} on Windows. Ask the person to paste it.\n")
+                    format!("StackADE won't type into {paste_into} on Windows. Ask the person to paste it.\n")
                 )
             );
         }
         assert!(copied.borrow().is_empty(), "{:?}", copied.borrow());
     }
 
-    /// #512: an `agent` no install folder placed may be Grok Build's or Cursor CLI's, so the run says what Marshell
+    /// #512: an `agent` no install folder placed may be Grok Build's or Cursor CLI's, so the run says what StackADE
     /// can't tell, as the core's refusal does, rather than what `agent` does.
     #[test]
-    fn an_unplaced_agent_is_named_as_one_marshell_cant_tell_is_safe() {
+    fn an_unplaced_agent_is_named_as_one_stackade_cant_tell_is_safe() {
         let copied = std::cell::RefCell::new(Vec::<String>::new());
         let copy = |text: &str| {
             copied.borrow_mut().push(text.to_string());
@@ -256,7 +256,7 @@ mod tests {
             (
                 1,
                 String::new(),
-                "Marshell can't tell when it is safe to type into agent. Ask the person to paste it.\n".into()
+                "StackADE can't tell when it is safe to type into agent. Ask the person to paste it.\n".into()
             )
         );
         assert!(copied.borrow().is_empty(), "{:?}", copied.borrow());
@@ -264,7 +264,7 @@ mod tests {
             reported_for(agent(), true, &copy),
             (
                 0,
-                "Copied the text instead of typing it: Marshell can't tell when it is safe to type into agent. Paste \
+                "Copied the text instead of typing it: StackADE can't tell when it is safe to type into agent. Paste \
                  it into terminal t3 with Ctrl+V. It replaced what was on the clipboard.\n"
                     .into(),
                 String::new()
@@ -301,7 +301,7 @@ mod tests {
 
     #[test]
     fn a_bare_number_is_pointed_at_ids_before_the_app_is_asked() {
-        // No home with an endpoint: connecting would print "Marshell isn't running." instead.
+        // No home with an endpoint: connecting would print "StackADE isn't running." instead.
         let env = |_: &str| None;
         for arg in ["3", "#3"] {
             let (mut out, mut err) = (Vec::new(), Vec::new());

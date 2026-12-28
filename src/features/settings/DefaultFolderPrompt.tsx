@@ -10,7 +10,7 @@ import { lastSegment } from "../launcher/startFolder";
 import "../window/CloseDialog.css";
 
 export type DefaultFolderPromptViewProps = {
-  /** Marshell's own folder, or null when the core has none to name. */
+  /** StackADE's own folder, or null when the core has none to name. */
   path: string | null;
   /** The folder is there but can't be written to, rather than missing. */
   unwritable: boolean;
@@ -35,11 +35,11 @@ export function promptState(found: FolderQuestion, dismissed: boolean): FolderPr
   return found !== null && !dismissed ? "showing" : "done";
 }
 
-/** A save that clears the chosen folder goes back to Marshell's own, which may not work: the core is asked again. */
+/** A save that clears the chosen folder goes back to StackADE's own, which may not work: the core is asked again. */
 export const refetchesChoice = (before: string | null, after: string | null): boolean => before !== null && after === null;
 
 /**
- * The one-time question when Marshell's own folder can't be made or written to. Presentational, like `QuitDialog`: Choose folder takes
+ * The one-time question when StackADE's own folder can't be made or written to. Presentational, like `QuitDialog`: Choose folder takes
  * the focus and is the default; Not now records that it was asked. Escape or a click outside only closes it for this run. While a
  * choice is saved both buttons are off (`aria-disabled`, still in the tab order) and Escape does nothing. A failure is a sentence that
  * takes focus.
@@ -69,7 +69,7 @@ export function DefaultFolderPromptView({ path, unwritable, busy, error, onChoos
           Choose a folder for new terminals
         </h2>
         <p id={description} className="close-dialog__line">
-          {unwritable && path !== null ? `Marshell can't write to ${path}.` : path === null ? "Marshell couldn't make its own folder." : `Marshell couldn't make ${path}.`} New terminals start in your home folder until you choose a folder.
+          {unwritable && path !== null ? `StackADE can't write to ${path}.` : path === null ? "StackADE couldn't make its own folder." : `StackADE couldn't make ${path}.`} New terminals start in your home folder until you choose a folder.
         </p>
         {error !== null && (
           <p ref={failure} className="close-dialog__error" tabIndex={-1} data-focus="">
@@ -98,7 +98,7 @@ export async function promptAnswer(pick: (start: string | null) => Promise<strin
 }
 
 /**
- * Asks once, when the core says Marshell's own folder couldn't be made (`needs_choice`) and Settings names none. A pick is saved as the
+ * Asks once, when the core says StackADE's own folder couldn't be made (`needs_choice`) and Settings names none. A pick is saved as the
  * default folder, and Not now only records that the question was asked: either way it doesn't come back. Escape or a click outside
  * closes it for this run only: the next start asks again.
  */

@@ -207,7 +207,7 @@ pub const VK_F12: u32 = 0x7B;
 /// Who a key pressed in a page belongs to (6q-0 decision 9).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyRoute {
-    /// Marshell's: Esc, Ctrl+L (the address box) and every chord the app's keymap claims.
+    /// StackADE's: Esc, Ctrl+L (the address box) and every chord the app's keymap claims.
     App,
     /// F12 opens the page's own DevTools.
     DevTools,
@@ -740,7 +740,7 @@ pub fn shot_png(answer: &str) -> Option<String> {
 pub enum CookieRule {
     /// Until the person clears them.
     Always,
-    /// Until Marshell quits: cleared at quit, and at the next start for a run that ended without its quit.
+    /// Until StackADE quits: cleared at quit, and at the next start for a run that ended without its quit.
     UntilQuit,
     /// Never on disk: every page is a private one.
     Never,
@@ -1185,7 +1185,7 @@ mod tests {
         assert_eq!(
             built_on_tauri(lock),
             [
-                "marshell-app",
+                "stackade-app",
                 "tauri-plugin-dialog",
                 "tauri-plugin-fs",
                 "tauri-plugin-notification",

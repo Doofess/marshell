@@ -11,8 +11,8 @@ describe("barText", () => {
     expect(barText(0, 0)).toBeNull();
     expect(barText(1, 0)).toBe("1 copy is out of date");
     expect(barText(4, 0)).toBe("4 copies are out of date");
-    expect(barText(4, 1)).toBe("4 copies are out of date. 1 copy was changed outside Marshell; its row has the fixes.");
-    expect(barText(0, 2)).toBe("2 copies were changed outside Marshell; their rows have the fixes.");
+    expect(barText(4, 1)).toBe("4 copies are out of date. 1 copy was changed outside StackADE; its row has the fixes.");
+    expect(barText(0, 2)).toBe("2 copies were changed outside StackADE; their rows have the fixes.");
   });
 });
 
@@ -22,19 +22,19 @@ describe("stateText", () => {
       in_sync: "Up to date",
       out_of_date: "Out of date",
       missing: "No copy yet",
-      changed_outside: "Changed outside Marshell",
+      changed_outside: "Changed outside StackADE",
       extra: "Review removes this copy",
-      taken: "Not Marshell's file",
+      taken: "Not StackADE's file",
       no_copy: "No copy",
       waiting: "Waiting for the distro",
-      refused: "Marshell can't write this copy",
+      refused: "StackADE can't write this copy",
     };
     for (const [s, t] of Object.entries(want)) expect(stateText(row({ state: s as CopyRow["state"] }))).toBe(t);
   });
 });
 
 describe("toggleCli", () => {
-  it("project: each CLI ticks and unticks on its own, in Marshell's order", () => {
+  it("project: each CLI ticks and unticks on its own, in StackADE's order", () => {
     const d = newDraft("project", []);
     expect(d.clis).toEqual(["claude", "codex", "antigravity"]);
     const off = { ...d, clis: ["codex"] };

@@ -30,7 +30,7 @@ status_off: Array<string>,
  */
 notifications: NotifySettings, 
 /**
- * Whether Marshell keeps its own copy of the conversations Claude Code and Codex ran outside it.
+ * Whether StackADE keeps its own copy of the conversations Claude Code and Codex ran outside it.
  */
 history_import: boolean, 
 /**
@@ -42,16 +42,16 @@ history_limit_gb: number | null,
  */
 history_limit_days: number | null, 
 /**
- * A folder that holds an exact copy of the history, in a "Marshell history" folder of its own. None is no backup.
+ * A folder that holds an exact copy of the history, in a "StackADE history" folder of its own. None is no backup.
  */
 history_backup_dir: string | null, 
 /**
- * Where the shell panel and new sessions start when nothing else names a folder. None is Marshell's own folder.
+ * Where the shell panel and new sessions start when nothing else names a folder. None is StackADE's own folder.
  */
 default_folder: string | null, 
 /**
  * Whether the one-time question about the default folder was answered (a folder chosen, or Not now). Asked only
- * when Marshell's own folder can't be made or written, and never again once this is true.
+ * when StackADE's own folder can't be made or written, and never again once this is true.
  */
 default_folder_asked: boolean, 
 /**

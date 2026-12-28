@@ -20,8 +20,8 @@ describe("Wordmark", () => {
     expect(out).toContain('height="14"');
     expect(out).toContain(`width="${Math.round((14 * w!) / h! * 100) / 100}"`);
   });
-  it("is named Marshell, or hidden when the control around it already says so", () => {
-    expect(renderToStaticMarkup(<Wordmark />)).toContain('aria-label="Marshell"');
+  it("is named StackADE, or hidden when the control around it already says so", () => {
+    expect(renderToStaticMarkup(<Wordmark />)).toContain('aria-label="StackADE"');
     const d = renderToStaticMarkup(<Wordmark decorative />);
     expect(d).toContain('aria-hidden="true"');
     expect(d).not.toContain("aria-label");

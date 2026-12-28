@@ -1,7 +1,7 @@
 //! Checks a folder path the person typed in the launcher: is it a full path, and is a folder there.
 
 use crate::projects;
-use marshell_protocol::api::FolderInfo;
+use stackade_protocol::api::FolderInfo;
 use std::path::{Path, PathBuf};
 
 /// Why typed text is not a folder to use.
@@ -48,7 +48,7 @@ pub fn check(raw: &str) -> Result<FolderInfo, FolderRefusal> {
 
 /// The start of the name of the file `make_default_folder` writes, and removes again, to know the folder can be
 /// written to.
-const PROBE_PREFIX: &str = ".marshell-write-probe";
+const PROBE_PREFIX: &str = ".stackade-write-probe";
 
 /// A probe file name no other probe shares: two cores starting together would otherwise write and remove the same
 /// file, and the one that lost the race would read a folder it can write to as unusable.
@@ -93,7 +93,7 @@ fn probe_writable_with(dir: &Path, name: &str, remove: impl Fn(&Path) -> std::io
 #[cfg(test)]
 pub(crate) static UNWRITABLE: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
 
-/// Makes Marshell's own default folder when it is missing, and writes then removes a probe file in it, so a folder
+/// Makes StackADE's own default folder when it is missing, and writes then removes a probe file in it, so a folder
 /// that is there but can't be written to (or can't be made, as at the root of a drive a policy locks) is an error.
 /// The caller never calls this for a folder the person chose.
 ///
@@ -111,7 +111,7 @@ pub fn make_default_folder(dir: &Path) -> std::io::Result<()> {
 }
 
 /// Clears the probes an earlier start could not remove (each start's probe has a name of its own, so one left behind
-/// is never written over). Only files named `.marshell-write-probe-*`, only in `dir` itself, and only as well as it
+/// is never written over). Only files named `.stackade-write-probe-*`, only in `dir` itself, and only as well as it
 /// goes: a probe that is still held stays until the next start.
 fn remove_stale_probes(dir: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -267,7 +267,7 @@ mod tests {
     #[test]
     fn making_the_default_folder_makes_it_and_leaves_no_probe() {
         let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join("a").join("Marshell");
+        let dir = tmp.path().join("a").join("StackADE");
         make_default_folder(&dir).unwrap();
         assert!(dir.is_dir());
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
@@ -280,7 +280,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let blocker = tmp.path().join("blocker");
         std::fs::write(&blocker, "a file").unwrap();
-        assert!(make_default_folder(&blocker.join("Marshell")).is_err());
+        assert!(make_default_folder(&blocker.join("StackADE")).is_err());
         assert!(make_default_folder(&blocker).is_err());
     }
 
@@ -337,13 +337,13 @@ mod tests {
         }
     }
 
-    /// A folder Marshell makes itself is private to the user (owner ruling of 2026-12-05): the user, SYSTEM and
+    /// A folder StackADE makes itself is private to the user (owner ruling of 2026-12-05): the user, SYSTEM and
     /// Administrators, and nothing inherited from the folder above, where Authenticated Users may add files.
     #[cfg(windows)]
     #[test]
-    fn a_folder_marshell_makes_is_private_to_the_user() {
+    fn a_folder_stackade_makes_is_private_to_the_user() {
         let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join("Marshell");
+        let dir = tmp.path().join("StackADE");
         make_default_folder(&dir).unwrap();
         let sddl = dacl_text(&dir);
         assert!(sddl.starts_with("D:P"), "not protected from inheritance: {sddl}");
@@ -363,7 +363,7 @@ mod tests {
     #[test]
     fn a_folder_that_is_already_there_keeps_its_access_list() {
         let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join("Marshell");
+        let dir = tmp.path().join("StackADE");
         std::fs::create_dir(&dir).unwrap();
         let before = dacl_text(&dir);
         make_default_folder(&dir).unwrap();
@@ -374,7 +374,7 @@ mod tests {
     fn two_probes_never_share_a_name() {
         let names: std::collections::HashSet<String> = (0..50).map(|_| probe_name()).collect();
         assert_eq!(names.len(), 50);
-        assert!(names.iter().all(|n| n.starts_with(".marshell-write-probe")));
+        assert!(names.iter().all(|n| n.starts_with(".stackade-write-probe")));
     }
 
     /// A sharing violation (antivirus holding the new file) fails the removal, never the proof: the write worked.
@@ -411,19 +411,19 @@ mod tests {
     #[test]
     fn a_start_clears_the_stale_probes_an_earlier_start_left_behind() {
         let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join("Marshell");
+        let dir = tmp.path().join("StackADE");
         std::fs::create_dir_all(dir.join("sub")).unwrap();
-        let stale = [".marshell-write-probe-1-abc-0", ".marshell-write-probe-2-def-7"];
+        let stale = [".stackade-write-probe-1-abc-0", ".stackade-write-probe-2-def-7"];
         for name in stale {
             std::fs::write(dir.join(name), b"").unwrap();
         }
         // Not probes: another file, a name that only contains the prefix, the bare prefix, a folder with the prefix,
         // and a stale-looking file one folder down.
-        let keep = ["notes.txt", "my.marshell-write-probe-1", ".marshell-write-probe"];
+        let keep = ["notes.txt", "my.stackade-write-probe-1", ".stackade-write-probe"];
         for name in keep {
             std::fs::write(dir.join(name), b"keep").unwrap();
         }
-        std::fs::create_dir_all(dir.join(".marshell-write-probe-dir")).unwrap();
+        std::fs::create_dir_all(dir.join(".stackade-write-probe-dir")).unwrap();
         std::fs::write(dir.join("sub").join(stale[0]), b"keep").unwrap();
 
         make_default_folder(&dir).unwrap();
@@ -434,7 +434,7 @@ mod tests {
         for name in keep {
             assert!(dir.join(name).is_file(), "{name} was removed");
         }
-        assert!(dir.join(".marshell-write-probe-dir").is_dir());
+        assert!(dir.join(".stackade-write-probe-dir").is_dir());
         assert!(dir.join("sub").join(stale[0]).is_file());
     }
 

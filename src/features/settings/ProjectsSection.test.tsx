@@ -12,7 +12,7 @@ const html = (s: ProjectsState, projects = P) => renderToStaticMarkup(<ProjectsV
 describe("ProjectsView", () => {
   it("uses the copy table's texts", () => {
     const h = html(state({ rows: [{ name: "login", path: "src/login.ts" }] }));
-    for (const t of ["Project", "Add references to prompts", "When a prompt names an alias, Marshell tells the agent which file or folder it means. Off until you turn it on.", "Alias", "Path in the project", "Add alias", "Save"]) expect(h).toContain(t);
+    for (const t of ["Project", "Add references to prompts", "When a prompt names an alias, StackADE tells the agent which file or folder it means. Off until you turn it on.", "Alias", "Path in the project", "Add alias", "Save"]) expect(h).toContain(t);
     expect(h).toContain("C:\\dev\\app");
   });
   it("labels each remove button with its alias", () => {

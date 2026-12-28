@@ -10,8 +10,8 @@ import "./NotificationsSection.css";
 
 export const SETTINGS_UNREADABLE = "Couldn't read your settings. Close this and try again.";
 
-/** Why the link switch is off and fixed in a dev build: the installed Marshell keeps the marshell:// link (#310). */
-const DEV_BUILD_LINK_REASON = "A dev build leaves links to the installed Marshell.";
+/** Why the link switch is off and fixed in a dev build: the installed StackADE keeps the stackade:// link (#310). */
+const DEV_BUILD_LINK_REASON = "A dev build leaves links to the installed StackADE.";
 
 /**
  * The three events that can show a banner, with the name each goes by in the section. A recognised harness's "stopped" notice has no
@@ -26,9 +26,9 @@ const EVENTS: { key: "needs_you" | "done" | "error"; label: string; banner?: str
 export type NotificationsHandlers = {
   /** The settings with one change made; the owner saves them. */
   onChange: (next: NotifySettings) => void;
-  /** The close button's tray choice: true keeps Marshell running in the tray. */
+  /** The close button's tray choice: true keeps StackADE running in the tray. */
   onCloseToTray?: (keepInTray: boolean) => void;
-  /** The notification-centre switch: true registers the marshell:// link. */
+  /** The notification-centre switch: true registers the stackade:// link. */
   onLink?: (on: boolean) => void;
 };
 
@@ -89,7 +89,7 @@ export function NotificationsView({
             checked={devBuild ? false : link}
             disabled={devBuild}
             onChange={(on) => onLink?.(on)}
-            reason={devBuild ? DEV_BUILD_LINK_REASON : "Adds a marshell:// link for your Windows account. It can only bring Marshell forward and select a terminal."}
+            reason={devBuild ? DEV_BUILD_LINK_REASON : "Adds a stackade:// link for your Windows account. It can only bring StackADE forward and select a terminal."}
           />
         </section>
       )}
@@ -126,7 +126,7 @@ export function NotificationsView({
       {settings !== null && (
         <section className="notifications-dialog__group" aria-label="Close button">
           <h3 className="notifications-dialog__name">Close button</h3>
-          <Switch label="Keep Marshell running in the tray when I close the window" checked={closeToTray !== false} onChange={(keep) => onCloseToTray?.(keep)} />
+          <Switch label="Keep StackADE running in the tray when I close the window" checked={closeToTray !== false} onChange={(keep) => onCloseToTray?.(keep)} />
         </section>
       )}
       {error && <p className="notifications-dialog__error">{error}</p>}

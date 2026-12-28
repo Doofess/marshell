@@ -6,7 +6,7 @@ import { api } from "./client";
 import type { Drawn } from "./sessions";
 
 /**
- * A repo's `marshell.json`. A refusal (409 the file changed, 403 not allowed, 422 no such script) rejects with an ApiError whose
+ * A repo's `stackade.json`. A refusal (409 the file changed, 403 not allowed, 422 no such script) rejects with an ApiError whose
  * message is the core's own sentence.
  */
 

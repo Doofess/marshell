@@ -6,7 +6,7 @@ import { holdRightButton } from "./rightButton";
 const RIGHT = { button: 2, buttons: 2 };
 const RIGHT_UP = { button: 2, buttons: 0 };
 
-/** A terminal whose right button is Marshell's. */
+/** A terminal whose right button is StackADE's. */
 async function held(modes = CLAUDE) {
   const t = await mouseTerminal(modes);
   holdRightButton(t.term, "windows", t.element as unknown as HTMLElement, t.screen as unknown as HTMLElement);

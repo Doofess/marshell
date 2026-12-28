@@ -3,7 +3,7 @@
 //! remote shell's directory, and both go when the `ssh` does. The tab's own current directory stays where its shell
 //! was.
 //!
-//! The `ssh` is a stand-in: a copy of the fake agent named `ssh-marshell-test.exe`, never `ssh.exe`, which notes each run
+//! The `ssh` is a stand-in: a copy of the fake agent named `ssh-stackade-test.exe`, never `ssh.exe`, which notes each run
 //! of it. Windows only: it runs under `cmd.exe`, so the process chain has a shell to read.
 #![cfg(windows)]
 
@@ -11,9 +11,9 @@ mod common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use marshell_core::pty::ShellState;
-use marshell_core::server::{AppState, router};
-use marshell_protocol::api::{Profile, ShellFamily};
+use stackade_core::pty::ShellState;
+use stackade_core::server::{AppState, router};
+use stackade_protocol::api::{Profile, ShellFamily};
 use std::path::Path;
 use std::time::{Duration, Instant};
 use tower::ServiceExt;
@@ -22,7 +22,7 @@ const TOKEN: &str = "test-token";
 const PORT: u16 = 5555;
 const ORIGIN: &str = "http://tauri.localhost";
 /// The stand-in's name, and the program name the watcher is told is `ssh`.
-const SSH: &str = "ssh-marshell-test";
+const SSH: &str = "ssh-stackade-test";
 
 /// A `cmd /k` tab that runs the stand-in from the tab's folder (`cmd` here doesn't search the current folder, so
 /// `.\`), as `ssh -p 2200 me@box.example`. It "logs in" until the file `go` exists (`release`), or at once with none,
@@ -55,7 +55,7 @@ fn profile_running(command: Vec<String>, reports: &str, stays_ms: u64, go: Optio
     }
 }
 
-/// A Marshell home, and the folder the tab runs in, holding the stand-in.
+/// A StackADE home, and the folder the tab runs in, holding the stand-in.
 struct Scratch {
     home: tempfile::TempDir,
     folder: tempfile::TempDir,
@@ -198,7 +198,7 @@ fn remote_reports() -> String {
 
 /// Story 27: the row names the machine the `ssh` command line reaches, as typed, from the moment the `ssh` is seen; the
 /// remote shell's directory follows its reports, and the tab's own directory never does. Both go when the `ssh` ends.
-/// Marshell runs no `ssh` of its own (no `ssh -G`): the stand-in ran once, as the tab's.
+/// StackADE runs no `ssh` of its own (no `ssh -G`): the stand-in ran once, as the tab's.
 #[tokio::test]
 async fn an_ssh_tab_shows_the_typed_target_and_the_remote_directory() {
     let scratch = scratch();
@@ -375,14 +375,14 @@ fn pretend_prompt() -> String {
     .concat()
 }
 
-/// A Git Bash tab with Marshell's integration, its home a scratch folder so no rc of the person's loads, and the
+/// A Git Bash tab with StackADE's integration, its home a scratch folder so no rc of the person's loads, and the
 /// stand-in told as `profile` says. None without Git Bash.
 fn git_bash_tab(scratch: &Scratch, reports: &str, stays_ms: u64, go: Option<&Path>) -> Option<AppState> {
     let roots: Vec<std::path::PathBuf> = ["ProgramFiles", "ProgramFiles(x86)"]
         .iter()
         .filter_map(|v| std::env::var_os(v).map(std::path::PathBuf::from))
         .collect();
-    let Some(bash) = marshell_core::profiles::detect::git_bash_path(&roots) else {
+    let Some(bash) = stackade_core::profiles::detect::git_bash_path(&roots) else {
         println!("skipped: Git Bash not found");
         return None;
     };

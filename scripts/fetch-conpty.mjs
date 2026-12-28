@@ -74,7 +74,7 @@ if (actual !== SHA512) {
   process.exit(1);
 }
 
-const work = mkdtempSync(join(tmpdir(), "marshell-conpty-"));
+const work = mkdtempSync(join(tmpdir(), "stackade-conpty-"));
 try {
   const pkgPath = join(work, "conpty.nupkg");
   writeFileSync(pkgPath, pkg);

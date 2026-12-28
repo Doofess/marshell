@@ -1,5 +1,5 @@
 //! #543: in Command Prompt a harness starts by the full path of its file on the terminal's PATH, whichever folder the
-//! terminal is in. It holds for the harness Marshell launches and restarts, the line it copies, and the terminal it opens
+//! terminal is in. It holds for the harness StackADE launches and restarts, the line it copies, and the terminal it opens
 //! outside, for a supported harness, a recognised one and an own agent alike.
 //!
 //! By SCOPE.md's exception of 2026-12-07: each harness here is a launcher script in a temp folder of the test's own, which
@@ -12,10 +12,10 @@ mod common;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use common::stand_in::{STAND_IN, StandInReaper};
-use marshell_core::outside::ConsoleProbe;
-use marshell_core::server::{AppState, router};
-use marshell_protocol::api::{LayoutDoc, Profile, SavedTab, ShellFamily};
 use serde_json::{Value, json};
+use stackade_core::outside::ConsoleProbe;
+use stackade_core::server::{AppState, router};
+use stackade_protocol::api::{LayoutDoc, Profile, SavedTab, ShellFamily};
 use std::ffi::OsStr;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -38,7 +38,7 @@ const PATHEXT: &str = ".COM;.EXE;.BAT;.CMD";
 /// A harness of each kind: its id and its command word. Only the first and the last have a line to resume by.
 const SUPPORTED: (&str, &str) = ("claude", "claude");
 const RECOGNISED: (&str, &str) = ("aider", "aider");
-const OWN: (&str, &str) = ("mine", "own-agent-marshell-test");
+const OWN: (&str, &str) = ("mine", "own-agent-stackade-test");
 
 /// The folders a harness is installed in: a plain one, and one whose name holds what Command Prompt acts on.
 const FOLDERS: [&str; 2] = ["plain", "A B & 100% (x86) ^c, d=e"];
@@ -150,7 +150,7 @@ impl Rig {
         let mut profile: Profile = common::family_profile("cmd", command.collect(), ShellFamily::Cmd);
         profile.shell_integration = true;
         profile.env = vec![("PATH".into(), self.path.clone()), ("PATHEXT".into(), PATHEXT.into())];
-        let integrated = marshell_core::shell::describe(&profile, Some(self.home.path()), &|_| None).applies;
+        let integrated = stackade_core::shell::describe(&profile, Some(self.home.path()), &|_| None).applies;
         assert_eq!(integrated, self.args.is_empty(), "both ways of a launch are tested");
         AppState::new(
             TOKEN.into(),
@@ -186,7 +186,7 @@ impl Rig {
             tabs: vec![tab],
             ..Default::default()
         };
-        marshell_core::layout::save(self.home.path(), &layout).unwrap();
+        stackade_core::layout::save(self.home.path(), &layout).unwrap();
         let st = self.state();
         if agent == SUPPORTED.0 {
             let transcript = self.home.path().join("sess-1.jsonl");

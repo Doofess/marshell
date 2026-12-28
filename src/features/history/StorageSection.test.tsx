@@ -94,7 +94,7 @@ describe("StorageSectionView", () => {
     expect(h).toContain(">Choose folder…</button>");
     expect(h).not.toContain("Stop backup");
     expect(h).not.toContain("Not copied yet.");
-    expect(h).toContain("Marshell keeps an exact copy of its history in a &quot;Marshell history&quot; folder there. A conversation removed here is removed there too.");
+    expect(h).toContain("StackADE keeps an exact copy of its history in a &quot;StackADE history&quot; folder there. A conversation removed here is removed there too.");
   });
   it("shows the folder, Stop backup and the status line for a backup", () => {
     const dir = "D:\Backups";
@@ -104,17 +104,17 @@ describe("StorageSectionView", () => {
     expect(copied).toContain(">Stop backup</button>");
     expect(copied).toContain("Last copy 5 min ago.");
     expect(backup({})).toContain("Not copied yet.");
-    expect(backup({ error: "os error 3" })).toContain("Can&#x27;t reach D:\Backups. Marshell will try again in a minute.");
+    expect(backup({ error: "os error 3" })).toContain("Can&#x27;t reach D:\Backups. StackADE will try again in a minute.");
   });
   it("shows a refusal's own copy as the backup status instead of Can't reach", () => {
-    const copy = "That folder holds another Marshell's backup. Choose another folder.";
+    const copy = "That folder holds another StackADE's backup. Choose another folder.";
     const h = view({ report: report({ backup: { dir: "D:\B", last_copy_ms: null, error: copy } }) });
-    expect(h).toContain("That folder holds another Marshell&#x27;s backup. Choose another folder.");
+    expect(h).toContain("That folder holds another StackADE&#x27;s backup. Choose another folder.");
     expect(h).not.toContain("Can&#x27;t reach");
   });
   it("shows Can't reach for a backup folder that has gone missing, as an unplugged drive does", () => {
     const h = view({ report: report({ backup: { dir: "E:/Usb", last_copy_ms: NOW - MIN, error: "That folder doesn't exist." } }) });
-    expect(h).toContain("Can&#x27;t reach E:/Usb. Marshell will try again in a minute.");
+    expect(h).toContain("Can&#x27;t reach E:/Usb. StackADE will try again in a minute.");
     expect(h).not.toContain("That folder doesn&#x27;t exist.");
   });
   it("shows the error text it is given", () => {

@@ -20,22 +20,22 @@ use axum::Json;
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use marshell_protocol::config::{
+use serde::{Deserialize, Serialize};
+use stackade_protocol::config::{
     ApplyConflict, ApplyRequest, ApplyResult, ChangeSet, ConfigPreview, ExpectedHash, FileStatus, RefuseReason,
 };
-use marshell_protocol::instructions::{
+use stackade_protocol::instructions::{
     CopyFix, CopyRow, CopyState, DocRef, DocSave, DocSaved, DocScope, DocView, LibraryReview, LibraryView,
 };
-use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-const NOT_KNOWN: &str = "Marshell doesn't know this project.";
-const LINKED: &str = "This project's .marshell folder links outside it, so Marshell doesn't read its docs.";
+const NOT_KNOWN: &str = "StackADE doesn't know this project.";
+const LINKED: &str = "This project's .stackade folder links outside it, so StackADE doesn't read its docs.";
 const USER_FOLDERS: &str =
-    "This project's harness folders are your own user-level ones, so Marshell doesn't read its docs.";
+    "This project's harness folders are your own user-level ones, so StackADE doesn't read its docs.";
 const NO_DOC: &str = "No doc of that name here.";
 const CHANGED: &str = "This copy changed. Check again.";
-const TAKES_A_MARKER: &str = "This copy holds a line that marks Marshell's copies, so a doc can't take its text.";
+const TAKES_A_MARKER: &str = "This copy holds a line that marks StackADE's copies, so a doc can't take its text.";
 const NEEDS_PROJECT: &str = "A project doc needs a project.";
 const CODEX_NO_ENTRY: &str = "Codex loads it once you trust this project in Codex.";
 const CODEX_UNTRUSTED: &str = "Codex doesn't trust this project, so it loads none of its instructions.";
@@ -65,7 +65,7 @@ impl Stop {
 
     fn changed(paths: Vec<String>) -> Stop {
         Stop::Conflict(ApplyConflict {
-            reason: "changed outside Marshell".to_string(),
+            reason: "changed outside StackADE".to_string(),
             paths,
         })
     }
@@ -147,7 +147,7 @@ pub(crate) fn managed_entries(st: &AppState) -> Vec<ManagedEntry> {
     })
 }
 
-/// The distros Marshell set up: the detected ones that hold a path of `managed.json`. This reads no distro's file.
+/// The distros StackADE set up: the detected ones that hold a path of `managed.json`. This reads no distro's file.
 fn managed_distros(st: &AppState, entries: &[ManagedEntry]) -> Vec<String> {
     if entries.is_empty() {
         return Vec::new();
@@ -169,7 +169,7 @@ pub(crate) fn partition_managed_distros(st: &AppState, entries: &[ManagedEntry])
 
 /// The running managed distros with their homes, the managed distros that are not running, and the running ones
 /// `wsl.exe` gave no home for. A stopped distro is never asked for anything, since asking would start it. Runs
-/// `wsl.exe` when Marshell manages a distro.
+/// `wsl.exe` when StackADE manages a distro.
 pub(crate) fn library_distros(st: &AppState) -> (Vec<(String, PathBuf)>, Vec<String>, Vec<String>) {
     let (running, stopped) = partition_managed_distros(st, &managed_entries(st));
     let mut homes = Vec::new();
@@ -296,8 +296,8 @@ fn stopped_note(distro: &str) -> String {
     format!("{distro} isn't running, so this project's docs can't be read.")
 }
 
-/// A project's docs and where its copies go. `Err` holds the sentence for a project that isn't read: a `.marshell`
-/// folder that links outside the project (a cloned repo must not make Marshell read, or write, another folder), or a
+/// A project's docs and where its copies go. `Err` holds the sentence for a project that isn't read: a `.stackade`
+/// folder that links outside the project (a cloned repo must not make StackADE read, or write, another folder), or a
 /// project that shares its folders with a user home. A distro that isn't running is the caller's to leave out
 /// (`resolve`).
 fn read_project(
@@ -306,7 +306,7 @@ fn read_project(
     distro: Option<&str>,
     distro_homes: &[(String, PathBuf)],
 ) -> Result<Place, String> {
-    let dir = root.join(".marshell").join("instructions");
+    let dir = root.join(".stackade").join("instructions");
     if !stays_inside(&dir, root) {
         return Err(LINKED.to_string());
     }
@@ -336,7 +336,7 @@ fn read_project(
     })
 }
 
-/// A project of the request: one of Marshell's, either read or with the reason it isn't.
+/// A project of the request: one of StackADE's, either read or with the reason it isn't.
 enum Project {
     Ready { shown: String, place: Box<Place> },
     Unread { shown: String, note: String },
@@ -500,14 +500,14 @@ fn doc_of<'a>(req: &DocSave, dir: &Path, docs: &'a [Doc]) -> Result<(Doc, Option
         match CLIS.iter().find(|c| *c == id) {
             Some(c) => clis.push(*c),
             None if crate::agents::recognised::get(id).is_some() => {}
-            None => return Err(Stop::unprocessable(format!("{id} isn't a harness Marshell knows."))),
+            None => return Err(Stop::unprocessable(format!("{id} isn't a harness StackADE knows."))),
         }
     }
     let old = match &req.old_name {
         Some(name) => Some(doc::find(docs, name).ok_or_else(|| Stop::plain(StatusCode::NOT_FOUND, NO_DOC))?),
         None => None,
     };
-    // A doc Marshell refused to read (a link, or over 4 MiB) is never written over: a save would go wherever it points.
+    // A doc StackADE refused to read (a link, or over 4 MiB) is never written over: a save would go wherever it points.
     if let Some(Err(why)) = old.map(|o| doc::read_plain(&o.path)) {
         return Err(Stop::clash(why));
     }
@@ -603,12 +603,12 @@ fn save_doc(st: &AppState, req: DocSave) -> Result<DocSaved, Stop> {
     if req.scope == DocScope::Project && req.project.is_none() {
         return Err(Stop::unprocessable(NEEDS_PROJECT));
     }
-    // The page's project must be one of Marshell's whichever scope is saved; only a project doc needs it read.
+    // The page's project must be one of StackADE's whichever scope is saved; only a project doc needs it read.
     let project = req.project.as_deref().map(|p| resolve(st, p, &homes)).transpose()?;
     let (dir, docs) = match (req.scope, project) {
         (DocScope::User, _) => (st.0.home.join("instructions"), read_user_docs(st)),
         (DocScope::Project, Some(Project::Ready { place, .. })) => match &place.level {
-            Level::Project { root, .. } => (root.join(".marshell").join("instructions"), place.docs.clone()),
+            Level::Project { root, .. } => (root.join(".stackade").join("instructions"), place.docs.clone()),
             Level::User { .. } => return Err(Stop::failed("a project's place is a project level")),
         },
         (DocScope::Project, Some(Project::Unread { note, .. })) => return Err(Stop::clash(note)),
@@ -730,16 +730,16 @@ mod tests {
     use crate::server::{AppState, DistroTarget, router};
     use axum::body::Body;
     use axum::http::{Request, StatusCode, header};
-    use marshell_protocol::api::{Profile, ShellFamily};
-    use marshell_protocol::config::{ApplyRequest, ConfigPreview, ExpectedHash, FileStatus};
-    use marshell_protocol::instructions::{CopyState, DocSave, DocSaved, LibraryView};
+    use stackade_protocol::api::{Profile, ShellFamily};
+    use stackade_protocol::config::{ApplyRequest, ConfigPreview, ExpectedHash, FileStatus};
+    use stackade_protocol::instructions::{CopyState, DocSave, DocSaved, LibraryView};
     use std::fs;
     use std::path::{Path, PathBuf};
     use tower::ServiceExt;
 
     const TOKEN: &str = "test-token";
     const PORT: u16 = 5571;
-    const DISTRO: &str = "MarshellTestDistro";
+    const DISTRO: &str = "StackadeTestDistro";
 
     struct Rig {
         _dir: tempfile::TempDir,
@@ -777,7 +777,7 @@ mod tests {
         }
     }
 
-    /// A Marshell home, a Windows user home (`ext`) and one project, with `claude`, `codex` and `copilot` found.
+    /// A StackADE home, a Windows user home (`ext`) and one project, with `claude`, `codex` and `copilot` found.
     fn rig_with(profiles: Vec<Profile>, shape: impl FnOnce(AppState) -> AppState) -> Rig {
         let dir = tempfile::tempdir().unwrap();
         let root = canonical(dir.path());
@@ -866,7 +866,7 @@ mod tests {
 
     fn save_of(name: &str, body: &str) -> DocSave {
         DocSave {
-            scope: marshell_protocol::instructions::DocScope::User,
+            scope: stackade_protocol::instructions::DocScope::User,
             project: None,
             name: name.into(),
             old_name: None,
@@ -921,7 +921,7 @@ mod tests {
             &doc_text("s", "Be careful.\n"),
         );
         write(
-            &r.project.join(".marshell").join("instructions").join("api.md"),
+            &r.project.join(".stackade").join("instructions").join("api.md"),
             &doc_text("a", "Use the API.\n"),
         );
         let v = view_ok(&r.st, Some(&r.project)).await;
@@ -947,7 +947,7 @@ mod tests {
     async fn a_doc_naming_copilot_or_qwen_loads_for_the_three_and_keeps_its_copies_updating() {
         let r = rig_with(Vec::new(), |st| st.with_agent_path(every_supported));
         let user_doc = r.home.join("instructions").join("security.md");
-        let project_doc = r.project.join(".marshell").join("instructions").join("api.md");
+        let project_doc = r.project.join(".stackade").join("instructions").join("api.md");
         // Written before Copilot CLI and Qwen Code became recognised harnesses.
         let named = |body: &str| format!("---\ndescription: 'd'\nclis: [claude, qwen, codex, copilot]\n---\n{body}");
         write(&user_doc, &named("Be careful.\n"));
@@ -962,8 +962,8 @@ mod tests {
         let (status, body) = post(&r.st, "review", &serde_json::json!({"project": r.project})).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         apply(&r.st, &serde_json::from_str(&body).unwrap());
-        let user_copy = r.ext.join(".claude").join("rules").join("marshell-security.md");
-        let project_copy = r.project.join(".claude").join("rules").join("marshell-api.md");
+        let user_copy = r.ext.join(".claude").join("rules").join("stackade-security.md");
+        let project_copy = r.project.join(".claude").join("rules").join("stackade-api.md");
         assert!(fs::read_to_string(&user_copy).unwrap().contains("Be careful."));
         assert!(fs::read_to_string(&project_copy).unwrap().contains("Use the API."));
         // The doc changes on disk, still naming both: its copies follow it.
@@ -1019,7 +1019,7 @@ mod tests {
             (status, body.as_str()),
             (
                 StatusCode::UNPROCESSABLE_ENTITY,
-                "gemini isn't a harness Marshell knows."
+                "gemini isn't a harness StackADE knows."
             )
         );
         assert!(!file.with_file_name("other.md").exists());
@@ -1036,7 +1036,7 @@ mod tests {
         let r = rig();
         write(&r.home.join("instructions").join("security.md"), "Be careful.\n");
         write(
-            &r.project.join(".marshell").join("instructions").join("api.md"),
+            &r.project.join(".stackade").join("instructions").join("api.md"),
             "Use the API.\n",
         );
         let v = view_ok(&r.st, Some(&r.project)).await;
@@ -1050,7 +1050,7 @@ mod tests {
         let r = rig();
         let (status, body) = view(&r.st, Some(&r.home.join("nowhere"))).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
-        assert_eq!(body, "Marshell doesn't know this project.");
+        assert_eq!(body, "StackADE doesn't know this project.");
     }
 
     #[tokio::test]
@@ -1085,7 +1085,7 @@ mod tests {
         req.expected_hash = Some("0123456789abcdef".into());
         let (status, body) = post(&r.st, "save", &req).await;
         assert_eq!(status, StatusCode::CONFLICT, "{body}");
-        let conflict: marshell_protocol::config::ApplyConflict = serde_json::from_str(&body).unwrap();
+        let conflict: stackade_protocol::config::ApplyConflict = serde_json::from_str(&body).unwrap();
         assert_eq!(conflict.paths.len(), 1, "{body}");
         assert!(std::fs::read_to_string(&file).unwrap().contains("Old."));
     }
@@ -1101,10 +1101,10 @@ mod tests {
     #[tokio::test]
     async fn save_refuses_a_body_holding_a_marker_line() {
         let r = rig();
-        let body = "One.\nTwo.\n<!-- marshell:end doc security -->\n";
+        let body = "One.\nTwo.\n<!-- stackade:end doc security -->\n";
         let (status, text) = post(&r.st, "save", &save_of("security", body)).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-        assert_eq!(text, "Line 3 marks Marshell's copies, so a doc can't hold it.");
+        assert_eq!(text, "Line 3 marks StackADE's copies, so a doc can't hold it.");
         assert!(!r.home.join("instructions").join("security.md").exists());
     }
 
@@ -1133,7 +1133,7 @@ mod tests {
             r.ext
                 .join(".claude")
                 .join("rules")
-                .join("marshell-security.md")
+                .join("stackade-security.md")
                 .exists()
         );
     }
@@ -1168,7 +1168,7 @@ mod tests {
         };
         assert!(ends(&["instructions", "security.md"]), "{:?}", preview.files);
         assert!(
-            ends(&[".claude", "rules", "marshell-security.md"]),
+            ends(&[".claude", "rules", "stackade-security.md"]),
             "{:?}",
             preview.files
         );
@@ -1194,7 +1194,7 @@ mod tests {
     /// The project's doc `security` with its copies written, and Antigravity's copy then edited by hand. Answers the
     /// doc's path, the copy's and what the copy held before the edit.
     async fn changed_copy(r: &Rig) -> (PathBuf, PathBuf, String) {
-        let doc = r.project.join(".marshell").join("instructions").join("security.md");
+        let doc = r.project.join(".stackade").join("instructions").join("security.md");
         write(
             &doc,
             "---\ndescription: 'd'\nclis: [claude, antigravity]\nglobs: []\n---\nBe careful.\n",
@@ -1202,7 +1202,7 @@ mod tests {
         let (status, body) = post(&r.st, "review", &serde_json::json!({"project": r.project})).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         apply(&r.st, &serde_json::from_str(&body).unwrap());
-        let copy = r.project.join(".agents").join("rules").join("marshell-security.md");
+        let copy = r.project.join(".agents").join("rules").join("stackade-security.md");
         let original = fs::read_to_string(&copy).unwrap();
         assert!(original.contains("Be careful."), "{original}");
         fs::write(&copy, original.replace("Be careful.", "Mine.")).unwrap();
@@ -1257,7 +1257,7 @@ mod tests {
         // The other harness's copy is now behind the doc, and Review brings it up.
         let v = view_ok(&r.st, Some(&r.project)).await;
         assert_eq!((v.changed_outside, v.out_of_date), (0, 1), "{v:?}");
-        let claude = r.project.join(".claude").join("rules").join("marshell-security.md");
+        let claude = r.project.join(".claude").join("rules").join("stackade-security.md");
         assert!(fs::read_to_string(claude).unwrap().contains("Be careful."));
         assert!(managed::list(&r.home).unwrap().is_empty());
 
@@ -1271,7 +1271,7 @@ mod tests {
         let r = rig_with(vec![wsl_profile()], |st| {
             st.with_running_distros(|| panic!("asked which distros run"))
         });
-        // Marshell set up a harness on Windows only.
+        // StackADE set up a harness on Windows only.
         managed_in(&r, &r.ext.join(".claude").join("settings.json").to_string_lossy());
         write(
             &r.home.join("instructions").join("security.md"),
@@ -1293,7 +1293,7 @@ mod tests {
         let v = view_ok(&r.st, Some(Path::new(&share))).await;
         assert_eq!(
             v.project_note.as_deref(),
-            Some("MarshellTestDistro isn't running, so this project's docs can't be read.")
+            Some("StackadeTestDistro isn't running, so this project's docs can't be read.")
         );
         assert!(v.project_docs.is_empty() && v.project_orphans.is_empty());
         assert_eq!(v.project.as_deref(), Some(share.as_str()));
@@ -1303,9 +1303,9 @@ mod tests {
     async fn stopped_distro_project_refuses_writes() {
         let r = rig_with(vec![wsl_profile()], |st| st);
         let share = stopped_project(&r);
-        let sentence = "MarshellTestDistro isn't running, so this project's docs can't be read.";
+        let sentence = "StackadeTestDistro isn't running, so this project's docs can't be read.";
         let mut save = save_of("api", "x\n");
-        save.scope = marshell_protocol::instructions::DocScope::Project;
+        save.scope = stackade_protocol::instructions::DocScope::Project;
         save.project = Some(share.clone());
         let doc = serde_json::json!({"scope": "project", "project": share, "name": "api"});
         let copy = serde_json::json!({"scope": "project", "project": share, "name": "api", "cli": "claude", "take_copy": false});
@@ -1337,7 +1337,7 @@ mod tests {
     #[tokio::test]
     async fn stopped_managed_distro_gets_a_waiting_row() {
         let r = rig_with(vec![wsl_profile()], |st| st);
-        managed_in(&r, r"\\wsl.localhost\MarshellTestDistro\home\u\.claude\settings.json");
+        managed_in(&r, r"\\wsl.localhost\StackadeTestDistro\home\u\.claude\settings.json");
         write(
             &r.home.join("instructions").join("security.md"),
             &doc_text("s", "Be careful.\n"),
@@ -1350,20 +1350,20 @@ mod tests {
             assert_eq!(waiting[0].distro.as_deref(), Some(DISTRO));
             assert_eq!(
                 waiting[0].notes,
-                ["MarshellTestDistro isn't running, so its copies wait."]
+                ["StackadeTestDistro isn't running, so its copies wait."]
             );
         }
     }
 
     #[tokio::test]
     async fn of_two_managed_distros_only_the_running_one_is_asked() {
-        const STOPPED: &str = "MarshellStoppedDistro";
+        const STOPPED: &str = "StackadeStoppedDistro";
         let dir = tempfile::tempdir().unwrap();
         let dhome = canonical(dir.path()).join("distro-home");
         std::fs::create_dir_all(&dhome).unwrap();
         let target = DistroTarget {
             home: dhome.clone(),
-            bridge: "/mnt/c/marshell-hook.exe".into(),
+            bridge: "/mnt/c/stackade-hook.exe".into(),
         };
         let stopped = Profile {
             id: "stopped-distro".into(),
@@ -1404,7 +1404,7 @@ mod tests {
         assert_eq!(waiting[0].distro.as_deref(), Some(STOPPED));
         assert_eq!(
             waiting[0].notes,
-            ["MarshellStoppedDistro isn't running, so its copies wait."]
+            ["StackadeStoppedDistro isn't running, so its copies wait."]
         );
     }
 
@@ -1415,7 +1415,7 @@ mod tests {
         std::fs::create_dir_all(&dhome).unwrap();
         let target = DistroTarget {
             home: dhome.clone(),
-            bridge: "/mnt/c/marshell-hook.exe".into(),
+            bridge: "/mnt/c/stackade-hook.exe".into(),
         };
         let r = rig_with(vec![wsl_profile()], |st| {
             st.with_running_distros(|| vec![DISTRO.to_string()])
@@ -1435,7 +1435,7 @@ mod tests {
             .filter(|p| Path::new(p).starts_with(&dhome))
             .collect();
         assert_eq!(in_distro.len(), 1, "{:?}", preview.files);
-        let want: PathBuf = [".claude", "rules", "marshell-security.md"].iter().collect();
+        let want: PathBuf = [".claude", "rules", "stackade-security.md"].iter().collect();
         assert!(Path::new(in_distro[0]).ends_with(want), "{in_distro:?}");
         // The Windows level is planned too, and no distro copy is waiting.
         let v = view_ok(&r.st, None).await;
@@ -1453,7 +1453,7 @@ mod tests {
         std::fs::create_dir_all(&dhome).unwrap();
         let target = DistroTarget {
             home: dhome.clone(),
-            bridge: "/mnt/c/marshell-hook.exe".into(),
+            bridge: "/mnt/c/stackade-hook.exe".into(),
         };
         let r = rig_with(vec![wsl_profile()], |st| {
             st.with_running_distros(|| vec![DISTRO.to_string()])
@@ -1472,7 +1472,7 @@ mod tests {
         let (status, body) = post(&r.st, "review", &serde_json::json!({})).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         apply(&r.st, &serde_json::from_str(&body).unwrap());
-        let copy = dhome.join(".claude").join("rules").join("marshell-security.md");
+        let copy = dhome.join(".claude").join("rules").join("stackade-security.md");
         assert!(copy.exists());
         assert_eq!(view_ok(&r.st, None).await.out_of_date, 0);
         ANSWERS.store(false, Ordering::SeqCst);
@@ -1489,7 +1489,7 @@ mod tests {
         assert_eq!(waiting[0].distro.as_deref(), Some(DISTRO));
         assert_eq!(
             waiting[0].notes,
-            ["MarshellTestDistro didn't answer, so its copies wait."]
+            ["StackadeTestDistro didn't answer, so its copies wait."]
         );
         drop(r);
     }
@@ -1501,7 +1501,7 @@ mod tests {
             st.with_running_distros(|| vec![DISTRO.to_string()])
                 .with_distro_target(None)
         });
-        managed_in(&r, r"\\wsl.localhost\MarshellTestDistro\home\u\.claude\settings.json");
+        managed_in(&r, r"\\wsl.localhost\StackadeTestDistro\home\u\.claude\settings.json");
         write(
             &r.home.join("instructions").join("security.md"),
             &doc_text("s", "Be careful.\n"),
@@ -1516,7 +1516,7 @@ mod tests {
         assert_eq!(waiting[0].cli, None);
         assert_eq!(
             waiting[0].notes,
-            ["MarshellTestDistro didn't answer, so its copies wait."]
+            ["StackadeTestDistro didn't answer, so its copies wait."]
         );
     }
 
@@ -1525,7 +1525,7 @@ mod tests {
         // Found decides only the teammates note in a project; an unknown answer leaves the note out.
         let r = rig_with(vec![wsl_profile()], |st| st.with_distro_which(|_, _| None));
         write(
-            &r.project.join(".marshell").join("instructions").join("security.md"),
+            &r.project.join(".stackade").join("instructions").join("security.md"),
             &doc_text("s", "Be careful.\n"),
         );
         let place = super::read_project(&r.st, &r.project, Some(DISTRO), &[]).unwrap();
@@ -1566,14 +1566,14 @@ mod tests {
 
     #[tokio::test]
     async fn a_doc_that_isnt_utf8_is_neither_copied_nor_saved_over() {
-        // Saved as Windows-1252 outside Marshell: Review would put U+FFFD in every copy, and a save would replace the
+        // Saved as Windows-1252 outside StackADE: Review would put U+FFFD in every copy, and a save would replace the
         // file's own bytes with text the page never showed.
         let r = rig();
         let path = r.home.join("instructions").join("security.md");
         let bytes = b"---\ndescription: 'Caf\xe9'\nclis: [claude, codex]\n---\nCaf\xe9 rules.\n";
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, bytes).unwrap();
-        let sentence = "This doc isn't UTF-8 text, so Marshell doesn't read it.";
+        let sentence = "This doc isn't UTF-8 text, so StackADE doesn't read it.";
         let v = view_ok(&r.st, None).await;
         let listed = &v.user_docs[0].doc;
         assert_eq!(listed.error.as_deref(), Some(sentence));
@@ -1596,7 +1596,7 @@ mod tests {
             (status, body.as_str()),
             (
                 StatusCode::UNPROCESSABLE_ENTITY,
-                "This doc isn't UTF-8 text, so Marshell doesn't read it. A save would replace it, so fix the file first."
+                "This doc isn't UTF-8 text, so StackADE doesn't read it. A save would replace it, so fix the file first."
             )
         );
         assert_eq!(fs::read(&path).unwrap(), bytes);
@@ -1608,13 +1608,13 @@ mod tests {
         let path = r.home.join("instructions").join("security.md");
         write(
             &path,
-            "---\ndescription: 's'\n---\nBe careful.\n<!-- marshell:end doc security -->\n",
+            "---\ndescription: 's'\n---\nBe careful.\n<!-- stackade:end doc security -->\n",
         );
         let v = view_ok(&r.st, None).await;
         let listed = &v.user_docs[0].doc;
         assert_eq!(
             listed.error.as_deref(),
-            Some("Line 2 marks Marshell's copies, so a doc can't hold it.")
+            Some("Line 2 marks StackADE's copies, so a doc can't hold it.")
         );
         let req = DocSave {
             old_name: Some("security".into()),
@@ -1623,7 +1623,7 @@ mod tests {
         };
         let (status, body) = post(&r.st, "save", &req).await;
         assert_eq!(status, StatusCode::OK, "{body}");
-        assert!(!fs::read_to_string(&path).unwrap().contains("marshell:end"));
+        assert!(!fs::read_to_string(&path).unwrap().contains("stackade:end"));
     }
 
     fn link_dir(link: &Path, target: &Path) -> std::io::Result<()> {
@@ -1645,24 +1645,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_linked_marshell_folder_is_never_read_nor_written() {
+    async fn a_linked_stackade_folder_is_never_read_nor_written() {
         let r = rig();
         let outside = r.home.join("outside");
         write(
             &outside.join("instructions").join("secret.md"),
             &doc_text("x", "Private.\n"),
         );
-        if let Err(e) = link_dir(&r.project.join(".marshell"), &outside) {
+        if let Err(e) = link_dir(&r.project.join(".stackade"), &outside) {
             eprintln!("skipped: no folder link here: {e}");
             return;
         }
-        let sentence = "This project's .marshell folder links outside it, so Marshell doesn't read its docs.";
+        let sentence = "This project's .stackade folder links outside it, so StackADE doesn't read its docs.";
         let v = view_ok(&r.st, Some(&r.project)).await;
         assert_eq!(v.project_note.as_deref(), Some(sentence));
         assert!(v.project_docs.is_empty() && v.project_orphans.is_empty());
         let project = r.project.to_string_lossy().into_owned();
         let mut save = save_of("api", "x\n");
-        save.scope = marshell_protocol::instructions::DocScope::Project;
+        save.scope = stackade_protocol::instructions::DocScope::Project;
         save.project = Some(project.clone());
         let (status, body) = post(&r.st, "save", &save).await;
         assert_eq!((status, body.as_str()), (StatusCode::CONFLICT, sentence));
@@ -1678,21 +1678,21 @@ mod tests {
         let r = rig();
         record(&r.home, &r.ext, 2).unwrap();
         write(
-            &r.ext.join(".marshell").join("instructions").join("api.md"),
+            &r.ext.join(".stackade").join("instructions").join("api.md"),
             &doc_text("a", "Use the API.\n"),
         );
         let sentence =
-            "This project's harness folders are your own user-level ones, so Marshell doesn't read its docs.";
+            "This project's harness folders are your own user-level ones, so StackADE doesn't read its docs.";
         let v = view_ok(&r.st, Some(&r.ext)).await;
         assert_eq!(v.project_note.as_deref(), Some(sentence));
         assert!(v.project_docs.is_empty() && v.project_orphans.is_empty());
         let project = r.ext.to_string_lossy().into_owned();
         let (status, body) = post(&r.st, "review", &serde_json::json!({"project": project})).await;
         assert_eq!((status, body.as_str()), (StatusCode::CONFLICT, sentence));
-        assert!(!r.ext.join(".claude").join("rules").join("marshell-api.md").exists());
+        assert!(!r.ext.join(".claude").join("rules").join("stackade-api.md").exists());
         // Another project is read as before.
         write(
-            &r.project.join(".marshell").join("instructions").join("api.md"),
+            &r.project.join(".stackade").join("instructions").join("api.md"),
             &doc_text("a", "Use the API.\n"),
         );
         let v = view_ok(&r.st, Some(&r.project)).await;
@@ -1714,7 +1714,7 @@ mod tests {
         let v = view_ok(&r.st, None).await;
         let listed = &v.user_docs[0].doc;
         assert_eq!(listed.name, "security");
-        let sentence = "This doc is a link to another file, so Marshell doesn't read it.";
+        let sentence = "This doc is a link to another file, so StackADE doesn't read it.";
         assert_eq!(listed.error.as_deref(), Some(sentence));
         let mut save = save_of("security", "Mine.\n");
         save.old_name = Some("security".into());
@@ -1729,7 +1729,7 @@ mod tests {
     async fn codex_trust_notes_come_from_the_users_config() {
         let r = rig();
         write(
-            &r.project.join(".marshell").join("instructions").join("api.md"),
+            &r.project.join(".stackade").join("instructions").join("api.md"),
             &doc_text("a", "Use the API.\n"),
         );
         let codex_note = |v: &LibraryView| {
@@ -1774,11 +1774,11 @@ mod tests {
             "Use the API.
 ",
         );
-        req.scope = marshell_protocol::instructions::DocScope::Project;
+        req.scope = stackade_protocol::instructions::DocScope::Project;
         req.project = Some(project.clone());
         let (status, body) = post(&r.st, "save", &req).await;
         assert_eq!(status, StatusCode::OK, "{body}");
-        let file = r.project.join(".marshell").join("instructions").join("api.md");
+        let file = r.project.join(".stackade").join("instructions").join("api.md");
         assert!(std::fs::read_to_string(&file).unwrap().contains("enabled: true"));
         let saved: DocSaved = serde_json::from_str(&body).unwrap();
         assert_eq!(saved.view.project_docs.len(), 1);

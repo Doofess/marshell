@@ -83,18 +83,18 @@ describe("deleteConversation", () => {
     expect(h.closed).toHaveBeenCalledTimes(1);
     expect(h.focusList).toHaveBeenCalledTimes(1);
     expect(h.refresh).toHaveBeenCalledTimes(1);
-    expect(h.announce).toHaveBeenCalledWith("Deleted Marshell's copy of “Fix the API”.");
+    expect(h.announce).toHaveBeenCalledWith("Deleted StackADE's copy of “Fix the API”.");
     expect(h.refuse).not.toHaveBeenCalled();
   });
 
   it("keeps the conversation open and gives the core's reason when it refuses", async () => {
     vi.spyOn(history, "remove").mockResolvedValue({
       ok: false,
-      reason: "This conversation is running in a terminal. Close the terminal first, then delete Marshell's copy.",
+      reason: "This conversation is running in a terminal. Close the terminal first, then delete StackADE's copy.",
     });
     const h = handlers();
     await deleteConversation(ep, target, "t", h);
-    expect(h.refuse).toHaveBeenCalledWith("This conversation is running in a terminal. Close the terminal first, then delete Marshell's copy.");
+    expect(h.refuse).toHaveBeenCalledWith("This conversation is running in a terminal. Close the terminal first, then delete StackADE's copy.");
     expect(h.closed).not.toHaveBeenCalled();
     expect(h.focusList).not.toHaveBeenCalled();
     expect(h.announce).not.toHaveBeenCalled();

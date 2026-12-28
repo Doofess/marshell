@@ -2,10 +2,10 @@
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use marshell_core::notify::engine::Engine;
-use marshell_core::notify::{self, NotifyRequest, NotifySink, SoundKind};
-use marshell_core::server::{AppState, router};
-use marshell_protocol::api::{LiveState, NotifyChannel, NotifySettings, SessionsSnapshot, Settings, UiView};
+use stackade_core::notify::engine::Engine;
+use stackade_core::notify::{self, NotifyRequest, NotifySink, SoundKind};
+use stackade_core::server::{AppState, router};
+use stackade_protocol::api::{LiveState, NotifyChannel, NotifySettings, SessionsSnapshot, Settings, UiView};
 use std::collections::{HashMap, HashSet};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -33,7 +33,7 @@ fn core() -> (axum::Router, AppState, Got, tokio::task::JoinHandle<()>) {
     for tab in ["t1", "t2"] {
         st.registry().reserve(
             tab,
-            marshell_core::registry::Relaunch {
+            stackade_core::registry::Relaunch {
                 elevated: false,
                 profile_id: "none".into(),
                 agent: None,
@@ -87,10 +87,10 @@ async fn ask(app: &axum::Router, tab: &str) {
         "tool_input": { "command": "npm test" },
     });
     let req = base("POST", "/v1/hook")
-        .header("x-marshell-role", "permission")
-        .header("x-marshell-agent", "claude")
-        .header("x-marshell-version", "0.0.0")
-        .header("x-marshell-tab", tab)
+        .header("x-stackade-role", "permission")
+        .header("x-stackade-agent", "claude")
+        .header("x-stackade-version", "0.0.0")
+        .header("x-stackade-tab", tab)
         .body(Body::from(body.to_string()))
         .unwrap();
     assert_eq!(send(app, req).await, StatusCode::NO_CONTENT);
@@ -147,10 +147,10 @@ async fn a_request_with_a_tool_beside_it_is_told_once() {
         serde_json::json!({"hook_event_name": "Notification", "notification_type": "permission_prompt"}),
     ] {
         let req = base("POST", "/v1/hook")
-            .header("x-marshell-role", "event")
-            .header("x-marshell-agent", "claude")
-            .header("x-marshell-version", "0.0.0")
-            .header("x-marshell-tab", "t1")
+            .header("x-stackade-role", "event")
+            .header("x-stackade-agent", "claude")
+            .header("x-stackade-version", "0.0.0")
+            .header("x-stackade-tab", "t1")
             .body(Body::from(body.to_string()))
             .unwrap();
         assert_eq!(send(&app, req).await, StatusCode::NO_CONTENT);
@@ -175,10 +175,10 @@ async fn stop_failure_raises_the_error_banner() {
     ))
     .unwrap();
     let req = base("POST", "/v1/hook")
-        .header("x-marshell-role", "event")
-        .header("x-marshell-agent", "claude")
-        .header("x-marshell-version", "0.0.0")
-        .header("x-marshell-tab", "t1")
+        .header("x-stackade-role", "event")
+        .header("x-stackade-agent", "claude")
+        .header("x-stackade-version", "0.0.0")
+        .header("x-stackade-tab", "t1")
         .body(Body::from(body))
         .unwrap();
     assert_eq!(send(&app, req).await, StatusCode::NO_CONTENT);
@@ -200,7 +200,7 @@ async fn a_harness_in_the_background_of_a_shell_at_its_prompt_raises_no_notice()
     let (app, st, got, notifier) = core();
     st.registry().reserve(
         "bg",
-        marshell_core::registry::Relaunch {
+        stackade_core::registry::Relaunch {
             elevated: false,
             profile_id: "none".into(),
             agent: None,
@@ -215,9 +215,9 @@ async fn a_harness_in_the_background_of_a_shell_at_its_prompt_raises_no_notice()
         visible_tabs: Vec::new(),
         main_tab: None,
     };
-    st.registry().mark("bg", marshell_core::pty::Mark::Executed, &away);
+    st.registry().mark("bg", stackade_core::pty::Mark::Executed, &away);
     st.registry()
-        .mark("bg", marshell_core::pty::Mark::Finished(Some(0)), &away);
+        .mark("bg", stackade_core::pty::Mark::Finished(Some(0)), &away);
     put_view(&app, false).await;
     // Let the notifier take its first look, which only records.
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -233,10 +233,10 @@ async fn a_harness_in_the_background_of_a_shell_at_its_prompt_raises_no_notice()
         serde_json::from_str(&failed).unwrap(),
     ] {
         let req = base("POST", "/v1/hook")
-            .header("x-marshell-role", "event")
-            .header("x-marshell-agent", "claude")
-            .header("x-marshell-version", "0.0.0")
-            .header("x-marshell-tab", "bg")
+            .header("x-stackade-role", "event")
+            .header("x-stackade-agent", "claude")
+            .header("x-stackade-version", "0.0.0")
+            .header("x-stackade-tab", "bg")
             .body(Body::from(body.to_string()))
             .unwrap();
         assert_eq!(send(&app, req).await, StatusCode::NO_CONTENT);
@@ -258,10 +258,10 @@ async fn a_second_session_of_the_harness_in_front_raises_no_notice() {
     let (app, st, got, notifier) = core();
     let post = async |role: &str, body: serde_json::Value| {
         let req = base("POST", "/v1/hook")
-            .header("x-marshell-role", role)
-            .header("x-marshell-agent", "claude")
-            .header("x-marshell-version", "0.0.0")
-            .header("x-marshell-tab", "t1")
+            .header("x-stackade-role", role)
+            .header("x-stackade-agent", "claude")
+            .header("x-stackade-version", "0.0.0")
+            .header("x-stackade-tab", "t1")
             .body(Body::from(body.to_string()))
             .unwrap();
         // Within a second: a permission request is passed on at once.
@@ -350,7 +350,7 @@ impl Looks {
         .with_agent_path(|_| None);
         st.registry().reserve(
             "t1",
-            marshell_core::registry::Relaunch {
+            stackade_core::registry::Relaunch {
                 elevated: false,
                 profile_id: "none".into(),
                 agent: Some(agent.into()),
@@ -374,10 +374,10 @@ impl Looks {
     /// Posts what the harness's bridge would.
     fn request(&self, role: &str, body: &serde_json::Value) -> Request<Body> {
         base("POST", "/v1/hook")
-            .header("x-marshell-role", role)
-            .header("x-marshell-agent", self.agent)
-            .header("x-marshell-version", "0.0.0")
-            .header("x-marshell-tab", "t1")
+            .header("x-stackade-role", role)
+            .header("x-stackade-agent", self.agent)
+            .header("x-stackade-version", "0.0.0")
+            .header("x-stackade-tab", "t1")
             .body(Body::from(body.to_string()))
             .unwrap()
     }
@@ -408,7 +408,7 @@ impl Looks {
         told
     }
 
-    fn row(&self) -> marshell_protocol::api::SessionInfo {
+    fn row(&self) -> stackade_protocol::api::SessionInfo {
         self.st.registry().row("t1").unwrap()
     }
 }
@@ -420,7 +420,7 @@ fn recorded(path: &str) -> serde_json::Value {
         .join("tests/fixtures")
         .join(path);
     let text = std::fs::read_to_string(file).unwrap();
-    serde_json::from_str(&text.replace("lc-675", "nowhere-marshell-test")).unwrap()
+    serde_json::from_str(&text.replace("lc-675", "nowhere-stackade-test")).unwrap()
 }
 
 /// A recorded Antigravity hook body, with the event's name the bridge puts in it.
@@ -581,7 +581,7 @@ async fn antigravitys_status_line_is_one_broadcast_that_keeps_a_prompt_that_stil
 }
 
 /// An arrow, Tab, a page key or a click only moves in agy's prompt, so it stays open: its attention and its time stay,
-/// Marshell types nothing there, and the next status line tells nothing new. Any other key may have answered it.
+/// StackADE types nothing there, and the next status line tells nothing new. Any other key may have answered it.
 #[tokio::test]
 async fn antigravitys_own_prompt_stays_open_while_the_person_moves_in_it() {
     let version = "1.6.4";
@@ -605,7 +605,7 @@ async fn antigravitys_own_prompt_stays_open_while_the_person_moves_in_it() {
         // A time of its own, had the prompt been raised anew.
         tokio::time::sleep(Duration::from_millis(5)).await;
         t.st.typed_in_terminal("t1", step);
-        assert!(t.st.registry().awaits_answer("t1"), "{step:?}: Marshell would type");
+        assert!(t.st.registry().awaits_answer("t1"), "{step:?}: StackADE would type");
         assert_eq!(t.row().attention, asked, "{step:?}");
         assert!(t.at(2).is_empty(), "{step:?}");
         pending["context_window"]["used_percentage"] = used.into();
@@ -622,7 +622,7 @@ async fn antigravitys_own_prompt_stays_open_while_the_person_moves_in_it() {
     }
 }
 
-/// A terminal program's own attention is no prompt that Marshell knows to stay: any key says that the person saw it.
+/// A terminal program's own attention is no prompt that StackADE knows to stay: any key says that the person saw it.
 #[tokio::test]
 async fn an_arrow_takes_a_terminal_programs_attention() {
     let away = UiView {
@@ -631,7 +631,7 @@ async fn an_arrow_takes_a_terminal_programs_attention() {
         main_tab: None,
     };
     let t = Looks::new("antigravity", "1.6.4");
-    let note = marshell_core::pty::Mark::Notify(Some("Build done".into()));
+    let note = stackade_core::pty::Mark::Notify(Some("Build done".into()));
     t.st.registry().mark("t1", note, &away);
     assert!(t.row().attention.is_some());
     t.st.typed_in_terminal("t1", b"\x1b[A");
@@ -642,7 +642,7 @@ async fn an_arrow_takes_a_terminal_programs_attention() {
 /// row says Done and tells it, with no reminder of the question after. In another mode the approval may still be open.
 #[tokio::test]
 async fn a_codex_turn_that_ends_with_its_request_reviewed_is_done_only_in_full_auto() {
-    use marshell_protocol::api::SessionMode;
+    use stackade_protocol::api::SessionMode;
     for (mode, reviewed) in [(SessionMode::FullAuto, true), (SessionMode::AutoEdit, false)] {
         let mut t = Looks::new("codex", "0.174.0");
         t.st.registry().set_mode("t1", Some(mode));
@@ -790,10 +790,10 @@ async fn a_claude_code_or_codex_cli_prompt_is_one_notification_beside_its_termin
             t.post(role, body).await;
         }
         told.extend(t.at(1));
-        t.st.registry().mark("t1", marshell_core::pty::Mark::Bell, &away);
+        t.st.registry().mark("t1", stackade_core::pty::Mark::Bell, &away);
         t.st.registry().mark(
             "t1",
-            marshell_core::pty::Mark::Notify(Some("Approval needed".into())),
+            stackade_core::pty::Mark::Notify(Some("Approval needed".into())),
             &away,
         );
         let row = t.row();
@@ -810,7 +810,7 @@ async fn a_claude_code_or_codex_cli_prompt_is_one_notification_beside_its_termin
 fn reserve_recognised(st: &AppState, tab: &str) -> u64 {
     st.registry().reserve(
         tab,
-        marshell_core::registry::Relaunch {
+        stackade_core::registry::Relaunch {
             elevated: false,
             profile_id: "none".into(),
             agent: Some("grok".into()),
@@ -865,7 +865,7 @@ async fn ending_the_core_kills_its_harnesses_without_a_stopped_notice() {
         let got = got.clone();
         Arc::new(move |req| got.lock().unwrap().push(req))
     };
-    let core = marshell_core::server::start(marshell_core::server::CoreConfig {
+    let core = stackade_core::server::start(stackade_core::server::CoreConfig {
         home: home.path().to_path_buf(),
         allowed_origins: vec![],
         programs_dir: None,
@@ -889,9 +889,9 @@ async fn ending_the_core_kills_its_harnesses_without_a_stopped_notice() {
         &["sh", "-c", "sleep 30"]
     };
     let exits = st.clone();
-    let session = marshell_core::pty::Session::spawn(
+    let session = stackade_core::pty::Session::spawn(
         "g1".into(),
-        marshell_core::pty::SpawnSpec {
+        stackade_core::pty::SpawnSpec {
             argv: argv.iter().map(|s| s.to_string()).collect(),
             cwd: None,
             env: vec![],
@@ -923,7 +923,7 @@ async fn ending_the_core_kills_its_harnesses_without_a_stopped_notice() {
     tokio::time::sleep(Duration::from_millis(1000)).await;
     assert!(matches!(
         st.registry().row("g1").map(|r| r.state),
-        Some(marshell_protocol::api::SessionState::Exited { .. })
+        Some(stackade_protocol::api::SessionState::Exited { .. })
     ));
     assert!(got.lock().unwrap().is_empty(), "got {:?}", got.lock().unwrap());
 }

@@ -9,7 +9,7 @@ describe("ScriptsTrust", () => {
   it("has the heading, the line naming the file's folder, and the two buttons", () => {
     const out = h();
     expect(out).toContain("Allow this repo&#x27;s scripts?");
-    expect(out).toContain("marshell.json in C:/dev/app runs these commands on this computer:");
+    expect(out).toContain("stackade.json in C:/dev/app runs these commands on this computer:");
     expect(out).toContain(">Allow and run<");
     expect(out).toContain(">Cancel<");
     expect(out.indexOf("Allow and run")).toBeLessThan(out.indexOf(">Cancel<"));

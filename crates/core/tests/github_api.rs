@@ -1,14 +1,14 @@
-//! The one place Marshell runs the GitHub CLI, and the route that answers the pull request bar, run against a fake:
+//! The one place StackADE runs the GitHub CLI, and the route that answers the pull request bar, run against a fake:
 //! no test reaches the network or runs the real `gh`.
 
 mod common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use marshell_core::github::gh;
-use marshell_core::server::{AppState, router};
-use marshell_protocol::api::ShellFamily;
 use serde_json::{Value, json};
+use stackade_core::github::gh;
+use stackade_core::server::{AppState, router};
+use stackade_protocol::api::ShellFamily;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use tower::ServiceExt;
@@ -16,8 +16,14 @@ use tower::ServiceExt;
 use common::{ORIGIN, PORT, TOKEN};
 
 #[test]
-fn gh_runs_in_marshells_folder_with_the_body_on_stdin() {
+fn gh_runs_in_stackades_folder_with_the_body_on_stdin() {
     common::tie_children_to_test();
+    // One of each kind that gh must not get, so the check below means something wherever the test runs. Only this test
+    // names them, and neither StackADE nor git reads them, so setting the process environment can't race another test.
+    unsafe {
+        std::env::set_var("STACKADE_TEST_NOT_FOR_GH", "1");
+        std::env::set_var("GIT_STACKADE_TEST_NOT_FOR_GH", "1");
+    }
     let home = tempfile::tempdir().unwrap();
     let gh_dir = home.path().join("gh");
     std::fs::create_dir_all(&gh_dir).unwrap();
@@ -27,7 +33,7 @@ fn gh_runs_in_marshells_folder_with_the_body_on_stdin() {
     ]);
     std::fs::write(gh_dir.join("script.json"), script.to_string()).unwrap();
 
-    let fake = Path::new(env!("CARGO_BIN_EXE_gh-marshell-test"));
+    let fake = Path::new(env!("CARGO_BIN_EXE_gh-stackade-test"));
     let body = json!({"title": "Add the widget", "body": "a-body-that-must-not-be-an-argument"});
     let got = gh::api(
         fake,
@@ -64,7 +70,7 @@ fn gh_runs_in_marshells_folder_with_the_body_on_stdin() {
     );
     let stdin: Value = serde_json::from_str(call["stdin"].as_str().unwrap()).unwrap();
     assert_eq!(stdin, body);
-    // The environment names it got: the prompts are off, and nothing of Marshell's own is passed along.
+    // The environment names it got: the prompts are off, and nothing of StackADE's own is passed along.
     let names: Vec<&str> = call["env_names"]
         .as_array()
         .unwrap()
@@ -75,7 +81,7 @@ fn gh_runs_in_marshells_folder_with_the_body_on_stdin() {
     assert!(
         names
             .iter()
-            .all(|n| !n.starts_with("GIT_") && !n.starts_with("MARSHELL")),
+            .all(|n| !n.starts_with("GIT_") && !n.starts_with("STACKADE")),
         "{names:?}"
     );
 }
@@ -110,7 +116,7 @@ fn a_failed_programs_exit_code_reads_in_hex_too() {
     assert_eq!(how_it_ended(status), "exit code -1073741502 (0xC0000142)");
 }
 
-/// A temp folder holding a Marshell `home/`, an empty git config and a repository `repo/` on `main` with one
+/// A temp folder holding a StackADE `home/`, an empty git config and a repository `repo/` on `main` with one
 /// commit, whose `origin` is `origin` (in the repository's own config only).
 struct Scratch {
     _tmp: tempfile::TempDir,
@@ -271,7 +277,7 @@ fn state_in(scratch: &Scratch) -> AppState {
 
 /// The state with the fake gh, which the route finds by its full path.
 fn state_with_gh(scratch: &Scratch) -> AppState {
-    state_in(scratch).with_gh(PathBuf::from(env!("CARGO_BIN_EXE_gh-marshell-test")))
+    state_in(scratch).with_gh(PathBuf::from(env!("CARGO_BIN_EXE_gh-stackade-test")))
 }
 
 fn request(method: &str, path: &str, body: Option<Value>, token: bool) -> Request<Body> {
@@ -941,7 +947,7 @@ async fn plan_refuses_a_detached_head_and_the_default_branch() {
     let (app, tab) = open(&state_with_gh(&scratch), &scratch).await;
     let got = plan(&app, &tab, false).await;
     assert_eq!(
-        got["refusal"], "main is the default branch on GitHub. Marshell doesn't push it.",
+        got["refusal"], "main is the default branch on GitHub. StackADE doesn't push it.",
         "{got}"
     );
     assert_eq!(got["commits"], json!([]));
@@ -1398,7 +1404,7 @@ async fn push_refuses_a_branch_that_starts_with_a_dash_or_a_plus() {
         let (app, tab) = open(&rig.state(), &rig.scratch).await;
         let (status, body) = push_at(&app, &tab, &rig.checkout(), name, &rig.head).await;
         assert_eq!(status, StatusCode::CONFLICT, "{name}: {body}");
-        assert_eq!(body["reason"], "That isn't a branch name Marshell can push.");
+        assert_eq!(body["reason"], "That isn't a branch name StackADE can push.");
         assert_eq!(rig.bare_ref("main"), main_before, "{name}");
         assert_eq!(rig.bare_ref(name), "", "{name}");
         assert_eq!(rig.bare_ref("feat/login"), "", "{name}");
@@ -1415,7 +1421,7 @@ async fn push_refuses_the_default_branch() {
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(
         body["reason"],
-        "main is the default branch on GitHub. Marshell doesn't push it."
+        "main is the default branch on GitHub. StackADE doesn't push it."
     );
     assert_eq!(rig.bare_ref("main"), rig.first);
 }
@@ -1466,7 +1472,7 @@ async fn push_for_an_origin_that_is_no_longer_github_says_it_could_not_check() {
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(
         body["reason"],
-        "Marshell couldn't check this branch with GitHub, so push from the terminal."
+        "StackADE couldn't check this branch with GitHub, so push from the terminal."
     );
     assert_eq!(rig.bare_ref("feat/login"), "");
 }
@@ -2279,7 +2285,7 @@ async fn action_routes_need_the_token() {
 // it, and the tests read what the program received.
 
 const ASK_URL: &str = "https://github.com/octo-org/widgets/actions/runs/4519306504/job/137756214968";
-const HEARD_NOTHING: &str = "Marshell hasn't heard from GitHub about this branch yet.";
+const HEARD_NOTHING: &str = "StackADE hasn't heard from GitHub about this branch yet.";
 const NO_DEFAULT_COMMAND: &str = "The default branch's name can't be put in a command safely.";
 
 /// Where a Copilot CLI is "found": a name no real program has, so the test neither needs one installed nor looks one up
@@ -2287,7 +2293,7 @@ const NO_DEFAULT_COMMAND: &str = "The default branch's name can't be put in a co
 fn copilot_stand_in(command: &str) -> Option<PathBuf> {
     // Copilot CLI and Qwen Code, recognised harnesses, start only once their program is found.
     matches!(command, "copilot" | "qwen")
-        .then(|| Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{command}-marshell-test.exe")))
+        .then(|| Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{command}-stackade-test.exe")))
 }
 
 /// A session of the capturing program in the rig's checkout, for `agent`. Claude's version and settings are pinned
@@ -2314,7 +2320,7 @@ fn ask_state(rig: &Rig) -> AppState {
         home.clone(),
         vec![common::family_profile("capture", command, ShellFamily::Posix)],
     )
-    .with_gh(PathBuf::from(env!("CARGO_BIN_EXE_gh-marshell-test")))
+    .with_gh(PathBuf::from(env!("CARGO_BIN_EXE_gh-stackade-test")))
     .with_claude_version(Some("2.1.302".into()))
     .with_claude_compact_paths(home.join("user"), Vec::new())
     .with_claude_settings(home.join("claude-settings.json"))
@@ -2408,14 +2414,14 @@ async fn ask_types_the_same_bytes_for_the_three_supported_agents_with_no_enter()
     );
 }
 
-/// #508: a recognised harness's menus are out of Marshell's sight, and one may take typed text as its answer (#464), so
+/// #508: a recognised harness's menus are out of StackADE's sight, and one may take typed text as its answer (#464), so
 /// a request is typed into none: it is refused with the seam's sentence, and with `copy` the text is still answered.
 #[tokio::test]
 async fn ask_never_types_into_a_tab_launched_as_a_recognised_harness() {
     for (agent, cli) in [("copilot", "Copilot CLI"), ("qwen", "Qwen Code")] {
         let rig = Rig::new();
         let (_state, app, tab, log) = ask_ready(&rig, Some(agent)).await;
-        let reason = format!("Marshell can't tell when it is safe to type into {cli}, so it types nothing there.");
+        let reason = format!("StackADE can't tell when it is safe to type into {cli}, so it types nothing there.");
         let (status, answer) = ask(&app, &tab, fix_check(false)).await;
         assert_eq!(
             (status, &answer),
@@ -2432,7 +2438,7 @@ async fn ask_never_types_into_a_tab_launched_as_a_recognised_harness() {
 }
 
 static ASK_IN_ASK: common::AskOnRead = common::AskOnRead::new();
-fn ask_in_ask(_: &marshell_core::agents::manifest::Agents, _: &marshell_core::pty::Session) -> Option<Option<String>> {
+fn ask_in_ask(_: &stackade_core::agents::manifest::Agents, _: &stackade_core::pty::Session) -> Option<Option<String>> {
     ASK_IN_ASK.read()
 }
 
@@ -2451,7 +2457,7 @@ fn ask_never_answers_a_question_asked_while_the_tab_is_read() {
         state.registry().set_foreground(
             &tab,
             generation,
-            Some(marshell_protocol::api::Foreground {
+            Some(stackade_protocol::api::Foreground {
                 program: "claude".into(),
                 command_line: None,
                 agent: Some("claude".into()),
@@ -2491,10 +2497,10 @@ fn hook_request(role: &str, tab: &str, name: &str) -> Request<Body> {
     let mut req = request("POST", "/v1/hook", None, true);
     *req.body_mut() = Body::from(std::fs::read(file).unwrap());
     let h = req.headers_mut();
-    h.insert("x-marshell-role", role.parse().unwrap());
-    h.insert("x-marshell-agent", "claude".parse().unwrap());
-    h.insert("x-marshell-tab", tab.parse().unwrap());
-    h.insert("x-marshell-version", "0.0.0".parse().unwrap());
+    h.insert("x-stackade-role", role.parse().unwrap());
+    h.insert("x-stackade-agent", "claude".parse().unwrap());
+    h.insert("x-stackade-tab", tab.parse().unwrap());
+    h.insert("x-stackade-version", "0.0.0".parse().unwrap());
     req
 }
 
@@ -2691,7 +2697,7 @@ async fn ask_types_one_line_whatever_the_check_is_called() {
         (status, &answer["reason"]),
         (
             StatusCode::CONFLICT,
-            &json!("That check has no name Marshell can type.")
+            &json!("That check has no name StackADE can type.")
         ),
         "{answer}"
     );

@@ -17,9 +17,9 @@ use axum::body::Bytes;
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use marshell_protocol::api::{FileConflict, FileSaved, FileUnsave};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
+use stackade_protocol::api::{FileConflict, FileSaved, FileUnsave};
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, Read};
@@ -42,7 +42,7 @@ static SAVE_LOCK: Mutex<()> = Mutex::new(());
 /// reach back at least 100 minutes of auto saves (6r-2 decision 24).
 pub const AUTO_COPY_MS: u64 = 300_000;
 
-/// The hash of the bytes Marshell last wrote to each file, by `written_key`. It lives in memory, so after a restart the first auto
+/// The hash of the bytes StackADE last wrote to each file, by `written_key`. It lives in memory, so after a restart the first auto
 /// save of each file takes a copy.
 static WRITTEN: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Mutex::default);
 
@@ -63,13 +63,13 @@ fn written_key(path: &str) -> String {
     }
 }
 
-/// The hash of the bytes Marshell last wrote to `path` in this run, if it wrote any. The lock is held for the lookup only.
+/// The hash of the bytes StackADE last wrote to `path` in this run, if it wrote any. The lock is held for the lookup only.
 fn last_written(path: &Path) -> Option<String> {
     let map = WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
     map.get(&written_key(&path.to_string_lossy())).cloned()
 }
 
-/// Notes that `path` now holds the bytes of `hash`, written by Marshell. The lock is held for the insert only.
+/// Notes that `path` now holds the bytes of `hash`, written by StackADE. The lock is held for the insert only.
 fn remember_written(path: &Path, hash: &str) {
     let mut map = WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
     map.insert(written_key(&path.to_string_lossy()), hash.to_string());
@@ -171,7 +171,7 @@ fn shaped_with(path: &str, installed: files::Installed) -> Option<PathBuf> {
 }
 
 /// Why `path` may not be written, from the disk: a link on the way that must not be followed, or a
-/// file that is Marshell's own or an organization's. None when the save may go on.
+/// file that is StackADE's own or an organization's. None when the save may go on.
 fn barred(path: &Path, home: &Path) -> Option<Done> {
     if files::links_refused(path) {
         return Some(Done::BadPath);
@@ -231,7 +231,7 @@ fn write_failed(e: io::Error) -> Done {
 
 /// The answer to a save that left `path` holding bytes of `hash`.
 fn saved(path: &Path, hash: String, snapshot: Option<String>) -> Done {
-    // Every write that completes ends here, so the file's bytes are Marshell's own last write.
+    // Every write that completes ends here, so the file's bytes are StackADE's own last write.
     remember_written(path, &hash);
     answer(path, hash, snapshot)
 }
@@ -318,7 +318,7 @@ fn replace_with(
     let now = now_ms();
     // An auto save skips its copy while the file's newest is fresh. A history that can't be read is no reason to skip: the copy is
     // taken, and fails the save, as it always has, if the history can't be written.
-    // A file that isn't what Marshell last wrote there (another program or an agent wrote it, or Marshell never has in this run) is
+    // A file that isn't what StackADE last wrote there (another program or an agent wrote it, or StackADE never has in this run) is
     // copied whatever the newest copy's age, as a save by hand would.
     let copy = match copy {
         Copy::IfOlderThan(_) if last_written(path).as_deref() != Some(hash_bytes(old).as_str()) => Copy::Always,
@@ -499,7 +499,7 @@ mod tests {
     fn saved_with_copy_aged(age_ms: Option<u64>, copy: Copy) -> (Done, tempfile::TempDir, tempfile::TempDir, PathBuf) {
         let (home, dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let path = dir.path().join("a.txt");
-        // Marshell made the file, so what it holds is Marshell's own last write.
+        // StackADE made the file, so what it holds is StackADE's own last write.
         let made = save_checked(&path, &Expect::NoFile, b"old", home.path(), Copy::Always);
         assert!(matches!(made, Done::Saved(_)));
         if let Some(age) = age_ms {
@@ -623,7 +623,7 @@ mod tests {
         let (home, _dir, path) = file_made_directly();
         assert!(snapshot_of(save_over(&path, home.path(), b"mine", Copy::Always)).is_some());
         assert_eq!(copies(home.path()), 1);
-        // Another program writes the file; the next auto save replaces bytes Marshell never wrote.
+        // Another program writes the file; the next auto save replaces bytes StackADE never wrote.
         std::fs::write(&path, "theirs").unwrap();
         assert!(snapshot_of(save_over(&path, home.path(), b"mine again", AUTO)).is_some());
         assert_eq!(copies(home.path()), 2);
@@ -632,7 +632,7 @@ mod tests {
     #[test]
     fn a_save_that_writes_nothing_leaves_another_programs_bytes_theirs() {
         // PR review of 6t: a save whose text the disk already holds writes nothing, so the next auto
-        // save still replaces bytes Marshell never wrote.
+        // save still replaces bytes StackADE never wrote.
         let (home, _dir, path) = file_made_directly();
         assert!(snapshot_of(save_over(&path, home.path(), b"mine", Copy::Always)).is_some());
         std::fs::write(&path, "theirs").unwrap();
@@ -654,7 +654,7 @@ mod tests {
     }
 
     #[test]
-    fn the_first_auto_save_of_a_file_marshell_never_wrote_takes_a_copy() {
+    fn the_first_auto_save_of_a_file_stackade_never_wrote_takes_a_copy() {
         let (home, _dir, path) = file_made_directly();
         let at = now_ms() - 60_000;
         History::new(home.path()).take(&path, b"older", "h", at).unwrap();
@@ -667,7 +667,7 @@ mod tests {
         let (home, _dir, path) = file_made_directly();
         // Tab A saves by hand.
         assert!(snapshot_of(save_over(&path, home.path(), b"from tab A", Copy::Always)).is_some());
-        // Tab B loaded A's bytes and auto saves over them: Marshell's own last write, so no extra copy.
+        // Tab B loaded A's bytes and auto saves over them: StackADE's own last write, so no extra copy.
         let done = save_checked(
             &path,
             &Expect::Hash(hash_bytes(b"from tab A")),
@@ -680,7 +680,7 @@ mod tests {
     }
 
     #[test]
-    fn a_file_marshell_made_counts_as_its_own_write() {
+    fn a_file_stackade_made_counts_as_its_own_write() {
         let (home, dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let path = dir.path().join("a.txt");
         let made = save_checked(&path, &Expect::NoFile, b"made", home.path(), Copy::Always);

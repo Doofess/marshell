@@ -57,18 +57,18 @@ export const RefusedSave: StoryObj = {
   render: () => show("The core refused the save: its words show in the bar and the edits stay", state({ draft: updateProfile(DOC, "cmd", { command: [] }), selectedId: "cmd", error: 'Profile "Command Prompt" needs a command.' })),
 };
 export const FileCannotBeWritten: StoryObj = {
-  render: () => show("The profiles file cannot be written: the core's message shows as it is", state({ draft: edited, selectedId: "cmd", error: "profiles.json was written by a newer Marshell (version 9)" })),
+  render: () => show("The profiles file cannot be written: the core's message shows as it is", state({ draft: edited, selectedId: "cmd", error: "profiles.json was written by a newer StackADE (version 9)" })),
 };
 const SCRIPT = [
-  "# Marshell shell integration for PowerShell. Loaded by Marshell; your $PROFILE is not changed.",
-  "$global:__marshellLastHistory = -1",
+  "# StackADE shell integration for PowerShell. Loaded by StackADE; your $PROFILE is not changed.",
+  "$global:__stackadeLastHistory = -1",
   "function global:prompt {",
   '  $esc = [char]27',
-  '  "$esc]133;D;$global:LASTEXITCODE$([char]7)$esc]133;A$([char]7)" + (__marshell_original_prompt)',
+  '  "$esc]133;D;$global:LASTEXITCODE$([char]7)$esc]133;A$([char]7)" + (__stackade_original_prompt)',
   "}",
 ].join("\n");
 export const ScriptShown: StoryObj = {
-  render: () => show("View script: where it lives and what it does, read-only", state({ script: { phase: "ready", info: { applies: true, reason: null, script_path: "C:\\Users\\me\\.marshell\\shell\\marshell.ps1", script: SCRIPT } } }), 1100),
+  render: () => show("View script: where it lives and what it does, read-only", state({ script: { phase: "ready", info: { applies: true, reason: null, script_path: "C:\\Users\\me\\.stackade\\shell\\stackade.ps1", script: SCRIPT } } }), 1100),
 };
 export const ScriptNotApplicable: StoryObj = {
   render: () => show("Integration off for this shell: the reason, no script", state({ selectedId: "cmd", script: { phase: "ready", info: { applies: false, reason: "Shell integration is off for this profile.", script_path: null, script: null } } }), 1000),

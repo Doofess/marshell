@@ -34,7 +34,7 @@ describe("scripts api", () => {
   });
 
   it("rejects a refusal with an ApiError", async () => {
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("marshell.json changed. Check the scripts again.", { status: 409 })));
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("stackade.json changed. Check the scripts again.", { status: 409 })));
     await expect(allowScripts(endpoint, "C:/a", "old")).rejects.toBeInstanceOf(ApiError);
   });
 });

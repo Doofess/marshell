@@ -2,7 +2,7 @@
 
 /**
  * POST /v1/sessions/{tab}/send's answer (200) when nothing was typed and the caller copies the text instead: the
- * harness in front may take typed text as the answer to a card Marshell can't see (#464). The body is a
+ * harness in front may take typed text as the answer to a card StackADE can't see (#464). The body is a
  * `FillRequest`; the text typed is answered 204, and a refusal 409 as for `fill`.
  */
 export type SendCopy = { 

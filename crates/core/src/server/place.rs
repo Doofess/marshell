@@ -17,7 +17,7 @@ use super::files::{Installed, installed_distros, links_refused, off_limits_with,
 use super::shell_panel::PANEL_GENERATION;
 use crate::projects::trim_separators;
 use crate::wsl::RanIn;
-use marshell_protocol::api::{Profile, SessionInfo, ShellFamily, SshTarget};
+use stackade_protocol::api::{Profile, SessionInfo, ShellFamily, SshTarget};
 use std::path::{Path, PathBuf};
 
 /// Why a reported directory can't be opened.
@@ -51,7 +51,7 @@ impl Why {
             }
             Why::WslSilent => format!("WSL didn't answer, so {panel} can't read {shown}."),
             // The path may well exist (Git Bash's /usr/bin does); it has no form this PC can open.
-            Why::NotHere => format!("Marshell can't tell where {shown} is on this PC, so {panel} can't open it."),
+            Why::NotHere => format!("StackADE can't tell where {shown} is on this PC, so {panel} can't open it."),
             Why::NoDistro => format!("{panel} can't tell which WSL distro {shown} is in."),
             Why::Gone => format!("{shown} no longer exists."),
             Why::GoneWithLaunch => format!("{shown} and the folder this terminal started in no longer exist."),
@@ -364,7 +364,7 @@ pub(super) fn distros_reached(st: &AppState, row: &SessionInfo) -> Option<Vec<St
 }
 
 /// Whether `text`, a directory the tab `row` reported, is a Linux one of a WSL tab whose distro can't be told
-/// (`Why::NoDistro`, #553). By its text and what Marshell knows of the tab alone: it reads nothing and asks WSL nothing, so
+/// (`Why::NoDistro`, #553). By its text and what StackADE knows of the tab alone: it reads nothing and asks WSL nothing, so
 /// what only shows a plan may ask it.
 pub(super) fn in_untold_distro(st: &AppState, row: &SessionInfo, text: &str) -> bool {
     opened_as(st, row, text) == Err(Why::NoDistro)
@@ -398,7 +398,7 @@ fn wsl_profile(st: &AppState, row: &SessionInfo) -> Option<Profile> {
 
 /// The distro the Linux directory of the WSL tab `row`, of the profile `profile`, is in (#553): the one the process that
 /// put the tab there started in (`AppState::tab_distros`), whatever the default distro or the profile became since. Where
-/// no process Marshell started did (a tab restored there, a row made for a folder alone), the one the profile names. None
+/// no process StackADE started did (a tab restored there, a row made for a folder alone), the one the profile names. None
 /// when it can't be told: the default distro is never taken for it, since reading a directory on the share of the wrong
 /// distro starts that one. Asks WSL nothing.
 fn distro_of(st: &AppState, row: &SessionInfo, profile: &Profile) -> Option<String> {
@@ -435,8 +435,8 @@ fn read_with<T>(st: &AppState, row: &SessionInfo, installed: Installed, read: im
 mod tests {
     use super::*;
     #[cfg(windows)]
-    use marshell_protocol::api::SessionMode;
-    use marshell_protocol::api::{CommandState, SessionState};
+    use stackade_protocol::api::SessionMode;
+    use stackade_protocol::api::{CommandState, SessionState};
 
     fn row(cwd: &str, current: Option<&str>) -> SessionInfo {
         SessionInfo {
@@ -714,7 +714,7 @@ mod tests {
     #[cfg(windows)]
     const C: &str = "NoSuchDistro553c";
 
-    /// A state with the WSL profile "wsl" that runs `command`, where A is both the default distro Marshell remembers and
+    /// A state with the WSL profile "wsl" that runs `command`, where A is both the default distro StackADE remembers and
     /// the one WSL's registry key names.
     #[cfg(windows)]
     fn wsl_state(home: &Path, command: &[&str]) -> AppState {
@@ -756,7 +756,7 @@ mod tests {
         }
     }
 
-    /// The process `generation` of the tab `tab` starts in `distro` (None: Marshell can't tell which).
+    /// The process `generation` of the tab `tab` starts in `distro` (None: StackADE can't tell which).
     #[cfg(windows)]
     fn starts(st: &AppState, tab: &str, generation: u64, distro: Option<&str>) {
         let distro = distro.map(String::from);
@@ -794,7 +794,7 @@ mod tests {
     }
 
     /// #553: a tab's Linux directory is on the share of the distro the tab started in, though the default distro, the one
-    /// Marshell remembers and the one its profile names since are others.
+    /// StackADE remembers and the one its profile names since are others.
     #[cfg(windows)]
     #[test]
     fn a_linux_directory_is_in_the_distro_its_tab_started_in() {
@@ -895,7 +895,7 @@ mod tests {
         as_tab_names(st, &row, Path::new(path))
     }
 
-    /// #553: an agent in a WSL tab is told a path as the distro its tab started in names it, though Marshell remembers
+    /// #553: an agent in a WSL tab is told a path as the distro its tab started in names it, though StackADE remembers
     /// another default. A path of another distro has no name there.
     #[cfg(windows)]
     #[test]
@@ -909,7 +909,7 @@ mod tests {
         assert_eq!(named(&st, &file(A)), None);
     }
 
-    /// #553: so it is while Marshell remembers no default, as at the first prompt: never by a Windows spelling, which no
+    /// #553: so it is while StackADE remembers no default, as at the first prompt: never by a Windows spelling, which no
     /// program in a distro opens.
     #[cfg(windows)]
     #[test]
@@ -979,7 +979,7 @@ mod tests {
         assert_eq!(Pc::windows().place(&msys), unopenable("/c/../Windows", Why::NotHere));
     }
 
-    /// Git Bash reports `/c/dev/repoB` (`marshell.bash`): the tab follows `cd` through the drive, and shows the text
+    /// Git Bash reports `/c/dev/repoB` (`stackade.bash`): the tab follows `cd` through the drive, and shows the text
     /// the shell reported.
     #[test]
     fn a_git_bash_directory_opens_through_its_drive() {
@@ -1053,7 +1053,7 @@ mod tests {
             assert_eq!(place, unopenable(reported, Why::NotHere), "{reported}");
             assert_eq!(
                 place.sentence("Changes"),
-                format!("Marshell can't tell where {reported} is on this PC, so Changes can't open it.")
+                format!("StackADE can't tell where {reported} is on this PC, so Changes can't open it.")
             );
         }
     }
@@ -1098,7 +1098,7 @@ mod tests {
     /// shell's, from before `ssh`) or its remote one says. Every panel says where it is instead.
     #[test]
     fn a_tab_on_another_machine_over_ssh_has_no_local_folder() {
-        use marshell_protocol::api::{SshInfo, SshTarget};
+        use stackade_protocol::api::{SshInfo, SshTarget};
         let on = |target: Option<SshTarget>, directory: Option<&str>| SessionInfo {
             ssh: Some(SshInfo {
                 target,

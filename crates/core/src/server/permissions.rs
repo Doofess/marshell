@@ -4,8 +4,8 @@ use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use marshell_protocol::api::LiveState;
-use marshell_protocol::hook::{PermissionDecision, PermissionScope};
+use stackade_protocol::api::LiveState;
+use stackade_protocol::hook::{PermissionDecision, PermissionScope};
 
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
@@ -29,7 +29,7 @@ pub async fn decision(
     let decision: PermissionDecision =
         serde_json::from_slice(&body).map_err(|e| (StatusCode::BAD_REQUEST, format!("not a decision: {e}")))?;
     let pending = st.holds().get(&rid).ok_or(not_found())?;
-    // An administrator tab is answered only from Marshell's own window (`Trusted::decide`).
+    // An administrator tab is answered only from StackADE's own window (`Trusted::decide`).
     if pending.tab.as_deref().is_some_and(|tab| st.tab_is_elevated(tab)) {
         return Err((StatusCode::CONFLICT, crate::pty::elevated::API_WRITE_COPY.to_string()));
     }
@@ -41,7 +41,7 @@ pub async fn decision(
 /// then settles the request and updates the row.
 pub(super) fn decide(st: &AppState, rid: &str, decision: PermissionDecision) -> Result<(), (StatusCode, String)> {
     let pending = st.holds().get(rid).ok_or(not_found())?;
-    // Marshell can't keep a rule for an administrator session.
+    // StackADE can't keep a rule for an administrator session.
     if decision.scope == PermissionScope::Project && pending.tab.as_deref().is_some_and(|tab| st.tab_is_elevated(tab)) {
         return Err((StatusCode::CONFLICT, crate::pty::elevated::ALWAYS_COPY.to_string()));
     }

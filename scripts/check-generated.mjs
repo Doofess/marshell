@@ -10,6 +10,6 @@ if (withBigint.length > 0) {
 }
 const stale = execSync(`git status --porcelain -- ${dir}`, { encoding: "utf8" }).trim();
 if (stale) {
-  console.error(`src/generated is stale. Run \`cargo test -p marshell-protocol\` and commit:\n${stale}`);
+  console.error(`src/generated is stale. Run \`cargo test -p stackade-protocol\` and commit:\n${stale}`);
   process.exit(1);
 }

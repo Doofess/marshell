@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 
-use marshell_protocol::{hook::HOOK_BODY_LIMIT, hook::HookRole};
+use stackade_protocol::{hook::HOOK_BODY_LIMIT, hook::HookRole};
 
 use crate::args::Args;
 use crate::post::{self, PostError};
@@ -21,8 +21,8 @@ const ROLE: &str = "statusline";
 /// next one starts, so a hung one would otherwise pile up processes.
 const ORIGINAL_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// What marks a command as Marshell's own: it is the bridge calling itself if the chain holds one.
-const OWN_TAG: &str = "--tag mshl1";
+/// What marks a command as StackADE's own: it is the bridge calling itself if the chain holds one.
+const OWN_TAG: &str = "--tag stade1";
 
 /// Runs the original status line command named by the chain file and returns the bytes to print:
 /// its stdout when it exits 0, otherwise nothing, which is what Claude shows for a failing command.
@@ -32,7 +32,7 @@ const OWN_TAG: &str = "--tag mshl1";
 /// use from it), and is waited for only until its 100 ms budget is spent.
 /// `home` is `None` when there is nowhere to find a chain file, and then nothing is printed.
 /// With `no_chain` (an agent in a WSL distro, which has no chain file) the chain is neither read nor run, and
-/// Marshell's own line, which is empty, is all that prints.
+/// StackADE's own line, which is empty, is all that prints.
 /// Without `forward` (another harness runs this agent's status line) the core gets no copy.
 pub fn run(home: Option<&Path>, agent: &str, stdin_bytes: &[u8], env: Env, no_chain: bool, forward: bool) -> Vec<u8> {
     let Some(home) = home else {
@@ -73,7 +73,7 @@ pub fn run(home: Option<&Path>, agent: &str, stdin_bytes: &[u8], env: Env, no_ch
     let out = match chain {
         Ok(Some(command)) if command.contains(OWN_TAG) => {
             // Running it would start this bridge again, which would read the same chain, and so on.
-            Err("the chain names Marshell's own status line, so it was not run".to_string())
+            Err("the chain names StackADE's own status line, so it was not run".to_string())
         }
         Ok(Some(command)) => run_original(&command, &shell_for(agent, env), stdin_bytes, env, ORIGINAL_TIMEOUT),
         Ok(None) => Ok(Vec::new()),
@@ -236,7 +236,7 @@ mod tests {
             Some(r#"{"statusLine":null}"#),
             Some("not json"),
             Some(r#"{"statusLine":{"type":"command"}}"#),
-            Some(r#"{"statusLine":{"type":"command","command":"x --tag mshl1"}}"#),
+            Some(r#"{"statusLine":{"type":"command","command":"x --tag stade1"}}"#),
         ];
         for text in chains {
             match text {

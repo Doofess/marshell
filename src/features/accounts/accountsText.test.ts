@@ -23,7 +23,7 @@ describe("accountLine", () => {
   it("signed out, unknown and no command", () => {
     expect(accountLine(st({ sign_in: "signed_out" }), "Codex", NOW)).toBe("Not signed in, checked just now");
     expect(accountLine(st({ sign_in: "unknown" }), "Codex", NOW)).toBe("Couldn't check the sign-in status, checked just now");
-    expect(accountLine(st({ agent: "antigravity", sign_in: "no_command" }), "Antigravity", NOW)).toBe("Antigravity has no sign-in status command, so Marshell can't show one.");
+    expect(accountLine(st({ agent: "antigravity", sign_in: "no_command" }), "Antigravity", NOW)).toBe("Antigravity has no sign-in status command, so StackADE can't show one.");
   });
 });
 
@@ -35,11 +35,11 @@ describe("signInResult", () => {
   });
   it("Qwen Code, a recognised harness since #360, gets no line of its own", () => {
     const q = st({ agent: "qwen", sign_in: "no_command", method: "Qwen OAuth" });
-    expect(signInResult(q, "Qwen Code", NOW)).toBe("Qwen Code has no sign-in status command, so Marshell can't show one.");
+    expect(signInResult(q, "Qwen Code", NOW)).toBe("Qwen Code has no sign-in status command, so StackADE can't show one.");
   });
   it("a CLI with no status command: the line that already names it, and nothing more", () => {
     const a = st({ agent: "antigravity", sign_in: "no_command", method: "x" });
-    expect(signInResult(a, "Antigravity", NOW)).toBe("Antigravity has no sign-in status command, so Marshell can't show one.");
+    expect(signInResult(a, "Antigravity", NOW)).toBe("Antigravity has no sign-in status command, so StackADE can't show one.");
   });
 
 });

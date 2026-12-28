@@ -1,6 +1,6 @@
 //! Deterministic warnings for the approve card, independent of any agent's payload.
 
-use marshell_protocol::hook::PermissionDetail;
+use stackade_protocol::hook::PermissionDetail;
 use std::path::{Component, Path, PathBuf};
 
 /// The first matching risk rule. This recognises literal commands, not a full shell language.
@@ -452,7 +452,7 @@ const SHELLS: &[&str] = &["sh", "bash", "zsh", "iex", "Invoke-Expression", "pwsh
 fn classify_command(command: &str, cwd: &Path, base: &Path) -> Option<String> {
     // An unbalanced quote can hide a command from this reader (`rm -rf ~ #'`), so unreadable is not safe.
     let Some(segments) = segments(command) else {
-        return Some("Marshell can't read this command".into());
+        return Some("StackADE can't read this command".into());
     };
     let commands: Vec<_> = segments.iter().map(|s| command_words(&s.words)).collect();
     let mut recursive = false;
@@ -567,7 +567,7 @@ fn valid_port(suffix: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use marshell_protocol::hook::PermissionDetail;
+    use stackade_protocol::hook::PermissionDetail;
     use std::path::{Path, PathBuf};
 
     fn project() -> PathBuf {
@@ -670,7 +670,7 @@ mod tests {
             ("echo git push --force", None),
             ("rm -- -rf", None),
             ("git push -- --force", None),
-            ("curl 'unterminated", Some("Marshell can't read this command")),
+            ("curl 'unterminated", Some("StackADE can't read this command")),
         ];
         for (command, reason) in cases {
             assert_eq!(classify(&bash(command), &project()).as_deref(), reason, "{command}");
@@ -737,7 +737,7 @@ mod tests {
         for command in ["rm -rf ~ #'", "rm -rf ~ \"", "echo \"hi"] {
             assert_eq!(
                 classify(&bash(command), &project()).as_deref(),
-                Some("Marshell can't read this command"),
+                Some("StackADE can't read this command"),
                 "{command}"
             );
         }

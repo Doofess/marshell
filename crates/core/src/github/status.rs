@@ -1,10 +1,10 @@
 //! One GraphQL answer from GitHub (`query::STATUS_QUERY`) as the status the pull request bar shows. Pure: no
 //! process, no network.
 
-use marshell_protocol::api::{
+use serde_json::Value;
+use stackade_protocol::api::{
     CheckKind, CheckState, CiCheck, MergeMethod, PullState, PullStatus, Readiness, ReviewNeed,
 };
-use serde_json::Value;
 
 use super::gh::GhError;
 use super::query::{Answer, Context, Pull, Repository};
@@ -48,12 +48,12 @@ pub struct Candidate {
 fn refused_branch() -> GhError {
     GhError::Refused {
         status: None,
-        message: "GitHub named a branch Marshell can't use.".into(),
+        message: "GitHub named a branch StackADE can't use.".into(),
     }
 }
 
 /// A branch name from GitHub, as it came or not at all. Git and GitHub get this name back, so it is never
-/// rewritten: one that isn't a branch Marshell hands on, or that the display rules would change (too long, or
+/// rewritten: one that isn't a branch StackADE hands on, or that the display rules would change (too long, or
 /// holding a character that hides or reorders text), is refused whole.
 fn branch_of(raw: &str) -> Result<String, GhError> {
     if valid_branch(raw) && plain(raw, TEXT_MAX) == raw {
@@ -264,7 +264,7 @@ fn next_ms_of(pulls: &[Candidate]) -> u64 {
 /// GitHub's answer to `STATUS_QUERY` as a `Snapshot`.
 ///
 /// `Err(NotFound)` when the repository is null, `Err(Unreadable)` when the answer holds no data, and
-/// `Err(Refused)` when GitHub names a base or default branch Marshell won't hand to git.
+/// `Err(Refused)` when GitHub names a base or default branch StackADE won't hand to git.
 pub fn snapshot_of(answer: &Value) -> Result<Snapshot, GhError> {
     let answer: Answer = serde_json::from_value(answer.clone()).map_err(|_| GhError::Unreadable)?;
     let data = answer.data.ok_or(GhError::Unreadable)?;
@@ -312,8 +312,8 @@ pub fn snapshot_of(answer: &Value) -> Result<Snapshot, GhError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use marshell_protocol::api::{CheckKind, CheckState, MergeMethod, PullState, Readiness, ReviewNeed};
     use serde_json::{Value, json};
+    use stackade_protocol::api::{CheckKind, CheckState, MergeMethod, PullState, Readiness, ReviewNeed};
 
     const OPEN_FAILING: &str = include_str!("../../tests/fixtures/github/open-failing.json");
     const DRAFT: &str = include_str!("../../tests/fixtures/github/draft.json");
@@ -877,7 +877,7 @@ mod tests {
     fn a_branch_name_that_plain_would_change_is_refused_not_rewritten() {
         let refused = Err(GhError::Refused {
             status: None,
-            message: "GitHub named a branch Marshell can't use.".into(),
+            message: "GitHub named a branch StackADE can't use.".into(),
         });
         // Over the display length: cutting it would name another branch.
         let long = "a".repeat(201);
@@ -899,7 +899,7 @@ mod tests {
     fn a_base_branch_that_starts_with_a_dash_is_refused() {
         let refused = Err(GhError::Refused {
             status: None,
-            message: "GitHub named a branch Marshell can't use.".into(),
+            message: "GitHub named a branch StackADE can't use.".into(),
         });
         let mut v = load(OPEN_FAILING);
         first_pull(&mut v)["baseRefName"] = json!("-x");

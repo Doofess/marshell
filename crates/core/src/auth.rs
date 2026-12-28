@@ -1,6 +1,6 @@
 use crate::store::{self, Versioned};
-use marshell_protocol::api::Endpoint;
 use serde::{Deserialize, Serialize};
+use stackade_protocol::api::Endpoint;
 use std::path::Path;
 
 pub(crate) fn random_hex(bytes: usize) -> String {
@@ -45,7 +45,7 @@ impl Versioned for EndpointFile {
 /// On Windows the file inherits the ACL of its directory: the home's owner-only ACL (the user and SYSTEM),
 /// set by `private::secure_home` before this write.
 pub fn write_endpoint_file(path: &Path, ep: &Endpoint) -> anyhow::Result<()> {
-    // The old file only names a core that is gone, even one from a newer Marshell, so it is never kept.
+    // The old file only names a core that is gone, even one from a newer StackADE, so it is never kept.
     let _ = std::fs::remove_file(path);
     let file = EndpointFile {
         endpoint: ep.clone(),
@@ -75,7 +75,7 @@ pub fn remove_endpoint_file_if_ours(path: &Path, token: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use marshell_protocol::api::Platform;
+    use stackade_protocol::api::Platform;
 
     #[test]
     fn token_is_64_hex_and_unique() {
@@ -123,7 +123,7 @@ mod tests {
     }
 
     #[test]
-    fn endpoint_file_replaces_one_from_a_newer_marshell() {
+    fn endpoint_file_replaces_one_from_a_newer_stackade() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("run").join("endpoint.json");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();

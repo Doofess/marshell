@@ -8,7 +8,7 @@ use super::{CHECK_BUDGET, ChangesError, Check, Halt, MAX_NEW_FILES, TOO_LONG, Ta
 use crate::git::Stopped;
 use crate::gitbox::GitBox;
 use crate::gitbox::worktree::Tracked;
-use marshell_protocol::api::ChangesReply;
+use stackade_protocol::api::ChangesReply;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};

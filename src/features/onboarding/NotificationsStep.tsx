@@ -19,13 +19,13 @@ export function NotificationsStep({ permission, os }: { permission: Notification
     <section className="notify-step" aria-label="Notifications">
       {permission === "not-asked" && (
         <p className="notify-step__ask">
-          Marshell can show a banner when a terminal needs you. <button type="button" className="notify-step__allow">Ask {word} to allow notifications</button>
+          StackADE can show a banner when a terminal needs you. <button type="button" className="notify-step__allow">Ask {word} to allow notifications</button>
         </p>
       )}
       {permission === "granted" && <p className="notify-step__state">Allowed. A banner never takes focus from what you are typing in.</p>}
       {permission === "denied" && (
         <p className="notify-step__state" data-problem="">
-          {word === "your desktop" ? "Your desktop is" : `${word} is`} blocking notifications for Marshell. Turn them on in {SETTINGS_PATH[os]}; the badge and the lane still work.
+          {word === "your desktop" ? "Your desktop is" : `${word} is`} blocking notifications for StackADE. Turn them on in {SETTINGS_PATH[os]}; the badge and the lane still work.
         </p>
       )}
       <ul className="notify-step__sounds" aria-label="Sounds">

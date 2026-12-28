@@ -12,7 +12,7 @@ export type Conversation = {
  */
 agent: string, session_id: string, 
 /**
- * The Marshell tab the conversation ran in.
+ * The StackADE tab the conversation ran in.
  */
 tab_id: string, 
 /**
@@ -24,6 +24,6 @@ title: string, cwd: string, branch?: string, model?: string, version?: string,
  */
 limited: boolean, turns: Array<Turn>, marks: ConversationMarks, 
 /**
- * The own agent the conversation ran as, when Marshell launched its tab as one. Absent for anything else.
+ * The own agent the conversation ran as, when StackADE launched its tab as one. Absent for anything else.
  */
 own_agent?: OwnAgentRef, };

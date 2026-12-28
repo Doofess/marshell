@@ -1,7 +1,7 @@
 //! The native window's theme.
 //!
 //! WebView2 draws what a page can't style, the right-click menu above all, in the theme of the window the webview is in.
-//! A window left alone has the system's theme, so a light Marshell on a dark Windows showed a dark menu. The UI sends the
+//! A window left alone has the system's theme, so a light StackADE on a dark Windows showed a dark menu. The UI sends the
 //! Appearance theme here on load and whenever it changes (PLAN §9, Soft surfaces decision 5).
 
 use tauri::Theme;

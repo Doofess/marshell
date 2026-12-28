@@ -104,7 +104,7 @@ describe("ConversationView items", () => {
 describe("ConversationView notices and buttons", () => {
   it("says the status is limited, with the version, word for word", () => {
     expect(html(conv([], { limited: true, version: "3.0.1" }))).toContain(
-      "Status limited: Claude Code 3.0.1 saved this conversation, and Marshell hasn&#x27;t been tested with that version. Some parts may be missing.",
+      "Status limited: Claude Code 3.0.1 saved this conversation, and StackADE hasn&#x27;t been tested with that version. Some parts may be missing.",
     );
   });
   it("says it without a version, word for word", () => {
@@ -125,7 +125,7 @@ describe("ConversationView notices and buttons", () => {
     expect(b).not.toContain(">Resume<");
   });
   it("keeps the no-archive copy exact", () => {
-    expect(NO_ARCHIVE_COPY).toBe("Marshell has no copy of this conversation yet.");
+    expect(NO_ARCHIVE_COPY).toBe("StackADE has no copy of this conversation yet.");
   });
 });
 
@@ -204,7 +204,7 @@ describe("ConversationView actions", () => {
       "Copy as markdown",
       "Copy resume command",
       "Open in system terminal",
-      "Delete Marshell's copy…",
+      "Delete StackADE's copy…",
     ]);
     expect(labels({ pinned: true, archived: true })).toEqual([
       "Rename…",
@@ -215,7 +215,7 @@ describe("ConversationView actions", () => {
       "Copy as markdown",
       "Copy resume command",
       "Open in system terminal",
-      "Delete Marshell's copy…",
+      "Delete StackADE's copy…",
     ]);
   });
 
@@ -245,7 +245,7 @@ describe("ConversationView actions", () => {
 
   it("the delete confirm names the title and says Claude's file is kept", () => {
     const out = html(conv([]), { editor: "delete" });
-    expect(out).toContain("Delete Marshell&#x27;s copy of “Fix the invoice rounding”? Claude Code&#x27;s own file is not touched.");
+    expect(out).toContain("Delete StackADE&#x27;s copy of “Fix the invoice rounding”? Claude Code&#x27;s own file is not touched.");
     expect(out).toContain(">Delete<");
     expect(out).toContain(">Cancel<");
   });
@@ -350,14 +350,14 @@ describe("ConversationView resume confirm and Fork", () => {
   it("names Codex, not Claude Code, in a Codex conversation's notices and editors", () => {
     const codex = conv([], { agent: "codex", limited: true, version: "0.164.0" });
     expect(html(codex)).toContain(
-      "Status limited: Codex 0.164.0 saved this conversation, and Marshell hasn&#x27;t been tested with that version. Some parts may be missing.",
+      "Status limited: Codex 0.164.0 saved this conversation, and StackADE hasn&#x27;t been tested with that version. Some parts may be missing.",
     );
     expect(html({ ...codex, version: undefined })).toContain("Status limited: this conversation has no Codex version, so some parts may be missing.");
     expect(html(codex, { editor: "rename" })).toContain("Leave empty to use the first prompt.");
-    expect(html(codex, { editor: "delete" })).toContain("Delete Marshell&#x27;s copy of “Fix the invoice rounding”? Codex&#x27;s own file is not touched.");
+    expect(html(codex, { editor: "delete" })).toContain("Delete StackADE&#x27;s copy of “Fix the invoice rounding”? Codex&#x27;s own file is not touched.");
     for (const editor of [undefined, "rename", "delete"] as const) expect(html(codex, editor ? { editor } : {})).not.toContain("Claude Code");
   });
-  // An older Marshell kept Qwen Code's and Copilot CLI's conversations; recognised harnesses since #359 and #360, they are
+  // An older StackADE kept Qwen Code's and Copilot CLI's conversations; recognised harnesses since #359 and #360, they are
   // still never named as Claude Code, and get no Fork, which works only for Claude Code.
   for (const [agent, name] of [
     ["qwen", "Qwen Code"],
@@ -365,7 +365,7 @@ describe("ConversationView resume confirm and Fork", () => {
   ] as const) {
     it(`names ${name}, not Claude Code, in an older ${name} conversation's notices and editors`, () => {
       const c = conv([], { agent, limited: true, version: "1.0.0" });
-      expect(html(c)).toContain(`Status limited: ${name} 1.0.0 saved this conversation, and Marshell hasn&#x27;t been tested with that version. Some parts may be missing.`);
+      expect(html(c)).toContain(`Status limited: ${name} 1.0.0 saved this conversation, and StackADE hasn&#x27;t been tested with that version. Some parts may be missing.`);
       expect(html({ ...c, version: undefined })).toContain(`Status limited: this conversation has no ${name} version, so some parts may be missing.`);
       expect(html(c, { editor: "rename" })).toContain("Leave empty to use the first prompt.");
       expect(html(c, { editor: "delete" })).toContain(`${name}&#x27;s own file is not touched.`);

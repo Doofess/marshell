@@ -64,7 +64,7 @@ struct FolderRule {
 
 pub struct Redactor {
     tokens: Mutex<Vec<String>>,
-    marshell_home: Vec<FolderRule>,
+    stackade_home: Vec<FolderRule>,
     user_home: Vec<FolderRule>,
     user_name: Option<Regex>,
 }
@@ -138,35 +138,35 @@ fn replace_regex<'a>(re: &Regex, with: &str, text: Cow<'a, str>) -> Cow<'a, str>
 }
 
 impl Redactor {
-    pub fn new(user_home: Option<PathBuf>, marshell_home: Option<PathBuf>, user_name: Option<String>) -> Redactor {
+    pub fn new(user_home: Option<PathBuf>, stackade_home: Option<PathBuf>, user_name: Option<String>) -> Redactor {
         let user_name = user_name
             .map(|n| n.trim().to_string())
             .filter(|n| n.chars().count() >= 3)
             .and_then(|n| Regex::new(&format!(r"(?i)\b{}\b", regex::escape(&n))).ok());
         Redactor {
             tokens: Mutex::new(Vec::new()),
-            marshell_home: Vec::new(),
+            stackade_home: Vec::new(),
             user_home: Vec::new(),
             user_name,
         }
-        .with_folder_aliases(user_home, marshell_home)
+        .with_folder_aliases(user_home, stackade_home)
     }
 
     /// Adds known spellings; only `global` discovers aliases from the filesystem.
     fn with_folder_aliases(
         mut self,
         user_home: impl IntoIterator<Item = PathBuf>,
-        marshell_home: impl IntoIterator<Item = PathBuf>,
+        stackade_home: impl IntoIterator<Item = PathBuf>,
     ) -> Self {
         self.user_home
             .extend(user_home.into_iter().filter_map(|p| folder_rule(&p, "~")));
-        self.marshell_home.extend(
-            marshell_home
+        self.stackade_home.extend(
+            stackade_home
                 .into_iter()
-                .filter_map(|p| folder_rule(&p, "<marshell-home>")),
+                .filter_map(|p| folder_rule(&p, "<stackade-home>")),
         );
         // Inside any spelling of the user's home, the `~` rule already covers it.
-        self.marshell_home
+        self.stackade_home
             .retain(|m| !self.user_home.iter().any(|u| m.parts.starts_with(&u.parts)));
         self
     }
@@ -195,7 +195,7 @@ impl Redactor {
         for (re, with) in RULES.iter() {
             out = replace_regex(re, with, out);
         }
-        for rule in &self.marshell_home {
+        for rule in &self.stackade_home {
             out = replace_folder(rule, out);
         }
         for rule in &self.user_home {
@@ -241,17 +241,17 @@ fn short_path(_: &Path) -> Option<PathBuf> {
     None
 }
 
-/// The redactor for this process: the user's profile folder, the Marshell home and the user name.
+/// The redactor for this process: the user's profile folder, the StackADE home and the user name.
 pub fn global() -> &'static Redactor {
     static GLOBAL: OnceLock<Redactor> = OnceLock::new();
     GLOBAL.get_or_init(|| {
         let name_var = if cfg!(windows) { "USERNAME" } else { "USER" };
         let user_home = dirs::home_dir();
-        let marshell_home = paths::home_dir().ok();
+        let stackade_home = paths::home_dir().ok();
         let user_short = user_home.as_deref().and_then(short_path);
-        let marshell_short = marshell_home.as_deref().and_then(short_path);
-        Redactor::new(user_home, marshell_home, std::env::var(name_var).ok())
-            .with_folder_aliases(user_short, marshell_short)
+        let stackade_short = stackade_home.as_deref().and_then(short_path);
+        Redactor::new(user_home, stackade_home, std::env::var(name_var).ok())
+            .with_folder_aliases(user_short, stackade_short)
     })
 }
 
@@ -381,7 +381,7 @@ mod tests {
             (r"C:\\Users\\Home Office\\x", r"~\\x"),
             (r"\\?\C:\Users\Home Office\x", r"~\x"),
             (r#"open "C:\Users\Home Office""#, r#"open "~""#),
-            (r"D:\mh\logs", r"<marshell-home>\logs"),
+            (r"D:\mh\logs", r"<stackade-home>\logs"),
         ] {
             assert_eq!(r.redact(input), want, "{input}");
         }
@@ -411,11 +411,11 @@ mod tests {
         }
         let r = Redactor::new(
             Some(PathBuf::from(r"C:\Users\Jane Doe")),
-            Some(PathBuf::from(r"D:\Marshell Home")),
+            Some(PathBuf::from(r"D:\StackADE Home")),
             None,
         )
-        .with_folder_aliases([PathBuf::from(r"C:\Users\JANEDO~1")], [PathBuf::from(r"D:\MARSHE~1")]);
-        assert_eq!(r.redact(r"D:\MARSHE~1\logs"), r"<marshell-home>\logs");
+        .with_folder_aliases([PathBuf::from(r"C:\Users\JANEDO~1")], [PathBuf::from(r"D:\STACKA~1")]);
+        assert_eq!(r.redact(r"D:\STACKA~1\logs"), r"<stackade-home>\logs");
     }
 
     #[cfg(windows)]
@@ -432,13 +432,13 @@ mod tests {
     }
 
     #[test]
-    fn a_marshell_home_inside_the_user_home_is_just_a_tilde_path() {
+    fn a_stackade_home_inside_the_user_home_is_just_a_tilde_path() {
         let r = Redactor::new(
             Some(PathBuf::from(r"C:\Users\me")),
-            Some(PathBuf::from(r"C:\Users\me\.marshell")),
+            Some(PathBuf::from(r"C:\Users\me\.stackade")),
             None,
         );
-        assert_eq!(r.redact(r"C:\Users\me\.marshell\logs"), r"~\.marshell\logs");
+        assert_eq!(r.redact(r"C:\Users\me\.stackade\logs"), r"~\.stackade\logs");
     }
 
     #[test]

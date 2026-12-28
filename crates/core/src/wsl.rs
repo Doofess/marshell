@@ -155,12 +155,12 @@ fn current_user_text(_key: &str, _name: &str) -> Option<String> {
     None
 }
 
-/// The distro each process of a WSL tab started in, for as long as Marshell runs (#547), by the tab's id and the process's
+/// The distro each process of a WSL tab started in, for as long as StackADE runs (#547), by the tab's id and the process's
 /// generation (`Registry::generation`). It can't go stale: a running process never moves to another distro, and a Resume or
 /// a Restart starts one with a generation of its own, so a late call of the one it replaced still finds that one's distro.
 ///
 /// And the conversations whose directory was recorded under a distro that is only a guess. A guess goes with the
-/// conversation, as its directory does, whichever tab holds it later. Nothing takes one back while Marshell runs: a later
+/// conversation, as its directory does, whichever tab holds it later. Nothing takes one back while StackADE runs: a later
 /// report can keep the directory recorded before it (`History::note_event_as`), and doesn't say whether it did.
 #[derive(Default)]
 pub(crate) struct TabDistros {
@@ -185,9 +185,9 @@ struct TabStart {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum RanIn {
     Distro(String),
-    /// Marshell started the process and can't tell its distro. No later edit of the profile tells it either.
+    /// StackADE started the process and can't tell its distro. No later edit of the profile tells it either.
     Unknown,
-    /// The call names no process of a WSL tab that Marshell started.
+    /// The call names no process of a WSL tab that StackADE started.
     NoProcess,
 }
 
@@ -268,13 +268,13 @@ impl TabDistros {
         }
     }
 
-    /// Whether Marshell started the last process of `tab` and can't tell its distro.
+    /// Whether StackADE started the last process of `tab` and can't tell its distro.
     pub(crate) fn last_is_unknown(&self, tab: &str) -> bool {
         let last = self.started.get(tab).and_then(BTreeMap::last_key_value);
         last.is_some_and(|(_, distro)| distro.is_none())
     }
 
-    /// Whether every process of `tab` that Marshell started ran in `distro`.
+    /// Whether every process of `tab` that StackADE started ran in `distro`.
     pub(crate) fn all_ran_in(&self, tab: &str, distro: &str) -> bool {
         let mut processes = self.started.get(tab).into_iter().flat_map(BTreeMap::values);
         processes.all(|ran_in| ran_in.as_ref().is_some_and(|name| name.eq_ignore_ascii_case(distro)))
@@ -286,7 +286,7 @@ impl TabDistros {
         distros.insert(distro.to_string());
     }
 
-    /// Whether any conversation's directory is recorded under `distro` by a guess, for a `tab` that Marshell started a WSL
+    /// Whether any conversation's directory is recorded under `distro` by a guess, for a `tab` that StackADE started a WSL
     /// process in; false for any other tab.
     pub(crate) fn any_guess(&self, tab: &str, distro: &str) -> bool {
         let starting = self.starts.iter().filter(|start| !start.reported.is_empty());
@@ -741,10 +741,10 @@ mod tests {
             "{locale:?}"
         );
         assert_eq!(
-            current_user_text(r"Control Panel\International", "MarshellNoSuchValue"),
+            current_user_text(r"Control Panel\International", "StackadeNoSuchValue"),
             None
         );
-        assert_eq!(current_user_text(r"Software\MarshellNoSuchKey", "LocaleName"), None);
+        assert_eq!(current_user_text(r"Software\StackadeNoSuchKey", "LocaleName"), None);
     }
 
     #[test]
@@ -795,9 +795,9 @@ mod tests {
             &["wsl.exe", "--shell-type", "login", "--distribution", "Ubuntu"],
             &["wsl.exe", "--user", "me", "--distribution=Ubuntu"],
             &["wsl.exe", "--some-new-option", "-d", "Ubuntu"],
-            // Another program that runs `wsl.exe`, and one whose words Marshell doesn't know.
+            // Another program that runs `wsl.exe`, and one whose words StackADE doesn't know.
             &["cmd.exe", "/c", r"C:\Windows\System32\WSL.EXE", "-d", "Ubuntu"],
-            &["marshell-test-distro.exe", "run", "-d", "Ubuntu"],
+            &["stackade-test-distro.exe", "run", "-d", "Ubuntu"],
         ] {
             assert_eq!(named(command).as_deref(), Some("Ubuntu"), "{command:?}");
         }

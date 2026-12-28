@@ -4,16 +4,16 @@
 //! job, so the helper's own job does not reach it (live check, 2026-11-01).
 #![cfg(windows)]
 
-use marshell_core::pty::elevated::{PlainLaunch, RemotePty, connect};
-use marshell_protocol::host::SpawnRequest;
+use stackade_core::pty::elevated::{PlainLaunch, RemotePty, connect};
+use stackade_protocol::host::SpawnRequest;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
-const HOST: &str = env!("CARGO_BIN_EXE_marshell-host");
-const PROBE_SWITCH: &str = "MARSHELL_TEST_CORE_PROBE";
+const HOST: &str = env!("CARGO_BIN_EXE_stackade-host");
+const PROBE_SWITCH: &str = "STACKADE_TEST_CORE_PROBE";
 
 /// The Store PowerShell's app execution alias, when this machine has it.
 fn store_pwsh() -> Option<PathBuf> {
@@ -24,7 +24,7 @@ fn store_pwsh() -> Option<PathBuf> {
 /// A shell that starts a child a second later; the child prints `KID=<pid>` and waits.
 fn request(pwsh: &Path) -> SpawnRequest {
     let mut env: Vec<(String, String)> = std::env::vars().filter(|(k, _)| k != PROBE_SWITCH).collect();
-    env.push(("MARSHELL_HOST_ALLOW_UNELEVATED".into(), "1".into()));
+    env.push(("STACKADE_HOST_ALLOW_UNELEVATED".into(), "1".into()));
     SpawnRequest {
         argv: vec![
             pwsh.display().to_string(),
@@ -42,7 +42,7 @@ fn request(pwsh: &Path) -> SpawnRequest {
 
 fn plain() -> PlainLaunch {
     PlainLaunch {
-        env: vec![("MARSHELL_HOST_ALLOW_UNELEVATED".into(), "1".into())],
+        env: vec![("STACKADE_HOST_ALLOW_UNELEVATED".into(), "1".into())],
     }
 }
 
@@ -129,7 +129,7 @@ fn core_probe() {
         return;
     }
     let pwsh = store_pwsh().expect("the parent test checked for it");
-    marshell_core::job::tie_children_to_app().expect("job");
+    stackade_core::job::tie_children_to_app().expect("job");
     let mut pty = connect(&plain(), Path::new(HOST), request(&pwsh)).expect("connect");
     let reader = std::mem::replace(&mut pty.reader, Box::new(std::io::empty()));
     let kid = watch_for_kid(reader)

@@ -1,6 +1,6 @@
 //! `git diff --raw -z` output: one record per changed file.
 
-use marshell_protocol::api::DiffStatus;
+use stackade_protocol::api::DiffStatus;
 
 /// One changed file, as `diff --raw` names it.
 #[derive(Debug, Clone, PartialEq, Eq)]

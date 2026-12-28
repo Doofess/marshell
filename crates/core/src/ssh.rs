@@ -2,10 +2,10 @@
 //! shell (`first_ssh`), and its target is the destination as typed on its command line (`command_of`), with the user
 //! and port ssh itself takes from that line (the owner's ruling of 2026-12-09).
 //!
-//! Marshell never runs `ssh -G` and never reads an SSH config file, the person's or the system's: a host alias shows as
+//! StackADE never runs `ssh -G` and never reads an SSH config file, the person's or the system's: a host alias shows as
 //! the alias. It never reads keys, credentials or `known_hosts` either.
 
-use marshell_protocol::api::SshTarget;
+use stackade_protocol::api::SshTarget;
 
 /// OpenSSH's options that take a value, attached (`-p22`) or as the next word: `ssh.c`'s getopt string,
 /// `"B:D:E:F:I:J:L:O:P:Q:R:S:W:b:c:e:i:l:m:o:p:w:"` (`V_10_6_P2`, line 705; master `0b7ebf77`, line 744).

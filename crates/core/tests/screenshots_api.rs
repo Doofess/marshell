@@ -2,8 +2,8 @@
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use marshell_core::server::{AppState, router};
-use marshell_protocol::api::ScreenshotSaved;
+use stackade_core::server::{AppState, router};
+use stackade_protocol::api::ScreenshotSaved;
 use std::path::Path;
 use tower::ServiceExt;
 
@@ -87,14 +87,14 @@ async fn a_body_over_the_cap_is_a_413() {
     assert_eq!(body, b"That picture is over 64 MB.");
 }
 
-/// The one test that reads `MARSHELL_DOWNLOADS`: the cases above answer before the folder is looked up, so
+/// The one test that reads `STACKADE_DOWNLOADS`: the cases above answer before the folder is looked up, so
 /// nothing else in this file's process depends on the variable.
 #[tokio::test]
 async fn a_picture_is_written_to_the_overridden_downloads_under_a_name_the_core_made() {
     let home = tempfile::tempdir().unwrap();
     let downloads = tempfile::tempdir().unwrap();
     // SAFETY: set before the first request of the only test that reads it.
-    unsafe { std::env::set_var("MARSHELL_DOWNLOADS", downloads.path()) };
+    unsafe { std::env::set_var("STACKADE_DOWNLOADS", downloads.path()) };
     let app = app_in(home.path());
 
     let (status, body) = post(&app, &format!("host=localhost:5173&{AT}"), png(b"first"), true).await;
@@ -127,7 +127,7 @@ async fn a_picture_is_written_to_the_overridden_downloads_under_a_name_the_core_
 
     // A Downloads folder that isn't there is a 500 with its own words, and none is made.
     let gone = downloads.path().join("gone");
-    unsafe { std::env::set_var("MARSHELL_DOWNLOADS", &gone) };
+    unsafe { std::env::set_var("STACKADE_DOWNLOADS", &gone) };
     let (status, body) = post(&app, &format!("host=example.com&{AT}"), png(b"x"), true).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(body, b"The Downloads folder wasn't found.");

@@ -21,7 +21,7 @@ const entry = (over: Partial<HistoryEntry> = {}): HistoryEntry => ({
   pinned: false,
   archived: false,
   named: false,
-  client: "marshell",
+  client: "stackade",
   turns: 3,
   started_ms: NOW - 3_600_000,
   updated_ms: NOW - 300_000,
@@ -117,7 +117,7 @@ describe("HistoryView list", () => {
   });
 
   it("says so when there are no conversations, word for word", () => {
-    expect(html()).toContain("No conversations yet. Claude Code sessions you run in Marshell show up here when their first turn ends.");
+    expect(html()).toContain("No conversations yet. Claude Code sessions you run in StackADE show up here when their first turn ends.");
   });
 
   it("says nothing matches, with the query in curly quotes, escaped", () => {
@@ -224,8 +224,8 @@ describe("HistoryView conversation pane", () => {
   it("shows loading, a failure and the no-archive copy as text; the window's one live region (the Announcer) says them", () => {
     const loading = html({ entries: two, conversation: "loading" });
     expect(loading).toContain("Loading conversation…");
-    const out = html({ entries: two, conversation: { error: "Marshell has no copy of this conversation yet." } });
-    expect(out).toContain("Marshell has no copy of this conversation yet.");
+    const out = html({ entries: two, conversation: { error: "StackADE has no copy of this conversation yet." } });
+    expect(out).toContain("StackADE has no copy of this conversation yet.");
     for (const o of [loading, out, html({ query: "zzz", hits: [] }), html()]) expect(o).not.toMatch(/role="(?:status|alert)"|aria-live/);
   });
 
@@ -267,16 +267,16 @@ describe("HistoryView pins, archive and tags", () => {
     expect(html({ entries: [entry()] })).not.toContain("Archived");
   });
 
-  it("marks a conversation run outside Marshell, and shows no mark for one run in it", () => {
-    expect(html({ entries: [entry({ client: "terminal" })] })).toMatch(/<span class="chip"[^>]*>Outside Marshell<\/span>/);
-    const own = html({ entries: [entry({ client: "marshell" })] });
-    expect(own).not.toMatch(/<span class="chip"[^>]*>(Outside Marshell|VS Code|Desktop app|Headless)<\/span>/);
+  it("marks a conversation run outside StackADE, and shows no mark for one run in it", () => {
+    expect(html({ entries: [entry({ client: "terminal" })] })).toMatch(/<span class="chip"[^>]*>Outside StackADE<\/span>/);
+    const own = html({ entries: [entry({ client: "stackade" })] });
+    expect(own).not.toMatch(/<span class="chip"[^>]*>(Outside StackADE|VS Code|Desktop app|Headless)<\/span>/);
   });
 
-  it("has a Where select with Any, Marshell and Outside Marshell, and a Show headless runs checkbox", () => {
+  it("has a Where select with Any, StackADE and Outside StackADE, and a Show headless runs checkbox", () => {
     const out = html();
     expect(out).toMatch(/<label[^>]*><span[^>]*>Where<\/span>/);
-    for (const o of ["Any", "Marshell", "Outside Marshell"]) expect(out).toContain(`>${o}</option>`);
+    for (const o of ["Any", "StackADE", "Outside StackADE"]) expect(out).toContain(`>${o}</option>`);
     expect(out).toMatch(/<input type="checkbox"[^>]*\/><span>Show headless runs<\/span>/);
   });
 

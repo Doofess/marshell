@@ -13,7 +13,7 @@ pub(crate) fn project_dir(project: &Path) -> PathBuf {
 }
 
 pub(crate) fn file_name(name: &str) -> String {
-    format!("marshell-{}.md", name.to_lowercase())
+    format!("stackade-{}.md", name.to_lowercase())
 }
 
 pub(crate) fn own_name(file_name: &str) -> Option<String> {
@@ -40,8 +40,8 @@ mod tests {
             project_dir(Path::new("/p")),
             Path::new("/p").join(".claude").join("rules")
         );
-        assert_eq!(file_name("Security"), "marshell-security.md");
-        assert_eq!(own_name("marshell-a.md"), Some("a".to_string()));
+        assert_eq!(file_name("Security"), "stackade-security.md");
+        assert_eq!(own_name("stackade-a.md"), Some("a".to_string()));
         assert_eq!(own_name("style.md"), None);
         assert_eq!(frontmatter(&[]), "");
         let g = ["src/**".to_string(), "tests/**".to_string()];

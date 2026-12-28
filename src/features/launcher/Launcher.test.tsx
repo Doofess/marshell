@@ -13,7 +13,7 @@ const html = (v: LauncherView = view()) => renderToStaticMarkup(<Launcher view={
 const count = (s: string, re: RegExp) => (s.match(re) ?? []).length;
 
 it("disables Administrator with the selected agent's reason, including a palette-requested start", () => {
-  const reason = "Codex 0.162.0 can't run as administrator. Marshell needs Codex 0.163.0 or newer to keep an administrator Codex apart from your other Codex sessions. Update Codex, then try again.";
+  const reason = "Codex 0.162.0 can't run as administrator. StackADE needs Codex 0.163.0 or newer to keep an administrator Codex apart from your other Codex sessions. Update Codex, then try again.";
   const programs = LAUNCH_AGENTS.map((p) => p.id === "codex" ? { ...p, adminUnavailable: reason } : p);
   for (const elevated of [false, true]) {
     const h = renderToStaticMarkup(<Launcher agents={programs} view={view({ choice: { ...DEFAULT_CHOICE, agent: "codex" }, elevated })} />);
@@ -160,7 +160,7 @@ describe("Launcher: what the shell offers", () => {
   });
   it("an_unreached_shell_shows_its_note_and_start_stays_enabled", () => {
     const h = on({}, { offer: { state: "unreached" } });
-    expect(h).toContain("Marshell couldn&#x27;t reach Ubuntu, so only the shell is offered.");
+    expect(h).toContain("StackADE couldn&#x27;t reach Ubuntu, so only the shell is offered.");
     expect(h).not.toMatch(/class="launcher__start"[^>]*disabled=""/);
     // The agent that was chosen is not started: the sentence and chip say so.
     expect(h).toContain('aria-label="Agent: none"');
@@ -185,7 +185,7 @@ describe("Launcher: what the shell offers", () => {
       const ids = new RegExp(`aria-label="${label}"[^>]*aria-describedby="([^"]+)"`).exec(h)?.[1]?.split(" ") ?? [];
       return ids.map((ref) => new RegExp(`<p class="launcher__reason" id="${ref}">([^<]*)</p>`).exec(h)?.[1] ?? `missing #${ref}`);
     };
-    expect(describedBy(on({}, { offer: { state: "unreached" } }), "Agent: none")).toEqual(["Marshell couldn&#x27;t reach Ubuntu, so only the shell is offered."]);
+    expect(describedBy(on({}, { offer: { state: "unreached" } }), "Agent: none")).toEqual(["StackADE couldn&#x27;t reach Ubuntu, so only the shell is offered."]);
     expect(describedBy(on({ agentsOpen: true }, { offer: ready }), "Agent: Claude")).toEqual([
       "Not in Ubuntu: Antigravity (not installed), GitHub Copilot (not installed)",
     ]);
@@ -414,16 +414,16 @@ describe("Launcher: the task name", () => {
   it("is there for just the shell, which has no prompt to name it from: an empty name hints at task-…", () => {
     const out = h({ choice: { ...on, agent: null }, taskName: "" });
     expect(out).toContain("Task name");
-    expect(out).toContain("Branch marshell/task-…");
+    expect(out).toContain("Branch stackade/task-…");
   });
   it("hints at the branch below the field, and at task-… when the name is empty", () => {
     const out = h();
-    expect(out).toContain("Branch marshell/fix-login");
-    expect(out.indexOf("Task name")).toBeLessThan(out.indexOf("Branch marshell/fix-login"));
-    expect(h({ taskName: "" })).toContain("Branch marshell/task-…");
+    expect(out).toContain("Branch stackade/fix-login");
+    expect(out.indexOf("Task name")).toBeLessThan(out.indexOf("Branch stackade/fix-login"));
+    expect(h({ taskName: "" })).toContain("Branch stackade/task-…");
   });
   it("hints at the name the core will make, not the raw text", () => {
-    expect(h({ taskName: "Fix Login!" })).toContain("Branch marshell/fix-login");
+    expect(h({ taskName: "Fix Login!" })).toContain("Branch stackade/fix-login");
   });
   it("the hint is tied to the field for a screen reader", () => {
     const out = h();
@@ -435,13 +435,13 @@ describe("Launcher: the task name", () => {
 
 describe("Launcher: confirm a task", () => {
   const on = { ...DEFAULT_CHOICE, worktree: true };
-  const cmds = ["git worktree add -b marshell/x C:/w/x main", "git status"];
+  const cmds = ["git worktree add -b stackade/x C:/w/x main", "git status"];
   const h = (confirm: LauncherView["confirm"], extra: Partial<ComponentProps<typeof Launcher>> = {}) =>
     renderToStaticMarkup(<Launcher view={view({ choice: on, taskName: "x", confirm })} paceChip={false} {...extra} />);
   it("swaps the sentence for a titled view with the commands and two buttons", () => {
     const out = h({ state: "ready", commands: cmds });
     expect(out).toContain("Start a task in a new worktree");
-    expect(out).toContain('aria-label="Commands Marshell will run"');
+    expect(out).toContain('aria-label="Commands StackADE will run"');
     expect(count(out, /<code[ >]/g)).toBe(2);
     expect(out).toContain(">Create and start<");
     expect(out).toContain(">Back<");
@@ -488,7 +488,7 @@ describe("Launcher: confirm a task", () => {
     expect(h({ state: "ready", commands: cmds })).not.toContain("aria-disabled");
   });
   it("shows a create failure once, as an alert, under the buttons", () => {
-    const out = h({ state: "ready", commands: cmds }, { error: "Git said: fatal: a branch named 'marshell/x' already exists" });
+    const out = h({ state: "ready", commands: cmds }, { error: "Git said: fatal: a branch named 'stackade/x' already exists" });
     expect(count(out, /role="alert"/g)).toBe(1);
     expect(out.indexOf(">Back<")).toBeLessThan(out.indexOf('role="alert"'));
   });
@@ -499,9 +499,9 @@ describe("Launcher: confirm a task", () => {
   });
 });
 
-describe("Launcher: confirm a task with a marshell.json", () => {
+describe("Launcher: confirm a task with a stackade.json", () => {
   const on = { ...DEFAULT_CHOICE, worktree: true };
-  const cmds = ["git worktree add -b marshell/x C:/w/x main", "git status"];
+  const cmds = ["git worktree add -b stackade/x C:/w/x main", "git status"];
   const h = (scripts: ReturnType<typeof confirmScripts>, extra: Partial<ComponentProps<typeof Launcher>> = {}) =>
     renderToStaticMarkup(<Launcher view={view({ choice: on, taskName: "x", confirm: { state: "ready", commands: cmds, ...(scripts === undefined ? {} : { scripts }) } })} paceChip={false} {...extra} />);
   it("asks for an untrusted file above the git commands, with Allow and create and Create without scripts", () => {
@@ -523,8 +523,8 @@ describe("Launcher: confirm a task with a marshell.json", () => {
     expect(out).not.toContain("Allow this repo");
   });
   it("shows a problem as one line and keeps Create and start", () => {
-    const out = h(confirmScripts(scriptsFixture({ problem: "marshell.json: bad json" })));
-    expect(out).toContain("marshell.json: bad json");
+    const out = h(confirmScripts(scriptsFixture({ problem: "stackade.json: bad json" })));
+    expect(out).toContain("stackade.json: bad json");
     expect(out).not.toContain("Allow this repo");
     expect(out).toContain(">Create and start<");
     expect(count(out, /<code[ >]/g)).toBe(2);
@@ -535,7 +535,7 @@ describe("Launcher: confirm a task with a marshell.json", () => {
     expect(out).toContain(">Start without setup<");
     expect(out).not.toContain("git worktree add");
     expect(out).not.toContain(">Back<");
-    expect(out).not.toContain("Marshell will run these commands");
+    expect(out).not.toContain("StackADE will run these commands");
   });
 });
 
@@ -780,7 +780,7 @@ it("lets an administrator start with unreadable Antigravity settings proceed onl
   const programs = LAUNCH_AGENTS.map((p) => p.id === "antigravity" ? { ...p, adminSetupFailed: true } : p);
   const v = view({ choice: { ...DEFAULT_CHOICE, agent: "antigravity" }, elevated: true });
   const h = renderToStaticMarkup(<Launcher view={v} agents={programs} />);
-  expect(h).toContain("Marshell couldn&#x27;t read Antigravity&#x27;s settings, so it may skip every prompt.");
+  expect(h).toContain("StackADE couldn&#x27;t read Antigravity&#x27;s settings, so it may skip every prompt.");
   expect(h).toContain('type="checkbox"');
   expect(h).toMatch(/class="launcher__start"[^>]*disabled=""/);
   expect(renderToStaticMarkup(<Launcher view={{ ...v, bypassAcknowledged: true }} agents={programs} />)).not.toMatch(/class="launcher__start"[^>]*disabled=""/);

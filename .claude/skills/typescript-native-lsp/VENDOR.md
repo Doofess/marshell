@@ -6,7 +6,7 @@
   - The files were copied at `0655ebf3ffec64a4110c9d0044df15fe34c0d168`, one docs-only commit later on main ("docs: shorten the README and move the detail into docs/").
   - The vendored paths are identical at both.
 - Licence: MIT, in `LICENSE`.
-- Vendored: 2026-11-28, for Marshell only. It loads as `typescript-native-lsp@skills-dir`, and `.claude/settings.json` turns it on.
+- Vendored: 2026-11-28, for StackADE only. It loads as `typescript-native-lsp@skills-dir`, and `.claude/settings.json` turns it on.
 
 It runs TypeScript 7's own language server (`tsc --lsp --stdio`) from the checkout's `node_modules`. Its diagnostics bridge asks for each edited file's errors and passes them to Claude Code, because TypeScript 7 doesn't push them.
 
@@ -27,7 +27,7 @@ The scripts' only non-Node import, `vscode-languageserver-protocol`, is type-onl
 
 ## Known limits
 
-- **Content mappers are on** (the plugin's `content_mappers` option defaults to true). A project setting can't turn it off, because plugin options live in user or managed settings. It's inert with TypeScript 7.0.2, and Marshell's `tsconfig.json` declares no content mappers. From TypeScript 7.1, a `contentMappers` entry in a tsconfig would make the server run the command it names in every session, so review any tsconfig change that adds one.
+- **Content mappers are on** (the plugin's `content_mappers` option defaults to true). A project setting can't turn it off, because plugin options live in user or managed settings. It's inert with TypeScript 7.0.2, and StackADE's `tsconfig.json` declares no content mappers. From TypeScript 7.1, a `contentMappers` entry in a tsconfig would make the server run the command it names in every session, so review any tsconfig change that adds one.
 - **Idle shutdown:** the server stops after 10 minutes without requests, and starts again on the next one.
 
 The upstream marketplace file, tests, docs, CI and npm files are not copied.

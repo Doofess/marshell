@@ -11,7 +11,7 @@ import { copyFileSync, existsSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const PROGRAMS = ["marshell-hook.exe", "marshell.exe", "marshell-host.exe"];
+const PROGRAMS = ["stackade-hook.exe", "stade.exe", "stackade-host.exe"];
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const from = join(root, "target", "release");

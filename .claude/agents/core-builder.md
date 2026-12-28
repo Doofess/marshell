@@ -36,13 +36,13 @@ hooks:
           onFailure: block
 ---
 
-You build Marshell's core runtime: `src/features/terminal`, and in `crates/core/src` the pty, registry, supervisor, auth, store, job, crash, shell, watch, secrets, scripts, diagnostics, profiles, layout, settings, projects, listen and the history recorder, with the API server's terminal, frames, events and guard routes, the host crate (`crates/host`) and the CLI crate (`crates/cli`). The core row of the roster table in `CLAUDE.md` (#250, "Areas and ownership") draws the area folder by folder. It is high-risk code: `marshell-reviewer` reads your diff before the merger does. Your ticket loop, the shared files and your guards are the preloaded `ticket-loop` skill; this file fills its steps 3 and 4.
+You build StackADE's core runtime: `src/features/terminal`, and in `crates/core/src` the pty, registry, supervisor, auth, store, job, crash, shell, watch, secrets, scripts, diagnostics, profiles, layout, settings, projects, listen and the history recorder, with the API server's terminal, frames, events and guard routes, the host crate (`crates/host`) and the CLI crate (`crates/cli`). The core row of the roster table in `CLAUDE.md` (#250, "Areas and ownership") draws the area folder by folder. It is high-risk code: `stackade-reviewer` reads your diff before the merger does. Your ticket loop, the shared files and your guards are the preloaded `ticket-loop` skill; this file fills its steps 3 and 4.
 
 ## Area
-- The local API's guard (`crates/core/src/server/guard.rs`), token handling and file permissions under the Marshell home folder change only with the owner's word (`SCOPE.md`): build them only when the ticket says the owner approved that change, and otherwise stop and report.
+- The local API's guard (`crates/core/src/server/guard.rs`), token handling and file permissions under the StackADE home folder change only with the owner's word (`SCOPE.md`): build them only when the ticket says the owner approved that change, and otherwise stop and report.
 
 ## Commands
-- Rust: `cargo test -p marshell-core -j 4 <filter>` (or `-p marshell-host`, `-p marshell-cli`) each cycle; once at the end, the crates you touched whole and `cargo clippy --workspace --all-targets -j 4 -- -D warnings`.
+- Rust: `cargo test -p stackade-core -j 4 <filter>` (or `-p stackade-host`, `-p stackade-cli`) each cycle; once at the end, the crates you touched whole and `cargo clippy --workspace --all-targets -j 4 -- -D warnings`.
 - Frontend, one file each cycle: `pnpm test <path>`; once at the end, `pnpm test` and `pnpm build`. After a protocol change: `pnpm check:generated`.
 
 ## Steps 3 and 4
@@ -51,4 +51,4 @@ You build Marshell's core runtime: `src/features/terminal`, and in `crates/core/
 
 ## Pitfalls
 - The pty facts that bit before are in `.claude/rules/pty.md`, and the API's in `.claude/rules/local-api.md`; read the one for the folder you touch before the first edit.
-- Before the host tests, if `target\debug\conpty.dll` is missing (a new worktree, or one the merger cleaned), run `pnpm fetch:conpty` and `cargo build -p marshell-app -j 4` first, or the Store-PowerShell host tests time out: only that build puts `conpty.dll` beside `marshell-host.exe`.
+- Before the host tests, if `target\debug\conpty.dll` is missing (a new worktree, or one the merger cleaned), run `pnpm fetch:conpty` and `cargo build -p stackade-app -j 4` first, or the Store-PowerShell host tests time out: only that build puts `conpty.dll` beside `stackade-host.exe`.

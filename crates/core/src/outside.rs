@@ -1,9 +1,9 @@
-//! "Copy resume command" and "Open in system terminal": the two ways to continue a session outside Marshell.
+//! "Copy resume command" and "Open in system terminal": the two ways to continue a session outside StackADE.
 //! Both are built from what the core holds (the tab, its history row, its profile), never from a request body.
 
 use crate::profiles::detect::{posix_quote, powershell_quote};
-use marshell_protocol::api::ShellFamily;
-use marshell_protocol::brand;
+use stackade_protocol::api::ShellFamily;
+use stackade_protocol::brand;
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::io;
@@ -64,10 +64,10 @@ pub(crate) fn needs_a_prompt(cwd: &str, harness: &str) -> bool {
     harness.contains(['%', '!']) || (cwd.contains('%') && read_with_cwd)
 }
 
-/// The variables Marshell sets on its own sessions. A terminal opened outside has none of them.
+/// The variables StackADE sets on its own sessions. A terminal opened outside has none of them.
 /// `SESSION_NUMBER` is what builds before slice 6aa-1 set; it is still stripped so a terminal opened by an older build
 /// doesn't hand it on.
-fn marshell_markers() -> [String; 5] {
+fn stackade_markers() -> [String; 5] {
     ["TAB_ID", "TERMINAL_ID", "AGENT", "SESSION_NUMBER", "TAB_GENERATION"].map(brand::env_var)
 }
 
@@ -81,21 +81,21 @@ pub(crate) fn same_name(a: &str, b: &str) -> bool {
 }
 
 fn is_marker(name: &str) -> bool {
-    marshell_markers().iter().any(|marker| same_name(name, marker))
+    stackade_markers().iter().any(|marker| same_name(name, marker))
 }
 
-/// The environment for the outside terminal: the profile's own variables without Marshell's session markers, and
+/// The environment for the outside terminal: the profile's own variables without StackADE's session markers, and
 /// the names the child must not inherit from the app (the markers again, in case the app was started from one of
 /// its own sessions, the Claude Code session it may have been started from, as a session drops them, and Windows
 /// Terminal's own names, which say the program runs in a Windows Terminal tab). Never
-/// `PATH` with Marshell's `bin` folder in it: that is a session's environment only.
+/// `PATH` with StackADE's `bin` folder in it: that is a session's environment only.
 pub fn outside_env(profile_env: &[(String, String)]) -> (Vec<(String, String)>, Vec<String>) {
     let kept = profile_env
         .iter()
         .filter(|(name, _)| !is_marker(name))
         .cloned()
         .collect();
-    let removed = marshell_markers()
+    let removed = stackade_markers()
         .into_iter()
         .chain(crate::agents::INHERITED_MARKERS.iter().map(|name| name.to_string()))
         .chain(crate::pty::HOST_TERMINAL_MARKERS.iter().map(|name| name.to_string()))
@@ -122,8 +122,8 @@ fn without_folder(path: &str, bin: &Path) -> String {
 }
 
 /// The whole environment of the console: `base` (what a session starts from, see `detect::session_base_env`)
-/// without Marshell's session markers, the profile's own variables over it as a session has them, and no `bin`
-/// folder of Marshell's in any `PATH`.
+/// without StackADE's session markers, the profile's own variables over it as a session has them, and no `bin`
+/// folder of StackADE's in any `PATH`.
 pub fn console_env(
     base: impl IntoIterator<Item = (String, String)>,
     profile_env: &[(String, String)],
@@ -147,7 +147,7 @@ pub fn console_env(
 }
 
 /// The PATH the console's program is looked up on: the profile's own when it sets one, else `tab_path` (the PATH a
-/// session's program is looked up on), without Marshell's `bin` folder.
+/// session's program is looked up on), without StackADE's `bin` folder.
 pub fn lookup_path(
     profile_env: &[(String, String)],
     tab_path: Option<std::ffi::OsString>,
@@ -201,8 +201,8 @@ enum Entry {
     Open(Arc<dyn Fn() -> bool + Send + Sync>),
 }
 
-/// The consoles Marshell opened, kept per conversation while they run, so a conversation is never resumed a second
-/// time next to the console that holds it. In memory only: it is forgotten when Marshell quits. What it can't know:
+/// The consoles StackADE opened, kept per conversation while they run, so a conversation is never resumed a second
+/// time next to the console that holds it. In memory only: it is forgotten when StackADE quits. What it can't know:
 /// a console it didn't open, and an agent ending while its window stays (the console is `pwsh -NoExit`, so the
 /// probe follows the window, not the agent).
 #[derive(Clone, Default)]
@@ -286,7 +286,7 @@ impl Drop for Reservation {
 }
 
 /// Starts `argv` in a new console window in `cwd`, and doesn't wait for it. Windows hands the console to the
-/// terminal app the person chose, so Marshell picks none. `env` is the console's whole environment.
+/// terminal app the person chose, so StackADE picks none. `env` is the console's whole environment.
 #[cfg(windows)]
 pub fn open_console(
     argv: &[String],
@@ -356,7 +356,7 @@ mod console {
     }
 
     /// The creation flags of the console: `console` (its own window), a Unicode environment, and out of the app's
-    /// job so closing Marshell doesn't close it.
+    /// job so closing StackADE doesn't close it.
     pub(super) fn flags(console: u32, breakaway: bool) -> u32 {
         let flags = console | CREATE_UNICODE_ENVIRONMENT;
         if breakaway {
@@ -595,7 +595,7 @@ mod console {
             Ok(Process(info.hProcess))
         };
         let process = match launch(true) {
-            // A job that doesn't allow breakaway refuses it. The console then stays in Marshell's job, which is
+            // A job that doesn't allow breakaway refuses it. The console then stays in StackADE's job, which is
             // better than no console: it opens either way.
             Err(err) if err.raw_os_error() == Some(ERROR_ACCESS_DENIED) => launch(false)?,
             other => other?,
@@ -613,7 +613,7 @@ pub fn open_console(_: &[String], _: &[(String, String)], _: Option<&OsStr>, _: 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use marshell_protocol::api::ShellFamily;
+    use stackade_protocol::api::ShellFamily;
 
     fn env(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
         pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
@@ -644,23 +644,23 @@ mod tests {
     }
 
     #[test]
-    fn open_outside_env_drops_marshell_vars() {
+    fn open_outside_env_drops_stackade_vars() {
         let profile = env(&[
-            ("MARSHELL_TAB_ID", "t1"),
-            ("marshell_terminal_id", "t3"),
-            ("marshell_session_number", "3"),
-            ("MARSHELL_AGENT", "claude"),
-            ("marshell_tab_generation", "2"),
+            ("STACKADE_TAB_ID", "t1"),
+            ("stackade_terminal_id", "t3"),
+            ("stackade_session_number", "3"),
+            ("STACKADE_AGENT", "claude"),
+            ("stackade_tab_generation", "2"),
             ("EDITOR", "vim"),
         ]);
         let (kept, removed) = outside_env(&profile);
         assert_eq!(kept, env(&[("EDITOR", "vim")]));
         for name in [
-            "MARSHELL_TAB_ID",
-            "MARSHELL_TERMINAL_ID",
-            "MARSHELL_AGENT",
-            "MARSHELL_SESSION_NUMBER",
-            "MARSHELL_TAB_GENERATION",
+            "STACKADE_TAB_ID",
+            "STACKADE_TERMINAL_ID",
+            "STACKADE_AGENT",
+            "STACKADE_SESSION_NUMBER",
+            "STACKADE_TAB_GENERATION",
         ] {
             assert!(removed.iter().any(|r| r == name), "{name} not removed: {removed:?}");
         }
@@ -693,27 +693,27 @@ mod tests {
     fn console_env_keeps_what_only_the_app_has_and_drops_the_markers() {
         let base = pairs(&[
             ("CLAUDE_CONFIG_DIR", "C:\\scratch"),
-            ("MARSHELL_TAB_ID", "t1"),
-            ("marshell_agent", "claude"),
-            ("MARSHELL_TERMINAL_ID", "t3"),
-            ("MARSHELL_SESSION_NUMBER", "3"),
-            ("MARSHELL_TAB_GENERATION", "2"),
+            ("STACKADE_TAB_ID", "t1"),
+            ("stackade_agent", "claude"),
+            ("STACKADE_TERMINAL_ID", "t3"),
+            ("STACKADE_SESSION_NUMBER", "3"),
+            ("STACKADE_TAB_GENERATION", "2"),
             ("CLAUDECODE", "1"),
             ("CLAUDE_CODE_SESSION_ID", "s1"),
             ("CLAUDE_CODE_GIT_BASH_PATH", "C:\\git\\bash.exe"),
             ("EDITOR", "nano"),
         ]);
-        let profile = pairs(&[("EDITOR", "vim"), ("MARSHELL_AGENT", "codex")]);
+        let profile = pairs(&[("EDITOR", "vim"), ("STACKADE_AGENT", "codex")]);
         let env = console_env(base, &profile, Path::new("C:\\m\\bin"));
         assert_eq!(value(&env, "CLAUDE_CONFIG_DIR"), Some("C:\\scratch"));
         assert_eq!(value(&env, "EDITOR"), Some("vim"), "the profile's value wins");
         assert_eq!(env.iter().filter(|(n, _)| same_name(n, "EDITOR")).count(), 1);
         for marker in [
-            "MARSHELL_TAB_ID",
-            "MARSHELL_AGENT",
-            "MARSHELL_TERMINAL_ID",
-            "MARSHELL_SESSION_NUMBER",
-            "MARSHELL_TAB_GENERATION",
+            "STACKADE_TAB_ID",
+            "STACKADE_AGENT",
+            "STACKADE_TERMINAL_ID",
+            "STACKADE_SESSION_NUMBER",
+            "STACKADE_TAB_GENERATION",
             "CLAUDECODE",
             "CLAUDE_CODE_SESSION_ID",
         ] {
@@ -727,7 +727,7 @@ mod tests {
     fn console_env_never_has_the_bin_folder_in_path() {
         let bin = Path::new("/m/bin");
         let path = |parts: &[&str]| std::env::join_paths(parts).unwrap().to_string_lossy().into_owned();
-        // The app's own PATH (started from a Marshell session) holds it; the profile's PATH may too.
+        // The app's own PATH (started from a StackADE session) holds it; the profile's PATH may too.
         let base = pairs(&[("PATH", &path(&["/m/bin", "/usr/bin"]))]);
         let env = console_env(base.clone(), &[], bin);
         assert_eq!(value(&env, "PATH"), Some(path(&["/usr/bin"]).as_str()));
@@ -907,14 +907,14 @@ mod tests {
             let base = vec![
                 pair("Path", "C:\\bin"),
                 pair("zeta", "1"),
-                pair("MARSHELL_TAB_ID", "t"),
+                pair("STACKADE_TAB_ID", "t"),
                 pair("Alpha", "a"),
             ];
             let env = vec![
                 ("PATH".to_string(), "C:\\other".to_string()),
                 ("beta".to_string(), "b".to_string()),
             ];
-            let block = env_block(base, &env, &strings(&["marshell_tab_id"])).unwrap();
+            let block = env_block(base, &env, &strings(&["stackade_tab_id"])).unwrap();
             assert_eq!(block_items(&block), ["Alpha=a", "beta=b", "PATH=C:\\other", "zeta=1"]);
         }
 
@@ -948,15 +948,15 @@ mod tests {
         fn resolve_program_never_looks_in_the_current_directory() {
             let here = tempfile::tempdir().unwrap();
             let elsewhere = tempfile::tempdir().unwrap();
-            std::fs::write(here.path().join("zz-marshell-probe.exe"), b"").unwrap();
+            std::fs::write(here.path().join("zz-stackade-probe.exe"), b"").unwrap();
             // A relative entry (the current directory) and an empty one are skipped; the folder with the file
             // isn't on the path.
             let path = std::env::join_paths([Path::new("."), Path::new(""), elsewhere.path()]).unwrap();
-            let err = resolve_program("zz-marshell-probe", Some(&path), Some(OsStr::new(".EXE"))).unwrap_err();
+            let err = resolve_program("zz-stackade-probe", Some(&path), Some(OsStr::new(".EXE"))).unwrap_err();
             assert_eq!(err.kind(), ErrorKind::NotFound);
-            let err = resolve_program("zz-marshell-probe.exe", Some(&path), None).unwrap_err();
+            let err = resolve_program("zz-stackade-probe.exe", Some(&path), None).unwrap_err();
             assert_eq!(err.kind(), ErrorKind::NotFound);
-            let err = resolve_program("zz-marshell-probe", None, None).unwrap_err();
+            let err = resolve_program("zz-stackade-probe", None, None).unwrap_err();
             assert_eq!(err.kind(), ErrorKind::NotFound);
         }
 
@@ -964,33 +964,33 @@ mod tests {
         fn resolve_program_searches_the_path_with_the_extensions() {
             let dir = tempfile::tempdir().unwrap();
             let other = tempfile::tempdir().unwrap();
-            std::fs::write(dir.path().join("zz-marshell-probe.exe"), b"").unwrap();
-            std::fs::write(dir.path().join("zz-marshell-plain"), b"").unwrap();
+            std::fs::write(dir.path().join("zz-stackade-probe.exe"), b"").unwrap();
+            std::fs::write(dir.path().join("zz-stackade-plain"), b"").unwrap();
             let path = std::env::join_paths([other.path(), dir.path()]).unwrap();
             let exts = OsStr::new(".COM;.EXE;.CMD");
             // The extension is the one PATHEXT spells, and the file system ignores its case.
-            let found = resolve_program("zz-marshell-probe", Some(&path), Some(exts)).unwrap();
-            assert_eq!(found, dir.path().join("zz-marshell-probe.EXE"));
+            let found = resolve_program("zz-stackade-probe", Some(&path), Some(exts)).unwrap();
+            assert_eq!(found, dir.path().join("zz-stackade-probe.EXE"));
             // With an extension the name is used as it is.
-            let found = resolve_program("zz-marshell-probe.exe", Some(&path), Some(exts)).unwrap();
-            assert_eq!(found, dir.path().join("zz-marshell-probe.exe"));
+            let found = resolve_program("zz-stackade-probe.exe", Some(&path), Some(exts)).unwrap();
+            assert_eq!(found, dir.path().join("zz-stackade-probe.exe"));
             // Without one, a file with none is not a program.
-            let err = resolve_program("zz-marshell-plain", Some(&path), Some(exts)).unwrap_err();
+            let err = resolve_program("zz-stackade-plain", Some(&path), Some(exts)).unwrap_err();
             assert_eq!(err.kind(), ErrorKind::NotFound);
             // The default extensions apply when PATHEXT is unset.
-            assert!(resolve_program("zz-marshell-probe", Some(&path), None).is_ok());
+            assert!(resolve_program("zz-stackade-probe", Some(&path), None).is_ok());
         }
 
         #[test]
         fn resolve_program_uses_a_path_as_given() {
             let dir = tempfile::tempdir().unwrap();
-            let file = dir.path().join("zz-marshell-probe.exe");
+            let file = dir.path().join("zz-stackade-probe.exe");
             std::fs::write(&file, b"").unwrap();
             assert_eq!(resolve_program(file.to_str().unwrap(), None, None).unwrap(), file);
-            let no_ext = dir.path().join("zz-marshell-probe");
+            let no_ext = dir.path().join("zz-stackade-probe");
             let found = resolve_program(no_ext.to_str().unwrap(), None, None).unwrap();
-            assert_eq!(found, dir.path().join("zz-marshell-probe.EXE"));
-            let missing = dir.path().join("zz-marshell-missing.exe");
+            assert_eq!(found, dir.path().join("zz-stackade-probe.EXE"));
+            let missing = dir.path().join("zz-stackade-missing.exe");
             let err = resolve_program(missing.to_str().unwrap(), None, None).unwrap_err();
             assert_eq!(err.kind(), ErrorKind::NotFound);
         }
@@ -998,14 +998,14 @@ mod tests {
         #[test]
         fn resolve_program_refuses_a_relative_path_with_a_separator() {
             let here = tempfile::tempdir().unwrap();
-            std::fs::write(here.path().join("zz-marshell-probe.exe"), b"").unwrap();
+            std::fs::write(here.path().join("zz-stackade-probe.exe"), b"").unwrap();
             for name in [
-                ".\\zz-marshell-probe.exe",
-                "sub\\zz-marshell-probe.exe",
-                "./zz-marshell-probe.exe",
-                "..\\zz-marshell-probe",
-                "\\zz-marshell-probe.exe",
-                "C:zz-marshell-probe.exe",
+                ".\\zz-stackade-probe.exe",
+                "sub\\zz-stackade-probe.exe",
+                "./zz-stackade-probe.exe",
+                "..\\zz-stackade-probe",
+                "\\zz-stackade-probe.exe",
+                "C:zz-stackade-probe.exe",
             ] {
                 let err = resolve_program(name, None, None).unwrap_err();
                 assert_eq!(err.kind(), ErrorKind::InvalidInput, "{name}");
@@ -1053,7 +1053,7 @@ mod tests {
                 .err()
                 .expect("refused");
             assert_eq!(err.kind(), ErrorKind::InvalidInput);
-            let argv = strings(&["zz-marshell-no-such-program"]);
+            let argv = strings(&["zz-stackade-no-such-program"]);
             let path = std::env::var_os("PATH");
             let err = start(&argv, &[], path.as_deref(), Path::new("."), CREATE_NO_WINDOW)
                 .err()
@@ -1064,11 +1064,11 @@ mod tests {
         #[test]
         fn start_finds_the_program_on_the_path_it_is_given() {
             let dir = tempfile::tempdir().unwrap();
-            let bat = dir.path().join("zz-marshell-probe.cmd");
+            let bat = dir.path().join("zz-stackade-probe.cmd");
             std::fs::write(&bat, b"@echo off\r\n").unwrap();
             // Found on the given PATH (and, being a batch file, refused for that reason, not as missing).
             let path = std::env::join_paths([dir.path()]).unwrap();
-            let argv = strings(&["zz-marshell-probe"]);
+            let argv = strings(&["zz-stackade-probe"]);
             let pathext = [("PATHEXT".to_string(), ".EXE;.CMD".to_string())];
             let err = start(&argv, &pathext, Some(&path), dir.path(), CREATE_NO_WINDOW)
                 .err()
@@ -1084,7 +1084,7 @@ mod tests {
         #[test]
         fn start_does_not_run_a_batch_file_it_cannot_escape_yet() {
             let dir = tempfile::tempdir().unwrap();
-            let bat = dir.path().join("zz-marshell-probe.BAT");
+            let bat = dir.path().join("zz-stackade-probe.BAT");
             std::fs::write(&bat, b"@echo off\r\n").unwrap();
             let argv = vec![bat.to_str().unwrap().to_string()];
             let err = start(&argv, &[], None, dir.path(), CREATE_NO_WINDOW)

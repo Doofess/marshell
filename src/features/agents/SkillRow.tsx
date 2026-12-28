@@ -10,24 +10,24 @@ export type SkillRowHandlers = { install(): void; remove(): void; apply(): void;
 function stateOf(setup: AgentSetup): { line: string; label: string; act: "install" | "remove" } | { line: string; label?: undefined; act?: undefined } {
   switch (setup.skill) {
     case "none":
-      return { line: "Not installed.", label: "Install the marshell skill", act: "install" };
+      return { line: "Not installed.", label: "Install the stackade skill", act: "install" };
     case "installed":
-      return { line: `Installed in ${setup.skill_path}.`, label: "Remove the marshell skill", act: "remove" };
+      return { line: `Installed in ${setup.skill_path}.`, label: "Remove the stackade skill", act: "remove" };
     case "outdated":
-      return { line: "A newer version is ready.", label: "Update the marshell skill", act: "install" };
+      return { line: "A newer version is ready.", label: "Update the stackade skill", act: "install" };
     case "edited":
-      return { line: "Changed since Marshell wrote it. Updating shows what changes.", label: "Update the marshell skill", act: "install" };
+      return { line: "Changed since StackADE wrote it. Updating shows what changes.", label: "Update the stackade skill", act: "install" };
     case "unavailable":
-      return { line: setup.skill_problem ?? "Marshell can't change the marshell skill file." };
+      return { line: setup.skill_problem ?? "StackADE can't change the stackade skill file." };
   }
 }
 
-/** One agent's marshell skill (docs/PLAN.md slice 6h2): its state, and the preview, diff and Apply of an install, update or removal. */
+/** One agent's stackade skill (docs/PLAN.md slice 6h2): its state, and the preview, diff and Apply of an install, update or removal. */
 export function SkillRow({ agent, setup, flow, on }: { agent: HookAgent; setup: AgentSetup; flow: SkillFlow | null; on: SkillRowHandlers }) {
   const { line, label, act } = stateOf(setup);
   const block = flow?.preview ? removalBlock(flow.preview) : undefined;
   return (
-    <section className="agents-dialog__skill" aria-label="marshell skill" data-agent-skill={agent}>
+    <section className="agents-dialog__skill" aria-label="stackade skill" data-agent-skill={agent}>
       <p className="agents-dialog__line" dir="auto">
         {line}
       </p>
@@ -49,7 +49,7 @@ export function SkillRow({ agent, setup, flow, on }: { agent: HookAgent; setup: 
               View exact changes
             </button>
           </div>
-          {flow.open && <DiffView diff={previewDiff(flow.preview)} label="Exact changes to the marshell skill" />}
+          {flow.open && <DiffView diff={previewDiff(flow.preview)} label="Exact changes to the stackade skill" />}
         </>
       )}
       {flow?.conflict && (

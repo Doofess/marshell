@@ -8,8 +8,8 @@ mod common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use marshell_core::server::{AppState, router};
-use marshell_protocol::api::{Profile, ShellFamily};
+use stackade_core::server::{AppState, router};
+use stackade_protocol::api::{Profile, ShellFamily};
 use std::path::Path;
 use std::time::{Duration, Instant};
 use tower::ServiceExt;
@@ -19,7 +19,7 @@ const PORT: u16 = 5555;
 const ORIGIN: &str = "http://tauri.localhost";
 /// A copy of fake-agent that `agent_in` reads as Codex (the `codex-` prefix), under a name no real
 /// program uses. Never `codex.exe`: the person's own Codex runs on this machine.
-const CODEX_COPY: &str = "codex-marshell-test.exe";
+const CODEX_COPY: &str = "codex-stackade-test.exe";
 
 fn profile(id: &str, family: ShellFamily, command: Vec<String>) -> Profile {
     Profile {
@@ -202,7 +202,7 @@ async fn a_shell_running_an_agent_names_it() {
     std::fs::remove_dir_all(dir.path()).ok();
     let r = found.expect("no foreground within 10 s");
     assert_eq!(r["foreground"]["agent"], "codex");
-    assert_eq!(r["foreground"]["program"], "codex-marshell-test");
+    assert_eq!(r["foreground"]["program"], "codex-stackade-test");
     // The launch agent does not change: Restart and Mode read it.
     assert!(r["agent"].is_null());
 }
@@ -339,7 +339,7 @@ async fn a_tab_launched_as_claude_runs_the_agent_that_took_its_place() {
     let home = tempfile::tempdir().unwrap();
     let work = tempfile::tempdir().unwrap();
     let own = serde_json::json!({
-        "id": "stand-in", "name": "Stand in", "cli": "Stand in", "mark": "copilot", "commands": ["stand-in-marshell-test"],
+        "id": "stand-in", "name": "Stand in", "cli": "Stand in", "mark": "copilot", "commands": ["stand-in-stackade-test"],
         "exe_names": ["fake-agent"], "prompt": {"style": "flag", "flag": "--prompt"}, "continue": null,
         "modes": {"manual": []},
     });

@@ -154,7 +154,7 @@ describe("menu shortcut", () => {
 });
 
 describe("Ctrl+Shift+B", () => {
-  it("is no Marshell shortcut on any system, so the terminal gets it", () => {
+  it("is no StackADE shortcut on any system, so the terminal gets it", () => {
     expect(sessionShortcut(ev("KeyB", cs), "windows")).toBeNull();
     expect(sessionShortcut(ev("KeyB", cs), "linux")).toBeNull();
     expect(sessionShortcut(ev("KeyB", { metaKey: true }), "mac")).toBeNull();

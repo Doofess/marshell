@@ -7,7 +7,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
-use marshell_protocol::brand;
+use stackade_protocol::brand;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::Instant;
@@ -112,7 +112,7 @@ async fn run(socket: WebSocket, session: Arc<Session>, st: AppState, tab: String
         tokio::select! {
             msg = rx.next() => match msg {
                 Some(Ok(Message::Binary(frame))) => match decode_client(&frame) {
-                    // An administrator session takes input and resizes only from Marshell's own window, through
+                    // An administrator session takes input and resizes only from StackADE's own window, through
                     // the in-process door; the socket carries its output and acks. There is no error frame.
                     Some(ClientFrame::Input(_) | ClientFrame::Resize(_)) if session.is_elevated() => {
                         tracing::warn!(tab = %tab, "dropped a socket frame for an administrator session");

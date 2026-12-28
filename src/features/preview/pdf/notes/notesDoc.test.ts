@@ -337,7 +337,7 @@ describe("notesDoc draft", () => {
   });
 
   it("notesDoc_draft_refused_keeps_the_notes_and_says_why", () => {
-    const line = "Marshell keeps at most 1 GB of unsaved PDF notes. Save some PDFs first.";
+    const line = "StackADE keeps at most 1 GB of unsaved PDF notes. Save some PDFs first.";
     const { state, effects } = run(dirty(), { type: "draftRefused", line });
     expect(state).toMatchObject({ dirty: true, line });
     expect(types(effects)).not.toContain("load");
@@ -414,7 +414,7 @@ describe("PR review 6q-6: answers that come late", () => {
     expect(sent.state).toMatchObject({ dirty: true, saving: true });
   });
   it("a draft refused after the notes were saved leaves the tab saved and says nothing", () => {
-    const out = run(doc(), { type: "draftRefused", line: "Marshell keeps at most 1 GB of unsaved PDF notes. Save some PDFs first." });
+    const out = run(doc(), { type: "draftRefused", line: "StackADE keeps at most 1 GB of unsaved PDF notes. Save some PDFs first." });
     expect(out.state).toMatchObject({ dirty: false, line: null });
     expect(out.effects).toEqual([]);
   });

@@ -118,7 +118,7 @@ describe("history", () => {
     await expect(history.patch(endpoint, "claude", "s", {})).rejects.toBeInstanceOf(ApiError);
   });
 
-  it("removes Marshell's copy with DELETE and returns the reason for a 409", async () => {
+  it("removes StackADE's copy with DELETE and returns the reason for a 409", async () => {
     const f = respond(null, 204);
     vi.stubGlobal("fetch", f);
     await expect(history.remove(endpoint, "claude", "s")).resolves.toEqual({ ok: true });

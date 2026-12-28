@@ -48,7 +48,7 @@ export function mainAreaHidden(f: Pick<OnScreenFacts, "mainView" | "layers" | "p
  * What the window tells the core it shows. `visible_tabs` are the terminals drawn at their last line with nothing hiding them: the
  * main area's and the shell panel's, whatever the window's focus (the core counts them only while it has focus). `main_tab` is the
  * terminal the main area draws whatever its scroll, or null while something hides the main area, so Mark unread's hold can tell
- * "another view and back" from a scroll. Peek and `marshell send` never take part: they draw no terminal in the app.
+ * "another view and back" from a scroll. Peek and `stade send` never take part: they draw no terminal in the app.
  */
 export function onScreenReport(f: OnScreenFacts): ViewReport {
   const windowHidden = f.layers.some((l) => HIDING.has(l));

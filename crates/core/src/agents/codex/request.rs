@@ -3,10 +3,10 @@
 use super::status::{first_patch_file, patch_files};
 use crate::agents::common::{DENIED_TEXT, flatten_input};
 use crate::hooks::{holds::PendingPermission, risk};
-use marshell_protocol::hook::{
+use serde_json::{Value, json};
+use stackade_protocol::hook::{
     DiffKind, DiffLine, PermissionBehavior, PermissionDecision, PermissionDetail, PermissionScope, PermissionView,
 };
-use serde_json::{Value, json};
 use std::path::Path;
 
 /// Describes the request. `Bash` is a command, `apply_patch` an edit, and anything else (an MCP tool
@@ -81,7 +81,7 @@ fn later_file_risk(request: &Value, cwd: &Path) -> Option<String> {
     })
 }
 
-/// Builds a card without changing the held request or answering it. Codex keeps no rule from Marshell,
+/// Builds a card without changing the held request or answering it. Codex keeps no rule from StackADE,
 /// so there is no always rule.
 pub fn view(p: &PendingPermission) -> Option<PermissionView> {
     let tab = p.tab.clone()?;
@@ -100,7 +100,7 @@ pub fn view(p: &PendingPermission) -> Option<PermissionView> {
 }
 
 /// The hook output that carries `decision` back to Codex, or why it can't. Codex keeps no rule from
-/// Marshell, so the project scope is refused; an allow for the session is an allow once.
+/// StackADE, so the project scope is refused; an allow for the session is an allow once.
 pub fn permission_output(decision: &PermissionDecision, _request: &Value) -> Result<Value, &'static str> {
     let decision = match decision.behavior {
         PermissionBehavior::Deny => {
@@ -114,7 +114,7 @@ pub fn permission_output(decision: &PermissionDecision, _request: &Value) -> Res
         PermissionBehavior::Allow => {
             if decision.scope == PermissionScope::Project {
                 return Err(
-                    "Codex can't keep an always-allow rule from Marshell. Allow once, or answer in the terminal.",
+                    "Codex can't keep an always-allow rule from StackADE. Allow once, or answer in the terminal.",
                 );
             }
             json!({ "behavior": "allow" })
@@ -283,7 +283,7 @@ mod tests {
                 &shell(),
             )
             .unwrap();
-            assert_eq!(out["hookSpecificOutput"]["decision"]["message"], "Denied in Marshell.");
+            assert_eq!(out["hookSpecificOutput"]["decision"]["message"], "Denied in StackADE.");
         }
     }
 
@@ -294,7 +294,7 @@ mod tests {
                 &decision(PermissionBehavior::Allow, PermissionScope::Project, None),
                 &shell()
             ),
-            Err("Codex can't keep an always-allow rule from Marshell. Allow once, or answer in the terminal.")
+            Err("Codex can't keep an always-allow rule from StackADE. Allow once, or answer in the terminal.")
         );
     }
 }

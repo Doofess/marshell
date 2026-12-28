@@ -1,4 +1,4 @@
-//! Tasks: git worktrees that Marshell made, kept in `~/.marshell/tasks.json`.
+//! Tasks: git worktrees that StackADE made, kept in `~/.stackade/tasks.json`.
 //! Creating one runs a single git command, and the user sees that command before it runs.
 
 use crate::git::{self, GitStep};
@@ -6,11 +6,11 @@ use crate::projects;
 use crate::scripts;
 use crate::server::AppState;
 use crate::store::{self, Versioned};
-use marshell_protocol::api::{
+use serde::{Deserialize, Serialize};
+use stackade_protocol::api::{
     ChangedFile, MergeOutcome, MergePlan, MergeRequest, RemovePlan, RemoveRequest, SessionInfo, SessionState, Task,
     TaskChanges, TaskCreateRequest, TaskPlan,
 };
-use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -126,7 +126,7 @@ pub fn plan_create(home: &Path, cwd: &Path, name: &str, _now_ms: u64) -> Result<
             (false, 1) => wanted.clone(),
             (false, n) => format!("{wanted}-{n}"),
         };
-        let branch = format!("marshell/{candidate}");
+        let branch = format!("stackade/{candidate}");
         let path = folder.join(&candidate);
         if !taken.contains(&candidate) && !path.exists() && !branch_exists(&root, &branch)? {
             break (candidate, branch, path);
@@ -163,7 +163,7 @@ pub fn plan_create(home: &Path, cwd: &Path, name: &str, _now_ms: u64) -> Result<
 /// refuses when that plan's commands aren't the ones the user was shown. Nothing is recorded when git fails.
 pub fn create(home: &Path, req: &TaskCreateRequest, now_ms: u64) -> Result<Task, String> {
     let _guard = TASKS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    // A file we can't read (broken, or from a newer Marshell) stops us before anything is made.
+    // A file we can't read (broken, or from a newer StackADE) stops us before anything is made.
     let mut doc = store::read::<FileDoc>(&file(home))
         .map_err(|e| format!("Couldn't read the task list: {e:#}"))?
         .unwrap_or_default();
@@ -732,11 +732,11 @@ enum Worktree {
     Prune,
 }
 
-/// Marshell only creates `marshell/` branches, and only removes those.
-const OWN_BRANCH_ONLY: &str = "Marshell only removes its own marshell/ branches.";
+/// StackADE only creates `stackade/` branches, and only removes those.
+const OWN_BRANCH_ONLY: &str = "StackADE only removes its own stackade/ branches.";
 
 fn own_branch(task: &Task) -> bool {
-    task.branch.starts_with("marshell/")
+    task.branch.starts_with("stackade/")
 }
 
 /// Whether git lists a worktree at the task's folder. Git prints the paths with forward slashes.
@@ -959,14 +959,14 @@ const REMOVE_RETRY_WAIT: std::time::Duration = std::time::Duration::from_millis(
 fn teardown_for(dir: &Path, home: &Path, warnings: &mut Vec<String>) -> Option<String> {
     let found = scripts::read(dir, home);
     if found.problem.is_some() {
-        warnings.push("marshell.json can't be read, so its teardown won't run.".into());
+        warnings.push("stackade.json can't be read, so its teardown won't run.".into());
         return None;
     }
     let script = found.teardown?;
     if found.trusted {
         Some(script)
     } else {
-        warnings.push("marshell.json's teardown won't run: this repo's scripts aren't allowed.".into());
+        warnings.push("stackade.json's teardown won't run: this repo's scripts aren't allowed.".into());
         None
     }
 }
@@ -1230,7 +1230,7 @@ mod tests {
         AppState::new("token".into(), 5557, Vec::new(), home.to_path_buf(), Vec::new())
     }
 
-    /// Writes `marshell.json` into the worktree with this teardown, and allows the repo's scripts when `trusted`.
+    /// Writes `stackade.json` into the worktree with this teardown, and allows the repo's scripts when `trusted`.
     fn teardown_file(home: &Path, task: &Task, script: &str, trusted: bool) {
         let dir = Path::new(&task.path);
         let body = serde_json::json!({ "teardown": script }).to_string();
@@ -1287,7 +1287,7 @@ mod tests {
         assert_eq!(plan.teardown, None);
         assert!(
             plan.warnings
-                .contains(&"marshell.json's teardown won't run: this repo's scripts aren't allowed.".to_string()),
+                .contains(&"stackade.json's teardown won't run: this repo's scripts aren't allowed.".to_string()),
             "{:?}",
             plan.warnings
         );
@@ -1302,7 +1302,7 @@ mod tests {
         assert_eq!(plan.teardown, None);
         assert!(
             plan.warnings
-                .contains(&"marshell.json can't be read, so its teardown won't run.".to_string()),
+                .contains(&"stackade.json can't be read, so its teardown won't run.".to_string()),
             "{:?}",
             plan.warnings
         );
@@ -1514,7 +1514,7 @@ mod tests {
         assert!(
             untrusted
                 .warnings
-                .contains(&"marshell.json's teardown won't run: this repo's scripts aren't allowed.".to_string())
+                .contains(&"stackade.json's teardown won't run: this repo's scripts aren't allowed.".to_string())
         );
     }
 
@@ -1534,7 +1534,7 @@ mod tests {
     #[test]
     fn a_teardown_that_cannot_start_is_a_note() {
         let tmp = tempfile::tempdir().unwrap();
-        let note = run_teardown_argv(&["no-such-program-marshell".into()], tmp.path(), SHORT).unwrap();
+        let note = run_teardown_argv(&["no-such-program-stackade".into()], tmp.path(), SHORT).unwrap();
         assert!(note.starts_with("Teardown couldn't start ("), "{note}");
         assert!(note.ends_with(")."), "{note}");
     }
@@ -1548,7 +1548,7 @@ mod tests {
         let task = Task {
             id: "t1".into(),
             name: "one".into(),
-            branch: "marshell/one".into(),
+            branch: "stackade/one".into(),
             base_branch: "dev".into(),
             repo_root: home.join("repo").to_string_lossy().into_owned(),
             path: folder.to_string_lossy().into_owned(),

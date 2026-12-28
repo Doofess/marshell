@@ -3,7 +3,7 @@
 use super::{COMMITS_MAX, Oid, count, plain, valid_branch};
 use crate::changes::{Halt, READ_BUDGET, collect};
 use crate::gitbox::GitBox;
-use marshell_protocol::api::{GithubKind, GithubReply, OutgoingCommit, PullState};
+use stackade_protocol::api::{GithubKind, GithubReply, OutgoingCommit, PullState};
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
@@ -14,7 +14,7 @@ pub const TITLE_MAX: usize = 256;
 /// The longest description proposed, in characters.
 pub const BODY_MAX: usize = 65_536;
 /// The refusal for a status that isn't Ready and has no sentence of its own.
-const UNCHECKED: &str = "Marshell couldn't check this branch with GitHub, so push from the terminal.";
+const UNCHECKED: &str = "StackADE couldn't check this branch with GitHub, so push from the terminal.";
 /// The most of `git log`'s answer that is read: a hundred and one records of ordinary length, and then some.
 const LOG_MAX: usize = 1024 * 1024;
 
@@ -98,7 +98,7 @@ pub fn body_of(template: Option<String>, commits: &[OutgoingCommit]) -> String {
     cut(&body, BODY_MAX)
 }
 
-/// Why Marshell won't push (or create from) this checkout, as a sentence; the first that holds. `detached` is a
+/// Why StackADE won't push (or create from) this checkout, as a sentence; the first that holds. `detached` is a
 /// checkout on no branch.
 pub fn refusal(reply: &GithubReply, detached: bool) -> Option<String> {
     if detached {
@@ -106,12 +106,12 @@ pub fn refusal(reply: &GithubReply, detached: bool) -> Option<String> {
     }
     let branch = reply.branch.as_deref();
     if branch.is_some_and(|b| !valid_branch(b)) {
-        return Some("That isn't a branch name Marshell can push.".to_string());
+        return Some("That isn't a branch name StackADE can push.".to_string());
     }
     let name = branch.unwrap_or_default();
     if reply.kind == GithubKind::DefaultBranch || (branch.is_some() && reply.default_branch.as_deref() == branch) {
         return Some(format!(
-            "{name} is the default branch on GitHub. Marshell doesn't push it."
+            "{name} is the default branch on GitHub. StackADE doesn't push it."
         ));
     }
     if let Some(blocked) = &reply.push_blocked {
@@ -214,7 +214,7 @@ mod tests {
         ] {
             assert_eq!(
                 refusal(&reply(kind, None), false).as_deref(),
-                Some("Marshell couldn't check this branch with GitHub, so push from the terminal."),
+                Some("StackADE couldn't check this branch with GitHub, so push from the terminal."),
                 "{kind:?}"
             );
             assert!(refusal_for(&reply(kind, None), false, true).is_some(), "{kind:?}");

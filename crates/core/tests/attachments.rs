@@ -4,9 +4,9 @@ mod common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use marshell_core::pty::Session;
-use marshell_core::server::{AppState, router};
-use marshell_protocol::api::{AttachmentSaved, Profile, ShellFamily};
+use stackade_core::pty::Session;
+use stackade_core::server::{AppState, router};
+use stackade_protocol::api::{AttachmentSaved, Profile, ShellFamily};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tower::ServiceExt;
@@ -215,16 +215,16 @@ async fn paste_to_an_unknown_tab_is_refused() {
 static GROK_IN_FRONT_OF_PASTE: AtomicBool = AtomicBool::new(true);
 static GROK_IN_FRONT_OF_PATHS: AtomicBool = AtomicBool::new(true);
 
-fn grok_when_paste(_: &marshell_core::agents::manifest::Agents, _: &Session) -> Option<Option<String>> {
+fn grok_when_paste(_: &stackade_core::agents::manifest::Agents, _: &Session) -> Option<Option<String>> {
     Some(GROK_IN_FRONT_OF_PASTE.load(Ordering::SeqCst).then(|| "grok".into()))
 }
 
-fn grok_when_paths(_: &marshell_core::agents::manifest::Agents, _: &Session) -> Option<Option<String>> {
+fn grok_when_paths(_: &stackade_core::agents::manifest::Agents, _: &Session) -> Option<Option<String>> {
     Some(GROK_IN_FRONT_OF_PATHS.load(Ordering::SeqCst).then(|| "grok".into()))
 }
 
 /// What #464's seam answers a request to type into a recognised harness: its sentence, named by its program.
-const GROK_REFUSAL: &str = "Marshell can't tell when it is safe to type into Grok Build, so it types nothing there.";
+const GROK_REFUSAL: &str = "StackADE can't tell when it is safe to type into Grok Build, so it types nothing there.";
 
 /// Whether the capturing program got no byte, after a pause long enough for a write to have reached it.
 async fn nothing_typed(log: &Path) -> bool {
@@ -563,7 +563,7 @@ async fn a_file_the_distro_cant_open_is_skipped_with_its_reason_and_the_rest_is_
     let net = r"\\server\share\b.txt".to_string();
     let res = paste_paths(&app, &tab, &[other.clone(), ok.clone(), net.clone()]).await;
     assert_eq!(res.status(), StatusCode::OK);
-    let reply: marshell_protocol::api::PastePathsSkipped = serde_json::from_str(&body_text(res).await).unwrap();
+    let reply: stackade_protocol::api::PastePathsSkipped = serde_json::from_str(&body_text(res).await).unwrap();
     let skipped: Vec<(String, String)> = reply.skipped.into_iter().map(|s| (s.path, s.reason)).collect();
     assert_eq!(
         skipped,
@@ -599,7 +599,7 @@ async fn a_drop_of_only_files_the_distro_cant_open_types_nothing_and_says_why() 
     assert!(std::fs::read(&log).unwrap_or_default().is_empty());
 }
 
-const NO_DISTRO: &str = "Marshell can't tell which WSL distro this terminal runs, so it can't write a file's path the way the terminal sees it.";
+const NO_DISTRO: &str = "StackADE can't tell which WSL distro this terminal runs, so it can't write a file's path the way the terminal sees it.";
 
 /// A WSL tab whose distro can't be named refuses a drop once, as a whole, not once per file.
 #[cfg(windows)]
@@ -645,7 +645,7 @@ async fn a_mount_root_that_cant_be_typed_refuses_every_route() {
         assert!(
             body_text(res)
                 .await
-                .starts_with("Marshell can't use the drive mount root")
+                .starts_with("StackADE can't use the drive mount root")
         );
     }
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
@@ -668,7 +668,7 @@ async fn an_unreadable_wsl_conf_refuses_with_its_reason_and_is_read_once() {
         assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(
             body_text(res).await,
-            "Marshell couldn't read Ubuntu's wsl.conf, so it can't tell where Ubuntu mounts the Windows drives."
+            "StackADE couldn't read Ubuntu's wsl.conf, so it can't tell where Ubuntu mounts the Windows drives."
         );
     }
     assert_eq!(READS.load(std::sync::atomic::Ordering::SeqCst), 1);
@@ -721,7 +721,7 @@ async fn a_wsl_conf_that_never_answers_is_refused_at_the_timeout() {
         assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(
             body_text(res).await,
-            "Marshell couldn't read Ubuntu's wsl.conf, so it can't tell where Ubuntu mounts the Windows drives."
+            "StackADE couldn't read Ubuntu's wsl.conf, so it can't tell where Ubuntu mounts the Windows drives."
         );
     }
     assert!(started.elapsed() < std::time::Duration::from_secs(4));
@@ -755,7 +755,7 @@ async fn the_drive_check_runs_off_the_async_threads() {
     assert_eq!(ON_ASYNC.load(std::sync::atomic::Ordering::SeqCst), 0);
 }
 
-const EXITED: &str = "This terminal's program has exited, and Marshell never starts a WSL distro just to ask where it mounts the drives.";
+const EXITED: &str = "This terminal's program has exited, and StackADE never starts a WSL distro just to ask where it mounts the drives.";
 
 /// Reading `wsl.conf` through the share starts a stopped distro, and a tab whose program has exited may have stopped its
 /// distro: such a tab is refused with the reason, and the share is never read (the owner's ruling of 2026-12-08).
