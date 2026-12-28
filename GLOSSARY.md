@@ -6,6 +6,16 @@ Until #397, the app's screen and `docs/PLAN.md` keep "terminal" and "History", n
 
 ## Language
 
+### The product
+
+**StackADE**:
+This app: an Agentic Development Environment (ADE). In writing, "a StackADE" and "an ADE". Folders, packages and the StackADE skill's own name are spelled `stackade`.
+_Avoid_: Stackade on screen, Marshell (the name until #722)
+
+**`stade`**:
+StackADE's command, as in `stade list`. Short for the name.
+_Avoid_: `stackade` as the command, `ade`, `stk`
+
 ### Projects and tabs
 
 **Project**:
