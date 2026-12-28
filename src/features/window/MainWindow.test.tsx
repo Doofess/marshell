@@ -1,7 +1,9 @@
+import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { WORDMARK } from "../../components/Logo/wordmarkPath";
 import { BrandButton, MainWindow } from "./MainWindow";
-import { COMPOSER, STATUS_BAR_HEIGHT } from "./layout";
+import { COMPOSER, SIDEBAR, STATUS_BAR_HEIGHT } from "./layout";
 import { SCENARIO_REQUESTS, SCENARIO_ROWS } from "./scenario";
 import { windowTitle } from "./windowTitle";
 import type { SessionInfo } from "../../generated/SessionInfo";
@@ -88,6 +90,31 @@ describe("MainWindow: logo and accent", () => {
   it("shows the app logo and its name in the bar, as the app menu button named for what it shows", () => {
     const h = html();
     expect(h).toMatch(/<button[^>]*aria-label="StackADE menu"[^>]*aria-haspopup="menu"[^>]*><svg class="logo"[\s\S]*?<svg class="wordmark"/);
+  });
+  it("fits the name, the palette button and the sidebar button in the sidebar at its narrowest", () => {
+    const css = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
+    const own = css("./MainWindow.css");
+    const tokens = css("../../styles/tokens.css");
+    const px = (value: string): number => {
+      const token = /^var\((--[\w-]+)\)$/.exec(value)?.[1];
+      return token ? px(new RegExp(`${token}:\\s*([^;]+);`).exec(tokens)![1]!) : parseFloat(value);
+    };
+    // The first rule for the selector is its own; a later one only adds a state.
+    const decl = (selector: string, property: string) => new RegExp(`(?:^|\\n)\\${selector} \\{[^}]*?\\s${property}:\\s*([^;]+);`).exec(own)![1]!.split(" ");
+    const sides = (selector: string) => {
+      const [start, end = start] = decl(selector, "padding-inline");
+      return px(start!) + px(end!);
+    };
+    const button = (selector: string) => px(decl(selector, "inline-size")[0]!) + px(decl(selector, "margin-inline-start")[0]!);
+    const width = (name: string) => Number(new RegExp(`<svg class="${name}" width="([\\d.]+)"`).exec(html())![1]);
+    const brand = sides(".window__brand") + width("logo") + px(decl(".window__brand", "gap")[0]!) + width("wordmark");
+    expect(sides(".window__bar-side") + brand + button(".window__palette") + button(".window__sidebar-toggle")).toBeLessThanOrEqual(SIDEBAR.min);
+  });
+  it("draws the name's letters at the size the bar has always had: 13 px to 71.4 of the font's units", () => {
+    const [, w, h] = /<svg class="wordmark" width="([\d.]+)" height="([\d.]+)"/.exec(html())!;
+    const [, , viewW, viewH] = WORDMARK.viewBox.split(" ").map(Number);
+    expect(Number(h) / viewH!).toBeCloseTo(13 / 71.4, 3);
+    expect(Number(w) / viewW!).toBeCloseTo(13 / 71.4, 3);
   });
   it("drops the name when the sidebar is the rail, keeping the icon", () => {
     const h = html({ sidebarPref: "rail" });

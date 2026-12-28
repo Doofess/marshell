@@ -39,7 +39,8 @@
   display: flex;
   align-items: center;
   min-inline-size: 0;
-  padding-inline: var(--space-1);
+  /* Nothing at the end: the sidebar button's own box already clears the header. */
+  padding-inline: var(--space-1) 0;
 }
 .window[data-side-moving] .window__bar-side {
   overflow: clip;
@@ -179,13 +180,14 @@
     color: var(--text-1);
   }
 }
-/* The icon and the name are one button: the app menu. In the 52 px rail only the icon fits. */
+/* The icon and the name are one button: the app menu. In the 52 px rail only the icon fits.
+   The 6 px spacings, with no end padding on .window__bar-side, keep the name and both buttons inside the sidebar at its narrowest (200 px). */
 .window__brand {
   display: flex;
   align-items: center;
-  gap: var(--space-2);
+  gap: 6px;
   block-size: 32px;
-  padding-inline: 7px var(--space-2);
+  padding-inline: 6px;
   border: 0;
   border-radius: var(--radius);
   background: transparent;
