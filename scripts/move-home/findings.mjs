@@ -1,5 +1,6 @@
 // What the owner should know before and after the move, read from the old home and changing nothing: where the copy still
-// says the old name, whether the old index knows a conversation its records don't, and the tasks that stay behind.
+// says the old name, whether the old index knows a conversation its records don't, the tasks and the backup that stay
+// behind, and what a stopped run left.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -87,4 +88,37 @@ export function tasksLeftBehind(from) {
     `${there} task${there === 1 ? " has its worktree" : "s have their worktrees"} in the old home and will go on working there. ` +
       "Finish them before that folder is deleted: StackADE doesn't remove a marshell/ branch.",
   ];
+}
+
+/** Lines on the backup of the history, which this script leaves alone: StackADE never writes in a folder of the old name. */
+export function backupLeftBehind(from) {
+  let folder;
+  // The app reads the `.bak` when the settings are missing or broken.
+  for (const name of ["settings.json", "settings.json.bak"]) {
+    try {
+      folder = JSON.parse(fs.readFileSync(path.join(from, name), "utf8")).history_backup_dir;
+      break;
+    } catch {
+      // The next one, or none.
+    }
+  }
+  if (typeof folder === "string" && folder.trim() !== "") {
+    return [`The history's backup stays where it is, in ${path.join(folder, "Marshell history")}. StackADE starts a new folder beside it, "StackADE history".`];
+  }
+  // The app makes this id with its first backup, to know its own by.
+  if (!fs.existsSync(path.join(from, "history", "install-id"))) return [];
+  return [
+    'A backup of the history was made once. Its folder, "Marshell history", stays where it is. ' +
+      'StackADE starts a new folder beside it, "StackADE history", if you choose the same place again.',
+  ];
+}
+
+/** A line for each copy beside the new home that a run was stopped in. They hold the history and the browser's cookies. */
+export function stoppedRuns(to) {
+  const [beside, name] = [path.dirname(to), `${path.basename(to)}-moving-`];
+  if (!fs.existsSync(beside)) return [];
+  return fs
+    .readdirSync(beside, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && entry.name.startsWith(name) && /^\d+$/.test(entry.name.slice(name.length)))
+    .map((entry) => `${path.join(beside, entry.name)} is an unfinished copy that a stopped run left. You can delete it.`);
 }

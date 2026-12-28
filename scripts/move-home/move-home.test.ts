@@ -1,9 +1,9 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { main } from "./move-home.mjs";
 
 // Every home here is made up, in a temp folder: `userHome` is always given, so no default leads to a real one.
@@ -36,6 +36,7 @@ function picture(root: string, rel = ""): Record<string, string> {
     ...readdirSync(join(root, rel), { withFileTypes: true }).map((entry) => {
       const child = rel ? `${rel}/${entry.name}` : entry.name;
       if (entry.isDirectory()) return { [`${child}/`]: "", ...picture(root, child) };
+      if (entry.isSymbolicLink()) return { [child]: "a link" };
       const file = join(root, child);
       return { [child]: `${statSync(file).mtimeMs} ${createHash("sha256").update(readFileSync(file)).digest("hex")}` };
     }),
@@ -102,6 +103,12 @@ describe("the copy", () => {
     expect(read("settings.json", join(user, "b"))).toBe("{}");
   });
 
+  it.skipIf(process.platform !== "win32")("writes the new paths also when the homes are given the long way", async () => {
+    put("projects.json", JSON.stringify({ projects: [{ path: from }] }));
+    expect((await move(["--run", "--from", `\\\\?\\${from}`, "--to", `\\\\?\\${to}`])).code).toBe(0);
+    expect(json("projects.json")).toEqual({ projects: [{ path: to }] });
+  });
+
   it("does nothing for an option it doesn't know", async () => {
     put("settings.json", "{}");
     const { code, out } = await move(["--run", "--form", "x"]);
@@ -158,6 +165,38 @@ describe("it refuses, changing nothing,", () => {
     await refused(/hooks are still in .*(settings|hooks|marshell)\.json/);
   });
 
+  it("and says how to take the hooks out, also when Marshell itself is gone", async () => {
+    put("settings.json", "{}");
+    put(".claude/settings.json", "--tag mshl1", user);
+    put(".codex/hooks.json", "--tag mshl1", user);
+    // Without its program there, there is no command to give.
+    const without = (await move()).out;
+    expect(without).toContain("If it is gone already, delete the entries with mshl1 in them by hand.");
+    expect(without).not.toContain("PowerShell");
+    const program = put("bin/marshell.exe", "");
+    const { out } = await move();
+    expect(out.split("Uninstall Marshell, which takes its hooks out.")).toHaveLength(2);
+    expect(out).toContain(`If it is gone already, run this in PowerShell: & "${program}" uninstall`);
+  });
+
+  it.each([".qwen/settings.json", ".copilot/hooks/marshell.json"])("and says that no uninstall takes them out of %s", async (rel) => {
+    put("settings.json", "{}");
+    put("bin/marshell.exe", "");
+    const file = put(rel, "--tag mshl1", user);
+    // The old app's record can name the same file, spelled in its own way.
+    put("managed.json", JSON.stringify({ entries: [{ path: file.replaceAll("\\", "/") }] }));
+    const { out } = await move();
+    expect(out).toContain(`The old app's hooks are still in ${file}. No uninstall takes them out there: delete the entries with mshl1 in them by hand.`);
+    expect(out).not.toContain("Uninstall Marshell");
+    expect(out.match(/hooks are still in/g)).toHaveLength(1);
+  });
+
+  it("and says so for one of those that only the old app's record names", async () => {
+    const file = put("distro/.qwen/settings.json", "--tag mshl1", user);
+    put("managed.json", JSON.stringify({ entries: [{ path: file }] }));
+    expect((await move()).out).toContain(`${file}. No uninstall takes them out there`);
+  });
+
   it.each([
     ["CLAUDE_CONFIG_DIR", "settings.json"],
     ["CODEX_HOME", "hooks.json"],
@@ -209,6 +248,31 @@ describe("it refuses, changing nothing,", () => {
     await refused("can't be inside", {}, ["--to", join(from, "new")]);
     await refused("can't be inside", {}, ["--to", from]);
     await refused("can't be inside", {}, ["--to", user]);
+  });
+
+  it("when one is in the other by where the folders are, however the path is spelled", async () => {
+    put("settings.json", "{}");
+    mkdirSync(join(from, "empty"));
+    mkdirSync(join(user, "elsewhere"));
+    symlinkSync(from, join(user, "link"), "junction");
+    symlinkSync(join(from, "empty"), join(user, "link-to-empty"), "junction");
+    await refused("can't be inside", {}, ["--to", join(user, "link", "new")]);
+    await refused("can't be inside", {}, ["--to", join(user, "link", "not", "yet", "there")]);
+    await refused("can't be inside", {}, ["--to", join(user, "link-to-empty")]);
+    await refused("can't be inside", {}, ["--from", join(user, "link"), "--to", join(from, "new")]);
+    // The copy is made beside the new home, so a way out of the old one doesn't help.
+    symlinkSync(join(user, "elsewhere"), join(from, "out"), "junction");
+    await refused("can't be inside", {}, ["--to", join(from, "out")]);
+    if (process.platform !== "win32") return;
+    await refused("can't be inside", {}, ["--to", `\\\\?\\${join(from, "new")}`]);
+    await refused("can't be inside", {}, ["--from", `\\\\?\\${from}`, "--to", join(from, "new")]);
+  });
+
+  it("but not when the old home is a link to a folder elsewhere", async () => {
+    put("settings.json", "{}", join(user, "real"));
+    symlinkSync(join(user, "real"), join(user, "link"), "junction");
+    expect((await move(["--run", "--from", join(user, "link")])).code).toBe(0);
+    expect(read("settings.json")).toBe("{}");
   });
 
   it("for a link in what it would copy", async () => {
@@ -407,6 +471,123 @@ describe("what it tells the owner", () => {
   });
 });
 
+describe("what it says of folders it leaves alone", () => {
+  it("a copy that a stopped run left beside the new home, which can be deleted", async () => {
+    put("settings.json", "{}");
+    put("browser-profile/Cookies", "x", `${to}-moving-4242`);
+    mkdirSync(join(user, ".stackade-moving-notes"));
+    for (const args of [[], ["--run"]]) {
+      const { code, out } = await move(args);
+      expect(code).toBe(0);
+      expect(out).toContain(`${to}-moving-4242 is an unfinished copy that a stopped run left. You can delete it.`);
+      expect(out).not.toContain("moving-notes");
+    }
+    expect(read("browser-profile/Cookies", `${to}-moving-4242`)).toBe("x");
+  });
+
+  it("the backup of the history, which stays where it is", async () => {
+    put("settings.json", JSON.stringify({ history_backup_dir: join(user, "Backups") }));
+    const { out } = await move([]);
+    expect(out).toContain(`The history's backup stays where it is, in ${join(user, "Backups", "Marshell history")}. StackADE starts a new folder beside it, "StackADE history".`);
+  });
+
+  it("and so does one the settings' backup names, when the settings are broken", async () => {
+    put("settings.json", "{");
+    put("settings.json.bak", JSON.stringify({ history_backup_dir: join(user, "Backups") }));
+    expect((await move([])).out).toContain(join(user, "Backups", "Marshell history"));
+  });
+
+  it.each(["{}", '{"history_backup_dir":" "}'])("a backup that ran once, when the settings name no folder any more: %s", async (settings) => {
+    put("settings.json", settings);
+    expect((await move([])).out).not.toContain("backup");
+    // The app makes this id with its first backup.
+    put("history/install-id", "0123456789abcdef0123456789abcdef");
+    const { out } = await move([]);
+    expect(out).toContain('A backup of the history was made once. Its folder, "Marshell history", stays where it is.');
+    expect(out).toContain('StackADE starts a new folder beside it, "StackADE history", if you choose the same place again.');
+  });
+});
+
+describe("the closing check", () => {
+  const RECORD = "history/archive/claude/a.meta.json";
+  /** The record as the copy must hold it, with one thing changed. */
+  const recordWith = (was: string, is: string) => (copy: string) => {
+    const text = read(RECORD, copy);
+    expect(text).toContain(was);
+    writeFileSync(join(copy, RECORD), text.replace(was, () => is));
+  };
+
+  const layout = (cwd: string, other = "C:\\other") => JSON.stringify({ tabs: [{ cwd }, { cwd: other }] });
+
+  /** A run whose copy is damaged once every file is in it, as a bad disk or a mistake in this script would. */
+  async function damaged(damage: (copy: string) => void) {
+    put("history/archive/claude/a.jsonl.zst", "the transcript");
+    put(RECORD, '{"client":"marshell","name":"marshell","agent":"claude","started_ms":17,"deep":{"client":"terminal"}}');
+    put("history/archive/claude/b.meta.json", '{"client":"terminal"}');
+    put("layout.json", layout(join(from, "work")));
+    put("zz-last.md", "the last file to be copied");
+    const copyFile = fs.copyFileSync;
+    const spy = vi.spyOn(fs, "copyFileSync").mockImplementation((source, target, mode) => {
+      copyFile(source, target, mode);
+      if (String(target).endsWith("zz-last.md")) damage(dirname(String(target)));
+    });
+    try {
+      return await move();
+    } finally {
+      spy.mockRestore();
+    }
+  }
+
+  it("lets a copy through that nothing happened to", async () => {
+    expect((await damaged(() => {})).code).toBe(0);
+  });
+
+  it.each<[string, string, (copy: string) => void]>([
+    ["a file is missing", "a.jsonl.zst is missing", (copy) => rmSync(join(copy, "history/archive/claude/a.jsonl.zst"))],
+    ["there is a file too many", "extra.md is in the copy and should not be", (copy) => put("extra.md", "x", copy)],
+    ["a byte changed", "a.jsonl.zst is not right", (copy) => put("history/archive/claude/a.jsonl.zst", "the transcripT", copy)],
+    ["a rewritten file has another number", "a.meta.json is not right", recordWith("17", "18")],
+    ["a rewritten file has another text", "a.meta.json is not right", recordWith('"claude"', '"codex"')],
+    ["a rewritten file has the new name in another place", "a.meta.json is not right", recordWith('"name":"marshell"', '"name":"stackade"')],
+    ["another client in a rewritten file became StackADE's", "a.meta.json is not right", recordWith('"terminal"', '"stackade"')],
+    ["a client became another than StackADE's", "a.meta.json is not right", recordWith("stackade", "terminal")],
+    ["another client became StackADE's", "b.meta.json is not right", (copy) => put("history/archive/claude/b.meta.json", '{"client":"stackade"}', copy)],
+    ["a path leads to another folder of the new home", "layout.json is not right", (copy) => put("layout.json", layout(join(to, "wrok")), copy)],
+    ["a path leads out of both homes", "layout.json is not right", (copy) => put("layout.json", layout("C:\\work"), copy)],
+    ["a path from elsewhere leads into the new home", "layout.json is not right", (copy) => put("layout.json", layout(join(to, "work"), to), copy)],
+    ["a path is spelled in another way", "layout.json is not right", (copy) => put("layout.json", layout(`\\\\?\\${join(to, "work")}`), copy)],
+    ["a client kept the old name", `don't agree: {"in the app's own tabs":1,"terminal":1} before, {"in the app's own tabs":0,`, recordWith('"client":"stackade"', '"client":"marshell"')],
+  ])("stops the move when %s", async (_what, why, damage) => {
+    const { code, out } = await damaged(damage);
+    expect(out).toContain(why);
+    expect(out).not.toContain("Done");
+    expect(code).toBe(1);
+    expect(readdirSync(user)).toEqual([".marshell"]);
+  });
+
+  /** A log of the old home, written at one and the same time whatever it says. */
+  const log = (text: string) => utimesSync(put("logs/app.log", text), new Date(1766700000000), new Date(1766700000000));
+  it.each<[string, () => void]>([
+    ["got a file", () => put("logs/new.log", "x")],
+    ["lost a file", () => rmSync(join(from, "logs/app.log"))],
+    ["has a file of another size", () => log("longer")],
+    ["has a file of the same size, written anew", () => put("logs/app.log", "other")],
+  ])("stops the move when the old home %s meanwhile", async (_what, change) => {
+    log("lines");
+    const { code, out } = await damaged(change);
+    expect(out).toMatch(/logs\/\w+\.log changed in the old home while it was copied/);
+    expect(code).toBe(1);
+    expect(existsSync(to)).toBe(false);
+  });
+
+  it("is followed by the files and bytes of both sides", async () => {
+    const { out } = await damaged(() => {});
+    // `marshell` and `stackade` are equally long, so a record keeps its size, and so does a path.
+    expect(out).toContain("history/archive: 3 files and 136 bytes before, 3 files and 136 bytes after");
+    expect(out).toMatch(/zz-last\.md: 1 files and 26 bytes before, 1 files and 26 bytes after/);
+  });
+});
+
 describe("a run that goes wrong", () => {
   it("leaves nothing behind when the old home changes under it", async () => {
     const file = put("settings.json", "{}");
@@ -422,22 +603,91 @@ describe("a run that goes wrong", () => {
     expect(readdirSync(user)).toEqual([".marshell"]);
   });
 
-  it.skipIf(process.platform !== "win32")("or when a browser page still holds its folder, which it refuses first", async () => {
-    put("settings.json", "{}");
-    const lock = put("browser-profile/EBWebView/lockfile", "");
-    const script = `$f = [IO.File]::Open('${lock.replaceAll("'", "''")}', 'Open', 'ReadWrite', 'None'); 'held'; [Console]::In.ReadLine() | Out-Null; $f.Close()`;
+  /** Runs `work` while another program has `file` open and shares it with nobody, or has locked what is in it. */
+  async function held(file: string, work: () => Promise<void>, how: "open" | "locked" = "open") {
+    const [share, lock] = how === "open" ? ["None", ""] : ["ReadWrite", "$f.Lock(0, 1); "];
+    const script = `$f = [IO.File]::Open('${file.replaceAll("'", "''")}', 'Open', 'ReadWrite', '${share}'); ${lock}'held'; [Console]::In.ReadLine() | Out-Null; $f.Close()`;
     const holder = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], { stdio: ["pipe", "pipe", "inherit"] });
     try {
-      await new Promise((held) => holder.stdout.once("data", held));
-      const { code, out } = await move();
-      expect(out).toContain("still closing");
-      expect(code).toBe(1);
-      expect(existsSync(to)).toBe(false);
+      await new Promise((opened) => holder.stdout.once("data", opened));
+      await work();
     } finally {
       holder.stdin.end("\n");
       await new Promise((ended) => holder.once("exit", ended));
     }
+  }
+
+  it.skipIf(process.platform !== "win32")("or when a browser page still holds its folder, which it refuses first", async () => {
+    put("settings.json", "{}");
+    await held(put("browser-profile/EBWebView/lockfile", ""), async () => {
+      const { code, out } = await move();
+      expect(out).toContain("still closing");
+      expect(code).toBe(1);
+      expect(existsSync(to)).toBe(false);
+    });
     expect((await move()).code).toBe(0);
+  });
+
+  it.skipIf(process.platform !== "win32")("says which file another program holds, in a dry run too", async () => {
+    const layout = put("layout.json", "{}");
+    const transcript = put("history/archive/claude/a.jsonl.zst", "x");
+    const why = (file: string) => `Nothing was changed. Another program has ${file} open. Close it and run this again.`;
+    for (const how of ["open", "locked"] as const) {
+      await held(layout, async () => {
+        for (const args of [[], ["--run"]]) {
+          const { code, out } = await move(args);
+          expect(out).toContain(why(layout));
+          expect(code).toBe(1);
+        }
+      }, how);
+    }
+    await held(transcript, async () => {
+      const { code, out } = await move();
+      expect(out).toContain(why(transcript));
+      expect(code).toBe(1);
+    });
+    expect(readdirSync(user)).toEqual([".marshell"]);
+  });
+
+  /** A run in which `call` of the file system fails for `file`. */
+  async function failing(call: "readFileSync" | "copyFileSync" | "rmSync", file: string, code: string, over: Over = {}) {
+    const real = fs[call] as (...args: unknown[]) => unknown;
+    const spy = vi.spyOn(fs, call).mockImplementation(((...args: unknown[]) => {
+      if (!String(args[0]).includes(file)) return real(...args);
+      throw Object.assign(new Error(`${code}: it failed`), { code, path: args[0] });
+    }) as never);
+    try {
+      return await move(["--run"], over);
+    } finally {
+      spy.mockRestore();
+    }
+  }
+
+  it.each(["EPERM", "EACCES"])("says which file it may not read (%s)", async (denied) => {
+    const file = put("layout.json", "{}");
+    const { code, out } = await failing("readFileSync", "layout.json", denied);
+    expect(out).toContain(`Nothing was changed. Access to ${file} is denied. Close any program that uses it and run this again.`);
+    expect(code).toBe(1);
+  });
+
+  it("tells any other failure as it is, and leaves nothing behind", async () => {
+    put("settings.json", "{}");
+    const { code, out } = await failing("copyFileSync", "settings.json", "ENOSPC");
+    expect(out).toContain("Nothing was changed. ENOSPC: it failed");
+    expect(code).toBe(1);
+    expect(readdirSync(user)).toEqual([".marshell"]);
+  });
+
+  it("names its unfinished copy when that can't be deleted", async () => {
+    const file = put("settings.json", "{}");
+    const processes = () => {
+      writeFileSync(file, '{"onboarded":true}');
+      return [];
+    };
+    const { code, out } = await failing("rmSync", "-moving-", "EBUSY", { processes });
+    expect(out).toContain(`${to}-moving-${process.pid} is an unfinished copy that couldn't be deleted. You can delete it.`);
+    expect(out).toContain("settings.json changed in the old home");
+    expect(code).toBe(1);
   });
 });
 

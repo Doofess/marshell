@@ -16,7 +16,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { indexAgainstRecords, stillOld, tasksLeftBehind } from "./findings.mjs";
+import { backupLeftBehind, indexAgainstRecords, stillOld, stoppedRuns, tasksLeftBehind } from "./findings.mjs";
 import { jsonStrings, rewriteStrings } from "./json-strings.mjs";
 
 const HOMES = { from: ".marshell", to: ".stackade" };
@@ -131,6 +131,16 @@ function walk(root) {
 /** The text of `bytes`. Throws for what isn't UTF-8, which the app takes for a broken file: a rewrite would change it. */
 const decode = (bytes) => new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
 
+/** The bytes of `file`. Names it in every error: one from a file whose content another program locked doesn't. */
+function readBytes(file) {
+  try {
+    return fs.readFileSync(file);
+  } catch (error) {
+    error.path ??= file;
+    throw error;
+  }
+}
+
 /** What the old home holds, which of it is copied, and the text of each file that is not copied as it is. */
 function makePlan(from, to) {
   const { files, odd } = walk(from);
@@ -139,7 +149,7 @@ function makePlan(from, to) {
   const broken = [];
   for (const rel of copied) {
     if (!isAppJson(rel)) continue;
-    const bytes = fs.readFileSync(path.join(from, rel));
+    const bytes = readBytes(path.join(from, rel));
     try {
       const text = decode(bytes);
       const out = rewriteStrings(text, (found) => rewriteOf(rel, found)?.(found.value, { from, to, copied }) ?? found.value);
@@ -193,31 +203,56 @@ function isInside(child, parent) {
   return !path.isAbsolute(rel) && rel !== ".." && !rel.startsWith(`..${path.sep}`);
 }
 
+/** `file` without the `\\?\` that can stand before a Windows path, so one path has one spelling. */
+const plain = (file) => path.resolve(file).replace(/^\\\\\?\\(?:(?=[a-z]:)|UNC(?=\\))/i, (long) => (/c$/i.test(long) ? "\\" : ""));
+
+/** Where `file` really is, past every link on its way. Of one that isn't there yet, the nearest part that is counts. */
+function whereItIs(file) {
+  try {
+    return fs.realpathSync.native(file);
+  } catch (error) {
+    if (!["ENOENT", "ENOTDIR"].includes(error.code) || path.dirname(file) === file) throw error;
+    return path.join(whereItIs(path.dirname(file)), path.basename(file));
+  }
+}
+
+/** Whether one home lies in the other. The copy is made beside the new home, so that place counts as well. */
+function overlap(from, to) {
+  const old = whereItIs(from);
+  const places = [whereItIs(to), path.join(whereItIs(path.dirname(to)), path.basename(to))];
+  return places.some((place) => isInside(place, old) || isInside(old, place));
+}
+
 /**
- * The files the old app wrote its hooks in. Qwen Code and Copilot CLI are among them: an older version wrote there, and
- * the uninstall leaves those. A WSL distro's files are known only from the old app's record of what it wrote.
+ * The files the old app wrote its hooks in, and whether its uninstall leaves them there (`byHand`): an older version
+ * wrote in Qwen Code's and Copilot CLI's. A WSL distro's files are known only from the old app's record of what it wrote.
  */
 function harnessFiles(from, user, env) {
   const files = [];
-  const add = (folders, names) => {
-    for (const folder of folders.filter(Boolean)) for (const name of names) files.push(path.join(folder, name));
+  const add = (folders, names, byHand = false) => {
+    for (const folder of folders.filter(Boolean)) for (const name of names) files.push({ file: path.join(folder, name), byHand });
   };
   add([env.CLAUDE_CONFIG_DIR, path.join(user, ".claude")], ["settings.json"]);
   add([env.CODEX_HOME, path.join(user, ".codex")], ["hooks.json"]);
   add([path.join(user, ".gemini")], ["config/hooks.json", "antigravity-cli/settings.json"]);
-  add([env.QWEN_HOME, path.join(user, ".qwen")], ["settings.json"]);
-  add([env.COPILOT_HOME, path.join(user, ".copilot")], ["settings.json", "hooks/marshell.json"]);
+  add([env.QWEN_HOME, path.join(user, ".qwen")], ["settings.json"], true);
+  add([env.COPILOT_HOME, path.join(user, ".copilot")], ["settings.json", "hooks/marshell.json"], true);
   add([env.MARSHELL_CLAUDE_SETTINGS], [""]);
   for (const name of ["managed.json", "managed.json.bak"]) {
     const record = readIfThere(path.join(from, name));
     if (record === null) continue;
     try {
-      files.push(...JSON.parse(record).entries.map((entry) => entry.path).filter((file) => typeof file === "string"));
+      const written = JSON.parse(record).entries.map((entry) => entry.path).filter((file) => typeof file === "string");
+      files.push(...written.map((file) => ({ file, byHand: /[\\/]\.(qwen|copilot)[\\/]/.test(file) })));
     } catch {
       // The app reads one it can't parse as empty, and so does this.
     }
   }
-  return [...new Set(files)];
+  const seen = new Set();
+  return files.filter(({ file }) => {
+    const one = slashed(plain(file));
+    return !seen.has(one) && seen.add(one);
+  });
 }
 
 function readIfThere(file) {
@@ -248,14 +283,23 @@ function refusals({ from, to, user, env, processes, plan }) {
     why.push("A browser page of the old app is still closing. Wait a moment and try again.");
   }
   // Why: the uninstall takes the hooks out. Hooks it left still run the old program, beside the new ones.
-  for (const file of harnessFiles(from, user, env)) {
+  let uninstall = false;
+  for (const { file, byHand } of harnessFiles(from, user, env)) {
     try {
-      if (readIfThere(file)?.includes(OLD_TAG)) why.push(`The old app's hooks are still in ${file}. Uninstall Marshell first.`);
+      if (!readIfThere(file)?.includes(OLD_TAG)) continue;
+      why.push(`The old app's hooks are still in ${file}.${byHand ? ` No uninstall takes them out there: delete the entries with ${OLD_TAG} in them by hand.` : ""}`);
+      uninstall ||= !byHand;
     } catch (error) {
       // A share that doesn't answer is told and no more: it can be a WSL distro that was removed, which never will.
       const share = /^[\\/]{2}/.test(file);
       (share ? notes : why).push(`${file} couldn't be read to see whether the old app's hooks are in it: ${error.message}`);
     }
+  }
+  if (uninstall) {
+    // The uninstaller goes on when it couldn't take the hooks out. The home's own copy of the program can still do it.
+    const program = path.join(from, "bin", process.platform === "win32" ? "marshell.exe" : "marshell");
+    const gone = fs.existsSync(program) ? `run this in PowerShell: & "${program}" uninstall` : `delete the entries with ${OLD_TAG} in them by hand.`;
+    why.push(`Uninstall Marshell, which takes its hooks out. If it is gone already, ${gone}`);
   }
   // Why: what is there is StackADE's own data by now, and a copy over it would lose one of the two.
   if (fs.existsSync(to)) {
@@ -314,7 +358,7 @@ function check({ from, to, plan }, into) {
   for (const rel of plan.copied) {
     if (!copied.delete(rel)) wrong.push(`${rel} is missing in the copy.`);
     else {
-      const [before, after] = [from, into].map((home) => fs.readFileSync(path.join(home, rel)));
+      const [before, after] = [from, into].map((home) => readBytes(path.join(home, rel)));
       const right = plan.rewritten.has(rel) ? onlyNamesDiffer(decode(before), decode(after), { from, to }) : before.equals(after);
       if (!right) wrong.push(`${rel} is not right in the copy.`);
     }
@@ -396,17 +440,41 @@ export async function main(args, { userHome, env, processes, print }) {
   }
   const names = options.dev ? DEV_HOMES : HOMES;
   const user = path.resolve(options["user-home"] ?? userHome);
-  const from = path.resolve(options.from ?? path.join(user, names.from));
-  const to = path.resolve(options.to ?? path.join(user, names.to));
+  const from = plain(options.from ?? path.join(user, names.from));
+  const to = plain(options.to ?? path.join(user, names.to));
   print(`${options.run ? "Moving" : "Dry run, nothing is changed. It would move"} ${from} to ${to}.`);
-  if (!fs.existsSync(from) || !fs.statSync(from).isDirectory()) {
-    print(`Refused: ${from} isn't there.`);
+  let result;
+  try {
+    result = await makeMove({ from, to, user, env, processes, print, run: options.run });
+  } catch (error) {
+    print(`\nNothing was changed. ${whyItFailed(error, from)}`);
     return 1;
   }
+  if (result.move === undefined) return result.code;
+  printBothSides(result.move, print);
+  print(`\nDone. Every file of the copy was checked against the old home, which is as it was. Keep it until StackADE has shown all that is in it.`);
+  return 0;
+}
+
+/** What to tell of `error`: for a file of the old home that can't be read, which one and what to do. */
+function whyItFailed(error, from) {
+  if (typeof error.path === "string" && isInside(error.path, from)) {
+    if (error.code === "EBUSY") return `Another program has ${error.path} open. Close it and run this again.`;
+    if (error.code === "EPERM" || error.code === "EACCES") return `Access to ${error.path} is denied. Close any program that uses it and run this again.`;
+  }
+  return error.message;
+}
+
+/** Makes the move and gives it, or the exit code when there was none to make. Throws when it failed, with nothing changed. */
+async function makeMove({ from, to, user, env, processes, print, run }) {
+  if (!fs.existsSync(from) || !fs.statSync(from).isDirectory()) {
+    print(`Refused: ${from} isn't there.`);
+    return { code: 1 };
+  }
   // Why: the copy would be copied into itself, or lie in the old home.
-  if (isInside(to, from) || isInside(from, to)) {
+  if (overlap(from, to)) {
     print("Refused: one home can't be inside the other.");
-    return 1;
+    return { code: 1 };
   }
 
   const plan = makePlan(from, to);
@@ -415,14 +483,14 @@ export async function main(args, { userHome, env, processes, print }) {
   const left = stillOld({ from, plan, isAppJson, slashed });
   if (left.length > 0) print(`\nCopied as written, though it says the old name (file, place, how often):\n${left.map((line) => `  ${line}`).join("\n")}`);
   const { why, notes } = refusals({ ...move, user, env, processes });
-  for (const line of ["", ...(await indexAgainstRecords(from)), ...tasksLeftBehind(from), ...notes]) print(line);
+  for (const line of ["", ...(await indexAgainstRecords(from)), ...tasksLeftBehind(from), ...backupLeftBehind(from), ...stoppedRuns(to), ...notes]) print(line);
   if (why.length > 0) {
     print(`\nRefused, nothing was changed:\n${why.map((line) => `  ${line}`).join("\n")}`);
-    return 1;
+    return { code: 1 };
   }
-  if (!options.run) {
+  if (!run) {
     print("\nNothing stands in the way. Run it with --run to do it.");
-    return 0;
+    return { code: 0 };
   }
 
   const staging = `${to}-moving-${process.pid}`;
@@ -434,14 +502,15 @@ export async function main(args, { userHome, env, processes, print }) {
     if (wrong.length > 0) throw new Error(`The copy is not right (${count(wrong.length)} in all):\n${wrong.slice(0, 50).join("\n")}`);
     await putInPlace(staging, to);
   } catch (error) {
-    // This run made that folder, so it holds only this run's copies.
-    fs.rmSync(staging, { recursive: true, force: true });
-    print(`\nNothing was moved. ${error.message}`);
-    return 1;
+    try {
+      // This run made that folder, so it holds only this run's copies.
+      fs.rmSync(staging, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    } catch {
+      print(`\n${staging} is an unfinished copy that couldn't be deleted. You can delete it.`);
+    }
+    throw error;
   }
-  printBothSides(move, print);
-  print(`\nDone. Every file of the copy was checked against the old home, which is as it was. Keep it until StackADE has shown all that is in it.`);
-  return 0;
+  return { move };
 }
 
 /** The file name of every running program. */
