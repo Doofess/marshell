@@ -5,7 +5,7 @@ import { installerName } from "./version.mjs";
 
 export function releaseNotes({ version, sha256 }) {
   const installer = installerName(version);
-  return `StackADE ${version} is an alpha build for Windows 11 (x64). Things will change and some will break. Please report what you find in [Issues](https://github.com/Doofess/marshell/issues).
+  return `StackADE ${version} is an alpha build for Windows 11 (x64). Things will change and some will break. Please report what you find in [Issues](https://github.com/Doofess/stackade/issues).
 
 ## Install
 

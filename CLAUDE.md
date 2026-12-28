@@ -50,7 +50,7 @@ The lead's section.
 
 ### Issue tracker
 
-GitHub Issues on `Doofess/marshell`, through `gh`; pull requests are not a request surface. See `docs/agents/issue-tracker.md`.
+GitHub Issues on `Doofess/stackade`, through `gh`; pull requests are not a request surface. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 

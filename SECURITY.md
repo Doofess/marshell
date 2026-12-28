@@ -2,7 +2,7 @@
 
 ## Reporting a vulnerability
 
-Please report security issues privately. On the repository's **Security** tab, choose **Report a vulnerability**, or open [a new advisory](https://github.com/Doofess/marshell/security/advisories/new) directly. Please don't open a public issue for a vulnerability.
+Please report security issues privately. On the repository's **Security** tab, choose **Report a vulnerability**, or open [a new advisory](https://github.com/Doofess/stackade/security/advisories/new) directly. Please don't open a public issue for a vulnerability.
 
 A useful report says:
 
