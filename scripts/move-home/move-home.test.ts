@@ -463,11 +463,32 @@ describe("what it tells the owner", () => {
     expect(code).toBe(0);
   });
 
-  it("which tasks still have their worktree in the old home", async () => {
-    const task = (name: string) => ({ name, path: join(from, "worktrees", "app", name) });
-    put("tasks.json", JSON.stringify({ tasks: [task("one"), task("two")] }));
+  const task = (branch: string, name: string) => ({ name, branch, path: join(from, "worktrees", "app", name) });
+  const cantRemove =
+    "Finish and remove them in Marshell before the move: StackADE can go on working in a worktree that is still there, " +
+    "but it can't remove any of these tasks, so they would stay in its list for good.";
+
+  it("that StackADE can't remove the old app's tasks, with or without their worktree, in the dry run and the real one", async () => {
+    put("tasks.json", JSON.stringify({ tasks: [task("marshell/one", "one"), task("marshell/two", "two"), task("other/three", "three")] }));
     put("worktrees/app/one/a.ts", "x");
-    expect((await move([])).out).toContain("1 task has its worktree in the old home");
+    for (const args of [[], ["--run"]]) {
+      const { code, out } = await move(args);
+      expect(code).toBe(0);
+      expect(out).toContain(`Tasks left from Marshell: 2, of them 1 with a worktree in the old home. ${cantRemove} Don't delete the old home while you work there.`);
+    }
+  });
+
+  it("and says so of a task that has only its row left, without a word on worktrees in the old home", async () => {
+    put("tasks.json", JSON.stringify({ tasks: [task("marshell/gone", "gone")] }));
+    const { out } = await move([]);
+    expect(out).toContain(`Tasks left from Marshell: 1. ${cantRemove}\n`);
+  });
+
+  it("nothing of tasks when none is the old app's", async () => {
+    put("tasks.json", JSON.stringify({ tasks: [{ name: "no branch", path: from }, task("stackade/one", "one")] }));
+    const { code, out } = await move([]);
+    expect(code).toBe(0);
+    expect(out).not.toContain("Tasks left");
   });
 });
 
