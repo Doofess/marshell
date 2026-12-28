@@ -145,7 +145,7 @@ import { focusTarget, linkFocusSelector } from "../notifications/notificationLin
 import { historyBackground, terminalColors, terminalThemeOf, withTerminalColors, wtFont } from "../appearance/terminalSettings";
 import { changesFor, keepsOwnKeys, keyBlocked, markTasks, missingTask, paletteHidden, resolveTarget, reviewAgentName, reviewKeyDown, reviewTarget, taskRefresher, type ReviewTarget } from "../tasks/reviewOpen";
 import { ReviewSheet } from "../tasks/ReviewSheet";
-import { askAgentText } from "../tasks/reviewAsk";
+import { askAgentNotice, askAgentText } from "../tasks/reviewAsk";
 import { reviewApi } from "../tasks/reviewRun";
 import { jumpWords } from "../terminal/promptMarks";
 import { terminalFocusProps } from "../terminal/terminalFocus";
@@ -945,7 +945,6 @@ export function LiveApp() {
     },
     [actOn],
   );
-  const reviewReason = (e: unknown) => (e instanceof Error ? e.message : String(e));
   // "Ask <agent> to fix them": the prompt is typed into the task's session, never sent (no Enter), and the terminal gets the focus.
   const askAgent = (text: string) => {
     const r = reviewRef.current;
@@ -956,7 +955,7 @@ export function LiveApp() {
         pick(r.tabId);
         actions.focusTerminal();
       },
-      (e: unknown) => announce(`Couldn't type that into the agent's terminal: ${reviewReason(e)}`),
+      (e: unknown) => announce(askAgentNotice(e, reviewAgentName(info) ?? "The agent")),
     );
   };
   // "Add" on a marked region: saves the crop, then pastes its reference and comment into the session focused right now (an agent), or

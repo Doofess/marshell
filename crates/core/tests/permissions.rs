@@ -913,15 +913,23 @@ async fn an_attachment_waits_while_the_harness_asks() {
     .await;
 }
 
-/// Text through `/input` is a key of the person's, so it answers the question, as one typed in the pane does.
+/// A digit answers the question only as the person's own key (`typed_in_terminal`), never as StackADE's text through
+/// `/input` (#717), which is typed once they answered.
 #[tokio::test]
-async fn text_typed_through_the_api_answers_the_question() {
+async fn a_digit_answers_the_question_only_as_the_persons_key() {
     let (app, st, tab, _dir) = app_with_session().await;
     passes(&app, "claude", Some(&tab), &bash_request()).await;
     let path = format!("/v1/sessions/{tab}/input");
     let (status, text) = post_json(&app, &path, &serde_json::json!({ "text": "4" })).await;
+    assert_eq!(
+        (status, text.as_str()),
+        (StatusCode::CONFLICT, r#"{"reason":"waiting"}"#)
+    );
+    assert!(st.registry().awaits_answer(&tab), "a refused text answers nothing");
+    st.typed_in_terminal(&tab, b"4");
+    assert!(!st.registry().awaits_answer(&tab), "the person's key");
+    let (status, text) = post_json(&app, &path, &serde_json::json!({ "text": "4" })).await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{text}");
-    assert!(!st.registry().awaits_answer(&tab));
 }
 
 // ---- The routes that answer a held request, until the card goes ----

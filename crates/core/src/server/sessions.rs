@@ -1487,10 +1487,12 @@ pub async fn reorder(State(st): State<AppState>, Json(req): Json<ReorderRequest>
     }
 }
 
-/// Types text into the session as if the user had typed it. The bytes go to the pty as they are;
-/// no Enter is added, so the user reads it first and presses Enter themselves. A line break in the
-/// text would submit it, so that is refused, and so is every other control character: an Escape
-/// can start an encoded Enter (CSI-u, keypad, win32-input-mode) that a harness or ConPTY reads as one.
+/// Types text of StackADE's own into the session ("Ask <agent> to fix them"); the person's keys come through the pty
+/// socket. The bytes go to the pty as they are; no Enter is added, so the user reads it first and presses Enter
+/// themselves. A line break in the text would submit it, so that is refused, and so is every other control character: an
+/// Escape can start an encoded Enter (CSI-u, keypad, win32-input-mode) that a harness or ConPTY reads as one. A question
+/// that waits in the terminal would take the text as its answer, and a recognised harness may too (#464), so there
+/// nothing is typed either (`type_own_text`, #717).
 pub async fn input(State(st): State<AppState>, Path(tab): Path<String>, Json(req): Json<InputRequest>) -> Response {
     let Some(session) = st.session(&tab) else {
         return StatusCode::NOT_FOUND.into_response();
@@ -1508,25 +1510,10 @@ pub async fn input(State(st): State<AppState>, Path(tab): Path<String>, Json(req
     if super::fill::has_control(&req.text) {
         return (StatusCode::BAD_REQUEST, super::fill::TEXT_REFUSED).into_response();
     }
-    // A recognised harness's menus are out of StackADE's sight, and one may take the text as its answer (#464), as for
-    // `fill`: the one the row names, and the one a fresh read of the tab's processes finds, since the row's reading may
-    // be a second old and the Sidebar Shell's tab has no row. Before the held card is released below.
-    let harness = st
-        .registry()
-        .row(&tab)
-        .and_then(|row| super::delivery::harness_in_front(&st, &row));
-    if let Some(line) = super::fill::copy_only(harness.as_deref()) {
-        return cannot_resume(line);
+    match super::fill::type_own_text(&st, &tab, &session, &req.text).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(reason) => cannot_resume(reason),
     }
-    let fresh = super::delivery::harness_read_now(&st, &tab, session.clone()).await;
-    if let Some(line) = super::fill::copy_only(fresh.as_deref()) {
-        return cannot_resume(line);
-    }
-    // Typed text answers in the terminal, the same as a key in the pane.
-    st.holds().release_tab(&tab);
-    st.registry().note_input(&tab);
-    session.write_input(req.text.into_bytes());
-    StatusCode::NO_CONTENT.into_response()
 }
 
 /// Always 204, also when the tab is already closed or unknown, so a retry is harmless.

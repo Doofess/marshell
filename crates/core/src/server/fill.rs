@@ -1,8 +1,9 @@
 //! `POST /v1/sessions/{tab}/fill` and `/send`: put text on a session's prompt line. Like `/input` they never press
-//! Enter (SCOPE.md "Never") and refuse every control character. Unlike `/input` they cap the text at 4000 characters,
-//! and with `wait` they hold the text back until the agent is ready for it. `fill` never types into a recognised
-//! harness, whose menus StackADE can't see (`delivery`). `send` is the `stade` CLI's, for what the person sends: it
-//! types into one, but where the seam says copy (`sent_delivery`) it answers where to paste instead.
+//! Enter (SCOPE.md "Never"), refuse every control character and type nothing while a question waits in the terminal.
+//! Unlike `/input` they cap the text at 4000 characters, and with `wait` they hold the text back until the agent is
+//! ready for it. `fill` never types into a recognised harness, whose menus StackADE can't see (`delivery`). `send` is
+//! the `stade` CLI's, for what the person sends: it types into one, but where the seam says copy (`sent_delivery`) it
+//! answers where to paste instead. `type_own_text`, what `/input` types through, is here too.
 
 use super::AppState;
 use super::delivery::{
@@ -15,6 +16,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use stackade_protocol::agents::HookInstall;
 use stackade_protocol::api::{FillRequest, SendCopy, SessionInfo};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// The refusal for text that holds a control character.
@@ -171,10 +173,51 @@ pub(super) async fn hooks_of(st: &AppState, row: &SessionInfo) -> Result<Option<
 /// names (`harness_in_front`), or `fresh`, the one a fresh read of its processes found (`harness_read_now`). Sync, so a
 /// caller judges it with no await before its write.
 pub(super) fn refused_in_front(st: &AppState, row: Option<&SessionInfo>, fresh: Option<&str>) -> Option<Response> {
+    copy_only_in_front(st, row, fresh).map(cannot_resume)
+}
+
+/// The reason of `refused_in_front`'s refusal.
+fn copy_only_in_front(st: &AppState, row: Option<&SessionInfo>, fresh: Option<&str>) -> Option<String> {
     let in_front = row.and_then(|row| harness_in_front(st, row));
-    copy_only(in_front.as_deref())
-        .or_else(|| copy_only(fresh))
-        .map(cannot_resume)
+    copy_only(in_front.as_deref()).or_else(|| copy_only(fresh))
+}
+
+/// Types text of StackADE's own ("Ask <agent> to fix them") into `tab`, or gives the reason why nothing was typed: what
+/// `/input` and the window's door to an administrator terminal (`Trusted::type_own_text`) share (#717). Never for the
+/// person's keys, which answer a question where this text must not. The caller has refused a line break.
+///
+/// Judged as `changes::agent_ready` does it: Claude Code's settings and the tab's processes are read first, and only then
+/// the tab as it is now, with no await before the write, whose own check for a question is one step with it (`write`). The
+/// Sidebar Shell's tab has no row, so the fresh read alone judges it. The text of an ended tab goes nowhere, unrefused.
+pub(super) async fn type_own_text(
+    st: &AppState,
+    tab: &str,
+    session: &Arc<crate::pty::Session>,
+    text: &str,
+) -> Result<(), String> {
+    let hooks = match st.registry().row(tab) {
+        Some(row) => hooks_of(st, &row).await.map_err(|NotReady| "not_ready")?,
+        None => None,
+    };
+    let fresh = harness_read_now(st, tab, session.clone()).await;
+    // From here to the write, nothing waits.
+    let row = st.registry().row(tab);
+    if let Some(reason) = copy_only_in_front(st, row.as_ref(), fresh.as_deref()) {
+        return Err(reason);
+    }
+    if let Some(row) = &row {
+        let Assessed { busy, hooked, started } = assess(st, tab, row, session, hooks);
+        if busy == Some(Busy::Paused) {
+            return Err("It is paused.".into());
+        }
+        // Not `busy` alone, which says `Elevated` of an administrator tab whose folder-trust dialog may show.
+        if busy != Some(Busy::Ended) && hooked && !started {
+            return Err("waiting".into());
+        }
+    }
+    write(st, tab, session, text).ok_or("waiting")?;
+    st.holds().release_tab(tab);
+    Ok(())
 }
 
 pub async fn fill(State(st): State<AppState>, Path(tab): Path<String>, Json(req): Json<FillRequest>) -> Response {

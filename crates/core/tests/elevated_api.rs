@@ -1138,6 +1138,41 @@ async fn a_key_through_the_windows_door_answers_an_elevated_rows_permission_requ
     st.remove_session("te").unwrap().force_kill();
 }
 
+/// #717: "Ask <agent> to fix them" types StackADE's own text into an administrator tab through the window's door too.
+/// There it is refused while a question waits, as `/input` refuses it, though the person's own `1` through `input`
+/// answers the question as before.
+#[tokio::test]
+async fn stackades_own_text_never_answers_an_elevated_rows_question() {
+    let home = tempfile::tempdir().unwrap();
+    let st = state_in(home.path());
+    let session = elevated_row(&st, "te", "echo");
+    let trusted = st.trusted_for_tests();
+    st.registry()
+        .question_asked("te", &serde_json::json!({"hook_event_name": "PermissionRequest"}));
+    assert_eq!(trusted.type_own_text("te", "1").await, Err("waiting".into()));
+    assert!(st.registry().awaits_answer("te"), "a refused text answers nothing");
+    trusted.input("te", b"1".to_vec()).unwrap();
+    assert!(!st.registry().awaits_answer("te"), "the person's key");
+    trusted.input("te", b"\r".to_vec()).unwrap();
+    // One `1`: the person's.
+    wait_for_screen(&session, "got:1").await;
+    assert!(!screen(&session).contains("got:11"), "screen: {}", screen(&session));
+    trusted.type_own_text("te", "own").await.unwrap();
+    trusted.input("te", b"\r".to_vec()).unwrap();
+    wait_for_screen(&session, "got:own").await;
+    st.remove_session("te").unwrap().force_kill();
+}
+
+#[tokio::test]
+async fn stackades_own_text_goes_through_the_windows_door_only_to_an_elevated_row() {
+    let home = tempfile::tempdir().unwrap();
+    let st = state_in(home.path());
+    let _session = plain_row(&st, "tp", "echo");
+    let trusted = st.trusted_for_tests();
+    assert_eq!(trusted.type_own_text("tp", "x").await, Err(NOT_ELEVATED.into()));
+    st.remove_session("tp").unwrap().force_kill();
+}
+
 /// PLAN's elevated decision 8: the API refuses writes to an elevated row, `stade send` included. That refusal comes
 /// before the delivery seam's answer (#464), so a Grok Build in front of an elevated row is refused, never copied to. The
 /// router is built outside a runtime, where it starts no foreground watcher to take the forged reading back.

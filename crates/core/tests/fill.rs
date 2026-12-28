@@ -389,12 +389,7 @@ async fn fill_goes_on_once_the_person_typed_after_the_question() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::NO_CONTENT);
     // Typed before the question: it doesn't answer it.
-    let input = format!("/v1/sessions/{tab}/input");
-    let typed = |text: &str| api("POST", &input, Some(serde_json::json!({ "text": text })));
-    assert_eq!(
-        app.clone().oneshot(typed("a")).await.unwrap().status(),
-        StatusCode::NO_CONTENT
-    );
+    st.typed_in_terminal(&tab, b"a");
     tokio::time::sleep(Duration::from_millis(20)).await;
     let mut question = hook_request("event", &tab, "PreToolUse");
     let mut body: serde_json::Value = serde_json::from_str(&body_of_request(&mut question).await).unwrap();
@@ -1016,6 +1011,165 @@ fn fill_never_types_behind_a_question_asked_while_the_tab_is_read() {
     });
 }
 
+/// The person's Enter reaches the echo agent as an empty line: no digit was typed before it.
+fn assert_nothing_typed(session: &Session, case: &str) {
+    session.write_input(b"\r".to_vec());
+    assert!(output_has(session, "got:", Duration::from_secs(10)), "{case}");
+    assert!(
+        !output_has(session, "got:1", Duration::from_millis(300)),
+        "{case}: the text was typed"
+    );
+}
+
+/// #717: `/input` carries StackADE's own text ("Ask <agent> to fix them"), so a digit in it never answers a question of
+/// the harness's. It is refused, nothing reaches the terminal and the question still waits; once the person answered
+/// with a key of their own, the text is typed.
+#[tokio::test]
+async fn input_never_answers_an_open_question_of_any_harness() {
+    let tmp = tempfile::tempdir().unwrap();
+    let st = claude_state(&tmp.path().join("home"))
+        .with_codex_version(Some("0.163.0".into()))
+        .with_agy_version(Some("1.4.7".into()));
+    let app = router(st.clone());
+    for agent in ["claude", "codex", "antigravity"] {
+        let tab = if agent == "antigravity" {
+            start_agy(&app, tmp.path()).await
+        } else {
+            let tab = start(&app, "echoer", tmp.path()).await;
+            assert!(st.registry().mark_hook_agent(&tab, agent, None), "{agent}");
+            tab
+        };
+        let asks = if agent == "antigravity" {
+            agy_request("statusline", &tab, "statusline", "pending", None)
+        } else {
+            let mut asks = hook_request("permission", &tab, "PermissionRequest");
+            asks.headers_mut().insert("x-stackade-agent", agent.parse().unwrap());
+            asks
+        };
+        let status = app.clone().oneshot(asks).await.unwrap().status();
+        assert_eq!(status, StatusCode::NO_CONTENT, "{agent}");
+        assert!(st.registry().awaits_answer(&tab), "{agent} asks");
+        let session = st.session(&tab).unwrap();
+
+        assert_eq!(
+            input_answer(&app, &tab, "1").await,
+            (StatusCode::CONFLICT, r#"{"reason":"waiting"}"#.into()),
+            "{agent}"
+        );
+        assert!(st.registry().awaits_answer(&tab), "{agent}: it counts as answered");
+        assert_nothing_typed(&session, agent);
+
+        st.typed_in_terminal(&tab, b"\r");
+        assert!(!st.registry().awaits_answer(&tab), "{agent}: the person's key");
+        assert_eq!(
+            input_answer(&app, &tab, "hello").await.0,
+            StatusCode::NO_CONTENT,
+            "{agent}"
+        );
+        session.write_input(b"\r".to_vec());
+        assert!(output_has(&session, "got:hello", Duration::from_secs(10)), "{agent}");
+        st.remove_session(&tab).unwrap().force_kill();
+    }
+}
+
+static ASK_IN_INPUT: common::AskOnRead = common::AskOnRead::new();
+fn ask_in_input(_: &stackade_core::agents::manifest::Agents, _: &Session) -> Option<Option<String>> {
+    ASK_IN_INPUT.read()
+}
+
+/// #717: a question asked while `/input` reads the tab's processes, right before it writes, is never answered by the
+/// text either, as for `fill` (#510). Built outside a runtime, as above.
+#[test]
+fn input_never_types_behind_a_question_asked_while_the_tab_is_read() {
+    let tmp = tempfile::tempdir().unwrap();
+    let st = state(&tmp.path().join("home")).with_foreground_reader(ask_in_input);
+    let app = router(st.clone());
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let shell = start(&app, "echoer", tmp.path()).await;
+        let session = st.session(&shell).unwrap();
+        ASK_IN_INPUT.arm(&st, &shell, 1);
+        assert_eq!(
+            input_answer(&app, &shell, "1").await,
+            (StatusCode::CONFLICT, r#"{"reason":"waiting"}"#.into())
+        );
+        assert!(ASK_IN_INPUT.still_asks(), "the question counts as answered");
+        assert_nothing_typed(&session, "/input");
+        st.remove_session(&shell).unwrap().force_kill();
+    });
+}
+
+/// #717: Claude Code's folder-trust dialog takes a digit as its answer, and no hook tells of it, so `/input` types
+/// nothing into a hooked Claude row before its `SessionStart`, as `fill` doesn't.
+#[tokio::test]
+async fn input_refuses_a_hooked_claude_row_before_its_session_start() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (st, app) = hooked_claude_state(tmp.path()).await;
+    let tab = start_claude(&app, tmp.path()).await;
+    let session = st.session(&tab).unwrap();
+    assert_eq!(
+        input_answer(&app, &tab, "1").await,
+        (StatusCode::CONFLICT, r#"{"reason":"waiting"}"#.into())
+    );
+    assert_nothing_typed(&session, "/input");
+    let start = hook_request("event", &tab, "SessionStart");
+    assert_eq!(
+        app.clone().oneshot(start).await.unwrap().status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(input_answer(&app, &tab, "hello").await.0, StatusCode::NO_CONTENT);
+    session.write_input(b"\r".to_vec());
+    assert!(output_has(&session, "got:hello", Duration::from_secs(10)));
+    st.remove_session(&tab).unwrap().force_kill();
+}
+
+/// #717: the same through the window's door, for an administrator tab.
+#[tokio::test]
+async fn own_text_refuses_an_elevated_hooked_claude_row_before_its_session_start() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (st, app) = hooked_claude_state(tmp.path()).await;
+    st.registry().reserve(
+        "te",
+        stackade_core::registry::Relaunch {
+            elevated: true,
+            profile_id: "echoer".into(),
+            agent: Some("claude".into()),
+            cwd: String::new(),
+            mode: None,
+            name: "te".into(),
+            preset: None,
+        },
+    );
+    let spec = stackade_core::pty::SpawnSpec {
+        argv: vec![env!("CARGO_BIN_EXE_fake-agent").into(), "echo".into()],
+        cwd: None,
+        env: vec![],
+        env_remove: vec![],
+        env_strip: None,
+        cols: 80,
+        rows: 24,
+        on_exit: None,
+        on_mark: None,
+        classify: None,
+        initial_command: None,
+        nonce: None,
+        wslenv: vec![],
+    };
+    let session = Session::spawn_marked_elevated_for_tests("te".into(), spec).unwrap();
+    st.insert_session(session.clone());
+    let trusted = st.trusted_for_tests();
+    assert_eq!(trusted.type_own_text("te", "1").await, Err("waiting".into()));
+    assert_nothing_typed(&session, "the window's door");
+    let start = hook_request("event", "te", "SessionStart");
+    assert_eq!(
+        app.clone().oneshot(start).await.unwrap().status(),
+        StatusCode::NO_CONTENT
+    );
+    trusted.type_own_text("te", "hello").await.unwrap();
+    session.write_input(b"\r".to_vec());
+    assert!(output_has(&session, "got:hello", Duration::from_secs(10)));
+    st.remove_session("te").unwrap().force_kill();
+}
+
 /// A fresh reading that finds an `agent` no install folder placed in front (#509): its file can't be read, or is in no
 /// folder Grok Build or Cursor CLI installs it in.
 fn unplaced_agent_read_now(_: &stackade_core::agents::manifest::Agents, _: &Session) -> Option<Option<String>> {
@@ -1436,13 +1590,7 @@ async fn fill_without_wait_refuses_an_antigravity_row_showing_its_own_prompt() {
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::CONFLICT);
-    let input = format!("/v1/sessions/{tab}/input");
-    let res = app
-        .clone()
-        .oneshot(api("POST", &input, Some(serde_json::json!({ "text": "y" }))))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    st.typed_in_terminal(&tab, b"y");
     let res = app
         .clone()
         .oneshot(api("POST", &route, fill_body("hello", false)))

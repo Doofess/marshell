@@ -41,8 +41,27 @@ const CORE_DOWN: &str = "StackADE's core isn't running.";
 /// answers, so the window sends them here, to the in-process core. The error is the core's own sentence.
 /// The pipe write can wait on the helper, so it runs off the main thread, which also draws the window.
 #[tauri::command]
-async fn elevated_input(core: tauri::State<'_, CoreHandle>, tab_id: String, text: String) -> Result<(), String> {
+async fn elevated_input(
+    core: tauri::State<'_, CoreHandle>,
+    tab_id: String,
+    text: String,
+    // The text is StackADE's own ("Ask <agent> to fix them"), which must never answer a question that waits in the
+    // terminal (#717). Absent for the person's keys, which may.
+    own_text: Option<bool>,
+) -> Result<(), String> {
     let trusted = core.0.trusted().ok_or_else(|| CORE_DOWN.to_string())?;
+    input_with(trusted, tab_id, text, own_text).await
+}
+
+async fn input_with(
+    trusted: stackade_core::server::Trusted,
+    tab_id: String,
+    text: String,
+    own_text: Option<bool>,
+) -> Result<(), String> {
+    if own_text == Some(true) {
+        return trusted.type_own_text(&tab_id, &text).await;
+    }
     tauri::async_runtime::spawn_blocking(move || trusted.input(&tab_id, text.into_bytes()))
         .await
         .map_err(|e| e.to_string())?
@@ -776,6 +795,67 @@ mod tests {
         core.shutdown();
         let down = tauri::async_runtime::block_on(super::recheck_with(&core, "t1"));
         assert_eq!(down, Err("StackADE's core isn't running.".to_string()));
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    /// #717: `elevated_input` with `ownText` carries StackADE's own text, which is refused while a question waits in the
+    /// administrator tab. Without it the text is the person's key, which answers the question.
+    #[test]
+    fn the_input_command_tells_stackades_own_text_from_the_persons_keys() {
+        let home = std::env::temp_dir().join(format!("stackade-717-input-door-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let st = stackade_core::server::AppState::new("t".into(), 1, Vec::new(), home.clone(), Vec::new());
+        st.registry().reserve(
+            "t1",
+            stackade_core::registry::Relaunch {
+                elevated: true,
+                profile_id: "none".into(),
+                agent: None,
+                cwd: String::new(),
+                mode: None,
+                name: "t1".into(),
+                preset: None,
+            },
+        );
+        // This test binary, listing no test: what is typed there runs nothing.
+        let spec = stackade_core::pty::SpawnSpec {
+            argv: vec![
+                std::env::current_exe().unwrap().to_string_lossy().into_owned(),
+                "--list".into(),
+                "--exact".into(),
+                "none".into(),
+            ],
+            cwd: Some(home.clone()),
+            env: vec![],
+            env_remove: vec![],
+            env_strip: None,
+            cols: 80,
+            rows: 24,
+            on_exit: None,
+            on_mark: None,
+            classify: None,
+            initial_command: None,
+            nonce: None,
+            wslenv: vec![],
+        };
+        let session = stackade_core::pty::Session::spawn_marked_elevated_for_tests("t1".into(), spec).unwrap();
+        st.insert_session(session.clone());
+        st.registry()
+            .question_asked("t1", &serde_json::json!({"hook_event_name": "PermissionRequest"}));
+        let send = |own_text| {
+            let trusted = st.trusted_for_tests();
+            tauri::async_runtime::block_on(super::input_with(trusted, "t1".into(), "1".into(), own_text))
+        };
+        let own = send(Some(true));
+        let waits = st.registry().awaits_answer("t1");
+        let key = send(None);
+        let answered = !st.registry().awaits_answer("t1");
+        session.force_kill();
+        assert_eq!(own, Err("waiting".to_string()));
+        assert!(waits, "StackADE's text counts as the answer");
+        assert_eq!(key, Ok(()));
+        assert!(answered, "the person's key is no answer");
         let _ = std::fs::remove_dir_all(home);
     }
 

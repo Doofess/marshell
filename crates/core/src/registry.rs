@@ -2695,7 +2695,8 @@ impl Registry {
             .collect()
     }
 
-    /// `note_typed`, for text that is no key of the person's (`/input`).
+    /// `note_typed`, for text that is no answer key. Only tests call it: the person's keys are read one by one
+    /// (`AppState::typed_in_terminal`), and StackADE's own text goes through `type_unless_asking` (#717).
     pub fn note_input(&self, tab_id: &str) {
         self.note_typed(tab_id, Typed::Text);
     }

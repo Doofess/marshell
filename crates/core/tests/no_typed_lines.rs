@@ -16,7 +16,7 @@ use tower::ServiceExt;
 
 /// Every line outside the tests that writes to a terminal, with its file: what each one writes, and whose it is.
 /// A function that takes any bytes and writes them (`type_in`, `Trusted::input`) is here with each of its callers.
-const WRITERS: [(&str, &str); 15] = [
+const WRITERS: [(&str, &str); 17] = [
     // The core's own answer to a program that asks where the cursor is: a fixed reply with no line break.
     ("core/src/pty/session.rs", "self.write_input(DSR_REPLY.to_vec());"),
     // `paste_unless_asking`, and its two callers: a picture's or a file's reference and the person's comment, and the paths
@@ -64,8 +64,23 @@ const WRITERS: [(&str, &str); 15] = [
         "core/src/server/fill.rs",
         ".type_unless_asking(tab, || session.write_input(text.as_bytes().to_vec()))?;",
     ),
-    // `Trusted::input`, the window's: the person's own keys in an administrator terminal, and a request to its harness the
-    // person asked for, which the window refuses with a line break (`typeText`). And its one caller.
+    // `type_own_text`, which writes through the line above, and its callers. `/input`: the token's text, with no control
+    // character.
+    (
+        "core/src/server/sessions.rs",
+        "match super::fill::type_own_text(&st, &tab, &session, &req.text).await {",
+    ),
+    // `Trusted::type_own_text`, the window's: a request to an administrator terminal's harness the person asked for, which
+    // the window refuses with a line break (`typeText`). And its one caller.
+    (
+        "core/src/server/mod.rs",
+        "fill::type_own_text(&self.0, tab, &session, text).await",
+    ),
+    (
+        "../src-tauri/src/main.rs",
+        "return trusted.type_own_text(&tab_id, &text).await;",
+    ),
+    // `Trusted::input`, the window's: the person's own keys in an administrator terminal. And its one caller.
     ("core/src/server/mod.rs", "session.write_input(bytes);"),
     (
         "../src-tauri/src/main.rs",
@@ -73,11 +88,6 @@ const WRITERS: [(&str, &str); 15] = [
     ),
     // The person's own keys, from StackADE's window.
     ("core/src/server/pty_ws.rs", "session.write_input(bytes);"),
-    // `/input`: the token's text, with no control character.
-    (
-        "core/src/server/sessions.rs",
-        "session.write_input(req.text.into_bytes());",
-    ),
     // The one send all of them go through.
     ("core/src/pty/session.rs", "let _ = self.input.send(bytes);"),
 ];
@@ -117,6 +127,7 @@ fn every_write_to_a_terminal_is_one_of_the_known_ones() {
             let named = [
                 "write_input",
                 "type_in",
+                "type_own_text",
                 "paste_unless_asking",
                 ".input(",
                 "Trusted::input",

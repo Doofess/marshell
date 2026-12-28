@@ -28,7 +28,8 @@ const sentenceOf = (e: unknown): string => (typeof e === "string" ? e : e instan
 
 const call = async (command: string, args: Record<string, unknown>, ask: Invoke): Promise<void> => void (await callFor<unknown>(command, args, ask));
 
-export const sendInput = (tabId: string, text: string, ask: Invoke = invoke): Promise<void> => call("elevated_input", { tabId, text }, ask);
+/** The person's own keys, which may answer a question that waits in the terminal. */
+export const sendInput =(tabId: string, text: string, ask: Invoke = invoke): Promise<void> => call("elevated_input", { tabId, text }, ask);
 
 export const resize = (tabId: string, cols: number, rows: number, ask: Invoke = invoke): Promise<void> =>
   call("elevated_resize", { tabId, cols, rows }, ask);
@@ -49,8 +50,10 @@ export const trustedSink = (tabId: string, ask: Invoke = invoke): TrustedSink =>
 });
 
 /**
- * Types `text` into a session with no Enter, as `POST /v1/sessions/{tab}/input` does for every other row: an
- * administrator row takes it through the window's own path, with the same refusal of a line break.
+ * Types `text`, StackADE's own, into a session with no Enter, as `POST /v1/sessions/{tab}/input` does for every other row:
+ * an administrator row takes it through the window's own path, with the same refusal of a line break. `ownText` tells the
+ * core that it is no key of the person's (`sendInput`), so it is refused while a question waits there (#717). A refusal
+ * rejects as the API's does, so both read the same.
  */
 export async function typeText(
   tabId: string,
@@ -61,7 +64,11 @@ export async function typeText(
 ): Promise<void> {
   if (!elevated) return viaApi();
   if (/[\r\n]/.test(text)) throw new Error("The text can't contain a line break.");
-  return sendInput(tabId, text, ask);
+  try {
+    await call("elevated_input", { tabId, text, ownText: true }, ask);
+  } catch (e) {
+    throw new ApiError(409, JSON.stringify({ reason: sentenceOf(e) }));
+  }
 }
 
 /** What starting a row again comes to: it worked, or the core's own sentence for why not (as `sessions.resume` answers). */

@@ -1559,12 +1559,19 @@ impl Trusted {
         }
     }
 
-    /// Types `bytes` into an administrator session, as a key in the pane does.
+    /// Types `bytes`, the person's own keys, into an administrator session, as a key in the pane does.
     pub fn input(&self, tab: &str, bytes: Vec<u8>) -> Result<(), String> {
         let session = self.elevated_session(tab)?;
         self.0.typed_in_terminal(tab, &bytes);
         session.write_input(bytes);
         Ok(())
+    }
+
+    /// Types text of StackADE's own ("Ask <agent> to fix them") into an administrator session, as `/input` does into any
+    /// other: never while a question waits there, which `input` can't tell, since the person's keys answer one (#717).
+    pub async fn type_own_text(&self, tab: &str, text: &str) -> Result<(), String> {
+        let session = self.elevated_session(tab)?;
+        fill::type_own_text(&self.0, tab, &session, text).await
     }
 
     /// Sizes an administrator session's terminal.

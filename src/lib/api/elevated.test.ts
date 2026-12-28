@@ -40,7 +40,7 @@ describe("the window's trusted path", () => {
     const ask = vi.fn().mockResolvedValue(undefined);
     const viaApi = vi.fn().mockResolvedValue(undefined);
     await typeText("t1", "fix it", true, viaApi, ask);
-    expect(ask).toHaveBeenCalledWith("elevated_input", { tabId: "t1", text: "fix it" });
+    expect(ask).toHaveBeenCalledWith("elevated_input", { tabId: "t1", text: "fix it", ownText: true });
     expect(viaApi).not.toHaveBeenCalled();
     await typeText("t1", "fix it", false, viaApi, ask);
     expect(viaApi).toHaveBeenCalledTimes(1);
