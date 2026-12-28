@@ -49,10 +49,11 @@ describe("version", () => {
     expect(() => stamp({ ...files(), cargoToml: "[workspace]\n" }, "0.1.0-alpha.7")).toThrow();
   });
 
+  // alpha.4 is the first release under this name; alpha.1 to alpha.3 keep the setup files they went out with.
   it("the installer's name and address", () => {
-    expect(installerName("0.1.0-alpha.1")).toBe("StackADE_0.1.0-alpha.1_x64-setup.exe");
-    expect(installerUrl("0.1.0-alpha.1")).toBe(
-      "https://github.com/Doofess/marshell/releases/download/v0.1.0-alpha.1/StackADE_0.1.0-alpha.1_x64-setup.exe",
+    expect(installerName("0.1.0-alpha.4")).toBe("StackADE_0.1.0-alpha.4_x64-setup.exe");
+    expect(installerUrl("0.1.0-alpha.4")).toBe(
+      "https://github.com/Doofess/marshell/releases/download/v0.1.0-alpha.4/StackADE_0.1.0-alpha.4_x64-setup.exe",
     );
   });
 });

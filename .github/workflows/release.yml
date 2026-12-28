@@ -207,6 +207,10 @@ jobs:
           gh release download $env:TAG --repo $env:GITHUB_REPOSITORY --pattern "winget-manifest-${env:VERSION}.zip" --dir fallback
           if ($LASTEXITCODE -ne 0) { exit 1 }
           Expand-Archive "fallback/winget-manifest-${env:VERSION}.zip" -DestinationPath fallback/manifest
+          if (-not (Test-Path fallback/manifest/Doofess.StackADE.yaml)) {
+            "::error::$env:TAG went out under the old name, and this workflow checks StackADE's releases only (docs/RELEASING.md)."
+            exit 1
+          }
           winget settings --enable LocalManifestFiles
           winget validate --manifest fallback/manifest --disable-interactivity
           if ($LASTEXITCODE -ne 0) { exit 1 }
@@ -267,6 +271,11 @@ jobs:
           gh release download $env:TAG --repo $env:GITHUB_REPOSITORY --pattern "winget-manifest-${env:VERSION}.zip" --dir fallback
           if ($LASTEXITCODE -ne 0) { exit 1 }
           Expand-Archive "fallback/winget-manifest-${env:VERSION}.zip" -DestinationPath fallback/manifest
+          # Its manifest would be submitted under StackADE's title.
+          if (-not (Test-Path fallback/manifest/Doofess.StackADE.yaml)) {
+            "::error::$env:TAG went out under the old name, so it isn't submitted. Only StackADE's releases are (docs/RELEASING.md)."
+            exit 1
+          }
       - name: Download wingetcreate
         if: steps.release.outputs.submit == 'true'
         shell: pwsh
