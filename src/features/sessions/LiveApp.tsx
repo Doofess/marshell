@@ -955,7 +955,7 @@ export function LiveApp() {
         pick(r.tabId);
         actions.focusTerminal();
       },
-      (e: unknown) => announce(askAgentNotice(e, reviewAgentName(info) ?? "The agent")),
+      (e: unknown) => actions.notify(askAgentNotice(e, reviewAgentName(info) ?? "The agent")),
     );
   };
   // "Add" on a marked region: saves the crop, then pastes its reference and comment into the session focused right now (an agent), or

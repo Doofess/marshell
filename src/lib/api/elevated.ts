@@ -29,7 +29,7 @@ const sentenceOf = (e: unknown): string => (typeof e === "string" ? e : e instan
 const call = async (command: string, args: Record<string, unknown>, ask: Invoke): Promise<void> => void (await callFor<unknown>(command, args, ask));
 
 /** The person's own keys, which may answer a question that waits in the terminal. */
-export const sendInput =(tabId: string, text: string, ask: Invoke = invoke): Promise<void> => call("elevated_input", { tabId, text }, ask);
+export const sendInput = (tabId: string, text: string, ask: Invoke = invoke): Promise<void> => call("elevated_input", { tabId, text }, ask);
 
 export const resize = (tabId: string, cols: number, rows: number, ask: Invoke = invoke): Promise<void> =>
   call("elevated_resize", { tabId, cols, rows }, ask);

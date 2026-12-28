@@ -1160,9 +1160,12 @@ describe("LiveApp: Ask <agent> to fix them", () => {
     expect(body).toContain("stateRef.current.infos.find((i) => i.tab_id === r.tabId)");
     expect(source).not.toContain("typeText(");
   });
-  it("says in a sentence why nothing was typed, naming the agent the button named", () => {
+  it("shows in a toast why nothing was typed, naming the agent the button named, and says it once: the window's announcer reads the toast", () => {
     const start = source.indexOf("  const askAgent = ");
     const body = source.slice(start, source.indexOf("\n  };", start));
-    expect(body).toContain(`announce(askAgentNotice(e, reviewAgentName(info) ?? "The agent"))`);
+    expect(body).toContain(`actions.notify(askAgentNotice(e, reviewAgentName(info) ?? "The agent"))`);
+    // A notice of its own would be read as well, once the toast goes.
+    expect(body).not.toContain("announce(");
+    expect(source).toContain("notice={toast ? { id: toast.id, text: toast.text } : notice}");
   });
 });
