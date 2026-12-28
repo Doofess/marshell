@@ -371,7 +371,7 @@ Process: before writing UI code, produce mockups of the main window with the sid
 
 ### Brand and icon
 
-The app is called StackADE. The icon is two marshalling batons raised in a V ("Night shift": a charcoal tile, grey grips and orange lights), replacing the earlier plane: one bold glyph on a rounded-square tile, flat colors with at most two tones, in the style of current terminal app icons such as the PowerShell 7 icon. The source is `assets/icon/app-night-shift.svg`. It must read clearly at 16 px and 32 px, work on light and dark backgrounds, and have a monochrome variant for the menu bar and system tray. Draw an original mark and do not copy any existing app's icon. Deliver it as an SVG plus a 1024 px PNG, and run it through Tauri's icon generator to produce every platform size. In the window the logo and a lowercase "marshell" wordmark sit in the top bar and open the app menu.
+The app is called StackADE. The icon is two marshalling batons raised in a V ("Night shift": a charcoal tile, grey grips and orange lights), replacing the earlier plane: one bold glyph on a rounded-square tile, flat colors with at most two tones, in the style of current terminal app icons such as the PowerShell 7 icon. The source is `assets/icon/app-night-shift.svg`. It must read clearly at 16 px and 32 px, work on light and dark backgrounds, and have a monochrome variant for the menu bar and system tray. Draw an original mark and do not copy any existing app's icon. Deliver it as an SVG plus a 1024 px PNG, and run it through Tauri's icon generator to produce every platform size. In the window the logo and a "StackADE" wordmark sit in the top bar and open the app menu.
 
 ## 7. Phased roadmap (v1 is phases 1 to 9)
 
