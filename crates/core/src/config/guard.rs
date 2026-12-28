@@ -128,6 +128,7 @@ const PROFILE_VAR: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
 
 /// The real profile's folders and files a dev build's scratch root must not be, hold or be inside: every CLI's own
 /// config, and StackADE's own homes. A root that is one of them, or holds one, would open the real configs.
+/// `scratch_roots` guards the homes under the old name with them: the owner's backup (#722), `paths::OLD_HOME_DIR_NAMES`.
 const PROFILE_GUARDED: [&str; 9] = [
     ".claude",
     ".claude.json",
@@ -201,8 +202,8 @@ fn names_of(path: &Path) -> Vec<PathBuf> {
 
 /// The scratch roots that count, each where it really is (`resolve_strictly`). A root counts only when it is on a
 /// drive of this PC as written and where it really is, is no drive's root, does not hold or equal the real `profile`,
-/// and is not, does not hold and is not inside any of the profile's guarded folders (`PROFILE_GUARDED`), each by its
-/// text and where it really is. So a "scratch" root that is really the profile, or a link to it, opens nothing, while
+/// and is not, does not hold and is not inside any of the profile's guarded folders (`PROFILE_GUARDED` and
+/// `paths::OLD_HOME_DIR_NAMES`), each by its text and where it really is. So a "scratch" root that is really the profile, or a link to it, opens nothing, while
 /// a root inside the profile, such as a live check's folder in `%TEMP%`, counts.
 /// A guarded folder that is a link whose target is gone is guarded where that target would be too (`guarded_names`);
 /// when that can't be told, no root counts.
@@ -210,7 +211,10 @@ fn scratch_roots(profile: &Path, named: &[PathBuf]) -> Vec<PathBuf> {
     let profiles = names_of(profile);
     let guarded: Option<Vec<Vec<PathBuf>>> = profiles
         .iter()
-        .flat_map(|profile| PROFILE_GUARDED.map(|name| profile.join(name)))
+        .flat_map(|profile| {
+            let names = PROFILE_GUARDED.iter().chain(&crate::paths::OLD_HOME_DIR_NAMES);
+            names.map(move |name| profile.join(name))
+        })
         .map(|folder| guarded_names(&folder))
         .collect();
     // Fails closed: a guarded folder whose place can't be told could be any root.
@@ -1831,6 +1835,31 @@ mod tests {
             profile.join(".stackade").join("agents").join("x.md"),
         ] {
             assert_eq!(dev.check(&file), Err(Refusal::DevBuild), "{}", file.display());
+        }
+    }
+
+    /// The homes under the old name are the owner's backup (#722): a scratch root that is one, is inside one or is a
+    /// link to one opens nothing.
+    #[test]
+    fn a_scratch_root_in_a_home_under_the_old_name_opens_nothing() {
+        // The old names (#722).
+        for name in [".marshell", ".marshell-dev"] {
+            let (_dir, profile, release, mut fence) = dev_setup();
+            let old = profile.join(name);
+            fs::create_dir_all(&old).unwrap();
+            let mut roots = vec![old.clone(), old.join("agents")];
+            let link = profile.join("link");
+            match link_dir(&link, &old) {
+                Ok(()) => roots.push(link),
+                Err(e) => eprintln!("skipped the link case: cannot create a junction here: {e}"),
+            }
+            for root in roots {
+                let file = root.join("x.md");
+                fence.roots = vec![root];
+                let dev = release.clone().fenced(fence.clone());
+                assert!(release.check(&file).is_ok(), "{}", file.display());
+                assert_eq!(dev.check(&file), Err(Refusal::DevBuild), "{}", file.display());
+            }
         }
     }
 
