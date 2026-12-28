@@ -24,6 +24,11 @@ const ORIGINAL_TIMEOUT: Duration = Duration::from_secs(10);
 /// What marks a command as StackADE's own: it is the bridge calling itself if the chain holds one.
 const OWN_TAG: &str = "--tag stade1";
 
+/// Set for the original: the agents, comma-separated, whose chain is already running above it. `OWN_TAG` can't see
+/// a round through another program, such as the bridge from before the rename (#722), whose chain may name this one.
+/// It names agents, not just "set", so a line that runs another harness's line still prints that one's.
+const RUNNING_VAR: &str = "STACKADE_STATUSLINE_RUNNING";
+
 /// Runs the original status line command named by the chain file and returns the bytes to print:
 /// its stdout when it exits 0, otherwise nothing, which is what Claude shows for a failing command.
 /// A hung original is stopped with its whole process tree after `ORIGINAL_TIMEOUT`. An empty chain
@@ -70,12 +75,24 @@ pub fn run(home: Option<&Path>, agent: &str, stdin_bytes: &[u8], env: Env, no_ch
     }
 
     let chain = if no_chain { Ok(None) } else { read_chain(home, agent) };
+    let mut running = env(RUNNING_VAR).unwrap_or_default();
     let out = match chain {
         Ok(Some(command)) if command.contains(OWN_TAG) => {
             // Running it would start this bridge again, which would read the same chain, and so on.
             Err("the chain names StackADE's own status line, so it was not run".to_string())
         }
-        Ok(Some(command)) => run_original(&command, &shell_for(agent, env), stdin_bytes, env, ORIGINAL_TIMEOUT),
+        Ok(Some(_)) if running.split(',').any(|a| a == agent) => {
+            // This bridge was started by its own chain, through another program: running it again would never end.
+            Err("the chain comes back to StackADE's own status line, so it was not run again".to_string())
+        }
+        Ok(Some(command)) => {
+            if !running.is_empty() {
+                running.push(',');
+            }
+            running.push_str(agent);
+            let sh = shell_for(agent, env);
+            run_original(&command, &sh, stdin_bytes, env, &running, ORIGINAL_TIMEOUT)
+        }
         Ok(None) => Ok(Vec::new()),
         Err(e) => Err(e),
     };
@@ -124,6 +141,7 @@ fn shell_for(agent: &str, env: Env) -> shell::ShellCmd {
 }
 
 /// Runs `command` through `sh` with `stdin_bytes` on its stdin. `Ok` holds its stdout for an exit 0.
+/// `running` is its `RUNNING_VAR`.
 /// After `timeout` the command and everything it started are ended and the result is an error. No
 /// output text and no input appear in an error.
 fn run_original(
@@ -131,11 +149,13 @@ fn run_original(
     sh: &shell::ShellCmd,
     stdin_bytes: &[u8],
     env: Env,
+    running: &str,
     timeout: Duration,
 ) -> Result<Vec<u8>, String> {
     let mut cmd = Command::new(&sh.program);
     cmd.args(&sh.args_before_command);
     cmd.arg(command);
+    cmd.env(RUNNING_VAR, running);
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     for var in ["COLUMNS", "LINES"] {
         if let Some(v) = env(var) {
@@ -295,6 +315,7 @@ mod tests {
             &shell_for("claude", &env),
             b"{}",
             &env,
+            "claude",
             Duration::from_millis(300),
         );
         let took = started.elapsed();
@@ -318,6 +339,7 @@ mod tests {
                 &shell_for("claude", &env),
                 b"{}",
                 &env,
+                "claude",
                 Duration::from_millis(500)
             )
             .is_err()
