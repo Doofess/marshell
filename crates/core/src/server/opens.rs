@@ -4,12 +4,12 @@
 //! took the request waits for that answer for a few seconds, so the command can say how it went.
 
 use super::{AppState, files};
+use crate::lock::Mutex;
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use stackade_protocol::api::{OpenRequest, PaneOpen, PaneOpenDone, PaneOpensDone};
-use std::sync::Mutex;
 use std::time::Duration;
 use tokio::sync::{oneshot, watch};
 
@@ -144,6 +144,18 @@ impl Opens {
     fn show(&self, waiting: &Waiting) {
         self.shown
             .send_replace(waiting.list.iter().map(|(open, _)| open.clone()).collect());
+    }
+
+    /// Panics in another thread while it holds the lock.
+    #[cfg(test)]
+    pub(crate) fn panic_under_the_lock_for_test(&self) {
+        std::thread::scope(|s| {
+            let fault = s.spawn(|| {
+                let _held = self.waiting.lock();
+                panic!("a fault of a test's own");
+            });
+            assert!(fault.join().is_err());
+        });
     }
 }
 

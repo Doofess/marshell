@@ -54,16 +54,33 @@ impl ReflowScreen {
     }
 
     /// An empty screen for this one's place, after a panic that may have left it half done. What the program set is taken over, since
-    /// it says that only once: vt100 keeps that apart from the text, so nothing here can panic again.
+    /// it says that only once: all of `Lines::print_state`, for a full-screen program and for the shell under it. The text and the
+    /// history are lost, and the cursor is at the start until the program puts it somewhere.
+    ///
+    /// Nothing here can panic again, whatever the panic left of the text: vt100 keeps the rest apart from it. The copies of the old
+    /// screen take a size, and sequences that only set a mode, a region or the cursor, and none of these looks a cell up.
     pub fn renewed(&self, rows: u16, cols: u16) -> Self {
-        let old = self.screen();
-        let mut new = Self::new(rows, cols);
+        let mut renewed = Self::new(rows, cols);
+        let cols = cols.max(MINIMUM_COLS);
+        let mut old = self.screen().clone();
+        old.set_size(rows, cols);
+        let mut new = Parser::new(rows, cols, KEPT);
+        let print_state = |new: &mut Parser, of: &Screen| {
+            let empty = Lines {
+                rows: vec![],
+                base: 0,
+                cursor: (0, 0),
+                saved: saved_cursor(of, 0),
+            };
+            empty.print_state(new, of, region(of), rows, cols);
+        };
+        print_state(&mut new, &shell_of(&old));
         if old.alternate_screen() {
-            new.process(b"\x1b[?1049h");
+            new.process(b"\x1b[?47h");
+            print_state(&mut new, &old);
         }
-        new.process(&old.input_mode_formatted());
-        new.process(&mode(25, !old.hide_cursor()));
-        new
+        std::mem::swap(renewed.parser.screen_mut(), new.screen_mut());
+        renewed
     }
 
     /// Takes output. vt100 doesn't tell when a program starts or is left or the terminal is reset, so it is looked at where that
@@ -255,6 +272,12 @@ fn region(screen: &Screen) -> (u16, u16) {
     (row_after(b"\x1b[?6h"), row_after(b"\x1b[?6h\x1b[65535H"))
 }
 
+/// The place `ESC 7` kept, as in `Lines`, with `base` rows above the screen.
+fn saved_cursor(screen: &Screen, base: usize) -> (usize, u16) {
+    let (row, col) = copy_after(screen, b"\x1b8").screen().cursor_position();
+    (base + usize::from(row), col)
+}
+
 fn origin_mode(screen: &Screen) -> bool {
     // A region that begins on the second row takes three.
     let (rows, cols) = screen.size();
@@ -347,12 +370,12 @@ impl Lines {
         for at in 1..rows.len() {
             rows[at - 1].wrapped |= rows[at - 1].pushed_wide(&rows[at], usize::from(width));
         }
-        let place = |(row, col): (u16, u16)| (base + usize::from(row), col);
+        let (row, col) = screen.cursor_position();
         Self {
             rows,
             base,
-            cursor: place(screen.cursor_position()),
-            saved: place(copy_after(screen, b"\x1b8").screen().cursor_position()),
+            cursor: (base + usize::from(row), col),
+            saved: saved_cursor(screen, base),
         }
     }
 
@@ -619,6 +642,33 @@ mod tests {
         let program = "\x1b[?1049h\x1b[2Jhello all\x1b[?1049l";
         let text = old(119) + clear + &long(20) + program + &long(6) + "PS>";
         assert_eq!(rows((36, 40), &text, &[(183, 49), (36, 40)]), [39, 26, 39]);
+    }
+
+    /// #748: all that a program set holds on the screen after a fault, for it and for the shell under it. The fault is vt100's own,
+    /// which has no room for the Khmer sign U+17D8 on two columns.
+    #[test]
+    fn the_screen_after_a_fault_has_what_the_program_set() {
+        let mut p = ReflowScreen::new(8, 2);
+        p.process(b"PS\x1b[?2004h\x1b[?25l\x1b[2;6r\x1b[32m\x1b[4;2H\x1b[?1049h");
+        p.process(b"\x1b[3;5r\x1b[?6h\x1b[1;35m");
+        assert!(crate::crash::contain(|| p.process("\u{17d8}".as_bytes())).is_err());
+        for (rows, cols) in [(8, 2), (7, 30)] {
+            let mut new = p.renewed(rows, cols);
+            let screen = new.screen();
+            assert_eq!((screen.size(), screen.contents()), ((rows, cols), String::new()));
+            assert!(screen.alternate_screen() && screen.bracketed_paste() && screen.hide_cursor());
+            assert_eq!((region(screen), origin_mode(screen)), ((2, 4), true));
+            assert_eq!(screen.cursor_position(), (2, 0));
+            new.process(b"X");
+            let x = new.screen().cell(2, 0).unwrap();
+            assert_eq!((x.contents(), x.bold(), x.fgcolor()), ("X", true, Color::Idx(5)));
+            // The shell gets its own back, and the place where it was left.
+            new.process(b"\x1b[?1049lS");
+            assert_eq!((region(new.screen()), origin_mode(new.screen())), ((1, 5), false));
+            let s = new.screen().cell(3, 1).unwrap();
+            assert_eq!((s.contents(), s.bold(), s.fgcolor()), ("S", false, Color::Idx(2)));
+        }
+        assert_eq!(p.renewed(1, 1).screen().size(), (1, 2));
     }
 
     /// A terminal that was cleared goes on as one that never had the older lines.
