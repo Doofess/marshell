@@ -8,6 +8,21 @@ export type Point = { x: number; y: number };
 /** A point of the picture (as fractions of it) and the place on screen it is to stay at. */
 export type Anchor = { spot: { fx: number; fy: number }; at: Point };
 
+type Size = { w: number; h: number };
+
+/** The width a picture is drawn at when fitted into `room`: its own, or the largest of its shape that fits (as Preview.css does). */
+export function fittedWidth(picture: Size, room: Size): number {
+  return Math.min(picture.w, room.w, (room.h * picture.w) / picture.h);
+}
+
+/**
+ * The zoom once the pane has changed size: over when fitting would draw the picture as large, so the button says what is shown
+ * and the next click zooms again.
+ */
+export function zoomAfterResize(zoom: Zoom, picture: Size, room: Size): Zoom | null {
+  return zoom.width <= fittedWidth(picture, room) + 1 ? null : zoom;
+}
+
 /** The most a pointer may move while pressed and still have clicked, in px. */
 const SLOP = 4;
 

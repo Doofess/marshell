@@ -9,7 +9,7 @@ import { RegionLayer } from "../regions/RegionLayer";
 import { getDraft, getPdfDraft } from "../editor/editorApi";
 import type { EditorPrefs } from "../editor/editorPrefs";
 import { isSaveKey, TextTab, type SaveCommands, type TextTabCommands } from "../editor/TextTab";
-import { canMarkRegion, fromDrag, initialRegion, regionLabel, regionStillValid, type Region } from "../regions/region";
+import { canMarkRegion, fromDrag, initialRegion, regionLabel, regionPage, regionStillValid, type Region } from "../regions/region";
 import type { Os } from "../../lib/keymap";
 import { revealLabel } from "../files/reveal";
 import { ViewportChip } from "../browser/ViewportChip";
@@ -452,12 +452,13 @@ export function PreviewPane({ entry, file, updated, os, canBack, canForward, onB
   };
   const startSelect = () => {
     if (!canMark) return;
-    // The part of the current page that is on screen, as fractions of it.
+    // The part of the box's page that is on screen, as fractions of it.
+    const page = regionPage(shown.phase, currentPage);
     let visible = { top: 0, bottom: 1 };
     // Across as well for a picture, which can be zoomed wider than the pane.
     let across = { left: 0, right: 1 };
     const sc = body.current;
-    const el = sc?.querySelector<HTMLElement>(`[data-page="${currentPage}"]`);
+    const el = sc?.querySelector<HTMLElement>(`[data-page="${page}"]`);
     if (sc && el) {
       const b = sc.getBoundingClientRect();
       const r = el.getBoundingClientRect();
@@ -466,7 +467,7 @@ export function PreviewPane({ entry, file, updated, os, canBack, canForward, onB
       if (r.width > 0 && shown.phase === "image") across = { left: Math.max(0, (b.left - r.left) / r.width), right: Math.min(1, (b.right - r.left) / r.width) };
       if (across.right <= across.left) across = { left: 0, right: 1 };
     }
-    setSelect({ region: initialRegion(shown.phase === "pdf" ? currentPage : 1, visible, shown.phase === "image" ? across : undefined), step: "box", busy: false, error: null });
+    setSelect({ region: initialRegion(page, visible, shown.phase === "image" ? across : undefined), step: "box", busy: false, error: null });
     setFocusBox((n) => n + 1);
   };
   useImperativeHandle(ref, () => ({

@@ -1,5 +1,5 @@
-import { useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode } from "react";
-import { isClick, scrollDelta, toggleZoom, zoomAnchor, type Anchor, type Point, type Zoom } from "./imageZoom";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode } from "react";
+import { isClick, scrollDelta, toggleZoom, zoomAfterResize, zoomAnchor, type Anchor, type Point, type Zoom } from "./imageZoom";
 
 type Props = {
   /** An object URL of the image's bytes (the pane revokes it when it is replaced). */
@@ -48,7 +48,20 @@ export function ImageView({ url, name, onSize, overlay }: Props) {
     body.scrollTop += by.top;
   }, [zoomed]);
 
-  const click = (e: MouseEvent<HTMLButtonElement>) => {
+  // What the pane kept from the frame (its padding, a notice) when the picture was fitted: a refit would have the rest.
+  const taken = useRef({ w: 0, h: 0 });
+  useEffect(() => {
+    const body = box.current?.closest<HTMLElement>(".preview__body");
+    if (!zoomed || !known || !body || typeof ResizeObserver === "undefined") return;
+    const watch = new ResizeObserver(() => {
+      const b = body.getBoundingClientRect();
+      if (!zoomAfterResize(zoomed, known, { w: b.width - taken.current.w, h: b.height - taken.current.h })) setZoom(null);
+    });
+    watch.observe(body);
+    return () => watch.disconnect();
+  }, [zoomed, known]);
+
+  const click =(e: MouseEvent<HTMLButtonElement>) => {
     const down = press.current;
     press.current = null;
     const el = box.current;
@@ -58,7 +71,10 @@ export function ImageView({ url, name, onSize, overlay }: Props) {
     if (at && !isClick(down, at)) return;
     const picture = el.getBoundingClientRect();
     const body = el.closest<HTMLElement>(".preview__body");
-    keep.current = body ? zoomAnchor(picture, body.getBoundingClientRect(), at) : null;
+    const view = body?.getBoundingClientRect();
+    keep.current = view ? zoomAnchor(picture, view, at) : null;
+    const frame = el.parentElement?.getBoundingClientRect();
+    if (!zoomed && view && frame) taken.current = { w: view.width - frame.width, h: view.height - frame.height };
     setZoom(toggleZoom(zoomed, url, known.w, picture.width));
   };
 
