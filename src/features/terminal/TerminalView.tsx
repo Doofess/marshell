@@ -4,6 +4,8 @@ import { Terminal, type ITerminalOptions } from "@xterm/xterm";
 import { useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { focusOnChange, focusOnUnblock } from "./terminalFocus";
 import type { Endpoint } from "../../generated/Endpoint";
+import type { Platform } from "../../generated/Platform";
+import type { Resize } from "../../generated/Resize";
 import { osOfPlatform } from "../../lib/keymap";
 import { shortcutOwner, takePasteKey } from "./terminalKeys";
 import { trackLastLine } from "./lastLine";
@@ -35,11 +37,13 @@ import { FitHoldContext, fitHold } from "./fitHold";
 import { registerTerminal } from "./terminals";
 import { loadRenderer, type RendererKind } from "./renderer";
 import { privateRedraw, reportMissingRedraw, syncRedraw } from "./syncRedraw";
+import { SizedReplay } from "./sizedReplay";
 import { topAnchoredFit } from "./topAnchor";
 import { trackColorSchemeMode } from "./colorSchemeMode";
 import { BUNDLED_FONT, fontStack } from "./terminalFont";
 import { appHighContrast, appScheme, resolveTerminalTheme, type TerminalThemeInput } from "./terminalTheme";
 import { useScreenScale } from "./useScreenScale";
+import { windowsPty } from "./windowsPty";
 
 /** The terminal theme settings, without the app's scheme, which the terminal reads itself. */
 export type TerminalThemeProp = Omit<TerminalThemeInput, "app">;
@@ -50,6 +54,16 @@ export const blockedInput = (core: "live" | "ended" | "failed", paused: boolean)
 
 /** Focus reports (`CSI I`/`CSI O`) and mouse reports (SGR, or X10's `CSI M` plus three bytes): the terminal sends these itself, so they are not typing. */
 export const isTerminalReport = (data: string): boolean => /^\x1b\[(?:[IO]|<\d+;\d+;\d+[Mm]|M[\s\S]{3})$/.test(data);
+
+/**
+ * What becomes of `data` while the tab is paused; `typed` when a key press sent it. Keys and pastes are not sent, and the pane
+ * says why. The terminal's answer to the question where the cursor is goes on: whoever asked did so before the pause, and the core
+ * leaves the answer to this window (`Session::takes_input`). F3 with a modifier reads like one, so only the key press tells them apart.
+ */
+export function whilePaused(data: string, typed: boolean): "send" | "drop" | "say" {
+  if (!typed && /^\x1b\[\d+;\d+R$/.test(data)) return "send";
+  return isTerminalReport(data) ? "drop" : "say";
+}
 
 type Props = {
   endpoint: Endpoint;
@@ -93,8 +107,9 @@ type Props = {
 const BUNDLED = { family: BUNDLED_FONT, size: 13 };
 
 /** The options every session's terminal starts with. The exit-code marks (promptMarks.ts) draw with registerDecoration, a proposed API. */
-export function terminalOptions(o: Pick<ITerminalOptions, "fontFamily" | "fontSize" | "theme" | "minimumContrastRatio" | "linkHandler">): ITerminalOptions {
-  return { ...o, cursorBlink: true, scrollback: 10_000, allowProposedApi: true };
+export function terminalOptions({ platform, ...o }: Pick<ITerminalOptions, "fontFamily" | "fontSize" | "theme" | "minimumContrastRatio" | "linkHandler"> & { platform: Platform }): ITerminalOptions {
+  const pty = windowsPty(platform);
+  return { ...o, cursorBlink: true, scrollback: 10_000, allowProposedApi: true, ...(pty && { windowsPty: pty }) };
 }
 
 /** Waits for a font so xterm measures its cells with the right glyphs. Gives up after a second; a missing font is not an error. */
@@ -137,18 +152,23 @@ export function TerminalView({ endpoint, tabId, elevated = false, placeholder, o
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
   // A hidden host measures near empty, and fitting to it would resize the program to 10x4 (#65); showing the tab refits.
+  // Nothing fits either while saved output is drawn at the sizes it was written for (sizedReplay.ts); that fits when it is over.
+  const replayRef = useRef<SizedReplay | null>(null);
   const fitIfShown = () => {
     const el = host.current;
-    if (el && shouldFit(visibleRef.current, el.clientWidth, el.clientHeight)) fitRef.current?.fit();
+    if (el && shouldFit(visibleRef.current, el.clientWidth, el.clientHeight, replayRef.current?.active === true)) fitRef.current?.fit();
   };
-  // Whether this terminal has told the core its size; a terminal made hidden waits until it is shown.
-  const sizeSentRef = useRef(false);
+  // The size this terminal has told the core, its own; null for a terminal made hidden, which waits until it is shown.
+  const sentSizeRef = useRef<Resize | null>(null);
+  const reportSize = (cols: number, rows: number) => {
+    sentSizeRef.current = { cols, rows };
+    socketRef.current?.resize(cols, rows);
+    sizeRef.current?.(cols, rows);
+  };
   const sendFirstSize = () => {
     const term = termRef.current;
-    if (!term || !sendsFirstSize(visibleRef.current, sizeSentRef.current)) return;
-    sizeSentRef.current = true;
-    socketRef.current?.resize(term.cols, term.rows);
-    sizeRef.current?.(term.cols, term.rows);
+    if (!term || !sendsFirstSize(visibleRef.current, sentSizeRef.current !== null, replayRef.current?.active === true)) return;
+    reportSize(term.cols, term.rows);
   };
   // While the window runs a layout motion (FitHoldContext) the terminal keeps its grid and the host clips it; the fit waits and runs
   // once when the last hold ends. A release because this terminal is going away must not fit: `alive` is cleared first, because
@@ -236,7 +256,7 @@ export function TerminalView({ endpoint, tabId, elevated = false, placeholder, o
     // A Ctrl+click on a link is StackADE's alone: a program that reads the mouse would open it a second time (linkClick.ts).
     const linkClicks = holdLinkClicks(endpoint.platform);
     const linkHandler = linkClicks.handler(webLinkHandler(endpoint.platform, () => termRef.current?.element, openWeb, inPane));
-    const term = new Terminal(terminalOptions({ fontFamily, fontSize, theme: first.theme, minimumContrastRatio: first.minimumContrastRatio, linkHandler }));
+    const term = new Terminal(terminalOptions({ platform: endpoint.platform, fontFamily, fontSize, theme: first.theme, minimumContrastRatio: first.minimumContrastRatio, linkHandler }));
     const fit = new FitAddon();
     term.loadAddon(fit);
     // Every fit keeps a full-screen program's text in place when rows go (topAnchor.ts).
@@ -281,13 +301,13 @@ export function TerminalView({ endpoint, tabId, elevated = false, placeholder, o
       return true;
     });
 
+    // Replies xterm generates while it parses output from before this terminal attached answer nobody (#60).
+    const gate = new ReplayGate();
     // Shell integration marks (OSC 133): remember each prompt's line, and mark a finished command's exit code beside it.
-    const tracker = trackPrompts(term);
+    const tracker = trackPrompts(term, () => gate.replaying);
     promptsRef.current = tracker.prompts;
     // Whether PowerShell's own prompt holds pasted lines until Enter (heldPaste.ts).
     const heldLines = trackHeldLines(term);
-    // Replies xterm generates while it parses output from before this terminal attached answer nobody (#60).
-    const gate = new ReplayGate();
     // Mode 2031: tell a program that asked when the terminal switches between dark and light. The answer to a 996 query
     // does not pass through term.onData, so it asks the gate itself; a notice is never held back.
     const schemeMode = trackColorSchemeMode(
@@ -296,6 +316,18 @@ export function TerminalView({ endpoint, tabId, elevated = false, placeholder, o
       () => current,
       (d) => core === "live" && gate.allows(d) && socket.sendInput(d),
     );
+    // Saved output is drawn at the sizes it was written for, then the terminal takes the size it had, the one the core was told
+    // (one that was never shown keeps the program's until it is), and fits again in case its host changed meanwhile.
+    const replay = new SizedReplay(term, gate, () => sentSizeRef.current, () => {
+      tracker.replayed();
+      if (hold.held()) return;
+      fitIfShown();
+      sendFirstSize();
+    }, (covered) => {
+      el.toggleAttribute("data-replaying", covered);
+      if (!covered) sync?.appears();
+    });
+    replayRef.current = replay;
     let lastInputError = "";
     const socket = new PtySocket(endpoint, tabId, {
       onOutput: (seq, bytes) => {
@@ -304,11 +336,13 @@ export function TerminalView({ endpoint, tabId, elevated = false, placeholder, o
           outputRef.current?.();
         }
         term.write(bytes, () => {
-          gate.parsed(seq + bytes.length);
+          replay.parsed(seq + bytes.length);
           socket.processed(seq + bytes.length);
         });
       },
-      onLive: (seq) => gate.live(seq),
+      onLive: (seq, sizes) => replay.live(seq, ...sizes),
+      onReplaySizes: (sizes) => replay.size(...sizes),
+      onDropped: () => replay.dropped(),
       onReset: (seq, screen) => {
         if (screen.length > 0) {
           setGotOutput(true);
@@ -319,7 +353,7 @@ export function TerminalView({ endpoint, tabId, elevated = false, placeholder, o
         heldLines.reset();
         landedRef.current = null;
         term.write(screen, () => {
-          gate.parsed(seq);
+          replay.parsed(seq);
           socket.processed(seq);
         });
       },
@@ -339,22 +373,34 @@ export function TerminalView({ endpoint, tabId, elevated = false, placeholder, o
       if (core !== "live") return;
       core = e.kind === "restarted" ? "ended" : "failed";
       socket.close();
+      // The rest of a replay never comes now, and the terminal would keep the replay's size.
+      replay.stop();
       term.write(e.kind === "restarted" ? ENDED_LINE : FAILED_LINE);
     }).catch(() => () => {}); // Outside Tauri (tests, a plain browser) there are no core events.
 
+    // xterm tells of a key press just before it sends the key.
+    let pressed: string | null = null;
     const subs = [
+      term.onKey(({ key }) => (pressed = key)),
       term.onData((d) => {
+        const typed = pressed === d;
+        pressed = null;
         if (core !== "live") return;
         if (!gate.allows(d)) return;
-        if (blockedInput(core, pausedRef.current)) return isTerminalReport(d) ? undefined : blockedRef.current?.();
+        if (blockedInput(core, pausedRef.current)) {
+          const then = whilePaused(d, typed);
+          if (then === "send") socket.sendInput(d);
+          else if (then === "say") blockedRef.current?.();
+          return;
+        }
         meter.markInput();
         socket.sendInput(d);
       }),
       term.onBinary((d) => core === "live" && !pausedRef.current && socket.sendBytes(d)),
       term.onResize(({ cols, rows }) => {
-        sizeSentRef.current = true;
-        socket.resize(cols, rows);
-        sizeRef.current?.(cols, rows);
+        if (replay.active) return sync?.resizedElsewhere();
+        reportSize(cols, rows);
+        replay.fitted();
       }),
       term.onWriteParsed(() => meter.markOutput()),
       tracker,
@@ -390,7 +436,7 @@ export function TerminalView({ endpoint, tabId, elevated = false, placeholder, o
       // No device-pixel box in this webview (WebKit): xterm's own observer isn't running there either.
     }
     // A terminal made behind another tab keeps xterm's default grid, and sends no size, until it is shown.
-    sizeSentRef.current = false;
+    sentSizeRef.current = null;
     fitIfShown();
     sendFirstSize();
 
@@ -441,6 +487,8 @@ export function TerminalView({ endpoint, tabId, elevated = false, placeholder, o
       socket.close();
       socketRef.current = null;
       registration.unregister();
+      replay.dispose();
+      replayRef.current = null;
       term.dispose();
       termRef.current = null;
       fitRef.current = null;

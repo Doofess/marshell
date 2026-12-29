@@ -1,8 +1,9 @@
 import { readFileSync } from "node:fs";
+import { Terminal } from "@xterm/xterm";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { Endpoint } from "../../generated/Endpoint";
-import { TerminalView, blockedInput, isTerminalReport, terminalOptions } from "./TerminalView";
+import { TerminalView, blockedInput, isTerminalReport, terminalOptions, whilePaused } from "./TerminalView";
 
 const endpoint: Endpoint = { port: 1, token: "t", platform: "windows" };
 
@@ -43,6 +44,46 @@ describe("TerminalView: the replay gate", () => {
     const call = /trackColorSchemeMode\(\s*term,[^;]*;/.exec(src);
     expect(call).not.toBeNull();
     expect(call![0]).toMatch(/gate\.allows\(/);
+  });
+});
+
+// sizedReplay.test.ts runs the replay itself on the installed xterm; here, that the view hands it every frame and every fit.
+describe("TerminalView: the replay's sizes", () => {
+  const src = readFileSync(new URL("./TerminalView.tsx", import.meta.url), "utf8");
+  it("hands each size, and how far the output is parsed, to the replay", () => {
+    expect(src).toMatch(/onLive: \(seq, sizes\) => replay\.live\(seq, \.\.\.sizes\)/);
+    expect(src).toMatch(/onReplaySizes: \(sizes\) => replay\.size\(\.\.\.sizes\)/);
+    expect(src.match(/replay\.parsed\(/g)).toHaveLength(2);
+    expect(src).not.toContain("gate.parsed(");
+  });
+  it("asks before every fit and before the first size, and reports no size of the replay's", () => {
+    expect(src).toMatch(/shouldFit\([^;]*replayRef\.current\?\.active === true\)/);
+    expect(src).toMatch(/sendsFirstSize\([^;]*replayRef\.current\?\.active === true\)/);
+    expect(src).toMatch(/term\.onResize\(\(\{ cols, rows \}\) => \{\s*if \(replay\.active\) return sync\?\.resizedElsewhere\(\);\s*reportSize\(cols, rows\);/);
+    // The one way a fit happens, and the one way a size leaves.
+    expect(src.match(/fitRef\.current\?\.fit\(\)/g)).toHaveLength(1);
+    expect(src.match(/socketRef\.current\?\.resize\(|socket\.resize\(/g)).toHaveLength(1);
+  });
+  it("covers the terminal without hiding it from the keyboard, a screen reader or the fit, and draws it as it appears", () => {
+    expect(src).toMatch(/\(covered\) => \{\s*el\.toggleAttribute\("data-replaying", covered\);\s*if \(!covered\) sync\?\.appears\(\);\s*\}/);
+    expect(src).toMatch(/onDropped: \(\) => replay\.dropped\(\)/);
+    const css = readFileSync(new URL("../../styles/app.css", import.meta.url), "utf8");
+    // Opacity alone: display and visibility would take the focus and the text away, and the first also the measured size. The
+    // background is the .xterm element's own, so only what is in it goes.
+    const rule = /\.terminal-host\[data-replaying\] \.xterm > \* \{([^}]*)\}/.exec(css)?.[1]?.trim();
+    expect(rule).toBe("opacity: 0;");
+  });
+  it("brings the prompts back once the replay is over", () => {
+    expect(src).toMatch(/trackPrompts\(term, \(\) => gate\.replaying\)/);
+    expect(src).toMatch(/\(\) => sentSizeRef\.current,\s*\(\) => \{\s*tracker\.replayed\(\);/);
+  });
+  it("takes the replay's scrollback back at the terminal's own resize", () => {
+    expect(src).toMatch(/reportSize\(cols, rows\);\s*replay\.fitted\(\);/);
+  });
+  it("ends the replay before the line that says the core is gone, and with the terminal", () => {
+    expect(src.indexOf("replay.stop();")).toBeGreaterThan(-1);
+    expect(src.indexOf("replay.stop();")).toBeLessThan(src.indexOf("? ENDED_LINE"));
+    expect(src).toContain("replay.dispose();");
   });
 });
 
@@ -91,7 +132,7 @@ describe("TerminalView: the last line", () => {
 
 describe("TerminalView: options", () => {
   it("turns on xterm's proposed API, which the exit-code marks need (registerDecoration throws without it)", () => {
-    const o = terminalOptions({ fontFamily: "x", fontSize: 13, theme: {}, minimumContrastRatio: 1 });
+    const o = terminalOptions({ platform: "windows", fontFamily: "x", fontSize: 13, theme: {}, minimumContrastRatio: 1 });
     expect(o.allowProposedApi).toBe(true);
     expect(o.scrollback).toBe(10_000);
   });
@@ -105,6 +146,40 @@ describe("blockedInput", () => {
     expect(blockedInput("live", false)).toBe(false);
     expect(blockedInput("ended", true)).toBe(false);
     expect(blockedInput("failed", true)).toBe(false);
+  });
+});
+
+describe("whilePaused", () => {
+  /** What the installed xterm sends by itself for `output`, and what becomes of each in a paused session. */
+  const answers = async (output: string) => {
+    const term = new Terminal({ cols: 80, rows: 24, allowProposedApi: true });
+    const sent: [string, string][] = [];
+    term.onData((data) => sent.push([data, whilePaused(data, false)]));
+    await new Promise<void>((done) => term.write(output, done));
+    return sent;
+  };
+  it("sends the terminal's answer to the question where the cursor is, whose program asked before the pause, and says nothing", async () => {
+    // The first reads like F3 with a modifier.
+    expect(await answers("PS>\x1b[6n")).toEqual([["\x1b[1;4R", "send"]]);
+    expect(await answers("\r\n\r\nPS>\x1b[6n")).toEqual([["\x1b[3;4R", "send"]]);
+  });
+  it("says that the session is paused for every key, F3 with a modifier too, and sends none", () => {
+    for (const key of ["a", "\r", "\x1b[A", "\x1b[1;2R"]) expect(whilePaused(key, true), key).toBe("say");
+    // A paste or a dictated word comes without a key press.
+    expect(whilePaused("hello", false)).toBe("say");
+  });
+  it("drops focus and mouse reports in silence", () => {
+    expect(whilePaused("\x1b[I", false)).toBe("drop");
+    expect(whilePaused("\x1b[<0;12;5M", false)).toBe("drop");
+  });
+  it("hears of each key press just before what xterm sends for it", () => {
+    const src = readFileSync(new URL("./TerminalView.tsx", import.meta.url), "utf8");
+    expect(src).toMatch(/term\.onKey\(\(\{ key \}\) => \(pressed = key\)\)/);
+    expect(src).toMatch(/term\.onData\(\(d\) => \{\s*const typed = pressed === d;\s*pressed = null;/);
+    expect(src).toMatch(/const then = whilePaused\(d, typed\);\s*if \(then === "send"\) socket\.sendInput\(d\);\s*else if \(then === "say"\) blockedRef\.current\?\.\(\);\s*return;/);
+    // xterm's own order, which the above goes by: a new version may change it.
+    const xterm = readFileSync(new URL("../../../node_modules/@xterm/xterm/src/browser/CoreBrowserTerminal.ts", import.meta.url), "utf8");
+    expect(xterm).toMatch(/this\._onKey\.fire\(\{ key: result\.key, domEvent: event \}\);\s*this\._showCursor\(\);\s*this\.coreService\.triggerDataEvent\(result\.key, true\);/);
   });
 });
 

@@ -7,9 +7,19 @@ import { decodeServerFrame, encodeAck, encodeBinaryString, encodeInput, encodeRe
 export interface PtyHandlers {
   onOutput(seq: number, bytes: Uint8Array): void;
   onReset(seq: number, screen: Uint8Array): void;
-  /** Output before `seq` was written before this renderer attached; sent after every resume. */
-  onLive(seq: number): void;
+  /**
+   * Output before `seq` was written before this renderer attached; sent after every resume. `sizes` came after that output, one or
+   * two as in `onReplaySizes`, and live output starts at the last.
+   */
+  onLive(seq: number, sizes: Resize[]): void;
+  /**
+   * The replayed output, or the reset, that follows was written for the last of these sizes (#745). One before it is a shorter size
+   * the terminal had just before, without any output (#751). The core has them already: they are never sent back.
+   */
+  onReplaySizes(sizes: Resize[]): void;
   onExit(code: number): void;
+  /** The connection was lost, or a new try failed; it is tried again, for as long as it takes. */
+  onDropped?(): void;
   /** The window's own path for an administrator session refused a keystroke or a size; `message` is the core's sentence. */
   onInputError?(message: string): void;
 }
@@ -55,7 +65,8 @@ export class PtySocket {
       if (!frame) return;
       if (frame.kind === "output") this.handlers.onOutput(frame.seq, frame.bytes);
       else if (frame.kind === "reset") this.handlers.onReset(frame.seq, frame.screen);
-      else if (frame.kind === "live") this.handlers.onLive(frame.seq);
+      else if (frame.kind === "live") this.handlers.onLive(frame.seq, frame.sizes);
+      else if (frame.kind === "size") this.handlers.onReplaySizes(frame.sizes);
       else {
         this.done = true;
         this.handlers.onExit(frame.code);
@@ -64,6 +75,7 @@ export class PtySocket {
     ws.onclose = () => {
       this.ws = null;
       if (this.done) return;
+      this.handlers.onDropped?.();
       const delay = Math.min(2000, 100 * 2 ** this.retries++);
       this.retryTimer = setTimeout(() => {
         this.retryTimer = null;

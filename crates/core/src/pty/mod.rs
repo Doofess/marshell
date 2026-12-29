@@ -6,6 +6,7 @@ mod msys;
 pub mod osc133;
 #[cfg(windows)]
 mod proctree;
+mod reflow;
 mod session;
 pub(crate) mod this_pc;
 

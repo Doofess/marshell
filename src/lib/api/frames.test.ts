@@ -21,7 +21,21 @@ describe("decodeServerFrame", () => {
     expect(decodeServerFrame(buf([2, 255, 255, 255, 255]))).toEqual({ kind: "exit", code: -1 });
   });
   it("decodes a live frame", () => {
-    expect(decodeServerFrame(buf([4, 0, 0, 0, 0, 0, 0, 1, 2]))).toEqual({ kind: "live", seq: 258 });
+    const live = [4, 0, 0, 0, 0, 0, 0, 1, 2];
+    expect(decodeServerFrame(buf([...live, 0, 183, 0, 49]))).toEqual({ kind: "live", seq: 258, sizes: [{ cols: 183, rows: 49 }] });
+    expect(decodeServerFrame(buf([...live, 0, 183, 0, 9, 0, 183, 0, 49]))).toEqual({
+      kind: "live",
+      seq: 258,
+      sizes: [{ cols: 183, rows: 9 }, { cols: 183, rows: 49 }],
+    });
+    expect(decodeServerFrame(buf(live))).toBeNull();
+    expect(decodeServerFrame(buf([...live, 0, 183]))).toBeNull();
+  });
+  it("decodes a size, and one with a shorter size before it, with u16 big-endian columns and rows", () => {
+    expect(decodeServerFrame(buf([5, 1, 2, 0, 49]))).toEqual({ kind: "size", sizes: [{ cols: 258, rows: 49 }] });
+    expect(decodeServerFrame(buf([5, 0, 90, 0, 9, 1, 2, 0, 49]))).toEqual({ kind: "size", sizes: [{ cols: 90, rows: 9 }, { cols: 258, rows: 49 }] });
+    expect(decodeServerFrame(buf([5, 1, 2, 0]))).toBeNull();
+    expect(decodeServerFrame(buf([5, 1, 2, 0, 49, 0]))).toBeNull();
   });
   it("rejects short and unknown frames", () => {
     expect(decodeServerFrame(buf([]))).toBeNull();

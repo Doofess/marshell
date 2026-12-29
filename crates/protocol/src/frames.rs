@@ -7,9 +7,18 @@ pub const EXIT: u8 = 0x02;
 /// Server -> client: `[RESET][seq u64][screen bytes]`. The client clears its terminal, writes the
 /// screen, and continues the live stream from `seq`.
 pub const RESET: u8 = 0x03;
-/// Server -> client: `[LIVE][seq u64]`. Sent after every Resume, before any output: output before `seq`
-/// was written before this renderer attached (a replay), so the renderer doesn't answer queries in it.
+/// Server -> client: `[LIVE][seq u64][cols u16][rows u16]`, the size once or twice. Sent after every Resume, before any
+/// output: output before `seq` was written before this renderer attached (a replay), so the renderer doesn't answer queries
+/// in it. The sizes are those the terminal got after that output, as in SIZE: a renderer takes them once it has written it,
+/// then its own size, or stays at the last one when it has none of its own yet (#745, #751).
 pub const LIVE: u8 = 0x04;
+/// Server -> client: `[SIZE][cols u16][rows u16]`, the size once or twice. The output after this frame was written for this
+/// size (#745), so the renderer takes it before it writes that output, tells nobody, and goes back to its own size once it
+/// has written all output before LIVE's `seq`. A second size means that the terminal was shorter than both before and after
+/// for a moment, with no output: the renderer takes the first one, that shorter one, then the second (#751). Sent before the
+/// first replayed OUTPUT after a Resume, wherever the size changed in the replay, and before every RESET, whose screen has
+/// this size. Live output gets none.
+pub const SIZE: u8 = 0x05;
 /// Client -> server: `[INPUT][bytes]`.
 pub const INPUT: u8 = 0x10;
 /// Client -> server: `[RESIZE][json Resize]`.

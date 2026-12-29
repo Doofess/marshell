@@ -1,9 +1,13 @@
 mod common;
 
 use futures_util::{SinkExt, StreamExt};
-use stackade_core::pty::Pull;
+use stackade_core::pty::elevated::PtyControl;
+use stackade_core::pty::{PtyParts, Pull, Session, SpawnSpec};
 use stackade_core::server::{CoreConfig, RunningCore, start};
 use stackade_protocol::api::{CreateSessionRequest, CreateSessionResponse};
+use std::io::{Read, Write};
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -101,6 +105,10 @@ struct Received {
     resets: usize,
     /// The offset of every LIVE frame, in arrival order.
     live: Vec<u64>,
+    /// Every SIZE frame, as (cols, rows), in arrival order.
+    sizes: Vec<(u16, u16)>,
+    /// The size told right before each reset, or None when another frame came between.
+    reset_sizes: Vec<Option<(u16, u16)>>,
 }
 
 /// Reads frames, acking each, until EXIT, `stop` matches, or the timeout passes.
@@ -111,7 +119,10 @@ async fn read_until(ws: &mut Ws, timeout: Duration, stop: impl Fn(&[u8]) -> bool
         end: 0,
         resets: 0,
         live: vec![],
+        sizes: vec![],
+        reset_sizes: vec![],
     };
+    let mut just_told = None;
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline && !stop(&r.bytes) {
         let f = match tokio::time::timeout(Duration::from_millis(200), ws.next()).await {
@@ -121,13 +132,22 @@ async fn read_until(ws: &mut Ws, timeout: Duration, stop: impl Fn(&[u8]) -> bool
             Ok(Some(Ok(_))) => continue,
         };
         let seq = || u64::from_be_bytes(f[1..9].try_into().unwrap());
+        let told = just_told.take();
         match f[0] {
+            // SIZE carries no output either.
+            0x05 => {
+                let sizes = sizes_in(&f[1..]);
+                just_told = sizes.last().copied();
+                r.sizes.extend(sizes);
+                continue;
+            }
             0x01 => {
                 r.bytes.extend_from_slice(&f[9..]);
                 r.end = seq() + (f.len() - 9) as u64;
             }
             0x03 => {
                 r.resets += 1;
+                r.reset_sizes.push(told);
                 r.bytes.extend_from_slice(&f[9..]);
                 r.end = seq();
             }
@@ -267,6 +287,19 @@ async fn reconnect_resumes_without_duplicates() {
 
 /// The next binary frame of `ws`, which must be LIVE: returns its offset.
 async fn expect_live_first(ws: &mut Ws) -> u64 {
+    live_first(ws).await.0
+}
+
+/// The sizes at the end of a LIVE or SIZE frame, as (cols, rows): one or two.
+fn sizes_in(f: &[u8]) -> Vec<(u16, u16)> {
+    assert!(matches!(f.len(), 4 | 8), "{f:?}");
+    f.chunks(4)
+        .map(|s| (u16::from_be_bytes([s[0], s[1]]), u16::from_be_bytes([s[2], s[3]])))
+        .collect()
+}
+
+/// `expect_live_first`, with the sizes the frame says came before live output.
+async fn live_first(ws: &mut Ws) -> (u64, Vec<(u16, u16)>) {
     let f = loop {
         match tokio::time::timeout(Duration::from_secs(10), ws.next())
             .await
@@ -278,8 +311,83 @@ async fn expect_live_first(ws: &mut Ws) -> u64 {
         }
     };
     assert_eq!(f[0], 0x04, "the first frame must be LIVE, got opcode {}", f[0]);
-    assert_eq!(f.len(), 9);
-    u64::from_be_bytes(f[1..9].try_into().unwrap())
+    (u64::from_be_bytes(f[1..9].try_into().unwrap()), sizes_in(&f[9..]))
+}
+
+/// A terminal made anew while hidden has no size of its own and goes on at the program's, which may have changed after
+/// the last output. The process has ended here, so nothing is printed for the new size.
+#[tokio::test]
+async fn live_says_the_size_that_no_output_was_written_for() {
+    let (core, _home) = core().await;
+    let tab = create(&core, fake(&["print", "hello"]), None).await.unwrap();
+    let session = core.state.session(&tab).unwrap();
+    let give_up = Instant::now() + Duration::from_secs(10);
+    while !matches!(session.pull(session.counters().0, 1), Pull::Exit(_)) {
+        assert!(Instant::now() < give_up, "the print never exited");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // The second time it was shorter for a moment: every terminal made anew has to be that short too (#751).
+    for (rows, told) in [(24, vec![(100, 30)]), (9, vec![(80, 9), (100, 30)])] {
+        session.resize(80, rows).unwrap();
+        session.resize(100, 30).unwrap();
+        let mut ws = connect(&core, &tab, 0).await;
+        let (live, sizes) = live_first(&mut ws).await;
+        assert_eq!(sizes, told);
+        let pieces = pieces_until(&mut ws, live).await;
+        assert!(
+            matches!(pieces.as_slice(), [Piece::Size(80, 24), Piece::Output(_)]),
+            "{pieces:?}"
+        );
+    }
+}
+
+/// #751: the terminal was shorter for a moment, with no output between the two sizes, in the middle of its output.
+#[tokio::test]
+async fn a_replay_tells_that_the_terminal_was_shorter_for_a_moment() {
+    let (core, _home) = core().await;
+    let (tab, mut end) = session_with_one_line(&core).await;
+    let session = core.state.session(&tab).unwrap();
+    // The ConPTY that Windows brings prints its screen again a moment after a resize, unlike the one the app brings along, so
+    // both sizes have to be there before that. They all but always are; when not, once it is quiet again.
+    for tries in 1.. {
+        session.resize(80, 9).unwrap();
+        session.resize(80, 24).unwrap();
+        if session.sizes_at(end).len() == 2 {
+            break;
+        }
+        assert!(tries < 20, "something was printed between the two sizes each time");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        end = session.counters().0;
+    }
+    session.write_input(b"more\r".to_vec());
+    let give_up = Instant::now() + Duration::from_secs(10);
+    while !matches!(session.pull(end, 65536), Pull::Data { bytes, .. } if text(&bytes).contains("got:more")) {
+        assert!(Instant::now() < give_up, "no answer to the line");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    let mut ws = connect(&core, &tab, 0).await;
+    let (live, sizes) = live_first(&mut ws).await;
+    assert_eq!(sizes, [(80, 24)]);
+    let pieces = pieces_until(&mut ws, live).await;
+    let [
+        Piece::Size(80, 24),
+        Piece::Output(before),
+        Piece::Shorter((80, 9), (80, 24)),
+        Piece::Output(after),
+    ] = pieces.as_slice()
+    else {
+        panic!("{pieces:?}")
+    };
+    assert!(before.contains("got:ping") && after.contains("got:more"), "{pieces:?}");
+    // A terminal whose connection was lost right there has not heard of them yet.
+    let mut ws = connect(&core, &tab, end).await;
+    let live = expect_live_first(&mut ws).await;
+    let pieces = pieces_until(&mut ws, live).await;
+    assert!(
+        matches!(pieces.as_slice(), [Piece::Shorter((80, 9), (80, 24)), Piece::Output(_)]),
+        "{pieces:?}"
+    );
 }
 
 /// Starts an echo session, lets it print one line, and waits until its output stops growing.
@@ -330,6 +438,257 @@ async fn a_reconnect_gets_its_own_live() {
     drop(ws);
     let mut ws = connect(&core, &tab, end).await;
     assert_eq!(expect_live_first(&mut ws).await, end);
+}
+
+/// A frame of the replay: the size the output after it was written for, with a shorter one to take first or without, or
+/// that output.
+#[derive(Debug, PartialEq)]
+enum Piece {
+    Size(u16, u16),
+    Shorter((u16, u16), (u16, u16)),
+    Output(String),
+}
+
+/// Everything up to offset `until`, acked, with the output of one size put together.
+async fn pieces_until(ws: &mut Ws, until: u64) -> Vec<Piece> {
+    let mut pieces = vec![];
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut end = 0;
+    while end < until {
+        assert!(
+            Instant::now() < deadline,
+            "output stopped at {end} of {until}: {pieces:?}"
+        );
+        let f = match tokio::time::timeout(Duration::from_millis(200), ws.next()).await {
+            Err(_) => continue,
+            Ok(Some(Ok(Message::Binary(f)))) => f,
+            other => panic!("socket ended at {end} of {until}: {other:?}"),
+        };
+        match f[0] {
+            0x01 => {
+                end = u64::from_be_bytes(f[1..9].try_into().unwrap()) + (f.len() - 9) as u64;
+                match pieces.last_mut() {
+                    Some(Piece::Output(all)) => all.push_str(&text(&f[9..])),
+                    _ => pieces.push(Piece::Output(text(&f[9..]))),
+                }
+                let mut ack = vec![0x12];
+                ack.extend_from_slice(&end.to_be_bytes());
+                ws.send(Message::Binary(ack.into())).await.unwrap();
+            }
+            0x05 => pieces.push(match sizes_in(&f[1..])[..] {
+                [(cols, rows)] => Piece::Size(cols, rows),
+                [first, last] => Piece::Shorter(first, last),
+                _ => unreachable!(),
+            }),
+            other => panic!("opcode {other} in a replay"),
+        }
+    }
+    pieces
+}
+
+/// A pty that prints what the test sends and tells it what is written, over a process that only sleeps.
+struct OwnPty {
+    print: Sender<Vec<u8>>,
+    written: Receiver<Vec<u8>>,
+    process: std::process::Child,
+}
+
+struct Prints(Receiver<Vec<u8>>);
+
+impl Read for Prints {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        // Nothing more comes once the test is over.
+        let bytes = self.0.recv().unwrap_or_default();
+        buf[..bytes.len()].copy_from_slice(&bytes);
+        Ok(bytes.len())
+    }
+}
+
+struct Hears(Sender<Vec<u8>>);
+
+impl Write for Hears {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let _ = self.0.send(bytes.to_vec());
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+struct NoControl;
+
+impl PtyControl for NoControl {
+    fn resize(&self, _: u16, _: u16) -> anyhow::Result<()> {
+        Ok(())
+    }
+    fn close(&self) {}
+}
+
+impl OwnPty {
+    /// Gives `core` the tab `tab` over it.
+    fn open(core: &RunningCore, tab: &str) -> (OwnPty, Arc<Session>) {
+        let (print, prints) = channel();
+        let (hears, written) = channel();
+        let argv = fake(&["sleep"]);
+        let process = std::process::Command::new(&argv[0]).args(&argv[1..]).spawn().unwrap();
+        let parts = PtyParts {
+            reader: Box::new(Prints(prints)),
+            writer: Box::new(Hears(hears)),
+            control: Box::new(NoControl),
+            wait: Box::new(|| {
+                loop {
+                    std::thread::park();
+                }
+            }),
+            pid: Some(process.id()),
+            elevated: false,
+        };
+        let spec = SpawnSpec {
+            argv,
+            cwd: None,
+            env: vec![],
+            env_remove: vec![],
+            env_strip: None,
+            cols: 80,
+            rows: 24,
+            on_exit: None,
+            on_mark: None,
+            classify: None,
+            initial_command: None,
+            nonce: None,
+            wslenv: vec![],
+        };
+        let session = Session::over_for_tests(tab.into(), spec, parts).unwrap();
+        core.state.insert_session(session.clone());
+        let pty = OwnPty {
+            print,
+            written,
+            process,
+        };
+        (pty, session)
+    }
+
+    /// What is written next, or None when nothing comes.
+    fn next(&self) -> Option<String> {
+        let bytes = self.written.recv_timeout(Duration::from_secs(1)).ok()?;
+        Some(String::from_utf8(bytes).unwrap())
+    }
+}
+
+impl Drop for OwnPty {
+    fn drop(&mut self) {
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+}
+
+/// #750: the tab is paused after ConPTY has asked the window where the cursor is. ConPTY isn't paused and still waits for the answer,
+/// and one the window can't give would be typed into whatever runs when its socket goes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_paused_terminal_gets_the_windows_answer_and_none_of_its_keys() {
+    let (core, _home) = core().await;
+    let (pty, session) = OwnPty::open(&core, "t-own");
+    // The first question of a terminal is always the core's.
+    pty.print.send(b"\x1b[6n".to_vec()).unwrap();
+    assert_eq!(pty.next().as_deref(), Some("\x1b[1;1R"));
+    let mut ws = connect(&core, "t-own", 0).await;
+    expect_live_first(&mut ws).await;
+    pty.print.send(b"PS>\x1b[6n".to_vec()).unwrap();
+    let got = read_until(&mut ws, Duration::from_secs(10), |b| b.ends_with(b"\x1b[6n")).await;
+    assert_eq!(text(&got.bytes), "PS>\x1b[6n");
+    session.freeze().unwrap();
+    let input = |bytes: &str| Message::Binary([b"\x10", bytes.as_bytes()].concat().into());
+    ws.send(input("x")).await.unwrap();
+    ws.send(input("\x1b[1;4R")).await.unwrap();
+    assert_eq!(pty.next().as_deref(), Some("\x1b[1;4R"));
+    session.thaw();
+    ws.send(input("y")).await.unwrap();
+    assert_eq!(pty.next().as_deref(), Some("y"));
+    drop(ws);
+    session.attach();
+    assert_eq!(pty.next(), None, "an answer to nothing");
+}
+
+/// Sizes the terminal over the socket and types `line` into it, as the window does, and waits for the answer.
+async fn resize_and_type(ws: &mut Ws, size: Option<(u16, u16)>, line: &str) {
+    if let Some((cols, rows)) = size {
+        let mut resize = vec![0x11];
+        resize.extend_from_slice(format!(r#"{{"cols":{cols},"rows":{rows}}}"#).as_bytes());
+        ws.send(Message::Binary(resize.into())).await.unwrap();
+    }
+    let mut input = vec![0x10];
+    input.extend_from_slice(format!("{line}\r").as_bytes());
+    ws.send(Message::Binary(input.into())).await.unwrap();
+    let want = format!("got:{line}");
+    let got = read_until(ws, Duration::from_secs(10), |b| text(b).contains(&want)).await;
+    assert!(text(&got.bytes).contains(&want), "{}", text(&got.bytes));
+    assert!(got.sizes.is_empty(), "a size was told in live output");
+}
+
+/// #745: a terminal made anew hears each size right before the output that was written for it.
+#[tokio::test]
+async fn a_replay_tells_each_size_before_its_output() {
+    let (core, _home) = core().await;
+    let tab = create(&core, fake(&["echo"]), None).await.unwrap();
+    // Offset 0 is all live here, so nothing is told: ConPTY's first bytes may be older than the socket.
+    let session = core.state.session(&tab).unwrap();
+    let mut ws = connect(&core, &tab, 0).await;
+    expect_live_first(&mut ws).await;
+    let first = read_until(&mut ws, Duration::from_millis(500), |_| false).await;
+    assert!(first.sizes.iter().all(|&s| s == (80, 24)), "{:?}", first.sizes);
+    resize_and_type(&mut ws, None, "panel").await;
+    resize_and_type(&mut ws, Some((100, 30)), "taller").await;
+    // Twice the same size is one.
+    resize_and_type(&mut ws, Some((100, 30)), "same").await;
+    resize_and_type(&mut ws, Some((183, 49)), "tab").await;
+    drop(ws);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    let mut ws = connect(&core, &tab, 0).await;
+    let live = expect_live_first(&mut ws).await;
+    let pieces = pieces_until(&mut ws, live).await;
+    let [
+        Piece::Size(80, 24),
+        Piece::Output(panel),
+        Piece::Size(100, 30),
+        Piece::Output(taller),
+        Piece::Size(183, 49),
+        Piece::Output(tab_text),
+    ] = pieces.as_slice()
+    else {
+        panic!("{pieces:?}")
+    };
+    assert!(panel.contains("got:panel") && !panel.contains("got:taller"));
+    assert!(taller.contains("got:taller") && taller.contains("got:same") && !taller.contains("got:tab"));
+    assert!(tab_text.contains("got:tab"));
+    let Pull::Data { bytes, .. } = session.pull(0, usize::try_from(live).unwrap()) else {
+        panic!("the ring is empty")
+    };
+    assert_eq!(
+        format!("{panel}{taller}{tab_text}"),
+        text(&bytes),
+        "the bytes are the ring's"
+    );
+    // What comes next is live.
+    resize_and_type(&mut ws, Some((90, 20)), "after").await;
+}
+
+#[tokio::test]
+async fn a_reconnect_in_the_middle_hears_the_size_there_and_one_at_the_end_hears_none() {
+    let (core, _home) = core().await;
+    let (tab, end) = session_with_one_line(&core).await;
+    let mut ws = connect(&core, &tab, end - 5).await;
+    assert_eq!(expect_live_first(&mut ws).await, end);
+    let pieces = pieces_until(&mut ws, end).await;
+    let [Piece::Size(80, 24), Piece::Output(rest)] = pieces.as_slice() else {
+        panic!("{pieces:?}")
+    };
+    assert_eq!(rest.len(), 5);
+    drop(ws);
+    let mut ws = connect(&core, &tab, end).await;
+    assert_eq!(expect_live_first(&mut ws).await, end);
+    resize_and_type(&mut ws, None, "more").await;
 }
 
 /// Reads Output frames as (offset, length), acking each, until the output reaches `until`. Other frames are skipped.
@@ -468,9 +827,16 @@ async fn evicted_cursor_gets_a_reset() {
         assert!(Instant::now() < overflow, "flood never overflowed the ring");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+    session.resize(100, 30).unwrap();
     let mut ws = connect(&core, &tab, 0).await;
     let got = read_until(&mut ws, Duration::from_secs(20), |_| false).await;
     assert!(got.resets >= 1);
+    // The screen is drawn for the size the terminal has by now (#745).
+    assert!(
+        got.reset_sizes.iter().all(|&s| s == Some((100, 30))),
+        "{:?}",
+        got.reset_sizes
+    );
     assert_eq!(got.exit, Some(0));
 }
 

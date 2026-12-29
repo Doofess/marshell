@@ -17,8 +17,9 @@ use tower::ServiceExt;
 /// Every line outside the tests that writes to a terminal, with its file: what each one writes, and whose it is.
 /// A function that takes any bytes and writes them (`type_in`, `Trusted::input`) is here with each of its callers.
 const WRITERS: [(&str, &str); 15] = [
-    // The core's own answer to a program that asks where the cursor is: a fixed reply with no line break.
-    ("core/src/pty/session.rs", "self.write_input(DSR_REPLY.to_vec());"),
+    // The core's own answer to a program that asks where the cursor is. It takes only a `dsr::Answer`, which holds two numbers and
+    // makes the fixed reply of them, with no line break. So its callers aren't here.
+    ("core/src/pty/session.rs", "let _ = self.input.send(answer.bytes());"),
     // `paste_unless_asking`, and its two callers: a picture's or a file's reference and the person's comment, and the paths
     // of dropped files. Control characters are refused, and there is no Enter.
     (
@@ -72,13 +73,13 @@ const WRITERS: [(&str, &str); 15] = [
         "tauri::async_runtime::spawn_blocking(move || trusted.input(&tab_id, text.into_bytes()))",
     ),
     // The person's own keys, from StackADE's window.
-    ("core/src/server/pty_ws.rs", "session.write_input(bytes);"),
+    ("core/src/server/pty_ws.rs", "session.write_input_from(from, bytes);"),
     // `/input`: the token's text, with no control character.
     (
         "core/src/server/sessions.rs",
         "session.write_input(req.text.into_bytes());",
     ),
-    // The one send all of them go through.
+    // The one send all of them but the first go through.
     ("core/src/pty/session.rs", "let _ = self.input.send(bytes);"),
 ];
 

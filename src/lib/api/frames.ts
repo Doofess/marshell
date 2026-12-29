@@ -4,8 +4,16 @@ import type { Resize } from "../../generated/Resize";
 export type ServerFrame =
   | { kind: "output"; seq: number; bytes: Uint8Array }
   | { kind: "reset"; seq: number; screen: Uint8Array }
-  | { kind: "live"; seq: number }
+  | { kind: "live"; seq: number; sizes: Resize[] }
+  | { kind: "size"; sizes: Resize[] }
   | { kind: "exit"; code: number };
+
+/** The sizes from byte `at` to the end of a frame, or null when they aren't whole. */
+function sizesFrom(view: DataView, at: number): Resize[] | null {
+  const bytes = view.byteLength - at;
+  if (bytes < 4 || bytes % 4 !== 0) return null;
+  return Array.from({ length: bytes / 4 }, (_, i) => ({ cols: view.getUint16(at + 4 * i), rows: view.getUint16(at + 4 * i + 2) }));
+}
 
 export function decodeServerFrame(buf: ArrayBuffer): ServerFrame | null {
   if (buf.byteLength < 1) return null;
@@ -18,8 +26,12 @@ export function decodeServerFrame(buf: ArrayBuffer): ServerFrame | null {
     return op === FRAME.OUTPUT ? { kind: "output", seq, bytes } : { kind: "reset", seq, screen: bytes };
   }
   if (op === FRAME.LIVE) {
-    if (buf.byteLength < 9) return null;
-    return { kind: "live", seq: Number(view.getBigUint64(1)) };
+    const sizes = sizesFrom(view, 9);
+    return sizes && { kind: "live", seq: Number(view.getBigUint64(1)), sizes };
+  }
+  if (op === FRAME.SIZE) {
+    const sizes = sizesFrom(view, 1);
+    return sizes && { kind: "size", sizes };
   }
   if (op === FRAME.EXIT) {
     if (buf.byteLength < 5) return null;

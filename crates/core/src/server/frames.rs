@@ -15,11 +15,27 @@ pub fn encode_reset(seq: u64, screen: &[u8]) -> Vec<u8> {
     f
 }
 
-/// Where live output starts. Output before `seq` is a replay.
-pub fn encode_live(seq: u64) -> Vec<u8> {
+/// Where live output starts, and the sizes between it and the output before it, the last of them the one it starts with.
+/// Output before `seq` is a replay.
+pub fn encode_live(seq: u64, sizes: &[Resize]) -> Vec<u8> {
     let mut f = vec![op::LIVE];
     f.extend_from_slice(&seq.to_be_bytes());
+    push_sizes(&mut f, sizes);
     f
+}
+
+/// The sizes to take, in turn, before the output after this frame, the last of them the one it was written for.
+pub fn encode_size(sizes: &[Resize]) -> Vec<u8> {
+    let mut f = vec![op::SIZE];
+    push_sizes(&mut f, sizes);
+    f
+}
+
+fn push_sizes(f: &mut Vec<u8>, sizes: &[Resize]) {
+    for size in sizes {
+        f.extend_from_slice(&size.cols.to_be_bytes());
+        f.extend_from_slice(&size.rows.to_be_bytes());
+    }
 }
 
 pub fn encode_exit(code: i32) -> Vec<u8> {
@@ -60,7 +76,22 @@ mod tests {
 
     #[test]
     fn live_layout() {
-        assert_eq!(encode_live(258), vec![4, 0, 0, 0, 0, 0, 0, 1, 2]);
+        let sizes = [Resize { cols: 183, rows: 9 }, Resize { cols: 183, rows: 49 }];
+        assert_eq!(
+            encode_live(258, &sizes[1..]),
+            vec![4, 0, 0, 0, 0, 0, 0, 1, 2, 0, 183, 0, 49]
+        );
+        assert_eq!(
+            encode_live(258, &sizes),
+            vec![4, 0, 0, 0, 0, 0, 0, 1, 2, 0, 183, 0, 9, 0, 183, 0, 49]
+        );
+    }
+
+    #[test]
+    fn size_layout() {
+        let sizes = [Resize { cols: 90, rows: 9 }, Resize { cols: 258, rows: 49 }];
+        assert_eq!(encode_size(&sizes[1..]), vec![5, 1, 2, 0, 49]);
+        assert_eq!(encode_size(&sizes), vec![5, 0, 90, 0, 9, 1, 2, 0, 49]);
     }
 
     #[test]

@@ -189,6 +189,36 @@ fn a_reset_on_the_alternate_screen_lets_the_program_take_its_drawing_with_it() {
     assert_eq!(term.screen().contents(), "from before\nresume line");
 }
 
+/// #750: the panel grew while a command ran and was folded before it printed. With no window left to ask, the program and
+/// ConPTY hear from the core where the cursor is. Windows's own ConPTY may not ask and count for itself, which comes to the
+/// same row here.
+#[cfg(windows)]
+#[test]
+fn a_program_hears_the_cursors_place_after_a_resize_with_no_window() {
+    let mut spec = fake(&[]);
+    // `-Command` starts no line editor, so nothing goes into the person's command history.
+    let line = r#"1..20 | % { "old $_" }; [void][Console]::ReadKey($true); "row $([Console]::CursorTop)""#;
+    spec.argv = ["powershell.exe", "-NoLogo", "-NoProfile", "-Command", line]
+        .map(String::from)
+        .into();
+    (spec.cols, spec.rows) = (36, 8);
+    let s = Session::spawn("t-asked".into(), spec).unwrap();
+    let seen = |s: &Session, last: &str| {
+        wait_until(Duration::from_secs(20), || {
+            s.peek(14).last().is_some_and(|row| row.starts_with(last))
+        })
+    };
+    assert!(seen(&s, "old 20"), "{:?}", s.peek(14));
+    let (window, live) = s.attach();
+    s.resume(live);
+    s.resize(36, 14).unwrap();
+    s.detach(window);
+    s.write_input(b"x".to_vec());
+    assert!(seen(&s, "row "), "{:?}", s.peek(14));
+    let rows = "old 14,old 15,old 16,old 17,old 18,old 19,old 20,row 7";
+    assert_eq!(s.peek(14).join(","), rows);
+}
+
 #[test]
 fn backpressure_bounds_unacked_output() {
     let s = Session::spawn("t4".into(), fake(&["flood", "8000000"])).unwrap();

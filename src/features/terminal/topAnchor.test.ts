@@ -1,6 +1,7 @@
 import { Terminal } from "@xterm/xterm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { keepFullScreenTop, reportMissingAnchor, resetMissingAnchorReport, topAnchoredFit } from "./topAnchor";
+import { keepFullScreenTop, reportMissingAnchor, resetMissingAnchorReport, topAnchoredFit, topAnchoredResize } from "./topAnchor";
+import { windowsPty } from "./windowsPty";
 
 const write = (term: Terminal, data: string) => new Promise<void>((done) => term.write(data, done));
 const rowOf = (term: Terminal, text: string) => {
@@ -106,6 +107,113 @@ describe("topAnchoredFit", () => {
     const missing = vi.fn();
     topAnchoredFit(term, fit, missing)();
     expect(fit.fit).toHaveBeenCalledTimes(1);
+    expect(missing).toHaveBeenCalledTimes(1);
+  });
+});
+
+/**
+ * A full-screen program started after the terminal lost rows, which scrolls there, is given more rows, draws them all and deletes
+ * two lines above its status line (#753). Answers the screen it ends with.
+ */
+async function deletedAfterGrowing(resize: (term: Terminal, next: { cols: number; rows: number }) => void) {
+  const draw = (rows: number) => Array.from({ length: rows }, (_, i) => `\x1b[${i + 1};1Hrow ${i + 1}`).join("");
+  const term = new Terminal({ cols: 20, rows: 12, allowProposedApi: true });
+  resize(term, { cols: 20, rows: 6 });
+  await write(term, `\x1b[?1049h${draw(6)}${"\r\nmore".repeat(8)}\x1b[3;1H`);
+  resize(term, { cols: 20, rows: 12 });
+  await write(term, `${draw(12)}\x1b[1;11r\x1b[5;1H\x1b[2M\x1b[r`);
+  const buffer = term.buffer.active;
+  return Array.from({ length: term.rows }, (_, y) => buffer.getLine(buffer.baseY + y)?.translateToString(true));
+}
+const DELETED = ["row 1", "row 2", "row 3", "row 4", "row 7", "row 8", "row 9", "row 10", "row 11", "", "", "row 12"];
+
+describe("a full-screen program started after the terminal lost rows", () => {
+  it("needs help: xterm alone gets its rows wrong once the terminal has grown again", async () => {
+    const got = await deletedAfterGrowing((term, { cols, rows }) => term.resize(cols, rows));
+    expect(got, "xterm changed: if it now limits an empty alternate screen itself, delete limitEmptyFullScreen").not.toEqual(DELETED);
+  });
+
+  it("keeps its rows right after resizes to a known size", async () => {
+    expect(await deletedAfterGrowing((term, next) => topAnchoredResize(term, next))).toEqual(DELETED);
+  });
+
+  it("keeps its rows right after fits", async () => {
+    const got = await deletedAfterGrowing((term, next) => topAnchoredFit(term, { proposeDimensions: () => next, fit: () => term.resize(next.cols, next.rows) })());
+    expect(got).toEqual(DELETED);
+  });
+
+  it("still resizes and fits, and says so, when xterm's private lines are gone or can't be limited", () => {
+    const readOnly = { length: 0, get maxLength() { return 10; } };
+    for (const alt of [undefined, { y: 0 }, { y: 0, lines: {} }, { y: 0, lines: { length: 0 } }, { y: 0, lines: readOnly }]) {
+      const term = { rows: 10, buffer: { active: { type: "normal" } }, _core: { _bufferService: { buffers: { alt } } }, resize: vi.fn() };
+      const fit = { proposeDimensions: () => ({ cols: 20, rows: 8 }), fit: vi.fn() };
+      const missing = vi.fn();
+      topAnchoredResize(term, { cols: 20, rows: 8 }, missing);
+      expect(term.resize).toHaveBeenCalledTimes(1);
+      expect(missing).toHaveBeenCalledTimes(1);
+      topAnchoredFit(term, fit, missing)();
+      expect(fit.fit).toHaveBeenCalledTimes(1);
+      expect(missing).toHaveBeenCalledTimes(2);
+    }
+  });
+});
+
+/**
+ * A Windows shell with its prompt on the last of 10 rows, resized while a full-screen program runs, and the program left. Answers
+ * the shell's screen, and where its cursor is.
+ */
+async function leftAfter(rows: number[], { before = [], resize = topAnchoredResize }: { before?: number[]; resize?: (term: Terminal, next: { cols: number; rows: number }) => void } = {}) {
+  const term = new Terminal({ cols: 20, rows: 10, allowProposedApi: true, windowsPty: windowsPty("windows") });
+  await write(term, `${Array.from({ length: 15 }, (_, i) => `old ${i + 1}\r\n`).join("")}$ `);
+  for (const r of before) resize(term, { cols: 20, rows: r });
+  await write(term, "\x1b[?1049h\x1b[2J\x1b[Hdrawing");
+  for (const r of rows) resize(term, { cols: 20, rows: r });
+  await write(term, "\x1b[?1049l");
+  const { active } = term.buffer;
+  return { screen: Array.from({ length: term.rows }, (_, y) => active.getLine(active.baseY + y)?.translateToString(true)), cursorY: active.cursorY, length: active.length };
+}
+const old = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => `old ${from + i}`);
+
+describe("the Windows shell under a full-screen program", () => {
+  it("needs help: xterm alone leaves its prompt above empty rows once rows went and came back", async () => {
+    const got = await leftAfter([6, 10], { resize: (term, { cols, rows }) => term.resize(cols, rows) });
+    expect(got.cursorY, "xterm changed: if it now does this itself, delete keepShellRows").toBe(5);
+  });
+
+  it("has its rows back when the program is left, as ConPTY has, which gives it only the last size", async () => {
+    const same = { screen: [...old(7, 15), "$ "], cursorY: 9, length: 16 };
+    expect(await leftAfter([6, 10])).toEqual(same);
+    expect(await leftAfter([8, 5, 7, 4, 10])).toEqual(same);
+    // More rows than it had: those are empty, below the prompt.
+    expect(await leftAfter([6, 12])).toEqual({ screen: [...old(7, 15), "$ ", "", ""], cursorY: 9, length: 18 });
+    expect(await leftAfter([12])).toEqual({ screen: [...old(7, 15), "$ ", "", ""], cursorY: 9, length: 18 });
+    // Fewer: some stay in the history.
+    expect(await leftAfter([5, 8])).toEqual({ screen: [...old(9, 15), "$ "], cursorY: 7, length: 16 });
+  });
+
+  it("gets none back that went before the program started: ConPTY had let go of those", async () => {
+    expect(await leftAfter([10], { before: [6] })).toEqual({ screen: [...old(11, 15), "$ ", "", "", "", ""], cursorY: 5, length: 20 });
+    expect(await leftAfter([4, 10], { before: [6] })).toEqual({ screen: [...old(11, 15), "$ ", "", "", "", ""], cursorY: 5, length: 20 });
+  });
+
+  it("gets back only what went under the program that runs now", async () => {
+    const term = new Terminal({ cols: 20, rows: 10, allowProposedApi: true, windowsPty: windowsPty("windows") });
+    await write(term, `${"old\r\n".repeat(15)}$ \x1b[?1049h`);
+    topAnchoredResize(term, { cols: 20, rows: 6 });
+    await write(term, "\x1b[?1049l\x1b[?1049h");
+    topAnchoredResize(term, { cols: 20, rows: 10 });
+    await write(term, "\x1b[?1049l");
+    expect(term.buffer.active.cursorY).toBe(5);
+  });
+
+  it("does so after fits, and says so when xterm's private lines are gone", async () => {
+    const fits = (term: Terminal, next: { cols: number; rows: number }) => topAnchoredFit(term, { proposeDimensions: () => next, fit: () => term.resize(next.cols, next.rows) })();
+    expect((await leftAfter([6, 10], { resize: fits })).cursorY).toBe(9);
+    const lines = { length: 10, maxLength: 10 };
+    const term = { rows: 10, options: { windowsPty: windowsPty("windows") }, buffer: { active: { type: "alternate" } }, _core: { _bufferService: { buffers: { alt: { y: 0, lines } } } }, resize: vi.fn() };
+    const missing = vi.fn();
+    topAnchoredResize(term, { cols: 20, rows: 8 }, missing);
+    expect(term.resize).toHaveBeenCalledTimes(1);
     expect(missing).toHaveBeenCalledTimes(1);
   });
 });
