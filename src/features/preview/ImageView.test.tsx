@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { rules } from "../../components/a11y/cssRules";
 import { ImageView, imageBoxStyle } from "./ImageView";
 
 const css = readFileSync(new URL("./Preview.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
@@ -74,8 +75,20 @@ describe("the image box CSS", () => {
     expect(rule(".preview__imagefit[data-zoomed] .preview__zoom")).toMatch(/cursor:\s*zoom-out/);
     expect(rule('.preview__imagefit .preview__zoom[aria-disabled="true"]')).toMatch(/cursor:\s*default/);
   });
-  it("shows the focus on the picture, and on the pane once the picture is larger than it", () => {
-    expect(rule(".preview__zoom:focus-visible")).toMatch(/outline:\s*2px solid/);
-    expect(rule(".preview__body:has(.preview__imagefit[data-zoomed] .preview__zoom:focus-visible)")).toMatch(/outline:\s*2px solid/);
+  // An outline on the button or on the body is painted under the placed picture, so each ring is a layer over it.
+  it.each([
+    ".preview__imagefit:not([data-zoomed]) .preview__zoom:focus-visible::after",
+    ".preview:has(.preview__imagefit[data-zoomed] .preview__zoom:focus-visible)::after",
+    ".preview:has(> .preview__body:focus-visible .preview__imagefit[data-zoomed])::after",
+  ])("draws the focus ring as a layer over the picture that takes no click and no room: %s", (selector) => {
+    const r = rule(selector);
+    expect(r).toMatch(/position:\s*absolute/);
+    expect(r).toMatch(/pointer-events:\s*none/);
+    expect(r).toMatch(/outline:\s*2px solid var\(--focus,\s*var\(--accent\)\)/);
+    const forced = rules(css).find((x) => x.forced && x.selectors.includes(selector));
+    expect(forced?.body).toMatch(/outline-color:\s*Highlight/);
+  });
+  it("leaves no padding round a zoomed picture, so one narrower than the pane doesn't scroll sideways", () => {
+    expect(rule(".preview__body:has(.preview__imagefit[data-zoomed])")).toMatch(/padding:\s*0/);
   });
 });

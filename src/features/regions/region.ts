@@ -12,14 +12,15 @@ const MAX_TEXT = 2000;
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
 /**
- * 40% x 25% of the page, centred in the part of it that is on screen (`visible` is a fraction of the page height, `across` of
- * its width: the whole width unless the page is wider than the pane).
+ * 40% x 25% of the page, centred in the part of it that is on screen (`visible` is a fraction of the page height). With
+ * `across`, the part of the width on screen (a picture, which can be zoomed past the pane), it is 40% x 25% of the part on
+ * screen both ways, so it starts wholly inside it.
  */
-export function initialRegion(page: number, visible: { top: number; bottom: number }, across = { left: 0, right: 1 }): Region {
-  const w = 0.4;
-  const h = 0.25;
+export function initialRegion(page: number, visible: { top: number; bottom: number }, across?: { left: number; right: number }): Region {
+  const w = 0.4 * (across ? across.right - across.left : 1);
+  const h = 0.25 * (across ? visible.bottom - visible.top : 1);
   const centre = (visible.top + visible.bottom) / 2;
-  const middle = (across.left + across.right) / 2;
+  const middle = across ? (across.left + across.right) / 2 : 0.5;
   return { page, x: clamp(middle - w / 2, 0, 1 - w), y: clamp(centre - h / 2, 0, 1 - h), w, h };
 }
 

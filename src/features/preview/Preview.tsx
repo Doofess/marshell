@@ -466,7 +466,7 @@ export function PreviewPane({ entry, file, updated, os, canBack, canForward, onB
       if (r.width > 0 && shown.phase === "image") across = { left: Math.max(0, (b.left - r.left) / r.width), right: Math.min(1, (b.right - r.left) / r.width) };
       if (across.right <= across.left) across = { left: 0, right: 1 };
     }
-    setSelect({ region: initialRegion(shown.phase === "pdf" ? currentPage : 1, visible, across), step: "box", busy: false, error: null });
+    setSelect({ region: initialRegion(shown.phase === "pdf" ? currentPage : 1, visible, shown.phase === "image" ? across : undefined), step: "box", busy: false, error: null });
     setFocusBox((n) => n + 1);
   };
   useImperativeHandle(ref, () => ({

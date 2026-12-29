@@ -6,9 +6,18 @@ describe("region", () => {
     expect(initialRegion(2, { top: 0, bottom: 1 })).toEqual({ page: 2, x: 0.3, y: 0.375, w: 0.4, h: 0.25 });
   });
 
-  it("starts in the part on screen across too, on a picture zoomed wider than the pane, and inside the page", () => {
-    expect(initialRegion(1, { top: 0, bottom: 1 }, { left: 0, right: 0.5 }).x).toBeCloseTo(0.05);
-    expect(initialRegion(1, { top: 0, bottom: 1 }, { left: 0.8, right: 1 }).x).toBeCloseTo(0.6);
+  it("on a picture, is that share of the part on screen, so it starts wholly inside it however far the picture is zoomed", () => {
+    // 3000 x 2000 drawn in a 403 x 460 view, scrolled to the middle.
+    const seen = { left: 0.433, right: 0.567 };
+    const down = { top: 0.385, bottom: 0.615 };
+    const r = initialRegion(1, down, seen);
+    expect(r.w).toBeCloseTo(0.0536);
+    expect(r.h).toBeCloseTo(0.0575);
+    expect(r.x).toBeCloseTo(0.4732);
+    expect(r.y).toBeCloseTo(0.47125);
+  });
+  it("on a picture wholly in view, is as before", () => {
+    expect(initialRegion(1, { top: 0, bottom: 1 }, { left: 0, right: 1 })).toEqual({ page: 1, x: 0.3, y: 0.375, w: 0.4, h: 0.25 });
   });
 
   it("turns a drag into a box, in either direction, and drops a sliver", () => {
