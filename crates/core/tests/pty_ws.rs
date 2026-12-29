@@ -101,6 +101,10 @@ struct Received {
     resets: usize,
     /// The offset of every LIVE frame, in arrival order.
     live: Vec<u64>,
+    /// Every SIZE frame, as (cols, rows), in arrival order.
+    sizes: Vec<(u16, u16)>,
+    /// The size told right before each reset, or None when another frame came between.
+    reset_sizes: Vec<Option<(u16, u16)>>,
 }
 
 /// Reads frames, acking each, until EXIT, `stop` matches, or the timeout passes.
@@ -111,7 +115,10 @@ async fn read_until(ws: &mut Ws, timeout: Duration, stop: impl Fn(&[u8]) -> bool
         end: 0,
         resets: 0,
         live: vec![],
+        sizes: vec![],
+        reset_sizes: vec![],
     };
+    let mut just_told = None;
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline && !stop(&r.bytes) {
         let f = match tokio::time::timeout(Duration::from_millis(200), ws.next()).await {
@@ -121,13 +128,22 @@ async fn read_until(ws: &mut Ws, timeout: Duration, stop: impl Fn(&[u8]) -> bool
             Ok(Some(Ok(_))) => continue,
         };
         let seq = || u64::from_be_bytes(f[1..9].try_into().unwrap());
+        let told = just_told.take();
         match f[0] {
+            // SIZE carries no output either.
+            0x05 => {
+                let size = (u16::from_be_bytes([f[1], f[2]]), u16::from_be_bytes([f[3], f[4]]));
+                r.sizes.push(size);
+                just_told = Some(size);
+                continue;
+            }
             0x01 => {
                 r.bytes.extend_from_slice(&f[9..]);
                 r.end = seq() + (f.len() - 9) as u64;
             }
             0x03 => {
                 r.resets += 1;
+                r.reset_sizes.push(told);
                 r.bytes.extend_from_slice(&f[9..]);
                 r.end = seq();
             }
@@ -332,6 +348,131 @@ async fn a_reconnect_gets_its_own_live() {
     assert_eq!(expect_live_first(&mut ws).await, end);
 }
 
+/// A frame of the replay: the size the output after it was written for, or that output.
+#[derive(Debug, PartialEq)]
+enum Piece {
+    Size(u16, u16),
+    Output(String),
+}
+
+/// Everything up to offset `until`, acked, with the output of one size put together.
+async fn pieces_until(ws: &mut Ws, until: u64) -> Vec<Piece> {
+    let mut pieces = vec![];
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut end = 0;
+    while end < until {
+        assert!(
+            Instant::now() < deadline,
+            "output stopped at {end} of {until}: {pieces:?}"
+        );
+        let f = match tokio::time::timeout(Duration::from_millis(200), ws.next()).await {
+            Err(_) => continue,
+            Ok(Some(Ok(Message::Binary(f)))) => f,
+            other => panic!("socket ended at {end} of {until}: {other:?}"),
+        };
+        match f[0] {
+            0x01 => {
+                end = u64::from_be_bytes(f[1..9].try_into().unwrap()) + (f.len() - 9) as u64;
+                match pieces.last_mut() {
+                    Some(Piece::Output(all)) => all.push_str(&text(&f[9..])),
+                    _ => pieces.push(Piece::Output(text(&f[9..]))),
+                }
+                let mut ack = vec![0x12];
+                ack.extend_from_slice(&end.to_be_bytes());
+                ws.send(Message::Binary(ack.into())).await.unwrap();
+            }
+            0x05 => {
+                assert_eq!(f.len(), 5);
+                let word = |at: usize| u16::from_be_bytes([f[at], f[at + 1]]);
+                pieces.push(Piece::Size(word(1), word(3)));
+            }
+            other => panic!("opcode {other} in a replay"),
+        }
+    }
+    pieces
+}
+
+/// Sizes the terminal over the socket and types `line` into it, as the window does, and waits for the answer.
+async fn resize_and_type(ws: &mut Ws, size: Option<(u16, u16)>, line: &str) {
+    if let Some((cols, rows)) = size {
+        let mut resize = vec![0x11];
+        resize.extend_from_slice(format!(r#"{{"cols":{cols},"rows":{rows}}}"#).as_bytes());
+        ws.send(Message::Binary(resize.into())).await.unwrap();
+    }
+    let mut input = vec![0x10];
+    input.extend_from_slice(format!("{line}\r").as_bytes());
+    ws.send(Message::Binary(input.into())).await.unwrap();
+    let want = format!("got:{line}");
+    let got = read_until(ws, Duration::from_secs(10), |b| text(b).contains(&want)).await;
+    assert!(text(&got.bytes).contains(&want), "{}", text(&got.bytes));
+    assert!(got.sizes.is_empty(), "a size was told in live output");
+}
+
+/// #745: a terminal made anew hears each size right before the output that was written for it.
+#[tokio::test]
+async fn a_replay_tells_each_size_before_its_output() {
+    let (core, _home) = core().await;
+    let tab = create(&core, fake(&["echo"]), None).await.unwrap();
+    // Offset 0 is all live here, so nothing is told: ConPTY's first bytes may be older than the socket.
+    let session = core.state.session(&tab).unwrap();
+    let mut ws = connect(&core, &tab, 0).await;
+    expect_live_first(&mut ws).await;
+    let first = read_until(&mut ws, Duration::from_millis(500), |_| false).await;
+    assert!(first.sizes.iter().all(|&s| s == (80, 24)), "{:?}", first.sizes);
+    resize_and_type(&mut ws, None, "panel").await;
+    resize_and_type(&mut ws, Some((100, 30)), "taller").await;
+    // Twice the same size is one.
+    resize_and_type(&mut ws, Some((100, 30)), "same").await;
+    resize_and_type(&mut ws, Some((183, 49)), "tab").await;
+    drop(ws);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    let mut ws = connect(&core, &tab, 0).await;
+    let live = expect_live_first(&mut ws).await;
+    let pieces = pieces_until(&mut ws, live).await;
+    let [
+        Piece::Size(80, 24),
+        Piece::Output(panel),
+        Piece::Size(100, 30),
+        Piece::Output(taller),
+        Piece::Size(183, 49),
+        Piece::Output(tab_text),
+    ] = pieces.as_slice()
+    else {
+        panic!("{pieces:?}")
+    };
+    assert!(panel.contains("got:panel") && !panel.contains("got:taller"));
+    assert!(taller.contains("got:taller") && taller.contains("got:same") && !taller.contains("got:tab"));
+    assert!(tab_text.contains("got:tab"));
+    let Pull::Data { bytes, .. } = session.pull(0, usize::try_from(live).unwrap()) else {
+        panic!("the ring is empty")
+    };
+    assert_eq!(
+        format!("{panel}{taller}{tab_text}"),
+        text(&bytes),
+        "the bytes are the ring's"
+    );
+    // What comes next is live.
+    resize_and_type(&mut ws, Some((90, 20)), "after").await;
+}
+
+#[tokio::test]
+async fn a_reconnect_in_the_middle_hears_the_size_there_and_one_at_the_end_hears_none() {
+    let (core, _home) = core().await;
+    let (tab, end) = session_with_one_line(&core).await;
+    let mut ws = connect(&core, &tab, end - 5).await;
+    assert_eq!(expect_live_first(&mut ws).await, end);
+    let pieces = pieces_until(&mut ws, end).await;
+    let [Piece::Size(80, 24), Piece::Output(rest)] = pieces.as_slice() else {
+        panic!("{pieces:?}")
+    };
+    assert_eq!(rest.len(), 5);
+    drop(ws);
+    let mut ws = connect(&core, &tab, end).await;
+    assert_eq!(expect_live_first(&mut ws).await, end);
+    resize_and_type(&mut ws, None, "more").await;
+}
+
 /// Reads Output frames as (offset, length), acking each, until the output reaches `until`. Other frames are skipped.
 async fn output_frames_until(ws: &mut Ws, until: u64) -> Vec<(u64, usize)> {
     let mut frames = vec![];
@@ -468,9 +609,16 @@ async fn evicted_cursor_gets_a_reset() {
         assert!(Instant::now() < overflow, "flood never overflowed the ring");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+    session.resize(100, 30).unwrap();
     let mut ws = connect(&core, &tab, 0).await;
     let got = read_until(&mut ws, Duration::from_secs(20), |_| false).await;
     assert!(got.resets >= 1);
+    // The screen is drawn for the size the terminal has by now (#745).
+    assert!(
+        got.reset_sizes.iter().all(|&s| s == Some((100, 30))),
+        "{:?}",
+        got.reset_sizes
+    );
     assert_eq!(got.exit, Some(0));
 }
 

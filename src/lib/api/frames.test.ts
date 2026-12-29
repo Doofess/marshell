@@ -23,6 +23,10 @@ describe("decodeServerFrame", () => {
   it("decodes a live frame", () => {
     expect(decodeServerFrame(buf([4, 0, 0, 0, 0, 0, 0, 1, 2]))).toEqual({ kind: "live", seq: 258 });
   });
+  it("decodes a size with u16 big-endian columns and rows", () => {
+    expect(decodeServerFrame(buf([5, 1, 2, 0, 49]))).toEqual({ kind: "size", size: { cols: 258, rows: 49 } });
+    expect(decodeServerFrame(buf([5, 1, 2, 0]))).toBeNull();
+  });
   it("rejects short and unknown frames", () => {
     expect(decodeServerFrame(buf([]))).toBeNull();
     expect(decodeServerFrame(buf([1, 0, 0]))).toBeNull();

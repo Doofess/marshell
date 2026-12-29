@@ -22,6 +22,14 @@ pub fn encode_live(seq: u64) -> Vec<u8> {
     f
 }
 
+/// The size the output after this frame was written for.
+pub fn encode_size(size: Resize) -> Vec<u8> {
+    let mut f = vec![op::SIZE];
+    f.extend_from_slice(&size.cols.to_be_bytes());
+    f.extend_from_slice(&size.rows.to_be_bytes());
+    f
+}
+
 pub fn encode_exit(code: i32) -> Vec<u8> {
     let mut f = vec![op::EXIT];
     f.extend_from_slice(&code.to_be_bytes());
@@ -61,6 +69,11 @@ mod tests {
     #[test]
     fn live_layout() {
         assert_eq!(encode_live(258), vec![4, 0, 0, 0, 0, 0, 0, 1, 2]);
+    }
+
+    #[test]
+    fn size_layout() {
+        assert_eq!(encode_size(Resize { cols: 258, rows: 49 }), vec![5, 1, 2, 0, 49]);
     }
 
     #[test]

@@ -4,6 +4,7 @@ import { Terminal, type ITerminalOptions } from "@xterm/xterm";
 import { useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { focusOnChange, focusOnUnblock } from "./terminalFocus";
 import type { Endpoint } from "../../generated/Endpoint";
+import type { Resize } from "../../generated/Resize";
 import { osOfPlatform } from "../../lib/keymap";
 import { shortcutOwner, takePasteKey } from "./terminalKeys";
 import { trackLastLine } from "./lastLine";
@@ -35,7 +36,8 @@ import { FitHoldContext, fitHold } from "./fitHold";
 import { registerTerminal } from "./terminals";
 import { loadRenderer, type RendererKind } from "./renderer";
 import { privateRedraw, reportMissingRedraw, syncRedraw } from "./syncRedraw";
-import { topAnchoredFit } from "./topAnchor";
+import { SizedReplay } from "./sizedReplay";
+import { topAnchoredFit, topAnchoredResize } from "./topAnchor";
 import { trackColorSchemeMode } from "./colorSchemeMode";
 import { BUNDLED_FONT, fontStack } from "./terminalFont";
 import { appHighContrast, appScheme, resolveTerminalTheme, type TerminalThemeInput } from "./terminalTheme";
@@ -137,18 +139,29 @@ export function TerminalView({ endpoint, tabId, elevated = false, placeholder, o
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
   // A hidden host measures near empty, and fitting to it would resize the program to 10x4 (#65); showing the tab refits.
-  const fitIfShown = () => {
+  // Nothing fits either while saved output is drawn at the sizes it was written for (sizedReplay.ts); that fits when it is over.
+  const replayRef = useRef<SizedReplay | null>(null);
+  /** Whether the terminal could be fitted now. */
+  const fitIfShown = (): boolean => {
     const el = host.current;
-    if (el && shouldFit(visibleRef.current, el.clientWidth, el.clientHeight)) fitRef.current?.fit();
+    const fit = fitRef.current;
+    if (!el || !fit || !shouldFit(visibleRef.current, el.clientWidth, el.clientHeight, replayRef.current?.active === true)) return false;
+    fit.fit();
+    return true;
   };
-  // Whether this terminal has told the core its size; a terminal made hidden waits until it is shown.
-  const sizeSentRef = useRef(false);
+  // The size this terminal has told the core, its own; null for a terminal made hidden, which waits until it is shown.
+  const sentSizeRef = useRef<Resize | null>(null);
+  const reportSize = (cols: number, rows: number) => {
+    // After a replay the terminal is back at a size the core has.
+    if (sentSizeRef.current?.cols === cols && sentSizeRef.current.rows === rows) return;
+    sentSizeRef.current = { cols, rows };
+    socketRef.current?.resize(cols, rows);
+    sizeRef.current?.(cols, rows);
+  };
   const sendFirstSize = () => {
     const term = termRef.current;
-    if (!term || !sendsFirstSize(visibleRef.current, sizeSentRef.current)) return;
-    sizeSentRef.current = true;
-    socketRef.current?.resize(term.cols, term.rows);
-    sizeRef.current?.(term.cols, term.rows);
+    if (!term || !sendsFirstSize(visibleRef.current, sentSizeRef.current !== null, replayRef.current?.active === true)) return;
+    reportSize(term.cols, term.rows);
   };
   // While the window runs a layout motion (FitHoldContext) the terminal keeps its grid and the host clips it; the fit waits and runs
   // once when the last hold ends. A release because this terminal is going away must not fit: `alive` is cleared first, because
@@ -296,6 +309,14 @@ export function TerminalView({ endpoint, tabId, elevated = false, placeholder, o
       () => current,
       (d) => core === "live" && gate.allows(d) && socket.sendInput(d),
     );
+    // Saved output is drawn at the sizes it was written for, then the terminal takes its own size: the one it measures now, or,
+    // hidden or in a layout motion, the one it had (a terminal that was never shown keeps the program's until it is).
+    const replay = new SizedReplay(term, gate, () => {
+      const own = sentSizeRef.current;
+      if ((hold.held() || !fitIfShown()) && own) topAnchoredResize(term, own);
+      if (!hold.held()) sendFirstSize();
+    });
+    replayRef.current = replay;
     let lastInputError = "";
     const socket = new PtySocket(endpoint, tabId, {
       onOutput: (seq, bytes) => {
@@ -304,11 +325,12 @@ export function TerminalView({ endpoint, tabId, elevated = false, placeholder, o
           outputRef.current?.();
         }
         term.write(bytes, () => {
-          gate.parsed(seq + bytes.length);
+          replay.parsed(seq + bytes.length);
           socket.processed(seq + bytes.length);
         });
       },
       onLive: (seq) => gate.live(seq),
+      onReplaySize: (size) => replay.size(size),
       onReset: (seq, screen) => {
         if (screen.length > 0) {
           setGotOutput(true);
@@ -319,7 +341,7 @@ export function TerminalView({ endpoint, tabId, elevated = false, placeholder, o
         heldLines.reset();
         landedRef.current = null;
         term.write(screen, () => {
-          gate.parsed(seq);
+          replay.parsed(seq);
           socket.processed(seq);
         });
       },
@@ -339,6 +361,8 @@ export function TerminalView({ endpoint, tabId, elevated = false, placeholder, o
       if (core !== "live") return;
       core = e.kind === "restarted" ? "ended" : "failed";
       socket.close();
+      // The rest of a replay never comes now, and the terminal would keep the replay's size.
+      replay.stop();
       term.write(e.kind === "restarted" ? ENDED_LINE : FAILED_LINE);
     }).catch(() => () => {}); // Outside Tauri (tests, a plain browser) there are no core events.
 
@@ -352,9 +376,7 @@ export function TerminalView({ endpoint, tabId, elevated = false, placeholder, o
       }),
       term.onBinary((d) => core === "live" && !pausedRef.current && socket.sendBytes(d)),
       term.onResize(({ cols, rows }) => {
-        sizeSentRef.current = true;
-        socket.resize(cols, rows);
-        sizeRef.current?.(cols, rows);
+        if (!replay.active) reportSize(cols, rows);
       }),
       term.onWriteParsed(() => meter.markOutput()),
       tracker,
@@ -390,7 +412,7 @@ export function TerminalView({ endpoint, tabId, elevated = false, placeholder, o
       // No device-pixel box in this webview (WebKit): xterm's own observer isn't running there either.
     }
     // A terminal made behind another tab keeps xterm's default grid, and sends no size, until it is shown.
-    sizeSentRef.current = false;
+    sentSizeRef.current = null;
     fitIfShown();
     sendFirstSize();
 
@@ -441,6 +463,8 @@ export function TerminalView({ endpoint, tabId, elevated = false, placeholder, o
       socket.close();
       socketRef.current = null;
       registration.unregister();
+      replay.dispose();
+      replayRef.current = null;
       term.dispose();
       termRef.current = null;
       fitRef.current = null;

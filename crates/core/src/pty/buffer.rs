@@ -1,3 +1,4 @@
+use stackade_protocol::api::Resize;
 use std::collections::VecDeque;
 
 /// Bytes of raw output kept per session for replay (roughly 10k+ lines).
@@ -87,18 +88,24 @@ fn keep_cursor_row(screen: &mut vt100::Screen, rows: u16) {
 
 /// A ring of output bytes addressed by absolute byte offset ("seq").
 /// Old bytes fall off the front once `cap` is exceeded.
+///
+/// It also keeps the size the terminal had for each byte (#745): a program places its text by row and column for that
+/// size, so a terminal made anew has to have it while it draws those bytes.
 pub struct OutputBuffer {
     data: VecDeque<u8>,
     start: u64,
     cap: usize,
+    /// Each size with the offset it holds from, in order, no two alike side by side. The first holds at `start`.
+    sizes: VecDeque<(u64, Resize)>,
 }
 
 impl OutputBuffer {
-    pub fn new(cap: usize) -> Self {
+    pub fn new(cap: usize, size: Resize) -> Self {
         Self {
             data: VecDeque::new(),
             start: 0,
             cap,
+            sizes: VecDeque::from([(0, size)]),
         }
     }
     pub fn start(&self) -> u64 {
@@ -113,7 +120,33 @@ impl OutputBuffer {
         if excess > 0 {
             self.data.drain(..excess);
             self.start += excess as u64;
+            self.drop_old_sizes();
         }
+    }
+    /// The terminal has `size` from offset `at` on. Sizes with no output between them become the last one.
+    pub fn resized(&mut self, at: u64, size: Resize) {
+        // Two resizes at once can be told out of order, so a place never goes back.
+        let at = self.sizes.back().map_or(at, |&(last, _)| at.max(last));
+        self.sizes.pop_back_if(|(last, _)| *last == at);
+        if self.sizes.back().is_none_or(|&(_, last)| last != size) {
+            self.sizes.push_back((at, size));
+        }
+        self.drop_old_sizes();
+    }
+    /// Drops the sizes that only output from before `start` had.
+    fn drop_old_sizes(&mut self) {
+        while self.sizes.get(1).is_some_and(|&(at, _)| at <= self.start) {
+            self.sizes.pop_front();
+        }
+    }
+    /// `read_from`, stopped where the size changed, with the size those bytes were written for.
+    pub fn read_sized(&self, from: u64, max: usize) -> Option<(Vec<u8>, Resize)> {
+        let next = self.sizes.partition_point(|&(at, _)| at <= from);
+        let (_, size) = self.sizes[next.saturating_sub(1)];
+        let max = self.sizes.get(next).map_or(max, |&(at, _)| {
+            max.min(usize::try_from(at - from).unwrap_or(usize::MAX))
+        });
+        Some((self.read_from(from, max)?, size))
     }
     pub fn read_from(&self, from: u64, max: usize) -> Option<Vec<u8>> {
         if from < self.start {
@@ -161,9 +194,111 @@ mod tests {
         assert!(peek_rows(parser.screen(), 30).is_empty());
     }
 
+    const fn size(cols: u16, rows: u16) -> Resize {
+        Resize { cols, rows }
+    }
+
+    /// Everything the ring holds, as a replay takes it: each piece with the size it was written for.
+    fn pieces(b: &OutputBuffer, max: usize) -> Vec<(String, Resize)> {
+        let (mut at, mut all) = (b.start(), vec![]);
+        while at < b.end() {
+            let (bytes, size) = b.read_sized(at, max).unwrap();
+            at += bytes.len() as u64;
+            all.push((String::from_utf8(bytes).unwrap(), size));
+        }
+        all
+    }
+
+    #[test]
+    fn a_replay_is_cut_where_the_size_changed() {
+        let mut b = OutputBuffer::new(100, size(80, 24));
+        b.push(b"small");
+        b.resized(5, size(120, 36));
+        b.push(b"large");
+        let whole = [("small".into(), size(80, 24)), ("large".into(), size(120, 36))];
+        assert_eq!(pieces(&b, 100), whole);
+        // From inside a piece, and at its end, where nothing is left to read.
+        assert_eq!(b.read_sized(2, 2).unwrap(), (b"al".to_vec(), size(80, 24)));
+        assert_eq!(b.read_sized(7, 100).unwrap(), (b"rge".to_vec(), size(120, 36)));
+        assert_eq!(b.read_sized(10, 100).unwrap(), (vec![], size(120, 36)));
+        // Plain reads don't stop there: live output is never cut.
+        assert_eq!(b.read_from(0, 100).unwrap(), b"smalllarge");
+    }
+
+    #[test]
+    fn a_ring_that_was_never_resized_is_read_whole_at_the_size_it_started_with() {
+        let mut b = OutputBuffer::new(100, size(80, 24));
+        b.push(b"one");
+        b.resized(3, size(80, 24));
+        b.push(b"two");
+        assert_eq!(pieces(&b, 100), [("onetwo".into(), size(80, 24))]);
+    }
+
+    #[test]
+    fn sizes_that_changed_with_no_output_between_them_are_one() {
+        let mut b = OutputBuffer::new(100, size(80, 24));
+        b.push(b"one");
+        for cols in 81..=500 {
+            b.resized(3, size(cols, 24));
+        }
+        b.push(b"two");
+        assert_eq!(
+            pieces(&b, 100),
+            [("one".into(), size(80, 24)), ("two".into(), size(500, 24))]
+        );
+        assert_eq!(b.sizes.len(), 2);
+        // A drag that comes back to where it began changed nothing.
+        b.resized(6, size(90, 24));
+        b.resized(6, size(500, 24));
+        b.push(b"three");
+        assert_eq!(b.sizes.len(), 2);
+        assert_eq!(pieces(&b, 100)[1], ("twothree".into(), size(500, 24)));
+    }
+
+    /// Two resizes at once may be told out of order: a place never goes back.
+    #[test]
+    fn a_size_told_late_joins_the_last_one() {
+        let mut b = OutputBuffer::new(100, size(80, 24));
+        b.push(b"one");
+        b.resized(3, size(90, 24));
+        b.resized(1, size(100, 24));
+        b.push(b"two");
+        assert_eq!(
+            pieces(&b, 100),
+            [("one".into(), size(80, 24)), ("two".into(), size(100, 24))]
+        );
+    }
+
+    #[test]
+    fn the_size_at_the_rings_start_outlives_the_output_it_changed_in() {
+        let mut b = OutputBuffer::new(4, size(80, 24));
+        b.push(b"ab");
+        b.resized(2, size(90, 24));
+        b.push(b"cd");
+        b.resized(4, size(100, 24));
+        b.push(b"e");
+        // `a` is gone, `b` is still of the first size.
+        assert_eq!(
+            pieces(&b, 100),
+            [
+                ("b".into(), size(80, 24)),
+                ("cd".into(), size(90, 24)),
+                ("e".into(), size(100, 24))
+            ]
+        );
+        b.push(b"fgh");
+        assert_eq!(pieces(&b, 100), [("efgh".into(), size(100, 24))]);
+        assert_eq!(b.sizes.len(), 1, "the sizes of output that is gone are dropped");
+        assert!(b.read_sized(3, 100).is_none());
+        // A size whose place has fallen off by the time it is told is the size of what is left.
+        b.push(b"ijklmnop");
+        b.resized(5, size(70, 24));
+        assert_eq!(pieces(&b, 100), [("mnop".into(), size(70, 24))]);
+    }
+
     #[test]
     fn push_and_read() {
-        let mut b = OutputBuffer::new(100);
+        let mut b = OutputBuffer::new(100, size(80, 24));
         b.push(b"hello ");
         b.push(b"world");
         assert_eq!(b.end(), 11);
@@ -173,14 +308,14 @@ mod tests {
 
     #[test]
     fn read_at_end_is_empty_not_none() {
-        let mut b = OutputBuffer::new(10);
+        let mut b = OutputBuffer::new(10, size(80, 24));
         b.push(b"abc");
         assert_eq!(b.read_from(3, 10).unwrap(), Vec::<u8>::new());
     }
 
     #[test]
     fn eviction_moves_start_and_old_reads_return_none() {
-        let mut b = OutputBuffer::new(4);
+        let mut b = OutputBuffer::new(4, size(80, 24));
         b.push(b"abcdef");
         assert_eq!(b.start(), 2);
         assert_eq!(b.end(), 6);
@@ -190,7 +325,7 @@ mod tests {
 
     #[test]
     fn read_past_end_is_clamped_to_empty() {
-        let mut b = OutputBuffer::new(10);
+        let mut b = OutputBuffer::new(10, size(80, 24));
         b.push(b"ab");
         assert_eq!(b.read_from(9, 10).unwrap(), Vec::<u8>::new());
     }

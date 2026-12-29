@@ -87,7 +87,12 @@ export class ReplayGate {
     this.parsedUpTo = upTo;
   }
 
+  /** Some output from before this renderer attached isn't parsed yet. */
+  get replaying(): boolean {
+    return this.parsedUpTo < this.liveFrom;
+  }
+
   allows(data: string): boolean {
-    return !(this.parsedUpTo < this.liveFrom && isQueryReply(data));
+    return !(this.replaying && isQueryReply(data));
   }
 }

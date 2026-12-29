@@ -6,6 +6,7 @@ use super::osc133::{Mark, Osc133Scanner, ShellState};
 use crate::secrets;
 use crate::watch::Watch;
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
+use stackade_protocol::api::Resize;
 use stackade_protocol::host::SpawnRequest;
 use std::ffi::OsString;
 use std::io::{Read, Write};
@@ -410,7 +411,13 @@ impl Session {
             )),
             cwd: Mutex::new(None),
             output: Mutex::new(Output {
-                buf: OutputBuffer::new(SCROLLBACK_BYTES),
+                buf: OutputBuffer::new(
+                    SCROLLBACK_BYTES,
+                    Resize {
+                        cols: size.cols,
+                        rows: size.rows,
+                    },
+                ),
                 screen: vt100::Parser::new(size.rows, size.cols, 0),
                 dsr: DsrFilter::default(),
                 marks: Osc133Scanner::with_nonce(nonce),
@@ -750,10 +757,15 @@ impl Session {
         // The lock is let go before the call: through the administrator helper it can wait on a pipe write, and
         // Close needs this lock to end the session.
         let control = self.control.lock().unwrap().clone();
+        // The size holds from here for a replay (#745): the pty can draw for it before the call is back, and the window's
+        // terminal, which asks for the size, has it already.
+        let at = self.output.lock().unwrap().buf.end();
         if let Some(control) = control {
             control.resize(cols, rows)?;
         }
-        resize_screen(self.output.lock().unwrap().screen.screen_mut(), rows, cols);
+        let mut out = self.output.lock().unwrap();
+        resize_screen(out.screen.screen_mut(), rows, cols);
+        out.buf.resized(at, Resize { cols, rows });
         Ok(())
     }
 
@@ -800,17 +812,36 @@ impl Session {
     }
 
     pub fn pull(&self, cursor: u64, max: usize) -> Pull {
+        self.pull_sized(cursor, max, false).0
+    }
+
+    /// `pull`, with the size the terminal has to have before it draws what comes (#745): the one a piece of a `replay` was
+    /// written for, which never runs past a change of size, or the one a reset's screen has. `None` for live output, whose
+    /// size the terminal gave itself.
+    pub fn pull_sized(&self, cursor: u64, max: usize, replay: bool) -> (Pull, Option<Resize>) {
         let out = self.output.lock().unwrap();
-        match out.buf.read_from(cursor, max) {
-            None => Pull::Reset {
-                seq: out.buf.end(),
-                screen: snapshot(out.screen.screen()),
-            },
-            Some(bytes) if !bytes.is_empty() => Pull::Data { seq: cursor, bytes },
+        let read = if replay {
+            out.buf.read_sized(cursor, max).map(|(bytes, size)| (bytes, Some(size)))
+        } else {
+            out.buf.read_from(cursor, max).map(|bytes| (bytes, None))
+        };
+        match read {
+            None => {
+                let screen = out.screen.screen();
+                let (rows, cols) = screen.size();
+                let reset = Pull::Reset {
+                    seq: out.buf.end(),
+                    screen: snapshot(screen),
+                };
+                (reset, Some(Resize { cols, rows }))
+            }
+            Some((bytes, size)) if !bytes.is_empty() => (Pull::Data { seq: cursor, bytes }, size),
             Some(_) => match out.exit {
                 // All output is out once the reader is done; on Windows EOF can be late, so give up after 500 ms.
-                Some((code, at)) if out.reader_done || at.elapsed() > Duration::from_millis(500) => Pull::Exit(code),
-                _ => Pull::Idle,
+                Some((code, at)) if out.reader_done || at.elapsed() > Duration::from_millis(500) => {
+                    (Pull::Exit(code), None)
+                }
+                _ => (Pull::Idle, None),
             },
         }
     }
@@ -1369,7 +1400,7 @@ mod tests {
             command: Mutex::new(CommandTrack::starting(classify.as_ref(), initial)),
             cwd: Mutex::new(None),
             output: Mutex::new(Output {
-                buf: OutputBuffer::new(SCROLLBACK_BYTES),
+                buf: OutputBuffer::new(SCROLLBACK_BYTES, Resize { cols: 80, rows: 24 }),
                 screen: vt100::Parser::new(24, 80, 0),
                 dsr: DsrFilter::default(),
                 marks: Osc133Scanner::with_nonce(nonce.map(str::to_string)),
@@ -1531,6 +1562,106 @@ mod tests {
             panic!("the ring is empty")
         };
         assert!(String::from_utf8_lossy(&bytes).contains("\x1b]633;E;docker login -p hunter2"));
+    }
+
+    const fn size(cols: u16, rows: u16) -> Resize {
+        Resize { cols, rows }
+    }
+
+    /// What a terminal made anew is given, up to `live_from`: the pieces of the replay, each with its size.
+    fn replayed(s: &Session, live_from: u64) -> Vec<(String, Option<Resize>)> {
+        let (mut at, mut all) = (0, vec![]);
+        while at < live_from {
+            let (Pull::Data { seq, bytes }, size) = s.pull_sized(at, 4096, true) else {
+                panic!("the ring ends at {at}")
+            };
+            at = seq + bytes.len() as u64;
+            all.push((String::from_utf8(bytes).unwrap(), size));
+        }
+        all
+    }
+
+    /// #745: a shell of the Sidebar Shell that grew there and then became a tab.
+    #[test]
+    fn a_replay_says_the_size_each_piece_was_written_for() {
+        let s = bare(None, None);
+        s.resize(36, 8).unwrap();
+        s.ingest(b"small ");
+        s.resize(36, 14).unwrap();
+        s.resize(0, 0).unwrap();
+        s.ingest(b"taller ");
+        let (_, live_from) = s.attach();
+        s.resize(183, 49).unwrap();
+        s.ingest(b"tab");
+        assert_eq!(
+            replayed(&s, live_from),
+            [
+                ("small ".into(), Some(size(36, 8))),
+                ("taller ".into(), Some(size(36, 14)))
+            ]
+        );
+        // Live output has the size the terminal gave itself, and comes whole, as every plain pull does.
+        let (Pull::Data { bytes, .. }, size) = s.pull_sized(live_from, 4096, false) else {
+            panic!("no live output")
+        };
+        assert_eq!((bytes.as_slice(), size), (&b"tab"[..], None));
+        let Pull::Data { bytes, .. } = s.pull(0, 4096) else {
+            panic!("the ring is empty")
+        };
+        assert_eq!(bytes, b"small taller tab");
+        assert!(matches!(s.pull_sized(16, 4096, true), (Pull::Idle, None)));
+    }
+
+    #[test]
+    fn a_reset_says_the_size_of_its_screen() {
+        let s = bare(None, None);
+        s.output.lock().unwrap().buf = OutputBuffer::new(4, size(80, 24));
+        s.ingest(b"more than the ring holds");
+        s.resize(60, 20).unwrap();
+        for replay in [true, false] {
+            let (Pull::Reset { seq, .. }, told) = s.pull_sized(0, 4096, replay) else {
+                panic!("offset 0 is still in the ring")
+            };
+            assert_eq!((seq, told), (24, Some(size(60, 20))));
+        }
+    }
+
+    /// A pty that prints as it is resized, as ConPTY draws its screen again.
+    struct Repaints(std::sync::Weak<Session>, bool);
+
+    impl PtyControl for Repaints {
+        fn resize(&self, _: u16, _: u16) -> anyhow::Result<()> {
+            anyhow::ensure!(self.1, "the pty is gone");
+            self.0.upgrade().unwrap().ingest(b"repaint");
+            Ok(())
+        }
+        fn close(&self) {}
+    }
+
+    #[test]
+    fn what_a_resize_prints_is_written_for_the_new_size() {
+        for works in [true, false] {
+            let s = Arc::new_cyclic(|s| {
+                let mut session = bare(None, None);
+                session.control = Mutex::new(Some(Arc::new(Repaints(s.clone(), works))));
+                session
+            });
+            s.ingest(b"before ");
+            assert_eq!(s.resize(100, 30).is_ok(), works);
+            s.ingest(b" after");
+            let live_from = s.attach().1;
+            let pieces = replayed(&s, live_from);
+            if works {
+                let want = [
+                    ("before ".into(), Some(size(80, 24))),
+                    ("repaint after".into(), Some(size(100, 30))),
+                ];
+                assert_eq!(pieces, want);
+            } else {
+                // The program still has the size it had.
+                assert_eq!(pieces, [("before  after".into(), Some(size(80, 24)))]);
+            }
+        }
     }
 
     #[test]

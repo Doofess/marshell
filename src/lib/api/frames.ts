@@ -5,6 +5,7 @@ export type ServerFrame =
   | { kind: "output"; seq: number; bytes: Uint8Array }
   | { kind: "reset"; seq: number; screen: Uint8Array }
   | { kind: "live"; seq: number }
+  | { kind: "size"; size: Resize }
   | { kind: "exit"; code: number };
 
 export function decodeServerFrame(buf: ArrayBuffer): ServerFrame | null {
@@ -20,6 +21,10 @@ export function decodeServerFrame(buf: ArrayBuffer): ServerFrame | null {
   if (op === FRAME.LIVE) {
     if (buf.byteLength < 9) return null;
     return { kind: "live", seq: Number(view.getBigUint64(1)) };
+  }
+  if (op === FRAME.SIZE) {
+    if (buf.byteLength < 5) return null;
+    return { kind: "size", size: { cols: view.getUint16(1), rows: view.getUint16(3) } };
   }
   if (op === FRAME.EXIT) {
     if (buf.byteLength < 5) return null;

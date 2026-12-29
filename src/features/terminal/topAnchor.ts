@@ -47,6 +47,12 @@ export function topAnchoredFit(term: unknown, fit: { proposeDimensions(): Size |
   };
 }
 
+/** A resize to a known size (sizedReplay.ts), with the same anchor. */
+export function topAnchoredResize(term: { resize(cols: number, rows: number): void }, next: Size, missing: () => void = reportMissingAnchor): void {
+  if (!keepFullScreenTop(term, next)) missing();
+  term.resize(next.cols, next.rows);
+}
+
 let reported = false;
 
 /** Says, once per page load, that the private cursor is gone. */

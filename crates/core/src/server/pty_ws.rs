@@ -1,5 +1,5 @@
 use super::AppState;
-use super::frames::{ClientFrame, decode_client, encode_exit, encode_live, encode_output, encode_reset};
+use super::frames::{ClientFrame, decode_client, encode_exit, encode_live, encode_output, encode_reset, encode_size};
 use crate::pty::{FLUSH_BYTES, Pull, Session};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, State};
@@ -7,6 +7,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
+use stackade_protocol::api::Resize;
 use stackade_protocol::brand;
 use std::sync::Arc;
 use std::time::Duration;
@@ -89,6 +90,12 @@ fn pull_limit(cursor: u64, live_from: u64, flush: usize) -> usize {
     }
 }
 
+/// Sends one frame. False when that failed or timed out: the peer is gone or stuck.
+async fn send(tx: &mut SplitSink<WebSocket, Message>, frame: Vec<u8>) -> bool {
+    let sent = tokio::time::timeout(SEND_TIMEOUT, tx.send(Message::Binary(frame.into()))).await;
+    matches!(sent, Ok(Ok(())))
+}
+
 async fn run(socket: WebSocket, session: Arc<Session>, st: AppState, tab: String) {
     let (mut tx, mut rx) = socket.split();
     // Set when the first RESUME arrives; nothing is attached before that.
@@ -97,6 +104,8 @@ async fn run(socket: WebSocket, session: Arc<Session>, st: AppState, tab: String
     // Where live output starts, from `attach()`. The replay below it is pulled up to this offset
     // and no further, so no frame straddles it.
     let mut live_from: u64 = 0;
+    // The last size told since the Resume, so the terminal hears one only where it changes.
+    let mut told: Option<Resize> = None;
     // When pending output must be flushed at the latest; derived from `hold_until`.
     let mut deadline: Option<Instant> = None;
     // When the last OUTPUT or RESET frame went out (a RESET is a paint too); decides whether
@@ -137,11 +146,10 @@ async fn run(socket: WebSocket, session: Arc<Session>, st: AppState, tab: String
                         // Tell the terminal where live output starts, before any output of this
                         // Resume. A later Resume on this socket reuses the offset: what the
                         // terminal got on this connection was never written before it attached.
-                        match tokio::time::timeout(SEND_TIMEOUT, tx.send(Message::Binary(encode_live(live_from).into()))).await {
-                            Ok(Ok(())) => {}
-                            // Send failed or timed out: the peer is gone or stuck.
-                            _ => break,
+                        if !send(&mut tx, encode_live(live_from)).await {
+                            break;
                         }
+                        told = None;
                         cursor = Some(from);
                         check = true;
                     }
@@ -172,7 +180,20 @@ async fn run(socket: WebSocket, session: Arc<Session>, st: AppState, tab: String
         }
         let mut done = false;
         loop {
-            let (frame, exited) = match session.pull(c, pull_limit(c, live_from, FLUSH_BYTES)) {
+            let (pull, size) = session.pull_sized(c, pull_limit(c, live_from, FLUSH_BYTES), c < live_from);
+            // A terminal made anew draws what comes at the size it was written for (#745). It fits itself again after a
+            // reset, so that always says its size.
+            if matches!(pull, Pull::Reset { .. }) {
+                told = None;
+            }
+            if let Some(size) = size.filter(|&size| told != Some(size)) {
+                if !send(&mut tx, encode_size(size)).await {
+                    done = true;
+                    break;
+                }
+                told = Some(size);
+            }
+            let (frame, exited) = match pull {
                 Pull::Data { seq, bytes } => {
                     c = seq + bytes.len() as u64;
                     (encode_output(seq, &bytes), false)
@@ -184,14 +205,11 @@ async fn run(socket: WebSocket, session: Arc<Session>, st: AppState, tab: String
                 Pull::Exit(code) => (encode_exit(code), true),
                 Pull::Idle => break,
             };
-            match tokio::time::timeout(SEND_TIMEOUT, tx.send(Message::Binary(frame.into()))).await {
-                Ok(Ok(())) => last_sent = Some(Instant::now()),
-                // Send failed or timed out: the peer is gone or stuck.
-                _ => {
-                    done = true;
-                    break;
-                }
+            if !send(&mut tx, frame).await {
+                done = true;
+                break;
             }
+            last_sent = Some(Instant::now());
             if exited {
                 closing = true;
                 done = true;

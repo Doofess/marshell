@@ -46,6 +46,29 @@ describe("TerminalView: the replay gate", () => {
   });
 });
 
+// sizedReplay.test.ts runs the replay itself on the installed xterm; here, that the view hands it every frame and every fit.
+describe("TerminalView: the replay's sizes", () => {
+  const src = readFileSync(new URL("./TerminalView.tsx", import.meta.url), "utf8");
+  it("hands each size, and how far the output is parsed, to the replay", () => {
+    expect(src).toMatch(/onReplaySize: \(size\) => replay\.size\(size\)/);
+    expect(src.match(/replay\.parsed\(/g)).toHaveLength(2);
+    expect(src).not.toContain("gate.parsed(");
+  });
+  it("asks before every fit and before the first size, and reports no size of the replay's", () => {
+    expect(src).toMatch(/shouldFit\([^;]*replayRef\.current\?\.active === true\)/);
+    expect(src).toMatch(/sendsFirstSize\([^;]*replayRef\.current\?\.active === true\)/);
+    expect(src).toMatch(/term\.onResize\(\(\{ cols, rows \}\) => \{\s*if \(!replay\.active\) reportSize\(cols, rows\);/);
+    // The one way a fit happens, and the one way a size leaves.
+    expect(src.match(/\bfit\.fit\(\)|fitRef\.current\??\.fit\(\)/g)).toHaveLength(1);
+    expect(src.match(/socketRef\.current\?\.resize\(|socket\.resize\(/g)).toHaveLength(1);
+  });
+  it("ends the replay before the line that says the core is gone, and with the terminal", () => {
+    expect(src.indexOf("replay.stop();")).toBeGreaterThan(-1);
+    expect(src.indexOf("replay.stop();")).toBeLessThan(src.indexOf("? ENDED_LINE"));
+    expect(src).toContain("replay.dispose();");
+  });
+});
+
 describe("TerminalView: the key handler", () => {
   const src = readFileSync(new URL("./TerminalView.tsx", import.meta.url), "utf8");
   const handler = /attachCustomKeyEventHandler\(\(e\) => \{([\s\S]*?)\n    \}\);/.exec(src)?.[1] ?? "";

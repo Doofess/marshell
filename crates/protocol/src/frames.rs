@@ -10,6 +10,11 @@ pub const RESET: u8 = 0x03;
 /// Server -> client: `[LIVE][seq u64]`. Sent after every Resume, before any output: output before `seq`
 /// was written before this renderer attached (a replay), so the renderer doesn't answer queries in it.
 pub const LIVE: u8 = 0x04;
+/// Server -> client: `[SIZE][cols u16][rows u16]`. The output after this frame was written for this size (#745), so the
+/// renderer takes it before it writes that output, tells nobody, and goes back to its own size once it has written all
+/// output before LIVE's `seq`. Sent before the first replayed OUTPUT after a Resume, wherever the size changed in the
+/// replay, and before every RESET, whose screen has this size. Live output gets none.
+pub const SIZE: u8 = 0x05;
 /// Client -> server: `[INPUT][bytes]`.
 pub const INPUT: u8 = 0x10;
 /// Client -> server: `[RESIZE][json Resize]`.

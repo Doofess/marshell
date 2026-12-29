@@ -555,6 +555,7 @@ Session state is exactly as in brief §4, plus `unseen_done`, `waiting_since_ms`
   - On resume:
     - If the position is still in the ring buffer, the core replays bytes from there.
     - Otherwise it sends a reset: the current screen rendered from the terminal's `vt100::Parser`, then the live stream. This avoids broken escape-sequence state from replaying mid-stream.
+    - Either way the output is drawn at the size it was written for (added on 2026-12-29 by #745: text went over older lines in a terminal made anew after it grew). The core keeps each size of the terminal with the offset it held from, and tells it with `[0x05][cols u16][rows u16]` before the replay's first bytes, wherever it changed in the replay, and before a reset. The window's terminal takes those sizes in order with the bytes and sends none of them back; nothing fits it meanwhile, and it takes its own size again before the first live output.
 - **Browser rules for the loopback server.** The webview origin (`tauri://localhost` / `http://tauri.localhost`) differs from `127.0.0.1`. Therefore:
   - add a `tower-http` `CorsLayer` that allows only the Tauri origins;
   - set CSP `connect-src http://127.0.0.1:* ws://127.0.0.1:*`;
