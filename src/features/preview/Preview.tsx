@@ -9,7 +9,7 @@ import { RegionLayer } from "../regions/RegionLayer";
 import { getDraft, getPdfDraft } from "../editor/editorApi";
 import type { EditorPrefs } from "../editor/editorPrefs";
 import { isSaveKey, TextTab, type SaveCommands, type TextTabCommands } from "../editor/TextTab";
-import { canMarkRegion, fromDrag, initialRegion, regionLabel, regionStillValid, type Region } from "../regions/region";
+import { canMarkRegion, fromDrag, initialRegion, regionLabel, regionPage, regionStillValid, type Region } from "../regions/region";
 import type { Os } from "../../lib/keymap";
 import { revealLabel } from "../files/reveal";
 import { ViewportChip } from "../browser/ViewportChip";
@@ -275,6 +275,11 @@ function Body({ entry, file, active, os, announce, refetch, textCommands, pdfCom
       // A file that was gone before the tab ever showed it has only its draft: the editor opens on that, so the edits can be read
       // and saved again. A PDF stays mounted too, with its notes, which can be saved back; a PDF's draft is the whole file with
       // its notes, so the PDF view opens on it, and its notes say the file is gone.
+      // A picture stays mounted as well: its url is the same, so its zoom and the keyboard on it stay.
+      if (file.last?.phase === "image") {
+        const shown = file.last;
+        return <ImageView url={shown.url} name={name} onSize={(w, h) => onImageSize(shown.url, w, h)} overlay={region.overlay(1)} />;
+      }
       if (file.last?.phase === "text" || (file.last === undefined && keptDraft)) return textTab(file);
       if (file.last === undefined && keptPdf) return pdfTab({ phase: "pdf", bytes: keptPdf, version: 0, hash: "", readOnly: null }, null);
       if (file.last?.phase === "pdf") return pdfTab(file.last, null);
@@ -447,17 +452,22 @@ export function PreviewPane({ entry, file, updated, os, canBack, canForward, onB
   };
   const startSelect = () => {
     if (!canMark) return;
-    // The part of the current page that is on screen, as fractions of it.
+    // The part of the box's page that is on screen, as fractions of it.
+    const page = regionPage(shown.phase, currentPage);
     let visible = { top: 0, bottom: 1 };
+    // Across as well for a picture, which can be zoomed wider than the pane.
+    let across = { left: 0, right: 1 };
     const sc = body.current;
-    const el = sc?.querySelector<HTMLElement>(`[data-page="${currentPage}"]`);
+    const el = sc?.querySelector<HTMLElement>(`[data-page="${page}"]`);
     if (sc && el) {
       const b = sc.getBoundingClientRect();
       const r = el.getBoundingClientRect();
       if (r.height > 0) visible = { top: Math.max(0, (b.top - r.top) / r.height), bottom: Math.min(1, (b.bottom - r.top) / r.height) };
       if (visible.bottom <= visible.top) visible = { top: 0, bottom: 1 };
+      if (r.width > 0 && shown.phase === "image") across = { left: Math.max(0, (b.left - r.left) / r.width), right: Math.min(1, (b.right - r.left) / r.width) };
+      if (across.right <= across.left) across = { left: 0, right: 1 };
     }
-    setSelect({ region: initialRegion(shown.phase === "pdf" ? currentPage : 1, visible), step: "box", busy: false, error: null });
+    setSelect({ region: initialRegion(page, visible, shown.phase === "image" ? across : undefined), step: "box", busy: false, error: null });
     setFocusBox((n) => n + 1);
   };
   useImperativeHandle(ref, () => ({

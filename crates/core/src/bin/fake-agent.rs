@@ -2,6 +2,8 @@
 //!   fake-agent print <text>        print text + newline, exit 0
 //!   fake-agent echo                for each stdin line print "got:<line>"; "exit" quits
 //!   fake-agent flood <bytes>       write <bytes> of 80-char lines, exit 0
+//!   fake-agent full-screen <bytes> print "from before", then on the alternate screen flood <bytes> and draw; after one
+//!                                  stdin line leave it and print "resume line", exit 0
 //!   fake-agent cwd                 print the current directory, exit 0
 //!   fake-agent spawn-child         start a sleeping grandchild, print "child:<pid>", sleep
 //!   fake-agent sleep               sleep 60 s
@@ -33,6 +35,22 @@
 //!   fake-agent hidden <program> <args>  run <program> on a console of its own with no window (Windows'
 //!                                  CREATE_NO_WINDOW), as `Start-Process` runs one in another window; wait for it
 use std::io::{BufRead, Read, Write};
+
+/// Writes `total` bytes of 80-char lines, rounded up to whole lines.
+fn flood(out: &mut impl Write, total: usize) {
+    // Write whole 64 KiB chunks, not one line at a time: stdout is line-buffered, and
+    // ~650k 80-byte console writes into ConPTY would measure this agent, not the pipeline.
+    let mut line = [b'x'; 80];
+    line[79] = b'\n';
+    let lines_per_chunk = 64 * 1024 / line.len();
+    let chunk = line.repeat(lines_per_chunk);
+    let mut lines_left = total.div_ceil(line.len());
+    while lines_left > 0 {
+        let n = lines_left.min(lines_per_chunk);
+        out.write_all(&chunk[..n * line.len()]).unwrap();
+        lines_left -= n;
+    }
+}
 
 /// Raw, unechoed input, so what the core types arrives byte for byte.
 #[cfg(windows)]
@@ -200,21 +218,14 @@ fn main() {
                 out.flush().unwrap();
             }
         }
-        Some("flood") => {
-            let total: usize = args[1].parse().unwrap();
-            // Write whole 64 KiB chunks, not one line at a time: stdout is line-buffered, and
-            // ~650k 80-byte console writes into ConPTY would measure this agent, not the pipeline.
-            let mut line = [b'x'; 80];
-            line[79] = b'\n';
-            let lines_per_chunk = 64 * 1024 / line.len();
-            let chunk = line.repeat(lines_per_chunk);
-            // Same bytes as before: `total` rounded up to whole lines.
-            let mut lines_left = total.div_ceil(line.len());
-            while lines_left > 0 {
-                let n = lines_left.min(lines_per_chunk);
-                out.write_all(&chunk[..n * line.len()]).unwrap();
-                lines_left -= n;
-            }
+        Some("flood") => flood(&mut out, args[1].parse().unwrap()),
+        Some("full-screen") => {
+            write!(out, "from before\r\n\x1b[?1049h").unwrap();
+            flood(&mut out, args[1].parse().unwrap());
+            write!(out, "\x1b[2J\x1b[Hdrawn by the program").unwrap();
+            out.flush().unwrap();
+            std::io::stdin().lock().read_line(&mut String::new()).unwrap();
+            write!(out, "\x1b[?1049lresume line\r\n").unwrap();
         }
         Some("env-present") => {
             for name in args[1..].iter().take_while(|a| a.as_str() != "-c") {
