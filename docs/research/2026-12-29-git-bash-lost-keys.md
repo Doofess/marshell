@@ -1,6 +1,6 @@
 # Git Bash: keys that come in the wrong order, and a key that is lost (#741, #757, #648)
 
-- Date: 2026-12-29, 21:13 to 23:10 local time. Diagnosis only: nothing in the product or the tests is changed.
+- Date: 2026-12-29, 21:13 to 22:45 local time. Diagnosis only: nothing in the product or the tests is changed.
 - Base: `bc56dbeb`. PC: Windows 11 Pro 10.0.26300, 32 logical processors, CPU under 15 % whenever it was looked at.
 - **Proven** below means a run here showed it. **Source** means read in the cited code. **Guess** is a guess.
 
