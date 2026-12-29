@@ -152,6 +152,41 @@ fn input_reaches_the_child() {
     assert_eq!(code, Some(0));
 }
 
+/// #740: more than the ring holds has been written on the alternate screen, so a reader from 0 gets a reset; the program
+/// then leaves, and its drawing goes with it.
+#[test]
+fn a_reset_on_the_alternate_screen_lets_the_program_take_its_drawing_with_it() {
+    let s = Session::spawn("t-alt".into(), fake(&["full-screen", "9437184"])).unwrap();
+    // Nobody is attached, so nothing holds the flood back.
+    assert!(
+        wait_until(Duration::from_secs(20), || s.peek(24) == ["drawn by the program"]),
+        "the program never drew: {:?}",
+        s.peek(24)
+    );
+    let Pull::Reset { mut seq, screen } = s.pull(0, 64 * 1024) else {
+        panic!("offset 0 is still in the ring")
+    };
+    let mut term = vt100::Parser::new(24, 80, 0);
+    term.process(&screen);
+    assert_eq!(term.screen().contents(), "drawn by the program");
+
+    s.write_input(b"\r".to_vec());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        assert!(Instant::now() < deadline, "the program never ended");
+        match s.pull(seq, 64 * 1024) {
+            Pull::Data { seq: at, bytes } => {
+                seq = at + bytes.len() as u64;
+                term.process(&bytes);
+            }
+            Pull::Exit(code) => break assert_eq!(code, 0),
+            Pull::Idle => std::thread::sleep(Duration::from_millis(5)),
+            Pull::Reset { .. } => panic!("a second reset"),
+        }
+    }
+    assert_eq!(term.screen().contents(), "from before\nresume line");
+}
+
 #[test]
 fn backpressure_bounds_unacked_output() {
     let s = Session::spawn("t4".into(), fake(&["flood", "8000000"])).unwrap();

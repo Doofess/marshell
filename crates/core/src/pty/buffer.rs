@@ -19,6 +19,24 @@ pub(super) fn peek_rows(screen: &vt100::Screen, lines: usize) -> Vec<String> {
     rows.split_off(rows.len().saturating_sub(lines.clamp(1, 100)))
 }
 
+/// The bytes that redraw a freshly reset terminal as `screen` stands. While a program is on the alternate screen, the
+/// ordinary one comes first, so that the program takes its drawing with it as it leaves (#740).
+pub(super) fn snapshot(screen: &vt100::Screen) -> Vec<u8> {
+    if !screen.alternate_screen() {
+        return screen.state_formatted();
+    }
+    // vt100 shows only the active screen, so a copy leaves the alternate one: the live parser may be in the middle of an
+    // escape sequence. 1049 and not 47, since it puts the cursor where the terminal goes back to: the saved place.
+    let mut ordinary = vt100::Parser::new(1, 1, 0);
+    *ordinary.screen_mut() = screen.clone();
+    ordinary.process(b"\x1b[?1049l");
+    let mut bytes = ordinary.screen().contents_formatted();
+    // The colours set now are the program's own, and the terminal would save them with the cursor.
+    bytes.extend(b"\x1b[m\x1b[?1049h");
+    bytes.extend(screen.state_formatted());
+    bytes
+}
+
 /// A ring of output bytes addressed by absolute byte offset ("seq").
 /// Old bytes fall off the front once `cap` is exceeded.
 pub struct OutputBuffer {
@@ -138,5 +156,72 @@ mod tests {
         q.process(&snapshot);
         assert_eq!(q.screen().contents(), p.screen().contents());
         assert_eq!(q.screen().cursor_position(), p.screen().cursor_position());
+    }
+
+    /// A terminal of the same size, redrawn from the snapshot of `p`.
+    fn redrawn(p: &vt100::Parser) -> vt100::Parser {
+        let (rows, cols) = p.screen().size();
+        let mut q = vt100::Parser::new(rows, cols, 0);
+        q.process(&snapshot(p.screen()));
+        q
+    }
+
+    /// #740: a full-screen program takes its drawing with it as it leaves, also from a terminal redrawn meanwhile.
+    #[test]
+    fn a_snapshot_of_the_alternate_screen_keeps_the_ordinary_one_under_it() {
+        let mut p = vt100::Parser::new(6, 20, 0);
+        p.process(b"\x1b[32mearlier\x1b[m\r\nPS> claude\r\n\x1b[?1049h");
+        // The program's own look and modes: a red cursor-saving bar, a hidden cursor, mouse, paste and cursor keys.
+        p.process(b"\x1b[2J\x1b[H\x1b[1mdrawing\x1b[6;1H\x1b[41mbar\x1b7\x1b[3;5Hx");
+        p.process(b"\x1b[?25l\x1b[?1h\x1b[?2004h\x1b[?1003h\x1b[?1006h");
+        let mut q = redrawn(&p);
+        assert!(q.screen().alternate_screen());
+        assert_eq!(q.screen().state_formatted(), p.screen().state_formatted());
+        assert_eq!(q.screen().cursor_position(), (2, 5));
+
+        q.process(b"\x1b[?1049l\r\nResume");
+        assert!(!q.screen().alternate_screen());
+        assert_eq!(q.screen().contents(), "earlier\nPS> claude\n\nResume");
+        // The program's colours stay behind with its drawing, and the earlier text keeps its own.
+        let bg = |row| q.screen().cell(row, 0).unwrap().bgcolor();
+        assert_eq!((bg(0), bg(3)), (vt100::Color::Default, vt100::Color::Default));
+        assert_eq!(q.screen().cell(0, 0).unwrap().fgcolor(), vt100::Color::Idx(2));
+    }
+
+    /// The older way in and out, `ESC 7` with mode 47 and `ESC 8` after it: the cursor goes back to the saved place, not
+    /// to where it stood at the switch.
+    #[test]
+    fn a_program_that_entered_by_mode_47_goes_back_to_the_saved_cursor() {
+        let mut p = vt100::Parser::new(6, 20, 0);
+        p.process(b"earlier\r\n\x1b7\x1b[5;9H\x1b[?47h\x1b[Hdrawing");
+        let mut q = redrawn(&p);
+        assert_eq!(q.screen().contents(), "drawing");
+        q.process(b"\x1b[?47l\x1b8Resume");
+        assert_eq!(q.screen().contents(), "earlier\nResume");
+    }
+
+    #[test]
+    fn a_resize_under_a_full_screen_program_keeps_the_ordinary_text() {
+        let mut p = vt100::Parser::new(6, 20, 0);
+        p.process(b"earlier\r\nPS> claude\r\n\x1b[?1049h\x1b[Hdrawing");
+        for (rows, cols) in [(3, 12), (8, 30)] {
+            p.screen_mut().set_size(rows, cols);
+            let mut q = redrawn(&p);
+            assert_eq!(q.screen().contents(), "drawing");
+            q.process(b"\x1b[?1049lResume");
+            assert_eq!(q.screen().contents(), "earlier\nPS> claude\nResume");
+        }
+    }
+
+    /// Literal bytes, so a change to what an ordinary terminal is sent shows here.
+    #[test]
+    fn a_snapshot_of_the_ordinary_screen_never_names_the_alternate_one() {
+        const PLAIN: &[u8] = b"\x1b[?25h\x1b[m\x1b[H\x1b[Jhello\r\nworld\x1b>\x1b[?1l\x1b[?2004l";
+        let mut p = vt100::Parser::new(5, 20, 0);
+        p.process(b"hello\r\nworld");
+        assert_eq!(snapshot(p.screen()), PLAIN);
+        // A program that came and went leaves nothing behind.
+        p.process(b"\x1b[?1049h\x1b[Hdrawing\x1b[?1049l");
+        assert_eq!(snapshot(p.screen()), PLAIN);
     }
 }
