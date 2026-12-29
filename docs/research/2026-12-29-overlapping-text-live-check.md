@@ -53,3 +53,32 @@
 ## After the check
 
 The 29 processes of the dev app's tree were stopped by PID; no harness was among them. The real `~/.claude/settings.json` kept its modified time (2026-12-28 20:22:19), no `lc-overlap` entry appeared under `~/.claude/projects`, nothing under `~/.codex` changed, and `agy --version` stayed 1.6.4. Screenshots are in the scratch folder.
+
+## Second run, on the final code (2026-12-29, about 15:47 to 16:00)
+
+- Build: `5a81a30c` under `pnpm tauri dev`, the same machine. New scratch homes (`lc-overlap-2`) and a scratch `APPDATA`; a probe showed the app's PowerShell saves its history there. Onboarding: every provider skipped. Notifications off. Free commit before the start: 10.1 GB.
+- How it was driven: as above. Font size and notifications through `/v1/settings`, Git Bash and Command Prompt tabs through `sessions.create`. No desktop input, no harness. The stand-in for check 6 is a node script that asks `ESC[6n` every 500 ms and counts the answers.
+
+| Check | Result |
+| --- | --- |
+| 1. #750: command waiting, panel taller (8 to 14 rows), folded before the output, opened, two commands | Pass. `old 1` to `old 30`, `full 1` to `full 5` and both commands whole and in order. |
+| 1. The same with a wider panel (36 to 52 columns) | Pass. |
+| 1. The same after `clear` and 300 lines of 150 characters | Pass. All 300 whole, none doubled, the rest in order. |
+| 2. Panel folded while Vim runs and leaves by itself, panel grown first | Pass. The shell's lines whole; the next command printed below the prompt. |
+| 3. 5,000 lines, "open as a terminal", a command typed while the text draws: once normal, twice at 6x CPU | Pass, 3 of 3. 5,000 of 5,000 lines whole, the command below the prompt. A command typed before any text was drawn was lost at normal speed (#754). |
+| 4. #751: Ctrl+L, a command, 49 to 20 rows, back, two commands, reload | Pass. No line changed; the same lines after the reload. |
+| 5. Smallest Sidebar Shell at font size 32 (window 1100x480, sidebar 200 px), 120-character line, fold and open, larger | Pass. It stops at 8 columns by 2 rows, not one. The lines were whole, and another tab still answered. At 720x480 the sidebar is a rail with no Sidebar Shell. |
+| 6. Paused tab while the stand-in asks `ESC[6n`, a key, Continue | Pass. The count stood still, "Paused. Continue to type." showed, the key did not arrive; after Continue 71 asked, 71 answered, nothing else received. No `;1R` text in the shell. The page reload was not checked for this: the next check cleared the screen before its reload. |
+| 7. Failing commands, ESC c, more, reload | Pass. "Exit code 5", "Exit code 0" and "Exit code 6" each on its own prompt row; none from before the reset. |
+| 8. Command Prompt: command, smaller, command, larger, command | Pass for the commands: `old 1` to `old 60` whole. Narrowed, typing lands inside the cut prompt (#615). |
+| 8. Git Bash: the same | **Fail** (finding 4). Lines whole, but the first key typed after a resize was lost. |
+| 9. Console | Pass: no error or warning. |
+
+### Findings of this run
+
+4. **Git Bash loses the first key typed after a resize.** `echo large` arrived as `cho large` ("bash: cho: command not found"), seen 4 times: after growing and after shrinking. In the runs that recorded it, the window had just sent ConPTY its answer to a question for the cursor (`ESC[26;11R`), then the text. Once, with 5 s between the resize and the typing, the same answer was sent and nothing was lost. PowerShell and Command Prompt lost nothing. Not compared with `main`, so whether this branch causes it is not known. Not fixed.
+5. **A prompt that ends exactly in the last column loses its trailing space on screen.** At 52 columns the 104-character PowerShell prompt fills two rows; the first character typed lands where the space after `>` was, the second on the next row. Seen also with no resize after a page reload. Commands run correctly. Not compared with `main`. Not fixed.
+
+#752 did not show as described: after the handed-over tab was closed the Sidebar Shell had a new prompt.
+
+The 32 processes of the dev app's tree were stopped by PID or were already gone; no harness was among them. The real `~/.claude/settings.json` kept its modified time (2026-12-28 20:22:19), no `lc-overlap` entry appeared under `~/.claude/projects`, nothing under `~/.codex` changed, and the Antigravity CLI stayed at 1.6.4. Screenshots (`01` to `09`) are in the scratch folder.
