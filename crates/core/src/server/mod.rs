@@ -57,6 +57,7 @@ pub use fill::check_text;
 pub(crate) use ignores::{Ignores, walk_unignored};
 pub(crate) use ignores::{MAX_POINTER_BYTES, common_dir, git_dir, read_capped};
 
+use crate::lock::{Mutex, RwLock};
 use crate::profiles::detect::{Probe, detect_profiles};
 use crate::registry::{Registry, Relaunch};
 use crate::{auth, paths, private};
@@ -69,8 +70,8 @@ use stackade_protocol::brand;
 use std::collections::{HashMap, HashSet};
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 use tower_http::cors::{AllowOrigin, CorsLayer};
 
@@ -2094,13 +2095,14 @@ pub struct RunningCore {
 }
 
 impl RunningCore {
-    /// False once the server task has stopped, or when a panic left the sessions lock poisoned.
+    /// False once the server task has stopped. Never for a panic somewhere: a new core ends every terminal, and no lock of them all
+    /// stays closed after one (`crate::lock`, #748).
     pub fn is_healthy(&self) -> bool {
-        !self.serve.is_finished() && !self.state.0.sessions.is_poisoned()
+        !self.serve.is_finished()
     }
 
     /// Kills every session's process tree, deletes the endpoint file (unless a newer core has replaced it),
-    /// then stops the server. Works on a poisoned lock too. Done here and not in a task, because the
+    /// then stops the server. Done here and not in a task, because the
     /// process exits right after this returns.
     pub fn shutdown(self) {
         // First: the sessions' exits that follow are not their programs stopping, and the notifier would tell each
@@ -2138,14 +2140,13 @@ impl RunningCore {
         let _ = self.shutdown.send(());
     }
 
-    /// Panics in another thread while it holds the sessions lock, so the lock is poisoned.
     #[cfg(test)]
-    pub(crate) fn poison_for_test(&self) {
+    pub(crate) fn panic_under_the_sessions_lock_for_test(&self) {
         std::thread::scope(|s| {
             let _ = s
                 .spawn(|| {
                     let _held = self.state.0.sessions.lock();
-                    panic!("poisoning the sessions lock for a test");
+                    panic!("a fault of a test's own");
                 })
                 .join();
         });

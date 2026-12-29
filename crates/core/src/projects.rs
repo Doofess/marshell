@@ -1,11 +1,11 @@
 //! Recent project folders, kept in `~/.stackade/projects.json` for the launcher.
 //! The branch is read from the folder's git files when the list is asked for, not stored.
 
+use crate::lock::Mutex;
 use crate::store::{self, Versioned};
 use serde::{Deserialize, Serialize};
 use stackade_protocol::api::ProjectInfo;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 
 /// The most projects kept; the oldest fall off.
 const MAX_PROJECTS: usize = 30;

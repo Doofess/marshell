@@ -16,6 +16,7 @@ pub mod instructions;
 pub mod job;
 pub mod layout;
 pub mod listen;
+mod lock;
 pub mod notify;
 pub mod outside;
 pub mod paths;

@@ -551,7 +551,7 @@ Session state is exactly as in brief §4, plus `unseen_done`, `waiting_since_ms`
 **WebSockets**
 - **`/v1/pty/:tab`**, binary frames. `seq` is the **byte offset** of the stream, so the 1 MiB unacknowledged limit is simply `sent − acked`.
   - Server → client: `[0x01][seq u64][bytes]` for output, `[0x02]` for exit, `[0x03][seq]` + screen snapshot for a reset.
-  - Client → server: `[0x10][bytes]` for input, `[0x11]` + JSON `{cols, rows}` for resize, `[0x12][acked_seq u64]` for ack, `[0x13][resume_from u64]` for resume.
+  - Client → server: `[0x10][bytes]` for input, `[0x11]` + JSON `{cols, rows}` for resize (one over 2000 columns or 1000 rows changes nothing, and no terminal starts at one, #748), `[0x12][acked_seq u64]` for ack, `[0x13][resume_from u64]` for resume.
   - On resume:
     - If the position is still in the ring buffer, the core replays bytes from there.
     - Otherwise it sends a reset: the current screen rendered from the terminal's `vt100::Parser`, then the live stream. This avoids broken escape-sequence state from replaying mid-stream.

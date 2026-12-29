@@ -1,6 +1,7 @@
 //! "Copy resume command" and "Open in system terminal": the two ways to continue a session outside StackADE.
 //! Both are built from what the core holds (the tab, its history row, its profile), never from a request body.
 
+use crate::lock::Mutex;
 use crate::profiles::detect::{posix_quote, powershell_quote};
 use stackade_protocol::api::ShellFamily;
 use stackade_protocol::brand;
@@ -8,7 +9,7 @@ use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::io;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 /// What a system terminal says off Windows.
 pub const WINDOWS_ONLY: &str = "Open in system terminal works on Windows only for now.";

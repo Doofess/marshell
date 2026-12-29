@@ -846,6 +846,7 @@ async fn start_session_as(
     setup: Option<SetupResult>,
     elevated: bool,
 ) -> Result<CreateSessionResponse, ApiError> {
+    check_size(size)?;
     check_agent_installed(st, &run, agent.as_deref())?;
     let cwd = start_folder(&run, cwd, None);
     // The base name: the requested one, else the agent, else the profile.
@@ -994,6 +995,8 @@ pub(super) async fn spawn_into_map(
     elevated: bool,
     record_project: bool,
 ) -> Result<(), ApiError> {
+    // The shell panel's start comes straight here.
+    check_size(size)?;
     let agent = agent.unwrap_or_else(|| "shell".into());
     let program = run
         .argv
@@ -1227,6 +1230,12 @@ pub(super) async fn spawn_into_map(
     tracing::info!(tab_id, %agent, program = program.as_deref(), "session started");
     st.insert_session(session);
     Ok(())
+}
+
+/// Refuses a start at a size no terminal gets, before it changes anything: a Restart ends the old process, and a Resume takes the
+/// row, long before the session refuses it.
+fn check_size((cols, rows): (u16, u16)) -> Result<(), ApiError> {
+    crate::pty::size_refusal(cols, rows).map_or(Ok(()), |refusal| Err((StatusCode::BAD_REQUEST, refusal.into())))
 }
 
 /// The answer to a start that failed. A declined UAC prompt is a conflict, not a fault; the other helper failures
@@ -1983,6 +1992,7 @@ pub(super) async fn resume_as(
         return Err(Refusal::not_found());
     };
     start_door(&info, window)?;
+    check_size((req.cols, req.rows))?;
     // Held until the new process is in the map. Another start shows the row Running already.
     let Some(_claim) = st.claim_start(&tab) else {
         return Err(Refusal::reason("It is already running."));
@@ -2152,6 +2162,7 @@ pub(super) async fn restart_as(
         return Err(Refusal::not_found());
     };
     start_door(&info, window)?;
+    check_size((req.cols, req.rows))?;
     if info.agent.is_none() {
         return Err(Refusal::reason("Only an agent terminal has a mode."));
     }
@@ -2745,6 +2756,97 @@ mod tests {
             resume_session(&st, Ask::Distro, "t1", Some("claude")),
             Err(NO_CONVERSATION.into())
         );
+    }
+
+    /// #748: history is every tab's. After one panic under its locks no hook report was recorded or copied any more, and no
+    /// Resume found its conversation, in any tab until StackADE started again.
+    #[tokio::test]
+    async fn a_panic_under_historys_locks_stops_no_hook_report_and_no_resume() {
+        use std::time::{Duration, Instant};
+        use tower::ServiceExt;
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let st = AppState::new("t".into(), 5555, Vec::new(), home.path().to_path_buf(), Vec::new());
+        let cwd = work.path().to_string_lossy().into_owned();
+        let relaunch = Relaunch {
+            elevated: false,
+            profile_id: "custom".into(),
+            agent: Some("claude".into()),
+            cwd: cwd.clone(),
+            mode: None,
+            name: "one".into(),
+            preset: None,
+        };
+        st.registry().reserve("t1", relaunch);
+        st.history().set_settle(Duration::ZERO);
+        st.history().panic_under_the_locks_for_test();
+
+        let transcript = work.path().join("abc-1.jsonl");
+        std::fs::write(&transcript, "{}\n").unwrap();
+        for event in ["SessionStart", "Stop"] {
+            let body = serde_json::json!({
+                "hook_event_name": event, "session_id": "abc-1", "transcript_path": transcript, "cwd": cwd,
+            });
+            let report = axum::http::Request::post("/v1/hook")
+                .header("host", "127.0.0.1:5555")
+                .header("authorization", "Bearer t")
+                .header("x-stackade-role", "event")
+                .header("x-stackade-agent", "claude")
+                .header("x-stackade-tab", "t1")
+                .header("x-stackade-version", "0.0.0")
+                .body(axum::body::Body::from(body.to_string()))
+                .unwrap();
+            let answer = crate::server::router(st.clone()).oneshot(report).await.unwrap();
+            assert_eq!(answer.status(), StatusCode::NO_CONTENT);
+        }
+        // What Resume and Restart start the tab with.
+        assert_eq!(
+            resume_session_blocking(&st, Ask::Distro, "t1", Some("claude")).await,
+            Ok(Resume::Session("abc-1".into()))
+        );
+        // The turn's end had the conversation copied.
+        let copy = crate::history::archive::archive_paths(home.path(), "claude", "abc-1").0;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !(copy.exists() && st.history().is_idle()) {
+            assert!(Instant::now() < deadline, "the conversation wasn't copied");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    /// #748: what waits to open in the side panes is behind one lock for every tab. After one panic under it a tab that was closed
+    /// lost its row, and its process ran on unseen.
+    #[tokio::test]
+    async fn a_panic_under_the_opens_lock_keeps_no_closed_tab_running() {
+        use crate::server::fill::{IDLE_CHILD, idle_session};
+        use std::time::{Duration, Instant};
+        use tower::ServiceExt;
+        if std::env::var_os(IDLE_CHILD).is_some() {
+            std::thread::sleep(Duration::from_secs(30));
+            return;
+        }
+        let home = tempfile::tempdir().unwrap();
+        let st = AppState::new("t".into(), 5555, Vec::new(), home.path().to_path_buf(), Vec::new());
+        let test = "server::sessions::tests::a_panic_under_the_opens_lock_keeps_no_closed_tab_running";
+        let session = idle_session("t1", test, home.path());
+        st.insert_session(session.clone());
+        st.opens().panic_under_the_lock_for_test();
+
+        let close = axum::http::Request::delete("/v1/sessions/t1")
+            .header("host", "127.0.0.1:5555")
+            .header("authorization", "Bearer t")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        // A handler that panics takes the task it runs in along.
+        let answer = tokio::spawn(crate::server::router(st.clone()).oneshot(close)).await;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !session.has_exited() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let ended = session.has_exited();
+        session.force_kill();
+        assert!(ended, "the closed tab's process runs on");
+        assert_eq!(answer.unwrap().unwrap().status(), StatusCode::NO_CONTENT);
+        assert!(st.session("t1").is_none());
     }
 
     /// A WSL row's transcript is on the distro's share, which `sidecar_allowed` without the distro refuses, so the

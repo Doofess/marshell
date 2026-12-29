@@ -1,11 +1,12 @@
 //! Whether a program file runs on Git for Windows' own runtime, `msys-2.0.dll`: a tool Git Bash brings (`sleep`), never a
 //! native Windows program that lies in the same folder (#542).
 
+use crate::lock::Mutex;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex};
+use std::sync::LazyLock;
 
 /// The library every program built for Git Bash links, and no native one does: read on Git for Windows 2.55.0, 242 of the
 /// 248 programs in its `usr\bin`, the other six being native.
