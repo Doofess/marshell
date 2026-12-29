@@ -2813,6 +2813,42 @@ mod tests {
         }
     }
 
+    /// #748: what waits to open in the side panes is behind one lock for every tab. After one panic under it a tab that was closed
+    /// lost its row, and its process ran on unseen.
+    #[tokio::test]
+    async fn a_panic_under_the_opens_lock_keeps_no_closed_tab_running() {
+        use crate::server::fill::{IDLE_CHILD, idle_session};
+        use std::time::{Duration, Instant};
+        use tower::ServiceExt;
+        if std::env::var_os(IDLE_CHILD).is_some() {
+            std::thread::sleep(Duration::from_secs(30));
+            return;
+        }
+        let home = tempfile::tempdir().unwrap();
+        let st = AppState::new("t".into(), 5555, Vec::new(), home.path().to_path_buf(), Vec::new());
+        let test = "server::sessions::tests::a_panic_under_the_opens_lock_keeps_no_closed_tab_running";
+        let session = idle_session("t1", test, home.path());
+        st.insert_session(session.clone());
+        st.opens().panic_under_the_lock_for_test();
+
+        let close = axum::http::Request::delete("/v1/sessions/t1")
+            .header("host", "127.0.0.1:5555")
+            .header("authorization", "Bearer t")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        // A handler that panics takes the task it runs in along.
+        let answer = tokio::spawn(crate::server::router(st.clone()).oneshot(close)).await;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !session.has_exited() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let ended = session.has_exited();
+        session.force_kill();
+        assert!(ended, "the closed tab's process runs on");
+        assert_eq!(answer.unwrap().unwrap().status(), StatusCode::NO_CONTENT);
+        assert!(st.session("t1").is_none());
+    }
+
     /// A WSL row's transcript is on the distro's share, which `sidecar_allowed` without the distro refuses, so the
     /// row fell back to `--continue` and could resume another conversation in the same folder.
     #[test]

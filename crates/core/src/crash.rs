@@ -15,7 +15,8 @@ thread_local! {
 }
 
 /// Appends one line per panic to `<home>/logs/crash.log`, then runs the hook that was there before
-/// (which prints the usual message to stderr). Writing the log never panics: errors are ignored.
+/// (which prints the usual message to stderr). One that `contain` catches gets neither: its caller
+/// logs it. Writing the log never panics: errors are ignored.
 pub fn install_panic_hook(home: &Path) {
     let log = paths::crash_log(home);
     let previous = std::panic::take_hook();

@@ -322,8 +322,9 @@ impl Output {
         started && self.attached && self.acked >= self.live_from
     }
 
-    /// All that draws on the core's screen or reads its text goes through here. vt100 can panic on what a program prints (#748), and
-    /// that is this screen's end and nothing else's: an empty one takes its place, and `act` gives None.
+    /// All that draws on the core's screen or reads its text goes through here, but for a reset that ran into a fault here
+    /// (`Session::pull_sized`): it reads the new screen, which is empty. vt100 can panic on what a program prints (#748), and that is
+    /// this screen's end and nothing else's: an empty one takes its place, and `act` gives None.
     fn on_screen<T>(&mut self, act: impl FnOnce(&mut ReflowScreen) -> T) -> Option<T> {
         #[cfg(test)]
         let fails = std::mem::take(&mut self.fails);
@@ -2348,6 +2349,22 @@ mod tests {
         s.ingest("\u{17d8}".repeat(5000).as_bytes());
         s.ingest(b"\x1b[H\x1b[Jok");
         assert_eq!(s.peek(5), ["ok"]);
+    }
+
+    /// A program sets the rows it scrolls in once, so without them the answer stayed wrong however much it drew after a fault.
+    #[test]
+    fn after_a_fault_the_answer_is_right_once_the_program_draws_again() {
+        for fault in ["", "\u{17d8}"] {
+            let s = bare(None, None);
+            s.resize(2, 6).unwrap();
+            s.ingest(b"\x1b[2;4r\x1b[?6h");
+            s.ingest(fault.as_bytes());
+            assert_eq!(s.output.lock().unwrap().faults.known.is_empty(), fault.is_empty());
+            // The last row it scrolls is the fourth.
+            let answers = s.ingest(b"\x1b[9;1Ha\r\nb\x1b[6n");
+            let answers: Vec<_> = answers.into_iter().map(Answer::bytes).collect();
+            assert_eq!(answers, [b"\x1b[4;2R"], "{fault:?}");
+        }
     }
 
     /// The marks go to the registry, whose lock every terminal's marks take: once a panic poisoned it, each of them panics there.
