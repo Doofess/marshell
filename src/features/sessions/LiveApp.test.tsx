@@ -1042,7 +1042,19 @@ describe("LiveApp: slice 6y's small faults", () => {
   it("a failed Open as a session is announced, and a 404 gives the panel a new shell", () => {
     const body = source.slice(source.indexOf("const openAsSession"), source.indexOf("const openAsSession") + 1200);
     expect(body).toContain("announce(OPEN_AS_SESSION_FAILED)");
-    expect(body).toMatch(/404[^]*setPanel\(null\)/);
+    // Only the shell that was pressed: by the time of the answer the panel may hold the next one (#752).
+    expect(body).toMatch(/404[^]*shellDispatch\(\{ type: "dropped", tabId: pressed \}\)/);
+  });
+  it("changes the panel's shell only through the hand-over's reducer, which empties it of a named tab alone (#752)", () => {
+    expect(source).toContain("useReducer(shellPanelReducer, NO_SHELL)");
+    expect(source).not.toContain("setPanel(");
+    expect(source).not.toContain("setAdopted(");
+    expect(source).toContain('shellDispatch({ type: "handedOver", tabId: id })');
+  });
+  it("holds back a second press on the same shell only, so a request never answered leaves the next shell's button alive (#752)", () => {
+    const body = source.slice(source.indexOf("const openAsSession"), source.indexOf("const openAsSession") + 1200);
+    expect(body).toContain("adopting.current === panelTab.tabId) return;");
+    expect(body).toContain("if (adopting.current === pressed) adopting.current = null;");
   });
   it("an ended session's Resume bar gets the terminal's keyboard state", () => {
     const at = source.indexOf("keyboard={hasTerminal ? undefined : {");

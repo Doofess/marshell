@@ -184,7 +184,7 @@ import { Toast } from "./Toast";
 import { pruneClosed, without, type StartingTexts } from "./startingTexts";
 import { OPEN_AS_SESSION_FAILED, SHELL_FAILED, SHELL_STARTING } from "../window/ShellPanel";
 import { SHELL_CHANGES_NOTE } from "../changes/ShellNote";
-import { handedOff } from "./handOff";
+import { handedOff, NO_SHELL, shellPanelReducer } from "./handOff";
 import { focusShellTerminal, shellAutoFolded, shellTerminalFocused } from "./shellPanelFocus";
 import { shellPanelAsk } from "./shellPanelAsk";
 import { shellRespawn } from "./shellRespawn";
@@ -794,10 +794,8 @@ export function LiveApp() {
   // The shell panel's state, read here because the pane's owner needs the panel's tab (the effects that ask for the shell stay below).
   // The shell panel's tab has no row to select, and focusTerminal would move the keys to the selected session, so the panel's own terminal is focused instead.
   const panelIdRef = useRef<string | undefined>(undefined);
-  // `cwd` is the full folder the core chose; `profileName` is the running shell's, for the panel's header.
-  const [panel, setPanel] = useState<{ endpoint: Endpoint; tabId: string; cwd: string; profileName?: string } | null>(null);
-  // The shell the core has turned into a tab, waiting to be listed so the window can show it.
-  const [adopted, setAdopted] = useState<{ endpoint: Endpoint; tabId: string } | null>(null);
+  // The panel's shell and the one the core has turned into a tab change together, so one reducer holds both (handOff.ts).
+  const [{ panel, adopted }, shellDispatch] = useReducer(shellPanelReducer, NO_SHELL);
   // The endpoint whose shell could not be started: the panel says so, with a Try again button. `attempt` is that button.
   const [failedFor, setFailedFor] = useState<Endpoint | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -1672,7 +1670,7 @@ export function LiveApp() {
     setFailedFor(null);
     sessions
       .shellPanel(ep, ask.cwd, { ...size.current, terminal_background: backgroundOf(undefined) }, ask.tabId)
-      .then((res) => setPanel({ endpoint: ep, tabId: res.tabId, cwd: res.cwd, profileName: res.profileName }))
+      .then((res) => shellDispatch({ type: "started", shell: { endpoint: ep, tabId: res.tabId, cwd: res.cwd, profileName: res.profileName } }))
       .catch((e: unknown) => {
         // Said once, here: the failure stands until the person asks again (Try again).
         console.warn("Could not start the shell panel", e);
@@ -1700,20 +1698,22 @@ export function LiveApp() {
     setShellForced(folded);
   }, [dispatch]);
 
-  const adopting = useRef(false);
+  // The shell a press is adopting. Kept by id: a request that is never answered holds back its own shell only, not the next one's.
+  const adopting = useRef<string | null>(null);
   const openAsSession = useCallback(async () => {
     // Nothing to open while the shell is still starting or failed to start.
-    if (!endpoint || !panelTab || adopting.current) return;
-    adopting.current = true;
+    if (!endpoint || !panelTab || adopting.current === panelTab.tabId) return;
+    const pressed = panelTab.tabId;
+    adopting.current = pressed;
     try {
-      setAdopted({ endpoint, tabId: await sessions.adoptShellPanel(endpoint) });
+      shellDispatch({ type: "adopted", endpoint, tabId: await sessions.adoptShellPanel(endpoint) });
     } catch (e) {
       console.warn("Could not open the shell as a session", e);
       announce(OPEN_AS_SESSION_FAILED);
       // A 404 means the core has no panel shell (it was adopted already): the panel asks for a new one.
-      if (e instanceof ApiError && e.status === 404) setPanel(null);
+      if (e instanceof ApiError && e.status === 404) shellDispatch({ type: "dropped", tabId: pressed });
     } finally {
-      adopting.current = false;
+      if (adopting.current === pressed) adopting.current = null;
     }
   }, [endpoint, panelTab, announce]);
   // The adopted tab is listed: in one update the panel lets go of its terminal and the window takes the tab. Until then the window draws
@@ -1721,7 +1721,7 @@ export function LiveApp() {
   // view's own clean-up drop an id the list does not hold yet.)
   useEffect(() => {
     if (!adopted) return;
-    if (adopted.endpoint !== endpoint) return void setAdopted(null);
+    if (adopted.endpoint !== endpoint) return void shellDispatch({ type: "forget" });
     const id = adopted.tabId;
     if (!infos.some((i) => i.tab_id === id)) return;
     // The shell's tab set becomes the session's, under the same tab id, in this one update: the render that clears the panel also holds
@@ -1731,15 +1731,14 @@ export function LiveApp() {
     newsDispatch({ type: "rename", from: SHELL_OWNER, to: id });
     limitTold.current = renamed(limitTold.current, SHELL_OWNER, id);
     setOwnerPref("session");
-    setAdopted(null);
-    setPanel(null);
+    shellDispatch({ type: "handedOver", tabId: id });
     pick(id);
   }, [adopted, endpoint, infos, pick, paneDispatch]);
   // The core adopted the panel's shell because it runs a known agent: its tab is listed, so treat it like "Open as a session".
   // Idempotent: `handedOff` is null once the adopt is pending, and the effect above clears it when done.
   const handed = handedOff(panelTab?.tabId, adopted?.tabId, infos);
   useEffect(() => {
-    if (handed && endpoint) setAdopted({ endpoint, tabId: handed });
+    if (handed && endpoint) shellDispatch({ type: "adopted", endpoint, tabId: handed });
   }, [handed, endpoint]);
   // The panel's shell ended: the core replaces it on the next ask, so drop it and the effect above asks again, unless it keeps ending at
   // once, which stops with the panel's "could not start" state. An exit from a terminal that is no longer the panel's is ignored.
@@ -1748,7 +1747,7 @@ export function LiveApp() {
       if (panelIdRef.current !== tabId || !endpoint) return;
       const next = shellRespawn(exitsRef.current, Date.now());
       exitsRef.current = next.exits;
-      setPanel(null);
+      shellDispatch({ type: "dropped", tabId });
       if (!next.again) {
         setFailedFor(endpoint);
         announce(SHELL_FAILED);
