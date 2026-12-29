@@ -283,6 +283,11 @@ async fn reconnect_resumes_without_duplicates() {
 
 /// The next binary frame of `ws`, which must be LIVE: returns its offset.
 async fn expect_live_first(ws: &mut Ws) -> u64 {
+    live_first(ws).await.0
+}
+
+/// `expect_live_first`, with the size the frame says live output starts with.
+async fn live_first(ws: &mut Ws) -> (u64, (u16, u16)) {
     let f = loop {
         match tokio::time::timeout(Duration::from_secs(10), ws.next())
             .await
@@ -294,8 +299,32 @@ async fn expect_live_first(ws: &mut Ws) -> u64 {
         }
     };
     assert_eq!(f[0], 0x04, "the first frame must be LIVE, got opcode {}", f[0]);
-    assert_eq!(f.len(), 9);
-    u64::from_be_bytes(f[1..9].try_into().unwrap())
+    assert_eq!(f.len(), 13);
+    let word = |at: usize| u16::from_be_bytes([f[at], f[at + 1]]);
+    (u64::from_be_bytes(f[1..9].try_into().unwrap()), (word(9), word(11)))
+}
+
+/// A terminal made anew while hidden has no size of its own and goes on at the program's, which may have changed after
+/// the last output. The process has ended here, so nothing is printed for the new size.
+#[tokio::test]
+async fn live_says_the_size_that_no_output_was_written_for() {
+    let (core, _home) = core().await;
+    let tab = create(&core, fake(&["print", "hello"]), None).await.unwrap();
+    let session = core.state.session(&tab).unwrap();
+    let give_up = Instant::now() + Duration::from_secs(10);
+    while !matches!(session.pull(session.counters().0, 1), Pull::Exit(_)) {
+        assert!(Instant::now() < give_up, "the print never exited");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    session.resize(100, 30).unwrap();
+    let mut ws = connect(&core, &tab, 0).await;
+    let (live, size) = live_first(&mut ws).await;
+    assert_eq!(size, (100, 30));
+    let pieces = pieces_until(&mut ws, live).await;
+    assert!(
+        matches!(pieces.as_slice(), [Piece::Size(80, 24), Piece::Output(_)]),
+        "{pieces:?}"
+    );
 }
 
 /// Starts an echo session, lets it print one line, and waits until its output stops growing.

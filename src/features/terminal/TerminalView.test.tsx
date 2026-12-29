@@ -50,6 +50,7 @@ describe("TerminalView: the replay gate", () => {
 describe("TerminalView: the replay's sizes", () => {
   const src = readFileSync(new URL("./TerminalView.tsx", import.meta.url), "utf8");
   it("hands each size, and how far the output is parsed, to the replay", () => {
+    expect(src).toMatch(/onLive: \(seq, size\) => replay\.live\(seq, size\)/);
     expect(src).toMatch(/onReplaySize: \(size\) => replay\.size\(size\)/);
     expect(src.match(/replay\.parsed\(/g)).toHaveLength(2);
     expect(src).not.toContain("gate.parsed(");
@@ -57,9 +58,9 @@ describe("TerminalView: the replay's sizes", () => {
   it("asks before every fit and before the first size, and reports no size of the replay's", () => {
     expect(src).toMatch(/shouldFit\([^;]*replayRef\.current\?\.active === true\)/);
     expect(src).toMatch(/sendsFirstSize\([^;]*replayRef\.current\?\.active === true\)/);
-    expect(src).toMatch(/term\.onResize\(\(\{ cols, rows \}\) => \{\s*if \(!replay\.active\) reportSize\(cols, rows\);/);
+    expect(src).toMatch(/term\.onResize\(\(\{ cols, rows \}\) => \{\s*if \(replay\.active\) return sync\?\.resizedElsewhere\(\);\s*reportSize\(cols, rows\);/);
     // The one way a fit happens, and the one way a size leaves.
-    expect(src.match(/\bfit\.fit\(\)|fitRef\.current\??\.fit\(\)/g)).toHaveLength(1);
+    expect(src.match(/fitRef\.current\?\.fit\(\)/g)).toHaveLength(1);
     expect(src.match(/socketRef\.current\?\.resize\(|socket\.resize\(/g)).toHaveLength(1);
   });
   it("ends the replay before the line that says the core is gone, and with the terminal", () => {

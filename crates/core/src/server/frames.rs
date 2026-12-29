@@ -15,10 +15,12 @@ pub fn encode_reset(seq: u64, screen: &[u8]) -> Vec<u8> {
     f
 }
 
-/// Where live output starts. Output before `seq` is a replay.
-pub fn encode_live(seq: u64) -> Vec<u8> {
+/// Where live output starts, and the size it starts with. Output before `seq` is a replay.
+pub fn encode_live(seq: u64, size: Resize) -> Vec<u8> {
     let mut f = vec![op::LIVE];
     f.extend_from_slice(&seq.to_be_bytes());
+    f.extend_from_slice(&size.cols.to_be_bytes());
+    f.extend_from_slice(&size.rows.to_be_bytes());
     f
 }
 
@@ -68,7 +70,10 @@ mod tests {
 
     #[test]
     fn live_layout() {
-        assert_eq!(encode_live(258), vec![4, 0, 0, 0, 0, 0, 0, 1, 2]);
+        assert_eq!(
+            encode_live(258, Resize { cols: 183, rows: 49 }),
+            vec![4, 0, 0, 0, 0, 0, 0, 1, 2, 0, 183, 0, 49]
+        );
     }
 
     #[test]

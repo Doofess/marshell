@@ -146,7 +146,7 @@ async fn run(socket: WebSocket, session: Arc<Session>, st: AppState, tab: String
                         // Tell the terminal where live output starts, before any output of this
                         // Resume. A later Resume on this socket reuses the offset: what the
                         // terminal got on this connection was never written before it attached.
-                        if !send(&mut tx, encode_live(live_from)).await {
+                        if !send(&mut tx, encode_live(live_from, session.size_at(live_from))).await {
                             break;
                         }
                         told = None;

@@ -21,7 +21,8 @@ describe("decodeServerFrame", () => {
     expect(decodeServerFrame(buf([2, 255, 255, 255, 255]))).toEqual({ kind: "exit", code: -1 });
   });
   it("decodes a live frame", () => {
-    expect(decodeServerFrame(buf([4, 0, 0, 0, 0, 0, 0, 1, 2]))).toEqual({ kind: "live", seq: 258 });
+    expect(decodeServerFrame(buf([4, 0, 0, 0, 0, 0, 0, 1, 2, 0, 183, 0, 49]))).toEqual({ kind: "live", seq: 258, size: { cols: 183, rows: 49 } });
+    expect(decodeServerFrame(buf([4, 0, 0, 0, 0, 0, 0, 1, 2]))).toBeNull();
   });
   it("decodes a size with u16 big-endian columns and rows", () => {
     expect(decodeServerFrame(buf([5, 1, 2, 0, 49]))).toEqual({ kind: "size", size: { cols: 258, rows: 49 } });

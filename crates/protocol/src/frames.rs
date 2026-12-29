@@ -7,8 +7,9 @@ pub const EXIT: u8 = 0x02;
 /// Server -> client: `[RESET][seq u64][screen bytes]`. The client clears its terminal, writes the
 /// screen, and continues the live stream from `seq`.
 pub const RESET: u8 = 0x03;
-/// Server -> client: `[LIVE][seq u64]`. Sent after every Resume, before any output: output before `seq`
-/// was written before this renderer attached (a replay), so the renderer doesn't answer queries in it.
+/// Server -> client: `[LIVE][seq u64][cols u16][rows u16]`. Sent after every Resume, before any output: output before
+/// `seq` was written before this renderer attached (a replay), so the renderer doesn't answer queries in it. The size is
+/// the one live output starts with, for a renderer that has none of its own yet (#745).
 pub const LIVE: u8 = 0x04;
 /// Server -> client: `[SIZE][cols u16][rows u16]`. The output after this frame was written for this size (#745), so the
 /// renderer takes it before it writes that output, tells nobody, and goes back to its own size once it has written all

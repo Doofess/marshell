@@ -4,7 +4,7 @@ import type { Resize } from "../../generated/Resize";
 export type ServerFrame =
   | { kind: "output"; seq: number; bytes: Uint8Array }
   | { kind: "reset"; seq: number; screen: Uint8Array }
-  | { kind: "live"; seq: number }
+  | { kind: "live"; seq: number; size: Resize }
   | { kind: "size"; size: Resize }
   | { kind: "exit"; code: number };
 
@@ -19,8 +19,8 @@ export function decodeServerFrame(buf: ArrayBuffer): ServerFrame | null {
     return op === FRAME.OUTPUT ? { kind: "output", seq, bytes } : { kind: "reset", seq, screen: bytes };
   }
   if (op === FRAME.LIVE) {
-    if (buf.byteLength < 9) return null;
-    return { kind: "live", seq: Number(view.getBigUint64(1)) };
+    if (buf.byteLength < 13) return null;
+    return { kind: "live", seq: Number(view.getBigUint64(1)), size: { cols: view.getUint16(9), rows: view.getUint16(11) } };
   }
   if (op === FRAME.SIZE) {
     if (buf.byteLength < 5) return null;

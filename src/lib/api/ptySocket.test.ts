@@ -93,7 +93,7 @@ describe("PtySocket: a replay's sizes", () => {
   it("passes each on between the output around it, and sends none of them back", () => {
     const heard: string[] = [];
     const socket = new PtySocket(endpoint, "tab", {
-      onLive: (seq) => heard.push(`live ${seq}`),
+      onLive: (seq, size) => heard.push(`live ${seq} ${size.cols}x${size.rows}`),
       onReplaySize: (size) => heard.push(`size ${size.cols}x${size.rows}`),
       onOutput: (seq, bytes) => heard.push(`output ${seq} ${new TextDecoder().decode(bytes)}`),
       onReset: (seq) => heard.push(`reset ${seq}`),
@@ -102,9 +102,9 @@ describe("PtySocket: a replay's sizes", () => {
     const ws = FakeWebSocket.instances[0]!;
     ws.open();
     const seq = (n: number) => [0, 0, 0, 0, 0, 0, 0, n];
-    for (const frame of [[4, ...seq(2)], [5, 0, 36, 0, 8], [1, ...seq(0), 97], [5, 0, 183, 0, 49], [1, ...seq(1), 98], [5, 0, 80, 0, 24], [3, ...seq(9), 99], [2, 0, 0, 0, 0]])
+    for (const frame of [[4, ...seq(2), 0, 90, 0, 20],[5, 0, 36, 0, 8], [1, ...seq(0), 97], [5, 0, 183, 0, 49], [1, ...seq(1), 98], [5, 0, 80, 0, 24], [3, ...seq(9), 99], [2, 0, 0, 0, 0]])
       ws.onmessage?.({ data: new Uint8Array(frame).buffer });
-    expect(heard).toEqual(["live 2", "size 36x8", "output 0 a", "size 183x49", "output 1 b", "size 80x24", "reset 9", "exit 0"]);
+    expect(heard).toEqual(["live 2 90x20","size 36x8", "output 0 a", "size 183x49", "output 1 b", "size 80x24", "reset 9", "exit 0"]);
     expect(opcodes(ws)).toEqual([FRAME.RESUME]);
     socket.close();
   });

@@ -37,7 +37,7 @@ import { registerTerminal } from "./terminals";
 import { loadRenderer, type RendererKind } from "./renderer";
 import { privateRedraw, reportMissingRedraw, syncRedraw } from "./syncRedraw";
 import { SizedReplay } from "./sizedReplay";
-import { topAnchoredFit, topAnchoredResize } from "./topAnchor";
+import { topAnchoredFit } from "./topAnchor";
 import { trackColorSchemeMode } from "./colorSchemeMode";
 import { BUNDLED_FONT, fontStack } from "./terminalFont";
 import { appHighContrast, appScheme, resolveTerminalTheme, type TerminalThemeInput } from "./terminalTheme";
@@ -141,19 +141,13 @@ export function TerminalView({ endpoint, tabId, elevated = false, placeholder, o
   // A hidden host measures near empty, and fitting to it would resize the program to 10x4 (#65); showing the tab refits.
   // Nothing fits either while saved output is drawn at the sizes it was written for (sizedReplay.ts); that fits when it is over.
   const replayRef = useRef<SizedReplay | null>(null);
-  /** Whether the terminal could be fitted now. */
-  const fitIfShown = (): boolean => {
+  const fitIfShown = () => {
     const el = host.current;
-    const fit = fitRef.current;
-    if (!el || !fit || !shouldFit(visibleRef.current, el.clientWidth, el.clientHeight, replayRef.current?.active === true)) return false;
-    fit.fit();
-    return true;
+    if (el && shouldFit(visibleRef.current, el.clientWidth, el.clientHeight, replayRef.current?.active === true)) fitRef.current?.fit();
   };
   // The size this terminal has told the core, its own; null for a terminal made hidden, which waits until it is shown.
   const sentSizeRef = useRef<Resize | null>(null);
   const reportSize = (cols: number, rows: number) => {
-    // After a replay the terminal is back at a size the core has.
-    if (sentSizeRef.current?.cols === cols && sentSizeRef.current.rows === rows) return;
     sentSizeRef.current = { cols, rows };
     socketRef.current?.resize(cols, rows);
     sizeRef.current?.(cols, rows);
@@ -309,12 +303,12 @@ export function TerminalView({ endpoint, tabId, elevated = false, placeholder, o
       () => current,
       (d) => core === "live" && gate.allows(d) && socket.sendInput(d),
     );
-    // Saved output is drawn at the sizes it was written for, then the terminal takes its own size: the one it measures now, or,
-    // hidden or in a layout motion, the one it had (a terminal that was never shown keeps the program's until it is).
-    const replay = new SizedReplay(term, gate, () => {
-      const own = sentSizeRef.current;
-      if ((hold.held() || !fitIfShown()) && own) topAnchoredResize(term, own);
-      if (!hold.held()) sendFirstSize();
+    // Saved output is drawn at the sizes it was written for, then the terminal takes the size it had, the one the core was told
+    // (one that was never shown keeps the program's until it is), and fits again in case its host changed meanwhile.
+    const replay = new SizedReplay(term, gate, () => sentSizeRef.current, () => {
+      if (hold.held()) return;
+      fitIfShown();
+      sendFirstSize();
     });
     replayRef.current = replay;
     let lastInputError = "";
@@ -329,7 +323,7 @@ export function TerminalView({ endpoint, tabId, elevated = false, placeholder, o
           socket.processed(seq + bytes.length);
         });
       },
-      onLive: (seq) => gate.live(seq),
+      onLive: (seq, size) => replay.live(seq, size),
       onReplaySize: (size) => replay.size(size),
       onReset: (seq, screen) => {
         if (screen.length > 0) {
@@ -376,7 +370,8 @@ export function TerminalView({ endpoint, tabId, elevated = false, placeholder, o
       }),
       term.onBinary((d) => core === "live" && !pausedRef.current && socket.sendBytes(d)),
       term.onResize(({ cols, rows }) => {
-        if (!replay.active) reportSize(cols, rows);
+        if (replay.active) return sync?.resizedElsewhere();
+        reportSize(cols, rows);
       }),
       term.onWriteParsed(() => meter.markOutput()),
       tracker,

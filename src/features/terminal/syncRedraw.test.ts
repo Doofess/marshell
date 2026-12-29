@@ -131,6 +131,17 @@ describe("syncRedraw", () => {
     expect(redraw).toHaveBeenCalledTimes(1);
   });
 
+  it("draws for a device size after a resize that wasn't a fit, though the canvas is back at the size it was drawn at", () => {
+    const { sync, redraw } = setup();
+    sync.fit();
+    // A replay changed the grid and gave it back: xterm set the canvas's size, and cleared it, meanwhile.
+    sync.resizedElsewhere();
+    sync.deviceResized();
+    expect(redraw).toHaveBeenCalledTimes(2);
+    sync.deviceResized();
+    expect(redraw).toHaveBeenCalledTimes(2);
+  });
+
   it("leaves the first paint to xterm: a device size reported before any resize draws nothing", () => {
     const { sync, redraw } = setup();
     sync.deviceResized();

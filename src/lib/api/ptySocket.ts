@@ -7,8 +7,8 @@ import { decodeServerFrame, encodeAck, encodeBinaryString, encodeInput, encodeRe
 export interface PtyHandlers {
   onOutput(seq: number, bytes: Uint8Array): void;
   onReset(seq: number, screen: Uint8Array): void;
-  /** Output before `seq` was written before this renderer attached; sent after every resume. */
-  onLive(seq: number): void;
+  /** Output before `seq` was written before this renderer attached, and live output starts at `size`; sent after every resume. */
+  onLive(seq: number, size: Resize): void;
   /** The replayed output, or the reset, that follows was written for this size (#745). The core has it already: it is never sent back. */
   onReplaySize(size: Resize): void;
   onExit(code: number): void;
@@ -57,7 +57,7 @@ export class PtySocket {
       if (!frame) return;
       if (frame.kind === "output") this.handlers.onOutput(frame.seq, frame.bytes);
       else if (frame.kind === "reset") this.handlers.onReset(frame.seq, frame.screen);
-      else if (frame.kind === "live") this.handlers.onLive(frame.seq);
+      else if (frame.kind === "live") this.handlers.onLive(frame.seq, frame.size);
       else if (frame.kind === "size") this.handlers.onReplaySize(frame.size);
       else {
         this.done = true;

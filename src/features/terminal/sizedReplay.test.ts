@@ -21,15 +21,15 @@ function lines(term: Terminal): string[] {
   return all;
 }
 
-/** A window's terminal: its replay, and every size it told the core. `own` is the size its place in the window has. */
-function windowTerminal(term: Terminal, own: () => Size) {
+/**
+ * A window's terminal: its replay, and every size it told the core. `own` is the size its place in the window has, null for one
+ * that was never shown.
+ */
+function windowTerminal(term: Terminal, own: () => Size | null) {
   const gate = new ReplayGate();
   const told: Size[] = [];
-  const settle = vi.fn(() => {
-    expect(replay.active).toBe(false);
-    term.resize(own().cols, own().rows);
-  });
-  const replay = new SizedReplay(term, gate, settle);
+  const settle = vi.fn(() => expect(replay.active).toBe(false));
+  const replay = new SizedReplay(term, gate, own, settle);
   term.onResize(({ cols, rows }) => {
     if (!replay.active) told.push({ cols, rows });
   });
@@ -40,7 +40,7 @@ function windowTerminal(term: Terminal, own: () => Size) {
     settle,
     told,
     /** The core's frames, as the socket's handlers pass them on. */
-    live: (seq: number) => gate.live(seq),
+    live: (seq: number, size: Size = PANEL) => replay.live(seq, size),
     size: (size: Size) => replay.size(size),
     output: (text: string) => {
       const end = (at += text.length);
@@ -110,7 +110,129 @@ describe("SizedReplay", () => {
     expect(w.replay.active).toBe(true);
     await parsed(term);
     expect(w.replay.active).toBe(false);
-    expect(w.told).toEqual([{ cols: 100, rows: 30 }]);
+    // Not its own either: the core has that already.
+    expect(sizeOf(term)).toEqual({ cols: 100, rows: 30 });
+    expect(w.told).toEqual([]);
+  });
+
+  /** `count` lines of `length` characters: at the panel's width each takes several rows. */
+  const log = (count: number, length: number) => Array.from({ length: count }, (_, i) => `log ${i + 1} `.padEnd(length, "x") + "\r\n").join("");
+  const logLines = (term: Terminal) => lines(term).filter((line) => line.startsWith("log "));
+  const WIDE: Size = { cols: 183, rows: 49 };
+
+  it("keeps every line a tab of its own width would, though they take several rows at the panel's", async () => {
+    const text = log(5000, 150);
+    const term = open(WIDE);
+    const w = windowTerminal(term, () => WIDE);
+    w.live(text.length);
+    w.size(PANEL);
+    w.output(text);
+    await parsed(term);
+    expect(logLines(term)).toHaveLength(5000);
+    expect(term.options.scrollback).toBe(10_000);
+  });
+
+  it("keeps no more than a tab of its own width once the replay is over", async () => {
+    const text = log(12_000, 20);
+    const term = open(WIDE);
+    const plain = open(WIDE);
+    const w = windowTerminal(term, () => WIDE);
+    w.live(text.length);
+    w.size(PANEL);
+    w.output(text);
+    plain.write(text);
+    await Promise.all([parsed(term), parsed(plain)]);
+    expect(lines(term)).toEqual(lines(plain));
+    expect(term.buffer.normal.length).toBe(plain.buffer.normal.length);
+  });
+
+  it("keeps the history through every size between, and holds only what that size needs", async () => {
+    const text = log(5000, 150);
+    const term = open(WIDE);
+    const w = windowTerminal(term, () => WIDE);
+    const scrollback: [number, number | undefined][] = [];
+    const heard = () => term.write("", () => scrollback.push([term.cols, term.options.scrollback]));
+    w.live(text.length + 3);
+    for (const [cols, output] of [[36, text], [100, "a"], [183, "b"], [36, "c"]] as const) {
+      w.size({ cols, rows: 14 });
+      heard();
+      w.output(output);
+    }
+    await parsed(term);
+    // Ten thousand rows and the screen's own, times the rows that one of the tab's takes.
+    expect(scrollback).toEqual([[36, 60_294], [100, 20_098], [183, 10_049], [36, 60_294]]);
+    expect(logLines(term)).toHaveLength(5000);
+  });
+
+  it("widens a very long history in steps, since xterm widens every row before it joins them", async () => {
+    const text = log(3000, 490);
+    for (const [cols, steps] of [[183, [183]], [500, [72, 144, 288, 500]]] as const) {
+      const term = open({ cols, rows: 49 });
+      const w = windowTerminal(term, () => ({ cols, rows: 49 }));
+      const sizes: number[] = [];
+      term.onResize((size) => sizes.push(size.cols));
+      w.live(text.length);
+      w.size(PANEL);
+      w.output(text);
+      await parsed(term);
+      expect(sizes).toEqual([36, ...steps]);
+      expect(logLines(term)).toHaveLength(3000);
+    }
+  });
+
+  it("gives the scrollback back however the replay ends", async () => {
+    const ends: [string, (w: ReturnType<typeof windowTerminal>, term: Terminal) => void][] = [
+      ["the core ended", (w) => w.replay.stop()],
+      ["the terminal went away", (w, term) => term.write("", () => w.replay.dispose())],
+      [
+        "the socket dropped and came back",
+        (w) => {
+          w.live(8);
+          w.size(PANEL);
+          w.output("rest");
+        },
+      ],
+      [
+        "a reset came in the middle",
+        (w, term) => {
+          term.reset();
+          w.size(TALLER);
+          term.write("screen", () => w.replay.parsed(900));
+        },
+      ],
+    ];
+    for (const [name, end] of ends) {
+      const term = open(TAB);
+      const w = windowTerminal(term, () => TAB);
+      w.live(500);
+      w.size(PANEL);
+      w.output("half");
+      await parsed(term);
+      expect(term.options.scrollback, name).toBeGreaterThan(10_000);
+      end(w, term);
+      await parsed(term);
+      expect(term.options.scrollback, name).toBe(10_000);
+      expect(term.buffer.normal.length, name).toBeLessThanOrEqual(10_000 + term.rows);
+    }
+  });
+
+  it("leaves a terminal that was never shown at the size live output starts with", async () => {
+    // The panel grew after its last output, so no output in the replay is of that size.
+    const term = open({ cols: 80, rows: 24 });
+    const w = windowTerminal(term, () => null);
+    w.live(HISTORY.length, TALLER);
+    w.size(PANEL);
+    w.output(HISTORY);
+    w.output("\x1b[14;1Hlive");
+    await parsed(term);
+    expect(sizeOf(term)).toEqual(TALLER);
+    expect(w.told).toEqual([]);
+    expect(term.buffer.active.getLine(term.buffer.active.baseY + 13)?.translateToString(true)).toBe("live");
+    // A reset is of a later time than that.
+    w.size(TAB);
+    term.write("screen", () => w.replay.parsed(900));
+    await parsed(term);
+    expect(sizeOf(term)).toEqual(TAB);
   });
 
   it("has nothing to do when the core has nothing to replay", async () => {

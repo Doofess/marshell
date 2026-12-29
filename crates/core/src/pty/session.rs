@@ -815,6 +815,11 @@ impl Session {
         self.pull_sized(cursor, max, false).0
     }
 
+    /// The size the output from offset `at` on is written for, until the next change.
+    pub fn size_at(&self, at: u64) -> Resize {
+        self.output.lock().unwrap().buf.size_at(at)
+    }
+
     /// `pull`, with the size the terminal has to have before it draws what comes (#745): the one a piece of a `replay` was
     /// written for, which never runs past a change of size, or the one a reset's screen has. `None` for live output, whose
     /// size the terminal gave itself.
@@ -1610,6 +1615,18 @@ mod tests {
         };
         assert_eq!(bytes, b"small taller tab");
         assert!(matches!(s.pull_sized(16, 4096, true), (Pull::Idle, None)));
+    }
+
+    /// The panel grew after its last output: no piece of the replay has that size, and live output starts with it.
+    #[test]
+    fn a_size_with_no_output_after_it_is_where_live_output_starts() {
+        let s = bare(None, None);
+        s.ingest(b"output");
+        s.resize(36, 14).unwrap();
+        let (_, live_from) = s.attach();
+        assert_eq!(replayed(&s, live_from), [("output".into(), Some(size(80, 24)))]);
+        assert_eq!(s.size_at(live_from), size(36, 14));
+        assert_eq!(s.size_at(live_from - 1), size(80, 24));
     }
 
     #[test]

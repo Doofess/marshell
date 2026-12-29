@@ -142,10 +142,15 @@ impl OutputBuffer {
             self.sizes.pop_front();
         }
     }
+    /// The size the output from offset `from` on is written for, until the next change.
+    pub fn size_at(&self, from: u64) -> Resize {
+        let next = self.sizes.partition_point(|&(at, _)| at <= from);
+        self.sizes[next.saturating_sub(1)].1
+    }
     /// `read_from`, stopped where the size changed, with the size those bytes were written for.
     pub fn read_sized(&self, from: u64, max: usize) -> Option<(Vec<u8>, Resize)> {
+        let size = self.size_at(from);
         let next = self.sizes.partition_point(|&(at, _)| at <= from);
-        let (_, size) = self.sizes[next.saturating_sub(1)];
         let max = self.sizes.get(next).map_or(max, |&(at, _)| {
             max.min(usize::try_from(at - from).unwrap_or(usize::MAX))
         });
