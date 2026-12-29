@@ -6,6 +6,11 @@ describe("region", () => {
     expect(initialRegion(2, { top: 0, bottom: 1 })).toEqual({ page: 2, x: 0.3, y: 0.375, w: 0.4, h: 0.25 });
   });
 
+  it("starts in the part on screen across too, on a picture zoomed wider than the pane, and inside the page", () => {
+    expect(initialRegion(1, { top: 0, bottom: 1 }, { left: 0, right: 0.5 }).x).toBeCloseTo(0.05);
+    expect(initialRegion(1, { top: 0, bottom: 1 }, { left: 0.8, right: 1 }).x).toBeCloseTo(0.6);
+  });
+
   it("turns a drag into a box, in either direction, and drops a sliver", () => {
     expect(fromDrag(1, { x: 10, y: 10 }, { x: 15, y: 80 }, { w: 100, h: 100 })).toBeNull();
     expect(fromDrag(1, { x: 80, y: 90 }, { x: 20, y: 10 }, { w: 100, h: 100 })).toEqual({ page: 1, x: 0.2, y: 0.1, w: 0.6, h: 0.8 });
