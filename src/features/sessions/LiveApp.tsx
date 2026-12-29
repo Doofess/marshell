@@ -184,7 +184,7 @@ import { Toast } from "./Toast";
 import { pruneClosed, without, type StartingTexts } from "./startingTexts";
 import { OPEN_AS_SESSION_FAILED, SHELL_FAILED, SHELL_STARTING } from "../window/ShellPanel";
 import { SHELL_CHANGES_NOTE } from "../changes/ShellNote";
-import { handedOff, NO_SHELL, shellPanelReducer } from "./handOff";
+import { NO_SHELL, nextStep, sayUnlessOpened, shellOpened, shellPagesId, shellPanelReducer } from "./handOff";
 import { focusShellTerminal, shellAutoFolded, shellTerminalFocused } from "./shellPanelFocus";
 import { shellPanelAsk } from "./shellPanelAsk";
 import { shellRespawn } from "./shellRespawn";
@@ -795,7 +795,11 @@ export function LiveApp() {
   // The shell panel's tab has no row to select, and focusTerminal would move the keys to the selected session, so the panel's own terminal is focused instead.
   const panelIdRef = useRef<string | undefined>(undefined);
   // The panel's shell and the one the core has turned into a tab change together, so one reducer holds both (handOff.ts).
-  const [{ panel, adopted }, shellDispatch] = useReducer(shellPanelReducer, NO_SHELL);
+  const [shell, shellDispatch] = useReducer(shellPanelReducer, NO_SHELL);
+  const { panel } = shell;
+  // For what is read later than the render: whether a press's shell was opened after all.
+  const shellRef = useRef(shell);
+  shellRef.current = shell;
   // The endpoint whose shell could not be started: the panel says so, with a Try again button. `attempt` is that button.
   const [failedFor, setFailedFor] = useState<Endpoint | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -1709,21 +1713,21 @@ export function LiveApp() {
       shellDispatch({ type: "adopted", endpoint, tabId: await sessions.adoptShellPanel(endpoint) });
     } catch (e) {
       console.warn("Could not open the shell as a session", e);
-      announce(OPEN_AS_SESSION_FAILED);
-      // A 404 means the core has no panel shell (it was adopted already): the panel asks for a new one.
-      if (e instanceof ApiError && e.status === 404) shellDispatch({ type: "dropped", tabId: pressed });
+      // A 404 means the core has no panel shell: the panel asks for a new one, and still waits for this one's tab (handOff.ts).
+      if (e instanceof ApiError && e.status === 404) shellDispatch({ type: "notFound", endpoint, tabId: pressed });
+      sayUnlessOpened(() => shellOpened(shellRef.current, stateRef.current.infos, pressed), () => announce(OPEN_AS_SESSION_FAILED));
     } finally {
       if (adopting.current === pressed) adopting.current = null;
     }
   }, [endpoint, panelTab, announce]);
-  // The adopted tab is listed: in one update the panel lets go of its terminal and the window takes the tab. Until then the window draws
-  // nothing for that tab (see renderTerminal), so the pty only ever has one terminal attached. (Adopting earlier would let the
-  // view's own clean-up drop an id the list does not hold yet.)
+  // The panel's shell is handed over (`nextStep`, handOff.ts) once its tab is listed: in one update the panel lets go of its terminal and
+  // the window takes the tab. Until then the window draws nothing for that tab (see renderTerminal), so the pty only ever has one terminal
+  // attached. (Adopting earlier would let the view's own clean-up drop an id the list does not hold yet.)
   useEffect(() => {
-    if (!adopted) return;
-    if (adopted.endpoint !== endpoint) return void shellDispatch({ type: "forget" });
-    const id = adopted.tabId;
-    if (!infos.some((i) => i.tab_id === id)) return;
+    const step = nextStep(shell, endpoint, infos);
+    if (step === null) return;
+    if (step.type !== "handedOver") return void shellDispatch(step);
+    const id = step.tabId;
     // The shell's tab set becomes the session's, under the same tab id, in this one update: the render that clears the panel also holds
     // `sessions[id]` and lists `id` in `rows`, so every page key stays and nothing unloads. Both the "Open as a session" button and the
     // core's own adopt (`handedOff`) come through here, so nothing else hands over.
@@ -1731,15 +1735,9 @@ export function LiveApp() {
     newsDispatch({ type: "rename", from: SHELL_OWNER, to: id });
     limitTold.current = renamed(limitTold.current, SHELL_OWNER, id);
     setOwnerPref("session");
-    shellDispatch({ type: "handedOver", tabId: id });
+    shellDispatch(step);
     pick(id);
-  }, [adopted, endpoint, infos, pick, paneDispatch]);
-  // The core adopted the panel's shell because it runs a known agent: its tab is listed, so treat it like "Open as a session".
-  // Idempotent: `handedOff` is null once the adopt is pending, and the effect above clears it when done.
-  const handed = handedOff(panelTab?.tabId, adopted?.tabId, infos);
-  useEffect(() => {
-    if (handed && endpoint) shellDispatch({ type: "adopted", endpoint, tabId: handed });
-  }, [handed, endpoint]);
+  }, [shell, endpoint, infos, pick, paneDispatch]);
   // The panel's shell ended: the core replaces it on the next ask, so drop it and the effect above asks again, unless it keeps ending at
   // once, which stops with the panel's "could not start" state. An exit from a terminal that is no longer the panel's is ignored.
   const shellExited = useCallback(
@@ -1975,7 +1973,7 @@ export function LiveApp() {
   // The page on screen: Browser is on screen and its selected tab is a browser tab.
   const shownTab = panelsOn.includes("browser") ? activeTab(view.pane, owner.key, "browser") : undefined;
   const shownPage = browserTabs(os) && shownTab && isBrowserTab(shownTab) ? ownerPageKey(owner.key, shownTab.id, panelTab?.tabId) : null;
-  const { reloadPrivate } = useBrowserPages(view.pane, shownPage, { sessions: loaded ? rows.map((r) => r.id) : null, dispatch: paneDispatch, browserSession: () => (onNow.current.panelsOn.includes("browser") ? onNow.current.session : null), news: (session) => newsDispatch({ type: "add", items: [{ session, panel: "browser" }] }), own: ownOrigins, announce, shellTabId: panelTab?.tabId ?? null });
+  const { reloadPrivate } = useBrowserPages(view.pane, shownPage, { sessions: loaded ? rows.map((r) => r.id) : null, dispatch: paneDispatch, browserSession: () => (onNow.current.panelsOn.includes("browser") ? onNow.current.session : null), news: (session) => newsDispatch({ type: "add", items: [{ session, panel: "browser" }] }), own: ownOrigins, announce, shellTabId: shellPagesId(shell, endpoint) });
 
   // The Browser menu's acts, one function each: the menu, the viewport chip's menu and the palette all run these on the Browser panel's
   // front tab of the session on screen.
