@@ -1,9 +1,9 @@
-use super::buffer::{MAX_UNACKED, OutputBuffer, SCROLLBACK_BYTES, peek_rows, resize_screen, snapshot};
-use super::dsr::{self, DsrFilter, Piece};
+use super::buffer::{MAX_UNACKED, OutputBuffer, SCROLLBACK_BYTES, peek_rows, snapshot};
+use super::dsr::{self, Answer, DsrFilter, Piece, Sent};
 use super::elevated::{self, HostLauncher, PtyControl};
 use super::freeze::{self, FreezeError, Frozen};
 use super::osc133::{Mark, Osc133Scanner, ShellState};
-use super::reflow::{SessionScreen, session_screen};
+use super::reflow::SessionScreen;
 use crate::secrets;
 use crate::watch::Watch;
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
@@ -280,14 +280,14 @@ impl Output {
     }
 
     /// The core's answer: where the cursor stands on its own screen after the output so far, at the size it has now.
-    fn answer(&self) -> Vec<u8> {
+    fn answer(&self) -> Answer {
         let screen = self.screen.screen();
-        dsr::reply(screen.cursor_position(), screen.size().1)
+        Answer::new(screen.cursor_position(), screen.size().1)
     }
 
     /// The core's answers to the questions the window didn't get to. The answer is where the cursor is now: ConPTY goes on from
     /// there, and a program that still waits has moved it no further.
-    fn answers_left(&mut self) -> Vec<Vec<u8>> {
+    fn answers_left(&mut self) -> Vec<Answer> {
         vec![self.answer(); std::mem::take(&mut self.asked)]
     }
 }
@@ -445,7 +445,7 @@ impl Session {
                         rows: size.rows,
                     },
                 ),
-                screen: session_screen(size.rows, size.cols),
+                screen: SessionScreen::new(size.rows, size.cols),
                 dsr: DsrFilter::default(),
                 marks: Osc133Scanner::with_nonce(nonce),
                 attached: false,
@@ -548,7 +548,7 @@ impl Session {
     /// Appends output to the ring and the screen. Returns the core's answers to the questions in it where the cursor is.
     ///
     /// Each question has one answer. One that is left to the window stays in the stream, and any other is taken out of it.
-    fn ingest(&self, bytes: &[u8]) -> Vec<Vec<u8>> {
+    fn ingest(&self, bytes: &[u8]) -> Vec<Answer> {
         let mut out = self.output.lock().unwrap();
         let mut answers = Vec::new();
         for piece in out.dsr.split(bytes) {
@@ -582,9 +582,9 @@ impl Session {
     }
 
     /// Writes the core's answers to questions where the cursor is.
-    fn answer(&self, answers: Vec<Vec<u8>>) {
-        for reply in answers {
-            let _ = self.input.send(reply);
+    fn answer(&self, answers: Vec<Answer>) {
+        for answer in answers {
+            let _ = self.input.send(answer.bytes());
         }
     }
 
@@ -779,14 +779,15 @@ impl Session {
     /// and the token routes. Nothing of StackADE's own is a command line with an Enter: `SCOPE.md` and ADR 0009 say why, and
     /// `tests/no_typed_lines.rs` lists the callers.
     pub fn write_input(&self, bytes: Vec<u8>) {
-        if dsr::is_reply(&bytes) {
+        if let Some(sent) = dsr::sent(&bytes) {
             let mut out = self.output.lock().unwrap();
-            // Another window has answered it, or the core has since this one was replaced or gone. A program takes a second
-            // answer for typing, and ConPTY takes it for the answer to its next question.
-            if out.asked == 0 {
+            if out.asked > 0 {
+                out.asked -= 1;
+            } else if sent == Sent::Answer {
+                // Another window has answered it, or the core has since this one was replaced or gone. A program takes a second
+                // answer for typing, and ConPTY takes it for the answer to its next question.
                 return;
             }
-            out.asked -= 1;
         }
         let _ = self.input.send(bytes);
     }
@@ -823,7 +824,7 @@ impl Session {
     fn take_size(&self, size: Resize) -> Resize {
         let mut out = self.output.lock().unwrap();
         let (rows, cols) = out.screen.screen().size();
-        resize_screen(out.screen.screen_mut(), size.rows, size.cols);
+        out.screen.resize(size.rows, size.cols);
         let at = out.buf.end();
         out.buf.resized(at, size);
         Resize { cols, rows }
@@ -849,7 +850,8 @@ impl Session {
 
     /// Only the latest connection may detach (a reconnect replaces the old socket).
     pub fn detach(&self, generation: u64) {
-        let mut out = self.output.lock().unwrap();
+        // A socket's guard detaches while a panic unwinds, and a second panic would end the app with every terminal in it.
+        let Ok(mut out) = self.output.lock() else { return };
         let mut answers = Vec::new();
         if out.generation == generation {
             out.attached = false;
@@ -1484,7 +1486,7 @@ mod tests {
             cwd: Mutex::new(None),
             output: Mutex::new(Output {
                 buf: OutputBuffer::new(SCROLLBACK_BYTES, Resize { cols: 80, rows: 24 }),
-                screen: session_screen(24, 80),
+                screen: SessionScreen::new(24, 80),
                 dsr: DsrFilter::default(),
                 marks: Osc133Scanner::with_nonce(nonce.map(str::to_string)),
                 attached: false,
@@ -1791,6 +1793,126 @@ mod tests {
         s.resize(183, 49).unwrap();
         s.read(b"\x1b[6n");
         assert_eq!(written(&rx), ["\x1b[4;4R"]);
+    }
+
+    /// Lines `old 1` to `old {count}`, as a shell prints them.
+    fn old(count: usize) -> String {
+        (1..=count).map(|line| format!("old {line}\r\n")).collect()
+    }
+
+    /// vt100 can't wrap a line on a screen of one row: it panicked with the output's lock held, and took the app with it.
+    #[test]
+    fn no_size_stops_a_terminal() {
+        let sizes = [(60, 1), (0, 1), (0, 0), (1, 1), (1, 14), (30, 1), (300, 100), (60, 14)];
+        for enter in ["", "\x1b[?1049h\x1b[Hdrawing"] {
+            let (s, rx) = listened(60, 14);
+            s.read(format!("{}\r\n漢PS>{enter}", "x".repeat(100)).as_bytes());
+            for (cols, rows) in sizes {
+                s.resize(cols, rows).unwrap();
+            }
+            s.read(b"\x1b[?1049l\x1b[2;1H\x1b[J\x1b[6n");
+            assert_eq!(written(&rx), ["\x1b[2;1R"]);
+        }
+        let (s, rx) = listened(60, 14);
+        s.read(format!("{}\r\nPS>", "x".repeat(100)).as_bytes());
+        for rows in [1, 14] {
+            s.resize(60, rows).unwrap();
+            s.read(b"\x1b[6n");
+            assert_eq!(written(&rx), ["\x1b[1;4R"]);
+        }
+    }
+
+    /// The socket's task panics, and the guard that detaches runs as it unwinds: a second panic there ends the whole app.
+    #[test]
+    fn a_window_can_go_after_a_panic() {
+        let (s, _rx) = listened(80, 24);
+        let (window, _) = s.attach();
+        std::thread::scope(|scope| {
+            let holder = scope.spawn(|| {
+                let _out = s.output.lock().unwrap();
+                panic!("a panic of this test's own");
+            });
+            assert!(holder.join().is_err());
+        });
+        s.detach(window);
+    }
+
+    /// The window's answer from the first row reads like F3 with a modifier, as from a cleared shell with a short prompt.
+    #[test]
+    fn an_answer_from_the_first_row_is_the_answer() {
+        let (s, rx) = listened(60, 20);
+        let (window, live) = s.attach();
+        s.resume(live);
+        s.read(b"> \x1b[6n");
+        s.write_input(b"\x1b[1;3R".to_vec());
+        assert_eq!(written(&rx), ["\x1b[1;3R"]);
+        // With no question open it is the key.
+        s.write_input(b"\x1b[1;3R".to_vec());
+        assert_eq!(written(&rx), ["\x1b[1;3R"]);
+        s.detach(window);
+        s.attach();
+        assert!(written(&rx).is_empty(), "the program was typed an answer to nothing");
+    }
+
+    /// The rows are those of the installed xterm 6.0.0 with `windowsPty` and topAnchor.ts, given the same text and sizes.
+    #[test]
+    fn a_question_after_a_full_screen_program_is_answered_for_the_shell_it_leaves() {
+        const IN: &str = "\x1b[?1049h\x1b[Hdrawing";
+        const OUT: &str = "\x1b[?1049l";
+        let long = format!("{}\r\n", "x".repeat(100)).repeat(3);
+        type Size = (u16, u16);
+        let cases: [(Size, String, &[Size], &str, &str); 6] = [
+            ((60, 20), old(30), &[(60, 8), (60, 22)], "", "\x1b[20;1R"),
+            ((60, 20), old(30), &[(60, 8), (60, 18)], "", "\x1b[18;1R"),
+            ((60, 14), long.clone(), &[(36, 14)], "", "\x1b[10;1R"),
+            ((36, 14), long, &[(60, 14)], "", "\x1b[7;1R"),
+            // Only the rows that went under this program come back.
+            ((60, 20), old(30), &[(60, 8), (60, 20)], "again", "\x1b[20;1R"),
+            ((60, 20), old(30), &[(60, 8)], "again", "\x1b[8;1R"),
+        ];
+        for (size, text, sizes, again, want) in cases {
+            let (s, rx) = listened(size.0, size.1);
+            s.read(format!("{text}{IN}").as_bytes());
+            for &(cols, rows) in sizes {
+                s.resize(cols, rows).unwrap();
+            }
+            assert_eq!(s.peek(100), ["drawing"]);
+            if !again.is_empty() {
+                s.read(format!("{OUT}{IN}").as_bytes());
+                s.resize(60, 22).unwrap();
+            }
+            s.read(format!("{OUT}\x1b[6n").as_bytes());
+            assert_eq!(written(&rx), [want], "{size:?} to {sizes:?} {again}");
+        }
+    }
+
+    /// xterm takes each of these for the question, so the core counts them too: a window's answer to one goes through.
+    #[test]
+    fn a_question_in_another_spelling_is_one() {
+        for asked in ["\x1b[06n", "\x1b[6;1n", "\u{9b}6n"] {
+            let (s, rx) = listened(60, 20);
+            s.read(format!("PS>{asked}").as_bytes());
+            assert_eq!(written(&rx), ["\x1b[1;4R"], "{asked:?}");
+            let (_, live) = s.attach();
+            s.resume(live);
+            s.read(format!("\r\n{asked}").as_bytes());
+            assert!(written(&rx).is_empty());
+            s.write_input(b"\x1b[2;1R".to_vec());
+            assert_eq!(written(&rx), ["\x1b[2;1R"], "{asked:?}");
+        }
+    }
+
+    /// `clear` empties the history. A program that prints it without end mustn't hold the output's lock for seconds.
+    #[test]
+    fn a_stream_of_cleared_histories_is_read_at_once() {
+        let (s, rx) = listened(200, 50);
+        s.read("x".repeat(20_000).as_bytes());
+        let start = Instant::now();
+        s.read(&b"\x1b[3J".repeat(4096));
+        s.read(&b"\n\x1b[3J".repeat(1000));
+        s.read(b"\r\x1b[6n");
+        assert_eq!(written(&rx), ["\x1b[50;1R"]);
+        assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
     }
 
     /// What the window attached last is sent from `at` on, as one text.

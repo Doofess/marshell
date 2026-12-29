@@ -18,6 +18,48 @@ pub enum Piece {
     Question,
 }
 
+/// What a text is that begins like the question.
+enum Start {
+    /// The question, this many bytes long.
+    Question(usize),
+    /// It may still become one: the next read tells.
+    Open,
+    Other,
+}
+
+/// A longer sequence is no question.
+const LONGEST: usize = 64;
+
+/// Reads the question in every spelling xterm answers: a sequence begins with `ESC[` or, in one character, U+009B, the first number
+/// may have zeros before it, and more numbers may follow it.
+fn start(text: &[u8]) -> Start {
+    let open = |end: bool| {
+        if end && text.len() < LONGEST {
+            Start::Open
+        } else {
+            Start::Other
+        }
+    };
+    let Some(rest) = text.strip_prefix(b"\x1b[").or(text.strip_prefix("\u{9b}".as_bytes())) else {
+        return open(matches!(text, b"\x1b" | b"\xc2"));
+    };
+    let zeros = rest.iter().take_while(|&&b| b == b'0').count();
+    let Some(rest) = rest[zeros..].strip_prefix(b"6") else {
+        return open(rest.len() == zeros);
+    };
+    let more = match rest.first() {
+        Some(b';' | b':') => rest
+            .iter()
+            .take_while(|b| matches!(b, b'0'..=b'9' | b';' | b':'))
+            .count(),
+        _ => 0,
+    };
+    match rest.get(more) {
+        Some(b'n') => Start::Question(text.len() - rest.len() + more + 1),
+        end => open(end.is_none()),
+    }
+}
+
 /// Finds the questions in the output, also one cut between two reads.
 #[derive(Default)]
 pub struct DsrFilter {
@@ -30,23 +72,22 @@ impl DsrFilter {
         buf.extend_from_slice(input);
         let mut pieces = Vec::new();
         let (mut from, mut at) = (0, 0);
-        while let Some(esc) = buf[at..].iter().position(|&b| b == 0x1b) {
-            at += esc;
-            let rest = &buf[at..];
-            if rest.starts_with(DSR) {
-                if from < at {
-                    pieces.push(Piece::Output(buf[from..at].to_vec()));
+        while let Some(next) = buf[at..].iter().position(|&b| b == 0x1b || b == 0xc2) {
+            at += next;
+            match start(&buf[at..]) {
+                Start::Question(len) => {
+                    if from < at {
+                        pieces.push(Piece::Output(buf[from..at].to_vec()));
+                    }
+                    pieces.push(Piece::Question);
+                    at += len;
+                    from = at;
                 }
-                pieces.push(Piece::Question);
-                at += DSR.len();
-                from = at;
-            } else if DSR.starts_with(rest) {
-                // It may be the start of a question: the next read tells.
-                self.carry = rest.to_vec();
-                buf.truncate(at);
-                break;
-            } else {
-                at += 1;
+                Start::Open => {
+                    self.carry = buf.split_off(at);
+                    break;
+                }
+                Start::Other => at += 1,
             }
         }
         if from < buf.len() {
@@ -62,26 +103,44 @@ impl DsrFilter {
     }
 }
 
-/// The answer for a cursor at `row` and `col`, counted from 0, on a screen `cols` wide.
-///
-/// The place on the screen, also in origin mode: ConPTY takes it as that, and the window's terminal answers so too. A cursor that
-/// waits past the last column is told as on it.
-pub fn reply((row, col): (u16, u16), cols: u16) -> Vec<u8> {
-    format!("\x1b[{};{}R", row + 1, (col + 1).min(cols)).into_bytes()
+/// The core's answer: a place, and by its type nothing else that could be typed into a terminal (`tests/no_typed_lines.rs`).
+#[derive(Clone, Copy)]
+pub struct Answer {
+    row: u16,
+    col: u16,
 }
 
-/// Whether `input` is an answer to the question. F3 pressed with a modifier looks like one on row 1 (`ESC[1;2R` to
-/// `ESC[1;16R`), and is taken for the key.
-pub fn is_reply(input: &[u8]) -> bool {
-    let place = input
-        .strip_prefix(b"\x1b[")
-        .and_then(|rest| rest.strip_suffix(b"R"))
-        .and_then(|place| std::str::from_utf8(place).ok())
-        .and_then(|place| place.split_once(';'));
-    let Some((Ok(row), Ok(col))) = place.map(|(row, col)| (row.parse::<u16>(), col.parse::<u16>())) else {
-        return false;
-    };
-    row != 1 || !(2..=16).contains(&col)
+impl Answer {
+    /// For a cursor at `row` and `col`, counted from 0, on a screen `cols` wide.
+    ///
+    /// The place on the screen, also in origin mode: ConPTY takes it as that, and the window's terminal answers so too. A cursor
+    /// that waits past the last column is told as on it.
+    pub fn new((row, col): (u16, u16), cols: u16) -> Self {
+        Self {
+            row: row + 1,
+            col: (col + 1).min(cols),
+        }
+    }
+
+    pub fn bytes(self) -> Vec<u8> {
+        format!("\x1b[{};{}R", self.row, self.col).into_bytes()
+    }
+}
+
+/// What a window sent that reads like an answer.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Sent {
+    Answer,
+    /// F3 with a modifier reads like the answer from the first row (`ESC[1;2R` to `ESC[1;16R`). It is one while a question is open.
+    AnswerOrKey,
+}
+
+pub fn sent(input: &[u8]) -> Option<Sent> {
+    let place = input.strip_prefix(b"\x1b[")?.strip_suffix(b"R")?;
+    let (row, col) = std::str::from_utf8(place).ok()?.split_once(';')?;
+    let (row, col): (u16, u16) = (row.parse().ok()?, col.parse().ok()?);
+    let key = row == 1 && (2..=16).contains(&col);
+    Some(if key { Sent::AnswerOrKey } else { Sent::Answer })
 }
 
 #[cfg(test)]
@@ -122,28 +181,59 @@ mod tests {
 
     #[test]
     fn the_answer_counts_from_one_and_stays_on_the_screen() {
-        assert_eq!(reply((0, 0), 80), DSR_REPLY);
-        assert_eq!(reply((8, 3), 80), b"\x1b[9;4R");
-        assert_eq!(reply((8, 80), 80), b"\x1b[9;80R");
+        assert_eq!(Answer::new((0, 0), 80).bytes(), DSR_REPLY);
+        assert_eq!(Answer::new((8, 3), 80).bytes(), b"\x1b[9;4R");
+        assert_eq!(Answer::new((8, 80), 80).bytes(), b"\x1b[9;80R");
+    }
+
+    #[test]
+    fn every_spelling_of_the_question_is_found_and_nothing_else() {
+        for asked in [
+            "\x1b[06n",
+            "\x1b[0006n",
+            "\x1b[6;1n",
+            "\x1b[6;n",
+            "\x1b[6:2n",
+            "\u{9b}6n",
+        ] {
+            let mut f = DsrFilter::default();
+            let text = format!("a{asked}b");
+            assert_eq!(f.split(text.as_bytes()), [output(b"a"), Piece::Question, output(b"b")]);
+            // Cut in two at each place.
+            for at in 2..=asked.len() {
+                let (one, two) = text.as_bytes().split_at(at);
+                assert_eq!(f.split(one), [output(b"a")], "{asked:?} at {at}");
+                assert_eq!(f.split(two), [Piece::Question, output(b"b")], "{asked:?} at {at}");
+            }
+        }
+        for other in [
+            "\x1b[?6n",
+            "\x1b[66n",
+            "\x1b[5n",
+            "\x1b[;6n",
+            "\x1b[6 n",
+            "\x1b[6;1H",
+            "\u{a9}6n",
+        ] {
+            let mut f = DsrFilter::default();
+            assert_eq!(f.split(other.as_bytes()), [output(other.as_bytes())], "{other:?}");
+        }
+        // Nothing is held back without end.
+        let mut f = DsrFilter::default();
+        let zeros = format!("\x1b[{}", "0".repeat(LONGEST));
+        assert_eq!(f.split(zeros.as_bytes()), [output(zeros.as_bytes())]);
     }
 
     #[test]
     fn an_answer_is_told_from_keys_and_other_reports() {
         for answer in ["\x1b[1;1R", "\x1b[9;4R", "\x1b[1;17R", "\x1b[49;183R"] {
-            assert!(is_reply(answer.as_bytes()), "{answer:?}");
+            assert_eq!(sent(answer.as_bytes()), Some(Sent::Answer), "{answer:?}");
         }
-        for other in [
-            "\x1b[1;2R",
-            "\x1b[1;16R",
-            "\x1b[?9;4R",
-            "\x1bOR",
-            "\x1b[R",
-            "\x1b[0n",
-            "R",
-            "",
-            "\x1b[9;4Rx",
-        ] {
-            assert!(!is_reply(other.as_bytes()), "{other:?}");
+        for either in ["\x1b[1;2R", "\x1b[1;16R"] {
+            assert_eq!(sent(either.as_bytes()), Some(Sent::AnswerOrKey), "{either:?}");
+        }
+        for other in ["\x1b[?9;4R", "\x1bOR", "\x1b[R", "\x1b[0n", "R", "", "\x1b[9;4Rx"] {
+            assert_eq!(sent(other.as_bytes()), None, "{other:?}");
         }
     }
 }

@@ -1,13 +1,19 @@
-//! A new size for the core's own screen, with its lines on the rows where the window's terminal has them (#750).
+//! The core's own screen of a terminal, with its lines on the rows where the window's terminal has them, also at a new size (#750).
 //!
 //! The core answers where the cursor is from its screen, and what a program writes next goes there in the window's terminal. So the
 //! cursor has to be on the row where xterm has it. When the width changes, xterm 6 joins the rows of a line that wrapped, or cuts it
 //! into more. The older lines above the screen take that up, but where there are none or too few the cursor's row moves. vt100
 //! does nothing of it. So the screen is printed again at the new size, as xterm's `Buffer.resize` and `BufferReflow.ts` leave it with
-//! `windowsPty` set (windowsPty.ts), and a short history is kept for it.
+//! `windowsPty` set (windowsPty.ts), and a short history is kept for it. The shell's screen under a full-screen program gets every
+//! size too, as in xterm with topAnchor.ts.
 //!
-//! One line can still be off: a typed one of several rows that had the cursor in it at a new width, and at the next width hasn't.
-//! xterm leaves such a line's rows as they are but remembers that they are one line, and vt100 can't be told.
+//! What vt100 can't be told or doesn't tell can still put the cursor a row off at a new width:
+//! - a typed line of several rows that had the cursor in it at a new width, and at the next width hasn't: xterm leaves its rows as
+//!   they are but remembers that they are one line;
+//! - a line that went on from the history onto the screen when Ctrl+L cleared the screen: vt100 still has the two joined;
+//! - a line one cell short of the width before one that begins with a wide character: that reads like one line that wrapped.
+//!
+//! And from a few columns to very many, the short history can be too short.
 
 use super::buffer::copy_after;
 use vt100::{Cell, Color, Parser, Screen};
@@ -17,54 +23,126 @@ use vt100::{Cell, Color, Parser, Screen};
 const HISTORY: usize = 200;
 
 /// A session's own screen.
-pub(super) type SessionScreen = Parser<ClearsHistory>;
+pub(super) struct SessionScreen {
+    parser: Parser<ClearsHistory>,
+    /// The rows of the shell's screen that went into the history under the full-screen program that runs now. As many come back when
+    /// there is room again (`keepShellRows` in topAnchor.ts).
+    went_under: usize,
+}
 
-pub(super) fn session_screen(rows: u16, cols: u16) -> SessionScreen {
-    Parser::new_with_callbacks(rows, cols, HISTORY, ClearsHistory)
+impl SessionScreen {
+    pub fn new(rows: u16, cols: u16) -> Self {
+        Self {
+            parser: Parser::new_with_callbacks(rows, cols, HISTORY, ClearsHistory::default()),
+            went_under: 0,
+        }
+    }
+
+    pub fn screen(&self) -> &Screen {
+        self.parser.screen()
+    }
+
+    /// Takes output. vt100 doesn't tell when a program is left or the terminal is reset, so it is looked at where that can be.
+    pub fn process(&mut self, mut bytes: &[u8]) {
+        while !bytes.is_empty() {
+            // A mode is reset by a sequence that ends in `l`, the terminal by `ESC c`, which `DsrFilter` never cuts in two.
+            let ends = |at: usize| match bytes[at] {
+                b'l' => self.went_under > 0,
+                b'c' => at > 0 && bytes[at - 1] == 0x1b,
+                _ => false,
+            };
+            let end = (0..bytes.len()).find(|&at| ends(at)).map_or(bytes.len(), |at| at + 1);
+            let (now, later) = bytes.split_at(end);
+            self.parser.process(now);
+            if now.ends_with(b"\x1bc") {
+                self.parser.callbacks_mut().cleared = 0;
+            }
+            if !self.screen().alternate_screen() {
+                self.went_under = 0;
+            }
+            bytes = later;
+        }
+    }
+
+    /// Gives the screen its new size. Also when only the rows change: vt100 forgets which rows are one line at any resize.
+    pub fn resize(&mut self, rows: u16, cols: u16) {
+        let screen = self.parser.screen();
+        let old = screen.size();
+        if old == (rows, cols) {
+            return;
+        }
+        // The regions are what vt100 makes of them, and so is a full-screen program's text: it loses its bottom rows and right
+        // columns, as in xterm with topAnchor.ts.
+        let mut sized = screen.clone();
+        sized.set_size(rows, cols);
+        let shell = shell_of(screen);
+        let mut lines = Lines::read(&shell, self.parser.callbacks().cleared);
+        let row = lines.cursor.0 - lines.base;
+        lines.set_rows(usize::from(rows));
+        if cols != old.1 {
+            lines.set_cols(usize::from(rows), usize::from(old.1), usize::from(cols));
+        }
+        if screen.alternate_screen() {
+            let went = self.went_under;
+            self.went_under = lines.keep_rows(row, went, usize::from(old.0), usize::from(rows));
+        }
+        let mut new = lines.print(&shell, region(&shell_of(&sized)), rows, cols);
+        if sized.alternate_screen() {
+            // 47 switches screens and nothing else, and this one is still empty.
+            let program = Lines::read(&sized, 0);
+            let mut out = b"\x1b[?47h".to_vec();
+            program.print_rows(&mut out, cols);
+            program.print_state(&mut out, &sized, region(&sized), rows, cols);
+            new.process(&out);
+        }
+        *self.parser.screen_mut() = new.screen().clone();
+        self.parser.callbacks_mut().cleared = 0;
+    }
+}
+
+/// The ordinary screen, also while a full-screen program is on the alternate one.
+fn shell_of(screen: &Screen) -> Screen {
+    copy_after(screen, b"\x1b[?47l").screen().clone()
 }
 
 /// vt100 leaves out `ESC[3J`, with which `clear` empties the history.
-pub(super) struct ClearsHistory;
+#[derive(Default)]
+struct ClearsHistory {
+    /// So many of the oldest rows in the history are cleared. vt100 can't drop them, and to print the rest again takes too long for
+    /// a program that clears without end. So that is done only when they are many, which takes as much new output each time.
+    cleared: usize,
+}
 
 impl vt100::Callbacks for ClearsHistory {
     fn unhandled_csi(&mut self, screen: &mut Screen, i1: Option<u8>, _: Option<u8>, params: &[&[u16]], c: char) {
-        if (i1, params, c) == (None, &[&[3]], 'J') && !screen.alternate_screen() {
-            let mut lines = Lines::read(screen);
-            lines.rows.drain(..lines.base);
-            lines.cursor.0 -= lines.base;
-            lines.saved.0 -= lines.base;
-            lines.base = 0;
+        if (i1, params, c) != (None, &[&[3]], 'J') || screen.alternate_screen() {
+            return;
+        }
+        screen.set_scrollback(usize::MAX);
+        let history = screen.scrollback();
+        screen.set_scrollback(0);
+        self.cleared = history;
+        if history > HISTORY / 2 {
             let (rows, cols) = screen.size();
-            *screen = lines.print(screen, region(screen), rows, cols);
+            let new = Lines::read(screen, history).print(screen, region(screen), rows, cols);
+            *screen = new.screen().clone();
+            self.cleared = 0;
         }
     }
 }
 
 /// The scroll region's first and last row. vt100 doesn't tell it, but in origin mode a cursor sent to a corner stops at them.
-pub(super) fn region(screen: &Screen) -> (u16, u16) {
+fn region(screen: &Screen) -> (u16, u16) {
     let row_after = |bytes| copy_after(screen, bytes).screen().cursor_position().0;
     (row_after(b"\x1b[?6h"), row_after(b"\x1b[?6h\x1b[65535H"))
 }
 
-pub(super) fn origin_mode(screen: &Screen) -> bool {
-    copy_after(screen, b"\x1b[2;3r\x1b[H").screen().cursor_position().0 == 1
-}
-
-/// Gives the ordinary screen its new size. Also when only the rows change: vt100 forgets which rows are one line at any resize.
-pub(super) fn resize(screen: &mut Screen, rows: u16, cols: u16) {
-    let old = screen.size();
-    if old == (rows, cols) {
-        return;
-    }
-    let mut lines = Lines::read(screen);
-    lines.set_rows(usize::from(rows));
-    if cols != old.1 {
-        lines.set_cols(usize::from(rows), usize::from(old.1), usize::from(cols));
-    }
-    // The region is what vt100 makes of it.
-    let mut sized = screen.clone();
-    sized.set_size(rows, cols);
-    *screen = lines.print(screen, region(&sized), rows, cols);
+fn origin_mode(screen: &Screen) -> bool {
+    // A region that begins on the second row takes three.
+    let (rows, cols) = screen.size();
+    let mut screen = screen.clone();
+    screen.set_size(rows.max(3), cols);
+    copy_after(&screen, b"\x1b[2;3r\x1b[H").screen().cursor_position().0 == 1
 }
 
 #[derive(Clone, Default)]
@@ -120,7 +198,7 @@ impl Row {
     }
 }
 
-/// The ordinary screen with the history above it, as xterm's `Buffer`. Rows and places count from the oldest row on.
+/// A screen with the history above it, as xterm's `Buffer`. Rows and places count from the oldest row on.
 struct Lines {
     rows: Vec<Row>,
     /// The first row on the screen.
@@ -130,11 +208,12 @@ struct Lines {
 }
 
 impl Lines {
-    fn read(screen: &Screen) -> Self {
+    /// Reads what `screen` shows, and the history without its `cleared` oldest rows.
+    fn read(screen: &Screen, cleared: usize) -> Self {
         let (height, width) = screen.size();
         let mut view = screen.clone();
         view.set_scrollback(usize::MAX);
-        let base = view.scrollback();
+        let base = view.scrollback().saturating_sub(cleared);
         let mut rows = Vec::with_capacity(base + usize::from(height));
         let row = |view: &Screen, at: u16| Row {
             cells: (0..width).map_while(|col| view.cell(at, col).cloned()).collect(),
@@ -209,14 +288,46 @@ impl Lines {
         self.rows.resize_with(self.base + height, Row::default);
     }
 
-    /// The new screen, printed from its start. `old` has everything that isn't text.
-    fn print(&self, old: &Screen, (top, bottom): (u16, u16), rows: u16, cols: u16) -> Screen {
+    /// `keepShellRows` of topAnchor.ts, after the new size: under a full-screen program rows come back as far as they went since it
+    /// started. `row` is the cursor's before, `went` and the answer are the rows that are still gone.
+    fn keep_rows(&mut self, row: usize, went: usize, old: usize, height: usize) -> usize {
+        if height < old {
+            return went + (row + 1).saturating_sub(height);
+        }
+        let below = height - 1 - (self.cursor.0 - self.base);
+        let back = went.min(height - old).min(self.base).min(below);
+        self.base -= back;
+        self.rows.truncate(self.base + height);
+        went - back
+    }
+
+    /// A new screen with these lines, printed from its start. `old` has everything that isn't text.
+    fn print(&self, old: &Screen, region: (u16, u16), rows: u16, cols: u16) -> Parser {
+        let mut new = Parser::new(rows.max(2), cols, HISTORY);
         let mut out = Vec::new();
+        self.print_rows(&mut out, cols);
+        if rows == 1 {
+            // vt100 panics where a line wraps on a screen of one row (#748). So this one has two, the lines stop one row higher,
+            // and the second goes.
+            out.extend(b"\r\n");
+            new.process(&out);
+            new.screen_mut().set_size(rows, cols);
+            out.clear();
+        }
+        self.print_state(&mut out, old, region, rows, cols);
+        new.process(&out);
+        new
+    }
+
+    fn print_rows(&self, out: &mut Vec<u8>, cols: u16) {
         // What is older would only fall out of the history again.
         let kept = &self.rows[self.base.saturating_sub(HISTORY)..];
         for (at, row) in kept.iter().enumerate() {
-            row.print(&mut out, usize::from(cols), kept.get(at + 1));
+            row.print(out, usize::from(cols), kept.get(at + 1));
         }
+    }
+
+    fn print_state(&self, out: &mut Vec<u8>, old: &Screen, (top, bottom): (u16, u16), rows: u16, cols: u16) {
         let place = |(row, col): (usize, u16), top: u16| {
             let row = u16::try_from(row.saturating_sub(self.base)).map_or(rows - 1, |row| row.min(rows - 1));
             format!("\x1b[{};{}H", row.saturating_sub(top) + 1, col.min(cols - 1) + 1).into_bytes()
@@ -235,9 +346,6 @@ impl Lines {
         out.extend(old.attributes_formatted());
         out.extend(old.input_mode_formatted());
         out.extend(mode(25, !old.hide_cursor()));
-        let mut new = Parser::new(rows, cols, HISTORY);
-        new.process(&out);
-        new.screen().clone()
     }
 }
 
@@ -314,11 +422,11 @@ mod tests {
 
     /// The cursor's rows, at the start and after each size.
     fn rows(size: (u16, u16), text: &str, sizes: &[(u16, u16)]) -> Vec<u16> {
-        let mut p = session_screen(size.1, size.0);
+        let mut p = SessionScreen::new(size.1, size.0);
         p.process(text.as_bytes());
         let mut at = vec![p.screen().cursor_position().0];
         for &(cols, rows) in sizes {
-            resize(p.screen_mut(), rows, cols);
+            p.resize(rows, cols);
             assert_eq!(p.screen().size(), (rows, cols));
             at.push(p.screen().cursor_position().0);
         }
@@ -361,11 +469,22 @@ mod tests {
         // Wide characters leave the last of 21 columns empty.
         let text = lines(3, &"漢".repeat(25)) + "PS>";
         assert_eq!(rows((21, 12), &text, &[(60, 12), (15, 14)]), [9, 3, 12]);
+        // One row or two columns, and back.
+        let text = lines(1, &"x".repeat(100)) + "PS>";
+        assert_eq!(rows((60, 14), &text, &[(60, 1), (60, 14)]), [2, 0, 0]);
+        assert_eq!(rows((60, 14), &text, &[(2, 14), (60, 14)]), [2, 13, 2]);
+        // What a clear leaves over in vt100's history isn't counted, and a reset ends that.
+        let x = |count| lines(count, &"x".repeat(100));
+        let clear = "\x1b[H\x1b[2J\x1b[3J";
+        let text = x(8) + clear + &x(2) + "PS>";
+        assert_eq!(rows((20, 6), &text, &[(60, 6), (20, 6)]), [5, 4, 5]);
+        let text = x(3) + clear + "\x1bc" + &x(3) + "PS>";
+        assert_eq!(rows((20, 6), &text, &[(60, 6), (20, 6)]), [5, 5, 5]);
     }
 
     /// A red line, a blue bar without text, a saved green cursor and a prompt in bold with a sequence that isn't whole yet.
     fn dressed() -> SessionScreen {
-        let mut p = session_screen(8, 10);
+        let mut p = SessionScreen::new(8, 10);
         p.process("\x1b[31mred漢red漢red\x1b[m\r\n\x1b[44m\x1b[K\x1b[m\r\nsa\x1b[32m\x1b7\x1b[mved\r\n".as_bytes());
         p.process(b"\x1b[?2004h\x1b[?25l\x1b[1mPS>\x1b[3");
         p
@@ -375,7 +494,7 @@ mod tests {
     fn a_new_width_keeps_the_text_and_what_the_program_set() {
         let mut p = dressed();
         for cols in [30, 7, 30] {
-            resize(p.screen_mut(), 8, cols);
+            p.resize(8, cols);
         }
         assert_eq!(p.screen().contents(), "red漢red漢red\n\nsaved\nPS>");
         assert_eq!(p.screen().cell(0, 12).unwrap().fgcolor(), Color::Idx(1));
@@ -388,33 +507,107 @@ mod tests {
         assert_eq!((s.contents(), s.bold(), s.fgcolor()), ("S", false, Color::Idx(2)));
     }
 
+    /// Both screens are printed again, each with its own region, origin mode, colours and saved cursor.
+    #[test]
+    fn a_new_size_keeps_a_full_screen_programs_screen_and_the_shells() {
+        let mut p = dressed();
+        p.process(b"m\x1b[?1049h\x1b[2J\x1b[H\x1b[45mtop bar---\x1b[m\r\nbody\x1b[8;1Hbottom");
+        p.process(b"\x1b[3;6r\x1b[?6h\x1b[2;3H\x1b7\x1b[33m\x1b[3;4H\x1b[?25h\x1b[?1003h\x1b[3");
+        p.resize(7, 6);
+        p.resize(8, 30);
+        assert_eq!(p.screen().contents(), "top ba\nbody");
+        assert_eq!(p.screen().cell(0, 5).unwrap().bgcolor(), Color::Idx(5));
+        assert_eq!((region(p.screen()), origin_mode(p.screen())), ((2, 5), true));
+        assert_eq!(p.screen().cursor_position(), (4, 3));
+        assert_eq!(p.screen().mouse_protocol_mode(), vt100::MouseProtocolMode::AnyMotion);
+        p.process(b"6mX\x1b8S");
+        let (x, s) = (p.screen().cell(4, 3).unwrap(), p.screen().cell(3, 2).unwrap());
+        assert_eq!((x.contents(), x.fgcolor()), ("X", Color::Idx(6)));
+        assert_eq!((s.contents(), s.fgcolor()), ("S", Color::Default));
+        p.process(b"\x1b[?1049l");
+        assert_eq!(p.screen().contents(), "red漢red漢red\n\nsaved\nPS>");
+        assert_eq!((region(p.screen()), origin_mode(p.screen())), ((0, 7), false));
+        assert_eq!(p.screen().cursor_position(), (3, 3));
+    }
+
     /// #748: vt100 panics when a wide character it cut in half is written over.
     #[test]
     fn a_narrower_screen_never_holds_half_a_character() {
-        for cols in 1..10 {
-            let mut p = dressed();
-            resize(p.screen_mut(), 8, cols);
-            p.process(b"m\x1b8");
-            for row in 1..=8 {
-                p.process(format!("\x1b[{row};{cols}Hx\x1b[{row};1H{}", "y".repeat(usize::from(cols))).as_bytes());
+        for enter in ["", "\x1b[?1049h漢漢漢漢漢\r\n"] {
+            for cols in 1..10 {
+                let mut p = dressed();
+                p.process(format!("m{enter}").as_bytes());
+                p.resize(8, cols);
+                for row in 1..=8 {
+                    p.process(format!("\x1b[{row};{cols}Hx\x1b[{row};1H{}", "y".repeat(usize::from(cols))).as_bytes());
+                }
             }
         }
     }
 
-    /// `clear` among a program's own settings: only the history goes.
+    /// `clear` among a program's own settings: only the history goes. Few rows are left out, and many are really gone.
     #[test]
     fn a_cleared_history_leaves_the_screen_as_it_is() {
-        let mut p = session_screen(6, 20);
-        p.process(lines(20, "old").as_bytes());
-        p.process(b"\x1b[2;5r\x1b[?6h\x1b[2;3Hhere\x1b[35m");
-        let before = p.screen().clone();
-        p.process(b"\x1b[3J");
-        assert_eq!(p.screen().contents(), before.contents());
-        assert_eq!(p.screen().cursor_position(), before.cursor_position());
-        assert_eq!(p.screen().fgcolor(), Color::Idx(5));
-        assert_eq!((region(p.screen()), origin_mode(p.screen())), ((1, 4), true));
-        let mut view = p.screen().clone();
-        view.set_scrollback(usize::MAX);
-        assert_eq!(view.scrollback(), 0);
+        for old in [20, 150] {
+            let mut p = SessionScreen::new(6, 20);
+            p.process(lines(old, "old").as_bytes());
+            p.process(b"\x1b[2;5r\x1b[?6h\x1b[2;3Hhere\x1b[35m");
+            let before = p.screen().clone();
+            p.process(b"\x1b[3J");
+            assert_eq!(p.screen().contents(), before.contents());
+            assert_eq!(p.screen().cursor_position(), before.cursor_position());
+            assert_eq!(p.screen().fgcolor(), Color::Idx(5));
+            assert_eq!((region(p.screen()), origin_mode(p.screen())), ((1, 4), true));
+            assert_eq!(Lines::read(p.screen(), p.parser.callbacks().cleared).base, 0);
+        }
+    }
+
+    /// No size may panic. Text comes only where vt100 itself takes it (#748): a line can't wrap on one row, nor a wide character
+    /// stand in one column.
+    #[test]
+    fn no_size_panics() {
+        let mut seed: u64 = 750;
+        let mut random = |below: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) % below
+        };
+        for _ in 0..60 {
+            let mut p = SessionScreen::new(14, 60);
+            for _ in 0..25 {
+                let (rows, cols) = p.screen().size();
+                if rows > 1 && cols > 1 {
+                    let mut text = String::new();
+                    for _ in 0..random(12) {
+                        let words = ["漢字", "ab ", "e\u{301}", "👩‍👧", "\t"];
+                        for _ in 0..random(60) {
+                            text += words[random(5) as usize];
+                        }
+                        text += "\r\n";
+                    }
+                    let sequences = [
+                        "",
+                        "\x1b[3J",
+                        "\x1b7",
+                        "\x1b8",
+                        "\x1b[?1049h",
+                        "\x1b[?1049l",
+                        "\x1b[2;4r",
+                        "\x1b[?6h",
+                        "\x1b[44m\x1b[K",
+                        "\x1bc",
+                    ];
+                    text += sequences[random(10) as usize];
+                    p.process(text.as_bytes());
+                }
+                let most = |random: &mut dyn FnMut(u64) -> u64, most| {
+                    1 + if random(3) == 0 { random(4) } else { random(most) } as u16
+                };
+                let size = (most(&mut random, 100), most(&mut random, 300));
+                p.resize(size.0, size.1);
+                assert_eq!(p.screen().size(), size);
+            }
+        }
     }
 }
