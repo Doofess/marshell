@@ -7,13 +7,14 @@ pub mod backup;
 pub mod retention;
 
 use super::recorder::History;
+use crate::lock::Mutex;
 use crate::paths;
 use stackade_protocol::history::{BackupStatus, CleanupRun, RetentionLimits, RetentionPreview, StorageReport};
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 /// How often the storage thread works.

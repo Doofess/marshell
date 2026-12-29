@@ -11,6 +11,7 @@ use super::recorder::History;
 use super::{SessionMeta, archive, sidecar_allowed, valid_session_id};
 use crate::agents::codex::rollout;
 use crate::agents::common::rfc3339_ms;
+use crate::lock::Mutex;
 use crate::{paths, store};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
@@ -18,9 +19,9 @@ use serde_json::Value;
 use stackade_protocol::history::{Client, ImportStatus};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 const CLAUDE: &str = "claude";

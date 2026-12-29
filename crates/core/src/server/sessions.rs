@@ -2758,6 +2758,61 @@ mod tests {
         );
     }
 
+    /// #748: history is every tab's. After one panic under its locks no hook report was recorded or copied any more, and no
+    /// Resume found its conversation, in any tab until StackADE started again.
+    #[tokio::test]
+    async fn a_panic_under_historys_locks_stops_no_hook_report_and_no_resume() {
+        use std::time::{Duration, Instant};
+        use tower::ServiceExt;
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let st = AppState::new("t".into(), 5555, Vec::new(), home.path().to_path_buf(), Vec::new());
+        let cwd = work.path().to_string_lossy().into_owned();
+        let relaunch = Relaunch {
+            elevated: false,
+            profile_id: "custom".into(),
+            agent: Some("claude".into()),
+            cwd: cwd.clone(),
+            mode: None,
+            name: "one".into(),
+            preset: None,
+        };
+        st.registry().reserve("t1", relaunch);
+        st.history().set_settle(Duration::ZERO);
+        st.history().panic_under_the_locks_for_test();
+
+        let transcript = work.path().join("abc-1.jsonl");
+        std::fs::write(&transcript, "{}\n").unwrap();
+        for event in ["SessionStart", "Stop"] {
+            let body = serde_json::json!({
+                "hook_event_name": event, "session_id": "abc-1", "transcript_path": transcript, "cwd": cwd,
+            });
+            let report = axum::http::Request::post("/v1/hook")
+                .header("host", "127.0.0.1:5555")
+                .header("authorization", "Bearer t")
+                .header("x-stackade-role", "event")
+                .header("x-stackade-agent", "claude")
+                .header("x-stackade-tab", "t1")
+                .header("x-stackade-version", "0.0.0")
+                .body(axum::body::Body::from(body.to_string()))
+                .unwrap();
+            let answer = crate::server::router(st.clone()).oneshot(report).await.unwrap();
+            assert_eq!(answer.status(), StatusCode::NO_CONTENT);
+        }
+        // What Resume and Restart start the tab with.
+        assert_eq!(
+            resume_session_blocking(&st, Ask::Distro, "t1", Some("claude")).await,
+            Ok(Resume::Session("abc-1".into()))
+        );
+        // The turn's end had the conversation copied.
+        let copy = crate::history::archive::archive_paths(home.path(), "claude", "abc-1").0;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !(copy.exists() && st.history().is_idle()) {
+            assert!(Instant::now() < deadline, "the conversation wasn't copied");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
     /// A WSL row's transcript is on the distro's share, which `sidecar_allowed` without the distro refuses, so the
     /// row fell back to `--continue` and could resume another conversation in the same folder.
     #[test]

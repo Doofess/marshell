@@ -4,14 +4,15 @@
 use super::index::{Index, Opened};
 use super::marks::{self, Marks};
 use super::{SessionMeta, archive, sidecar_allowed_in, transcript_allowed};
+use crate::lock::Mutex;
 use crate::registry::Registry;
 use serde_json::Value;
 use stackade_protocol::api::SessionState;
 use stackade_protocol::history::{ConversationMarks, HistoryEntry, HistoryPatch, HistoryQuery, SearchHit};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// How long a transcript settles before it is copied: Claude writes the turn's last lines after the hook fires.
@@ -214,6 +215,23 @@ impl History {
     /// Sets the wait before each copy (tests only need it short).
     pub fn set_settle(&self, settle: Duration) {
         *self.settle.lock().unwrap() = settle;
+    }
+
+    /// Panics in another thread while it holds every lock of the history.
+    #[cfg(test)]
+    pub(crate) fn panic_under_the_locks_for_test(&self) {
+        std::thread::scope(|s| {
+            let fault = s.spawn(|| {
+                let _held = (
+                    self.marks.lock(),
+                    self.index.lock(),
+                    self.copying.lock(),
+                    self.settle.lock(),
+                );
+                panic!("a fault of a test's own");
+            });
+            assert!(fault.join().is_err());
+        });
     }
 
     /// Validates the body, updates the index and sidecar when it is a session start, stop or end or a session not
