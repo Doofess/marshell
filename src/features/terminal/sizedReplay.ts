@@ -25,10 +25,11 @@ const MOST_ROWS = 120_000;
 /**
  * A changed width costs xterm about 0.2 ms for each thousand rows of history. A panel that was dragged often left hundreds of
  * widths in the saved output, which took 10 s with 60,000 rows. So once a replay's widths have gone through `MOST_WORK` rows in
- * all (0.3 s), each further one cuts the history to `AFTER_WORK` rows, until the output that `KEEPS_ALL` covers.
+ * all (0.3 s), each further one cuts the history to `AFTER_WORK` rows, until the output that `KEEPS_ALL` covers. As many as the
+ * terminal's own scrollback, though 2,000 would take half the time: a longer wait passes, a dropped line never comes back.
  */
 const MOST_WORK = 1_500_000;
-const AFTER_WORK = 2_000;
+const AFTER_WORK = 10_000;
 /**
  * The most cells one resize may make. xterm gives every row the new width before it joins the wrapped ones, 12 bytes a cell, so
  * widening 140,000 rows of 36 columns to 500 at once took 840 MB; in doublings it took 220 MB. A 183-column tab stays below this.
