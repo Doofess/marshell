@@ -61,3 +61,19 @@ The 268 processes of the dev app's tree were stopped by PID (root 36212); no har
 4. **A Sidebar Shell's open page is loaded twice more when the new shell starts before the list shows the moved one.** After a press gets 404, the panel asks for a new shell, which took about 75 to 90 ms here. `shellPagesId` (`src/features/sessions/handOff.ts`) then answers with the new shell's id, although the old shell is still waited for, so the Sidebar Shell's page is loaded under that key, and again at the hand-over. It needs a list event more than about that late after the 404; here that was forced by holding the events, and the core normally sends the list first. Not fixed.
 
 Free commit memory fell to 2.4 GB with 76 terminals open; they were closed, and it was 5.6 GB or more for the rest. The 55 processes of the dev app's tree (root 42452) and the page server were stopped by PID. The real `~/.claude/settings.json`, the owner's PowerShell history file and `agy --version` (1.6.4) did not change. The installed StackADE (PID 19000) was not touched.
+
+## Third check, after the reload fix (2026-12-29, about 20:43 to 20:53)
+
+- Build: `ccfbe2ca` (fix `d97d245c`), otherwise set up and driven as the second check, in the scratchpad's `lc-752-2b`.
+- The page server counted each page's loads and recorded what each document reported (its visibility and a form field). The page's own script filled the field on its first load only, so a reload would show it empty.
+
+| Check | Result |
+| --- | --- |
+| 1. Point 2 with the list held 100, 400 and 2000 ms after the 404 | Pass, 9 of 9 and one more at 100 ms: one load each, the form text kept, the new tab selected with its side pane tab, the Sidebar Shell working, nothing said but the tab's name. The page stayed visible in 9; in the first run of the app it reported itself hidden from its first load, before the press, to the end. That did not come again, also not with the Browser panel closed when the page was opened. |
+| 2. A second page opened from the new Sidebar Shell during the hold | Pass, 2 of 2: its tab was clicked while the list was still held, it moved with the tab behind the first, and each page loaded once. Only the `sessions` frames were held, so that the open request got through. Holds of about 1.8 s. |
+| 3. A shell that had really ended, with a page open | Pass, 3 of 3 (one with the events held): the page stayed with the Sidebar Shell with 1 load when the old shell was given up, and a later press took it along with no load. "Couldn't move the shell to the list." was said once each time. |
+| 4. A press on the new shell while the list was still held for the old one | Pass, 2 of 2 (404, then 200): two tabs in order, the second selected, the page on the first with 1 load and its form text, a working Sidebar Shell. |
+| 5. Regression | Pass: 5 of 5 ordinary presses with a page open (1 load, text kept); 5 of 5 double presses (one tab each, no message; the 2 with events held got 404 on the second); 1 blocked request, "couldn't" said once, 3.03 s after it. |
+| Console | Pass: the same kinds as before, without the WebGL warnings. |
+
+The 28 processes of the dev app's tree (root 31184) and the page server were stopped by PID. The real `~/.claude/settings.json`, the owner's PowerShell history file and `agy --version` (1.6.4) did not change, and the installed StackADE (PID 19000) was not touched.
