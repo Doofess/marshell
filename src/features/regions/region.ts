@@ -1,8 +1,42 @@
+import type { Rect } from "./placement";
+
 /** A box on a page or image, in fractions of it (0..1), so it survives zoom and reload. `page` is 1 for an image. */
 export type Region = { page: number; x: number; y: number; w: number; h: number };
 
 type Size = { w: number; h: number };
 type Point = { x: number; y: number };
+export type Arrow = "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown";
+
+/** The page a new box goes on: the current one of a PDF. A picture is page 1, whatever page a PDF shown before it was at. */
+export const regionPage = (phase: string, currentPage: number): number => (phase === "pdf" ? currentPage : 1);
+
+/** The box's dashed edge, drawn inside it: what has to be in view of an edge. */
+const EDGE_PX = 2;
+
+/**
+ * How far the pane scrolls after a key moved or sized the box (both viewport rects): just enough to have the edge that moved in
+ * view. A move leads with the side the key points at; sizing moves the right or the bottom edge. Along the other axis it scrolls
+ * only when the box is wholly off the view, so that the edge can be seen.
+ */
+export function followScroll(box: Rect, view: Rect, key: Arrow, resized: boolean): { left: number; top: number } {
+  const horizontal = key === "ArrowLeft" || key === "ArrowRight";
+  const far = resized || key === "ArrowRight" || key === "ArrowDown";
+  const edge = (at: number, size: number, from: number, room: number) => {
+    const start = far ? at + size - EDGE_PX : at;
+    return start < from ? start - from : Math.max(0, start + EDGE_PX - (from + room));
+  };
+  const side = (at: number, size: number, from: number, room: number) => {
+    if (at + size > from && at < from + room) return 0;
+    // All of the side comes in, or as much of it as fits, from the nearer end.
+    const head = at - from;
+    const tail = at + size - (from + room);
+    return at < from ? Math.max(head, tail) : Math.min(head, tail);
+  };
+  return {
+    left: (horizontal ? edge : side)(box.left, box.width, view.left, view.width),
+    top: (horizontal ? side : edge)(box.top, box.height, view.top, view.height),
+  };
+}
 
 const MIN_PX = 8;
 const STEP_PX = 10;
@@ -37,7 +71,7 @@ export function fromDrag(page: number, a: Point, b: Point, size: Size): Region |
 /** An arrow key moves the box 10 px (1 px with Ctrl); with Shift it resizes from the bottom-right corner (at least 8 px). Always inside the page. */
 export function nudge(
   r: Region,
-  key: "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown",
+  key: Arrow,
   mods: { shift: boolean; ctrl: boolean },
   size: Size,
 ): Region {

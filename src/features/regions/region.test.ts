@@ -1,5 +1,41 @@
 import { describe, expect, it } from "vitest";
-import { canMarkRegion, describeRegion, fromDrag, initialRegion, nudge, pageRegionLabel, regionLabel, regionStillValid, regionText } from "./region";
+import { canMarkRegion, describeRegion, followScroll, fromDrag, initialRegion, nudge, pageRegionLabel, regionLabel, regionPage, regionStillValid, regionText } from "./region";
+
+describe("the page a new box goes on", () => {
+  it("is the current one of a PDF, and page 1 of a picture, whatever page a PDF shown before it was at", () => {
+    expect(regionPage("pdf", 3)).toBe(3);
+    expect(regionPage("image", 3)).toBe(1);
+  });
+});
+
+describe("the pane follows a box moved or sized with the keyboard", () => {
+  // The view is 400 x 300 from (100, 50): right edge 500, bottom edge 350.
+  const view = { left: 100, top: 50, width: 400, height: 300 };
+  const box = (left: number, top: number, width: number, height: number) => ({ left, top, width, height });
+
+  it("not at all while the edge that moved is in view", () => {
+    expect(followScroll(box(150, 100, 100, 100), view, "ArrowRight", false)).toEqual({ left: 0, top: 0 });
+    // The far side is out of view, but it is not the edge that moved.
+    expect(followScroll(box(0, 100, 200, 100), view, "ArrowRight", false)).toEqual({ left: 0, top: 0 });
+  });
+  it("just far enough to show the edge a move leads with", () => {
+    expect(followScroll(box(450, 100, 100, 100), view, "ArrowRight", false)).toEqual({ left: 50, top: 0 });
+    expect(followScroll(box(70, 100, 100, 100), view, "ArrowLeft", false)).toEqual({ left: -30, top: 0 });
+    expect(followScroll(box(150, 300, 100, 100), view, "ArrowDown", false)).toEqual({ left: 0, top: 50 });
+    expect(followScroll(box(150, 20, 100, 100), view, "ArrowUp", false)).toEqual({ left: 0, top: -30 });
+  });
+  it("to the right or bottom edge when the box is sized, whichever way the key points, however large the box is", () => {
+    // Shrinking with Left: the right edge is the one that moved, and it is left of the view.
+    expect(followScroll(box(-300, 100, 360, 100), view, "ArrowLeft", true)).toEqual({ left: -42, top: 0 });
+    expect(followScroll(box(0, 0, 900, 600), view, "ArrowRight", true)).toEqual({ left: 400, top: 0 });
+    expect(followScroll(box(0, 0, 900, 600), view, "ArrowUp", true)).toEqual({ left: 0, top: 250 });
+  });
+  it("the other way too when the box is wholly off the view that way, as after scrolling by hand", () => {
+    expect(followScroll(box(450, 500, 100, 100), view, "ArrowRight", false)).toEqual({ left: 50, top: 250 });
+    // Partly in view that way: the edge can be seen, so nothing more.
+    expect(followScroll(box(450, 340, 100, 100), view, "ArrowRight", false)).toEqual({ left: 50, top: 0 });
+  });
+});
 
 describe("region", () => {
   it("starts 40% x 25%, centred in the visible part of the page", () => {

@@ -1,5 +1,28 @@
 import { describe, expect, it } from "vitest";
-import { isClick, scrollDelta, toggleZoom, zoomAnchor } from "./imageZoom";
+import { fittedWidth, isClick, scrollDelta, toggleZoom, zoomAfterResize, zoomAnchor } from "./imageZoom";
+
+describe("a pane that grows", () => {
+  const picture = { w: 800, h: 600 };
+  const zoom = { url: "blob:a", width: 800 };
+
+  it("fits a picture at its own size, or the largest of its shape there is room for", () => {
+    expect(fittedWidth(picture, { w: 1000, h: 900 })).toBe(800);
+    expect(fittedWidth(picture, { w: 476, h: 900 })).toBe(476);
+    expect(fittedWidth(picture, { w: 1000, h: 300 })).toBe(400);
+  });
+  it("keeps a zoom that is still larger than fitting would draw", () => {
+    expect(zoomAfterResize(zoom, picture, { w: 476, h: 900 })).toBe(zoom);
+    expect(zoomAfterResize(zoom, picture, { w: 1000, h: 300 })).toBe(zoom);
+    // Twice the size is larger than any fitted picture.
+    const twice = { url: "blob:a", width: 1600 };
+    expect(zoomAfterResize(twice, picture, { w: 2000, h: 2000 })).toBe(twice);
+  });
+  it("ends a zoom that fitting would draw as large, so the picture says it is fitted and the next click zooms it", () => {
+    expect(zoomAfterResize(zoom, picture, { w: 876, h: 900 })).toBeNull();
+    expect(zoomAfterResize(zoom, picture, { w: 799.5, h: 900 })).toBeNull();
+    expect(toggleZoom(null, "blob:a", 800, 800)).toEqual({ url: "blob:a", width: 1600 });
+  });
+});
 
 describe("a press that moved is no click", () => {
   it("allows a hand's jitter and no more", () => {
