@@ -107,6 +107,10 @@ impl OutputBuffer {
         }
         self.drop_old_sizes();
     }
+    /// The size the terminal has now.
+    pub fn size(&self) -> Resize {
+        self.sizes.back().expect("the ring always has a size").1
+    }
     /// Drops the sizes that only output from before `start` had, and a shortest one right at `start`: what is replayed from
     /// there starts in an empty terminal, which loses nothing.
     fn drop_old_sizes(&mut self) {

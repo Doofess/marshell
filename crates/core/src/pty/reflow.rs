@@ -29,6 +29,10 @@ const HISTORY: usize = 300;
 /// vt100 keeps one more, for `ReflowScreen::count`: a cleared row that may still be there is then never read.
 const KEPT: usize = HISTORY + 1;
 
+/// The fewest columns a screen has, as in xterm.js (`MINIMUM_COLS`): a wide character takes two, and vt100 panics where there is only
+/// one (#748). A terminal of one column is drawn on two in the window as well.
+const MINIMUM_COLS: u16 = 2;
+
 /// The core's own screen of one terminal.
 pub(super) struct ReflowScreen {
     parser: Parser<ClearsHistory>,
@@ -40,13 +44,26 @@ pub(super) struct ReflowScreen {
 impl ReflowScreen {
     pub fn new(rows: u16, cols: u16) -> Self {
         Self {
-            parser: Parser::new_with_callbacks(rows, cols, KEPT, ClearsHistory::default()),
+            parser: Parser::new_with_callbacks(rows, cols.max(MINIMUM_COLS), KEPT, ClearsHistory::default()),
             went_under: 0,
         }
     }
 
     pub fn screen(&self) -> &Screen {
         self.parser.screen()
+    }
+
+    /// An empty screen for this one's place, after a panic that may have left it half done. What the program set is taken over, since
+    /// it says that only once: vt100 keeps that apart from the text, so nothing here can panic again.
+    pub fn renewed(&self, rows: u16, cols: u16) -> Self {
+        let old = self.screen();
+        let mut new = Self::new(rows, cols);
+        if old.alternate_screen() {
+            new.process(b"\x1b[?1049h");
+        }
+        new.process(&old.input_mode_formatted());
+        new.process(&mode(25, !old.hide_cursor()));
+        new
     }
 
     /// Takes output. vt100 doesn't tell when a program starts or is left or the terminal is reset, so it is looked at where that
@@ -67,7 +84,11 @@ impl ReflowScreen {
             let end = (0..bytes.len()).find_map(ends).unwrap_or(bytes.len());
             let (now, later) = bytes.split_at(end);
             self.mark();
-            self.parser.process(now);
+            if self.screen().size().0 == 1 {
+                now.iter().for_each(|&byte| self.process_on_one_row(byte));
+            } else {
+                self.parser.process(now);
+            }
             self.count();
             if now.ends_with(b"\x1bc") {
                 self.parser.callbacks_mut().cleared = 0;
@@ -77,6 +98,61 @@ impl ReflowScreen {
             }
             bytes = later;
         }
+    }
+
+    /// Takes output on a screen of one row, where vt100 panics as a line wraps (#748). A byte that can end a character which wraps
+    /// gets a second row for it, and the first then goes into the history, as it does at the bottom of a taller screen.
+    fn process_on_one_row(&mut self, byte: u8) {
+        // The most columns vt100 takes for a character: the Khmer sign U+17D8. An emoji takes two.
+        const WIDEST: u16 = 3;
+        let screen = self.parser.screen();
+        if byte < b' ' || screen.cursor_position().1 + WIDEST <= screen.size().1 {
+            return self.parser.process(&[byte]);
+        }
+        self.set_rows(2);
+        self.parser.process(&[byte]);
+        // The second row was empty, so text at its start is a character that wrapped. Without any the cursor was only moved there.
+        let screen = self.parser.screen_mut();
+        let marked = screen.scrollback();
+        screen.set_scrollback(0);
+        let wrapped = screen.cursor_position().0 == 1 && screen.cell(1, 0).is_some_and(Cell::has_contents);
+        screen.set_scrollback(marked);
+        if wrapped {
+            self.feed(b"\x1b[S");
+        }
+        self.set_rows(1);
+    }
+
+    /// Gives the screen a second row, or takes it away. vt100 moves a cursor that waits past the last column back onto it at any
+    /// size, and only a character puts it there again: the one that stands there.
+    fn set_rows(&mut self, rows: u16) {
+        let screen = self.parser.screen_mut();
+        let cols = screen.size().1;
+        let waits = screen.cursor_position().1 >= cols;
+        screen.set_size(rows, cols);
+        if !waits {
+            return;
+        }
+        let marked = screen.scrollback();
+        screen.set_scrollback(0);
+        let half = screen.cell(0, cols - 1).is_some_and(Cell::is_wide_continuation);
+        let at = if half { cols - 2 } else { cols - 1 };
+        let last = screen.cell(0, at).map(|cell| {
+            let text = if cell.has_contents() { cell.contents() } else { " " };
+            format!("\x1b[{}G{}{text}", at + 1, Look::of(cell).sequence())
+        });
+        let mut out = last.unwrap_or_default().into_bytes();
+        out.extend(screen.attributes_formatted());
+        screen.set_scrollback(marked);
+        self.feed(&out);
+    }
+
+    /// Bytes of our own for the screen as it is. They never go to the live parser: it may be in the middle of an escape sequence.
+    fn feed(&mut self, bytes: &[u8]) {
+        let mut own = Parser::new(1, 1, 0);
+        std::mem::swap(own.screen_mut(), self.parser.screen_mut());
+        own.process(bytes);
+        std::mem::swap(own.screen_mut(), self.parser.screen_mut());
     }
 
     /// Scrolls the shell's screen back to its newest cleared row. vt100 keeps what it is scrolled back to where it is while new rows
@@ -109,6 +185,7 @@ impl ReflowScreen {
 
     /// Gives the screen its new size. Also when only the rows change: vt100 forgets which rows are one line at any resize.
     pub fn resize(&mut self, rows: u16, cols: u16) {
+        let cols = cols.max(MINIMUM_COLS);
         let screen = self.parser.screen();
         let old = screen.size();
         if old == (rows, cols) {
@@ -689,51 +766,197 @@ mod tests {
         }
     }
 
-    /// No size may panic. Text comes only where vt100 itself takes it (#748): a line can't wrap on one row, nor a wide character
-    /// stand in one column.
+    /// #748: `漢` in the last two columns, a narrower terminal, and then an erase or a character over what the edge cut.
     #[test]
-    fn no_size_panics() {
-        let mut seed: u64 = 750;
-        let mut random = |below: u64| {
+    fn a_wide_character_the_edge_cut_can_be_erased_and_written_over() {
+        for text in ["漢", "👩‍👧", "🙂"] {
+            for over in ["\x1b[K", "\x1b[2K", "x", "漢", "\x1b[P", "\x1b[@", "\x1b[X", "\u{301}"] {
+                for rows in [4, 1] {
+                    let mut p = ReflowScreen::new(rows, 10);
+                    p.process(format!("\x1b[9G{text}").as_bytes());
+                    p.resize(rows, 9);
+                    for col in [9, 8] {
+                        p.process(format!("\x1b[{col}G{over}").as_bytes());
+                    }
+                    p.resize(rows, 10);
+                    p.process(over.as_bytes());
+                }
+            }
+        }
+    }
+
+    /// #748: vt100 itself panics here. The older rows are one line still, also at the next width.
+    #[test]
+    fn a_line_wraps_on_a_screen_of_one_row() {
+        let mut p = ReflowScreen::new(1, 10);
+        p.process("\x1b[32m0123456789".as_bytes());
+        assert_eq!(p.screen().cursor_position(), (0, 10));
+        // What comes in between moves nothing, and the full row can be written over.
+        p.process(b"\x1b[1m\x1b[B");
+        assert_eq!(p.screen().cursor_position(), (0, 10));
+        assert_eq!(p.screen().contents(), "0123456789");
+        p.process("ab".as_bytes());
+        assert_eq!(
+            (p.screen().contents(), p.screen().cursor_position()),
+            ("ab".into(), (0, 2))
+        );
+        assert!(p.screen().cell(0, 0).unwrap().bold());
+        p.process("\r01234567漢\r\n0123456789\rx".as_bytes());
+        assert_eq!(p.screen().contents(), "x123456789");
+        // A wide character with one column left goes to the next row whole.
+        p.process("\r\n012345678漢".as_bytes());
+        assert_eq!(
+            (p.screen().contents(), p.screen().cursor_position()),
+            ("漢".into(), (0, 2))
+        );
+        let lines = Lines::read(p.screen(), 0);
+        let rows: Vec<_> = lines.rows.iter().map(|row| (row.len(), row.wrapped)).collect();
+        assert_eq!(rows, [(10, true), (10, false), (10, false), (9, true), (2, false)]);
+        assert_eq!(lines.rows[0].cells[9].fgcolor(), Color::Idx(2));
+    }
+
+    /// The window's terminal is never narrower than two columns (`MINIMUM_COLS` in xterm.js), so neither is this one.
+    #[test]
+    fn a_terminal_of_one_column_is_drawn_on_two() {
+        for rows in [1, 3] {
+            let mut p = ReflowScreen::new(rows, 1);
+            p.process("ab漢c\u{301}".as_bytes());
+            assert_eq!(p.screen().size(), (rows, 2));
+            assert_eq!(p.screen().cursor_position(), (rows - 1, 1));
+            assert_eq!(p.screen().cell(rows - 1, 0).unwrap().contents(), "c\u{301}");
+            p.resize(rows, 10);
+            p.resize(rows, 1);
+            assert_eq!(p.screen().size(), (rows, 2));
+        }
+    }
+
+    fn random_from(mut seed: u64) -> impl FnMut(u64) -> u64 {
+        move |below| {
             seed ^= seed << 13;
             seed ^= seed >> 7;
             seed ^= seed << 17;
             (seed >> 11) % below
-        };
-        for _ in 0..60 {
-            let mut p = ReflowScreen::new(14, 60);
-            for _ in 0..25 {
-                let (rows, cols) = p.screen().size();
-                if rows > 1 && cols > 1 {
-                    let mut text = String::new();
-                    for _ in 0..random(12) {
-                        let words = ["漢字", "ab ", "e\u{301}", "👩‍👧", "\t"];
-                        for _ in 0..random(60) {
-                            text += words[random(5) as usize];
-                        }
-                        text += "\r\n";
-                    }
-                    let sequences = [
-                        "",
-                        "\x1b[3J",
-                        "\x1b7",
-                        "\x1b8",
-                        "\x1b[?1049h",
-                        "\x1b[?1049l",
-                        "\x1b[2;4r",
-                        "\x1b[?6h",
-                        "\x1b[44m\x1b[K",
-                        "\x1bc",
-                    ];
-                    text += sequences[random(10) as usize];
-                    p.process(text.as_bytes());
+        }
+    }
+
+    /// Everything one row shows and has shown is what the last row of a taller terminal of that width shows.
+    #[test]
+    fn one_row_is_the_last_row_of_a_taller_terminal() {
+        let words = ["漢", "a", "bc", "e\u{301}", "👩‍👧", "\x1b[41m", "\x1b[m", "\r\n", "\r"];
+        for seed in 1..200 {
+            let mut random = random_from(seed);
+            let cols = 2 + random(9) as u16;
+            let (mut one, mut tall) = (ReflowScreen::new(1, cols), ReflowScreen::new(40, cols));
+            for at in 0..60 {
+                let word = words[random(9) as usize].as_bytes();
+                one.process(word);
+                tall.process(word);
+                let (is, want) = (Lines::read(one.screen(), 0), Lines::read(tall.screen(), 0));
+                let name = format!("seed {seed}, word {at}, {cols} columns");
+                assert_eq!(is.cursor, want.cursor, "{name}");
+                for (row, want) in is.rows.iter().zip(&want.rows) {
+                    assert!(row.cells == want.cells && row.wrapped == want.wrapped, "{name}");
                 }
-                let most = |random: &mut dyn FnMut(u64) -> u64, most| {
-                    1 + if random(3) == 0 { random(4) } else { random(most) } as u16
-                };
-                let size = (most(&mut random, 100), most(&mut random, 300));
-                p.resize(size.0, size.1);
-                assert_eq!(p.screen().size(), size);
+            }
+        }
+    }
+
+    /// No output may panic at any size (#748). `SEEDS` tries more than the few of a normal run.
+    #[test]
+    fn no_size_panics() {
+        const PIECES: [&str; 40] = [
+            "漢字",
+            "ab ",
+            "e\u{301}",
+            "👩‍👧",
+            "🙂",
+            "\u{301}",
+            "\t",
+            "\r",
+            "\n",
+            "\x08",
+            "\r\n",
+            "\x1b[3J",
+            "\x1b[2J",
+            "\x1b[J",
+            "\x1b[1J",
+            "\x1b[K",
+            "\x1b[1K",
+            "\x1b[2K",
+            "\x1b7",
+            "\x1b8",
+            "\x1bM",
+            "\x1b[?1049h",
+            "\x1b[?1049l",
+            "\x1b[?47h",
+            "\x1b[?47l",
+            "\x1b[?6h",
+            "\x1b[?6l",
+            "\x1b[44m",
+            "\x1b[m",
+            "\x1bc",
+            // With numbers of its own.
+            "r",
+            "H",
+            "G",
+            "@",
+            "P",
+            "X",
+            "L",
+            "M",
+            "S",
+            "T",
+        ];
+        let seeds = std::env::var("SEEDS").map_or(300, |seeds| seeds.parse().unwrap());
+        for seed in 1..=seeds {
+            let steps = std::cell::Cell::new(0);
+            let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let mut random = random_from(seed);
+                let mut size = |most: u64| 1 + if random(2) == 0 { random(4) } else { random(most) } as u16;
+                let mut p = ReflowScreen::new(size(40), size(60));
+                for step in 0..60 {
+                    steps.set(step);
+                    let mut text = String::new();
+                    for _ in 0..random(40) {
+                        match PIECES[random(40) as usize] {
+                            end if end.len() == 1 && end >= "@" => {
+                                text += &format!("\x1b[{};{}{end}", random(12), random(12));
+                            }
+                            piece => text += &piece.repeat(1 + random(12) as usize),
+                        }
+                    }
+                    // Cut anywhere, as a read of the pty is.
+                    let (one, two) = text.as_bytes().split_at(random(1 + text.len() as u64) as usize);
+                    p.process(one);
+                    if random(3) == 0 {
+                        let mut size = |most: u64| 1 + if random(2) == 0 { random(4) } else { random(most) } as u16;
+                        let (rows, cols) = (size(40), size(120));
+                        p.resize(rows, cols);
+                        assert_eq!(p.screen().size(), (rows, cols.max(2)));
+                    }
+                    p.process(two);
+                    // What reads the screen.
+                    let _ = super::super::buffer::peek_rows(p.screen(), 100);
+                    let mut redrawn = ReflowScreen::new(p.screen().size().0, p.screen().size().1);
+                    redrawn.process(&super::super::buffer::snapshot(p.screen()));
+                }
+            }));
+            assert!(run.is_ok(), "seed {seed}, step {}", steps.get());
+        }
+    }
+
+    /// Every character of the first two planes, at the edge and over the ones before it; the others have only ideographs, tags and
+    /// private ones. But for one: vt100 takes three columns for the Khmer sign U+17D8, and panics where there are only two. That is
+    /// caught (`Output::on_screen`), not avoided.
+    #[test]
+    fn no_character_panics() {
+        for (rows, cols) in [(1, 2), (1, 3), (3, 5)] {
+            let mut p = ReflowScreen::new(rows, cols);
+            for char in ('\0'..='\u{1ffff}').filter(|&char| cols > 2 || char != '\u{17d8}') {
+                p.process(char.encode_utf8(&mut [0; 4]).as_bytes());
+                if u32::from(char) % 7 == 0 {
+                    p.process(b"\x1b[2D");
+                }
             }
         }
     }
