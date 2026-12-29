@@ -48,7 +48,10 @@ pub(super) fn snapshot(screen: &vt100::Screen) -> Vec<u8> {
 /// below the cursor, then the top ones, so the ordinary screen moves up first. The alternate one doesn't: topAnchor.ts has
 /// xterm take that one's rows from the bottom too.
 pub(super) fn resize_screen(screen: &mut vt100::Screen, rows: u16, cols: u16) {
-    if rows < screen.size().0 {
+    let old_rows = screen.size().0;
+    if rows < old_rows {
+        // The width first: the move clamps a cursor waiting past the last column, which may be a column by now.
+        screen.set_size(old_rows, cols);
         keep_cursor_row(screen, rows);
     }
     screen.set_size(rows, cols);
@@ -328,6 +331,24 @@ mod tests {
         let (r, s) = (p.screen().cell(9, 3).unwrap(), p.screen().cell(8, 4).unwrap());
         assert_eq!((r.fgcolor(), r.bold()), (vt100::Color::Idx(1), true));
         assert_eq!((s.fgcolor(), s.bold()), (vt100::Color::Idx(2), false));
+    }
+
+    /// A full last row leaves the cursor waiting past the last column. More columns in the same resize make that a column of
+    /// its own, as in xterm; fewer clamp it.
+    #[test]
+    fn a_cursor_waiting_past_the_last_column_keeps_its_place_when_rows_go() {
+        for (enter, leave) in [("", ""), ("\x1b[?1049h\x1b[Hdrawing", "\x1b[?1049l")] {
+            for (cols, text) in [(14, "one\ntwo\n0123456789X"), (6, "one\ntwo\n01234X")] {
+                let mut p = vt100::Parser::new(4, 10, 0);
+                p.process(format!("zero\r\none\r\ntwo\r\n0123456789{enter}").as_bytes());
+                resize_screen(p.screen_mut(), 3, cols);
+                let mut q = redrawn(&p);
+                for screen in [&mut p, &mut q] {
+                    screen.process(format!("{leave}X").as_bytes());
+                    assert_eq!(screen.screen().contents(), text, "{cols} columns, {enter:?}");
+                }
+            }
+        }
     }
 
     #[test]
