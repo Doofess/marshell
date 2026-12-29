@@ -28,7 +28,7 @@ export function ownerKeyOf(tabId: string, panelTabId: string | undefined): strin
   return panelTabId !== undefined && tabId === panelTabId ? SHELL_OWNER : tabId;
 }
 
-/** A tab's key for pages and the tab maps: the panel shell's id stands in for the shell's key; with no shell, `shell/<tab>`. */
+/** A tab's key for pages and the tab maps: a shell's id (`shellPagesId`, sessions/handOff.ts) stands in for the shell's key; with none, `shell/<tab>`. */
 export function ownerPageKey(key: string, paneTab: string, panelTabId: string | undefined): string {
   return `${key === SHELL_OWNER && panelTabId !== undefined ? panelTabId : key}/${paneTab}`;
 }
