@@ -39,3 +39,25 @@ Not checked: real mouse or keyboard input, a real high-contrast theme, a screen 
 ## After the check
 
 The 268 processes of the dev app's tree were stopped by PID (root 36212); no harness was among them. The real `~/.claude/settings.json` kept its modified time, no `lc-752` entry appeared under `~/.claude/projects`, and `agy --version` stayed 1.6.4. The owner's real PowerShell history file grew by 204 bytes between the start and the end. The check's shells saved nothing, and no scratch history file appeared, so it is most likely the owner's own use; the file was not opened.
+
+## Second check, after the fix round (2026-12-29, about 20:22 to 20:40)
+
+- Build: `348b5857` (fix `356b2a58`) under `pnpm tauri dev` on Windows 11 Pro (10.0.26300).
+- Home: the scratch homes `live-check.ps1 start` sets, in the scratchpad's `lc-752-2`, a scratch `APPDATA`, and a scratch PowerShell profile with `HistorySaveStyle SaveNothing` (the Sidebar Shell reported it). Onboarding skipped, notifications paused. No real harness.
+- How it was driven: the `webview` MCP server. The page was reloaded with a script that wraps `WebSocket` (to read terminal output, type, and hold back the events or terminal sockets) and `fetch` (to record the adopt answers, or block the request). The stand-in harness was a `node` script at Amp's package path (`node_modules\@ampcode\cli\dist\main.js`), which the core takes for Amp and moves to the list. A loopback server counted the loads of each page opened with `stade open` in the Sidebar Shell. No desktop input.
+
+| Check | Result |
+| --- | --- |
+| 1. Two quick presses | Pass, 0 messages. 50 double presses, each adding one terminal, selected, with a working Sidebar Shell. 19 of them sent a second request that got 404: 9 of 30 by timing alone, and 10 of 10 with the events held back. |
+| 2. A harness moves the shell at the press: tab selected, side pane tabs along, Sidebar Shell works, nothing announced | Pass, 10 of 10 with the events held 400 ms (404 each time), and 5 more with the hold from 0 to 2000 ms. The order did not come by itself in 6 tries: the list was there before the press could be made. |
+| 2. The same: an open browser page isn't loaded again | **Fail when the list's event is late** (finding 4): the page loaded twice more in 10 of 10 (400 ms), and in the 100 ms and 2000 ms runs. It loaded once only with the event released at 0 or 30 ms, and once without a press. |
+| 3. A press that really fails (request blocked) | Pass, 4 of 4: "Couldn't move the shell to the list." once, 3.03 s after the failure, no terminal added, the same Sidebar Shell working. |
+| 4. The shell had really ended at the 404 (`exit` with its terminal socket held) | Pass, 5 of 5: a new working shell, and a later press moved it (200). "Couldn't move the shell to the list." followed at 3.0 s in the 4 runs where the watcher could see it; in the first it could not (same words as the message before). |
+| 5. 10 ordinary presses | Pass: 10 moved and selected, a working new shell each time, the moved shell working. In 9 the side pane's page was open before the press, came along and loaded once; in the first it was added unselected and not counted. |
+| 6. Console | Pass: nothing new in kind. The 404 and its "Could not open the shell as a session" warning, the blocked request's `TypeError` warning, the form field issue and the WebGL context warnings. No CSP violation. |
+
+### Finding
+
+4. **A Sidebar Shell's open page is loaded twice more when the new shell starts before the list shows the moved one.** After a press gets 404, the panel asks for a new shell, which took about 75 to 90 ms here. `shellPagesId` (`src/features/sessions/handOff.ts`) then answers with the new shell's id, although the old shell is still waited for, so the Sidebar Shell's page is loaded under that key, and again at the hand-over. It needs a list event more than about that late after the 404; here that was forced by holding the events, and the core normally sends the list first. Not fixed.
+
+Free commit memory fell to 2.4 GB with 76 terminals open; they were closed, and it was 5.6 GB or more for the rest. The 55 processes of the dev app's tree (root 42452) and the page server were stopped by PID. The real `~/.claude/settings.json`, the owner's PowerShell history file and `agy --version` (1.6.4) did not change. The installed StackADE (PID 19000) was not touched.
