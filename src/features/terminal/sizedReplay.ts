@@ -202,7 +202,12 @@ export class SizedReplay {
     // Still raised when no resize to the terminal's own width took it back: the first fit that makes one does (`fitted`).
     if (this.term.options.scrollback === this.before?.scrollback) this.before = null;
     this.told = false;
-    this.settle();
+    try {
+      this.settle();
+    } catch (e) {
+      // In xterm's write queue as well, as in `resize`: thrown on, no output would come after it.
+      console.error("StackADE: the terminal failed to settle after its saved output; it is shown as it is.", e);
+    }
     this.setCovered(false);
   }
 

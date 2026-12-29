@@ -2,6 +2,7 @@ import { Terminal } from "@xterm/xterm";
 import { describe, expect, it, vi } from "vitest";
 import { ReplayGate } from "./replayGate";
 import { SizedReplay } from "./sizedReplay";
+import { topAnchoredResize } from "./topAnchor";
 
 type Size = { cols: number; rows: number };
 const PANEL: Size = { cols: 36, rows: 8 };
@@ -193,13 +194,14 @@ describe("SizedReplay", () => {
         w.live((drawn + next).length * sizes.length);
         for (const size of sizes) {
           await parsed(live);
-          live.resize(size.cols, size.rows);
+          // As every fit in the app does (TerminalView.tsx): xterm alone keeps hidden rows on the alternate screen (#753).
+          topAnchoredResize(live, size);
           live.write(drawn + next);
           w.size(size);
           w.output(drawn + next);
         }
         await parsed(live);
-        live.resize(TAB.cols, TAB.rows);
+        topAnchoredResize(live, TAB);
         live.write(next);
         w.output(next);
         await Promise.all([parsed(live), parsed(term)]);
@@ -460,6 +462,32 @@ describe("SizedReplay", () => {
     expect(term.buffer.active.getLine(7)?.translateToString(true)).toBe("  x");
   });
 
+  it("draws on when a full-screen program scrolled in the small panel, and the terminal grew twice", async () => {
+    // Without the limit in topAnchor.ts xterm throws while it parses this, and shows nothing more (#753).
+    const own: Size = { cols: 36, rows: 26 };
+    const draw = (rows: number, word: string) => "\x1b[H\x1b[2J" + Array.from({ length: rows }, (_, i) => `\x1b[${i + 1};1H${word} ${i + 1}`).join("");
+    // As vim scrolls: every row but the last, its status line.
+    const scroll = (rows: number, count: number) => `\x1b[1;${rows - 1}r\x1b[${rows - 1};1H${"\r\nmore".repeat(count)}\x1b[r`;
+    const parts: [Size, string][] = [
+      [{ cols: 36, rows: 10 }, `\x1b[?1049h${draw(10, "small")}${scroll(10, 6)}\x1b[4;1H`],
+      [{ cols: 36, rows: 24 }, `${draw(24, "larger")}\x1b[23;1H`],
+      [own, draw(26, "own") + scroll(26, 8)],
+    ];
+    const term = open(own);
+    const w = windowTerminal(term, () => own);
+    w.live(parts.reduce((sum, [, text]) => sum + text.length, 0), own);
+    for (const [size, text] of parts) {
+      w.size(size);
+      w.output(text);
+    }
+    await parsed(term);
+    expect(w.replay.active).toBe(false);
+    const { active } = term.buffer;
+    expect(active.baseY).toBe(0);
+    const want = [...Array.from({ length: 17 }, (_, i) => `own ${i + 9}`), ...Array.from({ length: 8 }, () => "more"), "own 26"];
+    expect(Array.from({ length: 26 }, (_, y) => active.getLine(y)?.translateToString(true))).toEqual(want);
+  });
+
   it("gives the terminal its own size back when the core ends in the middle of a replay", async () => {
     const term = open(TAB);
     const w = windowTerminal(term, () => TAB);
@@ -552,6 +580,26 @@ describe("SizedReplay", () => {
       output("two", 6);
       await parsed(term);
       expect(heard).toEqual(["covered 120x40", "settled 120x40", "shown 120x40"]);
+      expect(lines(term)).toEqual(["onetwo"]);
+      expect(said).toHaveBeenCalledTimes(1);
+      said.mockRestore();
+    });
+
+    it("shows it, and output goes on, when what the window does after the replay fails", async () => {
+      const said = vi.spyOn(console, "error").mockImplementation(() => {});
+      const term = open(TAB);
+      const heard: boolean[] = [];
+      const settle = () => {
+        throw new Error("no fit");
+      };
+      const replay = new SizedReplay(term, new ReplayGate(), () => TAB, settle, (on) => heard.push(on));
+      replay.live(3, TAB);
+      replay.size(PANEL);
+      term.write("one", () => replay.parsed(3));
+      term.write("two");
+      await parsed(term);
+      expect(heard).toEqual([true, false]);
+      expect(replay.active).toBe(false);
       expect(lines(term)).toEqual(["onetwo"]);
       expect(said).toHaveBeenCalledTimes(1);
       said.mockRestore();

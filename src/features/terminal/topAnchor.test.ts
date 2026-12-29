@@ -1,6 +1,6 @@
 import { Terminal } from "@xterm/xterm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { keepFullScreenTop, reportMissingAnchor, resetMissingAnchorReport, topAnchoredFit } from "./topAnchor";
+import { keepFullScreenTop, reportMissingAnchor, resetMissingAnchorReport, topAnchoredFit, topAnchoredResize } from "./topAnchor";
 
 const write = (term: Terminal, data: string) => new Promise<void>((done) => term.write(data, done));
 const rowOf = (term: Terminal, text: string) => {
@@ -107,6 +107,53 @@ describe("topAnchoredFit", () => {
     topAnchoredFit(term, fit, missing)();
     expect(fit.fit).toHaveBeenCalledTimes(1);
     expect(missing).toHaveBeenCalledTimes(1);
+  });
+});
+
+/**
+ * A full-screen program started after the terminal lost rows, which scrolls there, is given more rows, draws them all and deletes
+ * two lines above its status line (#753). Answers the screen it ends with.
+ */
+async function deletedAfterGrowing(resize: (term: Terminal, next: { cols: number; rows: number }) => void) {
+  const draw = (rows: number) => Array.from({ length: rows }, (_, i) => `\x1b[${i + 1};1Hrow ${i + 1}`).join("");
+  const term = new Terminal({ cols: 20, rows: 12, allowProposedApi: true });
+  resize(term, { cols: 20, rows: 6 });
+  await write(term, `\x1b[?1049h${draw(6)}${"\r\nmore".repeat(8)}\x1b[3;1H`);
+  resize(term, { cols: 20, rows: 12 });
+  await write(term, `${draw(12)}\x1b[1;11r\x1b[5;1H\x1b[2M\x1b[r`);
+  const buffer = term.buffer.active;
+  return Array.from({ length: term.rows }, (_, y) => buffer.getLine(buffer.baseY + y)?.translateToString(true));
+}
+const DELETED = ["row 1", "row 2", "row 3", "row 4", "row 7", "row 8", "row 9", "row 10", "row 11", "", "", "row 12"];
+
+describe("a full-screen program started after the terminal lost rows", () => {
+  it("needs help: xterm alone gets its rows wrong once the terminal has grown again", async () => {
+    const got = await deletedAfterGrowing((term, { cols, rows }) => term.resize(cols, rows));
+    expect(got, "xterm changed: if it now limits an empty alternate screen itself, delete limitEmptyFullScreen").not.toEqual(DELETED);
+  });
+
+  it("keeps its rows right after resizes to a known size", async () => {
+    expect(await deletedAfterGrowing((term, next) => topAnchoredResize(term, next))).toEqual(DELETED);
+  });
+
+  it("keeps its rows right after fits", async () => {
+    const got = await deletedAfterGrowing((term, next) => topAnchoredFit(term, { proposeDimensions: () => next, fit: () => term.resize(next.cols, next.rows) })());
+    expect(got).toEqual(DELETED);
+  });
+
+  it("still resizes and fits, and says so, when xterm's private lines are gone or can't be limited", () => {
+    const readOnly = { length: 0, get maxLength() { return 10; } };
+    for (const alt of [undefined, { y: 0 }, { y: 0, lines: {} }, { y: 0, lines: { length: 0 } }, { y: 0, lines: readOnly }]) {
+      const term = { rows: 10, buffer: { active: { type: "normal" } }, _core: { _bufferService: { buffers: { alt } } }, resize: vi.fn() };
+      const fit = { proposeDimensions: () => ({ cols: 20, rows: 8 }), fit: vi.fn() };
+      const missing = vi.fn();
+      topAnchoredResize(term, { cols: 20, rows: 8 }, missing);
+      expect(term.resize).toHaveBeenCalledTimes(1);
+      expect(missing).toHaveBeenCalledTimes(1);
+      topAnchoredFit(term, fit, missing)();
+      expect(fit.fit).toHaveBeenCalledTimes(1);
+      expect(missing).toHaveBeenCalledTimes(2);
+    }
   });
 });
 
