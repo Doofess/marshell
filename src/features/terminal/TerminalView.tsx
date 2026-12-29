@@ -56,7 +56,7 @@ export const blockedInput = (core: "live" | "ended" | "failed", paused: boolean)
 export const isTerminalReport = (data: string): boolean => /^\x1b\[(?:[IO]|<\d+;\d+;\d+[Mm]|M[\s\S]{3})$/.test(data);
 
 /**
- * What becomes of `data` while the session is paused; `typed` when a key press sent it. Keys and pastes are not sent, and the pane
+ * What becomes of `data` while the tab is paused; `typed` when a key press sent it. Keys and pastes are not sent, and the pane
  * says why. The terminal's answer to the question where the cursor is goes on: whoever asked did so before the pause, and the core
  * leaves the answer to this window (`Session::takes_input`). F3 with a modifier reads like one, so only the key press tells them apart.
  */

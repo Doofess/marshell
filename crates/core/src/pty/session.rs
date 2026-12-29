@@ -3,7 +3,7 @@ use super::dsr::{self, Answer, DsrFilter, Piece, Sent};
 use super::elevated::{self, HostLauncher, PtyControl};
 use super::freeze::{self, FreezeError, Frozen};
 use super::osc133::{Mark, Osc133Scanner, ShellState};
-use super::reflow::SessionScreen;
+use super::reflow::ReflowScreen;
 use crate::secrets;
 use crate::watch::Watch;
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
@@ -254,7 +254,7 @@ pub enum Pull {
 /// Rule: lock, change, drop. Never hold it across `.await` or I/O.
 struct Output {
     buf: OutputBuffer,
-    screen: SessionScreen,
+    screen: ReflowScreen,
     dsr: DsrFilter,
     marks: Osc133Scanner,
     attached: bool,
@@ -547,7 +547,7 @@ impl Session {
                         rows: size.rows,
                     },
                 ),
-                screen: SessionScreen::new(size.rows, size.cols),
+                screen: ReflowScreen::new(size.rows, size.cols),
                 dsr: DsrFilter::default(),
                 marks: Osc133Scanner::with_nonce(nonce),
                 attached: false,
@@ -1616,7 +1616,7 @@ mod tests {
             cwd: Mutex::new(None),
             output: Mutex::new(Output {
                 buf: OutputBuffer::new(SCROLLBACK_BYTES, Resize { cols: 80, rows: 24 }),
-                screen: SessionScreen::new(24, 80),
+                screen: ReflowScreen::new(24, 80),
                 dsr: DsrFilter::default(),
                 marks: Osc133Scanner::with_nonce(nonce.map(str::to_string)),
                 attached: false,

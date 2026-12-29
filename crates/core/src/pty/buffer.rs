@@ -147,7 +147,7 @@ impl OutputBuffer {
 
 #[cfg(test)]
 mod tests {
-    use super::super::reflow::SessionScreen;
+    use super::super::reflow::ReflowScreen;
     use super::*;
 
     #[test]
@@ -403,9 +403,9 @@ mod tests {
     }
 
     /// A terminal of the same size, redrawn from the snapshot of `screen`.
-    fn redrawn(screen: &vt100::Screen) -> SessionScreen {
+    fn redrawn(screen: &vt100::Screen) -> ReflowScreen {
         let (rows, cols) = screen.size();
-        let mut q = SessionScreen::new(rows, cols);
+        let mut q = ReflowScreen::new(rows, cols);
         q.process(&snapshot(screen));
         q
     }
@@ -445,8 +445,8 @@ mod tests {
     }
 
     /// Twelve rows, full: eleven lines and the prompt on the last row.
-    fn full_shell() -> SessionScreen {
-        let mut p = SessionScreen::new(12, 20);
+    fn full_shell() -> ReflowScreen {
+        let mut p = ReflowScreen::new(12, 20);
         for line in 1..=11 {
             p.process(format!("line {line}\r\n").as_bytes());
         }
@@ -502,7 +502,7 @@ mod tests {
     #[test]
     fn a_prompt_near_the_top_stays_where_it_is() {
         for (shell, leave) in [("", ""), ("\x1b[?1049h\x1b[12;1Hbar", "\x1b[?1049l")] {
-            let mut p = SessionScreen::new(12, 20);
+            let mut p = ReflowScreen::new(12, 20);
             p.process(format!("one\r\ntwo\r\nPS>{shell}").as_bytes());
             for rows in [5, 3, 12] {
                 p.resize(rows, 20);
@@ -536,7 +536,7 @@ mod tests {
     fn a_cursor_waiting_past_the_last_column_keeps_its_place_when_rows_go() {
         for (enter, leave) in [("", ""), ("\x1b[?1049h\x1b[Hdrawing", "\x1b[?1049l")] {
             for (cols, text) in [(14, "one\ntwo\n0123456789X"), (6, "one\ntwo\n01234X")] {
-                let mut p = SessionScreen::new(4, 10);
+                let mut p = ReflowScreen::new(4, 10);
                 p.process(format!("zero\r\none\r\ntwo\r\n0123456789{enter}").as_bytes());
                 p.resize(3, cols);
                 let mut q = redrawn(p.screen());

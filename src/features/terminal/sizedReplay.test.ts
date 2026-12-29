@@ -297,6 +297,28 @@ describe("SizedReplay", () => {
     expect(logLines((await dragged(text, 5)).term).length).toBeGreaterThan(9_900);
   }, 20_000);
 
+  it("keeps ten thousand rows, as many as the terminal's own scrollback, when it drops the oldest", async () => {
+    // Each line takes five rows at both widths, and what follows them is over a megabyte and adds no line.
+    const text = log(13_000, 150);
+    const rest = "\rPS> ".repeat(220_000);
+    const term = open(WIDE);
+    const w = windowTerminal(term, () => WIDE);
+    w.live(text.length + rest.length);
+    w.size(PANEL);
+    w.output(text);
+    for (let i = 0; i < 20; i++) {
+      w.size({ cols: 35, rows: 8 });
+      w.size(PANEL);
+    }
+    w.output(rest);
+    await parsed(term);
+    expect(w.replay.active).toBe(false);
+    // Those rows, and the seven above the prompt on the screen: 2,001 whole lines and two rows of one more.
+    const kept = logLines(term);
+    expect(kept).toHaveLength(2_001);
+    expect(kept.at(-1)).toMatch(/^log 13000 /);
+  }, 20_000);
+
   it("gives the scrollback back however the replay ends", async () => {
     const ends: [string, (w: ReturnType<typeof windowTerminal>, term: Terminal) => void][] = [
       ["the core ended", (w) => w.replay.stop()],

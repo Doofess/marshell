@@ -114,31 +114,30 @@ export function keepShellRows(term: unknown): () => boolean {
   };
 }
 
+/** Runs `resize`, which takes the terminal to `next`, and keeps a full-screen program's screen and the shell's under it right. */
+function topAnchored(term: unknown, next: Size | undefined, resize: () => void, missing: () => void): void {
+  const anchored = keepFullScreenTop(term, next);
+  const giveBack = keepShellRows(term);
+  resize();
+  const given = giveBack();
+  const limited = limitEmptyFullScreen(term);
+  if (!anchored || !given || !limited) missing();
+}
+
 /**
- * A fit that keeps a full-screen program's screen right: anchored first, for the size the fit addon is about to set, and limited
- * after. The addon measures again inside its own fit, so only a full-screen program pays for the second measurement; a shell is
- * fitted as before.
+ * A fit that keeps a full-screen program's screen right. The fit addon measures again inside its own fit, so only a full-screen
+ * program pays for the second measurement; a shell is fitted as before.
  */
 export function topAnchoredFit(term: unknown, fit: { proposeDimensions(): Size | undefined; fit(): void }, missing: () => void = reportMissingAnchor): () => void {
   return () => {
     const fullScreen = (term as Private | null)?.buffer?.active?.type === "alternate";
-    const anchored = !fullScreen || keepFullScreenTop(term, fit.proposeDimensions());
-    const giveBack = keepShellRows(term);
-    fit.fit();
-    const given = giveBack();
-    const limited = limitEmptyFullScreen(term);
-    if (!anchored || !given || !limited) missing();
+    topAnchored(term, fullScreen ? fit.proposeDimensions() : undefined, () => fit.fit(), missing);
   };
 }
 
 /** A resize to a known size (sizedReplay.ts), with the same care for a full-screen program's screen. */
 export function topAnchoredResize(term: { resize(cols: number, rows: number): void }, next: Size, missing: () => void = reportMissingAnchor): void {
-  const anchored = keepFullScreenTop(term, next);
-  const giveBack = keepShellRows(term);
-  term.resize(next.cols, next.rows);
-  const given = giveBack();
-  const limited = limitEmptyFullScreen(term);
-  if (!anchored || !given || !limited) missing();
+  topAnchored(term, next, () => term.resize(next.cols, next.rows), missing);
 }
 
 let reported = false;

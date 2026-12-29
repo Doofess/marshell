@@ -7,6 +7,9 @@
 //! `windowsPty` set (windowsPty.ts), and a short history is kept for it. The shell's screen under a full-screen program gets every
 //! size too, as in xterm with topAnchor.ts.
 //!
+//! The window sets `windowsPty` on Windows only. Without it xterm brings older lines back down when a terminal gets taller, which this
+//! screen doesn't do, so on Linux and macOS the two can differ there. They aren't checked yet.
+//!
 //! What vt100 can't be told or doesn't tell can still put the cursor a row off at a new width:
 //! - a typed line of several rows that had the cursor in it at a new width, and at the next width hasn't: xterm leaves its rows as
 //!   they are but remembers that they are one line;
@@ -23,18 +26,18 @@ use vt100::{Cell, Color, Parser, Screen};
 /// and every cell coloured it takes 11 ms, with 500 it is 18 ms.
 const HISTORY: usize = 300;
 
-/// vt100 keeps one more, for `SessionScreen::count`: a cleared row that may still be there is then never read.
+/// vt100 keeps one more, for `ReflowScreen::count`: a cleared row that may still be there is then never read.
 const KEPT: usize = HISTORY + 1;
 
-/// A session's own screen.
-pub(super) struct SessionScreen {
+/// The core's own screen of one terminal.
+pub(super) struct ReflowScreen {
     parser: Parser<ClearsHistory>,
     /// The rows of the shell's screen that went into the history under the full-screen program that runs now. As many come back when
     /// there is room again (`keepShellRows` in topAnchor.ts).
     went_under: usize,
 }
 
-impl SessionScreen {
+impl ReflowScreen {
     pub fn new(rows: u16, cols: u16) -> Self {
         Self {
             parser: Parser::new_with_callbacks(rows, cols, KEPT, ClearsHistory::default()),
@@ -166,7 +169,7 @@ impl vt100::Callbacks for ClearsHistory {
             return;
         }
         self.cleared = history(screen);
-        // As `SessionScreen::mark`, for what comes after.
+        // As `ReflowScreen::mark`, for what comes after.
         screen.set_scrollback(1);
     }
 }
@@ -462,7 +465,7 @@ mod tests {
 
     /// The cursor's rows, at the start and after each size.
     fn rows(size: (u16, u16), text: &str, sizes: &[(u16, u16)]) -> Vec<u16> {
-        let mut p = SessionScreen::new(size.1, size.0);
+        let mut p = ReflowScreen::new(size.1, size.0);
         p.process(text.as_bytes());
         let mut at = vec![p.screen().cursor_position().0];
         for &(cols, rows) in sizes {
@@ -550,9 +553,9 @@ mod tests {
             for new in [0, 1, 60, HISTORY, HISTORY + 38, HISTORY + 39, HISTORY + 40, HISTORY * 2] {
                 let text = lines(new % 6, "hello") + program + &lines(new / 6, &"漢".repeat(60)) + "PS>";
                 for clears in ["\x1b[3J", "\x1b[3Jhello\r\n\x1b[H\x1b[2J\x1b[3J"] {
-                    let mut p = SessionScreen::new(40, 20);
+                    let mut p = ReflowScreen::new(40, 20);
                     p.process((lines(old, "old") + "\x1b[H\x1b[2J" + clears).as_bytes());
-                    let mut fresh = SessionScreen::new(40, 20);
+                    let mut fresh = ReflowScreen::new(40, 20);
                     // In one piece, and in many.
                     p.process(text.as_bytes());
                     for piece in text.as_bytes().chunks(5) {
@@ -572,8 +575,8 @@ mod tests {
     }
 
     /// A red line, a blue bar without text, a saved green cursor and a prompt in bold with a sequence that isn't whole yet.
-    fn dressed() -> SessionScreen {
-        let mut p = SessionScreen::new(8, 10);
+    fn dressed() -> ReflowScreen {
+        let mut p = ReflowScreen::new(8, 10);
         p.process("\x1b[31mred漢red漢red\x1b[m\r\n\x1b[44m\x1b[K\x1b[m\r\nsa\x1b[32m\x1b7\x1b[mved\r\n".as_bytes());
         p.process(b"\x1b[?2004h\x1b[?25l\x1b[1mPS>\x1b[3");
         p
@@ -622,7 +625,7 @@ mod tests {
     /// Its first row too, whatever colours are set as the size changes.
     #[test]
     fn a_new_size_keeps_a_full_screen_programs_plain_top_row_plain() {
-        let mut p = SessionScreen::new(8, 40);
+        let mut p = ReflowScreen::new(8, 40);
         p.process(b"PS> vim\r\n\x1b[?1049h\x1b[2J\x1b[Hplain top\r\nsecond\x1b[41;1m");
         for (rows, cols) in [(9, 40), (9, 50)] {
             p.resize(rows, cols);
@@ -659,7 +662,7 @@ mod tests {
     #[test]
     fn a_cleared_history_leaves_the_screen_as_it_is() {
         for old in [20, 150] {
-            let mut p = SessionScreen::new(6, 20);
+            let mut p = ReflowScreen::new(6, 20);
             p.process(lines(old, "old").as_bytes());
             p.process(b"\x1b[2;5r\x1b[?6h\x1b[2;3Hhere\x1b[35m");
             let before = p.screen().clone();
@@ -677,7 +680,7 @@ mod tests {
     fn a_cleared_history_leaves_the_cursor_waiting_past_the_last_column() {
         for old in [0, 20, 150, HISTORY * 2] {
             for erased in ["", "\x1b[2K"] {
-                let mut p = SessionScreen::new(6, 20);
+                let mut p = ReflowScreen::new(6, 20);
                 p.process((lines(old, "old") + "\x1b[H" + &"x".repeat(20) + erased).as_bytes());
                 p.process(b"\x1b[3Jy");
                 assert_eq!(p.screen().cursor_position(), (1, 1), "{old} rows, {erased:?}");
@@ -698,7 +701,7 @@ mod tests {
             (seed >> 11) % below
         };
         for _ in 0..60 {
-            let mut p = SessionScreen::new(14, 60);
+            let mut p = ReflowScreen::new(14, 60);
             for _ in 0..25 {
                 let (rows, cols) = p.screen().size();
                 if rows > 1 && cols > 1 {
