@@ -110,6 +110,26 @@ describe("PtySocket: a replay's sizes", () => {
   });
 });
 
+describe("PtySocket: a dropped connection", () => {
+  it("is told when it is lost and tried again, and not when the terminal goes or its program ended", () => {
+    const onDropped = vi.fn();
+    const lost = new PtySocket(endpoint, "tab", { ...handlers, onDropped });
+    FakeWebSocket.instances[0]!.open();
+    expect(onDropped).not.toHaveBeenCalled();
+    FakeWebSocket.instances[0]!.close();
+    expect(onDropped).toHaveBeenCalledTimes(1);
+    lost.close();
+    expect(onDropped).toHaveBeenCalledTimes(1);
+
+    new PtySocket(endpoint, "tab", { ...handlers, onDropped });
+    const ws = FakeWebSocket.instances.at(-1)!;
+    ws.open();
+    ws.onmessage?.({ data: new Uint8Array([FRAME.EXIT, 0, 0, 0, 0]).buffer });
+    ws.close();
+    expect(onDropped).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("PtySocket for an administrator session", () => {
   const sink = () => ({ input: vi.fn().mockResolvedValue(undefined), resize: vi.fn().mockResolvedValue(undefined) });
 

@@ -31,7 +31,9 @@ function windowTerminal(term: Terminal, own: () => Size | null) {
   const settle = vi.fn(() => expect(replay.active).toBe(false));
   const replay = new SizedReplay(term, gate, own, settle);
   term.onResize(({ cols, rows }) => {
-    if (!replay.active) told.push({ cols, rows });
+    if (replay.active) return;
+    told.push({ cols, rows });
+    replay.fitted();
   });
   let at = 0;
   return {
@@ -146,6 +148,69 @@ describe("SizedReplay", () => {
     expect(term.buffer.normal.length).toBe(plain.buffer.normal.length);
   });
 
+  /** The screen, row by row. */
+  const screen = (term: Terminal) => Array.from({ length: term.rows }, (_, y) => term.buffer.active.getLine(term.buffer.active.baseY + y)?.translateToString(true));
+  /** A program in the middle of its work: what it drew, and what it draws next without looking again. */
+  const PROGRAMS: [string, string, string][] = [
+    // Rows 1 to 13 scroll above a line of the program's own: apt's progress bar, tmux.
+    ["a line of its own at the bottom", "one\r\ntwo\r\n\x1b[1;13r\x1b[14;1H[ status line ]\x1b[13;1Hbefore", "\r\nafter 1\r\nafter 2\r\nafter 3"],
+    ["the same on the alternate screen", "\x1b[?1049h\x1b[H\x1b[1;13r\x1b[14;1H[ status line ]\x1b[13;1Hbefore", "\r\nafter 1\r\nafter 2\r\nafter 3"],
+    ["a cursor waiting past the last column", "x".repeat(35) + "Y", "Z next"],
+  ];
+
+  it("leaves a running program's scroll region and waiting cursor alone when the size stays the same", async () => {
+    for (const [name, drawn, next] of PROGRAMS) {
+      const live = open(TALLER);
+      live.write(drawn + next);
+      const term = open(TALLER);
+      const w = windowTerminal(term, () => TALLER);
+      w.live(drawn.length);
+      w.size(TALLER);
+      w.output(drawn);
+      w.output(next);
+      await Promise.all([parsed(live), parsed(term)]);
+      expect(screen(term), name).toEqual(screen(live));
+      // The socket drops and comes back, with output meanwhile.
+      const at = drawn.length + next.length;
+      live.write(drawn + next);
+      w.live(at + drawn.length);
+      w.size(TALLER);
+      w.output(drawn);
+      w.output(next);
+      await Promise.all([parsed(live), parsed(term)]);
+      expect(screen(term), `${name}, after a reconnect`).toEqual(screen(live));
+    }
+  });
+
+  it("leaves a running program what the same sizes left it in the terminal that lived through them", async () => {
+    const narrower = { cols: 30, rows: 14 };
+    const wider = { cols: 60, rows: 14 };
+    for (const [name, drawn, next] of PROGRAMS) {
+      for (const sizes of [[TALLER, wider], [wider, TALLER], [narrower, TALLER, wider], [TALLER, TAB, TALLER], [TALLER, TAB, narrower, TAB]]) {
+        const live = open(TAB);
+        const term = open(TAB);
+        const w = windowTerminal(term, () => TAB);
+        w.live((drawn + next).length * sizes.length);
+        for (const size of sizes) {
+          await parsed(live);
+          live.resize(size.cols, size.rows);
+          live.write(drawn + next);
+          w.size(size);
+          w.output(drawn + next);
+        }
+        await parsed(live);
+        live.resize(TAB.cols, TAB.rows);
+        live.write(next);
+        w.output(next);
+        await Promise.all([parsed(live), parsed(term)]);
+        const which = `${name}: ${sizes.map(({ cols }) => cols).join(", ")}`;
+        expect(screen(term), which).toEqual(screen(live));
+        expect(lines(term), which).toEqual(lines(live));
+        expect(term.options.scrollback, which).toBe(10_000);
+      }
+    }
+  });
+
   it("keeps the history through every size between, and holds only what that size needs", async () => {
     const text = log(5000, 150);
     const term = open(WIDE);
@@ -159,8 +224,8 @@ describe("SizedReplay", () => {
       w.output(output);
     }
     await parsed(term);
-    // Ten thousand rows and the screen's own, times the rows that one of the tab's takes.
-    expect(scrollback).toEqual([[36, 60_294], [100, 20_098], [183, 10_049], [36, 60_294]]);
+    // Ten thousand rows and the screen's own, times the rows that one of the tab's takes; at the tab's own width its own setting.
+    expect(scrollback).toEqual([[36, 60_294], [100, 20_098], [183, 10_000], [36, 60_294]]);
     expect(logLines(term)).toHaveLength(5000);
   });
 
@@ -179,6 +244,51 @@ describe("SizedReplay", () => {
       expect(logLines(term)).toHaveLength(3000);
     }
   });
+
+  /** The panel dragged to a new width and back `times` times, a prompt drawn at each, with `text` spread over them. */
+  async function dragged(text: string, times: number) {
+    const term = open(WIDE);
+    const w = windowTerminal(term, () => WIDE);
+    const redraw = "\x1b[14;1H\x1b[KPS>\r\x1b[K";
+    // Every line of `log` is as long as the first, so each piece ends with one.
+    const line = text.indexOf("\n") + 1;
+    const cut = (i: number) => Math.floor((i * text.length) / times / line) * line;
+    const pieces = Array.from({ length: times }, (_, i) => text.slice(cut(i), cut(i + 1)));
+    w.live(text.length + redraw.length * times * 2);
+    // What one resize costs is the rows it goes through.
+    let rows = 0;
+    term.onResize(() => (rows += term.buffer.normal.length));
+    for (const piece of pieces) {
+      w.size({ cols: 40, rows: 14 });
+      w.output(redraw);
+      w.size(TALLER);
+      w.output(redraw + piece);
+    }
+    await parsed(term);
+    expect(w.replay.active).toBe(false);
+    expect(term.options.scrollback).toBe(10_000);
+    return { term, rows };
+  }
+
+  it("keeps every line of 1 MB of output, however many sizes it was written at", async () => {
+    const { term, rows } = await dragged(log(6_500, 150), 100);
+    // More than the work a longer output is allowed.
+    expect(rows).toBeGreaterThan(2_500_000);
+    expect(logLines(term)).toHaveLength(6_500);
+  }, 20_000);
+
+  it("drops the oldest lines of a longer output rather than draw a long history again at each of its many sizes", async () => {
+    const text = log(26_000, 150);
+    const { term, rows } = await dragged(text, 100);
+    // Without that, its two hundred sizes go through 8 million rows.
+    expect(rows).toBeLessThan(5_000_000);
+    // The last of it is there, a megabyte at least.
+    const kept = logLines(term);
+    expect(kept.at(-1)).toMatch(/^log 26000 /);
+    expect(kept.length).toBeGreaterThan(6_890);
+    // A few sizes cost little, so nothing goes for them: as many lines as the tab's own ten thousand rows hold.
+    expect(logLines((await dragged(text, 5)).term).length).toBeGreaterThan(9_900);
+  }, 20_000);
 
   it("gives the scrollback back however the replay ends", async () => {
     const ends: [string, (w: ReturnType<typeof windowTerminal>, term: Terminal) => void][] = [
@@ -233,6 +343,49 @@ describe("SizedReplay", () => {
     term.write("screen", () => w.replay.parsed(900));
     await parsed(term);
     expect(sizeOf(term)).toEqual(TAB);
+  });
+
+  it("keeps the lines of a terminal that was never shown until it is, then no more than any other", async () => {
+    const text = log(5000, 150);
+    const drawn = "\x1b[1;13r\x1b[14;1H[ status line ]\x1b[13;1H";
+    const term = open({ cols: 80, rows: 24 });
+    let own: Size | null = null;
+    const w = windowTerminal(term, () => own);
+    w.live(text.length + drawn.length, TALLER);
+    w.size(TALLER);
+    w.output(text + drawn);
+    w.output("\r\nafter");
+    await parsed(term);
+    expect(sizeOf(term)).toEqual(TALLER);
+    // The program is still running at that size, so its own line stays where it is.
+    expect(screen(term).slice(-2)).toEqual(["after", "[ status line ]"]);
+    // Three of the panel's rows for each of the ten thousand a hidden terminal keeps at xterm's 80 columns, and no more.
+    expect(term.options.scrollback).toBe(30_072);
+    // Shown: the fit gives it the tab's size.
+    own = WIDE;
+    term.resize(WIDE.cols, WIDE.rows);
+    expect(logLines(term).length).toBeGreaterThan(4_980);
+    expect(term.options.scrollback).toBe(10_000);
+    expect(w.told).toEqual([WIDE]);
+  });
+
+  it("gives the scrollback back at the first fit that changes the size, also after another replay", async () => {
+    const term = open({ cols: 80, rows: 24 });
+    let own: Size | null = null;
+    const w = windowTerminal(term, () => own);
+    w.live(5, PANEL);
+    w.size(PANEL);
+    w.output("hello");
+    await parsed(term);
+    // Shown in a panel of the very size the program has: no resize, and the socket drops and comes back.
+    own = PANEL;
+    w.live(9, PANEL);
+    w.size(PANEL);
+    w.output("more");
+    await parsed(term);
+    expect(w.replay.active).toBe(false);
+    term.resize(TALLER.cols, TALLER.rows);
+    expect(term.options.scrollback).toBe(10_000);
   });
 
   it("has nothing to do when the core has nothing to replay", async () => {
@@ -321,6 +474,103 @@ describe("SizedReplay", () => {
     w.replay.stop();
     await parsed(term);
     expect(w.settle).toHaveBeenCalledTimes(1);
+  });
+
+  describe("covers the terminal while it is drawn at a size that isn't its own", () => {
+    /** The replay with a note of each time it is covered or shown again, and the terminal's size at that moment. */
+    function covered(own: Size | null, start: Size = TAB) {
+      const term = open(start);
+      const heard: string[] = [];
+      const gate = new ReplayGate();
+      const note = (what: string) => void heard.push(`${what} ${term.cols}x${term.rows}`);
+      const replay = new SizedReplay(term, gate, () => own, () => note("settled"), (on) => note(on ? "covered" : "shown"));
+      const output = (text: string, end: number) => term.write(text, () => replay.parsed(end));
+      return { term, replay, heard, output };
+    }
+
+    it("covers it before the first size that differs, and shows it once it has its own again", async () => {
+      const { term, replay, heard, output } = covered(TAB);
+      replay.live(9, TAB);
+      replay.size(TAB);
+      output("one", 3);
+      replay.size(PANEL);
+      output("two", 6);
+      replay.size(TAB);
+      output("six", 9);
+      // The first callback runs in xterm's queue, so nothing is covered for output that hasn't come to its turn.
+      expect(heard).toEqual([]);
+      await parsed(term);
+      expect(heard).toEqual(["covered 120x40", "settled 120x40", "shown 120x40"]);
+    });
+
+    it("never covers a replay at the size the terminal has", async () => {
+      const { term, replay, heard, output } = covered(TAB);
+      replay.live(3, TAB);
+      replay.size(TAB);
+      output("one", 3);
+      await parsed(term);
+      expect(heard).toEqual(["settled 120x40"]);
+    });
+
+    it("shows it however the replay ends", async () => {
+      const ends: [string, (c: ReturnType<typeof covered>) => void][] = [
+        ["the core ended", ({ replay }) => replay.stop()],
+        ["the socket dropped", ({ replay }) => replay.dropped()],
+        ["the terminal went away", ({ replay }) => replay.dispose()],
+        ["a reset came", ({ replay, term, output }) => (term.reset(), replay.size(TALLER), output("screen", 900))],
+      ];
+      for (const own of [TAB, null]) {
+        for (const [name, end] of ends) {
+          const c = covered(own);
+          c.replay.live(500, PANEL);
+          c.replay.size(PANEL);
+          c.output("half", 4);
+          await parsed(c.term);
+          expect(c.heard.at(-1), name).toBe("covered 120x40");
+          end(c);
+          await parsed(c.term);
+          expect(c.heard.at(-1), name).toMatch(/^shown/);
+          expect(c.heard.filter((h) => h.startsWith("shown")), name).toHaveLength(1);
+        }
+      }
+    });
+
+    it("goes on and shows it when xterm fails at one of the sizes", async () => {
+      // xterm 6.0 can throw while a full-screen program's terminal grows after it shrank; thrown from its queue, that stops all output.
+      const said = vi.spyOn(console, "error").mockImplementation(() => {});
+      const { term, replay, heard, output } = covered(TAB);
+      const resize = term.resize.bind(term);
+      let calls = 0;
+      term.resize = (cols, rows) => {
+        if (++calls === 2) throw new Error("no such line");
+        resize(cols, rows);
+      };
+      replay.live(6, TAB);
+      replay.size(PANEL);
+      output("one", 3);
+      replay.size(TALLER);
+      output("two", 6);
+      await parsed(term);
+      expect(heard).toEqual(["covered 120x40", "settled 120x40", "shown 120x40"]);
+      expect(lines(term)).toEqual(["onetwo"]);
+      expect(said).toHaveBeenCalledTimes(1);
+      said.mockRestore();
+    });
+
+    it("shows what came before the socket dropped, also what xterm hasn't parsed yet, and covers it again when the rest comes", async () => {
+      const { term, replay, heard, output } = covered(TAB);
+      replay.live(6, TAB);
+      replay.size(PANEL);
+      output("one", 3);
+      replay.dropped();
+      await parsed(term);
+      expect(heard).toEqual(["covered 120x40", "shown 36x8"]);
+      replay.live(6, TAB);
+      replay.size(PANEL);
+      output("two", 6);
+      await parsed(term);
+      expect(heard.slice(2)).toEqual(["covered 36x8", "settled 120x40", "shown 120x40"]);
+    });
   });
 
   it("leaves a terminal that went away alone", async () => {

@@ -288,13 +288,13 @@ export function TerminalView({ endpoint, tabId, elevated = false, placeholder, o
       return true;
     });
 
+    // Replies xterm generates while it parses output from before this terminal attached answer nobody (#60).
+    const gate = new ReplayGate();
     // Shell integration marks (OSC 133): remember each prompt's line, and mark a finished command's exit code beside it.
-    const tracker = trackPrompts(term);
+    const tracker = trackPrompts(term, () => gate.replaying);
     promptsRef.current = tracker.prompts;
     // Whether PowerShell's own prompt holds pasted lines until Enter (heldPaste.ts).
     const heldLines = trackHeldLines(term);
-    // Replies xterm generates while it parses output from before this terminal attached answer nobody (#60).
-    const gate = new ReplayGate();
     // Mode 2031: tell a program that asked when the terminal switches between dark and light. The answer to a 996 query
     // does not pass through term.onData, so it asks the gate itself; a notice is never held back.
     const schemeMode = trackColorSchemeMode(
@@ -306,9 +306,13 @@ export function TerminalView({ endpoint, tabId, elevated = false, placeholder, o
     // Saved output is drawn at the sizes it was written for, then the terminal takes the size it had, the one the core was told
     // (one that was never shown keeps the program's until it is), and fits again in case its host changed meanwhile.
     const replay = new SizedReplay(term, gate, () => sentSizeRef.current, () => {
+      tracker.replayed();
       if (hold.held()) return;
       fitIfShown();
       sendFirstSize();
+    }, (covered) => {
+      el.toggleAttribute("data-replaying", covered);
+      if (!covered) sync?.appears();
     });
     replayRef.current = replay;
     let lastInputError = "";
@@ -325,6 +329,7 @@ export function TerminalView({ endpoint, tabId, elevated = false, placeholder, o
       },
       onLive: (seq, size) => replay.live(seq, size),
       onReplaySize: (size) => replay.size(size),
+      onDropped: () => replay.dropped(),
       onReset: (seq, screen) => {
         if (screen.length > 0) {
           setGotOutput(true);
@@ -372,6 +377,7 @@ export function TerminalView({ endpoint, tabId, elevated = false, placeholder, o
       term.onResize(({ cols, rows }) => {
         if (replay.active) return sync?.resizedElsewhere();
         reportSize(cols, rows);
+        replay.fitted();
       }),
       term.onWriteParsed(() => meter.markOutput()),
       tracker,

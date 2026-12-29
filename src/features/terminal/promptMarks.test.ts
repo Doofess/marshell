@@ -1,3 +1,4 @@
+import { Terminal } from "@xterm/xterm";
 import { describe, expect, it } from "vitest";
 import { jumpFrom, jumpWords, parseOsc133, promptTarget, trackPrompts } from "./promptMarks";
 
@@ -126,6 +127,94 @@ describe("trackPrompts", () => {
     const tracker = trackPrompts(t as never);
     t.send("A");
     tracker.reset();
+    expect(tracker.prompts).toHaveLength(0);
+  });
+});
+
+/** With the installed xterm: a terminal made anew ends up with the prompts of the one that lived through the output (#745). */
+describe("trackPrompts during a replay", () => {
+  type Step = { size: [cols: number, rows: number] } | { text: string };
+  const write = (term: Terminal, text: string) => new Promise<void>((done) => term.write(text, done));
+  /** `count` prompts, each with a command that ends in `exit`, over eleven lines of up to `length` characters. */
+  const work = (count: number, length = 100, exit = (i: number) => i % 3) =>
+    Array.from({ length: count }, (_, i) => {
+      const output = Array.from({ length: 11 }, (_, n) => `${i}.${n} `.padEnd(6 + ((i * 7 + n * 31) % length), "x") + "\r\n").join("");
+      return `\x1b]133;A\x07PS C:\\dev\\stackade> pnpm test ${i}\r\n\x1b]133;C\x07${output}\x1b]133;D;${exit(i)}\x07`;
+    }).join("");
+
+  /** Runs the steps as a replay, or as the terminal that lived through them, then gives both the tab's size. */
+  async function run(steps: Step[], replay: boolean, scrollback = 60_000) {
+    const term = new Terminal({ cols: 36, rows: 14, scrollback, allowProposedApi: true });
+    const marked = new Set<{ line: number }>();
+    const decorate = term.registerDecoration.bind(term);
+    term.registerDecoration = (o) => (marked.add(o.marker), o.marker.onDispose(() => marked.delete(o.marker)), decorate(o));
+    let replaying = replay;
+    const tracker = trackPrompts(term, () => replaying);
+    let most = 0;
+    for (const step of steps) {
+      if ("size" in step) term.resize(...step.size);
+      else {
+        for (let at = 0; at < step.text.length; at += 4096) term.write(step.text.slice(at, at + 4096), () => (most = Math.max(most, term.markers.length)));
+        await write(term, "");
+      }
+    }
+    term.resize(183, 49);
+    replaying = false;
+    tracker.replayed();
+    const result = () => ({
+      prompts: tracker.prompts.map(({ marker, exit }) => [marker.line, exit]),
+      marks: [...marked].map(({ line }) => line).sort((a, b) => a - b),
+    });
+    return { term, tracker, most, result };
+  }
+
+  const CASES: [string, Step[], number?][] = [
+    ["one size", [{ text: work(800) }]],
+    ["a scrollback that drops the oldest", [{ text: work(800) }], 9_000],
+    ["many widths", Array.from({ length: 24 }, (_, i) => [{ size: [30 + ((i * 11) % 40), 10 + (i % 5)] as [number, number] }, { text: work(60) }]).flat()],
+    ["a wide tab first", [{ size: [183, 49] }, { text: work(300) }, { size: [36, 14] }, { text: work(300) }]],
+    ["the screen cleared now and then", Array.from({ length: 10 }, () => [{ text: work(60) }, { text: "\x1b[H\x1b[2J" }]).flat()],
+    ["the history cleared", [{ text: work(300) }, { text: "\x1b[H\x1b[2J\x1b[3J" }, { text: work(200) }]],
+    ["a command that runs for long", [{ text: work(300) }, { text: "\x1b]133;A\x07PS> long\r\n\x1b]133;C\x07" + "output\r\n".repeat(3000) + "\x1b]133;D;1\x07" }, { text: work(3) }]],
+    ["prompts and nothing else", [{ text: "\x1b]133;A\x07PS>\r\n".repeat(2000) }]],
+  ];
+  it.each(CASES)("ends with the same prompts and exit codes: %s", async (_name, steps, scrollback) => {
+    const lived = await run(steps, false, scrollback);
+    const replayed = await run(steps, true, scrollback);
+    expect(replayed.result()).toEqual(lived.result());
+    expect(replayed.result().prompts.length).toBeGreaterThan(100);
+  });
+
+  it.each([0, 1, 2])("loses none when some follow output that ended in the middle of a wrapped line (%i)", async (from) => {
+    // Every third output has no line end, so the next prompt stands in its wrapped rest, which a wider size joins to it.
+    const open = Array.from({ length: 1200 }, (_, i) => `\x1b]133;A\x07PS> ${i}\r\n\x1b]133;C\x07${(i + from) % 3 ? "output\r\n" : "o".repeat(50)}\x1b]133;D;0\x07`).join("");
+    const steps: Step[] = [{ text: open }, { size: [90, 20] }, { text: "PS>" }];
+    const lived = (await run(steps, false)).result();
+    const replayed = (await run(steps, true)).result();
+    expect(lived.prompts.length).toBeGreaterThan(790);
+    // xterm drops a marker whose row it joins; one that was set aside comes back at the start of its line.
+    expect(replayed.prompts).toEqual(expect.arrayContaining(lived.prompts.filter(([line]) => line !== undefined)));
+  });
+
+  it("follows only the last prompts meanwhile, since xterm tells every marker of every row it drops", async () => {
+    const { most, tracker } = await run([{ text: work(3000) }], true);
+    expect(tracker.prompts.length).toBeGreaterThan(1500);
+    expect(most).toBeLessThan(200);
+  });
+
+  it("gives the prompts back when a full-screen program that the replay ended in is left", async () => {
+    const steps: Step[] = [{ text: work(300) }, { text: "\x1b[?1049h\x1b[2Jdrawing" }];
+    const lived = await run(steps, false);
+    const replayed = await run(steps, true);
+    for (const { term } of [lived, replayed]) await write(term, "\x1b[?1049lPS>");
+    expect(replayed.result()).toEqual(lived.result());
+    expect(replayed.result().prompts).toHaveLength(300);
+  });
+
+  it("forgets the ones it set aside on a reset", async () => {
+    const { tracker, term } = await run([{ text: work(300) }, { text: "\x1b[?1049h" }], true);
+    tracker.reset();
+    await write(term, "\x1b[?1049l");
     expect(tracker.prompts).toHaveLength(0);
   });
 });

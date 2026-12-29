@@ -22,6 +22,13 @@
   background-color: transparent;
 }
 
+/* Saved output is drawn at the sizes it was written for (sizedReplay.ts), which showed it scrolling by in a corner: only the
+   background shows until it is over. Opacity, so the keyboard stays in the terminal, its text stays there for a screen reader and
+   its cells keep their size. */
+.terminal-host[data-replaying] .xterm > * {
+  opacity: 0;
+}
+
 .live-app {
   position: relative;
   block-size: 100%;

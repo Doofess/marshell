@@ -87,9 +87,14 @@ export class ReplayGate {
     this.parsedUpTo = upTo;
   }
 
+  /** The bytes from before this renderer attached that aren't parsed yet. */
+  get left(): number {
+    return Math.max(0, this.liveFrom - this.parsedUpTo);
+  }
+
   /** Some output from before this renderer attached isn't parsed yet. */
   get replaying(): boolean {
-    return this.parsedUpTo < this.liveFrom;
+    return this.left > 0;
   }
 
   allows(data: string): boolean {

@@ -63,6 +63,22 @@ describe("TerminalView: the replay's sizes", () => {
     expect(src.match(/fitRef\.current\?\.fit\(\)/g)).toHaveLength(1);
     expect(src.match(/socketRef\.current\?\.resize\(|socket\.resize\(/g)).toHaveLength(1);
   });
+  it("covers the terminal without hiding it from the keyboard, a screen reader or the fit, and draws it as it appears", () => {
+    expect(src).toMatch(/\(covered\) => \{\s*el\.toggleAttribute\("data-replaying", covered\);\s*if \(!covered\) sync\?\.appears\(\);\s*\}/);
+    expect(src).toMatch(/onDropped: \(\) => replay\.dropped\(\)/);
+    const css = readFileSync(new URL("../../styles/app.css", import.meta.url), "utf8");
+    // Opacity alone: display and visibility would take the focus and the text away, and the first also the measured size. The
+    // background is the .xterm element's own, so only what is in it goes.
+    const rule = /\.terminal-host\[data-replaying\] \.xterm > \* \{([^}]*)\}/.exec(css)?.[1]?.trim();
+    expect(rule).toBe("opacity: 0;");
+  });
+  it("brings the prompts back once the replay is over", () => {
+    expect(src).toMatch(/trackPrompts\(term, \(\) => gate\.replaying\)/);
+    expect(src).toMatch(/\(\) => sentSizeRef\.current,\s*\(\) => \{\s*tracker\.replayed\(\);/);
+  });
+  it("takes the replay's scrollback back at the terminal's own resize", () => {
+    expect(src).toMatch(/reportSize\(cols, rows\);\s*replay\.fitted\(\);/);
+  });
   it("ends the replay before the line that says the core is gone, and with the terminal", () => {
     expect(src.indexOf("replay.stop();")).toBeGreaterThan(-1);
     expect(src.indexOf("replay.stop();")).toBeLessThan(src.indexOf("? ENDED_LINE"));

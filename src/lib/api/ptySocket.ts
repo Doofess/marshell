@@ -12,6 +12,8 @@ export interface PtyHandlers {
   /** The replayed output, or the reset, that follows was written for this size (#745). The core has it already: it is never sent back. */
   onReplaySize(size: Resize): void;
   onExit(code: number): void;
+  /** The connection was lost, or a new try failed; it is tried again, for as long as it takes. */
+  onDropped?(): void;
   /** The window's own path for an administrator session refused a keystroke or a size; `message` is the core's sentence. */
   onInputError?(message: string): void;
 }
@@ -67,6 +69,7 @@ export class PtySocket {
     ws.onclose = () => {
       this.ws = null;
       if (this.done) return;
+      this.handlers.onDropped?.();
       const delay = Math.min(2000, 100 * 2 ** this.retries++);
       this.retryTimer = setTimeout(() => {
         this.retryTimer = null;

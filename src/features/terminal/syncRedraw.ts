@@ -61,6 +61,11 @@ export type SyncRedraw = {
    * them on the next frame before anything is painted. The next `deviceResized` draws then, whatever size the canvas is back at.
    */
   resizedElsewhere(): void;
+  /**
+   * The terminal was covered while a replay resized it (sizedReplay.ts) and is shown in this frame: draws every row now, also
+   * when a program holds synchronized output, which keeps xterm's own next draw back.
+   */
+  appears(): void;
   /** For a device-pixel ResizeObserver on the canvas, made after xterm's own: draws when xterm set the canvas's size again. */
   deviceResized(): void;
 };
@@ -95,6 +100,7 @@ export function syncRedraw(
     resizedElsewhere() {
       drawnAt = { width: 0, height: 0 };
     },
+    appears: draw,
     deviceResized() {
       const c = canvas();
       if (c && drawnAt && (c.width !== drawnAt.width || c.height !== drawnAt.height)) draw();

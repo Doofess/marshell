@@ -131,6 +131,18 @@ describe("syncRedraw", () => {
     expect(redraw).toHaveBeenCalledTimes(1);
   });
 
+  it("draws every row when a covered terminal appears, and once more if xterm then sets the canvas's size", () => {
+    const { sync, redraw, canvas } = setup();
+    sync.resizedElsewhere();
+    sync.appears();
+    expect(redraw.mock.calls).toEqual([[0, 23]]);
+    sync.deviceResized();
+    expect(redraw).toHaveBeenCalledTimes(1);
+    canvas.width += 1;
+    sync.deviceResized();
+    expect(redraw).toHaveBeenCalledTimes(2);
+  });
+
   it("draws for a device size after a resize that wasn't a fit, though the canvas is back at the size it was drawn at", () => {
     const { sync, redraw } = setup();
     sync.fit();
