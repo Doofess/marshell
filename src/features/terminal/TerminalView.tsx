@@ -55,6 +55,16 @@ export const blockedInput = (core: "live" | "ended" | "failed", paused: boolean)
 /** Focus reports (`CSI I`/`CSI O`) and mouse reports (SGR, or X10's `CSI M` plus three bytes): the terminal sends these itself, so they are not typing. */
 export const isTerminalReport = (data: string): boolean => /^\x1b\[(?:[IO]|<\d+;\d+;\d+[Mm]|M[\s\S]{3})$/.test(data);
 
+/**
+ * What becomes of `data` while the session is paused; `typed` when a key press sent it. Keys and pastes are not sent, and the pane
+ * says why. The terminal's answer to the question where the cursor is goes on: whoever asked did so before the pause, and the core
+ * leaves the answer to this window (`Session::takes_input`). F3 with a modifier reads like one, so only the key press tells them apart.
+ */
+export function whilePaused(data: string, typed: boolean): "send" | "drop" | "say" {
+  if (!typed && /^\x1b\[\d+;\d+R$/.test(data)) return "send";
+  return isTerminalReport(data) ? "drop" : "say";
+}
+
 type Props = {
   endpoint: Endpoint;
   tabId: string;
@@ -368,11 +378,21 @@ export function TerminalView({ endpoint, tabId, elevated = false, placeholder, o
       term.write(e.kind === "restarted" ? ENDED_LINE : FAILED_LINE);
     }).catch(() => () => {}); // Outside Tauri (tests, a plain browser) there are no core events.
 
+    // xterm tells of a key press just before it sends the key.
+    let pressed: string | null = null;
     const subs = [
+      term.onKey(({ key }) => (pressed = key)),
       term.onData((d) => {
+        const typed = pressed === d;
+        pressed = null;
         if (core !== "live") return;
         if (!gate.allows(d)) return;
-        if (blockedInput(core, pausedRef.current)) return isTerminalReport(d) ? undefined : blockedRef.current?.();
+        if (blockedInput(core, pausedRef.current)) {
+          const then = whilePaused(d, typed);
+          if (then === "send") socket.sendInput(d);
+          else if (then === "say") blockedRef.current?.();
+          return;
+        }
         meter.markInput();
         socket.sendInput(d);
       }),

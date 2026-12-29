@@ -1,8 +1,9 @@
 import { readFileSync } from "node:fs";
+import { Terminal } from "@xterm/xterm";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { Endpoint } from "../../generated/Endpoint";
-import { TerminalView, blockedInput, isTerminalReport, terminalOptions } from "./TerminalView";
+import { TerminalView, blockedInput, isTerminalReport, terminalOptions, whilePaused } from "./TerminalView";
 
 const endpoint: Endpoint = { port: 1, token: "t", platform: "windows" };
 
@@ -145,6 +146,40 @@ describe("blockedInput", () => {
     expect(blockedInput("live", false)).toBe(false);
     expect(blockedInput("ended", true)).toBe(false);
     expect(blockedInput("failed", true)).toBe(false);
+  });
+});
+
+describe("whilePaused", () => {
+  /** What the installed xterm sends by itself for `output`, and what becomes of each in a paused session. */
+  const answers = async (output: string) => {
+    const term = new Terminal({ cols: 80, rows: 24, allowProposedApi: true });
+    const sent: [string, string][] = [];
+    term.onData((data) => sent.push([data, whilePaused(data, false)]));
+    await new Promise<void>((done) => term.write(output, done));
+    return sent;
+  };
+  it("sends the terminal's answer to the question where the cursor is, whose program asked before the pause, and says nothing", async () => {
+    // The first reads like F3 with a modifier.
+    expect(await answers("PS>\x1b[6n")).toEqual([["\x1b[1;4R", "send"]]);
+    expect(await answers("\r\n\r\nPS>\x1b[6n")).toEqual([["\x1b[3;4R", "send"]]);
+  });
+  it("says that the session is paused for every key, F3 with a modifier too, and sends none", () => {
+    for (const key of ["a", "\r", "\x1b[A", "\x1b[1;2R"]) expect(whilePaused(key, true), key).toBe("say");
+    // A paste or a dictated word comes without a key press.
+    expect(whilePaused("hello", false)).toBe("say");
+  });
+  it("drops focus and mouse reports in silence", () => {
+    expect(whilePaused("\x1b[I", false)).toBe("drop");
+    expect(whilePaused("\x1b[<0;12;5M", false)).toBe("drop");
+  });
+  it("hears of each key press just before what xterm sends for it", () => {
+    const src = readFileSync(new URL("./TerminalView.tsx", import.meta.url), "utf8");
+    expect(src).toMatch(/term\.onKey\(\(\{ key \}\) => \(pressed = key\)\)/);
+    expect(src).toMatch(/term\.onData\(\(d\) => \{\s*const typed = pressed === d;\s*pressed = null;/);
+    expect(src).toMatch(/const then = whilePaused\(d, typed\);\s*if \(then === "send"\) socket\.sendInput\(d\);\s*else if \(then === "say"\) blockedRef\.current\?\.\(\);\s*return;/);
+    // xterm's own order, which the above goes by: a new version may change it.
+    const xterm = readFileSync(new URL("../../../node_modules/@xterm/xterm/src/browser/CoreBrowserTerminal.ts", import.meta.url), "utf8");
+    expect(xterm).toMatch(/this\._onKey\.fire\(\{ key: result\.key, domEvent: event \}\);\s*this\._showCursor\(\);\s*this\.coreService\.triggerDataEvent\(result\.key, true\);/);
   });
 });
 

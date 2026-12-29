@@ -34,6 +34,19 @@ pub(crate) struct Frozen {
     groups: Vec<i32>,
 }
 
+#[cfg(test)]
+impl Frozen {
+    /// Nothing was stopped: a test's terminal over no pty is paused with it.
+    pub(crate) fn nothing() -> Self {
+        Self {
+            #[cfg(windows)]
+            threads: vec![],
+            #[cfg(unix)]
+            groups: vec![],
+        }
+    }
+}
+
 /// Freezes the tree rooted at `pid`. Either all of it is frozen or none of it.
 /// `foreground` is the terminal's foreground process group, if known. On Unix an interactive shell
 /// puts its foreground job in a group of its own, which the session's group does not include.

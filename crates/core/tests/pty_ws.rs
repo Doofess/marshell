@@ -1,9 +1,13 @@
 mod common;
 
 use futures_util::{SinkExt, StreamExt};
-use stackade_core::pty::Pull;
+use stackade_core::pty::elevated::PtyControl;
+use stackade_core::pty::{PtyParts, Pull, Session, SpawnSpec};
 use stackade_core::server::{CoreConfig, RunningCore, start};
 use stackade_protocol::api::{CreateSessionRequest, CreateSessionResponse};
+use std::io::{Read, Write};
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -480,6 +484,130 @@ async fn pieces_until(ws: &mut Ws, until: u64) -> Vec<Piece> {
         }
     }
     pieces
+}
+
+/// A pty that prints what the test sends and tells it what is written, over a process that only sleeps.
+struct OwnPty {
+    print: Sender<Vec<u8>>,
+    written: Receiver<Vec<u8>>,
+    process: std::process::Child,
+}
+
+struct Prints(Receiver<Vec<u8>>);
+
+impl Read for Prints {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        // Nothing more comes once the test is over.
+        let bytes = self.0.recv().unwrap_or_default();
+        buf[..bytes.len()].copy_from_slice(&bytes);
+        Ok(bytes.len())
+    }
+}
+
+struct Hears(Sender<Vec<u8>>);
+
+impl Write for Hears {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let _ = self.0.send(bytes.to_vec());
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+struct NoControl;
+
+impl PtyControl for NoControl {
+    fn resize(&self, _: u16, _: u16) -> anyhow::Result<()> {
+        Ok(())
+    }
+    fn close(&self) {}
+}
+
+impl OwnPty {
+    /// Gives `core` the tab `tab` over it.
+    fn open(core: &RunningCore, tab: &str) -> (OwnPty, Arc<Session>) {
+        let (print, prints) = channel();
+        let (hears, written) = channel();
+        let argv = fake(&["sleep"]);
+        let process = std::process::Command::new(&argv[0]).args(&argv[1..]).spawn().unwrap();
+        let parts = PtyParts {
+            reader: Box::new(Prints(prints)),
+            writer: Box::new(Hears(hears)),
+            control: Box::new(NoControl),
+            wait: Box::new(|| {
+                loop {
+                    std::thread::park();
+                }
+            }),
+            pid: Some(process.id()),
+            elevated: false,
+        };
+        let spec = SpawnSpec {
+            argv,
+            cwd: None,
+            env: vec![],
+            env_remove: vec![],
+            env_strip: None,
+            cols: 80,
+            rows: 24,
+            on_exit: None,
+            on_mark: None,
+            classify: None,
+            initial_command: None,
+            nonce: None,
+            wslenv: vec![],
+        };
+        let session = Session::over_for_tests(tab.into(), spec, parts).unwrap();
+        core.state.insert_session(session.clone());
+        let pty = OwnPty {
+            print,
+            written,
+            process,
+        };
+        (pty, session)
+    }
+
+    /// What is written next, or None when nothing comes.
+    fn next(&self) -> Option<String> {
+        let bytes = self.written.recv_timeout(Duration::from_secs(1)).ok()?;
+        Some(String::from_utf8(bytes).unwrap())
+    }
+}
+
+impl Drop for OwnPty {
+    fn drop(&mut self) {
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+}
+
+/// #750: the tab is paused after ConPTY has asked the window where the cursor is. ConPTY isn't paused and still waits for the answer,
+/// and one the window can't give would be typed into whatever runs when its socket goes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_paused_terminal_gets_the_windows_answer_and_none_of_its_keys() {
+    let (core, _home) = core().await;
+    let (pty, session) = OwnPty::open(&core, "t-own");
+    // The first question of a terminal is always the core's.
+    pty.print.send(b"\x1b[6n".to_vec()).unwrap();
+    assert_eq!(pty.next().as_deref(), Some("\x1b[1;1R"));
+    let mut ws = connect(&core, "t-own", 0).await;
+    expect_live_first(&mut ws).await;
+    pty.print.send(b"PS>\x1b[6n".to_vec()).unwrap();
+    let got = read_until(&mut ws, Duration::from_secs(10), |b| b.ends_with(b"\x1b[6n")).await;
+    assert_eq!(text(&got.bytes), "PS>\x1b[6n");
+    session.freeze().unwrap();
+    let input = |bytes: &str| Message::Binary([b"\x10", bytes.as_bytes()].concat().into());
+    ws.send(input("x")).await.unwrap();
+    ws.send(input("\x1b[1;4R")).await.unwrap();
+    assert_eq!(pty.next().as_deref(), Some("\x1b[1;4R"));
+    session.thaw();
+    ws.send(input("y")).await.unwrap();
+    assert_eq!(pty.next().as_deref(), Some("y"));
+    drop(ws);
+    session.attach();
+    assert_eq!(pty.next(), None, "an answer to nothing");
 }
 
 /// Sizes the terminal over the socket and types `line` into it, as the window does, and waits for the answer.

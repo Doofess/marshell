@@ -264,6 +264,10 @@ struct Output {
     live_from: u64,
     /// The questions where the cursor is (dsr.rs) that were left to the window and that it hasn't answered.
     asked: usize,
+    /// The questions the core answered in the window's place, whose late answers the same window can still send (`goes_on`)...
+    taken_over: usize,
+    /// ...until it has drawn everything before this offset (`drawn`).
+    taken_until: u64,
     exit: Option<(i32, Instant)>,
     reader_done: bool,
     /// Windows: ConPTY's startup cursor query has been answered by the core.
@@ -288,7 +292,46 @@ impl Output {
     /// The core's answers to the questions the window didn't get to. The answer is where the cursor is now: ConPTY goes on from
     /// there, and a program that still waits has moved it no further.
     fn answers_left(&mut self) -> Vec<Answer> {
-        vec![self.answer(); std::mem::take(&mut self.asked)]
+        let left = std::mem::take(&mut self.asked);
+        if left > 0 {
+            self.taken_over += left;
+            self.taken_until = self.buf.end();
+        }
+        vec![self.answer(); left]
+    }
+
+    /// The window has drawn everything before `upto`. It sends an answer before it says how far it has drawn, so once a new
+    /// connection says that of a question, no answer to it comes any more.
+    fn drawn(&mut self, upto: u64) {
+        self.acked = upto;
+        if upto >= self.taken_until {
+            self.taken_over = 0;
+        }
+    }
+
+    /// Whether `generation` is the connection of the window that is there.
+    fn is_window(&self, generation: u64) -> bool {
+        self.attached && self.generation == generation
+    }
+
+    /// Whether what reads like an answer goes on to the terminal. A program takes a second answer for typing, and ConPTY takes it
+    /// for the answer to its next question.
+    ///
+    /// `from` is the window's connection. The window of an administrator terminal writes past it, and None says so.
+    fn goes_on(&mut self, sent: &Sent, from: Option<u64>) -> bool {
+        // The core answers what a window that was replaced or is gone was asked, and the window that is there what it is asked.
+        if from.is_some_and(|generation| !self.is_window(generation)) {
+            return false;
+        }
+        if self.asked > 0 {
+            self.asked -= 1;
+            return true;
+        }
+        if self.taken_over > 0 {
+            self.taken_over -= 1;
+            return false;
+        }
+        *sent == Sent::AnswerOrKey
     }
 }
 
@@ -324,6 +367,57 @@ impl CommandTrack {
     }
 }
 
+/// Lets the resizes run one at a time, in the order they came. No lock is held during one, so nothing but a later resize waits for it.
+#[derive(Default)]
+struct Turns {
+    queue: Mutex<Queue>,
+    next: Condvar,
+}
+
+#[derive(Default)]
+struct Queue {
+    /// How many have come, and how many are over.
+    came: u64,
+    over: u64,
+    /// The last one that ran failed.
+    failed: bool,
+}
+
+/// One resize's turn, over when it is dropped, also by a panic: without that no size would ever be taken again.
+struct Turn<'a> {
+    turns: &'a Turns,
+    failed: bool,
+}
+
+impl Turns {
+    /// Waits until all that came before are over. None when the last of them failed and a newer one waits behind this one: an
+    /// administrator's helper that stopped reading holds each up for a second, and a window being dragged sends many.
+    fn wait(&self) -> Option<Turn<'_>> {
+        let mut queue = self.queue.lock().unwrap();
+        let place = queue.came;
+        queue.came += 1;
+        while queue.over < place {
+            queue = self.next.wait(queue).unwrap();
+        }
+        let failed = queue.failed;
+        let newer = queue.came > place + 1;
+        drop(queue);
+        let turn = Turn { turns: self, failed };
+        // Dropped here, a turn that isn't taken passes the failure on to the next.
+        (!(failed && newer)).then_some(turn)
+    }
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        let mut queue = self.turns.queue.lock().unwrap_or_else(|e| e.into_inner());
+        queue.over += 1;
+        queue.failed = self.failed;
+        drop(queue);
+        self.turns.next.notify_all();
+    }
+}
+
 /// The longest command line that leaves the core, in chars.
 const MAX_COMMAND_LINE: usize = 200;
 
@@ -355,6 +449,7 @@ pub struct Session {
     input: mpsc::Sender<Vec<u8>>,
     /// The pty's control, local or through the elevated helper. Taken out when the session ends.
     control: Mutex<Option<Arc<dyn PtyControl>>>,
+    resizes: Turns,
     pid: Option<u32>,
     /// The session runs through the elevated helper: it takes no input from the API, cannot be paused, and is
     /// ended by closing its pipes, never by `taskkill`.
@@ -411,6 +506,13 @@ impl Session {
         Session::start(id, spec, parts)
     }
 
+    /// Runs the session over a pty of a test's own, so the test says what is printed and hears what is written, in every ConPTY.
+    /// Production never calls this.
+    #[doc(hidden)]
+    pub fn over_for_tests(id: String, spec: SpawnSpec, parts: PtyParts) -> anyhow::Result<Arc<Session>> {
+        Session::start(id, spec, parts)
+    }
+
     /// The part of starting a session that does not depend on where its pty lives.
     fn start(id: String, mut spec: SpawnSpec, parts: PtyParts) -> anyhow::Result<Arc<Session>> {
         let size = PtySize {
@@ -453,6 +555,8 @@ impl Session {
                 acked: 0,
                 live_from: 0,
                 asked: 0,
+                taken_over: 0,
+                taken_until: 0,
                 exit: None,
                 reader_done: false,
                 startup_dsr_answered: false,
@@ -461,6 +565,7 @@ impl Session {
             notify: tokio::sync::Notify::new(),
             input: input_tx,
             control: Mutex::new(Some(Arc::from(control))),
+            resizes: Turns::default(),
             pid,
             elevated,
             exited: Arc::new(AtomicBool::new(false)),
@@ -779,15 +884,29 @@ impl Session {
     /// and the token routes. Nothing of StackADE's own is a command line with an Enter: `SCOPE.md` and ADR 0009 say why, and
     /// `tests/no_typed_lines.rs` lists the callers.
     pub fn write_input(&self, bytes: Vec<u8>) {
-        if let Some(sent) = dsr::sent(&bytes) {
-            let mut out = self.output.lock().unwrap();
-            if out.asked > 0 {
-                out.asked -= 1;
-            } else if sent == Sent::Answer {
-                // Another window has answered it, or the core has since this one was replaced or gone. A program takes a second
-                // answer for typing, and ConPTY takes it for the answer to its next question.
-                return;
-            }
+        self.write(None, bytes);
+    }
+
+    /// `write_input` from the window whose connection `generation` names (`attach`; 0 before it attached).
+    pub fn write_input_from(&self, generation: u64, bytes: Vec<u8>) {
+        self.write(Some(generation), bytes);
+    }
+
+    /// Whether `bytes` from the window go on to the terminal. A paused one takes no keys, only the answer to a question the window
+    /// has: the program or ConPTY asked it before the pause, and nobody else answers it.
+    pub fn takes_input(&self, generation: u64, bytes: &[u8]) -> bool {
+        if !self.is_frozen() {
+            return true;
+        }
+        let out = self.output.lock().unwrap();
+        dsr::sent(bytes).is_some() && out.is_window(generation) && out.asked > 0
+    }
+
+    fn write(&self, from: Option<u64>, bytes: Vec<u8>) {
+        if let Some(sent) = dsr::sent(&bytes)
+            && !self.output.lock().unwrap().goes_on(&sent, from)
+        {
+            return;
         }
         let _ = self.input.send(bytes);
     }
@@ -803,11 +922,21 @@ impl Session {
         peek_rows(out.screen.screen(), lines)
     }
 
-    /// Ignores 0x0 (a minimized window reports it).
+    /// Ignores 0x0 (a minimized window reports it). Calls at once run one after the other, so that the core's screen ends at the
+    /// size the pty took last, also when one of them fails. One that is left out for a newer one (`Turns::wait`) is no error.
     pub fn resize(&self, cols: u16, rows: u16) -> anyhow::Result<()> {
         if cols == 0 || rows == 0 {
             return Ok(());
         }
+        let Some(mut turn) = self.resizes.wait() else {
+            return Ok(());
+        };
+        let result = self.resize_in_turn(cols, rows);
+        turn.failed = result.is_err();
+        result
+    }
+
+    fn resize_in_turn(&self, cols: u16, rows: u16) -> anyhow::Result<()> {
         // The lock is let go before the call: through the administrator helper it can wait on a pipe write, and
         // Close needs this lock to end the session.
         let control = self.control.lock().unwrap().clone();
@@ -865,7 +994,8 @@ impl Session {
     /// The client has everything before `from`.
     pub fn resume(&self, from: u64) {
         let mut out = self.output.lock().unwrap();
-        out.acked = from.min(out.buf.end());
+        let from = from.min(out.buf.end());
+        out.drawn(from);
         drop(out);
         self.space.notify_all();
         self.notify.notify_one();
@@ -885,7 +1015,7 @@ impl Session {
         }
         let upto = upto.min(out.buf.end());
         if upto > out.acked {
-            out.acked = upto;
+            out.drawn(upto);
         }
         drop(out);
         self.space.notify_all();
@@ -1494,6 +1624,8 @@ mod tests {
                 acked: 0,
                 live_from: 0,
                 asked: 0,
+                taken_over: 0,
+                taken_until: 0,
                 exit: None,
                 reader_done: false,
                 startup_dsr_answered: true,
@@ -1502,6 +1634,7 @@ mod tests {
             notify: tokio::sync::Notify::new(),
             input: mpsc::channel().0,
             control: Mutex::new(None),
+            resizes: Turns::default(),
             pid: None,
             elevated: false,
             exited: Arc::new(AtomicBool::new(false)),
@@ -1995,6 +2128,135 @@ mod tests {
         }
     }
 
+    /// The tab is paused while the window has a question. ConPTY isn't stopped and waits for the answer, and one that never came would
+    /// be typed into whatever runs when the window goes.
+    #[test]
+    fn a_paused_terminal_takes_the_answer_and_no_key() {
+        let (s, rx) = listened(80, 24);
+        let (window, live) = s.attach();
+        s.resume(live);
+        // As the socket passes input on (pty_ws.rs).
+        let send = |from: u64, bytes: &str| {
+            if s.takes_input(from, bytes.as_bytes()) {
+                s.write_input_from(from, bytes.into());
+            }
+        };
+        s.read(b"PS>\x1b[6n");
+        *s.frozen.lock().unwrap() = Some(Frozen::nothing());
+        for key in ["x", "\r", "\x1b[A", "\x1b[I"] {
+            send(window, key);
+        }
+        send(window - 1, "\x1b[1;4R");
+        assert!(written(&rx).is_empty(), "a paused terminal took a key");
+        send(window, "\x1b[1;4R");
+        assert_eq!(written(&rx), ["\x1b[1;4R"]);
+        // F3 with a modifier, and an answer to nothing.
+        send(window, "\x1b[1;4R");
+        send(window, "\x1b[9;4R");
+        assert!(written(&rx).is_empty());
+        s.frozen.lock().unwrap().take();
+        s.detach(window);
+        s.attach();
+        assert!(written(&rx).is_empty(), "the program was typed an answer to nothing");
+    }
+
+    /// The window's answer from the first row reads like F3 with a modifier. When it comes after the core has answered in the
+    /// window's place, whichever way it comes, it is a second answer.
+    #[test]
+    fn a_late_answer_from_the_first_row_is_no_key() {
+        const CORES: &str = "\x1b[1;3R";
+        const LATE: &[u8] = b"\x1b[1;5R";
+        let asked = || {
+            let (s, rx) = listened(80, 24);
+            let (window, live) = s.attach();
+            s.resume(live);
+            s.read(b"> \x1b[6n");
+            (s, rx, window)
+        };
+        // From the connection that was replaced or is gone.
+        for replaced in [true, false] {
+            let (s, rx, window) = asked();
+            if replaced {
+                let (_, live) = s.attach();
+                s.resume(live);
+            } else {
+                s.detach(window);
+            }
+            s.write_input_from(window, LATE.to_vec());
+            assert_eq!(written(&rx), [CORES], "replaced: {replaced}");
+        }
+        // An administrator terminal's window writes past its socket, so nothing says which connection had the question.
+        for replaced in [true, false] {
+            let (s, rx, window) = asked();
+            if replaced {
+                s.attach();
+            } else {
+                s.detach(window);
+            }
+            s.write_input(LATE.to_vec());
+            assert_eq!(written(&rx), [CORES], "administrator, replaced: {replaced}");
+            // One question, one late answer: the next is the key.
+            s.write_input(LATE.to_vec());
+            assert_eq!(written(&rx).len(), 1, "administrator, replaced: {replaced}");
+        }
+        // The same window has reconnected, and only now gets to the question.
+        let (s, rx, window) = asked();
+        s.detach(window);
+        let (window, _) = s.attach();
+        s.write_input_from(window, LATE.to_vec());
+        assert_eq!(written(&rx), [CORES]);
+    }
+
+    /// A key the person presses in the window that is there arrives, whatever the core answered before.
+    #[test]
+    fn f3_with_a_modifier_arrives_from_the_window_that_is_there() {
+        const KEY: &str = "\x1b[1;2R";
+        for administrator in [true, false] {
+            let (s, rx) = listened(80, 24);
+            let press = |from: u64| {
+                if administrator {
+                    s.write_input(KEY.into());
+                } else {
+                    s.write_input_from(from, KEY.into());
+                }
+            };
+            let (window, live) = s.attach();
+            s.resume(live);
+            press(window);
+            assert_eq!(written(&rx), [KEY]);
+            // It goes with a question open, which it never answers: it has drawn everything when it is back.
+            s.read(b"> \x1b[6n\x1b[6n");
+            s.detach(window);
+            assert_eq!(written(&rx).len(), 2);
+            let (window, live) = s.attach();
+            s.resume(0);
+            s.ack_from(window, live);
+            press(window);
+            assert_eq!(written(&rx), [KEY], "administrator: {administrator}");
+            s.detach(window);
+            let (window, live) = s.attach();
+            s.resume(live);
+            press(window);
+            assert_eq!(written(&rx), [KEY], "administrator: {administrator}");
+        }
+    }
+
+    /// Two windows are connected and both draw the question. It is the last one's, whose answer is right for it.
+    #[test]
+    fn a_replaced_window_doesnt_answer_for_the_one_that_is_there() {
+        let (s, rx) = listened(80, 24);
+        let (old, live) = s.attach();
+        s.resume(live);
+        let (new, live) = s.attach();
+        s.resume(live);
+        s.read(b"> \x1b[6n");
+        s.write_input_from(old, b"\x1b[7;3R".to_vec());
+        assert!(written(&rx).is_empty());
+        s.write_input_from(new, b"\x1b[1;3R".to_vec());
+        s.write_input_from(old, b"x".to_vec());
+        assert_eq!(written(&rx), ["\x1b[1;3R", "x"]);
+    }
+
     /// ConPTY prints nothing before its first question is answered, whether a window is there or not.
     #[test]
     fn the_first_question_of_a_terminal_is_answered_with_its_first_place() {
@@ -2086,6 +2348,109 @@ mod tests {
                 assert_eq!(pieces, [("before  after".into(), vec![size(80, 24)])]);
             }
         }
+    }
+
+    /// A pty that takes each size only once the test says whether it can, as an administrator's helper that stopped reading.
+    struct Slow {
+        reached: mpsc::Sender<Resize>,
+        works: Mutex<mpsc::Receiver<bool>>,
+        has: Mutex<Vec<Resize>>,
+    }
+
+    impl PtyControl for Arc<Slow> {
+        fn resize(&self, cols: u16, rows: u16) -> anyhow::Result<()> {
+            self.reached.send(size(cols, rows)).unwrap();
+            anyhow::ensure!(self.works.lock().unwrap().recv().unwrap(), "the helper isn't reading");
+            self.has.lock().unwrap().push(size(cols, rows));
+            Ok(())
+        }
+        fn close(&self) {}
+    }
+
+    /// A session of 80 by 24 over a `Slow` pty, what it was asked for, and where to say whether it can.
+    fn slow() -> (Session, Arc<Slow>, mpsc::Receiver<Resize>, mpsc::Sender<bool>) {
+        let (reached, asked) = mpsc::channel();
+        let (say, works) = mpsc::channel();
+        let pty = Arc::new(Slow {
+            reached,
+            works: Mutex::new(works),
+            has: Mutex::default(),
+        });
+        let mut s = bare(None, None);
+        s.control = Mutex::new(Some(Arc::new(pty.clone())));
+        (s, pty, asked, say)
+    }
+
+    fn size_of(s: &Session) -> Resize {
+        let (rows, cols) = s.output.lock().unwrap().screen.screen().size();
+        size(cols, rows)
+    }
+
+    /// Long enough for a call to get to where it waits.
+    const A_MOMENT: Duration = Duration::from_millis(100);
+
+    #[test]
+    fn a_resize_that_fails_undoes_no_later_one() {
+        for (first, second) in [(false, true), (true, false), (false, false), (true, true)] {
+            let (s, pty, asked, say) = slow();
+            std::thread::scope(|scope| {
+                let one = scope.spawn(|| s.resize(100, 30));
+                assert_eq!(asked.recv().unwrap(), size(100, 30));
+                let two = scope.spawn(|| s.resize(120, 40));
+                std::thread::sleep(A_MOMENT);
+                // The program goes on printing meanwhile, and what the person types goes on.
+                s.read(b"output");
+                say.send(first).unwrap();
+                assert_eq!(one.join().unwrap().is_ok(), first);
+                say.send(second).unwrap();
+                assert_eq!(two.join().unwrap().is_ok(), second);
+            });
+            let has = pty.has.lock().unwrap().last().copied().unwrap_or(size(80, 24));
+            assert_eq!(size_of(&s), has, "{first}, {second}");
+        }
+    }
+
+    /// Each waits a second for a helper that stopped reading, and a window being dragged sends one after the other.
+    #[test]
+    fn resizes_that_waited_behind_a_failed_one_leave_it_to_the_newest() {
+        let (s, pty, asked, say) = slow();
+        std::thread::scope(|scope| {
+            let first = scope.spawn(|| s.resize(100, 30));
+            asked.recv().unwrap();
+            for cols in 101..=110 {
+                let s = &s;
+                scope.spawn(move || s.resize(cols, 30));
+                std::thread::sleep(A_MOMENT / 5);
+            }
+            say.send(false).unwrap();
+            assert!(first.join().unwrap().is_err());
+            for _ in 0..10 {
+                say.send(true).unwrap();
+            }
+        });
+        assert_eq!(asked.try_iter().collect::<Vec<_>>(), [size(110, 30)]);
+        assert_eq!(*pty.has.lock().unwrap(), [size(110, 30)]);
+        assert_eq!(size_of(&s), size(110, 30));
+    }
+
+    /// While the pty takes them, it gets every size: ConPTY's rows go by each one, as the window's terminal's do (#751).
+    #[test]
+    fn resizes_at_once_reach_the_pty_all_and_in_order() {
+        let (s, pty, asked, say) = slow();
+        std::thread::scope(|scope| {
+            for cols in 100..=105 {
+                let s = &s;
+                scope.spawn(move || s.resize(cols, 30));
+                std::thread::sleep(A_MOMENT / 5);
+            }
+            for _ in 0..6 {
+                say.send(true).unwrap();
+            }
+        });
+        let all: Vec<_> = (100..=105).map(|cols| size(cols, 30)).collect();
+        assert_eq!(asked.try_iter().collect::<Vec<_>>(), all);
+        assert_eq!(*pty.has.lock().unwrap(), all);
+        assert_eq!(size_of(&s), size(105, 30));
     }
 
     #[test]

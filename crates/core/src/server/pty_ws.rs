@@ -127,10 +127,11 @@ async fn run(socket: WebSocket, session: Arc<Session>, st: AppState, tab: String
                         tracing::warn!(tab = %tab, "dropped a socket frame for an administrator session");
                     }
                     Some(ClientFrame::Input(bytes)) => {
+                        let from = guard.as_ref().map_or(0, |guard| guard.generation);
                         // A paused session takes no keys; the pane shows why.
-                        if !session.is_frozen() {
+                        if session.takes_input(from, &bytes) {
                             st.typed_in_terminal(&tab, &bytes);
-                            session.write_input(bytes);
+                            session.write_input_from(from, bytes);
                         }
                     }
                     Some(ClientFrame::Resize(r)) => { let _ = session.resize(r.cols, r.rows); }

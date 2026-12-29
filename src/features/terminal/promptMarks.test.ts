@@ -67,7 +67,10 @@ function fakeTerm() {
     cursorLine: 0,
     decorations: [] as ReturnType<typeof fakeElement>[],
     send: (data: string) => handler(data),
-    parser: { registerOscHandler: (_id: number, h: (data: string) => boolean) => ((handler = h), { dispose: () => {} }) },
+    parser: {
+      registerOscHandler: (_id: number, h: (data: string) => boolean) => ((handler = h), { dispose: () => {} }),
+      registerEscHandler: () => ({ dispose: () => {} }),
+    },
     registerMarker: () => ({ line: t.cursorLine, onDispose: () => ({ dispose: () => {} }), dispose: () => {} }),
     registerDecoration: () => ({
       onRender: (cb: (el: HTMLElement) => void) => {
@@ -148,7 +151,13 @@ describe("trackPrompts during a replay", () => {
     const term = new Terminal({ cols: 36, rows: 14, scrollback, allowProposedApi: true, windowsPty: windowsPty("windows") });
     const marked = new Set<{ line: number }>();
     const decorate = term.registerDecoration.bind(term);
-    term.registerDecoration = (o) => (marked.add(o.marker), o.marker.onDispose(() => marked.delete(o.marker)), decorate(o));
+    // xterm takes the decoration away with its marker, and every one at a reset.
+    term.registerDecoration = (o) => {
+      const decoration = decorate(o);
+      marked.add(o.marker);
+      decoration?.onDispose(() => marked.delete(o.marker));
+      return decoration;
+    };
     let replaying = replay;
     const tracker = trackPrompts(term, () => replaying);
     let most = 0;
@@ -210,6 +219,37 @@ describe("trackPrompts during a replay", () => {
     for (const { term } of [lived, replayed]) await write(term, "\x1b[?1049lPS>");
     expect(replayed.result()).toEqual(lived.result());
     expect(replayed.result().prompts).toHaveLength(300);
+  });
+
+  // `reset` and `tput reset` send this. xterm begins a new, empty buffer for it and disposes no marker of the old one.
+  const RIS = "\x1bc";
+  it("puts back none from before a reset in the output", async () => {
+    const steps: Step[] = [{ text: work(300, 100, () => 1) }, { text: `${RIS}\x1b[H\x1b[J` }, { text: work(5, 100, () => 0) }];
+    const lived = (await run(steps, false)).result();
+    const replayed = (await run(steps, true)).result();
+    expect(lived.marks).toHaveLength(5);
+    expect(replayed).toEqual(lived);
+    expect(replayed.prompts.map(([, exit]) => exit)).toEqual([0, 0, 0, 0, 0]);
+  });
+
+  it("sets aside only the ones after a reset when many follow it", async () => {
+    const steps: Step[] = [{ text: work(300, 100, () => 1) }, { text: RIS }, { text: work(400, 100, () => 0) }];
+    const lived = (await run(steps, false)).result();
+    const replayed = (await run(steps, true)).result();
+    expect(replayed).toEqual(lived);
+    expect(replayed.marks).toHaveLength(400);
+  });
+
+  it("puts back none when the reset comes after the replay, out of the full-screen program it ended in", async () => {
+    const { term, result } = await run([{ text: work(300, 100, () => 1) }, { text: "\x1b[?1049h\x1b[2Jdrawing" }], true);
+    await write(term, `${RIS}${work(5, 100, () => 0)}\x1b[?1049h\x1b[?1049l`);
+    expect(result().marks).toHaveLength(5);
+    expect(result().prompts).toHaveLength(5);
+  });
+
+  it("gives no mark to the command that reset the terminal, whose prompt is gone", async () => {
+    const { result } = await run([{ text: `\x1b]133;A\x07PS> reset\r\n\x1b]133;C\x07${RIS}\x1b]133;D;0\x07\x1b]133;A\x07PS>` }], false);
+    expect(result()).toEqual({ prompts: [[0, null]], marks: [] });
   });
 
   it("forgets the ones it set aside on a reset", async () => {

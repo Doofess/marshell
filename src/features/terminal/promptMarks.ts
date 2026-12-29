@@ -147,6 +147,21 @@ export function trackPrompts(term: PromptTerm, replaying: () => boolean = () => 
     // Other handlers still see the sequence.
     return false;
   });
+  const reset = () => {
+    prompts.length = 0;
+    current = null;
+    ran = false;
+    aside = [];
+    below = null;
+    lookAt = BATCH;
+  };
+  // A full reset in the output (ESC c, as `reset` sends) empties the terminal. xterm begins new buffers for it and leaves the old
+  // ones' markers as they are, so without this they would be set aside, and put back, by lines that are gone.
+  const ris = term.parser.registerEscHandler({ final: "c" }, () => {
+    reset();
+    // xterm's own handler does the resetting.
+    return false;
+  });
   let shown: { dispose(): void } | null = null;
   return {
     prompts,
@@ -154,15 +169,10 @@ export function trackPrompts(term: PromptTerm, replaying: () => boolean = () => 
       shown ??= term.buffer.onBufferChange(() => !replaying() && putBack());
       putBack();
     },
-    reset: () => {
-      prompts.length = 0;
-      current = null;
-      aside = [];
-      below = null;
-      lookAt = BATCH;
-    },
+    reset,
     dispose: () => {
       osc.dispose();
+      ris.dispose();
       shown?.dispose();
     },
   };
