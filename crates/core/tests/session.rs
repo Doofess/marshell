@@ -168,6 +168,8 @@ fn a_reset_on_the_alternate_screen_lets_the_program_take_its_drawing_with_it() {
     };
     let mut term = vt100::Parser::new(24, 80, 0);
     term.process(&screen);
+    // Asked here, since a ConPTY that repaints as the program leaves would hide a snapshot that forgot it.
+    assert!(term.screen().alternate_screen());
     assert_eq!(term.screen().contents(), "drawn by the program");
 
     s.write_input(b"\r".to_vec());

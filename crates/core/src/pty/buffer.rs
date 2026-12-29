@@ -19,22 +19,70 @@ pub(super) fn peek_rows(screen: &vt100::Screen, lines: usize) -> Vec<String> {
     rows.split_off(rows.len().saturating_sub(lines.clamp(1, 100)))
 }
 
+/// A copy of `screen` that has taken `bytes`. Bytes of our own never go to the live parser: it may be in the middle of an
+/// escape sequence.
+fn copy_after(screen: &vt100::Screen, bytes: &[u8]) -> vt100::Parser {
+    let mut copy = vt100::Parser::new(1, 1, 0);
+    *copy.screen_mut() = screen.clone();
+    copy.process(bytes);
+    copy
+}
+
 /// The bytes that redraw a freshly reset terminal as `screen` stands. While a program is on the alternate screen, the
 /// ordinary one comes first, so that the program takes its drawing with it as it leaves (#740).
 pub(super) fn snapshot(screen: &vt100::Screen) -> Vec<u8> {
     if !screen.alternate_screen() {
         return screen.state_formatted();
     }
-    // vt100 shows only the active screen, so a copy leaves the alternate one: the live parser may be in the middle of an
-    // escape sequence. 1049 and not 47, since it puts the cursor where the terminal goes back to: the saved place.
-    let mut ordinary = vt100::Parser::new(1, 1, 0);
-    *ordinary.screen_mut() = screen.clone();
-    ordinary.process(b"\x1b[?1049l");
+    // vt100 shows only the active screen, so a copy leaves the alternate one. 1049 and not 47, since it puts the cursor
+    // where the terminal goes back to: the saved place.
+    let ordinary = copy_after(screen, b"\x1b[?1049l");
     let mut bytes = ordinary.screen().contents_formatted();
     // The colours set now are the program's own, and the terminal would save them with the cursor.
     bytes.extend(b"\x1b[m\x1b[?1049h");
     bytes.extend(screen.state_formatted());
     bytes
+}
+
+/// Gives `screen` its new size. vt100 takes lost rows from the bottom alone, and the prompt with them; xterm takes those
+/// below the cursor, then the top ones, so the ordinary screen moves up first. The alternate one doesn't: topAnchor.ts has
+/// xterm take that one's rows from the bottom too.
+pub(super) fn resize_screen(screen: &mut vt100::Screen, rows: u16, cols: u16) {
+    if rows < screen.size().0 {
+        keep_cursor_row(screen, rows);
+    }
+    screen.set_size(rows, cols);
+}
+
+/// Moves the ordinary screen's text, cursor and saved cursor up until the cursor's row fits in `rows`; all else stays.
+fn keep_cursor_row(screen: &mut vt100::Screen, rows: u16) {
+    // 47 switches screens and nothing else.
+    let mut ordinary = copy_after(screen, b"\x1b[?47l");
+    let (row, col) = ordinary.screen().cursor_position();
+    let lost = (row + 1).saturating_sub(rows);
+    if lost == 0 {
+        return;
+    }
+    // vt100 tells neither the scroll region nor origin mode, but a cursor sent to a corner stops at them.
+    let row_after = |bytes| copy_after(ordinary.screen(), bytes).screen().cursor_position().0;
+    let (top, bottom) = (row_after(b"\x1b[?6h"), row_after(b"\x1b[?6h\x1b[65535H"));
+    let origin = row_after(b"\x1b[2;3r\x1b[H") == 1;
+    // The region off and the text up; the saved cursor taken, moved and saved again; then region, mode, cursor and colours.
+    let mut bytes = format!(
+        "\x1b[r\x1b[{lost}S\x1b8\x1b[{lost}A\x1b7\x1b[{};{}r",
+        top + 1,
+        bottom + 1
+    );
+    bytes += if origin { "\x1b[?6h" } else { "\x1b[?6l" };
+    let row = (row - lost).saturating_sub(if origin { top } else { 0 });
+    bytes += &format!("\x1b[{};{}H", row + 1, col + 1);
+    let mut bytes = bytes.into_bytes();
+    bytes.extend(screen.attributes_formatted());
+    if screen.alternate_screen() {
+        bytes.extend(b"\x1b[?47h");
+    }
+    ordinary.process(&bytes);
+    std::mem::swap(screen, ordinary.screen_mut());
 }
 
 /// A ring of output bytes addressed by absolute byte offset ("seq").
@@ -200,17 +248,105 @@ mod tests {
         assert_eq!(q.screen().contents(), "earlier\nResume");
     }
 
-    #[test]
-    fn a_resize_under_a_full_screen_program_keeps_the_ordinary_text() {
-        let mut p = vt100::Parser::new(6, 20, 0);
-        p.process(b"earlier\r\nPS> claude\r\n\x1b[?1049h\x1b[Hdrawing");
-        for (rows, cols) in [(3, 12), (8, 30)] {
-            p.screen_mut().set_size(rows, cols);
-            let mut q = redrawn(&p);
-            assert_eq!(q.screen().contents(), "drawing");
-            q.process(b"\x1b[?1049lResume");
-            assert_eq!(q.screen().contents(), "earlier\nPS> claude\nResume");
+    /// Twelve rows, full: eleven lines and the prompt on the last row.
+    fn full_shell() -> vt100::Parser {
+        let mut p = vt100::Parser::new(12, 20, 0);
+        for line in 1..=11 {
+            p.process(format!("line {line}\r\n").as_bytes());
         }
+        p.process(b"PS>");
+        p
+    }
+
+    /// As xterm: the rows go from the top, into its history, and the prompt stays on the last row. A larger screen gets
+    /// blank rows below, since what went is gone here.
+    #[test]
+    fn a_shell_that_loses_rows_keeps_its_prompt() {
+        let mut p = full_shell();
+        let ten = "line 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\nPS>";
+        for (rows, text, cursor) in [
+            (11, ten, (10, 3)),
+            (2, "line 11\nPS>", (1, 3)),
+            (12, "line 11\nPS>", (1, 3)),
+        ] {
+            resize_screen(p.screen_mut(), rows, 20);
+            assert_eq!(p.screen().contents(), text, "{rows} rows");
+            assert_eq!(p.screen().cursor_position(), cursor, "{rows} rows");
+        }
+    }
+
+    #[test]
+    fn a_resize_under_a_full_screen_program_keeps_the_ordinary_prompt() {
+        for (sizes, text) in [
+            (
+                &[11][..],
+                "line 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\nPS>Resume",
+            ),
+            (&[2], "line 11\nPS>Resume"),
+            (&[2, 12], "line 11\nPS>Resume"),
+        ] {
+            let mut p = full_shell();
+            // The program's own screen loses its bottom rows, as xterm's does by topAnchor.ts, whatever its cursor's row.
+            p.process(b"\x1b[?1049h\x1b[Hdrawing\x1b[12;1Hbar");
+            for rows in sizes {
+                resize_screen(p.screen_mut(), *rows, 20);
+            }
+            assert!(p.screen().alternate_screen());
+            let mut q = redrawn(&p);
+            assert_eq!(q.screen().contents(), "drawing", "{sizes:?}");
+            q.process(b"\x1b[?1049lResume");
+            assert_eq!(q.screen().contents(), text, "{sizes:?}");
+        }
+    }
+
+    #[test]
+    fn a_prompt_near_the_top_stays_where_it_is() {
+        for (shell, leave) in [("", ""), ("\x1b[?1049h\x1b[12;1Hbar", "\x1b[?1049l")] {
+            let mut p = vt100::Parser::new(12, 20, 0);
+            p.process(format!("one\r\ntwo\r\nPS>{shell}").as_bytes());
+            for rows in [5, 3, 12] {
+                resize_screen(p.screen_mut(), rows, 20);
+                let mut q = redrawn(&p);
+                q.process(leave.as_bytes());
+                assert_eq!(q.screen().contents(), "one\ntwo\nPS>", "{rows} rows");
+                assert_eq!(q.screen().cursor_position(), (2, 3), "{rows} rows");
+            }
+        }
+    }
+
+    /// Everything a program set and the screen doesn't show outlives the move, and so does an escape sequence cut in two.
+    #[test]
+    fn a_shell_that_loses_rows_keeps_what_the_program_set() {
+        // A green cursor saved on row 11, then a red one, hidden, on row 12, and a sequence that isn't whole yet.
+        let mut p = full_shell();
+        p.process(b"\x1b[11;5H\x1b[32m\x1b7\x1b[12;4H\x1b[31m\x1b[?25l\x1b[?2004h\x1b[1");
+        resize_screen(p.screen_mut(), 10, 20);
+        assert!(p.screen().hide_cursor() && p.screen().bracketed_paste());
+        p.process(b"mR\x1b8S");
+        assert_eq!(p.screen().contents().lines().nth(9), Some("PS>R"));
+        assert_eq!(p.screen().contents().lines().nth(8), Some("lineS11"));
+        let (r, s) = (p.screen().cell(9, 3).unwrap(), p.screen().cell(8, 4).unwrap());
+        assert_eq!((r.fgcolor(), r.bold()), (vt100::Color::Idx(1), true));
+        assert_eq!((s.fgcolor(), s.bold()), (vt100::Color::Idx(2), false));
+    }
+
+    #[test]
+    fn a_shell_that_loses_rows_keeps_its_scroll_region_and_origin_mode() {
+        // Rows 3 to 6, the cursor below them on the last row: a line feed on row 6 scrolls only those.
+        let mut p = full_shell();
+        p.process(b"\x1b[3;6r\x1b[12;4H");
+        resize_screen(p.screen_mut(), 11, 20);
+        p.process(b"\x1b[6;1H\n");
+        let rows = "line 2\nline 3\nline 5\nline 6\nline 7\n\nline 8\nline 9\nline 10\nline 11\nPS>";
+        assert_eq!(p.screen().contents(), rows);
+
+        // Origin mode counts rows from the region's top.
+        let mut p = full_shell();
+        p.process(b"\x1b[3;12r\x1b[?6h\x1b[10;4H");
+        resize_screen(p.screen_mut(), 11, 20);
+        assert_eq!(p.screen().cursor_position(), (10, 3));
+        p.process(b"\x1b[H");
+        assert_eq!(p.screen().cursor_position(), (2, 0));
     }
 
     /// Literal bytes, so a change to what an ordinary terminal is sent shows here.

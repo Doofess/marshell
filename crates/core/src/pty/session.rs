@@ -1,4 +1,4 @@
-use super::buffer::{MAX_UNACKED, OutputBuffer, SCROLLBACK_BYTES, peek_rows, snapshot};
+use super::buffer::{MAX_UNACKED, OutputBuffer, SCROLLBACK_BYTES, peek_rows, resize_screen, snapshot};
 use super::dsr::{DSR_REPLY, DsrFilter};
 use super::elevated::{self, HostLauncher, PtyControl};
 use super::freeze::{self, FreezeError, Frozen};
@@ -753,8 +753,7 @@ impl Session {
         if let Some(control) = control {
             control.resize(cols, rows)?;
         }
-        // vt100 0.16; on 0.15 this is `parser.set_size(rows, cols)`.
-        self.output.lock().unwrap().screen.screen_mut().set_size(rows, cols);
+        resize_screen(self.output.lock().unwrap().screen.screen_mut(), rows, cols);
         Ok(())
     }
 
