@@ -134,7 +134,7 @@ async fn run(socket: WebSocket, session: Arc<Session>, st: AppState, tab: String
                         }
                     }
                     Some(ClientFrame::Resize(r)) => { let _ = session.resize(r.cols, r.rows); }
-                    Some(ClientFrame::Ack(n)) => session.ack(n),
+                    Some(ClientFrame::Ack(n)) => if let Some(guard) = &guard { session.ack_from(guard.generation, n) },
                     Some(ClientFrame::Resume(from)) => {
                         if guard.is_none() {
                             let (generation, live) = session.attach();

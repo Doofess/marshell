@@ -1,8 +1,9 @@
 use super::buffer::{MAX_UNACKED, OutputBuffer, SCROLLBACK_BYTES, peek_rows, resize_screen, snapshot};
-use super::dsr::{DSR_REPLY, DsrFilter};
+use super::dsr::{self, DsrFilter, Piece};
 use super::elevated::{self, HostLauncher, PtyControl};
 use super::freeze::{self, FreezeError, Frozen};
 use super::osc133::{Mark, Osc133Scanner, ShellState};
+use super::reflow::{SessionScreen, session_screen};
 use crate::secrets;
 use crate::watch::Watch;
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
@@ -253,16 +254,42 @@ pub enum Pull {
 /// Rule: lock, change, drop. Never hold it across `.await` or I/O.
 struct Output {
     buf: OutputBuffer,
-    screen: vt100::Parser,
+    screen: SessionScreen,
     dsr: DsrFilter,
     marks: Osc133Scanner,
     attached: bool,
     generation: u64,
     acked: u64,
+    /// Where live output starts for the window that attached last.
+    live_from: u64,
+    /// The questions where the cursor is (dsr.rs) that were left to the window and that it hasn't answered.
+    asked: usize,
     exit: Option<(i32, Instant)>,
     reader_done: bool,
     /// Windows: ConPTY's startup cursor query has been answered by the core.
     startup_dsr_answered: bool,
+}
+
+impl Output {
+    /// Whether the window's terminal is to answer a question that comes now. It has drawn all output from before it attached,
+    /// so it reads the question as it comes; until then the question would wait behind that output (#750). ConPTY holds back all
+    /// output until its first one is answered, so the core answers that one at once.
+    fn window_answers(&self) -> bool {
+        let started = !cfg!(windows) || self.startup_dsr_answered;
+        started && self.attached && self.acked >= self.live_from
+    }
+
+    /// The core's answer: where the cursor stands on its own screen after the output so far, at the size it has now.
+    fn answer(&self) -> Vec<u8> {
+        let screen = self.screen.screen();
+        dsr::reply(screen.cursor_position(), screen.size().1)
+    }
+
+    /// The core's answers to the questions the window didn't get to. The answer is where the cursor is now: ConPTY goes on from
+    /// there, and a program that still waits has moved it no further.
+    fn answers_left(&mut self) -> Vec<Vec<u8>> {
+        vec![self.answer(); std::mem::take(&mut self.asked)]
+    }
 }
 
 /// What the shell's marks say about the command it is running.
@@ -418,12 +445,14 @@ impl Session {
                         rows: size.rows,
                     },
                 ),
-                screen: vt100::Parser::new(size.rows, size.cols, 0),
+                screen: session_screen(size.rows, size.cols),
                 dsr: DsrFilter::default(),
                 marks: Osc133Scanner::with_nonce(nonce),
                 attached: false,
                 generation: 0,
                 acked: 0,
+                live_from: 0,
+                asked: 0,
                 exit: None,
                 reader_done: false,
                 startup_dsr_answered: false,
@@ -499,39 +528,47 @@ impl Session {
                 Ok(0) | Err(_) => break,
                 Ok(n) => n,
             };
-            let answered = self.ingest(&chunk[..n]);
-            for _ in 0..answered {
-                self.write_input(DSR_REPLY.to_vec());
-            }
+            self.read(&chunk[..n]);
             self.wait_for_space();
         }
-        self.output.lock().unwrap().reader_done = true;
+        let mut out = self.output.lock().unwrap();
+        let carry = out.dsr.take_carry();
+        out.buf.push(&carry);
+        out.reader_done = true;
+        drop(out);
         self.notify.notify_one();
     }
 
-    /// Appends output to the ring and the screen. Returns how many ESC[6n queries we must answer.
-    fn ingest(&self, bytes: &[u8]) -> usize {
+    /// Takes one read of the pty, and answers what is the core's to answer.
+    fn read(&self, bytes: &[u8]) {
+        let answers = self.ingest(bytes);
+        self.answer(answers);
+    }
+
+    /// Appends output to the ring and the screen. Returns the core's answers to the questions in it where the cursor is.
+    ///
+    /// Each question has one answer. One that is left to the window stays in the stream, and any other is taken out of it.
+    fn ingest(&self, bytes: &[u8]) -> Vec<Vec<u8>> {
         let mut out = self.output.lock().unwrap();
-        // ConPTY holds back all output until its startup query is answered, and a client can attach
-        // before that query arrives, so the core answers the first one even when attached.
-        let startup_pending = cfg!(windows) && !out.startup_dsr_answered;
-        let (mut pass, answered) = if out.attached && !startup_pending {
-            (bytes.to_vec(), 0)
-        } else {
-            out.dsr.filter(bytes)
-        };
-        if answered > 0 && !out.startup_dsr_answered {
-            out.startup_dsr_answered = true;
-            if out.attached {
-                // The filter stops here, so release any bytes it was holding back.
-                let carry = out.dsr.take_carry();
-                pass.extend(carry);
+        let mut answers = Vec::new();
+        for piece in out.dsr.split(bytes) {
+            match piece {
+                Piece::Output(bytes) => {
+                    out.screen.process(&bytes);
+                    out.buf.push(&bytes);
+                }
+                Piece::Question if out.window_answers() => {
+                    out.buf.push(dsr::DSR);
+                    out.asked += 1;
+                }
+                Piece::Question => {
+                    out.startup_dsr_answered = true;
+                    answers.push(out.answer());
+                }
             }
         }
         // Scan the raw bytes: the DSR filter may hold some back, but marks never contain ESC[6n.
         let marks = out.marks.scan(bytes);
-        out.screen.process(&pass);
-        out.buf.push(&pass);
         drop(out);
         self.track_command(&marks);
         self.notify.notify_one();
@@ -541,7 +578,14 @@ impl Session {
                 cb(mark);
             }
         }
-        answered
+        answers
+    }
+
+    /// Writes the core's answers to questions where the cursor is.
+    fn answer(&self, answers: Vec<Vec<u8>>) {
+        for reply in answers {
+            let _ = self.input.send(reply);
+        }
     }
 
     /// True while the watched command prints secrets. Nothing keeps a terminal's output since the recordings went (#699),
@@ -731,10 +775,19 @@ impl Session {
         }
     }
 
-    /// Every write to the terminal comes here: keys from the window, the token routes, and the core's own answer to a
-    /// cursor query. Nothing of StackADE's own is a command line with an Enter: `SCOPE.md` and ADR 0009 say why, and
+    /// Every write to the terminal comes here, but for the core's own answer to a cursor query (`answer`): keys from the window
+    /// and the token routes. Nothing of StackADE's own is a command line with an Enter: `SCOPE.md` and ADR 0009 say why, and
     /// `tests/no_typed_lines.rs` lists the callers.
     pub fn write_input(&self, bytes: Vec<u8>) {
+        if dsr::is_reply(&bytes) {
+            let mut out = self.output.lock().unwrap();
+            // Another window has answered it, or the core has since this one was replaced or gone. A program takes a second
+            // answer for typing, and ConPTY takes it for the answer to its next question.
+            if out.asked == 0 {
+                return;
+            }
+            out.asked -= 1;
+        }
         let _ = self.input.send(bytes);
     }
 
@@ -757,38 +810,53 @@ impl Session {
         // The lock is let go before the call: through the administrator helper it can wait on a pipe write, and
         // Close needs this lock to end the session.
         let control = self.control.lock().unwrap().clone();
-        // The size holds from here for a replay (#745): the pty can draw for it before the call is back, and the window's
-        // terminal, which asks for the size, has it already.
-        let at = self.output.lock().unwrap().buf.end();
+        // The size holds from here for a replay (#745) and for the core's screen: the pty can draw for it, and ask where the
+        // cursor is (#750), before the call is back, and the window's terminal, which asks for the size, has it already.
+        let before = self.take_size(Resize { cols, rows });
         if let Some(control) = control {
-            control.resize(cols, rows)?;
+            control.resize(cols, rows).inspect_err(|_| _ = self.take_size(before))?;
         }
-        let mut out = self.output.lock().unwrap();
-        resize_screen(out.screen.screen_mut(), rows, cols);
-        out.buf.resized(at, Resize { cols, rows });
         Ok(())
     }
 
+    /// Gives the core's screen and the output from here on a size. Returns the one before it.
+    fn take_size(&self, size: Resize) -> Resize {
+        let mut out = self.output.lock().unwrap();
+        let (rows, cols) = out.screen.screen().size();
+        resize_screen(out.screen.screen_mut(), size.rows, size.cols);
+        let at = out.buf.end();
+        out.buf.resized(at, size);
+        Resize { cols, rows }
+    }
+
     /// A renderer connected. Returns a generation number for `detach`, and the offset where live
-    /// output starts. From that exact byte the renderer (xterm) answers queries itself and the core
-    /// stops answering cursor queries, so no query falls between the two.
+    /// output starts. From that exact byte the renderer (xterm) answers queries itself. Where the cursor is it is asked only
+    /// once it has drawn everything before that byte (`Output::window_answers`).
     pub fn attach(&self) -> (u64, u64) {
         let mut out = self.output.lock().unwrap();
-        let carry = out.dsr.take_carry();
-        out.screen.process(&carry);
-        out.buf.push(&carry);
+        // To this window what the last one left is old output, whose questions it doesn't answer.
+        let answers = out.answers_left();
         out.attached = true;
         out.generation += 1;
-        (out.generation, out.buf.end())
+        out.live_from = out.buf.end();
+        // The last window's, until `resume` says what this one has.
+        out.acked = 0;
+        let attached = (out.generation, out.live_from);
+        drop(out);
+        self.answer(answers);
+        attached
     }
 
     /// Only the latest connection may detach (a reconnect replaces the old socket).
     pub fn detach(&self, generation: u64) {
         let mut out = self.output.lock().unwrap();
+        let mut answers = Vec::new();
         if out.generation == generation {
             out.attached = false;
+            answers = out.answers_left();
         }
         drop(out);
+        self.answer(answers);
         self.space.notify_all();
     }
 
@@ -801,8 +869,18 @@ impl Session {
         self.notify.notify_one();
     }
 
+    /// The window that attached last has drawn everything before `upto`.
     pub fn ack(&self, upto: u64) {
+        let generation = self.output.lock().unwrap().generation;
+        self.ack_from(generation, upto);
+    }
+
+    /// `ack` from the connection `generation` names. One that was replaced says nothing of how far the new one has drawn.
+    pub fn ack_from(&self, generation: u64, upto: u64) {
         let mut out = self.output.lock().unwrap();
+        if out.generation != generation {
+            return;
+        }
         let upto = upto.min(out.buf.end());
         if upto > out.acked {
             out.acked = upto;
@@ -1406,12 +1484,14 @@ mod tests {
             cwd: Mutex::new(None),
             output: Mutex::new(Output {
                 buf: OutputBuffer::new(SCROLLBACK_BYTES, Resize { cols: 80, rows: 24 }),
-                screen: vt100::Parser::new(24, 80, 0),
+                screen: session_screen(24, 80),
                 dsr: DsrFilter::default(),
                 marks: Osc133Scanner::with_nonce(nonce.map(str::to_string)),
                 attached: false,
                 generation: 0,
                 acked: 0,
+                live_from: 0,
+                asked: 0,
                 exit: None,
                 reader_done: false,
                 startup_dsr_answered: true,
@@ -1486,7 +1566,7 @@ mod tests {
         let at = (s.shell_state(), s.command_epoch());
         assert_eq!(at.0, Some(ShellState::Prompt));
         for state in ["ready", "inserted", "accepted"] {
-            assert_eq!(s.ingest(attested(&format!("Q;5;{state}")).as_bytes()), 0);
+            s.read(attested(&format!("Q;5;{state}")).as_bytes());
         }
         assert_eq!((s.shell_state(), s.command_epoch()), at);
         assert!(rx.try_recv().is_err(), "a key went to the shell");
@@ -1669,6 +1749,183 @@ mod tests {
             };
             assert_eq!((seq, told), (24, vec![size(60, 20)]));
         }
+    }
+
+    /// A session whose pty prints what `print` hands it, and what is written back to that pty.
+    fn listened(cols: u16, rows: u16) -> (Session, mpsc::Receiver<Vec<u8>>) {
+        let mut s = bare(None, None);
+        let (tx, rx) = mpsc::channel();
+        s.input = tx;
+        s.resize(cols, rows).unwrap();
+        (s, rx)
+    }
+
+    fn written(rx: &mpsc::Receiver<Vec<u8>>) -> Vec<String> {
+        rx.try_iter().map(|b| String::from_utf8(b).unwrap()).collect()
+    }
+
+    /// #750: the Sidebar Shell grew while a command ran and was folded before it printed. ConPTY asks together with the
+    /// output, and places what follows by the answer.
+    #[test]
+    fn a_question_with_no_window_is_answered_with_the_cursors_place() {
+        let (s, rx) = listened(36, 8);
+        for line in 1..=20 {
+            s.read(format!("old {line}\r\n").as_bytes());
+        }
+        s.read(b"PS>");
+        let (window, live) = s.attach();
+        s.resume(live);
+        s.resize(36, 14).unwrap();
+        s.detach(window);
+        // It stands in the middle of a chunk: what came before it moved the cursor, what comes after it doesn't count yet.
+        s.read(b"late\r\n\x1b[6nmore\r\n\r\n");
+        assert_eq!(written(&rx), ["\x1b[9;1R"]);
+    }
+
+    /// #750: the Sidebar Shell opened as a tab before it had filled its panel. Its long lines take fewer rows there, and the
+    /// window's terminal has the prompt that much higher.
+    #[test]
+    fn a_question_after_a_new_width_is_answered_with_the_row_the_lines_leave() {
+        let (s, rx) = listened(36, 14);
+        s.read(format!("{}PS>", format!("{}\r\n", "x".repeat(100)).repeat(3)).as_bytes());
+        s.resize(183, 49).unwrap();
+        s.read(b"\x1b[6n");
+        assert_eq!(written(&rx), ["\x1b[4;4R"]);
+    }
+
+    /// What the window attached last is sent from `at` on, as one text.
+    fn sent(s: &Session, at: u64) -> String {
+        let Pull::Data { bytes, .. } = s.pull(at, 1 << 20) else {
+            return String::new();
+        };
+        String::from_utf8(bytes).unwrap()
+    }
+
+    /// #750: a terminal made anew has old output to draw, and a question would wait behind it. The core answers until the window
+    /// has drawn that much, and the window from there on. A question the core answered never reaches the window.
+    #[test]
+    fn a_question_while_the_window_replays_is_the_cores_and_the_next_one_the_windows() {
+        let (s, rx) = listened(36, 8);
+        s.read(b"one\r\ntwo\r\nPS>");
+        let (window, live) = s.attach();
+        s.resume(0);
+        s.resize(36, 14).unwrap();
+        s.read(b"\x1b[6necho");
+        assert_eq!(written(&rx), ["\x1b[3;4R"]);
+        // Most of it isn't all of it, and what a window that was replaced has drawn says nothing of this one.
+        s.ack(live - 1);
+        s.ack_from(window - 1, live);
+        s.read(b"\x1b[6n");
+        assert_eq!(written(&rx), ["\x1b[3;8R"]);
+
+        s.ack(live);
+        s.read(b"\x1b[6");
+        s.read(b"n.");
+        assert!(written(&rx).is_empty());
+        assert_eq!(sent(&s, live), "echo\x1b[6n.");
+        s.write_input(b"\x1b[3;8R".to_vec());
+        assert_eq!(written(&rx), ["\x1b[3;8R"]);
+        // The same answer from another window. The keys that look like one still go through.
+        s.write_input(b"\x1b[3;8R".to_vec());
+        s.write_input(b"\x1b[1;2R".to_vec());
+        assert_eq!(written(&rx), ["\x1b[1;2R"]);
+        s.detach(window);
+        assert!(written(&rx).is_empty(), "nothing was left unanswered");
+    }
+
+    /// A window with nothing old to draw answers from the start, as it did.
+    #[test]
+    fn a_window_that_has_everything_answers_at_once() {
+        let (s, rx) = listened(80, 24);
+        for old in ["", "PS>"] {
+            s.read(old.as_bytes());
+            let (_, live) = s.attach();
+            s.resume(live);
+            s.read(b"\x1b[6n");
+            assert!(written(&rx).is_empty());
+            s.write_input(b"\x1b[24;1R".to_vec());
+            assert_eq!(written(&rx).len(), 1);
+        }
+    }
+
+    /// The socket drops, or another window attaches, before the window has answered: the core does, once, and an answer that
+    /// still comes is a second one.
+    #[test]
+    fn a_question_the_window_never_answered_is_the_cores_again() {
+        for replaced in [false, true] {
+            let (s, rx) = listened(80, 24);
+            let (window, live) = s.attach();
+            s.resume(live);
+            s.read(b"PS>\x1b[6n\x1b[6n");
+            assert!(written(&rx).is_empty());
+            s.write_input(b"\x1b[7;7R".to_vec());
+            let answered = if replaced {
+                s.attach().0
+            } else {
+                s.detach(window);
+                window
+            };
+            assert_eq!(written(&rx), ["\x1b[7;7R", "\x1b[1;4R"]);
+            s.write_input(b"\x1b[7;7R".to_vec());
+            s.detach(window);
+            s.detach(answered);
+            assert!(written(&rx).is_empty());
+        }
+    }
+
+    /// ConPTY prints nothing before its first question is answered, whether a window is there or not.
+    #[test]
+    fn the_first_question_of_a_terminal_is_answered_with_its_first_place() {
+        for window in [false, true] {
+            let (s, rx) = listened(80, 24);
+            s.output.lock().unwrap().startup_dsr_answered = false;
+            if window {
+                s.attach();
+                s.resume(0);
+            }
+            s.read(b"\x1b[6n\x1b[c");
+            if cfg!(windows) || !window {
+                assert_eq!(written(&rx), ["\x1b[1;1R"], "window: {window}");
+            }
+        }
+    }
+
+    /// vim, or a harness, asks by itself. It gets what the window's terminal would say: the place on the screen it draws on, also
+    /// where its scroll region begins lower and in origin mode.
+    #[test]
+    fn a_programs_own_question_is_answered_for_the_screen_it_draws_on() {
+        let (s, rx) = listened(80, 24);
+        s.read(b"one\r\ntwo\r\n\x1b[?1049h\x1b[H\x1b[5;9H\x1b[6n");
+        assert_eq!(written(&rx), ["\x1b[5;9R"]);
+        s.read(b"\x1b[3;12r\x1b[?6h\x1b[2;5H\x1b[6n");
+        assert_eq!(written(&rx), ["\x1b[4;5R"]);
+        s.read(b"\x1b[?6l\x1b[r\x1b[?1049l\x1b[6n");
+        assert_eq!(written(&rx), ["\x1b[3;1R"]);
+    }
+
+    /// A pty that asks as it is resized, before the call is back.
+    struct Asks(std::sync::Weak<Session>);
+
+    impl PtyControl for Asks {
+        fn resize(&self, _: u16, _: u16) -> anyhow::Result<()> {
+            self.0.upgrade().unwrap().read(b"\x1b[6n");
+            Ok(())
+        }
+        fn close(&self) {}
+    }
+
+    #[test]
+    fn a_question_that_comes_with_the_resize_is_answered_for_the_new_size() {
+        let (tx, rx) = mpsc::channel();
+        let s = Arc::new_cyclic(|s| {
+            let mut session = bare(None, None);
+            session.control = Mutex::new(Some(Arc::new(Asks(s.clone()))));
+            session.input = tx;
+            session
+        });
+        s.read(&b"\r\n".repeat(30));
+        s.resize(80, 9).unwrap();
+        assert_eq!(written(&rx), ["\x1b[9;1R"]);
     }
 
     /// A pty that prints as it is resized, as ConPTY draws its screen again.

@@ -1,3 +1,4 @@
+use super::reflow;
 use stackade_protocol::api::Resize;
 use std::collections::VecDeque;
 
@@ -22,7 +23,7 @@ pub(super) fn peek_rows(screen: &vt100::Screen, lines: usize) -> Vec<String> {
 
 /// A copy of `screen` that has taken `bytes`. Bytes of our own never go to the live parser: it may be in the middle of an
 /// escape sequence.
-fn copy_after(screen: &vt100::Screen, bytes: &[u8]) -> vt100::Parser {
+pub(super) fn copy_after(screen: &vt100::Screen, bytes: &[u8]) -> vt100::Parser {
     let mut copy = vt100::Parser::new(1, 1, 0);
     *copy.screen_mut() = screen.clone();
     copy.process(bytes);
@@ -47,8 +48,12 @@ pub(super) fn snapshot(screen: &vt100::Screen) -> Vec<u8> {
 
 /// Gives `screen` its new size. vt100 takes lost rows from the bottom alone, and the prompt with them; xterm takes those
 /// below the cursor, then the top ones, so the ordinary screen moves up first. The alternate one doesn't: topAnchor.ts has
-/// xterm take that one's rows from the bottom too.
+/// xterm take that one's rows from the bottom too. A new width moves the ordinary screen's lines as well, which reflow.rs does
+/// while no full-screen program runs.
 pub(super) fn resize_screen(screen: &mut vt100::Screen, rows: u16, cols: u16) {
+    if !screen.alternate_screen() {
+        return reflow::resize(screen, rows, cols);
+    }
     let old_rows = screen.size().0;
     if rows < old_rows {
         // The width first: the move clamps a cursor waiting past the last column, which may be a column by now.
@@ -67,10 +72,8 @@ fn keep_cursor_row(screen: &mut vt100::Screen, rows: u16) {
     if lost == 0 {
         return;
     }
-    // vt100 tells neither the scroll region nor origin mode, but a cursor sent to a corner stops at them.
-    let row_after = |bytes| copy_after(ordinary.screen(), bytes).screen().cursor_position().0;
-    let (top, bottom) = (row_after(b"\x1b[?6h"), row_after(b"\x1b[?6h\x1b[65535H"));
-    let origin = row_after(b"\x1b[2;3r\x1b[H") == 1;
+    let (top, bottom) = reflow::region(ordinary.screen());
+    let origin = reflow::origin_mode(ordinary.screen());
     // The region off and the text up; the saved cursor taken, moved and saved again; then region, mode, cursor and colours.
     let mut bytes = format!(
         "\x1b[r\x1b[{lost}S\x1b8\x1b[{lost}A\x1b7\x1b[{};{}r",

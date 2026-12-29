@@ -67,7 +67,7 @@ The user already has a Claude status line (`python ~/.claude/statusline.py`) and
    - Native recap appears only when the terminal is unfocused. It can be turned off with `awaySummaryEnabled`, and it is capped at 400 characters. A literal `Recap:` prefix is unverified.
 4. **xterm.js 6.0** removed the canvas renderer, so the fallback is the **DOM renderer**.
 5. **portable-pty 0.9.0** sets `PSEUDOCONSOLE_INHERIT_CURSOR`. ConPTY then holds back all output until a cursor-position report (`ESC[6n`) is answered.
-   - The core answers that query itself, until the renderer attaches.
+   - The core answers that query itself. ConPTY asks again after a resize, and programs ask too: the renderer answers those once it is attached and has drawn all older output, and until then the core does, from its own screen (#750).
    - Pinning 0.8.1 is the fallback.
    - Child processes also need Job Objects (kill-on-close) so that killing a terminal, or a crash, kills its children; phase 1 used `taskkill /T /F`, the Job Object lands in phase 2.
 6. **Tauri notifications**
