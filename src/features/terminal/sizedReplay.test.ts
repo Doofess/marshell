@@ -3,13 +3,15 @@ import { describe, expect, it, vi } from "vitest";
 import { ReplayGate } from "./replayGate";
 import { SizedReplay } from "./sizedReplay";
 import { topAnchoredResize } from "./topAnchor";
+import { windowsPty } from "./windowsPty";
 
 type Size = { cols: number; rows: number };
 const PANEL: Size = { cols: 36, rows: 8 };
 const TALLER: Size = { cols: 36, rows: 14 };
 const TAB: Size = { cols: 120, rows: 40 };
 
-const open = (size: Size) => new Terminal({ ...size, allowProposedApi: true, scrollback: 10_000 });
+/** As the app's terminals are on Windows, whose ConPTY the replay is for (windowsPty.ts). */
+const open = (size: Size) => new Terminal({ ...size, allowProposedApi: true, scrollback: 10_000, windowsPty: windowsPty("windows") });
 /** Waits until xterm has parsed everything given to it so far. */
 const parsed = (term: Terminal) => new Promise<void>((done) => term.write("", done));
 const sizeOf = (term: Terminal): Size => ({ cols: term.cols, rows: term.rows });
@@ -135,18 +137,21 @@ describe("SizedReplay", () => {
     expect(term.options.scrollback).toBe(10_000);
   });
 
-  it("keeps no more than a tab of its own width once the replay is over", async () => {
+  it("keeps no more than the terminal that lived through it once the replay is over", async () => {
     const text = log(12_000, 20);
     const term = open(WIDE);
-    const plain = open(WIDE);
+    const lived = open(PANEL);
     const w = windowTerminal(term, () => WIDE);
     w.live(text.length);
     w.size(PANEL);
     w.output(text);
-    plain.write(text);
-    await Promise.all([parsed(term), parsed(plain)]);
-    expect(lines(term)).toEqual(lines(plain));
-    expect(term.buffer.normal.length).toBe(plain.buffer.normal.length);
+    lived.write(text);
+    await Promise.all([parsed(term), parsed(lived)]);
+    lived.resize(WIDE.cols, WIDE.rows);
+    expect(lines(term)).toEqual(lines(lived));
+    // Ten thousand rows of history, and the screen: the panel's eight rows with the empty ones the tab adds below them.
+    expect(term.buffer.normal.length).toBe(10_049);
+    expect(logLines(term)).toHaveLength(10_007);
   });
 
   /** The screen, row by row. */

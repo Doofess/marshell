@@ -131,7 +131,7 @@ describe("TerminalView: the last line", () => {
 
 describe("TerminalView: options", () => {
   it("turns on xterm's proposed API, which the exit-code marks need (registerDecoration throws without it)", () => {
-    const o = terminalOptions({ fontFamily: "x", fontSize: 13, theme: {}, minimumContrastRatio: 1 });
+    const o = terminalOptions({ platform: "windows", fontFamily: "x", fontSize: 13, theme: {}, minimumContrastRatio: 1 });
     expect(o.allowProposedApi).toBe(true);
     expect(o.scrollback).toBe(10_000);
   });

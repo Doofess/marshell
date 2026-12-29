@@ -1,6 +1,7 @@
 import { Terminal } from "@xterm/xterm";
 import { describe, expect, it } from "vitest";
 import { jumpFrom, jumpWords, parseOsc133, promptTarget, trackPrompts } from "./promptMarks";
+import { windowsPty } from "./windowsPty";
 
 describe("parseOsc133", () => {
   it("reads the mark kind", () => {
@@ -144,7 +145,7 @@ describe("trackPrompts during a replay", () => {
 
   /** Runs the steps as a replay, or as the terminal that lived through them, then gives both the tab's size. */
   async function run(steps: Step[], replay: boolean, scrollback = 60_000) {
-    const term = new Terminal({ cols: 36, rows: 14, scrollback, allowProposedApi: true });
+    const term = new Terminal({ cols: 36, rows: 14, scrollback, allowProposedApi: true, windowsPty: windowsPty("windows") });
     const marked = new Set<{ line: number }>();
     const decorate = term.registerDecoration.bind(term);
     term.registerDecoration = (o) => (marked.add(o.marker), o.marker.onDispose(() => marked.delete(o.marker)), decorate(o));

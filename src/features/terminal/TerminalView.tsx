@@ -4,6 +4,7 @@ import { Terminal, type ITerminalOptions } from "@xterm/xterm";
 import { useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { focusOnChange, focusOnUnblock } from "./terminalFocus";
 import type { Endpoint } from "../../generated/Endpoint";
+import type { Platform } from "../../generated/Platform";
 import type { Resize } from "../../generated/Resize";
 import { osOfPlatform } from "../../lib/keymap";
 import { shortcutOwner, takePasteKey } from "./terminalKeys";
@@ -42,6 +43,7 @@ import { trackColorSchemeMode } from "./colorSchemeMode";
 import { BUNDLED_FONT, fontStack } from "./terminalFont";
 import { appHighContrast, appScheme, resolveTerminalTheme, type TerminalThemeInput } from "./terminalTheme";
 import { useScreenScale } from "./useScreenScale";
+import { windowsPty } from "./windowsPty";
 
 /** The terminal theme settings, without the app's scheme, which the terminal reads itself. */
 export type TerminalThemeProp = Omit<TerminalThemeInput, "app">;
@@ -95,8 +97,9 @@ type Props = {
 const BUNDLED = { family: BUNDLED_FONT, size: 13 };
 
 /** The options every session's terminal starts with. The exit-code marks (promptMarks.ts) draw with registerDecoration, a proposed API. */
-export function terminalOptions(o: Pick<ITerminalOptions, "fontFamily" | "fontSize" | "theme" | "minimumContrastRatio" | "linkHandler">): ITerminalOptions {
-  return { ...o, cursorBlink: true, scrollback: 10_000, allowProposedApi: true };
+export function terminalOptions({ platform, ...o }: Pick<ITerminalOptions, "fontFamily" | "fontSize" | "theme" | "minimumContrastRatio" | "linkHandler"> & { platform: Platform }): ITerminalOptions {
+  const pty = windowsPty(platform);
+  return { ...o, cursorBlink: true, scrollback: 10_000, allowProposedApi: true, ...(pty && { windowsPty: pty }) };
 }
 
 /** Waits for a font so xterm measures its cells with the right glyphs. Gives up after a second; a missing font is not an error. */
@@ -243,7 +246,7 @@ export function TerminalView({ endpoint, tabId, elevated = false, placeholder, o
     // A Ctrl+click on a link is StackADE's alone: a program that reads the mouse would open it a second time (linkClick.ts).
     const linkClicks = holdLinkClicks(endpoint.platform);
     const linkHandler = linkClicks.handler(webLinkHandler(endpoint.platform, () => termRef.current?.element, openWeb, inPane));
-    const term = new Terminal(terminalOptions({ fontFamily, fontSize, theme: first.theme, minimumContrastRatio: first.minimumContrastRatio, linkHandler }));
+    const term = new Terminal(terminalOptions({ platform: endpoint.platform, fontFamily, fontSize, theme: first.theme, minimumContrastRatio: first.minimumContrastRatio, linkHandler }));
     const fit = new FitAddon();
     term.loadAddon(fit);
     // Every fit keeps a full-screen program's text in place when rows go (topAnchor.ts).
