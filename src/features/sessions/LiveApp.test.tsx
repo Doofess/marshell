@@ -1050,9 +1050,15 @@ describe("LiveApp: slice 6y's small faults", () => {
     expect(source).toContain("useReducer(shellPanelReducer, NO_SHELL)");
     expect(source).not.toContain("setPanel(");
     expect(source).not.toContain("setAdopted(");
-    expect(source).toMatch(/nextStep\(shell, endpoint, infos\)[^]*paneDispatch\(\{ type: "handOver"[^]*shellDispatch\(step\);\s*pick\(id\);/);
-    // The Sidebar Shell's pages stay keyed by the shell that is still waited for.
-    expect(source).toContain("shellTabId: shellPagesId(shell, endpoint)");
+    // The list's own panel shell goes in: it is what ends a wait for a shell that never became a tab.
+    expect(source).toMatch(/nextStep\(shell, endpoint, infos, shellPanel\?\.tab_id\)[^]*paneDispatch\(\{ type: "handOver"[^]*shellDispatch\(step\);\s*pick\(id\);/);
+  });
+  it("keys every page and tab map of the Sidebar Shell's tabs by the one id its pages are under (#752)", () => {
+    expect(source).toContain("const pagesId = shellPagesId(shell, endpoint) ?? undefined;");
+    expect(source).toContain("shellTabId: pagesId ?? null");
+    const calls = source.match(/ownerPageKey\([^()]*\)/g) ?? [];
+    expect(calls).toHaveLength(source.split("ownerPageKey(").length - 1);
+    expect(calls.filter((call) => !/, pagesId(Ref\.current)?\)$/.test(call))).toEqual([]);
   });
   it("holds back a second press on the same shell only, so a request never answered leaves the next shell's button alive (#752)", () => {
     expect(openAsSession).toContain("adopting.current === panelTab.tabId) return;");

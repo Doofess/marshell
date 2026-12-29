@@ -1,10 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Endpoint } from "../../generated/Endpoint";
+import type { PaneView } from "../../generated/PaneView";
 import type { SessionInfo } from "../../generated/SessionInfo";
+import { openKeys } from "../browser/useBrowserPages";
+import { SHELL_OWNER } from "../pane/paneOwner";
+import { paneReducer } from "../pane/paneState";
 import { handedOff, NO_SHELL, nextStep, OPEN_FAILED_WAIT_MS, sayUnlessOpened, shellOpened, shellPagesId, shellPanelReducer, type ShellPanelAction, type ShellPanelState } from "./handOff";
 
 const infos = (...ids: string[]) => ids.map((tab_id) => ({ tab_id }) as SessionInfo);
 
+const NO_PANE: PaneView = { open: true, width: null, sessions: {}, recent: [] };
 const endpoint = {} as Endpoint;
 const started = (tabId: string): ShellPanelAction => ({ type: "started", shell: { endpoint, tabId, cwd: "C:\\work" } });
 /** The core's answer to the press, or its event through `handedOff`: both say the same thing. */
@@ -16,22 +21,51 @@ const notFound = (tabId: string): ShellPanelAction => ({ type: "notFound", endpo
 function drivenPanel() {
   let state: ShellPanelState = NO_SHELL;
   const listed: string[] = [];
+  let corePanel: string | undefined;
+  const next = () => nextStep(state, endpoint, infos(...listed), corePanel);
   const handOvers: string[] = [];
-  const send = (action: ShellPanelAction) => void (state = shellPanelReducer(state, action));
+  // The side pane, with one page open in the Sidebar Shell's tabs, and the pages the app loads for it, in order (useBrowserPages).
+  let pane: PaneView = paneReducer(NO_PANE, { type: "openPage", session: SHELL_OWNER, url: "https://shell.example/" });
+  let live = new Set<string>();
+  const loads: string[] = [];
+  const draw = () => {
+    const open = openKeys(pane, new Set(listed), shellPagesId(state, endpoint));
+    loads.push(...[...open].filter((key) => !live.has(key)));
+    live = open;
+  };
+  const send = (action: ShellPanelAction) => {
+    state = shellPanelReducer(state, action);
+    draw();
+  };
   const settle = () => {
-    for (let step = nextStep(state, endpoint, infos(...listed)); step !== null; step = nextStep(state, endpoint, infos(...listed))) {
-      if (step.type === "handedOver") handOvers.push(step.tabId);
+    for (let step = next(); step !== null; step = next()) {
+      if (step.type === "handedOver") {
+        handOvers.push(step.tabId);
+        pane = paneReducer(pane, { type: "handOver", from: SHELL_OWNER, to: step.tabId });
+      }
       send(step);
     }
   };
   return {
     handOvers,
+    loads,
+    /** The person opens another page in the Sidebar Shell. */
+    opensPage: (url: string) => {
+      pane = paneReducer(pane, { type: "openPage", session: SHELL_OWNER, url });
+      draw();
+    },
     do: (...actions: ShellPanelAction[]) => {
       actions.forEach(send);
       settle();
     },
     lists: (tabId: string) => {
       listed.push(tabId);
+      draw();
+      settle();
+    },
+    /** A list frame that names the core's panel shell (`shell_panel`). */
+    holds: (tabId: string) => {
+      corePanel = tabId;
       settle();
     },
     closes: (tabId: string) => {
@@ -175,7 +209,7 @@ describe("the shell panel's hand-over", () => {
     w.lists("b");
     expect(w.handOvers).toEqual(["b"]);
     expect(w.panel()).toBeUndefined();
-    expect(w.state().adopted).toBeNull();
+    expect(w.state().waiting).toEqual([]);
   });
 
   it("ignores a 404 that comes after the hand-over", () => {
@@ -186,22 +220,38 @@ describe("the shell panel's hand-over", () => {
     w.do(notFound("a"));
     expect(w.handOvers).toEqual(["a"]);
     expect(w.panel()).toBe("b");
-    expect(w.state().adopted).toBeNull();
+    expect(w.state().waiting).toEqual([]);
   });
 
-  it("stops waiting for a shell that wasn't found once its core is replaced", () => {
-    const w = drivenPanel();
-    w.do(started("a"), notFound("a"));
-    expect(nextStep(w.state(), {} as Endpoint, infos("a"))).toEqual({ type: "coreReplaced" });
+  it("hands over both, oldest first, when the new shell is pressed before the list shows the old one, whatever that press got", () => {
+    for (const second of [adopt("b"), notFound("b")]) {
+      const w = drivenPanel();
+      w.do(started("a"), notFound("a"), started("b"));
+      w.do(second);
+      expect(w.pages()).toBe("a");
+      w.lists("a");
+      w.lists("b");
+      expect(w.handOvers).toEqual(["a", "b"]);
+      expect(w.loads).toEqual(["a/t1"]);
+    }
   });
 
-  it("forgets an adopt that belongs to a core that has been replaced", () => {
+  it("hands over the new shell alone when the pressed one before it had really ended", () => {
     const w = drivenPanel();
-    w.do(started("a"));
-    w.do(adopt("a"));
-    w.do({ type: "coreReplaced" });
-    expect(w.state().adopted).toBeNull();
-    expect(w.state().panel?.tabId).toBe("a");
+    w.do(started("a"), notFound("a"), started("b"));
+    w.do(adopt("b"));
+    w.lists("b");
+    expect(w.handOvers).toEqual(["b"]);
+    expect(w.loads).toEqual(["a/t1", "b/t1"]);
+    expect(w.state().waiting).toEqual([]);
+  });
+
+  it("stops waiting for a shell once its core is replaced, though the new core lists nothing of it", () => {
+    for (const answer of [adopt("a"), notFound("a")]) {
+      const w = drivenPanel();
+      w.do(started("a"), answer);
+      expect(nextStep(w.state(), {} as Endpoint, infos("a"), undefined)).toEqual({ type: "neverListed", tabId: "a" });
+    }
   });
 });
 
@@ -219,12 +269,63 @@ describe("the tab id the Sidebar Shell's pages are under", () => {
     expect(w.pages()).toBe("b");
   });
 
-  it("is the new shell's as soon as there is one, and none under another core", () => {
+  it("is none under another core", () => {
     const w = drivenPanel();
     w.do(started("a"), notFound("a"));
     expect(shellPagesId(w.state(), {} as Endpoint)).toBeNull();
-    w.do(started("b"));
+  });
+
+  // The other side: nothing is lost when the shell really ended. The list names the panel's shell in the same frame as the tabs.
+  it("goes to the new shell for good once the list shows that one and not the old, and a press on it loads nothing", () => {
+    const w = drivenPanel();
+    w.do(started("a"), notFound("a"), started("b"));
+    expect(w.pages()).toBe("a");
+    w.holds("b");
     expect(w.pages()).toBe("b");
+    expect(w.loads).toEqual(["a/t1", "b/t1"]);
+    w.do(adopt("b"));
+    w.lists("b");
+    expect(w.handOvers).toEqual(["b"]);
+    expect(w.loads).toEqual(["a/t1", "b/t1"]);
+  });
+
+  // The live check of #752: the page was loaded twice more when the list came after the new shell had started.
+  it("stays the pressed shell's when the new shell starts before the list shows it, so its page is loaded once", () => {
+    const w = drivenPanel();
+    w.do(started("a"));
+    w.do(notFound("a"));
+    w.do(started("b"));
+    w.lists("a");
+    expect(w.handOvers).toEqual(["a"]);
+    expect(w.loads).toEqual(["a/t1"]);
+  });
+});
+
+describe("the Sidebar Shell's pages in the other orders", () => {
+  it("takes a page the person opens while the old shell is waited for along with it, without loading anything again", () => {
+    const w = drivenPanel();
+    w.do(started("a"), notFound("a"), started("b"));
+    w.opensPage("https://later.example/");
+    w.lists("a");
+    w.holds("b");
+    expect(w.loads).toEqual(["a/t1", "a/t2"]);
+  });
+
+  it("loads once when the answer comes before the list, as it always did", () => {
+    const w = drivenPanel();
+    w.do(started("a"), adopt("a"));
+    w.lists("a");
+    w.do(started("b"));
+    w.holds("b");
+    expect(w.loads).toEqual(["a/t1"]);
+  });
+
+  it("goes to the new shell with a shell that exits by itself", () => {
+    const w = drivenPanel();
+    w.do(started("a"), { type: "dropped", tabId: "a" });
+    expect(w.pages()).toBeNull();
+    w.do(started("b"));
+    expect(w.loads).toEqual(["a/t1", "b/t1"]);
   });
 });
 
