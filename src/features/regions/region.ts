@@ -11,12 +11,16 @@ const MAX_TEXT = 2000;
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
-/** 40% x 25% of the page, centred in the part of it that is on screen (`visible` is a fraction of the page height). */
-export function initialRegion(page: number, visible: { top: number; bottom: number }): Region {
+/**
+ * 40% x 25% of the page, centred in the part of it that is on screen (`visible` is a fraction of the page height, `across` of
+ * its width: the whole width unless the page is wider than the pane).
+ */
+export function initialRegion(page: number, visible: { top: number; bottom: number }, across = { left: 0, right: 1 }): Region {
   const w = 0.4;
   const h = 0.25;
   const centre = (visible.top + visible.bottom) / 2;
-  return { page, x: (1 - w) / 2, y: clamp(centre - h / 2, 0, 1 - h), w, h };
+  const middle = (across.left + across.right) / 2;
+  return { page, x: clamp(middle - w / 2, 0, 1 - w), y: clamp(centre - h / 2, 0, 1 - h), w, h };
 }
 
 /** The box a drag from `a` to `b` (CSS px within the page) draws, or null when either side is under 8 px. */

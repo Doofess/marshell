@@ -21,9 +21,24 @@ describe("ImageView", () => {
     const out = renderToStaticMarkup(<ImageView url="blob:x" name="p.png" onSize={() => {}} />);
     expect(out).toMatch(/<div class="preview__imagefit"><div class="preview__imagebox" data-page="1">/);
   });
-  it("hands the loaded size to the box as two numbers", () => {
+  it("hands the loaded size to the box as two numbers, and a zoomed width as a third", () => {
     expect(imageBoxStyle(null)).toBeUndefined();
     expect(imageBoxStyle({ w: 400, h: 3000 })).toEqual({ "--nat-w": 400, "--nat-h": 3000 });
+    expect(imageBoxStyle({ w: 400, h: 3000 }, 800)).toEqual({ "--nat-w": 400, "--nat-h": 3000, "--zoom-w": 800 });
+  });
+  it("makes the picture a toggle button with one name, not pressed until zoomed", () => {
+    const out = renderToStaticMarkup(<ImageView url="blob:x" name="p.png" onSize={() => {}} />);
+    expect(out).toMatch(/<button type="button" class="preview__zoom" aria-label="Zoom p\.png" aria-pressed="false"[^>]*><img class="preview__image"/);
+  });
+  it("lays the overlay beside the button, not in it, and the button does nothing while a region is marked there", () => {
+    const out = renderToStaticMarkup(<ImageView url="blob:x" name="p.png" onSize={() => {}} overlay={<div className="mark" />} />);
+    expect(out).toMatch(/<\/button><div class="mark"><\/div>/);
+    expect(out).toMatch(/<button[^>]*aria-disabled="true"/);
+  });
+  it("stays focusable before the picture has a size, only marked as off", () => {
+    const out = renderToStaticMarkup(<ImageView url="blob:x" name="p.png" onSize={() => {}} />);
+    expect(out).toMatch(/<button[^>]*aria-disabled="true"/);
+    expect(out).not.toMatch(/<button[^>]* disabled/);
   });
 });
 
@@ -41,5 +56,26 @@ describe("the image box CSS", () => {
     expect(r).toMatch(/100cqh/);
     expect(r).toMatch(/var\(--nat-w\)\s*\*\s*1px/);
     expect(rule('.preview__imagebox[data-fit="true"] .preview__image')).toMatch(/inline-size:\s*100%[\s\S]*block-size:\s*100%/);
+  });
+  it("a zoomed box is exactly the zoomed picture, both ways, so a region's fractions still are the picture's", () => {
+    const r = rule(".preview__imagefit[data-zoomed] .preview__imagebox");
+    expect(r).toMatch(/inline-size:\s*calc\(var\(--zoom-w\)\s*\*\s*1px\)/);
+    expect(r).toMatch(/block-size:\s*calc\(var\(--zoom-w\)\s*\*\s*var\(--nat-h\)\s*\/\s*var\(--nat-w\)\s*\*\s*1px\)/);
+  });
+  it("the body scrolls a zoomed picture: its tracks and the frame grow to it instead of fitting it", () => {
+    expect(rule(".preview__body:has(.preview__imagefit[data-zoomed])")).toMatch(/grid-template:\s*1fr\s*\/\s*1fr/);
+    const frame = rule(".preview__imagefit[data-zoomed]");
+    expect(frame).toMatch(/container-type:\s*normal/);
+    expect(frame).toMatch(/min-inline-size:\s*auto/);
+    expect(frame).toMatch(/min-block-size:\s*auto/);
+  });
+  it("the pointer says what a click does, and says nothing when it does nothing", () => {
+    expect(rule(".preview__zoom")).toMatch(/cursor:\s*zoom-in/);
+    expect(rule(".preview__imagefit[data-zoomed] .preview__zoom")).toMatch(/cursor:\s*zoom-out/);
+    expect(rule('.preview__imagefit .preview__zoom[aria-disabled="true"]')).toMatch(/cursor:\s*default/);
+  });
+  it("shows the focus on the picture, and on the pane once the picture is larger than it", () => {
+    expect(rule(".preview__zoom:focus-visible")).toMatch(/outline:\s*2px solid/);
+    expect(rule(".preview__body:has(.preview__imagefit[data-zoomed] .preview__zoom:focus-visible)")).toMatch(/outline:\s*2px solid/);
   });
 });
