@@ -17,6 +17,7 @@ use crate::config::hash::hash_file;
 use crate::config::jsonc::{has_lone_lf, lf_to_crlf, parse_problem, read_value};
 use crate::config::preview::{MAX_CONFIG_BYTES, PlannedFile, TOO_LARGE_DETAIL, unified_diff};
 use crate::config::service::ApplyError;
+use crate::lock::Mutex;
 use crate::paths;
 use crate::profiles::detect::{agent_command, agent_exe, run_wsl, run_wsl_capture};
 use axum::Json;
@@ -42,7 +43,6 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
 const AGENT: &str = "claude";

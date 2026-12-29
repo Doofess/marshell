@@ -1,6 +1,6 @@
-//! Keeps the core running. When its server stops or a panic poisons its state, the supervisor
-//! ends the old core's sessions and starts a new core on a new port and token. After three
-//! restarts within a minute it gives up and reports `Failed`.
+//! Keeps the core running. When its server stops, the supervisor ends the old core's sessions and
+//! starts a new core on a new port and token. After three restarts within a minute it gives up and
+//! reports `Failed`.
 
 use crate::notify::NotifyRequest;
 use crate::server::{self, CoreConfig, RunningCore};
@@ -441,17 +441,38 @@ mod tests {
         assert_eq!(hidden, (2, 1));
     }
 
+    /// #748: a new core ends every terminal, so a panic under a lock of them all is no reason for one.
     #[tokio::test]
-    async fn restarts_when_state_is_poisoned() {
+    async fn a_panic_under_the_sessions_lock_ends_no_terminal() {
+        let (_home, sup, events) = started().await;
+        let session = Session::spawn("tpanic".into(), long_running()).unwrap();
+        let state = sup.current_for_test().as_ref().unwrap().state.clone();
+        state.insert_session(session.clone());
+        sup.current_for_test()
+            .as_ref()
+            .unwrap()
+            .panic_under_the_sessions_lock_for_test();
+        assert!(!sup.check_and_restart().await);
+        assert!(events.lock().unwrap().is_empty());
+        assert!(!session.has_exited());
+        assert_eq!(state.session("tpanic").unwrap().id(), "tpanic");
+        sup.shutdown();
+        assert!(
+            exits_within(&session, Duration::from_secs(2)).await,
+            "the session was not ended"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_restart_ends_the_old_cores_sessions() {
         let (_home, sup, _events) = started().await;
-        let session = Session::spawn("tpoison".into(), long_running()).unwrap();
-        {
-            let current = sup.current_for_test();
-            let core = current.as_ref().unwrap();
-            core.state.insert_session(session.clone());
-            core.poison_for_test();
-            assert!(!core.is_healthy());
-        }
+        let session = Session::spawn("told".into(), long_running()).unwrap();
+        sup.current_for_test()
+            .as_ref()
+            .unwrap()
+            .state
+            .insert_session(session.clone());
+        stop_server(&sup).await;
         assert!(sup.check_and_restart().await);
         assert!(
             exits_within(&session, Duration::from_secs(2)).await,

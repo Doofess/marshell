@@ -846,6 +846,7 @@ async fn start_session_as(
     setup: Option<SetupResult>,
     elevated: bool,
 ) -> Result<CreateSessionResponse, ApiError> {
+    check_size(size)?;
     check_agent_installed(st, &run, agent.as_deref())?;
     let cwd = start_folder(&run, cwd, None);
     // The base name: the requested one, else the agent, else the profile.
@@ -994,6 +995,8 @@ pub(super) async fn spawn_into_map(
     elevated: bool,
     record_project: bool,
 ) -> Result<(), ApiError> {
+    // The shell panel's start comes straight here.
+    check_size(size)?;
     let agent = agent.unwrap_or_else(|| "shell".into());
     let program = run
         .argv
@@ -1227,6 +1230,12 @@ pub(super) async fn spawn_into_map(
     tracing::info!(tab_id, %agent, program = program.as_deref(), "session started");
     st.insert_session(session);
     Ok(())
+}
+
+/// Refuses a start at a size no terminal gets, before it changes anything: a Restart ends the old process, and a Resume takes the
+/// row, long before the session refuses it.
+fn check_size((cols, rows): (u16, u16)) -> Result<(), ApiError> {
+    crate::pty::size_refusal(cols, rows).map_or(Ok(()), |refusal| Err((StatusCode::BAD_REQUEST, refusal.into())))
 }
 
 /// The answer to a start that failed. A declined UAC prompt is a conflict, not a fault; the other helper failures
@@ -1983,6 +1992,7 @@ pub(super) async fn resume_as(
         return Err(Refusal::not_found());
     };
     start_door(&info, window)?;
+    check_size((req.cols, req.rows))?;
     // Held until the new process is in the map. Another start shows the row Running already.
     let Some(_claim) = st.claim_start(&tab) else {
         return Err(Refusal::reason("It is already running."));
@@ -2152,6 +2162,7 @@ pub(super) async fn restart_as(
         return Err(Refusal::not_found());
     };
     start_door(&info, window)?;
+    check_size((req.cols, req.rows))?;
     if info.agent.is_none() {
         return Err(Refusal::reason("Only an agent terminal has a mode."));
     }

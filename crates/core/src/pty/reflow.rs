@@ -211,10 +211,8 @@ impl ReflowScreen {
             // 47 switches screens and nothing else, and this one is still empty. The colours set now are there already, and
             // `Row::print` begins without any.
             let program = Lines::read(&sized, 0);
-            let mut out = b"\x1b[m\x1b[?47h".to_vec();
-            program.print_rows(&mut out, cols);
-            program.print_state(&mut out, &sized, region(&sized), rows, cols);
-            new.process(&out);
+            program.print_rows(&mut new, b"\x1b[m\x1b[?47h", rows, cols);
+            program.print_state(&mut new, &sized, region(&sized), rows, cols);
         }
         *self.parser.screen_mut() = new.screen().clone();
         self.parser.callbacks_mut().cleared = 0;
@@ -423,31 +421,32 @@ impl Lines {
 
     /// A new screen with these lines, printed from its start. `old` has everything that isn't text.
     fn print(&self, old: &Screen, region: (u16, u16), rows: u16, cols: u16) -> Parser {
-        let mut new = Parser::new(rows.max(2), cols, KEPT);
-        let mut out = Vec::new();
-        self.print_rows(&mut out, cols);
-        if rows == 1 {
-            // vt100 panics where a line wraps on a screen of one row (#748). So this one has two, the lines stop one row higher,
-            // and the second goes.
-            out.extend(b"\r\n");
-            new.process(&out);
-            new.screen_mut().set_size(rows, cols);
-            out.clear();
-        }
-        self.print_state(&mut out, old, region, rows, cols);
-        new.process(&out);
+        let mut new = Parser::new(rows, cols, KEPT);
+        self.print_rows(&mut new, b"", rows, cols);
+        self.print_state(&mut new, old, region, rows, cols);
         new
     }
 
-    fn print_rows(&self, out: &mut Vec<u8>, cols: u16) {
+    /// Prints the lines on `new`, whose screen is empty, after `before`. vt100 panics where a line wraps on a screen of one row
+    /// (#748). So that one has two for it: the lines stop one row higher, and the second goes.
+    fn print_rows(&self, new: &mut Parser, before: &[u8], rows: u16, cols: u16) {
+        let mut out = before.to_vec();
         // What is older would only fall out of the history again.
         let kept = &self.rows[self.base.saturating_sub(HISTORY)..];
         for (at, row) in kept.iter().enumerate() {
-            row.print(out, usize::from(cols), kept.get(at + 1));
+            row.print(&mut out, usize::from(cols), kept.get(at + 1));
         }
+        if rows > 1 {
+            return new.process(&out);
+        }
+        out.extend(b"\r\n");
+        new.screen_mut().set_size(2, cols);
+        new.process(&out);
+        new.screen_mut().set_size(rows, cols);
     }
 
-    fn print_state(&self, out: &mut Vec<u8>, old: &Screen, (top, bottom): (u16, u16), rows: u16, cols: u16) {
+    fn print_state(&self, new: &mut Parser, old: &Screen, (top, bottom): (u16, u16), rows: u16, cols: u16) {
+        let mut out = Vec::new();
         let place = |(row, col): (usize, u16), top: u16| {
             let row = u16::try_from(row.saturating_sub(self.base)).map_or(rows - 1, |row| row.min(rows - 1));
             format!("\x1b[{};{}H", row.saturating_sub(top) + 1, col.min(cols - 1) + 1).into_bytes()
@@ -466,6 +465,7 @@ impl Lines {
         out.extend(old.attributes_formatted());
         out.extend(old.input_mode_formatted());
         out.extend(mode(25, !old.hide_cursor()));
+        new.process(&out);
     }
 }
 
@@ -864,8 +864,9 @@ mod tests {
     /// No output may panic at any size (#748). `SEEDS` tries more than the few of a normal run.
     #[test]
     fn no_size_panics() {
-        const PIECES: [&str; 40] = [
+        const PIECES: [&str; 41] = [
             "漢字",
+            "\u{17d8}",
             "ab ",
             "e\u{301}",
             "👩‍👧",
@@ -912,13 +913,17 @@ mod tests {
             let steps = std::cell::Cell::new(0);
             let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let mut random = random_from(seed);
-                let mut size = |most: u64| 1 + if random(2) == 0 { random(4) } else { random(most) } as u16;
-                let mut p = ReflowScreen::new(size(40), size(60));
+                // One run in three has no fewer columns than the widest character.
+                let least = if seed % 3 == 0 { 3 } else { 1 };
+                let mut size = |most: u64| if random(2) == 0 { random(4) } else { random(most) } as u16;
+                let mut p = ReflowScreen::new(1 + size(40), least + size(60));
                 for step in 0..60 {
                     steps.set(step);
                     let mut text = String::new();
                     for _ in 0..random(40) {
-                        match PIECES[random(40) as usize] {
+                        match PIECES[random(41) as usize] {
+                            // Three columns wide, which no screen of two can take (`no_character_panics`).
+                            "\u{17d8}" if least < 3 => {}
                             end if end.len() == 1 && end >= "@" => {
                                 text += &format!("\x1b[{};{}{end}", random(12), random(12));
                             }
@@ -929,8 +934,8 @@ mod tests {
                     let (one, two) = text.as_bytes().split_at(random(1 + text.len() as u64) as usize);
                     p.process(one);
                     if random(3) == 0 {
-                        let mut size = |most: u64| 1 + if random(2) == 0 { random(4) } else { random(most) } as u16;
-                        let (rows, cols) = (size(40), size(120));
+                        let mut size = |most: u64| if random(2) == 0 { random(4) } else { random(most) } as u16;
+                        let (rows, cols) = (1 + size(40), least + size(120));
                         p.resize(rows, cols);
                         assert_eq!(p.screen().size(), (rows, cols.max(2)));
                     }
@@ -945,9 +950,26 @@ mod tests {
         }
     }
 
+    /// The Khmer sign takes three columns, so in a full-screen program's row that is cut to four it no longer fits behind another
+    /// wide character, and the row it is printed on again wraps.
+    #[test]
+    fn a_full_screen_program_is_cut_to_one_row() {
+        for (text, left) in [("漢\u{17d8}", "\u{17d8}"), ("漢字漢字", "漢字"), ("ab", "ab")] {
+            let mut p = ReflowScreen::new(3, 8);
+            p.process(b"shell\x1b[?1049h\x1b[H");
+            p.process(text.as_bytes());
+            p.resize(1, 4);
+            assert_eq!(p.screen().size(), (1, 4));
+            assert_eq!(p.screen().contents(), left);
+            assert_eq!(p.screen().cursor_position().0, 0);
+            p.process(b"\x1b[H\x1b[Kx\x1b[?1049l");
+            assert_eq!(p.screen().contents(), "shel");
+        }
+    }
+
     /// Every character of the first two planes, at the edge and over the ones before it; the others have only ideographs, tags and
-    /// private ones. But for one: vt100 takes three columns for the Khmer sign U+17D8, and panics where there are only two. That is
-    /// caught (`Output::on_screen`), not avoided.
+    /// private ones. But for one: vt100 takes three columns for the Khmer sign U+17D8, and panics where there are only two, as it is
+    /// printed and as the screen is printed again at such a size. That is caught (`Output::on_screen`), not avoided.
     #[test]
     fn no_character_panics() {
         for (rows, cols) in [(1, 2), (1, 3), (3, 5)] {

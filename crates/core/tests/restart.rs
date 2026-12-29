@@ -846,6 +846,48 @@ async fn a_replaced_shells_late_prompt_never_reaches_the_new_processs_row() {
     old.force_kill();
 }
 
+/// #748: a size that no window has would only take memory, and a start that can't get it ends the whole app. Refused before
+/// anything is touched, so a refused Restart leaves the old process running.
+#[tokio::test]
+async fn a_start_larger_than_a_terminal_can_be_is_refused_and_changes_nothing() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let state = state_in(home.path(), |_| true);
+    let app = router(state.clone());
+    let tab = create(&app, work.path(), Some("claude"), Some("manual")).await;
+    let process = state.session(&tab).unwrap().pid();
+    let before = sessions(&app).await;
+    let refused = |path: String, cols: u16, rows: u16| {
+        let app = app.clone();
+        let body = serde_json::json!({ "cols": cols, "rows": rows });
+        async move {
+            let res = app.oneshot(api("POST", &path, Some(body))).await.unwrap();
+            assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{path} at {cols}x{rows}");
+            let text = axum::body::to_bytes(res.into_body(), 64 * 1024).await.unwrap();
+            assert_eq!(text, "A terminal can have at most 2000 columns and 1000 rows.");
+        }
+    };
+    for (cols, rows) in [(2001, 24), (80, 1001)] {
+        refused("/v1/sessions".into(), cols, rows).await;
+        refused("/v1/shell-panel".into(), cols, rows).await;
+        refused(format!("/v1/sessions/{tab}/restart"), cols, rows).await;
+        assert_eq!(sessions(&app).await, before);
+        assert_eq!(state.live_session_count(), 1);
+        assert_eq!(state.session(&tab).unwrap().pid(), process);
+        assert!(!state.session(&tab).unwrap().has_exited());
+    }
+    state.session(&tab).unwrap().force_kill();
+    wait_until_stopped(&app, &tab).await;
+    let before = sessions(&app).await;
+    refused(format!("/v1/sessions/{tab}/resume"), 2001, 24).await;
+    assert_eq!(sessions(&app).await, before);
+    let largest = serde_json::json!({ "cols": 2000, "rows": 1000, "profile_id": "sleeper" });
+    let (status, text) = try_create(&app, largest).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let created: serde_json::Value = serde_json::from_str(&text).unwrap();
+    stop(&state, created["tab_id"].as_str().unwrap());
+}
+
 #[tokio::test]
 async fn a_setup_result_on_create_lists_back_and_a_restart_clears_it() {
     let home = tempfile::tempdir().unwrap();

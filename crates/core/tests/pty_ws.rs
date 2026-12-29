@@ -2,7 +2,8 @@ mod common;
 
 use futures_util::{SinkExt, StreamExt};
 use stackade_core::pty::elevated::PtyControl;
-use stackade_core::pty::{PtyParts, Pull, Session, SpawnSpec};
+use stackade_core::pty::{MarkCallback, PtyParts, Pull, Session, SpawnSpec};
+use stackade_core::registry::Relaunch;
 use stackade_core::server::{CoreConfig, RunningCore, start};
 use stackade_protocol::api::{CreateSessionRequest, CreateSessionResponse};
 use std::io::{Read, Write};
@@ -528,6 +529,10 @@ impl PtyControl for NoControl {
 impl OwnPty {
     /// Gives `core` the tab `tab` over it.
     fn open(core: &RunningCore, tab: &str) -> (OwnPty, Arc<Session>) {
+        Self::open_with(core, tab, None)
+    }
+
+    fn open_with(core: &RunningCore, tab: &str, on_mark: Option<MarkCallback>) -> (OwnPty, Arc<Session>) {
         let (print, prints) = channel();
         let (hears, written) = channel();
         let argv = fake(&["sleep"]);
@@ -553,7 +558,7 @@ impl OwnPty {
             cols: 80,
             rows: 24,
             on_exit: None,
-            on_mark: None,
+            on_mark,
             classify: None,
             initial_command: None,
             nonce: None,
@@ -610,6 +615,53 @@ async fn a_paused_terminal_gets_the_windows_answer_and_none_of_its_keys() {
     assert_eq!(pty.next(), None, "an answer to nothing");
 }
 
+/// #748: what one terminal's marks run into in the registry is over once it is caught. The registry's lock is every terminal's: a key
+/// in another one goes through it before it is written, and so does a new tab.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fault_under_the_registrys_lock_in_one_terminal_stops_no_other() {
+    let (core, _home) = core().await;
+    let state = core.state.clone();
+    let relaunch = |name: &str| Relaunch {
+        elevated: false,
+        profile_id: "custom".into(),
+        agent: None,
+        cwd: "C:/work".into(),
+        mode: None,
+        name: name.into(),
+        preset: None,
+    };
+    core.state.registry().reserve("t-other", relaunch("other"));
+    let faulty = relaunch("one");
+    let on_mark: MarkCallback = Box::new(move |_| {
+        // What `adopt` is handed runs under the registry's lock.
+        let fault = || panic!("a fault of this test's own");
+        state
+            .registry()
+            .adopt("t-one", faulty.clone(), "C:/work".into(), 1, fault);
+    });
+    let (one, faults) = OwnPty::open_with(&core, "t-one", Some(on_mark));
+    let (other, _session) = OwnPty::open(&core, "t-other");
+    let mut ws = connect(&core, "t-other", 0).await;
+    expect_live_first(&mut ws).await;
+
+    one.print.send(b"\x1b]133;A\x07one".to_vec()).unwrap();
+    one.print.send(b" goes on".to_vec()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while faults.peek(1) != ["one goes on"] {
+        assert!(Instant::now() < deadline, "the first terminal stopped");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+
+    ws.send(Message::Binary(b"\x10\r".to_vec().into())).await.unwrap();
+    assert_eq!(other.next().as_deref(), Some("\r"));
+    let new = create(&core, fake(&["echo"]), None).await.unwrap();
+    let rows = core.state.registry().snapshot().sessions;
+    assert_eq!(
+        rows.iter().map(|row| &*row.tab_id).collect::<Vec<_>>(),
+        ["t-other", &*new]
+    );
+}
+
 /// Sizes the terminal over the socket and types `line` into it, as the window does, and waits for the answer.
 async fn resize_and_type(ws: &mut Ws, size: Option<(u16, u16)>, line: &str) {
     if let Some((cols, rows)) = size {
@@ -624,6 +676,21 @@ async fn resize_and_type(ws: &mut Ws, size: Option<(u16, u16)>, line: &str) {
     let got = read_until(ws, Duration::from_secs(10), |b| text(b).contains(&want)).await;
     assert!(text(&got.bytes).contains(&want), "{}", text(&got.bytes));
     assert!(got.sizes.is_empty(), "a size was told in live output");
+}
+
+/// #748: a size no terminal gets leaves the socket and the terminal as they were. The window says a size once for each it takes, so
+/// nothing asks again.
+#[tokio::test]
+async fn a_size_that_is_refused_leaves_the_terminal_as_it_was() {
+    let (core, _home) = core().await;
+    let tab = create(&core, fake(&["echo"]), None).await.unwrap();
+    let session = core.state.session(&tab).unwrap();
+    let mut ws = connect(&core, &tab, 0).await;
+    expect_live_first(&mut ws).await;
+    resize_and_type(&mut ws, Some((100, 30)), "taken").await;
+    resize_and_type(&mut ws, Some((2001, 30)), "refused").await;
+    let size = session.sizes_at(session.counters().0);
+    assert_eq!(size.last().map(|size| (size.cols, size.rows)), Some((100, 30)));
 }
 
 /// #745: a terminal made anew hears each size right before the output that was written for it.

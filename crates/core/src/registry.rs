@@ -14,9 +14,10 @@ pub use question::Typed;
 pub use ssh::SshWatch;
 
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::lock::{Mutex, RwLock};
 use crate::pty::Mark;
 use crate::stuck::{StuckSignal, StuckTracker};
 use stackade_protocol::api::{

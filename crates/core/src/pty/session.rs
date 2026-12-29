@@ -18,8 +18,8 @@ use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-/// Runs once with the exit code when the process ends.
-pub type ExitCallback = Box<dyn FnOnce(i32) + Send>;
+/// Called with the exit code when the process ends, and once more when that ran into a fault.
+pub type ExitCallback = Box<dyn Fn(i32) + Send>;
 
 /// Tells what a typed command line is. Called with the real words, from the reader thread, outside every session
 /// lock; what it returns never holds the line.
@@ -194,6 +194,16 @@ fn passed_into_wsl(wslenv: &str, name: &str) -> bool {
     })
 }
 
+/// Why no terminal gets this size, or None. The core keeps a screen of its own for each terminal, 32 bytes a cell with some of its
+/// history, and a size without a limit can ask for more memory than there is, which ends the app with every terminal in it (#748).
+pub fn size_refusal(cols: u16, rows: u16) -> Option<&'static str> {
+    (cols > 2000 || rows > 1000).then_some("A terminal can have at most 2000 columns and 1000 rows.")
+}
+
+fn check_size(cols: u16, rows: u16) -> anyhow::Result<()> {
+    size_refusal(cols, rows).map_or(Ok(()), |refusal| Err(anyhow::Error::msg(refusal)))
+}
+
 /// The whole environment the child gets: StackADE's own, with `apply_env`'s steps. The elevated helper starts with
 /// a fresh environment block, so the core sends it this.
 pub(crate) fn child_env(spec: &SpawnSpec) -> Vec<(String, String)> {
@@ -206,6 +216,7 @@ pub(crate) fn child_env(spec: &SpawnSpec) -> Vec<(String, String)> {
 
 /// Opens a local pty and starts the spec's program in it.
 fn local_parts(spec: &SpawnSpec) -> anyhow::Result<PtyParts> {
+    check_size(spec.cols, spec.rows)?;
     let size = PtySize {
         rows: spec.rows.max(1),
         cols: spec.cols.max(1),
@@ -328,6 +339,27 @@ impl Output {
                 let Resize { cols, rows } = self.buf.size();
                 self.screen = self.screen.renewed(rows, cols);
                 None
+            }
+        }
+    }
+
+    /// Draws what one read of the terminal has. After a fault the new screen takes the read again bit by bit, and goes on behind the
+    /// one with the fault: a mode set there is set, and a sequence that the read cuts goes on in the next. Two things are lost. What
+    /// comes behind the last of a few faults isn't drawn, since a read can be one fault after another. And where the read began in the
+    /// middle of a sequence, the new screen has the end of that as text.
+    fn draw(&mut self, bytes: &[u8]) {
+        const TRIES: usize = 8;
+        if self.on_screen(|screen| screen.process(bytes)).is_some() {
+            return;
+        }
+        // An escape and the byte after it stay together, as `ReflowScreen::process` asks for.
+        let mut bits = bytes.split_inclusive(|&byte| byte != 0x1b);
+        for _ in 0..TRIES {
+            if self
+                .on_screen(|screen| bits.by_ref().for_each(|bit| screen.process(bit)))
+                .is_some()
+            {
+                return;
             }
         }
     }
@@ -527,6 +559,7 @@ impl Session {
         launcher: &dyn HostLauncher,
         host_exe: &Path,
     ) -> anyhow::Result<Arc<Session>> {
+        check_size(spec.cols, spec.rows)?;
         let request = SpawnRequest {
             argv: spec.argv.clone(),
             cwd: spec.cwd.as_ref().map(|c| c.to_string_lossy().into_owned()),
@@ -646,7 +679,9 @@ impl Session {
         std::thread::Builder::new()
             .name(format!("pty-wait-{id}"))
             .spawn(move || {
-                let code = wait();
+                // Of a program it can't wait for no exit code is known, as where the wait itself fails.
+                let mut code = -1;
+                s.contained("exit", || code = wait());
                 s.on_exit(code);
             })?;
 
@@ -724,7 +759,7 @@ impl Session {
             for piece in out.dsr.split(bytes) {
                 match piece {
                     Piece::Output(bytes) => {
-                        out.on_screen(|screen| screen.process(&bytes));
+                        out.draw(&bytes);
                         out.buf.push(&bytes);
                     }
                     Piece::Question if out.window_answers() => {
@@ -745,23 +780,23 @@ impl Session {
             });
             (answers, marks)
         });
-        self.follow(|| self.track_command(&marks));
+        self.contained("marks", || self.track_command(&marks));
         self.notify.notify_one();
         // No session lock is held now: the callback takes the registry's lock.
         if let Some(cb) = &self.mark_callback {
             for mark in marks {
-                self.follow(|| cb(mark));
+                self.contained("marks", || cb(mark));
             }
         }
         answers
     }
 
-    /// What follows from the shell's marks. A fault in it, or a lock that a fault elsewhere poisoned, must not end the thread that
-    /// reads the terminal: its output would stop.
-    fn follow(&self, act: impl FnOnce()) {
-        if let Err(place) = crash::contain(act) {
-            self.with_output(|out| out.faults.note("marks", place));
-        }
+    /// What a terminal's own threads do outside its locks. A fault in it must not end the thread: with the one that reads, the
+    /// output would stop, and with the one that waits, nobody would hear of the exit. False after a fault, which is logged as `part`.
+    fn contained(&self, part: &'static str, act: impl FnOnce()) -> bool {
+        crash::contain(act)
+            .map_err(|place| self.with_output(|out| out.faults.note(part, place)))
+            .is_ok()
     }
 
     /// Writes the core's answers to questions where the cursor is.
@@ -931,7 +966,7 @@ impl Session {
         let frozen = lock(&self.frozen).take();
         #[cfg(windows)]
         if let Some(frozen) = frozen {
-            freeze::thaw_tree(&frozen);
+            self.contained("exit", || freeze::thaw_tree(&frozen));
         }
         #[cfg(not(windows))]
         drop(frozen);
@@ -941,7 +976,7 @@ impl Session {
         // Take it out of the mutex first: closing can block, and `resize` must not wait on it.
         let control = lock(&self.control).take();
         if let Some(control) = control {
-            control.close();
+            self.contained("exit", || control.close());
         }
         self.notify.notify_one();
         // `pull` gives up waiting for EOF after 500 ms; wake the async task so it re-pulls then.
@@ -953,8 +988,11 @@ impl Session {
         // Take the callback out of its mutex, then call it with no session lock held:
         // the registry's callback takes its own lock.
         let callback = lock(&self.exit_callback).take();
-        if let Some(callback) = callback {
-            callback(code);
+        // Nothing else says that the program ended, and the tab's row runs until it hears it. So a fault gets it one more try.
+        if let Some(callback) = callback
+            && !self.contained("exit", || callback(code))
+        {
+            self.contained("exit", || callback(code));
         }
     }
 
@@ -1001,11 +1039,13 @@ impl Session {
     }
 
     /// Ignores 0x0 (a minimized window reports it). Calls at once run one after the other, so that the core's screen ends at the
-    /// size the pty took last, also when one of them fails. One that is left out for a newer one (`Turns::wait`) is no error.
+    /// size the pty took last, also when one of them fails. One that is left out for a newer one (`Turns::wait`) is no error, and
+    /// one that is too large (`size_refusal`) is one before anything takes it.
     pub fn resize(&self, cols: u16, rows: u16) -> anyhow::Result<()> {
         if cols == 0 || rows == 0 {
             return Ok(());
         }
+        check_size(cols, rows)?;
         let Some(mut turn) = self.resizes.wait() else {
             return Ok(());
         };
@@ -2231,11 +2271,12 @@ mod tests {
     #[test]
     fn a_fault_in_one_terminals_screen_ends_neither_it_nor_another() {
         type Fault = fn(&mut Piped);
-        let faults: [(&str, Fault); 4] = [
-            ("output", |one| one.prints("漢 lost ")),
-            ("resize", |one| one.session.resize(70, 20).unwrap()),
-            ("peek", |one| assert!(one.session.peek(30).is_empty())),
-            ("reset", |one| {
+        // What the new screen has of it, and in how many columns.
+        let faults: [(&str, &str, usize, Fault); 4] = [
+            ("output", "漢 in it ", 9, |one| one.prints("漢 in it ")),
+            ("resize", "", 0, |one| one.session.resize(70, 20).unwrap()),
+            ("peek", "", 0, |one| assert!(one.session.peek(30).is_empty())),
+            ("reset", "", 0, |one| {
                 // Its ring holds no more than that, so the window has to have the screen, and gets an empty one.
                 {
                     let mut out = one.session.output.lock().unwrap();
@@ -2255,7 +2296,7 @@ mod tests {
                 one.read = seq;
             }),
         ];
-        for (name, fault) in faults {
+        for (name, left, width, fault) in faults {
             let (mut one, mut other) = (piped("t-one", None), piped("t-other", None));
             let (window, live) = one.session.attach();
             one.session.resume(live);
@@ -2267,7 +2308,7 @@ mod tests {
 
             // A new screen of the right size, which goes on with what comes, and what the program had set.
             one.prints("after");
-            assert_eq!(one.session.peek(30), ["after"], "{name}");
+            assert_eq!(one.session.peek(30), [format!("{left}after")], "{name}");
             assert!(one.session.bracketed_paste(), "{name}");
             one.session.resize(60, 20).unwrap();
             assert_eq!(size_of(&one.session), size(60, 20), "{name}");
@@ -2277,7 +2318,8 @@ mod tests {
             // The window goes, and the core answers where the cursor is.
             one.session.detach(window);
             one.prints.write_all(b"\x1b[6n").unwrap();
-            assert_eq!(one.typed(6), "\x1b[1;6R", "{name}");
+            let answer = format!("\x1b[1;{}R", width + 6);
+            assert_eq!(one.typed(answer.len()), answer, "{name}");
             one.session.attach();
             one.exits_with(3);
 
@@ -2285,6 +2327,27 @@ mod tests {
             assert_eq!(other.session.peek(30), ["other goes on"], "{name}");
             other.exits_with(0);
         }
+    }
+
+    /// What a read says behind the character with the fault holds: a mode is set only once, and the next read goes on with a
+    /// sequence that this one cuts. The fault is vt100's own, which has no room for the Khmer sign U+17D8 on two columns.
+    #[test]
+    fn a_fault_takes_no_more_of_a_read_than_its_character() {
+        let s = bare(None, None);
+        s.resize(2, 5).unwrap();
+        for _ in 0..3 {
+            s.ingest("ab\u{17d8}\x1b[?2004h\u{17d8}c\x1b[3".as_bytes());
+            assert!(!s.output.lock().unwrap().faults.known.is_empty(), "no fault");
+            s.ingest(b"1md\x1b[?25l");
+            assert_eq!(s.peek(5), ["cd"]);
+            assert!(s.bracketed_paste());
+            assert!(s.output.lock().unwrap().screen.screen().hide_cursor());
+            s.ingest(b"\x1b[?2004l\x1b[?25h");
+        }
+        // Faults without end cost no more than a few tries, and what comes next is drawn.
+        s.ingest("\u{17d8}".repeat(5000).as_bytes());
+        s.ingest(b"\x1b[H\x1b[Jok");
+        assert_eq!(s.peek(5), ["ok"]);
     }
 
     /// The marks go to the registry, whose lock every terminal's marks take: once a panic poisoned it, each of them panics there.
@@ -2313,6 +2376,98 @@ mod tests {
         }
         one.exits_with(0);
         other.exits_with(1);
+    }
+
+    /// The resize to a size no window has is refused before the pty, the replay or the core's screen hear of it.
+    #[test]
+    fn a_size_larger_than_a_terminal_can_be_is_refused_and_changes_nothing() {
+        let mut one = piped("t-one", None);
+        one.prints("here");
+        let too_large = [(2001, 24), (80, 1001), (u16::MAX, u16::MAX)];
+        for (cols, rows) in too_large {
+            let refused = one.session.resize(cols, rows).unwrap_err().to_string();
+            assert_eq!(refused, "A terminal can have at most 2000 columns and 1000 rows.");
+        }
+        assert_eq!(size_of(&one.session), size(80, 24));
+        assert_eq!(one.session.sizes_at(one.session.counters().0), [size(80, 24)]);
+        assert!(one.sizes.lock().unwrap().is_empty());
+        assert_eq!(one.session.peek(30), ["here"]);
+        one.session.resize(2000, 1000).unwrap();
+        assert_eq!(size_of(&one.session), size(2000, 1000));
+        one.session.resize(80, 24).unwrap();
+        one.exits_with(0);
+        for (cols, rows) in too_large {
+            let spec = SpawnSpec {
+                argv: vec!["stackade-no-such-program".into()],
+                cols,
+                rows,
+                ..env_spec(vec![], vec![], None)
+            };
+            let refused = Session::spawn("t-new".into(), spec).err().unwrap().to_string();
+            assert_eq!(refused, "A terminal can have at most 2000 columns and 1000 rows.");
+        }
+    }
+
+    /// #748: the row of a terminal whose program ended said Running for good after a fault anywhere on the exit's way to it.
+    #[test]
+    fn an_exit_reaches_the_row_past_a_fault() {
+        use crate::registry::{Registry, Relaunch};
+        use stackade_protocol::api::SessionState;
+        struct Closes(bool);
+        impl PtyControl for Closes {
+            fn resize(&self, _: u16, _: u16) -> anyhow::Result<()> {
+                Ok(())
+            }
+            fn close(&self) {
+                assert!(!self.0, "a fault of this test's own");
+            }
+        }
+        let relaunch = Relaunch {
+            elevated: false,
+            profile_id: "custom".into(),
+            agent: None,
+            cwd: "C:/work".into(),
+            mode: None,
+            name: "one".into(),
+            preset: None,
+        };
+        // A wait that failed says -1.
+        for (part, code) in [("wait", -1), ("close", 3), ("row", 3)] {
+            let registry = Arc::new(Registry::new());
+            let generation = registry.reserve("t-one", relaunch.clone());
+            let mut spec = env_spec(vec![], vec![], None);
+            let (row, again) = (registry.clone(), relaunch.clone());
+            let faulty = AtomicBool::new(part == "row");
+            spec.on_exit = Some(Box::new(move |code| {
+                if faulty.swap(false, Ordering::SeqCst) {
+                    // What `adopt` is handed runs under the registry's lock.
+                    let fault = || panic!("a fault of this test's own");
+                    row.adopt("t-one", again.clone(), "C:/work".into(), generation, fault);
+                }
+                row.mark_exited("t-one", generation, code);
+            }));
+            let parts = PtyParts {
+                reader: Box::new(std::io::empty()),
+                writer: Box::new(std::io::sink()),
+                control: Box::new(Closes(part == "close")),
+                wait: Box::new(move || {
+                    assert!(part != "wait", "a fault of this test's own");
+                    3
+                }),
+                pid: None,
+                elevated: false,
+            };
+            let session = Session::over_for_tests("t-one".into(), spec, parts).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while registry.row("t-one").unwrap().state != (SessionState::Exited { code }) {
+                assert!(Instant::now() < deadline, "{part}: the row still runs");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            while !matches!(session.pull(0, 4096), Pull::Exit(told) if told == code) {
+                assert!(Instant::now() < deadline, "{part}: no exit");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
     }
 
     /// The window's answer from the first row reads like F3 with a modifier, as from a cleared shell with a short prompt.

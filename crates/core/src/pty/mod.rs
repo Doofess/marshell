@@ -16,6 +16,7 @@ pub(crate) use msys::on_git_runtime;
 pub use osc133::{Mark, RemoteReport, RemoteSource, ShellState};
 pub use session::{
     Classifier, HOST_TERMINAL_MARKERS, HYPERLINKS, MarkCallback, PtyParts, Pull, Session, SpawnNonce, SpawnSpec,
+    size_refusal,
 };
 pub(crate) use session::{force_kill_tree, own_start_len, own_tools_len};
 
