@@ -146,7 +146,7 @@ async fn run(socket: WebSocket, session: Arc<Session>, st: AppState, tab: String
                         // Tell the terminal where live output starts, before any output of this
                         // Resume. A later Resume on this socket reuses the offset: what the
                         // terminal got on this connection was never written before it attached.
-                        if !send(&mut tx, encode_live(live_from, session.size_at(live_from))).await {
+                        if !send(&mut tx, encode_live(live_from, &session.sizes_at(live_from))).await {
                             break;
                         }
                         told = None;
@@ -180,14 +180,15 @@ async fn run(socket: WebSocket, session: Arc<Session>, st: AppState, tab: String
         }
         let mut done = false;
         loop {
-            let (pull, size) = session.pull_sized(c, pull_limit(c, live_from, FLUSH_BYTES), c < live_from);
+            let (pull, sizes) = session.pull_sized(c, pull_limit(c, live_from, FLUSH_BYTES), c < live_from);
             // A terminal made anew draws what comes at the size it was written for (#745). It fits itself again after a
             // reset, so that always says its size.
             if matches!(pull, Pull::Reset { .. }) {
                 told = None;
             }
-            if let Some(size) = size.filter(|&size| told != Some(size)) {
-                if !send(&mut tx, encode_size(size)).await {
+            // Two are always told: the terminal came back to the size it had, but it was shorter for a moment (#751).
+            if let Some(&size) = sizes.last().filter(|&&size| sizes.len() > 1 || told != Some(size)) {
+                if !send(&mut tx, encode_size(&sizes)).await {
                     done = true;
                     break;
                 }

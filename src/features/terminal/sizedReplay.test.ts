@@ -44,9 +44,9 @@ function windowTerminal(term: Terminal, own: () => Size | null) {
     replay,
     settle,
     told,
-    /** The core's frames, as the socket's handlers pass them on. */
-    live: (seq: number, size: Size = PANEL) => replay.live(seq, size),
-    size: (size: Size) => replay.size(size),
+    /** The core's frames, as the socket's handlers pass them on. No size after the last output is the size that has, told again. */
+    live: (seq: number, ...sizes: Size[]) => replay.live(seq, ...sizes),
+    size: (...sizes: Size[]) => replay.size(...sizes),
     output: (text: string) => {
       const end = (at += text.length);
       term.write(text, () => replay.parsed(end));
@@ -352,6 +352,64 @@ describe("SizedReplay", () => {
     expect(sizeOf(term)).toEqual(TAB);
   });
 
+  /** The prompt's row in a terminal as large as `own`, and whether it is still replaying. */
+  const promptRow = (term: Terminal) => term.buffer.active.cursorY + 1;
+  const SHORT: Size = { cols: 120, rows: 8 };
+
+  it("takes the sizes that came after the last output also when the connection was lost in between", async () => {
+    // Twelve lines and the prompt stand in 40 rows; at 8 rows five of them go, and stay in the history.
+    const cuts: [string, (w: ReturnType<typeof windowTerminal>) => void][] = [
+      ["before the last output", (w) => (w.live(HISTORY.length, SHORT, TAB), w.size(TAB), w.output(HISTORY.slice(0, 20)))],
+      ["before any output", (w) => (w.live(HISTORY.length, SHORT, TAB), w.size(TAB))],
+      ["before LIVE", () => {}],
+    ];
+    for (const [name, first] of cuts) {
+      const term = open(TAB);
+      const w = windowTerminal(term, () => TAB);
+      first(w);
+      w.replay.dropped();
+      await parsed(term);
+      expect(promptRow(term), name).toBeLessThan(8);
+      // Back, from where it had got to.
+      const got = name === "before the last output" ? 20 : 0;
+      w.live(HISTORY.length, SHORT, TAB);
+      w.size(TAB);
+      w.output(HISTORY.slice(got));
+      await parsed(term);
+      expect(w.replay.active, name).toBe(false);
+      expect(sizeOf(term), name).toEqual(TAB);
+      expect(promptRow(term), name).toBe(8);
+      expect(lines(term), name).toEqual([...WHOLE.slice(0, 12), "PS>"]);
+      // Lost and back once more, with nothing new: the terminal has lived through them all, and nothing touches it.
+      term.write("\x1b[1;5r");
+      const resized = vi.fn();
+      term.onResize(resized);
+      w.replay.dropped();
+      w.live(HISTORY.length, SHORT, TAB);
+      await parsed(term);
+      expect(w.replay.active, name).toBe(false);
+      expect(resized, name).not.toHaveBeenCalled();
+    }
+  });
+
+  it("draws a reset's screen as it came, also when a shorter size was told for its very place", async () => {
+    // The core's screen has been that short already.
+    const screens = ["\x1b[H\x1b[Jone\r\ntwo\r\nPS> ", "\x1b[H\x1b[JPS> vim\x1b[m\x1b[?1049h\x1b[H\x1b[Jtext\x1b[8;1Hbar"];
+    for (const drawn of screens) {
+      const alone = open(TAB);
+      alone.write(drawn);
+      const term = open(TAB);
+      const w = windowTerminal(term, () => TAB);
+      w.live(500, SHORT, TAB);
+      w.size(TAB);
+      term.write(drawn, () => w.replay.parsed(500));
+      await Promise.all([parsed(alone), parsed(term)]);
+      expect(w.replay.active).toBe(false);
+      expect(screen(term)).toEqual(screen(alone));
+      expect(term.buffer.active.cursorY).toBe(alone.buffer.active.cursorY);
+    }
+  });
+
   it("keeps the lines of a terminal that was never shown until it is, then no more than any other", async () => {
     const text = log(5000, 150);
     const drawn = "\x1b[1;13r\x1b[14;1H[ status line ]\x1b[13;1H";
@@ -532,6 +590,36 @@ describe("SizedReplay", () => {
       output("six", 9);
       // The first callback runs in xterm's queue, so nothing is covered for output that hasn't come to its turn.
       expect(heard).toEqual([]);
+      await parsed(term);
+      expect(heard).toEqual(["covered 120x40", "settled 120x40", "shown 120x40"]);
+    });
+
+    /** A terminal that was shorter only for a moment (#751): nothing is painted between the steps of one callback. */
+    it("covers a shorter size only for the step in which the terminal takes its own again", async () => {
+      const { term, replay, heard, output } = covered(TAB);
+      const short = { ...TAB, rows: 9 };
+      let frames = 0;
+      replay.live(9, short, TAB);
+      replay.size(TAB);
+      output("one", 3);
+      replay.size(short, TAB);
+      term.write("", () => frames++);
+      output("two", 6);
+      replay.size(TAB);
+      output("six", 9);
+      term.write("", () => heard.push(`next, ${frames}`));
+      await parsed(term);
+      // The window draws a terminal that is shown again at once, since xterm may be holding its own next draw back.
+      expect(heard).toEqual(["covered 120x40", "shown 120x40", "covered 120x40", "settled 120x40", "shown 120x40", "next, 1"]);
+    });
+
+    it("stays covered from a shorter size to the end when the sizes after it aren't its own", async () => {
+      const { term, replay, heard, output } = covered(TAB);
+      replay.live(6, PANEL, TALLER);
+      replay.size(TALLER);
+      output("one", 3);
+      replay.size(PANEL, TALLER);
+      output("two", 6);
       await parsed(term);
       expect(heard).toEqual(["covered 120x40", "settled 120x40", "shown 120x40"]);
     });

@@ -132,9 +132,9 @@ async fn read_until(ws: &mut Ws, timeout: Duration, stop: impl Fn(&[u8]) -> bool
         match f[0] {
             // SIZE carries no output either.
             0x05 => {
-                let size = (u16::from_be_bytes([f[1], f[2]]), u16::from_be_bytes([f[3], f[4]]));
-                r.sizes.push(size);
-                just_told = Some(size);
+                let sizes = sizes_in(&f[1..]);
+                just_told = sizes.last().copied();
+                r.sizes.extend(sizes);
                 continue;
             }
             0x01 => {
@@ -286,8 +286,16 @@ async fn expect_live_first(ws: &mut Ws) -> u64 {
     live_first(ws).await.0
 }
 
-/// `expect_live_first`, with the size the frame says live output starts with.
-async fn live_first(ws: &mut Ws) -> (u64, (u16, u16)) {
+/// The sizes at the end of a LIVE or SIZE frame, as (cols, rows): one or two.
+fn sizes_in(f: &[u8]) -> Vec<(u16, u16)> {
+    assert!(matches!(f.len(), 4 | 8), "{f:?}");
+    f.chunks(4)
+        .map(|s| (u16::from_be_bytes([s[0], s[1]]), u16::from_be_bytes([s[2], s[3]])))
+        .collect()
+}
+
+/// `expect_live_first`, with the sizes the frame says came before live output.
+async fn live_first(ws: &mut Ws) -> (u64, Vec<(u16, u16)>) {
     let f = loop {
         match tokio::time::timeout(Duration::from_secs(10), ws.next())
             .await
@@ -299,9 +307,7 @@ async fn live_first(ws: &mut Ws) -> (u64, (u16, u16)) {
         }
     };
     assert_eq!(f[0], 0x04, "the first frame must be LIVE, got opcode {}", f[0]);
-    assert_eq!(f.len(), 13);
-    let word = |at: usize| u16::from_be_bytes([f[at], f[at + 1]]);
-    (u64::from_be_bytes(f[1..9].try_into().unwrap()), (word(9), word(11)))
+    (u64::from_be_bytes(f[1..9].try_into().unwrap()), sizes_in(&f[9..]))
 }
 
 /// A terminal made anew while hidden has no size of its own and goes on at the program's, which may have changed after
@@ -316,13 +322,66 @@ async fn live_says_the_size_that_no_output_was_written_for() {
         assert!(Instant::now() < give_up, "the print never exited");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    session.resize(100, 30).unwrap();
+    // The second time it was shorter for a moment: every terminal made anew has to be that short too (#751).
+    for (rows, told) in [(24, vec![(100, 30)]), (9, vec![(80, 9), (100, 30)])] {
+        session.resize(80, rows).unwrap();
+        session.resize(100, 30).unwrap();
+        let mut ws = connect(&core, &tab, 0).await;
+        let (live, sizes) = live_first(&mut ws).await;
+        assert_eq!(sizes, told);
+        let pieces = pieces_until(&mut ws, live).await;
+        assert!(
+            matches!(pieces.as_slice(), [Piece::Size(80, 24), Piece::Output(_)]),
+            "{pieces:?}"
+        );
+    }
+}
+
+/// #751: the terminal was shorter for a moment, with no output between the two sizes, in the middle of its output.
+#[tokio::test]
+async fn a_replay_tells_that_the_terminal_was_shorter_for_a_moment() {
+    let (core, _home) = core().await;
+    let (tab, mut end) = session_with_one_line(&core).await;
+    let session = core.state.session(&tab).unwrap();
+    // The ConPTY that Windows brings prints its screen again a moment after a resize, unlike the one the app brings along, so
+    // both sizes have to be there before that. They all but always are; when not, once it is quiet again.
+    for tries in 1.. {
+        session.resize(80, 9).unwrap();
+        session.resize(80, 24).unwrap();
+        if session.sizes_at(end).len() == 2 {
+            break;
+        }
+        assert!(tries < 20, "something was printed between the two sizes each time");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        end = session.counters().0;
+    }
+    session.write_input(b"more\r".to_vec());
+    let give_up = Instant::now() + Duration::from_secs(10);
+    while !matches!(session.pull(end, 65536), Pull::Data { bytes, .. } if text(&bytes).contains("got:more")) {
+        assert!(Instant::now() < give_up, "no answer to the line");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
     let mut ws = connect(&core, &tab, 0).await;
-    let (live, size) = live_first(&mut ws).await;
-    assert_eq!(size, (100, 30));
+    let (live, sizes) = live_first(&mut ws).await;
+    assert_eq!(sizes, [(80, 24)]);
+    let pieces = pieces_until(&mut ws, live).await;
+    let [
+        Piece::Size(80, 24),
+        Piece::Output(before),
+        Piece::Shorter((80, 9), (80, 24)),
+        Piece::Output(after),
+    ] = pieces.as_slice()
+    else {
+        panic!("{pieces:?}")
+    };
+    assert!(before.contains("got:ping") && after.contains("got:more"), "{pieces:?}");
+    // A terminal whose connection was lost right there has not heard of them yet.
+    let mut ws = connect(&core, &tab, end).await;
+    let live = expect_live_first(&mut ws).await;
     let pieces = pieces_until(&mut ws, live).await;
     assert!(
-        matches!(pieces.as_slice(), [Piece::Size(80, 24), Piece::Output(_)]),
+        matches!(pieces.as_slice(), [Piece::Shorter((80, 9), (80, 24)), Piece::Output(_)]),
         "{pieces:?}"
     );
 }
@@ -377,10 +436,12 @@ async fn a_reconnect_gets_its_own_live() {
     assert_eq!(expect_live_first(&mut ws).await, end);
 }
 
-/// A frame of the replay: the size the output after it was written for, or that output.
+/// A frame of the replay: the size the output after it was written for, with a shorter one to take first or without, or
+/// that output.
 #[derive(Debug, PartialEq)]
 enum Piece {
     Size(u16, u16),
+    Shorter((u16, u16), (u16, u16)),
     Output(String),
 }
 
@@ -410,11 +471,11 @@ async fn pieces_until(ws: &mut Ws, until: u64) -> Vec<Piece> {
                 ack.extend_from_slice(&end.to_be_bytes());
                 ws.send(Message::Binary(ack.into())).await.unwrap();
             }
-            0x05 => {
-                assert_eq!(f.len(), 5);
-                let word = |at: usize| u16::from_be_bytes([f[at], f[at + 1]]);
-                pieces.push(Piece::Size(word(1), word(3)));
-            }
+            0x05 => pieces.push(match sizes_in(&f[1..])[..] {
+                [(cols, rows)] => Piece::Size(cols, rows),
+                [first, last] => Piece::Shorter(first, last),
+                _ => unreachable!(),
+            }),
             other => panic!("opcode {other} in a replay"),
         }
     }

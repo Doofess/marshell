@@ -52,21 +52,54 @@ describe("a Windows terminal made shorter, then taller again", () => {
     expect(lines(term)).toEqual(await neverResized(size));
   });
 
-  it.each(CASES)("does so when its saved output is replayed: %s", async (_name, size, row) => {
-    const term = open(size);
-    const replay = new SizedReplay(term, new ReplayGate(), () => size, () => {});
-    // The core keeps a size only with output after it, so a byte of the prompt stands between the two.
-    const parts: [Size, string][] = [[size, BEFORE.slice(0, -1)], [{ ...size, rows: row }, BEFORE.slice(-1)], [size, next(row)]];
-    replay.live(parts.reduce((sum, [, text]) => sum + text.length, 0), size);
+  /**
+   * A terminal made anew at `own` (null while it was never shown), given what the core sends: the sizes LIVE says came after the
+   * saved output, then that output, each piece with the sizes before it.
+   */
+  async function madeAnew(own: Size | null, after: Size[], pieces: [Size[], string][]) {
+    const term = open(own ?? { cols: 80, rows: 24 });
+    const replay = new SizedReplay(term, new ReplayGate(), () => own, () => {});
+    replay.live(pieces.reduce((sum, [, text]) => sum + text.length, 0), ...after);
     let end = 0;
-    for (const [at, text] of parts) {
+    for (const [sizes, text] of pieces) {
       const upTo = (end += text.length);
-      replay.size(at);
+      replay.size(...sizes);
       term.write(text, () => replay.parsed(upTo));
     }
     await write(term, "");
     expect(replay.active).toBe(false);
-    expect(lines(term)).toEqual(await neverResized(size));
+    return term;
+  }
+
+  it.each(CASES)("does so in a terminal made anew: %s", async (_name, size, row) => {
+    const short = { ...size, rows: row };
+    const whole = await neverResized(size);
+    // With output after the two sizes, all of it saved.
+    expect(lines(await madeAnew(size, [size], [[[size], BEFORE], [[short, size], next(row)]]))).toEqual(whole);
+    // Made anew before the next output, so that one is live.
+    const made: [string, Size | null, Size[]][] = [
+      ["shorter and taller again before it", size, [short, size]],
+      ["shorter before it, and made at the larger size", size, [short]],
+      ["never shown", null, [short, size]],
+    ];
+    for (const [name, own, after] of made) {
+      const term = await madeAnew(own, after, [[[size], BEFORE]]);
+      expect({ cols: term.cols, rows: term.rows }, name).toEqual(size);
+      expect(term.buffer.active.cursorY, name).toBe(row - 1);
+      await write(term, next(row));
+      expect(lines(term), name).toEqual(whole);
+    }
+  });
+
+  it("is needed: a terminal made anew that isn't told the shorter size gets the next text over an older line", async () => {
+    const size = { cols: 100, rows: 30 };
+    const saved = `${numbered("old", 60)}PS> `;
+    for (const [after, whole] of [[[size], false], [[{ ...size, rows: 9 }, size], true]] as const) {
+      const term = await madeAnew(size, [...after], [[[size], saved]]);
+      await write(term, next(9));
+      // The ninth row, where ConPTY has the prompt.
+      expect(lines(term).includes("old 40")).toBe(whole);
+    }
   });
 
   it("leaves the prompt where it is, with empty rows below it", async () => {

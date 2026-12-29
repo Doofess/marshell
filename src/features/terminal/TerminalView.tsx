@@ -330,8 +330,8 @@ export function TerminalView({ endpoint, tabId, elevated = false, placeholder, o
           socket.processed(seq + bytes.length);
         });
       },
-      onLive: (seq, size) => replay.live(seq, size),
-      onReplaySize: (size) => replay.size(size),
+      onLive: (seq, sizes) => replay.live(seq, ...sizes),
+      onReplaySizes: (sizes) => replay.size(...sizes),
       onDropped: () => replay.dropped(),
       onReset: (seq, screen) => {
         if (screen.length > 0) {

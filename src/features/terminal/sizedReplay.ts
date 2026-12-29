@@ -45,6 +45,8 @@ type SizedTerm = {
   resize(cols: number, rows: number): void;
 };
 
+const same = (a: Resize, b: Resize) => a.cols === b.cols && a.rows === b.rows;
+
 export class SizedReplay {
   /** The terminal has a size of the core's, not its own. */
   private told = false;
@@ -58,8 +60,8 @@ export class SizedReplay {
   private before: (Resize & { scrollback: number }) | null = null;
   /** The rows this replay's widths have gone through so far. */
   private work = 0;
-  /** Where live output starts, and the size it starts with. */
-  private liveAt: { seq: number; size: Resize } | null = null;
+  /** Where live output starts, and the sizes between it and the output before it. */
+  private liveAt: { seq: number; sizes: Resize[] } | null = null;
 
   constructor(
     private readonly term: SizedTerm,
@@ -86,23 +88,35 @@ export class SizedReplay {
     return this.told || this.gate.replaying;
   }
 
-  /** Output before `seq` was written before this terminal attached; what comes from there on starts out at `size`. */
-  live(seq: number, size: Resize): void {
+  /**
+   * Output before `seq` was written before this terminal attached. `sizes` came after that output, as in `size`. They are told here,
+   * ahead of the output, and not in a message of their own at its end: whoever waits for one stays covered when it never comes.
+   */
+  live(seq: number, ...sizes: Resize[]): void {
     this.gate.live(seq);
-    this.liveAt = { seq, size };
+    this.liveAt = { seq, sizes };
   }
 
-  /** The output from here on was written for `size`. */
-  size(size: Resize): void {
+  /**
+   * The output from here on was written for the last of `sizes`. One before it is a size with fewer rows that the terminal had just
+   * before, without any output (#751). It leaves the prompt higher up, so this terminal takes it as well, in the same step.
+   */
+  size(...sizes: Resize[]): void {
     this.term.write("", () => {
       if (this.gone) return;
       this.told = true;
       const { cols, rows, options } = this.term;
       this.before ??= { cols, rows, scrollback: options.scrollback ?? 0 };
       const own = this.own() ?? { cols, rows };
-      if (size.cols !== own.cols || size.rows !== own.rows) this.setCovered(true);
-      this.resize(size);
-      if (size.cols !== cols) this.limitWork();
+      const shown = !this.covered;
+      if (sizes.some((size) => !same(size, own))) this.setCovered(true);
+      for (const size of sizes) {
+        const { cols: was } = this.term;
+        this.resize(size);
+        if (size.cols !== was) this.limitWork();
+      }
+      // At its own size again before anything is painted, so it needn't stay covered.
+      if (shown && same(this.term, own)) this.setCovered(false);
     });
   }
 
@@ -135,7 +149,7 @@ export class SizedReplay {
    */
   private resize(next: Resize): void {
     const { term } = this;
-    if (next.cols === term.cols && next.rows === term.rows) return;
+    if (same(next, term)) return;
     const scrollback = this.scrollbackAt(next.cols);
     try {
       if (next.cols < term.cols) this.keep(scrollback);
@@ -173,8 +187,8 @@ export class SizedReplay {
   parsed(upTo: number): void {
     const was = this.active;
     this.gate.parsed(upTo);
-    // A terminal with no size of its own goes on at the program's: past `seq` that is the size a reset came with.
-    if (was && !this.gate.replaying) this.end(upTo === this.liveAt?.seq ? this.liveAt.size : null);
+    // Past `seq` it is a reset, whose screen has the program's size already.
+    if (was && !this.gate.replaying) this.end(upTo === this.liveAt?.seq ? this.liveAt.sizes : []);
   }
 
   /** No more output comes (the core ended or failed): what is here is parsed, then the replay is over. */
@@ -182,7 +196,7 @@ export class SizedReplay {
     this.term.write("", () => {
       const was = this.active;
       this.gate.live(0);
-      if (was) this.end(null);
+      if (was) this.end([]);
     });
   }
 
@@ -191,13 +205,17 @@ export class SizedReplay {
     this.term.write("", () => this.setCovered(false));
   }
 
-  private end(program: Resize | null): void {
+  /** `after`: the sizes the program got after the last output. A terminal with no size of its own goes on at the last of them. */
+  private end(after: Resize[]): void {
     if (this.gone) return;
     const own = this.own();
-    const next = own ?? program;
     // Shown for the first time while the replay ran: its own width is the one to go by, not the one xterm made it with.
     if (own && this.before) this.before.cols = own.cols;
-    if (this.told && next) this.resize(next);
+    // The program's even when the terminal has its own: from 30 rows to 9 and then to 30 of its own isn't 30 all along (#751).
+    const next = this.told ? [...after, ...(own ? [own] : [])] : [];
+    // Never painted, since it is shown again below; but the window draws it then, as after every other change of size.
+    if (next.some((size) => !same(size, this.term))) this.setCovered(true);
+    for (const size of next) this.resize(size);
     this.work = 0;
     // Still raised when no resize to the terminal's own width took it back: the first fit that makes one does (`fitted`).
     if (this.term.options.scrollback === this.before?.scrollback) this.before = null;

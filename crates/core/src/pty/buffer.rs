@@ -98,7 +98,8 @@ pub struct OutputBuffer {
     data: VecDeque<u8>,
     start: u64,
     cap: usize,
-    /// Each size with the offset it holds from, in order, no two alike side by side. The first holds at `start`.
+    /// Each size with the offset it holds from, in order, no two alike side by side and two at most of one offset
+    /// (`resized`). The first holds at `start`.
     sizes: VecDeque<(u64, Resize)>,
 }
 
@@ -126,35 +127,57 @@ impl OutputBuffer {
             self.drop_old_sizes();
         }
     }
-    /// The terminal has `size` from offset `at` on. Sizes with no output between them become the last one.
+    /// The terminal has `size` from offset `at` on. Of the sizes with no output between them, two at most are kept: the last,
+    /// and before it the shortest, when that is shorter than the last and than the size before them all.
+    ///
+    /// The shortest, since a terminal that loses rows and gets them again isn't the one it was (#751): the prompt stays where
+    /// the shorter one had it, in ConPTY and in xterm. A size that was only narrower isn't kept: wider again, the lines are what
+    /// they were, but for a line being typed, which xterm leaves cut (#615) and a terminal made anew draws whole.
     pub fn resized(&mut self, at: u64, size: Resize) {
         // Two resizes at once can be told out of order, so a place never goes back.
         let at = self.sizes.back().map_or(at, |&(last, _)| at.max(last));
-        self.sizes.pop_back_if(|(last, _)| *last == at);
+        let mut shortest = size;
+        while let Some((_, kept)) = self.sizes.pop_back_if(|(last, _)| *last == at) {
+            if kept.rows <= shortest.rows {
+                shortest = kept;
+            }
+        }
+        let before = self.sizes.back().map_or(u16::MAX, |(_, before)| before.rows);
+        if shortest.rows < size.rows.min(before) {
+            self.sizes.push_back((at, shortest));
+        }
         if self.sizes.back().is_none_or(|&(_, last)| last != size) {
             self.sizes.push_back((at, size));
         }
         self.drop_old_sizes();
     }
-    /// Drops the sizes that only output from before `start` had.
+    /// Drops the sizes that only output from before `start` had, and a shortest one right at `start`: what is replayed from
+    /// there starts in an empty terminal, which loses nothing.
     fn drop_old_sizes(&mut self) {
         while self.sizes.get(1).is_some_and(|&(at, _)| at <= self.start) {
             self.sizes.pop_front();
         }
     }
-    /// The size the output from offset `from` on is written for, until the next change.
-    pub fn size_at(&self, from: u64) -> Resize {
-        let next = self.sizes.partition_point(|&(at, _)| at <= from);
-        self.sizes[next.saturating_sub(1)].1
+    /// The sizes a terminal takes before it draws the output from offset `from` on: the size that output is written for, until
+    /// the next change, and before it the shortest one, where `resized` kept one for that very place.
+    pub fn sizes_at(&self, from: u64) -> Vec<Resize> {
+        let last = self.next_size(from).saturating_sub(1);
+        let first = match last.checked_sub(1) {
+            Some(before) if self.sizes[before].0 == from => before,
+            _ => last,
+        };
+        self.sizes.range(first..=last).map(|&(_, size)| size).collect()
     }
-    /// `read_from`, stopped where the size changed, with the size those bytes were written for.
-    pub fn read_sized(&self, from: u64, max: usize) -> Option<(Vec<u8>, Resize)> {
-        let size = self.size_at(from);
-        let next = self.sizes.partition_point(|&(at, _)| at <= from);
-        let max = self.sizes.get(next).map_or(max, |&(at, _)| {
+    /// The place in `sizes` of the first one that holds from after `from`.
+    fn next_size(&self, from: u64) -> usize {
+        self.sizes.partition_point(|&(at, _)| at <= from)
+    }
+    /// `read_from`, stopped where the size changed, with the sizes a terminal takes before it (`sizes_at`).
+    pub fn read_sized(&self, from: u64, max: usize) -> Option<(Vec<u8>, Vec<Resize>)> {
+        let max = self.sizes.get(self.next_size(from)).map_or(max, |&(at, _)| {
             max.min(usize::try_from(at - from).unwrap_or(usize::MAX))
         });
-        Some((self.read_from(from, max)?, size))
+        Some((self.read_from(from, max)?, self.sizes_at(from)))
     }
     pub fn read_from(&self, from: u64, max: usize) -> Option<Vec<u8>> {
         if from < self.start {
@@ -206,15 +229,88 @@ mod tests {
         Resize { cols, rows }
     }
 
-    /// Everything the ring holds, as a replay takes it: each piece with the size it was written for.
-    fn pieces(b: &OutputBuffer, max: usize) -> Vec<(String, Resize)> {
+    /// Everything the ring holds, as a replay takes it: each piece with the sizes a terminal takes before it.
+    fn replay(b: &OutputBuffer, max: usize) -> Vec<(String, Vec<Resize>)> {
         let (mut at, mut all) = (b.start(), vec![]);
         while at < b.end() {
-            let (bytes, size) = b.read_sized(at, max).unwrap();
+            let (bytes, sizes) = b.read_sized(at, max).unwrap();
             at += bytes.len() as u64;
-            all.push((String::from_utf8(bytes).unwrap(), size));
+            all.push((String::from_utf8(bytes).unwrap(), sizes));
         }
         all
+    }
+
+    /// `replay` where each piece has one size, the one it was written for.
+    fn pieces(b: &OutputBuffer, max: usize) -> Vec<(String, Resize)> {
+        let one = |(text, sizes): (String, Vec<Resize>)| {
+            assert_eq!(sizes.len(), 1, "{text}: {sizes:?}");
+            (text, sizes[0])
+        };
+        replay(b, max).into_iter().map(one).collect()
+    }
+
+    /// #751: a terminal made shorter and taller again isn't the one it was. xterm and ConPTY keep the prompt where the shorter
+    /// one had it, so a terminal made anew has to be that short too, or the next output goes over older lines.
+    #[test]
+    fn the_shortest_of_the_sizes_between_two_outputs_is_told_before_the_last() {
+        let after = |sizes: &[Resize]| {
+            let mut b = OutputBuffer::new(100, size(100, 30));
+            b.push(b"one");
+            for &size in sizes {
+                b.resized(3, size);
+            }
+            b.push(b"two");
+            assert!(b.sizes.len() <= 3, "{:?}", b.sizes);
+            assert_eq!(b.read_sized(0, 100).unwrap(), (b"one".to_vec(), vec![size(100, 30)]));
+            // From inside the piece it is of one size, as it was before.
+            let last = sizes[sizes.len() - 1];
+            assert_eq!(b.read_sized(4, 100).unwrap(), (b"wo".to_vec(), vec![last]));
+            b.sizes_at(3)
+        };
+        let back = [size(100, 9), size(100, 30)];
+        assert_eq!(after(&back), back);
+        // With its own width, wherever it came, and whatever came between.
+        let drag = [size(90, 20), size(80, 12), size(70, 25), size(100, 26)];
+        assert_eq!(after(&drag), [size(80, 12), size(100, 26)]);
+        assert_eq!(
+            after(&[size(100, 9), size(100, 30), size(100, 14), size(100, 30)]),
+            back
+        );
+        let steps: Vec<_> = (9..30).rev().chain(10..=30).map(|rows| size(100, rows)).collect();
+        assert_eq!(after(&steps.repeat(20)), back);
+        // The last may be the shortest itself, and one that isn't shorter than the size before them changed nothing.
+        assert_eq!(after(&[size(100, 40), size(100, 9)]), [size(100, 9)]);
+        assert_eq!(after(&[size(100, 50), size(100, 35), size(100, 40)]), [size(100, 40)]);
+        assert_eq!(
+            after(&[size(100, 50), size(100, 35), size(100, 20), size(100, 40)]),
+            [size(100, 20), size(100, 40)]
+        );
+    }
+
+    /// The oldest output the ring holds is drawn in an empty terminal, which has no rows to lose.
+    #[test]
+    fn a_shorter_size_at_the_rings_start_is_not_told() {
+        let mut b = OutputBuffer::new(4, size(80, 24));
+        b.resized(0, size(80, 9));
+        b.resized(0, size(80, 30));
+        assert_eq!(b.sizes_at(0), [size(80, 30)]);
+        b.push(b"abcd");
+        b.resized(4, size(80, 9));
+        b.resized(4, size(80, 24));
+        assert_eq!(b.sizes_at(4), [size(80, 9), size(80, 24)]);
+        b.push(b"ef");
+        let two = vec![size(80, 9), size(80, 24)];
+        assert_eq!(replay(&b, 100), [("cd".into(), vec![size(80, 30)]), ("ef".into(), two)]);
+        // The output before them is gone, one byte at a time.
+        b.push(b"g");
+        assert_eq!(b.sizes.len(), 3);
+        b.push(b"h");
+        assert_eq!(pieces(&b, 100), [("efgh".into(), size(80, 24))]);
+        assert_eq!(b.sizes.len(), 1);
+        // The size before `start` still counts for what comes at the end.
+        b.resized(8, size(80, 9));
+        b.resized(8, size(80, 24));
+        assert_eq!(b.sizes_at(8), [size(80, 9), size(80, 24)]);
     }
 
     #[test]
@@ -226,9 +322,9 @@ mod tests {
         let whole = [("small".into(), size(80, 24)), ("large".into(), size(120, 36))];
         assert_eq!(pieces(&b, 100), whole);
         // From inside a piece, and at its end, where nothing is left to read.
-        assert_eq!(b.read_sized(2, 2).unwrap(), (b"al".to_vec(), size(80, 24)));
-        assert_eq!(b.read_sized(7, 100).unwrap(), (b"rge".to_vec(), size(120, 36)));
-        assert_eq!(b.read_sized(10, 100).unwrap(), (vec![], size(120, 36)));
+        assert_eq!(b.read_sized(2, 2).unwrap(), (b"al".to_vec(), vec![size(80, 24)]));
+        assert_eq!(b.read_sized(7, 100).unwrap(), (b"rge".to_vec(), vec![size(120, 36)]));
+        assert_eq!(b.read_sized(10, 100).unwrap(), (vec![], vec![size(120, 36)]));
         // Plain reads don't stop there: live output is never cut.
         assert_eq!(b.read_from(0, 100).unwrap(), b"smalllarge");
     }
@@ -255,7 +351,7 @@ mod tests {
             [("one".into(), size(80, 24)), ("two".into(), size(500, 24))]
         );
         assert_eq!(b.sizes.len(), 2);
-        // A drag that comes back to where it began changed nothing.
+        // A drag that never got shorter and comes back to where it began changed nothing.
         b.resized(6, size(90, 24));
         b.resized(6, size(500, 24));
         b.push(b"three");

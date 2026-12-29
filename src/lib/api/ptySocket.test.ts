@@ -36,7 +36,7 @@ class FakeWebSocket {
 }
 
 const endpoint: Endpoint = { port: 1, token: "t", platform: "windows" };
-const handlers = { onOutput: vi.fn(), onReset: vi.fn(), onLive: vi.fn(), onReplaySize: vi.fn(), onExit: vi.fn() };
+const handlers = { onOutput: vi.fn(), onReset: vi.fn(), onLive: vi.fn(), onReplaySizes: vi.fn(), onExit: vi.fn() };
 const opcodes = (ws: FakeWebSocket) => ws.sent.map((f) => f[0]);
 const resizeJson = (f: Uint8Array) => JSON.parse(new TextDecoder().decode(f.subarray(1)));
 
@@ -92,9 +92,10 @@ describe("PtySocket", () => {
 describe("PtySocket: a replay's sizes", () => {
   it("passes each on between the output around it, and sends none of them back", () => {
     const heard: string[] = [];
+    const all = (sizes: { cols: number; rows: number }[]) => sizes.map(({ cols, rows }) => `${cols}x${rows}`).join(", ");
     const socket = new PtySocket(endpoint, "tab", {
-      onLive: (seq, size) => heard.push(`live ${seq} ${size.cols}x${size.rows}`),
-      onReplaySize: (size) => heard.push(`size ${size.cols}x${size.rows}`),
+      onLive: (seq, sizes) => heard.push(`live ${seq} ${all(sizes)}`),
+      onReplaySizes: (sizes) => heard.push(`size ${all(sizes)}`),
       onOutput: (seq, bytes) => heard.push(`output ${seq} ${new TextDecoder().decode(bytes)}`),
       onReset: (seq) => heard.push(`reset ${seq}`),
       onExit: (code) => heard.push(`exit ${code}`),
@@ -102,9 +103,9 @@ describe("PtySocket: a replay's sizes", () => {
     const ws = FakeWebSocket.instances[0]!;
     ws.open();
     const seq = (n: number) => [0, 0, 0, 0, 0, 0, 0, n];
-    for (const frame of [[4, ...seq(2), 0, 90, 0, 20],[5, 0, 36, 0, 8], [1, ...seq(0), 97], [5, 0, 183, 0, 49], [1, ...seq(1), 98], [5, 0, 80, 0, 24], [3, ...seq(9), 99], [2, 0, 0, 0, 0]])
+    for (const frame of [[4, ...seq(2), 0, 90, 0, 9, 0, 90, 0, 20], [5, 0, 36, 0, 8], [1, ...seq(0), 97], [5, 0, 183, 0, 7, 0, 183, 0, 49], [1, ...seq(1), 98], [5, 0, 80, 0, 24], [3, ...seq(9), 99], [2, 0, 0, 0, 0]])
       ws.onmessage?.({ data: new Uint8Array(frame).buffer });
-    expect(heard).toEqual(["live 2 90x20","size 36x8", "output 0 a", "size 183x49", "output 1 b", "size 80x24", "reset 9", "exit 0"]);
+    expect(heard).toEqual(["live 2 90x9, 90x20", "size 36x8", "output 0 a", "size 183x7, 183x49", "output 1 b", "size 80x24", "reset 9", "exit 0"]);
     expect(opcodes(ws)).toEqual([FRAME.RESUME]);
     socket.close();
   });

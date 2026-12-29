@@ -815,20 +815,20 @@ impl Session {
         self.pull_sized(cursor, max, false).0
     }
 
-    /// The size the output from offset `at` on is written for, until the next change.
-    pub fn size_at(&self, at: u64) -> Resize {
-        self.output.lock().unwrap().buf.size_at(at)
+    /// The sizes a terminal made anew takes before the output from offset `at` on (`OutputBuffer::sizes_at`).
+    pub fn sizes_at(&self, at: u64) -> Vec<Resize> {
+        self.output.lock().unwrap().buf.sizes_at(at)
     }
 
-    /// `pull`, with the size the terminal has to have before it draws what comes (#745): the one a piece of a `replay` was
-    /// written for, which never runs past a change of size, or the one a reset's screen has. `None` for live output, whose
-    /// size the terminal gave itself.
-    pub fn pull_sized(&self, cursor: u64, max: usize, replay: bool) -> (Pull, Option<Resize>) {
+    /// `pull`, with the sizes the terminal has to take, in turn, before it draws what comes (#745): those of a piece of a
+    /// `replay`, which never runs past a change of size, or the one a reset's screen has. None for live output, whose size
+    /// the terminal gave itself.
+    pub fn pull_sized(&self, cursor: u64, max: usize, replay: bool) -> (Pull, Vec<Resize>) {
         let out = self.output.lock().unwrap();
         let read = if replay {
-            out.buf.read_sized(cursor, max).map(|(bytes, size)| (bytes, Some(size)))
+            out.buf.read_sized(cursor, max)
         } else {
-            out.buf.read_from(cursor, max).map(|bytes| (bytes, None))
+            out.buf.read_from(cursor, max).map(|bytes| (bytes, vec![]))
         };
         match read {
             None => {
@@ -838,15 +838,15 @@ impl Session {
                     seq: out.buf.end(),
                     screen: snapshot(screen),
                 };
-                (reset, Some(Resize { cols, rows }))
+                (reset, vec![Resize { cols, rows }])
             }
-            Some((bytes, size)) if !bytes.is_empty() => (Pull::Data { seq: cursor, bytes }, size),
+            Some((bytes, sizes)) if !bytes.is_empty() => (Pull::Data { seq: cursor, bytes }, sizes),
             Some(_) => match out.exit {
                 // All output is out once the reader is done; on Windows EOF can be late, so give up after 500 ms.
                 Some((code, at)) if out.reader_done || at.elapsed() > Duration::from_millis(500) => {
-                    (Pull::Exit(code), None)
+                    (Pull::Exit(code), vec![])
                 }
-                _ => (Pull::Idle, None),
+                _ => (Pull::Idle, vec![]),
             },
         }
     }
@@ -1573,15 +1573,15 @@ mod tests {
         Resize { cols, rows }
     }
 
-    /// What a terminal made anew is given, up to `live_from`: the pieces of the replay, each with its size.
-    fn replayed(s: &Session, live_from: u64) -> Vec<(String, Option<Resize>)> {
+    /// What a terminal made anew is given, up to `live_from`: the pieces of the replay, each with the sizes before it.
+    fn replayed(s: &Session, live_from: u64) -> Vec<(String, Vec<Resize>)> {
         let (mut at, mut all) = (0, vec![]);
         while at < live_from {
-            let (Pull::Data { seq, bytes }, size) = s.pull_sized(at, 4096, true) else {
+            let (Pull::Data { seq, bytes }, sizes) = s.pull_sized(at, 4096, true) else {
                 panic!("the ring ends at {at}")
             };
             at = seq + bytes.len() as u64;
-            all.push((String::from_utf8(bytes).unwrap(), size));
+            all.push((String::from_utf8(bytes).unwrap(), sizes));
         }
         all
     }
@@ -1601,20 +1601,46 @@ mod tests {
         assert_eq!(
             replayed(&s, live_from),
             [
-                ("small ".into(), Some(size(36, 8))),
-                ("taller ".into(), Some(size(36, 14)))
+                ("small ".into(), vec![size(36, 8)]),
+                ("taller ".into(), vec![size(36, 14)])
             ]
         );
         // Live output has the size the terminal gave itself, and comes whole, as every plain pull does.
-        let (Pull::Data { bytes, .. }, size) = s.pull_sized(live_from, 4096, false) else {
+        let (Pull::Data { bytes, .. }, sizes) = s.pull_sized(live_from, 4096, false) else {
             panic!("no live output")
         };
-        assert_eq!((bytes.as_slice(), size), (&b"tab"[..], None));
+        assert_eq!((bytes.as_slice(), sizes), (&b"tab"[..], vec![]));
         let Pull::Data { bytes, .. } = s.pull(0, 4096) else {
             panic!("the ring is empty")
         };
         assert_eq!(bytes, b"small taller tab");
-        assert!(matches!(s.pull_sized(16, 4096, true), (Pull::Idle, None)));
+        let (pull, sizes) = s.pull_sized(16, 4096, true);
+        assert!(matches!(pull, Pull::Idle) && sizes.is_empty());
+    }
+
+    /// #751: the panel was shorter for a moment, in the middle of its output and again after the last of it.
+    #[test]
+    fn a_size_that_no_output_was_written_for_is_told_when_it_was_shorter() {
+        let s = bare(None, None);
+        s.ingest(b"before ");
+        s.resize(80, 9).unwrap();
+        s.resize(80, 24).unwrap();
+        s.ingest(b"after");
+        for rows in [20, 12, 15, 36] {
+            s.resize(60, rows).unwrap();
+        }
+        let (_, live_from) = s.attach();
+        assert_eq!(
+            replayed(&s, live_from),
+            [
+                ("before ".into(), vec![size(80, 24)]),
+                ("after".into(), vec![size(80, 9), size(80, 24)])
+            ]
+        );
+        assert_eq!(s.sizes_at(live_from), [size(60, 12), size(60, 36)]);
+        // An administrator's terminal gives its size past the socket, so that can come first. It is one more size like the rest.
+        s.resize(183, 49).unwrap();
+        assert_eq!(s.sizes_at(live_from), [size(60, 12), size(183, 49)]);
     }
 
     /// The panel grew after its last output: no piece of the replay has that size, and live output starts with it.
@@ -1624,9 +1650,9 @@ mod tests {
         s.ingest(b"output");
         s.resize(36, 14).unwrap();
         let (_, live_from) = s.attach();
-        assert_eq!(replayed(&s, live_from), [("output".into(), Some(size(80, 24)))]);
-        assert_eq!(s.size_at(live_from), size(36, 14));
-        assert_eq!(s.size_at(live_from - 1), size(80, 24));
+        assert_eq!(replayed(&s, live_from), [("output".into(), vec![size(80, 24)])]);
+        assert_eq!(s.sizes_at(live_from), [size(36, 14)]);
+        assert_eq!(s.sizes_at(live_from - 1), [size(80, 24)]);
     }
 
     #[test]
@@ -1634,12 +1660,14 @@ mod tests {
         let s = bare(None, None);
         s.output.lock().unwrap().buf = OutputBuffer::new(4, size(80, 24));
         s.ingest(b"more than the ring holds");
+        // The screen it is drawn from was as short as that already, so only the size it has now is told.
+        s.resize(60, 9).unwrap();
         s.resize(60, 20).unwrap();
         for replay in [true, false] {
             let (Pull::Reset { seq, .. }, told) = s.pull_sized(0, 4096, replay) else {
                 panic!("offset 0 is still in the ring")
             };
-            assert_eq!((seq, told), (24, Some(size(60, 20))));
+            assert_eq!((seq, told), (24, vec![size(60, 20)]));
         }
     }
 
@@ -1670,13 +1698,13 @@ mod tests {
             let pieces = replayed(&s, live_from);
             if works {
                 let want = [
-                    ("before ".into(), Some(size(80, 24))),
-                    ("repaint after".into(), Some(size(100, 30))),
+                    ("before ".into(), vec![size(80, 24)]),
+                    ("repaint after".into(), vec![size(100, 30)]),
                 ];
                 assert_eq!(pieces, want);
             } else {
                 // The program still has the size it had.
-                assert_eq!(pieces, [("before  after".into(), Some(size(80, 24)))]);
+                assert_eq!(pieces, [("before  after".into(), vec![size(80, 24)])]);
             }
         }
     }

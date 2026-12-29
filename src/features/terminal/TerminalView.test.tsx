@@ -50,8 +50,8 @@ describe("TerminalView: the replay gate", () => {
 describe("TerminalView: the replay's sizes", () => {
   const src = readFileSync(new URL("./TerminalView.tsx", import.meta.url), "utf8");
   it("hands each size, and how far the output is parsed, to the replay", () => {
-    expect(src).toMatch(/onLive: \(seq, size\) => replay\.live\(seq, size\)/);
-    expect(src).toMatch(/onReplaySize: \(size\) => replay\.size\(size\)/);
+    expect(src).toMatch(/onLive: \(seq, sizes\) => replay\.live\(seq, \.\.\.sizes\)/);
+    expect(src).toMatch(/onReplaySizes: \(sizes\) => replay\.size\(\.\.\.sizes\)/);
     expect(src.match(/replay\.parsed\(/g)).toHaveLength(2);
     expect(src).not.toContain("gate.parsed(");
   });
