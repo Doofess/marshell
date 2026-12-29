@@ -37,3 +37,39 @@
 3. **A zoomed picture slightly narrower than the pane scrolls sideways.** `small.png` at 400 px in a 415 px pane has a scroll width of 424 (the body's padding). Cosmetic. Not fixed.
 4. **A redrawn terminal holds the visible screen only.** After a reload with more than 8 MB of output, the lines above the screen are gone. The fix doesn't change this.
 5. **R on a zoomed picture draws a box larger than the pane** (1200x500 px in a 403 px wide pane for `big.png`), since its size is a share of the picture. Its side edges are out of view until moved or resized. Not fixed.
+
+## Second part: the zoom fixes, and #745 reproduced
+
+- Date: 2026-12-29, from about 08:25 local time.
+- Build: the same branch at 6334e1c6, scratch `lc-740-2`, driven as above. The terminals were made taller by raising the emulated viewport from 1600x600 to 1600x900, which the Sidebar Shell's height follows. Terminal sizes and replay times came from logpoints in `TerminalView.tsx` and the xterm buffer.
+
+### #743 after 6334e1c6
+
+| Check | Result |
+| --- | --- |
+| Focus ring on all four edges, fitted and zoomed and scrolled to the middle, dark and forced colors | Pass, by pixels on every edge: the theme's focus colour, and `rgb(26,235,255)` in forced colors. |
+| A zoomed small picture doesn't scroll sideways | Pass. `small.png` at 400x300: scroll width 415 in 415. |
+| R on zoomed `big.png` | Pass. A 166x200 px box wholly in view; the saved crop is 166x200 with 0 of 33200 pixels different from the source. |
+| R on a fitted picture | Pass. 40% by 25%, at 30% across and 38% down, as before. |
+| Click zooms and zooms back, spot stays, wheel scrolls, drag doesn't zoom | Pass. Real CDP events; the spot was off by under 0.5 px; drags fitted and zoomed changed nothing. |
+
+Findings 1, 2, 3 and 5 above are fixed.
+
+### #745: reproduced
+
+Each run printed 45 numbered lines and two short `echo` commands in the Sidebar Shell at 36 columns by 8 rows, then made it taller (36x14). While the terminal stayed mounted, every line was right.
+
+| Then | Replayed at | What was wrong |
+| --- | --- | --- |
+| Fold and open | 36x14 | Lines 41 to 45, both commands and their output: overwritten or gone (`line 41 of the list         echo short-two2 of the list         echo sho`). The buffer had 48 rows, not 58. A third command typed afterwards printed over the prompt's own row. |
+| Sidebar to the rail and back | 36x14 | The same: lines 41 to 45 and both commands. A further command again printed over the prompt. |
+| "Open as a terminal" | 183x49 | Lines 7 to 10 wrong (lines 7 and 8 overwritten by the two commands' text, `short-two the list`, then the prompt where lines 9 and 10 were). After one more command, lines 7 to 12. |
+
+- The grid is already fitted when the replay starts (36x14 for the remade Sidebar Shell, 183x49 for the opened terminal), not 80x24. The new Sidebar Shell that appears after "open as a terminal" also got its first output at 36x14.
+- Screenshots: `745-fold-open.png`, `745-after-command.png`, `745-rail.png`, `745-open-as-terminal.png`.
+
+### An ordinary tab
+
+A tab that was never the Sidebar Shell, the same lines at 183x49: selecting another tab and back, opening and closing the side pane (89 and 183 columns), and maximizing the Files panel and back left all 45 lines and both commands intact, with nothing overlapping.
+
+One thing seen there: after the side pane opened, the live prompt's line, where the cursor was, was cut at `...\lc-740-2\home` (the rest, `\StackADE\proj>`, was gone) and stayed cut after the terminal was wide again (`745-ordinary-tab.png`). Not followed up.
