@@ -21,8 +21,8 @@ export type Owner = { session: string; paneTab: string };
  * Every browser tab of every open session, by its page's key: the pages that may be loaded. File tabs are not counted. The pane
  * keeps a closed session's tabs, so that reopening it brings them back; `sessions` (the ids in the session list) leaves those
  * out, and their pages unload. Null while the list isn't known: every session counts, and nothing unloads.
- * The shell panel's tabs (the pane's `"shell"` set) are never filtered by `sessions`: their pages are keyed by `shellTabId`, the
- * panel shell's id, so a handover (the set renamed to that id) keeps every key. While `shellTabId` is null they have no pages.
+ * The shell panel's tabs (the pane's `"shell"` set) are never filtered by `sessions`: their pages are keyed by `shellTabId`
+ * (`shellPagesId`, sessions/handOff.ts), so a handover (the set renamed to that id) keeps every key. While `shellTabId` is null they have no pages.
  */
 export function owners(pane: PaneView, sessions: ReadonlySet<string> | null, shellTabId: string | null): Map<string, Owner> {
   const out = new Map<string, Owner>();
@@ -140,7 +140,7 @@ type Options = {
   own(): readonly (readonly [string, number])[];
   /** Says something to the person. */
   announce(text: string): void;
-  /** The panel shell's tab id, or null while it isn't there: the shell's browser tabs are keyed by it. */
+  /** The tab id the Sidebar Shell's browser tabs are keyed by, or null while there is none (`shellPagesId`, sessions/handOff.ts). */
   shellTabId: string | null;
 };
 

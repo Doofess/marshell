@@ -1039,10 +1039,30 @@ describe("LiveApp: slice 6y's small faults", () => {
     expect(handler).not.toContain("setCompanyRefresh(");
     expect(source).toContain("settingsRefresh={settingsRefresh}");
   });
-  it("a failed Open as a session is announced, and a 404 gives the panel a new shell", () => {
-    const body = source.slice(source.indexOf("const openAsSession"), source.indexOf("const openAsSession") + 1200);
-    expect(body).toContain("announce(OPEN_AS_SESSION_FAILED)");
-    expect(body).toMatch(/404[^]*setPanel\(null\)/);
+  const openAsSession = source.slice(source.indexOf("const openAsSession"), source.indexOf("useEffect(", source.indexOf("const openAsSession")));
+  it("says a failed Open as a session only when the list doesn't show the tab, and a 404 gives the panel a new shell", () => {
+    expect(openAsSession).toContain("sayUnlessOpened(() => shellOpened(shellRef.current, stateRef.current.infos, pressed), () => announce(OPEN_AS_SESSION_FAILED));");
+    expect(openAsSession.match(/announce\(/g)).toHaveLength(1);
+    // Only the shell that was pressed: by the time of the answer the panel may hold the next one (#752).
+    expect(openAsSession).toMatch(/404[^]*shellDispatch\(\{ type: "notFound", endpoint, tabId: pressed \}\)/);
+  });
+  it("changes the panel's shell only through the hand-over's reducer, and takes its next step from handOff.ts (#752)", () => {
+    expect(source).toContain("useReducer(shellPanelReducer, NO_SHELL)");
+    expect(source).not.toContain("setPanel(");
+    expect(source).not.toContain("setAdopted(");
+    // The list's own panel shell goes in: it is what ends a wait for a shell that never became a tab.
+    expect(source).toMatch(/nextStep\(shell, endpoint, infos, shellPanel\?\.tab_id\)[^]*paneDispatch\(\{ type: "handOver"[^]*shellDispatch\(step\);\s*pick\(id\);/);
+  });
+  it("keys every page and tab map of the Sidebar Shell's tabs by the one id its pages are under (#752)", () => {
+    expect(source).toContain("const pagesId = shellPagesId(shell, endpoint) ?? undefined;");
+    expect(source).toContain("shellTabId: pagesId ?? null");
+    const calls = source.match(/ownerPageKey\([^()]*\)/g) ?? [];
+    expect(calls).toHaveLength(source.split("ownerPageKey(").length - 1);
+    expect(calls.filter((call) => !/, pagesId(Ref\.current)?\)$/.test(call))).toEqual([]);
+  });
+  it("holds back a second press on the same shell only, so a request never answered leaves the next shell's button alive (#752)", () => {
+    expect(openAsSession).toContain("adopting.current === panelTab.tabId) return;");
+    expect(openAsSession).toContain("if (adopting.current === pressed) adopting.current = null;");
   });
   it("an ended session's Resume bar gets the terminal's keyboard state", () => {
     const at = source.indexOf("keyboard={hasTerminal ? undefined : {");
