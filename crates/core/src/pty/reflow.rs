@@ -19,8 +19,12 @@ use super::buffer::copy_after;
 use vt100::{Cell, Color, Parser, Screen};
 
 /// The rows of history a screen keeps, at 32 bytes a cell. xterm keeps ten thousand, but only few can matter: each line of the
-/// history takes up a row of what the lines on the screen gain or lose.
-const HISTORY: usize = 200;
+/// history takes up a row of what the lines on the screen gain or lose. More of them make a new size slower: with 300, 183 columns
+/// and every cell coloured it takes 11 ms, with 500 it is 18 ms.
+const HISTORY: usize = 300;
+
+/// vt100 keeps one more, for `SessionScreen::count`: a cleared row that may still be there is then never read.
+const KEPT: usize = HISTORY + 1;
 
 /// A session's own screen.
 pub(super) struct SessionScreen {
@@ -33,7 +37,7 @@ pub(super) struct SessionScreen {
 impl SessionScreen {
     pub fn new(rows: u16, cols: u16) -> Self {
         Self {
-            parser: Parser::new_with_callbacks(rows, cols, HISTORY, ClearsHistory::default()),
+            parser: Parser::new_with_callbacks(rows, cols, KEPT, ClearsHistory::default()),
             went_under: 0,
         }
     }
@@ -42,18 +46,26 @@ impl SessionScreen {
         self.parser.screen()
     }
 
-    /// Takes output. vt100 doesn't tell when a program is left or the terminal is reset, so it is looked at where that can be.
+    /// Takes output. vt100 doesn't tell when a program starts or is left or the terminal is reset, so it is looked at where that
+    /// can be.
     pub fn process(&mut self, mut bytes: &[u8]) {
         while !bytes.is_empty() {
-            // A mode is reset by a sequence that ends in `l`, the terminal by `ESC c`, which `DsrFilter` never cuts in two.
+            let cleared = self.parser.callbacks().cleared > 0;
+            // A mode is set by a sequence that ends in `h` and reset by one in `l`, the history is cleared by one in `J`, and the
+            // terminal is reset by `ESC c`, which `DsrFilter` never cuts in two. A start of a program takes `mark` away, so what
+            // comes before it is counted first.
             let ends = |at: usize| match bytes[at] {
-                b'l' => self.went_under > 0,
-                b'c' => at > 0 && bytes[at - 1] == 0x1b,
-                _ => false,
+                b'h' if at > 0 && cleared => Some(at),
+                b'l' if self.went_under > 0 || cleared => Some(at + 1),
+                b'J' => Some(at + 1),
+                b'c' if at > 0 && bytes[at - 1] == 0x1b => Some(at + 1),
+                _ => None,
             };
-            let end = (0..bytes.len()).find(|&at| ends(at)).map_or(bytes.len(), |at| at + 1);
+            let end = (0..bytes.len()).find_map(ends).unwrap_or(bytes.len());
             let (now, later) = bytes.split_at(end);
+            self.mark();
             self.parser.process(now);
+            self.count();
             if now.ends_with(b"\x1bc") {
                 self.parser.callbacks_mut().cleared = 0;
             }
@@ -61,6 +73,34 @@ impl SessionScreen {
                 self.went_under = 0;
             }
             bytes = later;
+        }
+    }
+
+    /// Scrolls the shell's screen back to its newest cleared row. vt100 keeps what it is scrolled back to where it is while new rows
+    /// come below, so afterwards `count` reads how many did.
+    fn mark(&mut self) {
+        let cleared = self.parser.callbacks().cleared;
+        if cleared > 0 {
+            let screen = self.parser.screen_mut();
+            let newest = (history(screen) + 1).saturating_sub(cleared);
+            screen.set_scrollback(newest);
+        }
+    }
+
+    /// How many rows are cleared now, after output that began at `mark`. A full-screen program's screen has no history: 0.
+    fn count(&mut self) {
+        let screen = self.parser.screen_mut();
+        // The marked row, and all that came after it.
+        let from_mark = screen.scrollback();
+        if from_mark > 0 {
+            // At `KEPT` the marked row is gone or the oldest, which isn't read.
+            let cleared = if from_mark == KEPT {
+                0
+            } else {
+                history(screen) + 1 - from_mark
+            };
+            screen.set_scrollback(0);
+            self.parser.callbacks_mut().cleared = cleared;
         }
     }
 
@@ -88,9 +128,10 @@ impl SessionScreen {
         }
         let mut new = lines.print(&shell, region(&shell_of(&sized)), rows, cols);
         if sized.alternate_screen() {
-            // 47 switches screens and nothing else, and this one is still empty.
+            // 47 switches screens and nothing else, and this one is still empty. The colours set now are there already, and
+            // `Row::print` begins without any.
             let program = Lines::read(&sized, 0);
-            let mut out = b"\x1b[?47h".to_vec();
+            let mut out = b"\x1b[m\x1b[?47h".to_vec();
             program.print_rows(&mut out, cols);
             program.print_state(&mut out, &sized, region(&sized), rows, cols);
             new.process(&out);
@@ -109,8 +150,14 @@ fn shell_of(screen: &Screen) -> Screen {
 #[derive(Default)]
 struct ClearsHistory {
     /// So many of the oldest rows in the history are cleared. vt100 can't drop them, and to print the rest again takes too long for
-    /// a program that clears without end. So that is done only when they are many, which takes as much new output each time.
+    /// a program that clears without end. So they are left out where the history is read.
     cleared: usize,
+}
+
+/// The rows in the history of the screen that is on. It ends up scrolled back to the oldest.
+fn history(screen: &mut Screen) -> usize {
+    screen.set_scrollback(usize::MAX);
+    screen.scrollback()
 }
 
 impl vt100::Callbacks for ClearsHistory {
@@ -118,16 +165,9 @@ impl vt100::Callbacks for ClearsHistory {
         if (i1, params, c) != (None, &[&[3]], 'J') || screen.alternate_screen() {
             return;
         }
-        screen.set_scrollback(usize::MAX);
-        let history = screen.scrollback();
-        screen.set_scrollback(0);
-        self.cleared = history;
-        if history > HISTORY / 2 {
-            let (rows, cols) = screen.size();
-            let new = Lines::read(screen, history).print(screen, region(screen), rows, cols);
-            *screen = new.screen().clone();
-            self.cleared = 0;
-        }
+        self.cleared = history(screen);
+        // As `SessionScreen::mark`, for what comes after.
+        screen.set_scrollback(1);
     }
 }
 
@@ -213,7 +253,7 @@ impl Lines {
         let (height, width) = screen.size();
         let mut view = screen.clone();
         view.set_scrollback(usize::MAX);
-        let base = view.scrollback().saturating_sub(cleared);
+        let base = view.scrollback().saturating_sub(cleared).min(HISTORY);
         let mut rows = Vec::with_capacity(base + usize::from(height));
         let row = |view: &Screen, at: u16| Row {
             cells: (0..width).map_while(|col| view.cell(at, col).cloned()).collect(),
@@ -303,7 +343,7 @@ impl Lines {
 
     /// A new screen with these lines, printed from its start. `old` has everything that isn't text.
     fn print(&self, old: &Screen, region: (u16, u16), rows: u16, cols: u16) -> Parser {
-        let mut new = Parser::new(rows.max(2), cols, HISTORY);
+        let mut new = Parser::new(rows.max(2), cols, KEPT);
         let mut out = Vec::new();
         self.print_rows(&mut out, cols);
         if rows == 1 {
@@ -451,6 +491,9 @@ mod tests {
                 "{count}"
             );
         }
+        // From the Sidebar Shell's width to a whole window's, where 200 rows were too few.
+        let text = lines(500, &"x".repeat(216)) + "PS>";
+        assert_eq!(rows((36, 49), &text, &[(220, 49), (36, 49)]), [48, 48, 48]);
         // `clear` takes the history, Ctrl+L leaves it.
         for (clear, want) in [("\x1b[H\x1b[2J\x1b[3J", [9, 3, 9]), ("\x1b[H\x1b[2J", [9, 9, 9])] {
             let text = long(20) + clear + &long(3) + "PS>";
@@ -480,6 +523,52 @@ mod tests {
         assert_eq!(rows((20, 6), &text, &[(60, 6), (20, 6)]), [5, 4, 5]);
         let text = x(3) + clear + "\x1bc" + &x(3) + "PS>";
         assert_eq!(rows((20, 6), &text, &[(60, 6), (20, 6)]), [5, 5, 5]);
+    }
+
+    /// Only the rows from before a `clear` are left out, also once vt100 has dropped them. The rows are xterm's, as above.
+    #[test]
+    fn a_clear_takes_no_later_row_from_the_history() {
+        let clear = "\x1b[H\x1b[2J\x1b[3J";
+        let (old, long) = (|count| lines(count, "old"), |count| lines(count, &"x".repeat(180)));
+        // More after it than the history holds, and more than one of them.
+        let text = old(119) + clear + &long(500) + "PS>";
+        assert_eq!(rows((36, 40), &text, &[(183, 49)]), [39, 39]);
+        let text = old(119) + clear + &long(20) + clear + &old(130) + clear + &long(500) + "PS>";
+        assert_eq!(rows((36, 40), &text, &[(183, 49)]), [39, 39]);
+        // Few, with a full-screen program among them.
+        let program = "\x1b[?1049h\x1b[2Jhello all\x1b[?1049l";
+        let text = old(119) + clear + &long(20) + program + &long(6) + "PS>";
+        assert_eq!(rows((36, 40), &text, &[(183, 49), (36, 40)]), [39, 26, 39]);
+    }
+
+    /// A terminal that was cleared goes on as one that never had the older lines.
+    #[test]
+    fn after_a_clear_it_is_as_if_nothing_came_before() {
+        let program = "\x1b[?1049h\x1b[2J\x1b[Hhello all\r\n\x1b[?1049l";
+        for old in [40, 41, 120, HISTORY, HISTORY + 39, HISTORY * 2] {
+            // So many rows, the 39 on the screen above the prompt among them.
+            for new in [0, 1, 60, HISTORY, HISTORY + 38, HISTORY + 39, HISTORY + 40, HISTORY * 2] {
+                let text = lines(new % 6, "hello") + program + &lines(new / 6, &"漢".repeat(60)) + "PS>";
+                for clears in ["\x1b[3J", "\x1b[3Jhello\r\n\x1b[H\x1b[2J\x1b[3J"] {
+                    let mut p = SessionScreen::new(40, 20);
+                    p.process((lines(old, "old") + "\x1b[H\x1b[2J" + clears).as_bytes());
+                    let mut fresh = SessionScreen::new(40, 20);
+                    // In one piece, and in many.
+                    p.process(text.as_bytes());
+                    for piece in text.as_bytes().chunks(5) {
+                        fresh.process(piece);
+                    }
+                    for (rows, cols) in [(40, 120), (6, 120), (9, 30), (40, 100)] {
+                        p.resize(rows, cols);
+                        fresh.resize(rows, cols);
+                        let (is, want) = (p.screen(), fresh.screen());
+                        let name = format!("{old} rows, {clears:?}, {new} lines, {cols}x{rows}");
+                        assert_eq!(is.cursor_position(), want.cursor_position(), "{name}");
+                        assert!(is.contents() == want.contents(), "{name}");
+                    }
+                }
+            }
+        }
     }
 
     /// A red line, a blue bar without text, a saved green cursor and a prompt in bold with a sequence that isn't whole yet.
@@ -530,6 +619,27 @@ mod tests {
         assert_eq!(p.screen().cursor_position(), (3, 3));
     }
 
+    /// Its first row too, whatever colours are set as the size changes.
+    #[test]
+    fn a_new_size_keeps_a_full_screen_programs_plain_top_row_plain() {
+        let mut p = SessionScreen::new(8, 40);
+        p.process(b"PS> vim\r\n\x1b[?1049h\x1b[2J\x1b[Hplain top\r\nsecond\x1b[41;1m");
+        for (rows, cols) in [(9, 40), (9, 50)] {
+            p.resize(rows, cols);
+            // Also what a window made anew draws.
+            let mut redrawn = Parser::new(rows, cols, 0);
+            redrawn.process(&super::super::buffer::snapshot(p.screen()));
+            for screen in [p.screen(), redrawn.screen()] {
+                for row in 0..2 {
+                    let plain = |col| Look::of(screen.cell(row, col).unwrap()) == Look::default();
+                    assert!((0..cols).all(plain), "{cols}x{rows}, row {row}");
+                }
+                assert!(screen.contents().starts_with("plain top\nsecond"));
+                assert_eq!((screen.bgcolor(), screen.bold()), (Color::Idx(1), true));
+            }
+        }
+    }
+
     /// #748: vt100 panics when a wide character it cut in half is written over.
     #[test]
     fn a_narrower_screen_never_holds_half_a_character() {
@@ -559,6 +669,20 @@ mod tests {
             assert_eq!(p.screen().fgcolor(), Color::Idx(5));
             assert_eq!((region(p.screen()), origin_mode(p.screen())), ((1, 4), true));
             assert_eq!(Lines::read(p.screen(), p.parser.callbacks().cleared).base, 0);
+        }
+    }
+
+    /// After a full row the cursor waits, and the next character begins a new one, as in xterm.
+    #[test]
+    fn a_cleared_history_leaves_the_cursor_waiting_past_the_last_column() {
+        for old in [0, 20, 150, HISTORY * 2] {
+            for erased in ["", "\x1b[2K"] {
+                let mut p = SessionScreen::new(6, 20);
+                p.process((lines(old, "old") + "\x1b[H" + &"x".repeat(20) + erased).as_bytes());
+                p.process(b"\x1b[3Jy");
+                assert_eq!(p.screen().cursor_position(), (1, 1), "{old} rows, {erased:?}");
+                assert_eq!(p.screen().cell(1, 0).unwrap().contents(), "y");
+            }
         }
     }
 
