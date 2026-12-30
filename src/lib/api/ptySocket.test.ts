@@ -221,29 +221,136 @@ describe("PtySocket: input entered while there is no connection", () => {
     }
   });
 
-  it("keeps nothing in the tab's next terminal either, until that is connected, when the last one left something out", () => {
-    const next: [string, (tab: string) => void][] = [
-      ["it reached a later process", (tab) => {
-        const socket = make(SHELL, tab);
+  /** Each way a tab's terminal goes with the start of a line left out. */
+  const leftBehind: [string, (tab: string) => void][] = [
+    ["it reached a later process", (tab) => {
+      const socket = make(SHELL, tab);
+      socket.enter("rm ");
+      last().open();
+      reach(last(), 8);
+      socket.close();
+    }],
+    ["it was typed into after its program ended", (tab) => {
+      const socket = make(SHELL, tab);
+      last().open();
+      reach(last());
+      say(last(), FRAME.EXIT, 0, 0, 0, 0);
+      socket.enter("rm ");
+      socket.close();
+    }],
+    ["it went while something waited", (tab) => {
+      const socket = make(SHELL, tab);
+      socket.enter("rm ");
+      socket.close();
+    }],
+  ];
+  /** What reaches the tab's next terminal of "ls" and Enter, typed before it is connected. */
+  const early = (tab: string) => {
+    const socket = make(8, tab);
+    for (const key of ["l", "s", "\r"]) socket.enter(key);
+    last().open();
+    reach(last(), 8);
+    const sent = inputs(last());
+    socket.close();
+    return sent;
+  };
+
+  it("keeps what is typed early into the tab's next terminal once 2 seconds have passed since the last input left out, by the clock", () => {
+    for (const [name, before] of leftBehind)
+      for (const [now, kept] of [[101_999, false], [102_000, false], [102_001, true], [4_000_000, true], [50_000, true]] as const) {
+        const tab = `later${++tabs}`;
+        vi.setSystemTime(100_000);
+        before(tab);
+        vi.setSystemTime(now);
+        expect(early(tab), `${name}, ${now}`).toEqual(kept ? ["l", "s", "\r"] : []);
+      }
+  });
+
+  it("goes by when it was entered, not by when it was thrown away, and by the last of it", () => {
+    vi.setSystemTime(100_000);
+    const first = make(SHELL, "late");
+    first.enter("x");
+    vi.setSystemTime(110_000);
+    first.close();
+    expect(early("late")).toEqual(["l", "s", "\r"]);
+
+    vi.setSystemTime(200_000);
+    const second = make(SHELL, "typing");
+    second.enter("one\rtwo", false);
+    vi.setSystemTime(203_000);
+    second.enter("x");
+    second.close();
+    vi.setSystemTime(204_000);
+    expect(early("typing")).toEqual([]);
+  });
+
+  it("keeps what is typed early into a terminal that a tab gets long after, or after one with nothing entered", () => {
+    const HOUR = 3_600_000;
+    /** A terminal whose connection was up, and its program's end. */
+    const up = (tab: string) => {
+      const socket = make(SHELL, tab);
+      last().open();
+      reach(last());
+      return socket;
+    };
+    const exit = () => say(last(), FRAME.EXIT, 0, 0, 0, 0);
+    const rows: [string, (tab: string) => void][] = [
+      ["ended, nothing entered", (tab) => {
+        const socket = up(tab);
+        exit();
+        socket.close();
+        vi.setSystemTime(Date.now() + HOUR);
+      }],
+      ["a key in the ended terminal, an hour before", (tab) => {
+        const socket = up(tab);
+        exit();
+        socket.enter("\r");
+        vi.setSystemTime(Date.now() + HOUR);
+        socket.close();
+      }],
+      ["the mouse over the ended terminal, an hour before", (tab) => {
+        const socket = up(tab);
+        exit();
+        socket.enter("\x1b[<35;12;5M", false);
+        socket.sendBytes("\x1b[M !!");
+        vi.setSystemTime(Date.now() + HOUR);
+        socket.close();
+      }],
+      ["the core gone for over 2 seconds, nothing entered", (tab) => {
+        const socket = up(tab);
+        vi.setSystemTime(100_000);
+        last().close();
+        vi.setSystemTime(102_300);
+        vi.runOnlyPendingTimers();
+        last().close();
+        socket.close();
+      }],
+      ["a key as the core went, an hour before", (tab) => {
+        const socket = up(tab);
+        last().close();
+        socket.enter("x");
+        socket.close();
+        vi.setSystemTime(Date.now() + HOUR);
+      }],
+      ["a later process reached, nothing entered", (tab) => {
+        const socket = up(tab);
+        last().close();
+        vi.runOnlyPendingTimers();
         last().open();
         reach(last(), 8);
         socket.close();
       }],
-      ["it was typed into after its program ended", (tab) => {
-        const socket = make(SHELL, tab);
-        last().open();
-        reach(last());
-        say(last(), FRAME.EXIT, 0, 0, 0, 0);
-        socket.enter("rm ");
-        socket.close();
-      }],
-      ["it went while something waited", (tab) => {
-        const socket = make(SHELL, tab);
-        socket.enter("rm ");
-        socket.close();
-      }],
     ];
-    for (const [name, before] of next) {
+    const lost = rows.filter(([, before]) => {
+      const tab = `row${++tabs}`;
+      before(tab);
+      return early(tab).join("") !== "ls\r";
+    });
+    expect(lost.map(([name]) => name)).toEqual([]);
+  });
+
+  it("keeps nothing in the tab's next terminal either, until that is connected, when the last one left something out", () => {
+    for (const [name, before] of leftBehind) {
       const tab = `next${++tabs}`;
       before(tab);
       const socket = make(8, tab);

@@ -34,11 +34,14 @@ const ACK_EVERY_BYTES = 64 * 1024;
 const ACK_DELAY_MS = 16;
 /** What the person entered during a drop is kept when the connection is back this soon (#754). */
 const BACK_WITHIN_MS = 2000;
+/** By the wall clock, since a sleeping PC or a throttled window makes every timer late; a clock that went back counts as long ago too. */
+const longAgo = (time: number): boolean => Math.abs(Date.now() - time) > BACK_WITHIN_MS;
 /**
- * The tabs where something entered was left out since a terminal of theirs was last connected. Guard: kept past the terminal, since the
- * tab's next one (made anew for another process, or handed over) would else take the rest of a line for a line of its own (#754).
+ * The tabs where something entered was left out since a terminal of theirs was last connected, and when the last of it was entered.
+ * Guard: kept past the terminal, since the tab's next one (made anew for another process, or handed over) would else take the rest of a
+ * line for a line of its own (#754). Only for a line typed across that change: `longAgo`, the next terminal keeps early keys as any does.
  */
-const leftOut = new Set<string>();
+const leftOut = new Map<string, number>();
 
 /** One terminal's connection to the core. Reconnects with backoff and resumes where the renderer left off. */
 export class PtySocket {
@@ -56,6 +59,8 @@ export class PtySocket {
    * more is kept until it is connected. Guard: never logged or stored, it may be a password.
    */
   private waiting: string[] | null = [];
+  /** When the person last entered something since the terminal was last connected, kept or not. */
+  private enteredAt: number | null = null;
   /** This connection has said which process it reached, and it is this terminal's. */
   private reached = false;
   /** When the connection was lost, until a new one has said which process it reached. None before the first one. */
@@ -72,7 +77,9 @@ export class PtySocket {
   ) {
     // Guard: that text goes straight to the terminal, ahead of what waits here, and a kept Enter would send it (ADR 0009).
     this.stopFills = onFill((filled) => filled === tabId && this.leaveOut());
-    if (leftOut.has(tabId)) this.waiting = null;
+    const left = leftOut.get(tabId);
+    if (left !== undefined && !longAgo(left)) this.waiting = null;
+    else leftOut.delete(tabId);
     this.leaveOutFilled();
     this.connect();
   }
@@ -155,12 +162,9 @@ export class PtySocket {
     );
   }
 
-  /**
-   * Guard: an old Enter must not run something nobody is looking at (the owner, 2026-12-30). By the wall clock, since a sleeping PC
-   * or a throttled window makes every timer late; a clock that went back counts as late too.
-   */
+  /** Guard: an old Enter must not run something nobody is looking at (the owner, 2026-12-30). */
   private leaveOutLate(): void {
-    if (this.droppedAt !== null && Math.abs(Date.now() - this.droppedAt) > BACK_WITHIN_MS) this.leaveOut();
+    if (this.droppedAt !== null && longAgo(this.droppedAt)) this.leaveOut();
   }
 
   private leaveOutFilled(): void {
@@ -174,10 +178,7 @@ export class PtySocket {
   private another(ws: WebSocket, generation: number): void {
     // The core counts up. An earlier one is still there for a moment while a Restart ends it: the next try finds this terminal's own.
     const later = generation > this.process!;
-    if (later) {
-      this.done = true;
-      this.leaveOut();
-    }
+    if (later) this.end();
     ws.close();
     if (later) this.handlers.onOtherProcess?.(generation);
   }
@@ -191,6 +192,7 @@ export class PtySocket {
     this.process ??= generation;
     const waited = this.waiting ?? [];
     this.waiting = [];
+    this.enteredAt = null;
     leftOut.delete(this.tabId);
     this.reached = true;
     this.droppedAt = null;
@@ -210,8 +212,9 @@ export class PtySocket {
   /** What the person entered. While the terminal isn't connected it waits, or with `keep` false is left out. */
   enter(data: string, keep = true): void {
     // An administrator tab's input goes by its own path, connection or none, so none of it ever waits here.
-    if (this.trusted || this.connected) this.sendInput(data);
-    else if (keep && this.waiting) this.waiting.push(data);
+    if (this.trusted || this.connected) return this.sendInput(data);
+    this.enteredAt = Date.now();
+    if (keep && this.waiting) this.waiting.push(data);
     else this.leaveOut();
   }
 
@@ -222,21 +225,21 @@ export class PtySocket {
   leaveOut(): void {
     if (this.connected) return;
     this.waiting = null;
-    leftOut.add(this.tabId);
+    if (this.enteredAt !== null) leftOut.set(this.tabId, this.enteredAt);
   }
 
   /** This terminal takes nothing more. */
   private end(): void {
     this.done = true;
-    if (this.waiting?.length) this.leaveOut();
-    this.waiting = null;
+    this.leaveOut();
   }
 
   /** An old-style mouse report. Raw bytes above 0x7f can't travel as the window's text, so an administrator session gets none. */
   sendBytes(binary: string): void {
     if (this.trusted) return;
-    if (this.connected) this.send(encodeBinaryString(binary));
-    else this.leaveOut();
+    if (this.connected) return this.send(encodeBinaryString(binary));
+    this.enteredAt = Date.now();
+    this.leaveOut();
   }
 
   resize(cols: number, rows: number): void {
