@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { useCoverPage } from "../../../browser/pageCover";
+import { onQuit } from "../../../editor/quitSave";
 import type { CommentRequest } from "./editor";
 
 /** A rectangle in client coordinates. */
@@ -78,6 +79,19 @@ export function CommentPopup({ request, onClose, style }: Props) {
     req.done(answer);
     close();
   }, []);
+
+  // A quit ends a comment being typed as Done would, so it is in the notes before they are drafted (#782). One nothing was
+  // typed in stays as it is: answering it would count the note as changed.
+  useEffect(
+    () =>
+      onQuit({
+        finish() {
+          const typed = field.current?.value;
+          if (typed !== undefined && typed !== live.current.request.text) end("done");
+        },
+      }),
+    [end],
+  );
 
   // The textarea takes the keyboard, the caret after the text.
   useEffect(() => {

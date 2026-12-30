@@ -5,6 +5,7 @@ import type { FileState } from "../preview/usePreviewFile";
 import type { EditorHandle } from "./Editor";
 import { start, step, type Disk, type DocEvent, type DocState, type Effect } from "./editorDoc";
 import { dropDraft, getDraft, mergeTexts, putDraft, saveFile, unsaveFile } from "./editorApi";
+import { onQuit, underWayUntil } from "./quitSave";
 import { encodeFile, type Encoding, type Eol } from "./textFile";
 
 /** A draft is written this long after the last key. */
@@ -63,6 +64,13 @@ export function createDraftQueue<D = Draft>(o: { put: (d: D) => Promise<boolean>
   const chain = (job: () => Promise<void>) => {
     tail = tail.then(job).catch(() => {});
     o.busy?.(tail);
+    void underWayUntil(tail);
+  };
+  // Set while a put waits: a quit sends it at once, also from a tab that has gone since it asked.
+  let forget: (() => void) | null = null;
+  const sentOrDropped = () => {
+    forget?.();
+    forget = null;
   };
 
   const send = async (mine: number) => {
@@ -70,6 +78,7 @@ export function createDraftQueue<D = Draft>(o: { put: (d: D) => Promise<boolean>
     queued = false;
     const make = wanted;
     wanted = null;
+    sentOrDropped();
     if (!make) return;
     if (await o.put(make())) failing = false;
     else if (!failing) {
@@ -85,22 +94,25 @@ export function createDraftQueue<D = Draft>(o: { put: (d: D) => Promise<boolean>
     const mine = epoch;
     chain(() => send(mine));
   };
+  const flush = () => {
+    clearTimeout(timer);
+    fire();
+  };
   return {
     put(make) {
       wanted = make;
+      forget ??= onQuit({ send: flush });
       // A send already in the chain takes the newest one when it starts.
       if (queued) return;
       clearTimeout(timer);
       timer = setTimeout(fire, delay);
     },
-    flush() {
-      clearTimeout(timer);
-      fire();
-    },
+    flush,
     drop() {
       clearTimeout(timer);
       timer = undefined;
       wanted = null;
+      sentOrDropped();
       queued = false;
       epoch++;
       if (dropQueued) return;
@@ -248,9 +260,9 @@ export function runEffect(effect: Effect, d: EffectDeps): Promise<void> | void {
       d.drafts.drop();
       return;
     case "save":
-      return runSave(effect, d);
+      return underWayUntil(runSave(effect, d));
     case "unsave":
-      return runUnsave(effect, d);
+      return underWayUntil(runUnsave(effect, d));
     case "refetch":
       d.refetch();
       return;
@@ -295,6 +307,8 @@ export type EditorFile = {
   save: () => Promise<boolean>;
   /** Drops the draft through the tab's own queue, so the flush when the tab goes cannot write it back. */
   discard: () => void;
+  /** The document now; `doc` is the one of the last render. */
+  current: () => DocState;
 };
 
 /**
@@ -402,5 +416,6 @@ export function useEditorFile(
 
   const save = useCallback(() => saver.current!.save(), []);
   const discard = useCallback(() => drafts.current?.drop(), []);
-  return { doc, ready, dispatch, save, discard };
+  const current = useCallback(() => docRef.current, []);
+  return { doc, ready, dispatch, save, discard, current };
 }

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Draft } from "../../generated/Draft";
 import { resetEndpoint } from "../../lib/api/client";
 import { dropDraft, getDraft, listDrafts, mergeTexts, putDraft, putPdfDraft, saveFile, unsaveFile } from "./editorApi";
+import { handOverForQuit } from "./quitSave";
 
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
@@ -182,6 +183,18 @@ describe("the drafts", () => {
     fetchMock.mockReset();
     fetchMock.mockRejectedValue(new TypeError("Failed to fetch"));
     await expect(dropDraft("C:\\a.txt")).resolves.toBeUndefined();
+  });
+  it("a quit waits for a drop asked for outside an editor, as for a tab closed without loading (#782)", async () => {
+    arrange(new Response(null, { status: 204 }));
+    let answer: (res: Response) => void = () => {};
+    fetchMock.mockReturnValue(new Promise<Response>((resolve) => (answer = resolve)));
+    void dropDraft("C:\\a.txt");
+    let done = false;
+    const over = handOverForQuit().then(() => (done = true));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(done).toBe(false);
+    answer(new Response(null, { status: 204 }));
+    await over;
   });
 });
 
