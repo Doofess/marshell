@@ -24,7 +24,8 @@ const tab = (tabId: string) => `/v1/sessions/${encodeURIComponent(tabId)}`;
 export type Drawn = { terminal_background: string | undefined };
 export type StartSize = { cols: number; rows: number } & Drawn;
 
-export type Started = { ok: true } | { ok: false; reason: string };
+/** `generation` is the number of the process a Restart or Resume started (`SessionInfo.generation`), for its new terminal to go by (#754). */
+export type Started = { ok: true; generation?: number } | { ok: false; reason: string };
 
 /** The core's reason in a refusal: the `reason` of its JSON body, or the plain text. */
 export function reasonOf(e: ApiError): string {
@@ -46,6 +47,13 @@ export async function refusable(request: () => Promise<unknown>): Promise<Starte
     if (e instanceof ApiError && e.status === 409) return { ok: false, reason: reasonOf(e) };
     throw e;
   }
+}
+
+/** `refusable` for a request that starts a process: the answer says which one. */
+async function startOf(request: () => Promise<CreateSessionResponse>): Promise<Started> {
+  let generation: number | undefined;
+  const answer = await refusable(async () => void ({ generation } = await request()));
+  return answer.ok && generation !== undefined ? { ok: true, generation } : answer;
 }
 
 /** What asking the core for a tab's Resume plan comes to: the plan, as it came, or its reason why there is none. */
@@ -101,17 +109,17 @@ export const sessions = {
   /**
    * The sidebar shell panel's own pty: the first call starts it in the current directory of the tab `tabId` names, else
    * in `cwd` (null: the profile's folder, else the default folder); after that, the same one while it runs. It is not a
-   * tab. Returns the id to attach a terminal to, the folder the shell started in and the display name of the profile it
-   * runs (none from an older core).
+   * tab. Returns the id to attach a terminal to, the folder the shell started in, the display name of the profile it
+   * runs and the shell's number (neither from an older core).
    */
   shellPanel: async (
     ep: Endpoint,
     cwd: string | null,
     size: StartSize,
     tabId?: string,
-  ): Promise<{ tabId: string; cwd: string; profileName?: string }> => {
+  ): Promise<{ tabId: string; cwd: string; profileName?: string; generation?: number }> => {
     const res = await api<ShellPanelResponse>(ep, "POST", "/v1/shell-panel", { cwd, tab_id: tabId, ...size } satisfies ShellPanelRequest);
-    return { tabId: res.tab_id, cwd: res.cwd, profileName: res.profile_name };
+    return { tabId: res.tab_id, cwd: res.cwd, profileName: res.profile_name, generation: res.generation };
   },
   /** Turns the panel shell into a tab ("Open as a session"). Rejects with a 404 ApiError when there is none. */
   adoptShellPanel: async (ep: Endpoint): Promise<string> =>
@@ -121,7 +129,7 @@ export const sessions = {
    * with the core's own words; any other failure rejects with an ApiError.
    */
   resume: (ep: Endpoint, tabId: string, size: StartSize, shown?: ResumePlan): Promise<Started> =>
-    refusable(() => api<CreateSessionResponse>(ep, "POST", `${tab(tabId)}/resume`, { ...size, shown })),
+    startOf(() => api<CreateSessionResponse>(ep, "POST", `${tab(tabId)}/resume`, { ...size, shown })),
   /** What Resume on the tab will run, exactly, for the bar to show before the click. A 409 comes back as `{ ok: false, reason }`. */
   resumePlan: (ep: Endpoint, tabId: string): Promise<ResumePlanAnswer> => planOf(() => api<ResumePlan>(ep, "GET", `${tab(tabId)}/resume-plan`)),
   /** "Check again": drops what earlier clicks found for the tab, checks the plan as a click does, and answers it like `resumePlan`. */
@@ -147,5 +155,5 @@ export const sessions = {
   markAllRead: (ep: Endpoint): Promise<void> => api<void>(ep, "POST", "/v1/sessions/read"),
   /** Ends an agent tab's process and starts it again in `mode`, in the same row. Answers like `resume`. */
   restart: (ep: Endpoint, tabId: string, mode: SessionMode, size: StartSize): Promise<Started> =>
-    refusable(() => api<CreateSessionResponse>(ep, "POST", `${tab(tabId)}/restart`, { mode, ...size } satisfies RestartRequest)),
+    startOf(() => api<CreateSessionResponse>(ep, "POST", `${tab(tabId)}/restart`, { mode, ...size } satisfies RestartRequest)),
 };

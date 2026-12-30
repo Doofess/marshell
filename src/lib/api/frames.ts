@@ -6,6 +6,8 @@ export type ServerFrame =
   | { kind: "reset"; seq: number; screen: Uint8Array }
   | { kind: "live"; seq: number; sizes: Resize[] }
   | { kind: "size"; sizes: Resize[] }
+  /** The process this connection reached, by the number its row has too (`SessionInfo.generation`), and whether it has ended. */
+  | { kind: "process"; generation: number; ended: boolean }
   | { kind: "exit"; code: number };
 
 /** The sizes from byte `at` to the end of a frame, or null when they aren't whole. */
@@ -32,6 +34,10 @@ export function decodeServerFrame(buf: ArrayBuffer): ServerFrame | null {
   if (op === FRAME.SIZE) {
     const sizes = sizesFrom(view, 1);
     return sizes && { kind: "size", sizes };
+  }
+  if (op === FRAME.PROCESS) {
+    if (buf.byteLength < 10) return null;
+    return { kind: "process", generation: Number(view.getBigUint64(1)), ended: view.getUint8(9) !== 0 };
   }
   if (op === FRAME.EXIT) {
     if (buf.byteLength < 5) return null;

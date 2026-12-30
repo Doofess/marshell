@@ -195,6 +195,18 @@ describe("sessions.restart", () => {
   });
 });
 
+describe("the number of the process a start made (#754)", () => {
+  it("comes with the answer to Restart, Resume and the panel's shell, and is left out where the core gives none", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockImplementation(async () => Response.json({ tab_id: "t1", cwd: "C:\\work", generation: 42 })));
+    const size = { cols: 80, rows: 24, ...none };
+    expect(await sessions.restart(endpoint, "t1", "plan", size)).toEqual({ ok: true, generation: 42 });
+    expect(await sessions.resume(endpoint, "t1", size)).toEqual({ ok: true, generation: 42 });
+    expect(await sessions.shellPanel(endpoint, null, size)).toEqual({ tabId: "t1", cwd: "C:\\work", generation: 42 });
+    vi.stubGlobal("fetch", vi.fn().mockImplementation(async () => Response.json({ tab_id: "t1", cwd: "C:\\work" })));
+    expect(await sessions.restart(endpoint, "t1", "plan", size)).toStrictEqual({ ok: true });
+  });
+});
+
 describe("the shell panel", () => {
   it("opens it with a folder and size, and returns the tab id and the folder", async () => {
     const open = respond({ tab_id: "p1", cwd: "C:\\work" });

@@ -37,6 +37,11 @@ describe("decodeServerFrame", () => {
     expect(decodeServerFrame(buf([5, 1, 2, 0]))).toBeNull();
     expect(decodeServerFrame(buf([5, 1, 2, 0, 49, 0]))).toBeNull();
   });
+  it("decodes which process the connection reached, up to the largest number the core gives, and whether it has ended", () => {
+    expect(decodeServerFrame(buf([6, 0, 0, 0, 0, 0, 0, 1, 2, 0]))).toEqual({ kind: "process", generation: 258, ended: false });
+    expect(decodeServerFrame(buf([6, 0, 0x1f, 255, 255, 255, 255, 255, 255, 1]))).toEqual({ kind: "process", generation: 9007199254740991, ended: true });
+    expect(decodeServerFrame(buf([6, 0, 0, 0, 0, 0, 0, 1, 2]))).toBeNull();
+  });
   it("rejects short and unknown frames", () => {
     expect(decodeServerFrame(buf([]))).toBeNull();
     expect(decodeServerFrame(buf([1, 0, 0]))).toBeNull();

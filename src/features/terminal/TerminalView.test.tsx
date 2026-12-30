@@ -3,7 +3,7 @@ import { Terminal } from "@xterm/xterm";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { Endpoint } from "../../generated/Endpoint";
-import { TerminalView, blockedInput, isTerminalReport, terminalOptions, whilePaused } from "./TerminalView";
+import { TerminalView, blockedInput, inputKind, isTerminalReport, terminalOptions, whilePaused } from "./TerminalView";
 
 const endpoint: Endpoint = { port: 1, token: "t", platform: "windows" };
 
@@ -180,6 +180,57 @@ describe("whilePaused", () => {
     // xterm's own order, which the above goes by: a new version may change it.
     const xterm = readFileSync(new URL("../../../node_modules/@xterm/xterm/src/browser/CoreBrowserTerminal.ts", import.meta.url), "utf8");
     expect(xterm).toMatch(/this\._onKey\.fire\(\{ key: result\.key, domEvent: event \}\);\s*this\._showCursor\(\);\s*this\.coreService\.triggerDataEvent\(result\.key, true\);/);
+  });
+});
+
+describe("inputKind", () => {
+  it("is the terminal's own word for all that the installed xterm says by itself", async () => {
+    const term = new Terminal({ cols: 80, rows: 24, allowProposedApi: true });
+    const sent: string[] = [];
+    term.onData((data) => sent.push(data));
+    // The cursor (twice), the status, the attributes, a mode, a setting, the version of what draws.
+    await new Promise<void>((done) => term.write("\x1b[6n\x1b[?6n\x1b[5n\x1b[c\x1b[>c\x1b[?2004$p\x1bP$qm\x1b\\\x1b[>q", done));
+    expect(sent.length).toBeGreaterThanOrEqual(7);
+    // Colours and sizes, which it answers with a page to draw on; focus.
+    const more = ["\x1b]11;rgb:0c0c/0c0c/0c0c\x1b\\", "\x1b]4;1;rgb:0000/0000/0000\x07", "\x1b[8;24;80t", "\x1b[I", "\x1b[O"];
+    for (const data of [...sent, ...more]) expect(inputKind(data, false), JSON.stringify(data)).toBe("own");
+  });
+  it("is kept for a key, Enter and Alt+Enter and the ones that read like an answer or the wheel too", () => {
+    for (const key of ["a", "\r", "\x1b\r", "\x1b[13;2u", "\x03", "\x1b", "\x1b[A", "\x1bOB", "\x1b[1;2R", "\x1b[1;5A"]) expect(inputKind(key, true), JSON.stringify(key)).toBe("kept");
+  });
+  it("is kept for a paste of one line, brackets and all, and for an input method's text, which come with no key", () => {
+    for (const text of ["hello", "\x1b[200~ls\x1b[201~", "\x1b[200~\x1b[I\x1b[201~", "日本", "\x7f"]) expect(inputKind(text, false), JSON.stringify(text)).toBe("kept");
+  });
+  it("is left out for a paste with a line break, held for PowerShell's prompt or not: nobody pressed Enter for its lines", () => {
+    for (const text of ["one\rtwo\r", "one\ntwo", "\x1b[200~one\rtwo\x1b[201~", "one\ufdd0two"]) expect(inputKind(text, false), JSON.stringify(text)).toBe("leftOut");
+  });
+  it("is left out for the mouse: a report, and the arrows of the wheel over a full-screen program and of Alt+click", () => {
+    for (const data of ["\x1b[<0;12;5M", "\x1b[<35;12;5m", "\x1b[M !!", "\x1b[A", "\x1bOB\x1bOB\x1bOB", "\x1b[D".repeat(5)]) expect(inputKind(data, false), JSON.stringify(data)).toBe("leftOut");
+  });
+});
+
+// ptySocket.test.ts runs the rules themselves; here, that the view says which is which and when nothing may wait.
+describe("TerminalView: what is entered while there is no connection (#754)", () => {
+  const src = readFileSync(new URL("./TerminalView.tsx", import.meta.url), "utf8");
+  it("enters the person's input, saying what may wait, and sends the terminal's own", () => {
+    expect(src).toMatch(/const kind = inputKind\(d, typed\);\s*if \(kind === "own"\) socket\.sendInput\(d\);\s*else socket\.enter\(d, kind === "kept"\);/);
+    expect(src.match(/socket\.enter\(/g)).toHaveLength(1);
+    // The colour-scheme notices go past onData, as the terminal's own.
+    expect(/trackColorSchemeMode\(\s*term,[^;]*;/.exec(src)?.[0].match(/socket\.sendInput\(d\)/g)).toHaveLength(2);
+  });
+  it("lets a pressed key past the replay's gate, though it reads like an answer", () => {
+    expect(src).toMatch(/if \(!typed && !gate\.allows\(d\)\) return;/);
+  });
+  it("goes by the number it was made with, never by a later one", () => {
+    expect(src).toMatch(/const madeFor = useRef\(generation\);/);
+    expect(src.match(/madeFor\b/g)).toHaveLength(2);
+    expect(src).toMatch(/elevatedRef\.current \? trustedSink\(tabId\) : null, madeFor\.current \?\? null\);/);
+  });
+  it("leaves out what waits once the tab is paused, and again when it goes on, for a drop during the pause", () => {
+    expect(src).toMatch(/if \(!paused\) return;\s*const leaveOut = \(\) => socketRef\.current\?\.leaveOut\(\);\s*leaveOut\(\);\s*return leaveOut;\s*\}, \[paused\]\);/);
+  });
+  it("tells the app which later process the tab reached", () => {
+    expect(src).toMatch(/onOtherProcess: \(process\) => otherRef\.current\?\.\(process\),/);
   });
 });
 

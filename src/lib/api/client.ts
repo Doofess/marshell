@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { Endpoint } from "../../generated/Endpoint";
+import { tellingFills } from "./fills";
 
 /** A non-2xx answer from the core. `message` is the response text. */
 export class ApiError extends Error {
@@ -44,12 +45,15 @@ export async function coreFetch(
 ): Promise<Response> {
   const headers = bearer(ep);
   if (body !== undefined) headers["Content-Type"] = "application/json";
-  return fetch(coreUrl(ep, path), {
-    method,
-    headers,
-    body: body === undefined ? undefined : JSON.stringify(body),
-    signal,
-  });
+  // Guard: every request that types into a terminal goes through here, so that terminal's waiting keys don't end up behind its text (#754).
+  return tellingFills(path, () =>
+    fetch(coreUrl(ep, path), {
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal,
+    }),
+  );
 }
 
 /** One request to the core's local API. A 204 resolves to `undefined`. */
