@@ -78,11 +78,19 @@ const barLine = (name: string, hash: string | null) => (hash === null ? `${name}
 
 /** Asks for a draft of the notes as they are now. */
 const DRAFT: NotesEffect = { type: "serialize", then: "draft" };
+const DROP: NotesEffect = { type: "dropDraft" };
 
 /** The bytes as an `ArrayBuffer`, without a copy when they fill their buffer. */
 function toBuffer(b: Uint8Array): ArrayBuffer {
   if (b.byteOffset === 0 && b.byteLength === b.buffer.byteLength && b.buffer instanceof ArrayBuffer) return b.buffer;
   return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer;
+}
+
+function sameBytes(a: ArrayBuffer, b: ArrayBuffer): boolean {
+  if (a.byteLength !== b.byteLength) return false;
+  const [x, y] = [new Uint8Array(a), new Uint8Array(b)];
+  for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return false;
+  return true;
 }
 
 function save(s: NotesState): Out {
@@ -147,6 +155,8 @@ function disk(s: NotesState, hash: string | null, bytes: ArrayBuffer | null, nam
 function draft(s: NotesState, bytes: ArrayBuffer, baseHash: string | null, name: string): Out {
   // A draft is for a tab that has just opened: one with notes of its own keeps them.
   if (s.dirty || s.saving || s.conflict !== null) return unchanged(s);
+  // A draft that holds just what the file holds has nothing unsaved: it is left by a save answered after the app had ended.
+  if (s.base.hash !== null && sameBytes(bytes, s.base.bytes)) return { state: s, effects: [{ type: "dropDraft" }] };
   const load: NotesEffect = { type: "load", bytes, dirty: true };
   if (baseHash === s.base.hash) return { state: { ...s, dirty: true, fromDraft: true }, effects: [load] };
   // The file isn't the one the draft grew from. The draft's notes show and stay unsaved; the file as it is now waits in the bar.
@@ -198,10 +208,11 @@ export function notesReducer(s: NotesState, e: NotesEvent, name: string): Out {
         DRAFT,
       );
     // A draft that came due during the undo was left to its answer, so notes changed since the save are asked for again.
+    // With none, a draft a quit kept while the undo was out goes: it would come up over a file changed since.
     case "unsaveRefused":
-      return said({ ...s, saving: false, lastSave: null, refusedSave: false }, `${name} changed after the save, so the save can't be undone.`, ...(s.dirty ? [DRAFT] : []));
+      return said({ ...s, saving: false, lastSave: null, refusedSave: false }, `${name} changed after the save, so the save can't be undone.`, s.dirty ? DRAFT : DROP);
     case "unsaveFailed":
-      return said({ ...s, saving: false }, `The save of ${name} couldn't be undone. ${e.line}`, ...(s.dirty ? [DRAFT] : []));
+      return said({ ...s, saving: false }, `The save of ${name} couldn't be undone. ${e.line}`, s.dirty ? DRAFT : DROP);
     case "disk":
       return disk(s, e.hash, e.bytes, name);
     case "draft":

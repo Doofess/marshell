@@ -25,7 +25,8 @@ export type DocState = {
   conflict: Disk | null;
   deleted: boolean;
   saving: boolean;
-  lastSave: { snapshot: string; hash: string } | null;
+  /** The save Undo can take back: its snapshot, the file it wrote, and `before`, the text the file held. */
+  lastSave: { snapshot: string; hash: string; before?: string } | null;
   marks: number[];
   line: string | null;
   undoOffered: boolean;
@@ -287,7 +288,7 @@ function saved(s: DocState, hash: string, snapshot: string | null, name: string)
     sent: null,
     sentAuto: false,
     dirty,
-    lastSave: snapshot === null || s.sentAuto ? null : { snapshot, hash },
+    lastSave: snapshot === null || s.sentAuto ? null : { snapshot, hash, before: s.base.text },
     undoOffered: snapshot !== null && !s.sentAuto,
     replaced: s.base.hash === hash ? null : { hash: s.base.hash },
     merge: null,
@@ -367,13 +368,18 @@ function apply(s: DocState, e: DocEvent, name: string): Out {
       if (s.lastSave === null || s.saving) return unchanged(s);
       // In flight like a save, so a second press, a save or the bar waits for its answer.
       return { state: { ...s, saving: true }, effects: [{ type: "unsave", snapshot: s.lastSave.snapshot }] };
-    case "unsaved":
-      // The disk now holds the file as it was; the `disk` event that follows brings its text.
+    case "unsaved": {
+      // The disk now holds the file as it was, so the text is unsaved again and drafted at once: the read of the file that
+      // follows may come late, and a tab that was left reads only when it is shown again.
+      const base = { text: s.lastSave?.before ?? s.base.text, hash: e.hash };
+      const dirty = s.text !== base.text || s.conflict !== null;
       return said(
-        { ...s, saving: false, lastSave: null, undoOffered: false, base: { text: s.base.text, hash: e.hash }, replaced: s.base.hash === e.hash ? null : { hash: s.base.hash } },
+        { ...s, saving: false, lastSave: null, undoOffered: false, base, dirty, replaced: s.base.hash === e.hash ? null : { hash: s.base.hash } },
         `${name} is back as it was before the save.`,
         { type: "refetch" },
+        draftEffect(dirty),
       );
+    }
     case "unsaveRefused":
       return said({ ...s, saving: false, lastSave: null, undoOffered: false }, `${name} changed after the save, so the save can't be undone.`);
     case "unsaveFailed":

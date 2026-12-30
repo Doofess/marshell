@@ -5,6 +5,7 @@ import type { FileState } from "../preview/usePreviewFile";
 import type { EditorHandle } from "./Editor";
 import { start, step, type Disk, type DocEvent, type DocState, type Effect } from "./editorDoc";
 import { dropDraft, getDraft, mergeTexts, putDraft, saveFile, unsaveFile } from "./editorApi";
+import { draftAsked, fileKey, onQuit, underWayUntil, type HandOver } from "./quitSave";
 import { encodeFile, type Encoding, type Eol } from "./textFile";
 
 /** A draft is written this long after the last key. */
@@ -31,7 +32,6 @@ export type DraftQueue<D = Draft> = {
 // the draft the other left: it must not read the draft before the other's last put has landed. The key folds case and slashes on
 // every system; two files that differ only there wait for each other, which costs nothing.
 const onTheWay = new Map<string, Promise<void>>();
-const fileKey = (path: string): string => path.replace(/\\/g, "/").toLowerCase();
 
 /** Tells that a draft request for the file is on its way; `work` ends when the core has answered it. */
 export function draftBusy(path: string, work: Promise<void>): void {
@@ -48,7 +48,7 @@ export async function draftOnceSent<T>(path: string, get: (path: string) => Prom
   return get(path);
 }
 
-export function createDraftQueue<D = Draft>(o: { put: (d: D) => Promise<boolean>; drop: () => Promise<void>; failed: () => void; busy?: (work: Promise<void>) => void; delay?: number }): DraftQueue<D> {
+export function createDraftQueue<D = Draft>(o: { put: (d: D) => Promise<boolean>; drop: () => Promise<void>; failed: () => void; busy?: (work: Promise<void>) => void; delay?: number; file?: () => string }): DraftQueue<D> {
   const delay = o.delay ?? DRAFT_MS;
   let timer: ReturnType<typeof setTimeout> | undefined;
   // The newest put asked for and not yet sent.
@@ -63,6 +63,27 @@ export function createDraftQueue<D = Draft>(o: { put: (d: D) => Promise<boolean>
   const chain = (job: () => Promise<void>) => {
     tail = tail.then(job).catch(() => {});
     o.busy?.(tail);
+    void underWayUntil(tail);
+  };
+  // The put the core refused, while nothing has taken its place: a quit sends it once more.
+  let refused: { make: () => D; newest: () => boolean } | null = null;
+  const claim = () => (o.file ? draftAsked(o.file()) : () => true);
+  // Registered while a put waits or a refused one is kept: a quit sends it, also from a tab that has gone since it asked.
+  let forget: (() => void) | null = null;
+  const part: HandOver = {
+    retry() {
+      if (refused === null || wanted !== null || !refused.newest()) return false;
+      wanted = refused.make;
+      refused = null;
+      flush();
+      return true;
+    },
+    send: () => flush(),
+  };
+  const register = () => (forget ??= onQuit(part));
+  const unregister = () => {
+    forget?.();
+    forget = null;
   };
 
   const send = async (mine: number) => {
@@ -70,11 +91,21 @@ export function createDraftQueue<D = Draft>(o: { put: (d: D) => Promise<boolean>
     queued = false;
     const make = wanted;
     wanted = null;
+    unregister();
     if (!make) return;
-    if (await o.put(make())) failing = false;
-    else if (!failing) {
+    const newest = claim();
+    if (await o.put(make())) {
+      failing = false;
+      return;
+    }
+    if (!failing) {
       failing = true;
       o.failed();
+    }
+    // Not when a drop or a newer put was asked for while this one was out.
+    if (mine === epoch && wanted === null) {
+      refused = { make, newest };
+      register();
     }
   };
   const fire = () => {
@@ -85,22 +116,29 @@ export function createDraftQueue<D = Draft>(o: { put: (d: D) => Promise<boolean>
     const mine = epoch;
     chain(() => send(mine));
   };
+  const flush = () => {
+    clearTimeout(timer);
+    fire();
+  };
   return {
     put(make) {
       wanted = make;
+      refused = null;
+      claim();
+      register();
       // A send already in the chain takes the newest one when it starts.
       if (queued) return;
       clearTimeout(timer);
       timer = setTimeout(fire, delay);
     },
-    flush() {
-      clearTimeout(timer);
-      fire();
-    },
+    flush,
     drop() {
       clearTimeout(timer);
       timer = undefined;
       wanted = null;
+      refused = null;
+      claim();
+      unregister();
       queued = false;
       epoch++;
       if (dropQueued) return;
@@ -248,9 +286,9 @@ export function runEffect(effect: Effect, d: EffectDeps): Promise<void> | void {
       d.drafts.drop();
       return;
     case "save":
-      return runSave(effect, d);
+      return underWayUntil(runSave(effect, d));
     case "unsave":
-      return runUnsave(effect, d);
+      return underWayUntil(runUnsave(effect, d));
     case "refetch":
       d.refetch();
       return;
@@ -295,6 +333,8 @@ export type EditorFile = {
   save: () => Promise<boolean>;
   /** Drops the draft through the tab's own queue, so the flush when the tab goes cannot write it back. */
   discard: () => void;
+  /** The document now; `doc` is the one of the last render. */
+  current: () => DocState;
 };
 
 /**
@@ -322,16 +362,24 @@ export function useEditorFile(
     drop: () => dropDraft(live.current.path),
     failed: () => deps.current.announce(`The unsaved edits to ${live.current.name} couldn't be kept as a draft.`),
     busy: (work) => draftBusy(live.current.path, work),
+    file: () => live.current.path,
   });
 
   const saver = useRef<Saver | null>(null);
+  // The person said not to keep the edits; a new change takes that back.
+  const discarded = useRef(false);
   const dispatch = useCallback((e: DocEvent) => {
     const d = deps.current;
     const out = step(docRef.current, e, d.name);
     docRef.current = out.state;
     setDoc(out.state);
     saver.current?.observe(out.state);
-    for (const effect of out.effects) void runEffect(effect, d);
+    if (e.type === "edited") discarded.current = false;
+    for (const effect of out.effects) {
+      // A save or an undo answered after "Don't save" must not bring the draft back.
+      if (discarded.current && effect.type === "putDraft") continue;
+      void runEffect(effect, d);
+    }
   }, []);
   const readOnly = useRef(o.readOnly);
   readOnly.current = o.readOnly;
@@ -401,6 +449,10 @@ export function useEditorFile(
   }, []);
 
   const save = useCallback(() => saver.current!.save(), []);
-  const discard = useCallback(() => drafts.current?.drop(), []);
-  return { doc, ready, dispatch, save, discard };
+  const discard = useCallback(() => {
+    discarded.current = true;
+    drafts.current?.drop();
+  }, []);
+  const current = useCallback(() => docRef.current, []);
+  return { doc, ready, dispatch, save, discard, current };
 }

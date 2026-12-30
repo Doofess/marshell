@@ -1,6 +1,7 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FileSaved } from "../../../../generated/FileSaved";
 import type { SaveResult, UnsaveResult } from "../../../editor/editorApi";
+import { handOverForQuit } from "../../../editor/quitSave";
 import { escapeLeaves } from "../../Preview";
 import { createNotesRunner, notesEscape, onFocusMove } from "./useNotes";
 
@@ -82,12 +83,14 @@ describe("notesEscape", () => {
 });
 
 /** A runner with fakes for the editor and the core, and a log of what reached them in order. */
-function rig(o: { draft?: { bytes: ArrayBuffer; baseHash: string | null; editedMs: number } | null; editing?: () => boolean; save?: (path: string, expect: string | null) => SaveResult | Promise<SaveResult>; failSerializes?: number; readOnly?: () => boolean; now?: () => number; unsave?: () => Promise<UnsaveResult> } = {}) {
-  const log: string[] = [];
+function rig(o: { log?: string[]; draft?:{ bytes: ArrayBuffer; baseHash: string | null; editedMs: number } | null; editing?: () => boolean; escape?: () => boolean; save?: (path: string, expect: string | null) => SaveResult | Promise<SaveResult>; failSerializes?: number; readOnly?: () => boolean; now?: () => number; unsave?: () => Promise<UnsaveResult>; putting?: () => Promise<void>; dropping?: () => Promise<void>; refusePuts?: number } = {}) {
+  // Two tabs on one file share it, for the order their requests reach the core in.
+  const log = o.log ?? [];
   let next: ((b: Uint8Array) => void) | null = null;
   let held = false;
   let present = true;
   let failing = o.failSerializes ?? 0;
+  let refusing = o.refusePuts ?? 0;
   const editor = {
     save: () => {
       log.push("serialize");
@@ -97,6 +100,7 @@ function rig(o: { draft?: { bytes: ArrayBuffer; baseHash: string | null; editedM
     },
     markSaved: () => void log.push("markSaved"),
     editing: o.editing ?? (() => false),
+    escape: o.escape ?? (() => false),
   };
   const loads: Array<{ bytes: ArrayBuffer; dirty: boolean }> = [];
   const said: string[] = [];
@@ -113,9 +117,14 @@ function rig(o: { draft?: { bytes: ArrayBuffer; baseHash: string | null; editedM
     },
     putPdfDraft: async (_path: string, bytes: Uint8Array, base: string | null, at: number) => {
       log.push(`put [${[...bytes]}] ${base} ${at}`);
+      await o.putting?.();
+      if (refusing > 0 && refusing--) return { refused: "busy" };
       return "kept" as const;
     },
-    dropDraft: async () => void log.push("drop"),
+    dropDraft: async () => {
+      log.push("drop");
+      await o.dropping?.();
+    },
     getPdfDraft: async () => o.draft ?? null,
   };
   const r = createNotesRunner(
@@ -556,4 +565,419 @@ describe("PR review 6q-6 round 4: a note changed before an undo of a save that i
       expect(t.log.filter((l) => l.startsWith("put"))).toEqual(["put [7] h2 5"]);
     });
   }
+});
+
+/** A promise the test settles when it likes. */
+function later<T = void>() {
+  let resolve: (v: T) => void = () => {};
+  const promise = new Promise<T>((r) => (resolve = r));
+  return { promise, resolve };
+}
+
+describe("a PDF tab hands over its notes at a quit (#782)", () => {
+  const tabs: Array<{ close(): void; discard(): void }> = [];
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(async () => {
+    for (const r of tabs.splice(0)) {
+      r.discard();
+      r.close();
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    vi.useRealTimers();
+  });
+
+  /** A rig whose tab is open, so it takes part in a quit. */
+  async function open(o: Parameters<typeof rig>[0] = {}) {
+    const t = rig(o);
+    await t.r.open();
+    tabs.push(t.r);
+    return t;
+  }
+  /** The quit's hand-over, with no timer run. */
+  async function quit() {
+    const answered = { done: false };
+    void handOverForQuit().then(() => (answered.done = true));
+    await vi.advanceTimersByTimeAsync(0);
+    return answered;
+  }
+  const settle = () => vi.advanceTimersByTimeAsync(0);
+  const puts = (log: string[]) => log.filter((l) => l.startsWith("put"));
+  /** A tab that is left, in PdfView's order: the editor's cleanup calls `unload` and lets the editor go, then the view's calls it again. */
+  function leave(t: Awaited<ReturnType<typeof open>>) {
+    t.r.close();
+    void t.r.unload();
+    t.dropEditor();
+    void t.r.unload();
+  }
+
+  it("answers at once with nothing unsaved", async () => {
+    const t = await open();
+    expect((await quit()).done).toBe(true);
+    expect(t.log).toEqual([]);
+  });
+
+  it("takes a waiting draft at once, and waits until it is answered", async () => {
+    const put = later();
+    const t = await open({ putting: () => put.promise });
+    t.r.dispatch({ type: "edited" });
+    const answered = await quit();
+    expect(t.log).toEqual(["serialize", "put [7] h1 5"]);
+    expect(answered.done).toBe(false);
+    put.resolve();
+    await settle();
+    expect(answered.done).toBe(true);
+  });
+
+  it("ends a note still being typed and puts it in the draft", async () => {
+    let typing = true;
+    const t: Awaited<ReturnType<typeof open>> = await open({
+      editing: () => typing,
+      // As pdf.js does: ending the typing commits the note, which the view tells the runner of.
+      escape: () => {
+        typing = false;
+        t.r.dispatch({ type: "edited" });
+        return true;
+      },
+    });
+    expect((await quit()).done).toBe(true);
+    expect(puts(t.log)).toEqual(["put [7] h1 5"]);
+  });
+
+  it("after Ctrl+S, waits for the save and for the drop of the draft", async () => {
+    const save = later<SaveResult>();
+    const drop = later();
+    const t = await open({ save: () => save.promise, dropping: () => drop.promise });
+    t.r.dispatch({ type: "edited" });
+    void t.r.save();
+    const answered = await quit();
+    expect(answered.done).toBe(false);
+    save.resolve({ kind: "saved", saved: { hash: "h2", snapshot: "s1" } as FileSaved });
+    await settle();
+    expect(t.log).toEqual(["serialize", "save C:\\w\\a.pdf h1 [7]", "put [7] h1 5", "markSaved", "drop"]);
+    expect(answered.done).toBe(false);
+    drop.resolve();
+    await settle();
+    expect(answered.done).toBe(true);
+  });
+
+  const written: SaveResult = { kind: "saved", saved: { hash: "h2", snapshot: null } as FileSaved };
+
+  it("keeps what a save under way sends as a draft too, once, in case the save is answered too late", async () => {
+    const save = later<SaveResult>();
+    const t = await open({ save: () => save.promise });
+    t.r.dispatch({ type: "edited" });
+    void t.r.save();
+    const answered = await quit();
+    expect(puts(t.log)).toEqual(["put [7] h1 5"]);
+    expect(answered.done).toBe(false);
+    // The app stays after all, and is asked again.
+    await quit();
+    expect(puts(t.log)).toEqual(["put [7] h1 5"]);
+    save.resolve(written);
+    await settle();
+    expect(t.log.slice(-1)).toEqual(["drop"]);
+    expect(answered.done).toBe(true);
+  });
+
+  it("keeps it too when pdf.js has not handed over the save's bytes at the quit", async () => {
+    const save = later<SaveResult>();
+    const t = await open({ save: () => save.promise });
+    t.hold();
+    t.r.dispatch({ type: "edited" });
+    void t.r.save();
+    const answered = await quit();
+    t.release(new Uint8Array([9]));
+    await settle();
+    expect(t.log).toEqual(["serialize", "save C:\\w\\a.pdf h1 [9]", "put [9] h1 5"]);
+    expect(answered.done).toBe(false);
+    save.resolve(written);
+    await settle();
+    expect(answered.done).toBe(true);
+  });
+
+  it("takes the draft anew when the notes changed after pdf.js took the save's", async () => {
+    const save = later<SaveResult>();
+    const t = await open({ save: () => save.promise });
+    t.r.dispatch({ type: "edited" });
+    void t.r.save();
+    await settle();
+    t.hold();
+    t.r.dispatch({ type: "edited" });
+    await quit();
+    t.release(new Uint8Array([8]));
+    await settle();
+    expect(puts(t.log)).toEqual(["put [8] h1 5"]);
+    save.resolve(written);
+    await settle();
+    // The answer asks for a draft of what the file still lacks.
+    const answered = await quit();
+    t.release(new Uint8Array([8]));
+    await settle();
+    expect(answered.done).toBe(true);
+  });
+
+  it("keeps what a save sends for a tab that was left during it", async () => {
+    const save = later<SaveResult>();
+    const t = await open({ save: () => save.promise });
+    t.r.dispatch({ type: "edited" });
+    void t.r.save();
+    await settle();
+    leave(t);
+    const answered = await quit();
+    expect(puts(t.log)).toEqual(["put [7] h1 5"]);
+    save.resolve(written);
+    await settle();
+    expect(t.log.slice(-1)).toEqual(["drop"]);
+    expect(answered.done).toBe(true);
+  });
+
+  it("keeps no draft of a save under way for notes that were not to be kept", async () => {
+    const save = later<SaveResult>();
+    const t = await open({ save: () => save.promise });
+    t.r.dispatch({ type: "edited" });
+    void t.r.save();
+    await settle();
+    t.r.discard();
+    await quit();
+    expect(puts(t.log)).toEqual([]);
+    save.resolve(written);
+    await settle();
+  });
+
+  it("drops a draft that holds just what the file holds, and shows the file as saved", async () => {
+    const t = await open({ draft: { bytes: new ArrayBuffer(1), baseHash: "h0", editedMs: 1 } });
+    await settle();
+    expect(t.log).toEqual(["drop"]);
+    expect(t.loads).toEqual([]);
+    expect(t.r.state()).toMatchObject({ dirty: false, conflict: null });
+  });
+
+  it("waits for an undo under way, and drafts the notes it took back", async () => {
+    const unsave = later<UnsaveResult>();
+    const t = await open({ unsave: () => unsave.promise });
+    t.r.dispatch({ type: "edited" });
+    void t.r.save();
+    await settle();
+    t.log.length = 0;
+    t.r.dispatch({ type: "unsave" });
+    const answered = await quit();
+    expect(answered.done).toBe(false);
+    unsave.resolve({ kind: "saved", saved: { hash: "h1", snapshot: null } as FileSaved });
+    await settle();
+    // The one kept while the undo was out, then the one its answer asks for, on the file as it is again.
+    expect(puts(t.log)).toEqual(["put [7] h2 5", "put [7] h1 5"]);
+    expect(answered.done).toBe(true);
+  });
+
+  /** A tab whose notes are saved (the file is at h2), with the core's undo of that save held. */
+  async function undoing(log?: string[]) {
+    const unsave = later<UnsaveResult>();
+    const t = await open({ unsave: () => unsave.promise, log });
+    t.r.dispatch({ type: "edited" });
+    void t.r.save();
+    await settle();
+    t.log.length = 0;
+    // From here the test hands out the bytes pdf.js takes.
+    t.hold();
+    /** Answers the undo, and takes the draft its answer asks for. */
+    const answer = async () => {
+      unsave.resolve({ kind: "saved", saved: { hash: "h1", snapshot: null } as FileSaved });
+      await settle();
+      const over = await quit();
+      t.release(new Uint8Array([8]));
+      await settle();
+      expect(over.done).toBe(true);
+    };
+    return { ...t, answer };
+  }
+
+  for (const [when, first] of [
+    ["before", "edited"],
+    ["during", "unsave"],
+  ] as const) {
+    it(`keeps a note added ${when} an undo of a save in a draft, in case the undo is answered too late`, async () => {
+      const t = await undoing();
+      if (first === "edited") t.r.dispatch({ type: "edited" });
+      t.r.dispatch({ type: "unsave" });
+      if (first === "unsave") t.r.dispatch({ type: "edited" });
+      const answered = await quit();
+      t.release(new Uint8Array([8]));
+      await settle();
+      // On the file as the save wrote it: an undo that goes through brings the draft up under the bar.
+      expect(puts(t.log)).toEqual(["put [8] h2 5"]);
+      expect(answered.done).toBe(false);
+      await t.answer();
+    });
+  }
+
+  for (const [what, result] of [
+    ["is refused", { kind: "conflict" }],
+    ["fails", { kind: "refused", line: "a.pdf is in use." }],
+  ] as Array<[string, UnsaveResult]>) {
+    it(`drops the draft it kept during an undo that then ${what}`, async () => {
+      const unsave = later<UnsaveResult>();
+      const t = await open({ unsave: () => unsave.promise });
+      t.r.dispatch({ type: "edited" });
+      void t.r.save();
+      await settle();
+      t.log.length = 0;
+      t.r.dispatch({ type: "unsave" });
+      const answered = await quit();
+      expect(puts(t.log)).toEqual(["put [7] h2 5"]);
+      unsave.resolve(result);
+      await settle();
+      // Every note is still in the file: left there, the draft would come up over a file somebody has changed since.
+      expect(t.log.slice(-1)).toEqual(["drop"]);
+      expect(answered.done).toBe(true);
+    });
+  }
+
+  it("keeps it too for a tab that was left during the undo", async () => {
+    const t = await undoing();
+    t.r.dispatch({ type: "edited" });
+    t.r.dispatch({ type: "unsave" });
+    leave(t);
+    await quit();
+    t.release(new Uint8Array([8]));
+    await settle();
+    expect(puts(t.log)).toEqual(["put [8] h2 5"]);
+    // The tab is gone: the draft its answer asks for comes from the editor it had.
+    await t.answer();
+  });
+
+  it("does not put the draft of a left tab with nothing new over the next tab's on the same file", async () => {
+    const log: string[] = [];
+    const a = await undoing(log);
+    a.r.dispatch({ type: "unsave" });
+    leave(a);
+    const b = await open({ log });
+    b.hold();
+    b.r.dispatch({ type: "edited" });
+    await quit();
+    // pdf.js hands the next tab its bytes first: whatever the left tab still had to take would land on top of them.
+    b.release(new Uint8Array([9]));
+    await settle();
+    a.release(new Uint8Array([8]));
+    await settle();
+    expect(puts(log).at(-1)).toBe("put [9] h1 5");
+    await a.answer();
+  });
+
+  it("keeps a note added during a save for a tab that was left during it", async () => {
+    const save = later<SaveResult>();
+    const t = await open({ save: () => save.promise });
+    t.r.dispatch({ type: "edited" });
+    void t.r.save();
+    await settle();
+    t.hold();
+    t.r.dispatch({ type: "edited" });
+    leave(t);
+    await quit();
+    t.release(new Uint8Array([8]));
+    await settle();
+    expect(puts(t.log)).toEqual(["put [8] h1 5"]);
+    save.resolve(written);
+    await settle();
+    t.release(new Uint8Array([8]));
+    await settle();
+  });
+
+  it("waits for a copy being written", async () => {
+    const copy = later<SaveResult>();
+    const t = await open({ save: () => copy.promise });
+    t.r.dispatch({ type: "edited" });
+    t.r.dispatch({ type: "copy" });
+    const answered = await quit();
+    expect(t.log.filter((l) => l.startsWith("save"))).toEqual(["save C:\\w\\a (notes).pdf null [7]"]);
+    expect(answered.done).toBe(false);
+    copy.resolve(written);
+    await settle();
+    expect(answered.done).toBe(true);
+  });
+
+  it("sends a draft the core refused again at the quit", async () => {
+    const t = await open({ refusePuts: 1 });
+    t.r.dispatch({ type: "edited" });
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(puts(t.log)).toEqual(["put [7] h1 5"]);
+    expect((await quit()).done).toBe(true);
+    expect(puts(t.log)).toEqual(["put [7] h1 5", "put [7] h1 5"]);
+    // Kept now, so a later quit has nothing to send.
+    await quit();
+    expect(puts(t.log)).toHaveLength(2);
+  });
+
+  for (const [what, result] of [
+    ["refused", { kind: "refused", line: "The file is in use." }],
+    ["found the file changed", { kind: "conflict", hash: "x" }],
+  ] as const) {
+    it(`keeps the notes in a draft when the save before the quit is ${what}`, async () => {
+      const save = later<SaveResult>();
+      const t = await open({ save: () => save.promise });
+      t.r.dispatch({ type: "edited" });
+      void t.r.save();
+      const answered = await quit();
+      expect(puts(t.log)).toEqual(["put [7] h1 5"]);
+      save.resolve(result);
+      await settle();
+      // And the draft the answer asks for.
+      expect(puts(t.log)).toEqual(["put [7] h1 5", "put [7] h1 5"]);
+      expect(answered.done).toBe(true);
+    });
+  }
+
+  it("takes a draft again when a change came while it was being serialized", async () => {
+    const t = await open();
+    t.hold();
+    t.r.dispatch({ type: "edited" });
+    await vi.advanceTimersByTimeAsync(1500);
+    t.r.dispatch({ type: "edited" });
+    const answered = await quit();
+    t.release(new Uint8Array([9]));
+    await settle();
+    expect(answered.done).toBe(false);
+    t.release(new Uint8Array([8]));
+    await settle();
+    expect(puts(t.log)).toEqual(["put [9] h1 5", "put [8] h1 5"]);
+    expect(answered.done).toBe(true);
+  });
+
+  it("waits for the draft of a tab that was left just before", async () => {
+    const t = await open();
+    t.hold();
+    t.r.dispatch({ type: "edited" });
+    leave(t);
+    const answered = await quit();
+    expect(answered.done).toBe(false);
+    t.release(new Uint8Array([9]));
+    await settle();
+    expect(puts(t.log)).toEqual(["put [9] h1 5"]);
+    expect(answered.done).toBe(true);
+  });
+
+  it("waits for a save, and the drop of its draft, of a tab that was left during it", async () => {
+    const save = later<SaveResult>();
+    const t = await open({ save: () => save.promise });
+    t.r.dispatch({ type: "edited" });
+    void t.r.save();
+    await settle();
+    leave(t);
+    const answered = await quit();
+    expect(answered.done).toBe(false);
+    save.resolve({ kind: "saved", saved: { hash: "h2", snapshot: null } as FileSaved });
+    await settle();
+    expect(t.log.slice(-1)).toEqual(["drop"]);
+    expect(answered.done).toBe(true);
+  });
+
+  it("tries a draft that failed to serialize once more, at this quit and at the next, and answers", async () => {
+    const t = await open({ failSerializes: 3 });
+    t.r.dispatch({ type: "edited" });
+    await vi.advanceTimersByTimeAsync(1500);
+    expect((await quit()).done).toBe(true);
+    expect(t.log).toEqual(["serialize", "serialize"]);
+    expect((await quit()).done).toBe(true);
+    expect((await quit()).done).toBe(true);
+    expect(t.log).toEqual(["serialize", "serialize", "serialize", "serialize", "put [7] h1 5"]);
+  });
 });
