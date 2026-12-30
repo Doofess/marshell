@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Draft } from "../../generated/Draft";
 import { resetEndpoint } from "../../lib/api/client";
 import { dropDraft, getDraft, listDrafts, mergeTexts, putDraft, putPdfDraft, saveFile, unsaveFile } from "./editorApi";
-import { handOverForQuit } from "./quitSave";
+import { draftAsked, handOverForQuit } from "./quitSave";
 
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
@@ -195,6 +195,12 @@ describe("the drafts", () => {
     expect(done).toBe(false);
     answer(new Response(null, { status: 204 }));
     await over;
+  });
+  it("a drop takes the place of a draft asked for before it, which is then not tried again (#782)", async () => {
+    arrange(new Response(null, { status: 204 }));
+    const stillNewest = draftAsked("C:/w/A.txt");
+    await dropDraft("C:\\w\\a.txt");
+    expect(stillNewest()).toBe(false);
   });
 });
 

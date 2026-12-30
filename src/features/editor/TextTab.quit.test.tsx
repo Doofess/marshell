@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mountHook } from "../../test/hooks";
 import type { PaneEntry } from "../../generated/PaneEntry";
+import type { DocState } from "./editorDoc";
 import { handOverForQuit } from "./quitSave";
 import { TextTab, type TextTabCommands } from "./TextTab";
 
@@ -10,7 +11,7 @@ vi.mock("react", async () => ({
   useImperativeHandle: (ref: { current: unknown }, make: () => unknown) => void (ref.current = make()),
 }));
 
-type Kind = "put" | "drop" | "save";
+type Kind = "put" | "drop" | "save" | "unsave";
 
 /** A stand-in for the core: it logs each request that writes, and answers it at once unless its kind is held. */
 const core = vi.hoisted(() => ({
@@ -18,6 +19,9 @@ const core = vi.hoisted(() => ({
   held: new Set<string>(),
   waiting: [] as Array<{ kind: string; answer: () => void }>,
   refuseSaves: false,
+  /** How many of the next draft puts the core refuses. */
+  refusePuts: 0,
+  drafts: [] as Array<{ text: string; base_text: string; base_hash: string | null }>,
   answer<T>(kind: string, value: T): Promise<T> {
     if (!this.held.has(kind)) return Promise.resolve(value);
     return new Promise<T>((resolve) => this.waiting.push({ kind, answer: () => resolve(value) }));
@@ -25,9 +29,12 @@ const core = vi.hoisted(() => ({
 }));
 vi.mock("./editorApi", () => ({
   getDraft: async () => null,
-  putDraft: (d: { text: string }) => {
+  putDraft: (d: { text: string; base_text: string; base_hash: string | null }) => {
     core.log.push(`put ${d.text}`);
-    return core.answer("put", true);
+    core.drafts.push(d);
+    const kept = core.refusePuts === 0;
+    if (!kept) core.refusePuts--;
+    return core.answer("put", kept);
   },
   dropDraft: () => {
     core.log.push("drop");
@@ -35,10 +42,14 @@ vi.mock("./editorApi", () => ({
   },
   saveFile: (_path: string, bytes: Uint8Array, expect: string | null, auto = false) => {
     core.log.push(`${auto ? "auto save" : "save"} ${new TextDecoder().decode(bytes)} over ${expect}`);
-    const saved = { kind: "saved", saved: { hash: `h${core.log.length}`, snapshot: null } };
+    // Only a save the person asked for leaves something to undo.
+    const saved = { kind: "saved", saved: { hash: `h${core.log.length}`, snapshot: auto ? null : "s1" } };
     return core.answer("save", core.refuseSaves ? { kind: "refused", line: "The file is in use." } : saved);
   },
-  unsaveFile: async () => ({ kind: "conflict" }),
+  unsaveFile: () => {
+    core.log.push("unsave");
+    return core.answer("unsave", { kind: "saved", saved: { hash: "h0", snapshot: null } });
+  },
   mergeTexts: async () => ({ kind: "refused", line: "" }),
 }));
 
@@ -57,7 +68,7 @@ const listeners = new Map<string, Set<() => void>>();
 async function openTab(o: { autoSave?: boolean } = {}) {
   const commands = { current: null as TextTabCommands | null };
   const entry = { path: "C:\\w\\a.txt", view: "source", line: null, col: null } as PaneEntry;
-  const file = { phase: "text" as const, text: "one", hash: "h0", encoding: "utf-8" as const, eol: "lf" as const, readOnly: null };
+  let file = { phase: "text" as const, text: "one", hash: "h0", encoding: "utf-8" as const, eol: "lf" as const, readOnly: null };
   const noop = () => {};
   const h = mountHook(() =>
     TextTab({ entry, file, kind: "text", active: true, os: "windows", onDirty: noop, commands, announce: noop, refetch: noop, onLink: noop, onKey: noop, onSource: noop, autoSave: o.autoSave }),
@@ -79,6 +90,17 @@ async function openTab(o: { autoSave?: boolean } = {}) {
       void commands.current!.save();
       h.flush();
     },
+    undo: () => {
+      expect(commands.current!.undoSave()).toBe(true);
+      h.flush();
+    },
+    discard: () => commands.current!.discard(),
+    /** The next read of the file comes in. */
+    read: (text: string, hash: string) => {
+      file = { ...file, text, hash };
+      h.rerender();
+    },
+    doc: () => (h.flush() as { props: { doc: DocState } }).props.doc,
     close,
   };
 }
@@ -98,6 +120,8 @@ describe("a text tab hands over its unsaved edits at a quit (#782)", () => {
     core.held.clear();
     core.waiting.length = 0;
     core.refuseSaves = false;
+    core.refusePuts = 0;
+    core.drafts.length = 0;
     listeners.clear();
     const target = {
       addEventListener: (type: string, cb: () => void) => void (listeners.get(type) ?? listeners.set(type, new Set()).get(type)!).add(cb),
@@ -235,5 +259,127 @@ describe("a text tab hands over its unsaved edits at a quit (#782)", () => {
     tab.type("three");
     expect((await quit()).done).toBe(true);
     expect(core.log).toEqual(["put two", "put three"]);
+  });
+
+  /** A tab whose "two" is saved over "one", so the save can be undone. */
+  async function savedTab(o: { autoSave?: boolean } = {}) {
+    const tab = await openTab(o);
+    tab.type("two");
+    tab.save();
+    await settle();
+    tab.doc();
+    core.log.length = 0;
+    core.drafts.length = 0;
+    return tab;
+  }
+
+  it("waits for an undo under way, and drafts the text it took back", async () => {
+    const tab = await savedTab();
+    core.held.add("unsave");
+    tab.undo();
+    const answered = await quit();
+    expect(core.log).toEqual(["unsave"]);
+    expect(answered.done).toBe(false);
+    await answer("unsave");
+    // The read of the file has not come in; the draft rests on the file as the undo left it.
+    expect(core.log).toEqual(["unsave", "put two"]);
+    expect(core.drafts).toEqual([expect.objectContaining({ text: "two", base_text: "one", base_hash: "h0" })]);
+    expect(answered.done).toBe(true);
+    tab.read("one", "h0");
+    expect(tab.doc()).toMatchObject({ text: "two", dirty: true, conflict: null });
+  });
+
+  it("drafts it also for a tab left before the undo was answered, which reads the file no more", async () => {
+    const tab = await savedTab();
+    core.held.add("unsave");
+    tab.undo();
+    tab.close();
+    const answered = await quit();
+    await answer("unsave");
+    expect(core.log).toEqual(["unsave", "put two"]);
+    expect(answered.done).toBe(true);
+  });
+
+  it("with auto save on, does not save the undone text again", async () => {
+    const tab = await savedTab({ autoSave: true });
+    tab.undo();
+    await settle();
+    tab.doc();
+    expect((await quit()).done).toBe(true);
+    expect(core.log).toEqual(["unsave", "put two"]);
+  });
+
+  it("writes no draft for an undo answered after the edits were not kept", async () => {
+    const tab = await savedTab();
+    tab.type("three");
+    core.held.add("unsave");
+    tab.undo();
+    tab.discard();
+    const answered = await quit();
+    await answer("unsave");
+    expect(core.log.filter((l) => l.startsWith("put"))).toEqual([]);
+    expect(answered.done).toBe(true);
+  });
+
+  /** A tab whose draft of "two" the core has refused. */
+  async function refusedTab() {
+    core.refusePuts = 1;
+    const tab = await openTab();
+    tab.type("two");
+    await vi.advanceTimersByTimeAsync(400);
+    expect(core.log).toEqual(["put two"]);
+    core.log.length = 0;
+    return tab;
+  }
+
+  it("sends a draft the core refused again at the quit", async () => {
+    await refusedTab();
+    core.held.add("put");
+    const answered = await quit();
+    expect(core.log).toEqual(["put two"]);
+    expect(answered.done).toBe(false);
+    await answer("put");
+    expect(answered.done).toBe(true);
+  });
+
+  it("sends it again when the refusal comes during the quit", async () => {
+    core.refusePuts = 1;
+    const tab = await openTab();
+    core.held.add("put");
+    tab.type("two");
+    const answered = await quit();
+    await answer("put");
+    expect(core.log).toEqual(["put two", "put two"]);
+    expect(answered.done).toBe(false);
+    await answer("put");
+    expect(answered.done).toBe(true);
+  });
+
+  it("sends a draft that keeps being refused once more at each quit, and answers", async () => {
+    await refusedTab();
+    core.refusePuts = 10;
+    expect((await quit()).done).toBe(true);
+    expect(core.log).toEqual(["put two"]);
+    expect((await quit()).done).toBe(true);
+    expect(core.log).toEqual(["put two", "put two"]);
+  });
+
+  it("does not send a refused draft again once it was not to be kept", async () => {
+    const tab = await refusedTab();
+    tab.discard();
+    await quit();
+    expect(core.log).toEqual(["drop"]);
+  });
+
+  it("does not send a refused draft over a newer one of the same file, from the tab that took over", async () => {
+    const left = await refusedTab();
+    left.close();
+    await settle();
+    core.log.length = 0;
+    const next = await openTab();
+    next.type("three");
+    const answered = await quit();
+    expect(core.log).toEqual(["put three"]);
+    expect(answered.done).toBe(true);
   });
 });

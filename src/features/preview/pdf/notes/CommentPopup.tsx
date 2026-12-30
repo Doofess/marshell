@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { useCoverPage } from "../../../browser/pageCover";
 import { onQuit } from "../../../editor/quitSave";
+import { lf } from "../../../editor/useEditorFile";
 import type { CommentRequest } from "./editor";
 
 /** A rectangle in client coordinates. */
@@ -87,7 +88,8 @@ export function CommentPopup({ request, onClose, style }: Props) {
       onQuit({
         finish() {
           const typed = field.current?.value;
-          if (typed !== undefined && typed !== live.current.request.text) end("done");
+          // The PDF keeps the line breaks it was written with, and a textarea's value has only "\n".
+          if (typed !== undefined && lf(typed) !== lf(live.current.request.text)) end("done");
         },
       }),
     [end],

@@ -9,6 +9,8 @@ import { emit, listen } from "@tauri-apps/api/event";
 export type HandOver = {
   /** Ends what is still being typed, so it is something to send. Once per quit, before any editor sends. */
   finish?(): void;
+  /** Sends once more what the core refused. True when it did: this quit then asks no more, so a core that goes on refusing can't hold it. */
+  retry?(): boolean;
   /** Sends at once what is held back. It runs again each time a request is answered, which may give it more to send. */
   send?(): void;
 };
@@ -38,11 +40,28 @@ export function onQuit(editor: HandOver): () => void {
   return () => void editors.delete(editor);
 }
 
-function each(step: keyof HandOver): void {
+/** A file as the drafts know it: case and slashes folded. */
+export const fileKey = (path: string): string => path.replace(/\\/g, "/").toLowerCase();
+
+// The newest draft request asked for each file, by any tab or by the window itself.
+const newest = new Map<string, object>();
+
+/**
+ * Notes that a request about the file's draft is asked for. The function returned says whether it is still the newest one:
+ * a refused draft that a newer request has replaced is not tried again, so it can't land on top of that one.
+ */
+export function draftAsked(path: string): () => boolean {
+  const key = fileKey(path);
+  const mine = {};
+  newest.set(key, mine);
+  return () => newest.get(key) === mine;
+}
+
+function each(run: (editor: HandOver) => void): void {
   for (const editor of [...editors]) {
     // One editor that fails must not keep the others from handing over.
     try {
-      editor[step]?.();
+      run(editor);
     } catch (e) {
       console.error("An editor could not hand over its unsaved edits for the quit.", e);
     }
@@ -51,9 +70,13 @@ function each(step: keyof HandOver): void {
 
 /** Has every editor hand over, and resolves once nothing is under way. A request never answered is left to the shell's limit. */
 export async function handOverForQuit(): Promise<void> {
-  each("finish");
+  each((editor) => editor.finish?.());
+  const retried = new Set<HandOver>();
   for (;;) {
-    each("send");
+    each((editor) => {
+      if (!retried.has(editor) && editor.retry?.()) retried.add(editor);
+      editor.send?.();
+    });
     if (underWay.size === 0) return;
     await new Promise<void>((resume) => waiting.add(resume));
   }

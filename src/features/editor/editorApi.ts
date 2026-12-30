@@ -7,7 +7,7 @@ import type { FileMerged } from "../../generated/FileMerged";
 import type { FileSaved } from "../../generated/FileSaved";
 import type { FileUnsave } from "../../generated/FileUnsave";
 import { api, bearer, coreFetch, coreUrl, getEndpoint } from "../../lib/api/client";
-import { underWayUntil } from "./quitSave";
+import { draftAsked, underWayUntil } from "./quitSave";
 
 export type SaveResult =
   | { kind: "saved"; saved: FileSaved }
@@ -158,6 +158,8 @@ export async function putPdfDraft(path: string, bytes: Uint8Array, baseHash: str
 /** Drop the file's draft. A failure leaves the draft, which the core expires. */
 export function dropDraft(path: string): Promise<void> {
   // Counted here as well as in the editors' queues: the window drops the draft of a tab it never loaded, and a quit waits for that too.
+  // Noted for the same reason: a refused draft of the file must not be tried again after this drop.
+  draftAsked(path);
   return underWayUntil(
     (async () => {
       try {

@@ -85,6 +85,13 @@ function toBuffer(b: Uint8Array): ArrayBuffer {
   return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer;
 }
 
+function sameBytes(a: ArrayBuffer, b: ArrayBuffer): boolean {
+  if (a.byteLength !== b.byteLength) return false;
+  const [x, y] = [new Uint8Array(a), new Uint8Array(b)];
+  for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return false;
+  return true;
+}
+
 function save(s: NotesState): Out {
   if (s.saving || s.conflict !== null) return unchanged(s);
   if (!s.dirty && s.base.hash !== null) return unchanged(s);
@@ -147,6 +154,8 @@ function disk(s: NotesState, hash: string | null, bytes: ArrayBuffer | null, nam
 function draft(s: NotesState, bytes: ArrayBuffer, baseHash: string | null, name: string): Out {
   // A draft is for a tab that has just opened: one with notes of its own keeps them.
   if (s.dirty || s.saving || s.conflict !== null) return unchanged(s);
+  // A draft that holds just what the file holds has nothing unsaved: it is left by a save answered after the app had ended.
+  if (s.base.hash !== null && sameBytes(bytes, s.base.bytes)) return { state: s, effects: [{ type: "dropDraft" }] };
   const load: NotesEffect = { type: "load", bytes, dirty: true };
   if (baseHash === s.base.hash) return { state: { ...s, dirty: true, fromDraft: true }, effects: [load] };
   // The file isn't the one the draft grew from. The draft's notes show and stay unsaved; the file as it is now waits in the bar.

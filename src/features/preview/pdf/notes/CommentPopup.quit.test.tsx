@@ -42,4 +42,14 @@ describe("a note's comment still being typed at a quit (#782)", () => {
     expect(t.onClose).not.toHaveBeenCalled();
     t.h.unmount();
   });
+
+  // A PDF keeps the line breaks it was written with; a textarea's value has only "\n".
+  for (const had of ["one\rtwo", "one\r\ntwo"]) {
+    it(`is left open when only its line breaks differ, as in ${JSON.stringify(had)}`, async () => {
+      const t = popup(had, "one\ntwo");
+      await handOverForQuit();
+      expect(t.answers).toEqual([]);
+      t.h.unmount();
+    });
+  }
 });

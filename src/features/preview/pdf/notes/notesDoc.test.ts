@@ -331,6 +331,19 @@ describe("notesDoc draft", () => {
     expect(state).toMatchObject({ dirty: true, conflict: null, fromDraft: true });
   });
 
+  it("notesDoc_draft_that_holds_what_the_file_holds_is_dropped", () => {
+    // Also when the draft was made against the file as it was before the save that wrote these bytes.
+    for (const baseHash of [H1, H2]) {
+      const s = doc();
+      expect(notesReducer(s, { type: "draft", bytes: buf(1, 2, 3), baseHash }, N)).toEqual({ state: s, effects: [{ type: "dropDraft" }] });
+    }
+  });
+
+  it("notesDoc_draft_of_a_file_that_is_gone_is_kept_though_it_holds_the_same_bytes", () => {
+    const { effects } = run(doc({ base: { hash: null, bytes: buf(1, 2, 3) } }), { type: "draft", bytes: buf(1, 2, 3), baseHash: H1 });
+    expect(types(effects)).toEqual(["load", "announce"]);
+  });
+
   it("notesDoc_draft_is_ignored_once_the_tab_has_notes_of_its_own", () => {
     const s = dirty();
     expect(notesReducer(s, { type: "draft", bytes: buf(8), baseHash: H1 }, N).state).toBe(s);

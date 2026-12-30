@@ -137,6 +137,7 @@ export function createNotesRunner(first: { hash: string | null; bytes: ArrayBuff
     failed: () => dispatch({ type: "draftRefused", line: refusal }),
     busy: (work) => draftBusy(d.path, work),
     delay: 0,
+    file: () => d.path,
   });
   const saver = createSaver<NotesState>({ doc: () => state, dispatch: (e) => dispatch(e), readOnly: () => d.readOnly?.() ?? false });
 
@@ -201,6 +202,34 @@ export function createNotesRunner(first: { hash: string | null; bytes: ArrayBuff
     }, PDF_DRAFT_MS);
   };
 
+  // The count of changes the bytes of the save being sent were taken at.
+  let sentFrom = 0;
+  // Takes the hand-over of the save in flight off again.
+  let answeredInTime: (() => void) | null = null;
+  // A save may be answered after the shell has stopped waiting, so a quit keeps what the save sends as a draft too, also for
+  // a tab that has gone since. A save answered in time drops it, or takes a newer one.
+  const keepWhileSaving = (bytes: Uint8Array): (() => void) => {
+    const from = sentFrom;
+    const sent: Taken = { bytes, baseHash: state.base.hash, editedMs: editedAt };
+    // The count of changes the draft was kept at.
+    let kept: number | null = null;
+    const put = (t: Taken) => {
+      if (!state.saving || discarded) return;
+      queue.put(() => t);
+      queue.flush();
+    };
+    return onQuit({
+      send() {
+        if (kept === edits) return;
+        kept = edits;
+        if (edits === from) return put(sent);
+        // Notes changed since pdf.js took the save's: the draft has those too, unless it can't be taken.
+        const before = taken;
+        void underWayUntil(takeDraft().then(() => put(taken !== before && taken ? taken : sent)));
+      },
+    });
+  };
+
   const serializeFor = (then: "save" | "copy" | "overwrite") => {
     const editor = d.editor();
     // A copy that fails says so and no more: a save of the file itself may be in flight, and has its own answer.
@@ -209,7 +238,11 @@ export function createNotesRunner(first: { hash: string | null; bytes: ArrayBuff
     // pdf.js takes the notes as `save` is called, after ending the typing in a note: a change counted from here isn't in the bytes.
     const serializing = editor.save();
     const from = edits;
-    void underWayUntil(serializing.then((bytes) => dispatch({ type: "serialized", bytes, for: then, later: edits !== from }), failed));
+    const done = (bytes: Uint8Array) => {
+      if (then !== "copy") sentFrom = from;
+      dispatch({ type: "serialized", bytes, for: then, later: edits !== from });
+    };
+    void underWayUntil(serializing.then(done, failed));
   };
 
   const runSave = async (bytes: Uint8Array, expect: string | null) => {
@@ -265,6 +298,7 @@ export function createNotesRunner(first: { hash: string | null; bytes: ArrayBuff
         if (effect.then === "draft") return scheduleDraft();
         return serializeFor(effect.then);
       case "save":
+        answeredInTime = keepWhileSaving(effect.bytes);
         return void underWayUntil(runSave(effect.bytes, effect.expect));
       case "saveCopy":
         return void underWayUntil(runCopy(effect.bytes));
@@ -299,6 +333,10 @@ export function createNotesRunner(first: { hash: string | null; bytes: ArrayBuff
     const wasSaving = state.saving;
     const out = notesReducer(state, e, d.name);
     state = out.state;
+    if (wasSaving && !state.saving) {
+      answeredInTime?.();
+      answeredInTime = null;
+    }
     if (!wasSaving && state.saving) {
       savedFrom = state.base.hash;
       overwrites = e.type === "overwrite" ? state.conflict?.hash : undefined;
