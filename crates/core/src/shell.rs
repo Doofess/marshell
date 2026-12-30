@@ -3,7 +3,7 @@
 //! environment. No user profile or rc file is ever written: each script loads the user's own
 //! startup files itself, or runs after the shell has loaded them.
 
-use crate::profiles::detect::{cmd_words, line_argv, posix_quote, powershell_quote};
+use crate::profiles::detect::{GIT_BASH_STAYS, cmd_words, line_argv, posix_quote, powershell_quote};
 use stackade_protocol::api::{IntegrationInfo, Profile};
 use std::path::{Path, PathBuf};
 
@@ -313,8 +313,9 @@ const NOT_AFTER: &str = "StackADE starts this shell with its integration only as
 ///   first. Known limit, as a plain tab's: the person's profile runs before it.
 /// - cmd runs the line after `/k` with StackADE's `PROMPT`; it has no nonce.
 /// - Bash moves the nonce into a variable no child gets, runs the line, then becomes the shell the launch left before
-///   (Git Bash's own, else `$SHELL`) with StackADE's script when that is a bash. Known limit, as a plain tab's: a login
-///   bash's profile runs before the line, with the nonce in the environment.
+///   (Git Bash's own, else `$SHELL`) with StackADE's script when that is a bash. Git Bash stays after a harness that
+///   Ctrl+C stops (`GIT_BASH_STAYS`). Known limit, as a plain tab's: a login bash's profile runs before the line, with
+///   the nonce in the environment.
 /// - WSL: `/bin/sh` takes the nonce out of the environment and hands it to the login bash that runs the line on fd 9,
 ///   which the line runs without; that bash then becomes bash with StackADE's script, which reads it there. The bash is
 ///   the one the launch left before, whatever the person's `$SHELL`. A failed `wslpath` leaves that bash unintegrated.
@@ -346,20 +347,22 @@ pub fn integrate_after(
             // The nonce leaves the environment before the line and comes back for the shell after it, so the harness
             // doesn't get it.
             let back = r#"export STACKADE_NONCE="$__stackade_n" STACKADE_BASH_LOGIN=1"#;
-            let shell = if profile.id == "git-bash" {
+            let (stays, shell) = if profile.id == "git-bash" {
                 let bash = profile.command.first().map(String::as_str).unwrap_or("bash");
-                format!(r#"{back}; exec {} --init-file {script} -i"#, posix_quote(bash))
+                let shell = format!(r#"{back}; exec {} --init-file {script} -i"#, posix_quote(bash));
+                (GIT_BASH_STAYS, shell)
             } else {
-                format!(
+                let shell = format!(
                     r#"case "${{SHELL##*/}}" in bash) {back}; exec "$SHELL" --init-file {script} -i ;; *) exec "$SHELL" -l ;; esac"#
-                )
+                );
+                ("", shell)
             };
             applied.argv = profile.command.clone();
             applied.argv.extend([
                 "-c".into(),
                 // `export -n`: a login profile that leaves `set -a` on would export the variable to the harness.
                 format!(
-                    r#"__stackade_n=${{STACKADE_NONCE-}}; export -n __stackade_n; unset STACKADE_NONCE; {line}; {shell}"#
+                    r#"__stackade_n=${{STACKADE_NONCE-}}; export -n __stackade_n; unset STACKADE_NONCE; {stays}{line}; {shell}"#
                 ),
             ]);
             applied.env.clear();
@@ -855,12 +858,13 @@ mod tests {
         assert_eq!(applied.argv[..3], [r"C:\Program Files\Git\bin\bash.exe", "-l", "-c"]);
         assert_eq!(
             applied.argv[3],
-            r#"__stackade_n=${STACKADE_NONCE-}; export -n __stackade_n; unset STACKADE_NONCE; tool go; printf x; export STACKADE_NONCE="$__stackade_n" STACKADE_BASH_LOGIN=1; exec 'C:\Program Files\Git\bin\bash.exe' --init-file 'C:/Users/O'\''Brien Home/.stackade/shell/stackade.bash' -i"#
+            r#"__stackade_n=${STACKADE_NONCE-}; export -n __stackade_n; unset STACKADE_NONCE; trap : INT; tool go; printf x; export STACKADE_NONCE="$__stackade_n" STACKADE_BASH_LOGIN=1; exec 'C:\Program Files\Git\bin\bash.exe' --init-file 'C:/Users/O'\''Brien Home/.stackade/shell/stackade.bash' -i"#
         );
         assert!(applied.env.is_empty(), "nothing the harness would inherit");
         assert!(applied.nonce.is_some());
         let other = profile(&["C:/msys64/usr/bin/bash.exe"], ShellFamily::Posix);
         let applied = integrate_after(&other, Path::new("/s"), &no_env, "tool").unwrap();
+        assert!(applied.argv[2].contains("; unset STACKADE_NONCE; tool; case "));
         assert!(
             applied.argv[2].ends_with(
                 r#"case "${SHELL##*/}" in bash) export STACKADE_NONCE="$__stackade_n" STACKADE_BASH_LOGIN=1; exec "$SHELL" --init-file '/s/stackade.bash' -i ;; *) exec "$SHELL" -l ;; esac"#

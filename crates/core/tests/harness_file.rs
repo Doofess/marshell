@@ -679,18 +679,13 @@ async fn only_the_harness_gets_the_variable(shells: Vec<Shell>) {
 
                 restart(&st, &tab, "plan").await;
                 logs(&rig, &st, &tab, 3, &what).await;
-                // Bash ends with a program that Ctrl+C stops, whichever file starts it: no shell is left then. A batch
-                // file's cmd ends by itself.
-                let ends_too = shell.family == ShellFamily::Posix && how != Installed::Cmd;
+                // The shell stays, whichever file starts the harness (Git Bash by its line's `trap`, #648).
                 let left = interrupt(&st, &tab, &what, || st.registry().harness_running(&tab) == Some(false)).await;
-                let after_ctrl_c = match left {
-                    true => lookup_of_the_shell(&rig, &st, &tab, &what).await,
-                    false => json!(preset),
-                };
+                assert!(left, "{what}: the shell after Ctrl+C\n{}", screen(&st, &tab));
+                let after_ctrl_c = lookup_of_the_shell(&rig, &st, &tab, &what).await;
                 let shown = screen(&st, &tab);
                 stop(&st, &tab);
 
-                assert_eq!(left, !ends_too, "{what}: the shell after Ctrl+C\n{shown}");
                 assert_eq!(
                     [after_its_end, after_ctrl_c],
                     [json!(preset), json!(preset)],
