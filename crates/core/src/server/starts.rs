@@ -293,12 +293,19 @@ mod tests {
         let (running, started) = mpsc::channel();
         let (go_on, told) = mpsc::channel::<()>();
         let (told, waited) = (Mutex::new(told), go_on.clone());
+        let (endpoint_file, history) = (core.endpoint_file.clone(), st.history());
+        assert!(endpoint_file.exists());
+        let before_the_wait: Arc<Mutex<Option<(bool, bool)>>> = Arc::default();
+        let seen = before_the_wait.clone();
         *st.0.starts.watcher.lock().unwrap() = Some(Arc::new(move |step| match step {
             Step::Started(session) => {
                 running.send(session).unwrap();
                 let _ = told.lock().unwrap().recv();
             }
-            Step::Waiting => waited.send(()).unwrap(),
+            Step::Waiting => {
+                *seen.lock().unwrap() = Some((history.is_hurrying(), !endpoint_file.exists()));
+                waited.send(()).unwrap();
+            }
             Step::Ended(_) => {}
         }));
 
@@ -312,6 +319,13 @@ mod tests {
         end_all([&session]);
         let _ = go_on.send(());
         let answer = asked.await.unwrap();
+        // Windows may end the app during the wait.
+        let before_the_wait = *before_the_wait.lock().unwrap();
+        assert_eq!(
+            before_the_wait,
+            Some((true, true)),
+            "(the history's flush, the endpoint file's removal)"
+        );
         assert!(ended, "the process outlived the shutdown");
         assert_eq!(answer, (StatusCode::SERVICE_UNAVAILABLE, REFUSED.to_string()));
         assert_eq!(st.live_session_count(), 0);

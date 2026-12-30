@@ -2132,8 +2132,7 @@ impl RunningCore {
             #[cfg(test)]
             self.state.0.starts.tell(starts::Step::Ended(s));
         }
-        // One that was starting when the door closed isn't among those: it ends itself, and is waited for.
-        self.state.0.starts.wait(Duration::from_secs(5));
+        // One that was starting when the door closed isn't among those: it ends itself, and is waited for below.
         // First, so it starts no new file. It is not waited for: the file it is copying is registered with
         // History, so the flush below waits for that copy, for 3 s at most; the flush's hurry also makes that copy skip its reindex.
         if let Some(importer) = self.state.0.importer.get() {
@@ -2142,10 +2141,14 @@ impl RunningCore {
         if let Some(storage) = self.state.0.storage.get() {
             storage.halt();
         }
-        // After the kill, so Claude has stopped writing: a copy still waiting to settle runs now, and a reply
-        // given just before closing is kept. It returns at once when nothing is pending.
+        // After the kill, so the harnesses in those terminals have stopped writing: a copy still waiting to settle runs now,
+        // and a reply given just before closing is kept. It returns at once when nothing is pending. A harness that is only
+        // starting now may still write, but it is ended as it starts, before it has a reply to keep.
         self.state.history().flush(Duration::from_secs(3));
         auth::remove_endpoint_file_if_ours(&self.endpoint_file, &self.endpoint.token);
+        // After those two: a Windows that shuts down may end the app during this wait, and they must have happened (#764).
+        // Before this returns: the app exits right after, and a process that starts then shows Windows' error.
+        self.state.0.starts.wait(Duration::from_secs(5));
         self.stuck_tick.abort();
         let _ = self.shutdown.send(());
     }
