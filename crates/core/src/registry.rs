@@ -390,8 +390,9 @@ pub struct Entry {
     /// Beside `info.turns`: when the last turn finished. Reset with the turns by a restart or resume. Not serialized.
     turn_state: turns::TurnState,
     /// The process (generation) that put `info.current_dir` where it is, by a report or by starting: None while it is
-    /// the one the row was made or restored with. A Restart or Resume keeps the old directory until its process has
-    /// started (`process_started`), unless that process reported first. Not serialized.
+    /// the one the row was made or restored with, but the Sidebar Shell and the tab it becomes have their shell's from the
+    /// first (#771). A Restart or Resume keeps the old directory until its process has started (`process_started`), unless
+    /// that process reported first. Not serialized.
     dir_generation: Option<u64>,
     /// Counts each clearing of `info.current_project` by a move or an `ssh`, and each lookup of it that began (#524): a
     /// lookup that began before one sets nothing (`Registry::found_current_project`), even when the tab has come back to
@@ -1694,7 +1695,7 @@ impl Registry {
 
     /// The process (generation) that put `current_dir` where it is (`Entry::dir_generation`). A Restart or Resume moves
     /// `generation` on before its process has started, while the tab is still in the old one's directory. None for a tab
-    /// restored or made in it, and for one that isn't open.
+    /// restored or made in it, but not for the Sidebar Shell or the tab it becomes, and None for one that isn't open.
     pub(crate) fn dir_generation(&self, tab_id: &str) -> Option<u64> {
         let mut state = self.state.lock().unwrap();
         state.reported_mut(tab_id)?.dir_generation
