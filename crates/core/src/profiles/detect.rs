@@ -2285,18 +2285,31 @@ pub fn resume_line(
     build_line(profile, agents, agent, program, None, &extra, mode, false)
 }
 
-/// What a harness's line begins with in Git Bash: a bash that runs a `-c` line ends with a program that Ctrl+C stops, and
-/// one that traps the Ctrl+C stays (#648). Guard: `:`, never `''`, which the harness would inherit and get no Ctrl+C.
-pub(crate) const GIT_BASH_STAYS: &str = "trap : INT; ";
+/// What a harness's line begins with in bash: a bash that runs a `-c` line ends with a program that Ctrl+C stops, and one
+/// that traps the Ctrl+C stays (#648). Guard: `:`, never `''`, which the harness would inherit and get no Ctrl+C.
+const BASH_STAYS: &str = "trap : INT; ";
 
-/// `line_argv` for a harness's line, one `build_line` wrote: Command Prompt's goes as `cmd_words`, and Git Bash's after
-/// `GIT_BASH_STAYS`.
+/// A harness's line for `profile`'s shell, after `BASH_STAYS` where a bash runs it (#767): in every profile of the WSL
+/// family, and in a POSIX one whose program is bash or `wsl`, whose line runs in WSL's bash. By the program too, since a
+/// copied profile keeps its family whatever command the person gives it, and `shell::integrate_after` goes by the
+/// program. Both launch paths ask here: `harness_argv` and `shell::integrate_after`. A POSIX profile's zsh, fish or `sh`
+/// gets the line as it is.
+pub(crate) fn outliving_ctrl_c(profile: &Profile, line: &str) -> String {
+    let in_bash = |exe: &String| matches!(program_name(exe).as_str(), "bash" | "wsl");
+    let stays = match profile.family {
+        ShellFamily::Wsl => true,
+        // The built-in Git Bash by its id too, whatever program the person gave it.
+        ShellFamily::Posix => profile.id == "git-bash" || profile.command.first().is_some_and(in_bash),
+        ShellFamily::PowerShell | ShellFamily::Cmd => false,
+    };
+    format!("{}{line}", if stays { BASH_STAYS } else { "" })
+}
+
+/// `line_argv` for a harness's line, one `build_line` wrote: Command Prompt's goes as `cmd_words`, and a bash's outlives
+/// Ctrl+C (`outliving_ctrl_c`).
 pub(crate) fn harness_argv(profile: &Profile, line: String) -> Vec<String> {
-    if profile.id == "git-bash" && profile.family == ShellFamily::Posix {
-        return line_argv(profile, format!("{GIT_BASH_STAYS}{line}"));
-    }
     if profile.family != ShellFamily::Cmd {
-        return line_argv(profile, line);
+        return line_argv(profile, outliving_ctrl_c(profile, &line));
     }
     let mut argv = profile.command.clone();
     argv.push("/k".into());
@@ -2305,8 +2318,8 @@ pub(crate) fn harness_argv(profile: &Profile, line: String) -> Vec<String> {
 }
 
 /// The argv that runs `line` in `profile`'s shell, the way an agent session does: PowerShell stays open after it,
-/// `cmd /k` stays open, and a POSIX shell runs it and then replaces itself with a login shell. No integration. In Git
-/// Bash only a harness's line keeps the shell after a Ctrl+C (`harness_argv`).
+/// `cmd /k` stays open, and a POSIX shell runs it and then replaces itself with a login shell. No integration. In bash
+/// only a harness's line keeps the shell after a Ctrl+C (`harness_argv`).
 pub(crate) fn line_argv(profile: &Profile, mut line: String) -> Vec<String> {
     let mut argv = profile.command.clone();
     match profile.family {
@@ -3535,7 +3548,7 @@ mod tests {
                 "--exec",
                 "bash",
                 "-lc",
-                "codex --no-daemon 'hi'; exec bash -l"
+                "trap : INT; codex --no-daemon 'hi'; exec bash -l"
             ]
         );
     }
@@ -3709,7 +3722,7 @@ mod tests {
         assert!(
             argv.last()
                 .unwrap()
-                .starts_with("codex resume --last --no-daemon; exec")
+                .starts_with("trap : INT; codex resume --last --no-daemon; exec")
         );
         let cmd = profile("cmd", &["cmd.exe"], ShellFamily::Cmd);
         let claude = Some(("claude", Program::of_command(r"C:\tools\claude.exe")));
@@ -5287,7 +5300,12 @@ mod tests {
         let sh = profile("bash", &["bash", "-l"], ShellFamily::Posix);
         assert_eq!(
             line(&sh),
-            ["bash", "-l", "-c", &format!("tool go; {printf}; exec \"$SHELL\" -l")]
+            [
+                "bash",
+                "-l",
+                "-c",
+                &format!("trap : INT; tool go; {printf}; exec \"$SHELL\" -l")
+            ]
         );
         let git_bash = profile("git-bash", &["C:/Git/bin/bash.exe", "-l"], ShellFamily::Posix);
         assert_eq!(
@@ -5310,9 +5328,35 @@ mod tests {
                 "--exec",
                 "bash",
                 "-lc",
-                &format!("tool go; {printf}; exec bash -l")
+                &format!("trap : INT; tool go; {printf}; exec bash -l")
             ]
         );
+    }
+
+    #[test]
+    fn every_bash_outlives_a_harness_ctrl_c_stops_and_no_other_shells_line_changes() {
+        let line = |id: &str, exe: &str, family| harness_argv(&profile(id, &[exe], family), "tool go".into()).pop();
+        // A bash the person added keeps the family of the profile it was copied from, under an id of its own (#767).
+        for exe in ["C:/msys64/usr/bin/bash.exe", r"D:\Git\bin\Bash.EXE", "/bin/bash"] {
+            let ran = line("custom-1", exe, ShellFamily::Posix);
+            assert_eq!(ran.as_deref(), Some("trap : INT; tool go; exec \"$SHELL\" -l"), "{exe}");
+        }
+        // WSL's line runs in bash, whatever the distro's own shell.
+        let ran = line("wsl-ubuntu", "wsl.exe", ShellFamily::Wsl);
+        assert_eq!(ran.as_deref(), Some("trap : INT; tool go; exec bash -l"));
+        // So does the line of a Git Bash copy whose command is now WSL's: the copy keeps its family.
+        for exe in ["wsl.exe", r"C:\Windows\System32\WSL.EXE", "wsl"] {
+            let copy = profile("custom-1", &[exe, "-d", "Ubuntu"], ShellFamily::Posix);
+            assert_eq!(outliving_ctrl_c(&copy, "tool go"), "trap : INT; tool go", "{exe}");
+        }
+        for exe in ["/bin/zsh", "/usr/bin/fish", "C:/msys64/usr/bin/sh.exe", "/bin/dash"] {
+            let ran = line("custom-1", exe, ShellFamily::Posix);
+            assert_eq!(ran.as_deref(), Some("tool go; exec \"$SHELL\" -l"), "{exe}");
+        }
+        for (exe, family) in [("pwsh.exe", ShellFamily::PowerShell), ("cmd.exe", ShellFamily::Cmd)] {
+            let ran = harness_argv(&profile("custom-1", &[exe], family), "tool go".into()).join(" ");
+            assert!(!ran.contains("trap"), "{ran}");
+        }
     }
 
     #[test]

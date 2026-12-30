@@ -3,7 +3,7 @@
 //! environment. No user profile or rc file is ever written: each script loads the user's own
 //! startup files itself, or runs after the shell has loaded them.
 
-use crate::profiles::detect::{GIT_BASH_STAYS, cmd_words, line_argv, posix_quote, powershell_quote};
+use crate::profiles::detect::{cmd_words, outliving_ctrl_c, posix_quote, powershell_quote};
 use stackade_protocol::api::{IntegrationInfo, Profile};
 use std::path::{Path, PathBuf};
 
@@ -265,41 +265,6 @@ pub fn integrate(profile: &Profile, dir: &Path, outer_env: &dyn Fn(&str) -> Opti
     Ok(build(kind(profile)?, profile, dir, outer_env))
 }
 
-/// Like `integrate`, and `line` runs first: PowerShell gets `; <line>` after the integration script, and cmd gets
-/// `/k <line>` with its `PROMPT`. The other shells (and a profile whose integration is off or can't apply) run the line
-/// the way an agent runs, with no integration. The bool says whether the shell has integration, so prompt marks come.
-/// `line` is already quoted; it holds what the person typed, so nothing here logs or stores it.
-pub fn integrate_with_command(
-    profile: &Profile,
-    dir: &Path,
-    outer_env: &dyn Fn(&str) -> Option<String>,
-    line: &str,
-) -> (Applied, bool) {
-    match kind(profile) {
-        Ok(kind @ Kind::PowerShell) => {
-            let mut applied = build(kind, profile, dir, outer_env);
-            if let Some(command) = applied.argv.last_mut() {
-                command.push_str("; ");
-                command.push_str(line);
-            }
-            (applied, true)
-        }
-        Ok(kind @ Kind::Cmd) => {
-            let mut applied = build(kind, profile, dir, outer_env);
-            applied.argv.extend(["/k".into(), line.into()]);
-            (applied, true)
-        }
-        _ => (
-            Applied {
-                argv: line_argv(profile, line.into()),
-                env: Vec::new(),
-                nonce: None,
-            },
-            false,
-        ),
-    }
-}
-
 /// The reason a launch in zsh or fish runs its harness without integration after it.
 const NOT_AFTER: &str = "StackADE starts this shell with its integration only as a plain shell, not after a harness.";
 
@@ -309,13 +274,14 @@ const NOT_AFTER: &str = "StackADE starts this shell with its integration only as
 /// where it has a script, as a plain shell tab's does. The harness never gets the nonce: each shell takes it out of the
 /// environment before the line runs.
 ///
-/// - PowerShell loads the script, then runs the line (as `integrate_with_command`); the script reads and clears the nonce
-///   first. Known limit, as a plain tab's: the person's profile runs before it.
+/// - PowerShell loads the script, then runs the line; the script reads and clears the nonce first. Known limit, as a plain
+///   tab's: the person's profile runs before it.
 /// - cmd runs the line after `/k` with StackADE's `PROMPT`; it has no nonce.
 /// - Bash moves the nonce into a variable no child gets, runs the line, then becomes the shell the launch left before
-///   (Git Bash's own, else `$SHELL`) with StackADE's script when that is a bash. Git Bash stays after a harness that
-///   Ctrl+C stops (`GIT_BASH_STAYS`). Known limit, as a plain tab's: a login bash's profile runs before the line, with
-///   the nonce in the environment.
+///   (Git Bash's own, else `$SHELL`) with StackADE's script when that is a bash. It stays after a harness that Ctrl+C
+///   stops (`outliving_ctrl_c`), and so does WSL's. Known limit: in Git Bash a second Ctrl+C that meets the next bash
+///   while it starts can end or freeze it (#774). Known limit, as a plain tab's: a login bash's profile runs before the
+///   line, with the nonce in the environment.
 /// - WSL: `/bin/sh` takes the nonce out of the environment and hands it to the login bash that runs the line on fd 9,
 ///   which the line runs without; that bash then becomes bash with StackADE's script, which reads it there. The bash is
 ///   the one the launch left before, whatever the person's `$SHELL`. A failed `wslpath` leaves that bash unintegrated.
@@ -347,22 +313,21 @@ pub fn integrate_after(
             // The nonce leaves the environment before the line and comes back for the shell after it, so the harness
             // doesn't get it.
             let back = r#"export STACKADE_NONCE="$__stackade_n" STACKADE_BASH_LOGIN=1"#;
-            let (stays, shell) = if profile.id == "git-bash" {
+            let shell = if profile.id == "git-bash" {
                 let bash = profile.command.first().map(String::as_str).unwrap_or("bash");
-                let shell = format!(r#"{back}; exec {} --init-file {script} -i"#, posix_quote(bash));
-                (GIT_BASH_STAYS, shell)
+                format!(r#"{back}; exec {} --init-file {script} -i"#, posix_quote(bash))
             } else {
-                let shell = format!(
+                format!(
                     r#"case "${{SHELL##*/}}" in bash) {back}; exec "$SHELL" --init-file {script} -i ;; *) exec "$SHELL" -l ;; esac"#
-                );
-                ("", shell)
+                )
             };
+            let line = outliving_ctrl_c(profile, line);
             applied.argv = profile.command.clone();
             applied.argv.extend([
                 "-c".into(),
                 // `export -n`: a login profile that leaves `set -a` on would export the variable to the harness.
                 format!(
-                    r#"__stackade_n=${{STACKADE_NONCE-}}; export -n __stackade_n; unset STACKADE_NONCE; {stays}{line}; {shell}"#
+                    r#"__stackade_n=${{STACKADE_NONCE-}}; export -n __stackade_n; unset STACKADE_NONCE; {line}; {shell}"#
                 ),
             ]);
             applied.env.clear();
@@ -370,7 +335,7 @@ pub fn integrate_after(
         Kind::Wsl => {
             let win_dir = posix_quote(&dir.to_string_lossy());
             let inner = [
-                format!("{{ {line}; }} 9<&-"),
+                format!("{{ {}; }} 9<&-", outliving_ctrl_c(profile, line)),
                 format!("d=$(wslpath -u {win_dir} 2>/dev/null) || d="),
                 r#"[ -n "$d" ] || exec bash -l 9<&-"#.to_string(),
                 WSL_BROWSER.to_string(),
@@ -486,49 +451,6 @@ mod tests {
         assert!(reason.contains("WSL"), "{reason}");
         let git = profile(&[r"C:\Program Files\Git\bin\bash.exe"], ShellFamily::Posix);
         assert!(integrate(&git, Path::new(DIR), &no_env).is_ok());
-    }
-
-    #[test]
-    fn a_preset_runs_inside_the_integrated_powershell() {
-        let p = profile(&["pwsh.exe", "-NoLogo"], ShellFamily::PowerShell);
-        let (applied, integrated) = integrate_with_command(&p, Path::new(DIR), &no_env, "& npx vite");
-        assert!(integrated);
-        assert_eq!(applied.argv[..4], ["pwsh.exe", "-NoLogo", "-NoExit", "-Command"]);
-        let last = applied.argv.last().unwrap();
-        assert!(last.starts_with(". ([scriptblock]::Create("), "{last}");
-        assert!(last.ends_with("); & npx vite"), "{last}");
-        assert_eq!(applied.argv.len(), 5);
-    }
-
-    #[test]
-    fn cmd_runs_a_preset_after_k_with_its_prompt_env() {
-        let p = profile(&["cmd.exe"], ShellFamily::Cmd);
-        let (applied, integrated) = integrate_with_command(&p, Path::new(DIR), &no_env, "npx vite");
-        assert!(integrated);
-        assert_eq!(applied.argv, ["cmd.exe", "/k", "npx vite"]);
-        assert!(env_value(&applied, "PROMPT").unwrap().contains("]133;"));
-    }
-
-    #[test]
-    fn other_shells_run_a_preset_the_way_an_agent_runs() {
-        let bash = profile(&["bash", "-l"], ShellFamily::Posix);
-        let (applied, integrated) = integrate_with_command(&bash, Path::new(DIR), &no_env, "npx vite");
-        assert!(!integrated);
-        assert_eq!(applied.argv, ["bash", "-l", "-c", "npx vite; exec \"$SHELL\" -l"]);
-        assert!(applied.env.is_empty());
-        let wsl = profile(&["wsl.exe"], ShellFamily::Wsl);
-        let (applied, integrated) = integrate_with_command(&wsl, Path::new(DIR), &no_env, "npx vite");
-        assert!(!integrated);
-        assert_eq!(
-            applied.argv,
-            ["wsl.exe", "--exec", "bash", "-lc", "npx vite; exec bash -l"]
-        );
-        // A profile with integration off runs the line without it too.
-        let mut off = profile(&["pwsh.exe"], ShellFamily::PowerShell);
-        off.shell_integration = false;
-        let (applied, integrated) = integrate_with_command(&off, Path::new(DIR), &no_env, "& npx vite");
-        assert!(!integrated);
-        assert_eq!(applied.argv, ["pwsh.exe", "-NoExit", "-Command", "& npx vite"]);
     }
 
     #[test]
@@ -765,10 +687,6 @@ mod tests {
         }
         let cmd = integrate(&profile(&["cmd.exe"], ShellFamily::Cmd), Path::new(DIR), &no_env).unwrap();
         assert_eq!(cmd.nonce, None);
-        // PowerShell running a preset after its script attests its marks too.
-        let p = profile(&["pwsh.exe"], ShellFamily::PowerShell);
-        let (applied, _) = integrate_with_command(&p, Path::new(DIR), &no_env, "& npx vite");
-        assert!(applied.nonce.is_some());
     }
 
     /// Review amendment (b): WSL passes the nonce in only when `WSLENV` names it, `/u` so it goes from Windows into the
@@ -834,7 +752,8 @@ mod tests {
         let quoted = &outer[outer.find("bash -lc ").unwrap() + 9..outer.rfind(" 9<<EOF").unwrap()];
         let inner = quoted[1..quoted.len() - 1].replace(r"'\''", "'");
         let lines: Vec<&str> = inner.lines().collect();
-        assert_eq!(lines[0], "{ claude 'it'\\''s'; printf x; } 9<&-");
+        // The login bash outlives a harness that Ctrl+C stops (#767).
+        assert_eq!(lines[0], "{ trap : INT; claude 'it'\\''s'; printf x; } 9<&-");
         assert!(
             lines[1].starts_with(r"d=$(wslpath -u 'C:\Users\O'\''Brien Home"),
             "{inner}"
@@ -844,6 +763,23 @@ mod tests {
         assert_eq!(
             lines[4],
             r#"export STACKADE_NONCE_FD=9 STACKADE_BASH_LOGIN=1; exec bash --init-file "$d/stackade.bash" -i"#
+        );
+    }
+
+    /// #767: a copy of a profile keeps its family whatever command the person gives it, and its line runs by its program:
+    /// in WSL's bash for `wsl.exe`, in that bash for a `bash.exe`. Either outlives a harness that Ctrl+C stops.
+    #[test]
+    fn a_copied_profiles_shell_outlives_ctrl_c_by_its_program_whatever_its_family() {
+        let wsl = profile(&["wsl.exe", "-d", "Ubuntu"], ShellFamily::Posix);
+        let applied = integrate_after(&wsl, Path::new("/s"), &no_env, "tool").unwrap();
+        let line = applied.argv.last().unwrap();
+        assert!(line.contains("exec bash -lc '{ trap : INT; tool; } 9<&-\n"), "{line}");
+        let bash = profile(&["C:/msys64/usr/bin/bash.exe"], ShellFamily::Wsl);
+        let applied = integrate_after(&bash, Path::new("/s"), &no_env, "tool").unwrap();
+        let line = applied.argv.last().unwrap();
+        assert!(
+            line.contains("; unset STACKADE_NONCE; trap : INT; tool; case "),
+            "{line}"
         );
     }
 
@@ -864,7 +800,8 @@ mod tests {
         assert!(applied.nonce.is_some());
         let other = profile(&["C:/msys64/usr/bin/bash.exe"], ShellFamily::Posix);
         let applied = integrate_after(&other, Path::new("/s"), &no_env, "tool").unwrap();
-        assert!(applied.argv[2].contains("; unset STACKADE_NONCE; tool; case "));
+        // It outlives a harness that Ctrl+C stops too (#767).
+        assert!(applied.argv[2].contains("; unset STACKADE_NONCE; trap : INT; tool; case "));
         assert!(
             applied.argv[2].ends_with(
                 r#"case "${SHELL##*/}" in bash) export STACKADE_NONCE="$__stackade_n" STACKADE_BASH_LOGIN=1; exec "$SHELL" --init-file '/s/stackade.bash' -i ;; *) exec "$SHELL" -l ;; esac"#
@@ -876,6 +813,7 @@ mod tests {
         let pwsh = profile(&["pwsh.exe", "-NoLogo"], ShellFamily::PowerShell);
         let applied = integrate_after(&pwsh, Path::new(DIR), &no_env, "try { & tool } finally { x }").unwrap();
         assert_eq!(applied.argv[..4], ["pwsh.exe", "-NoLogo", "-NoExit", "-Command"]);
+        assert_eq!(applied.argv.len(), 5, "the script and the line are one argument");
         let last = applied.argv.last().unwrap();
         assert!(last.starts_with(". ([scriptblock]::Create("), "{last}");
         assert!(last.ends_with("); try { & tool } finally { x }"), "{last}");
