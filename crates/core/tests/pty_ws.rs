@@ -161,6 +161,8 @@ async fn read_until(ws: &mut Ws, timeout: Duration, stop: impl Fn(&[u8]) -> bool
                 r.live.push(seq());
                 continue;
             }
+            // Nor does PROCESS.
+            0x06 => continue,
             _ => {}
         }
         let mut ack = vec![0x12];
@@ -286,7 +288,125 @@ async fn reconnect_resumes_without_duplicates() {
     assert!(text(&second.bytes).contains("got:two"));
 }
 
-/// The next binary frame of `ws`, which must be LIVE: returns its offset.
+/// The next binary frame of `ws`.
+async fn next_frame(ws: &mut Ws) -> Vec<u8> {
+    loop {
+        match tokio::time::timeout(Duration::from_secs(10), ws.next())
+            .await
+            .expect("no frame")
+        {
+            Some(Ok(Message::Binary(f))) => return f.to_vec(),
+            Some(Ok(_)) => continue,
+            other => panic!("socket ended before the frame: {other:?}"),
+        }
+    }
+}
+
+/// The next binary frame of `ws`, which must be PROCESS: the number of the process this connection reached, and whether it has ended.
+async fn process_reached(ws: &mut Ws) -> (u64, bool) {
+    let f = next_frame(ws).await;
+    assert_eq!((f[0], f.len()), (0x06, 10), "not a PROCESS frame: {f:?}");
+    assert!(f[9] <= 1, "{f:?}");
+    (u64::from_be_bytes(f[1..9].try_into().unwrap()), f[9] == 1)
+}
+
+/// Connects to `tab` and answers what its PROCESS frame says.
+async fn reached(core: &RunningCore, tab: &str) -> (u64, bool) {
+    process_reached(&mut connect(core, tab, 0).await).await
+}
+
+/// The number of its process that the tab's row gives a view before it connects.
+fn told_by_the_row(core: &RunningCore, tab: &str) -> Option<u64> {
+    core.state.registry().row(tab).unwrap().generation
+}
+
+/// #771: every connection hears first which process it reached, after each Resume, and the tab's row said the same before.
+#[tokio::test]
+async fn each_connection_hears_which_process_it_reached_before_anything_else() {
+    let (core, _home) = core().await;
+    let tab = create(&core, fake(&["echo"]), None).await.unwrap();
+    let other = create(&core, fake(&["echo"]), None).await.unwrap();
+    let told = told_by_the_row(&core, &tab).expect("the row names its process");
+
+    let mut first = connect(&core, &tab, 0).await;
+    assert_eq!(process_reached(&mut first).await, (told, false));
+    assert_eq!(next_frame(&mut first).await[0], 0x04, "LIVE comes next");
+    drop(first);
+    let mut second = connect(&core, &tab, 0).await;
+    assert_eq!(process_reached(&mut second).await, (told, false));
+    drop(second);
+
+    let (elsewhere, _) = reached(&core, &other).await;
+    assert_eq!(told_by_the_row(&core, &other), Some(elsewhere));
+    assert_ne!(elsewhere, told, "two processes share a number");
+}
+
+/// #771: the same connection can ask again, and is told again.
+#[tokio::test]
+async fn a_second_resume_on_one_connection_hears_the_process_again() {
+    let (core, _home) = core().await;
+    let (tab, end) = session_with_one_line(&core).await;
+    let mut ws = connect(&core, &tab, end).await;
+    let first = process_reached(&mut ws).await;
+    assert_eq!(next_frame(&mut ws).await[0], 0x04);
+    let mut resume = vec![0x13];
+    resume.extend_from_slice(&end.to_be_bytes());
+    ws.send(Message::Binary(resume.into())).await.unwrap();
+    assert_eq!(process_reached(&mut ws).await, first);
+    assert_eq!(next_frame(&mut ws).await[0], 0x04);
+}
+
+/// #771: a Restart gives the row its new process before the old one is out of the way. A socket that still reaches the old one says
+/// that one's number, never the row's.
+#[tokio::test]
+async fn a_socket_that_reaches_the_process_a_restart_replaces_says_that_ones_number() {
+    let (core, _home) = core().await;
+    let tab = create(&core, fake(&["echo"]), None).await.unwrap();
+    let old = told_by_the_row(&core, &tab).unwrap();
+    let (_, new) = core.state.registry().begin_restart(&tab, None).unwrap();
+    assert_eq!(told_by_the_row(&core, &tab), Some(new));
+    assert_ne!(new, old);
+    assert_eq!(reached(&core, &tab).await, (old, false));
+}
+
+/// #771: a process that has ended says so, on every connection made after it, and keeps its number.
+#[tokio::test]
+async fn a_process_that_ended_says_so_on_every_connection() {
+    let (core, _home) = core().await;
+    let tab = create(&core, fake(&["echo"]), None).await.unwrap();
+    let mut ws = connect(&core, &tab, 0).await;
+    let (number, ended) = process_reached(&mut ws).await;
+    assert!(!ended);
+    ws.send(Message::Binary(b"\x10exit\r".to_vec().into())).await.unwrap();
+    let rest = read_until(&mut ws, Duration::from_secs(10), |_| false).await;
+    assert_eq!(rest.exit, Some(0));
+    drop(ws);
+
+    for _ in 0..2 {
+        assert_eq!(reached(&core, &tab).await, (number, true));
+    }
+    assert_eq!(told_by_the_row(&core, &tab), Some(number));
+}
+
+/// #771: a core that starts again counts on. A tab comes back under its id, and its next process never has the number of one of the
+/// core before, however many each of them started.
+#[tokio::test]
+async fn a_new_core_repeats_no_number_of_the_one_before() {
+    let mut seen = std::collections::HashSet::new();
+    for _ in 0..2 {
+        let (core, _home) = core().await;
+        for _ in 0..3 {
+            let tab = create(&core, fake(&["echo"]), None).await.unwrap();
+            let (number, _) = reached(&core, &tab).await;
+            assert!(seen.insert(number), "{number} was given twice");
+            // The window reads it as a JavaScript number, which is exact up to here.
+            assert!((1..1 << 53).contains(&number), "{number}");
+        }
+        core.shutdown();
+    }
+}
+
+/// The next binary frame of `ws` after PROCESS, which must be LIVE: returns its offset.
 async fn expect_live_first(ws: &mut Ws) -> u64 {
     live_first(ws).await.0
 }
@@ -301,17 +421,9 @@ fn sizes_in(f: &[u8]) -> Vec<(u16, u16)> {
 
 /// `expect_live_first`, with the sizes the frame says came before live output.
 async fn live_first(ws: &mut Ws) -> (u64, Vec<(u16, u16)>) {
-    let f = loop {
-        match tokio::time::timeout(Duration::from_secs(10), ws.next())
-            .await
-            .expect("no frame")
-        {
-            Some(Ok(Message::Binary(f))) => break f,
-            Some(Ok(_)) => continue,
-            other => panic!("socket ended before the first frame: {other:?}"),
-        }
-    };
-    assert_eq!(f[0], 0x04, "the first frame must be LIVE, got opcode {}", f[0]);
+    process_reached(ws).await;
+    let f = next_frame(ws).await;
+    assert_eq!(f[0], 0x04, "LIVE must come before any output, got opcode {}", f[0]);
     (u64::from_be_bytes(f[1..9].try_into().unwrap()), sizes_in(&f[9..]))
 }
 

@@ -6,4 +6,8 @@ export type CreateSessionResponse = { tab_id: string,
  * agent's conversation that starts its harness instead, as the own agent no longer exists or no longer runs that
  * harness's program (#526).
  */
-note?: string, };
+note?: string, 
+/**
+ * The number of the process that started (`SessionInfo::generation`). Absent from an older core.
+ */
+generation?: number, };

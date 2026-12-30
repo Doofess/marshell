@@ -154,6 +154,10 @@ pub struct CreateSessionResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub note: Option<String>,
+    /// The number of the process that started (`SessionInfo::generation`). Absent from an older core.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub generation: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -287,6 +291,13 @@ pub struct SessionInfo {
     #[serde(default, skip_serializing_if = "Turns::is_empty")]
     #[ts(optional, as = "Option<Turns>")]
     pub turns: Turns,
+    /// The number of the tab's process, which its pty socket's PROCESS frame gives too (`frames::PROCESS`): of the one that
+    /// starts from the moment a start begins, and of the last one once it has ended. No two processes share one, those of the
+    /// core before a restart included, so a view that compares the two knows whether it reached the shell it was made for
+    /// (#771). Absent for a tab restored from layout.json, until its Resume.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub generation: Option<u64>,
 }
 
 /// A terminal's finished turns: an agent's turn counts when its row changes into Done or Error by the CLI's own report,
@@ -2586,6 +2597,11 @@ pub struct ShellPanelResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub profile_name: Option<String>,
+    /// The number of the panel's shell (`SessionInfo::generation`), the same on a reattach and as the tab it is opened as.
+    /// Absent from an older core.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub generation: Option<u64>,
 }
 
 /// Where the file tree sits beside the open file.
@@ -3065,6 +3081,7 @@ mod tests {
             setup: None,
             references: None,
             turns: Default::default(),
+            generation: None,
         };
         let mut value = serde_json::to_value(&info).unwrap();
         value.as_object_mut().unwrap().remove("muted");

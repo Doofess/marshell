@@ -552,6 +552,7 @@ fn folder_row(profile_id: &str, folder: &str) -> stackade_protocol::api::Session
         setup: None,
         references: None,
         turns: Default::default(),
+        generation: None,
         ssh: None,
     }
 }

@@ -891,7 +891,11 @@ async fn start_session_as(
         st.0.registry.release(&tab_id);
         return Err(err);
     }
-    Ok(CreateSessionResponse { tab_id, note: None })
+    Ok(CreateSessionResponse {
+        tab_id,
+        note: None,
+        generation: Some(generation),
+    })
 }
 
 /// Starts the process for a tab that is already in the registry, and stores its session.
@@ -1209,6 +1213,8 @@ pub(super) async fn spawn_into_map(
                 Some(spawn) => spawn(id, spec),
                 None => Session::spawn(id, spec),
             }?;
+            // Before the session can be found by its tab, so a socket that finds it hears this start's number (#771).
+            session.start_is(generation);
             Ok(under_way.store(session)?)
         };
         match wsl {
@@ -2097,6 +2103,7 @@ pub(super) async fn resume_as(
         Ok(()) => Ok(CreateSessionResponse {
             tab_id: tab,
             note: None,
+            generation: Some(generation),
         }),
         Err(err) => {
             st.0.registry.set_state(&tab, previous);
@@ -2253,6 +2260,7 @@ pub(super) async fn restart_as(
         Ok(()) => Ok(CreateSessionResponse {
             tab_id: tab,
             note: None,
+            generation: Some(generation),
         }),
         Err(err) => {
             // The old process is gone, so the row cannot go back to Running. Only this run's generation counts:
