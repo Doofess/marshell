@@ -157,3 +157,32 @@ This morning: +9 to +14 and +799 to +955. Nothing of the tree left. No System 26
 - Real mouse, tray and Alt+F4: no desktop input. The installed StackADE was not touched.
 - The dev window took the foreground when it started (seen with `GetForegroundWindow`); the check did nothing to bring it there.
 - A few runs were spoiled by the check's own scripts (the wrong file's tab, no note made, the close click broken by a logging hook, two loops run at once) and are not counted.
+
+### `main` beside this branch
+
+Run later the same day, 21:30 to about 23:00, to decide #778. `main` is `46b7b1fa`, before all of #777; the branch is `37e0ce60`. Same PC, scripts and files. Each cell counts closings as new text / old file with a draft / old file and no draft. The gap is from the last key to X.
+
+| Setup | `main` | Branch |
+| --- | --- | --- |
+| No shell, auto save on, about 10 ms | 0 / 0 / 5 | 0 / 0 / 5 |
+| No shell, auto save on, about 310 ms | 0 / 0 / 5 | 0 / 0 / 5 |
+| No shell, auto save on, about 620 ms | 0 / 5 / 0 | 0 / 4 / 1 |
+| Sidebar Shell and two PowerShell tabs, auto save on, about 10 ms | 0 / 4 / 1 | 5 / 0 / 0 |
+| No shell, auto save off, about 10 ms | 0 / 0 / 3 | 0 / 0 / 3 |
+| No shell, 58 MiB PDF, Ctrl+S then X at once: note in file / draft only / lost | 0 / 0 / 3 | 0 / 0 / 3 |
+
+`main` loses the same edit: with no shell open, #777 neither caused the loss nor fixed it. With shells open, `main` also lost it once in five, and the branch's five all saved (see the focus note below). After a closing on `main` the window left the screen only about 500 ms after X with shells open, and about 20 to 70 ms after X without.
+
+### Where the edit goes, with no shell (branch)
+
+**Measured.** Twelve closings were traced, with the page's `/v1` requests (CDP), its `fetch` calls and draft serialising, and a watcher on the drafts folder and the file. From the X click to the end of the process (31 to 58 ms) there was no draft serialising, no `fetch` call, no request and no write: only the focused element losing focus and the window hiding. So the page never sent the draft or the save, and the core had nothing to get. The app's log had no warning or error. No `visibilitychange` showed in any trace.
+
+**Traced with shells, where the process lives longer.** In the one closing that had the window in the foreground, the draft's `fetch` came 35 ms after X, the save's `fetch` 62 ms, the save's request 88 ms, and the file was written at 237 ms. In three others (two without the foreground, one not recorded) no save was sent at all: only the draft, from its 400 ms timer, about 405 to 425 ms after X, and the old file with that draft was what remained. At 620 ms after the last key the draft had already gone out before X (traced once).
+
+**Read in the code.** `quit_now` (`src-tauri/src/main.rs`) hides the window, closes the browser pages and calls `app.exit(0)`; `RunEvent::Exit` then runs the core's shutdown, which waits for writes that have already started. Nothing waits for the page. The page sends on the window's `blur`, on `visibilitychange` to hidden, and on its timers (400 ms draft, 1000 ms auto save): `TextTab.tsx` and `useEditorFile.ts`.
+
+**Inferred, not measured.** A real click on X focuses the window first, so the hide should give the page its `blur`. In the traced closing with shells that `fetch` came later (35 and 62 ms) than most no-shell processes lived, so a focused window would probably lose the edit too. No no-shell closing with the foreground was traced: none of the starts had it, and the check never brings the window forward.
+
+**Focus note.** Whether a closing with shells open ends with the new file or with the old one and a draft seems to depend on the window having had the foreground. It was not recorded for the two rows of five above, on either head.
+
+The base was checked out as a temporary local branch, `lc-base-46b7b1fa`, since the git guard refuses a detached checkout. The guard also refuses deleting it, so it is left for the lead.
