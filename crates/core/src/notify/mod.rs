@@ -172,6 +172,7 @@ mod tests {
                 setup: None,
                 references: None,
                 turns: Default::default(),
+                generation: None,
             }],
             closed: Vec::new(),
             shell_panel: None,

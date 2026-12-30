@@ -6,7 +6,7 @@ import type { RestartRequest } from "../../generated/RestartRequest";
 import type { ResumePlan } from "../../generated/ResumePlan";
 import type { SessionMode } from "../../generated/SessionMode";
 import { ApiError } from "./client";
-import type { Drawn, StartSize } from "./sessions";
+import type { Drawn, Started, StartSize } from "./sessions";
 
 /** Tauri's `invoke`, injectable so tests run without a window. */
 export type Invoke = (command: string, args?: Record<string, unknown>) => Promise<unknown>;
@@ -64,13 +64,10 @@ export async function typeText(
   return sendInput(tabId, text, ask);
 }
 
-/** What starting a row again comes to: it worked, or the core's own sentence for why not (as `sessions.resume` answers). */
-type Started = { ok: true } | { ok: false; reason: string };
-
-const startedOf = async (run: () => Promise<unknown>): Promise<Started> => {
+/** Starting a row again: it worked, or the core's own sentence for why not (as `sessions.resume` answers). */
+const startedOf = async (run: () => Promise<CreateSessionResponse | undefined>): Promise<Started> => {
   try {
-    await run();
-    return { ok: true };
+    return { ok: true, generation: (await run())?.generation };
   } catch (e) {
     return { ok: false, reason: sentenceOf(e) };
   }

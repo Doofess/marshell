@@ -18,7 +18,7 @@ pub use session::{
     Classifier, HOST_TERMINAL_MARKERS, HYPERLINKS, MarkCallback, PtyParts, Pull, Session, SpawnNonce, SpawnSpec,
     size_refusal,
 };
-pub(crate) use session::{force_kill_tree, own_start_len, own_tools_len};
+pub(crate) use session::{force_kill_tree, next_generation, own_start_len, own_tools_len};
 
 /// `root` and every process it started, for reading their memory and CPU. `None` where the platform has no way to
 /// list them or `root` is gone.

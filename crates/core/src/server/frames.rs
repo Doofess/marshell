@@ -31,6 +31,14 @@ pub fn encode_size(sizes: &[Resize]) -> Vec<u8> {
     f
 }
 
+/// Which process the connection reached, by the number its tab's row gives it, and whether it has ended.
+pub fn encode_process(generation: u64, ended: bool) -> Vec<u8> {
+    let mut f = vec![op::PROCESS];
+    f.extend_from_slice(&generation.to_be_bytes());
+    f.push(u8::from(ended));
+    f
+}
+
 fn push_sizes(f: &mut Vec<u8>, sizes: &[Resize]) {
     for size in sizes {
         f.extend_from_slice(&size.cols.to_be_bytes());
@@ -92,6 +100,12 @@ mod tests {
         let sizes = [Resize { cols: 90, rows: 9 }, Resize { cols: 258, rows: 49 }];
         assert_eq!(encode_size(&sizes[1..]), vec![5, 1, 2, 0, 49]);
         assert_eq!(encode_size(&sizes), vec![5, 0, 90, 0, 9, 1, 2, 0, 49]);
+    }
+
+    #[test]
+    fn process_layout() {
+        assert_eq!(encode_process(258, false), vec![6, 0, 0, 0, 0, 0, 0, 1, 2, 0]);
+        assert_eq!(encode_process(258, true), vec![6, 0, 0, 0, 0, 0, 0, 1, 2, 1]);
     }
 
     #[test]

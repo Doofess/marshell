@@ -14,7 +14,6 @@
 
 use super::AppState;
 use super::files::{Installed, installed_distros, links_refused, off_limits_with, wsl_distro};
-use super::shell_panel::PANEL_GENERATION;
 use crate::projects::trim_separators;
 use crate::wsl::RanIn;
 use stackade_protocol::api::{Profile, SessionInfo, ShellFamily, SshTarget};
@@ -402,10 +401,13 @@ fn wsl_profile(st: &AppState, row: &SessionInfo) -> Option<Profile> {
 /// when it can't be told: the default distro is never taken for it, since reading a directory on the share of the wrong
 /// distro starts that one. Asks WSL nothing.
 fn distro_of(st: &AppState, row: &SessionInfo, profile: &Profile) -> Option<String> {
-    // The panel's shell is the only process the registry isn't told the start of (`Registry::process_started`), so a
-    // directory it was adopted in, or its harness reported, has no generation there.
-    let process = st.registry().dir_generation(&row.tab_id).unwrap_or(PANEL_GENERATION);
-    let ran_in = st.tab_distros().ran_in(&row.tab_id, process);
+    let registry = st.registry();
+    // The registry has forgotten a panel's shell that ended, while its row still names it (`AppState::panel_row`).
+    let panels = || row.generation.filter(|_| !registry.is_open(&row.tab_id));
+    let ran_in = match registry.dir_generation(&row.tab_id).or_else(panels) {
+        Some(process) => st.tab_distros().ran_in(&row.tab_id, process),
+        None => RanIn::NoProcess,
+    };
     match ran_in {
         RanIn::Distro(distro) => Some(distro),
         RanIn::Unknown => None,
@@ -469,6 +471,7 @@ mod tests {
             setup: None,
             references: None,
             turns: Default::default(),
+            generation: None,
         }
     }
 
@@ -831,16 +834,23 @@ mod tests {
     fn the_panels_linux_directory_is_in_the_distro_its_shell_started_in() {
         let home = tempfile::tempdir().unwrap();
         let st = wsl_state(home.path(), &["wsl.exe"]);
-        starts(&st, "p", PANEL_GENERATION, Some(B));
+        let generation = crate::pty::next_generation();
+        starts(&st, "p", generation, Some(B));
         let at_start = || Some("/home/u".to_string());
         let project = String::new();
-        (st.registry()).open_panel("p", relaunch(), project.clone(), PANEL_GENERATION, at_start);
+        (st.registry()).open_panel("p", relaunch(), project.clone(), generation, at_start);
         let mut row = row(r"C:\work", st.registry().current_dir("p").as_deref());
         row.tab_id = "p".into();
         row.profile_id = "wsl".into();
+        row.generation = Some(generation);
         assert_eq!(opened_for(&st, &row), home_in(B), "in the panel");
-        (st.registry()).adopt("p", relaunch(), project, PANEL_GENERATION, || None);
+        (st.registry()).adopt("p", relaunch(), project.clone(), generation, || None);
         assert_eq!(opened(&st, "p"), home_in(B), "as a tab");
+        // One that ended in the panel, whose row can still be asked for until the panel is opened again.
+        st.registry().close("p");
+        (st.registry()).open_panel("p", relaunch(), project, generation, at_start);
+        st.registry().mark_exited("p", generation, 0);
+        assert_eq!(opened_for(&st, &row), home_in(B), "ended in the panel");
     }
 
     /// #553: where the distro a tab started in can't be told, its Linux directory is nowhere, never on the share of the

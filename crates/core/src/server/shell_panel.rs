@@ -9,7 +9,7 @@ use super::sessions::{folder_for, resolve, spawn_into_map};
 use super::terminal_colours::Colours;
 use crate::auth;
 use crate::history::follow::RUNNING_LIST_WAIT;
-use crate::pty::Session;
+use crate::pty::{Session, next_generation};
 use crate::registry::{Registry, Relaunch};
 use axum::Json;
 use axum::extract::State;
@@ -21,13 +21,11 @@ use stackade_protocol::api::{
 
 type ApiError = (StatusCode, String);
 
-/// The generation the panel shell's exit callback carries, and the row gets when the shell is
-/// adopted. The panel has no row to restart or resume before that, so one value is enough.
-pub(super) const PANEL_GENERATION: u64 = 0;
-
 /// What adopting needs to know about the running panel shell.
 pub(super) struct PanelShell {
     tab_id: String,
+    /// The shell's number (`pty::next_generation`): its exit callback carries it, and the row gets it when the shell is adopted.
+    generation: u64,
     profile_id: String,
     /// The profile's name, which becomes the tab's name.
     name: String,
@@ -47,6 +45,7 @@ impl PanelShell {
             cwd: self.cwd.clone(),
             profile_id: Some(self.profile_id.clone()),
             profile_name: Some(self.name.clone()),
+            generation: Some(self.generation),
         }
     }
 
@@ -103,9 +102,15 @@ impl AppState {
         let shell = {
             let panel = self.0.shell_panel.lock().unwrap();
             let p = panel.as_ref().filter(|p| p.tab_id == tab)?;
-            (p.name.clone(), p.profile_id.clone(), p.cwd.clone(), p.project.clone())
+            (
+                p.name.clone(),
+                p.profile_id.clone(),
+                p.cwd.clone(),
+                p.project.clone(),
+                p.generation,
+            )
         };
-        let (name, profile_id, cwd, project) = shell;
+        let (name, profile_id, cwd, project, generation) = shell;
         let current = self.0.registry.current_dir(tab).unwrap_or_else(|| cwd.clone());
         Some(SessionInfo {
             tab_id: tab.to_string(),
@@ -137,6 +142,7 @@ impl AppState {
             setup: None,
             references: None,
             turns: Default::default(),
+            generation: Some(generation),
         })
     }
 
@@ -274,8 +280,10 @@ pub async fn open(
             .unwrap_or_else(|_| cwd.clone())
     };
     let colours = Colours::sent(req.terminal_background.as_deref(), None);
+    let generation = next_generation();
     let shell = PanelShell {
         tab_id: tab_id.clone(),
+        generation,
         profile_id: run.profile_id.clone(),
         name: run.profile_name.clone(),
         cwd: cwd.clone(),
@@ -285,7 +293,7 @@ pub async fn open(
     spawn_into_map(
         &st,
         &tab_id,
-        PANEL_GENERATION,
+        generation,
         run,
         None,
         cwd,
@@ -315,13 +323,10 @@ pub async fn open(
     // Under the panel's lock, as adopting is: its agent's reports fold, its current directory follows the shell and its
     // turns count from now, off the list. A report the shell sent before is read here.
     let session = st.session(&tab_id);
-    st.0.registry.open_panel(
-        &tab_id,
-        shell.relaunch(),
-        shell.project.clone(),
-        PANEL_GENERATION,
-        || reported_dir(session.as_deref()),
-    );
+    st.0.registry
+        .open_panel(&tab_id, shell.relaunch(), shell.project.clone(), generation, || {
+            reported_dir(session.as_deref())
+        });
     let answer = shell.answer();
     *panel = Some(shell);
     Ok(Json(answer))
@@ -330,7 +335,7 @@ pub async fn open(
 /// Turns the panel shell into a tab at the end of the list, still running. The panel is free again.
 pub async fn adopt(State(st): State<AppState>) -> Result<Json<PanelResponse>, ApiError> {
     match take_and_adopt(&st, None) {
-        Some(tab_id) => Ok(Json(PanelResponse { tab_id })),
+        Some((tab_id, _)) => Ok(Json(PanelResponse { tab_id })),
         None => Err((StatusCode::NOT_FOUND, "There is no shell in the panel.".to_string())),
     }
 }
@@ -338,8 +343,9 @@ pub async fn adopt(State(st): State<AppState>) -> Result<Json<PanelResponse>, Ap
 /// Takes the panel shell out of the panel and registers it as a tab, in one critical section, so
 /// when the route and the foreground watcher both try, exactly one adopts and the other gets None.
 /// With `only`, the panel is taken only while it is still that shell: the watcher's reading may be
-/// older than the panel it finds. None also when the shell has already exited.
-pub(super) fn take_and_adopt(st: &AppState, only: Option<&str>) -> Option<String> {
+/// older than the panel it finds. None also when the shell has already exited. Answers the tab and the generation of its
+/// process, the panel's shell.
+pub(super) fn take_and_adopt(st: &AppState, only: Option<&str>) -> Option<(String, u64)> {
     let mut panel = st.0.shell_panel.lock().unwrap();
     if only.is_some_and(|only| panel.as_ref().is_none_or(|p| p.tab_id != only)) {
         return None;
@@ -353,8 +359,8 @@ pub(super) fn take_and_adopt(st: &AppState, only: Option<&str>) -> Option<String
     // The registry moves the panel's turns into the row in the same critical section that adds it.
     adopt_session(&st.0.registry, &session, shell.relaunch(), shell.project.clone());
     st.0.registry
-        .set_background(&shell.tab_id, PANEL_GENERATION, shell.background.as_deref());
-    Some(shell.tab_id)
+        .set_background(&shell.tab_id, shell.generation, shell.background.as_deref());
+    Some((shell.tab_id, shell.generation))
 }
 
 /// The directory the shell last reported, if it reported one.
@@ -368,12 +374,10 @@ fn reported_dir(session: Option<&Session>) -> Option<String> {
 /// added: `None` then means the callback has not run yet and will find the row. `project` is the one the shell found
 /// when it started: this runs under the panel's lock, where finding it again could wait for WSL (#503).
 fn adopt_session(registry: &Registry, session: &Session, relaunch: Relaunch, project: String) {
-    let tab_id = session.id().to_string();
-    registry.adopt(&tab_id, relaunch, project, PANEL_GENERATION, || {
-        reported_dir(Some(session))
-    });
+    let (tab_id, generation) = (session.id().to_string(), session.process());
+    registry.adopt(&tab_id, relaunch, project, generation, || reported_dir(Some(session)));
     if let Some(code) = session.exit_code() {
-        registry.mark_exited(&tab_id, PANEL_GENERATION, code);
+        registry.mark_exited(&tab_id, generation, code);
     }
 }
 
@@ -382,6 +386,9 @@ mod tests {
     use super::*;
     use crate::pty::SpawnSpec;
     use stackade_protocol::api::SessionState;
+
+    /// The number of the one shell a test has in the panel.
+    const PANEL_GENERATION: u64 = 7;
 
     #[test]
     fn a_shell_that_exited_before_adoption_is_adopted_as_exited() {
@@ -439,6 +446,7 @@ mod tests {
         let st = AppState::new("t".into(), 1, Vec::new(), home.path().to_path_buf(), Vec::new());
         let shell = PanelShell {
             tab_id: "p".into(),
+            generation: PANEL_GENERATION,
             profile_id: "pwsh".into(),
             name: "Shell".into(),
             cwd: "C:/work".into(),
@@ -461,6 +469,7 @@ mod tests {
     fn tab_in(st: &AppState, cwd: &str, current: &str) -> SessionInfo {
         let shell = PanelShell {
             tab_id: "p".into(),
+            generation: PANEL_GENERATION,
             profile_id: "pwsh".into(),
             name: "Shell".into(),
             cwd: cwd.into(),
@@ -649,6 +658,7 @@ mod tests {
         // A folder of no repository, so finding its project again would give the folder itself.
         let shell = PanelShell {
             tab_id: "p".into(),
+            generation: PANEL_GENERATION,
             profile_id: "pwsh".into(),
             name: "Shell".into(),
             cwd: "C:/repo.invalid/app".into(),

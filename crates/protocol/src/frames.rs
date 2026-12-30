@@ -19,6 +19,11 @@ pub const LIVE: u8 = 0x04;
 /// first replayed OUTPUT after a Resume, wherever the size changed in the replay, and before every RESET, whose screen has
 /// this size. Live output gets none.
 pub const SIZE: u8 = 0x05;
+/// Server -> client: `[PROCESS][generation u64][ended u8]`. Which process this connection reached: the number the tab's row
+/// gives it (`SessionInfo::generation`), and 1 when it has already ended, else 0. A tab keeps its id over a Restart and a
+/// Resume, so only this tells a renderer whether it is back at the process it was at (#771). Sent after every Resume, before
+/// LIVE. Generations stay below 2^53, so a JavaScript number holds one exactly.
+pub const PROCESS: u8 = 0x06;
 /// Client -> server: `[INPUT][bytes]`.
 pub const INPUT: u8 = 0x10;
 /// Client -> server: `[RESIZE][json Resize]`.

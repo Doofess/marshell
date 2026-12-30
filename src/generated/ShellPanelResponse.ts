@@ -15,4 +15,9 @@ profile_id?: string,
 /**
  * That profile's display name, such as "PowerShell 7".
  */
-profile_name?: string, };
+profile_name?: string, 
+/**
+ * The number of the panel's shell (`SessionInfo::generation`), the same on a reattach and as the tab it is opened as.
+ * Absent from an older core.
+ */
+generation?: number, };

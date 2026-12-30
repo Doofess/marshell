@@ -186,6 +186,52 @@ describe("restart in another mode", () => {
     expect(actions.getState().restarting).toBeNull();
     expect(actions.getState().focusToken).toBeGreaterThan(before);
   });
+  it("keeps the number of the process a Restart or Resume started, in the change that moves the key, and of none that was refused (#754)", async () => {
+    const start = vi.fn().mockResolvedValueOnce({ ok: true, generation: 42 }).mockResolvedValueOnce({ ok: true, generation: 43 }).mockResolvedValue({ ok: false, reason: "No." });
+    const resumePlan = vi.fn().mockResolvedValue({ ok: true, plan: { start: { kind: "shell", profile: "PowerShell 7" } } });
+    const row = { ...agentInfo };
+    const actions = new SessionActions({
+      api: { close: vi.fn(), reopen: vi.fn(), rename: vi.fn(), reorder: vi.fn(), resume: start, restart: start, pause: vi.fn(), cont: vi.fn(), resumePlan },
+      context: () => ({ endpoint, infos: [row], selectedId: "a" }),
+      select: vi.fn(),
+    });
+    const seen: [number | undefined, number | undefined][] = [];
+    actions.subscribe(() => seen.push([actions.getState().resumed.a, actions.getState().startedProcess.a]));
+    actions.askRestart("a", "bypass");
+    await actions.confirmRestart();
+    expect(seen.at(-1)).toEqual([1, 42]);
+    row.state = { kind: "exited", code: 0 };
+    await actions.resume("a");
+    expect(actions.getState()).toMatchObject({ resumed: { a: 2 }, startedProcess: { a: 43 } });
+    await actions.resume("a");
+    expect(actions.getState()).toMatchObject({ resumed: { a: 2 }, startedProcess: { a: 43 } });
+    expect(new Set(seen.map(([count, process]) => `${count} ${process}`))).toEqual(new Set(["undefined undefined", "1 42", "2 43"]));
+  });
+  it("a terminal that reached a later process is made anew for it at once, and not again by the answer that names it (#754)", async () => {
+    let answer!: (result: { ok: true; generation: number }) => void;
+    const restart = vi.fn().mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    const { actions } = restartSetup(restart);
+    actions.askRestart("a", "bypass");
+    const done = actions.confirmRestart();
+    // The connection was down as the Restart went out: the terminal comes back to the new process ahead of the answer.
+    actions.reachedProcess("a", 42);
+    expect(actions.getState()).toMatchObject({ resumed: { a: 1 }, startedProcess: { a: 42 } });
+    answer({ ok: true, generation: 42 });
+    await done;
+    expect(actions.getState()).toMatchObject({ resumed: { a: 1 }, startedProcess: { a: 42 } });
+    // With no answer, or one that failed, it stays the one that is there; a process after that one has its own.
+    actions.reachedProcess("a", 42);
+    expect(actions.getState().resumed).toEqual({ a: 1 });
+    actions.reachedProcess("a", 43);
+    expect(actions.getState()).toMatchObject({ resumed: { a: 2 }, startedProcess: { a: 43 } });
+  });
+  it("the late answer of an earlier start doesn't put the tab back (#754)", async () => {
+    const { actions } = restartSetup(vi.fn().mockResolvedValue({ ok: true, generation: 42 }));
+    actions.reachedProcess("a", 43);
+    actions.askRestart("a", "bypass");
+    await actions.confirmRestart();
+    expect(actions.getState()).toMatchObject({ resumed: { a: 1 }, startedProcess: { a: 43 } });
+  });
   it("a refusal shows the core's reason in the toast and leaves resumed alone", async () => {
     const { actions } = restartSetup(vi.fn().mockResolvedValue({ ok: false, reason: "It is already starting." }));
     actions.askRestart("a", "bypass");

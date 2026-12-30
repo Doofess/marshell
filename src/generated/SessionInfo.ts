@@ -147,4 +147,11 @@ references?: ReferenceNote,
  * The agent's finished turns in this terminal and how many the person has seen. Absent while no turn has finished.
  * Kept for the life of the tab's process: a restart of the app, a Restart, a Resume and a Reopen start from none.
  */
-turns?: Turns, };
+turns?: Turns, 
+/**
+ * The number of the tab's process, which its pty socket's PROCESS frame gives too (`frames::PROCESS`): of the one that
+ * starts from the moment a start begins, and of the last one once it has ended. No two processes share one, those of the
+ * core before a restart included, so a view that compares the two knows whether it reached the shell it was made for
+ * (#771). Absent for a tab restored from layout.json, until its Resume.
+ */
+generation?: number, };

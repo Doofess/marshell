@@ -1,5 +1,7 @@
 use super::AppState;
-use super::frames::{ClientFrame, decode_client, encode_exit, encode_live, encode_output, encode_reset, encode_size};
+use super::frames::{
+    ClientFrame, decode_client, encode_exit, encode_live, encode_output, encode_process, encode_reset, encode_size,
+};
 use crate::pty::{FLUSH_BYTES, Pull, Session};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, State};
@@ -144,6 +146,11 @@ async fn run(socket: WebSocket, session: Arc<Session>, st: AppState, tab: String
                         }
                         let from = from.min(session.counters().0);
                         session.resume(from);
+                        // First of all which process this is (#771). The number is the attached session's own: one read
+                        // by the tab's id can be the next start's by now.
+                        if !send(&mut tx, encode_process(session.process(), session.has_exited())).await {
+                            break;
+                        }
                         // Tell the terminal where live output starts, before any output of this
                         // Resume. A later Resume on this socket reuses the offset: what the
                         // terminal got on this connection was never written before it attached.

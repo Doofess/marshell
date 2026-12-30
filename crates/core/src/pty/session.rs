@@ -13,9 +13,9 @@ use stackade_protocol::host::SpawnRequest;
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 /// Called with the exit code when the process ends, and once more when that ran into a fault.
@@ -516,8 +516,23 @@ fn shown_command_line(text: &str) -> Option<String> {
     (!capped.is_empty()).then(|| capped.to_string())
 }
 
+/// The number (generation) of the next process a tab starts. No two processes share one, whichever tab they run in: every core
+/// of this app counts on from the one before, and another run of the app starts anywhere below 2^52. So a number the window or a hook
+/// still holds from an earlier core is no process of this one (#771). It stays below 2^53, which a JavaScript number holds exactly.
+pub(crate) fn next_generation() -> u64 {
+    static LAST: LazyLock<AtomicU64> = LazyLock::new(|| {
+        let mut seed = [0; 8];
+        getrandom::fill(&mut seed).expect("the OS random number generator failed");
+        AtomicU64::new(u64::from_le_bytes(seed) >> 12)
+    });
+    LAST.fetch_add(1, Ordering::Relaxed) + 1
+}
+
 pub struct Session {
     id: String,
+    /// Which process this is, by the number its start was given (`start_is`). Kept with the session, so whoever holds the session
+    /// has its own number, whatever the tab has started since.
+    process: OnceLock<u64>,
     command: Mutex<CommandTrack>,
     /// The folder the shell last reported on this PC (OSC 9;9, or OSC 7 with this PC's host; once the shell attests its
     /// marks, only its attested `633;P;Cwd`).
@@ -617,6 +632,7 @@ impl Session {
 
         let session = Arc::new(Session {
             id: id.clone(),
+            process: OnceLock::new(),
             command: Mutex::new(CommandTrack::starting(
                 spec.classify.as_ref(),
                 spec.initial_command.as_deref(),
@@ -696,6 +712,17 @@ impl Session {
 
     pub fn id(&self) -> &str {
         &self.id
+    }
+
+    /// This session is the start `generation`. For the one who starts it, before anyone can find it by its tab.
+    pub(crate) fn start_is(&self, generation: u64) {
+        let first = self.process.set(generation).is_ok();
+        debug_assert!(first, "the session has a number already");
+    }
+
+    /// The number of this process, which no other has. One that was started for no tab (a test's) gets one here.
+    pub fn process(&self) -> u64 {
+        *self.process.get_or_init(next_generation)
     }
 
     /// The child's process id, if it had one.
@@ -1735,6 +1762,7 @@ mod tests {
     fn bare_with(classify: Option<Classifier>, initial: Option<&str>, nonce: Option<&str>) -> Session {
         Session {
             id: "t-bare".into(),
+            process: OnceLock::new(),
             command: Mutex::new(CommandTrack::starting(classify.as_ref(), initial)),
             cwd: Mutex::new(None),
             output: Mutex::new(Output {

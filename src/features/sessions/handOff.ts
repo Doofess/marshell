@@ -4,8 +4,11 @@ import type { SessionInfo } from "../../generated/SessionInfo";
 /** A shell, by the core that runs it and its tab id there. */
 export type ShellRef = { endpoint: Endpoint; tabId: string };
 
-/** The shell the panel draws. `cwd` is the full folder the core chose; `profileName` is the running shell's, for the header. */
-export type PanelShell = ShellRef & { cwd: string; profileName?: string };
+/**
+ * The shell the panel draws. `cwd` is the full folder the core chose; `profileName` is the running shell's, for the header, and
+ * `generation` its number, for its terminal.
+ */
+export type PanelShell = ShellRef & { cwd: string; profileName?: string; generation?: number };
 
 export type ShellPanelState = {
   panel: PanelShell | null;
