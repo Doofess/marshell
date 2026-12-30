@@ -2105,9 +2105,9 @@ impl RunningCore {
         !self.serve.is_finished()
     }
 
-    /// Kills every session's process tree, deletes the endpoint file (unless a newer core has replaced it),
-    /// then stops the server. Done here and not in a task, because the
-    /// process exits right after this returns.
+    /// Refuses every new terminal from here on, kills every session's process tree, deletes the endpoint file (unless a
+    /// newer core has replaced it), waits at most 5 s for a terminal that was already starting, which ends itself, then
+    /// stops the server. Done here and not in a task, because the process exits right after this returns.
     pub fn shutdown(self) {
         // Before anything ends: the window asks for a new Sidebar Shell as soon as its own has (#764).
         self.state.0.starts.close();
@@ -2132,9 +2132,11 @@ impl RunningCore {
             #[cfg(test)]
             self.state.0.starts.tell(starts::Step::Ended(s));
         }
-        // One that was starting when the door closed isn't among those: it ends itself, and is waited for below.
-        // First, so it starts no new file. It is not waited for: the file it is copying is registered with
-        // History, so the flush below waits for that copy, for 3 s at most; the flush's hurry also makes that copy skip its reindex.
+        // A terminal that was starting when the door closed isn't among those: it ends itself, and is waited for at the end.
+
+        // The importer stops before the flush, so it starts no new file. It is not waited for: the file it is copying is
+        // registered with History, so the flush below waits for that copy, for 3 s at most; the flush's hurry also makes
+        // that copy skip its reindex.
         if let Some(importer) = self.state.0.importer.get() {
             importer.halt();
         }

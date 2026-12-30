@@ -314,6 +314,8 @@ mod tests {
         let session = tokio::task::block_in_place(|| started.recv()).unwrap();
         tokio::task::block_in_place(|| std::thread::spawn(move || core.shutdown()).join()).unwrap();
 
+        // Read at once: the app exits right after the shutdown. A start is over only once its process was killed.
+        let under_way = st.0.starts.door.lock().unwrap().under_way;
         let ended = tokio::task::block_in_place(|| exits(&session));
         // Before the checks: a run that fails leaves no process and no thread that waits behind either.
         end_all([&session]);
@@ -326,6 +328,7 @@ mod tests {
             Some((true, true)),
             "(the history's flush, the endpoint file's removal)"
         );
+        assert_eq!(under_way, 0, "the shutdown returned while a start was under way");
         assert!(ended, "the process outlived the shutdown");
         assert_eq!(answer, (StatusCode::SERVICE_UNAVAILABLE, REFUSED.to_string()));
         assert_eq!(st.live_session_count(), 0);
@@ -455,7 +458,9 @@ mod tests {
         let ran = !session.has_exited();
         sup.shutdown();
         let ended = tokio::task::block_in_place(|| exits(&session));
-        end_all(&old.0.sessions.lock().unwrap().values().cloned().collect::<Vec<_>>());
+        // Out of the map first: its lock is not held while each is ended.
+        let left: Vec<_> = old.0.sessions.lock().unwrap().values().cloned().collect();
+        end_all(&left);
         assert_eq!(refused, (StatusCode::SERVICE_UNAVAILABLE, REFUSED.to_string()));
         assert!(ran);
         assert!(ended);
