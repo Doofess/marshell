@@ -534,10 +534,10 @@ mod while_closing {
         go_on
     }
 
-    async fn one_under_way(st: &AppState) {
+    async fn under_way(st: &AppState, writes: usize) {
         let begun = Instant::now();
-        while st.0.writes.under_way() != 1 {
-            assert!(begun.elapsed() < Duration::from_secs(10), "the write never began");
+        while st.0.writes.under_way() != writes {
+            assert!(begun.elapsed() < Duration::from_secs(10), "a write never began");
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     }
@@ -571,7 +571,7 @@ mod while_closing {
         let go_on = hold(&SAVE_LOCK);
         let (asker, path) = (st.clone(), file.clone());
         let saving = tokio::spawn(async move { save_over(&asker, &path, "old", "the new text").await });
-        one_under_way(&st).await;
+        under_way(&st, 1).await;
 
         let found = close_during(core, go_on, move || std::fs::read_to_string(file).unwrap()).await;
 
@@ -582,24 +582,43 @@ mod while_closing {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_drafts_write_under_way_when_closing_begins_is_on_disk_when_the_shutdown_returns() {
+    async fn the_drafts_writes_under_way_when_closing_begins_are_done_when_the_shutdown_returns() {
         let home = tempfile::tempdir().unwrap();
         let (_folder, file) = a_file();
         let core = core_in(home.path()).await;
         let st = core.state.clone();
+        let (pdf, dropped) = (file.with_file_name("b.pdf"), file.with_file_name("c.txt"));
+        assert_eq!(put_draft(&st, &dropped, "typed").await.0, StatusCode::NO_CONTENT);
         let go_on = hold(&DRAFTS_LOCK);
-        let (asker, path) = (st.clone(), file.clone());
-        let keeping = tokio::spawn(async move { put_draft(&asker, &path, "typed").await });
-        one_under_way(&st).await;
+        let text = tokio::spawn({
+            let st = st.clone();
+            async move { put_draft(&st, &file, "typed").await }
+        });
+        let others = [
+            ("PUT", format!("/v1/drafts/pdf?path={}&base=none&edited=1", enc(&pdf))),
+            ("DELETE", format!("/v1/drafts/one?path={}", enc(&dropped))),
+        ]
+        .map(|(method, uri)| {
+            let st = st.clone();
+            tokio::spawn(async move { send(&st, method, &uri, "notes".into()).await })
+        });
+        under_way(&st, 3).await;
 
         let drafts = crate::paths::drafts_dir(home.path());
         let found = close_during(core, go_on, move || {
-            std::fs::read_dir(drafts).map_or(0, |dir| dir.filter_map(Result::ok).count())
+            let files = |dir: &Path| {
+                let entries = std::fs::read_dir(dir).into_iter().flatten();
+                entries.filter(|e| e.as_ref().unwrap().path().is_file()).count()
+            };
+            (files(&drafts), files(&drafts.join("pdf")))
         })
         .await;
 
-        assert_eq!(found, 1);
-        assert_eq!(keeping.await.unwrap().0, StatusCode::NO_CONTENT);
+        // The text's draft, without the dropped one, and the PDF's bytes with their record.
+        assert_eq!(found, (1, 2));
+        for asked in others.into_iter().chain([text]) {
+            assert_eq!(asked.await.unwrap().0, StatusCode::NO_CONTENT);
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -642,7 +661,7 @@ mod while_closing {
         let st = core.state.clone();
         let go_on = hold(&SAVE_LOCK);
         let saving = tokio::spawn(async move { save_over(&st, &file, "old", "new").await });
-        one_under_way(&core.state).await;
+        under_way(&core.state, 1).await;
 
         let limit = Duration::from_millis(300);
         let begun = Instant::now();

@@ -2115,7 +2115,8 @@ impl RunningCore {
 
     /// Refuses every new terminal and every new write into a person's file from here on, kills every session's process
     /// tree, deletes the endpoint file (unless a newer core has replaced it), waits at most `WRITES_WAIT` for the writes
-    /// under way and at most 5 s for a terminal that was already starting, which ends itself, then stops the server. Done here and not in a task, because the process exits right after this returns.
+    /// under way and at most 5 s for a terminal that was already starting, which ends itself, then stops the server. Done
+    /// here and not in a task, because the process exits right after this returns.
     pub fn shutdown(self) {
         self.shutdown_waiting(WRITES_WAIT);
     }
