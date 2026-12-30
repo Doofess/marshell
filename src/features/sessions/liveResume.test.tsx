@@ -15,6 +15,8 @@ const seen = vi.hoisted(() => ({
   mounts: [] as string[],
   /** Each terminal made, and the number of the process it was made for. */
   madeFor: [] as [string, number | undefined][],
+  /** Each tab's terminal's way to say that it reached a later process. */
+  reached: new Map<string, ((generation: number) => void) | undefined>(),
 }));
 vi.mock("../../lib/api/events", () => ({
   EventSocket: class {
@@ -49,7 +51,8 @@ vi.mock("./LivePalette", async () => ({
 vi.mock("../terminal/TerminalView", async () => {
   const react = await vi.importActual<typeof import("react")>("react");
   return {
-    TerminalView: (props: { tabId: string; generation?: number; autoFocus?: boolean; focusBlocked?: boolean; focusToken?: number }) => {
+    TerminalView: (props: { tabId: string; generation?: number; autoFocus?: boolean; focusBlocked?: boolean; focusToken?: number; onOtherProcess?: (generation: number) => void }) => {
+      seen.reached.set(props.tabId, props.onOtherProcess);
       seen.terminals.set(props.tabId, { autoFocus: props.autoFocus, focusBlocked: props.focusBlocked, focusToken: props.focusToken });
       react.useEffect(() => void (seen.mounts.push(props.tabId), seen.madeFor.push([props.tabId, props.generation])), []);
       return null;
@@ -174,6 +177,20 @@ describe("the process each terminal is made for (#754)", () => {
         await settle();
         expect(madeFor("a")).toEqual([11, 12]);
       }, { plan: true }),
+    SLOW_MS,
+  );
+
+  it(
+    "is the later one a terminal says it reached: it is made anew once, with the row still behind and with the row caught up",
+    () =>
+      withWindow([tab("b", { generation: 3 })], async () => {
+        await select("b");
+        seen.reached.get("b")!(9);
+        await settle();
+        expect(madeFor("b")).toEqual([3, 9]);
+        await frame(tab("b", { generation: 9 }));
+        expect(madeFor("b")).toEqual([3, 9]);
+      }),
     SLOW_MS,
   );
 

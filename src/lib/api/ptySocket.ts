@@ -2,6 +2,7 @@ import { TOKEN_SUBPROTOCOL_PREFIX, WS_SUBPROTOCOL } from "../../generated/consta
 import type { Endpoint } from "../../generated/Endpoint";
 import type { Resize } from "../../generated/Resize";
 import type { TrustedSink } from "./elevated";
+import { beingFilled, onFill } from "./fills";
 import { decodeServerFrame, encodeAck, encodeBinaryString, encodeInput, encodeResize, encodeResume } from "./frames";
 
 export interface PtyHandlers {
@@ -20,6 +21,11 @@ export interface PtyHandlers {
   onExit(code: number): void;
   /** The connection was lost, or a new try failed; it is tried again, for as long as it takes. */
   onDropped?(): void;
+  /**
+   * The tab runs a later process than the one this terminal is for: a Restart or Resume while the connection was down. The connection is
+   * closed for good and nothing entered here went to that process, so the terminal has to be made anew for `generation`.
+   */
+  onOtherProcess?(generation: number): void;
   /** The window's own path for an administrator session refused a keystroke or a size; `message` is the core's sentence. */
   onInputError?(message: string): void;
 }
@@ -40,12 +46,16 @@ export class PtySocket {
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private retries = 0;
   private done = false;
-  /** What the person entered while no connection could take it, in order. Guard: never logged or stored, it may be a password. */
-  private waiting: string[] = [];
-  /** This connection has said which process it reached. */
+  /**
+   * What the person entered while the terminal isn't connected, in order. Null once anything was left out (`leaveOut`), and then nothing
+   * more is kept until it is connected. Guard: never logged or stored, it may be a password.
+   */
+  private waiting: string[] | null = [];
+  /** This connection has said which process it reached, and it is this terminal's. */
   private reached = false;
   /** When the connection was lost, until a new one has said which process it reached. None before the first one. */
   private droppedAt: number | null = null;
+  private readonly stopFills: () => void;
 
   constructor(
     private readonly endpoint: Endpoint,
@@ -55,7 +65,15 @@ export class PtySocket {
     /** The number of the process this terminal is for (`SessionInfo.generation`). Null where nobody knows it yet: then the first it reaches. */
     private process: number | null = null,
   ) {
+    // Guard: that text goes straight to the terminal, ahead of what waits here, and a kept Enter would send it (ADR 0009).
+    this.stopFills = onFill((filled) => filled === tabId && this.leaveOut());
+    this.leaveOutFilled();
     this.connect();
+  }
+
+  /** Connected: what is entered goes straight to the process this terminal is for. */
+  private get connected(): boolean {
+    return this.reached && !this.done && this.ws?.readyState === WebSocket.OPEN;
   }
 
   private connect(): void {
@@ -63,9 +81,7 @@ export class PtySocket {
     const url = `ws://127.0.0.1:${this.endpoint.port}/v1/pty/${encodeURIComponent(this.tabId)}`;
     const ws = new WebSocket(url, [WS_SUBPROTOCOL, TOKEN_SUBPROTOCOL_PREFIX + this.endpoint.token]);
     ws.binaryType = "arraybuffer";
-    let opened = false;
     ws.onopen = () => {
-      opened = true;
       this.leaveOutLate();
       this.retries = 0;
       ws.send(encodeResume(this.processedUpTo));
@@ -83,20 +99,24 @@ export class PtySocket {
         if (!this.reached) this.reach(null, false);
         this.handlers.onLive(frame.seq, frame.sizes);
       } else if (frame.kind === "size") this.handlers.onReplaySizes(frame.sizes);
-      else if (frame.kind === "process") this.reach(frame.generation, frame.ended);
-      else {
+      else if (frame.kind === "process") {
+        if (this.process !== null && frame.generation !== this.process) this.another(ws, frame.generation);
+        else this.reach(frame.generation, frame.ended);
+      } else {
         this.done = true;
-        this.forget();
+        this.leaveOut();
         this.handlers.onExit(frame.code);
       }
     };
     ws.onclose = () => {
       this.ws = null;
+      const dropped = this.reached;
       this.reached = false;
       if (this.done) return;
       // Tries that fail after a drop are part of it, one that opened and named no process too: its time stands.
-      if (opened) this.droppedAt ??= Date.now();
+      if (dropped) this.droppedAt = Date.now();
       this.leaveOutLate();
+      this.leaveOutFilled();
       this.handlers.onDropped?.();
       const delay = Math.min(2000, 100 * 2 ** this.retries++);
       this.retryTimer = setTimeout(() => {
@@ -119,7 +139,7 @@ export class PtySocket {
     const changed = (sink !== null) !== (this.trusted !== null);
     this.trusted = sink;
     // Guard: entered before anyone knew that the shell runs as administrator, so it goes to it by neither path (#754).
-    if (sink) this.forget();
+    if (sink) this.leaveOut();
     if (changed && sink && this.lastSize) this.viaWindow(sink.resize(this.lastSize.cols, this.lastSize.rows));
   }
 
@@ -135,45 +155,73 @@ export class PtySocket {
    * or a throttled window makes every timer late; a clock that went back counts as late too.
    */
   private leaveOutLate(): void {
-    if (this.droppedAt !== null && Math.abs(Date.now() - this.droppedAt) > BACK_WITHIN_MS) this.waiting = [];
+    if (this.droppedAt !== null && Math.abs(Date.now() - this.droppedAt) > BACK_WITHIN_MS) this.leaveOut();
   }
 
-  /** The connection reached the process `generation` (null: the core can't name it): what waits goes to it, or nowhere. */
+  private leaveOutFilled(): void {
+    if (beingFilled(this.tabId)) this.leaveOut();
+  }
+
+  /**
+   * The connection reached another process than this terminal's. Guard: the tab keeps its id over a Restart, so only the number tells the
+   * two apart, and nothing entered while the old shell's screen can still be showing may go to the new one (#754).
+   */
+  private another(ws: WebSocket, generation: number): void {
+    // The core counts up. An earlier one is still there for a moment while a Restart ends it: the next try finds this terminal's own.
+    const later = generation > this.process!;
+    if (later) {
+      this.done = true;
+      this.leaveOut();
+    }
+    ws.close();
+    if (later) this.handlers.onOtherProcess?.(generation);
+  }
+
+  /** The connection reached this terminal's process, `generation` (null: the core can't name it): what waits goes to it, or nowhere. */
   private reach(generation: number | null, ended: boolean): void {
-    // Guard: the tab keeps its id over a Restart, so only the number tells the shell it was entered for from another one (#754).
+    // Again here: the PC can sleep between the opening and this.
+    this.leaveOutLate();
     const same = generation !== null && generation === this.process && !ended;
-    // Fixed from here on: a terminal that a later connection brings to another process is still the first one's.
+    // Fixed from here on: this terminal is for the first process it reached.
     this.process ??= generation;
-    const waited = this.waiting.splice(0);
+    const waited = this.waiting ?? [];
+    this.waiting = [];
     this.reached = true;
     this.droppedAt = null;
     // One frame each, as it was entered: the core reads a key by its frame (`typed`, crates/core/src/server/reports.rs).
     if (same) for (const data of waited) this.send(encodeInput(data));
   }
 
-  /** What the terminal says by itself, such as an answer to a program's question. With no connection it is dropped. */
+  /**
+   * What the terminal says by itself, such as an answer to a program's question. While it isn't connected that is dropped, and what
+   * waits stays: it comes all the time.
+   */
   sendInput(data: string): void {
     if (this.trusted) this.viaWindow(this.trusted.input(data));
-    else this.send(encodeInput(data));
+    else if (this.connected) this.send(encodeInput(data));
   }
 
-  /** What the person entered: a key, a paste, an input method's text. With no connection it waits for one. */
-  enter(data: string): void {
+  /** What the person entered. While the terminal isn't connected it waits, or with `keep` false is left out. */
+  enter(data: string, keep = true): void {
     // An administrator tab's input goes by its own path, connection or none, so none of it ever waits here.
-    if (this.trusted) this.sendInput(data);
-    else if (this.done) return;
-    else if (this.reached && this.ws?.readyState === WebSocket.OPEN) this.sendInput(data);
-    else this.waiting.push(data);
+    if (this.trusted || this.connected) this.sendInput(data);
+    else if (keep) this.waiting?.push(data);
+    else this.leaveOut();
   }
 
-  /** Throws away what waits: the tab was paused, so its person was told that typing sends nothing. */
-  forget(): void {
-    this.waiting = [];
+  /**
+   * Something entered is left out. Guard: while the terminal isn't connected, all that waits goes too and nothing more is kept until it
+   * is, since what is left of a line can be another line (#754). Connected, nothing waits and this does nothing.
+   */
+  leaveOut(): void {
+    if (!this.connected) this.waiting = null;
   }
 
-  /** Raw bytes above 0x7f (an old-style mouse report) can't travel as the window's text, so an administrator session gets none. */
+  /** An old-style mouse report. Raw bytes above 0x7f can't travel as the window's text, so an administrator session gets none. */
   sendBytes(binary: string): void {
-    if (!this.trusted) this.send(encodeBinaryString(binary));
+    if (this.trusted) return;
+    if (this.connected) this.send(encodeBinaryString(binary));
+    else this.leaveOut();
   }
 
   resize(cols: number, rows: number): void {
@@ -203,7 +251,8 @@ export class PtySocket {
 
   close(): void {
     this.done = true;
-    this.forget();
+    this.leaveOut();
+    this.stopFills();
     if (this.ackTimer !== null) clearTimeout(this.ackTimer);
     this.ackTimer = null;
     if (this.retryTimer !== null) clearTimeout(this.retryTimer);

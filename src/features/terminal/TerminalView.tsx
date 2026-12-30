@@ -66,13 +66,17 @@ export function whilePaused(data: string, typed: boolean): "send" | "drop" | "sa
 }
 
 /**
- * Whether the person entered `data` (a key, a paste, an input method's text), so that it waits when there is no connection
- * (`PtySocket.enter`). What xterm says by itself never waits: its answers, focus and mouse reports, and the arrows it makes of the
- * wheel and of Alt+click. F3 with a modifier reads like an answer and a pressed arrow like the wheel's: `typed`, true when a key
- * press sent it, tells them apart.
+ * What becomes of `data` while the terminal isn't connected (`PtySocket`): "kept" for a key, a paste or an input method's text;
+ * "leftOut", which takes all that waits with it, for the mouse (a report, and the arrows xterm makes of the wheel and of Alt+click) and
+ * for a paste with a line break, since nobody pressed Enter for its lines (U+FDD0 is the line break of heldPaste.ts); "own" for what
+ * xterm says by itself all the time, its answers and focus reports. F3 with a modifier reads like an answer and a pressed arrow like
+ * the wheel's: `typed`, true when a key press sent it, tells them apart.
  */
-export const isEntered = (data: string, typed: boolean): boolean =>
-  typed || !(isQueryReply(data) || isTerminalReport(data) || /^(?:\x1b[[O][ABCD])+$/.test(data));
+export function inputKind(data: string, typed: boolean): "kept" | "leftOut" | "own" {
+  if (typed) return "kept";
+  if (isQueryReply(data) || /^\x1b\[[IO]$/.test(data)) return "own";
+  return isTerminalReport(data) || /^(?:\x1b[[O][ABCD])+$/.test(data) || /[\r\n\ufdd0]/.test(data) ? "leftOut" : "kept";
+}
 
 type Props = {
   endpoint: Endpoint;
@@ -114,6 +118,11 @@ type Props = {
   onImagePaste?: (image: Blob) => void;
   /** The process behind this terminal ended (the core's exit frame), after the line saying so is written. Read through a ref. */
   onExited?: (code: number) => void;
+  /**
+   * The tab runs a later process than the one this terminal is made for (a Restart or Resume while the connection was down), by its
+   * number. This terminal takes no more input and hears no more output: it has to be made anew. Read through a ref.
+   */
+  onOtherProcess?: (generation: number) => void;
   /** Says through the window's announcer why a right-click couldn't paste or copy ("Right-click pastes"). */
   announce?: (text: string) => void;
 };
@@ -136,7 +145,7 @@ function loadFont(family: string, size: number, wtFamily?: string): Promise<void
 }
 
 /** One session's terminal. */
-export function TerminalView({ endpoint, tabId, generation, elevated = false, placeholder, onOutput, onSize, autoFocus = true, focusBlocked = false, focusToken = 0, visible = true, paused = false, onBlockedInput, promptJump, onPromptJump, theme = FOLLOW_APP, font = BUNDLED, onImagePaste, onExited, announce }: Props) {
+export function TerminalView({ endpoint, tabId, generation, elevated = false, placeholder, onOutput, onSize, autoFocus = true, focusBlocked = false, focusToken = 0, visible = true, paused = false, onBlockedInput, promptJump, onPromptJump, theme = FOLLOW_APP, font = BUNDLED, onImagePaste, onExited, onOtherProcess, announce }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const meter = useMemo(() => new LatencyMeter(), []);
   const [renderer, setRenderer] = useState<RendererKind>("dom");
@@ -160,6 +169,8 @@ export function TerminalView({ endpoint, tabId, generation, elevated = false, pl
   imagePasteRef.current = onImagePaste;
   const exitedRef = useRef(onExited);
   exitedRef.current = onExited;
+  const otherRef = useRef(onOtherProcess);
+  otherRef.current = onOtherProcess;
   const blockedRef = useRef(onBlockedInput);
   blockedRef.current = onBlockedInput;
   const termRef = useRef<Terminal | null>(null);
@@ -360,6 +371,7 @@ export function TerminalView({ endpoint, tabId, generation, elevated = false, pl
       onLive: (seq, sizes) => replay.live(seq, ...sizes),
       onReplaySizes: (sizes) => replay.size(...sizes),
       onDropped: () => replay.dropped(),
+      onOtherProcess: (process) => otherRef.current?.(process),
       onReset: (seq, screen) => {
         if (screen.length > 0) {
           setGotOutput(true);
@@ -413,8 +425,9 @@ export function TerminalView({ endpoint, tabId, generation, elevated = false, pl
         }
         meter.markInput();
         // Told apart here, as it comes: after a drop xterm may still be drawing old output, and answers the questions in it.
-        if (isEntered(d, typed)) socket.enter(d);
-        else socket.sendInput(d);
+        const kind = inputKind(d, typed);
+        if (kind === "own") socket.sendInput(d);
+        else socket.enter(d, kind === "kept");
       }),
       term.onBinary((d) => core === "live" && !pausedRef.current && socket.sendBytes(d)),
       term.onResize(({ cols, rows }) => {
@@ -548,9 +561,13 @@ export function TerminalView({ endpoint, tabId, generation, elevated = false, pl
     socketRef.current?.setTrusted(elevated ? trustedSink(tabId) : null);
   }, [elevated, tabId, endpoint, fontReady]);
 
-  // What waits for a connection was entered before the pause; sent after Continue it would come out of nowhere.
+  // A paused tab's keys are left out. Told as the pause begins, for what already waits, and as it ends, since the connection can have
+  // dropped in between: what is typed next would go on from keys that were not sent.
   useEffect(() => {
-    if (paused) socketRef.current?.forget();
+    if (!paused) return;
+    const leaveOut = () => socketRef.current?.leaveOut();
+    leaveOut();
+    return leaveOut;
   }, [paused]);
 
   // A changed setting or override restyles the running terminal; no restart.

@@ -135,7 +135,10 @@ export type ActionsState = {
   resuming: string[];
   /** Per tab, how many times a resume has come back ok. The window keys the tab's terminal on it, so a resumed tab gets a fresh attach. */
   resumed: Record<string, number>;
-  /** Per tab, the number of the process its last Restart or Resume started, by the answer: the tab's row may still be behind it (#754). */
+  /**
+   * Per tab, the number of the process its last Restart or Resume started, by the answer or by the terminal that reached it first: the
+   * tab's row may still be behind it (#754).
+   */
   startedProcess: Record<string, number>;
   /** What the core said Resume will run, for each tab whose Resume bar is up: the plan it shows and sends, or why there is none. */
   resumePlans: Record<string, ResumePlanAnswer>;
@@ -1041,8 +1044,20 @@ export class SessionActions {
     if (toast !== undefined) this.showToast(toast);
   }
 
-  /** What gives a tab whose process was started again a new terminal, and that terminal the number to go by. */
+  /**
+   * The tab's terminal came back from a lost connection to a process started since it was made, a Restart's or a Resume's: the tab gets a
+   * new terminal for it now. Whether that start's answer comes later, or never, changes nothing (#754).
+   */
+  reachedProcess(tabId: string, generation: number): void {
+    this.set(this.newTerminal(tabId, { generation }));
+  }
+
+  /**
+   * What gives a tab whose process was started again a new terminal, and that terminal the number to go by. Nothing where the tab has
+   * its terminal for that process, or for a later one, already: the core counts up.
+   */
   private newTerminal(tabId: string, { generation }: { generation?: number }): Partial<ActionsState> {
+    if (generation !== undefined && (this.state.startedProcess[tabId] ?? 0) >= generation) return {};
     return {
       resumed: { ...this.state.resumed, [tabId]: (this.state.resumed[tabId] ?? 0) + 1 },
       ...(generation === undefined ? {} : { startedProcess: { ...this.state.startedProcess, [tabId]: generation } }),

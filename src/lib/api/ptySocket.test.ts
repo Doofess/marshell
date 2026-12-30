@@ -140,7 +140,7 @@ describe("PtySocket: input entered while there is no connection", () => {
   const reach = (ws: FakeWebSocket, generation = SHELL, ended = false) => say(ws, FRAME.PROCESS, ...u64(generation), ended ? 1 : 0);
   const last = () => FakeWebSocket.instances.at(-1)!;
   const inputs = (ws: FakeWebSocket) => ws.sent.filter((f) => f[0] === FRAME.INPUT).map((f) => new TextDecoder().decode(f.subarray(1)));
-  const waiting = (socket: PtySocket) => (socket as unknown as { waiting: string[] }).waiting;
+  const waiting = (socket: PtySocket) => (socket as unknown as { waiting: string[] | null }).waiting ?? [];
   /** Loses the connection, or fails the try under way, and every one after it for `ms`; then the next one is there to be opened. */
   const stayAway = (ms: number) => {
     const back = Date.now() + ms;
@@ -175,8 +175,8 @@ describe("PtySocket: input entered while there is no connection", () => {
     socket.close();
   });
 
-  it("throws it away when the first connection reaches another process, one that has ended, or one it can't compare", () => {
-    for (const [process, reached, ended] of [[SHELL, 8, false], [SHELL, SHELL, true], [null, SHELL, false]] as const) {
+  it("throws it away when the first connection reaches a process that has ended, or one it can't compare", () => {
+    for (const [process, reached, ended] of [[SHELL, SHELL, true], [null, SHELL, false]] as const) {
       const socket = make(process);
       socket.enter("old\r");
       last().open();
@@ -187,6 +187,56 @@ describe("PtySocket: input entered while there is no connection", () => {
       expect(inputs(last())).toEqual(["new"]);
       socket.close();
     }
+  });
+
+  it("gives a later process nothing at all, says which one it reached, once, and lets go of it", () => {
+    for (const drop of [false, true]) {
+      const onOtherProcess = vi.fn();
+      const socket = new PtySocket(endpoint, "tab", { ...handlers, onOtherProcess }, null, SHELL);
+      if (drop) {
+        last().open();
+        reach(last());
+        last().close();
+      }
+      socket.enter("rm ");
+      if (drop) vi.runOnlyPendingTimers();
+      const ws = last();
+      ws.open();
+      reach(ws, 8);
+      expect(onOtherProcess.mock.calls, `${drop}`).toEqual([[8]]);
+      expect(ws.readyState).toBe(FakeWebSocket.CLOSED);
+      // The rest of the line, while the old shell's screen can still be showing.
+      socket.enter("x\r");
+      socket.enter("\x1b[A", false);
+      socket.sendBytes("\x1b[M !!");
+      expect(inputs(ws)).toEqual([]);
+      expect(waiting(socket)).toEqual([]);
+      // Its view is made anew; this one never tries again.
+      const made = FakeWebSocket.instances.length;
+      vi.runAllTimers();
+      expect(FakeWebSocket.instances).toHaveLength(made);
+      socket.close();
+    }
+  });
+
+  it("tries again when it still finds the process before its own, and keeps what waits for its own", () => {
+    // A Restart gives the row its number a moment before the old process leaves the core's list.
+    const onOtherProcess = vi.fn();
+    const socket = new PtySocket(endpoint, "tab", { ...handlers, onOtherProcess }, null, SHELL);
+    socket.enter("a");
+    const old = last();
+    old.open();
+    reach(old, 6);
+    socket.enter("b");
+    expect(inputs(old)).toEqual([]);
+    vi.runOnlyPendingTimers();
+    vi.setSystemTime(Date.now() + 60_000);
+    expect(last()).not.toBe(old);
+    last().open();
+    reach(last());
+    expect(inputs(last())).toEqual(["a", "b"]);
+    expect(onOtherProcess).not.toHaveBeenCalled();
+    socket.close();
   });
 
   it("keeps it over a drop that is over within 2 seconds, and sends it once the new connection names the same process", () => {
@@ -206,21 +256,95 @@ describe("PtySocket: input entered while there is no connection", () => {
     socket.close();
   });
 
-  it("leaves it out after a longer drop, by the clock, and keeps what is entered once the connection is back", () => {
+  it("leaves it out after a longer drop, by the clock, with all that is entered until the process is named", () => {
     // A sleeping PC or a throttled window: the timer is late, or the clock goes back meanwhile.
     for (const now of [102_001, 4_000_000, 50_000]) {
       const socket = connected();
       vi.setSystemTime(100_000);
       last().close();
-      socket.enter("rm x\r");
+      socket.enter("rm -rf /tmp/a ");
       vi.runOnlyPendingTimers();
       vi.setSystemTime(now);
       last().open();
-      socket.enter("new");
+      // The rest of that line: alone it would be another one.
+      socket.enter("b\r");
       reach(last());
+      expect(inputs(last()), `${now}`).toEqual([]);
+      socket.enter("new");
       expect(inputs(last()), `${now}`).toEqual(["new"]);
       socket.close();
     }
+  });
+
+  it("leaves it out when the 2 seconds run out between the opening and the process's name", () => {
+    const socket = connected();
+    vi.setSystemTime(100_000);
+    last().close();
+    socket.enter("rm x\r");
+    vi.runOnlyPendingTimers();
+    last().open();
+    // The PC slept.
+    vi.setSystemTime(100_000 + 3_600_000);
+    reach(last());
+    expect(inputs(last())).toEqual([]);
+    socket.close();
+  });
+
+  it("keeps nothing more, until the process is named, once anything was left out", () => {
+    const leaves: [string, (socket: PtySocket) => void][] = [
+      ["a paste with a line break, the wheel, Alt+click, a mouse report", (socket) => socket.enter("one\rtwo", false)],
+      ["an old-style mouse report", (socket) => socket.sendBytes("\x1b[M !\xff")],
+      ["a pause", (socket) => socket.leaveOut()],
+    ];
+    for (const [name, leave] of leaves)
+      for (const first of [true, false]) {
+        const socket = first ? make() : connected();
+        if (!first) stayAway(100);
+        socket.enter("rm -rf /tmp/a ");
+        leave(socket);
+        expect(waiting(socket), name).toEqual([]);
+        socket.enter("b");
+        last().open();
+        socket.enter("\r");
+        reach(last());
+        expect(inputs(last()), `${name}, ${first}`).toEqual([]);
+        // The next drop is a new one.
+        stayAway(100);
+        socket.enter("c");
+        last().open();
+        reach(last());
+        expect(inputs(last()), `${name}, ${first}`).toEqual(["c"]);
+        socket.close();
+      }
+  });
+
+  it("sends the same while the connection is up, and leaves nothing out for it", () => {
+    const socket = connected();
+    socket.enter("one\rtwo", false);
+    socket.sendBytes("\x1b[M !!");
+    socket.leaveOut();
+    socket.enter("a");
+    expect(inputs(last())).toEqual(["one\rtwo", "\x1b[M !!", "a"]);
+    stayAway(100);
+    socket.enter("b");
+    last().open();
+    reach(last());
+    expect(inputs(last())).toEqual(["b"]);
+    socket.close();
+  });
+
+  it("drops what the terminal says by itself and keeps what is entered around it", () => {
+    const socket = make();
+    socket.enter("a");
+    socket.sendInput("\x1b[I");
+    socket.sendInput("\x1b[1;1R");
+    socket.enter("b");
+    last().open();
+    // Open, it can still turn out to be another process's.
+    socket.sendInput("\x1b[O");
+    reach(last());
+    expect(inputs(last())).toEqual(["a", "b"]);
+    socket.close();
   });
 
   it("takes several failed tries in a row for one drop, one that opened and named no process included", () => {
@@ -260,7 +384,7 @@ describe("PtySocket: input entered while there is no connection", () => {
     const ends: [string, (socket: PtySocket) => void][] = [
       ["closed", (socket) => socket.close()],
       ["exited", () => say(last(), FRAME.EXIT, 0, 0, 0, 0)],
-      ["forgotten", (socket) => socket.forget()],
+      ["left out", (socket) => socket.leaveOut()],
     ];
     for (const [name, end] of ends) {
       const socket = make();
@@ -342,12 +466,6 @@ describe("PtySocket: input entered while there is no connection", () => {
       reach(last(), next);
       expect(inputs(last()), `${next}`).toEqual(sent);
     }
-    // Another process reached since is not the one this terminal is for.
-    stayAway(100);
-    socket.enter("a");
-    last().open();
-    reach(last(), 8);
-    expect(inputs(last())).toEqual([]);
     socket.close();
   });
 });
@@ -384,6 +502,7 @@ describe("PtySocket for an administrator session", () => {
     const socket = new PtySocket(endpoint, "tab", handlers);
     const ws = FakeWebSocket.instances[0]!;
     ws.open();
+    ws.onmessage?.({ data: new Uint8Array([FRAME.PROCESS, 0, 0, 0, 0, 0, 0, 0, 7, 0]).buffer });
     socket.sendInput("ls");
     socket.resize(100, 30);
     expect(opcodes(ws)).toEqual([FRAME.RESUME, FRAME.INPUT, FRAME.RESIZE]);

@@ -2593,6 +2593,7 @@ export function LiveApp() {
                 generation={Math.max(info?.generation ?? 0, startedProcess[row.id] ?? 0) || undefined}
                 elevated={info?.elevated === true}
                 placeholder={startingTexts[row.id]}
+                onOtherProcess={(generation) => actions.reachedProcess(row.id, generation)}
                 onOutput={() => setStartingTexts((t) => without(t, row.id))}
                 onSize={onSize}
                 {...focus}
