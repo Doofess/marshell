@@ -2306,7 +2306,7 @@ pub(crate) fn harness_argv(profile: &Profile, line: String) -> Vec<String> {
 
 /// The argv that runs `line` in `profile`'s shell, the way an agent session does: PowerShell stays open after it,
 /// `cmd /k` stays open, and a POSIX shell runs it and then replaces itself with a login shell. No integration. In Git
-/// Bash only an agent's line keeps the shell after a Ctrl+C (`harness_argv`).
+/// Bash only a harness's line keeps the shell after a Ctrl+C (`harness_argv`).
 pub(crate) fn line_argv(profile: &Profile, mut line: String) -> Vec<String> {
     let mut argv = profile.command.clone();
     match profile.family {
