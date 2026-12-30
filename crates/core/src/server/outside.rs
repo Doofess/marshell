@@ -1223,7 +1223,8 @@ mod tests {
             ]
         );
         let sh = run("sh").await;
-        assert_eq!(sh.argv, ["bash", "-c", format!("{line}; exec \"$SHELL\" -l").as_str()]);
+        let stays = format!("trap : INT; {line}; exec \"$SHELL\" -l");
+        assert_eq!(sh.argv, ["bash", "-c", stays.as_str()]);
         // The profile's own variables are all it has: no preset's, and no `bin` folder in a PATH.
         assert_eq!(ps.env, [("EDITOR".to_string(), "vim".to_string())]);
     }

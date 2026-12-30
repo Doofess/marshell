@@ -464,9 +464,11 @@ async fn resume_of_a_wsl_session_opens_its_distros_profile() {
     // The distro name is spelled in another case in the sidecar than in the profile.
     let _transcript_dir = index_wsl_session(&env, "ubuntu");
 
+    // Wide enough for the distro's line up to the id in one row.
+    let wide = json!({ "cols": 160, "rows": 24 });
     let (status, text) = call(
         &env.app,
-        req("POST", &format!("/v1/history/claude/{ID}/resume"), Some(resume_body())),
+        req("POST", &format!("/v1/history/claude/{ID}/resume"), Some(wide)),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{text}");

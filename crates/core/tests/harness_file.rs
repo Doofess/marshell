@@ -509,6 +509,15 @@ fn git_bash() -> Vec<Shell> {
     both_ways([("git-bash", command, ShellFamily::Posix)].into_iter())
 }
 
+/// Git's bash as a profile the person added, a copy of the built-in one under an id of its own, both ways.
+fn added_bash() -> Vec<Shell> {
+    let copy = |shell: Shell| Shell {
+        id: "custom-1",
+        ..shell
+    };
+    git_bash().into_iter().map(copy).collect()
+}
+
 /// Command Prompt as it is detected, with shell integration, and with an argument of its own, without.
 fn command_prompts() -> Vec<Shell> {
     [
@@ -625,6 +634,11 @@ async fn prompts(rig: &Rig, st: &AppState, tab: &str, what: &str) {
 /// only while something still runs below the shell, until `returned`. Where cmd asks whether to end the batch job, the
 /// answer is Y. Whether the shell is still there.
 async fn interrupt(st: &AppState, tab: &str, what: &str, returned: impl Fn() -> bool) -> bool {
+    interrupt_with(st, tab, what, b"\x03", returned).await
+}
+
+/// `interrupt`, with `keys` for its Ctrl+C.
+async fn interrupt_with(st: &AppState, tab: &str, what: &str, keys: &[u8], returned: impl Fn() -> bool) -> bool {
     const ASKS: &str = "Terminate batch job";
     let session = st.session(tab).unwrap();
     let runs = || session.foreground_chain().is_none_or(|chain| !chain.is_empty());
@@ -640,7 +654,12 @@ async fn interrupt(st: &AppState, tab: &str, what: &str, returned: impl Fn() -> 
             tokio::time::sleep(Duration::from_millis(100)).await;
             session.write_input(b"\r".to_vec());
         } else if asked == 0 && sent.is_none_or(|at| at.elapsed() > Duration::from_secs(4)) && runs() {
-            session.write_input(b"\x03".to_vec());
+            for (n, key) in keys.iter().enumerate() {
+                if n > 0 {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                session.write_input(vec![*key]);
+            }
             sent = Some(Instant::now());
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -719,6 +738,40 @@ async fn only_a_harness_in_git_bash_gets_the_variable() {
 #[tokio::test]
 async fn only_a_harness_in_command_prompt_gets_the_variable() {
     only_the_harness_gets_the_variable(command_prompts()).await;
+}
+
+/// The shell stays, and takes a line, after `keys` stop a harness installed as each of `hows`.
+async fn the_shell_outlives(shells: Vec<Shell>, hows: &[Installed], keys: &[u8]) {
+    common::allow_ctrl_c_in_children();
+    for shell in shells {
+        for &how in hows {
+            let what = format!("{how:?}, {} Ctrl+C, {shell:?}", keys.len());
+            let rig = Rig::new(&shell, PLAIN, how, &["stay"], None);
+            let st = rig.state();
+            let tab = rig.start(&st).await;
+            logs(&rig, &st, &tab, 1, &what).await;
+            let returned = || st.registry().harness_running(&tab) == Some(false);
+            let left = interrupt_with(&st, &tab, &what, keys, returned).await;
+            assert!(left, "{what}: the shell after Ctrl+C\n{}", screen(&st, &tab));
+            lookup_of_the_shell(&rig, &st, &tab, &what).await;
+            stop(&st, &tab);
+        }
+    }
+}
+
+/// A second Ctrl+C right after the first ended Git Bash every time before its line's `trap` (#648, #767). Known limit, so
+/// only a batch file here: a program can be gone at the first, and the second then meets the next bash while it starts,
+/// which can end or freeze it.
+#[tokio::test]
+async fn a_second_ctrl_c_leaves_git_bash_its_shell() {
+    the_shell_outlives(git_bash(), &[Installed::Cmd], b"\x03\x03").await;
+}
+
+/// A bash the person added keeps its shell as the built-in one does (#767).
+#[tokio::test]
+async fn ctrl_c_leaves_an_added_bash_its_shell() {
+    the_shell_outlives(added_bash(), &[Installed::Exe, Installed::Cmd], b"\x03").await;
+    the_shell_outlives(added_bash(), &[Installed::Cmd], b"\x03\x03").await;
 }
 
 /// Launches and then restarts the harness in `shell`: each time the helper on PATH runs, with the harness's own
