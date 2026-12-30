@@ -318,8 +318,7 @@ impl Rig {
         assert_eq!(status, StatusCode::OK, "{what}: {body}");
         let tab = body["tab_id"].as_str().unwrap().to_string();
         let session = st.session(&tab).unwrap();
-        // The shell draws its prompt before it takes a line.
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        prompts(self, st, &tab, &format!("{what}\n{line}")).await;
         session.write_input(line.as_bytes().to_vec());
         tokio::time::sleep(Duration::from_millis(300)).await;
         session.write_input(b"\r".to_vec());
@@ -597,6 +596,31 @@ async fn logs(rig: &Rig, st: &AppState, tab: &str, count: usize, what: &str) {
     }
 }
 
+/// Waits until the shell of `tab` has drawn a prompt that nothing is typed at yet: the last line on the screen, and the
+/// prompt alone. An earlier prompt has the line that was typed at it, so it never counts. A line typed before the prompt
+/// can have its Enter run ahead of it in Git Bash (#741).
+async fn prompts(rig: &Rig, st: &AppState, tab: &str, what: &str) {
+    let start = Instant::now();
+    loop {
+        let shown = screen(st, tab);
+        let last = shown.trim_end().lines().last().unwrap_or_default();
+        let at_prompt = match rig.profile.family {
+            ShellFamily::PowerShell => last.starts_with("PS ") && last.ends_with('>'),
+            ShellFamily::Cmd => last.get(1..3) == Some(r":\") && last.ends_with('>'),
+            // Git Bash's own prompt ends in a line of `$`.
+            _ => last == "$",
+        };
+        if at_prompt {
+            return;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "{what}: the shell never drew its prompt: {shown}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 /// Stops the harness of `tab`, whose helper stays, with Ctrl+C as a person does: once it runs, on its own, and again
 /// only while something still runs below the shell, until `returned`. Where cmd asks whether to end the batch job, the
 /// answer is Y. Whether the shell is still there.
@@ -629,8 +653,7 @@ async fn lookup_of_the_shell(rig: &Rig, st: &AppState, tab: &str, what: &str) ->
     let before = rig.logged().len();
     let line = rig.after();
     let session = st.session(tab).unwrap();
-    // The shell's own prompt, which it draws once it has taken over from the launch line.
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    prompts(rig, st, tab, what).await;
     session.write_input(line.into_bytes());
     tokio::time::sleep(Duration::from_millis(200)).await;
     session.write_input(b"\r".to_vec());
@@ -656,18 +679,13 @@ async fn only_the_harness_gets_the_variable(shells: Vec<Shell>) {
 
                 restart(&st, &tab, "plan").await;
                 logs(&rig, &st, &tab, 3, &what).await;
-                // Bash ends with a program that Ctrl+C stops, whichever file starts it: no shell is left then. A batch
-                // file's cmd ends by itself.
-                let ends_too = shell.family == ShellFamily::Posix && how != Installed::Cmd;
+                // The shell stays, whichever file starts the harness (Git Bash by its line's `trap`, #648).
                 let left = interrupt(&st, &tab, &what, || st.registry().harness_running(&tab) == Some(false)).await;
-                let after_ctrl_c = match left {
-                    true => lookup_of_the_shell(&rig, &st, &tab, &what).await,
-                    false => json!(preset),
-                };
+                assert!(left, "{what}: the shell after Ctrl+C\n{}", screen(&st, &tab));
+                let after_ctrl_c = lookup_of_the_shell(&rig, &st, &tab, &what).await;
                 let shown = screen(&st, &tab);
                 stop(&st, &tab);
 
-                assert_eq!(left, !ends_too, "{what}: the shell after Ctrl+C\n{shown}");
                 assert_eq!(
                     [after_its_end, after_ctrl_c],
                     [json!(preset), json!(preset)],

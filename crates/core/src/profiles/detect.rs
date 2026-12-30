@@ -2285,8 +2285,16 @@ pub fn resume_line(
     build_line(profile, agents, agent, program, None, &extra, mode, false)
 }
 
-/// `line_argv` for a harness's line, one `build_line` wrote: Command Prompt's goes as `cmd_words`.
+/// What a harness's line begins with in Git Bash: a bash that runs a `-c` line ends with a program that Ctrl+C stops, and
+/// one that traps the Ctrl+C stays (#648). Guard: `:`, never `''`, which the harness would inherit and get no Ctrl+C.
+pub(crate) const GIT_BASH_STAYS: &str = "trap : INT; ";
+
+/// `line_argv` for a harness's line, one `build_line` wrote: Command Prompt's goes as `cmd_words`, and Git Bash's after
+/// `GIT_BASH_STAYS`.
 pub(crate) fn harness_argv(profile: &Profile, line: String) -> Vec<String> {
+    if profile.id == "git-bash" && profile.family == ShellFamily::Posix {
+        return line_argv(profile, format!("{GIT_BASH_STAYS}{line}"));
+    }
     if profile.family != ShellFamily::Cmd {
         return line_argv(profile, line);
     }
@@ -2297,7 +2305,8 @@ pub(crate) fn harness_argv(profile: &Profile, line: String) -> Vec<String> {
 }
 
 /// The argv that runs `line` in `profile`'s shell, the way an agent session does: PowerShell stays open after it,
-/// `cmd /k` stays open, and a POSIX shell runs it and then replaces itself with a login shell. No integration.
+/// `cmd /k` stays open, and a POSIX shell runs it and then replaces itself with a login shell. No integration. In Git
+/// Bash only a harness's line keeps the shell after a Ctrl+C (`harness_argv`).
 pub(crate) fn line_argv(profile: &Profile, mut line: String) -> Vec<String> {
     let mut argv = profile.command.clone();
     match profile.family {
@@ -3507,7 +3516,10 @@ mod tests {
     fn git_bash_returns_to_its_own_path() {
         let gb = profile("git-bash", &["C:\\Git\\bin\\bash.exe", "-l"], ShellFamily::Posix);
         let argv = launch_argv(&gb, Some("claude"), None, None).unwrap();
-        assert_eq!(argv.last().unwrap(), "claude; exec 'C:\\Git\\bin\\bash.exe' -l");
+        assert_eq!(
+            argv.last().unwrap(),
+            "trap : INT; claude; exec 'C:\\Git\\bin\\bash.exe' -l"
+        );
     }
 
     #[test]
@@ -5209,6 +5221,12 @@ mod tests {
         );
         let sh = profile("bash", &["bash", "-l"], ShellFamily::Posix);
         assert_eq!(line(&sh), ["bash", "-l", "-c", "tool go; exec \"$SHELL\" -l"]);
+        // Only a harness's line outlives Ctrl+C (`harness_argv`, #648).
+        let git_bash = profile("git-bash", &["C:/Git/bin/bash.exe"], ShellFamily::Posix);
+        assert_eq!(
+            line(&git_bash),
+            ["C:/Git/bin/bash.exe", "-c", "tool go; exec 'C:/Git/bin/bash.exe' -l"]
+        );
         let wsl = profile("wsl", &["wsl.exe"], ShellFamily::Wsl);
         assert_eq!(
             line(&wsl),
@@ -5278,7 +5296,8 @@ mod tests {
                 "C:/Git/bin/bash.exe",
                 "-l",
                 "-c",
-                &format!("tool go; {printf}; exec 'C:/Git/bin/bash.exe' -l")
+                // #648: the shell outlives a harness that Ctrl+C stops.
+                &format!("trap : INT; tool go; {printf}; exec 'C:/Git/bin/bash.exe' -l")
             ]
         );
         let wsl = profile("wsl", &["wsl.exe", "-d", "Ubuntu"], ShellFamily::Wsl);
