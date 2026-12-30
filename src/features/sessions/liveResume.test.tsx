@@ -172,10 +172,10 @@ describe("the process each terminal is made for (#754)", () => {
         await select("a");
         expect(madeFor("a")).toEqual([11]);
         seen.window!.onMenuRun!("a", "resume", { x: 0, y: 0 });
-        await settle();
+        await vi.waitFor(() => expect(answer.started).toHaveLength(1));
         answer.started[0]!();
         await settle();
-        expect(madeFor("a")).toEqual([11, 12]);
+        await vi.waitFor(() => expect(madeFor("a")).toEqual([11, 12]));
       }, { plan: true }),
     SLOW_MS,
   );
@@ -202,7 +202,8 @@ describe("the process each terminal is made for (#754)", () => {
         await frame(tab("b"), tab("panel1", { agent: null, harness: undefined, generation: 5 }));
         expect(madeFor("panel1")).toEqual([5, 5]);
         // The panel's next shell.
-        expect(madeFor("panel2")).toEqual([6]);
+        await vi.waitFor(() => expect(madeFor("panel2")).toEqual([6]));
+        expect(madeFor("panel1")).toEqual([5, 5]);
       }, { plan: true }),
     SLOW_MS,
   );
