@@ -588,7 +588,7 @@ export function LiveApp() {
   }, [settled, loaded, selectedId, view.panes, dispatch]);
   useEffect(() => () => actions.dispose(), [actions]);
   useEffect(() => actions.endPresses(), [actions, infos]);
-  const { toast, closing, restarting, restartLoading, reopening, pauseBar, renaming, focusToken, resuming, resumed } = useSyncExternalStore(actions.subscribe, actions.getState);
+  const { toast, closing, restarting, restartLoading, reopening, pauseBar, renaming, focusToken, resuming, resumed, startedProcess } = useSyncExternalStore(actions.subscribe, actions.getState);
   // Empty windows open the launcher after onboarding, except while Reopen needs the checkbox and the keyboard.
   useEffect(() => {
     if (reopening) setLauncherOpen(false);
@@ -1678,7 +1678,7 @@ export function LiveApp() {
     setFailedFor(null);
     sessions
       .shellPanel(ep, ask.cwd, { ...size.current, terminal_background: backgroundOf(undefined) }, ask.tabId)
-      .then((res) => shellDispatch({ type: "started", shell: { endpoint: ep, tabId: res.tabId, cwd: res.cwd, profileName: res.profileName } }))
+      .then((res) => shellDispatch({ type: "started", shell: { endpoint: ep, tabId: res.tabId, cwd: res.cwd, profileName: res.profileName, generation: res.generation } }))
       .catch((e: unknown) => {
         // Said once, here: the failure stands until the person asks again (Try again).
         console.warn("Could not start the shell panel", e);
@@ -1758,7 +1758,7 @@ export function LiveApp() {
     [endpoint, announce],
   );
   const shellTerminal = useMemo(
-    () => (panelTab && endpoint ? <TerminalView key={panelTab.tabId} endpoint={endpoint} tabId={panelTab.tabId} autoFocus={false} theme={themeFor(undefined)} font={terminalFont} onImagePaste={(image) => void addImage(panelTab.tabId, image)} onExited={() => shellExited(panelTab.tabId)} announce={announce} /> : null),
+    () => (panelTab && endpoint ? <TerminalView key={panelTab.tabId} endpoint={endpoint} tabId={panelTab.tabId} generation={panelTab.generation} autoFocus={false} theme={themeFor(undefined)} font={terminalFont} onImagePaste={(image) => void addImage(panelTab.tabId, image)} onExited={() => shellExited(panelTab.tabId)} announce={announce} /> : null),
     [endpoint, panelTab, themeFor, terminalFont, shellExited, announce],
   );
 
@@ -2588,6 +2588,9 @@ export function LiveApp() {
                 key={`${row.id}:${resumed[row.id] ?? 0}`}
                 endpoint={endpoint}
                 tabId={row.id}
+                // After a Restart or Resume the row may still be behind the answer, and a later start puts it ahead. The core counts
+                // up, so the larger number is the later process (#754). The terminal reads this once, when it is made.
+                generation={Math.max(info?.generation ?? 0, startedProcess[row.id] ?? 0) || undefined}
                 elevated={info?.elevated === true}
                 placeholder={startingTexts[row.id]}
                 onOutput={() => setStartingTexts((t) => without(t, row.id))}
@@ -2623,7 +2626,7 @@ export function LiveApp() {
         </div>
       );
     },
-    [endpoint, panelTab?.tabId, heldRow, resumed, infos, profiles, detections, detectionFailed, startResume, startingTexts, onSize, launcherOpen, reopening, overlay, review, focusedId, focusToken, linkHeld, promptJump, onPromptJump, themeFor, overrideOf, terminalFont],
+    [endpoint, panelTab?.tabId, heldRow, resumed, startedProcess, infos, profiles, detections, detectionFailed, startResume, startingTexts, onSize, launcherOpen, reopening, overlay, review, focusedId, focusToken, linkHeld, promptJump, onPromptJump, themeFor, overrideOf, terminalFont],
   );
 
   if (error) {

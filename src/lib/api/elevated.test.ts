@@ -92,6 +92,15 @@ describe("the window's trusted path", () => {
     });
   });
 
+  it("passes on the number of the process that started, on either path (#754)", async () => {
+    const ask = vi.fn().mockResolvedValue({ tab_id: "t1", generation: 42 });
+    const viaApi = vi.fn().mockResolvedValue({ ok: true, generation: 43 });
+    for (const [elevated, generation] of [[true, 42], [false, 43]] as const) {
+      expect(await resumeSession(elevated, "t1", size, viaApi, ask)).toEqual({ ok: true, generation });
+      expect(await restartSession(elevated, "t1", "plan", size, viaApi, ask)).toEqual({ ok: true, generation });
+    }
+  });
+
   it("resumes and restarts any other row through the API", async () => {
     const ask = vi.fn();
     const viaApi = vi.fn().mockResolvedValue({ ok: true });

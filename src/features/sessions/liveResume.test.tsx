@@ -13,6 +13,8 @@ const seen = vi.hoisted(() => ({
   hidden: undefined as readonly string[] | undefined,
   terminals: new Map<string, { autoFocus?: boolean; focusBlocked?: boolean; focusToken?: number }>(),
   mounts: [] as string[],
+  /** Each terminal made, and the number of the process it was made for. */
+  madeFor: [] as [string, number | undefined][],
 }));
 vi.mock("../../lib/api/events", () => ({
   EventSocket: class {
@@ -47,15 +49,15 @@ vi.mock("./LivePalette", async () => ({
 vi.mock("../terminal/TerminalView", async () => {
   const react = await vi.importActual<typeof import("react")>("react");
   return {
-    TerminalView: (props: { tabId: string; autoFocus?: boolean; focusBlocked?: boolean; focusToken?: number }) => {
+    TerminalView: (props: { tabId: string; generation?: number; autoFocus?: boolean; focusBlocked?: boolean; focusToken?: number }) => {
       seen.terminals.set(props.tabId, { autoFocus: props.autoFocus, focusBlocked: props.focusBlocked, focusToken: props.focusToken });
-      react.useEffect(() => void seen.mounts.push(props.tabId), []);
+      react.useEffect(() => void (seen.mounts.push(props.tabId), seen.madeFor.push([props.tabId, props.generation])), []);
       return null;
     },
   };
 });
 // The core, for the one test that presses Resume: `plan` makes its routes answer, and each start waits in `started`.
-const answer = vi.hoisted(() => ({ plan: false, started: [] as (() => void)[] }));
+const answer = vi.hoisted(() => ({ plan: false, started: [] as (() => void)[], panels: 0 }));
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: (command: string) =>
     command === "elevated_resume" ? new Promise<void>((resolve) => answer.started.push(() => resolve())) : new Promise(() => {}),
@@ -106,7 +108,8 @@ beforeAll(async () => {
     if (answer.plan && path.endsWith("/resume-plan"))
       return Promise.resolve(Response.json({ start: { kind: "shell", profile: "PowerShell 7" }, directory: "C:\\dev\\app" }));
     if (answer.plan && path.endsWith("/resume"))
-      return new Promise((resolve) => answer.started.push(() => resolve(Response.json({ tab_id: "a" }))));
+      return new Promise((resolve) => answer.started.push(() => resolve(Response.json({ tab_id: "a", generation: 12 }))));
+    if (answer.plan && path.endsWith("/shell-panel")) return Promise.resolve(Response.json({ tab_id: `panel${++answer.panels}`, cwd: "C:\\dev\\app", generation: 4 + answer.panels }));
     return Promise.reject(new Error("no core"));
   });
   vi.spyOn(console, "error").mockImplementation(() => {});
@@ -125,10 +128,10 @@ async function withWindow(first: SessionInfo[], body: (shown: { textContent: str
   const container = doc.createElement("div");
   doc.body.appendChild(container);
   const root = createRoot(container);
-  Object.assign(seen, { window: undefined, hidden: undefined, mounts: [] });
+  Object.assign(seen, { window: undefined, hidden: undefined, mounts: [], madeFor: [] });
   seen.terminals.clear();
   fetched.length = 0;
-  Object.assign(answer, { plan, started: [] });
+  Object.assign(answer, { plan, started: [], panels: 0 });
   socket.sessions = undefined;
   root.render(createElement(LiveApp));
   try {
@@ -153,6 +156,40 @@ const paletteResume = async () => {
   return !seen.hidden!.includes("resume");
 };
 const askedForAPlan = () => fetched.filter((url) => url.includes("resume-plan"));
+
+describe("the process each terminal is made for (#754)", () => {
+  const madeFor = (id: string) => seen.madeFor.filter(([tabId]) => tabId === id).map(([, generation]) => generation);
+
+  it(
+    "is its row's for a tab, and after a Resume the one the answer names, where the row is still behind it",
+    () =>
+      withWindow([ended("a", { generation: 11 }), tab("b", { generation: 3 })], async () => {
+        await select("b");
+        expect(madeFor("b")).toEqual([3]);
+        await select("a");
+        expect(madeFor("a")).toEqual([11]);
+        seen.window!.onMenuRun!("a", "resume", { x: 0, y: 0 });
+        await settle();
+        answer.started[0]!();
+        await settle();
+        expect(madeFor("a")).toEqual([11, 12]);
+      }, { plan: true }),
+    SLOW_MS,
+  );
+
+  it(
+    "is the panel's own shell for the Sidebar Shell, and the same one for the tab it is opened as",
+    () =>
+      withWindow([tab("b")], async () => {
+        await vi.waitFor(() => expect(madeFor("panel1")).toEqual([5]));
+        await frame(tab("b"), tab("panel1", { agent: null, harness: undefined, generation: 5 }));
+        expect(madeFor("panel1")).toEqual([5, 5]);
+        // The panel's next shell.
+        expect(madeFor("panel2")).toEqual([6]);
+      }, { plan: true }),
+    SLOW_MS,
+  );
+});
 
 describe.each([
   ["a harness's tab", {}],

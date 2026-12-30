@@ -186,6 +186,27 @@ describe("restart in another mode", () => {
     expect(actions.getState().restarting).toBeNull();
     expect(actions.getState().focusToken).toBeGreaterThan(before);
   });
+  it("keeps the number of the process a Restart or Resume started, in the change that moves the key, and of none that was refused (#754)", async () => {
+    const start = vi.fn().mockResolvedValueOnce({ ok: true, generation: 42 }).mockResolvedValueOnce({ ok: true, generation: 43 }).mockResolvedValue({ ok: false, reason: "No." });
+    const resumePlan = vi.fn().mockResolvedValue({ ok: true, plan: { start: { kind: "shell", profile: "PowerShell 7" } } });
+    const row = { ...agentInfo };
+    const actions = new SessionActions({
+      api: { close: vi.fn(), reopen: vi.fn(), rename: vi.fn(), reorder: vi.fn(), resume: start, restart: start, pause: vi.fn(), cont: vi.fn(), resumePlan },
+      context: () => ({ endpoint, infos: [row], selectedId: "a" }),
+      select: vi.fn(),
+    });
+    const seen: [number | undefined, number | undefined][] = [];
+    actions.subscribe(() => seen.push([actions.getState().resumed.a, actions.getState().startedProcess.a]));
+    actions.askRestart("a", "bypass");
+    await actions.confirmRestart();
+    expect(seen.at(-1)).toEqual([1, 42]);
+    row.state = { kind: "exited", code: 0 };
+    await actions.resume("a");
+    expect(actions.getState()).toMatchObject({ resumed: { a: 2 }, startedProcess: { a: 43 } });
+    await actions.resume("a");
+    expect(actions.getState()).toMatchObject({ resumed: { a: 2 }, startedProcess: { a: 43 } });
+    expect(new Set(seen.map(([count, process]) => `${count} ${process}`))).toEqual(new Set(["undefined undefined", "1 42", "2 43"]));
+  });
   it("a refusal shows the core's reason in the toast and leaves resumed alone", async () => {
     const { actions } = restartSetup(vi.fn().mockResolvedValue({ ok: false, reason: "It is already starting." }));
     actions.askRestart("a", "bypass");

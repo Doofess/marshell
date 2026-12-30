@@ -30,7 +30,7 @@ import { holdRightButton } from "./rightButton";
 import { takeRightClick } from "./rightClickPaste";
 import { useRightClickPastes } from "./rightClickSetting";
 import { useBrowserSettings } from "../browser/browserSettings";
-import { ReplayGate } from "./replayGate";
+import { isQueryReply, ReplayGate } from "./replayGate";
 import { takeHeldPaste, trackHeldLines } from "./heldPaste";
 import { sendsFirstSize, shouldFit } from "./fitGate";
 import { FitHoldContext, fitHold } from "./fitHold";
@@ -65,9 +65,23 @@ export function whilePaused(data: string, typed: boolean): "send" | "drop" | "sa
   return isTerminalReport(data) ? "drop" : "say";
 }
 
+/**
+ * Whether the person entered `data` (a key, a paste, an input method's text), so that it waits when there is no connection
+ * (`PtySocket.enter`). What xterm says by itself never waits: its answers, focus and mouse reports, and the arrows it makes of the
+ * wheel and of Alt+click. F3 with a modifier reads like an answer and a pressed arrow like the wheel's: `typed`, true when a key
+ * press sent it, tells them apart.
+ */
+export const isEntered = (data: string, typed: boolean): boolean =>
+  typed || !(isQueryReply(data) || isTerminalReport(data) || /^(?:\x1b[[O][ABCD])+$/.test(data));
+
 type Props = {
   endpoint: Endpoint;
   tabId: string;
+  /**
+   * The number of the process this terminal is made for (`SessionInfo.generation`), read once: a later change names the process of
+   * a Restart, which this terminal's keys must never reach. Left out where nobody knows it.
+   */
+  generation?: number;
   /** True for a session running as administrator: its keystrokes and size go through the window's own path, never the pty socket. */
   elevated?: boolean;
   /** A line shown over the terminal until the first output arrives ("Starting Claude Code in my-app…"). */
@@ -122,7 +136,7 @@ function loadFont(family: string, size: number, wtFamily?: string): Promise<void
 }
 
 /** One session's terminal. */
-export function TerminalView({ endpoint, tabId, elevated = false, placeholder, onOutput, onSize, autoFocus = true, focusBlocked = false, focusToken = 0, visible = true, paused = false, onBlockedInput, promptJump, onPromptJump, theme = FOLLOW_APP, font = BUNDLED, onImagePaste, onExited, announce }: Props) {
+export function TerminalView({ endpoint, tabId, generation, elevated = false, placeholder, onOutput, onSize, autoFocus = true, focusBlocked = false, focusToken = 0, visible = true, paused = false, onBlockedInput, promptJump, onPromptJump, theme = FOLLOW_APP, font = BUNDLED, onImagePaste, onExited, announce }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const meter = useMemo(() => new LatencyMeter(), []);
   const [renderer, setRenderer] = useState<RendererKind>("dom");
@@ -137,6 +151,9 @@ export function TerminalView({ endpoint, tabId, elevated = false, placeholder, o
   const elevatedRef = useRef(elevated);
   elevatedRef.current = elevated;
   const socketRef = useRef<PtySocket | null>(null);
+  // Guard: the first render's, never a later one. A Restart changes the tab's number at once, while this terminal, which shows the
+  // old shell, stays until the answer comes: by the new number it would hand the new shell keys typed into the old one (#754).
+  const madeFor = useRef(generation);
   const pausedRef = useRef(paused);
   pausedRef.current = paused;
   const imagePasteRef = useRef(onImagePaste);
@@ -364,7 +381,7 @@ export function TerminalView({ endpoint, tabId, elevated = false, placeholder, o
         lastInputError = message;
         term.write(`\r\n\x1b[2m${message}\x1b[0m\r\n`);
       },
-    }, elevatedRef.current ? trustedSink(tabId) : null);
+    }, elevatedRef.current ? trustedSink(tabId) : null, madeFor.current ?? null);
     socketRef.current = socket;
 
     // After a core restart ("ended") or failure ("failed") the session is gone, so no input goes anywhere.
@@ -386,7 +403,8 @@ export function TerminalView({ endpoint, tabId, elevated = false, placeholder, o
         const typed = pressed === d;
         pressed = null;
         if (core !== "live") return;
-        if (!gate.allows(d)) return;
+        // A pressed key is never an answer, though F3 with a modifier reads like one.
+        if (!typed && !gate.allows(d)) return;
         if (blockedInput(core, pausedRef.current)) {
           const then = whilePaused(d, typed);
           if (then === "send") socket.sendInput(d);
@@ -394,7 +412,9 @@ export function TerminalView({ endpoint, tabId, elevated = false, placeholder, o
           return;
         }
         meter.markInput();
-        socket.sendInput(d);
+        // Told apart here, as it comes: after a drop xterm may still be drawing old output, and answers the questions in it.
+        if (isEntered(d, typed)) socket.enter(d);
+        else socket.sendInput(d);
       }),
       term.onBinary((d) => core === "live" && !pausedRef.current && socket.sendBytes(d)),
       term.onResize(({ cols, rows }) => {
@@ -527,6 +547,11 @@ export function TerminalView({ endpoint, tabId, elevated = false, placeholder, o
   useEffect(() => {
     socketRef.current?.setTrusted(elevated ? trustedSink(tabId) : null);
   }, [elevated, tabId, endpoint, fontReady]);
+
+  // What waits for a connection was entered before the pause; sent after Continue it would come out of nowhere.
+  useEffect(() => {
+    if (paused) socketRef.current?.forget();
+  }, [paused]);
 
   // A changed setting or override restyles the running terminal; no restart.
   useEffect(() => {

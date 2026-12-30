@@ -131,6 +131,227 @@ describe("PtySocket: a dropped connection", () => {
   });
 });
 
+// What the person enters while no connection can take it (#754, the owner's three rules of 2026-12-30).
+describe("PtySocket: input entered while there is no connection", () => {
+  const SHELL = 7;
+  const u64 = (n: number) => [0, 0, 0, 0, 0, 0, 0, n];
+  const say = (ws: FakeWebSocket, ...bytes: number[]) => ws.onmessage?.({ data: new Uint8Array(bytes).buffer });
+  /** The core's word, first after each RESUME, on which process the connection reached. */
+  const reach = (ws: FakeWebSocket, generation = SHELL, ended = false) => say(ws, FRAME.PROCESS, ...u64(generation), ended ? 1 : 0);
+  const last = () => FakeWebSocket.instances.at(-1)!;
+  const inputs = (ws: FakeWebSocket) => ws.sent.filter((f) => f[0] === FRAME.INPUT).map((f) => new TextDecoder().decode(f.subarray(1)));
+  const waiting = (socket: PtySocket) => (socket as unknown as { waiting: string[] }).waiting;
+  /** Loses the connection, or fails the try under way, and every one after it for `ms`; then the next one is there to be opened. */
+  const stayAway = (ms: number) => {
+    const back = Date.now() + ms;
+    while (Date.now() < back) {
+      last().close();
+      vi.advanceTimersToNextTimer();
+    }
+  };
+  const make = (process: number | null = SHELL) => new PtySocket(endpoint, "tab", handlers, null, process);
+  /** A terminal whose connection is up. */
+  const connected = () => {
+    const socket = make();
+    last().open();
+    reach(last());
+    return socket;
+  };
+
+  it("keeps it before the first connection, however long that takes, and sends it in order, Enter included, once the process is named", () => {
+    const socket = make();
+    socket.enter("l");
+    socket.resize(100, 30);
+    stayAway(120_000);
+    socket.enter("s");
+    const ws = last();
+    ws.open();
+    socket.enter("\r");
+    expect(opcodes(ws)).toEqual([FRAME.RESUME, FRAME.RESIZE]);
+    reach(ws);
+    socket.enter("x");
+    expect(opcodes(ws)).toEqual([FRAME.RESUME, FRAME.RESIZE, FRAME.INPUT, FRAME.INPUT, FRAME.INPUT, FRAME.INPUT]);
+    expect(inputs(ws)).toEqual(["l", "s", "\r", "x"]);
+    socket.close();
+  });
+
+  it("throws it away when the first connection reaches another process, one that has ended, or one it can't compare", () => {
+    for (const [process, reached, ended] of [[SHELL, 8, false], [SHELL, SHELL, true], [null, SHELL, false]] as const) {
+      const socket = make(process);
+      socket.enter("old\r");
+      last().open();
+      reach(last(), reached, ended);
+      expect(inputs(last()), `${process} ${reached} ${ended}`).toEqual([]);
+      // From here on the person enters it with that process on screen.
+      socket.enter("new");
+      expect(inputs(last())).toEqual(["new"]);
+      socket.close();
+    }
+  });
+
+  it("keeps it over a drop that is over within 2 seconds, and sends it once the new connection names the same process", () => {
+    const socket = connected();
+    vi.setSystemTime(100_000);
+    last().close();
+    socket.enter("l");
+    vi.runOnlyPendingTimers();
+    socket.enter("s");
+    vi.setSystemTime(102_000);
+    const ws = last();
+    ws.open();
+    socket.enter("\r");
+    expect(inputs(ws)).toEqual([]);
+    reach(ws);
+    expect(inputs(ws)).toEqual(["l", "s", "\r"]);
+    socket.close();
+  });
+
+  it("leaves it out after a longer drop, by the clock, and keeps what is entered once the connection is back", () => {
+    // A sleeping PC or a throttled window: the timer is late, or the clock goes back meanwhile.
+    for (const now of [102_001, 4_000_000, 50_000]) {
+      const socket = connected();
+      vi.setSystemTime(100_000);
+      last().close();
+      socket.enter("rm x\r");
+      vi.runOnlyPendingTimers();
+      vi.setSystemTime(now);
+      last().open();
+      socket.enter("new");
+      reach(last());
+      expect(inputs(last()), `${now}`).toEqual(["new"]);
+      socket.close();
+    }
+  });
+
+  it("takes several failed tries in a row for one drop, one that opened and named no process included", () => {
+    const socket = connected();
+    stayAway(1400); // tried at 0.1, 0.3, 0.7 and 1.5 s
+    socket.enter("a");
+    last().open();
+    last().close();
+    vi.runOnlyPendingTimers(); // 1.6 s
+    last().close();
+    socket.enter("b");
+    vi.runOnlyPendingTimers(); // 1.8 s
+    last().close();
+    vi.runOnlyPendingTimers(); // 2.2 s
+    socket.enter("c");
+    last().open();
+    reach(last());
+    expect(inputs(last())).toEqual([]);
+
+    // The next drop is a new one.
+    stayAway(100);
+    socket.enter("d");
+    last().open();
+    reach(last());
+    expect(inputs(last())).toEqual(["d"]);
+
+    // Too late, it is gone at the next failed try already.
+    last().close();
+    socket.enter("e");
+    stayAway(3000);
+    last().close();
+    expect(waiting(socket)).toEqual([]);
+    socket.close();
+  });
+
+  it("throws away what waits when the terminal goes, its program ended, or its view says so (a paused tab)", () => {
+    const ends: [string, (socket: PtySocket) => void][] = [
+      ["closed", (socket) => socket.close()],
+      ["exited", () => say(last(), FRAME.EXIT, 0, 0, 0, 0)],
+      ["forgotten", (socket) => socket.forget()],
+    ];
+    for (const [name, end] of ends) {
+      const socket = make();
+      socket.enter("a");
+      const ws = last();
+      ws.open();
+      end(socket);
+      // Nor does it stay in memory, where a password would.
+      expect(waiting(socket), name).toEqual([]);
+      ws.readyState = FakeWebSocket.OPEN;
+      reach(ws);
+      expect(inputs(ws), name).toEqual([]);
+      socket.close();
+    }
+  });
+
+  it("throws it away when the tab turns out to be an administrator's, on either path, and not at the word that it is none", () => {
+    const socket = make();
+    socket.enter("a");
+    socket.setTrusted(null);
+    last().open();
+    reach(last());
+    expect(inputs(last())).toEqual(["a"]);
+    stayAway(100);
+    socket.enter("b");
+    const trusted = { input: vi.fn().mockResolvedValue(undefined), resize: vi.fn().mockResolvedValue(undefined) };
+    socket.setTrusted(trusted);
+    socket.setTrusted(null);
+    last().open();
+    reach(last());
+    expect(inputs(last())).toEqual([]);
+    expect(trusted.input).not.toHaveBeenCalled();
+    socket.close();
+  });
+
+  it("keeps nothing entered after the end, or of what the terminal says by itself", () => {
+    const socket = make();
+    socket.sendInput("\x1b[1;1R");
+    last().open();
+    reach(last());
+    say(last(), FRAME.EXIT, 0, 0, 0, 0);
+    socket.enter("a");
+    last().close();
+    socket.enter("b");
+    expect(inputs(last())).toEqual([]);
+    expect(waiting(socket)).toEqual([]);
+    socket.close();
+  });
+
+  it("keeps what is entered while the connection is on its way down", () => {
+    const socket = connected();
+    last().readyState = FakeWebSocket.CLOSING;
+    socket.enter("a");
+    stayAway(100);
+    last().open();
+    reach(last());
+    expect(inputs(last())).toEqual(["a"]);
+    socket.close();
+  });
+
+  it("sends what is entered as before, and nothing that waited, to a core that names no process", () => {
+    const socket = make();
+    socket.enter("a");
+    last().open();
+    say(last(), FRAME.LIVE, ...u64(0), 0, 80, 0, 24);
+    socket.enter("b");
+    expect(inputs(last())).toEqual(["b"]);
+    socket.close();
+  });
+
+  it("goes by the first process it reached where it was made without a number", () => {
+    const socket = make(null);
+    last().open();
+    reach(last());
+    for (const [next, sent] of [[SHELL, ["a"]], [8, []]] as const) {
+      stayAway(100);
+      socket.enter("a");
+      last().open();
+      reach(last(), next);
+      expect(inputs(last()), `${next}`).toEqual(sent);
+    }
+    // Another process reached since is not the one this terminal is for.
+    stayAway(100);
+    socket.enter("a");
+    last().open();
+    reach(last(), 8);
+    expect(inputs(last())).toEqual([]);
+    socket.close();
+  });
+});
+
 describe("PtySocket for an administrator session", () => {
   const sink = () => ({ input: vi.fn().mockResolvedValue(undefined), resize: vi.fn().mockResolvedValue(undefined) });
 

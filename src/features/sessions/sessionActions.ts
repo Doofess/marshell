@@ -135,6 +135,8 @@ export type ActionsState = {
   resuming: string[];
   /** Per tab, how many times a resume has come back ok. The window keys the tab's terminal on it, so a resumed tab gets a fresh attach. */
   resumed: Record<string, number>;
+  /** Per tab, the number of the process its last Restart or Resume started, by the answer: the tab's row may still be behind it (#754). */
+  startedProcess: Record<string, number>;
   /** What the core said Resume will run, for each tab whose Resume bar is up: the plan it shows and sends, or why there is none. */
   resumePlans: Record<string, ResumePlanAnswer>;
   /** The core's sentence for the last Resume it refused, for that tab's bar. */
@@ -278,7 +280,7 @@ const without = <T>(map: Record<string, T>, key: string): Record<string, T> => O
  * core's next snapshot, so nothing here is optimistic. Plain class so it can be tested without a DOM; LiveApp wraps it.
  */
 export class SessionActions {
-  private state: ActionsState = { toast: null, reopening: null, closing: null, restarting: null, restartLoading: null, pauseBar: null, renaming: null, focusToken: 0, resuming: [], resumed: {}, resumePlans: {}, resumeRefusals: {} };
+  private state: ActionsState = { toast: null, reopening: null, closing: null, restarting: null, restartLoading: null, pauseBar: null, renaming: null, focusToken: 0, resuming: [], resumed: {}, startedProcess: {}, resumePlans: {}, resumeRefusals: {} };
   /** Per tab, the number of its latest plan request. */
   private planRequests = new Map<string, number>();
   /** The tabs whose Resume bar is up. */
@@ -1008,7 +1010,7 @@ export class SessionActions {
       if (!result.ok) return this.refuseResume(tabId, result.reason);
       // A note no bar has had in sight (#669): the toast is the only word of it.
       const note = answer.plan.note === seen ? undefined : answer.plan.note;
-      this.endResume(tabId, { toast: note === undefined ? "Resumed" : `Resumed. ${note}`, started: true });
+      this.endResume(tabId, { toast: note === undefined ? "Resumed" : `Resumed. ${note}`, started: result });
     } catch (e) {
       this.endResume(tabId, { toast: `Couldn't resume the session: ${reason(e)}` });
       // The ask this click overtook is made again, as an unasked one: failing too, it leaves the bar as it was.
@@ -1031,12 +1033,20 @@ export class SessionActions {
   }
 
   /** One change frees the tab and, when it `started`, moves the key of its terminal: the terminal mounts after the response, never before. */
-  private endResume(tabId: string, { toast, started }: { toast?: string; started?: boolean }): void {
+  private endResume(tabId: string, { toast, started }: { toast?: string; started?: { generation?: number } }): void {
     this.set({
       resuming: this.state.resuming.filter((id) => id !== tabId),
-      ...(started ? { resumed: { ...this.state.resumed, [tabId]: (this.state.resumed[tabId] ?? 0) + 1 } } : {}),
+      ...(started ? this.newTerminal(tabId, started) : {}),
     });
     if (toast !== undefined) this.showToast(toast);
+  }
+
+  /** What gives a tab whose process was started again a new terminal, and that terminal the number to go by. */
+  private newTerminal(tabId: string, { generation }: { generation?: number }): Partial<ActionsState> {
+    return {
+      resumed: { ...this.state.resumed, [tabId]: (this.state.resumed[tabId] ?? 0) + 1 },
+      ...(generation === undefined ? {} : { startedProcess: { ...this.state.startedProcess, [tabId]: generation } }),
+    };
   }
 
   /**
@@ -1136,7 +1146,7 @@ export class SessionActions {
         this.showToast(result.reason);
         return;
       }
-      this.set({ resumed: { ...this.state.resumed, [id]: (this.state.resumed[id] ?? 0) + 1 }, focusToken: this.refocus() });
+      this.set({ ...this.newTerminal(id, result), focusToken: this.refocus() });
     } catch (e) {
       this.showToast(`Couldn't restart the terminal: ${reason(e)}`);
     }
