@@ -191,6 +191,21 @@ mod tests {
         }
     }
 
+    /// A profile that runs it.
+    fn runs() -> Profile {
+        Profile {
+            id: "runs".into(),
+            name: "Runs".into(),
+            command: long_running().into_iter().map(String::from).collect(),
+            family: ShellFamily::Posix,
+            cwd: None,
+            env: Vec::new(),
+            shell_integration: false,
+            terminal_theme: None,
+            detected: true,
+        }
+    }
+
     async fn ask_for_tab(st: &AppState) -> (StatusCode, String) {
         post(
             st,
@@ -309,18 +324,7 @@ mod tests {
     async fn a_refusal_changes_nothing_that_is_saved() {
         let home = tempfile::tempdir().unwrap();
         let (work, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let profile = Profile {
-            id: "runs".into(),
-            name: "Runs".into(),
-            command: long_running().into_iter().map(String::from).collect(),
-            family: ShellFamily::Posix,
-            cwd: None,
-            env: Vec::new(),
-            shell_integration: false,
-            terminal_theme: None,
-            detected: true,
-        };
-        let st = AppState::new("t".into(), 1, vec![], home.path().to_path_buf(), vec![profile])
+        let st = AppState::new("t".into(), 1, vec![], home.path().to_path_buf(), vec![runs()])
             .with_agent_check(|_| true)
             .with_agent_path(|command| Some(command.into()));
         let tab_in = |folder: &Path, agent: Option<&str>| json!({ "cols": 80, "rows": 24, "profile_id": "runs", "cwd": folder.to_string_lossy(), "agent": agent });
@@ -352,6 +356,9 @@ mod tests {
 
         st.0.starts.close();
         let size = json!({ "cols": 80, "rows": 24 });
+        // Not the tab's own mode, which is none: the one it asks for must not stay.
+        let in_bypass = json!({ "cols": 80, "rows": 24, "mode": "bypass" });
+        assert_eq!(st.registry().row(agent).unwrap().mode, None);
         for (path, body) in [
             ("/v1/sessions".to_string(), tab_in(other.path(), Some("claude"))),
             (
@@ -359,8 +366,8 @@ mod tests {
                 json!({ "cols": 80, "rows": 24, "cwd": other.path().to_string_lossy() }),
             ),
             ("/v1/sessions/reopen".to_string(), json!({ "tab_id": closed })),
-            (format!("/v1/sessions/{shell}/resume"), size.clone()),
-            (format!("/v1/sessions/{agent}/restart"), size),
+            (format!("/v1/sessions/{shell}/resume"), size),
+            (format!("/v1/sessions/{agent}/restart"), in_bypass),
         ] {
             let answer = post(&st, &path, body).await;
             assert_eq!(answer, (StatusCode::SERVICE_UNAVAILABLE, REFUSED.to_string()), "{path}");
@@ -374,6 +381,47 @@ mod tests {
             assert!(begun.elapsed() < Duration::from_secs(10), "{:?}", layout());
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
+    }
+
+    /// Only closing's refusal puts the old mode back. The spawner fails, so no process starts.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_restart_that_fails_otherwise_keeps_the_mode_it_asked_for() {
+        use stackade_protocol::api::{RestartRequest, SessionMode};
+        let home = tempfile::tempdir().unwrap();
+        let st = AppState::new("t".into(), 1, vec![], home.path().to_path_buf(), vec![runs()])
+            .with_agent_check(|_| true)
+            .with_agent_path(|command| Some(command.into()))
+            .with_elevated_spawner(Arc::new(|_, _| Err(anyhow::anyhow!("this test starts no process"))));
+        st.registry().reserve(
+            "t1",
+            crate::registry::Relaunch {
+                profile_id: "runs".into(),
+                agent: Some("claude".into()),
+                cwd: String::new(),
+                mode: Some(SessionMode::Manual),
+                name: "t1".into(),
+                preset: None,
+                elevated: true,
+            },
+        );
+        let restart = async || {
+            let bypass = RestartRequest {
+                mode: Some(SessionMode::Bypass),
+                cols: 80,
+                rows: 24,
+                terminal_background: None,
+            };
+            let answer = st.trusted_for_tests().restart("t1", bypass).await;
+            let mode = st.registry().row("t1").unwrap().mode;
+            (answer.map(|started| started.tab_id).unwrap_err(), mode)
+        };
+        let (why, mode) = restart().await;
+        assert!(why.contains("this test starts no process"), "{why}");
+        assert_eq!(mode, Some(SessionMode::Bypass));
+
+        st.registry().set_mode("t1", Some(SessionMode::Manual));
+        st.0.starts.close();
+        assert_eq!(restart().await, (REFUSED.to_string(), Some(SessionMode::Manual)));
     }
 
     #[tokio::test(flavor = "multi_thread")]

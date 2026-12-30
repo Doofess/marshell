@@ -1243,11 +1243,16 @@ fn check_size((cols, rows): (u16, u16)) -> Result<(), ApiError> {
     crate::pty::size_refusal(cols, rows).map_or(Ok(()), |refusal| Err((StatusCode::BAD_REQUEST, refusal.into())))
 }
 
+/// The answer to a start refused because the core closes.
+fn closing_refusal() -> ApiError {
+    (StatusCode::SERVICE_UNAVAILABLE, super::starts::Closing.to_string())
+}
+
 /// The answer to a start that failed. A declined UAC prompt is a conflict, not a fault; the other helper failures
 /// say their own words. Anything else keeps the error chain.
 fn spawn_failure(error: &anyhow::Error) -> ApiError {
     if error.is::<super::starts::Closing>() {
-        return (StatusCode::SERVICE_UNAVAILABLE, error.to_string());
+        return closing_refusal();
     }
     match error.downcast_ref::<crate::pty::elevated::ElevatedError>() {
         Some(crate::pty::elevated::ElevatedError::Declined) => (StatusCode::CONFLICT, error.to_string()),
@@ -2222,7 +2227,7 @@ pub(super) async fn restart_as(
     }
     // From here the restart goes ahead. The row takes the new mode and a new generation first, so the
     // old process's exit (which the kill below causes) no longer touches it.
-    let (saved, generation) =
+    let (saved, previous_mode, generation) =
         st.0.registry
             .begin_restart_starting(&tab, mode, session.conversation(info.agent.as_deref()))
             .map_err(|_| Refusal::not_found())?;
@@ -2251,7 +2256,11 @@ pub(super) async fn restart_as(
         }),
         Err(err) => {
             // The old process is gone, so the row cannot go back to Running. Only this run's generation counts:
-            // a newer restart of the same tab keeps its own state.
+            // a newer restart of the same tab keeps its own state and mode.
+            if err == closing_refusal() {
+                // Else the tab comes back next time in a mode it never ran in (#764). Any other failure keeps the mode asked for.
+                st.0.registry.restart_refused(&tab, generation, previous_mode);
+            }
             st.0.registry.mark_exited(&tab, generation, -1);
             Err(err.into())
         }
