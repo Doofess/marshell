@@ -173,7 +173,7 @@ impl Supervisor {
     }
 
     #[cfg(test)]
-    fn current_for_test(&self) -> MutexGuard<'_, Option<RunningCore>> {
+    pub(crate) fn current_for_test(&self) -> MutexGuard<'_, Option<RunningCore>> {
         lock(&self.current)
     }
 }

@@ -2133,15 +2133,17 @@ impl Registry {
         mode: impl Into<Option<SessionMode>>,
     ) -> Result<(Relaunch, u64), ResumeRefusal> {
         self.begin_restart_starting(tab_id, mode.into(), None)
+            .map(|(relaunch, _, generation)| (relaunch, generation))
     }
 
-    /// `begin_restart`, where `conversation` is the one it starts, as `begin_resume_starting` takes it.
+    /// `begin_restart`, where `conversation` is the one it starts, as `begin_resume_starting` takes it. Returns the mode
+    /// the tab had too, for `restart_refused`.
     pub fn begin_restart_starting(
         &self,
         tab_id: &str,
         mode: Option<SessionMode>,
         conversation: Option<(&str, &str)>,
-    ) -> Result<(Relaunch, u64), ResumeRefusal> {
+    ) -> Result<(Relaunch, Option<SessionMode>, u64), ResumeRefusal> {
         let mut state = self.state.lock().unwrap();
         let generation = state.next_generation();
         let entry = state
@@ -2149,7 +2151,7 @@ impl Registry {
             .iter_mut()
             .find(|e| e.info.tab_id == tab_id)
             .ok_or(ResumeRefusal::NotFound)?;
-        entry.info.mode = mode;
+        let previous = std::mem::replace(&mut entry.info.mode, mode);
         entry.spec.mode = mode;
         entry.info.state = SessionState::Running;
         entry.info.script = None;
@@ -2178,7 +2180,22 @@ impl Registry {
         let relaunch = entry.spec.clone();
         state.conversation_started(tab_id, conversation);
         self.tx.send_replace(state.snapshot());
-        Ok((relaunch, generation))
+        Ok((relaunch, previous, generation))
+    }
+
+    /// The core closes and refused the Restart that made `generation`: the tab gets back the mode it had, in its row and in
+    /// what layout.json keeps (#764). Ignored once a newer start has the tab, as in `mark_exited`.
+    pub fn restart_refused(&self, tab_id: &str, generation: u64, previous: Option<SessionMode>) {
+        let mut state = self.state.lock().unwrap();
+        if let Some(entry) = state
+            .open
+            .iter_mut()
+            .find(|e| e.info.tab_id == tab_id && e.generation == generation)
+        {
+            entry.info.mode = previous;
+            entry.spec.mode = previous;
+            self.tx.send_replace(state.snapshot());
+        }
     }
 
     /// Puts a tab's state back, when a Resume could not start its process.
@@ -3940,6 +3957,30 @@ mod tests {
         // The saved layout and a later Resume see the new mode too.
         assert_eq!(reg.saved_tabs()[0].mode, Some(SessionMode::Bypass));
         assert_eq!(snap.sessions[1].command, CommandState::Running);
+    }
+
+    /// #764: a Restart that closing refused gives the tab the mode it had, unless a newer Restart has the tab.
+    #[test]
+    fn a_refused_restart_puts_the_mode_back_for_its_own_process_only() {
+        let reg = Registry::new();
+        let agent = Relaunch {
+            agent: Some("claude".into()),
+            mode: Some(SessionMode::Manual),
+            ..relaunch("A")
+        };
+        reg.reserve("a", agent);
+        let modes = || (reg.snapshot().sessions[0].mode, reg.saved_tabs()[0].mode);
+        let restart = |mode| reg.begin_restart_starting("a", Some(mode), None).unwrap();
+
+        let (_, had, refused) = restart(SessionMode::Bypass);
+        assert_eq!(had, Some(SessionMode::Manual));
+        reg.restart_refused("a", refused, had);
+        assert_eq!(modes(), (Some(SessionMode::Manual), Some(SessionMode::Manual)));
+
+        let (_, had, older) = restart(SessionMode::Bypass);
+        restart(SessionMode::Plan);
+        reg.restart_refused("a", older, had);
+        assert_eq!(modes(), (Some(SessionMode::Plan), Some(SessionMode::Plan)));
     }
 
     #[test]
