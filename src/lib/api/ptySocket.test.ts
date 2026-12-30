@@ -149,7 +149,9 @@ describe("PtySocket: input entered while there is no connection", () => {
       vi.advanceTimersToNextTimer();
     }
   };
-  const make = (process: number | null = SHELL) => new PtySocket(endpoint, "tab", handlers, null, process);
+  let tabs = 0;
+  /** A terminal, of a tab of its own unless `tab` names one. */
+  const make = (process: number | null = SHELL, tab = `tab${++tabs}`, more = {}) => new PtySocket(endpoint, tab, { ...handlers, ...more }, null, process);
   /** A terminal whose connection is up. */
   const connected = () => {
     const socket = make();
@@ -192,7 +194,7 @@ describe("PtySocket: input entered while there is no connection", () => {
   it("gives a later process nothing at all, says which one it reached, once, and lets go of it", () => {
     for (const drop of [false, true]) {
       const onOtherProcess = vi.fn();
-      const socket = new PtySocket(endpoint, "tab", { ...handlers, onOtherProcess }, null, SHELL);
+      const socket = make(SHELL, undefined, { onOtherProcess });
       if (drop) {
         last().open();
         reach(last());
@@ -219,10 +221,61 @@ describe("PtySocket: input entered while there is no connection", () => {
     }
   });
 
+  it("keeps nothing in the tab's next terminal either, until that is connected, when the last one left something out", () => {
+    const next: [string, (tab: string) => void][] = [
+      ["it reached a later process", (tab) => {
+        const socket = make(SHELL, tab);
+        last().open();
+        reach(last(), 8);
+        socket.close();
+      }],
+      ["it was typed into after its program ended", (tab) => {
+        const socket = make(SHELL, tab);
+        last().open();
+        reach(last());
+        say(last(), FRAME.EXIT, 0, 0, 0, 0);
+        socket.enter("rm ");
+        socket.close();
+      }],
+      ["it went while something waited", (tab) => {
+        const socket = make(SHELL, tab);
+        socket.enter("rm ");
+        socket.close();
+      }],
+    ];
+    for (const [name, before] of next) {
+      const tab = `next${++tabs}`;
+      before(tab);
+      const socket = make(8, tab);
+      // The rest of that line, typed on into the new terminal before it shows its shell.
+      socket.enter("x\r");
+      last().open();
+      reach(last(), 8);
+      expect(inputs(last()), name).toEqual([]);
+      socket.enter("a");
+      expect(inputs(last()), name).toEqual(["a"]);
+      socket.close();
+      // Once connected, that is over; so it is for a terminal whose program ended with nothing typed after.
+      const after = make(8, tab);
+      after.enter("b");
+      last().open();
+      reach(last(), 8);
+      expect(inputs(last()), name).toEqual(["b"]);
+      say(last(), FRAME.EXIT, 0, 0, 0, 0);
+      after.close();
+      const resumed = make(9, tab);
+      resumed.enter("c");
+      last().open();
+      reach(last(), 9);
+      expect(inputs(last()), name).toEqual(["c"]);
+      resumed.close();
+    }
+  });
+
   it("tries again when it still finds the process before its own, and keeps what waits for its own", () => {
     // A Restart gives the row its number a moment before the old process leaves the core's list.
     const onOtherProcess = vi.fn();
-    const socket = new PtySocket(endpoint, "tab", { ...handlers, onOtherProcess }, null, SHELL);
+    const socket = make(SHELL, undefined, { onOtherProcess });
     socket.enter("a");
     const old = last();
     old.open();

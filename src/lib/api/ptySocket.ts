@@ -34,6 +34,11 @@ const ACK_EVERY_BYTES = 64 * 1024;
 const ACK_DELAY_MS = 16;
 /** What the person entered during a drop is kept when the connection is back this soon (#754). */
 const BACK_WITHIN_MS = 2000;
+/**
+ * The tabs where something entered was left out since a terminal of theirs was last connected. Guard: kept past the terminal, since the
+ * tab's next one (made anew for another process, or handed over) would else take the rest of a line for a line of its own (#754).
+ */
+const leftOut = new Set<string>();
 
 /** One terminal's connection to the core. Reconnects with backoff and resumes where the renderer left off. */
 export class PtySocket {
@@ -67,6 +72,7 @@ export class PtySocket {
   ) {
     // Guard: that text goes straight to the terminal, ahead of what waits here, and a kept Enter would send it (ADR 0009).
     this.stopFills = onFill((filled) => filled === tabId && this.leaveOut());
+    if (leftOut.has(tabId)) this.waiting = null;
     this.leaveOutFilled();
     this.connect();
   }
@@ -103,8 +109,7 @@ export class PtySocket {
         if (this.process !== null && frame.generation !== this.process) this.another(ws, frame.generation);
         else this.reach(frame.generation, frame.ended);
       } else {
-        this.done = true;
-        this.leaveOut();
+        this.end();
         this.handlers.onExit(frame.code);
       }
     };
@@ -186,6 +191,7 @@ export class PtySocket {
     this.process ??= generation;
     const waited = this.waiting ?? [];
     this.waiting = [];
+    leftOut.delete(this.tabId);
     this.reached = true;
     this.droppedAt = null;
     // One frame each, as it was entered: the core reads a key by its frame (`typed`, crates/core/src/server/reports.rs).
@@ -205,7 +211,7 @@ export class PtySocket {
   enter(data: string, keep = true): void {
     // An administrator tab's input goes by its own path, connection or none, so none of it ever waits here.
     if (this.trusted || this.connected) this.sendInput(data);
-    else if (keep) this.waiting?.push(data);
+    else if (keep && this.waiting) this.waiting.push(data);
     else this.leaveOut();
   }
 
@@ -214,7 +220,16 @@ export class PtySocket {
    * is, since what is left of a line can be another line (#754). Connected, nothing waits and this does nothing.
    */
   leaveOut(): void {
-    if (!this.connected) this.waiting = null;
+    if (this.connected) return;
+    this.waiting = null;
+    leftOut.add(this.tabId);
+  }
+
+  /** This terminal takes nothing more. */
+  private end(): void {
+    this.done = true;
+    if (this.waiting?.length) this.leaveOut();
+    this.waiting = null;
   }
 
   /** An old-style mouse report. Raw bytes above 0x7f can't travel as the window's text, so an administrator session gets none. */
@@ -250,8 +265,7 @@ export class PtySocket {
   }
 
   close(): void {
-    this.done = true;
-    this.leaveOut();
+    this.end();
     this.stopFills();
     if (this.ackTimer !== null) clearTimeout(this.ackTimer);
     this.ackTimer = null;

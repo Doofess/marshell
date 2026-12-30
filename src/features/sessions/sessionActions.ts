@@ -133,7 +133,7 @@ export type ActionsState = {
    * must not attach yet: the window holds it back until the response is in.
    */
   resuming: string[];
-  /** Per tab, how many times a resume has come back ok. The window keys the tab's terminal on it, so a resumed tab gets a fresh attach. */
+  /** Per tab, how many times its process was started again. The window keys the tab's terminal on it, so a resumed tab gets a fresh attach. */
   resumed: Record<string, number>;
   /**
    * Per tab, the number of the process its last Restart or Resume started, by the answer or by the terminal that reached it first: the
