@@ -279,8 +279,9 @@ const NOT_AFTER: &str = "StackADE starts this shell with its integration only as
 /// - cmd runs the line after `/k` with StackADE's `PROMPT`; it has no nonce.
 /// - Bash moves the nonce into a variable no child gets, runs the line, then becomes the shell the launch left before
 ///   (Git Bash's own, else `$SHELL`) with StackADE's script when that is a bash. It stays after a harness that Ctrl+C
-///   stops (`outliving_ctrl_c`), and so does WSL's. Known limit, as a plain tab's: a login bash's profile runs before
-///   the line, with the nonce in the environment.
+///   stops (`outliving_ctrl_c`), and so does WSL's. Known limit: in Git Bash a second Ctrl+C that meets the next bash
+///   while it starts can end or freeze it (#774). Known limit, as a plain tab's: a login bash's profile runs before the
+///   line, with the nonce in the environment.
 /// - WSL: `/bin/sh` takes the nonce out of the environment and hands it to the login bash that runs the line on fd 9,
 ///   which the line runs without; that bash then becomes bash with StackADE's script, which reads it there. The bash is
 ///   the one the launch left before, whatever the person's `$SHELL`. A failed `wslpath` leaves that bash unintegrated.
@@ -762,6 +763,23 @@ mod tests {
         assert_eq!(
             lines[4],
             r#"export STACKADE_NONCE_FD=9 STACKADE_BASH_LOGIN=1; exec bash --init-file "$d/stackade.bash" -i"#
+        );
+    }
+
+    /// #767: a copy of a profile keeps its family whatever command the person gives it, and its line runs by its program:
+    /// in WSL's bash for `wsl.exe`, in that bash for a `bash.exe`. Either outlives a harness that Ctrl+C stops.
+    #[test]
+    fn a_copied_profiles_shell_outlives_ctrl_c_by_its_program_whatever_its_family() {
+        let wsl = profile(&["wsl.exe", "-d", "Ubuntu"], ShellFamily::Posix);
+        let applied = integrate_after(&wsl, Path::new("/s"), &no_env, "tool").unwrap();
+        let line = applied.argv.last().unwrap();
+        assert!(line.contains("exec bash -lc '{ trap : INT; tool; } 9<&-\n"), "{line}");
+        let bash = profile(&["C:/msys64/usr/bin/bash.exe"], ShellFamily::Wsl);
+        let applied = integrate_after(&bash, Path::new("/s"), &no_env, "tool").unwrap();
+        let line = applied.argv.last().unwrap();
+        assert!(
+            line.contains("; unset STACKADE_NONCE; trap : INT; tool; case "),
+            "{line}"
         );
     }
 
