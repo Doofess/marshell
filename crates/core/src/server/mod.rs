@@ -42,6 +42,7 @@ mod search;
 mod sessions;
 mod settings;
 mod shell_panel;
+mod starts;
 mod tasks;
 mod terminal_colours;
 mod tree;
@@ -306,6 +307,8 @@ struct Inner {
     registry: Arc<Registry>,
     // Kept here so every handler reaches it through one State.
     sessions: Mutex<HashMap<String, Arc<crate::pty::Session>>>,
+    /// Lets a terminal's process start until this core closes.
+    starts: starts::Starts,
     /// Tabs a Resume or a Restart is starting a process for. One start per tab at a time, so two
     /// cannot both put a process in `sessions` and leave the first running unseen. And the conversations History's
     /// Resume is starting (`claim_conversation`), so two cannot start two harnesses on one.
@@ -593,6 +596,7 @@ impl AppState {
             layout: Mutex::new(layout),
             registry,
             sessions: Mutex::new(HashMap::new()),
+            starts: starts::Starts::default(),
             starting: Mutex::new(HashSet::new()),
             shell_panel: Mutex::new(None),
             foreground_wake: Arc::new(tokio::sync::Notify::new()),
@@ -2105,6 +2109,8 @@ impl RunningCore {
     /// then stops the server. Done here and not in a task, because the
     /// process exits right after this returns.
     pub fn shutdown(self) {
+        // Before anything ends: the window asks for a new Sidebar Shell as soon as its own has (#764).
+        self.state.0.starts.close();
         // First: the sessions' exits that follow are not their programs stopping, and the notifier would tell each
         // recognised harness's as a stop.
         if let Some(notifier) = &self.notifier {
@@ -2123,7 +2129,11 @@ impl RunningCore {
             .collect();
         for s in sessions {
             s.force_kill();
+            #[cfg(test)]
+            self.state.0.starts.tell(starts::Step::Ended(s));
         }
+        // One that was starting when the door closed isn't among those: it ends itself, and is waited for.
+        self.state.0.starts.wait(Duration::from_secs(5));
         // First, so it starts no new file. It is not waited for: the file it is copying is registered with
         // History, so the flush below waits for that copy, for 3 s at most; the flush's hurry also makes that copy skip its reindex.
         if let Some(importer) = self.state.0.importer.get() {
