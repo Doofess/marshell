@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::lock::{Mutex, RwLock};
-use crate::pty::Mark;
+use crate::pty::{Mark, next_generation};
 use crate::stuck::{StuckSignal, StuckTracker};
 use stackade_protocol::api::{
     Activity, Attention, CommandState, Foreground, LiveState, LiveStatus, PortChip, ReferenceNote, SavedTab,
@@ -300,8 +300,9 @@ pub struct Entry {
     pub info: SessionInfo,
     /// How to reopen this session.
     pub spec: Relaunch,
-    /// Which spawn of this tab is current. A process reports its exit with the generation it
-    /// started with, so an old process (killed by a restart) cannot mark the new one Exited.
+    /// Which spawn of this tab is current (`pty::next_generation`). A process reports its exit with the generation it
+    /// started with, so an old process (killed by a restart) cannot mark the new one Exited. The row shows it as
+    /// `info.generation`, but for a tab restored and never started, whose number is no process's.
     pub generation: u64,
     /// The ids of the subagents the agent reports running. Not serialized; the row shows its size.
     running: std::collections::BTreeSet<String>,
@@ -536,6 +537,7 @@ impl Entry {
                 setup,
                 references: None,
                 turns: Default::default(),
+                generation: Some(generation),
             },
             spec: relaunch,
             generation,
@@ -1348,8 +1350,6 @@ impl Entry {
 
 struct State {
     open: Vec<Entry>,
-    /// The last generation handed out.
-    last_generation: u64,
     /// The last prompt number handed out (`CommandState::Prompt`, #554). One for every tab and process, never reset: a
     /// new process's first prompt never repeats a number the window saw before a Restart, though the watch channel may
     /// skip the frame between them. Not saved.
@@ -1414,11 +1414,6 @@ impl State {
         self.open_by_mut(by)
             .filter(|e| e.takes_reports_of(by.agent, by.session))
     }
-
-    fn next_generation(&mut self) -> u64 {
-        self.last_generation += 1;
-        self.last_generation
-    }
 }
 
 /// What the person sees now, as the notifier reads it: the app's last view report with the window's hidden state
@@ -1448,7 +1443,6 @@ impl Registry {
     pub fn new() -> Self {
         let state = State {
             open: Vec::new(),
-            last_generation: 0,
             last_prompt: 0,
             closed: VecDeque::new(),
             main_tab: None,
@@ -1507,7 +1501,7 @@ impl Registry {
         let project = crate::projects::project_of(&relaunch.cwd);
         // One critical section: the generation and the row.
         let mut state = self.state.lock().unwrap();
-        let generation = state.next_generation();
+        let generation = next_generation();
         let mut entry = Entry::running(tab_id, relaunch, project, generation, script, setup, None, naming);
         entry.own_hooks = own_hooks;
         state.open.push(entry);
@@ -1611,6 +1605,8 @@ impl Registry {
             current.as_deref(),
             naming,
         );
+        // The process runs already, and is what put the tab where it is.
+        entry.dir_generation = Some(generation);
         if let Some(mut panel) = panel {
             entry.conversations_carried(&mut panel);
             entry.dir_generation = panel.dir_generation;
@@ -1646,7 +1642,7 @@ impl Registry {
             shell: relaunch.name.clone(),
             own: None,
         };
-        state.panel = Some(Entry::running(
+        let mut entry = Entry::running(
             tab_id,
             relaunch,
             project,
@@ -1655,7 +1651,10 @@ impl Registry {
             None,
             current.as_deref(),
             naming,
-        ));
+        );
+        // As in `adopt`: nothing else tells the start of the panel's shell (`process_started`).
+        entry.dir_generation = Some(generation);
+        state.panel = Some(entry);
         self.tx.send_replace(state.snapshot());
     }
 
@@ -1880,7 +1879,7 @@ impl Registry {
                 Some(saved) => saved.clone(),
                 None => tab.agent.clone(),
             };
-            let generation = state.next_generation();
+            let generation = next_generation();
             let recognised = tab
                 .agent
                 .as_deref()
@@ -1919,6 +1918,8 @@ impl Registry {
                     setup: None,
                     references: None,
                     turns: Default::default(),
+                    // No process of this core has run in it yet.
+                    generation: None,
                 },
                 spec,
                 generation,
@@ -2081,7 +2082,7 @@ impl Registry {
         conversation: Option<(&str, &str)>,
     ) -> Result<(Relaunch, SessionState, u64), ResumeRefusal> {
         let mut state = self.state.lock().unwrap();
-        let generation = state.next_generation();
+        let generation = next_generation();
         let entry = state
             .open
             .iter_mut()
@@ -2111,6 +2112,7 @@ impl Registry {
         // (`process_started`): a start that fails leaves the tab, and layout.json, where it was. So does the harness
         // that ran in it, which Resume reads.
         entry.generation = generation;
+        entry.info.generation = Some(generation);
         entry.session_started = false;
         // The new process starts its harness again, unless it starts the shell alone.
         entry.harness_exited = !launched;
@@ -2145,7 +2147,7 @@ impl Registry {
         conversation: Option<(&str, &str)>,
     ) -> Result<(Relaunch, Option<SessionMode>, u64), ResumeRefusal> {
         let mut state = self.state.lock().unwrap();
-        let generation = state.next_generation();
+        let generation = next_generation();
         let entry = state
             .open
             .iter_mut()
@@ -2171,6 +2173,7 @@ impl Registry {
         entry.clear_live();
         // As in `begin_resume`: the current directory and the harness stay until the new process has started.
         entry.generation = generation;
+        entry.info.generation = Some(generation);
         entry.session_started = false;
         // The new process starts its harness again.
         entry.harness_exited = false;

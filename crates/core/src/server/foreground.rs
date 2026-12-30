@@ -11,7 +11,7 @@
 //! or has an `ssh` to check for (`check_ssh`).
 
 use super::AppState;
-use super::shell_panel::{PANEL_GENERATION, take_and_adopt};
+use super::shell_panel::take_and_adopt;
 use crate::agents::manifest::Agents;
 use crate::profiles::detect::{agent_in_files, agent_in_for_typing, program_of};
 use crate::pty::{
@@ -352,10 +352,9 @@ async fn tick(st: &AppState, pending: &mut Option<(String, u64, Instant)>, check
     match panel_agent {
         Some((tab, epoch, foreground)) => {
             if seen_twice(pending, &tab, epoch, Instant::now())
-                && let Some(adopted) = take_and_adopt(st, Some(&tab))
+                && let Some((adopted, generation)) = take_and_adopt(st, Some(&tab))
             {
-                st.0.registry
-                    .set_foreground(&adopted, PANEL_GENERATION, Some(foreground));
+                st.0.registry.set_foreground(&adopted, generation, Some(foreground));
             }
         }
         None => *pending = None,

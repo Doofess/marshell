@@ -290,6 +290,9 @@ async fn a_marked_row_shows_what_an_unknown_versions_row_shows() {
         assert_eq!(marked.activity, Some(activity));
         assert!(expected.status_note.is_some());
         expected.status_note = Some(NOTE.into());
+        // Two processes, so two numbers.
+        assert_ne!(marked.generation, expected.generation);
+        expected.generation = marked.generation;
         assert_eq!(marked, expected);
     }
 }

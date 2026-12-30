@@ -2,4 +2,4 @@
 export const APP_NAME = "StackADE";
 export const WS_SUBPROTOCOL = "stackade.v1";
 export const TOKEN_SUBPROTOCOL_PREFIX = "token.";
-export const FRAME = { OUTPUT: 1, EXIT: 2, RESET: 3, LIVE: 4, SIZE: 5, INPUT: 16, RESIZE: 17, ACK: 18, RESUME: 19 } as const;
+export const FRAME = { OUTPUT: 1, EXIT: 2, RESET: 3, LIVE: 4, SIZE: 5, PROCESS: 6, INPUT: 16, RESIZE: 17, ACK: 18, RESUME: 19 } as const;
