@@ -5,8 +5,9 @@
 //! A save names the hash of the bytes the tab loaded. The file is written only while it still
 //! holds them, and only after a copy of them is on disk (`userfiles::history`). A write that is
 //! cut short puts them back. The app's exit would cut one short with nothing left to do that, so a
-//! closing core waits for the writes under way and starts no other (`door`, #777).
+//! closing core waits for the writes under way, and starts no other once that wait is over (`door`, #777).
 
+use super::door::Door;
 use super::{AppState, files};
 use crate::config::hash::hash_bytes;
 use crate::projects::same_path;
@@ -29,7 +30,7 @@ use std::sync::{LazyLock, Mutex};
 
 const BAD_PATH: &str = "That path can't be saved.";
 const READ_ONLY: &str = "The file is read-only or in use by another program.";
-/// The refusal of a write into a person's file once the core closes.
+/// The refusal of a write into a person's file once a closing core has waited for the ones under way.
 pub(super) const CLOSING: &str = "StackADE is closing, so it saves no more files.";
 
 fn now_ms() -> u64 {
@@ -139,7 +140,7 @@ enum Done {
     ReadOnly,
     /// An undo names a save the history doesn't hold for this file.
     NoSuchSave,
-    /// The core closes. The page keeps the edits unsaved, and their draft.
+    /// The core closes, and could no longer finish the write. The page keeps the edits unsaved.
     Closing,
     Failed(String),
 }
@@ -266,9 +267,13 @@ fn found(disk: io::Result<Disk>) -> Done {
     }
 }
 
-/// The save itself, under the lock: read, compare, copy the old bytes, write.
-fn save_checked(path: &Path, expect: &Expect, body: &[u8], home: &Path, copy: Copy) -> Done {
+/// The save itself, under the lock: read, compare, copy the old bytes, write. The caller is inside the door `writes`.
+fn save_checked(path: &Path, expect: &Expect, body: &[u8], home: &Path, copy: Copy, writes: &Door) -> Done {
     let _guard = SAVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // The shutdown's wait can end while this one stands in line for the lock, and the exit would cut a write that begins then.
+    if writes.is_closed() {
+        return Done::Closing;
+    }
     let new_hash = hash_bytes(body);
     match (read_disk(path), expect) {
         (Ok(Disk::Nothing), Expect::NoFile) => {
@@ -363,8 +368,12 @@ fn replace_with(
 }
 
 /// The undo itself, under the lock: the file goes back only while it holds what the save wrote.
-fn unsave_checked(path: &Path, save: &Saved, home: &Path) -> Done {
+fn unsave_checked(path: &Path, save: &Saved, home: &Path, writes: &Door) -> Done {
     let _guard = SAVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // As in `save_checked`: the exit would cut a write that begins after the shutdown's wait.
+    if writes.is_closed() {
+        return Done::Closing;
+    }
     match read_disk(path) {
         Ok(Disk::File(bytes, read_only)) if hash_bytes(&bytes) == save.after_hash => {
             if read_only {
@@ -393,17 +402,14 @@ pub async fn save(State(st): State<AppState>, Query(q): Query<SaveQuery>, body: 
         Copy::Always
     };
     let done = tokio::task::spawn_blocking(move || {
-        let Some(path) = shaped(&q.path) else {
-            return Done::BadPath;
-        };
-        if let Some(no) = barred(&path, &home) {
-            return no;
-        }
-        // Held over the whole of it: the read, the copy for the file history and the write.
+        // First, and held to the end: a shutdown counts the save from here on, while WSL is still asked about its path too.
         let Some(_writing) = st.0.writes.enter() else {
             return Done::Closing;
         };
-        save_checked(&path, &expect, &body, &home, copy)
+        let Some(path) = shaped(&q.path) else {
+            return Done::BadPath;
+        };
+        barred(&path, &home).unwrap_or_else(|| save_checked(&path, &expect, &body, &home, copy, &st.0.writes))
     })
     .await;
     match done {
@@ -416,6 +422,10 @@ pub async fn save(State(st): State<AppState>, Query(q): Query<SaveQuery>, body: 
 pub async fn unsave(State(st): State<AppState>, Json(req): Json<FileUnsave>) -> Response {
     let home = st.home().to_path_buf();
     let done = tokio::task::spawn_blocking(move || {
+        // First, as in `save`.
+        let Some(_writing) = st.0.writes.enter() else {
+            return Done::Closing;
+        };
         let Some(path) = shaped(&req.path) else {
             return Done::BadPath;
         };
@@ -431,10 +441,7 @@ pub async fn unsave(State(st): State<AppState>, Json(req): Json<FileUnsave>) -> 
         if !same_path(&save.path.to_string_lossy(), &path.to_string_lossy()) {
             return Done::NoSuchSave;
         }
-        let Some(_writing) = st.0.writes.enter() else {
-            return Done::Closing;
-        };
-        unsave_checked(&path, &save, &home)
+        unsave_checked(&path, &save, &home, &st.0.writes)
     })
     .await;
     match done {
@@ -447,6 +454,7 @@ pub async fn unsave(State(st): State<AppState>, Json(req): Json<FileUnsave>) -> 
 #[cfg(test)]
 mod while_closing {
     use super::*;
+    use crate::server::starts::Step;
     use crate::server::{CoreConfig, RunningCore, router, start};
     use crate::userfiles::drafts::DRAFTS_LOCK;
     use axum::body::Body;
@@ -621,8 +629,86 @@ mod while_closing {
         }
     }
 
+    /// The notes of a PDF saved right before the window's X reach the core while it ends the terminals, and the page keeps no draft
+    /// of them in time (#778).
     #[tokio::test(flavor = "multi_thread")]
-    async fn once_closing_began_a_save_and_an_undo_are_refused_and_a_draft_is_kept() {
+    async fn a_save_and_an_undo_that_arrive_while_the_terminals_are_being_ended_are_written() {
+        let home = tempfile::tempdir().unwrap();
+        let (_folder, file) = a_file();
+        let undone = file.with_file_name("b.txt");
+        std::fs::write(&undone, "old").unwrap();
+        let core = core_in(home.path()).await;
+        let st = core.state.clone();
+        let (status, text) = save_over(&st, &undone, "old", "saved").await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        let saved: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let undo = json!({ "path": undone.to_string_lossy(), "snapshot": saved["snapshot"] }).to_string();
+        let shell = if cfg!(windows) {
+            ["ping", "-n", "300", "127.0.0.1"].as_slice()
+        } else {
+            &["sleep", "300"]
+        };
+        let tab = json!({ "cols": 80, "rows": 24, "shell": shell }).to_string();
+        let (status, text) = send(&st, "POST", "/v1/sessions", tab).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        let (ended, one_ended) = mpsc::channel();
+        let (go_on, told) = mpsc::channel::<()>();
+        let told = Mutex::new(told);
+        st.0.starts.watch(move |step| {
+            if let Step::Ended(_) = step {
+                ended.send(()).unwrap();
+                let _ = told.lock().unwrap().recv();
+            }
+        });
+
+        let path = file.clone();
+        let closing = std::thread::spawn(move || {
+            core.shutdown();
+            [path, undone].map(|path| std::fs::read_to_string(path).unwrap())
+        });
+        tokio::task::block_in_place(|| one_ended.recv()).unwrap();
+        let save = save_over(&st, &file, "old", "the new text").await;
+        let undo = send(&st, "POST", "/v1/files/unsave", undo).await;
+        go_on.send(()).unwrap();
+        let found = tokio::task::block_in_place(|| closing.join()).unwrap();
+
+        assert_eq!(save.0, StatusCode::OK, "{}", save.1);
+        assert_eq!(undo.0, StatusCode::OK, "{}", undo.1);
+        assert_eq!(found, ["the new text", "old"]);
+    }
+
+    /// The app exits right after the shutdown, and would cut it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_save_still_in_line_when_the_wait_ends_starts_no_write() {
+        let home = tempfile::tempdir().unwrap();
+        let (_folder, file) = a_file();
+        let core = core_in(home.path()).await;
+        let st = core.state.clone();
+        let (status, text) = save_over(&st, &file, "old", "saved").await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        let saved: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let undo = json!({ "path": file.to_string_lossy(), "snapshot": saved["snapshot"] }).to_string();
+        let go_on = hold(&SAVE_LOCK);
+        let (asker, path) = (st.clone(), file.clone());
+        let saving = tokio::spawn(async move { save_over(&asker, &path, "saved", "late").await });
+        let asker = st.clone();
+        let undoing = tokio::spawn(async move { send(&asker, "POST", "/v1/files/unsave", undo).await });
+        under_way(&st, 2).await;
+
+        tokio::task::block_in_place(|| core.shutdown_waiting(Duration::from_millis(100)));
+        drop(go_on);
+
+        assert_eq!([saving.await.unwrap(), undoing.await.unwrap()], [refused(), refused()]);
+        assert_eq!(std::fs::read(&file).unwrap(), b"saved");
+    }
+
+    fn refused() -> (StatusCode, String) {
+        let text = "StackADE is closing, so it saves no more files.";
+        (StatusCode::SERVICE_UNAVAILABLE, text.into())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn once_the_shutdown_has_waited_a_save_and_an_undo_are_refused_and_a_draft_is_kept() {
         let home = tempfile::tempdir().unwrap();
         let (_folder, file) = a_file();
         let core = core_in(home.path()).await;
@@ -633,13 +719,13 @@ mod while_closing {
         let undo = json!({ "path": file.to_string_lossy(), "snapshot": saved["snapshot"] }).to_string();
         tokio::task::block_in_place(|| core.shutdown());
 
-        let refused = (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "StackADE is closing, so it saves no more files.".to_string(),
-        );
-        assert_eq!(save_over(&st, &file, "saved", "late").await, refused);
-        assert_eq!(send(&st, "POST", "/v1/files/unsave", undo).await, refused);
+        assert_eq!(save_over(&st, &file, "saved", "late").await, refused());
+        assert_eq!(send(&st, "POST", "/v1/files/unsave", undo).await, refused());
         assert_eq!(std::fs::read(&file).unwrap(), b"saved");
+        // The door comes before the path is looked at, so a shutdown counts a save whose path is slow to look at.
+        let bad = json!({ "path": "relative.txt", "snapshot": "f1" }).to_string();
+        assert_eq!(save_over(&st, Path::new("relative.txt"), "", "x").await, refused());
+        assert_eq!(send(&st, "POST", "/v1/files/unsave", bad).await, refused());
         assert_eq!(put_draft(&st, &file, "late").await.0, StatusCode::NO_CONTENT);
 
         // A core that takes this one's place in the same app finds the draft, and saves.
@@ -681,6 +767,11 @@ mod tests {
     use super::*;
     use std::cell::Cell;
     use std::io::Write;
+
+    /// The save of a core that isn't closing.
+    fn save_checked(path: &Path, expect: &Expect, body: &[u8], home: &Path, copy: Copy) -> Done {
+        super::save_checked(path, expect, body, home, copy, &Door::default())
+    }
 
     /// A file in an installed distro's share can be saved to; any other network path never can (ADR 0008).
     #[test]

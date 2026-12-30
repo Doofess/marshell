@@ -310,7 +310,7 @@ struct Inner {
     sessions: Mutex<HashMap<String, Arc<crate::pty::Session>>>,
     /// Lets a terminal's process start until this core closes.
     starts: starts::Starts,
-    /// Lets a write into a person's file start until this core closes, and counts it and a draft's write.
+    /// Lets a write into a person's file start until this core's shutdown has waited for the writes, and counts it and a draft's.
     writes: door::Door,
     /// Tabs a Resume or a Restart is starting a process for. One start per tab at a time, so two
     /// cannot both put a process in `sessions` and leave the first running unseen. And the conversations History's
@@ -2113,10 +2113,10 @@ impl RunningCore {
         !self.serve.is_finished()
     }
 
-    /// Refuses every new terminal and every new write into a person's file from here on, kills every session's process
-    /// tree, deletes the endpoint file (unless a newer core has replaced it), waits at most `WRITES_WAIT` for the writes
-    /// under way and at most 5 s for a terminal that was already starting, which ends itself, then stops the server. Done
-    /// here and not in a task, because the process exits right after this returns.
+    /// Refuses every new terminal from here on, kills every session's process tree, deletes the endpoint file (unless a
+    /// newer core has replaced it), waits at most `WRITES_WAIT` for the writes under way and refuses every write into a
+    /// person's file from then on, waits at most 5 s for a terminal that was already starting, which ends itself, then
+    /// stops the server. Done here and not in a task, because the process exits right after this returns.
     pub fn shutdown(self) {
         self.shutdown_waiting(WRITES_WAIT);
     }
@@ -2125,9 +2125,8 @@ impl RunningCore {
     fn shutdown_waiting(self, for_writes: Duration) {
         // Before anything ends: the window asks for a new Sidebar Shell as soon as its own has (#764).
         self.state.0.starts.close();
-        // As early: the page saves a fresh edit as the window goes, and the exit could cut that write short (#777). A draft is
-        // still taken.
-        self.state.0.writes.close();
+        // The writes' door stays open until the wait for them, far below: a save made just before the window went can arrive only
+        // now, and the page may keep no draft of it before the app is gone.
         // First: the sessions' exits that follow are not their programs stopping, and the notifier would tell each
         // recognised harness's as a stop.
         if let Some(notifier) = &self.notifier {
@@ -2168,7 +2167,8 @@ impl RunningCore {
         // Both waits after those two: a Windows that shuts down may end the app during a wait, and only this thread does those
         // (#764). A write under way goes on by itself meanwhile, so it loses nothing by being waited for here.
         // The writes first: one cut short leaves a person's file half written (#777), and a terminal's start holds nothing of theirs.
-        let left = self.state.0.writes.wait(for_writes);
+        // Their door closes as this wait ends, since the exit could cut a write that began later. A draft is still taken.
+        let left = self.state.0.writes.wait_then_close(for_writes);
         if left > 0 {
             tracing::warn!(
                 "{left} write(s) of a file or a draft were still under way after {for_writes:?}; the exit may cut them short"

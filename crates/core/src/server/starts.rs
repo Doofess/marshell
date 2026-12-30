@@ -60,6 +60,12 @@ impl Starts {
         }
     }
 
+    /// Lets a test of another module hear the steps.
+    #[cfg(test)]
+    pub(super) fn watch(&self, watcher: impl Fn(Step) + Send + Sync + 'static) {
+        *self.watcher.lock().unwrap() = Some(Arc::new(watcher));
+    }
+
     #[cfg(test)]
     pub(super) fn tell(&self, step: Step) {
         let watcher = self.watcher.lock().unwrap().clone();

@@ -120,7 +120,8 @@ pub struct ShotQuery {
 }
 
 /// POST /v1/screenshots?host=&at=: the body is a PNG. 400 for a time that can't be used in a name and for
-/// anything else than a PNG, 413 over the cap, 500 when Downloads isn't there or can't be written, 503 once the core closes.
+/// anything else than a PNG, 413 over the cap, 500 when Downloads isn't there or can't be written, 503 once a
+/// closing core has waited for the writes under way (`door`).
 pub async fn save(State(st): State<AppState>, Query(q): Query<ShotQuery>, body: Bytes) -> Response {
     let Some(name) = shot_name(&q.host, &q.at) else {
         return (StatusCode::BAD_REQUEST, "That time can't be used in a file name.").into_response();
@@ -329,7 +330,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_picture_asked_for_once_the_core_closes_is_refused() {
+    async fn a_picture_asked_for_once_the_door_is_closed_is_refused() {
         let (home, downloads) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let st = AppState::new("t".into(), 1, vec![], home.path().to_path_buf(), vec![]);
         assert_eq!(save_in(&st, downloads.path(), "a 1.png", PNG), Ok("a 1.png".into()));
