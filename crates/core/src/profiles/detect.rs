@@ -2289,15 +2289,17 @@ pub fn resume_line(
 /// that traps the Ctrl+C stays (#648). Guard: `:`, never `''`, which the harness would inherit and get no Ctrl+C.
 const BASH_STAYS: &str = "trap : INT; ";
 
-/// A harness's line for `profile`'s shell, after `BASH_STAYS` where a bash runs it: in WSL, whose line always runs in
-/// bash, and in every profile whose program is bash (#767). Both launch paths ask here: `harness_argv` and
-/// `shell::integrate_after`. zsh, fish and `sh` get the line as it is.
+/// A harness's line for `profile`'s shell, after `BASH_STAYS` where a bash runs it (#767): in every profile of the WSL
+/// family, and in a POSIX one whose program is bash or `wsl`, whose line runs in WSL's bash. By the program too, since a
+/// copied profile keeps its family whatever command the person gives it, and `shell::integrate_after` goes by the
+/// program. Both launch paths ask here: `harness_argv` and `shell::integrate_after`. A POSIX profile's zsh, fish or `sh`
+/// gets the line as it is.
 pub(crate) fn outliving_ctrl_c(profile: &Profile, line: &str) -> String {
-    let bash = || profile.command.first().is_some_and(|exe| program_name(exe) == "bash");
+    let in_bash = |exe: &String| matches!(program_name(exe).as_str(), "bash" | "wsl");
     let stays = match profile.family {
         ShellFamily::Wsl => true,
         // The built-in Git Bash by its id too, whatever program the person gave it.
-        ShellFamily::Posix => profile.id == "git-bash" || bash(),
+        ShellFamily::Posix => profile.id == "git-bash" || profile.command.first().is_some_and(in_bash),
         ShellFamily::PowerShell | ShellFamily::Cmd => false,
     };
     format!("{}{line}", if stays { BASH_STAYS } else { "" })
@@ -5332,7 +5334,7 @@ mod tests {
     }
 
     #[test]
-    fn a_harness_outlives_ctrl_c_in_every_bash_and_no_other_shells_line_changes() {
+    fn every_bash_outlives_a_harness_ctrl_c_stops_and_no_other_shells_line_changes() {
         let line = |id: &str, exe: &str, family| harness_argv(&profile(id, &[exe], family), "tool go".into()).pop();
         // A bash the person added keeps the family of the profile it was copied from, under an id of its own (#767).
         for exe in ["C:/msys64/usr/bin/bash.exe", r"D:\Git\bin\Bash.EXE", "/bin/bash"] {
@@ -5342,6 +5344,11 @@ mod tests {
         // WSL's line runs in bash, whatever the distro's own shell.
         let ran = line("wsl-ubuntu", "wsl.exe", ShellFamily::Wsl);
         assert_eq!(ran.as_deref(), Some("trap : INT; tool go; exec bash -l"));
+        // So does the line of a Git Bash copy whose command is now WSL's: the copy keeps its family.
+        for exe in ["wsl.exe", r"C:\Windows\System32\WSL.EXE", "wsl"] {
+            let copy = profile("custom-1", &[exe, "-d", "Ubuntu"], ShellFamily::Posix);
+            assert_eq!(outliving_ctrl_c(&copy, "tool go"), "trap : INT; tool go", "{exe}");
+        }
         for exe in ["/bin/zsh", "/usr/bin/fish", "C:/msys64/usr/bin/sh.exe", "/bin/dash"] {
             let ran = line("custom-1", exe, ShellFamily::Posix);
             assert_eq!(ran.as_deref(), Some("tool go; exec \"$SHELL\" -l"), "{exe}");
