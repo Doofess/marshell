@@ -210,7 +210,7 @@ export function createNotesRunner(first: { hash: string | null; bytes: ArrayBuff
   let leaving: ReturnType<NotesRunnerDeps["editor"]> = null;
   // A save or an undo of one may be answered after the shell has stopped waiting, so a quit keeps a draft meanwhile, also for
   // a tab that has gone since. One answered in time drops it, or takes a newer one. `bytes` are the save's own, or for an
-  // undo the file it takes back; `from` is the count of changes they were taken at, null when the notes are to be taken anew.
+  // undo the file it takes back; `from` is the count of changes they hold, null when the notes are to be taken anew.
   const keepWhileSaving = (bytes: Uint8Array, from: number | null): (() => void) => {
     const sent: Taken = { bytes, baseHash: state.base.hash, editedMs: editedAt };
     // The count of changes the draft was kept at.
@@ -305,7 +305,8 @@ export function createNotesRunner(first: { hash: string | null; bytes: ArrayBuff
       case "saveCopy":
         return void underWayUntil(runCopy(effect.bytes));
       case "unsave":
-        answeredInTime = keepWhileSaving(new Uint8Array(state.base.bytes), null);
+        // With nothing new the file's own bytes are the notes: taking them anew is slow, and could land on a next tab's draft.
+        answeredInTime = keepWhileSaving(new Uint8Array(state.base.bytes), state.dirty ? null : edits);
         return void underWayUntil(runUnsave(effect.snapshot));
       case "putDraft": {
         const t = taken;
@@ -368,7 +369,8 @@ export function createNotesRunner(first: { hash: string | null; bytes: ArrayBuff
   const unload = async () => {
     // The view lets go of the editor as it calls this, so the draft is taken from the editor it had.
     const editor = d.editor();
-    leaving = editor;
+    // It calls this again once the editor is let go, which must not forget the first.
+    leaving ??= editor;
     if (state.saving) await new Promise<void>((resume) => answered.push(resume));
     if (draftTimer !== undefined || taking || owed) await takeDraft(editor);
     leaving = null;

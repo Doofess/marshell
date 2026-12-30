@@ -78,6 +78,7 @@ const barLine = (name: string, hash: string | null) => (hash === null ? `${name}
 
 /** Asks for a draft of the notes as they are now. */
 const DRAFT: NotesEffect = { type: "serialize", then: "draft" };
+const DROP: NotesEffect = { type: "dropDraft" };
 
 /** The bytes as an `ArrayBuffer`, without a copy when they fill their buffer. */
 function toBuffer(b: Uint8Array): ArrayBuffer {
@@ -207,10 +208,11 @@ export function notesReducer(s: NotesState, e: NotesEvent, name: string): Out {
         DRAFT,
       );
     // A draft that came due during the undo was left to its answer, so notes changed since the save are asked for again.
+    // With none, a draft a quit kept while the undo was out goes: it would come up over a file changed since.
     case "unsaveRefused":
-      return said({ ...s, saving: false, lastSave: null, refusedSave: false }, `${name} changed after the save, so the save can't be undone.`, ...(s.dirty ? [DRAFT] : []));
+      return said({ ...s, saving: false, lastSave: null, refusedSave: false }, `${name} changed after the save, so the save can't be undone.`, s.dirty ? DRAFT : DROP);
     case "unsaveFailed":
-      return said({ ...s, saving: false }, `The save of ${name} couldn't be undone. ${e.line}`, ...(s.dirty ? [DRAFT] : []));
+      return said({ ...s, saving: false }, `The save of ${name} couldn't be undone. ${e.line}`, s.dirty ? DRAFT : DROP);
     case "disk":
       return disk(s, e.hash, e.bytes, name);
     case "draft":

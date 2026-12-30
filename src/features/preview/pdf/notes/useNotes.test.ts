@@ -83,8 +83,9 @@ describe("notesEscape", () => {
 });
 
 /** A runner with fakes for the editor and the core, and a log of what reached them in order. */
-function rig(o: { draft?: { bytes: ArrayBuffer; baseHash: string | null; editedMs: number } | null; editing?: () => boolean; escape?: () => boolean; save?: (path: string, expect: string | null) => SaveResult | Promise<SaveResult>; failSerializes?: number; readOnly?: () => boolean; now?: () => number; unsave?: () => Promise<UnsaveResult>; putting?: () => Promise<void>; dropping?: () => Promise<void>; refusePuts?: number } = {}) {
-  const log: string[] = [];
+function rig(o: { log?: string[]; draft?:{ bytes: ArrayBuffer; baseHash: string | null; editedMs: number } | null; editing?: () => boolean; escape?: () => boolean; save?: (path: string, expect: string | null) => SaveResult | Promise<SaveResult>; failSerializes?: number; readOnly?: () => boolean; now?: () => number; unsave?: () => Promise<UnsaveResult>; putting?: () => Promise<void>; dropping?: () => Promise<void>; refusePuts?: number } = {}) {
+  // Two tabs on one file share it, for the order their requests reach the core in.
+  const log = o.log ?? [];
   let next: ((b: Uint8Array) => void) | null = null;
   let held = false;
   let present = true;
@@ -601,6 +602,13 @@ describe("a PDF tab hands over its notes at a quit (#782)", () => {
   }
   const settle = () => vi.advanceTimersByTimeAsync(0);
   const puts = (log: string[]) => log.filter((l) => l.startsWith("put"));
+  /** A tab that is left, in PdfView's order: the editor's cleanup calls `unload` and lets the editor go, then the view's calls it again. */
+  function leave(t: Awaited<ReturnType<typeof open>>) {
+    t.r.close();
+    void t.r.unload();
+    t.dropEditor();
+    void t.r.unload();
+  }
 
   it("answers at once with nothing unsaved", async () => {
     const t = await open();
@@ -714,9 +722,7 @@ describe("a PDF tab hands over its notes at a quit (#782)", () => {
     t.r.dispatch({ type: "edited" });
     void t.r.save();
     await settle();
-    t.r.close();
-    void t.r.unload();
-    t.dropEditor();
+    leave(t);
     const answered = await quit();
     expect(puts(t.log)).toEqual(["put [7] h1 5"]);
     save.resolve(written);
@@ -764,9 +770,9 @@ describe("a PDF tab hands over its notes at a quit (#782)", () => {
   });
 
   /** A tab whose notes are saved (the file is at h2), with the core's undo of that save held. */
-  async function undoing() {
+  async function undoing(log?: string[]) {
     const unsave = later<UnsaveResult>();
-    const t = await open({ unsave: () => unsave.promise });
+    const t = await open({ unsave: () => unsave.promise, log });
     t.r.dispatch({ type: "edited" });
     void t.r.save();
     await settle();
@@ -804,19 +810,57 @@ describe("a PDF tab hands over its notes at a quit (#782)", () => {
     });
   }
 
+  for (const [what, result] of [
+    ["is refused", { kind: "conflict" }],
+    ["fails", { kind: "refused", line: "a.pdf is in use." }],
+  ] as Array<[string, UnsaveResult]>) {
+    it(`drops the draft it kept during an undo that then ${what}`, async () => {
+      const unsave = later<UnsaveResult>();
+      const t = await open({ unsave: () => unsave.promise });
+      t.r.dispatch({ type: "edited" });
+      void t.r.save();
+      await settle();
+      t.log.length = 0;
+      t.r.dispatch({ type: "unsave" });
+      const answered = await quit();
+      expect(puts(t.log)).toEqual(["put [7] h2 5"]);
+      unsave.resolve(result);
+      await settle();
+      // Every note is still in the file: left there, the draft would come up over a file somebody has changed since.
+      expect(t.log.slice(-1)).toEqual(["drop"]);
+      expect(answered.done).toBe(true);
+    });
+  }
+
   it("keeps it too for a tab that was left during the undo", async () => {
     const t = await undoing();
     t.r.dispatch({ type: "edited" });
     t.r.dispatch({ type: "unsave" });
-    t.r.close();
-    void t.r.unload();
-    t.dropEditor();
+    leave(t);
     await quit();
     t.release(new Uint8Array([8]));
     await settle();
     expect(puts(t.log)).toEqual(["put [8] h2 5"]);
     // The tab is gone: the draft its answer asks for comes from the editor it had.
     await t.answer();
+  });
+
+  it("does not put the draft of a left tab with nothing new over the next tab's on the same file", async () => {
+    const log: string[] = [];
+    const a = await undoing(log);
+    a.r.dispatch({ type: "unsave" });
+    leave(a);
+    const b = await open({ log });
+    b.hold();
+    b.r.dispatch({ type: "edited" });
+    await quit();
+    // pdf.js hands the next tab its bytes first: whatever the left tab still had to take would land on top of them.
+    b.release(new Uint8Array([9]));
+    await settle();
+    a.release(new Uint8Array([8]));
+    await settle();
+    expect(puts(log).at(-1)).toBe("put [9] h1 5");
+    await a.answer();
   });
 
   it("keeps a note added during a save for a tab that was left during it", async () => {
@@ -827,9 +871,7 @@ describe("a PDF tab hands over its notes at a quit (#782)", () => {
     await settle();
     t.hold();
     t.r.dispatch({ type: "edited" });
-    t.r.close();
-    void t.r.unload();
-    t.dropEditor();
+    leave(t);
     await quit();
     t.release(new Uint8Array([8]));
     await settle();
@@ -904,9 +946,7 @@ describe("a PDF tab hands over its notes at a quit (#782)", () => {
     const t = await open();
     t.hold();
     t.r.dispatch({ type: "edited" });
-    t.r.close();
-    void t.r.unload();
-    t.dropEditor();
+    leave(t);
     const answered = await quit();
     expect(answered.done).toBe(false);
     t.release(new Uint8Array([9]));
@@ -921,9 +961,7 @@ describe("a PDF tab hands over its notes at a quit (#782)", () => {
     t.r.dispatch({ type: "edited" });
     void t.r.save();
     await settle();
-    t.r.close();
-    void t.r.unload();
-    t.dropEditor();
+    leave(t);
     const answered = await quit();
     expect(answered.done).toBe(false);
     save.resolve({ kind: "saved", saved: { hash: "h2", snapshot: null } as FileSaved });

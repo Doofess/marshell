@@ -459,11 +459,11 @@ describe("PR review 6q-6 round 4: an undo of a save that doesn't go through", ()
       expect(effects).toContainEqual({ type: "serialize", then: "draft" });
     }
   });
-  it("asks for none when the notes are all in the file", () => {
+  it("asks for none when the notes are all in the file, and drops one kept while the undo was out", () => {
     const saved = doc({ base: { hash: H2, bytes: buf(9) }, lastSave: { snapshot: "snap-1", hash: H2 } });
     for (const answer of [{ type: "unsaveRefused" }, { type: "unsaveFailed", line: "The file is in use." }] as NotesEvent[]) {
       const { effects } = run(saved, { type: "unsave" }, answer);
-      expect(types(effects)).toEqual(["announce"]);
+      expect(types(effects)).toEqual(["dropDraft", "announce"]);
     }
   });
 });
