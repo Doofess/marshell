@@ -300,7 +300,52 @@ describe("a text tab hands over its unsaved edits at a quit (#782)", () => {
     expect(answered.done).toBe(true);
   });
 
-  it("with auto save on, does not save the undone text again", async () => {
+  it("keeps what was typed during an undo of a save in a draft, in case the undo is answered too late", async () => {
+    const tab = await savedTab();
+    core.held.add("unsave");
+    tab.undo();
+    tab.type("three");
+    const answered = await quit();
+    expect(core.log).toEqual(["unsave", "put three"]);
+    expect(answered.done).toBe(false);
+    await answer("unsave");
+    expect(answered.done).toBe(true);
+  });
+
+  /** A tab with a save of "two" out and "three" typed since. */
+  async function savingTab() {
+    const tab = await openTab();
+    core.held.add("save");
+    tab.type("two");
+    tab.save();
+    tab.type("three");
+    return tab;
+  }
+
+  it("writes no draft for a save answered after the edits were not kept", async () => {
+    const tab = await savingTab();
+    tab.discard();
+    tab.close();
+    await answer("save");
+    await vi.advanceTimersByTimeAsync(400);
+    expect((await quit()).done).toBe(true);
+    expect(core.log).toEqual(["save two over h0", "drop"]);
+  });
+
+  it("drafts again once a tab whose edits were not to be kept goes on being edited", async () => {
+    const tab = await savingTab();
+    tab.discard();
+    tab.type("four");
+    await settle();
+    core.log.length = 0;
+    await answer("save");
+    await vi.advanceTimersByTimeAsync(400);
+    expect(core.log).toEqual(["put four"]);
+  });
+
+  // The quit's hand-over alone: the window's blur is not fired here, and with auto save on it does save the text again,
+  // as it did before #782.
+  it("with auto save on, the hand-over itself does not save the undone text again", async () => {
     const tab = await savedTab({ autoSave: true });
     tab.undo();
     await settle();

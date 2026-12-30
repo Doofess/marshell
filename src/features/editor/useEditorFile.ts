@@ -376,8 +376,8 @@ export function useEditorFile(
     saver.current?.observe(out.state);
     if (e.type === "edited") discarded.current = false;
     for (const effect of out.effects) {
-      // An undo answered after "Don't save" must not bring the draft back.
-      if (discarded.current && e.type === "unsaved" && effect.type === "putDraft") continue;
+      // A save or an undo answered after "Don't save" must not bring the draft back.
+      if (discarded.current && effect.type === "putDraft") continue;
       void runEffect(effect, d);
     }
   }, []);

@@ -204,12 +204,14 @@ export function createNotesRunner(first: { hash: string | null; bytes: ArrayBuff
 
   // The count of changes the bytes of the save being sent were taken at.
   let sentFrom = 0;
-  // Takes the hand-over of the save in flight off again.
+  // Takes the hand-over of the save or undo in flight off again.
   let answeredInTime: (() => void) | null = null;
-  // A save may be answered after the shell has stopped waiting, so a quit keeps what the save sends as a draft too, also for
-  // a tab that has gone since. A save answered in time drops it, or takes a newer one.
-  const keepWhileSaving = (bytes: Uint8Array): (() => void) => {
-    const from = sentFrom;
+  // The editor of a tab that is going, while `unload` waits to take its notes from it.
+  let leaving: ReturnType<NotesRunnerDeps["editor"]> = null;
+  // A save or an undo of one may be answered after the shell has stopped waiting, so a quit keeps a draft meanwhile, also for
+  // a tab that has gone since. One answered in time drops it, or takes a newer one. `bytes` are the save's own, or for an
+  // undo the file it takes back; `from` is the count of changes they were taken at, null when the notes are to be taken anew.
+  const keepWhileSaving = (bytes: Uint8Array, from: number | null): (() => void) => {
     const sent: Taken = { bytes, baseHash: state.base.hash, editedMs: editedAt };
     // The count of changes the draft was kept at.
     let kept: number | null = null;
@@ -223,9 +225,9 @@ export function createNotesRunner(first: { hash: string | null; bytes: ArrayBuff
         if (kept === edits) return;
         kept = edits;
         if (edits === from) return put(sent);
-        // Notes changed since pdf.js took the save's: the draft has those too, unless it can't be taken.
+        // Notes changed since pdf.js took those bytes: the draft has them too, unless it can't be taken.
         const before = taken;
-        void underWayUntil(takeDraft().then(() => put(taken !== before && taken ? taken : sent)));
+        void underWayUntil(takeDraft(leaving).then(() => put(taken !== before && taken ? taken : sent)));
       },
     });
   };
@@ -298,11 +300,12 @@ export function createNotesRunner(first: { hash: string | null; bytes: ArrayBuff
         if (effect.then === "draft") return scheduleDraft();
         return serializeFor(effect.then);
       case "save":
-        answeredInTime = keepWhileSaving(effect.bytes);
+        answeredInTime = keepWhileSaving(effect.bytes, sentFrom);
         return void underWayUntil(runSave(effect.bytes, effect.expect));
       case "saveCopy":
         return void underWayUntil(runCopy(effect.bytes));
       case "unsave":
+        answeredInTime = keepWhileSaving(new Uint8Array(state.base.bytes), null);
         return void underWayUntil(runUnsave(effect.snapshot));
       case "putDraft": {
         const t = taken;
@@ -365,8 +368,10 @@ export function createNotesRunner(first: { hash: string | null; bytes: ArrayBuff
   const unload = async () => {
     // The view lets go of the editor as it calls this, so the draft is taken from the editor it had.
     const editor = d.editor();
+    leaving = editor;
     if (state.saving) await new Promise<void>((resume) => answered.push(resume));
     if (draftTimer !== undefined || taking || owed) await takeDraft(editor);
+    leaving = null;
     queue.flush();
   };
 

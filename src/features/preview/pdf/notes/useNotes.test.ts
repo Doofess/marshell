@@ -758,8 +758,86 @@ describe("a PDF tab hands over its notes at a quit (#782)", () => {
     expect(answered.done).toBe(false);
     unsave.resolve({ kind: "saved", saved: { hash: "h1", snapshot: null } as FileSaved });
     await settle();
-    expect(puts(t.log)).toEqual(["put [7] h1 5"]);
+    // The one kept while the undo was out, then the one its answer asks for, on the file as it is again.
+    expect(puts(t.log)).toEqual(["put [7] h2 5", "put [7] h1 5"]);
     expect(answered.done).toBe(true);
+  });
+
+  /** A tab whose notes are saved (the file is at h2), with the core's undo of that save held. */
+  async function undoing() {
+    const unsave = later<UnsaveResult>();
+    const t = await open({ unsave: () => unsave.promise });
+    t.r.dispatch({ type: "edited" });
+    void t.r.save();
+    await settle();
+    t.log.length = 0;
+    // From here the test hands out the bytes pdf.js takes.
+    t.hold();
+    /** Answers the undo, and takes the draft its answer asks for. */
+    const answer = async () => {
+      unsave.resolve({ kind: "saved", saved: { hash: "h1", snapshot: null } as FileSaved });
+      await settle();
+      const over = await quit();
+      t.release(new Uint8Array([8]));
+      await settle();
+      expect(over.done).toBe(true);
+    };
+    return { ...t, answer };
+  }
+
+  for (const [when, first] of [
+    ["before", "edited"],
+    ["during", "unsave"],
+  ] as const) {
+    it(`keeps a note added ${when} an undo of a save in a draft, in case the undo is answered too late`, async () => {
+      const t = await undoing();
+      if (first === "edited") t.r.dispatch({ type: "edited" });
+      t.r.dispatch({ type: "unsave" });
+      if (first === "unsave") t.r.dispatch({ type: "edited" });
+      const answered = await quit();
+      t.release(new Uint8Array([8]));
+      await settle();
+      // On the file as the save wrote it: an undo that goes through brings the draft up under the bar.
+      expect(puts(t.log)).toEqual(["put [8] h2 5"]);
+      expect(answered.done).toBe(false);
+      await t.answer();
+    });
+  }
+
+  it("keeps it too for a tab that was left during the undo", async () => {
+    const t = await undoing();
+    t.r.dispatch({ type: "edited" });
+    t.r.dispatch({ type: "unsave" });
+    t.r.close();
+    void t.r.unload();
+    t.dropEditor();
+    await quit();
+    t.release(new Uint8Array([8]));
+    await settle();
+    expect(puts(t.log)).toEqual(["put [8] h2 5"]);
+    // The tab is gone: the draft its answer asks for comes from the editor it had.
+    await t.answer();
+  });
+
+  it("keeps a note added during a save for a tab that was left during it", async () => {
+    const save = later<SaveResult>();
+    const t = await open({ save: () => save.promise });
+    t.r.dispatch({ type: "edited" });
+    void t.r.save();
+    await settle();
+    t.hold();
+    t.r.dispatch({ type: "edited" });
+    t.r.close();
+    void t.r.unload();
+    t.dropEditor();
+    await quit();
+    t.release(new Uint8Array([8]));
+    await settle();
+    expect(puts(t.log)).toEqual(["put [8] h1 5"]);
+    save.resolve(written);
+    await settle();
+    t.release(new Uint8Array([8]));
+    await settle();
   });
 
   it("waits for a copy being written", async () => {
