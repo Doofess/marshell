@@ -12,7 +12,7 @@ import { trackLastLine } from "./lastLine";
 import { onCoreEvent } from "../../lib/api/coreEvents";
 import { claimsKey } from "../sessions/useNavigation";
 import { imageOnlyPaste } from "../regions/imagePaste";
-import { PtySocket } from "../../lib/api/ptySocket";
+import { type Entered, PtySocket } from "../../lib/api/ptySocket";
 import { trustedSink } from "../../lib/api/elevated";
 import { LatencyMeter } from "../perf/latency";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -67,15 +67,16 @@ export function whilePaused(data: string, typed: boolean): "send" | "drop" | "sa
 
 /**
  * What becomes of `data` while the terminal isn't connected (`PtySocket`): "kept" for a key, a paste or an input method's text;
- * "leftOut", which takes all that waits with it, for the mouse (a report, and the arrows xterm makes of the wheel and of Alt+click) and
- * for a paste with a line break, since nobody pressed Enter for its lines (U+FDD0 is the line break of heldPaste.ts); "own" for what
- * xterm says by itself all the time, its answers and focus reports. F3 with a modifier reads like an answer and a pressed arrow like
- * the wheel's: `typed`, true when a key press sent it, tells them apart.
+ * "leftOut" for a paste with a line break, since nobody pressed Enter for its lines (U+FDD0 is the line break of heldPaste.ts); "mouse"
+ * for a report, and for the arrows xterm makes of the wheel and of Alt+click; "own" for what xterm says by itself all the time, its
+ * answers and focus reports. F3 with a modifier reads like an answer and a pressed arrow like the wheel's: `typed`, true when a key
+ * press sent it, tells them apart.
  */
-export function inputKind(data: string, typed: boolean): "kept" | "leftOut" | "own" {
+export function inputKind(data: string, typed: boolean): Entered | "own" {
   if (typed) return "kept";
   if (isQueryReply(data) || /^\x1b\[[IO]$/.test(data)) return "own";
-  return isTerminalReport(data) || /^(?:\x1b[[O][ABCD])+$/.test(data) || /[\r\n\ufdd0]/.test(data) ? "leftOut" : "kept";
+  if (isTerminalReport(data) || /^(?:\x1b[[O][ABCD])+$/.test(data)) return "mouse";
+  return /[\r\n\ufdd0]/.test(data) ? "leftOut" : "kept";
 }
 
 type Props = {
@@ -427,7 +428,7 @@ export function TerminalView({ endpoint, tabId, generation, elevated = false, pl
         // Told apart here, as it comes: after a drop xterm may still be drawing old output, and answers the questions in it.
         const kind = inputKind(d, typed);
         if (kind === "own") socket.sendInput(d);
-        else socket.enter(d, kind === "kept");
+        else socket.enter(d, kind);
       }),
       term.onBinary((d) => core === "live" && !pausedRef.current && socket.sendBytes(d)),
       term.onResize(({ cols, rows }) => {

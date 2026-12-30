@@ -516,7 +516,7 @@ fn shown_command_line(text: &str) -> Option<String> {
     (!capped.is_empty()).then(|| capped.to_string())
 }
 
-/// The number (generation) of the next process a terminal starts. No two processes share one, whichever tab they run in: every core
+/// The number (generation) of the next process a tab starts. No two processes share one, whichever tab they run in: every core
 /// of this app counts on from the one before, and another run of the app starts anywhere below 2^52. So a number the window or a hook
 /// still holds from an earlier core is no process of this one (#771). It stays below 2^53, which a JavaScript number holds exactly.
 pub(crate) fn next_generation() -> u64 {

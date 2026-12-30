@@ -30,6 +30,12 @@ export interface PtyHandlers {
   onInputError?(message: string): void;
 }
 
+/**
+ * What the person entered, as `enter` takes it: "kept" waits for the connection; "leftOut", a paste of several lines, doesn't, and takes
+ * all that waits with it; "mouse" does the same, but is no part of a line, so the tab's next terminal doesn't go by it (`leftOut`).
+ */
+export type Entered = "kept" | "leftOut" | "mouse";
+
 const ACK_EVERY_BYTES = 64 * 1024;
 const ACK_DELAY_MS = 16;
 /** What the person entered during a drop is kept when the connection is back this soon (#754). */
@@ -37,7 +43,7 @@ const BACK_WITHIN_MS = 2000;
 /** By the wall clock, since a sleeping PC or a throttled window makes every timer late; a clock that went back counts as long ago too. */
 const longAgo = (time: number): boolean => Math.abs(Date.now() - time) > BACK_WITHIN_MS;
 /**
- * The tabs where something entered was left out since a terminal of theirs was last connected, and when the last of it was entered.
+ * The tabs where something typed or pasted was left out since a terminal of theirs was last connected, and when the last of it came.
  * Guard: kept past the terminal, since the tab's next one (made anew for another process, or handed over) would else take the rest of a
  * line for a line of its own (#754). Only for a line typed across that change: `longAgo`, the next terminal keeps early keys as any does.
  */
@@ -59,7 +65,7 @@ export class PtySocket {
    * more is kept until it is connected. Guard: never logged or stored, it may be a password.
    */
   private waiting: string[] | null = [];
-  /** When the person last entered something since the terminal was last connected, kept or not. */
+  /** When the person last typed or pasted something since the terminal was last connected, kept or not. */
   private enteredAt: number | null = null;
   /** This connection has said which process it reached, and it is this terminal's. */
   private reached = false;
@@ -187,6 +193,7 @@ export class PtySocket {
   private reach(generation: number | null, ended: boolean): void {
     // Again here: the PC can sleep between the opening and this.
     this.leaveOutLate();
+    // Guard: an ended process gets none of what waits, and a terminal made without a number can't know that this is the shell it was typed for.
     const same = generation !== null && generation === this.process && !ended;
     // Fixed from here on: this terminal is for the first process it reached.
     this.process ??= generation;
@@ -209,12 +216,13 @@ export class PtySocket {
     else if (this.connected) this.send(encodeInput(data));
   }
 
-  /** What the person entered. While the terminal isn't connected it waits, or with `keep` false is left out. */
-  enter(data: string, keep = true): void {
+  /** What the person entered. While the terminal isn't connected it waits, or is left out, as `kind` says. */
+  enter(data: string, kind: Entered = "kept"): void {
     // An administrator tab's input goes by its own path, connection or none, so none of it ever waits here.
     if (this.trusted || this.connected) return this.sendInput(data);
-    this.enteredAt = Date.now();
-    if (keep && this.waiting) this.waiting.push(data);
+    // Guard: the mouse begins no line, and xterm goes on reporting it after a program was killed with its tracking on.
+    if (kind !== "mouse") this.enteredAt = Date.now();
+    if (kind === "kept" && this.waiting) this.waiting.push(data);
     else this.leaveOut();
   }
 
@@ -238,7 +246,6 @@ export class PtySocket {
   sendBytes(binary: string): void {
     if (this.trusted) return;
     if (this.connected) return this.send(encodeBinaryString(binary));
-    this.enteredAt = Date.now();
     this.leaveOut();
   }
 
