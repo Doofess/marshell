@@ -205,7 +205,7 @@ fn icon(waiting: bool, light_taskbar: bool) -> Image<'static> {
 }
 
 /// Brings the window back: out of the minimised state and the tray, in front, and in view for the core's timers.
-/// Not while a quit is going on: the window has gone for good (#777).
+/// Not while a quit is going on: the window stays gone unless the quit fails (`quit_failed`), which brings it back (#777).
 pub fn show_main(app: &tauri::AppHandle) {
     if crate::quitting(app) {
         return;

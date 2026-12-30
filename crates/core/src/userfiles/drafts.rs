@@ -16,7 +16,7 @@ pub const MAX_DRAFTS: usize = 500;
 pub const PDF_DRAFTS_BYTES: u64 = 1024 * 1024 * 1024;
 
 /// One read-modify-write of the folder at a time.
-static DRAFTS_LOCK: Mutex<()> = Mutex::new(());
+pub(crate) static DRAFTS_LOCK: Mutex<()> = Mutex::new(());
 
 /// Why a draft was not kept.
 #[derive(Debug)]

@@ -1,5 +1,9 @@
 //! The drafts of text tabs: the unsaved edits a tab keeps in StackADE's home. These routes never
 //! touch the file a draft is about, so they only read the path as a string.
+//!
+//! A closing core refuses none of these writes, since a draft is what is left of edits whose save it
+//! refuses, and it waits for the ones under way (`door`, #777): the app's exit in the middle of one
+//! would leave the draft before it, or a PDF's bytes and their record from two different edits.
 
 use super::{AppState, files};
 use crate::userfiles::drafts::{Drafts, PutError};
@@ -69,7 +73,12 @@ pub async fn put(State(st): State<AppState>, Json(draft): Json<Draft>) -> Respon
         return no;
     }
     let home = st.home().to_path_buf();
-    match tokio::task::spawn_blocking(move || Drafts::new(&home).put(&draft)).await {
+    let kept = tokio::task::spawn_blocking(move || {
+        let _writing = st.0.writes.enter_always();
+        Drafts::new(&home).put(&draft)
+    })
+    .await;
+    match kept {
         Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
         Ok(Err(PutError::Full)) => (StatusCode::SERVICE_UNAVAILABLE, FULL).into_response(),
         // A text draft never puts bytes in the PDF budget.
@@ -82,7 +91,12 @@ pub async fn put(State(st): State<AppState>, Json(draft): Json<Draft>) -> Respon
 /// DELETE /v1/drafts/one?path=: drops the file's draft. There being none is fine.
 pub async fn delete(State(st): State<AppState>, Query(q): Query<DraftQuery>) -> Response {
     let home = st.home().to_path_buf();
-    match tokio::task::spawn_blocking(move || Drafts::new(&home).remove(&q.path)).await {
+    let dropped = tokio::task::spawn_blocking(move || {
+        let _writing = st.0.writes.enter_always();
+        Drafts::new(&home).remove(&q.path);
+    })
+    .await;
+    match dropped {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
@@ -127,6 +141,7 @@ pub async fn put_pdf(State(st): State<AppState>, Query(q): Query<PdfPut>, body: 
     }
     let home = st.home().to_path_buf();
     let done = tokio::task::spawn_blocking(move || {
+        let _writing = st.0.writes.enter_always();
         let base = (q.base != "none").then_some(q.base.as_str());
         Drafts::new(&home).put_pdf(&q.path, base, q.edited, &body)
     })

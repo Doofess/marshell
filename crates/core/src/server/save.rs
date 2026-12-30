@@ -4,7 +4,8 @@
 //!
 //! A save names the hash of the bytes the tab loaded. The file is written only while it still
 //! holds them, and only after a copy of them is on disk (`userfiles::history`). A write that is
-//! cut short puts them back.
+//! cut short puts them back. The app's exit would cut one short with nothing left to do that, so a
+//! closing core waits for the writes under way and starts no other (`door`, #777).
 
 use super::{AppState, files};
 use crate::config::hash::hash_bytes;
@@ -28,6 +29,8 @@ use std::sync::{LazyLock, Mutex};
 
 const BAD_PATH: &str = "That path can't be saved.";
 const READ_ONLY: &str = "The file is read-only or in use by another program.";
+/// The refusal of a write into a person's file once the core closes.
+pub(super) const CLOSING: &str = "StackADE is closing, so it saves no more files.";
 
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
@@ -136,6 +139,8 @@ enum Done {
     ReadOnly,
     /// An undo names a save the history doesn't hold for this file.
     NoSuchSave,
+    /// The core closes. The page keeps the edits unsaved, and their draft.
+    Closing,
     Failed(String),
 }
 
@@ -148,6 +153,7 @@ impl IntoResponse for Done {
             Done::Refused(why) => (StatusCode::FORBIDDEN, why.line()).into_response(),
             Done::ReadOnly => (StatusCode::FORBIDDEN, READ_ONLY).into_response(),
             Done::NoSuchSave => StatusCode::NOT_FOUND.into_response(),
+            Done::Closing => (StatusCode::SERVICE_UNAVAILABLE, CLOSING).into_response(),
             Done::Failed(text) => (StatusCode::INTERNAL_SERVER_ERROR, text).into_response(),
         }
     }
@@ -390,7 +396,14 @@ pub async fn save(State(st): State<AppState>, Query(q): Query<SaveQuery>, body: 
         let Some(path) = shaped(&q.path) else {
             return Done::BadPath;
         };
-        barred(&path, &home).unwrap_or_else(|| save_checked(&path, &expect, &body, &home, copy))
+        if let Some(no) = barred(&path, &home) {
+            return no;
+        }
+        // Held over the whole of it: the read, the copy for the file history and the write.
+        let Some(_writing) = st.0.writes.enter() else {
+            return Done::Closing;
+        };
+        save_checked(&path, &expect, &body, &home, copy)
     })
     .await;
     match done {
@@ -418,12 +431,229 @@ pub async fn unsave(State(st): State<AppState>, Json(req): Json<FileUnsave>) -> 
         if !same_path(&save.path.to_string_lossy(), &path.to_string_lossy()) {
             return Done::NoSuchSave;
         }
+        let Some(_writing) = st.0.writes.enter() else {
+            return Done::Closing;
+        };
         unsave_checked(&path, &save, &home)
     })
     .await;
     match done {
         Ok(done) => done.into_response(),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+/// Writes and drafts while the core closes (#777).
+#[cfg(test)]
+mod while_closing {
+    use super::*;
+    use crate::server::{CoreConfig, RunningCore, router, start};
+    use crate::userfiles::drafts::DRAFTS_LOCK;
+    use axum::body::Body;
+    use axum::http::{Request, header};
+    use serde_json::json;
+    use std::sync::mpsc;
+    use std::thread::JoinHandle;
+    use std::time::{Duration, Instant};
+    use tower::ServiceExt;
+
+    async fn core_in(home: &Path) -> RunningCore {
+        start(CoreConfig {
+            home: home.to_path_buf(),
+            allowed_origins: vec![],
+            programs_dir: None,
+            notify: None,
+            focus: None,
+            notify_paused: Default::default(),
+            window_hidden: Default::default(),
+            in_front: None,
+            import: None,
+            default_folder: None,
+            dev_build: false,
+            dev_scratch_home: false,
+        })
+        .await
+        .unwrap()
+    }
+
+    /// A folder of the person's with `a.txt` in it, which holds "old".
+    fn a_file() -> (tempfile::TempDir, PathBuf) {
+        let folder = tempfile::tempdir().unwrap();
+        // As the core spells it: canonical, without the `\\?\` prefix.
+        let real = std::fs::canonicalize(folder.path()).unwrap();
+        let text = real.to_string_lossy().into_owned();
+        let file = Path::new(text.strip_prefix(r"\\?\").unwrap_or(&text)).join("a.txt");
+        std::fs::write(&file, "old").unwrap();
+        (folder, file)
+    }
+
+    async fn send(st: &AppState, method: &str, uri: &str, body: String) -> (StatusCode, String) {
+        let request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::HOST, st.host())
+            .header(header::AUTHORIZATION, format!("Bearer {}", st.token()))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body))
+            .unwrap();
+        let answer = router(st.clone()).oneshot(request).await.unwrap();
+        let status = answer.status();
+        let text = axum::body::to_bytes(answer.into_body(), 64 * 1024).await.unwrap();
+        (status, String::from_utf8_lossy(&text).into_owned())
+    }
+
+    fn enc(path: &Path) -> String {
+        path.to_string_lossy().bytes().map(|b| format!("%{b:02X}")).collect()
+    }
+
+    /// Saves `new` over the file while it holds `old`.
+    async fn save_over(st: &AppState, path: &Path, old: &str, new: &str) -> (StatusCode, String) {
+        let expect = hash_bytes(old.as_bytes());
+        let uri = format!("/v1/files/content?path={}&expect={expect}", enc(path));
+        send(st, "PUT", &uri, new.into()).await
+    }
+
+    async fn put_draft(st: &AppState, path: &Path, text: &str) -> (StatusCode, String) {
+        let draft = json!({
+            "path": path.to_string_lossy(), "text": text, "base_text": "old", "base_hash": hash_bytes(b"old"),
+            "encoding": "utf-8", "eol": "lf", "edited_ms": 1,
+        });
+        send(st, "PUT", "/v1/drafts/one", draft.to_string()).await
+    }
+
+    /// Holds `lock` on a thread of its own until the answer is dropped, so a write that needs it stays under way.
+    fn hold(lock: &'static Mutex<()>) -> mpsc::Sender<()> {
+        let (held, is_held) = mpsc::channel();
+        let (go_on, told) = mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+            held.send(()).unwrap();
+            let _ = told.recv();
+        });
+        is_held.recv().unwrap();
+        go_on
+    }
+
+    async fn one_under_way(st: &AppState) {
+        let begun = Instant::now();
+        while st.0.writes.under_way() != 1 {
+            assert!(begun.elapsed() < Duration::from_secs(10), "the write never began");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    /// Closes the core while a write is held, lets the write go on, and answers what `then` finds once the shutdown has returned: the
+    /// app exits right after.
+    async fn close_during<T: Send + 'static>(
+        core: RunningCore,
+        go_on: mpsc::Sender<()>,
+        then: impl FnOnce() -> T + Send + 'static,
+    ) -> T {
+        let closing: JoinHandle<T> = std::thread::spawn(move || {
+            core.shutdown();
+            then()
+        });
+        // A shutdown that doesn't wait is over well before this, and `then` has looked.
+        let begun = Instant::now();
+        while !closing.is_finished() && begun.elapsed() < Duration::from_millis(700) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        drop(go_on);
+        tokio::task::block_in_place(|| closing.join()).unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_save_under_way_when_closing_begins_is_whole_when_the_shutdown_returns() {
+        let home = tempfile::tempdir().unwrap();
+        let (_folder, file) = a_file();
+        let core = core_in(home.path()).await;
+        let st = core.state.clone();
+        let go_on = hold(&SAVE_LOCK);
+        let (asker, path) = (st.clone(), file.clone());
+        let saving = tokio::spawn(async move { save_over(&asker, &path, "old", "the new text").await });
+        one_under_way(&st).await;
+
+        let found = close_during(core, go_on, move || std::fs::read_to_string(file).unwrap()).await;
+
+        let (status, text) = saving.await.unwrap();
+        assert_eq!(found, "the new text");
+        assert_eq!(status, StatusCode::OK, "{text}");
+        assert_eq!(st.0.writes.under_way(), 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_drafts_write_under_way_when_closing_begins_is_on_disk_when_the_shutdown_returns() {
+        let home = tempfile::tempdir().unwrap();
+        let (_folder, file) = a_file();
+        let core = core_in(home.path()).await;
+        let st = core.state.clone();
+        let go_on = hold(&DRAFTS_LOCK);
+        let (asker, path) = (st.clone(), file.clone());
+        let keeping = tokio::spawn(async move { put_draft(&asker, &path, "typed").await });
+        one_under_way(&st).await;
+
+        let drafts = crate::paths::drafts_dir(home.path());
+        let found = close_during(core, go_on, move || {
+            std::fs::read_dir(drafts).map_or(0, |dir| dir.filter_map(Result::ok).count())
+        })
+        .await;
+
+        assert_eq!(found, 1);
+        assert_eq!(keeping.await.unwrap().0, StatusCode::NO_CONTENT);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn once_closing_began_a_save_and_an_undo_are_refused_and_a_draft_is_kept() {
+        let home = tempfile::tempdir().unwrap();
+        let (_folder, file) = a_file();
+        let core = core_in(home.path()).await;
+        let st = core.state.clone();
+        let (status, text) = save_over(&st, &file, "old", "saved").await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        let saved: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let undo = json!({ "path": file.to_string_lossy(), "snapshot": saved["snapshot"] }).to_string();
+        tokio::task::block_in_place(|| core.shutdown());
+
+        let refused = (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "StackADE is closing, so it saves no more files.".to_string(),
+        );
+        assert_eq!(save_over(&st, &file, "saved", "late").await, refused);
+        assert_eq!(send(&st, "POST", "/v1/files/unsave", undo).await, refused);
+        assert_eq!(std::fs::read(&file).unwrap(), b"saved");
+        assert_eq!(put_draft(&st, &file, "late").await.0, StatusCode::NO_CONTENT);
+
+        // A core that takes this one's place in the same app finds the draft, and saves.
+        let next = core_in(home.path()).await;
+        let uri = format!("/v1/drafts/one?path={}", enc(&file));
+        let (_, draft) = send(&next.state, "GET", &uri, String::new()).await;
+        let (status, text) = save_over(&next.state, &file, "saved", "late").await;
+        tokio::task::block_in_place(|| next.shutdown());
+        assert!(draft.contains("\"text\":\"late\""), "{draft}");
+        assert_eq!(status, StatusCode::OK, "{text}");
+        assert_eq!(std::fs::read(&file).unwrap(), b"late");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_write_that_never_ends_holds_the_shutdown_for_the_limit_only() {
+        let home = tempfile::tempdir().unwrap();
+        let (_folder, file) = a_file();
+        let core = core_in(home.path()).await;
+        let st = core.state.clone();
+        let go_on = hold(&SAVE_LOCK);
+        let saving = tokio::spawn(async move { save_over(&st, &file, "old", "new").await });
+        one_under_way(&core.state).await;
+
+        let limit = Duration::from_millis(300);
+        let begun = Instant::now();
+        tokio::task::block_in_place(|| core.shutdown_waiting(limit));
+        let took = begun.elapsed();
+
+        // Before the checks: a run that fails leaves no thread that waits behind either.
+        drop(go_on);
+        saving.await.unwrap();
+        assert!(took >= limit, "it didn't wait: {took:?}");
+        assert!(took < Duration::from_secs(5), "it waited past the limit: {took:?}");
     }
 }
 

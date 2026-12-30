@@ -1,10 +1,11 @@
 //! A picture of a page, saved to the person's Downloads folder. The client sends a PNG, the page's host
 //! and the time; the core makes the file name and writes only into Downloads, never over a file.
 
+use super::AppState;
 use crate::paths;
 use axum::Json;
 use axum::body::Bytes;
-use axum::extract::Query;
+use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
@@ -119,8 +120,8 @@ pub struct ShotQuery {
 }
 
 /// POST /v1/screenshots?host=&at=: the body is a PNG. 400 for a time that can't be used in a name and for
-/// anything else than a PNG, 413 over the cap, 500 when Downloads isn't there or can't be written.
-pub async fn save(Query(q): Query<ShotQuery>, body: Bytes) -> Response {
+/// anything else than a PNG, 413 over the cap, 500 when Downloads isn't there or can't be written, 503 once the core closes.
+pub async fn save(State(st): State<AppState>, Query(q): Query<ShotQuery>, body: Bytes) -> Response {
     let Some(name) = shot_name(&q.host, &q.at) else {
         return (StatusCode::BAD_REQUEST, "That time can't be used in a file name.").into_response();
     };
@@ -133,22 +134,28 @@ pub async fn save(Query(q): Query<ShotQuery>, body: Bytes) -> Response {
     let Some(dir) = paths::downloads_dir() else {
         return (StatusCode::INTERNAL_SERVER_ERROR, "The Downloads folder wasn't found.").into_response();
     };
-    let saved = tokio::task::spawn_blocking(move || {
-        if !dir.is_dir() {
-            return None;
-        }
-        Some(save_shot(&dir, &name, &body))
-    })
-    .await;
-    match saved {
-        Ok(None) => (StatusCode::INTERNAL_SERVER_ERROR, "The Downloads folder wasn't found.").into_response(),
-        Ok(Some(Ok(name))) => Json(ScreenshotSaved { name }).into_response(),
-        _ => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "The picture couldn't be written to Downloads.",
-        )
-            .into_response(),
+    match tokio::task::spawn_blocking(move || save_in(&st, &dir, &name, &body)).await {
+        Ok(Ok(name)) => Json(ScreenshotSaved { name }).into_response(),
+        Ok(Err(no)) => no.into_response(),
+        Err(_) => NOT_WRITTEN.into_response(),
     }
+}
+
+const NOT_WRITTEN: (StatusCode, &str) = (
+    StatusCode::INTERNAL_SERVER_ERROR,
+    "The picture couldn't be written to Downloads.",
+);
+
+/// `save_shot` into the Downloads folder `dir`, or the answer that says why not. Blocking.
+fn save_in(st: &AppState, dir: &Path, name: &str, png: &[u8]) -> Result<String, (StatusCode, &'static str)> {
+    if !dir.is_dir() {
+        return Err((StatusCode::INTERNAL_SERVER_ERROR, "The Downloads folder wasn't found."));
+    }
+    // The app's exit in the middle would leave half a picture there (#777).
+    let Some(_writing) = st.0.writes.enter() else {
+        return Err((StatusCode::SERVICE_UNAVAILABLE, super::save::CLOSING));
+    };
+    save_shot(dir, name, png).map_err(|_| NOT_WRITTEN)
 }
 
 #[cfg(test)]
@@ -319,6 +326,22 @@ mod tests {
         let err = save_shot(dir.path(), "c 1.png", PNG).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 99);
+    }
+
+    #[tokio::test]
+    async fn a_picture_asked_for_once_the_core_closes_is_refused() {
+        let (home, downloads) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let st = AppState::new("t".into(), 1, vec![], home.path().to_path_buf(), vec![]);
+        assert_eq!(save_in(&st, downloads.path(), "a 1.png", PNG), Ok("a 1.png".into()));
+        st.0.writes.close();
+        assert_eq!(
+            save_in(&st, downloads.path(), "b 1.png", PNG),
+            Err((
+                StatusCode::SERVICE_UNAVAILABLE,
+                "StackADE is closing, so it saves no more files."
+            ))
+        );
+        assert_eq!(std::fs::read_dir(downloads.path()).unwrap().count(), 1);
     }
 
     #[test]

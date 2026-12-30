@@ -1,9 +1,11 @@
 //! The one door every terminal's process comes in by (`sessions::spawn_into_map`), which the core's shutdown closes (#764).
 
 use super::AppState;
+use super::door::{Door, Inside};
+#[cfg(test)]
 use crate::lock::Mutex;
 use crate::pty::Session;
-use std::sync::{Arc, Condvar};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// The refusal of a terminal asked for once the core closes.
@@ -19,16 +21,8 @@ impl std::fmt::Display for Closing {
 }
 
 #[derive(Default)]
-struct Door {
-    closed: bool,
-    under_way: usize,
-}
-
-#[derive(Default)]
 pub(super) struct Starts {
-    door: Mutex<Door>,
-    /// Told when a start is no longer under way.
-    over: Condvar,
+    door: Door,
     /// Hears each step on the thread that takes it, so a test can hold it there.
     #[cfg(test)]
     watcher: Mutex<Option<Watcher>>,
@@ -49,24 +43,18 @@ pub(super) enum Step {
 }
 
 impl Starts {
-    /// From here on this core starts no terminal. Another core has a door of its own.
+    /// From here on this core starts no terminal.
     pub(super) fn close(&self) {
-        self.door.lock().unwrap().closed = true;
+        self.door.close();
     }
 
     /// Waits until no start is under way, for `at_most`: one can wait for the person's answer to Windows' administrator prompt.
     pub(super) fn wait(&self, at_most: Duration) {
         #[cfg(test)]
-        if self.door.lock().unwrap().under_way > 0 {
+        if self.door.under_way() > 0 {
             self.tell(Step::Waiting);
         }
-        let door = self.door.lock().unwrap();
-        let (door, _) = self
-            .over
-            .wait_timeout_while(door, at_most, |door| door.under_way > 0)
-            .unwrap_or_else(|e| e.into_inner());
-        let left = door.under_way;
-        drop(door);
+        let left = self.door.wait(at_most);
         if left > 0 {
             tracing::warn!("{left} terminal(s) were still starting after {at_most:?}; each is ended if it starts");
         }
@@ -84,48 +72,35 @@ impl Starts {
 impl AppState {
     /// Right before a terminal's process starts, on the thread that starts it.
     pub(super) fn begin_start(&self) -> Result<UnderWay, Closing> {
-        let mut door = self.0.starts.door.lock().unwrap();
         // A process that starts while the app goes away dies under it, and Windows shows "Application Error (0xc0000142)" (#764).
-        if door.closed {
-            return Err(Closing);
-        }
-        door.under_way += 1;
-        Ok(UnderWay(self.clone()))
+        let inside = self.0.starts.door.enter().ok_or(Closing)?;
+        Ok(UnderWay {
+            state: self.clone(),
+            _inside: inside,
+        })
     }
 }
 
-/// A start the door let in, which `Starts::wait` waits for until this is dropped. It stays on the one blocking thread: the shutdown
-/// may be holding up the async ones.
-pub(super) struct UnderWay(AppState);
+/// A start the door let in, which `Starts::wait` waits for until this is dropped.
+pub(super) struct UnderWay {
+    state: AppState,
+    _inside: Inside,
+}
 
 impl UnderWay {
     /// Stores the session of the process that started, or ends it when the core closed meanwhile.
     pub(super) fn store(self, session: Arc<Session>) -> Result<Arc<Session>, Closing> {
-        let starts = &self.0.0.starts;
+        let starts = &self.state.0.starts;
         #[cfg(test)]
         starts.tell(Step::Started(session.clone()));
         // Stored under the door's lock: `close` comes after it, and the shutdown finds the session in the map, or came before, and
         // the session is ended here. The door's lock is taken before the map's, never the other way round.
-        let closed = {
-            let door = starts.door.lock().unwrap();
-            if !door.closed {
-                self.0.insert_session(session.clone());
-            }
-            door.closed
-        };
-        if !closed {
+        if starts.door.while_open(|| self.state.insert_session(session.clone())) {
             return Ok(session);
         }
         session.force_kill();
         tracing::info!(tab_id = session.id(), "ended a terminal as it started: closing");
         Err(Closing)
-    }
-}
-
-impl Drop for UnderWay {
-    fn drop(&mut self) {
-        self.0.0.starts.door.lock().unwrap().under_way -= 1;
-        self.0.0.starts.over.notify_all();
     }
 }
 
@@ -315,7 +290,7 @@ mod tests {
         tokio::task::block_in_place(|| std::thread::spawn(move || core.shutdown()).join()).unwrap();
 
         // Read at once: the app exits right after the shutdown. A start is over only once its process was killed.
-        let under_way = st.0.starts.door.lock().unwrap().under_way;
+        let under_way = st.0.starts.door.under_way();
         let ended = tokio::task::block_in_place(|| exits(&session));
         // Before the checks: a run that fails leaves no process and no thread that waits behind either.
         end_all([&session]);
