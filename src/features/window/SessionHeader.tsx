@@ -1,6 +1,5 @@
 import { AgentMark } from "../../components/AgentMark/AgentMark";
 import { Chip } from "../../components/Chip/Chip";
-import { ContextRing } from "../../components/ContextRing/ContextRing";
 import type { PortChip } from "../../generated/PortChip";
 import type { RunControl } from "../scripts/confirmScripts";
 import { PortChips, type PortMenuRequest } from "../ports/PortChips";
@@ -30,7 +29,7 @@ const modeTitle = (agent: RowModel["agent"], mode: Mode) => {
 export const headerDanger = (mode?: Mode) => mode === "bypass" || mode === "full-auto";
 
 /**
- * The session header in the unified 40 px top bar: name, place, mode, model and effort, subagents, context, ports.
+ * The session header in the unified 40 px top bar: name, place, mode, model and effort, subagents, ports.
  * Unknown values are left out, never shown as a dash or guessed.
  */
 export function SessionHeader({ row, ports, onMode, onPortMenu, scriptControl, onRun, onStop }: { row: RowModel; /** The repo's run script: Run, or Stop while its tab is going. Drawn only with the matching handler. */ scriptControl?: RunControl | null; onRun?: () => void; onStop?: () => void; /** Replaces the row's own chips; for stories. */ ports?: PortChip[]; /** Asks the window to open a chip's menu. Without it a chip has none. */ onPortMenu?: (request: PortMenuRequest) => void; /** Makes the mode chip a button; it gives the chip's corner, where the mode menu opens. */ onMode?: (anchor: { x: number; y: number }) => void }) {
@@ -71,7 +70,6 @@ export function SessionHeader({ row, ports, onMode, onPortMenu, scriptControl, o
       {modelAndEffort && <span className="session-header__meta">{modelAndEffort}</span>}
       {row.subagents !== undefined && <span className="session-header__meta">{subagentsText(row.subagents)}</span>}
       <span className="session-header__spacer" />
-      <ContextRing pct={row.contextPct} />
       <ReferencesChip references={row.references} />
       <PortChips ports={ports ?? row.ports ?? []} {...(onPortMenu ? { onMenu: onPortMenu } : {})} />
       {/* One button for both, so the focus stays on it when Run becomes Stop. */}

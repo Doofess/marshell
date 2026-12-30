@@ -65,8 +65,14 @@ describe("SessionHeader", () => {
     const one = renderToStaticMarkup(<SessionHeader row={{ ...row("working"), subagents: 1 }} />);
     expect(one).toContain("1 subagent<");
   });
-  it("shows name, project and branch, mode, model and effort, subagents, context and ports in one bar", () => {
-    for (const s of ["api-server", "my-app", "feat/auth-flow", "Plan", "Opus 5.5", "high", "2 subagents", "Context 42% used", "localhost:3000"]) expect(h, s).toContain(s);
+  it("shows name, project and branch, mode, model and effort, subagents and ports in one bar", () => {
+    for (const s of ["api-server", "my-app", "feat/auth-flow", "Plan", "Opus 5.5", "high", "2 subagents", "localhost:3000"]) expect(h, s).toContain(s);
+  });
+  it("draws no context ring for a terminal whose context use is known, while its row still does (#784)", () => {
+    expect(row("working").contextPct).toBe(42);
+    expect(h).not.toContain("context-ring");
+    expect(h).not.toContain("Context 42% used");
+    expect(renderToStaticMarkup(<SessionRow row={row("working")} density="comfortable" />)).toContain("context-ring");
   });
   it("leaves out what is unknown: no dash, no guess (the user's rule for every unknown value)", () => {
     const u = renderToStaticMarkup(<SessionHeader row={row("unknown")} />);
