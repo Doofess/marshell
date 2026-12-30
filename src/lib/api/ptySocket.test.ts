@@ -209,7 +209,7 @@ describe("PtySocket: input entered while there is no connection", () => {
       expect(ws.readyState).toBe(FakeWebSocket.CLOSED);
       // The rest of the line, while the old shell's screen can still be showing.
       socket.enter("x\r");
-      socket.enter("\x1b[A", false);
+      socket.enter("\x1b[A", "mouse");
       socket.sendBytes("\x1b[M !!");
       expect(inputs(ws)).toEqual([]);
       expect(waiting(socket)).toEqual([]);
@@ -276,12 +276,63 @@ describe("PtySocket: input entered while there is no connection", () => {
 
     vi.setSystemTime(200_000);
     const second = make(SHELL, "typing");
-    second.enter("one\rtwo", false);
+    second.enter("one\rtwo", "leftOut");
     vi.setSystemTime(203_000);
     second.enter("x");
     second.close();
     vi.setSystemTime(204_000);
     expect(early("typing")).toEqual([]);
+  });
+
+  /** What the mouse makes a terminal send, over a program that was killed with its tracking on too. */
+  const mouse: [string, (socket: PtySocket) => void][] = [
+    ["a report", (socket) => socket.enter("\x1b[<35;12;5M", "mouse")],
+    ["the arrows of the wheel or of Alt+click", (socket) => socket.enter("\x1bOB\x1bOB", "mouse")],
+    ["an old-style report", (socket) => socket.sendBytes("\x1b[M !!")],
+  ];
+  /** The two ways a terminal that was connected isn't any more, with its tab going on. */
+  const gone: [string, () => void][] = [
+    ["its program ended", () => say(last(), FRAME.EXIT, 0, 0, 0, 0)],
+    ["a drop", () => last().close()],
+  ];
+  /** A connected terminal goes as `how` says, then `enter` acts on it. What the tab's next one, `later` ms after, gets of `early`. */
+  const next = (how: () => void, enter: (socket: PtySocket) => void, later: number) => {
+    const tab = `mouse${++tabs}`;
+    vi.setSystemTime(100_000);
+    const socket = make(SHELL, tab);
+    last().open();
+    reach(last());
+    how();
+    enter(socket);
+    socket.close();
+    vi.setSystemTime(100_000 + later);
+    return early(tab);
+  };
+
+  it("keeps what is typed early into the tab's next terminal when only the mouse passed over the last one, a moment before", () => {
+    for (const [went, how] of gone)
+      for (const [name, move] of mouse) expect(next(how, move, 100), `${went}, ${name}`).toEqual(["l", "s", "\r"]);
+  });
+
+  it("goes by when the line was typed when a click came after it", () => {
+    for (const [went, how] of gone)
+      for (const [name, move] of mouse) {
+        const lineThenClick = (socket: PtySocket) => {
+          socket.enter("rm ");
+          vi.setSystemTime(101_500);
+          move(socket);
+        };
+        expect(next(how, lineThenClick, 2000), `${went}, ${name}`).toEqual([]);
+        expect(next(how, lineThenClick, 2001), `${went}, ${name}`).toEqual(["l", "s", "\r"]);
+      }
+  });
+
+  it("keeps nothing early in the tab's next terminal after a paste of several lines into the last one", () => {
+    for (const [went, how] of gone) {
+      const paste = (socket: PtySocket) => socket.enter("one\rtwo", "leftOut");
+      expect(next(how, paste, 2000), went).toEqual([]);
+      expect(next(how, paste, 2001), went).toEqual(["l", "s", "\r"]);
+    }
   });
 
   it("keeps what is typed early into a terminal that a tab gets long after, or after one with nothing entered", () => {
@@ -311,7 +362,7 @@ describe("PtySocket: input entered while there is no connection", () => {
       ["the mouse over the ended terminal, an hour before", (tab) => {
         const socket = up(tab);
         exit();
-        socket.enter("\x1b[<35;12;5M", false);
+        socket.enter("\x1b[<35;12;5M", "mouse");
         socket.sendBytes("\x1b[M !!");
         vi.setSystemTime(Date.now() + HOUR);
         socket.close();
@@ -452,7 +503,8 @@ describe("PtySocket: input entered while there is no connection", () => {
 
   it("keeps nothing more, until the process is named, once anything was left out", () => {
     const leaves: [string, (socket: PtySocket) => void][] = [
-      ["a paste with a line break, the wheel, Alt+click, a mouse report", (socket) => socket.enter("one\rtwo", false)],
+      ["a paste with a line break", (socket) => socket.enter("one\rtwo", "leftOut")],
+      ["the wheel, Alt+click, a mouse report", (socket) => socket.enter("\x1b[<0;12;5M", "mouse")],
       ["an old-style mouse report", (socket) => socket.sendBytes("\x1b[M !\xff")],
       ["a pause", (socket) => socket.leaveOut()],
     ];
@@ -480,11 +532,12 @@ describe("PtySocket: input entered while there is no connection", () => {
 
   it("sends the same while the connection is up, and leaves nothing out for it", () => {
     const socket = connected();
-    socket.enter("one\rtwo", false);
+    socket.enter("one\rtwo", "leftOut");
+    socket.enter("\x1b[<0;12;5M", "mouse");
     socket.sendBytes("\x1b[M !!");
     socket.leaveOut();
     socket.enter("a");
-    expect(inputs(last())).toEqual(["one\rtwo", "\x1b[M !!", "a"]);
+    expect(inputs(last())).toEqual(["one\rtwo", "\x1b[<0;12;5M", "\x1b[M !!", "a"]);
     stayAway(100);
     socket.enter("b");
     last().open();

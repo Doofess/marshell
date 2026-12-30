@@ -162,7 +162,7 @@ async fn a_restored_tab_names_no_process_until_its_resume_which_repeats_no_numbe
 }
 
 #[tokio::test]
-async fn the_sidebar_shell_keeps_its_number_as_a_terminal_and_the_next_one_has_another() {
+async fn the_sidebar_shell_keeps_its_number_as_a_tab_and_the_next_one_has_another() {
     let home = tempfile::tempdir().unwrap();
     let core = Core::start(home.path()).await;
     let open = || core.ask("POST", "/v1/shell-panel", Some(json!({ "cols": 80, "rows": 24 })));

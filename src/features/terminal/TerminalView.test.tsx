@@ -204,8 +204,8 @@ describe("inputKind", () => {
   it("is left out for a paste with a line break, held for PowerShell's prompt or not: nobody pressed Enter for its lines", () => {
     for (const text of ["one\rtwo\r", "one\ntwo", "\x1b[200~one\rtwo\x1b[201~", "one\ufdd0two"]) expect(inputKind(text, false), JSON.stringify(text)).toBe("leftOut");
   });
-  it("is left out for the mouse: a report, and the arrows of the wheel over a full-screen program and of Alt+click", () => {
-    for (const data of ["\x1b[<0;12;5M", "\x1b[<35;12;5m", "\x1b[M !!", "\x1b[A", "\x1bOB\x1bOB\x1bOB", "\x1b[D".repeat(5)]) expect(inputKind(data, false), JSON.stringify(data)).toBe("leftOut");
+  it("is the mouse for a report, and for the arrows of the wheel over a full-screen program and of Alt+click", () => {
+    for (const data of ["\x1b[<0;12;5M", "\x1b[<35;12;5m", "\x1b[M !!", "\x1b[M \r!", "\x1b[A", "\x1bOB\x1bOB\x1bOB", "\x1b[D".repeat(5)]) expect(inputKind(data, false), JSON.stringify(data)).toBe("mouse");
   });
 });
 
@@ -213,7 +213,7 @@ describe("inputKind", () => {
 describe("TerminalView: what is entered while there is no connection (#754)", () => {
   const src = readFileSync(new URL("./TerminalView.tsx", import.meta.url), "utf8");
   it("enters the person's input, saying what may wait, and sends the terminal's own", () => {
-    expect(src).toMatch(/const kind = inputKind\(d, typed\);\s*if \(kind === "own"\) socket\.sendInput\(d\);\s*else socket\.enter\(d, kind === "kept"\);/);
+    expect(src).toMatch(/const kind = inputKind\(d, typed\);\s*if \(kind === "own"\) socket\.sendInput\(d\);\s*else socket\.enter\(d, kind\);/);
     expect(src.match(/socket\.enter\(/g)).toHaveLength(1);
     // The colour-scheme notices go past onData, as the terminal's own.
     expect(/trackColorSchemeMode\(\s*term,[^;]*;/.exec(src)?.[0].match(/socket\.sendInput\(d\)/g)).toHaveLength(2);

@@ -16,6 +16,8 @@ use tower::ServiceExt;
 
 /// Every line outside the tests that writes to a terminal, with its file: what each one writes, and whose it is.
 /// A function that takes any bytes and writes them (`type_in`, `Trusted::input`) is here with each of its callers.
+/// A new writer behind a route the window asks for also belongs in `FILL` in `src/lib/api/fills.ts`: its text overtakes the keys
+/// that wait in the window for the tab's connection, and one of them can be an Enter (#754).
 const WRITERS: [(&str, &str); 15] = [
     // The core's own answer to a program that asks where the cursor is. It takes only a `dsr::Answer`, which holds two numbers and
     // makes the fixed reply of them, with no line break. So its callers aren't here.
