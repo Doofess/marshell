@@ -280,8 +280,8 @@ const NOT_AFTER: &str = "StackADE starts this shell with its integration only as
 /// - Bash moves the nonce into a variable no child gets, runs the line, then becomes the shell the launch left before
 ///   (Git Bash's own, else `$SHELL`) with StackADE's script when that is a bash. It stays after a harness that Ctrl+C
 ///   stops (`outliving_ctrl_c`), and so does WSL's. Known limit: in Git Bash a second Ctrl+C that meets the next bash
-///   while it starts can end or freeze it (#774). Known limit, as a plain tab's: a login bash's profile runs before the
-///   line, with the nonce in the environment.
+///   while it starts can end it or cut its prompt short, as in a plain tab (#774). Known limit, as a plain tab's: a login
+///   bash's profile runs before the line, with the nonce in the environment.
 /// - WSL: `/bin/sh` takes the nonce out of the environment and hands it to the login bash that runs the line on fd 9,
 ///   which the line runs without; that bash then becomes bash with StackADE's script, which reads it there. The bash is
 ///   the one the launch left before, whatever the person's `$SHELL`. A failed `wslpath` leaves that bash unintegrated.

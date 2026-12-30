@@ -24,6 +24,7 @@ use stackade_protocol::api::Endpoint;
 #[cfg_attr(not(target_os = "linux"), allow(unused_imports))]
 use stackade_protocol::brand;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tauri::{Emitter, Manager};
 
@@ -331,6 +332,58 @@ fn quit_step(pushes_running: u32) -> QuitStep {
     }
 }
 
+/// The quit that is going on (#777). While one is, the window stays gone and nothing is told.
+#[derive(Default)]
+struct Quit(AtomicBool);
+
+impl Quit {
+    /// The first ask starts the quit, and runs `hide`; a later one starts nothing. The quit counts as going on before
+    /// `hide` runs: the window's blur would otherwise send a reminder that waited while the window was in focus.
+    fn start(&self, hide: impl FnOnce()) -> bool {
+        let first = !self.0.swap(true, Ordering::SeqCst);
+        if first {
+            hide();
+        }
+        first
+    }
+
+    /// It could not go on: the next ask starts over, and `show` brings the window back.
+    fn fail(&self, show: impl FnOnce()) {
+        self.0.store(false, Ordering::SeqCst);
+        show();
+    }
+
+    fn going(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+/// Whether a quit is going on. `tray::show_main` then leaves the window gone, so a second start, a link or a click on
+/// the tray or a notification can't bring back a window that is about to end.
+pub fn quitting(app: &tauri::AppHandle) -> bool {
+    app.try_state::<Quit>().is_some_and(|quit| quit.going())
+}
+
+/// The quit could not go on: the window comes back, as the app stays.
+pub fn quit_failed(app: &tauri::AppHandle) {
+    if let Some(quit) = app.try_state::<Quit>() {
+        quit.fail(|| tray::show_main(app));
+    }
+}
+
+/// Takes the window off the screen for a quit. Unlike `hide_to_tray`, the core isn't told it is hidden: that is for a
+/// window that stays.
+fn hide_for_quit(app: &tauri::AppHandle) {
+    let Some(window) = main_window(app) else { return };
+    // tao hears of a minimise only from its own call and the window menu's command. After one made another way, hiding
+    // would drop the minimised style, and the off-screen place would be saved as the window's own for the next start.
+    // Minimising a minimised window only tells tao.
+    if window.is_minimized().unwrap_or(false) {
+        let _ = window.minimize();
+    }
+    let _ = window.hide();
+}
+
 /// Every quit the person asks for comes through here: the tray's Quit, the close button when it quits, and the close
 /// dialog's fallback. While a push runs the window is shown and asks (`quit-ask`, as `close-choice` is sent); its Quit
 /// stops the pushes and then comes back here with none running. When the window can't be found or can't be told, this
@@ -349,10 +402,15 @@ pub fn quit(app: &tauri::AppHandle) {
     quit_now(app);
 }
 
-/// Ends StackADE. The browser pages are closed first, while the event loop still runs: a page that is killed
-/// with the process loses the sign-ins of its last half minute. Before that, the "until quit" cookie rule clears
-/// what the pages stored, which can take a moment (at most three seconds).
+/// Ends StackADE. The window goes first (#777). The browser pages are then closed, while the event loop still runs: a
+/// page that is killed with the process loses the sign-ins of its last half minute. Before that, the "until quit" cookie
+/// rule clears what the pages stored, which can take a moment (at most three seconds). A second ask to quit while this
+/// one goes on does nothing.
 fn quit_now(app: &tauri::AppHandle) {
+    if !app.state::<Quit>().start(|| hide_for_quit(app)) {
+        // A second run would clear the cookies and close the pages again.
+        return;
+    }
     browser::before_quit(app, |app| {
         browser::close_all(app);
         app.exit(0);
@@ -478,7 +536,8 @@ fn main() {
     stackade_core::fonts::set_system_reader(fonts::read);
     let app = tauri::Builder::default()
         .manage(std::sync::Mutex::new(link::Recent::default()))
-        // Must be the first plugin: a second launch focuses the existing window instead.
+        .manage(Quit::default())
+        // Must be the first plugin: a second launch focuses the existing window instead, but not while a quit goes on (#777).
         // A link in a lone argument selects its tab; anything else on the command line is never read.
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             link::open(app, link::from_argv(&argv))
@@ -888,6 +947,38 @@ mod tests {
     #[test]
     fn quit_goes_with_no_push() {
         assert!(matches!(super::quit_step(0), super::QuitStep::Go));
+    }
+
+    /// #777: the window goes as a quit starts, and the quit counts as going on by then, so what hiding the window stirs
+    /// up (its blur would send a reminder that waited for it) is already dropped.
+    #[test]
+    fn a_quit_hides_the_window_as_it_starts() {
+        let quit = super::Quit::default();
+        assert!(!quit.going());
+        let mut going_at_hide = None;
+        assert!(quit.start(|| going_at_hide = Some(quit.going())));
+        assert_eq!(going_at_hide, Some(true));
+        assert!(quit.going());
+    }
+
+    #[test]
+    fn a_second_ask_to_quit_starts_nothing() {
+        let quit = super::Quit::default();
+        quit.start(|| {});
+        let mut hidden = false;
+        assert!(!quit.start(|| hidden = true));
+        assert!(!hidden);
+    }
+
+    /// The window is shown again only once the quit no longer counts as going on: `show_main` refuses one before that.
+    #[test]
+    fn a_quit_that_could_not_go_on_shows_the_window_and_the_next_one_starts_over() {
+        let quit = super::Quit::default();
+        quit.start(|| {});
+        let mut going_at_show = None;
+        quit.fail(|| going_at_show = Some(quit.going()));
+        assert_eq!(going_at_show, Some(false));
+        assert!(quit.start(|| {}));
     }
 
     #[test]

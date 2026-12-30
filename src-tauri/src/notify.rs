@@ -54,6 +54,11 @@ pub fn init(app: &tauri::AppHandle) -> tauri_plugin_notification::Result<()> {
 /// Tells the user what the core decided: the banner, then the sound and the flash unless Windows asks apps to
 /// keep quiet. Called from the core's notifier task; nothing here waits on the user.
 pub fn deliver(app: &tauri::AppHandle, request: NotifyRequest) {
+    // Nothing is told while a quit is going on (#777): the window's blur as it goes would send the reminders that
+    // waited while it was in focus, for tabs that are about to end.
+    if crate::quitting(app) {
+        return;
+    }
     if let Some(banner) = &request.banner
         && let Err(e) = show(app, banner)
     {

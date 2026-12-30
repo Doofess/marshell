@@ -761,7 +761,7 @@ async fn the_shell_outlives(shells: Vec<Shell>, hows: &[Installed], keys: &[u8])
 
 /// A second Ctrl+C right after the first ended Git Bash every time before its line's `trap` (#648, #767). Known limit, so
 /// only a batch file here: a program can be gone at the first, and the second then meets the next bash while it starts,
-/// which can end or freeze it.
+/// which can end it or cut its prompt short (#774).
 #[tokio::test]
 async fn a_second_ctrl_c_leaves_git_bash_its_shell() {
     the_shell_outlives(git_bash(), &[Installed::Cmd], b"\x03\x03").await;

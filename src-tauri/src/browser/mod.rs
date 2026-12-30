@@ -51,8 +51,6 @@ pub struct BrowserState {
     start_clear: tauri::async_runtime::Mutex<()>,
     /// The blank pages made so far: each gets a label of its own.
     blanks: AtomicU32,
-    /// StackADE is quitting: a second ask to quit starts nothing.
-    quitting: AtomicBool,
     /// The key the app last asked to show, which may not have its page yet.
     wanted: Mutex<Option<String>>,
     /// The chords the app's keymap claims: pressed in a page, they are the app's.
@@ -90,7 +88,6 @@ impl BrowserState {
             cookies: Mutex::default(),
             start_clear: tauri::async_runtime::Mutex::new(()),
             blanks: AtomicU32::new(0),
-            quitting: AtomicBool::new(false),
             wanted: Mutex::default(),
             claimed: Mutex::default(),
             dark: Mutex::default(),
@@ -915,15 +912,12 @@ const QUIT_CLEAR_WAIT: Duration = Duration::from_secs(3);
 /// Before StackADE quits: under "until quit" once a page that kept data was made in this run, or under "never" after
 /// a page was made under "until quit" and "always" was not chosen since, the cookies and site
 /// data are cleared, through such a page or a blank one made for it, and `then` runs on the main thread when the
-/// clear has answered or `QUIT_CLEAR_WAIT` has passed, whichever is first; otherwise `then` runs at once. A second
-/// call while the first is waiting does nothing. A run that ends another way leaves the clear to the next start.
+/// clear has answered or `QUIT_CLEAR_WAIT` has passed, whichever is first; otherwise `then` runs at once. Called once
+/// for a quit (`quit_now`). A run that ends another way leaves the clear to the next start.
 pub fn before_quit(app: &AppHandle, then: impl FnOnce(&AppHandle) + Send + 'static) {
     let Some(state) = app.try_state::<BrowserState>() else {
         return then(app);
     };
-    if state.quitting.swap(true, Ordering::SeqCst) {
-        return;
-    }
     if !cfg!(windows) || !lock(&state.cookies).clears_at_quit() {
         return then(app);
     }
@@ -938,9 +932,7 @@ pub fn before_quit(app: &AppHandle, then: impl FnOnce(&AppHandle) + Send + 'stat
             if app.run_on_main_thread(move || then(&on_main)).is_err() {
                 eprintln!("StackADE: quitting could not go on after the cookies were cleared");
                 // `then` is gone with the call that failed, so the next quit asked for starts over.
-                if let Some(state) = app.try_state::<BrowserState>() {
-                    state.quitting.store(false, Ordering::SeqCst);
-                }
+                crate::quit_failed(app);
             }
         }
         let then = Arc::new(Mutex::new(Some(then)));
