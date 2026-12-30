@@ -1200,12 +1200,18 @@ pub(super) async fn spawn_into_map(
     let wsl = (run.family == ShellFamily::Wsl).then(|| super::outside::WslStart::new(st, tab_id, generation, &spec));
     // Spawning touches the OS (process creation, or the UAC prompt and the pipes): keep it off the async worker
     // threads.
+    let state = st.clone();
     let spawned = tokio::task::spawn_blocking(move || {
-        let start = || match spawner {
-            Some(spawn) => spawn(id, spec),
-            None => Session::spawn(id, spec),
+        // Refused once the core closes. Every terminal's start comes through here.
+        let under_way = state.begin_start()?;
+        let start = move || {
+            let session = match spawner {
+                Some(spawn) => spawn(id, spec),
+                None => Session::spawn(id, spec),
+            }?;
+            Ok(under_way.store(session)?)
         };
-        let session = match wsl {
+        match wsl {
             Some(wsl) => wsl.run(start)?,
             None => start()?,
         };
@@ -1218,17 +1224,16 @@ pub(super) async fn spawn_into_map(
                 tracing::warn!("could not record the project: {err:#}");
             }
         }
-        Ok::<_, anyhow::Error>(session)
+        anyhow::Ok(())
     })
     .await;
-    let session = match spawned {
-        Ok(Ok(session)) => session,
+    match spawned {
+        Ok(Ok(())) => {}
         // No prefix here: the UI already says "Couldn't start a shell." and appends this text.
         Ok(Err(e)) => return Err(spawn_failure(&e)),
         Err(e) => return Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string())),
-    };
+    }
     tracing::info!(tab_id, %agent, program = program.as_deref(), "session started");
-    st.insert_session(session);
     Ok(())
 }
 
@@ -1241,6 +1246,9 @@ fn check_size((cols, rows): (u16, u16)) -> Result<(), ApiError> {
 /// The answer to a start that failed. A declined UAC prompt is a conflict, not a fault; the other helper failures
 /// say their own words. Anything else keeps the error chain.
 fn spawn_failure(error: &anyhow::Error) -> ApiError {
+    if error.is::<super::starts::Closing>() {
+        return (StatusCode::SERVICE_UNAVAILABLE, error.to_string());
+    }
     match error.downcast_ref::<crate::pty::elevated::ElevatedError>() {
         Some(crate::pty::elevated::ElevatedError::Declined) => (StatusCode::CONFLICT, error.to_string()),
         Some(other) => (StatusCode::INTERNAL_SERVER_ERROR, other.to_string()),
