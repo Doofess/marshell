@@ -408,6 +408,7 @@ pub fn quit(app: &tauri::AppHandle) {
 /// one goes on does nothing.
 fn quit_now(app: &tauri::AppHandle) {
     if !app.state::<Quit>().start(|| hide_for_quit(app)) {
+        // A second run would clear the cookies and close the pages again.
         return;
     }
     browser::before_quit(app, |app| {
@@ -536,7 +537,7 @@ fn main() {
     let app = tauri::Builder::default()
         .manage(std::sync::Mutex::new(link::Recent::default()))
         .manage(Quit::default())
-        // Must be the first plugin: a second launch focuses the existing window instead.
+        // Must be the first plugin: a second launch focuses the existing window instead, but not while a quit goes on (#777).
         // A link in a lone argument selects its tab; anything else on the command line is never read.
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             link::open(app, link::from_argv(&argv))
