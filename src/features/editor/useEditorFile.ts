@@ -5,7 +5,7 @@ import type { FileState } from "../preview/usePreviewFile";
 import type { EditorHandle } from "./Editor";
 import { start, step, type Disk, type DocEvent, type DocState, type Effect } from "./editorDoc";
 import { dropDraft, getDraft, mergeTexts, putDraft, saveFile, unsaveFile } from "./editorApi";
-import { draftAsked, draftPutByOther, fileKey, onQuit, underWayUntil, type HandOver } from "./quitSave";
+import { draftAsked, draftPutByOtherSince, fileKey, onQuit, underWayUntil, type HandOver } from "./quitSave";
 import { encodeFile, type Encoding, type Eol } from "./textFile";
 
 /** A draft is written this long after the last key. */
@@ -26,7 +26,7 @@ export type DraftQueue<D = Draft> = {
   flush(): void;
   /** Cancels a waiting put and drops the draft. */
   drop(): void;
-  /** The tab is left: from here on nothing goes out while the newest request for the file is somebody else's put. */
+  /** The tab is left: from here on nothing goes out while the newest request for the file is somebody else's put, asked since. */
   leave(): void;
   /** The tab is shown again, or loads again: not a left one any more. */
   enter(): void;
@@ -71,13 +71,13 @@ export function createDraftQueue<D = Draft>(o: { put: (d: D) => Promise<boolean>
   };
   // The put the core refused, while nothing has taken its place: a quit sends it once more.
   let refused: { make: () => D; newest: () => boolean } | null = null;
-  // The tab is left.
-  let left = false;
+  // Set while the tab is left: says whether the newest request for the file is somebody else's put, asked since it was left.
+  let othersPut: (() => boolean) | null = null;
   // Which of the file's requests are this queue's.
   const me = {};
-  // The core keeps one draft per file: while the newest request for it is somebody else's put, a left tab sends nothing, so
-  // its late answer can't undo that one. A drop leaves nothing to protect.
-  const passedOver = () => left && o.file !== undefined && draftPutByOther(o.file(), me);
+  // The core keeps one draft per file: while that is so, a left tab sends nothing, so its late answer can't undo that put.
+  // A drop leaves nothing to protect, and a put from before the tab was left is one that whoever came after has taken over.
+  const passedOver = () => othersPut?.() === true;
   // Passed over, a request does not count: the other one's put stays the newest, and its refused draft is still tried again.
   const claim = (put: boolean) => (o.file && !passedOver() ? draftAsked(o.file(), put, me) : () => true);
   // Registered while a put waits or a refused one is kept: a quit sends it, also from a tab that has gone since it asked.
@@ -162,10 +162,10 @@ export function createDraftQueue<D = Draft>(o: { put: (d: D) => Promise<boolean>
       });
     },
     leave() {
-      left = true;
+      if (o.file) othersPut ??= draftPutByOtherSince(o.file(), me);
     },
     enter() {
-      left = false;
+      othersPut = null;
     },
   };
 }

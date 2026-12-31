@@ -492,6 +492,33 @@ describe("the draft queue of a tab that was left", () => {
     expect(sent).toEqual(["put mine", "put theirs", "drop", "drop"]);
   });
 
+  for (const [what, ask, out] of [
+    ["puts", (q: ReturnType<typeof queue>) => send(q, "mine"), "put mine"],
+    ["drops", (q: ReturnType<typeof queue>) => q.drop(), "drop"],
+  ] as const) {
+    it(`${what} though somebody else's put is the newest, one asked before the tab was left`, async () => {
+      const sent: string[] = [];
+      const left = queue(sent);
+      send(queue(sent), "theirs");
+      await turn();
+      left.leave();
+      ask(left);
+      await turn();
+      expect(sent).toEqual(["put theirs", out]);
+    });
+  }
+
+  it("counts from the first time the tab was left", async () => {
+    const sent: string[] = [];
+    const left = queue(sent);
+    left.leave();
+    send(queue(sent), "theirs");
+    left.leave();
+    send(left, "mine");
+    await turn();
+    expect(sent).toEqual(["put theirs"]);
+  });
+
   it("asks as before once the tab is shown again", async () => {
     const sent: string[] = [];
     const tab = queue(sent);

@@ -966,6 +966,25 @@ describe("a PDF tab hands over its notes at a quit (#782)", () => {
     expect(log).toEqual(["drop"]);
   });
 
+  it("drops the draft an earlier tab put, when the tab that opened on it saves and is left before the answer", async () => {
+    const log: string[] = [];
+    const a = await open({ log });
+    a.r.dispatch({ type: "edited" });
+    await vi.advanceTimersByTimeAsync(1500);
+    leave(a);
+    await settle();
+    const save = later<SaveResult>();
+    const b = await open({ log, save: () => save.promise, draft: { bytes: new ArrayBuffer(2), baseHash: "h1", editedMs: 1 } });
+    await settle();
+    void b.r.save();
+    await settle();
+    leave(b);
+    log.length = 0;
+    save.resolve(written);
+    await settle();
+    expect(log).toEqual(["drop"]);
+  });
+
   it("drafts a left tab's notes though the next tab's notes were not to be kept", async () => {
     const log: string[] = [];
     const save = later<SaveResult>();

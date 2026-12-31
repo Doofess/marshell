@@ -57,10 +57,14 @@ export function draftAsked(path: string, put = false, by?: object): () => boolea
   return () => newest.get(key) === mine;
 }
 
-/** Whether the newest request about the file's draft is a put, and not one of `by`'s. */
-export function draftPutByOther(path: string, by: object): boolean {
-  const last = newest.get(fileKey(path));
-  return last?.put === true && last.by !== by;
+/** From now on: says whether the newest request about the file's draft is a put asked since, and not one of `by`'s. */
+export function draftPutByOtherSince(path: string, by: object): () => boolean {
+  const key = fileKey(path);
+  const before = newest.get(key);
+  return () => {
+    const last = newest.get(key);
+    return last !== before && last?.put === true && last.by !== by;
+  };
 }
 
 function each(run: (editor: HandOver) => void): void {
