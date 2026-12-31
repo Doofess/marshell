@@ -123,6 +123,12 @@ fn event(agent: &str, short: &str) -> Value {
             body["agent_type"] = json!("general-purpose");
             body["tool_use_id"] = json!("t3");
         }
+        "sub2" => {
+            body["agent_id"] = json!("a2");
+            body["agent_type"] = json!("general-purpose");
+            body["tool_input"] = json!({"command": "npm run lint"});
+            body["tool_use_id"] = json!("t4");
+        }
         other => panic!("no {other}"),
     }
     if name == "Notification" {
@@ -795,23 +801,197 @@ async fn a_subagents_wait_shows_on_the_row_and_its_no_doesnt_end_the_turn_in_fro
     }
 }
 
-/// Codex CLI's subagent after the parent's Stop: the no is a `done` with no hook, and the row says Done again.
+/// Codex CLI's subagent after the parent's Stop, as recorded: its own tool's start turns the row to Working, the no is a
+/// `done` with no hook (`idle` once the person has typed), and the row says the Done it said before.
 #[tokio::test]
 async fn a_subagents_no_after_the_parents_stop_brings_the_done_back() {
     for order in [
         ["PermissionRequest:sub", "> blocked permission"],
         ["> blocked permission", "PermissionRequest:sub"],
     ] {
+        for no in ["key y", "key Esc"] {
+            for over in ["> done", "> idle"] {
+                let why = format!("{order:?} {no} {over}");
+                let mut tab = Tab::open("codex").await;
+                tab.run(&turn("codex")).await;
+                tab.run(&["PostToolUse", "Stop", "> done"]).await;
+                let done = tab.live();
+                assert_eq!((tab.told(), tab.unread()), ((0, 1), 1));
+                tab.run(&["PreToolUse:sub"]).await;
+                assert_eq!(tab.live().state, LiveState::Working, "{why}");
+                tab.run(&order).await;
+                assert_eq!(tab.live().state, LiveState::NeedsPermission, "{why}");
+                tab.run(&[no, over]).await;
+                assert_eq!(tab.live(), done, "{why}: the first Done, with its time");
+                // The Done was told and counted before the wait.
+                assert_eq!((tab.told(), tab.unread()), ((1, 1), 1), "{why}");
+                // A subagent that works on says so, and the next message is a turn.
+                tab.run(&["PreToolUse:sub"]).await;
+                assert_eq!(tab.live().state, LiveState::Working, "{why}");
+                tab.run(&["PostToolUse:sub", "> working", "UserPromptSubmit"]).await;
+                assert_eq!(tab.live().state, LiveState::Working, "{why}");
+            }
+        }
+    }
+}
+
+/// The other subagent still runs its command when the first one's request is refused.
+#[tokio::test]
+async fn a_subagents_no_after_the_parents_stop_leaves_another_ones_work_on_the_row() {
+    for over in ["> done", "> idle"] {
         let mut tab = Tab::open("codex").await;
         tab.run(&turn("codex")).await;
-        tab.run(&["PostToolUse", "Stop", "> done"]).await;
-        assert_eq!((tab.told(), tab.unread()), ((0, 1), 1));
-        tab.run(&order).await;
-        assert_eq!(tab.live().state, LiveState::NeedsPermission, "{order:?}");
-        tab.run(&["> done"]).await;
-        assert_eq!(tab.live().state, LiveState::Done, "{order:?}");
-        // The Done was told and counted before the wait.
-        assert_eq!((tab.told(), tab.unread()), ((1, 1), 1), "{order:?}");
+        tab.run(&["PostToolUse", "Stop", "> done", "PreToolUse:sub2", "PreToolUse:sub"])
+            .await;
+        tab.run(&["PermissionRequest:sub", "> blocked permission", "key y", over])
+            .await;
+        assert_eq!(tab.live().state, LiveState::Working, "{over}");
+        assert_eq!((tab.told(), tab.unread()), ((1, 1), 1), "{over}");
+        // Its command ran, and nothing says that it still works once the next request is refused.
+        tab.run(&["PostToolUse:sub2", "PreToolUse:sub", "PermissionRequest:sub"])
+            .await;
+        tab.run(&["> blocked permission", "key y", over]).await;
+        assert_eq!(tab.live().state, LiveState::Done, "{over}");
+    }
+}
+
+/// Esc in the main turn, and a background subagent that asks right after: its hook looks like one of the turn that was cut
+/// short, until its report comes.
+#[tokio::test]
+async fn a_subagents_request_right_after_an_esc_keeps_its_words() {
+    let mut tab = Tab::open("codex").await;
+    tab.run(&turn("codex")).await;
+    tab.run(&["> idle", "PreToolUse:sub", "PermissionRequest:sub"]).await;
+    assert_eq!(tab.live().state, LiveState::Idle, "it may be the cut turn's");
+    assert!(tab.closed());
+    tab.run(&["> blocked permission"]).await;
+    assert_eq!(tab.says(), (LiveState::NeedsPermission, "Wants to Run Command".into()));
+    assert_eq!(tab.told(), (1, 0));
+    // Its end is an end.
+    tab.run(&["> idle"]).await;
+    assert_eq!(tab.live().state, LiveState::Idle);
+    assert!(tab.closed());
+}
+
+/// Two requests open at once: each was told by its hook, and the harness reports the second one's prompt once the first is
+/// answered. It is the wait the second hook told of, with that one's words and time.
+#[tokio::test]
+async fn a_queued_request_that_shows_after_the_first_ones_end_is_told_once_in_its_own_words() {
+    for (agent, order) in [
+        (
+            "claude",
+            vec!["> blocked permission", "PermissionRequest", "PermissionRequest:build"],
+        ),
+        (
+            "codex",
+            vec!["PermissionRequest", "> blocked permission", "PermissionRequest:build"],
+        ),
+        (
+            "codex",
+            vec!["PermissionRequest", "PermissionRequest:build", "> blocked permission"],
+        ),
+    ] {
+        for answer in [vec![], vec!["key Enter"], vec!["key y"]] {
+            let why = format!("{agent} {order:?} {answer:?}");
+            let mut tab = Tab::open(agent).await;
+            tab.run(&turn(agent)).await.run(&order).await;
+            let second = tab.live();
+            assert_eq!(second.detail.as_deref(), Some("npm run build"), "{why}");
+            assert_eq!(tab.told(), (2, 0), "{why}");
+            tab.run(&answer).await.run(&["> working"]).await;
+            assert_eq!(tab.live().state, LiveState::Working, "{why}");
+            tab.run(&["> blocked permission"]).await;
+            assert_eq!(tab.live(), second, "{why}");
+            assert_eq!(tab.told(), (2, 0), "{why}: it was told");
+            assert!(tab.reminds(), "{why}: it still waits");
+            tab.run(&["PostToolUse", "> working", "PostToolUse:build"]).await;
+            assert_eq!(tab.live().state, LiveState::Working, "{why}");
+            // Nothing of them is left for the next one, whose report comes first.
+            tab.run(&["> blocked permission"]).await;
+            assert_eq!(tab.live().detail, None, "{why}");
+        }
+    }
+}
+
+/// Of several that are left StackADE doesn't know which one shows, so it says no more than the report does.
+#[tokio::test]
+async fn of_two_queued_requests_the_row_names_neither() {
+    let mut tab = Tab::open("claude").await;
+    tab.run(&turn("claude")).await;
+    tab.run(&[
+        "> blocked permission",
+        "PermissionRequest",
+        "PermissionRequest:build",
+        "PermissionRequest:sub",
+    ])
+    .await;
+    assert_eq!(tab.told(), (3, 0));
+    tab.run(&["> working", "> blocked permission"]).await;
+    let live = tab.live();
+    assert_eq!((live.phrase.as_str(), live.detail), ("Needs Permission", None));
+    assert_eq!(tab.told(), (3, 0));
+}
+
+/// Claude Code's hook of a first request comes only after the second one's report.
+#[tokio::test]
+async fn a_first_waits_hook_after_the_second_ones_report_is_the_first_ones() {
+    let mut tab = Tab::open("claude").await;
+    tab.run(&turn("claude")).await;
+    tab.run(&["> blocked permission", "> working", "> blocked permission"])
+        .await;
+    let second = tab.live().since_ms;
+    tab.run(&["PermissionRequest"]).await;
+    assert_eq!(tab.live().detail, None, "another one's words");
+    tab.run(&["PermissionRequest:build"]).await;
+    let live = tab.live();
+    assert_eq!((live.detail.as_deref(), live.since_ms), (Some("npm run build"), second));
+    // The two waits, each once.
+    assert_eq!(tab.told(), (2, 0));
+    // So with the first one's notification.
+    let mut tab = Tab::open("claude").await;
+    tab.run(&turn("claude")).await;
+    tab.run(&["> blocked permission", "PermissionRequest", "> working", "PostToolUse"])
+        .await;
+    tab.run(&["> blocked permission", "Notification", "PermissionRequest:build"])
+        .await;
+    assert_eq!(tab.live().detail.as_deref(), Some("npm run build"));
+    assert_eq!(tab.told(), (2, 0));
+}
+
+/// The question a harness starts with has no hook, and the first one of its session is no late word of it.
+#[tokio::test]
+async fn a_request_soon_after_the_trust_question_is_not_taken_for_it() {
+    let mut tab = Tab::open("claude").await;
+    tab.run(&["> blocked permission", "> clear"]).await;
+    tab.run(&turn("claude")).await;
+    tab.run(&["> blocked permission", "PermissionRequest"]).await;
+    assert_eq!(tab.live().detail.as_deref(), Some("npm test"));
+}
+
+/// A no by a key bound to it in Claude Code: the hooks' status still waits, for StackADE's typing alone. The next Enter, on
+/// `/model`, opens that as before, and starts no turn on the row.
+#[tokio::test]
+async fn an_answer_key_after_the_reported_end_leaves_the_row_as_the_harness_said() {
+    for (agent, asked) in [("claude", vec![]), ("codex", vec!["Stop", "> done", "PreToolUse:sub"])] {
+        for key in ["key Enter", "key Esc", "key 1"] {
+            let why = format!("{agent} {key}");
+            let mut tab = Tab::open(agent).await;
+            tab.run(&turn(agent)).await.run(&asked).await;
+            let ask = if asked.is_empty() {
+                "PermissionRequest"
+            } else {
+                "PermissionRequest:sub"
+            };
+            tab.run(&["> blocked permission", ask, "> idle"]).await;
+            let before = tab.live();
+            assert!(matches!(before.state, LiveState::Idle | LiveState::Done), "{why}");
+            assert!(tab.closed(), "{why}");
+            tab.run(&[key]).await;
+            assert_eq!(tab.live(), before, "{why}");
+            assert!(!tab.closed(), "{why}: as an answer key opened it before");
+            tab.run(&["> working", "UserPromptSubmit"]).await;
+            assert_eq!(tab.live().state, LiveState::Working, "{why}");
+        }
     }
 }
 
