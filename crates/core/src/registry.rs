@@ -7,6 +7,7 @@ mod joined;
 mod plan;
 mod program_status;
 mod question;
+mod reported_end;
 mod ssh;
 mod turns;
 mod unannounced;
@@ -1035,7 +1036,11 @@ impl Entry {
         // watcher last read its chain, never over the program the row shows (the chain's deepest, which the harness's
         // tool children change) nor one taken from the typed line.
         self.hook_mark_over = self.started.clone();
-        self.reported_before_a_hook();
+        // An empty id is Antigravity's status line on its first screens (`HarnessSession::named`), whose question is
+        // reported by then. The watcher judges it by the process, where it can see that.
+        if session_id != Some("") || !watched || self.started_wsl() {
+            self.reported_before_a_hook();
+        }
         self.foreground_from_hooks = true;
         self.hook_mark_watched = watched;
         if self.info.foreground == foreground {
@@ -1371,6 +1376,34 @@ impl Entry {
         }
         // Also with the hooks' status as it was: what is under an open question may have changed.
         self.show_and_count(failed_turn, view) | changed
+    }
+
+    /// `Registry::settle_done`, on this row: show and count it after. False where no Done was held, or it says nothing.
+    fn settle_held(&mut self) -> bool {
+        let Some(done) = self.pending_done.take() else {
+            return false;
+        };
+        if self.info.state != SessionState::Running {
+            return false;
+        }
+        if let Some(mut live) = self.hooked.clone() {
+            live.state = done.state;
+            live.phrase = done.phrase;
+            live.detail = done.detail;
+            live.since_ms = done.since_ms;
+            if done.recap.is_some() {
+                live.recap = done.recap;
+            }
+            self.note_under(&mut live);
+            self.keep_asking(&mut live);
+            self.hooked = Some(live);
+        } else if self.info.status_note.is_none() {
+            self.hooked = Some(done);
+            self.info.activity = None;
+        } else {
+            return false;
+        }
+        true
     }
 
     fn clear_stuck_outside_working(&mut self) {
@@ -2636,7 +2669,7 @@ impl Registry {
                 starts,
             } => {
                 let changed = entry.harness_runs(agent, session_id, dir, watched);
-                entry.turn(agent, session_id, starts);
+                entry.turn(agent, session_id, starts && !entry.says_idle());
                 changed
             }
             HarnessReport::UnannouncedTurn { agent, session_id, dir } => {
@@ -3321,26 +3354,8 @@ impl Registry {
         let view = self.view_source();
         let mut state = self.state.lock().unwrap();
         if let Some(entry) = state.reported_by_mut(by.into())
-            && let Some(done) = entry.pending_done.take()
-            && entry.info.state == SessionState::Running
+            && entry.settle_held()
         {
-            if let Some(mut live) = entry.hooked.clone() {
-                live.state = done.state;
-                live.phrase = done.phrase;
-                live.detail = done.detail;
-                live.since_ms = done.since_ms;
-                if done.recap.is_some() {
-                    live.recap = done.recap;
-                }
-                entry.note_under(&mut live);
-                entry.keep_asking(&mut live);
-                entry.hooked = Some(live);
-            } else if entry.info.status_note.is_none() {
-                entry.hooked = Some(done);
-                entry.info.activity = None;
-            } else {
-                return;
-            }
             entry.show_and_count(false, &view);
             self.tx.send_replace(state.snapshot());
         }

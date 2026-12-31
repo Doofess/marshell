@@ -15,12 +15,15 @@
 //! - A question the harness queues beside its turn (`question::Queued`, #797) shows where the turn would, after any other
 //!   wait. `working` doesn't end it, and a report that the turn is over does.
 //! - A plan that a turn left to start (`registry::plan`, #798) shows in the place of that turn's end.
+//! - Where only the reports say how a turn ended (Antigravity, `registry::reported_end`, #799), a wait right after its
+//!   `Stop` shows in place of its Done.
 //!
 //! Working and Done stay the hooks' own, and a subagent refused after its parent's turn ended gives the row its Done back.
 
 use super::plan::Plan;
 use super::program_status::Standing;
 use super::question::{Asked, Said};
+use super::reported_end::End;
 use super::{Entry, Registry, ViewSource, turns};
 use crate::agents::claude::status::WAITING_PHRASE;
 use crate::agents::common::{WORKING, blank};
@@ -62,6 +65,8 @@ pub(super) struct Joined {
     running: Vec<String>,
     /// The plan the turn left in its harness's side panel (#798).
     pub(super) plan: Plan,
+    /// How the turn ends, where only the harness's reports say it (#799).
+    pub(super) end: End,
 }
 
 #[derive(Debug)]
@@ -87,7 +92,7 @@ pub(super) fn waits(live: &LiveStatus) -> bool {
     matches!(live.state, LiveState::NeedsPermission | LiveState::NeedsQuestion)
 }
 
-fn said(state: LiveState, phrase: &str, since_ms: u64) -> Said {
+pub(super) fn said(state: LiveState, phrase: &str, since_ms: u64) -> Said {
     Said {
         state,
         phrase: phrase.to_string(),
@@ -167,6 +172,9 @@ impl Entry {
             return;
         }
         let root = self.reports.root(harness.as_deref());
+        if root != root_before {
+            self.end_turn_if_idle();
+        }
         // With live status off a report changes nothing on the row; the guard reads the records themselves.
         if self.reports_off() {
             return;
@@ -196,6 +204,7 @@ impl Entry {
         if root.map(|(order, _)| order) == root_before.map(|(order, _)| order) {
             return;
         }
+        self.end_reported(root_before.map(|(_, state)| state), now_ms);
         match root.map(|(_, state)| state) {
             Some(ReportedState::Working) => self.turn_goes_on(now_ms),
             Some(ReportedState::Idle) => self.turn_left(root_before.map(|(_, state)| state), now_ms),
@@ -396,6 +405,7 @@ impl Entry {
         {
             cut.message_comes = false;
             cut.message_came = true;
+            self.end_turn_if_idle();
             return true;
         }
         self.joined.interrupted = None;
@@ -434,6 +444,9 @@ impl Entry {
     /// row's harness, its `ssh` or that switch. True when the row changed.
     pub(super) fn show_status(&mut self) -> bool {
         let wait = self.reported_wait_at().filter(|_| !self.reports_off());
+        if let Some(at) = wait {
+            self.note_wait_after_end(at);
+        }
         // Known no more once neither the status nor an open request has it.
         let mut known: Vec<u64> = self.asked.said_at().collect();
         known.extend(self.hooked.as_ref().filter(|live| waits(live)).map(|l| l.since_ms));
@@ -506,11 +519,19 @@ impl Entry {
         plan || queued || (self.reported_wait_at().is_some() && self.joined.again == Some(shown.since_ms))
     }
 
-    /// What the row says beside a wait: a turn that left a plan to start is a finished one all the same. None while any
-    /// other wait shows, or nothing does.
+    /// What the row says beside a wait: a turn that left a plan to start is a finished one all the same, and so is one of
+    /// Antigravity, whose plan's review shows in place of its Done and before it. None while any other wait shows, or
+    /// nothing does.
     fn beside_waits(&self) -> Option<LiveStatus> {
         let mut live = self.info.live.clone()?;
         self.joined.plan.take_off(&mut live);
+        let finished = self
+            .hooked
+            .as_ref()
+            .filter(|now| self.reports_its_ends() && now.state == LiveState::Done);
+        if let Some(finished) = finished.filter(|_| waits(&live)) {
+            return Some(finished.clone());
+        }
         (!waits(&live)).then_some(live)
     }
 
@@ -560,8 +581,8 @@ pub struct ReportedWaits {
     pub wordless: HashSet<String>,
     /// The wait is of a request that a hook told of before, and shows again.
     pub again: HashSet<String>,
-    /// The rows whose Done is the end that they showed as a plan to start (#798), each with the time of that wait
-    /// (`Plan::waited_as`).
+    /// The rows whose Done is the end that they showed as a plan to start (#798), or had a wait of Antigravity in place of
+    /// (#799), each with the time of that wait (`Plan::waited_as`, `End::waited_as`).
     pub plans: HashMap<String, u64>,
 }
 
@@ -575,7 +596,9 @@ impl Registry {
             those.map(|entry| entry.info.tab_id.clone()).collect()
         };
         let plan = |entry: &Entry| {
-            let since_ms = entry.joined.plan.waited_as(entry.info.live.as_ref()?)?;
+            let live = entry.info.live.as_ref()?;
+            let joined = &entry.joined;
+            let since_ms = joined.plan.waited_as(live).or_else(|| joined.end.waited_as(live))?;
             Some((entry.info.tab_id.clone(), since_ms))
         };
         let waits = ReportedWaits {

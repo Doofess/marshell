@@ -14,7 +14,7 @@ use stackade_core::pty::{BlockedKind, Mark, ReportedState, StatusReport};
 use stackade_core::registry::{HarnessReport, Registry, Relaunch, Reporter, Typed};
 use stackade_core::server::{AppState, router};
 use stackade_protocol::api::{LiveState, LiveStatus, NotifySettings, SessionInfo, ShellFamily, UiView};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 use tower::ServiceExt;
 
@@ -22,10 +22,12 @@ const TOKEN: &str = "test-token";
 const PORT: u16 = 5575;
 /// Noon, outside any quiet hours.
 const NOON: u16 = 720;
-/// Claude Code's Done hold here.
-const SETTLE: Duration = Duration::from_millis(50);
+/// How long a Done is held here. Antigravity's is over at its report, which a busy PC must not make too late.
+fn settle(agent: &str) -> Duration {
+    Duration::from_millis(if agent == "antigravity" { 500 } else { 50 })
+}
 
-fn state() -> AppState {
+fn state(agent: &str) -> AppState {
     common::tie_children_to_test();
     let home = tempfile::tempdir().unwrap().keep();
     let user_home = home.join("user");
@@ -45,7 +47,7 @@ fn state() -> AppState {
     .with_codex_version(Some("0.174.0".into()))
     .with_agy_home(user_home)
     .with_agy_version(Some("1.6.4".into()))
-    .with_done_settle(SETTLE)
+    .with_done_settle(settle(agent))
     .with_subagent_wait(Duration::from_millis(100));
     st.history().set_settle(Duration::from_millis(10));
     st
@@ -158,7 +160,7 @@ fn event(agent: &str, short: &str) -> Value {
         return body;
     }
     if agent == "antigravity" {
-        let session = "00000000-0000-4000-8000-000000000001";
+        let session = CONVERSATION;
         return json!({
             "hook_event_name": name, "hookEventName": name, "conversationId": session, "rootConversationId": session,
             "invocationNum": if about == "next" { 1 } else { 0 }, "fullyIdle": true, "terminationReason": "NO_TOOL_CALL",
@@ -200,6 +202,59 @@ fn event(agent: &str, short: &str) -> Value {
     body
 }
 
+/// The conversation of the events and status lines of Antigravity that aren't recorded ones.
+const CONVERSATION: &str = "00000000-0000-4000-8000-000000000001";
+
+/// The hook bodies Antigravity sent in one recorded case (`docs/research/2026-12-31-antigravity-reports-live-check.md`), in
+/// the order they came. Its reports of that case are in the test's own steps, by the note.
+fn recorded_case(case: &str) -> VecDeque<Value> {
+    let file = format!(
+        "{}/tests/fixtures/antigravity/waits/{case}.jsonl",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let text = std::fs::read_to_string(&file).expect(&file);
+    text.lines()
+        .map(|line| {
+            let mut body: Value = serde_json::from_str(line).unwrap();
+            // The bridge adds it.
+            body["hook_event_name"] = body["hookEventName"].clone();
+            body
+        })
+        .collect()
+}
+
+/// Antigravity's status line of `conversation`: `pending` with its flag, `authenticating` and `initializing` as recorded on
+/// its first screens, `reviewing` the recorded `idle` one with the state the note gives (no such line was kept), and any
+/// other with no flag.
+fn agy_line(line: &str, conversation: &str) -> Value {
+    let recorded = |name: &str| -> Value {
+        let file = format!(
+            "{}/tests/fixtures/antigravity/statusline/1.6.4/{name}.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        serde_json::from_str(&std::fs::read_to_string(&file).expect(&file)).unwrap()
+    };
+    let mut body = match line {
+        "authenticating" | "initializing" => return recorded(line),
+        "reviewing" => recorded("idle"),
+        _ => json!({"model": {"id": "m"}}),
+    };
+    match line {
+        "reviewing" => {
+            body["agent_state"] = json!("reviewing");
+            body["artifact_count"] = json!(1);
+        }
+        "pending" => body["tool_confirmation_pending"] = json!(true),
+        "pending further" => {
+            body["tool_confirmation_pending"] = json!(true);
+            body["context_window"] = json!({"used_percentage": 42});
+        }
+        _ => {}
+    }
+    body["session_id"] = json!(conversation);
+    body
+}
+
 /// The person looks at another window.
 fn away() -> UiView {
     UiView {
@@ -220,11 +275,15 @@ struct Tab {
     told: Vec<NotifyRequest>,
     /// The messages sent of those recorded beside the plan panel: each event of a turn has its message's `prompt_id`.
     messages: usize,
+    /// What is left of the recorded case that `rec` steps take their events from.
+    case: VecDeque<Value>,
+    /// The conversation Antigravity's status lines are of.
+    conversation: String,
 }
 
 impl Tab {
     async fn open(agent: &'static str) -> Self {
-        let st = state();
+        let st = state(agent);
         let app = router(st.clone());
         let body = json!({"cols": 80, "rows": 24, "profile_id": "sleeper", "agent": agent});
         let post = Request::builder().method("POST").uri("/v1/sessions");
@@ -242,6 +301,8 @@ impl Tab {
             clock,
             told: Vec::new(),
             messages: 0,
+            case: VecDeque::new(),
+            conversation: CONVERSATION.into(),
         };
         // The first look only records.
         tab.look();
@@ -269,9 +330,17 @@ impl Tab {
         self.told.extend(told);
     }
 
+    /// Its next `rec` events are those of `case` (`recorded_case`).
+    fn plays(&mut self, case: &str) -> &mut Self {
+        assert!(self.case.is_empty(), "{case}: events of the last case are left");
+        self.case = recorded_case(case);
+        self
+    }
+
     /// Runs `steps`: `> working` is a report, `key Esc` a key, `line pending` Antigravity's status line with its flag (`line
-    /// idle` without), `settled` Claude Code's Done hold, `later` some time in which nothing comes, and any other a hook
-    /// event, `s2 Stop` one of another session than the tab's first.
+    /// idle` without; `agy_line`), `rec Stop` the next event of the recorded case, `settled` the time a Done is held,
+    /// `later` some time in which nothing comes, and any other a hook event, `s2 Stop` one of another session than the tab's
+    /// first.
     async fn run(&mut self, steps: &[&str]) -> &mut Self {
         for step in steps {
             // A wait is known by its millisecond, and each hook is a program of its own that has to start: no two came
@@ -289,15 +358,16 @@ impl Tab {
                 };
                 self.st.registry().note_typed(&self.id, key);
             } else if let Some(line) = step.strip_prefix("line ") {
-                let mut body = json!({"session_id": "00000000-0000-4000-8000-000000000001", "model": {"id": "m"}});
-                if line == "pending" {
-                    body["tool_confirmation_pending"] = json!(true);
-                }
-                self.post("statusline", body).await;
+                self.post("statusline", agy_line(line, &self.conversation)).await;
+            } else if let Some(name) = step.strip_prefix("rec ") {
+                let body = self.case.pop_front().expect("an event of the case");
+                assert_eq!(body["hookEventName"], name, "the case's next event");
+                self.conversation = body["rootConversationId"].as_str().unwrap().into();
+                self.post("event", body).await;
             } else if *step == "later" {
                 // Only the look below.
             } else if *step == "settled" {
-                tokio::time::sleep(SETTLE * 6).await;
+                tokio::time::sleep(settle(self.agent) + Duration::from_millis(250)).await;
             } else {
                 let other = step.strip_prefix("s2 ");
                 let hook = other.unwrap_or(step);
@@ -2120,4 +2190,562 @@ async fn a_bell_raises_no_wait_where_the_harness_reports() {
             assert_eq!(tab.told().0, usize::from(!reports), "{mark:?}");
         }
     }
+}
+
+fn needs_permission() -> (LiveState, String) {
+    (LiveState::NeedsPermission, "Needs Permission".into())
+}
+
+fn idle() -> (LiveState, String) {
+    (LiveState::Idle, String::new())
+}
+
+/// #799: Antigravity's permission as recorded, with a yes, a no and Esc. A no and an Esc have no hook at all: the report's
+/// `idle` ends the wait and the turn at once, with no Done.
+#[tokio::test]
+async fn antigravitys_recorded_permission_is_one_wait_that_its_report_ends() {
+    let mut tab = Tab::open("antigravity").await;
+    tab.plays("1.6.6/permission-yes");
+    tab.run(&["> working", "rec PreInvocation", "rec PreToolUse"]).await;
+    tab.run(&["> blocked permission", "line pending"]).await;
+    assert_eq!(tab.says(), needs_permission());
+    assert!(tab.closed());
+    tab.run(&["> working"]).await;
+    assert_eq!(tab.live().state, LiveState::Working);
+    assert!(tab.closed(), "until its status line or a hook says so");
+    tab.run(&["line idle", "rec PostToolUse", "rec PostInvocation"]).await;
+    assert!(!tab.closed());
+    tab.run(&["rec PreInvocation", "rec PostInvocation", "rec Stop", "> done"])
+        .await;
+    assert_eq!(tab.live().state, LiveState::Done);
+    assert_eq!((tab.told(), tab.unread()), ((1, 1), 1));
+
+    for (case, start) in [
+        ("1.6.6/permission-no", vec!["> idle"]),
+        ("1.6.6/permission-esc", vec!["rec SessionStart"]),
+    ] {
+        let mut tab = Tab::open("antigravity").await;
+        tab.plays(case).run(&start).await;
+        tab.run(&["> working", "rec PreInvocation", "rec PreToolUse"]).await;
+        tab.run(&["> blocked permission", "line pending"]).await;
+        assert_eq!(tab.says(), needs_permission(), "{case}");
+        tab.run(&["> idle"]).await;
+        assert_eq!(tab.says(), idle(), "{case}");
+        assert!(tab.closed(), "{case}: until its status line says so");
+        tab.run(&["line idle"]).await;
+        assert!(!tab.closed(), "{case}");
+        assert!(!tab.reminds(), "{case}");
+        assert_eq!((tab.told(), tab.unread()), ((1, 0), 0), "{case}");
+    }
+}
+
+/// #799: Antigravity's own question as recorded, answered and with Esc, which skips it there: the turn goes on either way.
+#[tokio::test]
+async fn antigravitys_recorded_question_is_one_wait_and_esc_skips_it() {
+    for (case, key) in [
+        ("1.6.6/question-answered", "key Enter"),
+        ("1.6.6/question-esc", "key Esc"),
+    ] {
+        let mut tab = Tab::open("antigravity").await;
+        tab.plays(case);
+        tab.run(&["> working", "rec PreInvocation", "rec PreToolUse"]).await;
+        assert_eq!(
+            tab.live().state,
+            LiveState::Working,
+            "{case}: its report says when it asks"
+        );
+        tab.run(&["> blocked question", "line idle"]).await;
+        assert_eq!(tab.says(), has_a_question(), "{case}");
+        assert!(tab.closed(), "{case}");
+        tab.run(&[key]).await;
+        assert_eq!(tab.says(), has_a_question(), "{case}: a key ends no reported wait");
+        tab.run(&["> working"]).await;
+        assert_eq!(tab.live().state, LiveState::Working, "{case}");
+        assert!(!tab.closed(), "{case}");
+        tab.run(&["rec PostToolUse", "rec PostInvocation", "rec PreInvocation"])
+            .await;
+        assert_eq!(tab.live().state, LiveState::Working, "{case}");
+        tab.run(&["rec PostInvocation", "rec Stop", "> done"]).await;
+        assert_eq!(tab.live().state, LiveState::Done, "{case}");
+        assert_eq!((tab.told(), tab.unread()), ((1, 1), 1), "{case}");
+        assert_eq!(tab.banners(), ["Has a Question"], "{case}");
+    }
+}
+
+/// #799: Esc in each part of a turn, as recorded: the row is Idle at once, with no Done.
+#[tokio::test]
+async fn esc_in_antigravitys_recorded_turns_leaves_the_row_idle() {
+    let in_command = vec![
+        "> working",
+        "rec PreInvocation",
+        "rec PreToolUse",
+        "> blocked permission",
+        "line pending",
+        "> working",
+        "line idle",
+        "> idle",
+    ];
+    for (case, steps, waits) in [
+        (
+            "1.6.6/esc-after-send",
+            vec!["> idle", "> working", "rec PreInvocation", "> idle"],
+            0,
+        ),
+        (
+            "1.6.6/esc-after-send",
+            vec!["> idle", "> working", "> idle", "rec PreInvocation"],
+            0,
+        ),
+        (
+            "1.6.6/esc-mid-reply",
+            vec!["> working", "rec PreInvocation", "> idle"],
+            0,
+        ),
+        ("1.6.6/esc-in-command", in_command, 1),
+    ] {
+        let mut tab = Tab::open("antigravity").await;
+        // A turn before it, whose Done the row shows.
+        tab.plays("1.6.6/normal-turn");
+        tab.run(&[
+            "> working",
+            "rec PreInvocation",
+            "rec PostInvocation",
+            "rec Stop",
+            "> done",
+        ])
+        .await;
+        tab.plays(case).run(&steps).await;
+        assert_ne!(tab.live().state, LiveState::Working, "{case}");
+        assert!(!tab.closed(), "{case}");
+        assert_eq!((tab.told(), tab.unread()), ((waits, 1), 1), "{case}");
+    }
+}
+
+/// #799: the questions Antigravity starts with, before any hook: its colours and the folder to trust. Neither report says
+/// which question it is, so neither do the words.
+#[tokio::test]
+async fn antigravitys_first_screens_wait_in_the_reports_own_words() {
+    let mut tab = Tab::open("antigravity").await;
+    let words = |tab: &Tab| match (tab.row().live, tab.row().attention) {
+        (Some(live), None) => live.phrase,
+        (None, attention) => attention.and_then(|a| a.message).unwrap_or_default(),
+        both => panic!("said twice: {both:?}"),
+    };
+    tab.run(&["line authenticating", "> working", "> blocked question"])
+        .await;
+    assert_eq!(words(&tab), "Has a Question");
+    tab.run(&["line initializing"]).await;
+    assert_eq!(words(&tab), "Has a Question");
+    // Each has a sound of its own once the last one's gap is over.
+    tab.looks_after(Duration::from_secs(60));
+    tab.run(&["> blocked permission", "later"]).await;
+    assert_eq!(words(&tab), "Needs Permission");
+    assert!(tab.closed());
+    tab.run(&["> idle"]).await;
+    assert_eq!(words(&tab), "");
+    assert!(!tab.closed());
+    assert_eq!((tab.told(), tab.unread()), ((2, 0), 0));
+    // The first message is a turn as ever.
+    tab.plays("1.6.6/permission-esc");
+    tab.run(&["> working", "rec SessionStart", "rec PreInvocation"]).await;
+    assert_eq!(tab.says(), (LiveState::Working, "Thinking".into()));
+}
+
+/// #713: the flag of Antigravity's status line and its report are one wait, from the first of the two on, also where the
+/// line comes again with another context.
+#[tokio::test]
+async fn antigravitys_flag_and_report_are_one_wait_with_the_first_ones_time() {
+    for order in [
+        ["line pending", "> blocked permission", "line pending further"],
+        ["> blocked permission", "line pending", "line pending further"],
+        ["line pending", "line pending further", "> blocked permission"],
+    ] {
+        let mut tab = Tab::open("antigravity").await;
+        tab.run(&turn("antigravity")).await.run(&order[..1]).await;
+        let since = |tab: &Tab| match tab.row().attention {
+            Some(prompt) => prompt.since_ms,
+            None => tab.live().since_ms,
+        };
+        let first = since(&tab);
+        for step in &order[1..] {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            tab.run(&[step]).await;
+            assert_eq!(since(&tab), first, "{order:?} {step}");
+        }
+        assert_eq!(tab.says(), needs_permission(), "{order:?}");
+        assert_eq!(tab.told(), (1, 0), "{order:?}");
+        assert!(tab.closed(), "{order:?}");
+    }
+    // A version that reports nothing: its status line alone, as before.
+    let mut tab = Tab::open("antigravity").await;
+    tab.run(&["PreInvocation", "PreToolUse", "line pending", "line pending further"])
+        .await;
+    let prompt = tab.row().attention.expect("the prompt");
+    assert_eq!(prompt.message.as_deref(), Some("Waiting for You in the Terminal"));
+    assert_eq!(tab.live().state, LiveState::Working);
+    assert_eq!(tab.told(), (1, 0));
+    assert!(tab.closed());
+    tab.run(&["PostToolUse"]).await;
+    assert_eq!(tab.row().attention, None);
+    tab.run(&["Stop"]).await;
+    assert_eq!(tab.live().state, LiveState::Done, "at once");
+}
+
+/// #799: after an Esc, which has no hook, the conversation that `/clear` starts is the tab's, whichever of its first hooks
+/// and its report comes first, and whatever of the cut turn is still on its way. It was taken for one that runs inside the
+/// turn that was cut short, so the row stood still through its whole turn.
+#[tokio::test]
+async fn the_conversation_after_an_esc_and_clear_is_the_rows() {
+    let cut = [
+        "> working",
+        "rec PreInvocation",
+        "rec PreToolUse",
+        "> blocked permission",
+        "line pending",
+        "> working",
+        "line idle",
+        "> idle",
+    ];
+    for late in [vec![], vec!["PostToolUse"], vec!["PreInvocation:next"]] {
+        for first in [
+            ["> working", "rec SessionStart", "rec PreInvocation"],
+            ["rec SessionStart", "> working", "rec PreInvocation"],
+            ["rec SessionStart", "rec PreInvocation", "> working"],
+        ] {
+            let why = format!("{late:?} {first:?}");
+            let mut tab = Tab::open("antigravity").await;
+            tab.plays("1.6.6/esc-in-command").run(&cut).await;
+            let session = tab.conversation.clone();
+            for short in &late {
+                let mut body = event("antigravity", short);
+                body["conversationId"] = json!(session);
+                body["rootConversationId"] = json!(session);
+                tab.post("event", body).await;
+            }
+            assert_eq!(tab.says(), idle(), "{why}");
+            tab.run(&["> idle"]).await;
+            tab.plays("1.6.7/subagent-permission").run(&first).await;
+            assert_eq!(tab.says(), (LiveState::Working, "Thinking".into()), "{why}");
+        }
+    }
+    // Esc right after sending, whose message comes late, and `/resume`, which announces no start.
+    let mut tab = Tab::open("antigravity").await;
+    tab.plays("1.6.6/esc-after-send");
+    tab.run(&["> working", "> idle", "rec PreInvocation"]).await;
+    tab.plays("1.6.6/normal-turn");
+    tab.run(&["> working", "rec PreInvocation"]).await;
+    assert_eq!(tab.says(), (LiveState::Working, "Thinking".into()));
+    tab.run(&["rec PostInvocation", "rec Stop", "> done"]).await;
+    assert_eq!(tab.live().state, LiveState::Done);
+    assert_eq!((tab.told(), tab.unread()), ((0, 1), 1));
+}
+
+fn thinking() -> (LiveState, String) {
+    (LiveState::Working, "Thinking".into())
+}
+
+fn a_plan_to_approve() -> (LiveState, String) {
+    (LiveState::NeedsPermission, "Has a Plan to Approve".into())
+}
+
+/// The recorded turn that writes a plan, up to its `Stop`.
+const PLANS: [&str; 17] = [
+    "> working",
+    "rec SessionStart",
+    "rec PreInvocation",
+    "rec PreToolUse",
+    "rec PostToolUse",
+    "rec PostInvocation",
+    "rec PreInvocation",
+    "rec PreToolUse",
+    "rec PostToolUse",
+    "rec PostInvocation",
+    "rec PreInvocation",
+    "rec PreToolUse",
+    "rec PostToolUse",
+    "rec PostInvocation",
+    "rec PreInvocation",
+    "rec PostInvocation",
+    "line idle",
+];
+
+/// #799: a plan to review, approved, as recorded: `blocked` comes right after the turn's `Stop`, so the row never says
+/// Done, and the finished turn is counted once and told as the plan. The walkthrough at the end asks for no feedback, and
+/// waits all the same: nothing names that one.
+#[tokio::test]
+async fn antigravitys_recorded_plan_review_is_told_in_place_of_its_done() {
+    let mut tab = Tab::open("antigravity").await;
+    tab.plays("1.6.6/plan-approved");
+    let tool = [
+        "rec PreToolUse",
+        "> blocked permission",
+        "line pending",
+        "> working",
+        "line idle",
+        "rec PostToolUse",
+        "rec PostInvocation",
+        "rec PreInvocation",
+    ];
+    tab.run(&["> working", "rec PreInvocation"]).await.run(&tool).await;
+    tab.run(&[
+        "rec PreToolUse",
+        "rec PostToolUse",
+        "rec PostInvocation",
+        "rec PreInvocation",
+    ])
+    .await;
+    tab.run(&["rec PostInvocation", "rec Stop"]).await;
+    assert_eq!(
+        tab.live().state,
+        LiveState::Working,
+        "its report says how the turn ended"
+    );
+    tab.run(&["> blocked permission"]).await;
+    assert_eq!(tab.says(), a_plan_to_approve());
+    assert!(tab.closed());
+    assert_eq!(tab.unread(), 1, "the turn has finished");
+    tab.run(&["line reviewing", "settled"]).await;
+    assert_eq!(tab.says(), a_plan_to_approve());
+    assert_eq!(tab.unread(), 1);
+    tab.run(&["> working"]).await;
+    assert_eq!(tab.says(), thinking());
+    assert!(!tab.closed());
+    tab.run(&["line idle", "rec PreInvocation"]).await;
+    assert_eq!((tab.told().1, tab.unread()), (0, 1));
+    assert_eq!(tab.banners().last(), Some(&"Has a Plan to Approve"));
+    tab.run(&tool).await.run(&tool).await;
+    tab.run(&[
+        "rec PreToolUse",
+        "rec PostToolUse",
+        "rec PostInvocation",
+        "rec PreInvocation",
+    ])
+    .await;
+    tab.run(&[
+        "rec PostInvocation",
+        "rec Stop",
+        "> blocked permission",
+        "line reviewing",
+    ])
+    .await;
+    assert_eq!(tab.says(), needs_permission());
+    assert_eq!((tab.told().1, tab.unread()), (0, 2));
+}
+
+/// #799: a rejected plan, as recorded, whose next turn ends as any other; with the `Stop` before the report and after it.
+#[tokio::test]
+async fn antigravitys_rejected_plan_goes_on_with_a_turn_of_its_own() {
+    for order in [
+        ["rec Stop", "> blocked permission"],
+        ["> blocked permission", "rec Stop"],
+    ] {
+        let mut tab = Tab::open("antigravity").await;
+        tab.plays("1.6.6/plan-rejected").run(&PLANS).await.run(&order).await;
+        assert_eq!(tab.says(), a_plan_to_approve(), "{order:?}");
+        assert!(tab.closed(), "{order:?}");
+        assert_eq!((tab.told(), tab.unread()), ((1, 0), 1), "{order:?}");
+        assert_eq!(tab.banners(), ["Has a Plan to Approve"], "{order:?}");
+        tab.run(&["> working", "rec PreInvocation"]).await;
+        assert_eq!(tab.says(), thinking(), "{order:?}");
+        tab.run(&["rec PostInvocation", "rec Stop", "> done"]).await;
+        assert_eq!(tab.live().state, LiveState::Done, "{order:?}");
+        assert_eq!((tab.told(), tab.unread()), ((1, 1), 2), "{order:?}");
+    }
+}
+
+/// #799: the other ways a turn that wrote a plan goes on: what it finished is counted once, and told once.
+#[tokio::test]
+async fn a_turn_of_antigravity_that_wrote_a_plan_is_counted_once() {
+    // A tool's permission after the plan was written, in the same turn, is no review of it.
+    let mut tab = Tab::open("antigravity").await;
+    tab.plays("1.6.6/plan-rejected").run(&PLANS).await;
+    tab.run(&["PreToolUse", "> blocked permission", "line pending"]).await;
+    assert_eq!(tab.says(), needs_permission());
+
+    // Left with no answer: the turn before it had finished, which was told as the plan.
+    let mut tab = Tab::open("antigravity").await;
+    tab.plays("1.6.6/plan-rejected").run(&PLANS).await;
+    tab.run(&["rec Stop", "> blocked permission", "> idle", "settled"])
+        .await;
+    assert_eq!(tab.live().state, LiveState::Done);
+    assert_eq!((tab.told(), tab.unread()), ((1, 0), 1));
+
+    // A report that comes late: Done until then, as before.
+    let mut tab = Tab::open("antigravity").await;
+    tab.plays("1.6.6/plan-rejected").run(&PLANS).await;
+    tab.run(&["rec Stop", "settled"]).await;
+    assert_eq!(tab.live().state, LiveState::Done);
+    tab.run(&["> blocked permission"]).await;
+    assert_eq!(tab.says(), a_plan_to_approve());
+    assert_eq!((tab.told(), tab.unread()), ((1, 1), 1));
+
+    // It says at once that nothing waits.
+    let mut tab = Tab::open("antigravity").await;
+    tab.plays("1.6.6/plan-rejected").run(&PLANS).await;
+    tab.run(&["rec Stop", "> done"]).await;
+    assert_eq!(tab.live().state, LiveState::Done);
+    assert_eq!((tab.told(), tab.unread()), ((0, 1), 1));
+
+    // The next message comes before it says anything.
+    let mut tab = Tab::open("antigravity").await;
+    tab.plays("1.6.6/plan-rejected").run(&PLANS).await;
+    tab.run(&["rec Stop", "rec PreInvocation", "settled"]).await;
+    assert_eq!(tab.says(), thinking());
+    assert_eq!(tab.unread(), 1);
+
+    // A version that reports nothing, whose status line says what it says today.
+    let mut tab = Tab::open("antigravity").await;
+    tab.plays("1.6.6/plan-rejected").run(&PLANS[1..]).await;
+    tab.run(&["rec Stop"]).await;
+    assert_eq!(tab.live().state, LiveState::Done);
+    tab.run(&["line reviewing"]).await;
+    assert_eq!(tab.live().state, LiveState::Done);
+    assert_eq!((tab.told(), tab.unread()), ((0, 1), 1));
+}
+
+/// #799: a turn that wrote no artifact and left nothing at work reads Done at its `Stop`, with no wait for the report.
+#[tokio::test]
+async fn an_ordinary_stop_of_antigravity_is_done_at_once() {
+    let mut tab = Tab::open("antigravity").await;
+    tab.plays("1.6.6/normal-turn");
+    tab.run(&["> working", "rec PreInvocation", "rec PostInvocation", "rec Stop"])
+        .await;
+    assert_eq!(tab.live().state, LiveState::Done);
+    tab.run(&["> done", "> idle", "settled"]).await;
+    assert_eq!(tab.live().state, LiveState::Done);
+    assert_eq!((tab.told(), tab.unread()), ((0, 1), 1));
+}
+
+/// #799: Antigravity's status line names a review too, where no hook told of the plan. Only between turns: a permission in
+/// one is a tool's, whatever the last line said.
+#[tokio::test]
+async fn antigravitys_status_line_names_a_plan_review() {
+    for order in [
+        ["line reviewing", "> blocked permission"],
+        ["> blocked permission", "line reviewing"],
+    ] {
+        let mut tab = Tab::open("antigravity").await;
+        tab.run(&["> idle"]).await.run(&order).await;
+        assert_eq!(tab.says(), a_plan_to_approve(), "{order:?}");
+        assert_eq!(tab.told(), (1, 0), "{order:?}");
+        tab.run(&["> working", "PreInvocation", "PreToolUse"]).await;
+        tab.run(&["> blocked permission"]).await;
+        assert_eq!(tab.says(), needs_permission(), "{order:?}");
+    }
+}
+
+/// What the recorded subagent does up to its parent's `Stop`, which comes while it still works.
+const SUBAGENT_RUNS: [&str; 12] = [
+    "> working",
+    "rec SessionStart",
+    "rec PreInvocation",
+    "rec PreToolUse",
+    "rec PostToolUse",
+    "rec SessionStart",
+    "rec PreInvocation",
+    "rec PostInvocation",
+    "rec PreInvocation",
+    "rec PreToolUse",
+    "rec PostInvocation",
+    "rec Stop",
+];
+
+fn waiting_for_subagents() -> (LiveState, String) {
+    (LiveState::Working, "Waiting for Subagents".into())
+}
+
+/// #799: a subagent's permission, as recorded: its parent's `Stop` comes first and says that not all of it is over, so the
+/// row never says Done before the wait, or after the yes while the subagent works on.
+#[tokio::test]
+async fn a_subagents_permission_of_antigravity_shows_no_done_before_its_turn_is_over() {
+    for after_an_esc in [false, true] {
+        let mut tab = Tab::open("antigravity").await;
+        if after_an_esc {
+            tab.plays("1.6.6/esc-in-command");
+            tab.run(&["> working", "rec PreInvocation", "rec PreToolUse", "> idle", "> idle"])
+                .await;
+        }
+        tab.plays("1.6.7/subagent-permission").run(&SUBAGENT_RUNS).await;
+        assert_eq!(tab.live().state, LiveState::Working, "{after_an_esc}");
+        tab.run(&["> blocked permission", "line pending"]).await;
+        assert_eq!(tab.says(), needs_permission(), "{after_an_esc}");
+        assert!(tab.closed(), "{after_an_esc}");
+        tab.run(&["settled", "> working", "line idle"]).await;
+        assert_eq!(tab.says(), waiting_for_subagents(), "{after_an_esc}");
+        assert_eq!(tab.unread(), 0, "{after_an_esc}");
+        for event in [
+            "rec PostToolUse",
+            "rec PostInvocation",
+            "rec PreInvocation",
+            "rec PreToolUse",
+            "rec PostToolUse",
+            "rec PreInvocation",
+            "rec PostInvocation",
+            "rec PreInvocation",
+            "rec PostInvocation",
+            "rec Stop",
+            "rec PostInvocation",
+        ] {
+            tab.run(&[event]).await;
+            assert_eq!(tab.live().state, LiveState::Working, "{after_an_esc} {event}");
+        }
+        tab.run(&["rec Stop", "> done"]).await;
+        assert_eq!(tab.live().state, LiveState::Done, "{after_an_esc}");
+        assert_eq!((tab.told(), tab.unread()), ((1, 1), 1), "{after_an_esc}");
+    }
+}
+
+/// #799: the row leaves what the reports alone put on it once they say how it ended, though no hook comes any more.
+#[tokio::test]
+async fn a_subagents_wait_of_antigravity_ends_by_its_reports_alone() {
+    for (end, state, told, unread) in [
+        (vec!["> working", "> done"], LiveState::Done, (1, 1), 1),
+        (vec!["> done"], LiveState::Done, (1, 1), 1),
+        (vec!["> working", "> idle"], LiveState::Idle, (1, 0), 0),
+        (vec!["> idle"], LiveState::Idle, (1, 0), 0),
+    ] {
+        for order in [
+            ["rec Stop", "> blocked permission"],
+            ["> blocked permission", "rec Stop"],
+        ] {
+            let why = format!("{order:?} {end:?}");
+            let mut tab = Tab::open("antigravity").await;
+            tab.plays("1.6.7/subagent-permission")
+                .run(&SUBAGENT_RUNS[..11])
+                .await
+                .run(&order)
+                .await;
+            assert_eq!(tab.says(), needs_permission(), "{why}");
+            tab.run(&["settled"]).await.run(&end).await;
+            assert_eq!(tab.live().state, state, "{why}");
+            assert_eq!((tab.told(), tab.unread()), (told, unread), "{why}");
+        }
+    }
+    // Nothing waits: Done, as before.
+    let mut tab = Tab::open("antigravity").await;
+    tab.plays("1.6.7/subagent-permission").run(&SUBAGENT_RUNS).await;
+    tab.run(&["settled"]).await;
+    assert_eq!(tab.live().state, LiveState::Done);
+    assert_eq!((tab.told(), tab.unread()), ((0, 1), 1));
+}
+
+/// A subagent of Antigravity is a conversation of its own. One that starts after its parent's `Stop` doesn't take the row
+/// from that one.
+#[tokio::test]
+async fn a_subagents_start_after_its_parents_stop_is_no_new_conversation() {
+    let mut tab = Tab::open("antigravity").await;
+    tab.run(&["> working", "PreInvocation", "Stop"]).await;
+    for body in recorded_case("1.6.7/subagent-permission")
+        .into_iter()
+        .filter(|body| body["conversationId"] != body["rootConversationId"])
+        .take(2)
+    {
+        let mut body = body;
+        body["rootConversationId"] = json!(CONVERSATION);
+        tab.post("event", body).await;
+    }
+    tab.run(&["PreInvocation"]).await;
+    assert_eq!(tab.says(), thinking());
+    tab.run(&["Stop", "> done"]).await;
+    assert_eq!(tab.live().state, LiveState::Done);
 }

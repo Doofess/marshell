@@ -583,10 +583,14 @@ impl Registry {
             if message && entry.message_came_late() {
                 return None;
             }
+            entry.note_end(body, message);
             // A notification that says nothing of the status keeps the one it is given, so it gets the row's own.
             let notification = event == Some("Notification");
             let before = entry.before_answer().filter(|_| !notification);
             let mut next = f(before.as_ref().or(entry.hooked.as_ref()))?;
+            if entry.holds_end(body, &mut next) {
+                return None;
+            }
             if event == Some("PermissionRequest") {
                 entry.note_said(body, &next);
             } else if next.state == LiveState::NeedsPermission && entry.asked.told_late(next.since_ms) {
