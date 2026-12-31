@@ -171,7 +171,7 @@ describe("the right button in a program that reads the mouse", () => {
 describe("the right-click menu in a program that reads the mouse", () => {
   /** A right-click with `selected` as the terminal's selection, up to the menu's event. */
   async function rightClick(t: Awaited<ReturnType<typeof mouseTerminal>>, selected: string) {
-    t.select(selected);
+    await t.select(selected);
     t.screen.fire("mousedown", { ...at(4), ...RIGHT });
     t.screen.fire("mouseup", { ...at(4), ...RIGHT_UP });
     const prevented = t.screen.fire("contextmenu", { ...at(4), button: 2, clientX: 40, clientY: 10 });

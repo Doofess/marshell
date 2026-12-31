@@ -25,19 +25,19 @@ export function shortcutOwner(e: TerminalKeyEvent, os: Os): "app" | "terminal" |
 
 /** A character a Latin layout types: a Latin letter, accented or not, or ASCII. */
 const LATIN = /^[\x20-\x7e\p{Script=Latin}]$/u;
-/** Windows' own name for the V key (VK_V), which a synthetic key carries even when it names no physical key, and on every layout. */
-const KEY_CODE_V = 86;
 
 /**
- * Whether the key is V. By its letter, so a dictation tool's synthetic Ctrl+V counts on Dvorak and similar layouts (the owner's
+ * Whether the key is C or V. By its letter, so a dictation tool's synthetic Ctrl+V counts on Dvorak and similar layouts (the owner's
  * exception of 2026-12-10 to PLAN §7's by-position rule). Only where the layout's letter isn't Latin (Hebrew, Cyrillic) is it the
- * physical V key, or the V key code: on Dvorak the key in QWERTY's V position is K, and Ctrl+K is the program's.
+ * physical key, or its key code: on Dvorak the key in QWERTY's V position is K, and Ctrl+K is the program's.
  */
-function isV(e: KeyEventLike): boolean {
+function isLetter(e: KeyEventLike, letter: "C" | "V"): boolean {
   const key = e.key ?? "";
-  if (key === "v" || key === "V") return true;
+  if (key.toUpperCase() === letter) return true;
   if (key === "Dead" || LATIN.test(key)) return false;
-  return e.code === "KeyV" || e.keyCode === KEY_CODE_V;
+  // The letter's code is also Windows' own name for its key (VK_V), which a synthetic key carries even when it names no physical
+  // key, and on every layout.
+  return e.code === `Key${letter}` || e.keyCode === letter.charCodeAt(0);
 }
 
 /**
@@ -50,9 +50,35 @@ function isV(e: KeyEventLike): boolean {
  */
 export function takePasteKey(e: TerminalKeyEvent & Pick<Event, "preventDefault" | "stopPropagation">, os: Os): boolean {
   if (e.type !== "keydown" || os === "mac" || altGraphHeld(e)) return false;
-  if (!e.ctrlKey || e.altKey || e.metaKey || !isV(e)) return false;
+  if (!e.ctrlKey || e.altKey || e.metaKey || !isLetter(e, "V")) return false;
   if (e.shiftKey) e.preventDefault();
   // The window doesn't hear Ctrl+V, as when xterm cancelled it.
   else e.stopPropagation();
   return true;
+}
+
+/**
+ * Ctrl+C (⌘C on macOS) with a highlight, for one terminal's key handler: true when xterm must not see the key. `copy` copies the
+ * highlight and says whether there was one (highlight.ts); with none the key is the program's, untouched.
+ *
+ * Guard: a key that copied is kept from the program until it comes up. The highlight is gone by then, so its repeats would interrupt
+ * the program, or type the letter once Ctrl was let go first.
+ */
+export function copyKey(os: Os, copy: () => boolean): (e: TerminalKeyEvent & { repeat?: boolean } & Pick<Event, "preventDefault" | "stopPropagation">) => boolean {
+  let copied = false;
+  const copies = (e: TerminalKeyEvent) => {
+    const [held, other] = os === "mac" ? [e.metaKey, e.ctrlKey] : [e.ctrlKey, e.metaKey];
+    return held && !other && !e.altKey && !e.shiftKey && !altGraphHeld(e) && copy();
+  };
+  return (e) => {
+    if (!isLetter(e, "C")) return false;
+    if (e.type === "keyup") copied = false;
+    if (e.type !== "keydown") return false;
+    if (!(copied && e.repeat)) copied = copies(e);
+    if (!copied) return false;
+    // Guard: cancelled, or the browser runs a copy of its own and types the letter. The window doesn't hear it, as when xterm cancels it.
+    e.preventDefault();
+    e.stopPropagation();
+    return true;
+  };
 }

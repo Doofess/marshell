@@ -2,15 +2,30 @@ import { Terminal } from "@xterm/xterm";
 import { vi } from "vitest";
 
 type Listener = (e: FakeEvent) => void;
-type FakeEvent = { type: string; target: Node; stopPropagation(): void; preventDefault(): void } & Record<string, unknown>;
+type FakeEvent = { type: string; target: Node; stopPropagation(): void; stopImmediatePropagation(): void; preventDefault(): void } & Record<string, unknown>;
 
-/** As much of an element as xterm's mouse code touches, with events that go down to it and climb back as the browser's do. */
+/** The cells' size in pixels, as xterm measures them here. */
+const CELL = { width: 10, height: 20 };
+
+/** As much of an element as xterm touches, with events that go down to it and climb back as the browser's do. */
 export class Node {
   readonly classList = { add() {}, remove() {} };
+  readonly style: Record<string, string> = {};
   ownerDocument?: { documentElement: Node };
+  value = "";
+  private readonly children: Node[] = [];
   private readonly heard: Array<{ type: string; fn: Listener; capture: boolean }> = [];
-  constructor(private readonly parent?: Node) {
+  constructor(private parent?: Node) {
     this.ownerDocument = parent?.ownerDocument;
+  }
+  focus() {}
+  select() {}
+  setAttribute() {}
+  appendChild(child: Node) {
+    // A document fragment goes in as what it holds.
+    if (child instanceof Fragment) return child.children.splice(0).forEach((c) => this.appendChild(c));
+    child.parent = this;
+    this.children.push(child);
   }
   addEventListener(type: string, fn: Listener, options?: boolean | object) {
     const capture = options === true;
@@ -30,6 +45,7 @@ export class Node {
   /** Whether a listener called `preventDefault`. */
   fire(type: string, fields: Record<string, unknown>) {
     let stopped = false;
+    let stoppedHere = false;
     const prevented = vi.fn();
     const { buttons = 0, ...rest } = fields;
     // A real event's `buttons` is a getter on its prototype, so a plain assignment to it does nothing.
@@ -38,13 +54,14 @@ export class Node {
         return buttons;
       },
     }) as FakeEvent;
-    Object.assign(e, { type, target: this, ctrlKey: false, metaKey: false, shiftKey: false, altKey: false, button: 0, ...rest, stopPropagation: () => (stopped = true), preventDefault: prevented });
+    Object.assign(e, { type, target: this, ctrlKey: false, metaKey: false, shiftKey: false, altKey: false, button: 0, detail: 1, timeStamp: 0, ...rest });
+    Object.assign(e, { stopPropagation: () => (stopped = true), stopImmediatePropagation: () => (stopped = stoppedHere = true), preventDefault: prevented });
     const path: Node[] = [];
     for (let n: Node | undefined = this; n; n = n.parent) path.push(n);
     const pass = (nodes: Node[], capture: boolean) => {
       for (const n of nodes) {
         if (stopped) return;
-        for (const h of [...n.heard]) if (h.type === type && h.capture === capture) h.fn(e);
+        for (const h of [...n.heard]) if (!stoppedHere && h.type === type && h.capture === capture) h.fn(e);
       }
     };
     pass([...path].reverse(), true);
@@ -53,55 +70,98 @@ export class Node {
   }
 }
 
-/** A real xterm.js whose own mouse code listens on fake elements: the document, the terminal's element, and the screen and gutter in it. */
+class Fragment extends Node {}
+
+/** Stands in for the parts of xterm that draw: any call or field of it is itself again. */
+const drawing: unknown = new Proxy(() => {}, { get: (_t, key) => (key === "then" ? undefined : key === Symbol.toPrimitive ? () => 0 : drawing), apply: () => drawing });
+
+/** What the browser gives xterm. Nothing is drawn, and a drag held past the edge doesn't scroll. */
+const BROWSER = {
+  getComputedStyle: () => ({ getPropertyValue: () => "0" }),
+  requestAnimationFrame: () => 1,
+  cancelAnimationFrame() {},
+  setInterval: () => 1,
+  clearInterval() {},
+};
+
+type Make = (ctor: { prototype: object }, ...args: unknown[]) => unknown;
+
+/**
+ * A real xterm.js opened on fake elements: its own mouse, key, clipboard and selection code run as they do in the window, and only
+ * what draws or measures is a stand-in. Mouse events say their place in cells (`at`).
+ */
 export async function mouseTerminal(modes: string) {
   const doc = new Node();
   const html = new Node(doc);
-  doc.ownerDocument = html.ownerDocument = { documentElement: html };
-  const element = new Node(html);
-  const screen = new Node(element);
+  Object.assign(doc, {
+    documentElement: html,
+    defaultView: BROWSER,
+    createElement: () => new Node(html),
+    createDocumentFragment: () => new Fragment(),
+  });
+  doc.ownerDocument = html.ownerDocument = doc as unknown as { documentElement: Node };
+  const host = new Node(html);
+  const term = new Terminal({ cols: 60, rows: 10, allowProposedApi: true });
+  type Core = { _instantiationService: { createInstance: Make } };
+  const services = (term as unknown as { _core: Core })._core._instantiationService;
+  const make = services.createInstance.bind(services);
+  // xterm's classes have no names in its bundle: each is known by a method of its own.
+  services.createInstance = (ctor, ...args) => {
+    const has = (method: string) => method in ctor.prototype;
+    if (has("shouldForceSelection") || has("compositionupdate")) return make(ctor, ...args);
+    if (has("getMouseReportCoords")) {
+      return {
+        getMouseReportCoords: (e: { col: number; row: number }) => ({ col: e.col, row: e.row, x: 0, y: 0 }),
+        getCoords: (e: { col: number; row: number }) => [e.col + 1, e.row + 1],
+      };
+    }
+    if (has("hasRenderer")) {
+      const dimensions = { css: { cell: CELL, canvas: { width: 60 * CELL.width, height: 10 * CELL.height } } };
+      return new Proxy({}, { get: (_t, key) => (key === "dimensions" ? dimensions : drawing) });
+    }
+    // No link under the pointer: a double click selects a word.
+    if (has("currentLink")) return new Proxy({}, { get: (_t, key) => (key === "currentLink" ? undefined : drawing) });
+    if (has("isFocused")) return { window: BROWSER, isFocused: true, dispose() {} };
+    return drawing;
+  };
+  const outer = globalThis as { window?: unknown };
+  const before = outer.window;
+  outer.window = { document: doc };
+  try {
+    term.open(host as unknown as HTMLElement);
+  } finally {
+    if (before === undefined) delete outer.window;
+    else outer.window = before;
+  }
+  const element = term.element as unknown as Node;
+  const textarea = term.textarea as unknown as Node;
+  const screen = (term as unknown as { _core: { screenElement: Node } })._core.screenElement;
   /** The padding around the cells and the strip under the last row: xterm's element, but not its screen. */
   const gutter = new Node(element);
   /** Another part of the window. */
   const outside = new Node(html);
-  const term = new Terminal({ cols: 60, rows: 10, allowProposedApi: true });
-  type Core = Record<string, unknown> & { _initGlobal(): void; bindMouse(): void; coreService: { onUserInput(listener: () => void): void } };
-  const core = (term as unknown as { _core: Core })._core;
   const focus = vi.fn();
-  const textarea = Object.assign(new Node(screen), { focus, select() {}, style: {} as Record<string, string>, value: "" });
-  const selection = {
-    selectionText: "",
-    get hasSelection() {
-      return selection.selectionText !== "";
-    },
-    enable() {},
-    disable() {},
-    // Off macOS xterm keeps a press with Shift for a selection and reports nothing.
-    shouldForceSelection: (e: { shiftKey: boolean }) => e.shiftKey,
-    clearSelection: () => (selection.selectionText = ""),
-  };
-  // As xterm's own selection does: anything the terminal sends for the user, a mouse report too, clears it.
-  core.coreService.onUserInput(selection.clearSelection);
-  Object.assign(core, {
-    _document: doc,
-    element,
-    screenElement: screen,
-    textarea,
-    _mouseService: { getMouseReportCoords: (e: { col: number; row: number }) => ({ col: e.col, row: e.row, x: 0, y: 0 }) },
-    _selectionService: selection,
-  });
-  core._initGlobal();
-  core.bindMouse();
+  textarea.focus = focus;
   const write = (data: string) => new Promise<void>((done) => term.write(data, done));
   await write(modes);
   const reports: string[] = [];
   term.onData((d) => reports.push(d));
   term.onBinary((d) => reports.push(d));
-  const select = (text: string) => void (selection.selectionText = text);
-  return { term, doc, element, screen, gutter, outside, textarea, focus, reports, write, select };
+  /** Writes `text` at the top left and selects it, as a program of ours would: no mouse. */
+  const select = async (text: string) => {
+    await write(`\x1b[H${text}`);
+    term.select(0, 0, text.length);
+  };
+  /** A drag of the left button, pressed and let go on the cells' edges `from` and `to`. */
+  const drag = (from: ReturnType<typeof at>, to: ReturnType<typeof at>, over: Record<string, unknown> = {}) => {
+    screen.fire("mousedown", { ...from, ...over, buttons: 1 });
+    screen.fire("mousemove", { ...to, ...over, buttons: 1 });
+    screen.fire("mouseup", { ...to, ...over });
+  };
+  return { term, doc, host, element, screen, gutter, outside, textarea, focus, reports, write, select, drag };
 }
 
 /** What Claude Code asks for: buttons, drags, any motion, in SGR. */
 export const CLAUDE = "\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h";
 
-export const at = (col: number, row = 0) => ({ col, row });
+export const at = (col: number, row = 0) => ({ col, row, clientX: col * CELL.width, clientY: row * CELL.height + CELL.height / 2 });

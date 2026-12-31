@@ -7,7 +7,7 @@ import type { Endpoint } from "../../generated/Endpoint";
 import type { Platform } from "../../generated/Platform";
 import type { Resize } from "../../generated/Resize";
 import { osOfPlatform } from "../../lib/keymap";
-import { shortcutOwner, takePasteKey } from "./terminalKeys";
+import { copyKey, shortcutOwner, takePasteKey } from "./terminalKeys";
 import { trackLastLine } from "./lastLine";
 import { onCoreEvent } from "../../lib/api/coreEvents";
 import { claimsKey } from "../sessions/useNavigation";
@@ -26,6 +26,7 @@ import "./PromptMarks.css";
 import { pathLinkProvider } from "./pathLinks";
 import { linkTarget, urlLinkProvider, webLinkHandler } from "./urlLinks";
 import { holdLinkClicks } from "./linkClick";
+import { trackHighlight } from "./highlight";
 import { holdRightButton } from "./rightButton";
 import { takeRightClick } from "./rightClickPaste";
 import { useRightClickPastes } from "./rightClickSetting";
@@ -124,7 +125,7 @@ type Props = {
    * number. This terminal takes no more input and hears no more output: it has to be made anew. Read through a ref.
    */
   onOtherProcess?: (generation: number) => void;
-  /** Says through the window's announcer why a right-click couldn't paste or copy ("Right-click pastes"). */
+  /** Says through the window's announcer why a copy, or a right-click's paste, failed. */
   announce?: (text: string) => void;
 };
 
@@ -241,7 +242,8 @@ export function TerminalView({ endpoint, tabId, generation, elevated = false, pl
   // "Open terminal links here": on until the settings are read.
   const hereRef = useRef(true);
   hereRef.current = useBrowserSettings().settings?.terminal_links ?? true;
-  // "Right-click pastes": off until the settings are read. Read at each click, so a change reaches the open terminals at once.
+  // "Right-click pastes", which also copies a highlight when the button is let go: off until the settings are read. Read at each click,
+  // so a change reaches the open terminals at once.
   const pastesRef = useRef(false);
   pastesRef.current = useRightClickPastes().on === true;
   const announceRef = useRef(announce);
@@ -301,6 +303,9 @@ export function TerminalView({ endpoint, tabId, generation, elevated = false, pl
     if (screen) linkClicks.attach(term, screen);
     // The right button is StackADE's, for the menu or its own paste: a program that reads the mouse would paste on it as well (rightButton.ts).
     if (screen && term.element) holdRightButton(term, endpoint.platform, term.element, screen);
+    // What is highlighted, and every copy of it (highlight.ts).
+    const highlight = trackHighlight(term, term.element ?? el, () => pastesRef.current, (text) => announceRef.current?.(text));
+    const takeCopyKey = copyKey(osOfPlatform(endpoint.platform), highlight.copy);
     // Whether the terminal shows its last line, for the on-screen report, and the scroll there, for Next unread's arrival.
     const lastLine = trackLastLine(term, () => registration.changed());
     const registration = registerTerminal(tabId, {
@@ -325,6 +330,8 @@ export function TerminalView({ endpoint, tabId, generation, elevated = false, pl
       }
       // Ctrl+V runs the browser's own paste, which arrives as the paste event below; Ctrl+Shift+V does nothing (terminalKeys.ts).
       if (takePasteKey(e, osOfPlatform(endpoint.platform))) return false;
+      // Ctrl+C (⌘C on macOS) copies what is highlighted; with no highlight it is the program's.
+      if (takeCopyKey(e)) return false;
       // So do the navigation chords once navigation has started (Ctrl+Shift+arrow selects a word until then).
       if (e.type === "keydown" && claimsKey(e, osOfPlatform(endpoint.platform), "terminal")) return false;
       return true;
@@ -512,6 +519,7 @@ export function TerminalView({ endpoint, tabId, generation, elevated = false, pl
       restyleRef.current = null;
       el.removeEventListener("paste", onPaste, true);
       stopRightClick();
+      highlight.stop();
       themeWatch.disconnect();
       scheme.removeEventListener("change", onScheme);
       observer.disconnect();
