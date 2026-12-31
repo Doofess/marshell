@@ -73,6 +73,8 @@ struct Record {
     began_at: Instant,
     /// What the hooks said of the same wait, with their own time of it. `since_ms` is the earlier of the two.
     said: Option<Said>,
+    /// StackADE's words for it, where more is known than its kind (`name`).
+    named: Option<&'static str>,
     /// `Standing::shown_ms`.
     shown_ms: Option<u64>,
     /// The last report's place in the order, and when it came.
@@ -89,8 +91,9 @@ impl Record {
     fn words(&self) -> (&'static str, AskedFor) {
         match self.kind {
             Some(BlockedKind::Permission) => {
-                let own = crate::agents::permission_words(self.harness, self.id.as_deref());
-                (own.unwrap_or("Needs Permission"), AskedFor::Permission)
+                let own = || crate::agents::permission_words(self.harness, self.id.as_deref());
+                let words = self.named.or_else(own).unwrap_or("Needs Permission");
+                (words, AskedFor::Permission)
             }
             Some(BlockedKind::Question) => ("Has a Question", AskedFor::Question),
             Some(BlockedKind::Auth) => ("Needs Sign-In", AskedFor::SignIn),
@@ -187,6 +190,7 @@ impl Reports {
             began: same.as_ref().map_or(order, |r| r.began),
             began_at: same.as_ref().map_or(now, |r| r.began_at),
             shown_ms: same.as_ref().and_then(|r| r.shown_ms),
+            named: same.as_ref().and_then(|r| r.named),
             said: same.and_then(|r| r.said),
             order,
             at: now,
@@ -248,9 +252,18 @@ impl Reports {
         }
     }
 
-    /// Whether the wait of the record at `at` has a hook's words.
+    /// Whether the wait of the record at `at` has a hook's words, or its own (`name`).
     pub(super) fn in_a_hooks_words(&self, at: usize) -> bool {
-        self.records[at].said.is_some()
+        self.records[at].said.is_some() || self.records[at].named.is_some()
+    }
+
+    /// Something else than the report says which permission the record at `at` waits for: the harness's own, on its root
+    /// record. `words` are StackADE's.
+    pub(super) fn name(&mut self, at: usize, words: &'static str) {
+        let wait = &mut self.records[at];
+        if wait.id.is_none() && wait.kind == Some(BlockedKind::Permission) {
+            wait.named = Some(words);
+        }
     }
 
     /// The hooks told of another request while the wait that began at `began` stands: the row says that one, with its own
@@ -370,8 +383,9 @@ impl Entry {
 
     /// A hook names the harness, or says that it started: whatever was reported before (a printed file, another harness)
     /// wasn't it. No recorded harness runs a hook while the question it starts with, a folder to trust, is open, so none of
-    /// its own waits goes (`docs/research/2026-12-31-*-waits.md`); Antigravity's status line may run on its first screens,
-    /// which stay hidden where it is set up (#799). True when the row changed.
+    /// its own waits goes (`docs/research/2026-12-31-*-waits.md`). Antigravity's status line does run on its first screens
+    /// (#799): where the watcher has read it in the tab, that line names nothing and drops nothing (`mark_hook`), and
+    /// anywhere else the question it starts with stays hidden. True when the row changed.
     pub(super) fn reported_before_a_hook(&mut self) -> bool {
         self.drop_reports()
     }

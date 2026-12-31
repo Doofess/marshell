@@ -577,16 +577,21 @@ impl Registry {
     ) {
         let event = body.get("hook_event_name").and_then(Value::as_str);
         let by = by.into();
+        let view = self.view_source();
         self.update_live_with(by, |entry| {
             entry.note_subagent(body);
             entry.note_plan(by.agent, body);
             if message && entry.message_came_late() {
                 return None;
             }
+            entry.note_end(body, message);
             // A notification that says nothing of the status keeps the one it is given, so it gets the row's own.
             let notification = event == Some("Notification");
             let before = entry.before_answer().filter(|_| !notification);
             let mut next = f(before.as_ref().or(entry.hooked.as_ref()))?;
+            if entry.holds_end(body, &mut next, &view) {
+                return None;
+            }
             if event == Some("PermissionRequest") {
                 entry.note_said(body, &next);
             } else if next.state == LiveState::NeedsPermission && entry.asked.told_late(next.since_ms) {

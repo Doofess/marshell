@@ -58,6 +58,12 @@ pub fn queues_question(harness: &str, body: &serde_json::Value) -> bool {
     harness == "codex" && codex::status::queues_question(body)
 }
 
+/// Whether only the reports of `harness` say how its turn ended (`registry::reported_end`). Antigravity's do: a turn cut
+/// short has no hook, and its `Stop` comes while a subagent still works, or right before it asks for a review.
+pub fn reports_its_ends(harness: Option<&str>) -> bool {
+    harness == Some("antigravity")
+}
+
 /// What hook event `body` of `harness` says of a plan that its turn may leave in the harness's own side panel, and of which
 /// turn it is (`registry::plan`). Only Claude Code has such a panel with nothing that tells of its wait: Codex CLI has none,
 /// and Antigravity reports its plan's review.

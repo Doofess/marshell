@@ -7,6 +7,7 @@ mod joined;
 mod plan;
 mod program_status;
 mod question;
+mod reported_end;
 mod ssh;
 mod turns;
 mod unannounced;
@@ -322,6 +323,9 @@ pub struct Entry {
     /// reads Done. Cleared by the next hook event, a process change or the end of a subagent wait.
     /// Not serialized.
     pending_done: Option<LiveStatus>,
+    /// When the last held Done began that something took off the row before it showed (`registry::reported_end`): the
+    /// notifier tells it by this. A new process keeps it. Not serialized.
+    passed_done: Option<u64>,
     /// A `SessionStart`, or any later main-agent hook event but `SessionEnd`, has landed for the current process (a
     /// new process clears it). Claude Code runs its hooks only after its folder-trust dialog is answered. Not
     /// serialized.
@@ -475,6 +479,10 @@ struct HarnessSession {
     dir: Option<String>,
     /// A turn of it has started and not ended (`HarnessReport::Turn`), by its own events.
     in_turn: bool,
+    /// That turn was cut short, by the harness's report alone (`registry::reported_end`).
+    cut: Option<reported_end::Cut>,
+    /// The session the row followed until such a report gave it to this one, and when that was.
+    took_from: Option<(String, Instant)>,
 }
 
 /// Why a hook of a session was refused as behind the shell (`Entry::behind_sessions`, `Entry::hook_behind`).
@@ -559,6 +567,7 @@ impl Entry {
             running: Default::default(),
             waiting: false,
             pending_done: None,
+            passed_done: None,
             session_started: false,
             stuck: StuckTracker::default(),
             last_input: None,
@@ -781,6 +790,8 @@ impl Entry {
                     .and_then(|h| h.id.clone())
                     .or_else(|| HarnessSession::named(session_id)),
                 in_turn: held.as_ref().is_some_and(|h| h.in_turn),
+                cut: None,
+                took_from: None,
                 dir: dir.map(str::to_string).or_else(|| held.and_then(|h| h.dir)),
             });
         }
@@ -798,6 +809,8 @@ impl Entry {
                     id: None,
                     dir: None,
                     in_turn: false,
+                    cut: None,
+                    took_from: None,
                 },
             };
             if let Some(dir) = dir {
@@ -999,12 +1012,16 @@ impl Entry {
 
     /// A turn of `agent`'s session `session_id` started (`starts`) or ended: the followed session's own, or one of a
     /// session whose id the reports don't name, marks it in a turn or between turns. A session below it changes nothing.
+    /// A model call that is still on its way from a turn that was cut short leaves that as it is: the next message does not.
     fn turn(&mut self, agent: &str, session_id: Option<&str>, starts: bool) {
-        if let Some(followed) = self.harness_session.as_mut()
-            && followed.agent == agent
-            && (session_id.is_none() || followed.id.is_none() || followed.id.as_deref() == session_id)
-        {
+        let Some(followed) = self.harness_session.as_mut().filter(|f| f.agent == agent) else {
+            return;
+        };
+        if session_id.is_none() || followed.id.is_none() || followed.id.as_deref() == session_id {
             followed.in_turn = starts;
+            followed.cut.take_if(|_| !starts);
+        } else if let Some(cut) = followed.cut.as_mut().filter(|_| !starts) {
+            cut.forget(session_id);
         }
     }
 
@@ -1035,6 +1052,8 @@ impl Entry {
         // watcher last read its chain, never over the program the row shows (the chain's deepest, which the harness's
         // tool children change) nor one taken from the typed line.
         self.hook_mark_over = self.started.clone();
+        // Also for Antigravity's status line on its first screens, whose question is reported by then: a printed file's wait
+        // looks the same, and only the watcher's own reading, which returned above, tells the two apart (#799).
         self.reported_before_a_hook();
         self.foreground_from_hooks = true;
         self.hook_mark_watched = watched;
@@ -1199,6 +1218,7 @@ impl Entry {
     /// (`registry::program_status`): a session's end (`/clear`) is not that.
     fn drop_harness_status(&mut self) {
         self.reopened = false;
+        self.drop_held();
         self.hooked = None;
         self.joined = Default::default();
         self.asked = Default::default();
@@ -1210,7 +1230,6 @@ impl Entry {
         self.info.status_note = None;
         self.running.clear();
         self.waiting = false;
-        self.pending_done = None;
         self.session_started = false;
         self.show_status();
     }
@@ -1371,6 +1390,34 @@ impl Entry {
         }
         // Also with the hooks' status as it was: what is under an open question may have changed.
         self.show_and_count(failed_turn, view) | changed
+    }
+
+    /// `Registry::settle_done`, on this row: show and count it after. False where no Done was held, or it says nothing.
+    fn settle_held(&mut self) -> bool {
+        let Some(done) = self.pending_done.take() else {
+            return false;
+        };
+        if self.info.state != SessionState::Running {
+            return false;
+        }
+        if let Some(mut live) = self.hooked.clone() {
+            live.state = done.state;
+            live.phrase = done.phrase;
+            live.detail = done.detail;
+            live.since_ms = done.since_ms;
+            if done.recap.is_some() {
+                live.recap = done.recap;
+            }
+            self.note_under(&mut live);
+            self.keep_asking(&mut live);
+            self.hooked = Some(live);
+        } else if self.info.status_note.is_none() {
+            self.hooked = Some(done);
+            self.info.activity = None;
+        } else {
+            return false;
+        }
+        true
     }
 
     fn clear_stuck_outside_working(&mut self) {
@@ -1976,6 +2023,7 @@ impl Registry {
                 running: Default::default(),
                 waiting: false,
                 pending_done: None,
+                passed_done: None,
                 session_started: false,
                 stuck: StuckTracker::default(),
                 last_input: None,
@@ -3318,29 +3366,17 @@ impl Registry {
     /// (`Entry::keep_asking`). Broadcasts once; otherwise changes nothing. Only while the tab runs the process that held it (`Reporter`):
     /// a timer the old process armed, firing after a Restart, leaves the new process's held Done alone (#423).
     pub fn settle_done<'a>(&self, by: impl Into<Reporter<'a>>) {
+        self.settle_done_where(by.into(), |_| true);
+    }
+
+    /// `settle_done`, where the held Done `is` the one meant.
+    fn settle_done_where(&self, by: Reporter<'_>, is: impl FnOnce(&LiveStatus) -> bool) {
         let view = self.view_source();
         let mut state = self.state.lock().unwrap();
-        if let Some(entry) = state.reported_by_mut(by.into())
-            && let Some(done) = entry.pending_done.take()
-            && entry.info.state == SessionState::Running
+        if let Some(entry) = state.reported_by_mut(by)
+            && entry.pending_done.as_ref().is_some_and(is)
+            && entry.settle_held()
         {
-            if let Some(mut live) = entry.hooked.clone() {
-                live.state = done.state;
-                live.phrase = done.phrase;
-                live.detail = done.detail;
-                live.since_ms = done.since_ms;
-                if done.recap.is_some() {
-                    live.recap = done.recap;
-                }
-                entry.note_under(&mut live);
-                entry.keep_asking(&mut live);
-                entry.hooked = Some(live);
-            } else if entry.info.status_note.is_none() {
-                entry.hooked = Some(done);
-                entry.info.activity = None;
-            } else {
-                return;
-            }
             entry.show_and_count(false, &view);
             self.tx.send_replace(state.snapshot());
         }

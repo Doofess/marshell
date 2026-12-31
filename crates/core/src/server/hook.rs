@@ -104,9 +104,11 @@ pub async fn post(
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0);
     let mut kept = json.clone();
-    if agent == "claude" {
-        // The plan in Claude Code's side panel is the person's as a prompt is; its path says all that is needed (#798).
-        crate::agents::claude::panel::strip_plan_text(&mut kept);
+    // A plan is the person's as a prompt is; its path says all that is needed (#798, #799).
+    match agent.as_str() {
+        "claude" => crate::agents::claude::panel::strip_plan_text(&mut kept),
+        "antigravity" => crate::agents::antigravity::strip_plan_text(&mut kept),
+        _ => {}
     }
     let rec = HookEventRecord {
         at_ms,
@@ -304,6 +306,10 @@ fn harness_report<'a>(agent: &'a str, role: HookRole, json: &'a serde_json::Valu
     let session_id = session_of(agent, json);
     let dir = text("cwd");
     Some(match event {
+        // A subagent of Antigravity is a conversation of its own, whose start is none of the tab's.
+        Some("SessionStart") if agent == "antigravity" && !own_root(json) => {
+            HarnessReport::Running { agent, session_id, dir }
+        }
         Some("SessionStart") if role == HookRole::Event && json.get("agent_id").is_none() => {
             // Claude Code's and Codex's start says how it came about. Codex's `/new` says `startup` as a new process does
             // (`docs/research/2026-12-09-codex-conversation-split.md`), so only Claude Code's names a new process.
@@ -363,9 +369,9 @@ fn starts_prompt(agent: &str, json: &serde_json::Value) -> bool {
 }
 
 /// Whether Antigravity's hook event `json` is of a conversation that belongs to no other: its `rootConversationId` is its
-/// own id, as in every recording of 1.6.4, or it names none (absent on 1.4; null or empty is read so too). One that
-/// names another is taken for a subagent's, whose turn is never a person's pick. No subagent is recorded, so that a
-/// subagent's event looks so is unproven.
+/// own id, as in every recording of a main conversation, or it names none (absent on 1.4; null or empty is read so too).
+/// One that names another is a subagent's (recorded on 1.6.7, `waits/1.6.7/subagent-permission.jsonl`), whose start and
+/// turn are never a person's pick.
 fn own_root(json: &serde_json::Value) -> bool {
     json.get("rootConversationId")
         .is_none_or(|root| root.is_null() || root == "" || Some(root) == json.get("conversationId"))
@@ -384,8 +390,8 @@ fn session_of<'a>(agent: &str, json: &'a serde_json::Value) -> Option<&'a str> {
 
 /// Whether hook event `name` of `agent` starts a turn (true) or ends one (false), or neither (None). A turn cut short
 /// ends too, as the history's copy reads it (`history::copy_event`): Codex sends `Interrupt` and no `Stop` after one,
-/// and Claude Code's failed turn sends `StopFailure`. Antigravity is read at its `Stop` alone: nothing on record says
-/// whether an interrupted turn sends one.
+/// and Claude Code's failed turn sends `StopFailure`. Antigravity sends nothing after a no or an Esc: its report ends that
+/// turn (`registry::reported_end`), and in a version that reports nothing it ends at its next `Stop` alone.
 fn turn_event(agent: &str, name: &str) -> Option<bool> {
     match (agent, name) {
         ("claude" | "codex", "UserPromptSubmit") | ("antigravity", "PreInvocation") => Some(true),
@@ -690,6 +696,7 @@ async fn fold_live_with(
         }
         Gate::Known | Gate::Newer(_) if agent == "antigravity" => {
             if role == HookRole::Statusline {
+                st.registry().note_review(by, body);
                 st.registry()
                     .update_live_prompt(by, antigravity::status::confirmation_pending(body), |prev| {
                         Some(antigravity::status::fold_statusline(prev, body, at_ms))
@@ -697,9 +704,16 @@ async fn fold_live_with(
             } else {
                 // Any hook event means agy went on: its own prompt, if one was showing, is answered.
                 st.registry().agent_prompt(by, false);
+                st.registry().end_before(by, body);
                 st.registry().update_live_event(by, body, message, |prev| {
                     antigravity::status::fold_event(prev, body, at_ms)
                 });
+                // Held until its report says how the turn ended (`registry::reported_end`), and no longer than this.
+                if is_stop(body)
+                    && let Some(held_ms) = st.registry().held_end(by)
+                {
+                    settle_later(st, by, Some(held_ms));
+                }
             }
             st.registry().set_status_note(by, None);
         }
@@ -748,19 +762,7 @@ async fn fold_live_with(
                 st.registry().follow_subagent_wait(by, body);
                 if let Some(done) = done {
                     if st.registry().hold_done(by, done.clone()) {
-                        let st = st.clone();
-                        let tab = tab.to_string();
-                        // The timer names the process that held the Done, so it never settles a later one's (#423).
-                        let generation = by.generation;
-                        tokio::spawn(async move {
-                            tokio::time::sleep(st.done_settle()).await;
-                            st.registry().settle_done(Reporter {
-                                tab_id: &tab,
-                                generation,
-                                agent: None,
-                                session: None,
-                            });
-                        });
+                        settle_later(st, by, None);
                     } else {
                         // Not a row that holds (another agent's): show it at once, as before.
                         st.registry().update_live_event(by, body, false, |_| Some(done));
@@ -788,6 +790,28 @@ async fn fold_live_with(
             st.registry().set_status_note(by, None);
         }
     }
+}
+
+/// Shows the Done held in `by`'s tab once `done_settle` has passed, if it is still held. `held_ms`: only the one of that
+/// time (`Registry::settle_end`).
+fn settle_later(st: &AppState, by: Reporter<'_>, held_ms: Option<u64>) {
+    let st = st.clone();
+    let tab = by.tab_id.to_string();
+    // The timer names the process that held the Done, so it never settles a later one's (#423).
+    let generation = by.generation;
+    tokio::spawn(async move {
+        tokio::time::sleep(st.done_settle()).await;
+        let by = Reporter {
+            tab_id: &tab,
+            generation,
+            agent: None,
+            session: None,
+        };
+        match held_ms {
+            Some(held_ms) => st.registry().settle_end(by, held_ms),
+            None => st.registry().settle_done(by),
+        }
+    });
 }
 
 /// Whether the body is the main turn's Stop.
@@ -2783,6 +2807,60 @@ mod tests {
                 prints_a_wait(&st, app);
                 assert!(row_of(&st).attention.is_some(), "{why} {agent} {name}: its own");
             }
+        }
+    }
+
+    /// #799: Antigravity's status line runs on its first screens, where it has no conversation yet. What was reported by then
+    /// is the question it starts with where the watcher has read it in the tab. Anywhere else that may be a printed file's,
+    /// so the line drops it, as any harness's first hook does: in an administrator tab, whose processes the watcher can't
+    /// read, inside WSL, and before the watcher has looked.
+    #[tokio::test]
+    async fn antigravitys_first_status_line_leaves_the_question_only_where_the_watcher_read_it() {
+        let recorded = |text: &str| -> serde_json::Value { serde_json::from_str(text).unwrap() };
+        let line = || {
+            recorded(include_str!(
+                "../../tests/fixtures/antigravity/statusline/1.6.4/authenticating.json"
+            ))
+        };
+        let home = tempfile::tempdir().unwrap();
+        let st = windows_shell_tab(home.path()).with_agy_version(Some("1.6.4".into()));
+        let shows = |when: &str| {
+            let row = row_of(&st);
+            assert_eq!(row.harness.as_deref(), Some("antigravity"), "{when}");
+            let words = row
+                .live
+                .map(|live| live.phrase)
+                .or_else(|| row.attention.and_then(|a| a.message));
+            assert_eq!(words.as_deref(), Some("Needs Permission"), "{when}");
+            assert!(st.registry().awaits_answer("a"), "{when}");
+        };
+        shell_mark(&st, crate::pty::Mark::Executed);
+        prints_a_wait(&st, "antigravity");
+        watcher_reads(&st, Some("agy"), Some("antigravity"));
+        shows("read by the watcher");
+        statusline(&st, "antigravity", line()).await;
+        shows("its first line");
+        let next = include_str!("../../tests/fixtures/antigravity/statusline/1.6.4/initializing.json");
+        statusline(&st, "antigravity", recorded(next)).await;
+        shows("its next line");
+        let unread = |reading: bool| {
+            let st = windows_shell_tab(home.path()).with_agy_version(Some("1.6.4".into()));
+            shell_mark(&st, crate::pty::Mark::Executed);
+            if reading {
+                let generation = st.registry().generation("a").unwrap();
+                let nothing_read = crate::registry::Started::Unread;
+                st.registry().set_read_foreground("a", generation, None, nothing_read);
+            }
+            st
+        };
+        let mut tabs = Vec::from(tabs_named_by_hooks(home.path()));
+        tabs.push(("an administrator tab", unread(true)));
+        tabs.push(("before the watcher's first look", unread(false)));
+        for (why, st) in tabs {
+            prints_a_wait(&st, "antigravity");
+            statusline(&st, "antigravity", line()).await;
+            assert_eq!(row_of(&st).harness.as_deref(), Some("antigravity"), "{why}");
+            assert!(!st.registry().awaits_answer("a"), "{why}");
         }
     }
 

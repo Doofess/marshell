@@ -96,6 +96,8 @@ struct Tab {
     told: Vec<u64>,
     done_since: Option<u64>,
     error_since: Option<u64>,
+    /// `ReportedWaits::passed` at the last look.
+    passed: Option<u64>,
     /// The row was Running a recognised harness at the last look, so its end is a stop. StackADE shows no status for
     /// one, so this is all the engine follows of it.
     recognised: bool,
@@ -127,6 +129,7 @@ impl Tab {
             told: Vec::new(),
             done_since: None,
             error_since: None,
+            passed: None,
             recognised: false,
             launched: false,
             pending_stop: false,
@@ -134,6 +137,27 @@ impl Tab {
             born,
             last_seen: None,
         }
+    }
+
+    /// The turn that ended at `since_ms`, which something else took off the row before it said so (`ReportedWaits::passed`),
+    /// to tell in the name the row had. None where a look came between and told it. Antigravity's has no recap.
+    fn passed_done(&mut self, since_ms: u64, muted: bool) -> Option<Event> {
+        if self.done_since.replace(since_ms) == Some(since_ms) {
+            return None;
+        }
+        Some(Event {
+            cat: Cat::Done,
+            entry: Entry {
+                who: self.who.clone(),
+                terminal: false,
+                since_ms,
+                phrase: String::new(),
+                recap: None,
+                risky: false,
+                muted,
+            },
+            again: false,
+        })
     }
 
     /// The row has no live status or attention to follow (an ended process, or none reported).
@@ -251,7 +275,14 @@ impl Engine {
         let born = if seeding { self.started } else { now };
         let mut events = Vec::new();
         for info in &snap.sessions {
+            let known = self.tabs.contains_key(&info.tab_id);
             let tab = self.tabs.entry(info.tab_id.clone()).or_insert_with(|| Tab::new(born));
+            // Before the row's new name: what took that turn off the row may have given it back to the shell.
+            let passed = waits.passed.get(&info.tab_id).copied();
+            if known && passed != tab.passed {
+                events.extend(passed.and_then(|since_ms| tab.passed_done(since_ms, info.muted)));
+            }
+            tab.passed = passed;
             tab.who = Who::among(info, &snap.sessions);
             if let Some(hooks) = own_hooks.get(&info.tab_id) {
                 tab.who.harness = Some(hooks.clone());
@@ -1378,6 +1409,24 @@ mod tests {
         h.waits.wordless.clear();
         assert!(h.obs(31.3, vec![working(1, 10)], &[]).is_empty());
         assert!(h.tick(120.0).is_empty());
+    }
+
+    /// #799: a finished turn that something took off the row is told once, also where a look fell between the two.
+    #[test]
+    fn a_passed_done_is_told_once_whenever_the_look_falls() {
+        for seen_as_done in [true, false] {
+            let mut h = H::new();
+            h.obs(0.0, vec![working(1, 1)], &[]);
+            h.waits.passed.insert("t1".into(), 5);
+            let first = if seen_as_done { done(1, 5) } else { working(1, 6) };
+            let mut told = h.obs(60.0, vec![first], &[]).len();
+            // What came at once is told together a moment later.
+            told += h.tick(70.0).len();
+            told += h.obs(71.0, vec![working(1, 6)], &[]).len();
+            assert_eq!(told, 1, "seen as Done: {seen_as_done}");
+            h.waits.passed.insert("t1".into(), 8);
+            assert_eq!(h.obs(80.0, vec![working(1, 9)], &[]).len(), 1, "the next one");
+        }
     }
 
     /// #796: of two requests open at once the second, told as it came, shows again once the first one's prompt is over.

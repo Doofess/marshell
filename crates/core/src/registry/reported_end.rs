@@ -1,0 +1,374 @@
+//! How a turn of Antigravity ended, which only its reports say (`agents::reports_its_ends`, #799).
+//!
+//! - A no and an Esc have no hook at all, not even `Stop`: the report's `idle` is the one word of them. So with the next
+//!   message's `working` it also ends the turn by which StackADE tells the next conversation of the tab from one that runs
+//!   inside a turn (`Entry::conversation_starts`, `Cut`). Without that, what `/clear` or `/resume` starts after an Esc was
+//!   taken for the latter, and the row stood still through the whole conversation.
+//! - It asks for a review of its plan right after the turn's `Stop`, and a `Stop` comes while a subagent still works, which
+//!   may ask next. So the Done of such a `Stop` is held until the report says how the turn ended, or for
+//!   `AppState::done_settle`, and the wait shows in its place. Whatever else ends the hold (a message, another
+//!   conversation, live status off, the harness gone) counts and tells that Done as if it had never been held.
+//! - `working` after such a wait means that it goes on, though its hook comes later or, for a subagent, never.
+//!
+//! A version that reports nothing holds nothing: its `Stop` reads Done at once. None of this says that a wait is over: the
+//! guard on StackADE's own typing goes by the report itself (`Entry::reports_a_wait`).
+
+use super::joined::{HOOK_COMES_LATE, said};
+use super::question::Said;
+use super::{Entry, Registry, Reporter, ViewSource, turns};
+use crate::agents::antigravity::status::{PLAN_TO_REVIEW, asks_for_review, reviewing, still_works};
+use crate::agents::claude::status::WAITING_PHRASE;
+use crate::agents::common::blank;
+use crate::pty::ReportedState;
+use serde_json::Value;
+use stackade_protocol::api::{LiveState, LiveStatus};
+use std::time::Instant;
+
+/// What is known of the current turn's end.
+#[derive(Debug, Default)]
+pub(super) struct End {
+    /// The turn wrote an artifact: whether one of them asks for a review.
+    asks: Option<bool>,
+    /// The last status line said that a review shows.
+    reviewing: bool,
+    /// The turn's `Stop` said that something it started still works.
+    works_on: bool,
+    /// The turn's Done is held (`Entry::holds_end`), and whether the person saw the tab as it came.
+    held: Option<bool>,
+    /// The Done that a subagent's wait took the place of (`Joined::finished`) is still to be counted.
+    pub(super) uncounted: bool,
+    /// The row says Working by the reports alone, since the turn's `Stop`.
+    pub(super) resumed: bool,
+    /// The last Done that a wait stood in place of, and that wait, each by its time.
+    waited: Option<(u64, u64)>,
+}
+
+/// The turn of the followed session was cut short: the harness reported `idle` in it. That frees the row for no other
+/// session yet, since a run in the background may start at any moment and has no terminal to report in. The harness's own
+/// next `working` does (`HarnessSession::cut`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct Cut {
+    next: Option<Next>,
+}
+
+impl Cut {
+    /// The turn of session `id` is over, so the next message isn't its.
+    pub(super) fn forget(&mut self, id: Option<&str>) {
+        self.next.take_if(|next| Some(next.id.as_str()) == id);
+    }
+}
+
+/// Another session's first model call since the `idle`: the next message's, where `working` follows it at once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Next {
+    id: String,
+    dir: Option<String>,
+    /// Whether the watcher reads the tab's processes.
+    watched: bool,
+    at: Instant,
+}
+
+impl End {
+    /// When the wait began that the row showed in place of the Done it says now, `live`. None for every other turn's Done.
+    pub(super) fn waited_as(&self, live: &LiveStatus) -> Option<u64> {
+        let (done_ms, wait_ms) = self.waited?;
+        (live.state == LiveState::Done && done_ms == live.since_ms).then_some(wait_ms)
+    }
+}
+
+fn event_of(body: &Value) -> &str {
+    body.get("hook_event_name").and_then(Value::as_str).unwrap_or_default()
+}
+
+/// Whether hook event `body` is one the row's status follows. Antigravity sends the others late.
+fn moves_the_turn(body: &Value) -> bool {
+    matches!(event_of(body), "PreInvocation" | "PreToolUse" | "PostToolUse" | "Stop")
+}
+
+impl Entry {
+    pub(super) fn reports_its_ends(&self) -> bool {
+        crate::agents::reports_its_ends(self.reporting_harness())
+    }
+
+    fn root_state(&self) -> Option<ReportedState> {
+        self.reports.root(self.reporting_harness()).map(|(_, state)| state)
+    }
+
+    fn done_ms(&self) -> Option<u64> {
+        let done = self.hooked.as_ref().filter(|live| live.state == LiveState::Done);
+        done.map(|live| live.since_ms)
+    }
+
+    /// The harness's own report came: what it says of the followed session's turn. True where the row goes to the
+    /// conversation of a message whose hooks came before it.
+    pub(super) fn follow_report(&mut self, now_ms: u64) -> bool {
+        match self.root_state().filter(|_| self.reports_its_ends()) {
+            Some(ReportedState::Idle) => {
+                if let Some(followed) = self.harness_session.as_mut().filter(|f| f.in_turn) {
+                    followed.cut = Some(Cut::default());
+                }
+                false
+            }
+            Some(ReportedState::Working) => self.message_reported(now_ms),
+            _ => false,
+        }
+    }
+
+    /// The harness works again. After an Esc that is the next message, whose conversation its hooks say.
+    fn message_reported(&mut self, now_ms: u64) -> bool {
+        let Some(followed) = self.harness_session.as_mut() else {
+            return false;
+        };
+        let Some(cut) = followed.cut.take() else {
+            return false;
+        };
+        followed.in_turn = false;
+        let (agent, replaced) = (followed.agent.clone(), followed.id.clone());
+        let Some(next) = cut.next.filter(|next| next.at.elapsed() <= HOOK_COMES_LATE) else {
+            return false;
+        };
+        let had_status = self.hooked.is_some();
+        self.unannounced_turn(&agent, Some(&next.id), next.dir.as_deref(), next.watched);
+        let id = Some(next.id);
+        let Some(followed) = self.harness_session.as_mut().filter(|f| f.id == id) else {
+            return false;
+        };
+        followed.took_from = replaced.map(|id| (id, Instant::now()));
+        if had_status {
+            // As its hook would have said, had the row followed it then.
+            self.joined.message_starts();
+            self.hooked.get_or_insert_with(|| blank(now_ms));
+            self.put_under(said(LiveState::Working, "Thinking", now_ms));
+        }
+        true
+    }
+
+    /// Session `session_id` of the row's harness got a message. The one the row was taken from moments ago has it back: the
+    /// other one's first model call and this message came at once, and only this one is the person's.
+    pub(super) fn message_may_take_back(&mut self, session_id: Option<&str>) {
+        if let Some(followed) = &mut self.harness_session
+            && let Some((id, at)) = &followed.took_from
+            && session_id == Some(id)
+            && at.elapsed() <= HOOK_COMES_LATE
+        {
+            followed.in_turn = false;
+        }
+    }
+
+    /// As above, once the row follows what it does: after an Esc, a message of the followed session is the next turn, unless
+    /// it is the one that was cut short, and one of another session waits for the report (`message_reported`).
+    pub(super) fn note_message(&mut self, agent: &str, session_id: Option<&str>, dir: Option<&str>, watched: bool) {
+        if !self.reports_its_ends() {
+            return;
+        }
+        let cut_before_it_came =
+            self.root_state() == Some(ReportedState::Idle) && self.joined.message_is_of_the_cut_turn();
+        let Some(followed) = self.harness_session.as_mut().filter(|f| f.agent == agent) else {
+            return;
+        };
+        if !followed.below(agent, session_id) {
+            followed.cut = cut_before_it_came.then(Cut::default);
+        } else if let Some(cut) = &mut followed.cut
+            && let Some(id) = session_id
+        {
+            cut.next = Some(Next {
+                id: id.to_string(),
+                dir: dir.map(String::from),
+                watched,
+                at: Instant::now(),
+            });
+        }
+    }
+
+    /// Notes what hook event `body` says of how its turn will end, before it is folded. `message`: it is the person's own.
+    pub(super) fn note_end(&mut self, body: &Value, message: bool) {
+        if !self.reports_its_ends() {
+            return;
+        }
+        let end = &mut self.joined.end;
+        if message {
+            *end = End::default();
+        }
+        if moves_the_turn(body) {
+            end.resumed = false;
+            end.works_on = event_of(body) == "Stop" && still_works(body);
+        }
+        if let Some(asks) = asks_for_review(body) {
+            end.asks = Some(asks || end.asks == Some(true));
+        }
+    }
+
+    /// Whether `next`, the Done that event `body` folded to, is held until the harness reports how the turn ended. One that
+    /// is no end, since a subagent of it already asks, reads Working.
+    pub(super) fn holds_end(&mut self, body: &Value, next: &mut LiveStatus, view: &ViewSource) -> bool {
+        let done = event_of(body) == "Stop" && next.state == LiveState::Done;
+        if !(done && self.reports_its_ends() && self.hears_reports()) {
+            return false;
+        }
+        let end = &self.joined.end;
+        let (works_on, may_wait) = (end.works_on, end.works_on || end.asks.is_some());
+        match self.root_state() {
+            Some(ReportedState::Working) if may_wait => {
+                self.pending_done = Some(next.clone());
+                self.joined.end.held = Some(turns::on_screen(&view(), &self.info.tab_id));
+                true
+            }
+            Some(ReportedState::Blocked) if works_on => {
+                self.joined.finished_until_a_no(next);
+                self.joined.end.resumed = true;
+                let working = self.hooked.as_ref().filter(|live| live.state == LiveState::Working);
+                let since_ms = working.map_or(next.since_ms, |live| live.since_ms);
+                said(LiveState::Working, WAITING_PHRASE, since_ms).put_on(next);
+                false
+            }
+            _ => false,
+        }
+    }
+
+    /// What the row says goes, and a held Done with it. One of Antigravity's is a turn that finished: it is counted here and
+    /// told by its time (`Entry::passed_done`), since the row never says it. Call it before `joined` goes.
+    pub(super) fn drop_held(&mut self) {
+        let Some(done) = self.pending_done.take() else {
+            return;
+        };
+        if let Some(on_screen) = self.joined.end.held.take() {
+            self.turn_state.count(&mut self.info.turns, done.since_ms, on_screen);
+            self.passed_done = Some(done.since_ms);
+        }
+    }
+
+    /// The harness's own report came, after `before`: what it says of a turn whose `Stop` came.
+    pub(super) fn end_reported(&mut self, before: Option<ReportedState>, now_ms: u64) {
+        if !self.reports_its_ends() {
+            return;
+        }
+        let state = self.root_state();
+        let works_on = self.joined.end.works_on;
+        if self.pending_done.is_some() {
+            match state {
+                Some(ReportedState::Working) => {}
+                Some(ReportedState::Blocked) if works_on => {
+                    if let Some(done) = self.pending_done.take() {
+                        self.joined.finished_until_a_no(&done);
+                    }
+                    self.goes_on(now_ms);
+                }
+                // Cut short while its subagent worked: `turn_left` says so.
+                Some(ReportedState::Idle) if works_on => self.pending_done = None,
+                _ => {
+                    self.settle_held();
+                }
+            }
+            return;
+        }
+        match state {
+            Some(ReportedState::Working) if before == Some(ReportedState::Blocked) && self.done_ms().is_some() => {
+                self.goes_on(now_ms);
+            }
+            Some(ReportedState::Working | ReportedState::Blocked | ReportedState::Idle) => {}
+            // No hook came since, and none may: the row must not say Working for good.
+            Some(ReportedState::Error) if self.joined.end.resumed => {
+                self.ends_as(said(LiveState::Error, "Error", now_ms));
+            }
+            _ if self.joined.end.resumed => self.ends_as(said(LiveState::Done, "Done", now_ms)),
+            _ => {}
+        }
+    }
+
+    /// The turn goes on after its `Stop`, by the harness's own word, before any hook of it.
+    fn goes_on(&mut self, now_ms: u64) {
+        let phrase = if self.joined.end.works_on {
+            WAITING_PHRASE
+        } else {
+            "Thinking"
+        };
+        if let Some(live) = &mut self.hooked {
+            // Told and counted by now. A no to what its subagent asks next gives the row this one again.
+            if self.joined.end.works_on && live.state == LiveState::Done {
+                self.joined.finished = Some(Said::of(live));
+                self.joined.end.uncounted = false;
+            }
+            let working = live.state == LiveState::Working;
+            let since_ms = if working { live.since_ms } else { now_ms };
+            said(LiveState::Working, phrase, since_ms).put_on(live);
+            self.joined.end.resumed = true;
+        }
+    }
+
+    fn ends_as(&mut self, end: Said) {
+        self.joined.end.resumed = false;
+        if let Some(live) = &mut self.hooked {
+            // The one a no to a later wait gives the row again, in place of the `Stop`'s. It is counted as it shows.
+            if self.joined.finished.is_some() {
+                self.joined.finished = Some(end.clone());
+                self.joined.end.uncounted = false;
+            }
+            end.put_on(live);
+        }
+    }
+
+    /// Names the reported wait of the record at `at` where it is a plan's review, and notes the Done it stands in place of.
+    /// The report says only that it is a permission, as it does of a folder to trust; what names it is what the turn that
+    /// ended wrote, or the status line, whose last word may be older than a tool's prompt in a turn.
+    pub(super) fn note_wait_after_end(&mut self, at: usize) {
+        if !self.reports_its_ends() {
+            return;
+        }
+        let done_ms = self.done_ms();
+        let followed = self.harness_session.as_ref();
+        let in_turn = followed.is_some_and(|followed| followed.in_turn && followed.cut.is_none());
+        let end = &self.joined.end;
+        let review = match end.asks {
+            Some(asks) => asks && done_ms.is_some(),
+            None => end.reviewing && !in_turn,
+        };
+        if review && !end.works_on && !self.agent_prompt {
+            self.reports.name(at, PLAN_TO_REVIEW);
+        }
+        if let Some(done_ms) = done_ms {
+            self.joined.end.waited = Some((done_ms, self.reports.says(at).since_ms));
+        }
+    }
+}
+
+impl Registry {
+    /// Notes whether Antigravity's status line `body` says that a review shows. Call it before the line is folded, which
+    /// then shows it.
+    pub fn note_review<'a>(&self, by: impl Into<Reporter<'a>>, body: &Value) {
+        if let Some(entry) = self.state.lock().unwrap().status_mut(by.into())
+            && entry.reports_its_ends()
+        {
+            entry.joined.end.reviewing = reviewing(body);
+        }
+    }
+
+    /// Hook event `body` comes while a Done of Antigravity is held (`Entry::holds_end`): that turn has finished, and is
+    /// counted and told, though the event takes its Done off the row at once. Call it before the event is folded.
+    pub fn end_before<'a>(&self, by: impl Into<Reporter<'a>>, body: &Value) {
+        let view = self.view_source();
+        let mut state = self.state.lock().unwrap();
+        if let Some(entry) = state.status_mut(by.into())
+            && entry.reports_its_ends()
+            && moves_the_turn(body)
+            && let Some(held_ms) = entry.pending_done.as_ref().map(|done| done.since_ms)
+            && entry.settle_held()
+        {
+            entry.passed_done = Some(held_ms);
+            entry.show_and_count(false, &view);
+            self.tx.send_replace(state.snapshot());
+        }
+    }
+
+    /// The Done of Antigravity that is held in the tab, by its time, for `settle_end`.
+    pub fn held_end<'a>(&self, by: impl Into<Reporter<'a>>) -> Option<u64> {
+        let mut state = self.state.lock().unwrap();
+        let entry = state.reported_by_mut(by.into()).filter(|e| e.reports_its_ends())?;
+        entry.pending_done.as_ref().map(|done| done.since_ms)
+    }
+
+    /// `settle_done`, for the Done of `held_ms` alone: a hold that something ended leaves its timer behind, which says
+    /// nothing of the next one's.
+    pub fn settle_end<'a>(&self, by: impl Into<Reporter<'a>>, held_ms: u64) {
+        self.settle_done_where(by.into(), |done| done.since_ms == held_ms);
+    }
+}
