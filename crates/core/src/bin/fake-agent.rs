@@ -28,6 +28,8 @@
 //!                                  terminal's, its own file and its folder; then sleep 60 s when the last one is "stay"
 //!   fake-agent capture-input <f>   read stdin raw, turn bracketed paste on (2004h), append every byte read to <f>
 //!   fake-agent capture-input-plain <f>  like capture-input, but never turns bracketed paste on; prints "plain-ready"
+//!   fake-agent follow <says> <f>   print whatever is written to <says> as it is, from its start on, for 60 s; read stdin
+//!                                  raw meanwhile and append every byte read to <f>
 //!   ssh-stackade-test <ssh args>   a copy under that name stands in for `ssh` (see `fake_ssh`)
 //!   codex-versioned-stackade-test --version  a copy under that name prints "codex-cli 0.163.0", as a preset's own
 //!                                  Codex program would; any other copy prints nothing for `--version`
@@ -387,6 +389,31 @@ fn main() {
                 }
                 file.write_all(&buf[..n]).unwrap();
                 file.flush().unwrap();
+            }
+        }
+        Some("follow") => {
+            raw_stdin();
+            let log = args[2].clone();
+            std::thread::spawn(move || {
+                let mut file = std::fs::OpenOptions::new().create(true).append(true).open(log).unwrap();
+                let mut buf = [0u8; 256];
+                let mut stdin = std::io::stdin().lock();
+                while let Ok(n) = stdin.read(&mut buf)
+                    && n > 0
+                {
+                    file.write_all(&buf[..n]).unwrap();
+                    file.flush().unwrap();
+                }
+            });
+            let mut told = 0;
+            for _ in 0..6000 {
+                let says = std::fs::read(&args[1]).unwrap_or_default();
+                if says.len() > told {
+                    out.write_all(&says[told..]).unwrap();
+                    out.flush().unwrap();
+                    told = says.len();
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
             }
         }
         _ => eprintln!("unknown mode"),

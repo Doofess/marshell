@@ -3,6 +3,7 @@
 //! follows `subscribe()`.
 
 mod conversations;
+mod program_status;
 mod question;
 mod ssh;
 mod turns;
@@ -341,6 +342,8 @@ pub struct Entry {
     /// The permission requests StackADE passed on, each until its question is over, and what was typed since
     /// (`registry::question`). The harness leaving and a new process take them all. Not serialized.
     asked: question::Questions,
+    /// What the harness in the tab reported in its output (`registry::program_status`). Not serialized.
+    reports: program_status::Reports,
     /// Ports the last port poll saw listening that are not chips yet: a port becomes a chip on its second poll in a row.
     /// Not serialized.
     listen_pending: Vec<u16>,
@@ -555,6 +558,7 @@ impl Entry {
             reopened: false,
             agent_prompt: false,
             asked: Default::default(),
+            reports: Default::default(),
             listen_pending: Vec::new(),
             foreground_from_hooks: false,
             hook_mark_watched: false,
@@ -654,11 +658,16 @@ impl Entry {
         let mut changed = false;
         if self.info.harness != harness {
             // What the harness that leaves reported goes with it, by whatever path it leaves.
-            if self.info.harness.is_some() {
+            let left = self.info.harness.is_some();
+            if left {
                 self.drop_harness_status();
             }
             self.info.harness = harness;
             changed = true;
+            if left {
+                self.reporter_left();
+            }
+            self.show_reported();
             // A shell row no longer running a harness keeps no output activity.
             self.drop_activity_without_agent();
             // A recognised harness in front gets no "needs you" (`note_attention`): attention from before it came takes
@@ -1005,6 +1014,7 @@ impl Entry {
         // watcher last read its chain, never over the program the row shows (the chain's deepest, which the harness's
         // tool children change) nor one taken from the typed line.
         self.hook_mark_over = self.started.clone();
+        self.reported_before_a_hook();
         self.foreground_from_hooks = true;
         self.hook_mark_watched = watched;
         if self.info.foreground == foreground {
@@ -1147,6 +1157,7 @@ impl Entry {
     fn clear_live(&mut self) {
         self.unreadable = None;
         self.clear_agent_status();
+        self.drop_reports();
         self.info.ports.clear();
         self.listen_pending.clear();
     }
@@ -1159,7 +1170,8 @@ impl Entry {
 
     /// Forgets what a harness reported, when it leaves the tab: its live status, its attention, its stuck verdict, its
     /// output activity, its note, its subagents and a held Done, that its session started (`session_started`), and the
-    /// reports it took on a row it reopened (`reopened`).
+    /// reports it took on a row it reopened (`reopened`). What it says in its output stands until its process goes
+    /// (`registry::program_status`): a session's end (`/clear`) is not that.
     fn drop_harness_status(&mut self) {
         self.reopened = false;
         self.info.live = None;
@@ -1174,6 +1186,7 @@ impl Entry {
         self.waiting = false;
         self.pending_done = None;
         self.session_started = false;
+        self.show_reported();
     }
 
     /// Whether a harness's report (a hook's fold) may land on the row: not on one whose launched harness has returned to
@@ -1235,9 +1248,10 @@ impl Entry {
     }
 
     /// Takes the row's attention, whoever raised it, and the claim an agent prompt had on it. True when there was some.
+    /// A wait the harness reports itself stays: only its own word ends it (`show_reported`).
     fn drop_attention(&mut self) -> bool {
         self.agent_prompt = false;
-        self.info.attention.take().is_some()
+        self.info.attention.take_if(|a| a.asked_for.is_none()).is_some()
     }
 
     /// Sets attention, or keeps the one already set: a flood of bells is one attention, from its first
@@ -1245,7 +1259,8 @@ impl Entry {
     ///
     /// Never on a row that runs a recognised harness: it gets no "needs you" (AGENTS.md, Working rules), and its row and
     /// the tray show none, so the notifier, which reads only this, must not raise one either. Every writer of
-    /// attention comes through here: a terminal program's signal (`mark`) and an agent's own prompt (`agent_prompt`).
+    /// attention comes through here, a terminal program's signal (`mark`) and an agent's own prompt (`agent_prompt`), but
+    /// a supported harness's own report (`show_reported`), beside which a bell says nothing.
     fn note_attention(&mut self, message: Option<String>) -> bool {
         if self.runs_recognised() {
             return false;
@@ -1267,6 +1282,7 @@ impl Entry {
                     message,
                     since_ms,
                     limited: false,
+                    asked_for: None,
                 });
                 true
             }
@@ -1319,6 +1335,7 @@ impl Entry {
         if !(still_asks && self.agent_prompt) {
             self.drop_attention();
         }
+        self.show_reported();
         true
     }
 
@@ -1362,6 +1379,8 @@ struct State {
     /// The shell panel's shell while it is not on the list (`open_panel`): its agent's reports fold here and its turns
     /// count, but it is no row. `adopt` moves it into `open`.
     panel: Option<Entry>,
+    /// The harnesses whose live status is switched off (`Registry::live_status_off`).
+    status_off: Vec<String>,
 }
 
 impl State {
@@ -1448,6 +1467,7 @@ impl Registry {
             closed: VecDeque::new(),
             main_tab: None,
             panel: None,
+            status_off: Vec::new(),
         };
         let (tx, _rx) = watch::channel(state.snapshot());
         let nothing_seen: ViewSource = Arc::new(|| UiView {
@@ -1619,6 +1639,8 @@ impl Registry {
             entry.running = panel.running;
             // The row shows it once the watcher names the harness (`follow_harness`).
             entry.unreadable = panel.unreadable;
+            entry.reports = panel.reports;
+            entry.reports.off = state.status_off.clone();
         }
         state.open.push(entry);
         self.tx.send_replace(state.snapshot());
@@ -1937,6 +1959,7 @@ impl Registry {
                 reopened: false,
                 agent_prompt: false,
                 asked: Default::default(),
+                reports: Default::default(),
                 listen_pending: Vec::new(),
                 foreground_from_hooks: false,
                 hook_mark_watched: false,
@@ -2569,7 +2592,13 @@ impl Registry {
                 // After `session_starts`, which forgets the last ended session: the one this start ends is refused from
                 // here on.
                 let ended = entry.conversation_starts(agent, session_id, start, watched);
-                entry.harness_runs(agent, session_id, dir, watched) | ended | unmarked
+                let ran = entry.harness_runs(agent, session_id, dir, watched) | ended | unmarked;
+                // Where hooks alone name the harness, one that was killed keeps the name until this start: what was printed
+                // since was not this one.
+                let in_front = entry.foreground_from_hooks
+                    && entry.reporting_harness() == Some(agent)
+                    && !entry.runs_below(agent, session_id);
+                ran | (in_front && entry.reported_before_a_hook())
             }
             HarnessReport::Running { agent, session_id, dir } => entry.harness_runs(agent, session_id, dir, watched),
             HarnessReport::Ended { agent, session_id } => entry.harness_ended(agent, session_id).1,
@@ -2925,6 +2954,10 @@ impl Registry {
             entry.drop_harness_status();
             cleared |= entry.info != before;
         }
+        // Whatever reported before the prompt, or before a command that no harness runs in yet, is gone.
+        if command_ended || (matches!(mark, Mark::Executed) && entry.info.harness.is_none()) {
+            cleared |= entry.drop_reports();
+        }
         if matches!(mark, Mark::Executed) {
             entry.executed_seen = true;
             entry.command_starts();
@@ -2962,7 +2995,10 @@ impl Registry {
             | Mark::Progress(_)
             | Mark::Bell
             | Mark::HarnessEnd(_)
-            | Mark::Attested => return,
+            | Mark::Attested
+            | Mark::Status(_)
+            | Mark::StatusQuery
+            | Mark::FullReset => return,
         };
         let changed = entry.info.command != next;
         if changed {
@@ -3265,6 +3301,7 @@ impl Registry {
             } else if entry.info.status_note.is_none() {
                 entry.info.live = Some(done);
                 entry.info.activity = None;
+                entry.show_reported();
             } else {
                 return;
             }
@@ -3532,7 +3569,8 @@ impl Registry {
                 // readings start now.
                 entry.displaced_by = None;
             }
-            if launched && entry.follow_harness() {
+            let ended = entry.drop_reports();
+            if (launched && entry.follow_harness()) | ended {
                 self.tx.send_replace(state.snapshot());
             } else {
                 self.tell_conversations(&state);

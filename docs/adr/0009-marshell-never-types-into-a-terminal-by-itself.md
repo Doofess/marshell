@@ -15,6 +15,7 @@ What still reaches a terminal:
 
 - the person's own keys and pastes;
 - text StackADE fills in (`/input`, `/fill`, attachments, `/review`, comments, the GitHub question), with no Enter: the person sends it;
-- the terminal's own answer to a program that asks where the cursor is.
+- the terminal's own answer to a program that asks where the cursor is;
+- the terminal's own answer to a program that asks whether it reads status reports (OSC 7501; the owner's approval of 2026-12-31, #785, #795): one fixed line, `ESC ] 7501 ; ? : states=idle,working,done,blocked,error : kinds=permission,question,auth ESC \` without the spaces, once per question. Nothing of the program's is in it, and a shell that says it is at its prompt gets none.
 
 `crates/core/tests/no_typed_lines.rs` lists every such write and fails on one that isn't listed.

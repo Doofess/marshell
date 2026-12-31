@@ -2684,6 +2684,90 @@ mod tests {
         assert_eq!(live_of(&st), Some(LiveState::Working));
     }
 
+    /// Each tab where only hooks name the harness, whose version StackADE can't read, so that no live status follows: a
+    /// WSL tab, and `wsl` typed in a PowerShell tab.
+    fn tabs_named_by_hooks(home: &std::path::Path) -> [(&'static str, AppState); 2] {
+        let wsl = wsl_tab(home, None, "").with_wsl_version(None);
+        shell_mark(&wsl, crate::pty::Mark::Executed);
+        let typed = windows_shell_tab(home)
+            .with_claude_version(None)
+            .with_codex_version(None)
+            .with_agy_version(None);
+        shell_mark(&typed, crate::pty::Mark::Executed);
+        watcher_reads_chain(&typed, &["wsl.exe"], None);
+        [("a WSL tab", wsl), ("`wsl` typed", typed)]
+    }
+
+    /// The program in tab "a" prints that `app` waits for a permission.
+    fn prints_a_wait(st: &AppState, app: &str) {
+        let report = crate::pty::StatusReport {
+            state: crate::pty::ReportedState::Blocked,
+            kind: Some(crate::pty::BlockedKind::Permission),
+            id: None,
+            app: Some(app.into()),
+        };
+        let generation = st.registry().generation("a").unwrap();
+        st.registry().status_reported("a", generation, report);
+    }
+
+    const APPS: [(&str, &str); 3] = [
+        ("claude", "claude-code"),
+        ("codex", "codex"),
+        ("antigravity", "antigravity"),
+    ];
+
+    fn session_start(id: &str) -> serde_json::Value {
+        json!({"hook_event_name": "SessionStart", "source": "startup", "session_id": id, "conversationId": id})
+    }
+
+    /// The review of #795: `cat notes.txt; claude`. What was printed before a hook names the harness was not it, as no
+    /// harness runs a hook while the question it starts with is open. What it reports from then on is.
+    #[tokio::test]
+    async fn a_report_from_before_a_hook_names_the_harness_is_not_its_own() {
+        for (agent, app) in APPS {
+            let home = tempfile::tempdir().unwrap();
+            for (why, st) in tabs_named_by_hooks(home.path()) {
+                prints_a_wait(&st, app);
+                event(&st, agent, session_start("s1")).await;
+                let row = row_of(&st);
+                assert_eq!(row.harness.as_deref(), Some(agent), "{why}");
+                assert_eq!(row.live, None, "{why} {agent}");
+                assert_eq!(row.attention, None, "{why} {agent}");
+                assert!(!st.registry().awaits_answer("a"), "{why} {agent}");
+                prints_a_wait(&st, app);
+                assert!(row_of(&st).attention.is_some(), "{why} {agent}: its own");
+            }
+        }
+    }
+
+    /// A harness that was killed says no end, and the shell in `wsl` marks no prompt, so its name stands until the next
+    /// one starts: what was printed in between is not the next one's.
+    #[tokio::test]
+    async fn a_report_from_before_a_harness_starts_again_under_a_hooks_name_is_not_its_own() {
+        for (agent, app) in APPS {
+            let home = tempfile::tempdir().unwrap();
+            for (why, st) in tabs_named_by_hooks(home.path()) {
+                event(&st, agent, session_start("s1")).await;
+                prints_a_wait(&st, app);
+                // One that starts below it, in its turn, is not the one in front.
+                event(
+                    &st,
+                    agent,
+                    json!({"hook_event_name": "UserPromptSubmit", "session_id": "s1"}),
+                )
+                .await;
+                event(&st, agent, session_start("below")).await;
+                let below = row_of(&st).attention.is_some();
+                event(&st, agent, session_start("s1")).await;
+                assert_eq!(row_of(&st).attention, None, "{why} {agent}");
+                assert!(!st.registry().awaits_answer("a"), "{why} {agent}");
+                if agent != "antigravity" {
+                    assert!(below, "{why} {agent}: the one below");
+                }
+            }
+        }
+    }
+
     /// A reading that couldn't read the chain names the row's program from the typed line alone: it is never what a
     /// hook's name is given over, so the name stays over what the watcher last read the shell start (`wsl.exe`), and
     /// such a reading takes nothing from it.
