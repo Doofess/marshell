@@ -451,6 +451,12 @@ struct CommandTrack {
 }
 
 impl CommandTrack {
+    /// Whether a status query asked now gets no answer: the shell says it is at its prompt, or a command ended, past
+    /// which the prompt is on its way though its mark hasn't come.
+    fn past_the_program(&self) -> bool {
+        self.state == ShellState::Prompt || (self.ever_executed && !self.running)
+    }
+
     fn starting(classify: Option<&Classifier>, initial_command: Option<&str>) -> Self {
         let mut track = CommandTrack::default();
         if let (Some(classify), Some(line)) = (classify, initial_command) {
@@ -882,8 +888,9 @@ impl Session {
     }
 
     /// Folds the shell's marks into the command tracking, before the mark callback sees them. Returns how many status
-    /// queries came that get an answer: those that came while the shell, by its marks so far, isn't at its prompt, where
-    /// the answer would be text on the person's command line.
+    /// queries came that get an answer: those that came while the shell, by its marks, wasn't at its prompt, and after which
+    /// `marks` don't say that the prompt is back. There the answer would be text on the person's command line, or the next
+    /// command's input. A prompt that only the next read tells of can't be known in time.
     fn track_command(&self, marks: &[Mark]) -> usize {
         if marks.is_empty() {
             return 0;
@@ -923,6 +930,10 @@ impl Session {
                     if *mark == Mark::PromptStart {
                         track.state = ShellState::Prompt;
                     }
+                    // Whoever asked in this read is gone.
+                    if track.past_the_program() {
+                        queries = 0;
+                    }
                 }
                 Mark::CommandStart => {}
                 // From the shell's first attested mark, only its attested marks count: what plain ones said before is
@@ -937,11 +948,7 @@ impl Session {
                 Mark::HarnessEnd(_) => {}
                 // A remote shell's directory is not this PC's: it never becomes the current one.
                 Mark::Notify(_) | Mark::Progress(_) | Mark::Bell | Mark::Remote(_) => {}
-                Mark::StatusQuery => {
-                    // Past a command's end the prompt is on its way, though its mark hasn't come.
-                    let ended = track.ever_executed && !track.running;
-                    queries += usize::from(track.state != ShellState::Prompt && !ended);
-                }
+                Mark::StatusQuery => queries += usize::from(!track.past_the_program()),
                 // The registry's.
                 Mark::Status(_) | Mark::FullReset => {}
                 Mark::Cwd(path) => *lock(&self.cwd) = Some(PathBuf::from(path)),
@@ -3238,9 +3245,17 @@ mod tests {
         assert_eq!(plain.typed_for(&format!("\x1b]133;A\x07{QUERY}")), "");
         assert_eq!(plain.typed_for(QUERY), "");
         assert_eq!(plain.typed_for(&format!("\x1b]133;C\x07{QUERY}")), STATUS_ANSWER);
-        // In the order they came, within one read.
-        let both = format!("{QUERY}\x1b]133;D;0\x07{QUERY}\x1b]133;A\x07{QUERY}");
-        assert_eq!(plain.typed_for(&both), STATUS_ANSWER);
+        // In one read: the program that asked is gone by its end, though a next one runs.
+        for gone in [
+            format!("{QUERY}\x1b]133;D;0\x07{QUERY}\x1b]133;A\x07{QUERY}"),
+            format!("\x1b]133;C\x07{QUERY}\x1b]133;D;0\x07"),
+            format!("\x1b]133;C\x07{QUERY}\x1b]133;A\x07"),
+            format!("\x1b]133;C\x07{QUERY}\x1b]133;D;0\x07\x1b]133;A\x07{QUERY}\x1b]133;C\x07"),
+        ] {
+            assert_eq!(plain.typed_for(&gone), "", "{gone:?}");
+        }
+        let next = format!("{QUERY}\x1b]133;D;0\x07\x1b]133;A\x07\x1b]133;C\x07{QUERY}");
+        assert_eq!(plain.typed_for(&next), STATUS_ANSWER, "the next one's own");
 
         let (reader, prints) = std::io::pipe().unwrap();
         let (typed, writer) = std::io::pipe().unwrap();

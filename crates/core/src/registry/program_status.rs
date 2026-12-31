@@ -4,7 +4,8 @@
 //! Any program and any printed file can write these bytes, so whose report counts is the whole defence:
 //!
 //! - It comes from the process the tab runs now: a report of one a Restart replaced is none, and what was reported before
-//!   the harness that the watcher reads in front started goes (`Registry::reports_before`).
+//!   the harness that the watcher reads in front started goes (`Registry::reports_before`), and so does what came before a
+//!   hook named the harness or said that it started (`Entry::reported_before_a_hook`).
 //! - It is of a supported harness, by the exact name that one gives itself (`agents::of_status_app`), and counts only while
 //!   the row names that harness (`Entry::reporting_harness`). Until the row names one it is kept, and shows nothing.
 //! - In a tab with an `ssh` in front, and at the shell's prompt, nobody's is taken.
@@ -33,6 +34,12 @@ pub(super) struct Reports {
     last: u64,
     /// The process whose start the records were judged by, and when it can report first (`Registry::reports_before`).
     judged_by: Option<(u32, Instant)>,
+    /// A wait was reported after that process ended, before the watcher looked again: none shows until its next reading
+    /// says whose they are.
+    ended: bool,
+    /// The harnesses whose waits don't show, since their live status is switched off: `State::status_off`, as of the last
+    /// report and each change of it.
+    pub(super) off: Vec<String>,
 }
 
 /// The last report of one record of one harness.
@@ -174,9 +181,19 @@ impl Entry {
         self.info.state == SessionState::Running && self.info.ssh.is_none() && !at_prompt && !too_soon
     }
 
+    /// The process the watcher last read as the harness in front (`Reports::judged_by`). None while the harness the tab was
+    /// launched as is the one in front, whose process the watcher doesn't tell.
+    fn judged_in_front(&self) -> Option<u32> {
+        let (pid, _) = self.reports.judged_by?;
+        (!self.launched_running() || self.displaced_by.is_some()).then_some(pid)
+    }
+
     /// Where the wait that counts is: the oldest of the row's harness, and none while hooks give the row a live status.
     fn reported_wait_at(&self) -> Option<usize> {
         if self.info.state != SessionState::Running || self.info.live.is_some() || self.info.ssh.is_some() {
+            return None;
+        }
+        if self.reports.ended && self.judged_in_front().is_some() {
             return None;
         }
         let harness = self.reporting_harness()?;
@@ -188,15 +205,23 @@ impl Entry {
     }
 
     /// Whether the harness in front reports that it waits for the person. Only its own next report, or what drops them all,
-    /// ends that: no key the person types and no look at the tab does.
+    /// ends that: no key the person types and no look at the tab does. Also with its live status switched off: the question
+    /// is there, and what StackADE typed would answer it.
     pub(super) fn reports_a_wait(&self) -> bool {
         self.reported_wait_at().is_some()
     }
 
-    /// Puts the reported wait on the row, or takes it off: the one writer of an attention with `asked_for`. Call it after
-    /// each change to the records, the row's harness, its `ssh` or its live status. True when the row changed.
+    /// Puts the reported wait on the row, or takes it off: the one writer of an attention with `asked_for`. None shows for a
+    /// harness whose live status is switched off, whose row says what its output does alone. Call it after each change to
+    /// the records, the row's harness, its `ssh`, its live status or that switch. True when the row changed.
     pub(super) fn show_reported(&mut self) -> bool {
-        let Some(at) = self.reported_wait_at() else {
+        let switched_off = |at: &usize| {
+            self.reports
+                .off
+                .iter()
+                .any(|off| off == self.reports.records[*at].harness)
+        };
+        let Some(at) = self.reported_wait_at().filter(|at| !switched_off(at)) else {
             return self.info.attention.take_if(|a| a.asked_for.is_some()).is_some();
         };
         let wait = &mut self.reports.records[at];
@@ -225,7 +250,16 @@ impl Entry {
     pub(super) fn drop_reports(&mut self) -> bool {
         self.reports.records.clear();
         self.reports.judged_by = None;
+        self.reports.ended = false;
         self.show_reported()
+    }
+
+    /// A hook names the harness, or says that it started: whatever was reported before (a printed file, another harness)
+    /// wasn't it. No recorded harness runs a hook while the question it starts with, a folder to trust, is open, so none of
+    /// its own waits goes (`docs/research/2026-12-31-*-waits.md`); Antigravity's status line may run on its first screens,
+    /// which stay hidden where it is set up (#796, #799). True when the row changed.
+    pub(super) fn reported_before_a_hook(&mut self) -> bool {
+        self.drop_reports()
     }
 
     /// The row's harness changed: the one that left takes its records with it, and only those of the one it names now were
@@ -241,7 +275,15 @@ impl Registry {
     /// row names one, and shown while it counts (`Entry::show_reported`); the shell panel's shell keeps its for the row it
     /// may become. Broadcasts only on a change.
     pub fn status_reported(&self, tab_id: &str, generation: u64, report: StatusReport) {
+        // Asked off the lock. `codex & type evil.txt`: the row names the harness until the watcher looks again.
+        let ended = (report.state == ReportedState::Blocked)
+            .then(|| self.judged_in_front(tab_id))
+            .flatten()
+            .filter(|pid| crate::pty::process_gone(*pid));
         self.change_reports(tab_id, generation, |entry| {
+            if ended.is_some() && entry.judged_in_front() == ended {
+                entry.reports.ended = true;
+            }
             if entry.takes_program_status() {
                 let named = entry.reporting_harness().map(String::from);
                 entry.reports.take(report, named.as_deref(), now_ms());
@@ -264,17 +306,41 @@ impl Registry {
         self.change_reports(tab_id, generation, |entry| {
             if entry.reports.judged_by.is_none_or(|(judged, _)| judged != pid) {
                 entry.reports.judged_by = Some((pid, since));
+                entry.reports.ended = false;
                 entry.reports.records.retain(|r| r.at >= since);
             }
         });
     }
 
+    /// `Entry::judged_in_front`, of the tab's row or the shell panel's shell.
+    fn judged_in_front(&self, tab_id: &str) -> Option<u32> {
+        self.state.lock().unwrap().reported_mut(tab_id)?.judged_in_front()
+    }
+
+    /// The harnesses whose live status is switched off in Settings (`Settings::status_off`), from now on: what they report
+    /// shows nothing and tells nobody. Broadcasts only on a change.
+    pub fn live_status_off(&self, harnesses: &[String]) {
+        let mut state = self.state.lock().unwrap();
+        state.status_off = harnesses.to_vec();
+        let mut changed = false;
+        for entry in &mut state.open {
+            entry.reports.off = harnesses.to_vec();
+            changed |= entry.show_reported();
+        }
+        // The shell panel's shell takes it with its next report, or once it is a row (`adopt`).
+        if changed {
+            self.tx.send_replace(state.snapshot());
+        }
+    }
+
     fn change_reports(&self, tab_id: &str, generation: u64, change: impl FnOnce(&mut Entry)) {
         let mut state = self.state.lock().unwrap();
         let on_list = state.open.iter().any(|e| e.info.tab_id == tab_id);
+        let off = state.status_off.clone();
         let Some(entry) = state.reported_mut(tab_id).filter(|e| e.generation == generation) else {
             return;
         };
+        entry.reports.off = off;
         change(entry);
         if entry.show_reported() && on_list {
             self.tx.send_replace(state.snapshot());
@@ -501,6 +567,7 @@ mod tests {
         assert_eq!(row(&reg).attention, None, "vim in front");
     }
 
+    /// Until the watcher names it, which knows when it started. A hook's name keeps none (`server::hook`'s tests).
     #[test]
     fn a_report_from_before_the_harness_is_named_is_kept_until_it_is() {
         for (harness, app) in SUPPORTED {
@@ -558,13 +625,54 @@ mod tests {
         assert_dropped(&reg, "the first one's");
         // Read right after its start, while the console still passes on what was printed before.
         let since = Instant::now() + Duration::from_millis(100);
-        reg.reports_before("a", generation, (10, since));
+        reg.reports_before("a", generation, (std::process::id(), since));
         prints(&reg, ASKS);
         assert_dropped(&reg, "printed before, read after");
         std::thread::sleep(Duration::from_millis(110));
         // A reading of a process the tab no longer runs says nothing.
         prints(&reg, ASKS);
         reg.reports_before("a", generation + 1, (9, Instant::now()));
+        assert!(wait(&reg).is_some());
+    }
+
+    /// `codex & type evil.txt`, and a harness started again before the watcher looked: the one it named has ended, so what
+    /// is reported now shows nothing until its next reading says whose it is.
+    #[cfg(windows)]
+    #[test]
+    fn what_comes_after_the_named_harness_ended_waits_for_the_next_reading() {
+        const ENDED: u32 = u32::MAX - 1;
+        let codex_ended = || {
+            let (reg, generation) = tab(None);
+            reg.reports_before("a", generation, (ENDED, Instant::now()));
+            in_front(&reg, Some("codex"));
+            prints(&reg, ASKS);
+            assert_eq!(wait(&reg), None);
+            assert!(!reg.awaits_answer("a"));
+            (reg, generation)
+        };
+        let (reg, generation) = codex_ended();
+        reg.set_foreground("a", generation, None);
+        assert_dropped(&reg, "a printed file's");
+        let (reg, generation) = codex_ended();
+        std::thread::sleep(Duration::from_millis(5));
+        let again = Instant::now();
+        prints(&reg, "state=blocked:app=codex:kind=question:id=b");
+        assert_eq!(wait(&reg), None);
+        reg.reports_before("a", generation, (std::process::id(), again));
+        in_front(&reg, Some("codex"));
+        assert_eq!(wait(&reg).as_deref(), Some("Has a Question"), "the new one's own");
+        prints(&reg, "state=clear");
+        prints(&reg, ASKS);
+        assert!(wait(&reg).is_some());
+
+        // The harness the tab was launched as, in front again after another one, is not judged by that one's end.
+        let (reg, generation) = tab(Some("claude"));
+        reg.reports_before("a", generation, (ENDED, Instant::now()));
+        reg.set_displacing_agent("a", generation, Some("codex".into()));
+        prints(&reg, ASKS);
+        assert_eq!(wait(&reg), None);
+        reg.set_displacing_agent("a", generation, None);
+        prints(&reg, "state=blocked:app=claude-code:kind=permission");
         assert!(wait(&reg).is_some());
     }
 
@@ -602,7 +710,7 @@ mod tests {
     #[test]
     fn what_reported_goes_with_the_prompt_the_exit_and_a_full_reset() {
         type Ends = fn(&Registry, u64);
-        let ends: [(&str, Ends); 9] = [
+        let ends: [(&str, Ends); 7] = [
             ("D", |reg, _| mark(reg, Mark::Finished(None))),
             ("A", |reg, _| mark(reg, Mark::PromptStart)),
             ("the end mark", |reg, generation| {
@@ -612,14 +720,6 @@ mod tests {
                 reg.mark_exited("a", generation, 0)
             }),
             ("a reset", |reg, generation| reg.status_reset("a", generation)),
-            ("nothing in front", |reg, generation| {
-                reg.set_harness_exited("a", generation);
-                reg.set_foreground("a", generation, None)
-            }),
-            ("another harness", |reg, generation| {
-                reg.set_harness_exited("a", generation);
-                in_front(reg, Some("claude"))
-            }),
             ("a restart", |reg, _| {
                 reg.begin_restart("a", None).unwrap();
             }),
@@ -652,6 +752,34 @@ mod tests {
         assert_dropped(&reg, "a command that starts");
     }
 
+    /// In a shell that marks neither its prompt nor the harness's end, the watcher's reading alone tells that it left.
+    #[test]
+    fn what_reported_goes_with_the_harness_the_watcher_reads_no_more() {
+        for next in [None, Some("vim"), Some("claude"), Some("grok")] {
+            let (reg, generation) = tab(None);
+            in_front(&reg, Some("codex"));
+            prints(&reg, TRUST);
+            match next {
+                None => reg.set_foreground("a", generation, None),
+                Some("vim") => in_front(&reg, None),
+                agent => in_front(&reg, agent),
+            }
+            assert_dropped(&reg, "typed");
+            in_front(&reg, Some("codex"));
+            assert_eq!(wait(&reg), None, "{next:?}: a later one of the same name");
+        }
+        // One that took the launched one's place, and the launched one whose place was taken.
+        let (reg, generation) = tab(Some("claude"));
+        reg.set_displacing_agent("a", generation, Some("codex".into()));
+        prints(&reg, TRUST);
+        reg.set_displacing_agent("a", generation, None);
+        assert_dropped(&reg, "it left");
+        let (reg, generation) = tab(Some("codex"));
+        prints(&reg, TRUST);
+        reg.set_displacing_agent("a", generation, Some("claude".into()));
+        assert_dropped(&reg, "its place was taken");
+    }
+
     /// What a remote shell's program reports is another machine's, a harness of the same name included.
     #[test]
     fn an_ssh_tab_takes_nothing() {
@@ -681,6 +809,36 @@ mod tests {
             prints(&reg, body);
             assert_eq!(reg.snapshot().sessions, before.sessions, "{body}");
         }
+    }
+
+    /// The lead's ruling of 2026-12-31 (#795): the switch says "Rows use output activity only: Working or Idle". So with it
+    /// off nothing shows and nothing is sent. The question is there all the same, so StackADE types nothing into it, as
+    /// after a permission request with the switch off (`registry::question`).
+    #[test]
+    fn with_live_status_off_a_report_changes_nothing_on_the_row() {
+        let (reg, _) = tab(Some("codex"));
+        reg.live_status_off(&["codex".into()]);
+        let mut rows = reg.subscribe();
+        rows.mark_unchanged();
+        prints(&reg, ASKS);
+        assert_eq!(row(&reg).attention, None);
+        assert!(!rows.has_changed().unwrap(), "nothing to send");
+        assert!(reg.awaits_answer("a"));
+        // A wait that stands shows once it is on again, and goes with the switch.
+        reg.live_status_off(&["claude".into()]);
+        assert_eq!(wait(&reg).as_deref(), Some("Needs Permission"));
+        assert!(rows.has_changed().unwrap());
+        rows.mark_unchanged();
+        reg.live_status_off(&["claude".into(), "codex".into()]);
+        assert_eq!(row(&reg).attention, None);
+        assert!(rows.has_changed().unwrap());
+        prints(&reg, "state=clear");
+        assert!(!reg.awaits_answer("a"));
+        // A bell's attention is no report's, and stays as the switch leaves it today.
+        mark(&reg, Mark::Bell);
+        reg.live_status_off(&[]);
+        reg.live_status_off(&["codex".into()]);
+        assert!(row(&reg).attention.is_some());
     }
 
     #[test]

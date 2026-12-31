@@ -1014,6 +1014,7 @@ impl Entry {
         // watcher last read its chain, never over the program the row shows (the chain's deepest, which the harness's
         // tool children change) nor one taken from the typed line.
         self.hook_mark_over = self.started.clone();
+        self.reported_before_a_hook();
         self.foreground_from_hooks = true;
         self.hook_mark_watched = watched;
         if self.info.foreground == foreground {
@@ -1378,6 +1379,8 @@ struct State {
     /// The shell panel's shell while it is not on the list (`open_panel`): its agent's reports fold here and its turns
     /// count, but it is no row. `adopt` moves it into `open`.
     panel: Option<Entry>,
+    /// The harnesses whose live status is switched off (`Registry::live_status_off`).
+    status_off: Vec<String>,
 }
 
 impl State {
@@ -1464,6 +1467,7 @@ impl Registry {
             closed: VecDeque::new(),
             main_tab: None,
             panel: None,
+            status_off: Vec::new(),
         };
         let (tx, _rx) = watch::channel(state.snapshot());
         let nothing_seen: ViewSource = Arc::new(|| UiView {
@@ -1636,6 +1640,7 @@ impl Registry {
             // The row shows it once the watcher names the harness (`follow_harness`).
             entry.unreadable = panel.unreadable;
             entry.reports = panel.reports;
+            entry.reports.off = state.status_off.clone();
         }
         state.open.push(entry);
         self.tx.send_replace(state.snapshot());
@@ -2587,7 +2592,13 @@ impl Registry {
                 // After `session_starts`, which forgets the last ended session: the one this start ends is refused from
                 // here on.
                 let ended = entry.conversation_starts(agent, session_id, start, watched);
-                entry.harness_runs(agent, session_id, dir, watched) | ended | unmarked
+                let ran = entry.harness_runs(agent, session_id, dir, watched) | ended | unmarked;
+                // Where hooks alone name the harness, one that was killed keeps the name until this start: what was printed
+                // since was not this one.
+                let in_front = entry.foreground_from_hooks
+                    && entry.reporting_harness() == Some(agent)
+                    && !entry.runs_below(agent, session_id);
+                ran | (in_front && entry.reported_before_a_hook())
             }
             HarnessReport::Running { agent, session_id, dir } => entry.harness_runs(agent, session_id, dir, watched),
             HarnessReport::Ended { agent, session_id } => entry.harness_ended(agent, session_id).1,

@@ -59,8 +59,10 @@ pub(super) fn parse(body: &[u8]) -> Option<Mark> {
     if body == b"?" {
         return Some(Mark::StatusQuery);
     }
-    // Every pair is checked before any of them counts: one over a limit, or one text that isn't clean, drops the report.
+    // Every pair is checked before any of them counts: one over a limit, or one text that isn't clean, drops the report. A
+    // malformed one is skipped alone.
     let (mut state, mut kind, mut id, mut app) = (None, None, None, None);
+    let mut malformed_id = false;
     for pair in body.split(|&b| b == b':') {
         let Some(at) = pair.iter().position(|&b| b == b'=') else {
             continue;
@@ -69,8 +71,8 @@ pub(super) fn parse(body: &[u8]) -> Option<Mark> {
         if key.len() > MAX_KEY {
             return None;
         }
-        // Printable ASCII. A value can hold no `:`, which ends its pair.
-        if key.is_empty() || !value.iter().all(|b| matches!(b, 0x20..=0x7e) && *b != b';') {
+        if key.is_empty() || !value.iter().all(is_value_byte) {
+            malformed_id |= key == b"id";
             continue;
         }
         match key {
@@ -104,10 +106,16 @@ pub(super) fn parse(body: &[u8]) -> Option<Mark> {
     // An id the protocol doesn't allow is no report: it must never pass for the root record.
     let id = match id {
         Some(id) if !is_id(id) => return None,
+        None if malformed_id => return None,
         id => id.map(text),
     };
     let app = app.filter(|app| is_name(app)).map(text);
     Some(Mark::Status(StatusReport { state, kind, id, app }))
+}
+
+/// Whether a value may have `b`: `[A-Za-z0-9_.,+/=-]`.
+fn is_value_byte(b: &u8) -> bool {
+    b.is_ascii_alphanumeric() || b"_.,+/=-".contains(b)
 }
 
 /// Whether `name` is made of the characters an app's name and an id's segments may have.
@@ -258,6 +266,10 @@ mod tests {
             "state=blocked:kind=question:app=codex:app=o;ther",
             "state=blocked:kind=question:app=codex:kind=perm\u{e9}",
             "state=blocked:kind=question:app=codex:kind=a\u{1}b",
+            // The review of #795: printable, but no character a value may have.
+            "state=blocked:kind=question:app=codex:msg=####",
+            "state=blocked:kind=question:kind=a b:app=codex",
+            "state=blocked:kind=question:app=codex:state=id*le:app=claude~code",
             "state=blocked:progress=50:new-key=x=y:kind=question:app=codex",
             // The last of a key counts.
             "state=idle:app=claude-code:kind=auth:state=blocked:kind=question:app=codex",
@@ -297,12 +309,17 @@ mod tests {
             "/a",
             "a//b",
             "a b",
+            "a\u{e9}",
             "a=b",
             &too_deep,
             &too_long,
             &long_segment,
         ] {
             assert!(id(bad).is_empty(), "{bad:?}");
+        }
+        // Nor does one keep another from counting.
+        for both in ["a:id=b c", "b c:id=a"] {
+            assert_eq!(id(both), [report(Blocked, None, Some("a"), None)], "{both}");
         }
     }
 
@@ -336,14 +353,19 @@ mod tests {
             );
             assert_eq!(with(key, ""), good, "{key}: empty");
             assert_eq!(with(key, &base64("ø 界 🦀".as_bytes())), good, "{key}");
-            for bad in ["a", "####", "dGVzdA=x", "dGVz dA=="] {
+            // Base64's own characters, and no base64.
+            for bad in ["a", "dGVzdA=x", "dGVz.dA="] {
                 assert!(with(key, bad).is_empty(), "{key}: {bad}");
+            }
+            // A character no value may have breaks its pair alone, whatever the pair's length.
+            for skipped in ["####", "dGVz dA==", "dGVz\u{e9}", &"#".repeat(3000)] {
+                assert_eq!(with(key, skipped), good, "{key}: {skipped}");
             }
             for text in [&b"a\nb"[..], b"a\tb", b"\x1b[2J", b"\x7f", b"\xff", "\u{85}".as_bytes()] {
                 assert!(with(key, &base64(text)).is_empty(), "{key}: {text:?}");
             }
             // One bad value drops the report, though a good one follows it.
-            let twice = format!("state=blocked:{key}=####:{key}=dGVzdA==");
+            let twice = format!("state=blocked:{key}=a:{key}=dGVzdA==");
             assert!(body(&twice).is_empty(), "{key}");
         }
     }

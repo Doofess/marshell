@@ -118,17 +118,21 @@ fn start_instant(started: SystemTime, now: SystemTime, at: Instant) -> Option<In
 }
 
 /// How long after a harness's process started its first status report comes at the earliest. What a printed file reported
-/// just before reaches the tab up to a moment after that start, since the console passes output on late; the quickest
-/// harness recorded took half a second (the recordings behind `docs/research/2026-12-31-claude-code-waits.md`).
+/// just before reaches the tab up to a moment after that start, since the console passes output on late. Of the 41
+/// recorded starts that reported (`needs-you-791\{claude-probe,codex-probe}\runs`, 2026-12-31), the quickest took 168 ms:
+/// Claude Code's folder-trust question in `trust2.jsonl`. The next took 389 ms, and Codex CLI's quickest 1.2 s.
 const BEFORE_IT_REPORTS: Duration = Duration::from_millis(100);
 
 /// A harness's process, and when it can report its status first (`Registry::reports_before`).
 type ReportsFrom = (u32, Instant);
 
-/// The `ReportsFrom` of the harness's process `pid`, which started at `started`. None when its start can't be told.
-fn reports_from((pid, _, started): &(u32, String, Option<SystemTime>)) -> Option<ReportsFrom> {
-    let started = start_instant((*started)?, SystemTime::now(), Instant::now())?;
-    Some((*pid, started.checked_add(BEFORE_IT_REPORTS)?))
+/// The `ReportsFrom` of the harness's process `pid`, which started at `started`. From now on when its start can't be told
+/// (the clock was set back since, or a platform that keeps none): what came before may be a printed file's.
+fn reports_from((pid, _, started): &(u32, String, Option<SystemTime>)) -> ReportsFrom {
+    let now = Instant::now();
+    let started = started.and_then(|started| start_instant(started, SystemTime::now(), now));
+    let since = started.and_then(|started| started.checked_add(BEFORE_IT_REPORTS));
+    (*pid, since.unwrap_or(now))
 }
 
 /// Whether a reading answers `check_ssh` for the epoch it was taken at: it looked at the processes, whether or not it
@@ -318,7 +322,7 @@ async fn tick(st: &AppState, pending: &mut Option<(String, u64, Instant)>, check
                         pids.get(at).and_then(|(pid, _, _)| image_path(*pid))
                     });
                     // It is the chain's outermost program.
-                    let reports_from = displacing.as_ref().and_then(|_| reports_from(pids.first()?));
+                    let reports_from = displacing.as_ref().and_then(|_| pids.first()).map(reports_from);
                     (displacing, reports_from)
                 });
                 (tab, generation, displacing)
@@ -601,7 +605,8 @@ fn read(agents: &Agents, session: &Session, is_ssh: &dyn Fn(&str) -> bool, at_pr
     let reports_from = match (&reading, &timed) {
         (Some(Some(Foreground { agent: Some(_), .. })), Some(timed)) => {
             agent_place(agents, chain.as_deref().unwrap_or(&[]), &mut argv_at, file_at)
-                .and_then(|(at, _)| reports_from(timed.get(at)?))
+                .and_then(|(at, _)| timed.get(at))
+                .map(reports_from)
         }
         _ => None,
     };
@@ -790,6 +795,20 @@ mod tests {
         assert_eq!(start_instant(now - two, now, at), at.checked_sub(two));
         assert_eq!(start_instant(now, now, at), Some(at));
         assert_eq!(start_instant(now + two, now, at), None);
+    }
+
+    /// A harness whose start can't be told (the clock was set back since, or the platform keeps none) can't have what came
+    /// before the reading taken for its own.
+    #[test]
+    fn a_harness_with_no_known_start_reports_from_the_reading_on() {
+        let before = Instant::now();
+        for started in [None, Some(SystemTime::now() + Duration::from_secs(60))] {
+            let (pid, since) = reports_from(&(7, "codex".into(), started));
+            assert_eq!(pid, 7);
+            assert!(since >= before && since <= Instant::now());
+        }
+        let (_, since) = reports_from(&(7, "codex".into(), Some(SystemTime::now() - Duration::from_secs(2))));
+        assert!(since < before);
     }
 
     /// A reading that looked at the processes settles the check for its epoch, one that couldn't read them too (an

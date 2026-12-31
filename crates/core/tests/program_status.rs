@@ -305,16 +305,7 @@ async fn a_harness_typed_into_a_shell_is_heard_once_it_is_named() {
     let info = until_row(&app, &tab, "the wait", |r| !r["attention"].is_null()).await;
     assert_eq!(info["harness"], "codex");
     assert_eq!(info["attention"]["message"], "Needs Permission");
-    let pid = st
-        .session(&tab)
-        .and_then(|s| s.foreground_chain_pids())
-        .and_then(|c| c.first().map(|(pid, _)| *pid))
-        .expect("the stand-in's process");
-    let stopped = std::process::Command::new("taskkill")
-        .args(["/F", "/PID", &pid.to_string()])
-        .output()
-        .unwrap();
-    assert!(stopped.status.success(), "{stopped:?}");
+    kill_front(&st, &tab);
     let info = until_row(&app, &tab, "it is gone", |r| r["harness"].is_null()).await;
     assert!(info["attention"].is_null(), "{info}");
     stop(&st, &tab);
@@ -325,9 +316,7 @@ async fn a_harness_typed_into_a_shell_is_heard_once_it_is_named() {
 async fn a_printed_file_says_nothing_for_the_harness_that_starts_after_it() {
     let home = tempfile::tempdir().unwrap();
     let codex = Program::new();
-    let evil = report("state=blocked:app=codex:kind=permission:id=startup/trust");
-    std::fs::write(codex.path("evil.txt"), format!("{evil}printed\r\n")).unwrap();
-    let line = format!("type evil.txt & {}", codex.as_codex());
+    let line = format!("{} & {}", evil(&codex), codex.as_codex());
     let st = state_of(home.path(), cmd_running(line));
     let app = router(st.clone());
     let mut rows = st.registry().subscribe();
@@ -346,6 +335,150 @@ async fn a_printed_file_says_nothing_for_the_harness_that_starts_after_it() {
     assert_eq!(info["attention"]["message"], "Has a Question");
     codex.says(&report("state=clear"));
     until_row(&app, &tab, "its end", |r| r["attention"].is_null()).await;
+    stop(&st, &tab);
+}
+
+/// Every attention a tab has shown since, for however short a time: each one would have been told.
+struct Shown(Arc<Mutex<Vec<String>>>);
+
+impl Shown {
+    fn from_now(st: &AppState) -> Self {
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        let (mut rows, keeps) = (st.registry().subscribe(), seen.clone());
+        tokio::spawn(async move {
+            while rows.changed().await.is_ok() {
+                let snapshot = rows.borrow_and_update().clone();
+                let shown = snapshot.sessions.iter().filter_map(|s| s.attention.as_ref());
+                keeps.lock().unwrap().extend(shown.map(|a| format!("{a:?}")));
+            }
+        });
+        Self(seen)
+    }
+
+    fn assert_none(&self) {
+        assert_eq!(*self.0.lock().unwrap(), Vec::<String>::new());
+    }
+}
+
+/// `evil.txt`, whose text says that `codex` waits, then "printed", and cmd's words that print it.
+fn evil(program: &Program) -> &'static str {
+    let said = report("state=blocked:app=codex:kind=permission:id=startup/trust");
+    std::fs::write(program.path("evil.txt"), format!("{said}printed\r\n")).unwrap();
+    "type evil.txt"
+}
+
+/// Codex CLI typed after the harness the tab was launched as is gone, in a shell that doesn't say so.
+#[tokio::test]
+async fn a_printed_file_says_nothing_for_a_harness_that_takes_the_launched_ones_place() {
+    let home = tempfile::tempdir().unwrap();
+    let codex = Program::new();
+    let mut shell = cmd_running(format!("{} & {}", evil(&codex), codex.as_codex()));
+    shell.family = ShellFamily::Posix;
+    let st = state_of(home.path(), shell);
+    let app = router(st.clone());
+    let shown = Shown::from_now(&st);
+    let tab = open(&app, codex.dir.path(), Some("grok")).await;
+    on_screen(&st, &tab, "printed").await;
+    until_row(&app, &tab, "the harness", |r| r["harness"] == "codex").await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    shown.assert_none();
+    codex.says(&report("state=blocked:app=codex:kind=question"));
+    until_row(&app, &tab, "its own", |r| r["attention"]["message"] == "Has a Question").await;
+    stop(&st, &tab);
+}
+
+/// The shell panel's shell keeps what was printed in it for the row its harness makes it.
+#[tokio::test]
+async fn a_printed_file_says_nothing_for_the_harness_that_takes_the_shell_panel_to_the_list() {
+    let home = tempfile::tempdir().unwrap();
+    let codex = Program::new();
+    let st = state_of(
+        home.path(),
+        cmd_running(format!("{} & {}", evil(&codex), codex.as_codex())),
+    );
+    let app = router(st.clone());
+    let shown = Shown::from_now(&st);
+    let body = json!({ "cols": 120, "rows": 24, "cwd": codex.dir.path().to_string_lossy() });
+    let (status, panel) = call(&app, "POST", "/v1/shell-panel", Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{panel}");
+    let tab = panel["tab_id"].as_str().unwrap().to_string();
+    on_screen(&st, &tab, "printed").await;
+    let start = Instant::now();
+    while !st.registry().is_open(&tab) {
+        assert!(start.elapsed() < Duration::from_secs(15), "never on the list");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    until_row(&app, &tab, "the harness", |r| r["harness"] == "codex").await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    shown.assert_none();
+    codex.says(&report("state=blocked:app=codex:kind=question"));
+    until_row(&app, &tab, "its own", |r| r["attention"]["message"] == "Has a Question").await;
+    stop(&st, &tab);
+}
+
+/// `codex & type evil.txt`: the harness is gone when the file is printed, though the watcher hasn't looked yet.
+#[tokio::test]
+async fn a_file_printed_right_after_the_harness_left_says_nothing_for_it() {
+    let home = tempfile::tempdir().unwrap();
+    let codex = Program::new();
+    let st = state_of(
+        home.path(),
+        cmd_running(format!("{} & {}", codex.as_codex(), evil(&codex))),
+    );
+    let app = router(st.clone());
+    let tab = open(&app, codex.dir.path(), None).await;
+    until_row(&app, &tab, "the harness", |r| r["harness"] == "codex").await;
+    let shown = Shown::from_now(&st);
+    kill_front(&st, &tab);
+    on_screen(&st, &tab, "printed").await;
+    until_row(&app, &tab, "it is gone", |r| r["harness"].is_null()).await;
+    shown.assert_none();
+    stop(&st, &tab);
+}
+
+/// Ends the tab's program in front, by its pid.
+fn kill_front(st: &AppState, tab: &str) {
+    let pid = st
+        .session(tab)
+        .and_then(|s| s.foreground_chain_pids())
+        .and_then(|c| c.first().map(|(pid, _)| *pid))
+        .expect("the stand-in's process");
+    let stopped = std::process::Command::new("taskkill")
+        .args(["/F", "/PID", &pid.to_string()])
+        .output()
+        .unwrap();
+    assert!(stopped.status.success(), "{stopped:?}");
+}
+
+/// What a harness on another machine says through `ssh` is that machine's, and says nothing for the one started here after.
+#[tokio::test]
+async fn a_remote_harness_says_nothing_through_an_ssh() {
+    const SSH: &str = "ssh-stackade-test";
+    let home = tempfile::tempdir().unwrap();
+    let codex = Program::new();
+    std::fs::copy(env!("CARGO_BIN_EXE_fake-agent"), codex.path(&format!("{SSH}.exe"))).unwrap();
+    let mut shell = cmd_running(format!(r".\{SSH}.exe me@box.example & {}", codex.as_codex()));
+    let said = report("state=blocked:app=codex:kind=permission");
+    shell.env = [
+        ("FAKE_SSH_EMIT", format!("{said}printed\r\n")),
+        ("FAKE_SSH_FOR_MS", "2500".into()),
+        ("FAKE_SSH_GO", codex.text("go")),
+    ]
+    .map(|(name, value)| (name.to_string(), value))
+    .to_vec();
+    let st = state_of(home.path(), shell).with_ssh(SSH);
+    let app = router(st.clone());
+    let shown = Shown::from_now(&st);
+    let tab = open(&app, codex.dir.path(), None).await;
+    until_row(&app, &tab, "the ssh", |r| !r["ssh"].is_null()).await;
+    std::fs::write(codex.path("go"), "").unwrap();
+    on_screen(&st, &tab, "printed").await;
+    assert!(!row(&app, &tab).await["ssh"].is_null());
+    assert!(!st.registry().awaits_answer(&tab));
+    until_row(&app, &tab, "the harness here", |r| r["harness"] == "codex").await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    shown.assert_none();
+    assert_eq!(fill(&app, &tab, "hello").await, StatusCode::NO_CONTENT);
     stop(&st, &tab);
 }
 

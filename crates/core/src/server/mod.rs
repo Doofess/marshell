@@ -533,6 +533,7 @@ impl AppState {
         // The tabs of the last run come back as Ended rows. Nothing is started, and this runs before
         // the saver subscribes, so seeding never writes the file.
         let registry = Arc::new(Registry::new());
+        registry.live_status_off(&settings.status_off);
         // Read once here, for the own agents' names, and kept for `agents`.
         let own_agents = crate::agents::own::OwnCache::default();
         let agents = own_agents.get(&home).agents.clone();
