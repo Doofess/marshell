@@ -111,7 +111,7 @@ pub fn wrote(body: &Value) -> Option<Wrote> {
 /// `<config folder>/projects/<project>/<session id>.jsonl`, so the folder is the one that very session uses, with a
 /// `CLAUDE_CONFIG_DIR` of its own and in a WSL tab too. Regular plan mode writes `plans/<words>.md`. A path that doesn't
 /// match as text (a link, a drive under another name, plans kept elsewhere) is no plan.
-pub(super) fn is_of_the_plan(body: &Value) -> bool {
+fn is_of_the_plan(body: &Value) -> bool {
     let plan = || {
         let session = str_at(body, "/session_id")?;
         let file = str_at(body, "/tool_response/filePath").or_else(|| str_at(body, "/tool_input/file_path"))?;
@@ -127,6 +127,19 @@ pub(super) fn is_of_the_plan(body: &Value) -> bool {
         Some(own && file.windows == conversation.windows && file.parts == plan)
     };
     plan().unwrap_or(false)
+}
+
+/// Whether tool input `input` is about a file kept where a panel keeps its plan, whichever session's it is. For what must
+/// not keep a plan's text and doesn't read the session: the stuck check may only read the call itself
+/// (`status::NEEDED`). It never says that a turn left a plan.
+pub(super) fn is_kept_as_a_plan(input: &Value) -> bool {
+    let Some(file) = str_at(input, "/file_path").and_then(Parts::of) else {
+        return false;
+    };
+    matches!(
+        file.parts.as_slice(),
+        [.., plans, drafts, name] if plans == "plans" && drafts.ends_with("-drafts") && name == "plan-for-review.md"
+    )
 }
 
 /// An absolute path in its parts, with the root as the first. A Windows path takes both separators and any case.

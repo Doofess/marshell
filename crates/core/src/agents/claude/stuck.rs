@@ -13,8 +13,8 @@ pub fn stuck_signal(body: &Value) -> StuckSignal {
             let mut key = serde_json::json!([body.get("tool_name"), body.get("tool_input")]);
             key.sort_all_objects();
             let key = key.to_string();
-            // The tracker keeps the key, and the text of the panel's plan is kept nowhere (#798).
-            StuckSignal::Call(if super::panel::is_of_the_plan(body) {
+            // The tracker keeps the key, and the text of a panel's plan is kept nowhere (#798).
+            StuckSignal::Call(if super::panel::is_kept_as_a_plan(&body["tool_input"]) {
                 let mut hasher = std::hash::DefaultHasher::new();
                 key.hash(&mut hasher);
                 format!("plan {:x}", hasher.finish())
@@ -61,6 +61,20 @@ mod tests {
             assert_eq!(key_of(body), key_of(&body.clone()));
         }
         assert_ne!(key_of(&first), key_of(&second));
+        // The call alone tells it: whose plan it is makes no difference to the key, and any other file's key is as it was.
+        let mut unnamed = first.clone();
+        unnamed["session_id"] = Value::Null;
+        unnamed["transcript_path"] = Value::Null;
+        assert_eq!(key_of(&unnamed), key_of(&first));
+        for path in [
+            r"C:\work\plan-for-review.md",
+            r"C:\c\plans\s1-drafts\notes.md",
+            r"C:\c\plans\words.md",
+        ] {
+            let mut other = first.clone();
+            other["tool_input"]["file_path"] = json!(path);
+            assert!(key_of(&other).contains("stand-in step"), "{path}");
+        }
     }
 
     #[test]
