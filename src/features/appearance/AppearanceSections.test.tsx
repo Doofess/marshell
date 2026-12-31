@@ -125,21 +125,40 @@ describe("TerminalView (the Terminal section)", () => {
   });
 });
 
-describe("Right-click pastes, in the Terminal section", () => {
+describe("Mouse copies and pastes, in the Terminal section", () => {
   const row = (rightClick: AppearanceViewState["rightClick"]) => {
     const m = terminalHtml({ rightClick });
-    const at = m.indexOf(">Right-click pastes<");
+    const at = m.indexOf(">Mouse copies and pastes<");
     return m.slice(m.lastIndexOf('<div class="switch"', at), m.indexOf("</p>", at));
   };
+  const help = (keys: { copy: string; paste: string }) => `When on, highlighting copies and a right-click pastes text. When off, ${keys.copy} or the menu copies, and ${keys.paste} or the menu pastes.`;
+  /** The text of each element the switch names as its description. */
+  const described = (m: string) => {
+    const ids = /<input[^>]*role="switch"[^>]*aria-describedby="([^"]+)"/.exec(m)?.[1]?.split(" ") ?? [];
+    return ids.map((id) => new RegExp(`<p id="${id}"[^>]*>([^<]*)</p>`).exec(m)?.[1]);
+  };
 
-  it("is a switch with its word and one plain sentence, before the imported themes", () => {
+  it("is a switch with its word and what each side does, before the imported themes", () => {
     const m = terminalHtml({ rightClick: { on: true, failed: false } });
     expect(row({ on: true, failed: false })).toMatch(/<input[^>]*role="switch"[^>]*checked=""/);
     expect(row({ on: false, failed: false })).not.toContain("checked");
     expect(row({ on: false, failed: false })).not.toContain("disabled");
-    expect(m).toContain("When on, a right-click in a terminal pastes instead of opening the menu, and copies when text is selected.");
-    expect(m.indexOf("Terminal font size")).toBeLessThan(m.indexOf("Right-click pastes"));
-    expect(m.indexOf("Right-click pastes")).toBeLessThan(m.indexOf("Imported themes"));
+    expect(m).toContain(help({ copy: "Ctrl+C", paste: "Ctrl+V" }));
+    expect(m).not.toContain("Right-click pastes");
+    expect(m.indexOf("Terminal font size")).toBeLessThan(m.indexOf("Mouse copies and pastes"));
+    expect(m.indexOf("Mouse copies and pastes")).toBeLessThan(m.indexOf("Imported themes"));
+  });
+
+  it("is described by its help, so a screen reader hears it after the name", () => {
+    expect(described(terminalHtml({ rightClick: { on: false, failed: false } }))).toEqual([help({ copy: "Ctrl+C", paste: "Ctrl+V" })]);
+    // With the settings unread, why comes first and the help is still said.
+    expect(described(terminalHtml({ rightClick: { on: null, failed: true } }))).toEqual(["Your settings couldn&#x27;t be read", help({ copy: "Ctrl+C", paste: "Ctrl+V" })]);
+  });
+
+  it("writes the keys of macOS there", () => {
+    const m = renderToStaticMarkup(<TerminalView state={STATE} handlers={handlers} os="mac" />);
+    expect(m).toContain(help({ copy: "⌘C", paste: "⌘V" }));
+    expect(m).not.toContain("Ctrl+C");
   });
 
   it("can't be changed until the settings are read, and says why when they can't be", () => {
@@ -154,7 +173,7 @@ describe("Right-click pastes, in the Terminal section", () => {
     await saveRightClick(async () => {}, say, true);
     await saveRightClick(async () => {}, say, false);
     await saveRightClick(() => Promise.reject(new Error("no core")), say, true);
-    expect(said).toEqual(["Right-click pastes: on", "Right-click pastes: off", "The setting wasn't saved."]);
+    expect(said).toEqual(["Mouse copies and pastes: on", "Mouse copies and pastes: off", "The setting wasn't saved."]);
   });
 });
 

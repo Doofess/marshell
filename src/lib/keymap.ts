@@ -44,6 +44,10 @@ export function shortcutLabel(b: Binding, os: Os, nav: NavModifier = DEFAULT_NAV
   return `Ctrl+Shift+${b.alt ? "Alt+" : ""}${key}`;
 }
 
+/** A terminal's own copy and paste keys. No commands, so nothing runs or rebinds them: the app only says what they are. */
+export const TERMINAL_COPY: Binding = { code: "KeyC", ctrl: true, mac: { code: "KeyC" } };
+export const TERMINAL_PASTE: Binding = { code: "KeyV", ctrl: true, mac: { code: "KeyV" } };
+
 /** The navigation chords, in the order the cheat sheet shows them. */
 export const NAV_COMMAND_IDS = ["nav-next-pane", "nav-none"] as const;
 

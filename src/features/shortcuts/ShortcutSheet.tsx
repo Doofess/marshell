@@ -1,5 +1,5 @@
 import { useId } from "react";
-import { COMMANDS, NAV_COMMAND_IDS, shortcutLabel, type Command, type Os } from "../../lib/keymap";
+import { COMMANDS, NAV_COMMAND_IDS, shortcutLabel, TERMINAL_COPY, TERMINAL_PASTE, type Command, type Os } from "../../lib/keymap";
 import { DEFAULT_NAV_MODIFIER, navModifierLabel, type NavModifier } from "../../lib/navigation/modifier";
 import "./ShortcutSheet.css";
 
@@ -14,6 +14,7 @@ const isNav = (c: Command) => (NAV_COMMAND_IDS as readonly string[]).includes(c.
 /**
  * The cheat sheet's rows, grouped. The navigation chords come first. With `runs`,
  * only the commands it says the window runs are listed, and a group left empty is dropped: a key that does nothing is not taught.
+ * Copy and Paste are no commands: they say what those keys do in a terminal, so they are always there.
  */
 export function sheetGroups(os: Os, nav: NavModifier = DEFAULT_NAV_MODIFIER, runs: (id: string) => boolean = () => true): Group[] {
   const mod = navModifierLabel(os, nav);
@@ -26,8 +27,13 @@ export function sheetGroups(os: Os, nav: NavModifier = DEFAULT_NAV_MODIFIER, run
       ...(runs("nav-next-pane") ? [{ key: "nav-arrows", label: "Move the cursor to the terminal, a list row or a control", keys: join("←↑↓→") }] : []),
     ],
   };
+  const terminalKeys: Row[] = [
+    { key: "terminal-copy", label: "Copy", keys: shortcutLabel(TERMINAL_COPY, os) },
+    { key: "terminal-paste", label: "Paste", keys: shortcutLabel(TERMINAL_PASTE, os) },
+  ];
   const rest = GROUPS.map((title): Group => {
-    return { title, rows: COMMANDS.filter((c) => c.group === title && (c.binding || c.onSheet) && !isNav(c) && runs(c.id)).map(row) };
+    const rows = COMMANDS.filter((c) => c.group === title && (c.binding || c.onSheet) && !isNav(c) && runs(c.id)).map(row);
+    return { title, rows: title === "In the terminal" ? [...rows, ...terminalKeys] : rows };
   });
   return [navigation, ...rest].filter((g) => g.rows.length > 0);
 }

@@ -15,7 +15,7 @@ const CLICK_MOVES = 4;
 type Press = { event: MouseEvent; dragged: boolean };
 
 /**
- * Whose the left button is in a program that reads the mouse (#762). While `on()` ("Right-click pastes") it is the program's.
+ * Whose the left button is in a program that reads the mouse (#762). While `on()` ("Mouse copies and pastes") it is the program's.
  * Off, a plain press is the terminal's own selection, as xterm makes one with Shift, and the program hears of it only if it was a
  * click: once the button is up with nothing highlighted, it gets the press and the release together, where the press was. xterm
  * reports them itself, so they come in the mode and the encoding the program asked for.

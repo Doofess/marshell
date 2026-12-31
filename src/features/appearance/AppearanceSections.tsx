@@ -6,6 +6,7 @@ import type { ImportedTheme } from "../../generated/ImportedTheme";
 import type { InstalledFonts } from "../../generated/InstalledFonts";
 import { getEndpoint } from "../../lib/api/client";
 import { settings as settingsApi } from "../../lib/api/settings";
+import { shortcutLabel, TERMINAL_COPY, TERMINAL_PASTE, type Os } from "../../lib/keymap";
 import { toggledText } from "../browser/browserMenu";
 import { SETTINGS_UNREAD } from "../browser/cookies";
 import { FontPicker } from "../terminal/FontPicker";
@@ -38,7 +39,7 @@ export type AppearanceViewState = {
   size: Draft;
   /** The terminal font chosen in the list and what Apply did. */
   font: FontDraft;
-  /** "Right-click pastes": `on` is null until the settings are read, `failed` after a read that failed. */
+  /** "Mouse copies and pastes": `on` is null until the settings are read, `failed` after a read that failed. */
   rightClick: { on: boolean | null; failed: boolean };
   importError: string | null;
 };
@@ -57,10 +58,12 @@ export type AppearanceHandlers = {
   onClose?(): void;
 };
 
-const RIGHT_CLICK = "Right-click pastes";
+const RIGHT_CLICK = "Mouse copies and pastes";
+const rightClickHelp = (os: Os) =>
+  `When on, highlighting copies and a right-click pastes text. When off, ${shortcutLabel(TERMINAL_COPY, os)} or the menu copies, and ${shortcutLabel(TERMINAL_PASTE, os)} or the menu pastes.`;
 const NOT_SAVED = "The setting wasn't saved.";
 
-/** Saves "Right-click pastes" and says what happened. */
+/** Saves "Mouse copies and pastes" and says what happened. */
 export function saveRightClick(set: (on: boolean) => Promise<void>, say: (text: string) => void, on: boolean): Promise<void> {
   return set(on).then(
     () => say(toggledText(RIGHT_CLICK, on)),
@@ -152,10 +155,10 @@ export function AppearanceView({ state, handlers }: { state: AppearanceViewState
   );
 }
 
-/** The Terminal section's fields: the terminal theme and its preview, the font, the font size, "Right-click pastes", and imported themes. */
-export function TerminalView({ state, handlers }: { state: AppearanceViewState; handlers: AppearanceHandlers }) {
+/** The Terminal section's fields: the terminal theme and its preview, the font, the font size, "Mouse copies and pastes", and imported themes. */
+export function TerminalView({ state, handlers, os = "windows" }: { state: AppearanceViewState; handlers: AppearanceHandlers; os?: Os }) {
   const { appearance: a, error } = state;
-  const ids = { themeHelp: useId(), size: useId(), sizeWhy: useId(), file: useId() };
+  const ids = { themeHelp: useId(), size: useId(), sizeWhy: useId(), file: useId(), rightClickHelp: useId() };
   const preview = resolveTerminalTheme({ ...terminalThemeOf(a, null), app: state.app, highContrast: state.highContrast }).theme;
   // The preview shows the chosen font before it is applied.
   const font = resolveTerminalFont({ ...a.terminal_font, family: state.font.choice ?? a.terminal_font.family });
@@ -228,8 +231,10 @@ export function TerminalView({ state, handlers }: { state: AppearanceViewState; 
       </div>
 
       <div className="appearance__section">
-        <Switch label={RIGHT_CLICK} checked={state.rightClick.on === true} disabled={state.rightClick.on === null} reason={state.rightClick.on === null && state.rightClick.failed ? SETTINGS_UNREAD : undefined} onChange={handlers.setRightClick} />
-        <p className="field__help">When on, a right-click in a terminal pastes instead of opening the menu, and copies when text is selected.</p>
+        <Switch label={RIGHT_CLICK} checked={state.rightClick.on === true} disabled={state.rightClick.on === null} reason={state.rightClick.on === null && state.rightClick.failed ? SETTINGS_UNREAD : undefined} describedBy={ids.rightClickHelp} onChange={handlers.setRightClick} />
+        <p id={ids.rightClickHelp} className="field__help">
+          {rightClickHelp(os)}
+        </p>
       </div>
 
         <Section title="Imported themes">
@@ -406,11 +411,11 @@ export function AppearanceSection({ announce }: { announce?: (text: string) => v
 }
 
 /**
- * The Terminal section: terminal theme and preview, font, font size, "Right-click pastes" and imported themes. The font list's search box prevents
+ * The Terminal section: terminal theme and preview, font, font size, "Mouse copies and pastes" and imported themes. The font list's search box prevents
  * its Escape while it holds text, so the page stays open (`settingsKey`); the theme import has no popup.
  */
-export function TerminalSection({ announce }: { announce?: (text: string) => void }) {
+export function TerminalSection({ announce, os }: { announce?: (text: string) => void; os: Os }) {
   const { state, handlers } = useAppearanceSection(announce);
   const fonts = useInstalledFonts();
-  return <TerminalView state={{ ...state, fonts }} handlers={handlers} />;
+  return <TerminalView state={{ ...state, fonts }} handlers={handlers} os={os} />;
 }

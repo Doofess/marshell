@@ -243,7 +243,7 @@ export function TerminalView({ endpoint, tabId, generation, elevated = false, pl
   // "Open terminal links here": on until the settings are read.
   const hereRef = useRef(true);
   hereRef.current = useBrowserSettings().settings?.terminal_links ?? true;
-  // "Right-click pastes", which also copies a highlight when the button is let go, and leaves the left drag to a program that reads the
+  // "Mouse copies and pastes", which also copies a highlight when the button is let go, and leaves the left drag to a program that reads the
   // mouse: off until the settings are read. Read at each click, so a change reaches the open terminals at once.
   const pastesRef = useRef(false);
   pastesRef.current = useRightClickPastes().on === true;
