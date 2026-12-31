@@ -3,6 +3,7 @@
 //! follows `subscribe()`.
 
 mod conversations;
+mod joined;
 mod program_status;
 mod question;
 mod ssh;
@@ -299,6 +300,12 @@ pub enum ResumeRefusal {
 
 pub struct Entry {
     pub info: SessionInfo,
+    /// The live status as the harness's hooks and the person's keys leave it, which the next event folds from. The row's own,
+    /// `info.live`, is this with what the harness reports in its output (`registry::joined`), and only `show_status` writes
+    /// it. The guard on StackADE's own typing reads this one (`awaits_answer`). Not serialized.
+    hooked: Option<LiveStatus>,
+    /// What joins the hooks' status and the reports in the output (`registry::joined`). Not serialized.
+    joined: joined::Joined,
     /// How to reopen this session.
     pub spec: Relaunch,
     /// Which spawn of this tab is current (`pty::next_generation`). A process reports its exit with the generation it
@@ -543,6 +550,8 @@ impl Entry {
                 turns: Default::default(),
                 generation: Some(generation),
             },
+            hooked: None,
+            joined: Default::default(),
             spec: relaunch,
             generation,
             running: Default::default(),
@@ -667,7 +676,7 @@ impl Entry {
             if left {
                 self.reporter_left();
             }
-            self.show_reported();
+            self.show_status();
             // A shell row no longer running a harness keeps no output activity.
             self.drop_activity_without_agent();
             // A recognised harness in front gets no "needs you" (`note_attention`): attention from before it came takes
@@ -1146,8 +1155,7 @@ impl Entry {
             && self.waiting
             && self.running.is_empty()
             && self
-                .info
-                .live
+                .hooked
                 .as_ref()
                 .is_some_and(|live| live.state == LiveState::Working)
     }
@@ -1174,7 +1182,8 @@ impl Entry {
     /// (`registry::program_status`): a session's end (`/clear`) is not that.
     fn drop_harness_status(&mut self) {
         self.reopened = false;
-        self.info.live = None;
+        self.hooked = None;
+        self.joined = Default::default();
         self.asked = Default::default();
         self.drop_attention();
         self.info.stuck = None;
@@ -1186,7 +1195,7 @@ impl Entry {
         self.waiting = false;
         self.pending_done = None;
         self.session_started = false;
-        self.show_reported();
+        self.show_status();
     }
 
     /// Whether a harness's report (a hook's fold) may land on the row: not on one whose launched harness has returned to
@@ -1248,7 +1257,7 @@ impl Entry {
     }
 
     /// Takes the row's attention, whoever raised it, and the claim an agent prompt had on it. True when there was some.
-    /// A wait the harness reports itself stays: only its own word ends it (`show_reported`).
+    /// A wait the harness reports itself stays: only its own word ends it (`show_status`).
     fn drop_attention(&mut self) -> bool {
         self.agent_prompt = false;
         self.info.attention.take_if(|a| a.asked_for.is_none()).is_some()
@@ -1260,7 +1269,7 @@ impl Entry {
     /// Never on a row that runs a recognised harness: it gets no "needs you" (AGENTS.md, Working rules), and its row and
     /// the tray show none, so the notifier, which reads only this, must not raise one either. Every writer of
     /// attention comes through here, a terminal program's signal (`mark`) and an agent's own prompt (`agent_prompt`), but
-    /// a supported harness's own report (`show_reported`), beside which a bell says nothing.
+    /// a supported harness's own report (`show_status`), beside which a bell says nothing.
     fn note_attention(&mut self, message: Option<String>) -> bool {
         if self.runs_recognised() {
             return false;
@@ -1297,9 +1306,17 @@ impl Entry {
         if !pending {
             return self.agent_prompt && self.drop_attention();
         }
+        if self.agent_prompt {
+            return false;
+        }
+        // One prompt, told twice: the row says it as the harness reports it, or that it is over (`registry::joined`). It
+        // still keeps StackADE from typing until the status line says no more of it.
+        if !self.runs_recognised() && (self.reports_a_wait() || self.prompt_told_late()) {
+            self.agent_prompt = true;
+            return false;
+        }
         let needs_permission = self
-            .info
-            .live
+            .hooked
             .as_ref()
             .is_some_and(|live| live.state == LiveState::NeedsPermission);
         if needs_permission
@@ -1324,31 +1341,16 @@ impl Entry {
         let Some(Fold { live, failed_turn }) = f(self) else {
             return false;
         };
-        if self.info.live.as_ref() == Some(&live) {
-            return false;
+        let changed = self.hooked.as_ref() != Some(&live);
+        if changed {
+            self.hooked = Some(live);
+            self.info.activity = None;
+            if !(still_asks && self.agent_prompt) {
+                self.drop_attention();
+            }
         }
-        let prev = turns::key(self.info.live.as_ref());
-        self.info.live = Some(live);
-        self.count_turn(prev, failed_turn, view);
-        self.clear_stuck_outside_working();
-        self.info.activity = None;
-        if !(still_asks && self.agent_prompt) {
-            self.drop_attention();
-        }
-        self.show_reported();
-        true
-    }
-
-    /// The one counting point: every writer of a finished turn's status calls this after it set `info.live`, with the
-    /// status's turn key from before. Counts a turn that finished since then (`turns::finished`), seen at once when
-    /// `view` (read only then) shows the tab.
-    fn count_turn(&mut self, prev: Option<(LiveState, u64)>, failed: bool, view: &ViewSource) {
-        if let Some(live) = &self.info.live
-            && turns::finished(prev, live, failed)
-        {
-            let on_screen = turns::on_screen(&view(), &self.info.tab_id);
-            self.turn_state.count(&mut self.info.turns, live.since_ms, on_screen);
-        }
+        // Also with the hooks' status as it was: what is under an open question may have changed.
+        self.show_and_count(failed_turn, view) | changed
     }
 
     fn clear_stuck_outside_working(&mut self) {
@@ -1633,7 +1635,8 @@ impl Registry {
             entry.dir_generation = panel.dir_generation;
             entry.info.turns = panel.info.turns;
             entry.turn_state = panel.turn_state;
-            entry.info.live = panel.info.live;
+            entry.hooked = panel.hooked;
+            entry.joined = panel.joined;
             entry.pending_done = panel.pending_done;
             entry.waiting = panel.waiting;
             entry.running = panel.running;
@@ -1641,6 +1644,7 @@ impl Registry {
             entry.unreadable = panel.unreadable;
             entry.reports = panel.reports;
             entry.reports.off = state.status_off.clone();
+            entry.show_status();
         }
         state.open.push(entry);
         self.tx.send_replace(state.snapshot());
@@ -1944,6 +1948,8 @@ impl Registry {
                     // No process of this core has run in it yet.
                     generation: None,
                 },
+                hooked: None,
+                joined: Default::default(),
                 spec,
                 generation,
                 running: Default::default(),
@@ -2914,7 +2920,9 @@ impl Registry {
         };
         if let Some((message, bell)) = signal {
             let on_screen = view.window_focused && view.visible_tabs.iter().any(|t| t == tab_id);
+            // A harness that reports its own waits rings for them too, and when its turn is done: that raises none.
             if !on_screen
+                && !entry.hears_reports()
                 && attention_allowed(&entry.info, bell, entry.last_input, Instant::now())
                 && entry.note_attention(message)
             {
@@ -3031,7 +3039,7 @@ impl Registry {
         by: impl Into<Reporter<'a>>,
         f: impl FnOnce(Option<&LiveStatus>) -> Option<Fold>,
     ) {
-        self.update_live_with(by, |entry| f(entry.info.live.as_ref()));
+        self.update_live_with(by, |entry| f(entry.hooked.as_ref()));
     }
 
     /// `update_live_turn`, where `f` sees the whole row, and may note on it what it folded, in the same step.
@@ -3064,7 +3072,7 @@ impl Registry {
             return;
         };
         let folded = entry.take_live(
-            |entry| f(entry.info.live.as_ref()).map(Fold::from),
+            |entry| f(entry.hooked.as_ref()).map(Fold::from),
             &view,
             pending == Some(true),
         );
@@ -3161,16 +3169,14 @@ impl Registry {
             let at_ms = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_millis() as u64);
-            let live = entry
-                .info
-                .live
-                .get_or_insert_with(|| crate::agents::common::blank(at_ms));
+            let live = entry.hooked.get_or_insert_with(|| crate::agents::common::blank(at_ms));
             live.subagents = count;
             // Only a SubagentStop that took an id out is a subagent finishing; the main Stop and SessionEnd
             // clear the set too, and those are not.
             if body.get("hook_event_name").and_then(serde_json::Value::as_str) == Some("SubagentStop") {
                 live.subagents_finished = live.subagents_finished.saturating_add(1);
             }
+            entry.show_status();
             self.tx.send_replace(state.snapshot());
         }
     }
@@ -3207,12 +3213,13 @@ impl Registry {
                 }
             }
             if entry.waiting
-                && let Some(live) = entry.info.live.as_mut()
+                && let Some(live) = entry.hooked.as_mut()
                 && live.state == LiveState::Working
                 && live.phrase != WAITING_PHRASE
             {
                 live.phrase = WAITING_PHRASE.to_string();
                 live.detail = None;
+                entry.show_status();
                 self.tx.send_replace(state.snapshot());
             }
         }
@@ -3237,17 +3244,15 @@ impl Registry {
         let mut state = self.state.lock().unwrap();
         if let Some(entry) = state.reported_by_mut(by.into())
             && entry.awaits_subagents_end()
-            && let Some(live) = entry.info.live.as_mut()
+            && let Some(live) = entry.hooked.as_mut()
         {
-            let prev = turns::key(Some(live));
             live.state = LiveState::Done;
             live.phrase = "Done".to_string();
             live.detail = None;
             live.since_ms = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_millis() as u64);
-            entry.count_turn(prev, false, &view);
-            entry.clear_stuck_outside_working();
+            entry.show_and_count(false, &view);
             entry.waiting = false;
             entry.pending_done = None;
             self.tx.send_replace(state.snapshot());
@@ -3287,8 +3292,7 @@ impl Registry {
             && let Some(done) = entry.pending_done.take()
             && entry.info.state == SessionState::Running
         {
-            let prev = turns::key(entry.info.live.as_ref());
-            if let Some(mut live) = entry.info.live.clone() {
+            if let Some(mut live) = entry.hooked.clone() {
                 live.state = done.state;
                 live.phrase = done.phrase;
                 live.detail = done.detail;
@@ -3296,17 +3300,16 @@ impl Registry {
                 if done.recap.is_some() {
                     live.recap = done.recap;
                 }
+                entry.note_under(&mut live);
                 entry.keep_asking(&mut live);
-                entry.info.live = Some(live);
+                entry.hooked = Some(live);
             } else if entry.info.status_note.is_none() {
-                entry.info.live = Some(done);
+                entry.hooked = Some(done);
                 entry.info.activity = None;
-                entry.show_reported();
             } else {
                 return;
             }
-            entry.count_turn(prev, false, &view);
-            entry.clear_stuck_outside_working();
+            entry.show_and_count(false, &view);
             self.tx.send_replace(state.snapshot());
         }
     }

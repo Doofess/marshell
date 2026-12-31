@@ -69,7 +69,9 @@ struct Wait {
     terminal: bool,
     /// The harness's own prompt, beside a live status (`follow`).
     prompt: bool,
+    /// The time it was first seen with, by which it is known, and the one its row has now.
     since_ms: u64,
+    row_ms: u64,
     /// The holds seen for this wait. A hold not in here is another request.
     rids: HashSet<String>,
 }
@@ -254,7 +256,7 @@ impl Engine {
         self.escalations.retain(|id, e| {
             tabs.get(id)
                 .and_then(|t| t.wait.as_ref())
-                .is_some_and(|w| w.permission == e.permission && w.terminal == e.terminal && w.since_ms == e.since_ms)
+                .is_some_and(|w| w.terminal == e.terminal && w.since_ms == e.since_ms)
         });
         let mut out = Vec::new();
         // Windows that ended before these events started are over; these start new ones.
@@ -433,9 +435,10 @@ impl Engine {
             return false;
         };
         match cat {
-            Cat::NeedsYou => tab.wait.as_ref().is_some_and(|w| {
-                w.permission == entry.permission && w.terminal == entry.terminal && w.since_ms == entry.since_ms
-            }),
+            Cat::NeedsYou => tab
+                .wait
+                .as_ref()
+                .is_some_and(|w| w.terminal == entry.terminal && w.since_ms == entry.since_ms),
             Cat::Done => live.state == LiveState::Done && live.since_ms == entry.since_ms,
             Cat::Error => live.state == LiveState::Error && live.since_ms == entry.since_ms,
             Cat::Subagent | Cat::Stopped => false,
@@ -592,18 +595,15 @@ fn follow(
         since_ms,
         finished,
     };
-    let (status, terminal) = match (&info.state, &info.live, &info.attention) {
+    // The harness's own word, in its status or as `Attention::asked_for`, is no terminal program's alert, unless it is about
+    // a bell that was told as one (`Reports::attention` keeps its time): that is one wait, and one notification.
+    let bell_told = |since_ms: u64| {
+        let told = |w: &Wait| w.terminal && w.row_ms == since_ms;
+        terminal_alerts && tab.wait.as_ref().is_some_and(told)
+    };
+    let (mut status, terminal) = match (&info.state, &info.live, &info.attention) {
         (SessionState::Running, Some(status), _) => match prompt {
-            Some(prompt) => {
-                // A key that may have answered the prompt, or a hook event, takes the attention, and the next status line
-                // that still says the prompt raises it again with a new time. Where no look came in between, it is the
-                // same wait, so it keeps the time it was first seen with and isn't told twice.
-                let since_ms = match &tab.wait {
-                    Some(wait) if wait.prompt => wait.since_ms,
-                    _ => prompt.since_ms,
-                };
-                (waits(prompt, since_ms, status.subagents_finished), false)
-            }
+            Some(prompt) => (waits(prompt, prompt.since_ms, status.subagents_finished), false),
             None => (
                 Live {
                     state: status.state,
@@ -611,16 +611,13 @@ fn follow(
                     since_ms: status.since_ms,
                     finished: status.subagents_finished,
                 },
-                false,
+                bell_told(status.since_ms),
             ),
         },
-        (SessionState::Running, None, Some(attention)) => {
-            // The harness's own word (`Attention::asked_for`) is no terminal program's alert, unless it is about a bell
-            // that was told as one (`Entry::show_reported` keeps its time): that is one wait, and one notification.
-            let told = |w: &Wait| w.terminal && w.since_ms == attention.since_ms;
-            let terminal = attention.asked_for.is_none() || (terminal_alerts && tab.wait.as_ref().is_some_and(told));
-            (waits(attention, attention.since_ms, 0), terminal)
-        }
+        (SessionState::Running, None, Some(attention)) => (
+            waits(attention, attention.since_ms, 0),
+            attention.asked_for.is_none() || bell_told(attention.since_ms),
+        ),
         _ => {
             tab.clear();
             return;
@@ -629,6 +626,21 @@ fn follow(
     if info.live.is_none() {
         tab.done_since = None;
         tab.error_since = None;
+    }
+    // One wait is told in several ways: a report in the output, a hook, and Antigravity's status line, each with its own
+    // state and words. The row keeps the time of the first (`registry::joined`), so that, and not the state, makes it one.
+    //
+    // A key that may have answered the harness's own prompt, or a hook event, takes the attention, and the next status line
+    // that still says the prompt raises it again with a new time, or a report does. Where no look came in between, it is
+    // the same wait, so it keeps the time it was first seen with and isn't told twice.
+    let row_ms = status.since_ms;
+    let same = matches!(status.state, LiveState::NeedsPermission | LiveState::NeedsQuestion)
+        && tab
+            .wait
+            .as_ref()
+            .is_some_and(|w| w.terminal == terminal && (w.prompt || w.row_ms == row_ms));
+    if let Some(wait) = tab.wait.as_ref().filter(|_| same) {
+        status.since_ms = wait.since_ms;
     }
     let (who, muted) = (tab.who.clone(), tab.muted);
     let entry = |permission: bool, risky: bool| Entry {
@@ -667,23 +679,23 @@ fn follow(
             } else {
                 Vec::new()
             };
-            let same = tab
-                .wait
-                .as_ref()
-                .is_some_and(|w| w.permission == permission && w.terminal == terminal && w.since_ms == status.since_ms);
             if !same {
                 tab.wait = Some(Wait {
                     permission,
                     terminal,
-                    prompt: prompt.is_some(),
+                    prompt: false,
                     since_ms: status.since_ms,
+                    row_ms,
                     rids: HashSet::new(),
                 });
             }
             let wait = tab.wait.as_mut().expect("the wait was just set");
+            let was_permission = std::mem::replace(&mut wait.permission, permission);
+            wait.prompt = prompt.is_some();
+            wait.row_ms = row_ms;
             let fresh: Vec<&&PermissionView> = mine.iter().filter(|h| !wait.rids.contains(&h.rid)).collect();
             let risky = fresh.iter().any(|h| h.risk.is_some());
-            let second = same && !fresh.is_empty();
+            let second = same && was_permission && !fresh.is_empty();
             wait.rids.extend(fresh.iter().map(|h| h.rid.clone()));
             // A new wait, or a second request in the same one. A wait found at the first look was told in a run before
             // this one.
@@ -1209,6 +1221,51 @@ mod tests {
             h.obs(30.0, vec![question(1, 5), own_prompt(perm(2, 9), 11)], &held)
                 .is_empty()
         );
+    }
+
+    /// #796: a hook, a status line and a report in the output tell of one wait in any order, and each has its own way of
+    /// saying it. The row keeps the wait's time, and that makes it one: one notification, one reminder, and a second wait
+    /// after it is told.
+    #[test]
+    fn one_wait_told_in_another_way_is_one_notification_and_one_reminder() {
+        let reported = |number: u32, since_ms: u64| {
+            let mut row = own_prompt(row(number, None), since_ms);
+            row.attention = row.attention.map(|a| Attention {
+                limited: false,
+                asked_for: Some(AskedFor::Permission),
+                ..a
+            });
+            row
+        };
+        let cases: [(&str, Vec<SessionInfo>); 5] = [
+            ("a report, then a hook", vec![reported(1, 5), perm(1, 5)]),
+            ("a question, then a permission", vec![question(1, 5), perm(1, 5)]),
+            ("a permission, then a question", vec![perm(1, 5), question(1, 5)]),
+            (
+                "a status line, then a report",
+                vec![own_prompt(working(1, 1), 5), perm(1, 5)],
+            ),
+            (
+                "a status line raised again, then a report",
+                vec![own_prompt(working(1, 1), 5), own_prompt(working(1, 1), 7), perm(1, 7)],
+            ),
+        ];
+        for (why, said) in cases {
+            let mut h = H::new();
+            h.obs(0.0, vec![working(1, 1)], &[]);
+            let last = said.last().unwrap().clone();
+            let mut told = 0;
+            for (n, row) in said.into_iter().enumerate() {
+                told += h.obs(1.0 + n as f64, vec![row], &[]).len();
+            }
+            told += h.tick(10.0).len();
+            assert_eq!(told, 1, "{why}");
+            assert!(h.obs(20.0, vec![last.clone()], &[]).is_empty(), "{why}");
+            assert_eq!(h.tick(70.0).len(), 1, "{why}: the reminder");
+            assert!(h.tick(200.0).is_empty(), "{why}");
+            assert!(h.obs(201.0, vec![working(1, 9)], &[]).is_empty(), "{why}");
+            assert_eq!(h.obs(210.0, vec![perm(1, 11)], &[]).len(), 1, "{why}: the next one");
+        }
     }
 
     #[test]

@@ -522,11 +522,12 @@ async fn hook(app: &axum::Router, agent: &str, tab: &str, body: Value) {
     assert_eq!(answer.status(), StatusCode::NO_CONTENT, "{body}");
 }
 
-/// Codex CLI's hook event `name` about the command it runs.
-fn codex_event(name: &str) -> Value {
+/// Codex CLI's or Claude Code's hook event `name`, about the command it runs.
+fn tool_event(name: &str) -> Value {
     json!({
         "hook_event_name": name, "session_id": "s1", "source": "startup", "tool_name": "Bash",
         "tool_input": {"command": "npm test"}, "last_assistant_message": "Done.",
+        "notification_type": "permission_prompt",
     })
 }
 
@@ -557,52 +558,60 @@ async fn types_by_each_route(app: &axum::Router, home: &Path, tab: &str) -> Vec<
 #[tokio::test]
 async fn a_reports_end_of_a_wait_a_hook_knew_of_lets_nothing_be_typed_by_any_route() {
     let asks = report("state=blocked:kind=permission");
-    for (bracketed, hook_first, over) in [
-        ("\x1b[?2004h", true, "working"),
-        ("", false, "idle"),
-        ("", true, "done"),
-        ("\x1b[?2004h", false, "clear"),
-        ("", true, "error"),
+    // Codex CLI's request, which StackADE keeps until its answer, and Claude Code's notification of a prompt whose request
+    // never came, which only the hooks' status tells.
+    let request = ("codex", "codex", "PermissionRequest");
+    let notice = ("claude", "claude-code", "Notification");
+    for ((agent, name, tells), bracketed, hook_first, over) in [
+        (request, "\x1b[?2004h", true, "working"),
+        (request, "", false, "idle"),
+        (request, "", true, "done"),
+        (request, "\x1b[?2004h", false, "clear"),
+        (request, "", true, "error"),
+        (notice, "", true, "working"),
+        (notice, "\x1b[?2004h", false, "idle"),
     ] {
-        let why = format!("hook first: {hook_first}, {over}");
+        let why = format!("{agent}, hook first: {hook_first}, {over}");
         let home = tempfile::tempdir().unwrap();
-        let codex = Program::new();
-        let shell = common::family_profile("shell", codex.command(), ShellFamily::Posix);
-        let st = state_of(home.path(), shell).with_codex_version(Some("0.174.0".into()));
+        let harness = Program::new();
+        let shell = common::family_profile("shell", harness.command(), ShellFamily::Posix);
+        let st = state_of(home.path(), shell)
+            .with_codex_version(Some("0.174.0".into()))
+            .with_claude_version(Some("2.1.302".into()));
         let app = router(st.clone());
-        let tab = open(&app, codex.dir.path(), Some("codex")).await;
-        let started = report("state=working:app=codex");
-        codex
+        let tab = open(&app, harness.dir.path(), Some(agent)).await;
+        let started = report(&format!("state=working:app={name}"));
+        harness
             .has_said(&st, &tab, &format!("{bracketed}{started}"), "started")
             .await;
         for name in ["SessionStart", "UserPromptSubmit", "PreToolUse"] {
-            hook(&app, "codex", &tab, codex_event(name)).await;
+            hook(&app, agent, &tab, tool_event(name)).await;
         }
         if hook_first {
-            hook(&app, "codex", &tab, codex_event("PermissionRequest")).await;
-            codex.has_said(&st, &tab, &asks, "asked").await;
+            hook(&app, agent, &tab, tool_event(tells)).await;
+            harness.has_said(&st, &tab, &asks, "asked").await;
         } else {
-            codex.has_said(&st, &tab, &asks, "asked").await;
-            hook(&app, "codex", &tab, codex_event("PermissionRequest")).await;
+            harness.has_said(&st, &tab, &asks, "asked").await;
+            hook(&app, agent, &tab, tool_event(tells)).await;
         }
         for when in ["it waits", "a report says it is over"] {
             for (route, status) in types_by_each_route(&app, home.path(), &tab).await {
                 assert_eq!(status, StatusCode::CONFLICT, "{route}: {when}, {why}");
             }
-            codex
+            harness
                 .has_said(&st, &tab, &report(&format!("state={over}")), "it-is-over")
                 .await;
         }
         assert!(st.registry().awaits_answer(&tab), "{why}");
         // What was written before the last word on the screen has reached the program by now.
         tokio::time::sleep(Duration::from_millis(300)).await;
-        assert_eq!(codex.typed(0).await, "", "{why}");
+        assert_eq!(harness.typed(0).await, "", "{why}");
         // What ends it today: the call's own result. And each route does type then.
-        hook(&app, "codex", &tab, codex_event("PostToolUse")).await;
+        hook(&app, agent, &tab, tool_event("PostToolUse")).await;
         for (route, status) in types_by_each_route(&app, home.path(), &tab).await {
             assert!(status.is_success(), "{route}: {status}, {why}");
         }
-        assert!(!codex.typed(1).await.is_empty(), "{why}");
+        assert!(!harness.typed(1).await.is_empty(), "{why}");
         stop(&st, &tab);
     }
 }

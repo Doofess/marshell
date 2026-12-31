@@ -1,0 +1,867 @@
+//! A harness's hooks and what it reports in its output, joined on its tab's row (#796): the orders recorded from the three
+//! supported harnesses (`docs/research/2026-12-31-*`), each beside its reverse, through the local API. The notifier's
+//! engine looks at the list after every step, so a wait that shows for a moment only is told here too.
+
+mod common;
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+use serde_json::{Value, json};
+use stackade_core::notify::engine::Engine;
+use stackade_core::notify::{NotifyRequest, SoundKind};
+use stackade_core::pty::{BlockedKind, Mark, ReportedState, StatusReport};
+use stackade_core::registry::Typed;
+use stackade_core::server::{AppState, router};
+use stackade_protocol::api::{LiveState, LiveStatus, NotifySettings, SessionInfo, ShellFamily, UiView};
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
+use tower::ServiceExt;
+
+const TOKEN: &str = "test-token";
+const PORT: u16 = 5575;
+/// Noon, outside any quiet hours.
+const NOON: u16 = 720;
+/// Claude Code's Done hold here.
+const SETTLE: Duration = Duration::from_millis(50);
+
+fn state() -> AppState {
+    common::tie_children_to_test();
+    let home = tempfile::tempdir().unwrap().keep();
+    let user_home = home.join("user");
+    let sleeps = vec![env!("CARGO_BIN_EXE_fake-agent").into(), "sleep".into()];
+    let st = AppState::new(
+        TOKEN.into(),
+        PORT,
+        vec!["http://tauri.localhost".into()],
+        home,
+        vec![common::family_profile("sleeper", sleeps, ShellFamily::Posix)],
+    )
+    .with_agent_check(|_| true)
+    .with_context_budget(Duration::from_secs(30))
+    .with_tab_path(|| None)
+    .with_claude_version(Some("2.1.302".into()))
+    .with_claude_compact_paths(user_home.clone(), Vec::new())
+    .with_codex_version(Some("0.174.0".into()))
+    .with_agy_home(user_home)
+    .with_agy_version(Some("1.6.4".into()))
+    .with_done_settle(SETTLE)
+    .with_subagent_wait(Duration::from_millis(100));
+    st.history().set_settle(Duration::from_millis(10));
+    st
+}
+
+async fn call(app: &axum::Router, req: axum::http::request::Builder, body: &Value) -> (StatusCode, Value) {
+    let req = req
+        .header(header::HOST, format!("127.0.0.1:{PORT}"))
+        .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    let res = app.clone().oneshot(req).await.unwrap();
+    let status = res.status();
+    let bytes = axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap();
+    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+}
+
+/// The report `words` writes: `blocked permission`, `clear id=agent-1`.
+fn report(words: &str) -> StatusReport {
+    let mut words = words.split(' ');
+    let state = match words.next().unwrap() {
+        "idle" => ReportedState::Idle,
+        "working" => ReportedState::Working,
+        "done" => ReportedState::Done,
+        "blocked" => ReportedState::Blocked,
+        "error" => ReportedState::Error,
+        "clear" => ReportedState::Clear,
+        other => panic!("no state {other}"),
+    };
+    let mut report = StatusReport {
+        state,
+        kind: None,
+        id: None,
+        app: None,
+    };
+    for word in words {
+        match word {
+            "permission" => report.kind = Some(BlockedKind::Permission),
+            "question" => report.kind = Some(BlockedKind::Question),
+            word => report.id = Some(word.strip_prefix("id=").expect("an id").into()),
+        }
+    }
+    report
+}
+
+/// A hook event's body as `agent` sends it, by the short names the tests use: `PreToolUse`, `PreToolUse:question` (Claude
+/// Code's question tool), `PermissionRequest:sub` (a subagent's), `Notification` (Claude Code's `permission_prompt`).
+fn event(agent: &str, short: &str) -> Value {
+    let (name, about) = short.split_once(':').unwrap_or((short, ""));
+    if agent == "antigravity" {
+        let session = "00000000-0000-4000-8000-000000000001";
+        return json!({
+            "hook_event_name": name, "hookEventName": name, "conversationId": session, "rootConversationId": session,
+            "invocationNum": if about == "next" { 1 } else { 0 }, "fullyIdle": true, "terminationReason": "NO_TOOL_CALL",
+            "toolCall": {"name": "run_command", "args": {"CommandLine": "npm test"}}, "stepIdx": 2, "error": "",
+        });
+    }
+    let mut body = json!({
+        "hook_event_name": name, "session_id": "s1", "source": "startup", "cwd": "C:/work", "prompt": "go",
+        "tool_name": "Bash", "tool_input": {"command": "npm test"}, "tool_use_id": "t1",
+        "stop_hook_active": false, "last_assistant_message": "Done.", "background_tasks": [],
+    });
+    match about {
+        "" | "next" => {}
+        "question" => {
+            body["tool_name"] = json!("AskUserQuestion");
+            body["tool_input"] = json!({"questions": []});
+        }
+        "build" => {
+            body["tool_input"] = json!({"command": "npm run build"});
+            body["tool_use_id"] = json!("t2");
+        }
+        "sub" => {
+            body["agent_id"] = json!("a1");
+            body["agent_type"] = json!("general-purpose");
+            body["tool_use_id"] = json!("t3");
+        }
+        other => panic!("no {other}"),
+    }
+    if name == "Notification" {
+        body["notification_type"] = json!("permission_prompt");
+        body["message"] = json!("Claude needs your permission");
+    }
+    body
+}
+
+/// The person looks at another window.
+fn away() -> UiView {
+    UiView {
+        window_focused: false,
+        visible_tabs: Vec::new(),
+        main_tab: None,
+    }
+}
+
+/// A tab of one harness, with the notifier that watches it.
+struct Tab {
+    st: AppState,
+    app: axum::Router,
+    id: String,
+    agent: &'static str,
+    engine: Engine,
+    clock: Instant,
+    told: Vec<NotifyRequest>,
+}
+
+impl Tab {
+    async fn open(agent: &'static str) -> Self {
+        let st = state();
+        let app = router(st.clone());
+        let body = json!({"cols": 80, "rows": 24, "profile_id": "sleeper", "agent": agent});
+        let post = Request::builder().method("POST").uri("/v1/sessions");
+        let (status, info) = call(&app, post, &body).await;
+        assert_eq!(status, StatusCode::OK, "{info}");
+        let clock = Instant::now();
+        let mut engine = Engine::starting_at(clock - Duration::from_secs(600));
+        engine.set_view(away(), clock - Duration::from_secs(600));
+        let mut tab = Self {
+            st,
+            app,
+            id: info["tab_id"].as_str().unwrap().into(),
+            agent,
+            engine,
+            clock,
+            told: Vec::new(),
+        };
+        // The first look only records.
+        tab.look();
+        tab
+    }
+
+    /// The notifier looks, some seconds after it last did, so nothing is told together with anything else.
+    fn look(&mut self) {
+        self.clock += Duration::from_secs(4);
+        let told = self.engine.observe(
+            &self.st.registry().snapshot(),
+            &[],
+            &HashSet::new(),
+            &HashMap::new(),
+            &NotifySettings::default(),
+            NOON,
+            self.clock,
+        );
+        self.told.extend(told);
+    }
+
+    /// Runs `steps`: `> working` is a report, `key Esc` a key, `line pending` Antigravity's status line with its flag (`line
+    /// idle` without), `settled` Claude Code's Done hold, and any other a hook event.
+    async fn run(&mut self, steps: &[&str]) -> &mut Self {
+        for step in steps {
+            // A wait is known by its millisecond, and each hook is a program of its own that has to start: no two came
+            // within one.
+            tokio::time::sleep(Duration::from_millis(2)).await;
+            if let Some(said) = step.strip_prefix("> ") {
+                self.report(said);
+            } else if let Some(key) = step.strip_prefix("key ") {
+                let key = match key {
+                    "Enter" => Typed::Answer,
+                    "Esc" => Typed::Esc,
+                    "1" => Typed::Digit,
+                    "y" => Typed::Text,
+                    other => panic!("no key {other}"),
+                };
+                self.st.registry().note_typed(&self.id, key);
+            } else if let Some(line) = step.strip_prefix("line ") {
+                let mut body = json!({"session_id": "00000000-0000-4000-8000-000000000001", "model": {"id": "m"}});
+                if line == "pending" {
+                    body["tool_confirmation_pending"] = json!(true);
+                }
+                self.post("statusline", body).await;
+            } else if *step == "settled" {
+                tokio::time::sleep(SETTLE * 6).await;
+            } else {
+                let role = if step.starts_with("PermissionRequest") {
+                    "permission"
+                } else {
+                    "event"
+                };
+                self.post(role, event(self.agent, step)).await;
+            }
+            self.look();
+        }
+        self
+    }
+
+    fn report(&self, said: &str) {
+        let generation = self.row().generation.unwrap();
+        let app = match self.agent {
+            "claude" => "claude-code",
+            agent => agent,
+        };
+        let mut report = report(said);
+        // Claude Code's and Codex CLI's clear name no app.
+        report.app = (report.state != ReportedState::Clear).then(|| app.into());
+        self.st.registry().status_reported(&self.id, generation, report);
+    }
+
+    async fn post(&self, role: &str, body: Value) {
+        let req = Request::builder()
+            .method("POST")
+            .uri("/v1/hook")
+            .header("x-stackade-role", role)
+            .header("x-stackade-agent", self.agent)
+            .header("x-stackade-tab", &self.id)
+            .header("x-stackade-version", "0.0.0");
+        let (status, answer) = call(&self.app, req, &body).await;
+        assert!(status.is_success(), "{status} {answer}: {body}");
+    }
+
+    fn row(&self) -> SessionInfo {
+        self.st.registry().row(&self.id).unwrap()
+    }
+
+    fn live(&self) -> LiveStatus {
+        self.row().live.expect("a live status")
+    }
+
+    fn says(&self) -> (LiveState, String) {
+        let live = self.live();
+        (live.state, live.phrase)
+    }
+
+    /// Whether StackADE must type nothing into it.
+    fn closed(&self) -> bool {
+        self.st.registry().awaits_answer(&self.id)
+    }
+
+    fn unread(&self) -> u32 {
+        let turns = self.row().turns;
+        turns.finished - turns.seen
+    }
+
+    /// How many times a wait was told, reminders not counted, and how many times a finished turn.
+    fn told(&mut self) -> (usize, usize) {
+        self.clock += Duration::from_secs(10);
+        let late = self.engine.tick(&NotifySettings::default(), NOON, self.clock);
+        self.told.extend(late);
+        let of = |sound| self.told.iter().filter(|t| t.sound == Some(sound)).count();
+        (of(SoundKind::NeedsYou), of(SoundKind::Done))
+    }
+
+    /// Whether a minute and more brings a reminder.
+    fn reminds(&mut self) -> bool {
+        self.clock += Duration::from_secs(70);
+        let late = self.engine.tick(&NotifySettings::default(), NOON, self.clock);
+        late.iter().any(|t| t.sound == Some(SoundKind::Escalation))
+    }
+}
+
+impl Drop for Tab {
+    fn drop(&mut self) {
+        if let Some(session) = self.st.remove_session(&self.id) {
+            session.force_kill();
+        }
+    }
+}
+
+/// A turn that got as far as a tool's start, as each harness sends it.
+fn turn(agent: &str) -> Vec<&'static str> {
+    match agent {
+        "claude" => vec!["SessionStart", "> working", "UserPromptSubmit", "PreToolUse"],
+        "codex" => vec!["> working", "SessionStart", "UserPromptSubmit", "PreToolUse"],
+        _ => vec!["> working", "PreInvocation", "PreToolUse"],
+    }
+}
+
+/// How each harness tells of a permission wait beside its report, and the words that has for it.
+fn told_by(agent: &str) -> &'static str {
+    match agent {
+        "antigravity" => "line pending",
+        _ => "PermissionRequest",
+    }
+}
+
+const HARNESSES: [&str; 3] = ["claude", "codex", "antigravity"];
+
+#[tokio::test]
+async fn a_report_and_a_hook_of_one_wait_are_one_wait_and_one_notification_in_either_order() {
+    for agent in HARNESSES {
+        let hook = told_by(agent);
+        for order in [["> blocked permission", hook], [hook, "> blocked permission"]] {
+            let mut tab = Tab::open(agent).await;
+            tab.run(&turn(agent)).await.run(&order[..1]).await;
+            let first = match tab.row().live {
+                Some(live) if live.state == LiveState::NeedsPermission => live.since_ms,
+                _ => tab.row().attention.expect("a wait").since_ms,
+            };
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            tab.run(&order[1..]).await;
+            let live = tab.live();
+            assert_eq!(live.state, LiveState::NeedsPermission, "{agent} {order:?}");
+            assert_eq!(live.since_ms, first, "{agent} {order:?}: the earlier time");
+            // The hook's words; Antigravity's status line has none.
+            let (phrase, detail) = match agent {
+                "claude" => ("Wants to Run Bash", Some("npm test")),
+                "codex" => ("Wants to Run Command", Some("npm test")),
+                _ => ("Needs Permission", None),
+            };
+            assert_eq!(live.phrase, phrase, "{agent} {order:?}");
+            assert_eq!(live.detail.as_deref(), detail, "{agent} {order:?}");
+            assert!(tab.row().attention.is_none(), "{agent} {order:?}: said once");
+            // Claude Code's notification of the same prompt, six seconds later.
+            if agent == "claude" {
+                tab.run(&["Notification"]).await;
+            }
+            assert_eq!(tab.told(), (1, 0), "{agent} {order:?}");
+            assert!(tab.closed(), "{agent} {order:?}");
+        }
+    }
+}
+
+/// #796: at the same moment, from different threads.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_report_and_a_hook_that_arrive_at_the_same_moment_are_one_wait() {
+    let mut tab = Tab::open("codex").await;
+    tab.run(&turn("codex")).await;
+    for round in 1..=60 {
+        let (st, id) = (tab.st.clone(), tab.id.clone());
+        let generation = tab.row().generation.unwrap();
+        let start = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let reports = {
+            let start = start.clone();
+            std::thread::spawn(move || {
+                let mut asks = report("blocked permission");
+                asks.app = Some("codex".into());
+                start.wait();
+                st.registry().status_reported(&id, generation, asks);
+            })
+        };
+        // The hook's route goes through other threads itself, so both orders come up.
+        tokio::task::block_in_place(|| start.wait());
+        tab.post("permission", event("codex", "PermissionRequest")).await;
+        reports.join().unwrap();
+        tab.look();
+        assert_eq!(
+            tab.says(),
+            (LiveState::NeedsPermission, "Wants to Run Command".into()),
+            "{round}"
+        );
+        tab.run(&["> working", "PostToolUse", "PreToolUse"]).await;
+        assert_eq!(tab.live().state, LiveState::Working, "{round}");
+        assert_eq!(tab.told(), (round, 0), "{round}");
+    }
+}
+
+/// The wait's end, as the harness reports it, with no key StackADE reads: Codex CLI's `y` and `p`, a key bound to another
+/// answer, and a no. The guard on StackADE's typing stays closed.
+#[tokio::test]
+async fn a_reported_end_takes_the_row_out_of_needs_you_with_no_reminder() {
+    for agent in ["claude", "codex"] {
+        for order in [
+            ["> blocked permission", "PermissionRequest"],
+            ["PermissionRequest", "> blocked permission"],
+        ] {
+            for (over, says) in [("> working", LiveState::Working), ("> idle", LiveState::Idle)] {
+                let why = format!("{agent} {order:?} {over}");
+                let mut tab = Tab::open(agent).await;
+                tab.run(&turn(agent)).await.run(&order).await.run(&[over]).await;
+                assert_eq!(tab.live().state, says, "{why}");
+                assert!(tab.closed(), "{why}: a report's word opens nothing");
+                assert!(!tab.reminds(), "{why}");
+                assert_eq!(tab.told(), (1, 0), "{why}");
+                assert_eq!(tab.unread(), 0, "{why}");
+            }
+        }
+    }
+}
+
+/// A wait that a hook told of by the row's status alone, with no request that StackADE keeps: Claude Code's
+/// `permission_prompt` notification, and the start of its question tool. A report's end of it opens the guard no more than
+/// one of a request does, in whichever order the two arrived; what opened it before does.
+#[tokio::test]
+async fn a_reported_end_opens_nothing_for_a_wait_only_the_status_tells() {
+    for (hook, blocked) in [
+        ("Notification", "> blocked permission"),
+        ("PreToolUse:question", "> blocked question"),
+    ] {
+        for order in [
+            vec![hook, blocked],
+            vec![blocked, hook],
+            vec![blocked, "> working", hook],
+        ] {
+            for over in ["> working", "> idle", "> done", "> error", "> clear"] {
+                let why = format!("{order:?} {over}");
+                let mut tab = Tab::open("claude").await;
+                tab.run(&turn("claude")).await.run(&order).await.run(&[over]).await;
+                assert!(tab.closed(), "{why}");
+                assert!(
+                    !matches!(tab.live().state, LiveState::NeedsPermission | LiveState::NeedsQuestion),
+                    "{why}"
+                );
+                assert_eq!(tab.told(), (1, 0), "{why}");
+                tab.run(&["PostToolUse:question"]).await;
+                assert!(!tab.closed(), "{why}: its own next event");
+            }
+        }
+    }
+}
+
+/// Antigravity's flag that its prompt waits is taken back by its next status line or hook event, never by a report.
+#[tokio::test]
+async fn a_reported_end_opens_nothing_while_antigravitys_status_line_says_it_waits() {
+    for order in [
+        vec!["line pending", "> blocked permission"],
+        vec!["> blocked permission", "line pending"],
+        vec!["> blocked permission", "> working", "line pending"],
+    ] {
+        for over in ["> working", "> idle", "> done", "> error", "> clear"] {
+            for opens in ["line idle", "PostToolUse"] {
+                let why = format!("{order:?} {over} {opens}");
+                let mut tab = Tab::open("antigravity").await;
+                tab.run(&turn("antigravity")).await.run(&order).await.run(&[over]).await;
+                assert!(tab.closed(), "{why}");
+                assert!(tab.row().attention.is_none(), "{why}");
+                tab.run(&[opens]).await;
+                assert!(!tab.closed(), "{why}");
+            }
+        }
+    }
+}
+
+/// Codex CLI: a letter that answers, then what each harness sends after a yes.
+#[tokio::test]
+async fn a_yes_by_a_letter_goes_on_to_done() {
+    let mut tab = Tab::open("codex").await;
+    tab.run(&turn("codex")).await;
+    tab.run(&["PermissionRequest", "> blocked permission", "key y", "> working"])
+        .await;
+    assert_eq!(tab.live().state, LiveState::Working);
+    tab.run(&["PostToolUse", "Stop", "> done"]).await;
+    assert_eq!(tab.live().state, LiveState::Done);
+    assert!(!tab.closed());
+    assert_eq!((tab.told(), tab.unread()), ((1, 1), 1));
+}
+
+/// Codex CLI's no and Esc: it works on for a moment, and its Interrupt, the hook that ends the wait for the guard as it did
+/// before, comes before its `idle` or after it.
+#[tokio::test]
+async fn codexs_no_ends_the_turn_in_either_order() {
+    for asks in [
+        ["PermissionRequest", "> blocked permission"],
+        ["> blocked permission", "PermissionRequest"],
+    ] {
+        for ends in [["Interrupt", "> idle"], ["> idle", "Interrupt"]] {
+            let why = format!("{asks:?} {ends:?}");
+            let mut tab = Tab::open("codex").await;
+            tab.run(&turn("codex")).await.run(&asks).await.run(&["> working"]).await;
+            assert!(tab.closed(), "{why}");
+            tab.run(&ends).await;
+            assert_eq!(tab.live().state, LiveState::Idle, "{why}");
+            assert!(!tab.closed(), "{why}");
+            assert!(!tab.reminds(), "{why}");
+            assert_eq!((tab.told(), tab.unread()), ((1, 0), 0), "{why}");
+            tab.run(&["> idle", "> working", "UserPromptSubmit"]).await;
+            assert_eq!(tab.live().state, LiveState::Working, "{why}");
+        }
+    }
+}
+
+/// Antigravity's no and Esc come with no hook at all: `idle` alone.
+#[tokio::test]
+async fn antigravitys_no_is_heard_from_its_report_alone() {
+    for order in [
+        ["> blocked permission", "line pending"],
+        ["line pending", "> blocked permission"],
+    ] {
+        let mut tab = Tab::open("antigravity").await;
+        tab.run(&turn("antigravity"))
+            .await
+            .run(&order)
+            .await
+            .run(&["> idle"])
+            .await;
+        assert_eq!(tab.live().state, LiveState::Idle, "{order:?}");
+        assert!(tab.row().attention.is_none(), "{order:?}");
+        assert!(tab.closed(), "{order:?}: until its status line says so");
+        // The line that was on its way still has the flag; the next one doesn't.
+        tab.run(&["line pending"]).await;
+        assert!(tab.row().attention.is_none(), "{order:?}");
+        tab.run(&["line idle"]).await;
+        assert!(!tab.closed(), "{order:?}");
+        assert_eq!((tab.told(), tab.unread()), ((1, 0), 0), "{order:?}");
+    }
+}
+
+/// A hook that comes only after its wait was answered, and a new request after that one.
+#[tokio::test]
+async fn a_hook_after_its_waits_end_opens_nothing_and_a_new_request_does() {
+    for agent in ["claude", "codex"] {
+        for over in ["> working", "> idle"] {
+            let why = format!("{agent} {over}");
+            let mut tab = Tab::open(agent).await;
+            tab.run(&turn(agent)).await;
+            tab.run(&["> blocked permission", over, "PermissionRequest"]).await;
+            let state = tab.live().state;
+            assert!(
+                matches!(state, LiveState::Working | LiveState::Idle),
+                "{why}: it opened again as {state:?}"
+            );
+            // What the hook told of keeps StackADE from typing, as it does with no reports.
+            assert!(tab.closed(), "{why}");
+            assert_eq!(tab.told(), (1, 0), "{why}");
+            if over == "> idle" {
+                tab.run(&["> working", "UserPromptSubmit"]).await;
+            }
+            for order in [
+                ["PreToolUse:build", "> blocked permission", "PermissionRequest:build"],
+                ["PreToolUse:build", "PermissionRequest:build", "> blocked permission"],
+            ] {
+                let before = tab.told().0;
+                tab.run(&order).await;
+                let live = tab.live();
+                assert_eq!(live.state, LiveState::NeedsPermission, "{why} {order:?}");
+                assert_eq!(live.detail.as_deref(), Some("npm run build"), "{why} {order:?}");
+                assert_eq!(tab.told().0, before + 1, "{why} {order:?}");
+                tab.run(&["> working", "PostToolUse:build"]).await;
+                assert_eq!(tab.live().state, LiveState::Working, "{why} {order:?}");
+            }
+        }
+    }
+}
+
+/// #713: Claude Code's `permission_prompt` notification comes seconds after the request, also after its answer.
+#[tokio::test]
+async fn the_notification_of_an_answered_prompt_is_no_wait() {
+    let mut tab = Tab::open("claude").await;
+    tab.run(&turn("claude")).await;
+    tab.run(&["> blocked permission", "PermissionRequest", "> working", "Notification"])
+        .await;
+    assert_eq!(tab.live().state, LiveState::Working);
+    tab.run(&["PostToolUse", "Notification"]).await;
+    assert_eq!(tab.live().state, LiveState::Working);
+    assert_eq!(tab.told(), (1, 0));
+}
+
+/// Claude Code's question to the person: the tool's start is a hook that tells of the wait, and so is its request.
+#[tokio::test]
+async fn a_question_is_one_wait_and_its_dismissal_ends_the_turn() {
+    for order in [
+        [
+            "PreToolUse:question",
+            "> blocked question",
+            "PermissionRequest:question",
+        ],
+        [
+            "> blocked question",
+            "PreToolUse:question",
+            "PermissionRequest:question",
+        ],
+    ] {
+        for (over, says) in [("> working", LiveState::Working), ("> idle", LiveState::Idle)] {
+            let mut tab = Tab::open("claude").await;
+            tab.run(&turn("claude")).await.run(&order).await;
+            assert_eq!(tab.live().state, LiveState::NeedsQuestion, "{order:?}");
+            tab.run(&[over]).await;
+            assert_eq!(tab.live().state, says, "{order:?} {over}");
+            assert!(tab.closed(), "{order:?} {over}");
+            assert_eq!(tab.told(), (1, 0), "{order:?} {over}");
+        }
+    }
+}
+
+/// Esc in a turn: `idle`, in both orders with Codex CLI's Interrupt. What is still on its way starts nothing.
+#[tokio::test]
+async fn idle_in_a_turn_ends_it_as_interrupted() {
+    for (agent, cut, late) in [
+        (
+            "claude",
+            vec!["> idle"],
+            vec!["PostToolUse", "PreToolUse", "PostToolBatch"],
+        ),
+        ("codex", vec!["> idle"], vec!["PostToolUse", "PreToolUse"]),
+        ("codex", vec!["Interrupt", "> idle"], vec!["PostToolUse"]),
+        ("codex", vec!["> idle", "Interrupt"], vec!["PostToolUse"]),
+        (
+            "antigravity",
+            vec!["> idle"],
+            vec!["PostToolUse", "PreInvocation:next", "PreToolUse"],
+        ),
+    ] {
+        let why = format!("{agent} {cut:?}");
+        let mut tab = Tab::open(agent).await;
+        tab.run(&turn(agent)).await.run(&cut).await;
+        assert_eq!(tab.says(), (LiveState::Idle, String::new()), "{why}");
+        for event in late {
+            tab.run(&[event]).await;
+            assert_eq!(tab.live().state, LiveState::Idle, "{why} {event}");
+        }
+        assert!(!tab.closed(), "{why}");
+        assert_eq!((tab.told(), tab.unread()), ((0, 0), 0), "{why}");
+        // The next message starts one, whichever comes first.
+        tab.run(&turn(agent)[usize::from(agent == "claude")..]).await;
+        assert_eq!(tab.live().state, LiveState::Working, "{why}");
+    }
+}
+
+/// Thinking is a turn too: Esc mid-reply, before any tool.
+#[tokio::test]
+async fn idle_while_it_thinks_ends_the_turn_too() {
+    let mut tab = Tab::open("claude").await;
+    tab.run(&["SessionStart", "> working", "UserPromptSubmit"]).await;
+    assert_eq!(tab.says(), (LiveState::Working, "Thinking".into()));
+    tab.run(&["> idle"]).await;
+    assert_eq!(tab.live().state, LiveState::Idle);
+    assert_eq!((tab.told(), tab.unread()), ((0, 0), 0));
+}
+
+/// Esc right after sending: Claude Code's hook of the message comes after the `idle` that ended its turn.
+#[tokio::test]
+async fn esc_right_after_sending_leaves_no_turn_behind() {
+    let mut tab = Tab::open("claude").await;
+    tab.run(&["SessionStart", "> working", "> idle", "UserPromptSubmit"])
+        .await;
+    assert_eq!(tab.live().state, LiveState::Idle);
+    // The next message, which is a turn.
+    tab.run(&["> working", "UserPromptSubmit", "PreToolUse"]).await;
+    assert_eq!(tab.live().state, LiveState::Working);
+    tab.run(&["PostToolUse", "Stop", "settled", "> done"]).await;
+    assert_eq!(tab.live().state, LiveState::Done);
+    assert_eq!((tab.told(), tab.unread()), ((0, 1), 1));
+    // The same after a turn that ended, whose Done the person has read.
+    tab.run(&["> working", "> idle", "UserPromptSubmit"]).await;
+    assert_ne!(tab.live().state, LiveState::Working);
+    assert_eq!((tab.told(), tab.unread()), ((0, 1), 1));
+}
+
+/// Two messages sent at once with Esc between them: the first one's hook, refused as late, is followed by the second's.
+#[tokio::test]
+async fn a_message_right_after_an_esc_starts_its_turn_whichever_hook_comes_first() {
+    for order in [
+        ["> working", "UserPromptSubmit", "UserPromptSubmit"],
+        ["UserPromptSubmit", "> working", "UserPromptSubmit"],
+        ["UserPromptSubmit", "UserPromptSubmit", "> working"],
+    ] {
+        let mut tab = Tab::open("claude").await;
+        tab.run(&["SessionStart", "> working", "> idle"])
+            .await
+            .run(&order)
+            .await;
+        assert_eq!(tab.live().state, LiveState::Working, "{order:?}");
+    }
+    // The first one's hook never came, or was the second's after all.
+    let mut tab = Tab::open("claude").await;
+    tab.run(&["SessionStart", "> working", "> idle", "UserPromptSubmit", "> working"])
+        .await;
+    assert_eq!(tab.live().state, LiveState::Working);
+}
+
+/// Codex CLI and Antigravity send `idle` once the person types, and each harness may send `working` after its Stop.
+#[tokio::test]
+async fn idle_and_working_change_nothing_on_a_done_row() {
+    for agent in HARNESSES {
+        for after in [
+            vec!["> done", "> idle"],
+            vec!["> idle"],
+            vec!["> working"],
+            vec!["> done", "> working"],
+            vec!["> working", "> done", "> idle"],
+        ] {
+            let mut tab = Tab::open(agent).await;
+            tab.run(&turn(agent))
+                .await
+                .run(&["PostToolUse", "Stop", "settled"])
+                .await;
+            let done = tab.live();
+            assert_eq!(done.state, LiveState::Done, "{agent}");
+            tab.run(&after).await;
+            assert_eq!(tab.live(), done, "{agent} {after:?}");
+            assert_eq!((tab.told(), tab.unread()), ((0, 1), 1), "{agent} {after:?}");
+            // And the next message is a turn as ever.
+            tab.run(&turn(agent)[usize::from(agent == "claude")..]).await;
+            assert_eq!(tab.live().state, LiveState::Working, "{agent} {after:?}");
+        }
+    }
+}
+
+/// `done` before the Stop, and Claude Code's `idle` while its Stop is held, take nothing from the turn.
+#[tokio::test]
+async fn a_done_reported_before_the_stop_waits_for_it() {
+    for steps in [
+        vec!["> done", "Stop", "settled"],
+        vec!["Stop", "> done", "> idle", "settled"],
+    ] {
+        let mut tab = Tab::open("claude").await;
+        tab.run(&turn("claude")).await.run(&["PostToolUse"]).await;
+        tab.run(&steps[..1]).await;
+        assert_eq!(tab.live().state, LiveState::Working, "{steps:?}");
+        tab.run(&steps[1..]).await;
+        assert_eq!(tab.live().state, LiveState::Done, "{steps:?}");
+        assert_eq!((tab.told(), tab.unread()), ((0, 1), 1), "{steps:?}");
+    }
+}
+
+/// Antigravity's plan review reports `blocked` right after its Stop: one wait, in the place of Done, in either order.
+#[tokio::test]
+async fn a_plan_review_after_the_stop_takes_the_place_of_done() {
+    for order in [["Stop", "> blocked permission"], ["> blocked permission", "Stop"]] {
+        let mut tab = Tab::open("antigravity").await;
+        tab.run(&turn("antigravity")).await.run(&["PostToolUse"]).await;
+        tab.run(&order).await;
+        assert_eq!(tab.live().state, LiveState::NeedsPermission, "{order:?}");
+        assert_eq!(tab.told().0, 1, "{order:?}");
+        assert!(tab.closed(), "{order:?}");
+        tab.run(&["> working"]).await;
+        assert_ne!(tab.live().state, LiveState::NeedsPermission, "{order:?}");
+        tab.run(&["PreInvocation"]).await;
+        assert_eq!(tab.live().state, LiveState::Working, "{order:?}");
+        assert_eq!(tab.told().0, 1, "{order:?}");
+        // No hook ever told of it, so its end is the guard's too.
+        assert!(!tab.closed(), "{order:?}");
+    }
+}
+
+/// A subagent's request, with the turn in front still going and after its Stop. A no ends only the subagent's.
+#[tokio::test]
+async fn a_subagents_wait_shows_on_the_row_and_its_no_doesnt_end_the_turn_in_front() {
+    let root = |blocked: &'static str, over: &'static str| [blocked, over];
+    for [blocked, over] in [
+        root("> blocked permission", "> working"),
+        root("> blocked permission id=a1", "> clear id=a1"),
+        root("> blocked permission id=a1", "> idle id=a1"),
+    ] {
+        for hook_first in [true, false] {
+            let why = format!("{blocked}, hook first {hook_first}");
+            let mut tab = Tab::open("claude").await;
+            tab.run(&["SessionStart", "> working", "UserPromptSubmit", "SubagentStart:sub"])
+                .await;
+            let asks = if hook_first {
+                ["PermissionRequest:sub", blocked]
+            } else {
+                [blocked, "PermissionRequest:sub"]
+            };
+            tab.run(&asks).await;
+            assert_eq!(tab.live().state, LiveState::NeedsPermission, "{why}");
+            tab.run(&[over]).await;
+            assert_eq!(tab.live().state, LiveState::Working, "{why}");
+            assert!(tab.closed(), "{why}");
+            assert_eq!((tab.told(), tab.unread()), ((1, 0), 0), "{why}");
+            tab.run(&["PostToolUse", "Stop"]).await;
+        }
+    }
+}
+
+/// Codex CLI's subagent after the parent's Stop: the no is a `done` with no hook, and the row says Done again.
+#[tokio::test]
+async fn a_subagents_no_after_the_parents_stop_brings_the_done_back() {
+    for order in [
+        ["PermissionRequest:sub", "> blocked permission"],
+        ["> blocked permission", "PermissionRequest:sub"],
+    ] {
+        let mut tab = Tab::open("codex").await;
+        tab.run(&turn("codex")).await;
+        tab.run(&["PostToolUse", "Stop", "> done"]).await;
+        assert_eq!((tab.told(), tab.unread()), ((0, 1), 1));
+        tab.run(&order).await;
+        assert_eq!(tab.live().state, LiveState::NeedsPermission, "{order:?}");
+        tab.run(&["> done"]).await;
+        assert_eq!(tab.live().state, LiveState::Done, "{order:?}");
+        // The Done was told and counted before the wait.
+        assert_eq!((tab.told(), tab.unread()), ((1, 1), 1), "{order:?}");
+    }
+}
+
+/// #719: a harness that reports nothing keeps its answer keys.
+#[tokio::test]
+async fn the_answer_keys_stay_with_no_reports() {
+    for agent in ["claude", "codex"] {
+        for key in ["key Enter", "key Esc"] {
+            let mut tab = Tab::open(agent).await;
+            tab.run(&["SessionStart", "UserPromptSubmit", "PreToolUse", "PermissionRequest"])
+                .await;
+            assert_eq!(tab.live().state, LiveState::NeedsPermission, "{agent}");
+            tab.run(&[key]).await;
+            assert_eq!(tab.live().state, LiveState::Working, "{agent} {key}");
+            assert!(!tab.closed(), "{agent} {key}");
+        }
+    }
+}
+
+/// A key opens the guard as it did, and only the harness's own word ends a wait it still reports.
+#[tokio::test]
+async fn an_answer_key_opens_nothing_while_the_wait_is_reported() {
+    for order in [
+        ["PermissionRequest", "> blocked permission"],
+        ["> blocked permission", "PermissionRequest"],
+    ] {
+        let mut tab = Tab::open("claude").await;
+        tab.run(&turn("claude"))
+            .await
+            .run(&order)
+            .await
+            .run(&["key Enter"])
+            .await;
+        assert!(tab.closed(), "{order:?}");
+        assert_eq!(tab.live().state, LiveState::NeedsPermission, "{order:?}");
+        tab.run(&["> working"]).await;
+        assert!(!tab.closed(), "{order:?}: the key and the report, both");
+        assert_eq!(tab.live().state, LiveState::Working, "{order:?}");
+        assert_eq!(tab.told(), (1, 0), "{order:?}");
+    }
+}
+
+/// A bell and a terminal notification say nothing in a tab whose harness reports, and raise a wait as before in one whose
+/// harness doesn't.
+#[tokio::test]
+async fn a_bell_raises_no_wait_where_the_harness_reports() {
+    for mark in [Mark::Bell, Mark::Notify(Some("Codex wants to run a command".into()))] {
+        for reports in [true, false] {
+            let mut tab = Tab::open("codex").await;
+            if reports {
+                tab.run(&["> working", "> done", "> clear"]).await;
+            }
+            tab.st.registry().mark(&tab.id, mark.clone(), &away());
+            tab.look();
+            assert_eq!(tab.row().attention.is_none(), reports, "{mark:?}");
+            assert_eq!(tab.told().0, usize::from(!reports), "{mark:?}");
+        }
+    }
+}

@@ -646,6 +646,8 @@ async fn fold_live_with(
     })
     .await
     .unwrap_or((None, None, None));
+    // The person's message to the session itself: a subagent's first model call is none, though Antigravity's looks like one.
+    let message = starts_prompt(agent, body) && body.get("agent_id").is_none() && own_root(body);
     // From here every write names the process the call came from (`Reporter`): a Restart may have come during the wait
     // above, and a call of the process it replaced then writes nothing to the new one's row (#423).
     match gate(version.as_deref()) {
@@ -667,7 +669,7 @@ async fn fold_live_with(
         Gate::Known | Gate::Newer(_) if agent == "codex" => {
             // No Done hold, subagent count or stuck check: those follow Claude Code's events.
             st.registry()
-                .update_live_event(by, body, |prev| codex::status::fold_event(prev, body, at_ms));
+                .update_live_event(by, body, message, |prev| codex::status::fold_event(prev, body, at_ms));
             if let Some(mode) = codex::status::mode_of(body) {
                 st.registry().set_live_mode(by, agent, mode);
             }
@@ -682,8 +684,9 @@ async fn fold_live_with(
             } else {
                 // Any hook event means agy went on: its own prompt, if one was showing, is answered.
                 st.registry().agent_prompt(by, false);
-                st.registry()
-                    .update_live(by, |prev| antigravity::status::fold_event(prev, body, at_ms));
+                st.registry().update_live_event(by, body, message, |prev| {
+                    antigravity::status::fold_event(prev, body, at_ms)
+                });
             }
             st.registry().set_status_note(by, None);
         }
@@ -716,7 +719,7 @@ async fn fold_live_with(
                 // A Stop that would read Done is held for `done_settle`: a turn that resumes within it
                 // (the next event cancels the hold) never shows Done.
                 let mut done = None;
-                st.registry().update_live_event(by, body, |prev| {
+                st.registry().update_live_event(by, body, message, |prev| {
                     match fold_event_with(prev, body, at_ms, server.as_deref()) {
                         Some(next) if is_stop(body) && next.state == LiveState::Done => {
                             done = Some(next);
@@ -747,7 +750,7 @@ async fn fold_live_with(
                         });
                     } else {
                         // Not a row that holds (another agent's): show it at once, as before.
-                        st.registry().update_live_event(by, body, |_| Some(done));
+                        st.registry().update_live_event(by, body, false, |_| Some(done));
                     }
                 }
                 if st.registry().awaits_subagents_end(by) {
@@ -2766,6 +2769,66 @@ mod tests {
                 assert!(!st.registry().awaits_answer("a"), "{why} {agent} {name}");
                 prints_a_wait(&st, app);
                 assert!(row_of(&st).attention.is_some(), "{why} {agent} {name}: its own");
+            }
+        }
+    }
+
+    /// #796 in a tab where only the hooks name the harness: a WSL tab, and `wsl` typed in a PowerShell tab. A hook and a
+    /// report of one wait are one there too, in either order, and its reported end shows and opens nothing.
+    #[tokio::test]
+    async fn a_report_and_a_hook_are_one_wait_in_a_wsl_tab_too() {
+        use crate::pty::{BlockedKind, ReportedState, StatusReport};
+        for (agent, app, version) in [("claude", "claude-code", "2.1.302"), ("codex", "codex", "0.174.0")] {
+            for report_first in [true, false] {
+                let home = tempfile::tempdir().unwrap();
+                let version = Some(version.to_string());
+                let known = tabs_named_by_hooks(home.path()).map(|(why, st)| {
+                    let st = st.with_wsl_version(version.clone());
+                    (
+                        why,
+                        match agent {
+                            "claude" => st.with_claude_version(version.clone()),
+                            _ => st.with_codex_version(version.clone()),
+                        },
+                    )
+                });
+                for (why, st) in known {
+                    let why = format!("{why} {agent}, report first: {report_first}");
+                    let says = |state, kind| {
+                        let generation = st.registry().generation("a").unwrap();
+                        let report = StatusReport {
+                            state,
+                            kind,
+                            id: None,
+                            app: Some(app.into()),
+                        };
+                        st.registry().status_reported("a", generation, report);
+                    };
+                    let tool = |name: &str| json!({"hook_event_name": name, "session_id": "s1", "tool_name": "Bash", "tool_input": {"command": "npm test"}});
+                    event(&st, agent, session_start("s1")).await;
+                    says(ReportedState::Working, None);
+                    event(&st, agent, tool("UserPromptSubmit")).await;
+                    event(&st, agent, tool("PreToolUse")).await;
+                    if report_first {
+                        says(ReportedState::Blocked, Some(BlockedKind::Permission));
+                    } else {
+                        event(&st, agent, tool("PermissionRequest")).await;
+                    }
+                    let first = row_of(&st).live.expect(&why);
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    if report_first {
+                        event(&st, agent, tool("PermissionRequest")).await;
+                    } else {
+                        says(ReportedState::Blocked, Some(BlockedKind::Permission));
+                    }
+                    let both = row_of(&st).live.unwrap();
+                    assert_eq!(both.state, LiveState::NeedsPermission, "{why}");
+                    assert_eq!(both.since_ms, first.since_ms, "{why}");
+                    assert_eq!(both.detail.as_deref(), Some("npm test"), "{why}");
+                    says(ReportedState::Idle, None);
+                    assert_eq!(row_of(&st).live.unwrap().state, LiveState::Idle, "{why}");
+                    assert!(st.registry().awaits_answer("a"), "{why}");
+                }
             }
         }
     }

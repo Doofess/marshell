@@ -11,12 +11,12 @@
 //! - In a tab with an `ssh` in front, and at the shell's prompt, nobody's is taken.
 //! - The shell's prompt, the harness's exit, a Restart and a full reset drop them all.
 //!
-//! A tab with a live status from hooks takes nothing from here yet: #796 joins the two. Each record has what that needs, its
-//! id, its times and its place in one order (`Reports::next`), from which a hook can take its own.
+//! Where the harness's hooks speak too, `registry::joined` makes one status of the two.
 
+use super::question::Said;
 use super::{Entry, Registry};
 use crate::pty::{BlockedKind, ReportedState, StatusReport};
-use stackade_protocol::api::{AskedFor, Attention, CommandState, SessionState};
+use stackade_protocol::api::{AskedFor, Attention, CommandState, LiveState, SessionState};
 use std::time::{Duration, Instant};
 
 /// The records a tab keeps, as the protocol says. Past it the least recently updated goes, one that waits last: a wait's
@@ -34,12 +34,25 @@ pub(super) struct Reports {
     last: u64,
     /// The process whose start the records were judged by, and when it can report first (`Registry::reports_before`).
     judged_by: Option<(u32, Instant)>,
-    /// A wait was reported after that process ended, before the watcher looked again: none shows until its next reading
-    /// says whose they are.
+    /// Something was reported after that process ended, before the watcher looked again: no wait shows, and nothing ends
+    /// one, until its next reading says whose it is.
     ended: bool,
     /// The harnesses whose waits don't show, since their live status is switched off: `State::status_off`, as of the last
     /// report and each change of it.
     pub(super) off: Vec<String>,
+    /// The harness that reported last, and when: it reports this way, also once it cleared its records.
+    spoke: Option<(&'static str, Instant)>,
+}
+
+/// A wait that stands, as `registry::joined` compares them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Standing {
+    /// Its place in the order, by which it is known.
+    pub(super) began: u64,
+    pub(super) began_at: Instant,
+    pub(super) kind: Option<BlockedKind>,
+    /// The time of the hooks' wait that is this one.
+    pub(super) hook_ms: Option<u64>,
 }
 
 /// The last report of one record of one harness.
@@ -53,8 +66,11 @@ struct Record {
     kind: Option<BlockedKind>,
     /// When the wait began, for a blocked record, else when it came, in ms since the Unix epoch.
     since_ms: u64,
-    /// The report's place in the order in which that began.
+    /// The report's place in the order in which that began, and when it came.
     began: u64,
+    began_at: Instant,
+    /// What the hooks said of the same wait, with their own time of it. `since_ms` is the earlier of the two.
+    said: Option<Said>,
     /// The last report's place in the order, and when it came.
     order: u64,
     at: Instant,
@@ -104,7 +120,7 @@ impl Reports {
     }
 
     /// Folds `report`. `named`: the harness the row names.
-    fn take(&mut self, report: StatusReport, named: Option<&str>, now_ms: u64) {
+    pub(super) fn take(&mut self, report: StatusReport, named: Option<&str>, now_ms: u64) {
         let StatusReport { state, kind, id, app } = report;
         let id = id.as_deref();
         let by_name = app.is_some();
@@ -126,6 +142,11 @@ impl Reports {
         let Some(harness) = harness else {
             return;
         };
+        let now = Instant::now();
+        // A name the row's harness doesn't give itself (a printed file's) says nothing of whether that one reports.
+        if named.is_none_or(|named| named == harness) {
+            self.spoke = Some((harness, now));
+        }
         let order = self.next();
         let before = self
             .records
@@ -147,9 +168,100 @@ impl Reports {
             kind,
             since_ms: same.as_ref().map_or(now_ms, |r| r.since_ms),
             began: same.as_ref().map_or(order, |r| r.began),
+            began_at: same.as_ref().map_or(now, |r| r.began_at),
+            said: same.and_then(|r| r.said),
             order,
-            at: Instant::now(),
+            at: now,
         });
+    }
+
+    pub(super) fn spoke(&self) -> Option<&'static str> {
+        self.spoke.map(|(harness, _)| harness)
+    }
+
+    /// The waits of `harness` that stand, the oldest first.
+    pub(super) fn standing(&self, harness: Option<&str>) -> Vec<Standing> {
+        let of = self.records.iter().filter(|r| r.waits() && Some(r.harness) == harness);
+        let mut standing: Vec<_> = of
+            .map(|r| Standing {
+                began: r.began,
+                began_at: r.began_at,
+                kind: r.kind,
+                hook_ms: r.said.as_ref().map(|said| said.since_ms),
+            })
+            .collect();
+        standing.sort_by_key(|wait| wait.began);
+        standing
+    }
+
+    /// The last report of `harness`'s root record: its place in the order, and its state.
+    pub(super) fn root(&self, harness: Option<&str>) -> Option<(u64, ReportedState)> {
+        let root = self
+            .records
+            .iter()
+            .find(|r| r.id.is_none() && Some(r.harness) == harness)?;
+        Some((root.order, root.state))
+    }
+
+    /// Whether the hooks' wait of `hook_ms` is one that stands here.
+    pub(super) fn is_joined(&self, hook_ms: u64) -> bool {
+        let mut said = self.records.iter().filter_map(|r| r.said.as_ref());
+        said.any(|said| said.since_ms == hook_ms)
+    }
+
+    /// The wait that began at `began` was told of elsewhere too, at `since_ms`, and by a hook as `said`: it keeps the
+    /// earlier time.
+    pub(super) fn join(&mut self, began: u64, said: Option<Said>, since_ms: u64) {
+        if let Some(wait) = self.records.iter_mut().find(|r| r.began == began) {
+            wait.since_ms = wait.since_ms.min(since_ms);
+            wait.said = said;
+        }
+    }
+
+    /// The hooks told of another request while the wait that began at `began` stands: the row says that one, with its own
+    /// time, so it is told.
+    pub(super) fn replace(&mut self, began: u64, said: Said) {
+        if let Some(wait) = self.records.iter_mut().find(|r| r.began == began) {
+            wait.since_ms = said.since_ms;
+            wait.said = Some(said);
+        }
+    }
+
+    /// What a live status says of the wait of the record at `at`: the hooks' words, or StackADE's for its kind.
+    pub(super) fn says(&self, at: usize) -> Said {
+        let wait = &self.records[at];
+        let said = wait.said.clone().unwrap_or_else(|| Said {
+            state: match wait.kind {
+                Some(BlockedKind::Permission) => LiveState::NeedsPermission,
+                _ => LiveState::NeedsQuestion,
+            },
+            phrase: words(wait.kind).0.to_string(),
+            detail: None,
+            since_ms: 0,
+        });
+        Said {
+            since_ms: wait.since_ms,
+            ..said
+        }
+    }
+
+    /// The attention that tells of the wait of the record at `at` on a row without a live status, whose attention is
+    /// `now`. A bell that rang with it is the same wait.
+    pub(super) fn attention(&mut self, at: usize, now: Option<&Attention>) -> Attention {
+        let wait = &mut self.records[at];
+        if let Some(bell) = now.filter(|a| a.asked_for.is_none())
+            && wait.since_ms.abs_diff(bell.since_ms) <= RINGS_WITH_IT.as_millis() as u64
+        {
+            // The time is what makes the two one notification (`notify::engine`).
+            wait.since_ms = bell.since_ms;
+        }
+        let (message, asked_for) = words(wait.kind);
+        Attention {
+            message: Some(message.to_string()),
+            since_ms: wait.since_ms,
+            limited: false,
+            asked_for: Some(asked_for),
+        }
     }
 }
 
@@ -188,12 +300,24 @@ impl Entry {
         (!self.launched_running() || self.displaced_by.is_some()).then_some(pid)
     }
 
-    /// Where the wait that counts is: the oldest of the row's harness, and none while hooks give the row a live status.
-    fn reported_wait_at(&self) -> Option<usize> {
-        if self.info.state != SessionState::Running || self.info.live.is_some() || self.info.ssh.is_some() {
+    /// Whether what is reported now may be another program's than the harness the row names (`Reports::ended`).
+    pub(super) fn reporter_ended(&self) -> bool {
+        self.reports.ended && self.judged_in_front().is_some()
+    }
+
+    /// Whether the live status of the row's harness is switched off.
+    pub(super) fn reports_off(&self) -> bool {
+        let harness = self.reporting_harness();
+        harness.is_some_and(|harness| self.reports.off.iter().any(|off| off == harness))
+    }
+
+    /// Where the wait that counts is: the oldest of the row's harness. None once its session ended.
+    pub(super) fn reported_wait_at(&self) -> Option<usize> {
+        let ended = self.hooked.as_ref().is_some_and(|live| live.state == LiveState::Ended);
+        if self.info.state != SessionState::Running || self.info.ssh.is_some() || ended {
             return None;
         }
-        if self.reports.ended && self.judged_in_front().is_some() {
+        if self.reporter_ended() {
             return None;
         }
         let harness = self.reporting_harness()?;
@@ -211,53 +335,19 @@ impl Entry {
         self.reported_wait_at().is_some()
     }
 
-    /// Puts the reported wait on the row, or takes it off: the one writer of an attention with `asked_for`. None shows for a
-    /// harness whose live status is switched off, whose row says what its output does alone. Call it after each change to
-    /// the records, the row's harness, its `ssh`, its live status or that switch. True when the row changed.
-    pub(super) fn show_reported(&mut self) -> bool {
-        let switched_off = |at: &usize| {
-            self.reports
-                .off
-                .iter()
-                .any(|off| off == self.reports.records[*at].harness)
-        };
-        let Some(at) = self.reported_wait_at().filter(|at| !switched_off(at)) else {
-            return self.info.attention.take_if(|a| a.asked_for.is_some()).is_some();
-        };
-        let wait = &mut self.reports.records[at];
-        if let Some(bell) = self.info.attention.as_ref().filter(|a| a.asked_for.is_none())
-            && wait.since_ms.abs_diff(bell.since_ms) <= RINGS_WITH_IT.as_millis() as u64
-        {
-            // The time is what makes the two one notification (`notify::engine`).
-            wait.since_ms = bell.since_ms;
-        }
-        let (message, asked_for) = words(wait.kind);
-        let next = Attention {
-            message: Some(message.to_string()),
-            since_ms: wait.since_ms,
-            limited: false,
-            asked_for: Some(asked_for),
-        };
-        if self.info.attention.as_ref() == Some(&next) {
-            return false;
-        }
-        self.agent_prompt = false;
-        self.info.attention = Some(next);
-        true
-    }
-
     /// Whatever reported is gone. True when the row changed.
     pub(super) fn drop_reports(&mut self) -> bool {
         self.reports.records.clear();
         self.reports.judged_by = None;
         self.reports.ended = false;
-        self.show_reported()
+        self.reports.spoke = None;
+        self.show_status()
     }
 
     /// A hook names the harness, or says that it started: whatever was reported before (a printed file, another harness)
     /// wasn't it. No recorded harness runs a hook while the question it starts with, a folder to trust, is open, so none of
     /// its own waits goes (`docs/research/2026-12-31-*-waits.md`); Antigravity's status line may run on its first screens,
-    /// which stay hidden where it is set up (#796, #799). True when the row changed.
+    /// which stay hidden where it is set up (#799). True when the row changed.
     pub(super) fn reported_before_a_hook(&mut self) -> bool {
         self.drop_reports()
     }
@@ -267,26 +357,28 @@ impl Entry {
     pub(super) fn reporter_left(&mut self) {
         let harness = self.reporting_harness().map(String::from);
         self.reports.records.retain(|r| harness.as_deref() == Some(r.harness));
+        self.reports.spoke = self
+            .reports
+            .spoke
+            .filter(|(spoke, _)| harness.as_deref() == Some(*spoke));
     }
 }
 
 impl Registry {
     /// A program in the tab's process `generation` reported its status (OSC 7501). Kept for the row's harness, or until the
-    /// row names one, and shown while it counts (`Entry::show_reported`); the shell panel's shell keeps its for the row it
+    /// row names one, and shown while it counts (`Entry::show_status`); the shell panel's shell keeps its for the row it
     /// may become. Broadcasts only on a change.
     pub fn status_reported(&self, tab_id: &str, generation: u64, report: StatusReport) {
         // Asked off the lock. `codex & type evil.txt`: the row names the harness until the watcher looks again.
-        let ended = (report.state == ReportedState::Blocked)
-            .then(|| self.judged_in_front(tab_id))
-            .flatten()
+        let ended = self
+            .judged_in_front(tab_id)
             .filter(|pid| crate::pty::process_gone(*pid));
         self.change_reports(tab_id, generation, |entry| {
             if ended.is_some() && entry.judged_in_front() == ended {
                 entry.reports.ended = true;
             }
             if entry.takes_program_status() {
-                let named = entry.reporting_harness().map(String::from);
-                entry.reports.take(report, named.as_deref(), now_ms());
+                entry.hear(report, now_ms());
             }
         });
     }
@@ -308,6 +400,7 @@ impl Registry {
                 entry.reports.judged_by = Some((pid, since));
                 entry.reports.ended = false;
                 entry.reports.records.retain(|r| r.at >= since);
+                entry.reports.spoke = entry.reports.spoke.filter(|(_, at)| *at >= since);
             }
         });
     }
@@ -320,12 +413,13 @@ impl Registry {
     /// The harnesses whose live status is switched off in Settings (`Settings::status_off`), from now on: what they report
     /// shows nothing and tells nobody. Broadcasts only on a change.
     pub fn live_status_off(&self, harnesses: &[String]) {
+        let view = self.view_source();
         let mut state = self.state.lock().unwrap();
         state.status_off = harnesses.to_vec();
         let mut changed = false;
         for entry in &mut state.open {
             entry.reports.off = harnesses.to_vec();
-            changed |= entry.show_reported();
+            changed |= entry.show_and_count(false, &view);
         }
         // The shell panel's shell takes it with its next report, or once it is a row (`adopt`).
         if changed {
@@ -334,6 +428,7 @@ impl Registry {
     }
 
     fn change_reports(&self, tab_id: &str, generation: u64, change: impl FnOnce(&mut Entry)) {
+        let view = self.view_source();
         let mut state = self.state.lock().unwrap();
         let on_list = state.open.iter().any(|e| e.info.tab_id == tab_id);
         let off = state.status_off.clone();
@@ -342,7 +437,7 @@ impl Registry {
         };
         entry.reports.off = off;
         change(entry);
-        if entry.show_reported() && on_list {
+        if entry.show_and_count(false, &view) && on_list {
             self.tx.send_replace(state.snapshot());
         }
     }
@@ -793,21 +888,63 @@ mod tests {
         assert_dropped(&reg, "an ssh is in front");
     }
 
-    /// #796 joins the hooks and the reports. Until then the hooks' status has the row, as today.
+    /// A wait no hook ever told of, on a row with a live status from hooks: the report raises it there, and its end is the
+    /// report's to say, for StackADE's typing too. Working, Done and an error stay the hooks' to say.
     #[test]
-    fn a_tab_with_a_live_status_from_hooks_takes_nothing_from_reports() {
+    fn a_wait_no_hook_knew_of_is_the_reports_alone() {
+        for (state, over) in [
+            (LiveState::Idle, "state=clear"),
+            (LiveState::Working, "state=working:app=codex"),
+            (LiveState::Done, "state=done:app=codex"),
+        ] {
+            let (reg, _) = tab(Some("codex"));
+            reg.update_live("a", |_| Some(live(state)));
+            let before = row(&reg);
+            for says in ["working", "done", "error"] {
+                prints(&reg, &format!("state={says}:app=codex"));
+                assert_eq!(row(&reg), before, "{state:?} {says}");
+            }
+            prints(&reg, ASKS);
+            let asks = row(&reg);
+            assert_eq!(asks.live.unwrap().state, LiveState::NeedsPermission, "{state:?}");
+            assert_eq!(asks.attention, None, "{state:?}: said once");
+            assert!(reg.awaits_answer("a"), "{state:?}");
+            prints(&reg, over);
+            assert_eq!(row(&reg), before, "{state:?}");
+            assert!(!reg.awaits_answer("a"), "{state:?}");
+        }
+    }
+
+    /// The first hook of a row that waits already (a folder to trust, answered as the hook comes) keeps the wait.
+    #[test]
+    fn a_wait_goes_on_when_the_first_hook_comes() {
         let (reg, _) = tab(Some("codex"));
         prints(&reg, ASKS);
+        let since_ms = row(&reg).attention.unwrap().since_ms;
         reg.update_live("a", |_| Some(live(LiveState::Idle)));
-        assert_eq!(row(&reg).attention, None);
-        assert!(!reg.awaits_answer("a"));
-        prints(&reg, TRUST);
-        assert_eq!(row(&reg).attention, None);
-        assert_eq!(row(&reg).live.unwrap().state, LiveState::Idle);
-        let before = reg.snapshot();
-        for body in ["state=working:app=codex", "state=done:app=codex", "state=clear"] {
+        let now = row(&reg);
+        assert_eq!(now.attention, None);
+        let said = now.live.unwrap();
+        assert_eq!((said.state, said.since_ms), (LiveState::NeedsPermission, since_ms));
+        assert_eq!(said.phrase, "Needs Permission");
+        assert!(reg.awaits_answer("a"));
+    }
+
+    /// With the switch off the hooks fold nothing, but the row may still have what they said before it.
+    #[test]
+    fn with_live_status_off_a_report_joins_and_ends_nothing() {
+        let (reg, _) = tab(Some("codex"));
+        reg.update_live("a", |_| Some(live(LiveState::Working)));
+        reg.live_status_off(&["codex".into()]);
+        let before = row(&reg);
+        for body in [
+            ASKS,
+            "state=idle:app=codex",
+            "state=working:app=codex",
+            "state=idle:app=codex",
+        ] {
             prints(&reg, body);
-            assert_eq!(reg.snapshot().sessions, before.sessions, "{body}");
+            assert_eq!(row(&reg), before, "{body}");
         }
     }
 

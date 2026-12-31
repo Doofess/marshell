@@ -1,0 +1,487 @@
+//! What a row says where its harness speaks twice: through its hooks and in its output (`registry::program_status`, #796).
+//!
+//! The two are kept apart. `Entry::hooked` is the status as the hooks and the person's keys leave it, and nothing here says
+//! that a question in it is over: **the guard on StackADE's own typing reads that one** (`Entry::awaits_answer`), and beside
+//! it only whether a reported wait stands. So a report can close the guard and never open it for a wait a hook knew of.
+//! The row, `SessionInfo::live`, is worked out from both (`Entry::show_status`):
+//!
+//! - A reported wait and a hook's are one, whichever came first: it has the earlier time, which is what makes it one
+//!   notification (`notify::engine`), and the hook's words, which name the tool.
+//! - It is over on the row once the harness reports any other state. The hooks' word of it stays in `hooked`, and the row
+//!   shows what is under it: the turn that goes on, or the one that had ended.
+//! - `idle` in a turn ends it as interrupted. What is still on its way from that turn doesn't start it again; the next
+//!   message does.
+//!
+//! Working and Done stay the hooks' own.
+
+use super::question::Said;
+use super::{Entry, ViewSource, turns};
+use crate::agents::claude::status::WAITING_PHRASE;
+use crate::agents::common::{WORKING, blank};
+use crate::pty::{BlockedKind, ReportedState, StatusReport};
+use stackade_protocol::api::{Attention, LiveState, LiveStatus, SessionState};
+use std::time::{Duration, Instant};
+
+/// How long after a wait began, or a turn was cut short, its own hook may still come: the harness starts a program for each
+/// one, which a busy PC keeps waiting. Past it, a hook is a new one's.
+const HOOK_COMES_LATE: Duration = Duration::from_secs(5);
+
+/// How long after a wait began its `permission_prompt` notification may come (`question::NOTICE_MS`).
+const NOTICE_COMES_LATE: Duration = Duration::from_millis(super::question::NOTICE_MS);
+
+/// What joins a row's two sources. The harness leaving and a new process take it all.
+#[derive(Debug, Default)]
+pub(super) struct Joined {
+    /// The times of the hooks' waits that are over on the row, by which each is known.
+    over: Vec<u64>,
+    /// What the row would say if no question were open, while `hooked` says that one is.
+    under: Option<Said>,
+    /// The last reported wait that ended.
+    ended: Option<Ended>,
+    interrupted: Option<Interrupted>,
+    /// The hook of the turn's message has come.
+    message: bool,
+    /// The last thing the row said beside a wait: a turn that shows again once a wait is over was counted before.
+    counted: Option<(LiveState, u64)>,
+}
+
+#[derive(Debug)]
+struct Ended {
+    began: Instant,
+    ended: Instant,
+    kind: Option<BlockedKind>,
+    /// A hook told of it too, so the next one is another wait's.
+    claimed: bool,
+}
+
+/// The harness reported that the turn was cut short.
+#[derive(Debug)]
+struct Interrupted {
+    at: Instant,
+    /// The hook of that turn's message hasn't come yet (Esc right after sending).
+    message_comes: bool,
+    /// It came, and was refused.
+    message_came: bool,
+}
+
+pub(super) fn waits(live: &LiveStatus) -> bool {
+    matches!(live.state, LiveState::NeedsPermission | LiveState::NeedsQuestion)
+}
+
+fn said(state: LiveState, phrase: &str, since_ms: u64) -> Said {
+    Said {
+        state,
+        phrase: phrase.to_string(),
+        detail: None,
+        since_ms,
+    }
+}
+
+impl Joined {
+    /// Whether a hook that tells of a new wait, while none is reported, tells late of the last one that was.
+    fn told_late(&self, next: &LiveStatus, notification: bool) -> bool {
+        let question = next.state == LiveState::NeedsQuestion;
+        self.ended.as_ref().is_some_and(|ended| {
+            if notification {
+                return ended.began.elapsed() <= NOTICE_COMES_LATE;
+            }
+            !ended.claimed
+                && ended.began.elapsed() <= HOOK_COMES_LATE
+                && (ended.kind == Some(BlockedKind::Question)) == question
+        })
+    }
+}
+
+impl Entry {
+    /// Whether the harness's reports count for the row: it has reported since it is the row's, and its live status isn't
+    /// switched off.
+    pub(super) fn hears_reports(&self) -> bool {
+        self.reports.spoke().is_some() && self.reports.spoke() == self.reporting_harness() && !self.reports_off()
+    }
+
+    /// Folds `report` into the records, and what it says of a wait or a turn into the row. Show it after
+    /// (`show_status`).
+    pub(super) fn hear(&mut self, report: StatusReport, now_ms: u64) {
+        let harness = self.reporting_harness().map(String::from);
+        let before = self.reports.standing(harness.as_deref());
+        let root_before = self.reports.root(harness.as_deref());
+        self.reports.take(report, harness.as_deref(), now_ms);
+        // With live status off a report changes nothing on the row; the guard reads the records themselves.
+        if harness.is_none() || self.reports_off() || self.reporter_ended() {
+            return;
+        }
+        let after = self.reports.standing(harness.as_deref());
+        for wait in before.iter().filter(|w| !after.iter().any(|a| a.began == w.began)) {
+            self.joined.ended = Some(Ended {
+                began: wait.began_at,
+                ended: Instant::now(),
+                kind: wait.kind,
+                claimed: wait.hook_ms.is_some(),
+            });
+            self.joined.over.extend(wait.hook_ms);
+        }
+        if !before.is_empty() && after.is_empty() {
+            self.wait_is_over(now_ms);
+        }
+        for wait in after.iter().filter(|w| !before.iter().any(|b| b.began == w.began)) {
+            self.join_what_waits(wait.began);
+        }
+        let root = self.reports.root(harness.as_deref());
+        if root.map(|(order, _)| order) == root_before.map(|(order, _)| order) {
+            return;
+        }
+        match root.map(|(_, state)| state) {
+            Some(ReportedState::Working) => self.turn_goes_on(now_ms),
+            Some(ReportedState::Idle) => self.turn_left(root_before.map(|(_, state)| state), now_ms),
+            Some(ReportedState::Blocked) => {}
+            _ => self.joined.message = false,
+        }
+    }
+
+    /// No reported wait stands any more, so whatever a hook told of one is over on the row too: one prompt shows at a time,
+    /// and one queued behind it is reported anew.
+    fn wait_is_over(&mut self, now_ms: u64) {
+        self.joined.over.extend(self.asked.said_at());
+        if let Some(live) = self.hooked.as_ref().filter(|live| waits(live)) {
+            self.joined.over.push(live.since_ms);
+            let stays = |under: &Said| {
+                matches!(under.state, LiveState::Done | LiveState::Error) || under.phrase == WAITING_PHRASE
+            };
+            if !self.joined.under.as_ref().is_some_and(stays) {
+                self.joined.under = Some(said(LiveState::Working, WORKING, now_ms));
+            }
+        }
+        self.stuck.answered(now_ms);
+    }
+
+    /// A reported wait began: what the row said of one already, by a hook or a status line, was this one.
+    fn join_what_waits(&mut self, began: u64) {
+        let hook = self.hooked.as_ref().filter(|live| {
+            waits(live) && !self.joined.over.contains(&live.since_ms) && !self.reports.is_joined(live.since_ms)
+        });
+        let told = hook.map(Said::of);
+        let prompt = self.info.attention.as_ref().filter(|a| a.limited).map(|a| a.since_ms);
+        if let Some(since_ms) = told.as_ref().map(|told| told.since_ms).or(prompt) {
+            self.reports.join(began, told, since_ms);
+        }
+    }
+
+    /// A hook tells of a wait it hadn't told of, `next`. `notification`: by Claude Code's `permission_prompt`, which comes
+    /// seconds after the request and is never a wait of its own beside a reported one.
+    pub(super) fn hook_waits(&mut self, next: &LiveStatus, notification: bool) {
+        if !self.hears_reports() {
+            return;
+        }
+        let standing = self.reports.standing(self.reporting_harness());
+        if let Some(first) = standing.first() {
+            match standing.iter().find(|w| w.hook_ms.is_none()) {
+                Some(unclaimed) => self.reports.join(unclaimed.began, Some(Said::of(next)), u64::MAX),
+                None if notification => {}
+                // A second request beside the first is a wait of its own, as it is with no reports.
+                None => self.reports.replace(first.began, Said::of(next)),
+            }
+            return;
+        }
+        if self.joined.interrupted.is_some() || self.joined.told_late(next, notification) {
+            self.joined.over.push(next.since_ms);
+            if let Some(ended) = &mut self.joined.ended {
+                ended.claimed = true;
+            }
+        }
+    }
+
+    /// Whether a prompt that Antigravity's status line tells of, while none is reported, can only be the last one's: the
+    /// line was written before the answer.
+    pub(super) fn prompt_told_late(&self) -> bool {
+        let just_ended = |ended: &Ended| ended.ended.elapsed() <= HOOK_COMES_LATE;
+        self.hears_reports()
+            && (self.joined.interrupted.is_some() || self.joined.ended.as_ref().is_some_and(just_ended))
+    }
+
+    /// The harness works: whatever cut the last turn short is over. A message refused as that turn's was this one's, or
+    /// this one's is on its way.
+    fn turn_goes_on(&mut self, now_ms: u64) {
+        if self.joined.interrupted.take().is_some_and(|i| i.message_came) {
+            self.joined.message = true;
+            self.put_under(said(LiveState::Working, "Thinking", now_ms));
+        }
+    }
+
+    /// The harness is idle again. `before`: what it reported last. After a turn's end it says so once the person types,
+    /// which changes nothing; in a turn it was cut short.
+    fn turn_left(&mut self, before: Option<ReportedState>, now_ms: u64) {
+        let message = std::mem::take(&mut self.joined.message);
+        let ended = matches!(
+            before,
+            Some(ReportedState::Done | ReportedState::Error | ReportedState::Idle)
+        );
+        if ended || self.pending_done.is_some() {
+            return;
+        }
+        let state = match &self.hooked {
+            Some(live) if waits(live) => self.joined.under.as_ref().map(|under| under.state),
+            live => live.as_ref().map(|live| live.state),
+        };
+        let in_turn = state == Some(LiveState::Working) && !self.waiting;
+        if !in_turn && before.is_none() {
+            return;
+        }
+        self.joined.interrupted = Some(Interrupted {
+            at: Instant::now(),
+            message_comes: !message && !in_turn,
+            message_came: false,
+        });
+        if in_turn {
+            self.put_under(said(LiveState::Idle, "", now_ms));
+        }
+    }
+
+    /// Puts `now` on the hooks' status, or under the question it says is open, which stays for the guard.
+    fn put_under(&mut self, now: Said) {
+        match &mut self.hooked {
+            Some(live) if !waits(live) => now.put_on(live),
+            Some(_) => self.joined.under = Some(now),
+            None => {}
+        }
+    }
+
+    /// The hook of a message came. True where it is the one of a turn that was cut short before it came, which starts
+    /// nothing.
+    pub(super) fn message_came_late(&mut self) -> bool {
+        if let Some(cut) = &mut self.joined.interrupted
+            && cut.message_comes
+            && cut.at.elapsed() <= HOOK_COMES_LATE
+        {
+            cut.message_comes = false;
+            cut.message_came = true;
+            return true;
+        }
+        self.joined.interrupted = None;
+        self.joined.message = true;
+        false
+    }
+
+    /// Notes what `next`, the status an event folded to, says beside an open question. After an interrupt an event of the
+    /// turn that was cut short doesn't start it again: it reads Idle, with its numbers.
+    pub(super) fn note_under(&mut self, next: &mut LiveStatus) {
+        let before = self.hooked.as_ref();
+        if waits(next) {
+            if before.is_none_or(|live| !waits(live)) {
+                self.joined.under = Some(before.map_or_else(|| Said::of(&blank(next.since_ms)), Said::of));
+            }
+            return;
+        }
+        if self.joined.interrupted.is_some() && next.state == LiveState::Working {
+            let since_ms = before
+                .filter(|live| live.state == LiveState::Idle)
+                .map_or(next.since_ms, |live| live.since_ms);
+            said(LiveState::Idle, "", since_ms).put_on(next);
+        }
+        if before.is_some_and(waits) {
+            let mut now = Said::of(next);
+            if let Some(under) = self.joined.under.as_ref().filter(|under| under.state == now.state) {
+                now.since_ms = under.since_ms;
+            }
+            self.joined.under = Some(now);
+        }
+    }
+
+    /// Puts on the row what the hooks and the reports say together: the one writer of `info.live`, and of an attention
+    /// with `asked_for`, which a wait gets on a row without a live status. None shows for a harness whose live status is
+    /// switched off, whose row says what its output does alone. Call it after each change to `hooked`, the records, the
+    /// row's harness, its `ssh` or that switch. True when the row changed.
+    pub(super) fn show_status(&mut self) -> bool {
+        let wait = self.reported_wait_at().filter(|_| !self.reports_off());
+        // Known no more once neither the status nor an open request has it.
+        let mut known: Vec<u64> = self.asked.said_at().collect();
+        known.extend(self.hooked.as_ref().filter(|live| waits(live)).map(|l| l.since_ms));
+        self.joined.over.retain(|at| known.contains(at));
+        let mut live = self.hooked.clone();
+        if let Some(live) = &mut live {
+            if let Some(at) = wait {
+                self.reports.says(at).put_on(live);
+            } else if waits(live)
+                && self.joined.over.contains(&live.since_ms)
+                && let Some(under) = &self.joined.under
+            {
+                under.put_on(live);
+            }
+        }
+        let attention = match wait {
+            Some(at) if live.is_none() => Some(self.reports.attention(at, self.info.attention.as_ref())),
+            // The harness's own prompt, as its status line tells it, is the wait the row shows.
+            Some(_) => self.beside_a_wait(|a| a.asked_for.is_none() && !a.limited),
+            None => self.beside_a_wait(|a| a.asked_for.is_none()),
+        };
+        // What the row says beside a wait, but a finished turn, which `count_turn` notes.
+        match &live {
+            None => self.joined.counted = None,
+            Some(live) if waits(live) || matches!(live.state, LiveState::Done | LiveState::Error) => {}
+            live => self.joined.counted = turns::key(live.as_ref()),
+        }
+        let changed = self.info.live != live || self.info.attention != attention;
+        self.info.live = live;
+        self.info.attention = attention;
+        changed
+    }
+
+    fn beside_a_wait(&self, stays: impl Fn(&Attention) -> bool) -> Option<Attention> {
+        self.info.attention.clone().filter(stays)
+    }
+
+    /// The one counting point: every writer of a finished turn's status calls this after `show_status`. Counts a turn that
+    /// finished since the row last said something beside a wait (`turns::finished`), seen at once when `view` (read only
+    /// then) shows the tab. `failed`: the event ended a turn that failed, whatever state the row shows.
+    pub(super) fn count_turn(&mut self, before: Option<(LiveState, u64)>, failed: bool, view: &ViewSource) {
+        let Some(live) = self.info.live.as_ref().filter(|live| !waits(live)) else {
+            return;
+        };
+        if turns::finished(before, live, failed) {
+            let on_screen = turns::on_screen(&view(), &self.info.tab_id);
+            self.turn_state.count(&mut self.info.turns, live.since_ms, on_screen);
+        }
+        self.joined.counted = turns::key(self.info.live.as_ref());
+    }
+
+    /// `show_status` and `count_turn`. True when the row changed.
+    pub(super) fn show_and_count(&mut self, failed: bool, view: &ViewSource) -> bool {
+        let before = self.joined.counted;
+        let changed = self.show_status();
+        if self.info.state == SessionState::Running {
+            self.count_turn(before, failed, view);
+        }
+        self.clear_stuck_outside_working();
+        changed
+    }
+}
+
+/// The recorded orders are in `tests/joined_status.rs`; here is what needs the clock moved.
+#[cfg(test)]
+mod tests {
+    use super::super::*;
+    use super::*;
+    use crate::agents::claude::status::fold_event;
+    use serde_json::{Value, json};
+
+    /// A Claude Code tab in a turn.
+    fn in_a_turn() -> Registry {
+        let reg = Registry::new();
+        let relaunch = Relaunch {
+            elevated: false,
+            profile_id: "pwsh".into(),
+            agent: Some("claude".into()),
+            cwd: "C:/work".into(),
+            mode: None,
+            name: "A".into(),
+            preset: None,
+        };
+        let generation = reg.reserve("a", relaunch);
+        reg.process_started("a", generation);
+        says(&reg, ReportedState::Working);
+        hook(&reg, "UserPromptSubmit", 1_000);
+        reg
+    }
+
+    fn says(reg: &Registry, state: ReportedState) {
+        let report = StatusReport {
+            state,
+            kind: (state == ReportedState::Blocked).then_some(BlockedKind::Permission),
+            id: None,
+            app: Some("claude-code".into()),
+        };
+        reg.status_reported("a", reg.generation("a").unwrap(), report);
+    }
+
+    fn hook(reg: &Registry, name: &str, at: u64) {
+        let body: Value = json!({
+            "hook_event_name": name, "notification_type": "permission_prompt", "tool_name": "Bash",
+            "tool_input": {"command": "npm test"},
+        });
+        reg.update_live_event("a", &body, name == "UserPromptSubmit", |prev| {
+            fold_event(prev, &body, at)
+        });
+    }
+
+    fn state(reg: &Registry) -> LiveState {
+        reg.row("a").unwrap().live.unwrap().state
+    }
+
+    /// Moves what is remembered of the last wait and the last interrupt `by` into the past.
+    fn ago(reg: &Registry, by: Duration) {
+        let mut state = reg.state.lock().unwrap();
+        let joined = &mut state.open[0].joined;
+        if let Some(ended) = &mut joined.ended {
+            ended.began -= by;
+            ended.ended -= by;
+        }
+        if let Some(cut) = &mut joined.interrupted {
+            cut.at -= by;
+        }
+    }
+
+    /// A hook that comes long after the last reported wait tells of a new one, should its own report never come: a wait
+    /// the row left out would be the worse mistake.
+    #[test]
+    fn a_hook_long_after_a_reported_wait_is_a_new_one() {
+        for (name, secs, waits) in [
+            ("PermissionRequest", 4, false),
+            ("PermissionRequest", 6, true),
+            ("Notification", 6, false),
+            ("Notification", 11, true),
+        ] {
+            let reg = in_a_turn();
+            says(&reg, ReportedState::Blocked);
+            says(&reg, ReportedState::Working);
+            ago(&reg, Duration::from_secs(secs));
+            hook(&reg, name, 9_000);
+            let shows = state(&reg) == LiveState::NeedsPermission;
+            assert_eq!(shows, waits, "{name} after {secs} s");
+            assert!(reg.awaits_answer("a"), "{name} after {secs} s");
+        }
+    }
+
+    /// The hook of a request right after one that both told of, whose own report is still on its way, shows at once.
+    #[test]
+    fn a_request_right_after_one_both_told_of_shows_before_its_report() {
+        let reg = in_a_turn();
+        says(&reg, ReportedState::Blocked);
+        hook(&reg, "PermissionRequest", 2_000);
+        says(&reg, ReportedState::Working);
+        assert_eq!(state(&reg), LiveState::Working);
+        hook(&reg, "PermissionRequest", 3_000);
+        assert_eq!(state(&reg), LiveState::NeedsPermission);
+        assert_eq!(reg.row("a").unwrap().live.unwrap().since_ms, 3_000);
+        says(&reg, ReportedState::Blocked);
+        assert_eq!(reg.row("a").unwrap().live.unwrap().since_ms, 3_000);
+    }
+
+    /// A message long after an Esc is the person's next one, though the hook of the one before it never came.
+    #[test]
+    fn a_message_long_after_an_esc_starts_a_turn() {
+        for (secs, starts) in [(4, false), (6, true)] {
+            let reg = in_a_turn();
+            hook(&reg, "Stop", 2_000);
+            says(&reg, ReportedState::Done);
+            says(&reg, ReportedState::Working);
+            says(&reg, ReportedState::Idle);
+            ago(&reg, Duration::from_secs(secs));
+            hook(&reg, "UserPromptSubmit", 9_000);
+            assert_eq!(state(&reg) == LiveState::Working, starts, "after {secs} s");
+        }
+    }
+
+    /// A harness left while it waited, and the next one in the tab has nothing of it.
+    #[test]
+    fn a_new_process_starts_with_nothing_joined() {
+        let reg = in_a_turn();
+        says(&reg, ReportedState::Blocked);
+        hook(&reg, "PermissionRequest", 2_000);
+        says(&reg, ReportedState::Idle);
+        reg.state.lock().unwrap().open[0].drop_harness_status();
+        let row = reg.row("a").unwrap();
+        assert_eq!((row.live, row.attention), (None, None));
+        assert!(!reg.awaits_answer("a"));
+        hook(&reg, "PermissionRequest", 3_000);
+        assert_eq!(state(&reg), LiveState::NeedsPermission);
+    }
+}

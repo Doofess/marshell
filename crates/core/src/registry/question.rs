@@ -8,6 +8,7 @@
 //! No harness reports the person's answer, so the key that gives one ends every open request and turns the row to plain
 //! Working (`Entry::answered_by`, #719).
 
+use super::joined::waits;
 use super::{Entry, Registry, Reporter};
 use crate::agents::claude::status::is_question_tool;
 use crate::agents::common::WORKING;
@@ -17,7 +18,7 @@ use stackade_protocol::api::{LiveState, LiveStatus, SessionMode, SessionState};
 /// How long after a permission request its `permission_prompt` notification may come: Claude Code sends it about six
 /// seconds after it asked. No longer than that needs, since a prompt whose request never reached StackADE is told by the
 /// notification alone.
-const NOTICE_MS: u64 = 10_000;
+pub(super) const NOTICE_MS: u64 = 10_000;
 
 /// What the person typed in a terminal, as far as it can answer a question there (`server::reports::typed`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,6 +70,13 @@ impl Questions {
         self.answered.as_ref().is_some_and(of)
     }
 
+    /// The time of each open request's wait, as the row's status had it.
+    pub(super) fn said_at(&self) -> impl Iterator<Item = u64> + '_ {
+        self.asked
+            .iter()
+            .filter_map(|asked| Some(asked.said.as_ref()?.since_ms))
+    }
+
     /// Keeps a new request, beside those still open. Its prompt takes the keys from here on, and its notification is its
     /// own, never the answered one's.
     fn ask(&mut self, request: &Value) {
@@ -95,13 +103,32 @@ struct Asked {
     keyed: bool,
 }
 
-/// How the row says a permission request.
-#[derive(Debug)]
-struct Said {
-    state: LiveState,
-    phrase: String,
-    detail: Option<String>,
-    since_ms: u64,
+/// What a live status says, a permission request among it, without its model and its numbers.
+#[derive(Debug, Clone)]
+pub(super) struct Said {
+    pub(super) state: LiveState,
+    pub(super) phrase: String,
+    pub(super) detail: Option<String>,
+    pub(super) since_ms: u64,
+}
+
+impl Said {
+    pub(super) fn of(live: &LiveStatus) -> Self {
+        Self {
+            state: live.state,
+            phrase: live.phrase.clone(),
+            detail: live.detail.clone(),
+            since_ms: live.since_ms,
+        }
+    }
+
+    /// Has `live` say this, and keep the rest.
+    pub(super) fn put_on(&self, live: &mut LiveStatus) {
+        live.state = self.state;
+        live.phrase = self.phrase.clone();
+        live.detail = self.detail.clone();
+        live.since_ms = self.since_ms;
+    }
 }
 
 impl Asked {
@@ -165,11 +192,14 @@ impl Entry {
     /// Whether a question waits for the person in the terminal, as far as StackADE can tell. Any key typed since counts as
     /// the answer to one that only the status tells: a dialog dismissed with Escape sends no hook, so the row goes on
     /// saying that it waits. One the harness reports itself (`registry::program_status`) is over when it says so, never by a key.
+    ///
+    /// Asked of what the hooks and the person's keys say (`hooked`), never of the row: a report that a wait is over takes
+    /// it off the row, and must not let StackADE type into a prompt a hook knew of (`registry::joined`).
     fn awaits_answer(&self) -> bool {
         self.asked.open()
             || self.agent_prompt
             || self.reports_a_wait()
-            || self.info.live.as_ref().is_some_and(|live| {
+            || self.hooked.as_ref().is_some_and(|live| {
                 matches!(live.state, LiveState::NeedsPermission | LiveState::NeedsQuestion)
                     && !self.last_input_ms.is_some_and(|at| at >= live.since_ms)
             })
@@ -185,7 +215,7 @@ impl Entry {
             asked.keyed = true;
         }
         let running = self.info.state == SessionState::Running;
-        let live = self.info.live.as_mut().filter(|_| running);
+        let live = self.hooked.as_mut().filter(|_| running);
         let question = live.as_ref().is_some_and(|live| live.state == LiveState::NeedsQuestion)
             || self.asked.asked.iter().any(Asked::is_question);
         if typed == Typed::Step || (question && typed != Typed::Esc) {
@@ -213,14 +243,14 @@ impl Entry {
             alone,
         });
         self.stuck.answered(now_ms);
-        true
+        self.show_status()
     }
 
     /// The row's status as it was before an answer key turned it to plain Working, while the row still says that: what the
     /// harness's next event folds from, so it sets the row as if nobody had guessed at the answer. None otherwise.
     fn before_answer(&self) -> Option<LiveStatus> {
         let Answered { said, at_ms, .. } = self.asked.answered.as_ref()?;
-        let live = self.info.live.as_ref()?;
+        let live = self.hooked.as_ref()?;
         let left = live.state == LiveState::Working && live.phrase == WORKING && live.since_ms == *at_ms;
         left.then(|| LiveStatus {
             state: said.state,
@@ -262,8 +292,7 @@ impl Entry {
         next.phrase = said.phrase.clone();
         next.detail = said.detail.clone();
         next.since_ms = self
-            .info
-            .live
+            .hooked
             .as_ref()
             .filter(|live| live.state == said.state)
             .map_or(said.since_ms, |live| live.since_ms);
@@ -305,23 +334,39 @@ impl Registry {
     /// `update_live`, for hook event `body`: what a permission request folds to is what the row goes on saying while its
     /// question is open, whatever later events fold to (`Entry::keep_asking`). Noted in the same step, so no other event's
     /// fold comes between. After an answer key, the event folds from what the row said before it (`Entry::before_answer`).
+    /// `message`: the event is the person's own message, which alone starts a turn after one the harness reported as cut
+    /// short (`registry::joined`).
     pub fn update_live_event<'a>(
         &self,
         by: impl Into<Reporter<'a>>,
         body: &Value,
+        message: bool,
         f: impl FnOnce(Option<&LiveStatus>) -> Option<LiveStatus>,
     ) {
         let event = body.get("hook_event_name").and_then(Value::as_str);
         self.update_live_with(by, |entry| {
+            if message && entry.message_came_late() {
+                return None;
+            }
             // A notification that says nothing of the status keeps the one it is given, so it gets the row's own.
-            let before = entry.before_answer().filter(|_| event != Some("Notification"));
-            let mut next = f(before.as_ref().or(entry.info.live.as_ref()))?;
+            let notification = event == Some("Notification");
+            let before = entry.before_answer().filter(|_| !notification);
+            let mut next = f(before.as_ref().or(entry.hooked.as_ref()))?;
             if event == Some("PermissionRequest") {
                 entry.note_said(body, &next);
             } else if next.state == LiveState::NeedsPermission && entry.asked.told_late(next.since_ms) {
                 // It would raise the wait the person just ended, and tell it, a second time.
                 return None;
             }
+            let known = entry
+                .hooked
+                .as_ref()
+                .filter(|live| waits(live))
+                .map(|live| live.since_ms);
+            if waits(&next) && known != Some(next.since_ms) {
+                entry.hook_waits(&next, notification);
+            }
+            entry.note_under(&mut next);
             entry.keep_asking(&mut next);
             Some(next.into())
         });
@@ -627,7 +672,7 @@ mod tests {
         let reg = launched("claude");
         reg.question_asked("a", &request());
         reg.note_typed("a", Typed::Answer);
-        reg.update_live_event("a", &request(), |prev| fold_event(prev, &request(), 1_000));
+        reg.update_live_event("a", &request(), false, |prev| fold_event(prev, &request(), 1_000));
         let state = || reg.row("a").unwrap().live.unwrap().state;
         assert_eq!(state(), LiveState::NeedsPermission);
         reg.note_typed("a", Typed::Answer);
@@ -650,7 +695,7 @@ mod tests {
                 let reg = launched("claude");
                 let post = |body: &Value, at: u64| {
                     reg.question_followed("a", body);
-                    reg.update_live_event("a", body, |prev| fold_event(prev, body, at));
+                    reg.update_live_event("a", body, false, |prev| fold_event(prev, body, at));
                 };
                 reg.question_asked("a", &request());
                 post(&request(), 1_000);
