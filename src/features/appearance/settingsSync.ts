@@ -72,7 +72,7 @@ export class SettingsSync {
   private defaultFolderValue: string | null = null;
   /** Whether the one-time default-folder question was answered. Kept from the last read, so every save sends it back unchanged. */
   private defaultFolderAsked = false;
-  /** Whether a right-click in a terminal pastes; absent is off. Kept from the last read, so every save sends it back unchanged. */
+  /** "Mouse copies and pastes"; absent is off. Kept from the last read, so every save sends it back unchanged. */
   private rightClickValue: boolean | undefined = undefined;
   /** The Browser panel settings. Kept from the last read, so every save sends them back unchanged. */
   private browserValue: BrowserSettings = DEFAULT_BROWSER;
@@ -234,7 +234,7 @@ export class SettingsSync {
     return this.defaultFolderValue;
   }
 
-  /** Whether a right-click in a terminal pastes, as of the last read or write: null until a read has worked. */
+  /** "Mouse copies and pastes", as of the last read or write: null until a read has worked. */
   get rightClickPastes(): boolean | null {
     return this.hasRead ? this.rightClickValue === true : null;
   }
@@ -321,7 +321,7 @@ export class SettingsSync {
     await this.writeFlags({ close_to_tray: value });
   }
 
-  /** Saves whether a right-click in a terminal pastes. Reads first, like `save`, and sends every other field back unchanged. */
+  /** Saves "Mouse copies and pastes". Reads first, like `save`, and sends every other field back unchanged. */
   async setRightClickPastes(on: boolean): Promise<void> {
     await this.writeFlags({ right_click_pastes: on });
   }

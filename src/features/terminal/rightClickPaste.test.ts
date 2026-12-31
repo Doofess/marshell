@@ -18,7 +18,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 const settled = () => new Promise<void>((done) => setTimeout(done));
 
-/** A terminal as TerminalView makes one, with "Right-click pastes" on, after its program wrote `output`. */
+/** A terminal as TerminalView makes one, with "Mouse copies and pastes" on, after its program wrote `output`. */
 async function terminal(output = "", on = true) {
   const t = await mouseTerminal("");
   const lines = trackHeldLines(t.term);
@@ -37,7 +37,7 @@ async function terminal(output = "", on = true) {
   return { ...t, setting, tell, stop, rightClick };
 }
 
-describe("a right-click with Right-click pastes on", () => {
+describe("a right-click with Mouse copies and pastes on", () => {
   it.each([
     ["a plain shell", "", "pasted"],
     ["a program that asked for bracketed paste", "\x1b[?2004h", "\x1b[200~pasted\x1b[201~"],
@@ -136,7 +136,7 @@ describe("a right-click with Right-click pastes on", () => {
   });
 });
 
-describe("a right-click with Right-click pastes off", () => {
+describe("a right-click with Mouse copies and pastes off", () => {
   it("opens the menu with the selection to copy, as before, until the setting turns on in the open terminal", async () => {
     const t = await terminal(CLAUDE, false);
     await t.select("some words");

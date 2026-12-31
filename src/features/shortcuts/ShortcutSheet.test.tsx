@@ -54,6 +54,15 @@ describe("ShortcutSheet", () => {
   it("names the navigation modifier that is set", () => {
     expect(renderToStaticMarkup(<ShortcutSheet os="linux" nav="ctrl+alt" />)).toContain("Hold Ctrl+Alt, then");
   });
+  it("says what copies and pastes in a terminal, with the system's keys, as rows like the others", () => {
+    for (const [os, copy, paste] of [["windows", "Ctrl+C", "Ctrl+V"], ["linux", "Ctrl+C", "Ctrl+V"], ["mac", "⌘C", "⌘V"]] as const) {
+      const rows = sheetGroups(os).find((g) => g.title === "In the terminal")!.rows;
+      expect(rows.filter((r) => r.label === "Copy" || r.label === "Paste").map((r) => [r.label, r.keys]), os).toEqual([["Copy", copy], ["Paste", paste]]);
+      const w = html(os);
+      expect(w, os).toContain(`<li class="shortcuts__row"><span class="shortcuts__label">Copy</span><kbd class="shortcuts__keys">${copy}</kbd></li>`);
+      expect(w, os).toContain(`<li class="shortcuts__row"><span class="shortcuts__label">Paste</span><kbd class="shortcuts__keys">${paste}</kbd></li>`);
+    }
+  });
   it("lists only the commands that run, when told which do", () => {
     const off = ["history", "find", "next-waiting"];
     const labels = sheetGroups("windows", undefined, (id) => !off.includes(id)).flatMap((g) => g.rows.map((r) => r.label));
@@ -63,8 +72,9 @@ describe("ShortcutSheet", () => {
   });
   it("drops a group with nothing left in it, and the rows that stand for commands that do not run", () => {
     const groups = sheetGroups("windows", undefined, (id) => COMMANDS.find((c) => c.id === id)?.group === "App");
-    expect(groups.map((g) => g.title)).toEqual(["App"]);
+    expect(groups.map((g) => g.title)).toEqual(["In the terminal", "App"]);
+    // Copy and Paste are no commands, so they stand whatever the window runs.
     const none = sheetGroups("windows", undefined, () => false);
-    expect(none).toEqual([]);
+    expect(none.map((g) => [g.title, g.rows.map((r) => r.label)])).toEqual([["In the terminal", ["Copy", "Paste"]]]);
   });
 });

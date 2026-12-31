@@ -7,15 +7,16 @@ import "./Switch.css";
  * right after a toggle. When unavailable, the reason is its description. A value that cannot be read is never a switch: the
  * field row shows an en dash control instead, so an off switch never stands for "unknown".
  * With `onChange` the owner holds the state (`checked` is the truth); without it the switch keeps its own.
+ * `describedBy` is the id of the owner's text that says what the switch does; it is read after the reason.
  */
-export function Switch({ label, checked, disabled = false, reason, onChange }: { label: string; checked: boolean; disabled?: boolean; reason?: string; onChange?: (checked: boolean) => void }) {
+export function Switch({ label, checked, disabled = false, reason, describedBy, onChange }: { label: string; checked: boolean; disabled?: boolean; reason?: string; describedBy?: string; onChange?: (checked: boolean) => void }) {
   const id = useId();
   const why = `${id}-why`;
   const state = onChange ? { checked, onChange: (e: ChangeEvent<HTMLInputElement>) => onChange(e.target.checked) } : { defaultChecked: checked };
   return (
     <div className="switch" data-disabled={disabled || undefined}>
       <label className="switch__label">
-        <input type="checkbox" role="switch" className="switch__input" {...state} disabled={disabled} aria-describedby={reason ? why : undefined} />
+        <input type="checkbox" role="switch" className="switch__input" {...state} disabled={disabled} aria-describedby={[reason && why, describedBy].filter(Boolean).join(" ") || undefined} />
         <span className="switch__track" aria-hidden="true" />
         <span className="switch__text">{label}</span>
         <span className="switch__state" aria-hidden="true">

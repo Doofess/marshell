@@ -426,7 +426,7 @@ describe("SettingsSync: changes", () => {
   });
 });
 
-describe("SettingsSync: right-click pastes", () => {
+describe("SettingsSync: mouse copies and pastes", () => {
   const read = (on?: boolean) => async (): Promise<Settings> => ({ appearance: large, pause_warned: false, onboarded: false, close_to_tray: null, status_off: [], notifications: N, history_import: true, history_limit_gb: null, history_limit_days: null, history_backup_dir: null, default_folder: null, default_folder_asked: false, browser: BR, files: FI, changes: CH, ...(on === undefined ? {} : { right_click_pastes: on }) });
 
   it("is unknown until a read has worked, and off in settings from before it existed", async () => {

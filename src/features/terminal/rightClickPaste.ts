@@ -7,7 +7,7 @@ import { pasteText, type HeldLines } from "./heldPaste";
 const RIGHT = 2;
 
 /**
- * "Right-click pastes" (#716): while `on()`, a right-click in `host` opens no menu. It pastes the clipboard's text as Ctrl+V does, also
+ * "Mouse copies and pastes" (#716), the right button: while `on()`, a right-click in `host` opens no menu. It pastes the clipboard's text as Ctrl+V does, also
  * with something highlighted, and never a picture; the copying is highlight.ts's. Off, the click is the menu's. `tell` hears a failure,
  * never the text. The program is no part of it: rightButton.ts keeps the button from it either way.
  *
