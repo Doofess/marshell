@@ -1093,6 +1093,14 @@ pub(super) async fn spawn_into_map(
                 registry.shell_attests(&tab, generation);
                 return;
             }
+            // A program's status report (OSC 7501): in every tab, a launched harness's too, whose prompt marks go below.
+            // Whose report counts is the registry's to say (`registry::program_status`). The pty answers a query itself.
+            let mark = match mark {
+                crate::pty::Mark::Status(report) => return registry.status_reported(&tab, generation, report),
+                crate::pty::Mark::FullReset => return registry.status_reset(&tab, generation),
+                crate::pty::Mark::StatusQuery => return,
+                mark => mark,
+            };
             if attested.load(std::sync::atomic::Ordering::Relaxed) {
                 match mark {
                     crate::pty::Mark::Cwd(dir) => return registry.report_attested_dir(&tab, generation, &dir),

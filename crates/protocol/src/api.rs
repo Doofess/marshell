@@ -347,6 +347,23 @@ pub struct Attention {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(optional, as = "Option<bool>")]
     pub limited: bool,
+    /// Set when it is the harness's own wait, which it reports in its output (OSC 7501, #795): what it asks for.
+    /// `message` then holds StackADE's words for that, never the harness's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub asked_for: Option<AskedFor>,
+}
+
+/// What a harness that reports its own waits says it waits for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum AskedFor {
+    Permission,
+    Question,
+    SignIn,
+    /// It didn't say, or said something StackADE doesn't know.
+    Unsaid,
 }
 
 /// Why an agent looks stuck.

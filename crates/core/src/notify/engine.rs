@@ -244,6 +244,7 @@ impl Engine {
                 info,
                 holds,
                 launched_exited.contains(&info.tab_id),
+                settings.terminal_alerts,
                 seeding,
                 &mut events,
             );
@@ -560,12 +561,14 @@ fn follow_recognised(tab: &mut Tab, info: &SessionInfo, launched_exited: bool, s
     }
 }
 
-/// Updates one tab from its row and pushes the events the difference makes.
+/// Updates one tab from its row and pushes the events the difference makes. `terminal_alerts`: terminal programs' alerts
+/// are told.
 fn follow(
     tab: &mut Tab,
     info: &SessionInfo,
     holds: &[PermissionView],
     launched_exited: bool,
+    terminal_alerts: bool,
     seeding: bool,
     events: &mut Vec<Event>,
 ) {
@@ -611,13 +614,19 @@ fn follow(
                 false,
             ),
         },
-        (SessionState::Running, None, Some(attention)) => (waits(attention, attention.since_ms, 0), true),
+        (SessionState::Running, None, Some(attention)) => {
+            // The harness's own word (`Attention::asked_for`) is no terminal program's alert, unless it is about a bell
+            // that was told as one (`Entry::show_reported` keeps its time): that is one wait, and one notification.
+            let told = |w: &Wait| w.terminal && w.since_ms == attention.since_ms;
+            let terminal = attention.asked_for.is_none() || (terminal_alerts && tab.wait.as_ref().is_some_and(told));
+            (waits(attention, attention.since_ms, 0), terminal)
+        }
         _ => {
             tab.clear();
             return;
         }
     };
-    if terminal {
+    if info.live.is_none() {
         tab.done_since = None;
         tab.error_since = None;
     }
@@ -739,8 +748,8 @@ mod tests {
     use super::*;
     use crate::notify::{BannerAction, NotifyRequest, SoundKind};
     use stackade_protocol::api::{
-        Attention, CommandState, LiveState, LiveStatus, NotifyChannel, NotifySettings, QuietHours, SessionInfo,
-        SessionState, SessionsSnapshot, UiView,
+        AskedFor, Attention, CommandState, LiveState, LiveStatus, NotifyChannel, NotifySettings, QuietHours,
+        SessionInfo, SessionState, SessionsSnapshot, UiView,
     };
     use stackade_protocol::hook::{PermissionDetail, PermissionView};
     use std::time::{Duration, Instant};
@@ -822,6 +831,7 @@ mod tests {
             message: message.map(String::from),
             since_ms,
             limited: false,
+            asked_for: None,
         });
         info
     }
@@ -1120,12 +1130,57 @@ mod tests {
         assert!(h.tick(70.0).is_empty());
     }
 
+    /// `attention` that the harness reported itself (#795).
+    fn asked(number: u32, since_ms: u64) -> SessionInfo {
+        let mut info = attention(number, since_ms, Some("Needs Permission"));
+        info.attention.as_mut().unwrap().asked_for = Some(AskedFor::Permission);
+        info
+    }
+
+    #[test]
+    fn a_harnesss_reported_wait_is_told_once_whatever_terminal_alerts_say() {
+        for alerts in [true, false] {
+            let mut h = H::new();
+            h.settings.terminal_alerts = alerts;
+            h.obs(0.0, vec![row(1, None)], &[]);
+            let req = only(h.obs(1.0, vec![asked(1, 5)], &[]));
+            assert_eq!(banner(&req).body, "Needs Permission");
+            assert!(h.obs(9.0, vec![asked(1, 5)], &[]).is_empty());
+            assert!(h.tick(10.0).is_empty());
+            // The one reminder, which says nothing of a command.
+            let reminder = only(h.tick(62.0));
+            assert_eq!(banner(&reminder).body, "s1 has waited 1 min for an answer");
+            h.obs(63.0, vec![row(1, None)], &[]);
+            assert_eq!(h.obs(70.0, vec![asked(1, 70)], &[]).len(), 1, "a wait of its own");
+        }
+    }
+
+    /// Codex CLI rings as it asks: the bell and the report are one wait, by the time they share.
+    #[test]
+    fn a_bell_that_the_report_explains_is_one_notification() {
+        for (alerts, told_first) in [(true, 1), (false, 0)] {
+            let mut h = H::new();
+            h.settings.terminal_alerts = alerts;
+            h.obs(0.0, vec![row(1, None)], &[]);
+            assert_eq!(h.obs(1.0, vec![attention(1, 5, None)], &[]).len(), told_first);
+            assert_eq!(h.obs(1.1, vec![asked(1, 5)], &[]).len(), 1 - told_first);
+            assert!(h.tick(20.0).is_empty());
+            assert_eq!(h.tick(70.0).len(), 1, "its reminder");
+        }
+        // A bell from another time says nothing of it.
+        let mut h = H::new();
+        h.obs(0.0, vec![row(1, None)], &[]);
+        assert_eq!(h.obs(1.0, vec![attention(1, 5, None)], &[]).len(), 1);
+        assert_eq!(h.obs(9.0, vec![asked(1, 8)], &[]).len(), 1);
+    }
+
     /// `row` with the harness's own prompt showing beside its live status.
     fn own_prompt(mut row: SessionInfo, since_ms: u64) -> SessionInfo {
         row.attention = Some(Attention {
             message: Some("Waiting for You in the Terminal".into()),
             since_ms,
             limited: true,
+            asked_for: None,
         });
         row
     }

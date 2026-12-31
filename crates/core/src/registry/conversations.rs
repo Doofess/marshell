@@ -360,10 +360,12 @@ impl State {
         };
         match mark {
             Mark::Executed => {
+                panel.drop_reports();
                 panel.executed_seen = true;
                 panel.info.command = CommandState::Running;
             }
             Mark::Finished(_) | Mark::PromptStart => {
+                panel.drop_reports();
                 panel.back_at_the_prompt();
                 panel.unreadable_left();
                 panel.info.command = CommandState::Prompt {

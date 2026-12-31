@@ -164,10 +164,11 @@ impl Asked {
 impl Entry {
     /// Whether a question waits for the person in the terminal, as far as StackADE can tell. Any key typed since counts as
     /// the answer to one that only the status tells: a dialog dismissed with Escape sends no hook, so the row goes on
-    /// saying that it waits.
+    /// saying that it waits. One the harness reports itself (`registry::program_status`) is over when it says so, never by a key.
     fn awaits_answer(&self) -> bool {
         self.asked.open()
             || self.agent_prompt
+            || self.reports_a_wait()
             || self.info.live.as_ref().is_some_and(|live| {
                 matches!(live.state, LiveState::NeedsPermission | LiveState::NeedsQuestion)
                     && !self.last_input_ms.is_some_and(|at| at >= live.since_ms)
@@ -328,7 +329,8 @@ impl Registry {
 
     /// Whether a question waits for the person in the open tab's terminal: a permission request passed on and not
     /// answered since (`Questions::open`), a prompt its status line reports, until a key that may have answered it is typed
-    /// there, or a question its status alone shows, until any key is.
+    /// there, a wait it reports in its output, until it reports its end, or a question its status alone shows, until any
+    /// key is.
     pub fn awaits_answer(&self, tab_id: &str) -> bool {
         let state = self.state.lock().unwrap();
         state
