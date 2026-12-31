@@ -123,7 +123,7 @@ No.
 `crates/core/tests/fixtures/codex/hooks/0.180.0/` holds the hook events of both question tools and of the message, the end and the interrupt after them, from the hook logger of the probe on 2026-12-31. The logger kept no whole bodies: it wrote each event's list of keys, the event, tool, model, mode, turn and tool-use id, and the first 160 characters of `tool_input` (200 of `tool_response`).
 
 - As recorded: the keys, those values but the ids, the queued question's input and result, the blocking one's result.
-- Stand-ins: the session and turn ids, the blocking question's tool-use id, every path, the prompt, the last message, and the end of the blocking question's input.
+- Stand-ins: the session and turn ids, both questions' tool-use ids, every path, the prompt, the last message, and the end of the blocking question's input.
 
 The same run shows that a subagent's end has a hook: `SubagentStop` came 1.4 s after its last result (`sub-a`). StackADE doesn't install it.
 
