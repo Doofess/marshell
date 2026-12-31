@@ -384,8 +384,8 @@ impl Entry {
     /// A hook names the harness, or says that it started: whatever was reported before (a printed file, another harness)
     /// wasn't it. No recorded harness runs a hook while the question it starts with, a folder to trust, is open, so none of
     /// its own waits goes (`docs/research/2026-12-31-*-waits.md`). Antigravity's status line does run on its first screens
-    /// (#799): where the watcher reads the tab's processes that one drops nothing (`mark_hook`), and inside WSL the
-    /// question it starts with stays hidden. True when the row changed.
+    /// (#799): where the watcher has read it in the tab, that line names nothing and drops nothing (`mark_hook`), and
+    /// anywhere else the question it starts with stays hidden. True when the row changed.
     pub(super) fn reported_before_a_hook(&mut self) -> bool {
         self.drop_reports()
     }

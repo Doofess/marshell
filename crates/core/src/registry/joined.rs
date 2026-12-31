@@ -35,7 +35,7 @@ use std::time::{Duration, Instant};
 
 /// How long after a wait began, or a turn was cut short, its own hook may still come: the harness starts a program for each
 /// one, which a busy PC keeps waiting. Past it, a hook is a new one's.
-const HOOK_COMES_LATE: Duration = Duration::from_secs(5);
+pub(super) const HOOK_COMES_LATE: Duration = Duration::from_secs(5);
 
 /// How long after a wait began its `permission_prompt` notification may come (`question::NOTICE_MS`).
 const NOTICE_COMES_LATE: Duration = Duration::from_millis(super::question::NOTICE_MS);
@@ -124,6 +124,18 @@ impl Joined {
         self.interrupted.is_some()
     }
 
+    /// Whether a message's hook that comes now is of the turn that was cut short before it came.
+    pub(super) fn message_is_of_the_cut_turn(&self) -> bool {
+        let cut = self.interrupted.as_ref();
+        cut.is_some_and(|cut| cut.message_comes && cut.at.elapsed() <= HOOK_COMES_LATE)
+    }
+
+    /// A message starts a turn, whose hook has come.
+    pub(super) fn message_starts(&mut self) {
+        self.interrupted = None;
+        self.message = true;
+    }
+
     /// The session's own turn is over, or a new one starts: its own prompts are gone, and a subagent's may still show.
     fn drop_own_requests(&mut self) {
         self.queue.retain(Asked::is_subagents);
@@ -171,10 +183,11 @@ impl Entry {
         if harness.is_none() {
             return;
         }
-        let root = self.reports.root(harness.as_deref());
-        if root != root_before {
-            self.end_turn_if_idle();
+        if self.reports.root(harness.as_deref()) != root_before && self.follow_report(now_ms) {
+            // The rest is of the conversation the row followed until now.
+            return;
         }
+        let root = self.reports.root(harness.as_deref());
         // With live status off a report changes nothing on the row; the guard reads the records themselves.
         if self.reports_off() {
             return;
@@ -387,7 +400,7 @@ impl Entry {
     }
 
     /// Puts `now` on the hooks' status, or under the question it says is open, which stays for the guard.
-    fn put_under(&mut self, now: Said) {
+    pub(super) fn put_under(&mut self, now: Said) {
         match &mut self.hooked {
             Some(live) if !waits(live) => now.put_on(live),
             Some(_) => self.joined.under = Some(now),
@@ -399,17 +412,14 @@ impl Entry {
     /// nothing.
     pub(super) fn message_came_late(&mut self) -> bool {
         self.joined.drop_own_requests();
-        if let Some(cut) = &mut self.joined.interrupted
-            && cut.message_comes
-            && cut.at.elapsed() <= HOOK_COMES_LATE
+        if self.joined.message_is_of_the_cut_turn()
+            && let Some(cut) = &mut self.joined.interrupted
         {
             cut.message_comes = false;
             cut.message_came = true;
-            self.end_turn_if_idle();
             return true;
         }
-        self.joined.interrupted = None;
-        self.joined.message = true;
+        self.joined.message_starts();
         false
     }
 

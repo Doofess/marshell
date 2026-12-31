@@ -2801,11 +2801,12 @@ mod tests {
         }
     }
 
-    /// #799: Antigravity's status line runs on its first screens, where it has no conversation yet, and may name it before
-    /// the watcher reads it. What it reported by then is the question it starts with, so that stays; the watcher then
-    /// judges it by the process. Where the watcher can't see it, inside WSL, nothing would, so there it goes, as before.
+    /// #799: Antigravity's status line runs on its first screens, where it has no conversation yet. What was reported by then
+    /// is the question it starts with where the watcher has read it in the tab. Anywhere else that may be a printed file's,
+    /// so the line drops it, as any harness's first hook does: in an administrator tab, whose processes the watcher can't
+    /// read, inside WSL, and before the watcher has looked.
     #[tokio::test]
-    async fn antigravitys_first_status_line_leaves_the_question_it_starts_with() {
+    async fn antigravitys_first_status_line_leaves_the_question_only_where_the_watcher_read_it() {
         let recorded = |text: &str| -> serde_json::Value { serde_json::from_str(text).unwrap() };
         let line = || {
             recorded(include_str!(
@@ -2826,14 +2827,27 @@ mod tests {
         };
         shell_mark(&st, crate::pty::Mark::Executed);
         prints_a_wait(&st, "antigravity");
-        statusline(&st, "antigravity", line()).await;
-        shows("named by its status line");
         watcher_reads(&st, Some("agy"), Some("antigravity"));
         shows("read by the watcher");
+        statusline(&st, "antigravity", line()).await;
+        shows("its first line");
         let next = include_str!("../../tests/fixtures/antigravity/statusline/1.6.4/initializing.json");
         statusline(&st, "antigravity", recorded(next)).await;
         shows("its next line");
-        for (why, st) in tabs_named_by_hooks(home.path()) {
+        let unread = |reading: bool| {
+            let st = windows_shell_tab(home.path()).with_agy_version(Some("1.6.4".into()));
+            shell_mark(&st, crate::pty::Mark::Executed);
+            if reading {
+                let generation = st.registry().generation("a").unwrap();
+                let nothing_read = crate::registry::Started::Unread;
+                st.registry().set_read_foreground("a", generation, None, nothing_read);
+            }
+            st
+        };
+        let mut tabs = Vec::from(tabs_named_by_hooks(home.path()));
+        tabs.push(("an administrator tab", unread(true)));
+        tabs.push(("before the watcher's first look", unread(false)));
+        for (why, st) in tabs {
             prints_a_wait(&st, "antigravity");
             statusline(&st, "antigravity", line()).await;
             assert_eq!(row_of(&st).harness.as_deref(), Some("antigravity"), "{why}");

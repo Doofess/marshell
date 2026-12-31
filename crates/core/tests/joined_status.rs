@@ -13,7 +13,7 @@ use stackade_core::notify::{NotifyRequest, SoundKind};
 use stackade_core::pty::{BlockedKind, Mark, ReportedState, StatusReport};
 use stackade_core::registry::{HarnessReport, Registry, Relaunch, Reporter, Typed};
 use stackade_core::server::{AppState, router};
-use stackade_protocol::api::{LiveState, LiveStatus, NotifySettings, SessionInfo, ShellFamily, UiView};
+use stackade_protocol::api::{Foreground, LiveState, LiveStatus, NotifySettings, SessionInfo, ShellFamily, UiView};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 use tower::ServiceExt;
@@ -283,9 +283,28 @@ struct Tab {
 
 impl Tab {
     async fn open(agent: &'static str) -> Self {
+        let body = json!({"cols": 80, "rows": 24, "profile_id": "sleeper", "agent": agent});
+        Self::opened(agent, body).await
+    }
+
+    /// A shell tab whose command runs, in which the watcher has read `agent`.
+    async fn typed(agent: &'static str) -> Self {
+        let body = json!({"cols": 80, "rows": 24, "profile_id": "sleeper"});
+        let tab = Self::opened(agent, body).await;
+        let registry = tab.st.registry();
+        registry.mark(&tab.id, Mark::Executed, &away());
+        let foreground = Foreground {
+            program: "front".into(),
+            command_line: None,
+            agent: Some(agent.into()),
+        };
+        registry.set_foreground(&tab.id, tab.row().generation.unwrap(), Some(foreground));
+        tab
+    }
+
+    async fn opened(agent: &'static str, body: Value) -> Self {
         let st = state(agent);
         let app = router(st.clone());
-        let body = json!({"cols": 80, "rows": 24, "profile_id": "sleeper", "agent": agent});
         let post = Request::builder().method("POST").uri("/v1/sessions");
         let (status, info) = call(&app, post, &body).await;
         assert_eq!(status, StatusCode::OK, "{info}");
@@ -393,6 +412,16 @@ impl Tab {
             self.look();
         }
         self
+    }
+
+    /// Conversation `conversation` of Antigravity sends the hook event `short` names.
+    async fn sends(&mut self, conversation: &str, short: &str) {
+        tokio::time::sleep(Duration::from_millis(2)).await;
+        let mut body = event("antigravity", short);
+        body["conversationId"] = json!(conversation);
+        body["rootConversationId"] = json!(conversation);
+        self.post("event", body).await;
+        self.look();
     }
 
     fn report(&self, said: &str) {
@@ -2417,15 +2446,21 @@ async fn the_conversation_after_an_esc_and_clear_is_the_rows() {
             tab.plays("1.6.6/esc-in-command").run(&cut).await;
             let session = tab.conversation.clone();
             for short in &late {
-                let mut body = event("antigravity", short);
-                body["conversationId"] = json!(session);
-                body["rootConversationId"] = json!(session);
-                tab.post("event", body).await;
+                tab.sends(&session, short).await;
             }
             assert_eq!(tab.says(), idle(), "{why}");
             tab.run(&["> idle"]).await;
             tab.plays("1.6.7/subagent-permission").run(&first).await;
             assert_eq!(tab.says(), (LiveState::Working, "Thinking".into()), "{why}");
+            // And it is followed: its next hooks move the row, to its end.
+            let next = tab.conversation.clone();
+            tab.case.clear();
+            tab.sends(&next, "PreToolUse").await;
+            assert_eq!(tab.says(), (LiveState::Working, "Running Command".into()), "{why}");
+            tab.sends(&next, "Stop").await;
+            tab.run(&["> done"]).await;
+            assert_eq!(tab.live().state, LiveState::Done, "{why}");
+            assert_eq!((tab.told(), tab.unread()), ((1, 1), 1), "{why}");
         }
     }
     // With the status line's flag still up at the Esc, and a line from before it that comes late: the keys end it, as they
@@ -2455,6 +2490,63 @@ async fn the_conversation_after_an_esc_and_clear_is_the_rows() {
     assert_eq!(tab.says(), (LiveState::Working, "Thinking".into()));
     tab.run(&["rec PostInvocation", "rec Stop", "> done"]).await;
     assert_eq!(tab.live().state, LiveState::Done);
+    assert_eq!((tab.told(), tab.unread()), ((0, 1), 1));
+}
+
+/// Another conversation than the tab's: one that `/clear` starts, or a run in the background.
+const OTHER: &str = "00000000-0000-4000-8000-000000000099";
+
+/// The review of #799: a run in the background has no terminal, so it reports nothing. After an Esc its first model call
+/// doesn't take the row, and the tab's next turn is told and counted as ever, also where that run starts moments before the
+/// message.
+#[tokio::test]
+async fn a_background_runs_start_after_an_esc_doesnt_take_the_row() {
+    for starts in [
+        vec!["PreInvocation"],
+        vec!["SessionStart", "PreInvocation"],
+        vec!["PreInvocation", "Stop"],
+        vec!["SessionStart", "PreInvocation", "Stop"],
+    ] {
+        let mut tab = Tab::open("antigravity").await;
+        tab.run(&["> working", "PreInvocation", "PreToolUse", "> idle"]).await;
+        for short in &starts {
+            tab.sends(OTHER, short).await;
+            assert_eq!(tab.says(), idle(), "{starts:?} {short}");
+        }
+        tab.run(&["> working", "PreInvocation"]).await;
+        assert_eq!(tab.says(), thinking(), "{starts:?}");
+        // The turn is the tab's again, so nothing in the background takes the row in it either.
+        tab.sends(OTHER, "PreInvocation").await;
+        tab.sends(OTHER, "PreToolUse").await;
+        assert_eq!(tab.says(), thinking(), "{starts:?}");
+        tab.run(&["Stop", "> done"]).await;
+        assert_eq!(tab.live().state, LiveState::Done, "{starts:?}");
+        assert_eq!((tab.told(), tab.unread()), ((0, 1), 1), "{starts:?}");
+    }
+    // Typed into a shell, a new conversation takes the old one's status along: the row still says its turn at once.
+    for first in [["PreInvocation", "> working"], ["> working", "PreInvocation"]] {
+        let mut tab = Tab::typed("antigravity").await;
+        tab.run(&["> working", "PreInvocation", "PreToolUse", "> idle"]).await;
+        for step in first {
+            match step.strip_prefix("> ") {
+                Some(_) => tab.run(&[step]).await,
+                None => {
+                    tab.sends(OTHER, step).await;
+                    &mut tab
+                }
+            };
+        }
+        assert_eq!(tab.says(), thinking(), "{first:?}");
+        tab.sends(OTHER, "Stop").await;
+        assert_eq!(tab.live().state, LiveState::Done, "{first:?}");
+        assert_eq!((tab.told(), tab.unread()), ((0, 1), 1), "{first:?}");
+    }
+    // The message's own hook comes before its report: that `working` is this turn's, and frees nothing.
+    let mut tab = Tab::open("antigravity").await;
+    tab.run(&["> working", "PreInvocation", "PreToolUse", "> idle"]).await;
+    tab.run(&["PreInvocation", "> working"]).await;
+    tab.sends(OTHER, "PreInvocation").await;
+    tab.run(&["Stop", "> done"]).await;
     assert_eq!((tab.told(), tab.unread()), ((0, 1), 1));
 }
 

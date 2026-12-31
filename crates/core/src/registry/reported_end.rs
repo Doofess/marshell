@@ -1,9 +1,9 @@
 //! How a turn of Antigravity ended, which only its reports say (`agents::reports_its_ends`, #799).
 //!
-//! - A no and an Esc have no hook at all, not even `Stop`: the report's `idle` is the one word of them. So it also ends the
-//!   turn by which StackADE tells the next conversation of the tab from one that runs inside a turn
-//!   (`Entry::conversation_starts`). Without that, what `/clear` or `/resume` starts after an Esc was taken for the latter,
-//!   and the row stood still through the whole conversation.
+//! - A no and an Esc have no hook at all, not even `Stop`: the report's `idle` is the one word of them. So with the next
+//!   message's `working` it also ends the turn by which StackADE tells the next conversation of the tab from one that runs
+//!   inside a turn (`Entry::conversation_starts`, `Cut`). Without that, what `/clear` or `/resume` starts after an Esc was
+//!   taken for the latter, and the row stood still through the whole conversation.
 //! - It asks for a review of its plan right after the turn's `Stop`, and a `Stop` comes while a subagent still works, which
 //!   may ask next. So the Done of such a `Stop` is held until the report says how the turn ended, or for
 //!   `AppState::done_settle`, and the wait shows in its place. What had ended by then still counts as a finished turn.
@@ -12,13 +12,15 @@
 //! A version that reports nothing holds nothing: its `Stop` reads Done at once. None of this says that a wait is over: the
 //! guard on StackADE's own typing goes by the report itself (`Entry::reports_a_wait`).
 
-use super::joined::said;
+use super::joined::{HOOK_COMES_LATE, said};
 use super::{Entry, Registry, Reporter};
 use crate::agents::antigravity::status::{PLAN_TO_REVIEW, asks_for_review, reviewing, still_works};
 use crate::agents::claude::status::WAITING_PHRASE;
+use crate::agents::common::blank;
 use crate::pty::ReportedState;
 use serde_json::Value;
 use stackade_protocol::api::{LiveState, LiveStatus};
+use std::time::Instant;
 
 /// What is known of the current turn's end.
 #[derive(Debug, Default)]
@@ -33,6 +35,31 @@ pub(super) struct End {
     resumed: bool,
     /// The last Done that a wait stood in place of, and that wait, each by its time.
     waited: Option<(u64, u64)>,
+}
+
+/// The turn of the followed session was cut short: the harness reported `idle` in it. That frees the row for no other
+/// session yet, since a run in the background may start at any moment and has no terminal to report in. The harness's own
+/// next `working` does (`HarnessSession::cut`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct Cut {
+    next: Option<Next>,
+}
+
+impl Cut {
+    /// The turn of session `id` is over, so the next message isn't its.
+    pub(super) fn forget(&mut self, id: Option<&str>) {
+        self.next.take_if(|next| Some(next.id.as_str()) == id);
+    }
+}
+
+/// Another session's first model call since the `idle`: the next message's, where `working` follows it at once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Next {
+    id: String,
+    dir: Option<String>,
+    /// Whether the watcher reads the tab's processes.
+    watched: bool,
+    at: Instant,
 }
 
 impl End {
@@ -66,18 +93,84 @@ impl Entry {
         done.map(|live| live.since_ms)
     }
 
-    /// Whether the row's harness, which says how its turns end in its reports alone, says that it is idle. A model call
-    /// that is still on its way from the turn that was cut short then starts none: the next message does.
-    pub(super) fn says_idle(&self) -> bool {
-        self.reports_its_ends() && self.root_state() == Some(ReportedState::Idle)
+    /// The harness's own report came: what it says of the followed session's turn. True where the row goes to the
+    /// conversation of a message whose hooks came before it.
+    pub(super) fn follow_report(&mut self, now_ms: u64) -> bool {
+        match self.root_state().filter(|_| self.reports_its_ends()) {
+            Some(ReportedState::Idle) => {
+                if let Some(followed) = self.harness_session.as_mut().filter(|f| f.in_turn) {
+                    followed.cut = Some(Cut::default());
+                }
+                false
+            }
+            Some(ReportedState::Working) => self.message_reported(now_ms),
+            _ => false,
+        }
     }
 
-    /// Ends the followed session's turn where its harness says that it is idle.
-    pub(super) fn end_turn_if_idle(&mut self) {
-        if self.says_idle()
-            && let Some(followed) = &mut self.harness_session
+    /// The harness works again. After an Esc that is the next message, whose conversation its hooks say.
+    fn message_reported(&mut self, now_ms: u64) -> bool {
+        let Some(followed) = self.harness_session.as_mut() else {
+            return false;
+        };
+        let Some(cut) = followed.cut.take() else {
+            return false;
+        };
+        followed.in_turn = false;
+        let (agent, replaced) = (followed.agent.clone(), followed.id.clone());
+        let Some(next) = cut.next.filter(|next| next.at.elapsed() <= HOOK_COMES_LATE) else {
+            return false;
+        };
+        let had_status = self.hooked.is_some();
+        self.unannounced_turn(&agent, Some(&next.id), next.dir.as_deref(), next.watched);
+        let id = Some(next.id);
+        let Some(followed) = self.harness_session.as_mut().filter(|f| f.id == id) else {
+            return false;
+        };
+        followed.took_from = replaced.map(|id| (id, Instant::now()));
+        if had_status {
+            // As its hook would have said, had the row followed it then.
+            self.joined.message_starts();
+            self.hooked.get_or_insert_with(|| blank(now_ms));
+            self.put_under(said(LiveState::Working, "Thinking", now_ms));
+        }
+        true
+    }
+
+    /// Session `session_id` of the row's harness got a message. The one the row was taken from moments ago has it back: the
+    /// other one's first model call and this message came at once, and only this one is the person's.
+    pub(super) fn message_may_take_back(&mut self, session_id: Option<&str>) {
+        if let Some(followed) = &mut self.harness_session
+            && let Some((id, at)) = &followed.took_from
+            && session_id == Some(id)
+            && at.elapsed() <= HOOK_COMES_LATE
         {
             followed.in_turn = false;
+        }
+    }
+
+    /// As above, once the row follows what it does: after an Esc, a message of the followed session is the next turn, unless
+    /// it is the one that was cut short, and one of another session waits for the report (`message_reported`).
+    pub(super) fn note_message(&mut self, agent: &str, session_id: Option<&str>, dir: Option<&str>, watched: bool) {
+        if !self.reports_its_ends() {
+            return;
+        }
+        let cut_before_it_came =
+            self.root_state() == Some(ReportedState::Idle) && self.joined.message_is_of_the_cut_turn();
+        let Some(followed) = self.harness_session.as_mut().filter(|f| f.agent == agent) else {
+            return;
+        };
+        if !followed.below(agent, session_id) {
+            followed.cut = cut_before_it_came.then(Cut::default);
+        } else if let Some(cut) = &mut followed.cut
+            && let Some(id) = session_id
+        {
+            cut.next = Some(Next {
+                id: id.to_string(),
+                dir: dir.map(String::from),
+                watched,
+                at: Instant::now(),
+            });
         }
     }
 
@@ -190,7 +283,8 @@ impl Entry {
             return;
         }
         let done_ms = self.done_ms();
-        let in_turn = self.harness_session.as_ref().is_some_and(|followed| followed.in_turn);
+        let followed = self.harness_session.as_ref();
+        let in_turn = followed.is_some_and(|followed| followed.in_turn && followed.cut.is_none());
         let end = &self.joined.end;
         let review = match end.asks {
             Some(asks) => asks && done_ms.is_some(),

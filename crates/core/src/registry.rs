@@ -476,6 +476,10 @@ struct HarnessSession {
     dir: Option<String>,
     /// A turn of it has started and not ended (`HarnessReport::Turn`), by its own events.
     in_turn: bool,
+    /// That turn was cut short, by the harness's report alone (`registry::reported_end`).
+    cut: Option<reported_end::Cut>,
+    /// The session the row followed until such a report gave it to this one, and when that was.
+    took_from: Option<(String, Instant)>,
 }
 
 /// Why a hook of a session was refused as behind the shell (`Entry::behind_sessions`, `Entry::hook_behind`).
@@ -782,6 +786,8 @@ impl Entry {
                     .and_then(|h| h.id.clone())
                     .or_else(|| HarnessSession::named(session_id)),
                 in_turn: held.as_ref().is_some_and(|h| h.in_turn),
+                cut: None,
+                took_from: None,
                 dir: dir.map(str::to_string).or_else(|| held.and_then(|h| h.dir)),
             });
         }
@@ -799,6 +805,8 @@ impl Entry {
                     id: None,
                     dir: None,
                     in_turn: false,
+                    cut: None,
+                    took_from: None,
                 },
             };
             if let Some(dir) = dir {
@@ -1000,12 +1008,16 @@ impl Entry {
 
     /// A turn of `agent`'s session `session_id` started (`starts`) or ended: the followed session's own, or one of a
     /// session whose id the reports don't name, marks it in a turn or between turns. A session below it changes nothing.
+    /// A model call that is still on its way from a turn that was cut short leaves that as it is: the next message does not.
     fn turn(&mut self, agent: &str, session_id: Option<&str>, starts: bool) {
-        if let Some(followed) = self.harness_session.as_mut()
-            && followed.agent == agent
-            && (session_id.is_none() || followed.id.is_none() || followed.id.as_deref() == session_id)
-        {
+        let Some(followed) = self.harness_session.as_mut().filter(|f| f.agent == agent) else {
+            return;
+        };
+        if session_id.is_none() || followed.id.is_none() || followed.id.as_deref() == session_id {
             followed.in_turn = starts;
+            followed.cut.take_if(|_| !starts);
+        } else if let Some(cut) = followed.cut.as_mut().filter(|_| !starts) {
+            cut.forget(session_id);
         }
     }
 
@@ -1036,12 +1048,9 @@ impl Entry {
         // watcher last read its chain, never over the program the row shows (the chain's deepest, which the harness's
         // tool children change) nor one taken from the typed line.
         self.hook_mark_over = self.started.clone();
-        // An empty id is Antigravity's status line on its first screens (`HarnessSession::named`), whose question is
-        // reported by then. The watcher judges it by the process, where it can see that.
-        let first_screens = agent == "antigravity" && session_id == Some("");
-        if !first_screens || !watched || self.started_wsl() {
-            self.reported_before_a_hook();
-        }
+        // Also for Antigravity's status line on its first screens, whose question is reported by then: a printed file's wait
+        // looks the same, and only the watcher's own reading, which returned above, tells the two apart (#799).
+        self.reported_before_a_hook();
         self.foreground_from_hooks = true;
         self.hook_mark_watched = watched;
         if self.info.foreground == foreground {
@@ -2670,7 +2679,7 @@ impl Registry {
                 starts,
             } => {
                 let changed = entry.harness_runs(agent, session_id, dir, watched);
-                entry.turn(agent, session_id, starts && !entry.says_idle());
+                entry.turn(agent, session_id, starts);
                 changed
             }
             HarnessReport::UnannouncedTurn { agent, session_id, dir } => {

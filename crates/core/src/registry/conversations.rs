@@ -229,13 +229,10 @@ impl Entry {
     /// `wsl`. A harness in it that reports nothing is one StackADE can't see.
     fn unseen_command(&self) -> bool {
         self.info.command == CommandState::Running
-            && (matches!(self.started, Started::Unread | Started::Nothing) || self.started_wsl())
-    }
-
-    /// The shell runs `wsl`, inside which the watcher sees nothing.
-    pub(super) fn started_wsl(&self) -> bool {
-        matches!(&self.started, Started::Program(program)
-            if crate::profiles::detect::program_name(program).starts_with("wsl"))
+            && match &self.started {
+                Started::Unread | Started::Nothing => true,
+                Started::Program(program) => crate::profiles::detect::program_name(program).starts_with("wsl"),
+            }
     }
 
     /// The conversations that run in the tab now, as far as StackADE can tell. Beside those reported and not known to
