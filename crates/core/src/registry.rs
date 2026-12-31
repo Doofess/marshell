@@ -12,6 +12,7 @@ mod unannounced;
 mod unreadable;
 
 pub(crate) use conversations::KEPT as CONVERSATIONS_KEPT;
+pub use joined::ReportedWaits;
 pub use question::Typed;
 pub use ssh::SshWatch;
 

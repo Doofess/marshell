@@ -4,6 +4,7 @@
 
 use super::copy::{self, Kind, Who};
 use super::{Banner, NotifyRequest, SoundKind};
+use crate::registry::ReportedWaits;
 use stackade_protocol::api::{
     Attention, CommandState, LiveState, NotifyChannel, NotifySettings, QuietHours, SessionInfo, SessionState,
     SessionsSnapshot, UiView,
@@ -230,13 +231,13 @@ impl Engine {
     /// `launched_exited` names the Running rows whose launched harness has returned to its shell
     /// (`Registry::harness_running` reads false): the snapshot's rows don't carry that. `own_hooks` names, for each row
     /// launched as an own agent whose program is a supported harness's (a preset that runs Claude Code), that harness,
-    /// whose status the row shows (`Registry::own_agent_hooks`): the snapshot's rows carry only the own agent. `wordless`
-    /// names the rows whose wait may still get its hook's words, read with `snap` (`Registry::snapshot_to_tell`).
+    /// whose status the row shows (`Registry::own_agent_hooks`): the snapshot's rows carry only the own agent. `waits` was
+    /// read with `snap` (`Registry::snapshot_to_tell`).
     #[allow(clippy::too_many_arguments)]
     pub fn observe(
         &mut self,
         snap: &SessionsSnapshot,
-        wordless: &HashSet<String>,
+        waits: &ReportedWaits,
         holds: &[PermissionView],
         launched_exited: &HashSet<String>,
         own_hooks: &HashMap<String, String>,
@@ -260,7 +261,8 @@ impl Engine {
             tab.muted = info.muted;
             let look = Look {
                 launched_exited: launched_exited.contains(&info.tab_id),
-                wordless: wordless.contains(&info.tab_id),
+                wordless: waits.wordless.contains(&info.tab_id),
+                again: waits.again.contains(&info.tab_id),
                 terminal_alerts: settings.terminal_alerts,
                 seeding,
                 now,
@@ -585,6 +587,7 @@ fn follow_recognised(tab: &mut Tab, info: &SessionInfo, launched_exited: bool, s
 struct Look {
     launched_exited: bool,
     wordless: bool,
+    again: bool,
     /// Terminal programs' alerts are told.
     terminal_alerts: bool,
     seeding: bool,
@@ -705,7 +708,7 @@ fn follow(tab: &mut Tab, info: &SessionInfo, holds: &[PermissionView], look: &Lo
                 Vec::new()
             };
             // One that was told and shows again.
-            let again = !same && tab.told.contains(&row_ms);
+            let again = !same && look.again && tab.told.contains(&row_ms);
             if !same {
                 tab.wait = Some(Wait {
                     permission,
@@ -926,8 +929,7 @@ mod tests {
         base: Instant,
         settings: NotifySettings,
         minute: u16,
-        /// The tabs whose wait may still get its hook's words.
-        wordless: HashSet<String>,
+        waits: ReportedWaits,
     }
 
     impl H {
@@ -938,7 +940,7 @@ mod tests {
                 base,
                 settings: NotifySettings::default(),
                 minute: NOON,
-                wordless: HashSet::new(),
+                waits: ReportedWaits::default(),
             }
         }
 
@@ -950,7 +952,7 @@ mod tests {
             let now = self.at(secs);
             self.e.observe(
                 &snap(rows),
-                &self.wordless,
+                &self.waits,
                 holds,
                 &HashSet::new(),
                 &HashMap::new(),
@@ -1319,31 +1321,31 @@ mod tests {
         let bare = |since: u64| row(1, Some(live(LiveState::NeedsPermission, "Needs Permission", since)));
         let mut h = H::new();
         h.obs(0.0, vec![working(1, 1)], &[]);
-        h.wordless.insert("t1".into());
+        h.waits.wordless.insert("t1".into());
         assert!(h.obs(1.0, vec![bare(5)], &[]).is_empty());
         assert!(h.obs(1.07, vec![bare(5)], &[]).is_empty());
-        h.wordless.clear();
+        h.waits.wordless.clear();
         let req = only(h.obs(1.08, vec![perm(1, 5)], &[]));
         assert_eq!(banner(&req).body, "Wants to Run Bash");
         assert!(h.obs(1.6, vec![perm(1, 5)], &[]).is_empty());
         assert!(h.tick(10.0).is_empty());
         // No hook comes.
         h.obs(20.0, vec![working(1, 6)], &[]);
-        h.wordless.insert("t1".into());
+        h.waits.wordless.insert("t1".into());
         assert!(h.obs(21.0, vec![bare(7)], &[]).is_empty());
         assert!(h.obs(21.49, vec![bare(7)], &[]).is_empty());
         let req = only(h.obs(21.5, vec![bare(7)], &[]));
         assert_eq!(banner(&req).body, "Needs Permission");
-        h.wordless.clear();
+        h.waits.wordless.clear();
         assert!(
             h.obs(21.6, vec![perm(1, 7)], &[]).is_empty(),
             "words that came too late"
         );
         // Answered at once, and no reminder either.
         h.obs(30.0, vec![working(1, 8)], &[]);
-        h.wordless.insert("t1".into());
+        h.waits.wordless.insert("t1".into());
         assert!(h.obs(31.0, vec![bare(9)], &[]).is_empty());
-        h.wordless.clear();
+        h.waits.wordless.clear();
         assert!(h.obs(31.3, vec![working(1, 10)], &[]).is_empty());
         assert!(h.tick(120.0).is_empty());
     }
@@ -1356,9 +1358,14 @@ mod tests {
         assert_eq!(h.obs(1.0, vec![perm(1, 5)], &[]).len(), 1);
         assert_eq!(h.obs(10.0, vec![perm(1, 6)], &[]).len(), 1);
         assert!(h.obs(20.0, vec![working(1, 7)], &[]).is_empty());
+        h.waits.again.insert("t1".into());
         assert!(h.obs(21.0, vec![perm(1, 6)], &[]).is_empty());
         let reminder = only(h.tick(82.0));
         assert_eq!(reminder.sound, Some(SoundKind::Escalation));
+        // Another request that only came within the same millisecond is told.
+        h.waits.again.clear();
+        assert!(h.obs(90.0, vec![working(1, 8)], &[]).is_empty());
+        assert_eq!(h.obs(91.0, vec![perm(1, 6)], &[]).len(), 1);
     }
 
     #[test]
@@ -1565,7 +1572,7 @@ mod tests {
             let now = h.at(secs);
             h.e.observe(
                 &snap(vec![row]),
-                &HashSet::new(),
+                &ReportedWaits::default(),
                 &[],
                 &HashSet::new(),
                 &hooks,
@@ -2167,7 +2174,7 @@ mod tests {
             let now = h.at(secs);
             h.e.observe(
                 &snap(vec![grok(1)]),
-                &HashSet::new(),
+                &ReportedWaits::default(),
                 &[],
                 exited,
                 &HashMap::new(),

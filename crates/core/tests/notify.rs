@@ -397,7 +397,7 @@ impl Looks {
         let now = self.base + Duration::from_secs(secs);
         let mut told = self.engine.observe(
             snapshot,
-            &HashSet::new(),
+            &Default::default(),
             &self.st.holds().views(),
             &HashSet::new(),
             &HashMap::new(),

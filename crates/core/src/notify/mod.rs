@@ -73,9 +73,9 @@ pub fn spawn(state: crate::server::AppState, sink: NotifySink) -> tokio::task::J
             let now = std::time::Instant::now();
             view.borrow_and_update();
             registry.borrow_and_update();
-            let (snapshot, wordless) = state.registry().snapshot_to_tell();
+            let (snapshot, waits) = state.registry().snapshot_to_tell();
             let minute = clock::local_minute_of_day();
-            for request in poll(&state, &mut engine, &snapshot, &wordless, minute, now) {
+            for request in poll(&state, &mut engine, &snapshot, &waits, minute, now) {
                 sink(request);
             }
         }
@@ -86,7 +86,7 @@ fn poll(
     state: &crate::server::AppState,
     engine: &mut engine::Engine,
     snapshot: &stackade_protocol::api::SessionsSnapshot,
-    wordless: &std::collections::HashSet<String>,
+    waits: &crate::registry::ReportedWaits,
     minute: u16,
     now: std::time::Instant,
 ) -> Vec<NotifyRequest> {
@@ -111,7 +111,7 @@ fn poll(
         .collect();
     let mut requests = engine.observe(
         snapshot,
-        wordless,
+        waits,
         &holds,
         &launched_exited,
         &own_hooks,

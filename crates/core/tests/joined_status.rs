@@ -190,10 +190,10 @@ impl Tab {
 
     fn looks_after(&mut self, time: Duration) {
         self.clock += time;
-        let (snapshot, wordless) = self.st.registry().snapshot_to_tell();
+        let (snapshot, waits) = self.st.registry().snapshot_to_tell();
         let told = self.engine.observe(
             &snapshot,
-            &wordless,
+            &waits,
             &[],
             &HashSet::new(),
             &HashMap::new(),
@@ -1006,6 +1006,8 @@ async fn a_first_waits_hook_after_the_second_ones_report_is_the_first_ones() {
         ("PermissionRequest", None),
         ("PermissionRequest:build", Some("npm run build")),
     ] {
+        // As in `run`.
+        tokio::time::sleep(Duration::from_millis(2)).await;
         tab.post("permission", event("claude", hook)).await;
         assert_eq!(tab.live().detail.as_deref(), says, "{hook}: another one's words");
         tab.looks_after(Duration::from_millis(60));

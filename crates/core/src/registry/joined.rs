@@ -50,6 +50,8 @@ pub(super) struct Joined {
     /// The permission requests the hooks told of whose prompt isn't over, as far as is known, the oldest first. Apart from
     /// `Entry::asked`, which an answer key empties though it answers the one that shows only.
     queue: Vec<Asked>,
+    /// The time of the last wait that was found in `queue`.
+    again: Option<u64>,
     /// The finished turn the row said until a subagent of it went on.
     finished: Option<Said>,
     /// The subagents whose tool runs, the one that started last at the end.
@@ -231,6 +233,7 @@ impl Entry {
             // Which of several shows isn't known, so their words aren't used.
             let alone = queued.next().is_none();
             let since_ms = first.since_ms;
+            self.joined.again = Some(since_ms);
             self.reports
                 .join(wait.began, alone.then_some(first), since_ms, alone.then_some(since_ms));
         }
@@ -446,6 +449,12 @@ impl Entry {
         self.hooked.is_some() && wait.is_some_and(|at| !self.reports.in_a_hooks_words(at))
     }
 
+    /// Whether the row shows a wait that a hook told of before another one's prompt was over.
+    fn shows_again(&self) -> bool {
+        let shown = self.info.live.as_ref().filter(|live| waits(live));
+        self.reported_wait_at().is_some() && shown.is_some_and(|live| self.joined.again == Some(live.since_ms))
+    }
+
     fn beside_a_wait(&self, stays: impl Fn(&Attention) -> bool) -> Option<Attention> {
         self.info.attention.clone().filter(stays)
     }
@@ -476,14 +485,29 @@ impl Entry {
     }
 }
 
+/// What the notifier needs to know of the rows' reported waits beside the rows, by tab id.
+#[derive(Debug, Default)]
+pub struct ReportedWaits {
+    /// The wait may still get a hook's words (`Entry::awaits_words`).
+    pub wordless: HashSet<String>,
+    /// The wait is of a request that a hook told of before, and shows again.
+    pub again: HashSet<String>,
+}
+
 impl Registry {
-    /// The rows as the notifier looks at them, and the tabs of those whose wait may still get a hook's words
-    /// (`Entry::awaits_words`). Read in one step: the words of a hook that came between two would be missed.
-    pub fn snapshot_to_tell(&self) -> (SessionsSnapshot, HashSet<String>) {
+    /// The rows as the notifier looks at them, and what it needs beside them. Read in one step: the words of a hook that
+    /// came between two would be missed.
+    pub fn snapshot_to_tell(&self) -> (SessionsSnapshot, ReportedWaits) {
         let state = self.state.lock().unwrap();
-        let wordless = state.open.iter().filter(|entry| entry.awaits_words());
-        let wordless = wordless.map(|entry| entry.info.tab_id.clone()).collect();
-        (state.snapshot(), wordless)
+        let tabs = |is: &dyn Fn(&Entry) -> bool| {
+            let those = state.open.iter().filter(|entry| is(entry));
+            those.map(|entry| entry.info.tab_id.clone()).collect()
+        };
+        let waits = ReportedWaits {
+            wordless: tabs(&|entry| entry.awaits_words()),
+            again: tabs(&|entry| entry.shows_again()),
+        };
+        (state.snapshot(), waits)
     }
 }
 
