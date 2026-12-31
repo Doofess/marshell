@@ -207,7 +207,7 @@ Stories are fed by `fake-agent` scenario scripts, so the same 5-agent run drives
   - Known gaps:
     - Claude Code typed in Command Prompt never hears the answer, so its folder-trust question doesn't show: cmd marks its prompt but no command's start, so it seems to be at its prompt.
     - A harness typed in a WSL shell, in a WSL tab or in `wsl` typed in another shell, shows no question before its first hook, so none about the folder to trust.
-    - Antigravity's first question (its colours, the folder to trust) also doesn't show in an administrator tab, nor where its status line comes before StackADE's first look at the tab's processes: a file printed there looks the same.
+    - Antigravity's first question (its colours, the folder to trust) also doesn't show where it is typed in an administrator tab, nor where its status line comes before StackADE's first look at the tab's processes: a file printed there looks the same.
     - In a WSL shell Antigravity's first message also drops the `working` it reported just before. So where its first turn ends with a plan to review, or its subagent asks after that turn, the row says Done for a moment first and can be told as such.
     - In such a shell that marks no prompt, a harness that ended without a word keeps the row's name until the next one says that it starts. Claude Code and Codex CLI do so only when they are killed. Antigravity has no end hook, so every normal quit of it does, and one started again with `--conversation` sends no start either. A file printed meanwhile can raise a wait under that name, and a question that a killed Codex CLI had queued stays until the next harness there starts or gets a message.
 
