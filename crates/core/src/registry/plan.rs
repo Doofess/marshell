@@ -5,7 +5,8 @@
 //! It is no part of `Entry::hooked`: the turn is over, and the hooks say so. The row alone says the plan's words in the
 //! place of that end (`Entry::show_status`), so the guard on StackADE's own typing is as after any Done, and the turn
 //! counts as the finished one it is. What is kept is the current turn's: the next message, another turn, another session and
-//! whatever drops the harness's status leave nothing of it, and Esc closes the panel.
+//! whatever drops the harness's status leave nothing of it, and Esc closes the panel. Only which end was shown as the wait
+//! stays past them (`Shown`), so that end isn't told a second time as Done.
 
 use super::Entry;
 use super::joined::waits;
