@@ -1343,13 +1343,24 @@ pub fn agent_in(agents: &Agents, chain: &[String], argv: impl FnMut(usize) -> Op
 pub fn agent_in_files(
     agents: &Agents,
     chain: &[String],
+    argv: impl FnMut(usize) -> Option<Vec<String>>,
+    file: impl FnMut(usize) -> Option<std::path::PathBuf>,
+) -> Option<String> {
+    agent_place(agents, chain, argv, file).map(|(_, agent)| agent)
+}
+
+/// `agent_in_files`, with the place in the chain of the process that names the agent.
+pub(crate) fn agent_place(
+    agents: &Agents,
+    chain: &[String],
     mut argv: impl FnMut(usize) -> Option<Vec<String>>,
     mut file: impl FnMut(usize) -> Option<std::path::PathBuf>,
-) -> Option<String> {
+) -> Option<(usize, String)> {
     chain.iter().enumerate().find_map(|(at, name)| {
         agents
             .agent_of_process(name, || file(at))
             .or_else(|| runtime_agent(agents, name, || argv(at)))
+            .map(|agent| (at, agent))
     })
 }
 

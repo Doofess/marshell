@@ -77,6 +77,7 @@ impl Entry {
             self.info.live = None;
             self.clear_stuck_outside_working();
             self.pending_done = None;
+            self.show_reported();
         }
         self.info.status_note = note;
         true
@@ -94,6 +95,7 @@ impl Entry {
         if self.agent_prompt {
             self.drop_attention();
         }
+        self.show_reported();
     }
 
     /// The marked process is gone, so whatever comes next is judged by its own events. True when the row changed. A turn it

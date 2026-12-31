@@ -8,6 +8,7 @@ pub mod osc133;
 mod proctree;
 mod reflow;
 mod session;
+pub mod status;
 pub(crate) mod this_pc;
 
 pub use buffer::{FLUSH_BYTES, MAX_UNACKED, SCROLLBACK_BYTES};
@@ -15,10 +16,11 @@ pub use freeze::FreezeError;
 pub(crate) use msys::on_git_runtime;
 pub use osc133::{Mark, RemoteReport, RemoteSource, ShellState};
 pub use session::{
-    Classifier, HOST_TERMINAL_MARKERS, HYPERLINKS, MarkCallback, PtyParts, Pull, Session, SpawnNonce, SpawnSpec,
-    size_refusal,
+    Classifier, HOST_TERMINAL_MARKERS, HYPERLINKS, MarkCallback, PtyParts, Pull, REPORT_WORDS, REPORTS, Session,
+    SpawnNonce, SpawnSpec, size_refusal,
 };
 pub(crate) use session::{force_kill_tree, next_generation, own_start_len, own_tools_len};
+pub use status::{BlockedKind, ReportedState, StatusReport};
 
 /// `root` and every process it started, for reading their memory and CPU. `None` where the platform has no way to
 /// list them or `root` is gone.

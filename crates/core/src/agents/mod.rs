@@ -30,6 +30,19 @@ pub fn phrase_in_sentence<'a>(harness: Option<&str>, phrase: &'a str) -> &'a str
     }
 }
 
+/// The supported harness that calls itself `app` in its status reports (OSC 7501, `pty::status`), by its exact name. As
+/// each sent it on 2026-12-31: Claude Code 2.1.358 and Codex CLI 0.180.0
+/// (`docs/research/2026-12-31-claude-code-waits.md`, `2026-12-31-codex-waits.md`), and Antigravity
+/// (`2026-12-31-antigravity-reports-live-check.md`).
+pub fn of_status_app(app: &str) -> Option<&'static str> {
+    match app {
+        "claude-code" => Some("claude"),
+        "codex" => Some("codex"),
+        "antigravity" => Some("antigravity"),
+        _ => None,
+    }
+}
+
 /// Runs `<exe> --version` and returns stdout. The process is killed after `timeout`.
 pub fn run_version_text(exe: &Path, timeout: Duration) -> Option<String> {
     let mut cmd = Command::new(exe);
