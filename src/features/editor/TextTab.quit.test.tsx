@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mountHook } from "../../test/hooks";
 import type { PaneEntry } from "../../generated/PaneEntry";
 import type { DocState } from "./editorDoc";
-import { handOverForQuit } from "./quitSave";
+import { draftAsked, handOverForQuit } from "./quitSave";
 import { TextTab, type TextTabCommands } from "./TextTab";
 
 vi.mock("react", async () => ({
@@ -36,7 +36,9 @@ vi.mock("./editorApi", () => ({
     if (!kept) core.refusePuts--;
     return core.answer("put", kept);
   },
-  dropDraft: () => {
+  dropDraft: (path: string) => {
+    // As the real one does: the drop counts as a request for the file's draft.
+    draftAsked(path);
     core.log.push("drop");
     return core.answer("drop", undefined);
   },
@@ -298,6 +300,52 @@ describe("a text tab hands over its unsaved edits at a quit (#782)", () => {
     await answer("unsave");
     expect(core.log).toEqual(["unsave", "put two"]);
     expect(answered.done).toBe(true);
+  });
+
+  it("does not put the text a left tab's undo took back over the next tab's draft", async () => {
+    const left = await savedTab();
+    core.held.add("unsave");
+    left.undo();
+    left.close();
+    const next = await openTab();
+    next.type("three");
+    await quit();
+    await answer("unsave");
+    expect(core.log).toEqual(["unsave", "put three"]);
+  });
+
+  for (const [what, typed] of [
+    ["drop", null],
+    ["put over", "older"],
+  ] as const) {
+    it(`does not ${what} the next tab's draft when a left tab's save is answered after it`, async () => {
+      const left = await openTab();
+      core.held.add("save");
+      left.type("two");
+      left.save();
+      if (typed) left.type(typed);
+      left.close();
+      await settle();
+      const next = await openTab();
+      next.type("three");
+      await vi.advanceTimersByTimeAsync(400);
+      core.log.length = 0;
+      await vi.advanceTimersByTimeAsync(60_000);
+      await answer("save");
+      await vi.advanceTimersByTimeAsync(400);
+      expect(core.log).toEqual([]);
+    });
+  }
+
+  it("drafts a left tab's text though the next tab is open, while it has asked for no draft", async () => {
+    const left = await savedTab();
+    core.held.add("unsave");
+    left.undo();
+    left.close();
+    await openTab();
+    await answer("unsave");
+    await vi.advanceTimersByTimeAsync(400);
+    expect(core.log).toEqual(["unsave", "put two"]);
   });
 
   it("keeps what was typed during an undo of a save in a draft, in case the undo is answered too late", async () => {

@@ -5,7 +5,7 @@ import type { FileState } from "../preview/usePreviewFile";
 import type { EditorHandle } from "./Editor";
 import { start, step, type Disk, type DocEvent, type DocState, type Effect } from "./editorDoc";
 import { dropDraft, getDraft, mergeTexts, putDraft, saveFile, unsaveFile } from "./editorApi";
-import { draftAsked, fileKey, onQuit, underWayUntil, type HandOver } from "./quitSave";
+import { draftAsked, draftUnasked, fileKey, onQuit, underWayUntil, type HandOver } from "./quitSave";
 import { encodeFile, type Encoding, type Eol } from "./textFile";
 
 /** A draft is written this long after the last key. */
@@ -26,6 +26,10 @@ export type DraftQueue<D = Draft> = {
   flush(): void;
   /** Cancels a waiting put and drops the draft. */
   drop(): void;
+  /** The tab is left: from here on nothing goes out once somebody else has asked for a draft of the file. */
+  leave(): void;
+  /** The tab is shown again, or loads again: not a left one any more. */
+  enter(): void;
 };
 
 // The draft requests on their way to the core, by file. A session draws one editor for a file, and the tab that takes over opens on
@@ -67,7 +71,17 @@ export function createDraftQueue<D = Draft>(o: { put: (d: D) => Promise<boolean>
   };
   // The put the core refused, while nothing has taken its place: a quit sends it once more.
   let refused: { make: () => D; newest: () => boolean } | null = null;
-  const claim = () => (o.file ? draftAsked(o.file()) : () => true);
+  // Set while the tab is left: says nobody else has asked since it was left.
+  let unasked: (() => boolean) | null = null;
+  // The core keeps one draft per file, and the newer request wins: a left tab that answers late must not put or drop over it.
+  const passedOver = () => unasked !== null && !unasked();
+  const claim = () => {
+    if (!o.file) return () => true;
+    const mine = draftAsked(o.file());
+    // This queue's own request is not somebody else's.
+    if (unasked) unasked = mine;
+    return mine;
+  };
   // Registered while a put waits or a refused one is kept: a quit sends it, also from a tab that has gone since it asked.
   let forget: (() => void) | null = null;
   const part: HandOver = {
@@ -92,7 +106,8 @@ export function createDraftQueue<D = Draft>(o: { put: (d: D) => Promise<boolean>
     const make = wanted;
     wanted = null;
     unregister();
-    if (!make) return;
+    // Asked here, as the request goes out: somebody else may have asked since it was queued.
+    if (!make || passedOver()) return;
     const newest = claim();
     if (await o.put(make())) {
       failing = false;
@@ -122,6 +137,8 @@ export function createDraftQueue<D = Draft>(o: { put: (d: D) => Promise<boolean>
   };
   return {
     put(make) {
+      // Passed over, it must not even count: the other one's refused draft is still to be tried again.
+      if (passedOver()) return;
       wanted = make;
       refused = null;
       claim();
@@ -137,16 +154,27 @@ export function createDraftQueue<D = Draft>(o: { put: (d: D) => Promise<boolean>
       timer = undefined;
       wanted = null;
       refused = null;
-      claim();
       unregister();
       queued = false;
       epoch++;
+      if (passedOver()) return;
+      claim();
       if (dropQueued) return;
       dropQueued = true;
       chain(async () => {
         dropQueued = false;
-        await o.drop();
+        if (passedOver()) return;
+        const sent = o.drop();
+        // `dropDraft` counts itself as a request as it is called; that one is this queue's too.
+        if (unasked && o.file) unasked = draftUnasked(o.file());
+        await sent;
       });
+    },
+    leave() {
+      if (o.file) unasked ??= draftUnasked(o.file());
+    },
+    enter() {
+      unasked = null;
     },
   };
 }
@@ -409,8 +437,10 @@ export function useEditorFile(
   latest.current = file;
   useEffect(() => {
     gone.current = false;
+    drafts.current?.enter();
     return () => {
       gone.current = true;
+      drafts.current?.leave();
       saver.current?.cancel();
     };
   }, []);

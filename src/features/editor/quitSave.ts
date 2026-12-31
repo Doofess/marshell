@@ -52,9 +52,15 @@ const newest = new Map<string, object>();
  */
 export function draftAsked(path: string): () => boolean {
   const key = fileKey(path);
-  const mine = {};
-  newest.set(key, mine);
-  return () => newest.get(key) === mine;
+  newest.set(key, {});
+  return draftUnasked(path);
+}
+
+/** From now on: says whether nobody has asked about the file's draft since. It asks for nothing itself. */
+export function draftUnasked(path: string): () => boolean {
+  const key = fileKey(path);
+  const last = newest.get(key);
+  return () => newest.get(key) === last;
 }
 
 function each(run: (editor: HandOver) => void): void {

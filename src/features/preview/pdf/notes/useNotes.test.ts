@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FileSaved } from "../../../../generated/FileSaved";
 import type { SaveResult, UnsaveResult } from "../../../editor/editorApi";
-import { handOverForQuit } from "../../../editor/quitSave";
+import { draftAsked, handOverForQuit } from "../../../editor/quitSave";
 import { escapeLeaves } from "../../Preview";
 import { createNotesRunner, notesEscape, onFocusMove } from "./useNotes";
 
@@ -122,6 +122,8 @@ function rig(o: { log?: string[]; draft?:{ bytes: ArrayBuffer; baseHash: string 
       return "kept" as const;
     },
     dropDraft: async () => {
+      // As the real one does: the drop counts as a request for the file's draft.
+      draftAsked("C:\\w\\a.pdf");
       log.push("drop");
       await o.dropping?.();
     },
@@ -788,7 +790,7 @@ describe("a PDF tab hands over its notes at a quit (#782)", () => {
       await settle();
       expect(over.done).toBe(true);
     };
-    return { ...t, answer };
+    return { ...t, answer, unsave };
   }
 
   for (const [when, first] of [
@@ -861,6 +863,109 @@ describe("a PDF tab hands over its notes at a quit (#782)", () => {
     await settle();
     expect(puts(log).at(-1)).toBe("put [9] h1 5");
     await a.answer();
+  });
+
+  /** A tab left while its save is out, and the next tab on the file, which has drafted a note of its own. */
+  async function leftSaving() {
+    const log: string[] = [];
+    const save = later<SaveResult>();
+    const a = await open({ save: () => save.promise, log });
+    a.r.dispatch({ type: "edited" });
+    void a.r.save();
+    await settle();
+    leave(a);
+    const b = await open({ log });
+    b.hold();
+    b.r.dispatch({ type: "edited" });
+    await vi.advanceTimersByTimeAsync(1500);
+    b.release(new Uint8Array([9]));
+    await settle();
+    log.length = 0;
+    return { a, b, log, save };
+  }
+
+  it("does not put a left tab's slow save over the next tab's newer draft at a quit", async () => {
+    const { log, save } = await leftSaving();
+    const answered = await quit();
+    expect(log).toEqual([]);
+    save.resolve(written);
+    await settle();
+    expect(answered.done).toBe(true);
+  });
+
+  it("does not drop the next tab's draft when a left tab's save is answered well after it", async () => {
+    const { log, save } = await leftSaving();
+    await vi.advanceTimersByTimeAsync(60_000);
+    save.resolve(written);
+    await settle();
+    expect(log).toEqual([]);
+  });
+
+  for (const [what, result] of [
+    ["is refused", { kind: "conflict" }],
+    ["fails", { kind: "refused", line: "a.pdf is in use." }],
+  ] as Array<[string, UnsaveResult]>) {
+    it(`does not drop the next tab's draft when the undo of a left tab with nothing unsaved ${what} late`, async () => {
+      const log: string[] = [];
+      const a = await undoing(log);
+      a.r.dispatch({ type: "unsave" });
+      leave(a);
+      // The next tab's own draft is refused once, and is still to be tried again.
+      const b = await open({ log, refusePuts: 1 });
+      b.r.dispatch({ type: "edited" });
+      await vi.advanceTimersByTimeAsync(1500);
+      log.length = 0;
+      a.unsave.resolve(result);
+      await settle();
+      expect(log).toEqual([]);
+      await quit();
+      expect(log).toEqual(["put [7] h1 5"]);
+    });
+  }
+
+  it("writes no draft for a left tab's late answer once the next tab's notes were not to be kept", async () => {
+    const log: string[] = [];
+    const save = later<SaveResult>();
+    const a = await open({ save: () => save.promise, log });
+    a.r.dispatch({ type: "edited" });
+    void a.r.save();
+    await settle();
+    leave(a);
+    const b = await open({ log });
+    b.r.discard();
+    await settle();
+    log.length = 0;
+    save.resolve({ kind: "refused", line: "a.pdf is in use." });
+    await settle();
+    expect(puts(log)).toEqual([]);
+  });
+
+  it("drafts a left tab's notes though the next tab is open, while it has asked for no draft", async () => {
+    const log: string[] = [];
+    const save = later<SaveResult>();
+    const a = await open({ save: () => save.promise, log });
+    a.r.dispatch({ type: "edited" });
+    void a.r.save();
+    await settle();
+    leave(a);
+    await open({ log });
+    log.length = 0;
+    save.resolve({ kind: "refused", line: "a.pdf is in use." });
+    await settle();
+    expect(puts(log)).toEqual(["put [7] h1 5"]);
+  });
+
+  it("drafts again for a tab that is opened again, whoever asked while it was closed", async () => {
+    const log: string[] = [];
+    const a = await open({ log });
+    a.r.close();
+    const b = await open({ log });
+    b.r.discard();
+    await a.r.open();
+    log.length = 0;
+    a.r.dispatch({ type: "edited" });
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(puts(log)).toEqual(["put [7] h1 5"]);
   });
 
   it("keeps a note added during a save for a tab that was left during it", async () => {

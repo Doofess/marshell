@@ -387,6 +387,7 @@ export function createNotesRunner(first: { hash: string | null; bytes: ArrayBuff
     async open() {
       const mine = ++opens;
       closed = false;
+      queue.enter();
       forget ??= onQuit(quit);
       const draft = await draftOnceSent(d.path, api.getPdfDraft);
       if (mine !== opens || draft === null) return;
@@ -395,6 +396,7 @@ export function createNotesRunner(first: { hash: string | null; bytes: ArrayBuff
     close() {
       opens++;
       closed = true;
+      queue.leave();
       forget?.();
       forget = null;
       saver.cancel();
