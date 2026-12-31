@@ -103,13 +103,18 @@ pub async fn post(
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0);
+    let mut kept = json.clone();
+    if agent == "claude" {
+        // The plan in Claude Code's side panel is the person's as a prompt is; its path says all that is needed (#798).
+        crate::agents::claude::panel::strip_plan_text(&mut kept);
+    }
     let rec = HookEventRecord {
         at_ms,
         role,
         agent: agent.clone(),
         tab: tab.clone(),
         bridge_version: header(&headers, HEADER_VERSION).unwrap_or("").to_string(),
-        body: json.clone(),
+        body: kept,
     };
     st.hook_log().push(rec, |tab| st.session(tab).is_some());
     // A call from an earlier process of the tab (one a Restart replaced, sent before it and arriving after) is that

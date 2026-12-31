@@ -379,10 +379,14 @@ impl Entry {
     /// lets it do; so the question goes until then. It never waits for good behind a turn that is gone, and before #797
     /// StackADE typed beside it anyway. Not for a session known to run in the background. True when the row changed.
     pub(super) fn another_session(&mut self, agent: &str, id: Option<&str>) -> bool {
-        let behind = self.behind_at_prompt(id);
-        match &mut self.asked.queued {
-            Some(queued) if !behind && !queued.is_of(Some(agent), id) => queued.aside = true,
-            _ => return false,
+        if self.behind_at_prompt(id) {
+            return false;
+        }
+        self.joined.plan.session_speaks(agent, id);
+        if let Some(queued) = &mut self.asked.queued
+            && !queued.is_of(Some(agent), id)
+        {
+            queued.aside = true;
         }
         self.show_status()
     }
@@ -565,8 +569,10 @@ impl Registry {
         f: impl FnOnce(Option<&LiveStatus>) -> Option<LiveStatus>,
     ) {
         let event = body.get("hook_event_name").and_then(Value::as_str);
+        let by = by.into();
         self.update_live_with(by, |entry| {
             entry.note_subagent(body);
+            entry.note_plan(by.agent, body);
             if message && entry.message_came_late() {
                 return None;
             }

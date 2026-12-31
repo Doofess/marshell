@@ -3,6 +3,7 @@
 //! names no command (#460).
 
 use super::{Banner, BannerAction};
+use crate::agents::claude::panel::PLAN_TO_START;
 use stackade_protocol::api::SessionInfo;
 
 /// The longest permission phrase a banner shows; longer, or with a line break, it is cut with "…".
@@ -161,7 +162,7 @@ pub fn stopped(who: &Who) -> Banner {
 
 /// What the reminder says each of the row's phrases waits for (#797). The shells' names are left out, as before: the
 /// reminder says that a command waits.
-const WAITS_FOR: [(&str, &str); 15] = [
+const WAITS_FOR: [(&str, &str); 16] = [
     ("Wants to Run Bash", "to run a command"),
     ("Wants to Run PowerShell", "to run a command"),
     ("Wants to Run Command", "to run a command"),
@@ -174,6 +175,7 @@ const WAITS_FOR: [(&str, &str); 15] = [
     ("Wants to Use a Tool", "to use a tool"),
     ("Needs Permission", "for permission"),
     ("Has a Plan to Approve", "for you to approve its plan"),
+    (PLAN_TO_START, "for you to start its plan"),
     ("Asks to Trust This Folder", "for you to trust this folder"),
     ("Hooks Need Review", "for you to review its hooks"),
     ("Needs Sign-In", "for you to sign in"),
@@ -594,6 +596,7 @@ mod tests {
             ("Wants to Use claude.ai Google Drive", "to use claude.ai Google Drive"),
             ("Needs Permission", "for permission"),
             ("Has a Plan to Approve", "for you to approve its plan"),
+            ("Has a Plan to Start", "for you to start its plan"),
             ("Has a Question", "for an answer"),
             ("Asks to Trust This Folder", "for you to trust this folder"),
             ("Hooks Need Review", "for you to review its hooks"),

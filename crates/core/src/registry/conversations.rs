@@ -369,6 +369,7 @@ impl State {
             }
             Mark::Finished(_) | Mark::PromptStart => {
                 panel.asked.asker_gone();
+                panel.joined.plan.forget();
                 panel.drop_reports();
                 panel.back_at_the_prompt();
                 panel.unreadable_left();

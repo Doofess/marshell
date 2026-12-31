@@ -58,6 +58,17 @@ pub fn queues_question(harness: &str, body: &serde_json::Value) -> bool {
     harness == "codex" && codex::status::queues_question(body)
 }
 
+/// What hook event `body` of `harness` says of a plan that its turn may leave in the harness's own side panel, and of which
+/// turn it is (`registry::plan`). Only Claude Code has such a panel with nothing that tells of its wait: Codex CLI has none,
+/// and Antigravity reports its plan's review.
+pub fn plan_panel(
+    harness: &str,
+    body: &serde_json::Value,
+) -> Option<(claude::panel::Wrote, Option<claude::panel::Turn>)> {
+    let wrote = (harness == "claude").then(|| claude::panel::wrote(body)).flatten()?;
+    Some((wrote, claude::panel::Turn::of(body)))
+}
+
 /// Runs `<exe> --version` and returns stdout. The process is killed after `timeout`.
 pub fn run_version_text(exe: &Path, timeout: Duration) -> Option<String> {
     let mut cmd = Command::new(exe);

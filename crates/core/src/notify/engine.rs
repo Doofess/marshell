@@ -4,6 +4,7 @@
 
 use super::copy::{self, Kind, Who};
 use super::{Banner, NotifyRequest, SoundKind};
+use crate::agents::claude::panel::PLAN_TO_START;
 use crate::registry::ReportedWaits;
 use stackade_protocol::api::{
     Attention, CommandState, LiveState, NotifyChannel, NotifySettings, QuietHours, SessionInfo, SessionState,
@@ -95,6 +96,9 @@ struct Tab {
     /// other, one that was told shows again once another one's prompt is over (`registry::joined`).
     told: Vec<u64>,
     done_since: Option<u64>,
+    /// The turn's end was told as the plan it left to start (#798), until the harness works again: the Done the row says
+    /// once the person closed that plan is the same end.
+    told_as_plan: bool,
     error_since: Option<u64>,
     /// The row was Running a recognised harness at the last look, so its end is a stop. StackADE shows no status for
     /// one, so this is all the engine follows of it.
@@ -126,6 +130,7 @@ impl Tab {
             wait: None,
             told: Vec::new(),
             done_since: None,
+            told_as_plan: false,
             error_since: None,
             recognised: false,
             launched: false,
@@ -141,6 +146,7 @@ impl Tab {
         self.live = None;
         self.wait = None;
         self.done_since = None;
+        self.told_as_plan = false;
         self.error_since = None;
     }
 }
@@ -749,9 +755,14 @@ fn follow(tab: &mut Tab, info: &SessionInfo, holds: &[PermissionView], look: &Lo
         _ => tab.wait = None,
     }
     match status.state {
+        LiveState::Working => tab.told_as_plan = false,
+        LiveState::NeedsPermission if status.phrase == PLAN_TO_START => tab.told_as_plan = true,
+        _ => {}
+    }
+    match status.state {
         LiveState::Done if tab.done_since != Some(status.since_ms) => {
             tab.done_since = Some(status.since_ms);
-            if !seeding {
+            if !(seeding || tab.told_as_plan) {
                 events.push(Event {
                     cat: Cat::Done,
                     entry: entry(false),
@@ -986,6 +997,32 @@ mod tests {
 
     fn banner(req: &NotifyRequest) -> &crate::notify::Banner {
         req.banner.as_ref().expect("a banner")
+    }
+
+    /// #798: the end of a turn that left a plan is told as that plan, in the reminder too, and never as Done once the plan
+    /// is closed, whatever time that Done has. The next turn's Done is told.
+    #[test]
+    fn a_turn_told_as_its_plan_is_not_told_as_done() {
+        for idle_between in [false, true] {
+            let mut h = H::new();
+            h.obs(0.0, vec![working(1, 1)], &[]);
+            let plan = row(1, Some(live(LiveState::NeedsPermission, "Has a Plan to Start", 5)));
+            let told = only(h.obs(100.0, vec![plan.clone()], &[]));
+            assert_eq!(banner(&told).body, "Has a Plan to Start");
+            let reminder = only(h.tick(165.0));
+            assert_eq!(banner(&reminder).body, "s1 has waited 1 min for you to start its plan");
+            if idle_between {
+                assert!(h.obs(170.0, vec![idle(1)], &[]).is_empty());
+            }
+            for since in [5, 6] {
+                assert!(
+                    h.obs(170.0 + since as f64, vec![done(1, since)], &[]).is_empty(),
+                    "{since}"
+                );
+            }
+            h.obs(200.0, vec![working(1, 7)], &[]);
+            assert_eq!(only(h.obs(210.0, vec![done(1, 8)], &[])).sound, Some(SoundKind::Done));
+        }
     }
 
     #[test]
