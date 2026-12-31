@@ -286,6 +286,7 @@ impl Entry {
             // Told and counted by now. A no to what its subagent asks next gives the row this one again.
             if self.joined.end.works_on && live.state == LiveState::Done {
                 self.joined.finished = Some(Said::of(live));
+                self.joined.end.uncounted = false;
             }
             let working = live.state == LiveState::Working;
             let since_ms = if working { live.since_ms } else { now_ms };
@@ -297,6 +298,11 @@ impl Entry {
     fn ends_as(&mut self, end: Said) {
         self.joined.end.resumed = false;
         if let Some(live) = &mut self.hooked {
+            // The one a no to a later wait gives the row again, in place of the `Stop`'s. It is counted as it shows.
+            if self.joined.finished.is_some() {
+                self.joined.finished = Some(end.clone());
+                self.joined.end.uncounted = false;
+            }
             end.put_on(live);
         }
     }

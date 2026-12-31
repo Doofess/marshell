@@ -2838,6 +2838,19 @@ async fn a_subagents_wait_of_antigravity_ends_by_its_reports_alone() {
             assert_eq!((tab.told(), tab.unread()), (told, unread), "{why}");
         }
     }
+    // After a yes the subagent's work ended in a Done of its own, and that one is what a later no brings back.
+    let and_a_yes = vec!["> blocked permission", "later", "> working"];
+    for (between, told) in [(vec![], (2, 1)), (and_a_yes, (3, 1))] {
+        let mut tab = Tab::open("antigravity").await;
+        tab.plays("1.6.7/subagent-permission").run(&SUBAGENT_RUNS).await;
+        tab.run(&["> blocked permission", "later", "> working", "> done"]).await;
+        let done = tab.live();
+        assert_eq!((done.state, tab.told(), tab.unread()), (LiveState::Done, (1, 1), 1));
+        tab.run(&between).await;
+        tab.run(&["> blocked permission", "later", "> idle"]).await;
+        assert_eq!(tab.live(), done, "{between:?}");
+        assert_eq!((tab.told(), tab.unread()), (told, 1), "{between:?}");
+    }
     // Nothing waits: Done, as before.
     let mut tab = Tab::open("antigravity").await;
     tab.plays("1.6.7/subagent-permission").run(&SUBAGENT_RUNS).await;
@@ -2933,6 +2946,7 @@ async fn a_held_done_is_counted_and_told_whatever_ends_it() {
             assert_eq!((tab.live().state, tab.unread()), (LiveState::Working, 0), "{why}");
             let (id, conversation) = (tab.id.clone(), tab.conversation.clone());
             let generation = tab.row().generation.unwrap();
+            let title = format!("{} is done", tab.row().name);
             let by = Reporter {
                 tab_id: &id,
                 generation: Some(generation),
@@ -2951,6 +2965,9 @@ async fn a_held_done_is_counted_and_told_whatever_ends_it() {
             }
             tab.look();
             assert_eq!(tab.told(), (0, 1), "{why}");
+            // In the name the row had then, though it may be the shell's again by now.
+            let banner = tab.told.last().and_then(|told| told.banner.as_ref()).expect(&why);
+            assert_eq!((&banner.title, banner.body.as_str()), (&title, "Done"), "{why}");
             // A new process has no turns.
             let unread = u32::from(ends != "a Restart");
             assert_eq!(tab.unread(), unread, "{why}");
