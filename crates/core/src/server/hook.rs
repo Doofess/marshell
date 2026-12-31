@@ -104,9 +104,11 @@ pub async fn post(
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0);
     let mut kept = json.clone();
-    if agent == "claude" {
-        // The plan in Claude Code's side panel is the person's as a prompt is; its path says all that is needed (#798).
-        crate::agents::claude::panel::strip_plan_text(&mut kept);
+    // A plan is the person's as a prompt is; its path says all that is needed (#798, #799).
+    match agent.as_str() {
+        "claude" => crate::agents::claude::panel::strip_plan_text(&mut kept),
+        "antigravity" => crate::agents::antigravity::strip_plan_text(&mut kept),
+        _ => {}
     }
     let rec = HookEventRecord {
         at_ms,

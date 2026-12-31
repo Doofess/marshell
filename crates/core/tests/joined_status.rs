@@ -2344,7 +2344,7 @@ async fn esc_in_antigravitys_recorded_turns_leaves_the_row_idle() {
         ])
         .await;
         tab.plays(case).run(&steps).await;
-        assert_ne!(tab.live().state, LiveState::Working, "{case}");
+        assert_eq!(tab.says(), idle(), "{case} {steps:?}");
         assert!(!tab.closed(), "{case}");
         assert_eq!((tab.told(), tab.unread()), ((waits, 1), 1), "{case}");
     }
@@ -2639,7 +2639,8 @@ async fn antigravitys_recorded_plan_review_is_told_in_place_of_its_done() {
     ])
     .await;
     assert_eq!(tab.says(), needs_permission());
-    assert_eq!((tab.told().1, tab.unread()), (0, 2));
+    // Three commands, the plan and the walkthrough.
+    assert_eq!((tab.told(), tab.unread()), ((5, 0), 2));
 }
 
 /// #799: a rejected plan, as recorded, whose next turn ends as any other; with the `Stop` before the report and after it.
@@ -2855,6 +2856,57 @@ async fn a_subagents_wait_of_antigravity_ends_by_its_reports_alone() {
     tab.run(&["> blocked permission", "later", "> idle"]).await;
     assert_eq!(tab.live(), done);
     assert_eq!((tab.told(), tab.unread()), ((3, 1), 1));
+}
+
+/// The review of #799: the hook log keeps nothing of a plan's text, as it keeps none of Claude Code's (#798), whether or not
+/// the write failed. What the plan turn writes beside it stays, and so does a subagent's task, as in every harness's log.
+#[tokio::test]
+async fn the_hook_log_keeps_no_text_of_antigravitys_plan() {
+    let tab = Tab::open("antigravity").await;
+    let (id, st) = (tab.id.clone(), tab.st.clone());
+    let kept = |name: &str| {
+        let events = st.hook_log().recent(Some(&id));
+        let bodies = events.into_iter().map(|event| event.body);
+        bodies
+            .filter(|body| body["hook_event_name"] == name)
+            .collect::<Vec<Value>>()
+    };
+    let case = recorded_case("1.6.6/plan-approved");
+    let plan = |body: &Value| body["toolCall"]["args"]["ArtifactMetadata"]["RequestFeedback"] == true;
+    for name in ["PreToolUse", "PostToolUse"] {
+        let write = case.iter().find(|body| body["hookEventName"] == name && plan(body));
+        let write = write.expect("the plan's write");
+        let mut failed = write.clone();
+        failed["error"] = json!("no");
+        for body in [write.clone(), failed] {
+            tab.post("event", body).await;
+            let kept = kept(name).pop().expect("the event");
+            let text = kept.to_string();
+            assert!(
+                !text.contains("Goal Description") && !text.contains("Implementation plan"),
+                "{text}"
+            );
+            let args = &kept["toolCall"]["args"];
+            assert_eq!(args["Path"], write["toolCall"]["args"]["Path"]);
+            assert!(plan(&kept));
+        }
+        let other = case.iter().find(|body| {
+            let args = &body["toolCall"]["args"];
+            body["hookEventName"] == name && args["Content"].is_string() && !plan(body)
+        });
+        let other = other.expect("another file's write");
+        tab.post("event", other.clone()).await;
+        let kept = kept(name).pop().expect("the event");
+        assert_eq!(kept["toolCall"], other["toolCall"]);
+    }
+    let asked = recorded_case("1.6.7/subagent-permission");
+    let task = asked
+        .iter()
+        .find(|body| body["toolCall"].to_string().contains("echo sub2"));
+    let task = task.expect("the subagent's task");
+    tab.post("event", task.clone()).await;
+    let name = task["hookEventName"].as_str().unwrap();
+    assert_eq!(kept(name).pop().expect("the event")["toolCall"], task["toolCall"]);
 }
 
 /// The review of #799: a held Done that something else than a wait, an `idle` or its time ends is counted and told all the

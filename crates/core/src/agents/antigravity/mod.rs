@@ -40,6 +40,21 @@ pub fn strip_personal(body: &mut Value) {
     }
 }
 
+/// Takes the text and the summary out of tool event `body` where it writes a file that asks for the person's review, as
+/// agy's plan does, so the hook log has neither (#799). The path and the flags stay.
+pub fn strip_plan_text(body: &mut Value) {
+    let Some(args) = body.pointer_mut("/toolCall/args").and_then(Value::as_object_mut) else {
+        return;
+    };
+    let Some(artifact) = args.get_mut("ArtifactMetadata").and_then(Value::as_object_mut) else {
+        return;
+    };
+    if artifact.get("RequestFeedback").and_then(Value::as_bool) == Some(true) {
+        artifact.remove("Summary");
+        args.remove("Content");
+    }
+}
+
 /// What `PreInvocation` answers to add `note` for the model: one ephemeral step, which the model sees and agy's
 /// terminal does not show. The same note text as Claude Code and Codex get.
 pub fn context_output(note: &str) -> Value {

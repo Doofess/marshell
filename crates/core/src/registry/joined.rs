@@ -429,6 +429,10 @@ impl Entry {
         {
             cut.message_comes = false;
             cut.message_came = true;
+            // Until now the row said how the turn before it ended. Antigravity has no other event of the one cut short.
+            if self.reports_its_ends() {
+                self.put_under(said(LiveState::Idle, "", super::program_status::now_ms()));
+            }
             return true;
         }
         self.joined.message_starts();
