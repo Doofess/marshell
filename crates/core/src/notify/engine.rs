@@ -4,7 +4,6 @@
 
 use super::copy::{self, Kind, Who};
 use super::{Banner, NotifyRequest, SoundKind};
-use crate::agents::claude::panel::PLAN_TO_START;
 use crate::registry::ReportedWaits;
 use stackade_protocol::api::{
     Attention, CommandState, LiveState, NotifyChannel, NotifySettings, QuietHours, SessionInfo, SessionState,
@@ -96,9 +95,6 @@ struct Tab {
     /// other, one that was told shows again once another one's prompt is over (`registry::joined`).
     told: Vec<u64>,
     done_since: Option<u64>,
-    /// The turn's end was told as the plan it left to start (#798), until the harness works again: the Done the row says
-    /// once the person closed that plan is the same end.
-    told_as_plan: bool,
     error_since: Option<u64>,
     /// The row was Running a recognised harness at the last look, so its end is a stop. StackADE shows no status for
     /// one, so this is all the engine follows of it.
@@ -130,7 +126,6 @@ impl Tab {
             wait: None,
             told: Vec::new(),
             done_since: None,
-            told_as_plan: false,
             error_since: None,
             recognised: false,
             launched: false,
@@ -146,7 +141,6 @@ impl Tab {
         self.live = None;
         self.wait = None;
         self.done_since = None;
-        self.told_as_plan = false;
         self.error_since = None;
     }
 }
@@ -267,6 +261,7 @@ impl Engine {
                 launched_exited: launched_exited.contains(&info.tab_id),
                 wordless: waits.wordless.contains(&info.tab_id),
                 again: waits.again.contains(&info.tab_id),
+                plan: waits.plans.get(&info.tab_id).copied(),
                 terminal_alerts: settings.terminal_alerts,
                 seeding,
                 now,
@@ -594,6 +589,8 @@ struct Look {
     launched_exited: bool,
     wordless: bool,
     again: bool,
+    /// The row's Done is an end that waited as a plan to start, since then.
+    plan: Option<u64>,
     /// Terminal programs' alerts are told.
     terminal_alerts: bool,
     seeding: bool,
@@ -754,15 +751,12 @@ fn follow(tab: &mut Tab, info: &SessionInfo, holds: &[PermissionView], look: &Lo
         }
         _ => tab.wait = None,
     }
-    match status.state {
-        LiveState::Working => tab.told_as_plan = false,
-        LiveState::NeedsPermission if status.phrase == PLAN_TO_START => tab.told_as_plan = true,
-        _ => {}
-    }
+    // The end of a turn that was told as the plan it left to start (#798): the row says Done once that plan is closed.
+    let told_as_plan = look.plan.is_some_and(|since_ms| tab.told.contains(&since_ms));
     match status.state {
         LiveState::Done if tab.done_since != Some(status.since_ms) => {
             tab.done_since = Some(status.since_ms);
-            if !(seeding || tab.told_as_plan) {
+            if !(seeding || told_as_plan) {
                 events.push(Event {
                     cat: Cat::Done,
                     entry: entry(false),
@@ -999,29 +993,29 @@ mod tests {
         req.banner.as_ref().expect("a banner")
     }
 
-    /// #798: the end of a turn that left a plan is told as that plan, in the reminder too, and never as Done once the plan
-    /// is closed, whatever time that Done has. The next turn's Done is told.
+    /// #798: the end of a turn that left a plan is told as that plan, in the reminder too, and not as Done once the plan is
+    /// closed, whatever time that Done has and whatever the row said between. Which Done it is the registry says: every
+    /// other one is told, with no Working before it too, and so is one whose plan was never told.
     #[test]
     fn a_turn_told_as_its_plan_is_not_told_as_done() {
-        for idle_between in [false, true] {
-            let mut h = H::new();
-            h.obs(0.0, vec![working(1, 1)], &[]);
-            let plan = row(1, Some(live(LiveState::NeedsPermission, "Has a Plan to Start", 5)));
-            let told = only(h.obs(100.0, vec![plan.clone()], &[]));
-            assert_eq!(banner(&told).body, "Has a Plan to Start");
-            let reminder = only(h.tick(165.0));
-            assert_eq!(banner(&reminder).body, "s1 has waited 1 min for you to start its plan");
-            if idle_between {
-                assert!(h.obs(170.0, vec![idle(1)], &[]).is_empty());
+        for between in [None, Some(idle(1)), Some(working(1, 6))] {
+            for (plan, told) in [(Some(5), false), (None, true), (Some(4), true)] {
+                let why = format!("{between:?}, the end that waited since {plan:?}");
+                let mut h = H::new();
+                h.obs(0.0, vec![working(1, 1)], &[]);
+                let waits = row(1, Some(live(LiveState::NeedsPermission, "Has a Plan to Start", 5)));
+                let first = only(h.obs(100.0, vec![waits], &[]));
+                assert_eq!(banner(&first).body, "Has a Plan to Start");
+                let reminder = only(h.tick(165.0));
+                assert_eq!(banner(&reminder).body, "s1 has waited 1 min for you to start its plan");
+                if let Some(between) = &between {
+                    assert!(h.obs(170.0, vec![between.clone()], &[]).is_empty(), "{why}");
+                }
+                h.waits.plans = plan.map(|since_ms| ("t1".into(), since_ms)).into_iter().collect();
+                let sounds: Vec<_> = h.obs(180.0, vec![done(1, 7)], &[]).iter().map(|t| t.sound).collect();
+                assert_eq!(sounds, vec![Some(SoundKind::Done); usize::from(told)], "{why}");
+                assert!(h.obs(190.0, vec![done(1, 7)], &[]).is_empty(), "{why}: once");
             }
-            for since in [5, 6] {
-                assert!(
-                    h.obs(170.0 + since as f64, vec![done(1, since)], &[]).is_empty(),
-                    "{since}"
-                );
-            }
-            h.obs(200.0, vec![working(1, 7)], &[]);
-            assert_eq!(only(h.obs(210.0, vec![done(1, 8)], &[])).sound, Some(SoundKind::Done));
         }
     }
 

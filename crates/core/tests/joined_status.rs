@@ -1786,7 +1786,7 @@ async fn a_turn_waits_by_what_it_wrote_and_every_other_one_is_done() {
 }
 
 /// #798: each thing that ends the wait, after a turn that ended and after one that was cut short. What the row says then is
-/// what it says without a plan, and nothing is told as Done.
+/// what it says without a plan, and the plan's turn isn't told as Done as well.
 #[tokio::test]
 async fn a_plan_to_start_ends_with_the_next_message_esc_and_the_session() {
     for cut in [false, true] {
@@ -1828,10 +1828,12 @@ async fn a_plan_to_start_ends_with_the_next_message_esc_and_the_session() {
             assert_eq!(tab.says(), has_a_plan(), "{why}");
             tab.run(&ends).await;
             assert_eq!(tab.live().state, state, "{why}");
-            assert_eq!(tab.told(), (1, 0), "{why}");
+            // A line run with `!` after a cut one is a finished turn of its own.
+            let another = usize::from(cut && ends[0] == "Stop:panel-shell");
+            assert_eq!(tab.told(), (1, another), "{why}");
             assert!(!tab.reminds(), "{why}");
-            // The turn counts once, as every finished one, and a line run with `!` after a cut one is a finished one too.
-            let finished = !cut || ends[0] == "Stop:panel-shell";
+            // The turn counts once, as every finished one.
+            let finished = !cut || another == 1;
             assert_eq!(tab.unread(), u32::from(finished), "{why}");
             if state == LiveState::Ended {
                 continue;
@@ -1848,8 +1850,74 @@ async fn a_plan_to_start_ends_with_the_next_message_esc_and_the_session() {
             };
             tab.run(next).await.run(&["> done", "settled"]).await;
             assert_eq!(tab.live().state, LiveState::Done, "{why}");
-            assert_eq!(tab.told(), (1, 1), "{why}");
+            assert_eq!(tab.told(), (1, another + 1), "{why}");
         }
+    }
+}
+
+/// #798: a turn told as the plan it left is not told as Done as well, whatever the row says between, and the Done of every
+/// other turn after it is told as it always was.
+#[tokio::test]
+async fn only_the_end_that_was_told_as_a_plan_is_not_told_as_done() {
+    let ended = &["Stop:panel", "> done", "settled"][..];
+    let cut = &["key Esc", "> idle"][..];
+    for (what, end, then, told) in [
+        (
+            "/clear, then a line run with !",
+            ended,
+            &[
+                "SessionEnd:panel-clear",
+                "s2 SessionStart:panel-clear",
+                "s2 Stop:panel-shell",
+                "settled",
+            ][..],
+            (1, 1),
+        ),
+        (
+            "compacted between two turns, then a line run with !",
+            ended,
+            &["SessionStart:compact", "Stop:panel-shell", "settled"],
+            (1, 1),
+        ),
+        (
+            "cut short, then a line run with !",
+            cut,
+            &["Stop:panel-shell", "settled"],
+            (1, 1),
+        ),
+        // The row says Done all along, and one that goes on is never told again.
+        (
+            "a line run with ! at once",
+            ended,
+            &["Stop:panel-shell", "settled"],
+            (1, 0),
+        ),
+        (
+            "a background subagent asks, and gets a no",
+            ended,
+            &[
+                "PreToolUse:panel-bash-sub",
+                "PermissionRequest:sub",
+                "> blocked permission",
+                "key Esc",
+                "> done",
+            ],
+            (2, 0),
+        ),
+        // The wait has the time of the Esc, and the Done behind it that of the `Stop`.
+        (
+            "cut short, its own late Stop, then the plan closed",
+            cut,
+            &["Stop:panel", "settled", "key Esc"],
+            (1, 0),
+        ),
+    ] {
+        let mut tab = Tab::open("claude").await;
+        tab.run(&WROTE_THE_PLAN).await.run(end).await;
+        assert_eq!(tab.says(), has_a_plan(), "{what}");
+        tab.run(then).await;
+        assert_eq!(tab.says(), (LiveState::Done, "Done".into()), "{what}");
+        assert_eq!(tab.told(), told, "{what}");
     }
 }
 

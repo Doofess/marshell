@@ -23,6 +23,20 @@ pub(super) struct Plan {
     left: Left,
     /// What the row would say without the wait, while it shows it.
     behind: Option<Said>,
+    /// The last end that the row showed as a wait. It outlives `left`: the row may say that same end again as its Done.
+    shown: Option<Shown>,
+}
+
+/// An end of a turn that the row showed as a plan to start, which the notifier tells as that and not as Done too.
+#[derive(Debug)]
+struct Shown {
+    /// The turn, until it goes on: its next end is another one.
+    turn: Option<Turn>,
+    /// When the wait began, by which the notifier knows it.
+    wait_ms: u64,
+    /// When the Done of that end began. Not always the wait's own time: after an Esc the wait has the time of that, and the
+    /// turn's late `Stop` gives a Done of its own.
+    done_ms: Option<u64>,
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -102,6 +116,12 @@ impl Plan {
         self.behind.is_some()
     }
 
+    /// When the wait began that the row showed for the end it says now as Done, `live`. None for every other turn's Done.
+    pub(super) fn waited_as(&self, live: &LiveStatus) -> Option<u64> {
+        let shown = self.shown.as_ref()?;
+        (live.state == LiveState::Done && shown.done_ms == Some(live.since_ms)).then_some(shown.wait_ms)
+    }
+
     /// Puts what the row says without the wait on `live`, the row's.
     pub(super) fn take_off(&self, live: &mut LiveStatus) {
         if let Some(behind) = &self.behind {
@@ -113,18 +133,37 @@ impl Plan {
     /// Done, or was cut short (`cut`). A failed turn says its error, and any other wait shows first.
     pub(super) fn put_on(&mut self, live: &mut LiveStatus, cut: bool) {
         self.behind = None;
-        let Left::Plan { since_ms } = &mut self.left else {
-            return;
-        };
         if waits(live) {
             return;
         }
-        if !(live.state == LiveState::Done || (cut && live.state == LiveState::Idle)) {
+        let done = live.state == LiveState::Done;
+        if !(done || (cut && live.state == LiveState::Idle)) {
             // The turn goes on: its next end is told anew.
-            *since_ms = None;
+            if let Left::Plan { since_ms } = &mut self.left {
+                *since_ms = None;
+            }
+            if let Some(shown) = &mut self.shown {
+                shown.turn = None;
+            }
             return;
         }
+        let Left::Plan { since_ms } = &mut self.left else {
+            // The late `Stop` of a turn whose plan was closed after an Esc.
+            if let Some(shown) = &mut self.shown
+                && done
+                && shown.turn.is_some()
+                && shown.turn == self.turn
+            {
+                shown.done_ms = Some(live.since_ms);
+            }
+            return;
+        };
         let since_ms = *since_ms.get_or_insert(live.since_ms);
+        self.shown = Some(Shown {
+            turn: self.turn.clone(),
+            wait_ms: since_ms,
+            done_ms: done.then_some(live.since_ms),
+        });
         self.behind = Some(Said::of(live));
         let says = Said {
             state: LiveState::NeedsPermission,

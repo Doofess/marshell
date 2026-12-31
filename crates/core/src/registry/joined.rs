@@ -27,7 +27,7 @@ use crate::agents::common::{WORKING, blank};
 use crate::pty::{BlockedKind, ReportedState, StatusReport};
 use serde_json::Value;
 use stackade_protocol::api::{Attention, LiveState, LiveStatus, SessionState, SessionsSnapshot};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 /// How long after a wait began, or a turn was cut short, its own hook may still come: the harness starts a program for each
@@ -560,6 +560,9 @@ pub struct ReportedWaits {
     pub wordless: HashSet<String>,
     /// The wait is of a request that a hook told of before, and shows again.
     pub again: HashSet<String>,
+    /// The rows whose Done is the end that they showed as a plan to start (#798), each with the time of that wait
+    /// (`Plan::waited_as`).
+    pub plans: HashMap<String, u64>,
 }
 
 impl Registry {
@@ -571,9 +574,14 @@ impl Registry {
             let those = state.open.iter().filter(|entry| is(entry));
             those.map(|entry| entry.info.tab_id.clone()).collect()
         };
+        let plan = |entry: &Entry| {
+            let since_ms = entry.joined.plan.waited_as(entry.info.live.as_ref()?)?;
+            Some((entry.info.tab_id.clone(), since_ms))
+        };
         let waits = ReportedWaits {
             wordless: tabs(&|entry| entry.awaits_words()),
             again: tabs(&|entry| entry.shows_again()),
+            plans: state.open.iter().filter_map(plan).collect(),
         };
         (state.snapshot(), waits)
     }
