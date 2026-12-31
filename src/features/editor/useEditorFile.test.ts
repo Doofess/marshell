@@ -459,6 +459,39 @@ describe("the draft queue of a tab that was left", () => {
     expect(sent).toEqual(["drop", "put one"]);
   });
 
+  it("puts what it was asked to while the other's put was newest, if the other has dropped by the time it goes out", async () => {
+    const sent: string[] = [];
+    const left = queue(sent);
+    const other = queue(sent);
+    left.leave();
+    send(other, "theirs");
+    await turn();
+    left.put(() => "mine");
+    other.drop();
+    await turn();
+    left.flush();
+    await turn();
+    expect(sent).toEqual(["put theirs", "drop", "put mine"]);
+  });
+
+  it("drops behind its own put on the wire, if the other has dropped by the time it goes out", async () => {
+    const sent: string[] = [];
+    let answer!: (ok: boolean) => void;
+    const left = queue(sent, () => new Promise<boolean>((r) => (answer = r)));
+    const other = queue(sent);
+    send(left, "mine");
+    await turn();
+    left.leave();
+    send(other, "theirs");
+    await turn();
+    left.drop();
+    other.drop();
+    await turn();
+    answer(true);
+    await turn();
+    expect(sent).toEqual(["put mine", "put theirs", "drop", "drop"]);
+  });
+
   it("asks as before once the tab is shown again", async () => {
     const sent: string[] = [];
     const tab = queue(sent);

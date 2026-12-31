@@ -43,24 +43,24 @@ export function onQuit(editor: HandOver): () => void {
 /** A file as the drafts know it: case and slashes folded. */
 export const fileKey = (path: string): string => path.replace(/\\/g, "/").toLowerCase();
 
-// The newest draft request asked for each file, by any tab or by the window itself.
-const newest = new Map<string, object>();
+// The newest draft request asked for each file, by any tab or by the window itself: a put or a drop, and the queue that asked.
+const newest = new Map<string, { put: boolean; by?: object }>();
 
 /**
- * Notes that a request about the file's draft is asked for. The function returned says whether it is still the newest one:
- * a refused draft that a newer request has replaced is not tried again, so it can't land on top of that one.
+ * Notes that a request about the file's draft is asked for: a drop, unless `put`. The function returned says whether it is
+ * still the newest one: a refused draft that a newer request has replaced is not tried again, so it can't land on top of that one.
  */
-export function draftAsked(path: string): () => boolean {
+export function draftAsked(path: string, put = false, by?: object): () => boolean {
   const key = fileKey(path);
-  newest.set(key, {});
-  return draftUnasked(path);
+  const mine = { put, by };
+  newest.set(key, mine);
+  return () => newest.get(key) === mine;
 }
 
-/** From now on: says whether nobody has asked about the file's draft since. It asks for nothing itself. */
-export function draftUnasked(path: string): () => boolean {
-  const key = fileKey(path);
-  const last = newest.get(key);
-  return () => newest.get(key) === last;
+/** Whether the newest request about the file's draft is a put, and not one of `by`'s. */
+export function draftPutByOther(path: string, by: object): boolean {
+  const last = newest.get(fileKey(path));
+  return last?.put === true && last.by !== by;
 }
 
 function each(run: (editor: HandOver) => void): void {

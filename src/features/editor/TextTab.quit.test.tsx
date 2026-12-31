@@ -348,6 +348,36 @@ describe("a text tab hands over its unsaved edits at a quit (#782)", () => {
     expect(core.log).toEqual(["unsave", "put two"]);
   });
 
+  it("drafts a left tab's text when the next tab's only request for the file was a drop", async () => {
+    const left = await savedTab();
+    core.held.add("unsave");
+    left.undo();
+    left.close();
+    const next = await openTab();
+    next.type("onex");
+    next.type("one");
+    await settle();
+    await answer("unsave");
+    await vi.advanceTimersByTimeAsync(400);
+    expect(core.log).toEqual(["unsave", "drop", "put two"]);
+  });
+
+  it("drafts a left tab's text once the next tab has put a draft and then saved", async () => {
+    const left = await savedTab();
+    core.held.add("unsave");
+    left.undo();
+    left.close();
+    const next = await openTab();
+    next.type("three");
+    await vi.advanceTimersByTimeAsync(400);
+    next.save();
+    await settle();
+    next.doc();
+    await answer("unsave");
+    await vi.advanceTimersByTimeAsync(400);
+    expect(core.log).toEqual(["unsave", "put three", "save three over h0", "drop", "put two"]);
+  });
+
   it("keeps what was typed during an undo of a save in a draft, in case the undo is answered too late", async () => {
     const tab = await savedTab();
     core.held.add("unsave");

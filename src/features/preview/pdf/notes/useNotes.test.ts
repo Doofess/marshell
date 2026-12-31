@@ -923,7 +923,50 @@ describe("a PDF tab hands over its notes at a quit (#782)", () => {
     });
   }
 
-  it("writes no draft for a left tab's late answer once the next tab's notes were not to be kept", async () => {
+  it("keeps a left tab's notes in a draft when the next tab saved while they were being taken", async () => {
+    const log: string[] = [];
+    const save = later<SaveResult>();
+    const a = await open({ save: () => save.promise, log });
+    a.r.dispatch({ type: "edited" });
+    void a.r.save();
+    await settle();
+    leave(a);
+    a.hold();
+    save.resolve({ kind: "refused", line: "a.pdf is in use." });
+    await settle();
+    const b = await open({ log });
+    b.r.dispatch({ type: "edited" });
+    void b.r.save();
+    await settle();
+    log.length = 0;
+    a.release(new Uint8Array([8]));
+    await settle();
+    expect(puts(log)).toEqual(["put [8] h1 5"]);
+  });
+
+  it("sends a left tab's drop behind its put though the next tab's drop overtook that put", async () => {
+    const log: string[] = [];
+    const save = later<SaveResult>();
+    const put = later();
+    const a = await open({ save: () => save.promise, putting: () => put.promise, log });
+    a.r.dispatch({ type: "edited" });
+    void a.r.save();
+    await settle();
+    leave(a);
+    const b = await open({ log });
+    // The quit keeps what the save sends as a draft: that put is on the wire when the next tab drops.
+    await quit();
+    b.r.discard();
+    await settle();
+    log.length = 0;
+    save.resolve(written);
+    await settle();
+    put.resolve();
+    await settle();
+    expect(log).toEqual(["drop"]);
+  });
+
+  it("drafts a left tab's notes though the next tab's notes were not to be kept", async () => {
     const log: string[] = [];
     const save = later<SaveResult>();
     const a = await open({ save: () => save.promise, log });
@@ -937,7 +980,7 @@ describe("a PDF tab hands over its notes at a quit (#782)", () => {
     log.length = 0;
     save.resolve({ kind: "refused", line: "a.pdf is in use." });
     await settle();
-    expect(puts(log)).toEqual([]);
+    expect(puts(log)).toEqual(["put [7] h1 5"]);
   });
 
   it("drafts a left tab's notes though the next tab is open, while it has asked for no draft", async () => {
@@ -960,7 +1003,8 @@ describe("a PDF tab hands over its notes at a quit (#782)", () => {
     const a = await open({ log });
     a.r.close();
     const b = await open({ log });
-    b.r.discard();
+    b.r.dispatch({ type: "edited" });
+    await vi.advanceTimersByTimeAsync(1500);
     await a.r.open();
     log.length = 0;
     a.r.dispatch({ type: "edited" });
