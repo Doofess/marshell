@@ -1038,7 +1038,8 @@ impl Entry {
         self.hook_mark_over = self.started.clone();
         // An empty id is Antigravity's status line on its first screens (`HarnessSession::named`), whose question is
         // reported by then. The watcher judges it by the process, where it can see that.
-        if session_id != Some("") || !watched || self.started_wsl() {
+        let first_screens = agent == "antigravity" && session_id == Some("");
+        if !first_screens || !watched || self.started_wsl() {
             self.reported_before_a_hook();
         }
         self.foreground_from_hooks = true;

@@ -2428,6 +2428,24 @@ async fn the_conversation_after_an_esc_and_clear_is_the_rows() {
             assert_eq!(tab.says(), (LiveState::Working, "Thinking".into()), "{why}");
         }
     }
+    // With the status line's flag still up at the Esc, and a line from before it that comes late: the keys end it, as they
+    // did before, and the new conversation doesn't.
+    let mut tab = Tab::open("antigravity").await;
+    tab.plays("1.6.6/esc-in-command").run(&cut[..5]).await;
+    for (step, closed) in [
+        ("key Esc", true),
+        ("> idle", false),
+        ("line pending", true),
+        ("> idle", true),
+        ("key Enter", false),
+    ] {
+        tab.run(&[step]).await;
+        assert_eq!(tab.closed(), closed, "{step}");
+    }
+    tab.plays("1.6.7/subagent-permission");
+    tab.run(&["rec SessionStart", "> working", "rec PreInvocation"]).await;
+    assert_eq!(tab.says(), (LiveState::Working, "Thinking".into()));
+    tab.case.clear();
     // Esc right after sending, whose message comes late, and `/resume`, which announces no start.
     let mut tab = Tab::open("antigravity").await;
     tab.plays("1.6.6/esc-after-send");

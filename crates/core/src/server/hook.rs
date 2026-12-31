@@ -2806,19 +2806,33 @@ mod tests {
     /// judges it by the process. Where the watcher can't see it, inside WSL, nothing would, so there it goes, as before.
     #[tokio::test]
     async fn antigravitys_first_status_line_leaves_the_question_it_starts_with() {
-        let line = || -> serde_json::Value {
-            serde_json::from_str(include_str!(
+        let recorded = |text: &str| -> serde_json::Value { serde_json::from_str(text).unwrap() };
+        let line = || {
+            recorded(include_str!(
                 "../../tests/fixtures/antigravity/statusline/1.6.4/authenticating.json"
             ))
-            .unwrap()
         };
         let home = tempfile::tempdir().unwrap();
-        let st = windows_shell_tab(home.path());
+        let st = windows_shell_tab(home.path()).with_agy_version(Some("1.6.4".into()));
+        let shows = |when: &str| {
+            let row = row_of(&st);
+            assert_eq!(row.harness.as_deref(), Some("antigravity"), "{when}");
+            let words = row
+                .live
+                .map(|live| live.phrase)
+                .or_else(|| row.attention.and_then(|a| a.message));
+            assert_eq!(words.as_deref(), Some("Needs Permission"), "{when}");
+            assert!(st.registry().awaits_answer("a"), "{when}");
+        };
         shell_mark(&st, crate::pty::Mark::Executed);
         prints_a_wait(&st, "antigravity");
         statusline(&st, "antigravity", line()).await;
-        assert_eq!(row_of(&st).harness.as_deref(), Some("antigravity"));
-        assert!(st.registry().awaits_answer("a"));
+        shows("named by its status line");
+        watcher_reads(&st, Some("agy"), Some("antigravity"));
+        shows("read by the watcher");
+        let next = include_str!("../../tests/fixtures/antigravity/statusline/1.6.4/initializing.json");
+        statusline(&st, "antigravity", recorded(next)).await;
+        shows("its next line");
         for (why, st) in tabs_named_by_hooks(home.path()) {
             prints_a_wait(&st, "antigravity");
             statusline(&st, "antigravity", line()).await;
