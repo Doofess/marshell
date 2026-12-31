@@ -77,8 +77,8 @@ describe("reservedReason: keys the system, a text box or a terminal program alre
   });
   it("knows the Windows and Linux ones", () => {
     expect(reason({ code: "KeyZ" }, "windows")).toMatch(/Redo/);
-    expect(reason({ code: "KeyC" }, "windows")).toMatch(/copies/i);
     for (const os of ["windows", "linux"] as const) {
+      expect(reason({ code: "KeyC" }, os), os).toBe("Ctrl+Shift+C is kept free for a terminal's Copy.");
       expect(reason({ code: "KeyV", ctrl: true }, os), os).toBe("Ctrl+V is how a terminal pastes.");
       expect(reason({ code: "KeyV" }, os), os).toBe("Ctrl+Shift+V is kept free for a terminal's Paste.");
     }

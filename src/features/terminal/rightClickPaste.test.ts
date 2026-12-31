@@ -113,49 +113,17 @@ describe("a right-click with Right-click pastes on", () => {
     expect(t.rightClick()).toBe(false);
   });
 
-  it("copies the selected text and clears the selection, and pastes nothing; the next click pastes", async () => {
+  it.each([
+    ["words", "some words"],
+    ["blank cells", "   "],
+  ])("pastes with %s highlighted too, and copies nothing", async (_name, highlighted) => {
     const t = await terminal(CLAUDE);
-    t.select("some words");
+    await t.select(highlighted);
+    expect(t.term.hasSelection()).toBe(true);
     expect(t.rightClick()).toBe(true);
     await settled();
-    expect(clipboard.write.mock.calls).toEqual([["some words"]]);
-    expect(t.term.hasSelection()).toBe(false);
-    expect(clipboard.read).not.toHaveBeenCalled();
-    expect(t.reports).toEqual([]);
-    t.rightClick();
-    await settled();
     expect(t.reports).toEqual(["pasted"]);
-  });
-
-  it("keeps the selection when the copy fails, and says so without the text", async () => {
-    clipboard.write.mockRejectedValue(new Error("some words"));
-    const t = await terminal();
-    t.select("some words");
-    t.rightClick();
-    await settled();
-    expect(t.term.getSelection()).toBe("some words");
-    expect(t.tell.mock.calls).toEqual([["Couldn't copy."]]);
-    expect(t.reports).toEqual([]);
-  });
-
-  it("leaves the clipboard as it is when only blank cells are selected", async () => {
-    const t = await terminal();
-    const cleared = vi.spyOn(t.term, "clearSelection");
-    vi.spyOn(t.term, "hasSelection").mockReturnValue(true);
-    t.rightClick();
-    await settled();
     expect(clipboard.write).not.toHaveBeenCalled();
-    expect(cleared).toHaveBeenCalledTimes(1);
-    expect(t.reports).toEqual([]);
-  });
-
-  it("leaves a selection made while the copy was under way", async () => {
-    const t = await terminal();
-    t.select("some words");
-    t.rightClick();
-    t.select("other words");
-    await settled();
-    expect(t.term.getSelection()).toBe("other words");
   });
 
   it("leaves the menu to the keyboard (the Menu key)", async () => {
@@ -171,7 +139,7 @@ describe("a right-click with Right-click pastes on", () => {
 describe("a right-click with Right-click pastes off", () => {
   it("opens the menu with the selection to copy, as before, until the setting turns on in the open terminal", async () => {
     const t = await terminal(CLAUDE, false);
-    t.select("some words");
+    await t.select("some words");
     expect(t.rightClick()).toBe(false);
     await settled();
     expect(t.textarea.value).toBe("some words");

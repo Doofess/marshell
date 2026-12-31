@@ -64,7 +64,8 @@ export const RESERVED: Reserved[] = [
   { os: "windows", chord: { code: "Escape", ...ctrlShift }, reason: "Ctrl+Shift+Esc opens Task Manager, so no app ever sees it." },
   { os: "windows", chord: { code: "KeyZ", ...ctrlShift }, reason: "Ctrl+Shift+Z is Redo in a text box." },
   { os: "linux", chord: { code: "KeyZ", ...ctrlShift }, reason: "Ctrl+Shift+Z is Redo in a text box." },
-  { os: "all", chord: { code: "KeyC", ...ctrlShift }, reason: "Ctrl+Shift+C is how a terminal copies; terminals never use plain Ctrl+C for that." },
+  // Many terminals copy with it. StackADE's copies a highlight with Ctrl+C (highlight.ts).
+  { os: "all", chord: { code: "KeyC", ...ctrlShift }, reason: "Ctrl+Shift+C is kept free for a terminal's Copy." },
   { os: "windows", chord: { code: "KeyV", ...bare, ctrl: true }, reason: "Ctrl+V is how a terminal pastes." },
   { os: "linux", chord: { code: "KeyV", ...bare, ctrl: true }, reason: "Ctrl+V is how a terminal pastes." },
   // Does nothing by default. Paste itself may be bound to it once the Keybindings screen ships (#457); no other command may.

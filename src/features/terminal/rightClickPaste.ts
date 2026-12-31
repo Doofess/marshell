@@ -7,30 +7,20 @@ import { pasteText, type HeldLines } from "./heldPaste";
 const RIGHT = 2;
 
 /**
- * "Right-click pastes" (#716): while `on()`, a right-click in `host` opens no menu. It copies the selected text and clears the
- * selection, or with none pastes the clipboard's text as Ctrl+V does. Off, the click is the menu's. `tell` hears a failure, never the
- * text. The program is no part of it: rightButton.ts keeps the button from it either way.
+ * "Right-click pastes" (#716): while `on()`, a right-click in `host` opens no menu. It pastes the clipboard's text as Ctrl+V does, also
+ * with something highlighted, and never a picture; the copying is highlight.ts's. Off, the click is the menu's. `tell` hears a failure,
+ * never the text. The program is no part of it: rightButton.ts keeps the button from it either way.
  *
  * Returns the stop function: after it nothing more is pasted, a read already under way included.
  */
 export function takeRightClick(
   host: HTMLElement,
-  term: Pick<Terminal, "focus" | "hasSelection" | "getSelection" | "clearSelection" | "input" | "paste">,
+  term: Pick<Terminal, "focus" | "input" | "paste">,
   lines: HeldLines,
   on: () => boolean,
   tell: (text: string) => void,
 ): () => void {
   let live = true;
-  const copy = () => {
-    const text = term.getSelection();
-    // Only blank cells are selected: nothing to copy, and what is on the clipboard stays.
-    if (text === "") return term.clearSelection();
-    navigator.clipboard.writeText(text).then(
-      // A selection made since then isn't the copied one.
-      () => live && term.getSelection() === text && term.clearSelection(),
-      () => live && tell("Couldn't copy."),
-    );
-  };
   const paste = () => {
     // The app reads the clipboard: the page may not, without a paste event (#720).
     invoke<string>("read_clipboard_text").then(
@@ -47,8 +37,7 @@ export function takeRightClick(
     // xterm would make its text field ready for the menu under the pointer.
     e.stopPropagation();
     term.focus();
-    if (term.hasSelection()) copy();
-    else paste();
+    paste();
   };
   // On the way down, so it is ahead of xterm.
   host.addEventListener("contextmenu", onMenu, true);
