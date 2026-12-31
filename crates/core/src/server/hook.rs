@@ -2740,6 +2740,36 @@ mod tests {
         }
     }
 
+    /// As above, where StackADE's first word of the harness is no start: Antigravity's `--conversation` sends none, and a
+    /// status line can come before it. The name alone drops what was printed.
+    #[tokio::test]
+    async fn a_report_from_before_another_hook_than_the_start_names_the_harness_is_not_its_own() {
+        for (agent, app, line, name) in [
+            ("antigravity", "antigravity", false, "PreInvocation"),
+            ("antigravity", "antigravity", true, ""),
+            ("claude", "claude-code", false, "UserPromptSubmit"),
+            ("claude", "claude-code", true, ""),
+            ("codex", "codex", false, "UserPromptSubmit"),
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            for (why, st) in tabs_named_by_hooks(home.path()) {
+                prints_a_wait(&st, app);
+                if line {
+                    statusline(&st, agent, json!({"session_id": "s1"})).await;
+                } else {
+                    let first = json!({"hook_event_name": name, "session_id": "s1", "conversationId": "s1"});
+                    event(&st, agent, first).await;
+                }
+                let row = row_of(&st);
+                assert_eq!(row.harness.as_deref(), Some(agent), "{why} {name}");
+                assert_eq!(row.attention, None, "{why} {agent} {name}");
+                assert!(!st.registry().awaits_answer("a"), "{why} {agent} {name}");
+                prints_a_wait(&st, app);
+                assert!(row_of(&st).attention.is_some(), "{why} {agent} {name}: its own");
+            }
+        }
+    }
+
     /// A harness that was killed says no end, and the shell in `wsl` marks no prompt, so its name stands until the next
     /// one starts: what was printed in between is not the next one's.
     #[tokio::test]

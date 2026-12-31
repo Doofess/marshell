@@ -161,7 +161,7 @@ Stories are fed by `fake-agent` scenario scripts, so the same 5-agent run drives
   - Known gaps:
     - Claude Code typed in Command Prompt never hears the answer, so its folder-trust question doesn't show: cmd marks its prompt but no command's start, so it seems to be at its prompt.
     - A harness typed in a WSL shell, in a WSL tab or in `wsl` typed in another shell, shows no question before its first hook, so none about the folder to trust.
-    - In such a shell that marks no prompt, a harness that ended without a word (it was killed) keeps the row's name until the next one starts. Without a live status, a file printed meanwhile can raise a wait.
+    - In such a shell that marks no prompt, a harness that ended without a word keeps the row's name until the next one says that it starts. Claude Code and Codex CLI do so only when they are killed. Antigravity has no end hook, so every normal quit of it does, and one started again with `--conversation` sends no start either. A file printed meanwhile can raise a wait under that name.
 
 **Hover-freeze rule.** While the pointer is inside the sidebar, lane height changes are deferred until the pointer leaves, with a 3 s cap. Meanwhile a "1 new" chip appears in the lane header. (The lane has no header since slice 6aa-1, and the chip was never built.)
 
