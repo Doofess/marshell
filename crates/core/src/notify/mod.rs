@@ -72,9 +72,10 @@ pub fn spawn(state: crate::server::AppState, sink: NotifySink) -> tokio::task::J
             }
             let now = std::time::Instant::now();
             view.borrow_and_update();
-            let snapshot = registry.borrow_and_update().clone();
+            registry.borrow_and_update();
+            let (snapshot, wordless) = state.registry().snapshot_to_tell();
             let minute = clock::local_minute_of_day();
-            for request in poll(&state, &mut engine, &snapshot, minute, now) {
+            for request in poll(&state, &mut engine, &snapshot, &wordless, minute, now) {
                 sink(request);
             }
         }
@@ -85,6 +86,7 @@ fn poll(
     state: &crate::server::AppState,
     engine: &mut engine::Engine,
     snapshot: &stackade_protocol::api::SessionsSnapshot,
+    wordless: &std::collections::HashSet<String>,
     minute: u16,
     now: std::time::Instant,
 ) -> Vec<NotifyRequest> {
@@ -107,7 +109,16 @@ fn poll(
         .iter()
         .filter_map(|s| Some((s.tab_id.clone(), state.registry().own_agent_hooks(&s.tab_id)?)))
         .collect();
-    let mut requests = engine.observe(snapshot, &holds, &launched_exited, &own_hooks, &settings, minute, now);
+    let mut requests = engine.observe(
+        snapshot,
+        wordless,
+        &holds,
+        &launched_exited,
+        &own_hooks,
+        &settings,
+        minute,
+        now,
+    );
     requests.extend(engine.tick(&settings, minute, now));
     if state.notify_paused() {
         engine.discard_pending();
@@ -125,6 +136,17 @@ mod tests {
     };
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
+
+    /// The notifier's look at rows whose waits all have their words.
+    fn poll(
+        state: &AppState,
+        engine: &mut engine::Engine,
+        snapshot: &SessionsSnapshot,
+        minute: u16,
+        now: Instant,
+    ) -> Vec<NotifyRequest> {
+        super::poll(state, engine, snapshot, &Default::default(), minute, now)
+    }
 
     fn snapshot(state: LiveState, since_ms: u64) -> SessionsSnapshot {
         SessionsSnapshot {

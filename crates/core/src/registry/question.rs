@@ -72,9 +72,7 @@ impl Questions {
 
     /// The time of each open request's wait, as the row's status had it.
     pub(super) fn said_at(&self) -> impl Iterator<Item = u64> + '_ {
-        self.asked
-            .iter()
-            .filter_map(|asked| Some(asked.said.as_ref()?.since_ms))
+        self.asked.iter().filter_map(Asked::said_ms)
     }
 
     /// Keeps a new request, beside those still open. Its prompt takes the keys from here on, and its notification is its
@@ -91,7 +89,7 @@ impl Questions {
 
 /// A permission request StackADE passed on.
 #[derive(Debug)]
-struct Asked {
+pub(super) struct Asked {
     /// The call it asks about.
     tool: Value,
     input: Value,
@@ -142,6 +140,26 @@ impl Asked {
         }
     }
 
+    /// `request`, and `live`, the status it folded to.
+    pub(super) fn told(request: &Value, live: &LiveStatus) -> Self {
+        Self {
+            said: Some(Said::of(live)),
+            ..Self::of(request)
+        }
+    }
+
+    pub(super) fn said(&self) -> Option<&Said> {
+        self.said.as_ref()
+    }
+
+    pub(super) fn said_ms(&self) -> Option<u64> {
+        Some(self.said()?.since_ms)
+    }
+
+    pub(super) fn is_subagents(&self) -> bool {
+        !self.agent.is_null()
+    }
+
     /// Whether hook event `body` says that the question is over: its call ran, or the session started, ended or was
     /// interrupted, by its own word and never a subagent's; a subagent's also ends with that subagent. A `Stop` doesn't: a
     /// subagent's question outlives the turn, and Codex CLI sent one while its approval waited
@@ -151,7 +169,7 @@ impl Asked {
     /// that gives it is what ends that request (`Entry::answered_by`). No key but Esc ends the harness's own question, and
     /// one that ended without it may have no result, so there both events of the turn do, once something was typed since it
     /// came (`keyed`).
-    fn over(&self, body: &Value) -> bool {
+    pub(super) fn over(&self, body: &Value) -> bool {
         match body.get("hook_event_name").and_then(Value::as_str) {
             Some("PostToolUse") => {
                 body["tool_name"] == self.tool && body["agent_id"] == self.agent && self.ran_as(&body["tool_input"])
@@ -231,15 +249,18 @@ impl Entry {
         let Some(live) = live.filter(|live| live.state == LiveState::NeedsPermission) else {
             return false;
         };
-        let said = Said {
-            state: std::mem::replace(&mut live.state, LiveState::Working),
-            phrase: std::mem::replace(&mut live.phrase, WORKING.to_string()),
-            detail: live.detail.take(),
-            since_ms: std::mem::replace(&mut live.since_ms, now_ms),
-        };
+        let said = Said::of(live);
+        // Where the harness has reported the end already, the row stays as that left it: a key alone starts no turn.
+        let now = self.joined.in_place_of(said.since_ms).unwrap_or_else(|| Said {
+            state: LiveState::Working,
+            phrase: WORKING.to_string(),
+            detail: None,
+            since_ms: now_ms,
+        });
+        now.put_on(live);
         self.asked.answered = Some(Answered {
             said,
-            at_ms: now_ms,
+            at_ms: now.since_ms,
             alone,
         });
         self.stuck.answered(now_ms);
@@ -328,6 +349,7 @@ impl Registry {
             // Once text was typed no request is kept past the next event, which sets the row.
             let all = entry.asked.text || entry.ends_reviewed_turn(body);
             entry.asked.asked.retain(|asked| !all && !asked.over(body));
+            entry.joined.followed(body);
         }
     }
 
@@ -345,6 +367,7 @@ impl Registry {
     ) {
         let event = body.get("hook_event_name").and_then(Value::as_str);
         self.update_live_with(by, |entry| {
+            entry.note_subagent(body);
             if message && entry.message_came_late() {
                 return None;
             }
@@ -364,7 +387,7 @@ impl Registry {
                 .filter(|live| waits(live))
                 .map(|live| live.since_ms);
             if waits(&next) && known != Some(next.since_ms) {
-                entry.hook_waits(&next, notification);
+                entry.hook_waits(&next, body);
             }
             entry.note_under(&mut next);
             entry.keep_asking(&mut next);

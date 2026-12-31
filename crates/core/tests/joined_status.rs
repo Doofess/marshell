@@ -185,9 +185,15 @@ impl Tab {
 
     /// The notifier looks, some seconds after it last did, so nothing is told together with anything else.
     fn look(&mut self) {
-        self.clock += Duration::from_secs(4);
+        self.looks_after(Duration::from_secs(4));
+    }
+
+    fn looks_after(&mut self, time: Duration) {
+        self.clock += time;
+        let (snapshot, wordless) = self.st.registry().snapshot_to_tell();
         let told = self.engine.observe(
-            &self.st.registry().snapshot(),
+            &snapshot,
+            &wordless,
             &[],
             &HashSet::new(),
             &HashMap::new(),
@@ -199,7 +205,8 @@ impl Tab {
     }
 
     /// Runs `steps`: `> working` is a report, `key Esc` a key, `line pending` Antigravity's status line with its flag (`line
-    /// idle` without), `settled` Claude Code's Done hold, and any other a hook event.
+    /// idle` without), `settled` Claude Code's Done hold, `later` some time in which nothing comes, and any other a hook
+    /// event.
     async fn run(&mut self, steps: &[&str]) -> &mut Self {
         for step in steps {
             // A wait is known by its millisecond, and each hook is a program of its own that has to start: no two came
@@ -222,6 +229,8 @@ impl Tab {
                     body["tool_confirmation_pending"] = json!(true);
                 }
                 self.post("statusline", body).await;
+            } else if *step == "later" {
+                // Only the look below.
             } else if *step == "settled" {
                 tokio::time::sleep(SETTLE * 6).await;
             } else {
@@ -286,11 +295,19 @@ impl Tab {
 
     /// How many times a wait was told, reminders not counted, and how many times a finished turn.
     fn told(&mut self) -> (usize, usize) {
+        // The last wait's words had their time to come.
+        self.look();
         self.clock += Duration::from_secs(10);
         let late = self.engine.tick(&NotifySettings::default(), NOON, self.clock);
         self.told.extend(late);
         let of = |sound| self.told.iter().filter(|t| t.sound == Some(sound)).count();
         (of(SoundKind::NeedsYou), of(SoundKind::Done))
+    }
+
+    /// The words of each notification that a wait was told with.
+    fn banners(&self) -> Vec<&str> {
+        let waits = self.told.iter().filter(|t| t.sound == Some(SoundKind::NeedsYou));
+        waits.map(|t| t.banner.as_ref().unwrap().body.as_str()).collect()
     }
 
     /// Whether a minute and more brings a reminder.
@@ -432,7 +449,7 @@ async fn a_reported_end_opens_nothing_for_a_wait_only_the_status_tells() {
         for order in [
             vec![hook, blocked],
             vec![blocked, hook],
-            vec![blocked, "> working", hook],
+            vec![blocked, "later", "> working", hook],
         ] {
             for over in ["> working", "> idle", "> done", "> error", "> clear"] {
                 let why = format!("{order:?} {over}");
@@ -537,6 +554,49 @@ async fn antigravitys_no_is_heard_from_its_report_alone() {
     }
 }
 
+/// The notifier looks between a report and its hook, as it does within milliseconds of each change: the banner still names
+/// the tool.
+#[tokio::test]
+async fn a_reported_waits_banner_has_the_words_of_the_hook_that_comes_after_it() {
+    let (soon, bound) = (Duration::from_millis(60), Duration::from_millis(500));
+    for (agent, words) in [("claude", "Wants to Run Bash"), ("codex", "Wants to Run Command")] {
+        let mut tab = Tab::open(agent).await;
+        tab.run(&turn(agent)).await;
+        tab.report("blocked permission");
+        assert_eq!(tab.says(), (LiveState::NeedsPermission, "Needs Permission".into()));
+        tab.looks_after(soon);
+        tokio::time::sleep(Duration::from_millis(2)).await;
+        tab.post("permission", event(agent, "PermissionRequest")).await;
+        tab.looks_after(soon);
+        assert_eq!(tab.banners(), [words], "{agent}");
+        tab.looks_after(bound);
+        assert_eq!(tab.told(), (1, 0), "{agent}");
+        assert!(tab.reminds(), "{agent}");
+
+        // Answered before its hook came: there is nothing left to tell.
+        tab.run(&["> working", "PostToolUse", "later"]).await;
+        tab.report("blocked permission");
+        tab.looks_after(soon);
+        tab.report("working");
+        tab.looks_after(soon);
+        tab.looks_after(bound);
+        assert_eq!(tab.told(), (1, 0), "{agent}");
+
+        // One with no hook of its own is told without a tool's name.
+        tab.run(&["later"]).await;
+        tab.report("blocked permission");
+        tab.looks_after(soon);
+        assert_eq!(tab.banners().len(), 1, "{agent}");
+        tab.looks_after(bound);
+        assert_eq!(tab.banners(), [words, "Needs Permission"], "{agent}");
+    }
+    // Before any hook spoke, as with the question whether to trust the folder, no hook is waited for.
+    let mut tab = Tab::open("claude").await;
+    tab.report("blocked permission");
+    tab.looks_after(soon);
+    assert_eq!(tab.banners(), ["Needs Permission"]);
+}
+
 /// A hook that comes only after its wait was answered, and a new request after that one.
 #[tokio::test]
 async fn a_hook_after_its_waits_end_opens_nothing_and_a_new_request_does() {
@@ -545,7 +605,8 @@ async fn a_hook_after_its_waits_end_opens_nothing_and_a_new_request_does() {
             let why = format!("{agent} {over}");
             let mut tab = Tab::open(agent).await;
             tab.run(&turn(agent)).await;
-            tab.run(&["> blocked permission", over, "PermissionRequest"]).await;
+            tab.run(&["> blocked permission", "later", over, "PermissionRequest"])
+                .await;
             let state = tab.live().state;
             assert!(
                 matches!(state, LiveState::Working | LiveState::Idle),
@@ -903,6 +964,7 @@ async fn a_queued_request_that_shows_after_the_first_ones_end_is_told_once_in_it
             tab.run(&["> blocked permission"]).await;
             assert_eq!(tab.live(), second, "{why}");
             assert_eq!(tab.told(), (2, 0), "{why}: it was told");
+            assert!(tab.banners().iter().all(|b| b.starts_with("Wants to Run")), "{why}");
             assert!(tab.reminds(), "{why}: it still waits");
             tab.run(&["PostToolUse", "> working", "PostToolUse:build"]).await;
             assert_eq!(tab.live().state, LiveState::Working, "{why}");
@@ -937,16 +999,22 @@ async fn of_two_queued_requests_the_row_names_neither() {
 async fn a_first_waits_hook_after_the_second_ones_report_is_the_first_ones() {
     let mut tab = Tab::open("claude").await;
     tab.run(&turn("claude")).await;
-    tab.run(&["> blocked permission", "> working", "> blocked permission"])
+    tab.run(&["> blocked permission", "later", "> working", "> blocked permission"])
         .await;
     let second = tab.live().since_ms;
-    tab.run(&["PermissionRequest"]).await;
-    assert_eq!(tab.live().detail, None, "another one's words");
-    tab.run(&["PermissionRequest:build"]).await;
+    for (hook, says) in [
+        ("PermissionRequest", None),
+        ("PermissionRequest:build", Some("npm run build")),
+    ] {
+        tab.post("permission", event("claude", hook)).await;
+        assert_eq!(tab.live().detail.as_deref(), says, "{hook}: another one's words");
+        tab.looks_after(Duration::from_millis(60));
+    }
     let live = tab.live();
     assert_eq!((live.detail.as_deref(), live.since_ms), (Some("npm run build"), second));
-    // The two waits, each once.
+    // The two waits, each once, and the second in its own words.
     assert_eq!(tab.told(), (2, 0));
+    assert_eq!(tab.banners(), ["Needs Permission", "Wants to Run Bash"]);
     // So with the first one's notification.
     let mut tab = Tab::open("claude").await;
     tab.run(&turn("claude")).await;

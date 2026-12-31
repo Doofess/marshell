@@ -20,6 +20,13 @@ const BATCH_WINDOW: Duration = Duration::from_secs(3);
 const SOUND_GAP: Duration = Duration::from_secs(3);
 /// A wait that nobody has looked at for this long gets one reminder.
 const ESCALATE_AFTER: Duration = Duration::from_secs(60);
+/// How long a wait that the harness reported is held back for the words of its hook, and at most one look more. In every
+/// recording (2026-12-30 and 31, #796) Claude Code's request came 62 to 75 ms after its report, and the slowest hook of
+/// any report 186 ms after it. Codex CLI's comes 24 to 42 ms before its report, and Antigravity's status line, which has no
+/// words, 53 to 254 ms after it.
+const WORDS_COME_LATE: Duration = Duration::from_millis(500);
+/// The last waits of a tab that were told, by their times: one that shows again is not told again.
+const MAX_TOLD: usize = 16;
 /// The most subagent events one look can make, so a counter that jumped cannot flood.
 const MAX_SUBAGENT_EVENTS: u32 = 16;
 
@@ -74,6 +81,8 @@ struct Wait {
     row_ms: u64,
     /// The holds seen for this wait. A hold not in here is another request.
     rids: HashSet<String>,
+    /// Since when it is held back for its hook's words (`WORDS_COME_LATE`). None once it is told.
+    held: Option<Instant>,
 }
 
 struct Tab {
@@ -81,6 +90,9 @@ struct Tab {
     muted: bool,
     live: Option<Live>,
     wait: Option<Wait>,
+    /// The times of the last waits that were told, as their rows had them (`MAX_TOLD`). With requests open beside each
+    /// other, one that was told shows again once another one's prompt is over (`registry::joined`).
+    told: Vec<u64>,
     done_since: Option<u64>,
     error_since: Option<u64>,
     /// The row was Running a recognised harness at the last look, so its end is a stop. StackADE shows no status for
@@ -111,6 +123,7 @@ impl Tab {
             muted: false,
             live: None,
             wait: None,
+            told: Vec::new(),
             done_since: None,
             error_since: None,
             recognised: false,
@@ -148,6 +161,8 @@ struct Entry {
 struct Event {
     cat: Cat,
     entry: Entry,
+    /// It was told before and shows again: it only gets its reminder.
+    again: bool,
 }
 
 /// Events of one category since the first went out, until the window ends.
@@ -215,11 +230,13 @@ impl Engine {
     /// `launched_exited` names the Running rows whose launched harness has returned to its shell
     /// (`Registry::harness_running` reads false): the snapshot's rows don't carry that. `own_hooks` names, for each row
     /// launched as an own agent whose program is a supported harness's (a preset that runs Claude Code), that harness,
-    /// whose status the row shows (`Registry::own_agent_hooks`): the snapshot's rows carry only the own agent.
+    /// whose status the row shows (`Registry::own_agent_hooks`): the snapshot's rows carry only the own agent. `wordless`
+    /// names the rows whose wait may still get its hook's words, read with `snap` (`Registry::snapshot_to_tell`).
     #[allow(clippy::too_many_arguments)]
     pub fn observe(
         &mut self,
         snap: &SessionsSnapshot,
+        wordless: &HashSet<String>,
         holds: &[PermissionView],
         launched_exited: &HashSet<String>,
         own_hooks: &HashMap<String, String>,
@@ -241,15 +258,14 @@ impl Engine {
                 tab.who.harness = Some(hooks.clone());
             }
             tab.muted = info.muted;
-            follow(
-                tab,
-                info,
-                holds,
-                launched_exited.contains(&info.tab_id),
-                settings.terminal_alerts,
+            let look = Look {
+                launched_exited: launched_exited.contains(&info.tab_id),
+                wordless: wordless.contains(&info.tab_id),
+                terminal_alerts: settings.terminal_alerts,
                 seeding,
-                &mut events,
-            );
+                now,
+            };
+            follow(tab, info, holds, &look, &mut events);
         }
         // A wait that ended, or was replaced by another, has nothing left to remind about.
         let tabs = &self.tabs;
@@ -339,7 +355,7 @@ impl Engine {
         now: Instant,
         out: &mut Vec<NotifyRequest>,
     ) {
-        let Event { cat, entry } = event;
+        let Event { cat, entry, again } = event;
         let channel = channel_of(settings, cat);
         if entry.muted || (entry.terminal && !settings.terminal_alerts) || !(channel.banner || channel.sound) {
             return;
@@ -360,7 +376,7 @@ impl Engine {
                 },
             );
         }
-        if self.view.window_focused {
+        if self.view.window_focused || again {
             return;
         }
         let quiet = in_quiet_hours(&settings.quiet_hours, minute);
@@ -560,21 +576,29 @@ fn follow_recognised(tab: &mut Tab, info: &SessionInfo, launched_exited: bool, s
                 risky: false,
                 muted: tab.muted,
             },
+            again: false,
         });
     }
 }
 
-/// Updates one tab from its row and pushes the events the difference makes. `terminal_alerts`: terminal programs' alerts
-/// are told.
-fn follow(
-    tab: &mut Tab,
-    info: &SessionInfo,
-    holds: &[PermissionView],
+/// What `follow` needs beside a row.
+struct Look {
     launched_exited: bool,
+    wordless: bool,
+    /// Terminal programs' alerts are told.
     terminal_alerts: bool,
     seeding: bool,
-    events: &mut Vec<Event>,
-) {
+    now: Instant,
+}
+
+/// Updates one tab from its row and pushes the events the difference makes.
+fn follow(tab: &mut Tab, info: &SessionInfo, holds: &[PermissionView], look: &Look, events: &mut Vec<Event>) {
+    let Look {
+        launched_exited,
+        terminal_alerts,
+        seeding,
+        ..
+    } = *look;
     follow_recognised(tab, info, launched_exited, seeding, events);
     // The harness's own prompt (`Attention::limited`, which its status line alone reports) waits beside the live status
     // its hooks keep, unless that already says Needs you. A terminal program's bell beside a live status says nothing
@@ -668,6 +692,7 @@ fn follow(
             events.push(Event {
                 cat: Cat::Subagent,
                 entry: entry(false, false),
+                again: false,
             });
         }
     }
@@ -679,6 +704,8 @@ fn follow(
             } else {
                 Vec::new()
             };
+            // One that was told and shows again.
+            let again = !same && tab.told.contains(&row_ms);
             if !same {
                 tab.wait = Some(Wait {
                     permission,
@@ -687,6 +714,8 @@ fn follow(
                     since_ms: status.since_ms,
                     row_ms,
                     rids: HashSet::new(),
+                    // A wait found at the first look was told in a run before this one.
+                    held: (!seeding && !again).then_some(look.now),
                 });
             }
             let wait = tab.wait.as_mut().expect("the wait was just set");
@@ -697,13 +726,22 @@ fn follow(
             let risky = fresh.iter().any(|h| h.risk.is_some());
             let second = same && was_permission && !fresh.is_empty();
             wait.rids.extend(fresh.iter().map(|h| h.rid.clone()));
-            // A new wait, or a second request in the same one. A wait found at the first look was told in a run before
-            // this one.
-            if (!same && !seeding) || second {
+            // A new wait is told once it has its hook's words, or none came in time.
+            let due = |since: &mut Instant| look.now.saturating_duration_since(*since) >= WORDS_COME_LATE;
+            let told = wait.held.take_if(|since| !look.wordless || due(since)).is_some();
+            if told || second || (again && !seeding) {
                 events.push(Event {
                     cat: Cat::NeedsYou,
                     entry: entry(permission, risky),
+                    again: again && !second,
                 });
+            }
+            // A bell that isn't told (its switch is off) can still turn out to be the harness's own wait.
+            if told && (terminal_alerts || !terminal) {
+                if tab.told.len() == MAX_TOLD {
+                    tab.told.remove(0);
+                }
+                tab.told.push(row_ms);
             }
         }
         _ => tab.wait = None,
@@ -715,6 +753,7 @@ fn follow(
                 events.push(Event {
                     cat: Cat::Done,
                     entry: entry(false, false),
+                    again: false,
                 });
             }
         }
@@ -724,6 +763,7 @@ fn follow(
                 events.push(Event {
                     cat: Cat::Error,
                     entry: entry(false, false),
+                    again: false,
                 });
             }
         }
@@ -886,6 +926,8 @@ mod tests {
         base: Instant,
         settings: NotifySettings,
         minute: u16,
+        /// The tabs whose wait may still get its hook's words.
+        wordless: HashSet<String>,
     }
 
     impl H {
@@ -896,6 +938,7 @@ mod tests {
                 base,
                 settings: NotifySettings::default(),
                 minute: NOON,
+                wordless: HashSet::new(),
             }
         }
 
@@ -907,6 +950,7 @@ mod tests {
             let now = self.at(secs);
             self.e.observe(
                 &snap(rows),
+                &self.wordless,
                 holds,
                 &HashSet::new(),
                 &HashMap::new(),
@@ -1268,6 +1312,55 @@ mod tests {
         }
     }
 
+    /// #796: a wait that only a report told of is held back for its hook's words: told with them as they come, without them
+    /// after half a second, and not at all where it was over by then. A tab without hooks is never held.
+    #[test]
+    fn a_reported_wait_is_told_once_in_its_hooks_words_or_soon_without_them() {
+        let bare = |since: u64| row(1, Some(live(LiveState::NeedsPermission, "Needs Permission", since)));
+        let mut h = H::new();
+        h.obs(0.0, vec![working(1, 1)], &[]);
+        h.wordless.insert("t1".into());
+        assert!(h.obs(1.0, vec![bare(5)], &[]).is_empty());
+        assert!(h.obs(1.07, vec![bare(5)], &[]).is_empty());
+        h.wordless.clear();
+        let req = only(h.obs(1.08, vec![perm(1, 5)], &[]));
+        assert_eq!(banner(&req).body, "Wants to Run Bash");
+        assert!(h.obs(1.6, vec![perm(1, 5)], &[]).is_empty());
+        assert!(h.tick(10.0).is_empty());
+        // No hook comes.
+        h.obs(20.0, vec![working(1, 6)], &[]);
+        h.wordless.insert("t1".into());
+        assert!(h.obs(21.0, vec![bare(7)], &[]).is_empty());
+        assert!(h.obs(21.49, vec![bare(7)], &[]).is_empty());
+        let req = only(h.obs(21.5, vec![bare(7)], &[]));
+        assert_eq!(banner(&req).body, "Needs Permission");
+        h.wordless.clear();
+        assert!(
+            h.obs(21.6, vec![perm(1, 7)], &[]).is_empty(),
+            "words that came too late"
+        );
+        // Answered at once, and no reminder either.
+        h.obs(30.0, vec![working(1, 8)], &[]);
+        h.wordless.insert("t1".into());
+        assert!(h.obs(31.0, vec![bare(9)], &[]).is_empty());
+        h.wordless.clear();
+        assert!(h.obs(31.3, vec![working(1, 10)], &[]).is_empty());
+        assert!(h.tick(120.0).is_empty());
+    }
+
+    /// #796: of two requests open at once the second, told as it came, shows again once the first one's prompt is over.
+    #[test]
+    fn a_wait_that_shows_again_is_reminded_of_and_not_told_again() {
+        let mut h = H::new();
+        h.obs(0.0, vec![working(1, 1)], &[]);
+        assert_eq!(h.obs(1.0, vec![perm(1, 5)], &[]).len(), 1);
+        assert_eq!(h.obs(10.0, vec![perm(1, 6)], &[]).len(), 1);
+        assert!(h.obs(20.0, vec![working(1, 7)], &[]).is_empty());
+        assert!(h.obs(21.0, vec![perm(1, 6)], &[]).is_empty());
+        let reminder = only(h.tick(82.0));
+        assert_eq!(reminder.sound, Some(SoundKind::Escalation));
+    }
+
     #[test]
     fn a_done_told_before_a_harnesss_own_prompt_is_not_told_again_after_it() {
         let mut h = H::new();
@@ -1472,6 +1565,7 @@ mod tests {
             let now = h.at(secs);
             h.e.observe(
                 &snap(vec![row]),
+                &HashSet::new(),
                 &[],
                 &HashSet::new(),
                 &hooks,
@@ -2073,6 +2167,7 @@ mod tests {
             let now = h.at(secs);
             h.e.observe(
                 &snap(vec![grok(1)]),
+                &HashSet::new(),
                 &[],
                 exited,
                 &HashMap::new(),

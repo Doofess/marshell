@@ -11,15 +11,19 @@
 //!   shows what is under it: the turn that goes on, or the one that had ended.
 //! - `idle` in a turn ends it as interrupted. What is still on its way from that turn doesn't start it again; the next
 //!   message does.
+//! - Requests open beside each other are reported one after the other: each keeps the words and the time its hook gave it.
 //!
-//! Working and Done stay the hooks' own.
+//! Working and Done stay the hooks' own, and a subagent refused after its parent's turn ended gives the row its Done back.
 
-use super::question::Said;
-use super::{Entry, ViewSource, turns};
+use super::program_status::Standing;
+use super::question::{Asked, Said};
+use super::{Entry, Registry, ViewSource, turns};
 use crate::agents::claude::status::WAITING_PHRASE;
 use crate::agents::common::{WORKING, blank};
 use crate::pty::{BlockedKind, ReportedState, StatusReport};
-use stackade_protocol::api::{Attention, LiveState, LiveStatus, SessionState};
+use serde_json::Value;
+use stackade_protocol::api::{Attention, LiveState, LiveStatus, SessionState, SessionsSnapshot};
+use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 /// How long after a wait began, or a turn was cut short, its own hook may still come: the harness starts a program for each
@@ -43,6 +47,13 @@ pub(super) struct Joined {
     message: bool,
     /// The last thing the row said beside a wait: a turn that shows again once a wait is over was counted before.
     counted: Option<(LiveState, u64)>,
+    /// The permission requests the hooks told of whose prompt isn't over, as far as is known, the oldest first. Apart from
+    /// `Entry::asked`, which an answer key empties though it answers the one that shows only.
+    queue: Vec<Asked>,
+    /// The finished turn the row said until a subagent of it went on.
+    finished: Option<Said>,
+    /// The subagents whose tool runs, the one that started last at the end.
+    running: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -77,8 +88,30 @@ fn said(state: LiveState, phrase: &str, since_ms: u64) -> Said {
     }
 }
 
+/// The subagent hook event `body` is of: Claude Code and Codex CLI name it, and Antigravity's is a conversation below another.
+fn subagent_of(body: &Value) -> Option<&str> {
+    let text = |key: &str| body.get(key).and_then(Value::as_str).filter(|id| !id.is_empty());
+    let below = || text("conversationId").filter(|id| text("rootConversationId").is_some_and(|root| root != *id));
+    text("agent_id").or_else(below)
+}
+
 impl Joined {
-    /// Whether a hook that tells of a new wait, while none is reported, tells late of the last one that was.
+    /// What the row says in place of the hooks' wait that began at `since_ms`, once that is over on it.
+    pub(super) fn in_place_of(&self, since_ms: u64) -> Option<Said> {
+        self.under.clone().filter(|_| self.over.contains(&since_ms))
+    }
+
+    /// Forgets the requests that hook event `body` says are over.
+    pub(super) fn followed(&mut self, body: &Value) {
+        self.queue.retain(|asked| !asked.over(body));
+    }
+
+    /// The session's own turn is over, or a new one starts: its own prompts are gone, and a subagent's may still show.
+    fn drop_own_requests(&mut self) {
+        self.queue.retain(Asked::is_subagents);
+    }
+
+    /// Whether a hook that tells of a new wait tells late of the last reported one that ended.
     fn told_late(&self, next: &LiveStatus, notification: bool) -> bool {
         let question = next.state == LiveState::NeedsQuestion;
         self.ended.as_ref().is_some_and(|ended| {
@@ -111,22 +144,28 @@ impl Entry {
             return;
         }
         let after = self.reports.standing(harness.as_deref());
+        let root = self.reports.root(harness.as_deref());
         for wait in before.iter().filter(|w| !after.iter().any(|a| a.began == w.began)) {
+            let claimed = wait.hook_ms.is_some() || !self.joined.queue.is_empty();
+            if !claimed {
+                // No hook named who asked: the subagent that started a tool last, if one did.
+                self.joined.running.pop();
+            }
             self.joined.ended = Some(Ended {
                 began: wait.began_at,
                 ended: Instant::now(),
                 kind: wait.kind,
-                claimed: wait.hook_ms.is_some(),
+                claimed,
             });
             self.joined.over.extend(wait.hook_ms);
+            self.joined.queue.retain(|asked| asked.said_ms() != wait.shown_ms);
         }
         if !before.is_empty() && after.is_empty() {
-            self.wait_is_over(now_ms);
+            self.wait_is_over(root.map(|(_, state)| state), now_ms);
         }
         for wait in after.iter().filter(|w| !before.iter().any(|b| b.began == w.began)) {
-            self.join_what_waits(wait.began);
+            self.join_what_waits(wait);
         }
-        let root = self.reports.root(harness.as_deref());
         if root.map(|(order, _)| order) == root_before.map(|(order, _)| order) {
             return;
         }
@@ -139,11 +178,26 @@ impl Entry {
     }
 
     /// No reported wait stands any more, so whatever a hook told of one is over on the row too: one prompt shows at a time,
-    /// and one queued behind it is reported anew.
-    fn wait_is_over(&mut self, now_ms: u64) {
+    /// and one queued behind it is reported anew. `root`: what the harness says of itself now.
+    fn wait_is_over(&mut self, root: Option<ReportedState>, now_ms: u64) {
         self.joined.over.extend(self.asked.said_at());
-        if let Some(live) = self.hooked.as_ref().filter(|live| waits(live)) {
-            self.joined.over.push(live.since_ms);
+        let waiting = self
+            .hooked
+            .as_ref()
+            .filter(|live| waits(live))
+            .map(|live| live.since_ms);
+        self.joined.over.extend(waiting);
+        // A subagent asked after its parent's turn had ended, and nothing says that another one works: the row says that
+        // turn again, which was told and counted.
+        let rests = matches!(
+            root,
+            Some(ReportedState::Done | ReportedState::Error | ReportedState::Idle)
+        );
+        let finished = self.joined.finished.clone();
+        if let Some(finished) = finished.filter(|_| rests && self.joined.running.is_empty()) {
+            self.joined.counted = Some((finished.state, finished.since_ms));
+            self.put_under(finished);
+        } else if waiting.is_some() {
             let stays = |under: &Said| {
                 matches!(under.state, LiveState::Done | LiveState::Error) || under.phrase == WAITING_PHRASE
             };
@@ -154,39 +208,95 @@ impl Entry {
         self.stuck.answered(now_ms);
     }
 
-    /// A reported wait began: what the row said of one already, by a hook or a status line, was this one.
-    fn join_what_waits(&mut self, began: u64) {
+    /// A reported wait began: what the row said of one already, by a hook or a status line, was this one, or it is of a
+    /// request that a hook told of and whose prompt hadn't shown (`Joined::queue`).
+    fn join_what_waits(&mut self, wait: &Standing) {
+        let question = wait.kind == Some(BlockedKind::Question);
+        let queued: Vec<Said> = self.joined.queue.iter().filter_map(Asked::said).cloned().collect();
+        let mut queued = queued.into_iter().filter(|said| {
+            (said.state == LiveState::NeedsQuestion) == question && !self.reports.is_shown(said.since_ms)
+        });
+        let first = queued.next();
         let hook = self.hooked.as_ref().filter(|live| {
             waits(live) && !self.joined.over.contains(&live.since_ms) && !self.reports.is_joined(live.since_ms)
         });
-        let told = hook.map(Said::of);
-        let prompt = self.info.attention.as_ref().filter(|a| a.limited).map(|a| a.since_ms);
-        if let Some(since_ms) = told.as_ref().map(|told| told.since_ms).or(prompt) {
-            self.reports.join(began, told, since_ms);
+        if let Some(told) = hook.map(Said::of) {
+            // Of two that came before this report, it is of the older one, and the row goes on saying the newer.
+            let shown_ms = first.map_or(told.since_ms, |first| first.since_ms);
+            let since_ms = told.since_ms;
+            self.reports.join(wait.began, Some(told), since_ms, Some(shown_ms));
+        } else if let Some(prompt) = self.info.attention.as_ref().filter(|a| a.limited) {
+            self.reports.join(wait.began, None, prompt.since_ms, None);
+        } else if let Some(first) = first {
+            // Which of several shows isn't known, so their words aren't used.
+            let alone = queued.next().is_none();
+            let since_ms = first.since_ms;
+            self.reports
+                .join(wait.began, alone.then_some(first), since_ms, alone.then_some(since_ms));
         }
     }
 
-    /// A hook tells of a wait it hadn't told of, `next`. `notification`: by Claude Code's `permission_prompt`, which comes
-    /// seconds after the request and is never a wait of its own beside a reported one.
-    pub(super) fn hook_waits(&mut self, next: &LiveStatus, notification: bool) {
+    /// A hook event, `body`, tells of a wait it hadn't told of, `next`.
+    pub(super) fn hook_waits(&mut self, next: &LiveStatus, body: &Value) {
         if !self.hears_reports() {
             return;
+        }
+        // Claude Code's `permission_prompt` comes seconds after the request and is never a wait of its own beside a reported
+        // one.
+        let notification = body["hook_event_name"] == "Notification";
+        // Asked before the reported wait that stands: the hook of the one before it may come only now.
+        if self.joined.told_late(next, notification) {
+            self.joined.over.push(next.since_ms);
+            if let Some(ended) = &mut self.joined.ended {
+                ended.claimed = true;
+            }
+            return;
+        }
+        if body["hook_event_name"] == "PermissionRequest" {
+            self.joined.queue.push(Asked::told(body, next));
         }
         let standing = self.reports.standing(self.reporting_harness());
         if let Some(first) = standing.first() {
             match standing.iter().find(|w| w.hook_ms.is_none()) {
-                Some(unclaimed) => self.reports.join(unclaimed.began, Some(Said::of(next)), u64::MAX),
+                Some(unclaimed) => {
+                    let said = Some(Said::of(next));
+                    self.reports.join(unclaimed.began, said, u64::MAX, Some(next.since_ms));
+                }
                 None if notification => {}
                 // A second request beside the first is a wait of its own, as it is with no reports.
                 None => self.reports.replace(first.began, Said::of(next)),
             }
             return;
         }
-        if self.joined.interrupted.is_some() || self.joined.told_late(next, notification) {
+        // One of the turn that was cut short, or a subagent's: then its report comes, and finds its words in the queue.
+        let cut = self.joined.interrupted.as_ref();
+        if cut.is_some_and(|cut| cut.at.elapsed() <= HOOK_COMES_LATE) {
             self.joined.over.push(next.since_ms);
-            if let Some(ended) = &mut self.joined.ended {
-                ended.claimed = true;
+        }
+    }
+
+    /// Notes whose hook event `body` is, before it is folded: which subagents' tools run, and the finished turn a
+    /// subagent's event takes off the row.
+    pub(super) fn note_subagent(&mut self, body: &Value) {
+        let event = body.get("hook_event_name").and_then(Value::as_str);
+        if let Some(agent) = subagent_of(body) {
+            let ended = |live: &&LiveStatus| matches!(live.state, LiveState::Done | LiveState::Error);
+            if let Some(live) = self.hooked.as_ref().filter(ended) {
+                self.joined.finished = Some(Said::of(live));
             }
+            self.joined.running.retain(|other| other != agent);
+            if event == Some("PreToolUse") {
+                self.joined.running.push(agent.to_string());
+            }
+            return;
+        }
+        // A notification names no subagent, though it may be of one's prompt.
+        if event != Some("Notification") {
+            self.joined.finished = None;
+        }
+        // The question the harness starts with has no hook, and no hook of its session is of it.
+        if event == Some("SessionStart") && body["source"] != "compact" {
+            self.joined.ended = None;
         }
     }
 
@@ -211,11 +321,13 @@ impl Entry {
     /// which changes nothing; in a turn it was cut short.
     fn turn_left(&mut self, before: Option<ReportedState>, now_ms: u64) {
         let message = std::mem::take(&mut self.joined.message);
+        // A subagent's wait after its parent's turn had ended was in no turn that this could cut short.
+        let after_the_end = before == Some(ReportedState::Blocked) && self.joined.finished.is_some();
         let ended = matches!(
             before,
             Some(ReportedState::Done | ReportedState::Error | ReportedState::Idle)
         );
-        if ended || self.pending_done.is_some() {
+        if ended || after_the_end || self.pending_done.is_some() {
             return;
         }
         let state = match &self.hooked {
@@ -226,6 +338,7 @@ impl Entry {
         if !in_turn && before.is_none() {
             return;
         }
+        self.joined.drop_own_requests();
         self.joined.interrupted = Some(Interrupted {
             at: Instant::now(),
             message_comes: !message && !in_turn,
@@ -248,6 +361,7 @@ impl Entry {
     /// The hook of a message came. True where it is the one of a turn that was cut short before it came, which starts
     /// nothing.
     pub(super) fn message_came_late(&mut self) -> bool {
+        self.joined.drop_own_requests();
         if let Some(cut) = &mut self.joined.interrupted
             && cut.message_comes
             && cut.at.elapsed() <= HOOK_COMES_LATE
@@ -325,6 +439,13 @@ impl Entry {
         changed
     }
 
+    /// Whether the row shows a wait that only a report told of, while the harness's hooks speak too: its own hook may be on
+    /// its way with the words (`notify::engine`).
+    fn awaits_words(&self) -> bool {
+        let wait = self.reported_wait_at().filter(|_| !self.reports_off());
+        self.hooked.is_some() && wait.is_some_and(|at| !self.reports.in_a_hooks_words(at))
+    }
+
     fn beside_a_wait(&self, stays: impl Fn(&Attention) -> bool) -> Option<Attention> {
         self.info.attention.clone().filter(stays)
     }
@@ -352,6 +473,17 @@ impl Entry {
         }
         self.clear_stuck_outside_working();
         changed
+    }
+}
+
+impl Registry {
+    /// The rows as the notifier looks at them, and the tabs of those whose wait may still get a hook's words
+    /// (`Entry::awaits_words`). Read in one step: the words of a hook that came between two would be missed.
+    pub fn snapshot_to_tell(&self) -> (SessionsSnapshot, HashSet<String>) {
+        let state = self.state.lock().unwrap();
+        let wordless = state.open.iter().filter(|entry| entry.awaits_words());
+        let wordless = wordless.map(|entry| entry.info.tab_id.clone()).collect();
+        (state.snapshot(), wordless)
     }
 }
 
@@ -467,6 +599,23 @@ mod tests {
             ago(&reg, Duration::from_secs(secs));
             hook(&reg, "UserPromptSubmit", 9_000);
             assert_eq!(state(&reg) == LiveState::Working, starts, "after {secs} s");
+        }
+    }
+
+    /// A request long after an Esc is a background subagent's, and nothing of the turn that was cut short.
+    #[test]
+    fn a_request_long_after_an_esc_shows_at_once() {
+        for (secs, waits) in [(4, false), (6, true)] {
+            let reg = in_a_turn();
+            says(&reg, ReportedState::Idle);
+            ago(&reg, Duration::from_secs(secs));
+            hook(&reg, "PermissionRequest", 9_000);
+            let shows = state(&reg) == LiveState::NeedsPermission;
+            assert_eq!(shows, waits, "after {secs} s");
+            assert!(reg.awaits_answer("a"), "after {secs} s");
+            says(&reg, ReportedState::Blocked);
+            let live = reg.row("a").unwrap().live.unwrap();
+            assert_eq!((live.since_ms, live.detail.as_deref()), (9_000, Some("npm test")));
         }
     }
 

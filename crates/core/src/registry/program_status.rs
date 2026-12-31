@@ -53,6 +53,8 @@ pub(super) struct Standing {
     pub(super) kind: Option<BlockedKind>,
     /// The time of the hooks' wait that is this one.
     pub(super) hook_ms: Option<u64>,
+    /// The time of the hooks' request whose prompt shows. Another one than `hook_ms` once a second request came beside it.
+    pub(super) shown_ms: Option<u64>,
 }
 
 /// The last report of one record of one harness.
@@ -71,6 +73,8 @@ struct Record {
     began_at: Instant,
     /// What the hooks said of the same wait, with their own time of it. `since_ms` is the earlier of the two.
     said: Option<Said>,
+    /// `Standing::shown_ms`.
+    shown_ms: Option<u64>,
     /// The last report's place in the order, and when it came.
     order: u64,
     at: Instant,
@@ -169,6 +173,7 @@ impl Reports {
             since_ms: same.as_ref().map_or(now_ms, |r| r.since_ms),
             began: same.as_ref().map_or(order, |r| r.began),
             began_at: same.as_ref().map_or(now, |r| r.began_at),
+            shown_ms: same.as_ref().and_then(|r| r.shown_ms),
             said: same.and_then(|r| r.said),
             order,
             at: now,
@@ -188,6 +193,7 @@ impl Reports {
                 began_at: r.began_at,
                 kind: r.kind,
                 hook_ms: r.said.as_ref().map(|said| said.since_ms),
+                shown_ms: r.shown_ms,
             })
             .collect();
         standing.sort_by_key(|wait| wait.began);
@@ -209,13 +215,24 @@ impl Reports {
         said.any(|said| said.since_ms == hook_ms)
     }
 
+    /// Whether the prompt of the hooks' request of `hook_ms` shows, as far as is reported (`Standing::shown_ms`).
+    pub(super) fn is_shown(&self, hook_ms: u64) -> bool {
+        self.records.iter().any(|r| r.shown_ms == Some(hook_ms))
+    }
+
     /// The wait that began at `began` was told of elsewhere too, at `since_ms`, and by a hook as `said`: it keeps the
-    /// earlier time.
-    pub(super) fn join(&mut self, began: u64, said: Option<Said>, since_ms: u64) {
+    /// earlier time. `shown_ms`: `Standing::shown_ms`.
+    pub(super) fn join(&mut self, began: u64, said: Option<Said>, since_ms: u64, shown_ms: Option<u64>) {
         if let Some(wait) = self.records.iter_mut().find(|r| r.began == began) {
             wait.since_ms = wait.since_ms.min(since_ms);
             wait.said = said;
+            wait.shown_ms = shown_ms;
         }
+    }
+
+    /// Whether the wait of the record at `at` has a hook's words.
+    pub(super) fn in_a_hooks_words(&self, at: usize) -> bool {
+        self.records[at].said.is_some()
     }
 
     /// The hooks told of another request while the wait that began at `began` stands: the row says that one, with its own
