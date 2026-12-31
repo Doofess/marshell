@@ -4,8 +4,10 @@
 //! (PowerShell, bash, zsh and fish). A report from another machine (OSC 7 with another host, or systemd's
 //! `ESC ] 3008 ; start=…` context) is a remote report, never a local directory.
 //! Also finds OSC 9 text, OSC 777 and kitty OSC 99 notifications, OSC 9;4 progress states, and bells
-//! outside escape strings.
+//! outside escape strings, the program status reports of OSC 7501 (`super::status`), and the full reset (RIS).
 //! The scanner only reads: the bytes still go to the terminal unchanged, so xterm sees the marks too.
+
+use super::status::{self, StatusReport};
 
 /// A shell integration mark, terminal notification, or bare bell.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,6 +36,13 @@ pub enum Mark {
     /// nonce, so a shell whose integration never loads is not locked out of them. Comes once, ahead of the marks of the
     /// sequence that brought it.
     Attested,
+    /// What a program says it is doing (OSC 7501, #795), without its title and message. Any program can send one: whose
+    /// counts is `registry::program_status`'s to say.
+    Status(StatusReport),
+    /// A program asks whether the terminal reads such reports. The session answers it (`status::ANSWER`).
+    StatusQuery,
+    /// A full reset (RIS, `ESC c`): it drops every status record. A soft reset doesn't.
+    FullReset,
 }
 
 /// A directory report from a shell on another machine, decoded. Each part is what the remote shell sent, and only
@@ -83,6 +92,8 @@ const START_CONTEXT: &[u8] = b"3008;";
 const START_NOTIFY: &[u8] = b"777;notify;";
 const START_PROGRESS: &[u8] = b"9;4;";
 const START_KITTY: &[u8] = b"99;";
+/// A program's status report, or its question whether the terminal reads one (`status`).
+const START_STATUS: &[u8] = b"7501;";
 const START_END: &[u8] = HARNESS_END_PREFIX.as_bytes();
 /// The shell's own marks in a tab with a nonce, in VS Code's positional form with the nonce last (#434): the prompt
 /// starts, a command starts, a command ended with its code, and the directory, percent-encoded as OSC 7's path is.
@@ -262,6 +273,7 @@ impl Osc133Scanner {
                     b']' => self.string = Some(StringKind::Osc),
                     b'P' | b'_' | b'^' | b'X' => self.string = Some(StringKind::Other),
                     b'[' => self.csi = Some(Vec::new()),
+                    b'c' => marks.push(Mark::FullReset),
                     0x1b => self.escaped = true,
                     0x07 => marks.push(Mark::Bell),
                     _ => {}
@@ -424,6 +436,7 @@ impl OscBody {
                     START_NOTIFY,
                     START_PROGRESS,
                     START_KITTY,
+                    START_STATUS,
                     START_END,
                     START_ATTESTED_PROMPT,
                     START_ATTESTED_RUN,
@@ -459,6 +472,8 @@ impl OscBody {
                     MAX_CARRY
                 } else if [START_CWD9, START_CWD7, START_CONTEXT, START_ATTESTED_CWD].contains(start) {
                     MAX_DIRECTORY_BODY
+                } else if *start == START_STATUS {
+                    status::MAX_BODY
                 } else {
                     MAX_LINE_BODY
                 };
@@ -498,6 +513,8 @@ impl OscBody {
                 } else if start == START_KITTY {
                     // Kitty chunks need the scanner's pending notification: `finish_body` takes them.
                     None
+                } else if start == START_STATUS {
+                    status::parse(&carry)
                 } else if start == START_CONTEXT {
                     context_from_osc3008(&carry)
                 } else if start == START_CWD7 {
@@ -677,7 +694,7 @@ fn kitty_chunk(pending: &mut Option<KittyPending>, body: &[u8]) -> Option<Mark> 
 }
 
 /// Standard base64, with or without `=` padding. None for any other byte or an impossible length.
-fn decode_base64(text: &[u8]) -> Option<Vec<u8>> {
+pub(super) fn decode_base64(text: &[u8]) -> Option<Vec<u8>> {
     let text = text
         .strip_suffix(b"==")
         .or_else(|| text.strip_suffix(b"="))

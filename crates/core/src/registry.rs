@@ -2962,7 +2962,10 @@ impl Registry {
             | Mark::Progress(_)
             | Mark::Bell
             | Mark::HarnessEnd(_)
-            | Mark::Attested => return,
+            | Mark::Attested
+            | Mark::Status(_)
+            | Mark::StatusQuery
+            | Mark::FullReset => return,
         };
         let changed = entry.info.command != next;
         if changed {

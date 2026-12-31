@@ -1193,7 +1193,14 @@ pub(super) async fn spawn_into_map(
         initial_command: None,
         nonce,
         wslenv: if run.family == ShellFamily::Wsl {
-            vec![BACKGROUND.to_string(), crate::pty::HYPERLINKS.to_string()]
+            [
+                BACKGROUND,
+                crate::pty::HYPERLINKS,
+                crate::pty::REPORTS,
+                crate::pty::REPORT_WORDS,
+            ]
+            .map(String::from)
+            .to_vec()
         } else {
             Vec::new()
         },

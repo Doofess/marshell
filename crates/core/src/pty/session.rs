@@ -4,6 +4,7 @@ use super::elevated::{self, HostLauncher, PtyControl};
 use super::freeze::{self, FreezeError, Frozen};
 use super::osc133::{Mark, Osc133Scanner, ShellState};
 use super::reflow::ReflowScreen;
+use super::status;
 use crate::crash;
 use crate::secrets;
 use crate::watch::Watch;
@@ -13,7 +14,7 @@ use stackade_protocol::host::SpawnRequest;
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
@@ -52,8 +53,8 @@ pub struct SpawnSpec {
     /// the shell's first mark that carries it, only those marks say what the shell is doing and where it is
     /// (`Osc133Scanner::with_nonce`).
     pub nonce: Option<SpawnNonce>,
-    /// For a WSL tab, the child's variables its distro gets too (`TERMINAL_BACKGROUND`, #344, and `HYPERLINKS`): `WSLENV`
-    /// names them after the person's own entries. Apart from the nonce's, since a tab whose shell runs no script of StackADE's has none.
+    /// For a WSL tab, the child's variables its distro gets too (`TERMINAL_BACKGROUND`, #344, `HYPERLINKS`, `REPORTS` and
+    /// `REPORT_WORDS`): `WSLENV` names them after the person's own entries. Apart from the nonce's, since a tab whose shell runs no script of StackADE's has none.
     /// Empty for any other tab.
     pub wslenv: Vec<String>,
 }
@@ -126,9 +127,18 @@ pub const HOST_TERMINAL_MARKERS: &[&str] = &["WT_SESSION", "WT_PROFILE_ID"];
 /// Claude Code and others don't know StackADE, and without it write a link's whole address after its label (#704).
 pub const HYPERLINKS: &str = "FORCE_HYPERLINK";
 
+/// Antigravity's own switch for its status reports (OSC 7501, `status`), and how much of its words it puts in them: it
+/// writes none unless one says `on`, and StackADE has no use for the words (#795; the owner's word of 2026-12-31, #785).
+/// Claude Code and Codex CLI need none: they ask the terminal.
+pub const REPORTS: &str = "AGY_CLI_OSC7501";
+pub const REPORT_WORDS: &str = "AGY_CLI_OSC7501_MESSAGES";
+
+/// What each tab's programs are told by a variable, unless the person has a value of their own for it.
+const TOLD: [(&str, &str); 3] = [(HYPERLINKS, "1"), (REPORTS, "on"), (REPORT_WORDS, "brief")];
+
 /// Applies the spec's environment steps to `cmd`, in this order: `HOST_TERMINAL_MARKERS` and `env_remove`, then the
 /// inherited names `env_strip` accepts, then `env` (so a profile that sets one of those names itself keeps it), then
-/// `HYPERLINKS`, then a WSL tab's entries at the end of `WSLENV`: `SpawnSpec::wslenv`'s, and its nonce's last
+/// `TOLD`, then a WSL tab's entries at the end of `WSLENV`: `SpawnSpec::wslenv`'s, and its nonce's last
 /// (`SpawnNonce::wslenv`).
 fn apply_env(cmd: &mut CommandBuilder, spec: &SpawnSpec) {
     for k in HOST_TERMINAL_MARKERS {
@@ -153,8 +163,10 @@ fn apply_env(cmd: &mut CommandBuilder, spec: &SpawnSpec) {
     }
     // The person's own, the profile's or else their Windows environment's as portable-pty reads it at each spawn, is set
     // again under this spelling: Windows takes every case for one variable, but a WSL distro and Git Bash don't.
-    let own = cmd.get_env(HYPERLINKS).map(OsString::from);
-    cmd.env(HYPERLINKS, own.unwrap_or_else(|| "1".into()));
+    for (name, value) in TOLD {
+        let own = cmd.get_env(name).map(OsString::from);
+        cmd.env(name, own.unwrap_or_else(|| value.into()));
+    }
     for name in &spec.wslenv {
         // A name that isn't set would reach the distro as an empty variable, and one the person passes in is theirs.
         if cmd.get_env(name).is_some() && !passed_into_wsl(&wslenv_of(cmd), name) {
@@ -500,6 +512,10 @@ impl Drop for Turn<'_> {
     }
 }
 
+/// The most answers to status queries that wait for a program to read them (`Session::answer_queries`). A harness asks
+/// once.
+const MAX_UNWRITTEN: usize = 64;
+
 /// The longest command line that leaves the core, in chars.
 const MAX_COMMAND_LINE: usize = 200;
 
@@ -544,6 +560,8 @@ pub struct Session {
     notify: tokio::sync::Notify,
     /// Input goes through a channel to a writer thread, so async code never blocks on the pty.
     input: mpsc::Sender<Vec<u8>>,
+    /// The answers to status queries that wait for the writer thread (`answer_queries`).
+    unwritten: Arc<AtomicUsize>,
     /// The pty's control, local or through the elevated helper. Taken out when the session ends.
     control: Mutex<Option<Arc<dyn PtyControl>>>,
     resizes: Turns,
@@ -666,6 +684,7 @@ impl Session {
             space: Condvar::new(),
             notify: tokio::sync::Notify::new(),
             input: input_tx,
+            unwritten: Arc::default(),
             control: Mutex::new(Some(Arc::from(control))),
             resizes: Turns::default(),
             pid,
@@ -677,12 +696,17 @@ impl Session {
             frozen: Mutex::new(None),
         });
 
+        let unwritten = session.unwritten.clone();
         std::thread::Builder::new()
             .name(format!("pty-write-{id}"))
             .spawn(move || {
                 for bytes in input_rx {
                     if writer.write_all(&bytes).and_then(|_| writer.flush()).is_err() {
                         break;
+                    }
+                    if bytes == status::ANSWER {
+                        // Never below none: whoever else writes these bytes counted nothing up.
+                        let _ = unwritten.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
                     }
                 }
             })?;
@@ -808,7 +832,8 @@ impl Session {
             });
             (answers, marks)
         });
-        self.contained("marks", || self.track_command(&marks));
+        // Ahead of the caller's answers: a program may ask where the cursor is just to learn that this one doesn't come.
+        self.contained("marks", || self.answer_queries(self.track_command(&marks)));
         self.notify.notify_one();
         // No session lock is held now: the callback takes the registry's lock.
         if let Some(cb) = &self.mark_callback {
@@ -834,6 +859,19 @@ impl Session {
         }
     }
 
+    /// Answers `count` status queries (OSC 7501, `status::ANSWER`), a window attached or not: xterm.js knows none, so no
+    /// window answers one a second time. They wait in memory until the program reads them, so one that asks without end
+    /// and reads nothing gets no more once `MAX_UNWRITTEN` wait.
+    fn answer_queries(&self, count: usize) {
+        for _ in 0..count {
+            if self.unwritten.load(Ordering::SeqCst) >= MAX_UNWRITTEN {
+                return;
+            }
+            self.unwritten.fetch_add(1, Ordering::SeqCst);
+            let _ = self.input.send(status::ANSWER.to_vec());
+        }
+    }
+
     /// True while the watched command prints secrets. Nothing keeps a terminal's output since the recordings went (#699),
     /// so only the tests ask. Whatever keeps output next can't rely on asking this after a chunk: one read can hold the
     /// end of a secret's output and the mark that ends the command, or a whole secret command, and the watch is off again
@@ -843,11 +881,14 @@ impl Session {
         lock(&self.command).watch.secret
     }
 
-    /// Folds the shell's marks into the command tracking, before the mark callback sees them.
-    fn track_command(&self, marks: &[Mark]) {
+    /// Folds the shell's marks into the command tracking, before the mark callback sees them. Returns how many status
+    /// queries came that get an answer: those that came while the shell, by its marks so far, isn't at its prompt, where
+    /// the answer would be text on the person's command line.
+    fn track_command(&self, marks: &[Mark]) -> usize {
         if marks.is_empty() {
-            return;
+            return 0;
         }
+        let mut queries = 0;
         // The classifier runs before the lock is taken.
         let watches: Vec<Option<Watch>> = marks
             .iter()
@@ -896,9 +937,17 @@ impl Session {
                 Mark::HarnessEnd(_) => {}
                 // A remote shell's directory is not this PC's: it never becomes the current one.
                 Mark::Notify(_) | Mark::Progress(_) | Mark::Bell | Mark::Remote(_) => {}
+                Mark::StatusQuery => {
+                    // Past a command's end the prompt is on its way, though its mark hasn't come.
+                    let ended = track.ever_executed && !track.running;
+                    queries += usize::from(track.state != ShellState::Prompt && !ended);
+                }
+                // The registry's.
+                Mark::Status(_) | Mark::FullReset => {}
                 Mark::Cwd(path) => *lock(&self.cwd) = Some(PathBuf::from(path)),
             }
         }
+        queries
     }
 
     /// Sets the watch from the foreground process of the command that `epoch` was read at. Refused when a C, D or A
@@ -1024,8 +1073,8 @@ impl Session {
         }
     }
 
-    /// Every write to the terminal comes here, but for the core's own answer to a cursor query (`answer`): keys from the window
-    /// and the token routes. Nothing of StackADE's own is a command line with an Enter: `SCOPE.md` and ADR 0009 say why, and
+    /// Every write to the terminal comes here, but for the core's own answers to a cursor query (`answer`) and to a status query
+    /// (`answer_queries`): keys from the window and the token routes. Nothing of StackADE's own is a command line with an Enter: `SCOPE.md` and ADR 0009 say why, and
     /// `tests/no_typed_lines.rs` lists the callers.
     pub fn write_input(&self, bytes: Vec<u8>) {
         self.write(None, bytes);
@@ -1701,6 +1750,41 @@ mod tests {
         }
     }
 
+    /// #795: Antigravity reports in its output only where this says so, and can send its words cut short. Both go to every
+    /// tab, as the person can start it in any, and the person's own value of either wins.
+    #[test]
+    fn antigravitys_reports_are_on_unless_the_person_says_otherwise() {
+        let child = |inherited: &[(&str, &str)], profile: &[(&str, &str)]| {
+            let mut cmd = CommandBuilder::new("");
+            for name in ["AGY_CLI_OSC7501", "AGY_CLI_OSC7501_MESSAGES"] {
+                cmd.env_remove(name);
+            }
+            for (name, value) in inherited {
+                cmd.env(name, value);
+            }
+            let env = profile.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+            apply_env(&mut cmd, &env_spec(env, vec![], None));
+            let mut set: Vec<String> = cmd
+                .iter_full_env_as_str()
+                .filter(|(k, _)| k.to_ascii_uppercase().starts_with("AGY_CLI_"))
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect();
+            set.sort();
+            set
+        };
+        let (on, brief) = ("AGY_CLI_OSC7501=on", "AGY_CLI_OSC7501_MESSAGES=brief");
+        assert_eq!(child(&[], &[]), [on, brief]);
+        for value in ["off", "auto", ""] {
+            let theirs = format!("AGY_CLI_OSC7501={value}");
+            let set = [("AGY_CLI_OSC7501", value)];
+            assert_eq!(child(&set, &[]), [&theirs, brief], "Windows environment");
+            assert_eq!(child(&[], &set), [&theirs, brief], "profile");
+        }
+        let full = [("AGY_CLI_OSC7501_MESSAGES", "full")];
+        assert_eq!(child(&full, &[]), [on, "AGY_CLI_OSC7501_MESSAGES=full"]);
+        assert_eq!(child(&[], &full), [on, "AGY_CLI_OSC7501_MESSAGES=full"]);
+    }
+
     #[test]
     fn a_profile_can_still_set_windows_terminals_marks() {
         let mut cmd = CommandBuilder::new("");
@@ -1786,6 +1870,7 @@ mod tests {
             space: Condvar::new(),
             notify: tokio::sync::Notify::new(),
             input: mpsc::channel().0,
+            unwritten: Arc::default(),
             control: Mutex::new(None),
             resizes: Turns::default(),
             pid: None,
@@ -3079,6 +3164,139 @@ mod tests {
         assert!(s.secret_now());
         s.ingest(b"gho_SECRET\r\n\x1b]133;A\x1b\\");
         assert!(!s.secret_now());
+    }
+
+    /// What a program that asks for the cursor gets with nothing on the screen: no output, so what was typed before it is
+    /// all there was.
+    const CURSOR: &str = "\x1b[1;1R";
+    const QUERY: &str = "\x1b]7501;?\x07";
+
+    /// The owner's word of 2026-12-31 (#785, #795): the second answer StackADE gives a program by itself.
+    const STATUS_ANSWER: &str =
+        "\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\x1b\\";
+
+    impl Piped {
+        /// Prints `text`, and gives everything that was typed for it.
+        fn typed_for(&mut self, text: &str) -> String {
+            self.prints.write_all(text.as_bytes()).unwrap();
+            self.prints.write_all(b"\x1b[6n").unwrap();
+            let mut got = String::new();
+            while !got.ends_with(CURSOR) {
+                got += &self.typed(1);
+            }
+            got.truncate(got.len() - CURSOR.len());
+            got
+        }
+    }
+
+    /// #795. No window is attached here at all, as with a tab that isn't on screen.
+    #[test]
+    fn the_status_query_gets_one_fixed_answer_each_time() {
+        let marks: Arc<Mutex<Vec<Mark>>> = Arc::default();
+        let seen = marks.clone();
+        let mut one = piped("t-asks", Some(Box::new(move |mark| seen.lock().unwrap().push(mark))));
+        assert_eq!(one.typed_for(QUERY), STATUS_ANSWER);
+        assert_eq!(one.typed_for("\x1b]7501;?\x1b\\"), STATUS_ANSWER);
+        assert_eq!(one.typed_for(&QUERY.repeat(3)), STATUS_ANSWER.repeat(3));
+        assert_eq!(
+            one.typed_for(&format!("\x1b]7501;state=blocked:msg=aGk=\x07{QUERY}")),
+            STATUS_ANSWER
+        );
+        for not in [
+            "\x1b]7501;state=blocked:app=codex\x07",
+            "\x1b]7501;??\x07",
+            "\x1b]0;7501;?\x07",
+        ] {
+            assert_eq!(one.typed_for(not), "", "{not:?}");
+        }
+        // A program that prints whatever it is given asks nothing by it, so the two never go round.
+        assert_eq!(one.typed_for(STATUS_ANSWER), "");
+        assert!(!STATUS_ANSWER.contains(['\r', '\n']));
+        assert!(marks.lock().unwrap().contains(&Mark::StatusQuery));
+    }
+
+    /// The window leaves the query to the core, also when it draws the saved output again: xterm.js knows no OSC 7501.
+    #[test]
+    fn a_window_changes_nothing_about_the_status_answer() {
+        let mut one = piped("t-window", None);
+        assert_eq!(one.typed_for(""), "", "ConPTY's first question is the core's");
+        let (window, live) = one.session.attach();
+        one.session.resume(live);
+        one.prints(QUERY);
+        assert_eq!(one.typed(STATUS_ANSWER.len()), STATUS_ANSWER);
+        one.session.detach(window);
+        assert_eq!(one.typed_for(""), "");
+        one.session.attach();
+        one.session.detach(window + 1);
+        assert_eq!(one.typed_for(""), "", "drawing it again asks nothing");
+    }
+
+    /// A program asks and is gone, or a file is printed: what comes back then would stand on the shell's command line.
+    #[test]
+    fn a_shell_at_its_prompt_gets_no_status_answer() {
+        let mut plain = piped("t-plain", None);
+        assert_eq!(plain.typed_for(&format!("\x1b]133;A\x07{QUERY}")), "");
+        assert_eq!(plain.typed_for(QUERY), "");
+        assert_eq!(plain.typed_for(&format!("\x1b]133;C\x07{QUERY}")), STATUS_ANSWER);
+        // In the order they came, within one read.
+        let both = format!("{QUERY}\x1b]133;D;0\x07{QUERY}\x1b]133;A\x07{QUERY}");
+        assert_eq!(plain.typed_for(&both), STATUS_ANSWER);
+
+        let (reader, prints) = std::io::pipe().unwrap();
+        let (typed, writer) = std::io::pipe().unwrap();
+        let (exits, code) = mpsc::channel::<i32>();
+        let parts = PtyParts {
+            reader: Box::new(reader),
+            writer: Box::new(writer),
+            control: Box::new(Told(Arc::default())),
+            wait: Box::new(move || code.recv().unwrap_or(-1)),
+            pid: None,
+            elevated: false,
+        };
+        let mut spec = env_spec(vec![], vec![], None);
+        spec.nonce = Some(SpawnNonce {
+            value: "n0".into(),
+            wslenv: None,
+        });
+        let mut attested = Piped {
+            session: Session::over_for_tests("t-attests".into(), spec, parts).unwrap(),
+            prints,
+            typed,
+            sizes: Arc::default(),
+            exits,
+            exited: mpsc::channel().1,
+            printed: vec![],
+            read: 0,
+        };
+        assert_eq!(attested.typed_for(&format!("\x1b]633;A;n0\x07{QUERY}")), "");
+        // Another program's mark opens nothing.
+        assert_eq!(attested.typed_for(&format!("\x1b]133;C\x07{QUERY}")), "");
+        assert_eq!(attested.typed_for(&format!("\x1b]633;C;n0\x07{QUERY}")), STATUS_ANSWER);
+        assert_eq!(attested.typed_for(&format!("\x1b]133;A\x07{QUERY}")), STATUS_ANSWER);
+    }
+
+    /// The answers wait in memory until the program reads them. One that asks without end and reads nothing gets no more
+    /// than a few.
+    #[test]
+    fn a_program_that_never_reads_its_status_answers_gets_no_more() {
+        let mut one = piped("t-flood", None);
+        let queries = 50_000;
+        let mut prints = one.prints.try_clone().unwrap();
+        prints.write_all(QUERY.repeat(queries).as_bytes()).unwrap();
+        let printed = (QUERY.len() * queries) as u64;
+        while one.session.counters().0 < printed {
+            std::thread::yield_now();
+        }
+        let got = one.typed_for("");
+        let answers = got.matches(STATUS_ANSWER).count();
+        assert_eq!(got, STATUS_ANSWER.repeat(answers), "whole answers only");
+        // What the pipe itself holds, and a few that wait for it.
+        assert!((1..5_000).contains(&answers), "{answers}");
+        assert_eq!(
+            one.typed_for(QUERY),
+            STATUS_ANSWER,
+            "it reads again, so it gets one again"
+        );
     }
 
     /// An administrator session whose helper stopped draining `-down` while a large input frame is being written: a
