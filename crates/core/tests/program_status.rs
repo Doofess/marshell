@@ -504,6 +504,118 @@ async fn neither_another_program_nor_a_recognised_harness_raises_anything() {
     }
 }
 
+/// Posts `agent`'s hook event `body` from `tab`; a permission request goes under its own role, as the bridge sends it.
+async fn hook(app: &axum::Router, agent: &str, tab: &str, body: Value) {
+    let request = body["hook_event_name"] == "PermissionRequest";
+    let req = Request::builder()
+        .method("POST")
+        .uri("/v1/hook")
+        .header(header::HOST, format!("127.0.0.1:{PORT}"))
+        .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+        .header("x-stackade-role", if request { "permission" } else { "event" })
+        .header("x-stackade-agent", agent)
+        .header("x-stackade-tab", tab)
+        .header("x-stackade-version", "0.0.0")
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    let answer = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(answer.status(), StatusCode::NO_CONTENT, "{body}");
+}
+
+/// Codex CLI's or Claude Code's hook event `name`, about the command it runs.
+fn tool_event(name: &str) -> Value {
+    json!({
+        "hook_event_name": name, "session_id": "s1", "source": "startup", "tool_name": "Bash",
+        "tool_input": {"command": "npm test"}, "last_assistant_message": "Done.",
+        "notification_type": "permission_prompt",
+    })
+}
+
+/// Every route by which StackADE puts text into a tab, but the one that asks about a pull request (`github_api.rs` has it)
+/// and `/input`, whose text is the person's answer.
+async fn types_by_each_route(app: &axum::Router, home: &Path, tab: &str) -> Vec<(&'static str, StatusCode)> {
+    let saved = home.join("attachments").join(tab);
+    std::fs::create_dir_all(&saved).unwrap();
+    std::fs::write(saved.join("1.png"), "").unwrap();
+    let mut answers = Vec::new();
+    for (route, body) in [
+        ("fill", json!({"text": "1", "wait": false})),
+        ("send", json!({"text": "1", "wait": false})),
+        ("paste", json!({"attachment": "1.png", "text": "1"})),
+        ("paste-paths", json!({"paths": [home.to_string_lossy()]})),
+        ("review", json!({"base": null})),
+        ("comments", json!({"text": "1"})),
+    ] {
+        let (status, _) = call(app, "POST", &format!("/v1/sessions/{tab}/{route}"), Some(body)).await;
+        answers.push((route, status));
+    }
+    answers
+}
+
+/// #796, the worst it could do: a wait that a hook told of is over for StackADE's own typing only by what ended it before
+/// the reports came, whichever word the harness reports after it and in whichever order the two arrived. Both forms of a
+/// review's comments: the first tab's program takes a paste, the second's gets the line that names the file.
+#[tokio::test]
+async fn a_reports_end_of_a_wait_a_hook_knew_of_lets_nothing_be_typed_by_any_route() {
+    let asks = report("state=blocked:kind=permission");
+    // Codex CLI's request, which StackADE keeps until its answer, and Claude Code's notification of a prompt whose request
+    // never came, which only the hooks' status tells.
+    let request = ("codex", "codex", "PermissionRequest");
+    let notice = ("claude", "claude-code", "Notification");
+    for ((agent, name, tells), bracketed, hook_first, over) in [
+        (request, "\x1b[?2004h", true, "working"),
+        (request, "", false, "idle"),
+        (request, "", true, "done"),
+        (request, "\x1b[?2004h", false, "clear"),
+        (request, "", true, "error"),
+        (notice, "", true, "working"),
+        (notice, "\x1b[?2004h", false, "idle"),
+    ] {
+        let why = format!("{agent}, hook first: {hook_first}, {over}");
+        let home = tempfile::tempdir().unwrap();
+        let harness = Program::new();
+        let shell = common::family_profile("shell", harness.command(), ShellFamily::Posix);
+        let st = state_of(home.path(), shell)
+            .with_codex_version(Some("0.174.0".into()))
+            .with_claude_version(Some("2.1.302".into()));
+        let app = router(st.clone());
+        let tab = open(&app, harness.dir.path(), Some(agent)).await;
+        let started = report(&format!("state=working:app={name}"));
+        harness
+            .has_said(&st, &tab, &format!("{bracketed}{started}"), "started")
+            .await;
+        for name in ["SessionStart", "UserPromptSubmit", "PreToolUse"] {
+            hook(&app, agent, &tab, tool_event(name)).await;
+        }
+        if hook_first {
+            hook(&app, agent, &tab, tool_event(tells)).await;
+            harness.has_said(&st, &tab, &asks, "asked").await;
+        } else {
+            harness.has_said(&st, &tab, &asks, "asked").await;
+            hook(&app, agent, &tab, tool_event(tells)).await;
+        }
+        for when in ["it waits", "a report says it is over"] {
+            for (route, status) in types_by_each_route(&app, home.path(), &tab).await {
+                assert_eq!(status, StatusCode::CONFLICT, "{route}: {when}, {why}");
+            }
+            harness
+                .has_said(&st, &tab, &report(&format!("state={over}")), "it-is-over")
+                .await;
+        }
+        assert!(st.registry().awaits_answer(&tab), "{why}");
+        // What was written before the last word on the screen has reached the program by now.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(harness.typed(0).await, "", "{why}");
+        // What ends it today: the call's own result. And each route does type then.
+        hook(&app, agent, &tab, tool_event("PostToolUse")).await;
+        for (route, status) in types_by_each_route(&app, home.path(), &tab).await {
+            assert!(status.is_success(), "{route}: {status}, {why}");
+        }
+        assert!(!harness.typed(1).await.is_empty(), "{why}");
+        stop(&st, &tab);
+    }
+}
+
 /// The value the tab's program printed for `name`.
 async fn printed(st: &AppState, tab: &str, name: &str) -> String {
     let start = format!("{name}=");

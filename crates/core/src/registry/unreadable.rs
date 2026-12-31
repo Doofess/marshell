@@ -70,14 +70,15 @@ impl Entry {
     /// Puts `note`, why the row has no live status, on the row or takes it away (`Registry::set_status_note`). True when
     /// the row changed.
     fn take_status_note(&mut self, note: Option<String>) -> bool {
-        if self.info.status_note == note && (note.is_none() || self.info.live.is_none()) {
+        if self.info.status_note == note && (note.is_none() || self.hooked.is_none()) {
             return false;
         }
         if note.is_some() {
-            self.info.live = None;
-            self.clear_stuck_outside_working();
+            self.hooked = None;
+            self.joined = Default::default();
             self.pending_done = None;
-            self.show_reported();
+            self.show_status();
+            self.clear_stuck_outside_working();
         }
         self.info.status_note = note;
         true
@@ -86,8 +87,8 @@ impl Entry {
     /// Takes what the marked process's events have put on the row, and what they left to show later: a held Done and a
     /// wait for subagents, whose timers then find nothing.
     fn drop_folded_status(&mut self) {
-        self.info.live = None;
-        self.clear_stuck_outside_working();
+        self.hooked = None;
+        self.joined = Default::default();
         self.pending_done = None;
         self.running.clear();
         self.waiting = false;
@@ -95,7 +96,8 @@ impl Entry {
         if self.agent_prompt {
             self.drop_attention();
         }
-        self.show_reported();
+        self.show_status();
+        self.clear_stuck_outside_working();
     }
 
     /// The marked process is gone, so whatever comes next is judged by its own events. True when the row changed. A turn it

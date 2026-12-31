@@ -1114,7 +1114,7 @@ async fn a_key_through_the_windows_door_answers_an_elevated_rows_permission_requ
     let asks = || {
         let request = serde_json::json!({"hook_event_name": "PermissionRequest", "tool_name": "Bash"});
         st.registry().question_asked("te", &request);
-        st.registry().update_live_event("te", &request, |prev| {
+        st.registry().update_live_event("te", &request, false, |prev| {
             stackade_core::agents::claude::status::fold_event(prev, &request, 1_000)
         });
     };
@@ -1136,6 +1136,81 @@ async fn a_key_through_the_windows_door_answers_an_elevated_rows_permission_requ
     trusted.input("te", b"\x1b[200~1\x1b[201~".to_vec()).unwrap();
     assert_eq!(shown().0, LiveState::NeedsPermission, "a paste");
     st.remove_session("te").unwrap().force_kill();
+}
+
+/// #796 in an administrator tab: a hook and a report of one wait are one in either order, its reported end shows at once, and
+/// it opens nothing. No route types there anyway, and a key through the window's own door opens the guard as it did.
+#[tokio::test]
+async fn an_elevated_rows_report_and_hook_are_one_wait_whose_reported_end_opens_nothing() {
+    use stackade_core::pty::{BlockedKind, ReportedState, StatusReport};
+    use stackade_protocol::api::{Foreground, LiveState};
+    for report_first in [true, false] {
+        for (over, says) in [
+            (ReportedState::Working, LiveState::Working),
+            (ReportedState::Idle, LiveState::Idle),
+        ] {
+            let why = format!("report first: {report_first}, {over:?}");
+            let home = tempfile::tempdir().unwrap();
+            let st = state_in(home.path());
+            let app = router(st.clone());
+            let session = elevated_row(&st, "te", "echo");
+            let reg = st.registry();
+            let generation = reg.generation("te").unwrap();
+            let claude = Foreground {
+                program: "claude".into(),
+                command_line: None,
+                agent: Some("claude".into()),
+            };
+            reg.set_foreground("te", generation, Some(claude));
+            let reports = |state, kind| {
+                let app = Some("claude-code".into());
+                let report = StatusReport {
+                    state,
+                    kind,
+                    id: None,
+                    app,
+                };
+                reg.status_reported("te", generation, report);
+            };
+            let hook = |name: &str| {
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+                let at = now.unwrap().as_millis() as u64;
+                let body = serde_json::json!({"hook_event_name": name, "tool_name": "Bash", "tool_input": {"command": "npm test"}});
+                if name == "PermissionRequest" {
+                    reg.question_asked("te", &body);
+                }
+                reg.update_live_event("te", &body, name == "UserPromptSubmit", |prev| {
+                    stackade_core::agents::claude::status::fold_event(prev, &body, at)
+                });
+            };
+            reports(ReportedState::Working, None);
+            hook("UserPromptSubmit");
+            let told = [
+                &|| reports(ReportedState::Blocked, Some(BlockedKind::Permission)) as (),
+                &|| hook("PermissionRequest") as (),
+            ] as [&dyn Fn(); 2];
+            told[usize::from(!report_first)]();
+            let first = reg.row("te").unwrap().live.unwrap().since_ms;
+            std::thread::sleep(Duration::from_millis(20));
+            told[usize::from(report_first)]();
+            let live = reg.row("te").unwrap().live.unwrap();
+            assert_eq!(live.state, LiveState::NeedsPermission, "{why}");
+            assert_eq!(live.detail.as_deref(), Some("npm test"), "{why}");
+            assert_eq!(live.since_ms, first, "{why}: the earlier time");
+            reports(over, None);
+            assert_eq!(reg.row("te").unwrap().live.unwrap().state, says, "{why}");
+            assert!(reg.awaits_answer("te"), "{why}");
+            for path in ["input", "fill", "send"] {
+                let body = serde_json::json!({ "text": "1", "wait": false });
+                let (status, _) = send(&app, api("POST", &format!("/v1/sessions/te/{path}"), Some(body))).await;
+                assert_eq!(status, StatusCode::CONFLICT, "{why} {path}");
+            }
+            assert!(!screen(&session).contains("got:1"), "{why}");
+            st.trusted_for_tests().input("te", b"\r".to_vec()).unwrap();
+            assert!(!reg.awaits_answer("te"), "{why}: the person's own key");
+            st.remove_session("te").unwrap().force_kill();
+        }
+    }
 }
 
 /// PLAN's elevated decision 8: the API refuses writes to an elevated row, `stade send` included. That refusal comes
