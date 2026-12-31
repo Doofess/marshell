@@ -15,10 +15,12 @@
 //! the clipboard itself. It gives the text and nothing else, never an image or a file list.
 //!
 //! `write_clipboard_text` is the other way, for a copy made when the mouse button is let go (#792): the page's own write
-//! never settles after a button held for some seconds. It writes plain text and nothing else. Only the app's own webview
-//! may call any of these (`capabilities/default.json`).
+//! never settles after a button held for some seconds. It writes plain text and nothing else, one write at a time, and
+//! the newest copy stays (`Copies`). Only the app's own webview may call any of these (`capabilities/default.json`).
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 /// What the person sees when a capture can't run here.
 #[cfg_attr(windows, allow(dead_code))]
@@ -40,8 +42,8 @@ const TOO_LONG: &str = "That's too much text to copy.";
 #[cfg_attr(not(windows), allow(dead_code))]
 const HOLDS_NUL: &str = "That text can't be copied whole.";
 /// The most one copy takes, in bytes of UTF-8. Why this much: a tab's whole scrollback highlighted, 10,000 lines of 500
-/// columns of three-byte box drawing, is under it, so nothing larger came from a highlight, and a caller can't make the
-/// app take memory without end.
+/// columns of three-byte box drawing, is under it, so nothing larger came from a highlight. It bounds the block made for
+/// the clipboard; the message that carried the text has been read by then.
 #[cfg_attr(not(windows), allow(dead_code))]
 const MOST_COPIED: usize = 16 * 1024 * 1024;
 
@@ -134,6 +136,10 @@ pub(crate) fn text_block(text: &str) -> Result<Vec<u16>, &'static str> {
     Ok(units)
 }
 
+/// Text on the clipboard: UTF-16, CR LF line ends, ended by a NUL.
+#[cfg_attr(not(windows), allow(dead_code))]
+const CF_UNICODETEXT: u32 = 13;
+
 /// Another process holds the clipboard open; the caller tries again.
 pub(crate) struct Busy;
 
@@ -147,8 +153,8 @@ pub(crate) trait Calls {
     /// A new block holding `units`, or None when there is no memory for it.
     fn fill(&mut self, units: &[u16]) -> Option<Self::Block>;
     fn empty(&mut self) -> bool;
-    /// True when the clipboard took `block`, which is the system's from then on.
-    fn set(&mut self, block: Self::Block) -> bool;
+    /// Sets `block` as the clipboard's `format`. True when the clipboard took it, which is the system's from then on.
+    fn set(&mut self, format: u32, block: Self::Block) -> bool;
     fn free(&mut self, block: Self::Block);
     fn close(&mut self);
 }
@@ -161,7 +167,8 @@ pub(crate) fn put<C: Calls>(calls: &mut C, units: &[u16]) -> Result<bool, Busy> 
     }
     // Guard: the block is filled before the clipboard is emptied, so a failed allocation leaves what it held.
     let written = calls.fill(units).is_some_and(|block| {
-        let taken = calls.empty() && calls.set(block);
+        // Plain text and no other format. Windows makes the older text ones from it itself.
+        let taken = calls.empty() && calls.set(CF_UNICODETEXT, block);
         // Guard: freed only when the clipboard didn't take it. Freeing one it took would be a double free.
         if !taken {
             calls.free(block);
@@ -190,11 +197,80 @@ async fn when_free<T, E>(mut read: impl FnMut() -> Result<T, E>) -> Result<T, St
     Err(CLIPBOARD_BUSY.to_string())
 }
 
-/// Whether a capture is running, and whether the frontend asked it to stop.
+/// The app's clipboard writes: one at a time, and the newest copy is the one that stays. The page numbers its copies,
+/// each above the one before. Why a number and not the lock's queue: each call runs in a task of its own, and two can
+/// reach the lock in the other order.
+#[derive(Default)]
+pub struct Copies {
+    /// Held while a write is being made.
+    turn: Arc<tauri::async_runtime::Mutex<()>>,
+    /// The number of the newest copy asked for, and when it was.
+    newest: Mutex<Option<(u64, Instant)>>,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+impl Copies {
+    fn newest(&self) -> MutexGuard<'_, Option<(u64, Instant)>> {
+        self.newest.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Runs `write`, the copy numbered `order`, when those before it are done. A copy that a later one has overtaken
+    /// by then isn't written, and is no failure. Not done within `limit`, its wait included, it is a failure.
+    async fn in_turn(
+        &self,
+        order: u64,
+        limit: Duration,
+        write: impl FnOnce() -> Result<(), String> + Send + 'static,
+    ) -> Result<(), String> {
+        {
+            let mut newest = self.newest();
+            // Guard: a number counts only while its write can still be under way. A page that was loaded again counts
+            // its copies from the start, and would else be overtaken by the last one for good.
+            if !newest.is_some_and(|(later, asked)| later > order && asked.elapsed() < limit) {
+                *newest = Some((order, Instant::now()));
+            }
+        }
+        let written = async {
+            let turn = Arc::clone(&self.turn).lock_owned().await;
+            if self.newest().is_some_and(|(later, _)| later > order) {
+                return Ok(());
+            }
+            // On a thread of its own, since the system's calls block. The thread holds the turn until the write returns,
+            // so a caller that gave up lets no other write in beside it.
+            let writing = tauri::async_runtime::spawn_blocking(move || {
+                let _turn = turn;
+                write()
+            });
+            writing.await.map_err(|_| NOT_COPIED.to_string())?
+        };
+        // Guard: a write can stay in a system call for ever, on a program that hangs while it owns the clipboard's
+        // content. Every copy is still answered. One that was waiting is dropped here, so it is never written late.
+        tokio::time::timeout(limit, written)
+            .await
+            .unwrap_or_else(|_| Err(NOT_COPIED.to_string()))
+    }
+}
+
+/// How long a copy may take before its caller is told it failed, its wait for those before it included. Why this long:
+/// a held clipboard is given up on after half a second, so only a write that doesn't come back reaches it.
+#[cfg_attr(not(windows), allow(dead_code))]
+const WRITE_LIMIT: Duration = Duration::from_secs(5);
+
+/// Writes `units` with `calls`, trying again while the clipboard is held. It blocks, so it runs on the thread that
+/// `Copies::in_turn` gives a write.
+#[cfg(windows)]
+fn write_when_free(mut calls: impl Calls, units: &[u16]) -> Result<(), String> {
+    let written = tauri::async_runtime::block_on(when_free(|| put(&mut calls, units)))?;
+    written.then_some(()).ok_or_else(|| NOT_COPIED.to_string())
+}
+
+/// Whether a capture is running, and whether the frontend asked it to stop. And the copies' turn.
 #[derive(Default)]
 pub struct CaptureState {
     running: AtomicBool,
     cancelled: AtomicBool,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    copies: Copies,
 }
 
 /// Holds the running flag; dropping it, on any path out of the capture, clears the flag.
@@ -233,7 +309,7 @@ impl CaptureState {
 
 #[cfg(windows)]
 mod clipboard {
-    use super::{Busy, Calls, dib_to_bmp, utf16_text};
+    use super::{Busy, CF_UNICODETEXT, Calls, dib_to_bmp, utf16_text};
     use windows_sys::Win32::Foundation::{GlobalFree, HGLOBAL, HWND};
     use windows_sys::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber, IsClipboardFormatAvailable,
@@ -242,7 +318,6 @@ mod clipboard {
     use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock};
 
     const CF_DIB: u32 = 8;
-    const CF_UNICODETEXT: u32 = 13;
     const CF_DIBV5: u32 = 17;
 
     /// The clipboard, open for this thread; dropping it closes it, on every path out of a read.
@@ -369,10 +444,10 @@ mod clipboard {
             unsafe { EmptyClipboard() != 0 }
         }
 
-        fn set(&mut self, block: HGLOBAL) -> bool {
+        fn set(&mut self, format: u32, block: HGLOBAL) -> bool {
             // SAFETY: the clipboard is open and owned by the app's window, and `block` is unlocked movable memory holding
-            // NUL-terminated UTF-16. CF_UNICODETEXT is the one format written; Windows makes the older text ones itself.
-            unsafe { !SetClipboardData(CF_UNICODETEXT, block).is_null() }
+            // what `format` says it holds: `put` passes CF_UNICODETEXT with NUL-terminated UTF-16.
+            unsafe { !SetClipboardData(format, block).is_null() }
         }
 
         fn free(&mut self, block: HGLOBAL) {
@@ -463,24 +538,30 @@ pub async fn read_clipboard_text() -> Result<String, String> {
 }
 
 /// Puts `text` on the clipboard as plain text, in place of what it held, for a copy the page can't make itself (#792).
-/// It gives nothing back of what was there.
+/// `order` is the page's number for this copy, above that of the one before (`Copies`). It gives nothing back of what
+/// was there.
 /// Guard: the text is never logged and in no error, since what a person copies can be a password or a token.
 #[cfg(windows)]
 #[tauri::command]
-pub async fn write_clipboard_text(app: tauri::AppHandle, text: String) -> Result<(), String> {
+pub async fn write_clipboard_text(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, CaptureState>,
+    text: String,
+    order: u64,
+) -> Result<(), String> {
     let units = text_block(&text)?;
     // Guard: the app's window owns the clipboard. With no owner, SetClipboardData fails once EmptyClipboard has run.
     let window = crate::main_window(&app).and_then(|window| window.hwnd().ok());
-    // As a number: a window handle is a pointer, which can't be held across the wait.
+    // As a number: a window handle is a pointer, which can't be sent to another thread.
     let owner = window.ok_or_else(|| NOT_COPIED.to_string())?.0 as isize;
-    let written = when_free(|| put(&mut clipboard::Writing { owner }, &units)).await?;
-    written.then_some(()).ok_or_else(|| NOT_COPIED.to_string())
+    let write = move || write_when_free(clipboard::Writing { owner }, &units);
+    state.copies.in_turn(order, WRITE_LIMIT, write).await
 }
 
 #[cfg(not(windows))]
 #[tauri::command]
-pub async fn write_clipboard_text(text: String) -> Result<(), String> {
-    drop(text);
+pub async fn write_clipboard_text(text: String, order: u64) -> Result<(), String> {
+    drop((text, order));
     Err(COPY_NOT_AVAILABLE.to_string())
 }
 
@@ -493,6 +574,8 @@ pub fn cancel_capture(state: tauri::State<'_, CaptureState>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{Arc, mpsc};
+    use std::time::Duration;
 
     /// A DIB of `len` bytes whose info header says: `header` bytes long, `bits` per pixel, `compression`, `colours_used` colours.
     fn dib(header: u32, bits: u16, compression: u32, colours_used: u32, len: usize) -> Vec<u8> {
@@ -627,6 +710,7 @@ mod tests {
     struct Fake {
         calls: Vec<&'static str>,
         filled: Vec<u16>,
+        formats: Vec<u32>,
         fails: &'static str,
     }
 
@@ -649,8 +733,9 @@ mod tests {
         fn empty(&mut self) -> bool {
             self.call("empty")
         }
-        fn set(&mut self, block: u32) -> bool {
+        fn set(&mut self, format: u32, block: u32) -> bool {
             assert_eq!(block, 7);
+            self.formats.push(format);
             self.call("set")
         }
         fn free(&mut self, block: u32) {
@@ -681,6 +766,14 @@ mod tests {
         assert_eq!(fake.filled, [104, 105, 0]);
     }
 
+    /// Plain text and no other format: one is set, CF_UNICODETEXT, which winuser.h numbers 13.
+    #[test]
+    fn a_write_sets_plain_text_and_no_other_format() {
+        let mut fake = Fake::default();
+        assert_eq!(put(&mut fake, &[104, 0]).ok(), Some(true));
+        assert_eq!(fake.formats, [13]);
+    }
+
     #[test]
     fn a_write_to_a_held_clipboard_touches_nothing() {
         assert_eq!(put_where("open"), (None, vec!["open"]));
@@ -701,6 +794,136 @@ mod tests {
             put_where("set"),
             (Some(false), vec!["open", "fill", "empty", "set", "free", "close"])
         );
+    }
+
+    /// The numbers of the copies written, in the order they were.
+    type Written = Arc<std::sync::Mutex<Vec<u64>>>;
+
+    /// Asks `copies` for the copy numbered `order`. As it is written it notes its number, then waits for `held`.
+    fn ask(
+        copies: &Arc<Copies>,
+        order: u64,
+        limit: Duration,
+        written: &Written,
+        held: Option<mpsc::Receiver<()>>,
+    ) -> tauri::async_runtime::JoinHandle<Result<(), String>> {
+        let (copies, written) = (copies.clone(), written.clone());
+        tauri::async_runtime::spawn(async move {
+            let write = move || {
+                written.lock().unwrap().push(order);
+                if let Some(held) = held {
+                    let _ = held.recv();
+                }
+                Ok(())
+            };
+            copies.in_turn(order, limit, write).await
+        })
+    }
+
+    /// What the caller was told. A test never waits for ever: a copy that is never answered fails it.
+    fn answer(asked: tauri::async_runtime::JoinHandle<Result<(), String>>) -> Result<(), String> {
+        tauri::async_runtime::block_on(async { tokio::time::timeout(Duration::from_secs(10), asked).await })
+            .expect("a copy that is never answered")
+            .unwrap()
+    }
+
+    fn wait_until(done: impl Fn() -> bool) {
+        for _ in 0..5000 {
+            if done() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        panic!("it never happened");
+    }
+
+    fn newest(copies: &Copies) -> Option<u64> {
+        copies.newest.lock().unwrap().map(|(order, _)| order)
+    }
+
+    const LONG: Duration = Duration::from_secs(30);
+
+    /// The write as the command makes it, inside its turn.
+    #[cfg(windows)]
+    #[test]
+    fn a_copy_in_its_turn_says_how_it_ended() {
+        let end = |fails| {
+            let fake = Fake {
+                fails,
+                ..Fake::default()
+            };
+            let copies = Copies::default();
+            tauri::async_runtime::block_on(copies.in_turn(1, LONG, move || write_when_free(fake, &[104, 0])))
+        };
+        assert_eq!(end(""), Ok(()));
+        assert_eq!(end("set"), Err("Couldn't copy.".to_string()));
+        assert_eq!(end("open"), Err("The clipboard is busy.".to_string()));
+    }
+
+    #[test]
+    fn a_copy_waits_for_the_one_being_written() {
+        let (copies, written) = (Arc::new(Copies::default()), Written::default());
+        let (release, held) = mpsc::channel();
+        let first = ask(&copies, 1, LONG, &written, Some(held));
+        wait_until(|| *written.lock().unwrap() == [1]);
+        let second = ask(&copies, 2, LONG, &written, None);
+        wait_until(|| newest(&copies) == Some(2));
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(*written.lock().unwrap(), [1]);
+
+        release.send(()).unwrap();
+        assert_eq!((answer(first), answer(second)), (Ok(()), Ok(())));
+        assert_eq!(*written.lock().unwrap(), [1, 2]);
+    }
+
+    /// Two calls can reach the app's tasks in the other order: the page's number says which copy is the later one.
+    #[test]
+    fn an_older_copy_never_overwrites_a_newer_one() {
+        let (copies, written) = (Arc::new(Copies::default()), Written::default());
+        let (release, held) = mpsc::channel();
+        let first = ask(&copies, 1, LONG, &written, Some(held));
+        wait_until(|| *written.lock().unwrap() == [1]);
+        let newer = ask(&copies, 3, LONG, &written, None);
+        wait_until(|| newest(&copies) == Some(3));
+        let older = ask(&copies, 2, LONG, &written, None);
+
+        release.send(()).unwrap();
+        assert_eq!((answer(first), answer(newer), answer(older)), (Ok(()), Ok(()), Ok(())));
+        assert_eq!(*written.lock().unwrap(), [1, 3]);
+        // Also when the newer one is done before the older one is heard of.
+        assert_eq!(answer(ask(&copies, 2, LONG, &written, None)), Ok(()));
+        assert_eq!(*written.lock().unwrap(), [1, 3]);
+    }
+
+    /// A program that hangs while it owns the clipboard's content can keep a write from ever returning.
+    #[test]
+    fn a_copy_behind_one_that_never_returns_fails_and_is_not_written_later() {
+        const SHORT: Duration = Duration::from_millis(200);
+        let (copies, written) = (Arc::new(Copies::default()), Written::default());
+        let (release, held) = mpsc::channel();
+        let hung = ask(&copies, 1, SHORT, &written, Some(held));
+        wait_until(|| *written.lock().unwrap() == [1]);
+        let behind = ask(&copies, 2, SHORT, &written, None);
+        assert_eq!(answer(behind), Err("Couldn't copy.".to_string()));
+        // Its own caller is answered too.
+        assert_eq!(answer(hung), Err("Couldn't copy.".to_string()));
+
+        // The one that gave up never writes, and a later one does once the hung write is over.
+        release.send(()).unwrap();
+        assert_eq!(answer(ask(&copies, 3, LONG, &written, None)), Ok(()));
+        assert_eq!(*written.lock().unwrap(), [1, 3]);
+    }
+
+    /// A page that was loaded again counts its copies from the start: the last number isn't held against it for longer
+    /// than a write can last.
+    #[test]
+    fn a_copys_number_is_forgotten_after_the_limit() {
+        const SHORT: Duration = Duration::from_millis(50);
+        let (copies, written) = (Arc::new(Copies::default()), Written::default());
+        assert_eq!(answer(ask(&copies, 7, SHORT, &written, None)), Ok(()));
+        std::thread::sleep(SHORT * 2);
+        assert_eq!(answer(ask(&copies, 1, SHORT, &written, None)), Ok(()));
+        assert_eq!(*written.lock().unwrap(), [7, 1]);
     }
 
     /// A cut command could run as another one, so text too long for a terminal is still returned whole.
