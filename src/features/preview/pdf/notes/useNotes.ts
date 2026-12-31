@@ -1,5 +1,6 @@
 import { useEffect, useImperativeHandle, useRef, useState, type Ref, type RefObject } from "react";
 import { dropDraft, getPdfDraft, putPdfDraft, saveFile, unsaveFile } from "../../../editor/editorApi";
+import { onQuit, underWayUntil, type HandOver } from "../../../editor/quitSave";
 import { dirtyNews, type SaveCommands } from "../../../editor/TextTab";
 import { createDraftQueue, createSaver, draftBusy, draftOnceSent } from "../../../editor/useEditorFile";
 import { editorKeysAllowed, type NotesEditor } from "./editor";
@@ -49,7 +50,7 @@ export type NotesRunnerDeps = {
   path: string;
   name: string;
   /** The tab's note editor, while there is one. */
-  editor: () => Pick<NotesEditor, "save" | "markSaved" | "editing"> | null;
+  editor: () => Pick<NotesEditor, "save" | "markSaved" | "editing" | "escape"> | null;
   /** The document to show now: a draft's bytes, or the file's after a reload. */
   load: (bytes: ArrayBuffer, dirty: boolean) => void;
   announce: (text: string) => void;
@@ -67,7 +68,7 @@ export type NotesRunner = {
   dispatch(e: NotesEvent): void;
   /** The file as the disk holds it now: `hash` null for a deleted file. A read that comes during a save waits for its answer. */
   disk(hash: string | null, bytes: ArrayBuffer | null): void;
-  /** Looks for the file's draft and shows it when there is one. */
+  /** Looks for the file's draft and shows it when there is one. From now until `close`, a quit asks the tab for its notes (#782). */
   open(): Promise<void>;
   /** The tab is gone, or is going: nothing more is shown, and a caller waiting on a save is answered false. */
   close(): void;
@@ -136,6 +137,7 @@ export function createNotesRunner(first: { hash: string | null; bytes: ArrayBuff
     failed: () => dispatch({ type: "draftRefused", line: refusal }),
     busy: (work) => draftBusy(d.path, work),
     delay: 0,
+    file: () => d.path,
   });
   const saver = createSaver<NotesState>({ doc: () => state, dispatch: (e) => dispatch(e), readOnly: () => d.readOnly?.() ?? false });
 
@@ -149,7 +151,7 @@ export function createNotesRunner(first: { hash: string | null; bytes: ArrayBuff
     if (taking) {
       // A change made while this draft serializes isn't in it: once it ends, the change is taken too.
       const from = takingFrom;
-      return taking.then(() => (edits !== from ? takeDraft(kept) : undefined));
+      return underWayUntil(taking.then(() => (edits !== from ? takeDraft(kept) : undefined)));
     }
     const editor = kept ?? d.editor();
     if (!editor || discarded) return Promise.resolve();
@@ -168,8 +170,25 @@ export function createNotesRunner(first: { hash: string | null; bytes: ArrayBuff
       },
     );
     taking = work;
-    return work;
+    return underWayUntil(work);
   };
+  /** Takes the draft now and sends it. */
+  const sendDraft = () => void underWayUntil(takeDraft().then(() => queue.flush()));
+  // The tab's part in a quit.
+  const quit: HandOver = {
+    finish() {
+      // The commit of a note being typed is a change of its own, which asks for a draft.
+      const editor = d.editor();
+      if (editor?.editing()) editor.escape();
+      // A draft that is owed is tried once more, and only once, so one that keeps failing does not hold the quit.
+      if (owed && !state.saving) sendDraft();
+    },
+    send() {
+      // A save in flight decides what the draft is: its answer asks for one when the notes aren't in the file.
+      if (draftTimer !== undefined && !state.saving) sendDraft();
+    },
+  };
+  let forget: (() => void) | null = null;
   const scheduleDraft = () => {
     stopTimer();
     draftTimer = setTimeout(() => {
@@ -183,6 +202,36 @@ export function createNotesRunner(first: { hash: string | null; bytes: ArrayBuff
     }, PDF_DRAFT_MS);
   };
 
+  // The count of changes the bytes of the save being sent were taken at.
+  let sentFrom = 0;
+  // Takes the hand-over of the save or undo in flight off again.
+  let answeredInTime: (() => void) | null = null;
+  // The editor of a tab that is going, while `unload` waits to take its notes from it.
+  let leaving: ReturnType<NotesRunnerDeps["editor"]> = null;
+  // A save or an undo of one may be answered after the shell has stopped waiting, so a quit keeps a draft meanwhile, also for
+  // a tab that has gone since. One answered in time drops it, or takes a newer one. `bytes` are the save's own, or for an
+  // undo the file it takes back; `from` is the count of changes they hold, null when the notes are to be taken anew.
+  const keepWhileSaving = (bytes: Uint8Array, from: number | null): (() => void) => {
+    const sent: Taken = { bytes, baseHash: state.base.hash, editedMs: editedAt };
+    // The count of changes the draft was kept at.
+    let kept: number | null = null;
+    const put = (t: Taken) => {
+      if (!state.saving || discarded) return;
+      queue.put(() => t);
+      queue.flush();
+    };
+    return onQuit({
+      send() {
+        if (kept === edits) return;
+        kept = edits;
+        if (edits === from) return put(sent);
+        // Notes changed since pdf.js took those bytes: the draft has them too, unless it can't be taken.
+        const before = taken;
+        void underWayUntil(takeDraft(leaving).then(() => put(taken !== before && taken ? taken : sent)));
+      },
+    });
+  };
+
   const serializeFor = (then: "save" | "copy" | "overwrite") => {
     const editor = d.editor();
     // A copy that fails says so and no more: a save of the file itself may be in flight, and has its own answer.
@@ -191,7 +240,11 @@ export function createNotesRunner(first: { hash: string | null; bytes: ArrayBuff
     // pdf.js takes the notes as `save` is called, after ending the typing in a note: a change counted from here isn't in the bytes.
     const serializing = editor.save();
     const from = edits;
-    serializing.then((bytes) => dispatch({ type: "serialized", bytes, for: then, later: edits !== from }), failed);
+    const done = (bytes: Uint8Array) => {
+      if (then !== "copy") sentFrom = from;
+      dispatch({ type: "serialized", bytes, for: then, later: edits !== from });
+    };
+    void underWayUntil(serializing.then(done, failed));
   };
 
   const runSave = async (bytes: Uint8Array, expect: string | null) => {
@@ -247,11 +300,14 @@ export function createNotesRunner(first: { hash: string | null; bytes: ArrayBuff
         if (effect.then === "draft") return scheduleDraft();
         return serializeFor(effect.then);
       case "save":
-        return void runSave(effect.bytes, effect.expect);
+        answeredInTime = keepWhileSaving(effect.bytes, sentFrom);
+        return void underWayUntil(runSave(effect.bytes, effect.expect));
       case "saveCopy":
-        return void runCopy(effect.bytes);
+        return void underWayUntil(runCopy(effect.bytes));
       case "unsave":
-        return void runUnsave(effect.snapshot);
+        // With nothing new the file's own bytes are the notes: taking them anew is slow, and could land on a next tab's draft.
+        answeredInTime = keepWhileSaving(new Uint8Array(state.base.bytes), state.dirty ? null : edits);
+        return void underWayUntil(runUnsave(effect.snapshot));
       case "putDraft": {
         const t = taken;
         if (discarded || t === null) return;
@@ -281,6 +337,10 @@ export function createNotesRunner(first: { hash: string | null; bytes: ArrayBuff
     const wasSaving = state.saving;
     const out = notesReducer(state, e, d.name);
     state = out.state;
+    if (wasSaving && !state.saving) {
+      answeredInTime?.();
+      answeredInTime = null;
+    }
     if (!wasSaving && state.saving) {
       savedFrom = state.base.hash;
       overwrites = e.type === "overwrite" ? state.conflict?.hash : undefined;
@@ -304,6 +364,19 @@ export function createNotesRunner(first: { hash: string | null; bytes: ArrayBuff
     saver.observe(state);
   }
 
+  // A save, an overwrite or an undo of a save in flight decides whether the notes are in the file: the editor waits for its
+  // answer, which asks for a draft when they aren't.
+  const unload = async () => {
+    // The view lets go of the editor as it calls this, so the draft is taken from the editor it had.
+    const editor = d.editor();
+    // It calls this again once the editor is let go, which must not forget the first.
+    leaving ??= editor;
+    if (state.saving) await new Promise<void>((resume) => answered.push(resume));
+    if (draftTimer !== undefined || taking || owed) await takeDraft(editor);
+    leaving = null;
+    queue.flush();
+  };
+
   return {
     state: () => state,
     dispatch,
@@ -314,6 +387,8 @@ export function createNotesRunner(first: { hash: string | null; bytes: ArrayBuff
     async open() {
       const mine = ++opens;
       closed = false;
+      queue.enter();
+      forget ??= onQuit(quit);
       const draft = await draftOnceSent(d.path, api.getPdfDraft);
       if (mine !== opens || draft === null) return;
       dispatch({ type: "draft", bytes: draft.bytes, baseHash: draft.baseHash });
@@ -321,6 +396,9 @@ export function createNotesRunner(first: { hash: string | null; bytes: ArrayBuff
     close() {
       opens++;
       closed = true;
+      queue.leave();
+      forget?.();
+      forget = null;
       saver.cancel();
     },
     save() {
@@ -339,17 +417,9 @@ export function createNotesRunner(first: { hash: string | null; bytes: ArrayBuff
     },
     flush() {
       if ((draftTimer === undefined && !owed) || d.editor()?.editing()) return;
-      void takeDraft().then(() => queue.flush());
+      sendDraft();
     },
-    async unload() {
-      // A save, an overwrite or an undo of a save in flight decides whether the notes are in the file: the editor waits for its
-      // answer, which asks for a draft when they aren't.
-      // The view lets go of the editor as it calls this, so the draft is taken from the editor it had.
-      const editor = d.editor();
-      if (state.saving) await new Promise<void>((resume) => answered.push(resume));
-      if (draftTimer !== undefined || taking || owed) await takeDraft(editor);
-      queue.flush();
-    },
+    unload: () => underWayUntil(unload()),
   };
 }
 

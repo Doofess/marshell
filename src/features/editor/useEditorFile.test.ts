@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Draft } from "../../generated/Draft";
 import { start, step, type DocEvent, type DocState } from "./editorDoc";
+import { dropDraft } from "./editorApi";
 import type { EditorHandle } from "./Editor";
 import type { FileState } from "../preview/usePreviewFile";
 import { DRAFT_MS, createDraftQueue, createSaver, draftBusy, draftOnceSent, formatOf, opening, opensOn, runEffect, type EffectDeps } from "./useEditorFile";
@@ -404,6 +405,129 @@ describe("what a document opens on", () => {
   it("nothing_opens_on_a_file_still_loading_or_one_that_is_not_text", () => {
     for (const file of [{ phase: "loading" }, { phase: "binary" }, { phase: "error" }] as FileState[]) expect(opensOn(file)).toBe(false);
     expect(opensOn(text())).toBe(true);
+  });
+});
+
+describe("the draft queue of a tab that was left", () => {
+  const file = "C:\\proj\\left.txt";
+  const turn = async () => {
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+  };
+  const made: Array<{ drop(): void }> = [];
+  afterEach(() => {
+    for (const q of made.splice(0)) q.drop();
+  });
+  /** A tab's queue on the one file; `put` decides what the core answers. */
+  function queue(sent: string[], put: (text: string) => Promise<boolean> = async () => true) {
+    const q = createDraftQueue<string>({
+      put: (text) => (sent.push(`put ${text}`), put(text)),
+      drop: () => (sent.push("drop"), dropDraft(file)),
+      failed: () => {},
+      file: () => file,
+    });
+    made.push(q);
+    return q;
+  }
+  const send = (q: { put(make: () => string): void; flush(): void }, text: string) => {
+    q.put(() => text);
+    q.flush();
+  };
+
+  it("decides when a request goes out, not when it is queued", async () => {
+    const sent: string[] = [];
+    let answer!: (ok: boolean) => void;
+    const left = queue(sent, (text) => (text === "one" ? new Promise<boolean>((r) => (answer = r)) : Promise.resolve(true)));
+    send(left, "one");
+    await turn();
+    send(left, "two");
+    left.leave();
+    send(queue(sent), "three");
+    await turn();
+    answer(true);
+    await turn();
+    expect(sent).toEqual(["put one", "put three"]);
+  });
+
+  it("does not take its own drop for somebody else's request", async () => {
+    const sent: string[] = [];
+    const left = queue(sent);
+    left.leave();
+    left.drop();
+    await turn();
+    send(left, "one");
+    await turn();
+    expect(sent).toEqual(["drop", "put one"]);
+  });
+
+  it("puts what it was asked to while the other's put was newest, if the other has dropped by the time it goes out", async () => {
+    const sent: string[] = [];
+    const left = queue(sent);
+    const other = queue(sent);
+    left.leave();
+    send(other, "theirs");
+    await turn();
+    left.put(() => "mine");
+    other.drop();
+    await turn();
+    left.flush();
+    await turn();
+    expect(sent).toEqual(["put theirs", "drop", "put mine"]);
+  });
+
+  it("drops behind its own put on the wire, if the other has dropped by the time it goes out", async () => {
+    const sent: string[] = [];
+    let answer!: (ok: boolean) => void;
+    const left = queue(sent, () => new Promise<boolean>((r) => (answer = r)));
+    const other = queue(sent);
+    send(left, "mine");
+    await turn();
+    left.leave();
+    send(other, "theirs");
+    await turn();
+    left.drop();
+    other.drop();
+    await turn();
+    answer(true);
+    await turn();
+    expect(sent).toEqual(["put mine", "put theirs", "drop", "drop"]);
+  });
+
+  for (const [what, ask, out] of [
+    ["puts", (q: ReturnType<typeof queue>) => send(q, "mine"), "put mine"],
+    ["drops", (q: ReturnType<typeof queue>) => q.drop(), "drop"],
+  ] as const) {
+    it(`${what} though somebody else's put is the newest, one asked before the tab was left`, async () => {
+      const sent: string[] = [];
+      const left = queue(sent);
+      send(queue(sent), "theirs");
+      await turn();
+      left.leave();
+      ask(left);
+      await turn();
+      expect(sent).toEqual(["put theirs", out]);
+    });
+  }
+
+  it("counts from the first time the tab was left", async () => {
+    const sent: string[] = [];
+    const left = queue(sent);
+    left.leave();
+    send(queue(sent), "theirs");
+    left.leave();
+    send(left, "mine");
+    await turn();
+    expect(sent).toEqual(["put theirs"]);
+  });
+
+  it("asks as before once the tab is shown again", async () => {
+    const sent: string[] = [];
+    const tab = queue(sent);
+    tab.leave();
+    send(queue(sent), "one");
+    tab.enter();
+    send(tab, "two");
+    await turn();
+    expect(sent).toEqual(["put one", "put two"]);
   });
 });
 

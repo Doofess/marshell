@@ -18,6 +18,7 @@ import { EDITOR_DEFAULTS, type EditorPrefs } from "./editorPrefs";
 import { EditorFooter } from "./EditorFooter";
 import { languageFor } from "./fileTypes";
 import { COLOUR_CAP } from "./tokens";
+import { onQuit } from "./quitSave";
 import { lf, useEditorFile } from "./useEditorFile";
 import type { Encoding, Eol } from "./textFile";
 
@@ -313,7 +314,7 @@ export function TextTab({ entry, file, kind, active, os, onDirty, commands, anno
       },
     });
   }, []);
-  const { doc, ready, dispatch, save, discard } = useEditorFile(entry.path, file, {
+  const { doc, ready, dispatch, save, discard, current } = useEditorFile(entry.path, file, {
     announce,
     reading,
     refetch,
@@ -381,6 +382,23 @@ export function TextTab({ entry, file, kind, active, os, onDirty, commands, anno
     const timer = setTimeout(saveIfDue, AUTO_SAVE_MS);
     return () => clearTimeout(timer);
   }, [autoSave, doc, readOnly, saveIfDue]);
+  // A quit sends the auto save that is due, also the one for what was typed while a save was out. It reads the document as
+  // it is now, since an answer may not be drawn yet, and like the timer it does not send a refused text again.
+  useEffect(
+    () =>
+      onQuit({
+        send() {
+          const d = current();
+          const facts = factsOf(d, autoOn.current, readOnlyNow.current !== null, true);
+          if (!autoSaveTimer({ ...facts, text: d.text, lastSent: lastSent.current })) return;
+          dispatch({ type: "save", auto: true });
+          // Noted now: a refusal can be answered before the save is drawn.
+          const { sent } = current();
+          if (sent !== null) lastSent.current = sent;
+        },
+      }),
+    [current, dispatch],
+  );
   // Leaving the tab, and the window going to the background or losing focus.
   useEffect(() => {
     if (!active) saveIfDue();

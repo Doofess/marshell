@@ -10,10 +10,12 @@ import "./styles/base.css";
 import "./styles/motion.css";
 import "./styles/app.css";
 import { syncPageHidden } from "./design/visibility";
+import { listenForQuit } from "./features/editor/quitSave";
 import { markDesktopHost } from "./lib/window/appWindow";
 
 syncPageHidden(document);
 markDesktopHost();
+void listenForQuit();
 
 const root = document.getElementById("root");
 if (root) {

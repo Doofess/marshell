@@ -23,10 +23,10 @@ use stackade_core::supervisor::{CoreEvent, Supervisor};
 use stackade_protocol::api::Endpoint;
 #[cfg_attr(not(target_os = "linux"), allow(unused_imports))]
 use stackade_protocol::brand;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
-use tauri::{Emitter, Manager};
+use tauri::{Emitter, Listener, Manager};
 
 /// Keeps the core running for the app's lifetime (restarting it if it fails); shut down on exit.
 struct CoreHandle(Arc<Supervisor>);
@@ -358,6 +358,50 @@ impl Quit {
     }
 }
 
+/// How long a quit waits for the page's unsaved edits.
+const PAGE_SAVE_WAIT: Duration = Duration::from_secs(5);
+
+/// What a quit does once the page has handed over its unsaved edits.
+type Then = Box<dyn FnOnce() + Send>;
+
+/// A quit's wait for the page's unsaved edits (#782). Each quit has its own, so an old limit can't end a later wait.
+#[derive(Clone, Default)]
+struct PageSave(Arc<Mutex<Option<Then>>>);
+
+impl PageSave {
+    /// Asks the page through `tell`, and runs `then` at its answer or after `limit`, whichever comes first. A page that
+    /// can't be told can't answer, so `then` runs at once. The calling thread never waits: the page's requests and the
+    /// window need the main thread.
+    fn ask(&self, tell: impl FnOnce() -> Result<(), String>, limit: Duration, then: impl FnOnce() + Send + 'static) {
+        // In place before the page is told, so an answer that comes at once finds it.
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(Box::new(then));
+        if let Err(e) = tell() {
+            eprintln!("StackADE: could not ask the window for its unsaved edits: {e}");
+            return self.answered();
+        }
+        let late = self.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(limit);
+            if let Some(then) = late.take() {
+                let secs = limit.as_secs();
+                eprintln!("StackADE: the window's unsaved edits did not come in {secs} s; quitting without the rest");
+                then();
+            }
+        });
+    }
+
+    fn answered(&self) {
+        if let Some(then) = self.take() {
+            then();
+        }
+    }
+
+    /// What comes next, for the first that asks for it alone.
+    fn take(&self) -> Option<Then> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
+}
+
 /// Whether a quit is going on. `tray::show_main` then leaves the window gone, so a second start, a link or a click on
 /// the tray or a notification can't bring back a window that is about to end.
 pub fn quitting(app: &tauri::AppHandle) -> bool {
@@ -402,15 +446,39 @@ pub fn quit(app: &tauri::AppHandle) {
     quit_now(app);
 }
 
-/// Ends StackADE. The window goes first (#777). The browser pages are then closed, while the event loop still runs: a
-/// page that is killed with the process loses the sign-ins of its last half minute. Before that, the "until quit" cookie
-/// rule clears what the pages stored, which can take a moment (at most three seconds). A second ask to quit while this
-/// one goes on does nothing.
+/// Ends StackADE. The window goes first (#777). The page is then asked for its unsaved edits, and the quit goes on at
+/// its answer or after `PAGE_SAVE_WAIT` (#782). A second ask to quit while this one goes on does nothing.
 fn quit_now(app: &tauri::AppHandle) {
     if !app.state::<Quit>().start(|| hide_for_quit(app)) {
         // A second run would clear the cookies and close the pages again.
         return;
     }
+    let page = PageSave::default();
+    let answer = page.clone();
+    let handle = app.clone();
+    page.ask(
+        || {
+            app.get_webview("main").ok_or("no main window")?;
+            // Listening before sending, so a quick answer isn't missed. A browser page can't send it: the capability
+            // names the app's own webview alone.
+            app.once("quit-saved", move |_| answer.answered());
+            app.emit_to("main", "quit-save", ()).map_err(|e| e.to_string())
+        },
+        PAGE_SAVE_WAIT,
+        move || {
+            let on_main = handle.clone();
+            if handle.run_on_main_thread(move || end_app(&on_main)).is_err() {
+                eprintln!("StackADE: quitting could not go on after the window's unsaved edits");
+                quit_failed(&handle);
+            }
+        },
+    );
+}
+
+/// The rest of a quit, on the main thread. The browser pages are closed while the event loop still runs: a page that is
+/// killed with the process loses the sign-ins of its last half minute. Before that, the "until quit" cookie rule clears
+/// what the pages stored, which can take a moment (at most three seconds).
+fn end_app(app: &tauri::AppHandle) {
     browser::before_quit(app, |app| {
         browser::close_all(app);
         app.exit(0);
@@ -699,6 +767,10 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
     /// A dev build is its own app to the single-instance plugin and WebView2's data folder, so it runs beside an
     /// installed StackADE. A release build keeps the installer's identifier.
     #[test]
@@ -979,6 +1051,99 @@ mod tests {
         quit.fail(|| going_at_show = Some(quit.going()));
         assert_eq!(going_at_show, Some(false));
         assert!(quit.start(|| {}));
+    }
+
+    /// How often what comes after the page's wait has run, and the closure that counts it.
+    fn counted() -> (Arc<AtomicUsize>, impl FnOnce() + Send + 'static) {
+        let ran = Arc::new(AtomicUsize::new(0));
+        let count = ran.clone();
+        (ran, move || {
+            count.fetch_add(1, Ordering::SeqCst);
+        })
+    }
+
+    /// A limit no test reaches.
+    const NEVER: Duration = Duration::from_secs(600);
+
+    /// #782: the quit goes on at the page's answer, and not before it.
+    #[test]
+    fn a_quit_goes_on_at_the_pages_answer() {
+        let page = super::PageSave::default();
+        let (ran, then) = counted();
+        page.ask(|| Ok(()), NEVER, then);
+        assert_eq!(ran.load(Ordering::SeqCst), 0);
+        page.answered();
+        assert_eq!(ran.load(Ordering::SeqCst), 1);
+    }
+
+    /// A page that never answers holds the quit no longer than the limit.
+    #[test]
+    fn a_quit_goes_on_at_the_limit() {
+        let page = super::PageSave::default();
+        let (went, gone) = std::sync::mpsc::channel();
+        let asked = std::time::Instant::now();
+        let limit = Duration::from_millis(50);
+        page.ask(|| Ok(()), limit, move || went.send(()).unwrap());
+        gone.recv_timeout(Duration::from_secs(30)).expect("the limit went on");
+        assert!(asked.elapsed() >= limit);
+    }
+
+    /// The answer and the limit can both come, and what follows ends the app: it runs once.
+    #[test]
+    fn an_answer_and_the_limit_go_on_once() {
+        let limit = Duration::from_millis(50);
+        let page = super::PageSave::default();
+        let (ran, then) = counted();
+        page.ask(|| Ok(()), limit, then);
+        page.answered();
+        std::thread::sleep(limit * 10);
+        assert_eq!(ran.load(Ordering::SeqCst), 1, "the answer first");
+
+        let page = super::PageSave::default();
+        let (ran, then) = counted();
+        page.ask(|| Ok(()), limit, then);
+        std::thread::sleep(limit * 10);
+        page.answered();
+        assert_eq!(ran.load(Ordering::SeqCst), 1, "the limit first");
+    }
+
+    /// A stray answer, one before the page was asked or one after the quit went on, neither goes on nor spoils the ask.
+    #[test]
+    fn an_answer_before_the_ask_or_after_the_end_does_nothing() {
+        let page = super::PageSave::default();
+        page.answered();
+        let (ran, then) = counted();
+        page.ask(|| Ok(()), NEVER, then);
+        assert_eq!(ran.load(Ordering::SeqCst), 0);
+        page.answered();
+        page.answered();
+        assert_eq!(ran.load(Ordering::SeqCst), 1);
+    }
+
+    /// What is to follow is in place before the page is told, so an answer that comes at once isn't missed.
+    #[test]
+    fn a_quick_answer_is_not_missed() {
+        let page = super::PageSave::default();
+        let (ran, then) = counted();
+        let answer = page.clone();
+        page.ask(
+            move || {
+                answer.answered();
+                Ok(())
+            },
+            NEVER,
+            then,
+        );
+        assert_eq!(ran.load(Ordering::SeqCst), 1);
+    }
+
+    /// No main window, or an ask that can't be sent: there is no answer to wait for.
+    #[test]
+    fn a_page_that_cannot_be_told_is_not_waited_for() {
+        let page = super::PageSave::default();
+        let (ran, then) = counted();
+        page.ask(|| Err("no main window".to_string()), NEVER, then);
+        assert_eq!(ran.load(Ordering::SeqCst), 1);
     }
 
     #[test]

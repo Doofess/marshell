@@ -913,7 +913,7 @@ const QUIT_CLEAR_WAIT: Duration = Duration::from_secs(3);
 /// a page was made under "until quit" and "always" was not chosen since, the cookies and site
 /// data are cleared, through such a page or a blank one made for it, and `then` runs on the main thread when the
 /// clear has answered or `QUIT_CLEAR_WAIT` has passed, whichever is first; otherwise `then` runs at once. Called once
-/// for a quit (`quit_now`). A run that ends another way leaves the clear to the next start.
+/// for a quit (`end_app`). A run that ends another way leaves the clear to the next start.
 pub fn before_quit(app: &AppHandle, then: impl FnOnce(&AppHandle) + Send + 'static) {
     let Some(state) = app.try_state::<BrowserState>() else {
         return then(app);

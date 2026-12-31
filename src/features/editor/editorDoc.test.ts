@@ -335,14 +335,17 @@ describe("step", () => {
     const saved = run(doc(), { type: "edited", text: "mine" }, { type: "save" }, { type: "saved", hash: H2, snapshot: "snap" }).state;
     const { state, effects } = run(saved, { type: "unsaved", hash: H1 });
     expect(state).toMatchObject({ lastSave: null, undoOffered: false, line: "a.txt is back as it was before the save." });
-    expect(effects).toEqual([{ type: "refetch" }, { type: "announce", text: "a.txt is back as it was before the save." }]);
+    // Unsaved, and drafted, at once: the read of the file may come late or, in a tab that was left, not before it is shown (#782).
+    expect(state).toMatchObject({ text: "mine", dirty: true, base: { text: "one\ntwo", hash: H1 } });
+    expect(effects).toEqual([{ type: "refetch" }, { type: "putDraft" }, { type: "announce", text: "a.txt is back as it was before the save." }]);
   });
   it("step_the_disk_after_an_unsave_leaves_the_text_which_is_unsaved_again", () => {
     // PLAN §9, 6q-4 decision 8: undo puts the file back, and the editor keeps the person's text.
     const saved = run(doc(), { type: "edited", text: "mine" }, { type: "save" }, { type: "saved", hash: H2, snapshot: "snap" }).state;
     const { state, effects } = run(saved, { type: "unsaved", hash: H1 }, { type: "disk", disk: { text: "one\ntwo", hash: H1 } });
     expect(state).toMatchObject({ text: "mine", dirty: true, conflict: null, base: { text: "one\ntwo", hash: H1 } });
-    expect(effects).toEqual([{ type: "putDraft" }]);
+    // The undo's answer has asked for the draft, and the read brings nothing new.
+    expect(effects).toEqual([]);
   });
   it("step_a_disk_read_during_an_undo_waits_for_its_answer_and_the_text_stays", () => {
     // The once-a-second check can read the bytes the undo put back before the undo is answered.
@@ -352,7 +355,7 @@ describe("step", () => {
     expect(during.effects).toEqual([]);
     const { state, effects } = run(during.state, { type: "unsaved", hash: H1 });
     expect(state).toMatchObject({ text: "mine", dirty: true, conflict: null, base: { text: "one\ntwo", hash: H1 }, held: null });
-    expect(types(effects)).toEqual(["refetch", "announce", "putDraft"]);
+    expect(types(effects)).toEqual(["refetch", "putDraft", "announce"]);
   });
   it("step_a_read_of_the_tabs_own_write_during_a_save_raises_no_bar", () => {
     const typing = run(doc(), { type: "edited", text: "mine" }, { type: "save" }, { type: "edited", text: "mine and more" }).state;
@@ -382,7 +385,7 @@ describe("step", () => {
     const saved = run(doc(), { type: "edited", text: "mine" }, { type: "save" }, { type: "saved", hash: H2, snapshot: "snap" }, { type: "edited", text: "mine and more" }).state;
     const { state, effects } = run(saved, { type: "unsaved", hash: H1 }, { type: "disk", disk: { text: "one\ntwo", hash: H1 } });
     expect(state).toMatchObject({ text: "mine and more", dirty: true, conflict: null, base: { text: "one\ntwo", hash: H1 } });
-    expect(effects).toEqual([{ type: "putDraft" }]);
+    expect(effects).toEqual([]);
   });
   it("step_unsave_refused_says_so_and_clears_lastSave", () => {
     const saved = run(doc(), { type: "edited", text: "mine" }, { type: "save" }, { type: "saved", hash: H2, snapshot: "snap" }).state;
