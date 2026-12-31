@@ -50,8 +50,9 @@ type Props = {
  * The comment popup of a note, beside the note inside its page's box. One popup serves one request: draw it with a `key`
  * of its own, so a newer request unmounts it, which cancels it. It takes the keyboard when it opens and gives it back to the
  * note when it goes. It isn't modal (the page stays readable), so Tab goes round inside it, and it ends by Done, Cancel,
- * Delete comment, Esc, Ctrl+Enter, or a pointer down anywhere outside it (a Cancel). Esc and Ctrl+Enter are taken here, in
- * a native listener on its own element, which runs before the pane's and the editor's: neither sees them.
+ * Delete comment, Esc, Ctrl+Enter, or a pointer down anywhere outside it, which keeps what was typed as Done does: only
+ * Cancel and Esc drop it (#782). Esc and Ctrl+Enter are taken here, in a native listener on its own element, which runs
+ * before the pane's and the editor's: neither sees them.
  */
 export function CommentPopup({ request, onClose, style }: Props) {
   useCoverPage();
@@ -81,19 +82,16 @@ export function CommentPopup({ request, onClose, style }: Props) {
     close();
   }, []);
 
-  // A quit ends a comment being typed as Done would, so it is in the notes before they are drafted (#782). One nothing was
-  // typed in stays as it is: answering it would count the note as changed.
-  useEffect(
-    () =>
-      onQuit({
-        finish() {
-          const typed = field.current?.value;
-          // The PDF keeps the line breaks it was written with, and a textarea's value has only "\n".
-          if (typed !== undefined && lf(typed) !== lf(live.current.request.text)) end("done");
-        },
-      }),
-    [end],
-  );
+  // Whether the box holds other text than the note: what a press outside and a quit keep. Answering an untouched one as
+  // Done would count the note as changed.
+  const retyped = useCallback(() => {
+    const typed = field.current?.value;
+    // The PDF keeps the line breaks it was written with, and a textarea's value has only "\n".
+    return typed !== undefined && lf(typed) !== lf(live.current.request.text);
+  }, []);
+
+  // A quit ends a comment being typed as Done would, so it is in the notes before they are drafted (#782).
+  useEffect(() => onQuit({ finish: () => void (retyped() && end("done")) }), [end, retyped]);
 
   // The textarea takes the keyboard, the caret after the text.
   useEffect(() => {
@@ -148,7 +146,7 @@ export function CommentPopup({ request, onClose, style }: Props) {
     };
     const onPointer = (e: PointerEvent) => {
       if (e.target instanceof Node && el.contains(e.target)) return;
-      end("cancel");
+      end(retyped() ? "done" : "cancel");
     };
     el.addEventListener("keydown", onKey);
     document.addEventListener("pointerdown", onPointer, true);
@@ -156,7 +154,7 @@ export function CommentPopup({ request, onClose, style }: Props) {
       el.removeEventListener("keydown", onKey);
       document.removeEventListener("pointerdown", onPointer, true);
     };
-  }, [end]);
+  }, [end, retyped]);
 
   // Going away, by any road: an answer not yet given is a Cancel (a newer request, or the page dropped), and the keyboard goes
   // back to the note unless the person has already put it somewhere else. Strict mode's trial unmount is told apart by a
