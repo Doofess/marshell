@@ -27,6 +27,7 @@ import { pathLinkProvider } from "./pathLinks";
 import { linkTarget, urlLinkProvider, webLinkHandler } from "./urlLinks";
 import { holdLinkClicks } from "./linkClick";
 import { trackHighlight } from "./highlight";
+import { holdLeftDrag } from "./leftDrag";
 import { holdRightButton } from "./rightButton";
 import { takeRightClick } from "./rightClickPaste";
 import { useRightClickPastes } from "./rightClickSetting";
@@ -242,8 +243,8 @@ export function TerminalView({ endpoint, tabId, generation, elevated = false, pl
   // "Open terminal links here": on until the settings are read.
   const hereRef = useRef(true);
   hereRef.current = useBrowserSettings().settings?.terminal_links ?? true;
-  // "Right-click pastes", which also copies a highlight when the button is let go: off until the settings are read. Read at each click,
-  // so a change reaches the open terminals at once.
+  // "Right-click pastes", which also copies a highlight when the button is let go, and leaves the left drag to a program that reads the
+  // mouse: off until the settings are read. Read at each click, so a change reaches the open terminals at once.
   const pastesRef = useRef(false);
   pastesRef.current = useRightClickPastes().on === true;
   const announceRef = useRef(announce);
@@ -305,6 +306,8 @@ export function TerminalView({ endpoint, tabId, generation, elevated = false, pl
     if (screen && term.element) holdRightButton(term, endpoint.platform, term.element, screen);
     // What is highlighted, and every copy of it (highlight.ts).
     const highlight = trackHighlight(term, term.element ?? el, () => pastesRef.current, (text) => announceRef.current?.(text));
+    // With the setting off a left drag is StackADE's too, in a program that reads the mouse, and the program gets the clicks (leftDrag.ts).
+    const stopLeftDrag = screen && term.element && holdLeftDrag(term, endpoint.platform, term.element, screen, () => pastesRef.current, linkClicks.opens);
     const takeCopyKey = copyKey(osOfPlatform(endpoint.platform), highlight.copy);
     // Whether the terminal shows its last line, for the on-screen report, and the scroll there, for Next unread's arrival.
     const lastLine = trackLastLine(term, () => registration.changed());
@@ -520,6 +523,7 @@ export function TerminalView({ endpoint, tabId, generation, elevated = false, pl
       el.removeEventListener("paste", onPaste, true);
       stopRightClick();
       highlight.stop();
+      stopLeftDrag?.();
       themeWatch.disconnect();
       scheme.removeEventListener("change", onScheme);
       observer.disconnect();
