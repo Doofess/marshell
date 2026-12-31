@@ -43,6 +43,21 @@ pub fn of_status_app(app: &str) -> Option<&'static str> {
     }
 }
 
+/// What a row says of the permission wait that `harness` reports in its output under `id`, where the harness's own ids tell
+/// more than the report's kind: only Codex CLI's do. Claude Code asks to trust a folder on its root record, which has none.
+pub fn permission_words(harness: &str, id: Option<&str>) -> Option<&'static str> {
+    match harness {
+        "codex" => codex::status::startup_words(id?),
+        _ => None,
+    }
+}
+
+/// Whether hook event `body` of `harness` says that it queues a question for the person while its turn goes on. Only Codex
+/// CLI does: Claude Code's question holds the turn, and Antigravity's hooks tell of none.
+pub fn queues_question(harness: &str, body: &serde_json::Value) -> bool {
+    harness == "codex" && codex::status::queues_question(body)
+}
+
 /// Runs `<exe> --version` and returns stdout. The process is killed after `timeout`.
 pub fn run_version_text(exe: &Path, timeout: Duration) -> Option<String> {
     let mut cmd = Command::new(exe);

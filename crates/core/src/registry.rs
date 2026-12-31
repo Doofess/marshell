@@ -983,7 +983,17 @@ impl Entry {
             return false;
         };
         let old = followed.id.clone();
-        self.harness_ended(agent, old.as_deref()).1
+        // Only a running turn queues a question, so one that stands says that the row may have missed the turn's start (it
+        // was the Sidebar Shell then, or the watcher read the harness later), and `session_id` may be what a tool of that
+        // turn runs. Nor is it known to be: after a turn that failed it is `/new`, whose waits are the row's. So the row
+        // follows it all the same, and the question is put aside, not ended with the followed session (#797).
+        let queued = self.asked.take_aside();
+        let had_status = self.hooked.is_some();
+        let changed = self.harness_ended(agent, old.as_deref()).1;
+        match queued {
+            Some(queued) => self.still_queued(queued, had_status) | changed,
+            None => changed,
+        }
     }
 
     /// A turn of `agent`'s session `session_id` started (`starts`) or ended: the followed session's own, or one of a
@@ -1089,6 +1099,8 @@ impl Entry {
         if self.displacing_session.as_ref().is_some_and(|s| s.agent == agent) {
             self.displacing_session = None;
         }
+        let had_status = self.hooked.is_some();
+        let anothers = self.asked.take_anothers(agent, session_id);
         let cleared = self.foreground_from_hooks
             && self.info.foreground.as_ref().and_then(|f| f.agent.as_deref()) == Some(agent)
             && self.drop_hook_agent();
@@ -1109,6 +1121,9 @@ impl Entry {
         if self.harness_session.as_ref().is_some_and(|s| s.agent == agent) {
             self.harness_session = None;
             changed |= self.follow_dir();
+        }
+        if let Some(queued) = anothers {
+            changed |= self.still_queued(queued, had_status);
         }
         (cleared, changed)
     }
@@ -1592,9 +1607,9 @@ impl Registry {
     /// When the shell was the panel's (`open_panel`), its entry leaves the panel in the same critical section, so a
     /// report can't fall between the two. The row keeps what the panel's entry followed: the current directory, and what
     /// its agent reported there: the turns and the seen ones, the live status, a held Done and a wait for subagents, so a
-    /// turn that finishes across the move counts once, and the conversations that run there, with which of them run
-    /// behind the shell (#647). Without a panel entry, `reported` reads the directory the shell last reported; it is
-    /// called under the registry's lock, so a report the shell sends meanwhile reaches the row.
+    /// turn that finishes across the move counts once, the question its harness queued (#797), and the conversations that
+    /// run there, with which of them run behind the shell (#647). Without a panel entry, `reported` reads the directory the
+    /// shell last reported; it is called under the registry's lock, so a report the shell sends meanwhile reaches the row.
     ///
     /// Nobody named the shell: the row's name follows what runs in it, and `relaunch`'s name, its profile's, is its
     /// shell's.
@@ -1638,6 +1653,7 @@ impl Registry {
             entry.turn_state = panel.turn_state;
             entry.hooked = panel.hooked;
             entry.joined = panel.joined;
+            entry.asked = panel.asked.carried();
             entry.pending_done = panel.pending_done;
             entry.waiting = panel.waiting;
             entry.running = panel.running;
@@ -2584,7 +2600,7 @@ impl Registry {
             self.tell_conversations(&state);
             return false;
         };
-        let changed = match report {
+        let mut changed = match report {
             HarnessReport::Started {
                 agent,
                 session_id,
@@ -2626,6 +2642,8 @@ impl Registry {
         // After the fold: the end of the conversation a start takes the place of (`conversation_starts`) comes first.
         if let Some((agent, session_id, starts)) = report.ran() {
             entry.conversation_reported(agent, session_id, starts);
+            // Also one that runs below the followed session, whose events fold into nothing.
+            changed |= starts && entry.another_session(agent, session_id);
             if let Some(id) = session_id.filter(|_| starts) {
                 state.conversation_moved_to(by.tab_id, agent, id);
             }
@@ -2947,6 +2965,8 @@ impl Registry {
                 entry.harness_left_front(&agent);
             }
             entry.back_at_the_prompt();
+            // Also where no hook named the harness yet, in a row that was the shell panel's; shown with the reports' end below.
+            entry.asked.asker_gone();
             // Its row drops it with the harness's name below.
             entry.unreadable = None;
         }

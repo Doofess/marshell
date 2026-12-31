@@ -17,7 +17,8 @@ const HARNESSES: [(&str, NeededFields); 3] = [
 
 /// Fields a fold reads and every recording has, which are not needed all the same. The list in the harness's own
 /// `status.rs` says why.
-const LEFT_OUT: [(&str, &str, &str); 3] = [
+const LEFT_OUT: [(&str, &str, &str); 4] = [
+    ("claude", "Notification", "/message"),
     ("claude", "Stop", "/last_assistant_message"),
     ("claude", "StopFailure", "/last_assistant_message"),
     ("antigravity", "Stop", "/error"),

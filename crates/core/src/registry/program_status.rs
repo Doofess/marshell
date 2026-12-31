@@ -85,6 +85,19 @@ impl Record {
         self.state == ReportedState::Blocked
     }
 
+    /// What the row and the banner say of this wait where no hook does, and the kind it is.
+    fn words(&self) -> (&'static str, AskedFor) {
+        match self.kind {
+            Some(BlockedKind::Permission) => {
+                let own = crate::agents::permission_words(self.harness, self.id.as_deref());
+                (own.unwrap_or("Needs Permission"), AskedFor::Permission)
+            }
+            Some(BlockedKind::Question) => ("Has a Question", AskedFor::Question),
+            Some(BlockedKind::Auth) => ("Needs Sign-In", AskedFor::SignIn),
+            None => ("Waiting for You in the Terminal", AskedFor::Unsaid),
+        }
+    }
+
     /// Whether this record is `id`'s or beneath it. Every record is beneath the root one.
     fn within(&self, id: Option<&str>) -> bool {
         let Some(id) = id else {
@@ -184,6 +197,11 @@ impl Reports {
         self.spoke.map(|(harness, _)| harness)
     }
 
+    /// Whether the live status of `harness` is switched off.
+    pub(super) fn is_off(&self, harness: Option<&str>) -> bool {
+        harness.is_some_and(|harness| self.off.iter().any(|off| off == harness))
+    }
+
     /// The waits of `harness` that stand, the oldest first.
     pub(super) fn standing(&self, harness: Option<&str>) -> Vec<Standing> {
         let of = self.records.iter().filter(|r| r.waits() && Some(r.harness) == harness);
@@ -252,7 +270,7 @@ impl Reports {
                 Some(BlockedKind::Permission) => LiveState::NeedsPermission,
                 _ => LiveState::NeedsQuestion,
             },
-            phrase: words(wait.kind).0.to_string(),
+            phrase: wait.words().0.to_string(),
             detail: None,
             since_ms: 0,
         });
@@ -272,7 +290,7 @@ impl Reports {
             // The time is what makes the two one notification (`notify::engine`).
             wait.since_ms = bell.since_ms;
         }
-        let (message, asked_for) = words(wait.kind);
+        let (message, asked_for) = wait.words();
         Attention {
             message: Some(message.to_string()),
             since_ms: wait.since_ms,
@@ -282,17 +300,7 @@ impl Reports {
     }
 }
 
-/// What the row and the banner say of a wait, and the kind it is.
-fn words(kind: Option<BlockedKind>) -> (&'static str, AskedFor) {
-    match kind {
-        Some(BlockedKind::Permission) => ("Needs Permission", AskedFor::Permission),
-        Some(BlockedKind::Question) => ("Has a Question", AskedFor::Question),
-        Some(BlockedKind::Auth) => ("Needs Sign-In", AskedFor::SignIn),
-        None => ("Waiting for You in the Terminal", AskedFor::Unsaid),
-    }
-}
-
-fn now_ms() -> u64 {
+pub(super) fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64)
@@ -324,8 +332,7 @@ impl Entry {
 
     /// Whether the live status of the row's harness is switched off.
     pub(super) fn reports_off(&self) -> bool {
-        let harness = self.reporting_harness();
-        harness.is_some_and(|harness| self.reports.off.iter().any(|off| off == harness))
+        self.reports.is_off(self.reporting_harness())
     }
 
     /// Where the wait that counts is: the oldest of the row's harness. None once its session ended.
@@ -468,6 +475,7 @@ mod tests {
     use stackade_protocol::api::AskedFor;
 
     const TRUST: &str = "state=blocked:app=codex:kind=permission:id=startup/trust";
+    const TRUST_WORDS: &str = "Asks to Trust This Folder";
     const ASKS: &str = "state=blocked:app=codex:kind=permission";
     const SUPPORTED: [(&str, &str); 3] = [
         ("claude", "claude-code"),
@@ -572,6 +580,43 @@ mod tests {
         }
     }
 
+    /// #797: Codex CLI's two startup screens each have a record of their own, by whose id they are told apart. The same id
+    /// says nothing in another harness's report, nor does one of another kind.
+    #[test]
+    fn codexs_startup_questions_have_their_own_words() {
+        let (trust, hooks) = ("Asks to Trust This Folder", "Hooks Need Review");
+        for (id, words) in [
+            ("startup/trust", trust),
+            ("startup/hooks", hooks),
+            ("startup", "Needs Permission"),
+            ("startup/other", "Needs Permission"),
+            ("startup/trust/more", "Needs Permission"),
+        ] {
+            for (harness, app) in SUPPORTED {
+                let words = if harness == "codex" { words } else { "Needs Permission" };
+                let asks = format!("state=blocked:app={app}:kind=permission:id={id}");
+                let (reg, _) = tab(Some(harness));
+                prints(&reg, &asks);
+                let attention = row(&reg).attention.expect("a wait");
+                assert_eq!(attention.message.as_deref(), Some(words), "{harness} {id}");
+                assert_eq!(attention.asked_for, Some(AskedFor::Permission), "{harness} {id}");
+                // On a row whose hooks have spoken.
+                let (reg, _) = tab(Some(harness));
+                reg.update_live("a", |_| Some(crate::agents::common::blank(1)));
+                prints(&reg, &asks);
+                let live = row(&reg).live.expect("a status");
+                assert_eq!(
+                    (live.state, live.phrase.as_str()),
+                    (LiveState::NeedsPermission, words),
+                    "{harness} {id}"
+                );
+            }
+        }
+        let (reg, _) = tab(Some("codex"));
+        prints(&reg, "state=blocked:app=codex:kind=question:id=startup/trust");
+        assert_eq!(wait(&reg).as_deref(), Some("Has a Question"));
+    }
+
     /// Codex CLI's and Claude Code's `clear` names no app.
     #[test]
     fn a_wait_ends_with_any_other_state_of_its_record_or_its_clear() {
@@ -587,7 +632,7 @@ mod tests {
         ] {
             let (reg, _) = tab(Some("codex"));
             prints(&reg, TRUST);
-            assert_eq!(wait(&reg).as_deref(), Some("Needs Permission"));
+            assert_eq!(wait(&reg).as_deref(), Some(TRUST_WORDS));
             prints(&reg, over);
             assert_eq!(row(&reg).attention, None, "{over}");
         }
@@ -631,7 +676,7 @@ mod tests {
         prints(&reg, TRUST);
         prints(&reg, "state=blocked:app=codex:kind=question:id=b");
         prints(&reg, TRUST);
-        assert_eq!(wait(&reg).as_deref(), Some("Needs Permission"));
+        assert_eq!(wait(&reg).as_deref(), Some(TRUST_WORDS));
         prints(&reg, "state=clear:id=startup/trust");
         assert_eq!(wait(&reg).as_deref(), Some("Has a Question"));
     }
@@ -709,7 +754,7 @@ mod tests {
         prints(&reg, TRUST);
         assert_eq!(wait(&reg), None);
         reg.set_displacing_agent("a", generation, Some("codex".into()));
-        assert_eq!(wait(&reg).as_deref(), Some("Needs Permission"));
+        assert_eq!(wait(&reg).as_deref(), Some(TRUST_WORDS));
         let (reg, generation) = tab(Some("claude"));
         prints(&reg, TRUST);
         prints(&reg, "state=clear:id=startup/trust");
@@ -1067,7 +1112,7 @@ mod tests {
         reg.adopt("a", relaunch(None), String::new(), 5, || None);
         assert_eq!(wait(&reg), None);
         in_front(&reg, Some("codex"));
-        assert_eq!(wait(&reg).as_deref(), Some("Needs Permission"));
+        assert_eq!(wait(&reg).as_deref(), Some(TRUST_WORDS));
         // Its prompt drops them there too.
         for ends in [Mark::Executed, Mark::Finished(None), Mark::PromptStart] {
             let reg = Registry::new();
@@ -1097,7 +1142,7 @@ mod tests {
         for n in 0..3 * MAX_RECORDS {
             prints(&reg, &format!("state=working:app=codex:id=r{n}"));
         }
-        assert_eq!(wait(&reg).as_deref(), Some("Needs Permission"));
+        assert_eq!(wait(&reg).as_deref(), Some(TRUST_WORDS));
         let count = || reg.state.lock().unwrap().open[0].reports.records.len();
         assert_eq!(count(), MAX_RECORDS);
         for n in 0..3 * MAX_RECORDS {

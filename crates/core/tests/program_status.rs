@@ -221,7 +221,7 @@ async fn a_folder_trust_question_is_told_once_and_nothing_is_typed_until_it_is_a
     let trust = "state=blocked:app=codex:kind=permission:id=startup/trust:title=c2VjcmV0:msg=c2VjcmV0";
     codex.says(&report(trust));
     let info = until_row(&app, &tab, "the wait", |r| !r["attention"].is_null()).await;
-    assert_eq!(info["attention"]["message"], "Needs Permission");
+    assert_eq!(info["attention"]["message"], "Asks to Trust This Folder");
     assert_eq!(info["attention"]["asked_for"], "permission");
     assert!(info["live"].is_null());
     let snapshot = serde_json::to_string(&st.registry().snapshot()).unwrap();
@@ -236,7 +236,7 @@ async fn a_folder_trust_question_is_told_once_and_nothing_is_typed_until_it_is_a
     {
         let got = got.lock().unwrap();
         assert_eq!(got.len(), 1, "{got:?}");
-        assert_eq!(got[0].banner.as_ref().unwrap().body, "Needs Permission");
+        assert_eq!(got[0].banner.as_ref().unwrap().body, "Asks to Trust This Folder");
     }
 
     // Its end names no app.
@@ -304,7 +304,7 @@ async fn a_harness_typed_into_a_shell_is_heard_once_it_is_named() {
     codex.says(&report("state=blocked:app=codex:kind=permission:id=startup/trust"));
     let info = until_row(&app, &tab, "the wait", |r| !r["attention"].is_null()).await;
     assert_eq!(info["harness"], "codex");
-    assert_eq!(info["attention"]["message"], "Needs Permission");
+    assert_eq!(info["attention"]["message"], "Asks to Trust This Folder");
     kill_front(&st, &tab);
     let info = until_row(&app, &tab, "it is gone", |r| r["harness"].is_null()).await;
     assert!(info["attention"].is_null(), "{info}");

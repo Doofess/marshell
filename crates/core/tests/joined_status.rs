@@ -7,10 +7,11 @@ mod common;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use serde_json::{Value, json};
+use stackade_core::agents::codex::status::fold_event;
 use stackade_core::notify::engine::Engine;
 use stackade_core::notify::{NotifyRequest, SoundKind};
 use stackade_core::pty::{BlockedKind, Mark, ReportedState, StatusReport};
-use stackade_core::registry::Typed;
+use stackade_core::registry::{HarnessReport, Registry, Relaunch, Reporter, Typed};
 use stackade_core::server::{AppState, router};
 use stackade_protocol::api::{LiveState, LiveStatus, NotifySettings, SessionInfo, ShellFamily, UiView};
 use std::collections::{HashMap, HashSet};
@@ -91,10 +92,42 @@ fn report(words: &str) -> StatusReport {
     report
 }
 
+/// The body recorded at `path` (#797), of the tests' own session.
+fn recorded(path: &str) -> Value {
+    let file = format!("{}/tests/fixtures/{path}.json", env!("CARGO_MANIFEST_DIR"));
+    let mut body: Value = serde_json::from_str(&std::fs::read_to_string(&file).expect(&file)).unwrap();
+    body["session_id"] = json!("s1");
+    body
+}
+
 /// A hook event's body as `agent` sends it, by the short names the tests use: `PreToolUse`, `PreToolUse:question` (Claude
-/// Code's question tool), `PermissionRequest:sub` (a subagent's), `Notification` (Claude Code's `permission_prompt`).
+/// Code's question tool), `PermissionRequest:sub` (a subagent's), `Notification` (Claude Code's `permission_prompt`). As
+/// recorded: `:plan` (Claude Code 2.1.358's plan to approve), and Codex CLI 0.180.0's `:asks` (its question that holds the
+/// turn), `:queued` and `:queued2` (the one it goes on beside) and `:recorded` (a message, an end or an interrupt).
 fn event(agent: &str, short: &str) -> Value {
     let (name, about) = short.split_once(':').unwrap_or((short, ""));
+    match about {
+        "plan" => return recorded(&format!("claude/2.1.358/{name}-plan")),
+        "asks" => return recorded(&format!("codex/hooks/0.180.0/{name}-request_user_input")),
+        "queued" => return recorded(&format!("codex/hooks/0.180.0/{name}-request_user_input_async")),
+        "queued2" => {
+            let mut body = recorded(&format!("codex/hooks/0.180.0/{name}-request_user_input_async"));
+            body["tool_use_id"] = json!("call_2");
+            return body;
+        }
+        "queued-sub" => {
+            let mut body = recorded(&format!("codex/hooks/0.180.0/{name}-request_user_input_async"));
+            body["agent_id"] = json!("a1");
+            return body;
+        }
+        "recorded" => return recorded(&format!("codex/hooks/0.180.0/{name}")),
+        _ => {}
+    }
+    if name == "SessionStart" && !about.is_empty() {
+        let mut body = event(agent, name);
+        body["source"] = json!(about);
+        return body;
+    }
     if agent == "antigravity" {
         let session = "00000000-0000-4000-8000-000000000001";
         return json!({
@@ -206,7 +239,7 @@ impl Tab {
 
     /// Runs `steps`: `> working` is a report, `key Esc` a key, `line pending` Antigravity's status line with its flag (`line
     /// idle` without), `settled` Claude Code's Done hold, `later` some time in which nothing comes, and any other a hook
-    /// event.
+    /// event, `s2 Stop` one of another session than the tab's first.
     async fn run(&mut self, steps: &[&str]) -> &mut Self {
         for step in steps {
             // A wait is known by its millisecond, and each hook is a program of its own that has to start: no two came
@@ -234,12 +267,18 @@ impl Tab {
             } else if *step == "settled" {
                 tokio::time::sleep(SETTLE * 6).await;
             } else {
-                let role = if step.starts_with("PermissionRequest") {
+                let other = step.strip_prefix("s2 ");
+                let hook = other.unwrap_or(step);
+                let role = if hook.starts_with("PermissionRequest") {
                     "permission"
                 } else {
                     "event"
                 };
-                self.post(role, event(self.agent, step)).await;
+                let mut body = event(self.agent, hook);
+                if other.is_some() {
+                    body["session_id"] = json!("s2");
+                }
+                self.post(role, body).await;
             }
             self.look();
         }
@@ -1101,6 +1140,495 @@ async fn an_answer_key_opens_nothing_while_the_wait_is_reported() {
         assert!(!tab.closed(), "{order:?}: the key and the report, both");
         assert_eq!(tab.live().state, LiveState::Working, "{order:?}");
         assert_eq!(tab.told(), (1, 0), "{order:?}");
+    }
+}
+
+fn has_a_question() -> (LiveState, String) {
+    (LiveState::NeedsQuestion, "Has a Question".into())
+}
+
+/// #797: the question Codex CLI queues while it works, with its reports and without. Nothing that goes on beside it ends
+/// it, and what the turn does meanwhile isn't told.
+#[tokio::test]
+async fn a_queued_question_waits_until_the_next_message_the_turns_end_or_an_interrupt() {
+    for reports in [true, false] {
+        for (end, state, dones) in [
+            (vec!["UserPromptSubmit:recorded"], LiveState::Working, 0),
+            (vec!["Stop:recorded", "> done"], LiveState::Done, 1),
+            (vec!["> idle", "Interrupt:recorded"], LiveState::Idle, 0),
+            (vec!["SessionEnd"], LiveState::Ended, 0),
+        ] {
+            let steps = |steps: &[&'static str]| -> Vec<&'static str> {
+                let kept = steps.iter().filter(|step| reports || !step.starts_with("> "));
+                kept.copied().collect()
+            };
+            let why = format!("{end:?}, reports: {reports}");
+            let mut tab = Tab::open("codex").await;
+            tab.run(&steps(&turn("codex"))).await;
+            tab.run(&["PostToolUse", "PreToolUse:queued"]).await;
+            let asked = tab.live();
+            assert_eq!(
+                (asked.state, asked.phrase.as_str()),
+                (LiveState::NeedsQuestion, "Has a Question")
+            );
+            assert_eq!(asked.detail, None, "{why}");
+            for beside in [
+                "PostToolUse:queued",
+                "PreToolUse:queued",
+                "> working",
+                "PreToolUse",
+                "PostToolUse",
+                "PreToolUse:sub",
+                "PostToolUse:sub",
+                "UserPromptSubmit:sub",
+                "key y",
+                "key 1",
+                "key Enter",
+                "key Esc",
+            ] {
+                tab.run(&steps(&[beside])).await;
+                assert_eq!(tab.says(), has_a_question(), "{why}: {beside}");
+                assert_eq!(tab.live().since_ms, asked.since_ms, "{why}: {beside}");
+                assert!(tab.closed(), "{why}: {beside}");
+            }
+            assert_eq!(tab.told(), (1, 0), "{why}");
+            tab.run(&steps(&end)).await;
+            assert_eq!(tab.live().state, state, "{why}");
+            assert!(!tab.closed(), "{why}");
+            assert_eq!(tab.told(), (1, dones), "{why}");
+            assert_eq!(tab.unread(), dones as u32, "{why}");
+            assert!(!tab.reminds(), "{why}");
+            // Nothing of it is left.
+            tab.run(&steps(&["> working", "UserPromptSubmit:recorded", "PreToolUse"]))
+                .await;
+            assert_eq!(tab.live().state, LiveState::Working, "{why}");
+        }
+    }
+}
+
+/// A permission that Codex CLI asks for while a question is queued, as recorded (`async-a`): it shows first, and the
+/// question comes back after it as the wait it was, told once and reminded of again.
+#[tokio::test]
+async fn a_permission_shows_before_a_queued_question_which_comes_back_after_it() {
+    for reports in [true, false] {
+        for order in [
+            ["PermissionRequest", "> blocked permission"],
+            ["> blocked permission", "PermissionRequest"],
+        ] {
+            let why = format!("{order:?}, reports: {reports}");
+            let steps = |steps: &[&'static str]| -> Vec<&'static str> {
+                let kept = steps.iter().filter(|step| reports || !step.starts_with("> "));
+                kept.copied().collect()
+            };
+            let mut tab = Tab::open("codex").await;
+            tab.run(&steps(&["> working", "SessionStart", "UserPromptSubmit"]))
+                .await;
+            tab.run(&["PreToolUse:queued", "PostToolUse:queued"]).await;
+            let asked = tab.live();
+            tab.run(&["PreToolUse"]).await.run(&steps(&order)).await;
+            assert_eq!(
+                tab.says(),
+                (LiveState::NeedsPermission, "Wants to Run Command".into()),
+                "{why}"
+            );
+            assert_eq!(tab.told(), (2, 0), "{why}");
+            tab.run(&steps(&["key Enter", "> working"])).await;
+            assert_eq!(tab.live(), asked, "{why}");
+            assert!(tab.closed(), "{why}: the question is still there");
+            assert_eq!(tab.told(), (2, 0), "{why}: it was told");
+            assert_eq!(tab.banners(), ["Has a Question", "Wants to Run Command"], "{why}");
+            assert!(tab.reminds(), "{why}: it still waits");
+            tab.run(&["PostToolUse"]).await;
+            assert_eq!(tab.live(), asked, "{why}");
+            tab.run(&steps(&["Stop:recorded", "> done"])).await;
+            assert_eq!(tab.says(), (LiveState::Done, "Done".into()), "{why}");
+            assert!(!tab.closed(), "{why}");
+            assert_eq!((tab.told(), tab.unread()), ((2, 1), 1), "{why}");
+        }
+    }
+}
+
+/// The question first shows only once a permission is answered: it was not told before.
+#[tokio::test]
+async fn a_question_queued_behind_an_open_permission_is_told_once_it_shows() {
+    let mut tab = Tab::open("codex").await;
+    tab.run(&turn("codex")).await;
+    tab.run(&["PermissionRequest:sub", "> blocked permission", "PreToolUse:queued"])
+        .await;
+    assert_eq!(tab.live().state, LiveState::NeedsPermission);
+    assert_eq!(tab.told(), (1, 0));
+    tab.run(&["> working"]).await;
+    assert_eq!(tab.says(), has_a_question());
+    assert_eq!(tab.told(), (2, 0));
+    assert!(tab.reminds());
+}
+
+/// Another question is another wait, and the message ends both.
+#[tokio::test]
+async fn a_second_queued_question_is_told_and_one_message_ends_them() {
+    let mut tab = Tab::open("codex").await;
+    tab.run(&turn("codex")).await;
+    tab.run(&["PreToolUse:queued", "PostToolUse:queued", "PreToolUse:queued2"])
+        .await;
+    assert_eq!(tab.says(), has_a_question());
+    assert_eq!(tab.told(), (2, 0));
+    tab.run(&["UserPromptSubmit:recorded"]).await;
+    assert_eq!(tab.live().state, LiveState::Working);
+    assert!(!tab.closed());
+}
+
+/// Codex CLI reports the turn's end or its interrupt before the hook that says so comes, and after an error none may come.
+/// The row follows the report; StackADE's typing waits for the hook, or for a key.
+#[tokio::test]
+async fn a_reported_end_of_the_turn_takes_a_queued_question_off_the_row_and_opens_nothing() {
+    for over in ["> idle", "> done", "> error", "> clear"] {
+        for opens in [
+            "Stop:recorded",
+            "Interrupt:recorded",
+            "UserPromptSubmit:recorded",
+            "key y",
+        ] {
+            let why = format!("{over} {opens}");
+            let mut tab = Tab::open("codex").await;
+            tab.run(&turn("codex")).await;
+            tab.run(&["PreToolUse:queued", "PostToolUse:queued", "key y", over])
+                .await;
+            let state = if over == "> idle" {
+                LiveState::Idle
+            } else {
+                LiveState::Working
+            };
+            assert_eq!(tab.live().state, state, "{why}");
+            assert!(tab.closed(), "{why}: a report's word opens nothing");
+            assert!(!tab.reminds(), "{why}");
+            tab.run(&[opens]).await;
+            assert!(!tab.closed(), "{why}");
+            assert_ne!(tab.live().state, LiveState::NeedsQuestion, "{why}");
+            assert_eq!(tab.told().0, 1, "{why}");
+        }
+    }
+}
+
+/// Esc while the hook of the question is on its way: the turn that asked is over.
+#[tokio::test]
+async fn a_queued_questions_hook_after_the_interrupt_raises_none() {
+    let mut tab = Tab::open("codex").await;
+    tab.run(&turn("codex")).await;
+    tab.run(&["> idle", "PreToolUse:queued", "Interrupt:recorded"]).await;
+    assert_eq!(tab.live().state, LiveState::Idle);
+    assert!(!tab.closed());
+    assert_eq!(tab.told(), (0, 0));
+    tab.run(&["> working", "UserPromptSubmit:recorded", "PreToolUse:queued"])
+        .await;
+    assert_eq!(tab.says(), has_a_question(), "the next turn's own");
+}
+
+/// Codex CLI's compaction goes on with the same turn; a new session drops the question.
+#[tokio::test]
+async fn a_compaction_keeps_a_queued_question_and_a_new_session_drops_it() {
+    for (source, stays) in [
+        ("compact", true),
+        ("clear", false),
+        ("startup", false),
+        ("resume", false),
+        ("fork", false),
+    ] {
+        let mut tab = Tab::open("codex").await;
+        tab.run(&["SessionStart", "UserPromptSubmit", "PreToolUse:queued"])
+            .await;
+        let mut start = event("codex", "SessionStart");
+        start["source"] = json!(source);
+        tab.post("event", start).await;
+        assert_eq!(tab.closed(), stays, "{source}");
+        assert_eq!(tab.live().state == LiveState::NeedsQuestion, stays, "{source}");
+    }
+}
+
+/// A turn that fails sends no hook, and a version that reports nothing says nothing at all. The conversation the person
+/// starts or picks next in the same Codex CLI, or in one started again after a crash, ends the question with its first
+/// message at the latest, though the row doesn't follow it: it began in a turn that never ended.
+#[tokio::test]
+async fn a_queued_question_of_a_failed_turn_ends_with_the_next_conversation() {
+    for failed in [None, Some("> error")] {
+        // The last one's start is lost.
+        for start in ["startup", "clear", "resume", "fork", ""] {
+            let why = format!("{failed:?} {start:?}");
+            let mut tab = Tab::open("codex").await;
+            tab.run(&[
+                "SessionStart",
+                "UserPromptSubmit",
+                "PreToolUse:queued",
+                "PostToolUse:queued",
+            ])
+            .await;
+            tab.run(failed.as_slice()).await;
+            assert!(tab.closed(), "{why}");
+            if !start.is_empty() {
+                tab.run(&[&format!("s2 SessionStart:{start}")]).await;
+            }
+            tab.run(&["s2 UserPromptSubmit"]).await;
+            assert!(!tab.closed(), "{why}");
+            assert_eq!(tab.says(), (LiveState::Working, "Working".into()), "{why}");
+            assert_eq!(tab.told(), (1, 0), "{why}");
+            assert!(!tab.reminds(), "{why}");
+            tab.run(&["s2 PreToolUse", "s2 PostToolUse", "s2 Stop"]).await;
+            assert!(!tab.closed(), "{why}");
+            assert_eq!(tab.live().state, LiveState::Working, "{why}");
+        }
+    }
+}
+
+/// A Codex CLI that a tool of the asking turn runs looks the same as the next conversation, until the turn it runs in goes
+/// on: the question is then back as the wait it was, told once.
+#[tokio::test]
+async fn a_queued_question_is_back_once_the_turn_a_nested_session_ran_in_goes_on() {
+    for reports in [true, false] {
+        for goes_on in ["PostToolUse", "PreToolUse", "SessionStart:compact"] {
+            let why = format!("{goes_on}, reports: {reports}");
+            let mut tab = Tab::open("codex").await;
+            if reports {
+                tab.run(&["> working"]).await;
+            }
+            tab.run(&["SessionStart", "UserPromptSubmit", "PreToolUse:queued", "PreToolUse"])
+                .await;
+            let asked = tab.live();
+            tab.run(&["s2 SessionStart", "s2 UserPromptSubmit", "s2 PreToolUse", "s2 Stop"])
+                .await;
+            // A subagent may outlive the turn, so its word is none of that.
+            tab.run(&["PostToolUse:sub"]).await;
+            assert_eq!(tab.live().state, LiveState::Working, "{why}");
+            assert!(!tab.closed(), "{why}");
+            tab.run(&[goes_on]).await;
+            assert_eq!(tab.says(), has_a_question(), "{why}");
+            assert_eq!(tab.live().since_ms, asked.since_ms, "{why}");
+            assert!(tab.closed(), "{why}");
+            assert_eq!(tab.told(), (1, 0), "{why}");
+            assert!(tab.reminds(), "{why}");
+            tab.run(&["Stop:recorded"]).await;
+            assert!(!tab.closed(), "{why}");
+            assert_eq!(tab.live().state, LiveState::Done, "{why}");
+        }
+    }
+}
+
+/// The asking turn's own permission request is its word too: the question is back behind that prompt, and shows once it is
+/// answered. A subagent's request says nothing of the turn, nor does another session's.
+#[tokio::test]
+async fn a_queued_question_is_back_behind_the_next_permission_its_turn_asks_for() {
+    for (asks, back) in [
+        ("PermissionRequest", true),
+        ("PermissionRequest:sub", false),
+        ("s2 PermissionRequest", false),
+    ] {
+        let mut tab = Tab::open("codex").await;
+        tab.run(&["SessionStart", "UserPromptSubmit", "PreToolUse:queued", "PreToolUse"])
+            .await;
+        let asked = tab.live();
+        tab.run(&["s2 SessionStart", "s2 UserPromptSubmit"]).await;
+        assert!(!tab.closed(), "{asks}");
+        tab.run(&[asks]).await;
+        if !asks.starts_with("s2") {
+            assert_eq!(tab.live().state, LiveState::NeedsPermission, "{asks}");
+        }
+        tab.run(&["key Enter"]).await;
+        assert_eq!(tab.closed(), back, "{asks}");
+        assert_eq!(tab.live().state == LiveState::NeedsQuestion, back, "{asks}");
+        if back {
+            assert_eq!(tab.live(), asked, "{asks}");
+            assert_eq!(tab.told(), (2, 0), "{asks}: the question was told before");
+            assert!(tab.reminds(), "{asks}");
+        }
+    }
+}
+
+/// The turn's own prompt keeps its rules beside another session: nothing of that one opens it.
+#[tokio::test]
+async fn another_session_ends_no_request_of_the_first_one() {
+    let mut tab = Tab::open("codex").await;
+    tab.run(&[
+        "SessionStart",
+        "UserPromptSubmit",
+        "PreToolUse:queued",
+        "PermissionRequest",
+    ])
+    .await;
+    let asks = tab.live();
+    tab.run(&[
+        "s2 SessionStart",
+        "s2 UserPromptSubmit",
+        "s2 PermissionRequest",
+        "s2 Stop",
+    ])
+    .await;
+    assert_eq!(tab.live(), asks);
+    assert!(tab.closed());
+    tab.run(&["key Enter"]).await;
+    assert!(!tab.closed());
+}
+
+/// Codex CLI asks in the Sidebar Shell, where the watcher can't always see it (WSL), and the person moves that shell to a
+/// tab: the question it queued goes with it, with its time, and is told once.
+#[test]
+fn a_queued_question_of_the_sidebar_shell_goes_with_it_to_its_tab() {
+    let shell = || Relaunch {
+        elevated: false,
+        profile_id: "wsl".into(),
+        agent: None,
+        cwd: "C:/work".into(),
+        mode: None,
+        name: "WSL".into(),
+        preset: None,
+    };
+    let now_ms = || {
+        let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        since.unwrap().as_millis() as u64
+    };
+    let by = Reporter {
+        agent: Some("codex"),
+        session: Some("s1"),
+        ..Reporter::from("a")
+    };
+    let reg = Registry::new();
+    let mut clock = Instant::now();
+    let mut engine = Engine::starting_at(clock - Duration::from_secs(600));
+    engine.set_view(away(), clock - Duration::from_secs(600));
+    let mut looks = || {
+        clock += Duration::from_secs(4);
+        let (rows, waits) = reg.snapshot_to_tell();
+        let settings = NotifySettings::default();
+        let none = (HashSet::new(), HashMap::new());
+        engine.observe(&rows, &waits, &[], &none.0, &none.1, &settings, NOON, clock)
+    };
+    looks();
+    reg.open_panel("a", shell(), "C:/work".into(), 7, || None);
+    for step in ["UserPromptSubmit", "PreToolUse:queued"] {
+        let body = event("codex", step);
+        reg.question_followed(by, &body);
+        reg.update_live_event(by, &body, step == "UserPromptSubmit", |prev| {
+            fold_event(prev, &body, now_ms())
+        });
+    }
+    assert!(looks().is_empty(), "the Sidebar Shell has no row");
+    std::thread::sleep(Duration::from_millis(5));
+    let moved_ms = now_ms();
+    reg.adopt("a", shell(), "C:/work".into(), 7, || None);
+    let live = reg.row("a").unwrap().live.expect("a live status");
+    assert_eq!((live.state, live.phrase), has_a_question());
+    assert!(live.since_ms < moved_ms, "it waits since it was asked");
+    assert!(reg.awaits_answer("a"));
+    assert_eq!(reg.type_unless_asking("a", || ()), None);
+    let told = looks();
+    assert_eq!(told.len(), 1);
+    assert_eq!(told[0].banner.as_ref().unwrap().body, "Has a Question");
+    assert!(looks().is_empty(), "told once");
+    // Its first hook in the tab names the harness there, and the next message ends the question.
+    let turn = HarnessReport::Turn {
+        agent: "codex",
+        session_id: Some("s1"),
+        dir: None,
+        starts: true,
+    };
+    reg.report_harness(by, turn);
+    assert!(reg.awaits_answer("a"));
+    reg.question_followed(by, &event("codex", "UserPromptSubmit"));
+    assert!(!reg.awaits_answer("a"));
+}
+
+/// No subagent's queued question is recorded, so its event says no more than any other tool's.
+#[tokio::test]
+async fn a_subagents_queued_question_raises_none() {
+    let mut tab = Tab::open("codex").await;
+    tab.run(&turn("codex")).await.run(&["PreToolUse:queued-sub"]).await;
+    assert_eq!(tab.live().state, LiveState::Working);
+    assert!(!tab.closed());
+}
+
+/// The question that holds Codex CLI's turn: its tool event comes also where no question is shown, so the wait is the one
+/// it reports, in whichever order the two come. A version that reports nothing shows none, as before.
+#[tokio::test]
+async fn codexs_blocking_question_is_the_one_it_reports_and_no_hooks() {
+    for (steps, waits) in [
+        (vec!["PreToolUse:asks", "> blocked question"], true),
+        (vec!["> blocked question", "PreToolUse:asks"], true),
+        (vec!["PreToolUse:asks"], false),
+        (vec!["PreToolUse:asks", "> working"], false),
+    ] {
+        let mut tab = Tab::open("codex").await;
+        tab.run(&["> working", "SessionStart", "UserPromptSubmit:recorded"])
+            .await;
+        tab.run(&steps).await;
+        let why = format!("{steps:?}");
+        let says = if waits {
+            has_a_question()
+        } else {
+            (LiveState::Working, "Working".into())
+        };
+        assert_eq!(tab.says(), says, "{why}");
+        assert_eq!(tab.closed(), waits, "{why}");
+        assert_eq!(tab.told(), (usize::from(waits), 0), "{why}");
+        assert_eq!(tab.reminds(), waits, "{why}");
+        // Answered, and the turn's end.
+        tab.run(&["key Enter", "> working"]).await;
+        assert_eq!(tab.live().state, LiveState::Working, "{why}");
+        assert!(!tab.closed(), "{why}");
+        tab.run(&["PostToolUse:asks", "Stop:recorded", "> done"]).await;
+        assert_eq!(tab.live().state, LiveState::Done, "{why}");
+        assert_eq!(tab.told(), (usize::from(waits), 1), "{why}");
+    }
+    let mut tab = Tab::open("codex").await;
+    tab.run(&["SessionStart", "UserPromptSubmit:recorded", "PreToolUse:asks"])
+        .await;
+    assert_eq!(tab.says(), (LiveState::Working, "Working".into()), "no reports");
+    assert!(!tab.closed());
+    assert_eq!(tab.told(), (0, 0));
+    // Esc, as recorded.
+    let mut tab = Tab::open("codex").await;
+    tab.run(&[
+        "> working",
+        "SessionStart",
+        "UserPromptSubmit:recorded",
+        "PreToolUse:asks",
+    ])
+    .await;
+    tab.run(&[
+        "> blocked question",
+        "key Esc",
+        "> working",
+        "Interrupt:recorded",
+        "> idle",
+    ])
+    .await;
+    assert_eq!(tab.live().state, LiveState::Idle);
+    assert!(!tab.closed());
+    assert_eq!(tab.told(), (1, 0));
+}
+
+/// Claude Code's plan to approve, as recorded (`plan-a`): one wait of its report, its request and its notification.
+#[tokio::test]
+async fn claude_codes_plan_to_approve_is_one_wait_in_its_own_words() {
+    for order in [
+        ["> blocked permission", "PermissionRequest:plan"],
+        ["PermissionRequest:plan", "> blocked permission"],
+    ] {
+        for (over, state) in [
+            (vec!["> working", "PostToolUse:plan"], LiveState::Working),
+            (vec!["key Esc", "> idle"], LiveState::Idle),
+        ] {
+            let why = format!("{order:?} {over:?}");
+            let mut tab = Tab::open("claude").await;
+            tab.run(&["SessionStart", "> working", "UserPromptSubmit", "PreToolUse:plan"])
+                .await;
+            assert_eq!(tab.live().state, LiveState::Working, "{why}: it is still being written");
+            tab.run(&order).await.run(&["Notification:plan"]).await;
+            let plan = (LiveState::NeedsPermission, "Has a Plan to Approve".to_string());
+            assert_eq!(tab.says(), plan, "{why}");
+            assert!(tab.closed(), "{why}");
+            assert_eq!(tab.told(), (1, 0), "{why}");
+            assert_eq!(tab.banners(), ["Has a Plan to Approve"], "{why}");
+            tab.run(&over).await;
+            assert_eq!(tab.live().state, state, "{why}");
+            assert!(!tab.closed(), "{why}");
+        }
     }
 }
 

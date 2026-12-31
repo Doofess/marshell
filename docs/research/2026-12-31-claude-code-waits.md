@@ -115,6 +115,14 @@ This answers #695's "Esc at a plan approval leaves the row on Working": the hook
 - The live check's "a plan after `/plan`: not noticed" stands, and is by Claude Code's design.
 - Seen in the log (N): a background subagent's `PermissionRequest` came **after** the main `Stop`, with `agent_id`. `SubagentStop` events with an empty `agent_type` also appear with no `SubagentStart`.
 
+## Recorded bodies (#797)
+
+`crates/core/tests/fixtures/claude/2.1.358/` holds the hook events of a plan to approve and of a question, from the hook logger of the probe on 2026-12-31. The logger kept no whole bodies: it wrote each event's list of keys, the event, tool, mode, message and tool-use id, and the first 160 characters of `tool_input` (200 of `tool_response`).
+
+- As recorded: the keys, those values, both questions' input (its cut end is in the result), a plan's `PostToolUse` with an empty `tool_input` and the mode `auto`, and the two notification messages.
+- Stand-ins: the session, prompt and scratch folder ids, every path, `effort`, and the end of the plan's text. A plan's input may hold more fields after the cut.
+- Left out, since only their names are known: `context_window` and `model`, and `duration_ms` of the result.
+
 ## Needs a probe
 
 Common setup, when no other live check is timing: scratch `CLAUDE_CONFIG_DIR` (the signed-in `lc-1228-1/cc` serves 1 to 3), a hook logger on all 34 events with no matcher that writes a timestamp and the **whole input**, a fresh scratch folder, and `claude` started by hand in a terminal at least 110 columns wide.

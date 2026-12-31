@@ -823,6 +823,33 @@ mod tests {
         assert_eq!(super::statusline_command(&home()), ours_statusline());
     }
 
+    /// #797: the entries, written out: an installed setup is complete only while they stay the same, so a change here asks
+    /// everybody to set the hooks up again.
+    #[test]
+    fn the_installed_entries_are_these() {
+        let (_, after) = install(&Files::default(), HookPlanRequest { approve: true, ..BOTH });
+        let of = |role: &str, timeout: u64| {
+            json!([{"hooks": [{
+                "type": "command", "command": bridge(),
+                "args": [role, "--agent", "claude", "--tag", "stade1"], "timeout": timeout,
+            }]}])
+        };
+        let want = json!({
+            "SessionStart": of("event", 5),
+            "UserPromptSubmit": of("event", 5),
+            "PreToolUse": of("event", 5),
+            "PostToolUse": of("event", 5),
+            "Notification": of("event", 5),
+            "Stop": of("event", 5),
+            "StopFailure": of("event", 5),
+            "SubagentStart": of("event", 5),
+            "SubagentStop": of("event", 5),
+            "SessionEnd": of("event", 2),
+            "PermissionRequest": of("permission", 600),
+        });
+        assert_eq!(after.settings_value()["hooks"], want);
+    }
+
     #[test]
     fn install_appends_one_group_per_event() {
         let (cs, after) = install(&Files::settings("{}\n"), BOTH);
