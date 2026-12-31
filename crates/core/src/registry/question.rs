@@ -58,12 +58,26 @@ pub(super) struct Questions {
 /// would show (`Entry::show_status`), and a permission request that comes meanwhile shows before it.
 #[derive(Debug)]
 struct Queued {
+    /// The harness that asks it, and its session.
+    agent: String,
+    session: Option<String>,
     /// The call that asks it.
     call: Value,
     since_ms: u64,
+    /// Another session started or got a message since, and the one that asks has said nothing after it
+    /// (`Entry::another_session`): over on the row and for StackADE's own typing, unless that one speaks again.
+    aside: bool,
     /// When the harness reported that the turn is over, with no hook that says so: over on the row, and for StackADE's own
     /// typing once a key is typed after it, since a report alone opens nothing (`registry::joined`).
     over_ms: Option<u64>,
+}
+
+impl Queued {
+    /// Whether session `id` of `agent` asks it, as far as is known.
+    fn is_of(&self, agent: Option<&str>, id: Option<&str>) -> bool {
+        let same = |own: Option<&str>, other: Option<&str>| own.is_none() || other.is_none() || own == other;
+        same(Some(&self.agent), agent) && same(self.session.as_deref(), id)
+    }
 }
 
 /// The wait that an answer key turned to plain Working.
@@ -90,7 +104,8 @@ impl Questions {
 
     /// What the row says of the question the harness queued, until it is over there.
     pub(super) fn queued(&self) -> Option<Said> {
-        let queued = self.queued.as_ref().filter(|queued| queued.over_ms.is_none())?;
+        let stands = |queued: &&Queued| queued.over_ms.is_none() && !queued.aside;
+        let queued = self.queued.as_ref().filter(stands)?;
         Some(Said {
             state: LiveState::NeedsQuestion,
             phrase: "Has a Question".to_string(),
@@ -99,10 +114,30 @@ impl Questions {
         })
     }
 
+    /// The harness that queued the question.
+    pub(super) fn queued_by(&self) -> Option<&str> {
+        self.queued.as_ref().map(|queued| queued.agent.as_str())
+    }
+
     /// The harness reported that its turn is over, which drops the question it queued.
     pub(super) fn turn_reported_over(&mut self, now_ms: u64) {
         if let Some(queued) = &mut self.queued {
             queued.over_ms.get_or_insert(now_ms);
+        }
+    }
+
+    /// The harness that queued a question is gone from the front of its shell, perhaps without a word: nothing else would
+    /// end that question.
+    pub(super) fn asker_gone(&mut self) {
+        self.queued = None;
+    }
+
+    /// What of the shell panel's shell goes with it to its row (`Registry::adopt`): the question the harness queued. The
+    /// panel keeps no request (`Registry::question_asked`) and notes no key, so the rest is as new.
+    pub(super) fn carried(self) -> Self {
+        Self {
+            queued: self.queued,
+            ..Self::default()
         }
     }
 
@@ -255,39 +290,61 @@ impl Entry {
         self.asked.open()
             || self.agent_prompt
             || self.reports_a_wait()
-            || queued.is_some_and(|queued| !queued.over_ms.is_some_and(typed_since))
+            || queued.is_some_and(|queued| !queued.aside && !queued.over_ms.is_some_and(typed_since))
             || self.hooked.as_ref().is_some_and(|live| {
                 matches!(live.state, LiveState::NeedsPermission | LiveState::NeedsQuestion)
                     && !typed_since(live.since_ms)
             })
     }
 
-    /// Raises the question that hook event `body` of `harness` queues, and forgets one that `body` says is over: with the
-    /// session's own next message, the turn's end or an interrupt, and with the session.
-    fn follow_queued(&mut self, harness: Option<&str>, body: &Value) {
+    /// Raises the question that hook event `body` of `by` queues, and forgets one that `body` says is over: with the next
+    /// message of the session that asks it, its turn's end or an interrupt, and with that session.
+    fn follow_queued(&mut self, by: Reporter<'_>, body: &Value) {
         let own = body.get("agent_id").is_none();
-        match body.get("hook_event_name").and_then(Value::as_str) {
-            // As for `Asked::over`: the turn goes on with it.
-            Some("SessionStart") if body["source"] == "compact" => {}
-            Some("UserPromptSubmit" | "Stop" | "Interrupt" | "SessionStart" | "SessionEnd") if own => {
-                self.asked.queued = None;
-            }
-            // One of a turn that was cut short is over already.
-            Some(_)
-                if harness.is_some_and(|harness| crate::agents::queues_question(harness, body))
-                    && !self.joined.was_cut_short() =>
-            {
-                let call = &body["tool_use_id"];
-                if self.asked.queued.as_ref().is_none_or(|queued| queued.call != *call) {
-                    self.asked.queued = Some(Queued {
-                        call: call.clone(),
-                        since_ms: now_ms(),
-                        over_ms: None,
-                    });
+        if let Some(queued) = self.asked.queued.as_mut()
+            && own
+            && queued.is_of(by.agent, by.session)
+        {
+            queued.aside = false;
+            match body.get("hook_event_name").and_then(Value::as_str) {
+                // As for `Asked::over`: the turn goes on with it.
+                Some("SessionStart") if body["source"] == "compact" => {}
+                Some("UserPromptSubmit" | "Stop" | "Interrupt" | "SessionStart" | "SessionEnd") => {
+                    self.asked.queued = None;
                 }
+                _ => {}
             }
-            _ => {}
         }
+        // One of a turn that was cut short is over already.
+        if let Some(agent) = by.agent.filter(|agent| crate::agents::queues_question(agent, body))
+            && !self.joined.was_cut_short()
+        {
+            let call = &body["tool_use_id"];
+            if self.asked.queued.as_ref().is_none_or(|queued| queued.call != *call) {
+                self.asked.queued = Some(Queued {
+                    agent: agent.to_string(),
+                    session: by.session.map(String::from),
+                    call: call.clone(),
+                    since_ms: now_ms(),
+                    aside: false,
+                    over_ms: None,
+                });
+            }
+        }
+    }
+
+    /// `agent`'s session `id` started in the tab, or a turn of it did. Beside a question that another session queued it is
+    /// the next conversation, after a turn that failed with no hook (`/new`, a harness started again), or one a tool of
+    /// that turn runs. The two look the same until the first session speaks again (`follow_queued`), which only the latter
+    /// lets it do; so the question goes until then. It never waits for good behind a turn that is gone, and before #797
+    /// StackADE typed beside it anyway. Not for a session known to run in the background. True when the row changed.
+    pub(super) fn another_session(&mut self, agent: &str, id: Option<&str>) -> bool {
+        let behind = self.behind_at_prompt(id);
+        match &mut self.asked.queued {
+            Some(queued) if !behind && !queued.is_of(Some(agent), id) => queued.aside = true,
+            _ => return false,
+        }
+        self.show_status()
     }
 
     /// What `typed` says to the questions in the terminal. An answer key ends every open permission request, and turns a
@@ -417,7 +474,7 @@ impl Registry {
         let by = by.into();
         let mut state = self.state.lock().unwrap();
         if let Some(entry) = state.folding_mut(by) {
-            entry.follow_queued(by.agent, body);
+            entry.follow_queued(by, body);
         }
         if let Some(entry) = state.open_folding_mut(by) {
             // Once text was typed no request is kept past the next event, which sets the row.
@@ -520,8 +577,8 @@ impl Registry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pty::{ReportedState, StatusReport};
-    use crate::registry::Relaunch;
+    use crate::pty::{Mark, ReportedState, StatusReport};
+    use crate::registry::{HarnessReport, Relaunch};
     use serde_json::json;
 
     /// A registry with tab "a", launched as `agent`.
@@ -560,6 +617,14 @@ mod tests {
         })
     }
 
+    /// The tool event of a question that Codex CLI's `session` queues.
+    fn queues(session: &str) -> Value {
+        json!({
+            "hook_event_name": "PreToolUse", "session_id": session, "tool_name": "request_user_input_async",
+            "tool_input": {"questions": []}, "tool_use_id": "call_1",
+        })
+    }
+
     /// #715: a request StackADE passed on is a question in the terminal, and nothing is written behind it, though the row
     /// has no status (live status off). A tool that ran beside it, a subagent's events and a `Stop` don't end it.
     #[test]
@@ -588,10 +653,6 @@ mod tests {
     /// question of its own.
     #[test]
     fn nothing_is_written_while_a_queued_question_waits() {
-        let queues = json!({
-            "hook_event_name": "PreToolUse", "session_id": "s1", "tool_name": "request_user_input_async",
-            "tool_input": {"questions": []}, "tool_use_id": "call_1",
-        });
         let by = |agent| Reporter {
             agent: Some(agent),
             ..Reporter::from("a")
@@ -600,7 +661,7 @@ mod tests {
             let reg = launched(agent);
             reg.process_started("a", reg.generation("a").unwrap());
             reg.live_status_off(&["codex".into()]);
-            reg.question_followed(by(agent), &queues);
+            reg.question_followed(by(agent), &queues("s1"));
             reg
         };
         for other in ["claude", "antigravity"] {
@@ -629,6 +690,143 @@ mod tests {
         }
         reg.note_typed("a", Typed::Text);
         assert!(!reg.awaits_answer("a"));
+    }
+
+    fn away() -> stackade_protocol::api::UiView {
+        stackade_protocol::api::UiView {
+            window_focused: false,
+            visible_tabs: Vec::new(),
+            main_tab: None,
+        }
+    }
+
+    /// A WSL shell, whose harness only its hooks name.
+    fn shell() -> Relaunch {
+        Relaunch {
+            elevated: false,
+            profile_id: "wsl".into(),
+            agent: None,
+            cwd: "C:/work".into(),
+            mode: None,
+            name: "WSL".into(),
+            preset: None,
+        }
+    }
+
+    fn session_of<'a>(agent: &'a str, session: &'a str) -> Reporter<'a> {
+        Reporter {
+            agent: Some(agent),
+            session: Some(session),
+            ..Reporter::from("a")
+        }
+    }
+
+    /// `by`'s session gets a message, as the hook route tells of it.
+    fn message(reg: &Registry, by: Reporter<'_>) {
+        let turn = HarnessReport::Turn {
+            agent: by.agent.unwrap(),
+            session_id: by.session,
+            dir: None,
+            starts: true,
+        };
+        reg.report_harness(by, turn);
+        reg.question_followed(by, &event("UserPromptSubmit"));
+    }
+
+    /// #797: a shell that marks no prompt keeps the name of a Codex CLI that was killed, so no event of the harness started
+    /// after it folds into the row, of whichever kind it is. Its first message ends the question all the same, in the
+    /// Sidebar Shell too. One known to run in the background says nothing of it.
+    #[test]
+    fn a_queued_question_ends_with_the_first_message_of_the_harness_started_next() {
+        let asker = session_of("codex", "s1");
+        for next in ["codex", "claude", "antigravity"] {
+            for panel in [true, false] {
+                let why = format!("{next}, Sidebar Shell: {panel}");
+                let reg = Registry::new();
+                reg.open_panel("a", shell(), "C:/work".into(), 7, || None);
+                let to_a_tab = || reg.adopt("a", shell(), "C:/work".into(), 7, || None);
+                // It started at the prompt of a shell that marks it, and runs on behind it.
+                reg.mark("a", Mark::Executed, &away());
+                reg.mark("a", Mark::PromptStart, &away());
+                message(&reg, session_of(next, "behind"));
+                reg.mark("a", Mark::Executed, &away());
+                if !panel {
+                    to_a_tab();
+                }
+                message(&reg, asker);
+                reg.question_followed(asker, &queues("s1"));
+                message(&reg, session_of(next, "behind"));
+                if panel {
+                    message(&reg, session_of(next, "s2"));
+                    to_a_tab();
+                } else {
+                    assert!(reg.awaits_answer("a"), "{why}: a run in the background");
+                    message(&reg, session_of(next, "s2"));
+                }
+                assert!(!reg.awaits_answer("a"), "{why}");
+            }
+        }
+    }
+
+    /// #797: Codex CLI reported that the turn failed while its shell was the Sidebar Shell, whose harness nothing names: the
+    /// question is over in the tab as if it had been one from the start, off the row at once and for StackADE's typing with
+    /// the next key. Another program's report says nothing of it.
+    #[test]
+    fn a_turn_reported_over_in_the_sidebar_shell_ends_its_queued_question() {
+        use crate::agents::codex::status::fold_event;
+        let asker = session_of("codex", "s1");
+        for (app, over) in [("codex", true), ("claude-code", false), ("some-tool", false)] {
+            let reg = Registry::new();
+            reg.open_panel("a", shell(), "C:/work".into(), 7, || None);
+            message(&reg, asker);
+            reg.question_followed(asker, &queues("s1"));
+            reg.update_live_event(asker, &queues("s1"), false, |prev| {
+                fold_event(prev, &queues("s1"), 1_000)
+            });
+            for state in [ReportedState::Working, ReportedState::Error] {
+                let report = StatusReport {
+                    state,
+                    kind: None,
+                    id: None,
+                    app: Some(app.into()),
+                };
+                reg.status_reported("a", 7, report);
+            }
+            reg.adopt("a", shell(), "C:/work".into(), 7, || None);
+            let state = reg.row("a").unwrap().live.unwrap().state;
+            assert_eq!(state != LiveState::NeedsQuestion, over, "{app}");
+            assert!(reg.awaits_answer("a"), "{app}: a report opens nothing");
+            reg.note_typed("a", Typed::Text);
+            assert_eq!(!reg.awaits_answer("a"), over, "{app}");
+        }
+    }
+
+    /// #797: Codex CLI was killed while its question stood, and its shell is back at the prompt, in a tab or in the Sidebar
+    /// Shell before that becomes one: nothing would end the question any more, so it goes with the harness.
+    #[test]
+    fn a_queued_question_goes_with_a_killed_harness_at_the_shells_prompt() {
+        let codex = session_of("codex", "s1");
+        for moved in ["before it asked", "after it asked", "after it was killed"] {
+            for prompt in [Mark::Finished(None), Mark::PromptStart] {
+                let why = format!("{prompt:?}, moved {moved}");
+                let reg = Registry::new();
+                reg.open_panel("a", shell(), "C:/work".into(), 7, || None);
+                let moves = |now: &str| {
+                    if moved == now {
+                        reg.adopt("a", shell(), "C:/work".into(), 7, || None);
+                    }
+                };
+                reg.mark("a", Mark::Executed, &away());
+                moves("before it asked");
+                reg.mark_hook_agent("a", "codex", Some("s1"));
+                reg.question_followed(codex, &queues("s1"));
+                moves("after it asked");
+                assert_eq!(reg.awaits_answer("a"), moved != "after it was killed", "{why}");
+                reg.mark("a", prompt.clone(), &away());
+                moves("after it was killed");
+                assert!(!reg.awaits_answer("a"), "{why}");
+            }
+        }
     }
 
     #[test]

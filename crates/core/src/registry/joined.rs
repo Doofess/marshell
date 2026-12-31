@@ -146,15 +146,20 @@ impl Entry {
     pub(super) fn hear(&mut self, report: StatusReport, now_ms: u64) {
         let harness = self.reporting_harness().map(String::from);
         let before = self.reports.standing(harness.as_deref());
-        let root_before = self.reports.root(harness.as_deref());
+        // Nothing names the harness of the shell panel's shell, but a question it queued says whose that is.
+        let speaks = harness.clone().or_else(|| self.asked.queued_by().map(String::from));
+        let root_before = self.reports.root(speaks.as_deref());
         self.reports.take(report, harness.as_deref(), now_ms);
-        if harness.is_none() || self.reporter_ended() {
+        if self.reporter_ended() {
             return;
         }
-        let root = self.reports.root(harness.as_deref());
+        let root = self.reports.root(speaks.as_deref());
         let goes_on = matches!(root, Some((_, ReportedState::Working | ReportedState::Blocked)));
         if root != root_before && !goes_on {
             self.asked.turn_reported_over(now_ms);
+        }
+        if harness.is_none() {
+            return;
         }
         // With live status off a report changes nothing on the row; the guard reads the records themselves.
         if self.reports_off() {

@@ -7,10 +7,11 @@ mod common;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use serde_json::{Value, json};
+use stackade_core::agents::codex::status::fold_event;
 use stackade_core::notify::engine::Engine;
 use stackade_core::notify::{NotifyRequest, SoundKind};
 use stackade_core::pty::{BlockedKind, Mark, ReportedState, StatusReport};
-use stackade_core::registry::Typed;
+use stackade_core::registry::{HarnessReport, Registry, Relaunch, Reporter, Typed};
 use stackade_core::server::{AppState, router};
 use stackade_protocol::api::{LiveState, LiveStatus, NotifySettings, SessionInfo, ShellFamily, UiView};
 use std::collections::{HashMap, HashSet};
@@ -121,6 +122,11 @@ fn event(agent: &str, short: &str) -> Value {
         }
         "recorded" => return recorded(&format!("codex/hooks/0.180.0/{name}")),
         _ => {}
+    }
+    if name == "SessionStart" && !about.is_empty() {
+        let mut body = event(agent, name);
+        body["source"] = json!(about);
+        return body;
     }
     if agent == "antigravity" {
         let session = "00000000-0000-4000-8000-000000000001";
@@ -233,7 +239,7 @@ impl Tab {
 
     /// Runs `steps`: `> working` is a report, `key Esc` a key, `line pending` Antigravity's status line with its flag (`line
     /// idle` without), `settled` Claude Code's Done hold, `later` some time in which nothing comes, and any other a hook
-    /// event.
+    /// event, `s2 Stop` one of another session than the tab's first.
     async fn run(&mut self, steps: &[&str]) -> &mut Self {
         for step in steps {
             // A wait is known by its millisecond, and each hook is a program of its own that has to start: no two came
@@ -261,12 +267,18 @@ impl Tab {
             } else if *step == "settled" {
                 tokio::time::sleep(SETTLE * 6).await;
             } else {
-                let role = if step.starts_with("PermissionRequest") {
+                let other = step.strip_prefix("s2 ");
+                let hook = other.unwrap_or(step);
+                let role = if hook.starts_with("PermissionRequest") {
                     "permission"
                 } else {
                     "event"
                 };
-                self.post(role, event(self.agent, step)).await;
+                let mut body = event(self.agent, hook);
+                if other.is_some() {
+                    body["session_id"] = json!("s2");
+                }
+                self.post(role, body).await;
             }
             self.look();
         }
@@ -1314,7 +1326,13 @@ async fn a_queued_questions_hook_after_the_interrupt_raises_none() {
 /// Codex CLI's compaction goes on with the same turn; a new session drops the question.
 #[tokio::test]
 async fn a_compaction_keeps_a_queued_question_and_a_new_session_drops_it() {
-    for (source, stays) in [("compact", true), ("clear", false), ("startup", false)] {
+    for (source, stays) in [
+        ("compact", true),
+        ("clear", false),
+        ("startup", false),
+        ("resume", false),
+        ("fork", false),
+    ] {
         let mut tab = Tab::open("codex").await;
         tab.run(&["SessionStart", "UserPromptSubmit", "PreToolUse:queued"])
             .await;
@@ -1323,6 +1341,176 @@ async fn a_compaction_keeps_a_queued_question_and_a_new_session_drops_it() {
         tab.post("event", start).await;
         assert_eq!(tab.closed(), stays, "{source}");
         assert_eq!(tab.live().state == LiveState::NeedsQuestion, stays, "{source}");
+    }
+}
+
+/// A turn that fails sends no hook, and a version that reports nothing says nothing at all. The conversation the person
+/// starts or picks next in the same Codex CLI, or in one started again after a crash, ends the question with its first
+/// message at the latest, though the row doesn't follow it: it began in a turn that never ended.
+#[tokio::test]
+async fn a_queued_question_of_a_failed_turn_ends_with_the_next_conversation() {
+    for failed in [None, Some("> error")] {
+        // The last one's start is lost.
+        for start in ["startup", "clear", "resume", "fork", ""] {
+            let why = format!("{failed:?} {start:?}");
+            let mut tab = Tab::open("codex").await;
+            tab.run(&[
+                "SessionStart",
+                "UserPromptSubmit",
+                "PreToolUse:queued",
+                "PostToolUse:queued",
+            ])
+            .await;
+            tab.run(failed.as_slice()).await;
+            assert!(tab.closed(), "{why}");
+            if !start.is_empty() {
+                tab.run(&[&format!("s2 SessionStart:{start}")]).await;
+            }
+            tab.run(&["s2 UserPromptSubmit"]).await;
+            assert!(!tab.closed(), "{why}");
+            assert_eq!(tab.says(), (LiveState::Working, "Working".into()), "{why}");
+            assert_eq!(tab.told(), (1, 0), "{why}");
+            assert!(!tab.reminds(), "{why}");
+            tab.run(&["s2 PreToolUse", "s2 PostToolUse", "s2 Stop"]).await;
+            assert!(!tab.closed(), "{why}");
+            assert_eq!(tab.live().state, LiveState::Working, "{why}");
+        }
+    }
+}
+
+/// A Codex CLI that a tool of the asking turn runs looks the same as the next conversation, until the turn it runs in goes
+/// on: the question is then back as the wait it was, told once.
+#[tokio::test]
+async fn a_queued_question_is_back_once_the_turn_a_nested_session_ran_in_goes_on() {
+    for reports in [true, false] {
+        for goes_on in ["PostToolUse", "PreToolUse", "SessionStart:compact"] {
+            let why = format!("{goes_on}, reports: {reports}");
+            let mut tab = Tab::open("codex").await;
+            if reports {
+                tab.run(&["> working"]).await;
+            }
+            tab.run(&["SessionStart", "UserPromptSubmit", "PreToolUse:queued", "PreToolUse"])
+                .await;
+            let asked = tab.live();
+            tab.run(&["s2 SessionStart", "s2 UserPromptSubmit", "s2 PreToolUse", "s2 Stop"])
+                .await;
+            // A subagent may outlive the turn, so its word is none of that.
+            tab.run(&["PostToolUse:sub"]).await;
+            assert_eq!(tab.live().state, LiveState::Working, "{why}");
+            assert!(!tab.closed(), "{why}");
+            tab.run(&[goes_on]).await;
+            assert_eq!(tab.says(), has_a_question(), "{why}");
+            assert_eq!(tab.live().since_ms, asked.since_ms, "{why}");
+            assert!(tab.closed(), "{why}");
+            assert_eq!(tab.told(), (1, 0), "{why}");
+            assert!(tab.reminds(), "{why}");
+            tab.run(&["Stop:recorded"]).await;
+            assert!(!tab.closed(), "{why}");
+            assert_eq!(tab.live().state, LiveState::Done, "{why}");
+        }
+    }
+}
+
+/// The turn's own prompt keeps its rules beside another session: nothing of that one opens it.
+#[tokio::test]
+async fn another_session_ends_no_request_of_the_first_one() {
+    let mut tab = Tab::open("codex").await;
+    tab.run(&[
+        "SessionStart",
+        "UserPromptSubmit",
+        "PreToolUse:queued",
+        "PermissionRequest",
+    ])
+    .await;
+    let asks = tab.live();
+    tab.run(&[
+        "s2 SessionStart",
+        "s2 UserPromptSubmit",
+        "s2 PermissionRequest",
+        "s2 Stop",
+    ])
+    .await;
+    assert_eq!(tab.live(), asks);
+    assert!(tab.closed());
+    tab.run(&["key Enter"]).await;
+    assert!(!tab.closed());
+}
+
+/// Codex CLI asks in the Sidebar Shell, where the watcher can't always see it (WSL), and the person moves that shell to a
+/// tab: the question it queued goes with it, with its time, and is told as a permission is.
+#[test]
+fn a_wait_of_the_sidebar_shell_goes_with_it_to_its_tab() {
+    let shell = || Relaunch {
+        elevated: false,
+        profile_id: "wsl".into(),
+        agent: None,
+        cwd: "C:/work".into(),
+        mode: None,
+        name: "WSL".into(),
+        preset: None,
+    };
+    let now_ms = || {
+        let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        since.unwrap().as_millis() as u64
+    };
+    let by = Reporter {
+        agent: Some("codex"),
+        session: Some("s1"),
+        ..Reporter::from("a")
+    };
+    for (asks, says) in [
+        (
+            "PermissionRequest",
+            (LiveState::NeedsPermission, "Wants to Run Command".to_string()),
+        ),
+        ("PreToolUse:queued", has_a_question()),
+    ] {
+        let reg = Registry::new();
+        let mut clock = Instant::now();
+        let mut engine = Engine::starting_at(clock - Duration::from_secs(600));
+        engine.set_view(away(), clock - Duration::from_secs(600));
+        let mut looks = || {
+            clock += Duration::from_secs(4);
+            let (rows, waits) = reg.snapshot_to_tell();
+            let settings = NotifySettings::default();
+            let none = (HashSet::new(), HashMap::new());
+            engine.observe(&rows, &waits, &[], &none.0, &none.1, &settings, NOON, clock)
+        };
+        looks();
+        reg.open_panel("a", shell(), "C:/work".into(), 7, || None);
+        for step in ["UserPromptSubmit", asks] {
+            let body = event("codex", step);
+            reg.question_followed(by, &body);
+            reg.update_live_event(by, &body, step == "UserPromptSubmit", |prev| {
+                fold_event(prev, &body, now_ms())
+            });
+        }
+        assert!(looks().is_empty(), "{asks}: the Sidebar Shell has no row");
+        std::thread::sleep(Duration::from_millis(5));
+        let moved_ms = now_ms();
+        reg.adopt("a", shell(), "C:/work".into(), 7, || None);
+        let live = reg.row("a").unwrap().live.expect("a live status");
+        assert_eq!((live.state, live.phrase), says, "{asks}");
+        assert!(live.since_ms < moved_ms, "{asks}: it waits since it was asked");
+        assert!(reg.awaits_answer("a"), "{asks}");
+        assert_eq!(reg.type_unless_asking("a", || ()), None, "{asks}");
+        let told = looks();
+        assert_eq!(told.len(), 1, "{asks}");
+        assert_eq!(told[0].banner.as_ref().unwrap().body, says.1);
+        assert!(looks().is_empty(), "{asks}: told once");
+        // Its first hook in the tab names the harness there, and the next message ends the question.
+        if asks == "PreToolUse:queued" {
+            let turn = HarnessReport::Turn {
+                agent: "codex",
+                session_id: Some("s1"),
+                dir: None,
+                starts: true,
+            };
+            reg.report_harness(by, turn);
+            assert!(reg.awaits_answer("a"));
+            reg.question_followed(by, &event("codex", "UserPromptSubmit"));
+            assert!(!reg.awaits_answer("a"));
+        }
     }
 }
 

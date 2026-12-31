@@ -339,6 +339,9 @@ impl State {
                     panel.note_behind(agent, id, watched);
                 }
                 panel.conversation_reported(agent, id, starts);
+                if starts {
+                    panel.another_session(agent, id);
+                }
                 if let Some(id) = id.filter(|_| starts) {
                     self.conversation_moved_to(by.tab_id, agent, id);
                 }
@@ -365,6 +368,7 @@ impl State {
                 panel.info.command = CommandState::Running;
             }
             Mark::Finished(_) | Mark::PromptStart => {
+                panel.asked.asker_gone();
                 panel.drop_reports();
                 panel.back_at_the_prompt();
                 panel.unreadable_left();
