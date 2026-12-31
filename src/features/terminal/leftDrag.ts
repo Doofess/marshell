@@ -9,7 +9,7 @@ const RIGHT = 2;
 const LEFT_BIT = 1;
 const RIGHT_BIT = 2;
 
-/** How far a press may move and still be a click, in pixels: a hand shakes. */
+/** How far a press may move and still be a click wherever it ends, in pixels: a hand shakes. */
 const CLICK_MOVES = 4;
 
 type Press = { event: MouseEvent; dragged: boolean };
@@ -30,7 +30,7 @@ type Press = { event: MouseEvent; dragged: boolean };
  * text before it is looked at here. The caller stops it with the terminal.
  */
 export function holdLeftDrag(
-  term: Pick<Terminal, "modes" | "focus" | "hasSelection" | "options">,
+  term: Pick<Terminal, "modes" | "focus" | "hasSelection" | "options" | "cols" | "rows">,
   platform: Endpoint["platform"],
   element: HTMLElement,
   screen: HTMLElement,
@@ -117,6 +117,12 @@ export function holdLeftDrag(
   };
   const dragged = (now: Press, e: MouseEvent) =>
     (now.dragged ||= Math.hypot(e.clientX - now.event.clientX, e.clientY - now.event.clientY) > CLICK_MOVES);
+  /** The cell an event is over, the nearest one beside the cells, as xterm reports it. */
+  const cellOf = (e: MouseEvent) => {
+    const box = screen.getBoundingClientRect();
+    const along = (at: number, size: number, count: number) => Math.min(Math.max(Math.floor((at / size) * count), 0), count - 1);
+    return along(e.clientY - box.top, box.height, term.rows) * term.cols + along(e.clientX - box.left, box.width, term.cols);
+  };
   const onDrag = (e: MouseEvent) => {
     if (!press) return;
     if ((e.buttons & LEFT_BIT) === 0) lost();
@@ -129,7 +135,9 @@ export function holdLeftDrag(
     const moved = dragged(press, e);
     letGo();
     // A double click highlights a word, a triple click a line.
-    if (moved || term.hasSelection()) return;
+    if (term.hasSelection()) return;
+    // Guard: a longer move that ends in the cell of the press and highlights nothing is a click too, or the press would do nothing at all.
+    if (moved && cellOf(e) !== cellOf(event)) return;
     // Where the program has let the mouse go meanwhile, xterm reports neither.
     make("mousedown", LEFT_BIT, event);
     make("mouseup", 0, event);

@@ -40,7 +40,7 @@ export class Node {
     return false;
   }
   getBoundingClientRect() {
-    return { left: 0, top: 0 };
+    return { left: 0, top: 0, width: 60 * CELL.width, height: 10 * CELL.height };
   }
   /** An event the code under test made itself. */
   dispatchEvent(e: { type: string; bubbles?: boolean }) {
@@ -95,6 +95,8 @@ const BROWSER = {
 
 type Place = { clientX: number; clientY: number };
 
+const within = (n: number, least: number, most: number) => Math.min(Math.max(n, least), most);
+
 type Make = (ctor: { prototype: object }, ...args: unknown[]) => unknown;
 
 /**
@@ -122,9 +124,13 @@ export async function mouseTerminal(modes: string) {
     if (has("shouldForceSelection") || has("compositionupdate")) return make(ctor, ...args);
     if (has("getMouseReportCoords")) {
       return {
-        getMouseReportCoords: (e: Place) => ({ col: Math.floor(e.clientX / CELL.width), row: Math.floor(e.clientY / CELL.height), x: e.clientX, y: e.clientY }),
-        // As xterm rounds for a selection: from the middle of a cell on, the next one.
-        getCoords: (e: Place) => [Math.ceil((e.clientX + CELL.width / 2) / CELL.width), Math.ceil(e.clientY / CELL.height)],
+        // As xterm has it: a place beside the cells counts for the nearest one.
+        getMouseReportCoords: (e: Place) => {
+          const [x, y] = [within(e.clientX, 0, 60 * CELL.width - 1), within(e.clientY, 0, 10 * CELL.height - 1)];
+          return { col: Math.floor(x / CELL.width), row: Math.floor(y / CELL.height), x, y };
+        },
+        // For a selection, from the middle of a cell on it is the next one.
+        getCoords: (e: Place) => [within(Math.ceil((e.clientX + CELL.width / 2) / CELL.width), 1, 61), within(Math.ceil(e.clientY / CELL.height), 1, 10)],
       };
     }
     if (has("hasRenderer")) {

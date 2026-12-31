@@ -73,17 +73,12 @@ describe("a left drag with the setting off, in a program that reads the mouse", 
     expect(t.reports).toEqual([]);
   });
 
-  it("starts beside the cells too, where a drag back to where it began highlights nothing and is no click", async () => {
+  it("starts beside the cells too", async () => {
     const t = await terminal();
     t.gutter.fire("mousedown", { ...at(0), buttons: 1 });
     t.screen.fire("mousemove", { ...at(4), buttons: 1 });
     t.screen.fire("mouseup", at(4));
     expect(t.term.getSelection()).toBe("some");
-    t.screen.fire("mousedown", { ...at(4), buttons: 1 });
-    t.screen.fire("mousemove", { ...at(9), buttons: 1 });
-    t.screen.fire("mousemove", { ...at(4), buttons: 1 });
-    t.screen.fire("mouseup", at(4));
-    expect(t.term.hasSelection()).toBe(false);
     expect(t.reports).toEqual([]);
   });
 
@@ -152,9 +147,30 @@ describe("a click with the setting off, in a program that reads the mouse", () =
       t.screen.fire("mouseup", end);
       expect(t.term.hasSelection()).toBe(false);
       expect(t.reports.splice(0)).toEqual(SGR);
+      // One pixel more, and a drag has begun: here into the next letter, which it highlights, or into the next cell.
       t.drag(press, { ...end, clientX: from + 5 });
       expect(t.reports).toEqual([]);
     }
+  });
+
+  it("is one in the cell of the press however far it moved, with nothing highlighted; into another cell it is a drag", async () => {
+    const t = await terminal();
+    const place = (clientX: number, clientY: number) => ({ clientX, clientY });
+    // Across the cell, down it, and out of it and back.
+    t.drag(place(46, 2), place(49, 19));
+    expect(t.reports.splice(0)).toEqual(SGR);
+    t.screen.fire("mousedown", { ...at(4), buttons: 1 });
+    t.screen.fire("mousemove", { ...at(9), buttons: 1 });
+    t.screen.fire("mousemove", { ...at(4), buttons: 1 });
+    t.screen.fire("mouseup", at(4));
+    expect(t.reports.splice(0)).toEqual(SGR);
+    // Beside the cells a press counts for the nearest one, as xterm has it.
+    t.drag(place(-9, 2), place(-1, 19));
+    expect(t.reports.splice(0)).toEqual(["\x1b[<0;1;1M", "\x1b[<0;1;1m"]);
+    // 5 px, but over the edge of the cell: half a letter highlights none.
+    t.drag(place(46, 10), place(51, 10));
+    expect(t.term.hasSelection()).toBe(false);
+    expect(t.reports).toEqual([]);
   });
 
   it("clears an earlier highlight, and moves reach the program again", async () => {
