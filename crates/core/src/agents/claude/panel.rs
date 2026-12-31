@@ -4,7 +4,8 @@
 //! (`docs/research/2026-12-31-claude-code-waits.md`). `registry::plan` keeps what a turn wrote; here is what one event says
 //! of it, from its paths and ids alone, never from the plan's text or the person's message.
 //!
-//! Every case that isn't recorded, or that an event doesn't tell apart, counts as other work, which raises no wait.
+//! A file that isn't known to be that plan is another one, and raises no wait. What may have written one unseen (a command,
+//! a tool that isn't known) counts against the plan only after the plan's last write.
 
 use crate::agents::common::str_at;
 use serde_json::Value;
@@ -21,8 +22,8 @@ pub enum Wrote {
     Session,
     /// The conversation was compacted.
     Compacted,
-    /// The session itself wrote the panel's plan. `new`: the file wasn't there before.
-    Plan { new: bool },
+    /// The session itself wrote the panel's plan, or changed it.
+    Plan,
     /// Another file, or any by a subagent: none was seen to write the plan (the probe of 2026-12-31 had none).
     File,
     /// A command, or another tool that isn't known to write nothing. Its events don't say which files it wrote.
@@ -96,9 +97,7 @@ pub fn wrote(body: &Value) -> Option<Wrote> {
     Some(match str_at(body, "/tool_name") {
         // One that was refused or failed wrote nothing, and has no result.
         Some("Write" | "Edit" | "MultiEdit" | "NotebookEdit") if !ran => Wrote::Nothing,
-        Some("Write" | "Edit" | "MultiEdit") if !subagents && is_of_the_plan(body) => Wrote::Plan {
-            new: body["tool_response"]["type"] == "create",
-        },
+        Some("Write" | "Edit" | "MultiEdit") if !subagents && is_of_the_plan(body) => Wrote::Plan,
         Some("Write" | "Edit" | "MultiEdit" | "NotebookEdit") => Wrote::File,
         Some(tool) if WRITE_NOTHING.contains(&tool) => Wrote::Nothing,
         // Also when it only starts: one that is cut short may have written, and has no result.
@@ -222,9 +221,9 @@ mod tests {
             (recorded!("PreToolUse-panel-bash"), Some(Wrote::Unknown)),
             (recorded!("PostToolUse-panel-bash"), Some(Wrote::Unknown)),
             (recorded!("PreToolUse-panel"), Some(Wrote::Nothing)),
-            (recorded!("PostToolUse-panel"), Some(Wrote::Plan { new: true })),
-            (recorded!("PostToolUse-panel-edit"), Some(Wrote::Plan { new: false })),
-            (recorded!("PostToolUse-panel-ticks"), Some(Wrote::Plan { new: false })),
+            (recorded!("PostToolUse-panel"), Some(Wrote::Plan)),
+            (recorded!("PostToolUse-panel-edit"), Some(Wrote::Plan)),
+            (recorded!("PostToolUse-panel-ticks"), Some(Wrote::Plan)),
             (recorded!("PostToolUse-panel-file"), Some(Wrote::File)),
             (recorded!("PostToolUse-plan-mode-file"), Some(Wrote::File)),
             (recorded!("Stop-panel"), Some(Wrote::Nothing)),
@@ -332,7 +331,7 @@ mod tests {
                 "hook_event_name": "PostToolUse", "session_id": "s1", "transcript_path": conversation,
                 "tool_name": "Edit", "tool_input": {"file_path": file, "new_string": "text"},
             });
-            let says = if own { Wrote::Plan { new: false } } else { Wrote::File };
+            let says = if own { Wrote::Plan } else { Wrote::File };
             assert_eq!(wrote(&body), Some(says), "{conversation} {file}");
             body["session_id"] = Value::Null;
             assert_eq!(wrote(&body), Some(Wrote::File), "no id: {file}");

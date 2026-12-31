@@ -44,16 +44,14 @@ enum Left {
     /// The turn's start wasn't seen, so what it wrote before isn't known: it raises nothing.
     #[default]
     Unseen,
+    /// No plan to start, and no other file: nothing at all, or a command after the plan's last write, which may have
+    /// carried it out. What ran before that write counts for nothing: it is how a harness looks around, also before it
+    /// changes a plan.
     Nothing,
-    /// No file, but a command or another tool that may have written one ran. Before a new plan that is how a harness looks
-    /// around; before a change to a plan that was there, it may have carried that one out.
-    Ran,
     /// The panel's plan, and nothing after it. `since_ms`: when the wait it is now began, by which it is known: the report
     /// of an interrupt and a late `Stop` are one end.
-    Plan {
-        since_ms: Option<u64>,
-    },
-    /// More than the plan, or the panel was closed. For the rest of the turn.
+    Plan { since_ms: Option<u64> },
+    /// Another file, or the panel was closed. For the rest of the turn.
     Over,
 }
 
@@ -89,10 +87,8 @@ impl Plan {
         self.left = match (wrote, left) {
             (_, left @ (Left::Unseen | Left::Over)) => left,
             (Wrote::File, _) => Left::Over,
-            (Wrote::Plan { new: false }, Left::Ran) => Left::Over,
-            (Wrote::Plan { .. }, _) => Left::Plan { since_ms: None },
-            (Wrote::Unknown, Left::Plan { .. }) => Left::Over,
-            (Wrote::Unknown, _) => Left::Ran,
+            (Wrote::Plan, _) => Left::Plan { since_ms: None },
+            (Wrote::Unknown, _) => Left::Nothing,
             (_, left) => left,
         };
     }

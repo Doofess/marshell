@@ -1744,11 +1744,20 @@ async fn a_turn_waits_by_what_it_wrote_and_every_other_one_is_done() {
         (vec![file, ticks], false),
         ([&plan[..], &[file, ticks]].concat(), false),
         ([&[file], &plan[..]].concat(), false),
-        // By commands alone, whose events don't say what they wrote.
+        // A command's events don't say what it wrote: one after the plan's last write may have carried it out, and one
+        // before that counts for nothing.
         ([&plan[..], &bash[..]].concat(), false),
         ([&plan[..], &bash[..1]].concat(), false),
-        ([&bash[..], &[ticks]].concat(), false),
-        ([&plan[..], &bash[..], &[ticks]].concat(), false),
+        ([&[edit], &bash[..]].concat(), false),
+        ([&bash[..], &[edit], &bash[..]].concat(), false),
+        ([&bash[..], &[edit]].concat(), true),
+        ([&plan[..], &bash[..], &[edit]].concat(), true),
+        // A known limit: work done by commands alone, and then ticked off.
+        ([&bash[..], &[ticks]].concat(), true),
+        ([&plan[..], &bash[..], &[ticks]].concat(), true),
+        // Another file counts wherever it is written.
+        ([&bash[..], &[file, edit]].concat(), false),
+        ([&[edit, file], &bash[..], &[edit]].concat(), false),
         // Regular plan mode's own file, and nothing at all.
         (vec!["PostToolUse:plan-mode-file"], false),
         (vec![], false),
@@ -1966,33 +1975,38 @@ async fn another_session_in_the_tab_ends_a_plan_to_start() {
     }
 }
 
-/// #798: a comment that changes the plan is a turn of its own, and the plan waits again after it.
+/// #798: a comment that changes the plan is a turn of its own, and the plan waits again after it, also where Claude looks
+/// around with a command first.
 #[tokio::test]
 async fn a_comment_that_changes_the_plan_makes_it_wait_again() {
-    let mut tab = Tab::open("claude").await;
-    tab.run(&WROTE_THE_PLAN)
-        .await
-        .run(&["Stop:panel", "> done", "settled"])
+    for look in [&[][..], &["PreToolUse:panel-bash", "PostToolUse:panel-bash"]] {
+        let mut tab = Tab::open("claude").await;
+        tab.run(&WROTE_THE_PLAN)
+            .await
+            .run(&["Stop:panel", "> done", "settled"])
+            .await;
+        let first = tab.live().since_ms;
+        tab.run(&["> working", "UserPromptSubmit:panel"]).await;
+        assert_eq!(tab.live().state, LiveState::Working, "{look:?}");
+        tab.run(look)
+            .await
+            .run(&["PostToolUse:panel-edit", "Stop:panel", "> done", "settled"])
+            .await;
+        assert_eq!(tab.says(), has_a_plan(), "{look:?}");
+        assert!(tab.live().since_ms > first, "{look:?}");
+        assert_eq!(tab.told(), (2, 0), "{look:?}");
+        // Started: it writes, ticks the plan off, and is done.
+        tab.run(&[
+            "> working",
+            "UserPromptSubmit:panel",
+            "PostToolUse:panel-file",
+            "PostToolUse:panel-ticks",
+        ])
         .await;
-    let first = tab.live().since_ms;
-    tab.run(&["> working", "UserPromptSubmit:panel"]).await;
-    assert_eq!(tab.live().state, LiveState::Working);
-    tab.run(&["PostToolUse:panel-edit", "Stop:panel", "> done", "settled"])
-        .await;
-    assert_eq!(tab.says(), has_a_plan());
-    assert!(tab.live().since_ms > first);
-    assert_eq!(tab.told(), (2, 0));
-    // Started: it writes, ticks the plan off, and is done.
-    tab.run(&[
-        "> working",
-        "UserPromptSubmit:panel",
-        "PostToolUse:panel-file",
-        "PostToolUse:panel-ticks",
-    ])
-    .await;
-    tab.run(&["Stop:panel", "> done", "settled"]).await;
-    assert_eq!(tab.says(), (LiveState::Done, "Done".into()));
-    assert_eq!(tab.told(), (2, 1));
+        tab.run(&["Stop:panel", "> done", "settled"]).await;
+        assert_eq!(tab.says(), (LiveState::Done, "Done".into()), "{look:?}");
+        assert_eq!(tab.told(), (2, 1), "{look:?}");
+    }
 }
 
 /// #798: what a plan's turn may still go through: Esc before the row says Done, a `Stop` hook that has the turn go on, a
