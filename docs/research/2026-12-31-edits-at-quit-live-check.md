@@ -47,3 +47,19 @@ The quit from the tray was not run (real input). By reading, it takes the same p
 - The comment popup of a note in a large PDF, and a box being typed in a large PDF (the three "still typing" cases used small PDFs).
 - Plain quits were run once each.
 - Spoiled runs of the check's own scripts are not counted: two at the first start (nothing was typed), and a few that stopped on a wrong selector before any X.
+
+## Second part, 2026-12-31, 08:33 to 08:36: finding 1 fixed at `b283753b`
+
+Build: this branch with `worktree-agent-af5475ff04e02275b` merged in (app code equal to `b283753b`'s). Same scratch, method and kind of X (a CDP click with its `pointerdown`), no shell, new small PDFs with two lines of text (`c04` to `c07`). 4 starts.
+
+| Check | Result |
+| --- | --- |
+| A first comment being typed, X at once | Pass, 2 of 2. The draft has the whole text with the last key typed right before X; the next start showed the tab unsaved and the popup with the text. Hidden +68, +60; gone +94, +95 |
+| A saved comment reopened and extended, X at once | Pass, 1 of 1. The file keeps "saved words", the draft has the whole new text, offered at the next start. Hidden +60; gone +94 |
+| A press on the page while typing | Pass. The popup closed and the note has the text |
+| Esc and Cancel | Pass, 1 each. Both dropped what was typed in the popup |
+| An untouched popup (a two-line comment, saved), then a press outside | Pass. The tab is not marked unsaved and there is no draft |
+| A click on the other note's comment button while typing | Pass. The first note keeps the text and the second's popup opens |
+| A click on the other highlight itself while typing | The first note keeps the text and the popup closes. No popup opens for the second: the click was on the highlight, not on its comment button |
+
+The app's log has no "did not come" line. Real mouse, tray, Alt+F4 and the taskbar were again not tried.
