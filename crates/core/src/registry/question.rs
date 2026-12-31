@@ -13,7 +13,7 @@
 
 use super::joined::waits;
 use super::program_status::now_ms;
-use super::{Entry, Registry, Reporter, State};
+use super::{Entry, Registry, Reporter, State, ViewSource};
 use crate::agents::claude::status::is_question_tool;
 use crate::agents::common::{WORKING, blank};
 use serde_json::Value;
@@ -324,8 +324,8 @@ impl Entry {
     /// is back from behind another session's (`another_session`), or over: with the session's next message, its turn's end
     /// or an interrupt, and with the session itself. Whatever harness the row names, if any, and whichever session it
     /// follows (`takes_reports_of`): who asked says whose word it is, and nobody else could end it. True when the row
-    /// changed.
-    fn asker_spoke(&mut self, by: Reporter<'_>, body: &Value) -> bool {
+    /// changed. `view`: as `Entry::count_turn` takes it.
+    fn asker_spoke(&mut self, by: Reporter<'_>, body: &Value, view: &ViewSource) -> bool {
         let own = body.get("agent_id").is_none();
         let Some(queued) = self.asked.queued.as_mut() else {
             return false;
@@ -334,16 +334,21 @@ impl Entry {
             return false;
         }
         queued.aside = false;
+        // Shown now: a row that names no harness, or another, folds nothing of the event.
         match body.get("hook_event_name").and_then(Value::as_str) {
             // As for `Asked::over`: the turn goes on with it.
-            Some("SessionStart") if body["source"] == "compact" => {}
-            Some("UserPromptSubmit" | "Stop" | "Interrupt" | "SessionStart" | "SessionEnd") => {
+            Some("SessionStart") if body["source"] == "compact" => self.show_status(),
+            // The turn that asked goes on too, so what another session finished behind the question is no news now.
+            Some("UserPromptSubmit") => {
                 self.asked.queued = None;
+                self.show_uncounted()
             }
-            _ => {}
+            Some("Stop" | "Interrupt" | "SessionStart" | "SessionEnd") => {
+                self.asked.queued = None;
+                self.show_and_count(false, view)
+            }
+            _ => self.show_status(),
         }
-        // Shown now: a row that names no harness, or another, folds nothing of the event.
-        self.show_status()
     }
 
     /// Raises the question that hook event `body` of `by` queues.
@@ -353,7 +358,8 @@ impl Entry {
             && !self.joined.was_cut_short()
         {
             let call = &body["tool_use_id"];
-            if self.asked.queued.as_ref().is_none_or(|queued| queued.call != *call) {
+            let again = |queued: &Queued| queued.call == *call && queued.is_of(by.agent, by.session);
+            if !self.asked.queued.as_ref().is_some_and(again) {
                 self.asked.queued = Some(Queued {
                     agent: agent.to_string(),
                     session: by.session.map(String::from),
@@ -382,8 +388,8 @@ impl Entry {
     }
 
     /// Another session than the one that asks `queued` ended (`Questions::take_anothers`), or took that one's place on the
-    /// row (`Questions::take_aside`): the question stays. `had_status`:
-    /// the row had a status until then. True when the row changed.
+    /// row (`Questions::take_aside`): the question stays. `had_status`: the row had a status until then. True when the row
+    /// changed.
     pub(super) fn still_queued(&mut self, queued: Queued, had_status: bool) -> bool {
         let alone = queued.alone || (had_status && self.hooked.is_none());
         self.asked.queued = Some(Queued { alone, ..queued });
@@ -517,8 +523,9 @@ impl Registry {
     /// (`Entry::asker_spoke`).
     pub fn question_followed<'a>(&self, by: impl Into<Reporter<'a>>, body: &Value) {
         let by = by.into();
+        let view = self.view_source();
         let mut state = self.state.lock().unwrap();
-        self.hear_asker(&mut state, by, body);
+        self.hear_asker(&mut state, by, body, &view);
         if let Some(entry) = state.folding_mut(by) {
             entry.queue_question(by, body);
         }
@@ -533,13 +540,14 @@ impl Registry {
     /// Permission request `request` arrived: a word of the turn that asks for it, which brings back a question the turn
     /// queued (`Entry::asker_spoke`). Call it for each one, also one the row doesn't take (`question_asked`).
     pub fn asker_asks<'a>(&self, by: impl Into<Reporter<'a>>, request: &Value) {
-        self.hear_asker(&mut self.state.lock().unwrap(), by.into(), request);
+        let view = self.view_source();
+        self.hear_asker(&mut self.state.lock().unwrap(), by.into(), request, &view);
     }
 
-    /// `Entry::asker_spoke`, in the open row or the shell panel's shell. Broadcasts when the row changed.
-    fn hear_asker(&self, state: &mut State, by: Reporter<'_>, body: &Value) {
-        let changed = state.reported_by_mut(by).is_some_and(|e| e.asker_spoke(by, body));
-        if changed && state.open.iter().any(|e| e.info.tab_id == by.tab_id) {
+    /// `Entry::asker_spoke`, in the open row or the shell panel's shell, whose turns the window is told too. Broadcasts when
+    /// either changed. Only for the process the tab runs: the word of one that a Restart replaced is of another question.
+    fn hear_asker(&self, state: &mut State, by: Reporter<'_>, body: &Value, view: &ViewSource) {
+        if state.reported_by_mut(by).is_some_and(|e| e.asker_spoke(by, body, view)) {
             self.tx.send_replace(state.snapshot());
         }
     }
@@ -750,6 +758,34 @@ mod tests {
         }
         reg.note_typed("a", Typed::Text);
         assert!(!reg.awaits_answer("a"));
+    }
+
+    /// #797: a Restart came after the hook route judged an old process's call (`server::hook::post` asks first, with no lock
+    /// held), and the conversation goes on in the new process, which queued a question of its own. The old one's word is no
+    /// word of that: it neither ends it nor brings it back from behind another session.
+    #[test]
+    fn a_replaced_processs_word_says_nothing_of_the_new_ones_queued_question() {
+        for name in ["UserPromptSubmit", "Stop", "Interrupt", "SessionStart", "SessionEnd"] {
+            let reg = launched("codex");
+            let of = |session, generation| Reporter {
+                generation: Some(generation),
+                ..session_of("codex", session)
+            };
+            let old = reg.generation("a").unwrap();
+            let (_, new) = reg.begin_restart("a", None).unwrap();
+            reg.process_started("a", new);
+            reg.question_followed(of("s1", new), &queues("s1"));
+            reg.question_followed(of("s1", old), &event(name));
+            assert!(reg.awaits_answer("a"), "{name}: it stands");
+            message(&reg, of("s2", new));
+            reg.question_followed(of("s1", old), &event("PreToolUse"));
+            reg.asker_asks(of("s1", old), &request());
+            assert!(!reg.awaits_answer("a"), "{name}: it stays behind");
+            reg.question_followed(of("s1", new), &event("PreToolUse"));
+            assert!(reg.awaits_answer("a"), "{name}: back");
+            reg.question_followed(of("s1", new), &event(name));
+            assert!(!reg.awaits_answer("a"), "{name}: its own");
+        }
     }
 
     fn away() -> stackade_protocol::api::UiView {

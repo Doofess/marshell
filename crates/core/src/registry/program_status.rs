@@ -197,6 +197,11 @@ impl Reports {
         self.spoke.map(|(harness, _)| harness)
     }
 
+    /// Whether the live status of `harness` is switched off.
+    pub(super) fn is_off(&self, harness: Option<&str>) -> bool {
+        harness.is_some_and(|harness| self.off.iter().any(|off| off == harness))
+    }
+
     /// The waits of `harness` that stand, the oldest first.
     pub(super) fn standing(&self, harness: Option<&str>) -> Vec<Standing> {
         let of = self.records.iter().filter(|r| r.waits() && Some(r.harness) == harness);
@@ -327,8 +332,7 @@ impl Entry {
 
     /// Whether the live status of the row's harness is switched off.
     pub(super) fn reports_off(&self) -> bool {
-        let harness = self.reporting_harness();
-        harness.is_some_and(|harness| self.reports.off.iter().any(|off| off == harness))
+        self.reports.is_off(self.reporting_harness())
     }
 
     /// Where the wait that counts is: the oldest of the row's harness. None once its session ended.

@@ -2990,8 +2990,11 @@ mod tests {
             assert_eq!(res.status(), StatusCode::NO_CONTENT);
         }
 
-        /// Whether the question stands: the row and the guard on StackADE's typing say the same of it.
+        /// Whether the question stands: the row and the guard on StackADE's typing say the same of it, and so does what the
+        /// window was last told.
         fn asks(&self, why: &str) -> bool {
+            let told = self.st.registry().subscribe().borrow().sessions[0].live.clone();
+            assert_eq!(told, row_of(&self.st).live, "{why}: told to the window");
             let shown = live_of(&self.st) == Some(LiveState::NeedsQuestion);
             assert_eq!(
                 self.st.registry().awaits_answer("a"),
@@ -3080,6 +3083,11 @@ mod tests {
             tab.run(&["s2 PostToolUse", "s2 Stop"]).await;
             assert!(!tab.asks(why), "{why}: over");
             assert_eq!(live_of(&tab.st), Some(LiveState::Done), "{why}");
+            // `hook` gives every session's question the same call id, as one that names none would have.
+            tab.run(&["s2 UserPromptSubmit", "s2 PreToolUse:queued"]).await;
+            assert!(tab.asks(why), "{why}: its own question");
+            tab.run(&["s2 Stop"]).await;
+            assert!(!tab.asks(why), "{why}: over with its turn");
         }
     }
 
@@ -3219,6 +3227,89 @@ mod tests {
                 tab.st.registry().note_typed("a", crate::registry::Typed::Text);
                 assert_eq!(!tab.st.registry().awaits_answer("a"), over, "{why}");
             }
+        }
+    }
+
+    /// #797: another session finished its turn on the row while the question showed before it. That turn counts as the
+    /// question goes with its own turn. The asker's next message ends the question too, but its turn goes on, so nothing is
+    /// counted then, nor with what the harness reports next.
+    #[tokio::test]
+    async fn a_turn_that_finished_behind_a_moved_question_counts_once_the_asking_turn_is_over() {
+        let tab = Moved::new(true).await;
+        let finished = || row_of(&tab.st).turns.finished;
+        let behind: [&[&str]; 2] = [
+            &["c1 PreToolUse", "c1 Stop"],
+            &["s2 SessionStart", "s2 UserPromptSubmit", "s1 PostToolUse", "s2 Stop"],
+        ];
+        for steps in behind {
+            for (over, counts) in [
+                ("Stop", 1),
+                ("Interrupt", 1),
+                ("SessionStart", 1),
+                ("SessionEnd", 1),
+                ("UserPromptSubmit", 0),
+            ] {
+                let why = format!("{steps:?}, {over}");
+                if over == "SessionStart" && steps[0] == "s2 SessionStart" {
+                    // It takes the row back from the other Codex CLI session, whose status goes, as on any row.
+                    continue;
+                }
+                tab.again().await;
+                tab.run(steps).await;
+                // Claude Code's Done is held for a moment.
+                tab.st.registry().settle_done(Reporter {
+                    generation: Some(7),
+                    ..Reporter::from("a")
+                });
+                assert!(tab.asks(&why), "{why}");
+                assert_eq!(finished(), 0, "{why}: behind the question");
+                tab.hook("s1", over).await;
+                assert_eq!(live_of(&tab.st), Some(LiveState::Done), "{why}");
+                assert_eq!(finished(), counts, "{why}");
+                let report = crate::pty::StatusReport {
+                    state: crate::pty::ReportedState::Working,
+                    kind: None,
+                    id: None,
+                    app: Some("codex".into()),
+                };
+                tab.st.registry().status_reported("a", 7, report);
+                tab.hook("s1", "PostToolUse").await;
+                assert_eq!(finished(), counts, "{why}: once");
+            }
+        }
+    }
+
+    /// #797: with a harness's live status switched off its question shows on no row, with a status under it or none, and no
+    /// question shows on the row of a harness whose own is off. StackADE's typing stays closed until the question is over.
+    #[tokio::test]
+    async fn a_moved_question_shows_nowhere_with_live_status_off_and_keeps_the_guard() {
+        const ALONE: &[&str] = &["c1 PreToolUse", "c1 SessionEnd", "s1 PreToolUse"];
+        let tab = Moved::new(true).await;
+        let switch_off = |harnesses: &[&str]| {
+            let off: Vec<String> = harnesses.iter().map(|h| h.to_string()).collect();
+            tab.st.0.settings.lock().unwrap().status_off = off.clone();
+            tab.st.registry().live_status_off(&off);
+        };
+        for (steps, off, next, says) in [
+            (ALONE, "codex", "s1 PostToolUse", None),
+            (&["c1 PreToolUse"], "codex", "s1 PostToolUse", Some(LiveState::Working)),
+            (ALONE, "claude", "c2 PreToolUse", Some(LiveState::NeedsQuestion)),
+            (&["c1 PreToolUse", "c1 SessionEnd"], "claude", "c2 PreToolUse", None),
+        ] {
+            let why = format!("{steps:?}, {off} off");
+            tab.again().await;
+            tab.run(steps).await;
+            assert!(tab.asks(&why), "{why}: before");
+            switch_off(&[off]);
+            tab.run(&[next]).await;
+            assert_eq!(live_of(&tab.st), says, "{why}");
+            assert!(tab.st.registry().awaits_answer("a"), "{why}: the guard");
+            switch_off(&[]);
+            assert!(tab.asks(&why), "{why}: on again");
+            switch_off(&[off]);
+            tab.run(&["s1 Stop"]).await;
+            assert!(!tab.st.registry().awaits_answer("a"), "{why}: over");
+            switch_off(&[]);
         }
     }
 

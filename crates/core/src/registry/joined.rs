@@ -434,7 +434,11 @@ impl Entry {
         let mut known: Vec<u64> = self.asked.said_at().collect();
         known.extend(self.hooked.as_ref().filter(|live| waits(live)).map(|l| l.since_ms));
         self.joined.over.retain(|at| known.contains(at));
-        let mut live = self.hooked.clone().or_else(|| self.asked.queued_alone());
+        // Its asker's live status has the say, whatever harness the row names; a row of a harness whose own is off says
+        // nothing by itself.
+        let asker_off = self.reports.is_off(self.asked.queued_by());
+        let alone = || self.asked.queued_alone().filter(|_| !asker_off && !self.reports_off());
+        let mut live = self.hooked.clone().or_else(alone);
         if let Some(live) = &mut live {
             if let Some(at) = wait {
                 self.reports.says(at).put_on(live);
@@ -446,7 +450,7 @@ impl Entry {
             }
             // Beside the turn, so whatever else waits shows before it.
             if !waits(live)
-                && let Some(queued) = self.asked.queued()
+                && let Some(queued) = self.asked.queued().filter(|_| !asker_off)
             {
                 queued.put_on(live);
             }
@@ -515,6 +519,15 @@ impl Entry {
             self.count_turn(before, failed, view);
         }
         self.clear_stuck_outside_working();
+        changed
+    }
+
+    /// `show_status`, where a finished turn that shows now is not to be counted, nor later. True when the row changed.
+    pub(super) fn show_uncounted(&mut self) -> bool {
+        let changed = self.show_status();
+        if self.info.live.as_ref().is_some_and(|live| !waits(live)) {
+            self.joined.counted = turns::key(self.info.live.as_ref());
+        }
         changed
     }
 }
