@@ -715,8 +715,14 @@ async fn idle_and_working_change_nothing_on_a_done_row() {
             tab.run(&after).await;
             assert_eq!(tab.live(), done, "{agent} {after:?}");
             assert_eq!((tab.told(), tab.unread()), ((0, 1), 1), "{agent} {after:?}");
-            // And the next message is a turn as ever.
-            tab.run(&turn(agent)[usize::from(agent == "claude")..]).await;
+            // And the next message is a turn as ever, also where its hook comes before its report.
+            let message = match agent {
+                "antigravity" => "PreInvocation",
+                _ => "UserPromptSubmit",
+            };
+            tab.run(&[message]).await;
+            assert_eq!(tab.live().state, LiveState::Working, "{agent} {after:?}");
+            tab.run(&["> working", "PreToolUse"]).await;
             assert_eq!(tab.live().state, LiveState::Working, "{agent} {after:?}");
         }
     }
