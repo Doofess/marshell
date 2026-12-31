@@ -42,6 +42,10 @@ export class Node {
   getBoundingClientRect() {
     return { left: 0, top: 0 };
   }
+  /** An event the code under test made itself. */
+  dispatchEvent(e: { type: string; bubbles?: boolean }) {
+    return !this.fire(e.type, { ...e, bubbles: e.bubbles === true });
+  }
   /** Whether a listener called `preventDefault`. */
   fire(type: string, fields: Record<string, unknown>) {
     let stopped = false;
@@ -65,7 +69,7 @@ export class Node {
       }
     };
     pass([...path].reverse(), true);
-    pass(path, false);
+    pass(fields.bubbles === false ? [this] : path, false);
     return prevented.mock.calls.length > 0;
   }
 }
@@ -82,13 +86,20 @@ const BROWSER = {
   cancelAnimationFrame() {},
   setInterval: () => 1,
   clearInterval() {},
+  MouseEvent: class {
+    constructor(readonly type: string, init: object) {
+      Object.assign(this, init);
+    }
+  },
 };
+
+type Place = { clientX: number; clientY: number };
 
 type Make = (ctor: { prototype: object }, ...args: unknown[]) => unknown;
 
 /**
  * A real xterm.js opened on fake elements: its own mouse, key, clipboard and selection code run as they do in the window, and only
- * what draws or measures is a stand-in. Mouse events say their place in cells (`at`).
+ * what draws or measures is a stand-in. `at` gives a mouse event the place of a cell.
  */
 export async function mouseTerminal(modes: string) {
   const doc = new Node();
@@ -111,17 +122,18 @@ export async function mouseTerminal(modes: string) {
     if (has("shouldForceSelection") || has("compositionupdate")) return make(ctor, ...args);
     if (has("getMouseReportCoords")) {
       return {
-        getMouseReportCoords: (e: { col: number; row: number }) => ({ col: e.col, row: e.row, x: 0, y: 0 }),
-        getCoords: (e: { col: number; row: number }) => [e.col + 1, e.row + 1],
+        getMouseReportCoords: (e: Place) => ({ col: Math.floor(e.clientX / CELL.width), row: Math.floor(e.clientY / CELL.height), x: e.clientX, y: e.clientY }),
+        // As xterm rounds for a selection: from the middle of a cell on, the next one.
+        getCoords: (e: Place) => [Math.ceil((e.clientX + CELL.width / 2) / CELL.width), Math.ceil(e.clientY / CELL.height)],
       };
     }
     if (has("hasRenderer")) {
-      const dimensions = { css: { cell: CELL, canvas: { width: 60 * CELL.width, height: 10 * CELL.height } } };
+      const dimensions = { css: { cell: CELL, canvas: { width: 60 * CELL.width, height: 10 * CELL.height } }, device: { cell: CELL } };
       return new Proxy({}, { get: (_t, key) => (key === "dimensions" ? dimensions : drawing) });
     }
     // No link under the pointer: a double click selects a word.
     if (has("currentLink")) return new Proxy({}, { get: (_t, key) => (key === "currentLink" ? undefined : drawing) });
-    if (has("isFocused")) return { window: BROWSER, isFocused: true, dispose() {} };
+    if (has("isFocused")) return { window: BROWSER, isFocused: true, dpr: 1, dispose() {} };
     return drawing;
   };
   const outer = globalThis as { window?: unknown };
@@ -164,4 +176,4 @@ export async function mouseTerminal(modes: string) {
 /** What Claude Code asks for: buttons, drags, any motion, in SGR. */
 export const CLAUDE = "\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h";
 
-export const at = (col: number, row = 0) => ({ col, row, clientX: col * CELL.width, clientY: row * CELL.height + CELL.height / 2 });
+export const at = (col: number, row = 0) => ({ clientX: col * CELL.width, clientY: row * CELL.height + CELL.height / 2 });

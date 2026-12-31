@@ -14,8 +14,7 @@ export type Highlight = {
  * those lines while the highlight stands, and xterm would then give what is drawn there now. While `on()`, letting go copies it too.
  * `tell` hears a failed copy, never the text.
  *
- * It holds for StackADE's own highlight alone. In a program that reads the mouse a plain drag is the program's, and xterm highlights
- * with Shift. Called once the terminal is open, with xterm's own element, so xterm hears each event first.
+ * It holds for StackADE's own highlight alone. Whose a plain drag is in a program that reads the mouse, leftDrag.ts says. Called once the terminal is open, with xterm's own element, so xterm hears each event first.
  */
 export function trackHighlight(
   term: Pick<Terminal, "hasSelection" | "getSelection" | "clearSelection" | "onSelectionChange" | "textarea">,

@@ -35,6 +35,8 @@ export function holdLinkClicks(platform: Endpoint["platform"]) {
   let overLink = false;
   let held = false;
   return {
+    /** Whether a click held with these keys opens the link under the pointer. */
+    opens: (press: Pick<MouseEvent, "ctrlKey" | "metaKey">): boolean => overLink && modifierHeld(platform, press),
     /** The provider, whose links all open in StackADE. */
     provider: (inner: ILinkProvider): ILinkProvider => ({
       provideLinks: (y, callback) =>
