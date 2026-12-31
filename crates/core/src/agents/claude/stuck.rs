@@ -2,6 +2,7 @@
 
 use crate::stuck::StuckSignal;
 use serde_json::Value;
+use std::hash::{Hash, Hasher};
 
 /// What one hook event means to the stuck tracker. A tool call's key sorts the JSON keys, so the
 /// same call is the same key however the input happens to be ordered.
@@ -11,7 +12,15 @@ pub fn stuck_signal(body: &Value) -> StuckSignal {
         Some("PreToolUse") => {
             let mut key = serde_json::json!([body.get("tool_name"), body.get("tool_input")]);
             key.sort_all_objects();
-            StuckSignal::Call(key.to_string())
+            let key = key.to_string();
+            // The tracker keeps the key, and the text of a panel's plan is kept nowhere (#798).
+            StuckSignal::Call(if super::panel::is_kept_as_a_plan(&body["tool_input"]) {
+                let mut hasher = std::hash::DefaultHasher::new();
+                key.hash(&mut hasher);
+                format!("plan {:x}", hasher.finish())
+            } else {
+                key
+            })
         }
         _ => StuckSignal::Progress,
     }
@@ -37,6 +46,35 @@ mod tests {
         assert_ne!(key_of(&body), key_of(&other));
         let named = json!({"hook_event_name": "PreToolUse", "tool_name": "Other", "tool_input": {"command": "pwd"}});
         assert_ne!(key_of(&body), key_of(&named));
+    }
+
+    /// #798: the tracker keeps the last calls' keys, and none of them holds the text of the panel's plan. Two writes of it
+    /// are still two calls.
+    #[test]
+    fn a_plans_text_is_in_no_key() {
+        let text = include_str!("../../../tests/fixtures/claude/2.1.358/PreToolUse-panel.json");
+        let first: Value = serde_json::from_str(text).unwrap();
+        let mut second = first.clone();
+        second["tool_input"]["content"] = json!("# Plan\n\nstand-in step 2");
+        for body in [&first, &second] {
+            assert!(!key_of(body).contains("stand-in step"));
+            assert_eq!(key_of(body), key_of(&body.clone()));
+        }
+        assert_ne!(key_of(&first), key_of(&second));
+        // The call alone tells it: whose plan it is makes no difference to the key, and any other file's key is as it was.
+        let mut unnamed = first.clone();
+        unnamed["session_id"] = Value::Null;
+        unnamed["transcript_path"] = Value::Null;
+        assert_eq!(key_of(&unnamed), key_of(&first));
+        for path in [
+            r"C:\work\plan-for-review.md",
+            r"C:\c\plans\s1-drafts\notes.md",
+            r"C:\c\plans\words.md",
+        ] {
+            let mut other = first.clone();
+            other["tool_input"]["file_path"] = json!(path);
+            assert!(key_of(&other).contains("stand-in step"), "{path}");
+        }
     }
 
     #[test]

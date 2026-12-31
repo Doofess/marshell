@@ -123,6 +123,30 @@ This answers #695's "Esc at a plan approval leaves the row on Working": the hook
 - Stand-ins: the session, prompt and scratch folder ids, every path, `effort`, and the end of the plan's text. A plan's input may hold more fields after the cut.
 - Left out, since only their names are known: `context_window` and `model`, and `duration_ms` of the result.
 
+## The side panel, probed (#798)
+
+Claude Code 2.1.358 with Sonnet 5.6 in a scratch config folder on 2026-12-31, with a hook logger that kept whole bodies, the terminal's output beside it. This answers probe 1 below.
+
+- **The plan's file** is `<config folder>\plans\<session id>-drafts\plan-for-review.md`, written with `Write` and changed with `Edit`. The same event's `transcript_path` is `<config folder>\projects\<project>\<session id>.jsonl`. Regular plan mode writes `plans\<words>-of-<session id>.md`.
+- **A turn** has one `prompt_id` in all its events, new with each `UserPromptSubmit`. A line run with `!` ends with a `Stop` that has a new one and no `UserPromptSubmit`. `SessionEnd` has one of its own, and `SessionStart` none.
+- **The turn's end:** `PostToolUse`, about 1.3 s later `Stop`, and 30 ms after that the report `done`. Esc between the two gives the report `idle` after 80 ms and no `Stop`; Esc 50 ms before the `Stop` gave both, the hook first. The panel stayed open with "[ Start ]" in each.
+- **Starting it** sends "Start the plan" as a message, and a comment sends one that begins "On the plan:". Esc in the prompt box and a click on ✕ close the panel with no event; → and `/plan open` open it again, with none either.
+- **The keyboard** stays in the prompt box at the left while the panel is open. The panel's foot says "enter to start · → to comment · esc to close": Enter on an empty box starts the plan, typed text goes into the box and Enter then sends that text, and after → typed text is a comment. Esc in the comment view goes back and leaves the panel open.
+- **Not told apart:** a command's result doesn't say whether it wrote a file. After a plan was carried out by commands alone, or in the turn that wrote it, Claude Code's own panel still offered "[ Start ]".
+- **Not tried:** a subagent that writes the plan or another file, a compaction with the panel open, and a config folder in WSL.
+
+### Recorded bodies (#798)
+
+The files of `crates/core/tests/fixtures/claude/2.1.358/` with `-panel` in their name, and `PostToolUse-plan-mode-file.json`, are whole bodies of that log.
+
+- As recorded: every key and its order, the event, tool, notification type and message, `reason`, `source`, `type`, `permission_mode` but the one named below, `effort`, `model`, `context_window`, `duration_ms` and the flags.
+- Stand-ins:
+  - every id: the session `…0001` (`…0005` after `/clear`), the turn's `prompt_id` `…0002` (`…0003` for the line run with `!` and for `SessionEnd`), `tool_use_id` `toolu_` and a number, and the subagent's `a0000000000000001`. The change of a comment and the ticks were turns of their own, and have the first turn's `prompt_id` here;
+  - every path: the config folder `C:\Users\user\.claude`, the project `C:\work\proj` and its folder name, the scratch folder, the written file `a.txt` and plan mode's `stand-in-name`;
+  - every text: the prompt, the plan and its changes with the line numbers of their patch, the other file's content, the last answer, the command's folder and its output;
+  - the subagent's `permission_mode`, whose recorded one was from a session in plan mode.
+- Checked with `cargo test -p stackade-core --test fixtures_scrubbed` (ids, addresses and the user's folder), and by a search of the new files for the log's own ids, user name, folder names, plan words and tool-use ids, which found none.
+
 ## Needs a probe
 
 Common setup, when no other live check is timing: scratch `CLAUDE_CONFIG_DIR` (the signed-in `lc-1228-1/cc` serves 1 to 3), a hook logger on all 34 events with no matcher that writes a timestamp and the **whole input**, a fresh scratch folder, and `claude` started by hand in a terminal at least 110 columns wide.

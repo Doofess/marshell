@@ -14,9 +14,11 @@
 //! - Requests open beside each other are reported one after the other: each keeps the words and the time its hook gave it.
 //! - A question the harness queues beside its turn (`question::Queued`, #797) shows where the turn would, after any other
 //!   wait. `working` doesn't end it, and a report that the turn is over does.
+//! - A plan that a turn left to start (`registry::plan`, #798) shows in the place of that turn's end.
 //!
 //! Working and Done stay the hooks' own, and a subagent refused after its parent's turn ended gives the row its Done back.
 
+use super::plan::Plan;
 use super::program_status::Standing;
 use super::question::{Asked, Said};
 use super::{Entry, Registry, ViewSource, turns};
@@ -25,7 +27,7 @@ use crate::agents::common::{WORKING, blank};
 use crate::pty::{BlockedKind, ReportedState, StatusReport};
 use serde_json::Value;
 use stackade_protocol::api::{Attention, LiveState, LiveStatus, SessionState, SessionsSnapshot};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 /// How long after a wait began, or a turn was cut short, its own hook may still come: the harness starts a program for each
@@ -58,6 +60,8 @@ pub(super) struct Joined {
     finished: Option<Said>,
     /// The subagents whose tool runs, the one that started last at the end.
     running: Vec<String>,
+    /// The plan the turn left in its harness's side panel (#798).
+    pub(super) plan: Plan,
 }
 
 #[derive(Debug)]
@@ -467,6 +471,14 @@ impl Entry {
             Some(live) if waits(live) || matches!(live.state, LiveState::Done | LiveState::Error) => {}
             live => self.joined.counted = turns::key(live.as_ref()),
         }
+        // In place of the turn's end, once nothing else waits and that end is noted.
+        if self.reports_off() {
+            self.joined.plan.forget();
+        }
+        if let Some(live) = &mut live {
+            let cut = self.joined.was_cut_short();
+            self.joined.plan.put_on(live, cut);
+        }
         let changed = self.info.live != live || self.info.attention != attention;
         self.info.live = live;
         self.info.attention = attention;
@@ -490,7 +502,16 @@ impl Entry {
             .asked
             .queued()
             .is_some_and(|queued| queued.since_ms == shown.since_ms);
-        queued || (self.reported_wait_at().is_some() && self.joined.again == Some(shown.since_ms))
+        let plan = self.joined.plan.shows();
+        plan || queued || (self.reported_wait_at().is_some() && self.joined.again == Some(shown.since_ms))
+    }
+
+    /// What the row says beside a wait: a turn that left a plan to start is a finished one all the same. None while any
+    /// other wait shows, or nothing does.
+    fn beside_waits(&self) -> Option<LiveStatus> {
+        let mut live = self.info.live.clone()?;
+        self.joined.plan.take_off(&mut live);
+        (!waits(&live)).then_some(live)
     }
 
     fn beside_a_wait(&self, stays: impl Fn(&Attention) -> bool) -> Option<Attention> {
@@ -501,14 +522,14 @@ impl Entry {
     /// finished since the row last said something beside a wait (`turns::finished`), seen at once when `view` (read only
     /// then) shows the tab. `failed`: the event ended a turn that failed, whatever state the row shows.
     pub(super) fn count_turn(&mut self, before: Option<(LiveState, u64)>, failed: bool, view: &ViewSource) {
-        let Some(live) = self.info.live.as_ref().filter(|live| !waits(live)) else {
+        let Some(live) = self.beside_waits() else {
             return;
         };
-        if turns::finished(before, live, failed) {
+        if turns::finished(before, &live, failed) {
             let on_screen = turns::on_screen(&view(), &self.info.tab_id);
             self.turn_state.count(&mut self.info.turns, live.since_ms, on_screen);
         }
-        self.joined.counted = turns::key(self.info.live.as_ref());
+        self.joined.counted = turns::key(Some(&live));
     }
 
     /// `show_status` and `count_turn`. True when the row changed.
@@ -525,8 +546,8 @@ impl Entry {
     /// `show_status`, where a finished turn that shows now is not to be counted, nor later. True when the row changed.
     pub(super) fn show_uncounted(&mut self) -> bool {
         let changed = self.show_status();
-        if self.info.live.as_ref().is_some_and(|live| !waits(live)) {
-            self.joined.counted = turns::key(self.info.live.as_ref());
+        if let Some(live) = self.beside_waits() {
+            self.joined.counted = turns::key(Some(&live));
         }
         changed
     }
@@ -539,6 +560,9 @@ pub struct ReportedWaits {
     pub wordless: HashSet<String>,
     /// The wait is of a request that a hook told of before, and shows again.
     pub again: HashSet<String>,
+    /// The rows whose Done is the end that they showed as a plan to start (#798), each with the time of that wait
+    /// (`Plan::waited_as`).
+    pub plans: HashMap<String, u64>,
 }
 
 impl Registry {
@@ -550,9 +574,14 @@ impl Registry {
             let those = state.open.iter().filter(|entry| is(entry));
             those.map(|entry| entry.info.tab_id.clone()).collect()
         };
+        let plan = |entry: &Entry| {
+            let since_ms = entry.joined.plan.waited_as(entry.info.live.as_ref()?)?;
+            Some((entry.info.tab_id.clone(), since_ms))
+        };
         let waits = ReportedWaits {
             wordless: tabs(&|entry| entry.awaits_words()),
             again: tabs(&|entry| entry.shows_again()),
+            plans: state.open.iter().filter_map(plan).collect(),
         };
         (state.snapshot(), waits)
     }

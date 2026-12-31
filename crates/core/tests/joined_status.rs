@@ -100,12 +100,41 @@ fn recorded(path: &str) -> Value {
     body
 }
 
+/// An event of Claude Code 2.1.358 beside its plan panel (#798), as recorded, of `session`: its id is in the paths too, and
+/// the plan's own file is told by it. `about` names the fixture; with `-sub` behind it a subagent sent the event.
+fn beside_the_panel(name: &str, about: &str, session: &str) -> Value {
+    let kind = about.strip_suffix("-sub").unwrap_or(about);
+    let file = format!(
+        "{}/tests/fixtures/claude/2.1.358/{name}-{kind}.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let text = std::fs::read_to_string(&file).expect(&file);
+    let text = text
+        .replace("00000000-0000-4000-8000-000000000001", session)
+        .replace("00000000-0000-4000-8000-000000000005", session);
+    let mut body: Value = serde_json::from_str(&text).unwrap();
+    if kind != about {
+        body["agent_id"] = json!("a1");
+        body["agent_type"] = json!("general-purpose");
+    }
+    body
+}
+
+/// Whether a short name is of an event `beside_the_panel` has.
+fn is_beside_the_panel(about: &str) -> bool {
+    about.starts_with("panel") || about.starts_with("plan-mode-file")
+}
+
 /// A hook event's body as `agent` sends it, by the short names the tests use: `PreToolUse`, `PreToolUse:question` (Claude
 /// Code's question tool), `PermissionRequest:sub` (a subagent's), `Notification` (Claude Code's `permission_prompt`). As
-/// recorded: `:plan` (Claude Code 2.1.358's plan to approve), and Codex CLI 0.180.0's `:asks` (its question that holds the
-/// turn), `:queued` and `:queued2` (the one it goes on beside) and `:recorded` (a message, an end or an interrupt).
+/// recorded: `:plan` (Claude Code 2.1.358's plan to approve), `:panel` and the like (`beside_the_panel`), and Codex CLI
+/// 0.180.0's `:asks` (its question that holds the turn), `:queued` and `:queued2` (the one it goes on beside) and
+/// `:recorded` (a message, an end or an interrupt).
 fn event(agent: &str, short: &str) -> Value {
     let (name, about) = short.split_once(':').unwrap_or((short, ""));
+    if is_beside_the_panel(about) {
+        return beside_the_panel(name, about, "s1");
+    }
     match about {
         "plan" => return recorded(&format!("claude/2.1.358/{name}-plan")),
         "asks" => return recorded(&format!("codex/hooks/0.180.0/{name}-request_user_input")),
@@ -189,6 +218,8 @@ struct Tab {
     engine: Engine,
     clock: Instant,
     told: Vec<NotifyRequest>,
+    /// The messages sent of those recorded beside the plan panel: each event of a turn has its message's `prompt_id`.
+    messages: usize,
 }
 
 impl Tab {
@@ -210,6 +241,7 @@ impl Tab {
             engine,
             clock,
             told: Vec::new(),
+            messages: 0,
         };
         // The first look only records.
         tab.look();
@@ -277,6 +309,14 @@ impl Tab {
                 let mut body = event(self.agent, hook);
                 if other.is_some() {
                     body["session_id"] = json!("s2");
+                }
+                if let Some((name, about)) = hook.split_once(':').filter(|(_, about)| is_beside_the_panel(about)) {
+                    body = beside_the_panel(name, about, if other.is_some() { "s2" } else { "s1" });
+                    self.messages += usize::from(name == "UserPromptSubmit");
+                    // A line run with `!` has a turn of its own with no message.
+                    if body.get("prompt_id").is_some() && about != "panel-shell" {
+                        body["prompt_id"] = json!(format!("p{}", self.messages));
+                    }
                 }
                 self.post(role, body).await;
             }
@@ -1630,6 +1670,438 @@ async fn claude_codes_plan_to_approve_is_one_wait_in_its_own_words() {
             assert!(!tab.closed(), "{why}");
         }
     }
+}
+
+fn has_a_plan() -> (LiveState, String) {
+    (LiveState::NeedsPermission, "Has a Plan to Start".into())
+}
+
+/// A turn of Claude Code that wrote the plan of its side panel, up to its end.
+const WROTE_THE_PLAN: [&str; 5] = [
+    "SessionStart",
+    "> working",
+    "UserPromptSubmit:panel",
+    "PreToolUse:panel",
+    "PostToolUse:panel",
+];
+
+/// #798: the plan in Claude Code's side panel has no event of its own. The turn that wrote it last, and no other file, ends
+/// as a wait in place of Done, however it ended and whichever of the hook and the report tells of that first: told once,
+/// and never as a finished turn.
+#[tokio::test]
+async fn a_turn_that_leaves_a_plan_in_the_panel_waits_for_its_start() {
+    for (end, reports) in [
+        (vec!["Stop:panel", "> done", "settled"], true),
+        (vec!["> done", "Stop:panel", "settled"], true),
+        (vec!["Stop:panel", "settled", "> done"], true),
+        (vec!["Stop:panel", "settled"], false),
+        // Esc after the write: no hook says it.
+        (vec!["key Esc", "> idle"], true),
+        // And just before the end: both come, in either order.
+        (vec!["key Esc", "Stop:panel", "> idle", "settled"], true),
+        (vec!["key Esc", "> idle", "Stop:panel", "settled"], true),
+    ] {
+        let why = format!("{end:?}");
+        let mut tab = Tab::open("claude").await;
+        let kept = WROTE_THE_PLAN
+            .into_iter()
+            .filter(|step| reports || !step.starts_with("> "));
+        tab.run(&kept.collect::<Vec<_>>()).await;
+        assert_eq!(tab.live().state, LiveState::Working, "{why}: its turn goes on");
+        assert_eq!(tab.told(), (0, 0), "{why}");
+        tab.run(&end).await;
+        assert_eq!(tab.says(), has_a_plan(), "{why}");
+        let since_ms = tab.live().since_ms;
+        // What comes after such an end, as recorded.
+        tab.run(&["SubagentStop:panel", "Notification:panel-idle", "later"])
+            .await;
+        assert_eq!(tab.says(), has_a_plan(), "{why}");
+        assert_eq!(tab.live().since_ms, since_ms, "{why}");
+        assert_eq!(tab.live().detail, None, "{why}");
+        assert_eq!(tab.told(), (1, 0), "{why}");
+        assert_eq!(tab.banners(), ["Has a Plan to Start"], "{why}");
+        assert!(!tab.closed(), "{why}: StackADE's typing stays as after a Done");
+        assert!(tab.reminds(), "{why}");
+    }
+}
+
+/// #798: only what the turn wrote decides, and what isn't known to be a plan left alone is Done, or Idle after an Esc.
+#[tokio::test]
+async fn a_turn_waits_by_what_it_wrote_and_every_other_one_is_done() {
+    let plan = ["PreToolUse:panel", "PostToolUse:panel"];
+    let edit = "PostToolUse:panel-edit";
+    let ticks = "PostToolUse:panel-ticks";
+    let file = "PostToolUse:panel-file";
+    let bash = ["PreToolUse:panel-bash", "PostToolUse:panel-bash"];
+    for (wrote, waits) in [
+        (plan.to_vec(), true),
+        // A look around first, as recorded for a plan asked for in plain words, and a second thought.
+        ([&bash[..], &plan[..]].concat(), true),
+        ([&plan[..], &[edit]].concat(), true),
+        (vec![edit], true),
+        // Carried out in the same turn, and its steps ticked off after that.
+        ([&plan[..], &[file]].concat(), false),
+        (vec![file, ticks], false),
+        ([&plan[..], &[file, ticks]].concat(), false),
+        ([&[file], &plan[..]].concat(), false),
+        // A command's events don't say what it wrote: one after the plan's last write may have carried it out, and one
+        // before that counts for nothing.
+        ([&plan[..], &bash[..]].concat(), false),
+        ([&plan[..], &bash[..1]].concat(), false),
+        ([&[edit], &bash[..]].concat(), false),
+        ([&bash[..], &[edit], &bash[..]].concat(), false),
+        ([&bash[..], &[edit]].concat(), true),
+        ([&plan[..], &bash[..], &[edit]].concat(), true),
+        // A known limit: work done by commands alone, and then ticked off.
+        ([&bash[..], &[ticks]].concat(), true),
+        ([&plan[..], &bash[..], &[ticks]].concat(), true),
+        // Another file counts wherever it is written.
+        ([&bash[..], &[file, edit]].concat(), false),
+        ([&[edit, file], &bash[..], &[edit]].concat(), false),
+        // Regular plan mode's own file, and nothing at all.
+        (vec!["PostToolUse:plan-mode-file"], false),
+        (vec![], false),
+        // A subagent's look around says nothing; its files, the plan among them, and a command after the plan do.
+        (
+            [&["PreToolUse:panel-bash-sub", "PostToolUse:panel-bash-sub"], &plan[..]].concat(),
+            true,
+        ),
+        ([&["PostToolUse:panel-file-sub"], &plan[..]].concat(), false),
+        ([&plan[..], &["PostToolUse:panel-file-sub"]].concat(), false),
+        (
+            [&plan[..], &["PreToolUse:panel-bash-sub", "PostToolUse:panel-bash-sub"]].concat(),
+            false,
+        ),
+        (vec!["PostToolUse:panel-sub"], false),
+    ] {
+        for (end, state, dones) in [
+            (&["Stop:panel", "> done", "settled"][..], LiveState::Done, 1),
+            (&["key Esc", "> idle"][..], LiveState::Idle, 0),
+        ] {
+            let why = format!("{wrote:?} {end:?}");
+            let mut tab = Tab::open("claude").await;
+            tab.run(&["SessionStart", "> working", "UserPromptSubmit:panel"]).await;
+            tab.run(&wrote).await.run(end).await;
+            if waits {
+                assert_eq!(tab.says(), has_a_plan(), "{why}");
+                assert_eq!(tab.told(), (1, 0), "{why}");
+            } else {
+                assert_eq!(tab.live().state, state, "{why}");
+                assert_eq!(tab.told(), (0, dones), "{why}");
+                assert_eq!(tab.unread() as usize, dones, "{why}");
+            }
+        }
+    }
+}
+
+/// #798: each thing that ends the wait, after a turn that ended and after one that was cut short. What the row says then is
+/// what it says without a plan, and the plan's turn isn't told as Done as well.
+#[tokio::test]
+async fn a_plan_to_start_ends_with_the_next_message_esc_and_the_session() {
+    for cut in [false, true] {
+        let over = if cut { LiveState::Idle } else { LiveState::Done };
+        for (ends, state) in [
+            // The start, a comment, and any other message.
+            (vec!["UserPromptSubmit:panel"], LiveState::Working),
+            (
+                vec!["key y", "key Enter", "> working", "UserPromptSubmit:panel"],
+                LiveState::Working,
+            ),
+            // Esc closes the panel, and no event says it.
+            (vec!["key Esc"], over),
+            (vec!["key Esc", "Notification:panel-idle", "SubagentStop:panel"], over),
+            // A line run with `!` is a turn with no message.
+            (vec!["Stop:panel-shell", "settled"], LiveState::Done),
+            (vec!["SessionEnd"], LiveState::Ended),
+            // `/clear`, as recorded, `/new`, and `/resume` of another conversation.
+            (
+                vec!["SessionEnd:panel-clear", "s2 SessionStart:panel-clear"],
+                LiveState::Idle,
+            ),
+            (vec!["SessionEnd", "s2 SessionStart:startup"], LiveState::Idle),
+            (vec!["SessionEnd", "s2 SessionStart:resume"], LiveState::Idle),
+            // The same conversation again.
+            (vec!["SessionEnd", "SessionStart:resume"], LiveState::Idle),
+            // Compacted between two turns.
+            (vec!["SessionStart:compact"], LiveState::Idle),
+        ] {
+            let why = format!("{ends:?}, cut short: {cut}");
+            let mut tab = Tab::open("claude").await;
+            tab.run(&WROTE_THE_PLAN).await;
+            tab.run(if cut {
+                &["key Esc", "> idle"]
+            } else {
+                &["Stop:panel", "> done", "settled"]
+            })
+            .await;
+            assert_eq!(tab.says(), has_a_plan(), "{why}");
+            tab.run(&ends).await;
+            assert_eq!(tab.live().state, state, "{why}");
+            // A line run with `!` after a cut one is a finished turn of its own.
+            let another = usize::from(cut && ends[0] == "Stop:panel-shell");
+            assert_eq!(tab.told(), (1, another), "{why}");
+            assert!(!tab.reminds(), "{why}");
+            // The turn counts once, as every finished one.
+            let finished = !cut || another == 1;
+            assert_eq!(tab.unread(), u32::from(finished), "{why}");
+            if state == LiveState::Ended {
+                continue;
+            }
+            // Nothing of it is left: the next end in the tab is a plain one.
+            let next: &[&str] = if ends.last().unwrap().starts_with("s2") {
+                &[
+                    "s2 UserPromptSubmit:panel",
+                    "s2 PostToolUse:panel-bash",
+                    "s2 Stop:panel",
+                ]
+            } else {
+                &["UserPromptSubmit:panel", "PostToolUse:panel-bash", "Stop:panel"]
+            };
+            tab.run(next).await.run(&["> done", "settled"]).await;
+            assert_eq!(tab.live().state, LiveState::Done, "{why}");
+            assert_eq!(tab.told(), (1, another + 1), "{why}");
+        }
+    }
+}
+
+/// #798: a turn told as the plan it left is not told as Done as well, whatever the row says between, and the Done of every
+/// other turn after it is told as it always was.
+#[tokio::test]
+async fn only_the_end_that_was_told_as_a_plan_is_not_told_as_done() {
+    let ended = &["Stop:panel", "> done", "settled"][..];
+    let cut = &["key Esc", "> idle"][..];
+    for (what, end, then, told) in [
+        (
+            "/clear, then a line run with !",
+            ended,
+            &[
+                "SessionEnd:panel-clear",
+                "s2 SessionStart:panel-clear",
+                "s2 Stop:panel-shell",
+                "settled",
+            ][..],
+            (1, 1),
+        ),
+        (
+            "compacted between two turns, then a line run with !",
+            ended,
+            &["SessionStart:compact", "Stop:panel-shell", "settled"],
+            (1, 1),
+        ),
+        (
+            "cut short, then a line run with !",
+            cut,
+            &["Stop:panel-shell", "settled"],
+            (1, 1),
+        ),
+        // The row says Done all along, and one that goes on is never told again.
+        (
+            "a line run with ! at once",
+            ended,
+            &["Stop:panel-shell", "settled"],
+            (1, 0),
+        ),
+        (
+            "a background subagent asks, and gets a no",
+            ended,
+            &[
+                "PreToolUse:panel-bash-sub",
+                "PermissionRequest:sub",
+                "> blocked permission",
+                "key Esc",
+                "> done",
+            ],
+            (2, 0),
+        ),
+        // The wait has the time of the Esc, and the Done behind it that of the `Stop`.
+        (
+            "cut short, its own late Stop, then the plan closed",
+            cut,
+            &["Stop:panel", "settled", "key Esc"],
+            (1, 0),
+        ),
+    ] {
+        let mut tab = Tab::open("claude").await;
+        tab.run(&WROTE_THE_PLAN).await.run(end).await;
+        assert_eq!(tab.says(), has_a_plan(), "{what}");
+        tab.run(then).await;
+        assert_eq!(tab.says(), (LiveState::Done, "Done".into()), "{what}");
+        assert_eq!(tab.told(), told, "{what}");
+    }
+}
+
+/// #798: another session in the tab, with no word that the first one ended: a harness killed and started again where the
+/// shell marks no prompt, or one the shell runs beside it. Which of them it is isn't known, so the wait goes, and no
+/// other session's plan is this one's.
+#[tokio::test]
+async fn another_session_in_the_tab_ends_a_plan_to_start() {
+    for end in [&["key Esc", "> idle"][..], &["Stop:panel", "> done", "settled"]] {
+        for speaks in [
+            "s2 SessionStart:startup",
+            "s2 SessionStart:clear",
+            "s2 UserPromptSubmit:panel",
+        ] {
+            let why = format!("{end:?} {speaks}");
+            let mut tab = Tab::open("claude").await;
+            tab.run(&WROTE_THE_PLAN).await.run(end).await;
+            assert_eq!(tab.says(), has_a_plan(), "{why}");
+            // What it does in the middle of its life is no word of the first one.
+            tab.run(&["s2 PreToolUse:panel-bash", "s2 PostToolUse:panel-file", "s2 Stop:panel"])
+                .await;
+            assert_eq!(tab.says(), has_a_plan(), "{why}");
+            tab.run(&[speaks]).await;
+            assert_ne!(tab.says(), has_a_plan(), "{why}");
+            assert_eq!(tab.told(), (1, 0), "{why}");
+            assert!(!tab.reminds(), "{why}");
+        }
+    }
+    // One that a tool of the turn runs, or that starts as the turn ends.
+    for steps in [
+        &[
+            "PreToolUse:panel",
+            "s2 SessionStart:startup",
+            "PostToolUse:panel",
+            "Stop:panel",
+            "settled",
+        ][..],
+        &["PostToolUse:panel", "Stop:panel", "s2 SessionStart:startup", "settled"],
+    ] {
+        let mut tab = Tab::open("claude").await;
+        tab.run(&["SessionStart", "UserPromptSubmit:panel"])
+            .await
+            .run(steps)
+            .await;
+        assert_ne!(tab.says(), has_a_plan(), "{steps:?}");
+    }
+}
+
+/// #798: a comment that changes the plan is a turn of its own, and the plan waits again after it, also where Claude looks
+/// around with a command first.
+#[tokio::test]
+async fn a_comment_that_changes_the_plan_makes_it_wait_again() {
+    for look in [&[][..], &["PreToolUse:panel-bash", "PostToolUse:panel-bash"]] {
+        let mut tab = Tab::open("claude").await;
+        tab.run(&WROTE_THE_PLAN)
+            .await
+            .run(&["Stop:panel", "> done", "settled"])
+            .await;
+        let first = tab.live().since_ms;
+        tab.run(&["> working", "UserPromptSubmit:panel"]).await;
+        assert_eq!(tab.live().state, LiveState::Working, "{look:?}");
+        tab.run(look)
+            .await
+            .run(&["PostToolUse:panel-edit", "Stop:panel", "> done", "settled"])
+            .await;
+        assert_eq!(tab.says(), has_a_plan(), "{look:?}");
+        assert!(tab.live().since_ms > first, "{look:?}");
+        assert_eq!(tab.told(), (2, 0), "{look:?}");
+        // Started: it writes, ticks the plan off, and is done.
+        tab.run(&[
+            "> working",
+            "UserPromptSubmit:panel",
+            "PostToolUse:panel-file",
+            "PostToolUse:panel-ticks",
+        ])
+        .await;
+        tab.run(&["Stop:panel", "> done", "settled"]).await;
+        assert_eq!(tab.says(), (LiveState::Done, "Done".into()), "{look:?}");
+        assert_eq!(tab.told(), (2, 1), "{look:?}");
+    }
+}
+
+/// #798: what a plan's turn may still go through: Esc before the row says Done, a `Stop` hook that has the turn go on, a
+/// compaction in it, and a background subagent that asks something after it.
+#[tokio::test]
+async fn a_plan_waits_only_where_its_turn_is_over_and_its_panel_open() {
+    // The panel was closed before the held Done showed.
+    let mut tab = Tab::open("claude").await;
+    tab.run(&WROTE_THE_PLAN).await;
+    tab.run(&["Stop:panel", "> done", "key Esc", "settled"]).await;
+    assert_eq!(tab.live().state, LiveState::Done);
+    // An Esc that cuts the end short leaves it open: its report comes after the key.
+    let mut tab = Tab::open("claude").await;
+    tab.run(&WROTE_THE_PLAN).await;
+    tab.run(&["Stop:panel", "key Esc", "> idle", "settled"]).await;
+    assert_eq!(tab.says(), has_a_plan());
+    // Closed by a second Esc, before a late `Stop`; and a message cut short before its hook came. Neither is told as Done.
+    for steps in [
+        &["key Esc", "> idle", "key Esc", "Stop:panel", "settled"][..],
+        &[
+            "Stop:panel",
+            "> done",
+            "settled",
+            "> working",
+            "> idle",
+            "UserPromptSubmit:panel",
+        ],
+    ] {
+        let mut tab = Tab::open("claude").await;
+        tab.run(&WROTE_THE_PLAN).await.run(steps).await;
+        assert_eq!(tab.live().state, LiveState::Done, "{steps:?}");
+        assert_eq!(tab.told(), (1, 0), "{steps:?}");
+        assert!(!tab.reminds(), "{steps:?}");
+    }
+    // The turn goes on after its end, and ends again: with the plan alone, or not.
+    for (more, waits) in [(vec![], true), (vec!["PostToolUse:panel-file"], false)] {
+        let mut tab = Tab::open("claude").await;
+        tab.run(&WROTE_THE_PLAN).await.run(&["Stop:panel", "settled"]).await;
+        assert_eq!(tab.says(), has_a_plan());
+        tab.run(&["PreToolUse:panel"]).await;
+        assert_eq!(tab.live().state, LiveState::Working);
+        tab.run(&more).await.run(&["Stop:panel", "settled"]).await;
+        assert_eq!(tab.says() == has_a_plan(), waits, "{more:?}");
+        assert_eq!(tab.told(), if waits { (2, 0) } else { (1, 1) }, "{more:?}");
+    }
+    // Compacted in the turn that wrote it.
+    let mut tab = Tab::open("claude").await;
+    tab.run(&WROTE_THE_PLAN).await;
+    tab.run(&["SessionStart:compact", "Stop:panel", "settled"]).await;
+    assert_eq!(tab.says(), has_a_plan());
+    // A subagent's request shows first, closes the tab to StackADE's typing, and the plan comes back after it, told once.
+    let mut tab = Tab::open("claude").await;
+    tab.run(&WROTE_THE_PLAN)
+        .await
+        .run(&["Stop:panel", "> done", "settled"])
+        .await;
+    let plan = tab.live();
+    tab.run(&["PermissionRequest:sub", "> blocked permission"]).await;
+    assert_eq!(tab.says().1, "Wants to Run Bash");
+    assert!(tab.closed());
+    tab.run(&["key Esc", "> done"]).await;
+    assert_eq!((tab.says(), tab.live().since_ms), (has_a_plan(), plan.since_ms));
+    assert!(!tab.closed());
+    assert_eq!(tab.told(), (2, 0));
+    assert!(tab.reminds());
+}
+
+/// #798: the same events of a turn that failed, and of the other harnesses, say nothing of a plan.
+#[tokio::test]
+async fn no_other_turns_end_is_a_plan_to_start() {
+    let mut tab = Tab::open("claude").await;
+    tab.run(&WROTE_THE_PLAN).await.run(&["StopFailure"]).await;
+    assert_eq!(tab.live().state, LiveState::Error);
+    // The turn's start was missed, so another file may have been written before.
+    let mut tab = Tab::open("claude").await;
+    tab.run(&[
+        "SessionStart",
+        "PreToolUse:panel",
+        "PostToolUse:panel",
+        "Stop:panel",
+        "settled",
+    ])
+    .await;
+    assert_eq!(tab.live().state, LiveState::Done);
+    let mut tab = Tab::open("codex").await;
+    tab.run(&[
+        "> working",
+        "SessionStart",
+        "UserPromptSubmit:panel",
+        "PostToolUse:panel",
+    ])
+    .await;
+    tab.run(&["Stop:panel", "> done"]).await;
+    assert_eq!(tab.live().state, LiveState::Done);
+    assert_eq!(tab.told(), (0, 1));
 }
 
 /// A bell and a terminal notification say nothing in a tab whose harness reports, and raise a wait as before in one whose

@@ -170,6 +170,45 @@ async fn hook_log_keeps_the_last_200() {
     assert_eq!(got[199]["body"]["n"], 205);
 }
 
+/// #798: the plan of Claude Code's side panel is told by its path, and the hook log keeps neither its text nor the prompt
+/// that asked for it. What another file got is kept as before.
+#[tokio::test]
+async fn the_hook_log_keeps_no_text_of_the_panels_plan() {
+    let app = app();
+    let recorded = |name: &str| {
+        let file = format!(
+            "{}/tests/fixtures/claude/2.1.358/{name}.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        std::fs::read_to_string(&file).expect(&file)
+    };
+    let plan = [
+        "UserPromptSubmit-panel",
+        "PreToolUse-panel",
+        "PostToolUse-panel",
+        "PostToolUse-panel-edit",
+        "PostToolUse-panel-ticks",
+    ];
+    for name in plan.iter().chain(&["PostToolUse-panel-file"]) {
+        let text = recorded(name);
+        assert!(
+            text.contains("stand-in") != (*name == "PostToolUse-panel-file"),
+            "{name}"
+        );
+        let req = hook(Some("event"), Some("claude"), None, text.into_bytes());
+        assert_eq!(status(&app, req).await, StatusCode::NO_CONTENT);
+    }
+    let got = events(&app, None).await;
+    assert_eq!(got.len(), 6);
+    let all = serde_json::to_string(&got).unwrap();
+    assert!(!all.contains("stand-in"), "{all}");
+    for event in &got[1..5] {
+        let file = event["body"]["tool_input"]["file_path"].as_str().unwrap();
+        assert!(file.ends_with("plan-for-review.md"), "{event}");
+    }
+    assert_eq!(got[5]["body"]["tool_input"]["content"], "a\n");
+}
+
 /// #359 and #360: an older StackADE's hooks for Copilot CLI and Qwen Code, recognised harnesses now, still call the
 /// bridge. Their bodies change nothing and are kept nowhere, so the prompts they carry never reach the hook log.
 #[tokio::test]

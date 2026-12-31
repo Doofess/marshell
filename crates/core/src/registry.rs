@@ -4,6 +4,7 @@
 
 mod conversations;
 mod joined;
+mod plan;
 mod program_status;
 mod question;
 mod ssh;
@@ -1263,7 +1264,9 @@ impl Entry {
             .ok()
             .map(|d| d.as_millis() as u64);
         self.last_input_ms = now_ms;
-        let answered = self.answered_by(typed, now_ms.unwrap_or(0));
+        // By what the row shows, before the key answers anything there.
+        let dismissed = typed == Typed::Esc && self.plan_dismissed();
+        let answered = self.answered_by(typed, now_ms.unwrap_or(0)) | dismissed;
         // A step only moves in the harness's own prompt: dropped here, it would no longer keep StackADE from typing into it,
         // and the next status line would raise it anew.
         if typed == Typed::Step && self.agent_prompt {
@@ -1355,7 +1358,8 @@ impl Entry {
             return false;
         }
         let Some(Fold { live, failed_turn }) = f(self) else {
-            return false;
+            // Its event may still say that a plan waits no more (`note_plan`).
+            return self.show_status();
         };
         let changed = self.hooked.as_ref() != Some(&live);
         if changed {
@@ -2781,6 +2785,12 @@ impl Registry {
     pub fn note_typed(&self, tab_id: &str, typed: Typed) {
         let mut state = self.state.lock().unwrap();
         let Some(entry) = state.open.iter_mut().find(|e| e.info.tab_id == tab_id) else {
+            // The shell panel's shell is no row, so its keys answer nothing, but it takes a plan to the row it may become.
+            if let Some(panel) = state.panel.as_mut().filter(|e| e.info.tab_id == tab_id)
+                && typed == Typed::Esc
+            {
+                panel.plan_dismissed();
+            }
             return;
         };
         if entry.typed(typed) {
@@ -2967,6 +2977,7 @@ impl Registry {
             entry.back_at_the_prompt();
             // Also where no hook named the harness yet, in a row that was the shell panel's; shown with the reports' end below.
             entry.asked.asker_gone();
+            entry.joined.plan.forget();
             // Its row drops it with the harness's name below.
             entry.unreadable = None;
         }
