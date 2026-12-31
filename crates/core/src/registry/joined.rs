@@ -12,6 +12,8 @@
 //! - `idle` in a turn ends it as interrupted. What is still on its way from that turn doesn't start it again; the next
 //!   message does.
 //! - Requests open beside each other are reported one after the other: each keeps the words and the time its hook gave it.
+//! - A question the harness queues beside its turn (`question::Queued`, #797) shows where the turn would, after any other
+//!   wait. `working` doesn't end it, and a report that the turn is over does.
 //!
 //! Working and Done stay the hooks' own, and a subagent refused after its parent's turn ended gives the row its Done back.
 
@@ -108,6 +110,11 @@ impl Joined {
         self.queue.retain(|asked| !asked.over(body));
     }
 
+    /// The harness reported that its turn was cut short, and nothing has started another one.
+    pub(super) fn was_cut_short(&self) -> bool {
+        self.interrupted.is_some()
+    }
+
     /// The session's own turn is over, or a new one starts: its own prompts are gone, and a subagent's may still show.
     fn drop_own_requests(&mut self) {
         self.queue.retain(Asked::is_subagents);
@@ -141,12 +148,19 @@ impl Entry {
         let before = self.reports.standing(harness.as_deref());
         let root_before = self.reports.root(harness.as_deref());
         self.reports.take(report, harness.as_deref(), now_ms);
+        if harness.is_none() || self.reporter_ended() {
+            return;
+        }
+        let root = self.reports.root(harness.as_deref());
+        let goes_on = matches!(root, Some((_, ReportedState::Working | ReportedState::Blocked)));
+        if root != root_before && !goes_on {
+            self.asked.turn_reported_over(now_ms);
+        }
         // With live status off a report changes nothing on the row; the guard reads the records themselves.
-        if harness.is_none() || self.reports_off() || self.reporter_ended() {
+        if self.reports_off() {
             return;
         }
         let after = self.reports.standing(harness.as_deref());
-        let root = self.reports.root(harness.as_deref());
         for wait in before.iter().filter(|w| !after.iter().any(|a| a.began == w.began)) {
             let claimed = wait.hook_ms.is_some() || !self.joined.queue.is_empty();
             if !claimed {
@@ -423,6 +437,12 @@ impl Entry {
             {
                 under.put_on(live);
             }
+            // Beside the turn, so whatever else waits shows before it.
+            if !waits(live)
+                && let Some(queued) = self.asked.queued()
+            {
+                queued.put_on(live);
+            }
         }
         let attention = match wait {
             Some(at) if live.is_none() => Some(self.reports.attention(at, self.info.attention.as_ref())),
@@ -449,10 +469,17 @@ impl Entry {
         self.hooked.is_some() && wait.is_some_and(|at| !self.reports.in_a_hooks_words(at))
     }
 
-    /// Whether the row shows a wait that a hook told of before another one's prompt was over.
+    /// Whether the row shows a wait that a hook told of before another one's prompt was over: a request behind it, or the
+    /// question the harness queued, which may show for the first time too (the notifier knows which it told).
     fn shows_again(&self) -> bool {
-        let shown = self.info.live.as_ref().filter(|live| waits(live));
-        self.reported_wait_at().is_some() && shown.is_some_and(|live| self.joined.again == Some(live.since_ms))
+        let Some(shown) = self.info.live.as_ref().filter(|live| waits(live)) else {
+            return false;
+        };
+        let queued = self
+            .asked
+            .queued()
+            .is_some_and(|queued| queued.since_ms == shown.since_ms);
+        queued || (self.reported_wait_at().is_some() && self.joined.again == Some(shown.since_ms))
     }
 
     fn beside_a_wait(&self, stays: impl Fn(&Attention) -> bool) -> Option<Attention> {

@@ -557,6 +557,33 @@ mod tests {
         read_value(text).unwrap()
     }
 
+    /// #797: the entries, written out: an installed setup is complete only while they stay the same, and Codex asks to trust
+    /// a changed one again.
+    #[test]
+    fn the_installed_entries_are_these() {
+        let (_, after) = install(None, &fake_home(), &BOTH);
+        let prefix = if cfg!(windows) { "& " } else { "" };
+        let bridge = format!(
+            "C:/Users/test user/.stackade/bin/stackade-hook{}",
+            std::env::consts::EXE_SUFFIX
+        );
+        let of = |role: &str, timeout: u64| {
+            let command = format!("{prefix}'{bridge}' {role} --agent codex --tag stade1");
+            json!([{"hooks": [{"type": "command", "command": command, "timeout": timeout}]}])
+        };
+        let want = json!({
+            "SessionStart": of("event", 5),
+            "UserPromptSubmit": of("event", 5),
+            "PreToolUse": of("event", 5),
+            "PostToolUse": of("event", 5),
+            "Stop": of("event", 5),
+            "Interrupt": of("event", 2),
+            "SessionEnd": of("event", 2),
+            "PermissionRequest": of("permission", 600),
+        });
+        assert_eq!(value(&after.unwrap())["hooks"], want);
+    }
+
     #[test]
     fn install_into_a_missing_file_adds_every_event() {
         let home = fake_home();

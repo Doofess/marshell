@@ -7,8 +7,12 @@
 //! here, until something says that it is over, and the row goes on saying what it wants meanwhile (`Entry::keep_asking`).
 //! No harness reports the person's answer, so the key that gives one ends every open request and turns the row to plain
 //! Working (`Entry::answered_by`, #719).
+//!
+//! Codex CLI also queues a question while it works, which the person opens and answers when they like (`Queued`, #797). It is
+//! kept here too, apart from the requests: no key ends it, since the answer is a message, which has a hook.
 
 use super::joined::waits;
+use super::program_status::now_ms;
 use super::{Entry, Registry, Reporter};
 use crate::agents::claude::status::is_question_tool;
 use crate::agents::common::WORKING;
@@ -46,6 +50,20 @@ pub(super) struct Questions {
     /// (`Typed::Text`), and a digit is part of it.
     text: bool,
     answered: Option<Answered>,
+    queued: Option<Queued>,
+}
+
+/// A question the harness queued beside a turn that goes on (`agents::queues_question`): of several, the last. No key
+/// ends it, since the turn goes on under it, and neither does the harness's `working`: the row says it wherever the turn
+/// would show (`Entry::show_status`), and a permission request that comes meanwhile shows before it.
+#[derive(Debug)]
+struct Queued {
+    /// The call that asks it.
+    call: Value,
+    since_ms: u64,
+    /// When the harness reported that the turn is over, with no hook that says so: over on the row, and for StackADE's own
+    /// typing once a key is typed after it, since a report alone opens nothing (`registry::joined`).
+    over_ms: Option<u64>,
 }
 
 /// The wait that an answer key turned to plain Working.
@@ -68,6 +86,24 @@ impl Questions {
     fn told_late(&self, at_ms: u64) -> bool {
         let of = |a: &Answered| a.alone && at_ms.saturating_sub(a.said.since_ms) <= NOTICE_MS;
         self.answered.as_ref().is_some_and(of)
+    }
+
+    /// What the row says of the question the harness queued, until it is over there.
+    pub(super) fn queued(&self) -> Option<Said> {
+        let queued = self.queued.as_ref().filter(|queued| queued.over_ms.is_none())?;
+        Some(Said {
+            state: LiveState::NeedsQuestion,
+            phrase: "Has a Question".to_string(),
+            detail: None,
+            since_ms: queued.since_ms,
+        })
+    }
+
+    /// The harness reported that its turn is over, which drops the question it queued.
+    pub(super) fn turn_reported_over(&mut self, now_ms: u64) {
+        if let Some(queued) = &mut self.queued {
+            queued.over_ms.get_or_insert(now_ms);
+        }
     }
 
     /// The time of each open request's wait, as the row's status had it.
@@ -214,13 +250,44 @@ impl Entry {
     /// Asked of what the hooks and the person's keys say (`hooked`), never of the row: a report that a wait is over takes
     /// it off the row, and must not let StackADE type into a prompt a hook knew of (`registry::joined`).
     fn awaits_answer(&self) -> bool {
+        let typed_since = |ms: u64| self.last_input_ms.is_some_and(|at| at >= ms);
+        let queued = self.asked.queued.as_ref();
         self.asked.open()
             || self.agent_prompt
             || self.reports_a_wait()
+            || queued.is_some_and(|queued| !queued.over_ms.is_some_and(typed_since))
             || self.hooked.as_ref().is_some_and(|live| {
                 matches!(live.state, LiveState::NeedsPermission | LiveState::NeedsQuestion)
-                    && !self.last_input_ms.is_some_and(|at| at >= live.since_ms)
+                    && !typed_since(live.since_ms)
             })
+    }
+
+    /// Raises the question that hook event `body` of `harness` queues, and forgets one that `body` says is over: with the
+    /// session's own next message, the turn's end or an interrupt, and with the session.
+    fn follow_queued(&mut self, harness: Option<&str>, body: &Value) {
+        let own = body.get("agent_id").is_none();
+        match body.get("hook_event_name").and_then(Value::as_str) {
+            // As for `Asked::over`: the turn goes on with it.
+            Some("SessionStart") if body["source"] == "compact" => {}
+            Some("UserPromptSubmit" | "Stop" | "Interrupt" | "SessionStart" | "SessionEnd") if own => {
+                self.asked.queued = None;
+            }
+            // One of a turn that was cut short is over already.
+            Some(_)
+                if harness.is_some_and(|harness| crate::agents::queues_question(harness, body))
+                    && !self.joined.was_cut_short() =>
+            {
+                let call = &body["tool_use_id"];
+                if self.asked.queued.as_ref().is_none_or(|queued| queued.call != *call) {
+                    self.asked.queued = Some(Queued {
+                        call: call.clone(),
+                        since_ms: now_ms(),
+                        over_ms: None,
+                    });
+                }
+            }
+            _ => {}
+        }
     }
 
     /// What `typed` says to the questions in the terminal. An answer key ends every open permission request, and turns a
@@ -343,9 +410,16 @@ impl Registry {
         }
     }
 
-    /// Forgets each kept request whose question hook event `body` says is over (`Asked::over`, `Entry::ends_reviewed_turn`).
+    /// Forgets each kept request whose question hook event `body` says is over (`Asked::over`, `Entry::ends_reviewed_turn`),
+    /// and keeps the question that it queues (`Entry::follow_queued`), which the event's fold then shows. That one also for
+    /// the shell panel's shell, whose status its row takes over (`adopt`).
     pub fn question_followed<'a>(&self, by: impl Into<Reporter<'a>>, body: &Value) {
-        if let Some(entry) = self.state.lock().unwrap().open_folding_mut(by.into()) {
+        let by = by.into();
+        let mut state = self.state.lock().unwrap();
+        if let Some(entry) = state.folding_mut(by) {
+            entry.follow_queued(by.agent, body);
+        }
+        if let Some(entry) = state.open_folding_mut(by) {
             // Once text was typed no request is kept past the next event, which sets the row.
             let all = entry.asked.text || entry.ends_reviewed_turn(body);
             entry.asked.asked.retain(|asked| !all && !asked.over(body));
@@ -446,6 +520,7 @@ impl Registry {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pty::{ReportedState, StatusReport};
     use crate::registry::Relaunch;
     use serde_json::json;
 
@@ -506,6 +581,54 @@ mod tests {
             Some("typed"),
             "a tab with no question"
         );
+    }
+
+    /// #797: the question Codex CLI queues beside its turn closes the guard as a request does, though the row has no status
+    /// (live status off). Its reported end opens it with the next key, also there. The same words of another harness are no
+    /// question of its own.
+    #[test]
+    fn nothing_is_written_while_a_queued_question_waits() {
+        let queues = json!({
+            "hook_event_name": "PreToolUse", "session_id": "s1", "tool_name": "request_user_input_async",
+            "tool_input": {"questions": []}, "tool_use_id": "call_1",
+        });
+        let by = |agent| Reporter {
+            agent: Some(agent),
+            ..Reporter::from("a")
+        };
+        let of = |agent| {
+            let reg = launched(agent);
+            reg.process_started("a", reg.generation("a").unwrap());
+            reg.live_status_off(&["codex".into()]);
+            reg.question_followed(by(agent), &queues);
+            reg
+        };
+        for other in ["claude", "antigravity"] {
+            assert!(!of(other).awaits_answer("a"), "{other}");
+        }
+        for over in ["UserPromptSubmit", "Stop", "Interrupt", "SessionEnd"] {
+            let reg = of("codex");
+            for typed in [Typed::Text, Typed::Digit, Typed::Answer, Typed::Esc] {
+                reg.note_typed("a", typed);
+                assert_eq!(reg.unless_asking("a", || "typed"), None, "{typed:?}");
+            }
+            assert_eq!(reg.row("a").unwrap().live, None);
+            reg.question_followed(by("codex"), &event(over));
+            assert_eq!(reg.unless_asking("a", || "typed"), Some("typed"), "{over}");
+        }
+        let reg = of("codex");
+        for state in [ReportedState::Working, ReportedState::Error] {
+            let report = StatusReport {
+                state,
+                kind: None,
+                id: None,
+                app: Some("codex".into()),
+            };
+            reg.status_reported("a", reg.generation("a").unwrap(), report);
+            assert!(reg.awaits_answer("a"), "{state:?}");
+        }
+        reg.note_typed("a", Typed::Text);
+        assert!(!reg.awaits_answer("a"));
     }
 
     #[test]

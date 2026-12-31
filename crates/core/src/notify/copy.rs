@@ -159,13 +159,43 @@ pub fn stopped(who: &Who) -> Banner {
     )
 }
 
-/// The one reminder for a wait that has gone on: the needs-you title, and how long it has been.
-pub fn escalation(who: &Who, minutes: u64, permission: bool, risky: bool) -> Banner {
-    let what = if permission {
-        "to run a command"
-    } else {
-        "for an answer"
-    };
+/// What the reminder says each of the row's phrases waits for (#797). The shells' names are left out, as before: the
+/// reminder says that a command waits.
+const WAITS_FOR: [(&str, &str); 15] = [
+    ("Wants to Run Bash", "to run a command"),
+    ("Wants to Run PowerShell", "to run a command"),
+    ("Wants to Run Command", "to run a command"),
+    ("Wants to Run Subagent", "to run a subagent"),
+    ("Wants to Edit File", "to edit a file"),
+    ("Wants to Read File", "to read a file"),
+    ("Wants to Search Files", "to search files"),
+    ("Wants to Search the Web", "to search the web"),
+    ("Wants to Fetch Web Page", "to fetch a web page"),
+    ("Wants to Use a Tool", "to use a tool"),
+    ("Needs Permission", "for permission"),
+    ("Has a Plan to Approve", "for you to approve its plan"),
+    ("Asks to Trust This Folder", "for you to trust this folder"),
+    ("Hooks Need Review", "for you to review its hooks"),
+    ("Needs Sign-In", "for you to sign in"),
+];
+
+/// `phrase`, the row's of a wait, as the end of the reminder's sentence. A question, and any words that aren't StackADE's
+/// own, wait for an answer.
+fn waits_for(phrase: &str) -> String {
+    if let Some((_, waits)) = WAITS_FOR.iter().find(|(words, _)| *words == phrase) {
+        return waits.to_string();
+    }
+    // The MCP server's configured name, which is never recased.
+    match phrase.strip_prefix("Wants to Use ") {
+        Some(server) => format!("to use {}", fit_phrase(server)),
+        None => "for an answer".to_string(),
+    }
+}
+
+/// The one reminder for a wait that has gone on: the needs-you title, how long it has been, and what it waits for by
+/// `phrase`, the row's words.
+pub fn escalation(who: &Who, minutes: u64, phrase: &str, risky: bool) -> Banner {
+    let what = waits_for(phrase);
     who.banner(
         format!("{} needs you", who.name),
         format!("{} has waited {minutes} min {what}", who.name),
@@ -532,15 +562,74 @@ mod tests {
 
     #[test]
     fn an_escalation_says_how_long_it_has_waited() {
-        let b = escalation(&api(), 1, true, false);
+        let b = escalation(&api(), 1, "Wants to Run Bash", false);
         assert_eq!(b.title, "api-server needs you");
         assert_eq!(b.body, "api-server has waited 1 min to run a command");
         assert_eq!(b.action, BannerAction::Open);
         assert_eq!(
-            escalation(&api(), 3, false, false).body,
+            escalation(&api(), 3, "Has a Question", false).body,
             "api-server has waited 3 min for an answer"
         );
-        assert_eq!(escalation(&api(), 1, true, true).action, BannerAction::Review);
+        assert_eq!(
+            escalation(&api(), 1, "Wants to Run Bash", true).action,
+            BannerAction::Review
+        );
+    }
+
+    /// #797: it names what is asked, by the row's words.
+    #[test]
+    fn an_escalation_names_what_is_asked() {
+        for (phrase, asks) in [
+            ("Wants to Run Bash", "to run a command"),
+            ("Wants to Run PowerShell", "to run a command"),
+            ("Wants to Run Command", "to run a command"),
+            ("Wants to Run Subagent", "to run a subagent"),
+            ("Wants to Edit File", "to edit a file"),
+            ("Wants to Read File", "to read a file"),
+            ("Wants to Search Files", "to search files"),
+            ("Wants to Search the Web", "to search the web"),
+            ("Wants to Fetch Web Page", "to fetch a web page"),
+            ("Wants to Use a Tool", "to use a tool"),
+            // A server's name stays as it is.
+            ("Wants to Use claude.ai Google Drive", "to use claude.ai Google Drive"),
+            ("Needs Permission", "for permission"),
+            ("Has a Plan to Approve", "for you to approve its plan"),
+            ("Has a Question", "for an answer"),
+            ("Asks to Trust This Folder", "for you to trust this folder"),
+            ("Hooks Need Review", "for you to review its hooks"),
+            ("Needs Sign-In", "for you to sign in"),
+            ("Waiting for You in the Terminal", "for an answer"),
+            ("Build needs input", "for an answer"),
+        ] {
+            let body = escalation(&api(), 1, phrase, false).body;
+            assert_eq!(body, format!("api-server has waited 1 min {asks}"), "{phrase}");
+        }
+        // Every permission the harnesses' own tools ask for is on the list.
+        for tool in [
+            "Bash",
+            "PowerShell",
+            "Edit",
+            "Read",
+            "Grep",
+            "WebFetch",
+            "WebSearch",
+            "Task",
+            "ExitPlanMode",
+            "apply_patch",
+            "Other",
+        ] {
+            use crate::agents::{claude, codex};
+            let body = serde_json::json!({"hook_event_name": "PermissionRequest", "tool_name": tool});
+            for asked in [
+                claude::status::fold_event(None, &body, 1),
+                codex::status::fold_event(None, &body, 1),
+            ] {
+                let phrase = asked.unwrap().phrase;
+                assert!(WAITS_FOR.iter().any(|(words, _)| *words == phrase), "{phrase}");
+            }
+        }
+        let long = format!("Wants to Use {}", "x".repeat(300));
+        assert!(escalation(&api(), 1, &long, false).body.ends_with("x…"));
     }
 
     #[test]
@@ -550,7 +639,7 @@ mod tests {
             done(&api(), None),
             error(&api(), "Rate Limit Reached"),
             stopped(&api()),
-            escalation(&api(), 1, true, false),
+            escalation(&api(), 1, "Has a Plan to Approve", false),
         ];
         for b in all {
             let text = format!("{} {}", b.title, b.body).to_lowercase();

@@ -149,8 +149,7 @@ impl Tab {
 #[derive(Clone)]
 struct Entry {
     who: Who,
-    /// The wait's kind and `since_ms`, which tell this event from another of the same tab.
-    permission: bool,
+    /// Whose wait it is and its `since_ms`, which tell this event from another of the same tab.
     terminal: bool,
     since_ms: u64,
     phrase: String,
@@ -176,7 +175,6 @@ struct Window {
 struct Escalation {
     armed: Instant,
     who: Who,
-    permission: bool,
     terminal: bool,
     since_ms: u64,
     risky: bool,
@@ -371,7 +369,6 @@ impl Engine {
                 Escalation {
                     armed: now,
                     who: entry.who.clone(),
-                    permission: entry.permission,
                     terminal: entry.terminal,
                     since_ms: entry.since_ms,
                     risky: entry.risky,
@@ -489,7 +486,11 @@ impl Engine {
             let minutes = (now.saturating_duration_since(e.armed).as_secs_f64() / 60.0)
                 .round()
                 .max(1.0) as u64;
-            let banner = copy::escalation(&e.who, minutes, e.permission, e.risky);
+            // What the row says now: a hook's words may have come after the wait was told. A terminal program's own message
+            // isn't read as StackADE's words.
+            let live = self.tabs.get(&id).and_then(|t| t.live.as_ref());
+            let phrase = live.filter(|_| !e.terminal).map_or("", |live| &live.phrase);
+            let banner = copy::escalation(&e.who, minutes, phrase, e.risky);
             let quiet = in_quiet_hours(&settings.quiet_hours, minute);
             out.extend(self.request(Cat::NeedsYou, SoundKind::Escalation, channel, Some(banner), quiet, now));
         }
@@ -570,7 +571,6 @@ fn follow_recognised(tab: &mut Tab, info: &SessionInfo, launched_exited: bool, s
             cat: Cat::Stopped,
             entry: Entry {
                 who: tab.who.clone(),
-                permission: false,
                 terminal: false,
                 since_ms: 0,
                 phrase: String::new(),
@@ -670,9 +670,8 @@ fn follow(tab: &mut Tab, info: &SessionInfo, holds: &[PermissionView], look: &Lo
         status.since_ms = wait.since_ms;
     }
     let (who, muted) = (tab.who.clone(), tab.muted);
-    let entry = |permission: bool, risky: bool| Entry {
+    let entry = |risky: bool| Entry {
         who: who.clone(),
-        permission,
         terminal,
         since_ms: status.since_ms,
         phrase: status.phrase.clone(),
@@ -694,7 +693,7 @@ fn follow(tab: &mut Tab, info: &SessionInfo, holds: &[PermissionView], look: &Lo
         for _ in 0..(status.finished - prev.finished).min(MAX_SUBAGENT_EVENTS) {
             events.push(Event {
                 cat: Cat::Subagent,
-                entry: entry(false, false),
+                entry: entry(false),
                 again: false,
             });
         }
@@ -735,7 +734,7 @@ fn follow(tab: &mut Tab, info: &SessionInfo, holds: &[PermissionView], look: &Lo
             if told || second || (again && !seeding) {
                 events.push(Event {
                     cat: Cat::NeedsYou,
-                    entry: entry(permission, risky),
+                    entry: entry(risky),
                     again: again && !second,
                 });
             }
@@ -755,7 +754,7 @@ fn follow(tab: &mut Tab, info: &SessionInfo, holds: &[PermissionView], look: &Lo
             if !seeding {
                 events.push(Event {
                     cat: Cat::Done,
-                    entry: entry(false, false),
+                    entry: entry(false),
                     again: false,
                 });
             }
@@ -765,7 +764,7 @@ fn follow(tab: &mut Tab, info: &SessionInfo, holds: &[PermissionView], look: &Lo
             if !seeding {
                 events.push(Event {
                     cat: Cat::Error,
-                    entry: entry(false, false),
+                    entry: entry(false),
                     again: false,
                 });
             }
@@ -1207,7 +1206,7 @@ mod tests {
             assert!(h.tick(10.0).is_empty());
             // The one reminder, which says nothing of a command.
             let reminder = only(h.tick(62.0));
-            assert_eq!(banner(&reminder).body, "s1 has waited 1 min for an answer");
+            assert_eq!(banner(&reminder).body, "s1 has waited 1 min for permission");
             h.obs(63.0, vec![row(1, None)], &[]);
             assert_eq!(h.obs(70.0, vec![asked(1, 70)], &[]).len(), 1, "a wait of its own");
         }
@@ -1839,6 +1838,25 @@ mod tests {
         // A question reads "for an answer".
         h.obs(300.0, vec![question(1, 9), idle(2)], &[]);
         assert_eq!(banner(&only(h.tick(361.0))).body, "s1 has waited 1 min for an answer");
+    }
+
+    /// #797: the reminder reads the row as it is then, also where the hook's words came after the wait was told, and never
+    /// a terminal program's own message.
+    #[test]
+    fn an_escalation_names_what_the_row_asks_for_by_then() {
+        let asks = |phrase: &str| row(1, Some(live(LiveState::NeedsPermission, phrase, 5)));
+        let mut h = H::new();
+        h.obs(0.0, vec![idle(1)], &[]);
+        h.obs(1.0, vec![asks("Needs Permission")], &[]);
+        h.obs(3.0, vec![asks("Has a Plan to Approve")], &[]);
+        assert_eq!(
+            banner(&only(h.tick(61.0))).body,
+            "s1 has waited 1 min for you to approve its plan"
+        );
+        let mut h = H::new();
+        h.obs(0.0, vec![row(1, None)], &[]);
+        h.obs(1.0, vec![attention(1, 5, Some("Wants to Run Bash"))], &[]);
+        assert_eq!(banner(&only(h.tick(61.0))).body, "s1 has waited 1 min for an answer");
     }
 
     #[test]

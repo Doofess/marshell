@@ -118,6 +118,15 @@ No.
 - A new or changed hook is skipped until trusted (**documented** https://learn.chatgpt.com/docs/hooks); `--dangerously-bypass-hook-trust` skips that for one run (**this PC**, `codex --help`).
 - A hook therefore cannot report any of the three. OSC 7501 reports trust and review.
 
+## Recorded bodies (#797)
+
+`crates/core/tests/fixtures/codex/hooks/0.180.0/` holds the hook events of both question tools and of the message, the end and the interrupt after them, from the hook logger of the probe on 2026-12-31. The logger kept no whole bodies: it wrote each event's list of keys, the event, tool, model, mode, turn and tool-use id, and the first 160 characters of `tool_input` (200 of `tool_response`).
+
+- As recorded: the keys, those values but the ids, the queued question's input and result, the blocking one's result.
+- Stand-ins: the session and turn ids, the blocking question's tool-use id, every path, the prompt, the last message, and the end of the blocking question's input.
+
+The same run shows that a subagent's end has a hook: `SubagentStop` came 1.4 s after its last result (`sub-a`). StackADE doesn't install it.
+
 ## Needs a probe
 
 One attempt at probe 1 without Codex was refused: the git guard does not let a scout run a script file (`pwsh -File <scratch>\…\probe.ps1`, "a script the guard can't read"). The two scripts are left in `%TEMP%\stackade-scout\codex-waits\osc-probe\` (`probe.ps1`, `child.ps1`) for someone who may run them.
