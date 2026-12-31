@@ -74,9 +74,9 @@ impl Entry {
             return false;
         }
         if note.is_some() {
+            self.drop_held();
             self.hooked = None;
             self.joined = Default::default();
-            self.pending_done = None;
             self.show_status();
             self.clear_stuck_outside_working();
         }
@@ -87,9 +87,9 @@ impl Entry {
     /// Takes what the marked process's events have put on the row, and what they left to show later: a held Done and a
     /// wait for subagents, whose timers then find nothing.
     fn drop_folded_status(&mut self) {
+        self.drop_held();
         self.hooked = None;
         self.joined = Default::default();
-        self.pending_done = None;
         self.running.clear();
         self.waiting = false;
         // Its own prompt, which only its next events would take away. A bell's or a program's attention stays.

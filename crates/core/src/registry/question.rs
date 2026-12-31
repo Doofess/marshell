@@ -577,6 +577,7 @@ impl Registry {
     ) {
         let event = body.get("hook_event_name").and_then(Value::as_str);
         let by = by.into();
+        let view = self.view_source();
         self.update_live_with(by, |entry| {
             entry.note_subagent(body);
             entry.note_plan(by.agent, body);
@@ -588,7 +589,7 @@ impl Registry {
             let notification = event == Some("Notification");
             let before = entry.before_answer().filter(|_| !notification);
             let mut next = f(before.as_ref().or(entry.hooked.as_ref()))?;
-            if entry.holds_end(body, &mut next) {
+            if entry.holds_end(body, &mut next, &view) {
                 return None;
             }
             if event == Some("PermissionRequest") {

@@ -96,6 +96,8 @@ struct Tab {
     told: Vec<u64>,
     done_since: Option<u64>,
     error_since: Option<u64>,
+    /// The last of `ReportedWaits::passed` that was told.
+    passed: Option<u64>,
     /// The row was Running a recognised harness at the last look, so its end is a stop. StackADE shows no status for
     /// one, so this is all the engine follows of it.
     recognised: bool,
@@ -127,6 +129,7 @@ impl Tab {
             told: Vec::new(),
             done_since: None,
             error_since: None,
+            passed: None,
             recognised: false,
             launched: false,
             pending_stop: false,
@@ -262,6 +265,7 @@ impl Engine {
                 wordless: waits.wordless.contains(&info.tab_id),
                 again: waits.again.contains(&info.tab_id),
                 plan: waits.plans.get(&info.tab_id).copied(),
+                passed: waits.passed.get(&info.tab_id).copied(),
                 terminal_alerts: settings.terminal_alerts,
                 seeding,
                 now,
@@ -591,6 +595,8 @@ struct Look {
     again: bool,
     /// The row's Done is an end that waited as a plan to start, since then.
     plan: Option<u64>,
+    /// The row's last finished turn that it never said as Done, by its time (`ReportedWaits::passed`).
+    passed: Option<u64>,
     /// Terminal programs' alerts are told.
     terminal_alerts: bool,
     seeding: bool,
@@ -606,6 +612,25 @@ fn follow(tab: &mut Tab, info: &SessionInfo, holds: &[PermissionView], look: &Lo
         ..
     } = *look;
     follow_recognised(tab, info, launched_exited, seeding, events);
+    // Whatever the row says by now, its process gone included.
+    if let Some(since_ms) = look.passed.filter(|_| tab.passed != look.passed) {
+        tab.passed = look.passed;
+        if !seeding {
+            events.push(Event {
+                cat: Cat::Done,
+                entry: Entry {
+                    who: tab.who.clone(),
+                    terminal: false,
+                    since_ms,
+                    phrase: String::new(),
+                    recap: None,
+                    risky: false,
+                    muted: tab.muted,
+                },
+                again: false,
+            });
+        }
+    }
     // The harness's own prompt (`Attention::limited`, which its status line alone reports) waits beside the live status
     // its hooks keep, unless that already says Needs you. A terminal program's bell beside a live status says nothing
     // here: Claude Code and Codex CLI tell their wait in the status, and one prompt is one notification.

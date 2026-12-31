@@ -2805,14 +2805,20 @@ async fn a_subagents_permission_of_antigravity_shows_no_done_before_its_turn_is_
     }
 }
 
-/// #799: the row leaves what the reports alone put on it once they say how it ended, though no hook comes any more.
+/// #799: the row leaves what the reports alone put on it once they say how it ended, though no hook comes any more. A no or
+/// an Esc gives the row the Done of its parent's turn, which the wait stood in place of. Only a yes to a subagent's
+/// permission is recorded; that a no reports `idle`, as one to the parent's own does (`permission-no`), is taken from there.
 #[tokio::test]
 async fn a_subagents_wait_of_antigravity_ends_by_its_reports_alone() {
+    let twice = vec!["> working", "> blocked permission", "later", "> idle"];
+    let after_a_no = vec!["> idle", "> blocked permission", "later", "> idle"];
     for (end, state, told, unread) in [
         (vec!["> working", "> done"], LiveState::Done, (1, 1), 1),
         (vec!["> done"], LiveState::Done, (1, 1), 1),
         (vec!["> working", "> idle"], LiveState::Idle, (1, 0), 0),
-        (vec!["> idle"], LiveState::Idle, (1, 0), 0),
+        (vec!["> idle"], LiveState::Done, (1, 1), 1),
+        (twice, LiveState::Done, (2, 1), 1),
+        (after_a_no, LiveState::Done, (2, 1), 1),
     ] {
         for order in [
             ["rec Stop", "> blocked permission"],
@@ -2835,8 +2841,102 @@ async fn a_subagents_wait_of_antigravity_ends_by_its_reports_alone() {
     let mut tab = Tab::open("antigravity").await;
     tab.plays("1.6.7/subagent-permission").run(&SUBAGENT_RUNS).await;
     tab.run(&["settled"]).await;
-    assert_eq!(tab.live().state, LiveState::Done);
+    let done = tab.live();
+    assert_eq!(done.state, LiveState::Done);
     assert_eq!((tab.told(), tab.unread()), ((0, 1), 1));
+    // It asks later than that, and once more after a yes: the no brings back the Done that was told and counted.
+    tab.run(&["> blocked permission", "later"]).await;
+    assert_eq!(tab.says(), needs_permission());
+    tab.run(&["> idle"]).await;
+    assert_eq!(tab.live(), done);
+    assert_eq!((tab.told(), tab.unread()), ((1, 1), 1));
+    tab.run(&["> blocked permission", "later", "> working"]).await;
+    assert_eq!(tab.says(), waiting_for_subagents());
+    tab.run(&["> blocked permission", "later", "> idle"]).await;
+    assert_eq!(tab.live(), done);
+    assert_eq!((tab.told(), tab.unread()), ((3, 1), 1));
+}
+
+/// The review of #799: a held Done that something else than a wait, an `idle` or its time ends is counted and told all the
+/// same, as one that was never held.
+#[tokio::test]
+async fn a_held_done_is_counted_and_told_whatever_ends_it() {
+    let holds = [
+        ("1.6.6/plan-rejected", &PLANS[..]),
+        ("1.6.7/subagent-permission", &SUBAGENT_RUNS[..11]),
+    ];
+    for (case, steps) in holds {
+        for ends in [
+            "a message",
+            "a new conversation",
+            "live status off",
+            "an event it can't read",
+            "the harness's exit",
+            "the process's exit",
+            "a Restart",
+        ] {
+            let why = format!("{case}: {ends}");
+            let mut tab = Tab::typed("antigravity").await;
+            tab.plays(case).run(steps).await.run(&["rec Stop"]).await;
+            assert_eq!((tab.live().state, tab.unread()), (LiveState::Working, 0), "{why}");
+            let (id, conversation) = (tab.id.clone(), tab.conversation.clone());
+            let generation = tab.row().generation.unwrap();
+            let by = Reporter {
+                tab_id: &id,
+                generation: Some(generation),
+                agent: Some("antigravity"),
+                session: Some(&conversation),
+            };
+            let registry = tab.st.registry();
+            match ends {
+                "a message" => tab.sends(&conversation, "PreInvocation").await,
+                "a new conversation" => tab.sends(OTHER, "SessionStart").await,
+                "live status off" => registry.set_status_off(by, "off".into()),
+                "an event it can't read" => assert!(registry.set_unreadable(by, "unreadable")),
+                "the harness's exit" => registry.mark(&id, Mark::Finished(Some(0)), &away()),
+                "the process's exit" => registry.mark_exited(&id, generation, 0),
+                _ => drop(registry.begin_restart(&id, None).unwrap()),
+            }
+            tab.look();
+            assert_eq!(tab.told(), (0, 1), "{why}");
+            // A new process has no turns.
+            let unread = u32::from(ends != "a Restart");
+            assert_eq!(tab.unread(), unread, "{why}");
+            tab.run(&["settled", "later"]).await;
+            assert_eq!((tab.told(), tab.unread()), ((0, 1), unread), "{why}: once");
+        }
+    }
+    // In a tab launched as Antigravity a new conversation keeps the old one's status until its first turn.
+    let mut tab = Tab::open("antigravity").await;
+    tab.plays("1.6.6/plan-rejected")
+        .run(&PLANS)
+        .await
+        .run(&["rec Stop"])
+        .await;
+    tab.sends(OTHER, "SessionStart").await;
+    tab.sends(OTHER, "PreInvocation").await;
+    assert_eq!(tab.says(), thinking());
+    assert_eq!((tab.told(), tab.unread()), ((0, 1), 1));
+}
+
+/// The review of #799: the time of a hold that a message ended is not the next one's.
+#[tokio::test]
+async fn a_held_done_waits_its_own_time() {
+    let mut tab = Tab::open("antigravity").await;
+    tab.plays("1.6.7/subagent-permission").run(&SUBAGENT_RUNS).await;
+    let conversation = tab.conversation.clone();
+    tokio::time::sleep(settle("antigravity") * 3 / 5).await;
+    tab.sends(&conversation, "PreInvocation").await;
+    let mut stop = event("antigravity", "Stop");
+    stop["conversationId"] = json!(conversation);
+    stop["rootConversationId"] = json!(conversation);
+    stop["fullyIdle"] = json!(false);
+    let held = Instant::now();
+    tab.post("event", stop).await;
+    while tab.live().state != LiveState::Done {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(held.elapsed() >= settle("antigravity"), "after {:?}", held.elapsed());
 }
 
 /// A subagent of Antigravity is a conversation of its own. One that starts after its parent's `Stop` doesn't take the row

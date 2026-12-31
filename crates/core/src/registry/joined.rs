@@ -60,7 +60,7 @@ pub(super) struct Joined {
     /// The time of the last wait that was found in `queue`.
     again: Option<u64>,
     /// The finished turn the row said until a subagent of it went on.
-    finished: Option<Said>,
+    pub(super) finished: Option<Said>,
     /// The subagents whose tool runs, the one that started last at the end.
     running: Vec<String>,
     /// The plan the turn left in its harness's side panel (#798).
@@ -134,6 +134,13 @@ impl Joined {
     pub(super) fn message_starts(&mut self) {
         self.interrupted = None;
         self.message = true;
+    }
+
+    /// A subagent's wait took the place of `done`, its parent's finished turn, before the row said it: a no gives it to the
+    /// row, and only then is it counted.
+    pub(super) fn finished_until_a_no(&mut self, done: &LiveStatus) {
+        self.finished = Some(Said::of(done));
+        self.end.uncounted = true;
     }
 
     /// The session's own turn is over, or a new one starts: its own prompts are gone, and a subagent's may still show.
@@ -237,14 +244,19 @@ impl Entry {
             .map(|live| live.since_ms);
         self.joined.over.extend(waiting);
         // A subagent asked after its parent's turn had ended, and nothing says that another one works: the row says that
-        // turn again, which was told and counted.
+        // turn again, which was told and counted, but for one of Antigravity whose Done was held until that wait.
         let rests = matches!(
             root,
             Some(ReportedState::Done | ReportedState::Error | ReportedState::Idle)
         );
         let finished = self.joined.finished.clone();
         if let Some(finished) = finished.filter(|_| rests && self.joined.running.is_empty()) {
-            self.joined.counted = Some((finished.state, finished.since_ms));
+            if !std::mem::take(&mut self.joined.end.uncounted) {
+                self.joined.counted = Some((finished.state, finished.since_ms));
+            }
+            if root != Some(ReportedState::Error) {
+                self.joined.end.resumed = false;
+            }
             self.put_under(finished);
         } else if waiting.is_some() {
             let stays = |under: &Said| {
@@ -594,6 +606,9 @@ pub struct ReportedWaits {
     /// The rows whose Done is the end that they showed as a plan to start (#798), or had a wait of Antigravity in place of
     /// (#799), each with the time of that wait (`Plan::waited_as`, `End::waited_as`).
     pub plans: HashMap<String, u64>,
+    /// The time of each row's last finished turn that no look saw as Done, since something else took its place at once
+    /// (`Entry::passed_done`).
+    pub passed: HashMap<String, u64>,
 }
 
 impl Registry {
@@ -615,6 +630,10 @@ impl Registry {
             wordless: tabs(&|entry| entry.awaits_words()),
             again: tabs(&|entry| entry.shows_again()),
             plans: state.open.iter().filter_map(plan).collect(),
+            passed: {
+                let passed = |entry: &Entry| Some((entry.info.tab_id.clone(), entry.passed_done?));
+                state.open.iter().filter_map(passed).collect()
+            },
         };
         (state.snapshot(), waits)
     }

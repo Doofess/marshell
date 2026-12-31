@@ -323,6 +323,9 @@ pub struct Entry {
     /// reads Done. Cleared by the next hook event, a process change or the end of a subagent wait.
     /// Not serialized.
     pending_done: Option<LiveStatus>,
+    /// When the last held Done began that something took off the row before it showed (`registry::reported_end`): the
+    /// notifier tells it by this. A new process keeps it. Not serialized.
+    passed_done: Option<u64>,
     /// A `SessionStart`, or any later main-agent hook event but `SessionEnd`, has landed for the current process (a
     /// new process clears it). Claude Code runs its hooks only after its folder-trust dialog is answered. Not
     /// serialized.
@@ -564,6 +567,7 @@ impl Entry {
             running: Default::default(),
             waiting: false,
             pending_done: None,
+            passed_done: None,
             session_started: false,
             stuck: StuckTracker::default(),
             last_input: None,
@@ -1214,6 +1218,7 @@ impl Entry {
     /// (`registry::program_status`): a session's end (`/clear`) is not that.
     fn drop_harness_status(&mut self) {
         self.reopened = false;
+        self.drop_held();
         self.hooked = None;
         self.joined = Default::default();
         self.asked = Default::default();
@@ -1225,7 +1230,6 @@ impl Entry {
         self.info.status_note = None;
         self.running.clear();
         self.waiting = false;
-        self.pending_done = None;
         self.session_started = false;
         self.show_status();
     }
@@ -2019,6 +2023,7 @@ impl Registry {
                 running: Default::default(),
                 waiting: false,
                 pending_done: None,
+                passed_done: None,
                 session_started: false,
                 stuck: StuckTracker::default(),
                 last_input: None,
@@ -3361,9 +3366,15 @@ impl Registry {
     /// (`Entry::keep_asking`). Broadcasts once; otherwise changes nothing. Only while the tab runs the process that held it (`Reporter`):
     /// a timer the old process armed, firing after a Restart, leaves the new process's held Done alone (#423).
     pub fn settle_done<'a>(&self, by: impl Into<Reporter<'a>>) {
+        self.settle_done_where(by.into(), |_| true);
+    }
+
+    /// `settle_done`, where the held Done `is` the one meant.
+    fn settle_done_where(&self, by: Reporter<'_>, is: impl FnOnce(&LiveStatus) -> bool) {
         let view = self.view_source();
         let mut state = self.state.lock().unwrap();
-        if let Some(entry) = state.reported_by_mut(by.into())
+        if let Some(entry) = state.reported_by_mut(by)
+            && entry.pending_done.as_ref().is_some_and(is)
             && entry.settle_held()
         {
             entry.show_and_count(false, &view);

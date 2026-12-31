@@ -707,8 +707,10 @@ async fn fold_live_with(
                     antigravity::status::fold_event(prev, body, at_ms)
                 });
                 // Held until its report says how the turn ended (`registry::reported_end`), and no longer than this.
-                if is_stop(body) && st.registry().holds_done(by) {
-                    settle_later(st, by);
+                if is_stop(body)
+                    && let Some(held_ms) = st.registry().held_end(by)
+                {
+                    settle_later(st, by, Some(held_ms));
                 }
             }
             st.registry().set_status_note(by, None);
@@ -758,7 +760,7 @@ async fn fold_live_with(
                 st.registry().follow_subagent_wait(by, body);
                 if let Some(done) = done {
                     if st.registry().hold_done(by, done.clone()) {
-                        settle_later(st, by);
+                        settle_later(st, by, None);
                     } else {
                         // Not a row that holds (another agent's): show it at once, as before.
                         st.registry().update_live_event(by, body, false, |_| Some(done));
@@ -788,20 +790,25 @@ async fn fold_live_with(
     }
 }
 
-/// Shows the Done held in `by`'s tab once `done_settle` has passed, if it is still held.
-fn settle_later(st: &AppState, by: Reporter<'_>) {
+/// Shows the Done held in `by`'s tab once `done_settle` has passed, if it is still held. `held_ms`: only the one of that
+/// time (`Registry::settle_end`).
+fn settle_later(st: &AppState, by: Reporter<'_>, held_ms: Option<u64>) {
     let st = st.clone();
     let tab = by.tab_id.to_string();
     // The timer names the process that held the Done, so it never settles a later one's (#423).
     let generation = by.generation;
     tokio::spawn(async move {
         tokio::time::sleep(st.done_settle()).await;
-        st.registry().settle_done(Reporter {
+        let by = Reporter {
             tab_id: &tab,
             generation,
             agent: None,
             session: None,
-        });
+        };
+        match held_ms {
+            Some(held_ms) => st.registry().settle_end(by, held_ms),
+            None => st.registry().settle_done(by),
+        }
     });
 }
 
