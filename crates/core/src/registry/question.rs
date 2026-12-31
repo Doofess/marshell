@@ -70,8 +70,8 @@ pub(super) struct Queued {
     /// When the harness reported that the turn is over, with no hook that says so: over on the row, and for StackADE's own
     /// typing once a key is typed after it, since a report alone opens nothing (`registry::joined`).
     over_ms: Option<u64>,
-    /// The row's status went with another session that ended (`Entry::still_queued`), so the question shows with none under
-    /// it: the guard must not be closed by a wait the row says nothing of.
+    /// The row's status went with a session that ended or was replaced (`Entry::still_queued`), so the question shows with
+    /// none under it: the guard must not be closed by a wait the row says nothing of.
     alone: bool,
 }
 
@@ -147,6 +147,12 @@ impl Questions {
     /// of all the row had from it, must not end this (`Entry::still_queued`).
     pub(super) fn take_anothers(&mut self, agent: &str, id: Option<&str>) -> Option<Queued> {
         self.queued.take_if(|queued| !queued.is_of(Some(agent), id))
+    }
+
+    /// Takes the queued question out, put aside as `Entry::another_session` does, where the session the row follows is
+    /// replaced by another one of its harness (`Entry::conversation_starts`).
+    pub(super) fn take_aside(&mut self) -> Option<Queued> {
+        self.queued.take().map(|queued| Queued { aside: true, ..queued })
     }
 
     /// What of the shell panel's shell goes with it to its row (`Registry::adopt`): the question the harness queued. The
@@ -375,7 +381,8 @@ impl Entry {
         self.show_status()
     }
 
-    /// Another session than the one that asks `queued` ended (`Questions::take_anothers`): the question stays. `had_status`:
+    /// Another session than the one that asks `queued` ended (`Questions::take_anothers`), or took that one's place on the
+    /// row (`Questions::take_aside`): the question stays. `had_status`:
     /// the row had a status until then. True when the row changed.
     pub(super) fn still_queued(&mut self, queued: Queued, had_status: bool) -> bool {
         let alone = queued.alone || (had_status && self.hooked.is_none());

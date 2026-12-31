@@ -983,7 +983,17 @@ impl Entry {
             return false;
         };
         let old = followed.id.clone();
-        self.harness_ended(agent, old.as_deref()).1
+        // Only a running turn queues a question, so one that stands says that the row may have missed the turn's start (it
+        // was the Sidebar Shell then, or the watcher read the harness later), and `session_id` may be what a tool of that
+        // turn runs. Nor is it known to be: after a turn that failed it is `/new`, whose waits are the row's. So the row
+        // follows it all the same, and the question is put aside, not ended with the followed session (#797).
+        let queued = self.asked.take_aside();
+        let had_status = self.hooked.is_some();
+        let changed = self.harness_ended(agent, old.as_deref()).1;
+        match queued {
+            Some(queued) => self.still_queued(queued, had_status) | changed,
+            None => changed,
+        }
     }
 
     /// A turn of `agent`'s session `session_id` started (`starts`) or ended: the followed session's own, or one of a

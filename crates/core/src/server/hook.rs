@@ -2877,10 +2877,30 @@ mod tests {
         app: axum::Router,
         /// A WSL shell that marks no prompt, where hooks name the harness; else PowerShell, where the watcher does.
         wsl: bool,
+        /// The process the hooks come from.
+        generation: u64,
         _home: tempfile::TempDir,
     }
 
     impl Moved {
+        /// Not moved: a tab whose shell marks no command (Command Prompt). Codex CLI's session `s1` was started there with
+        /// a message, which came before the watcher read it, and queued a question after.
+        async fn typed_in_command_prompt() -> Self {
+            let home = tempfile::tempdir().unwrap();
+            let st = windows_shell_tab(home.path());
+            let tab = Self {
+                app: crate::server::router(st.clone()),
+                generation: st.registry().generation("a").unwrap(),
+                st,
+                wsl: false,
+                _home: home,
+            };
+            tab.run(&["s1 SessionStart", "s1 UserPromptSubmit", "reads codex"])
+                .await;
+            tab.run(&["s1 PreToolUse:queued", "s1 PostToolUse:queued"]).await;
+            tab
+        }
+
         async fn new(wsl: bool) -> Self {
             let home = tempfile::tempdir().unwrap();
             let st = if wsl {
@@ -2893,6 +2913,7 @@ mod tests {
                 st,
                 app,
                 wsl,
+                generation: 7,
                 _home: home,
             };
             moved.again().await;
@@ -2962,7 +2983,7 @@ mod tests {
                 .header("x-stackade-agent", agent)
                 .header("x-stackade-tab", "a")
                 .header("x-stackade-version", "0.0.0")
-                .header("x-stackade-generation", "7")
+                .header("x-stackade-generation", self.generation.to_string())
                 .body(axum::body::Body::from(serde_json::to_vec(&body).unwrap()))
                 .unwrap();
             let res = self.app.clone().oneshot(request).await.unwrap();
@@ -3009,9 +3030,63 @@ mod tests {
         assert_eq!(row_of(&tab.st).harness, None);
     }
 
+    /// The rows that follow the session that asked and didn't see its turn start: moved in that turn, and typed in Command
+    /// Prompt. The session has spoken there since.
+    async fn rows_that_missed_the_turns_start() -> [(&'static str, Moved); 3] {
+        let tabs = [
+            ("moved, WSL", Moved::new(true).await),
+            ("moved, PowerShell", Moved::new(false).await),
+            ("Command Prompt", Moved::typed_in_command_prompt().await),
+        ];
+        for (why, tab) in &tabs {
+            if !tab.wsl {
+                tab.run(&["reads codex"]).await;
+            }
+            tab.run(&["s1 PreToolUse"]).await;
+            assert_eq!(row_of(&tab.st).harness.as_deref(), Some("codex"), "{why}");
+            assert!(tab.asks(why), "{why}");
+        }
+        tabs
+    }
+
+    /// #797: a tool of the asking turn runs `codex exec`. The row knows of no turn that it could run in, so it takes that
+    /// session for the next conversation; the question is back with the asking turn's next word all the same.
+    #[tokio::test]
+    async fn a_session_the_asking_turn_starts_hides_its_question_and_never_ends_it() {
+        for (why, tab) in rows_that_missed_the_turns_start().await {
+            for nested in ["s2 SessionStart", "s2 UserPromptSubmit"] {
+                tab.run(&[nested]).await;
+                assert!(!tab.asks(why), "{why}, {nested}");
+            }
+            for beside in ["s1 PostToolUse", "s2 Stop", "s2 SessionEnd", "s1 PreToolUse"] {
+                tab.run(&[beside]).await;
+                assert!(tab.asks(why), "{why}, {beside}");
+            }
+            tab.run(&["s1 Stop"]).await;
+            assert!(!tab.asks(why), "{why}: its turn is over");
+        }
+    }
+
+    /// #797: the asking turn failed without a word, and `/new` began the next conversation: the question is gone, and what
+    /// that conversation asks is the row's, and closed to StackADE's typing, as on a row that had no question.
+    #[tokio::test]
+    async fn the_conversation_after_a_failed_asking_turn_has_the_row_and_its_own_waits() {
+        for (why, tab) in rows_that_missed_the_turns_start().await {
+            tab.run(&["s2 SessionStart", "s2 UserPromptSubmit"]).await;
+            assert!(!tab.asks(why), "{why}: gone");
+            tab.run(&["s2 PermissionRequest"]).await;
+            assert!(tab.st.registry().awaits_answer("a"), "{why}: its request");
+            assert_eq!(live_of(&tab.st), Some(LiveState::NeedsPermission), "{why}");
+            tab.run(&["s2 PostToolUse", "s2 Stop"]).await;
+            assert!(!tab.asks(why), "{why}: over");
+            assert_eq!(live_of(&tab.st), Some(LiveState::Done), "{why}");
+        }
+    }
+
     /// Each state of the row a queued question was moved to, as what makes it: hooks of other sessions, or `reads` and the
-    /// harness the watcher reads. In a WSL tab hooks name the harness; in the others only the watcher does.
-    const MOVED_ROWS: [(bool, &[&str]); 16] = [
+    /// harness the watcher reads. In a WSL tab hooks name the harness; in the others only the watcher does. In the last
+    /// ones the row followed the session that asked, before the other one came.
+    const MOVED_ROWS: [(bool, &[&str]); 21] = [
         (false, &[]),
         (false, &["reads claude"]),
         (false, &["reads codex"]),
@@ -3036,6 +3111,23 @@ mod tests {
         (
             true,
             &["s2 SessionStart", "s2 UserPromptSubmit", "s2 Stop", "s2 SessionEnd"],
+        ),
+        (true, &["s1 PreToolUse", "s2 SessionStart", "s2 UserPromptSubmit"]),
+        (true, &["s1 PreToolUse", "s2 SessionStart", "s2 SessionEnd"]),
+        (true, &["s1 PreToolUse", "c1 SessionStart", "c1 UserPromptSubmit"]),
+        (
+            false,
+            &[
+                "reads codex",
+                "s1 PreToolUse",
+                "s2 SessionStart",
+                "s2 UserPromptSubmit",
+                "s2 Stop",
+            ],
+        ),
+        (
+            false,
+            &["reads codex", "s1 PreToolUse", "s2 SessionStart", "s2 SessionEnd"],
         ),
     ];
 
