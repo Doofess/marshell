@@ -13,9 +13,9 @@
 
 use super::joined::waits;
 use super::program_status::now_ms;
-use super::{Entry, Registry, Reporter};
+use super::{Entry, Registry, Reporter, State};
 use crate::agents::claude::status::is_question_tool;
-use crate::agents::common::WORKING;
+use crate::agents::common::{WORKING, blank};
 use serde_json::Value;
 use stackade_protocol::api::{LiveState, LiveStatus, SessionMode, SessionState};
 
@@ -57,7 +57,7 @@ pub(super) struct Questions {
 /// ends it, since the turn goes on under it, and neither does the harness's `working`: the row says it wherever the turn
 /// would show (`Entry::show_status`), and a permission request that comes meanwhile shows before it.
 #[derive(Debug)]
-struct Queued {
+pub(super) struct Queued {
     /// The harness that asks it, and its session.
     agent: String,
     session: Option<String>,
@@ -70,6 +70,9 @@ struct Queued {
     /// When the harness reported that the turn is over, with no hook that says so: over on the row, and for StackADE's own
     /// typing once a key is typed after it, since a report alone opens nothing (`registry::joined`).
     over_ms: Option<u64>,
+    /// The row's status went with another session that ended (`Entry::still_queued`), so the question shows with none under
+    /// it: the guard must not be closed by a wait the row says nothing of.
+    alone: bool,
 }
 
 impl Queued {
@@ -114,6 +117,14 @@ impl Questions {
         })
     }
 
+    /// The status of a row that has none but the queued question (`Queued::alone`).
+    pub(super) fn queued_alone(&self) -> Option<LiveStatus> {
+        self.queued.as_ref().filter(|queued| queued.alone)?;
+        let mut live = blank(0);
+        self.queued()?.put_on(&mut live);
+        Some(live)
+    }
+
     /// The harness that queued the question.
     pub(super) fn queued_by(&self) -> Option<&str> {
         self.queued.as_ref().map(|queued| queued.agent.as_str())
@@ -130,6 +141,12 @@ impl Questions {
     /// end that question.
     pub(super) fn asker_gone(&mut self) {
         self.queued = None;
+    }
+
+    /// Takes the queued question out where session `id` of `agent` isn't the one that asks it: the end of that session, and
+    /// of all the row had from it, must not end this (`Entry::still_queued`).
+    pub(super) fn take_anothers(&mut self, agent: &str, id: Option<&str>) -> Option<Queued> {
+        self.queued.take_if(|queued| !queued.is_of(Some(agent), id))
     }
 
     /// What of the shell panel's shell goes with it to its row (`Registry::adopt`): the question the harness queued. The
@@ -297,24 +314,34 @@ impl Entry {
             })
     }
 
-    /// Raises the question that hook event `body` of `by` queues, and forgets one that `body` says is over: with the next
-    /// message of the session that asks it, its turn's end or an interrupt, and with that session.
-    fn follow_queued(&mut self, by: Reporter<'_>, body: &Value) {
+    /// Hook event `body` of `by` arrived from the tab's process. Where the session that queued the question sent it, that one
+    /// is back from behind another session's (`another_session`), or over: with the session's next message, its turn's end
+    /// or an interrupt, and with the session itself. Whatever harness the row names, if any, and whichever session it
+    /// follows (`takes_reports_of`): who asked says whose word it is, and nobody else could end it. True when the row
+    /// changed.
+    fn asker_spoke(&mut self, by: Reporter<'_>, body: &Value) -> bool {
         let own = body.get("agent_id").is_none();
-        if let Some(queued) = self.asked.queued.as_mut()
-            && own
-            && queued.is_of(by.agent, by.session)
-        {
-            queued.aside = false;
-            match body.get("hook_event_name").and_then(Value::as_str) {
-                // As for `Asked::over`: the turn goes on with it.
-                Some("SessionStart") if body["source"] == "compact" => {}
-                Some("UserPromptSubmit" | "Stop" | "Interrupt" | "SessionStart" | "SessionEnd") => {
-                    self.asked.queued = None;
-                }
-                _ => {}
-            }
+        let Some(queued) = self.asked.queued.as_mut() else {
+            return false;
+        };
+        if !own || !queued.is_of(by.agent, by.session) {
+            return false;
         }
+        queued.aside = false;
+        match body.get("hook_event_name").and_then(Value::as_str) {
+            // As for `Asked::over`: the turn goes on with it.
+            Some("SessionStart") if body["source"] == "compact" => {}
+            Some("UserPromptSubmit" | "Stop" | "Interrupt" | "SessionStart" | "SessionEnd") => {
+                self.asked.queued = None;
+            }
+            _ => {}
+        }
+        // Shown now: a row that names no harness, or another, folds nothing of the event.
+        self.show_status()
+    }
+
+    /// Raises the question that hook event `body` of `by` queues.
+    fn queue_question(&mut self, by: Reporter<'_>, body: &Value) {
         // One of a turn that was cut short is over already.
         if let Some(agent) = by.agent.filter(|agent| crate::agents::queues_question(agent, body))
             && !self.joined.was_cut_short()
@@ -328,6 +355,7 @@ impl Entry {
                     since_ms: now_ms(),
                     aside: false,
                     over_ms: None,
+                    alone: false,
                 });
             }
         }
@@ -335,7 +363,7 @@ impl Entry {
 
     /// `agent`'s session `id` started in the tab, or a turn of it did. Beside a question that another session queued it is
     /// the next conversation, after a turn that failed with no hook (`/new`, a harness started again), or one a tool of
-    /// that turn runs. The two look the same until the first session speaks again (`follow_queued`), which only the latter
+    /// that turn runs. The two look the same until the first session speaks again (`asker_spoke`), which only the latter
     /// lets it do; so the question goes until then. It never waits for good behind a turn that is gone, and before #797
     /// StackADE typed beside it anyway. Not for a session known to run in the background. True when the row changed.
     pub(super) fn another_session(&mut self, agent: &str, id: Option<&str>) -> bool {
@@ -344,6 +372,14 @@ impl Entry {
             Some(queued) if !behind && !queued.is_of(Some(agent), id) => queued.aside = true,
             _ => return false,
         }
+        self.show_status()
+    }
+
+    /// Another session than the one that asks `queued` ended (`Questions::take_anothers`): the question stays. `had_status`:
+    /// the row had a status until then. True when the row changed.
+    pub(super) fn still_queued(&mut self, queued: Queued, had_status: bool) -> bool {
+        let alone = queued.alone || (had_status && self.hooked.is_none());
+        self.asked.queued = Some(Queued { alone, ..queued });
         self.show_status()
     }
 
@@ -468,19 +504,36 @@ impl Registry {
     }
 
     /// Forgets each kept request whose question hook event `body` says is over (`Asked::over`, `Entry::ends_reviewed_turn`),
-    /// and keeps the question that it queues (`Entry::follow_queued`), which the event's fold then shows. That one also for
-    /// the shell panel's shell, whose status its row takes over (`adopt`).
+    /// and keeps the question that it queues (`Entry::queue_question`), which the event's fold then shows. That one also for
+    /// the shell panel's shell, whose status its row takes over (`adopt`). Call it for each event of the tab's process,
+    /// also one of another harness than the row's: only the end of a queued question is read from that
+    /// (`Entry::asker_spoke`).
     pub fn question_followed<'a>(&self, by: impl Into<Reporter<'a>>, body: &Value) {
         let by = by.into();
         let mut state = self.state.lock().unwrap();
+        self.hear_asker(&mut state, by, body);
         if let Some(entry) = state.folding_mut(by) {
-            entry.follow_queued(by, body);
+            entry.queue_question(by, body);
         }
         if let Some(entry) = state.open_folding_mut(by) {
             // Once text was typed no request is kept past the next event, which sets the row.
             let all = entry.asked.text || entry.ends_reviewed_turn(body);
             entry.asked.asked.retain(|asked| !all && !asked.over(body));
             entry.joined.followed(body);
+        }
+    }
+
+    /// Permission request `request` arrived: a word of the turn that asks for it, which brings back a question the turn
+    /// queued (`Entry::asker_spoke`). Call it for each one, also one the row doesn't take (`question_asked`).
+    pub fn asker_asks<'a>(&self, by: impl Into<Reporter<'a>>, request: &Value) {
+        self.hear_asker(&mut self.state.lock().unwrap(), by.into(), request);
+    }
+
+    /// `Entry::asker_spoke`, in the open row or the shell panel's shell. Broadcasts when the row changed.
+    fn hear_asker(&self, state: &mut State, by: Reporter<'_>, body: &Value) {
+        let changed = state.reported_by_mut(by).is_some_and(|e| e.asker_spoke(by, body));
+        if changed && state.open.iter().any(|e| e.info.tab_id == by.tab_id) {
+            self.tx.send_replace(state.snapshot());
         }
     }
 
@@ -764,6 +817,29 @@ mod tests {
                     message(&reg, session_of(next, "s2"));
                 }
                 assert!(!reg.awaits_answer("a"), "{why}");
+            }
+        }
+    }
+
+    /// #797: the Sidebar Shell takes every session's events, since nothing names its harness. The end of a session that a
+    /// tool of the asking turn runs is that one's alone, whether it is the same harness or another one with the same id.
+    #[test]
+    fn a_nested_sessions_end_in_the_sidebar_shell_leaves_the_question_standing() {
+        let asker = session_of("codex", "s1");
+        for nested in [session_of("codex", "s2"), session_of("claude", "s1")] {
+            for name in ["Stop", "Interrupt", "SessionEnd"] {
+                let why = format!("{nested:?} {name}");
+                let reg = Registry::new();
+                reg.open_panel("a", shell(), "C:/work".into(), 7, || None);
+                message(&reg, asker);
+                reg.question_followed(asker, &queues("s1"));
+                let mut ends = event(name);
+                ends["session_id"] = nested.session.into();
+                reg.question_followed(nested, &ends);
+                reg.adopt("a", shell(), "C:/work".into(), 7, || None);
+                assert!(reg.awaits_answer("a"), "{why}");
+                reg.question_followed(asker, &event(name));
+                assert!(!reg.awaits_answer("a"), "{why}: its own");
             }
         }
     }

@@ -172,6 +172,16 @@ pub async fn post(
         // Ended, as one the watcher named does: the watcher takes the harness, with its status, once it sees it go.
         left = below.is_some_and(|below| below || st.registry().effective_agent(tab).is_none());
     }
+    // What the event says of the questions in the terminal, kept before the fold, which waits for the harness's version and
+    // shows nothing with live status off. Before the check below: the session that queued a question ends it also on a row
+    // that names another harness, and the registry takes nothing else from that one (`Registry::question_followed`).
+    if let Some(tab) = tab.as_deref() {
+        match role {
+            HookRole::Event => st.registry().question_followed(by(tab), &json),
+            HookRole::Permission => st.registry().asker_asks(by(tab), &json),
+            _ => {}
+        }
+    }
     // Grok Build runs Claude Code's hooks too. A tab that runs another agent takes no event or request
     // from this one, so its own prompt applies.
     if let Some(tab) = tab.as_deref()
@@ -211,13 +221,11 @@ pub async fn post(
     // The harness is about to ask in its terminal, so StackADE types nothing there until that question is over. Kept
     // before the fold, which waits for the harness's version and shows nothing with live status off. Antigravity's
     // request is its `PreToolUse`, sent for every call, asked about or not: its status line says when it asks.
-    if let Some(tab) = tab.as_deref() {
-        let request = json.get("hook_event_name").and_then(serde_json::Value::as_str) == Some("PermissionRequest");
-        match role {
-            HookRole::Permission if request => st.registry().question_asked(by(tab), &json),
-            HookRole::Event => st.registry().question_followed(by(tab), &json),
-            _ => {}
-        }
+    if role == HookRole::Permission
+        && let Some(tab) = tab.as_deref()
+        && json.get("hook_event_name").and_then(serde_json::Value::as_str) == Some("PermissionRequest")
+    {
+        st.registry().question_asked(by(tab), &json);
     }
     // A prompt that names an alias gets the note as context. Every prompt of a tab that StackADE opened sets the
     // header chip, so a prompt that names nothing clears it. Antigravity has no prompt event: each model call of a
@@ -2858,6 +2866,279 @@ mod tests {
                     assert!(below, "{why} {agent}: the one below");
                 }
             }
+        }
+    }
+
+    /// Tab "a", which was the Sidebar Shell until just now. Codex CLI's session `s1` queued a question there, and no hook of
+    /// it has come since the move, so nothing names the row's harness.
+    struct Moved {
+        st: AppState,
+        /// One for all its hooks: each `router` starts work of its own beside the core's.
+        app: axum::Router,
+        /// A WSL shell that marks no prompt, where hooks name the harness; else PowerShell, where the watcher does.
+        wsl: bool,
+        _home: tempfile::TempDir,
+    }
+
+    impl Moved {
+        async fn new(wsl: bool) -> Self {
+            let home = tempfile::tempdir().unwrap();
+            let st = if wsl {
+                wsl_tab(home.path(), None, "2.1.302")
+            } else {
+                windows_shell_tab(home.path())
+            };
+            let app = crate::server::router(st.clone());
+            let moved = Self {
+                st,
+                app,
+                wsl,
+                _home: home,
+            };
+            moved.again().await;
+            moved
+        }
+
+        /// A new shell in place of the one before it, with a question of its own.
+        async fn again(&self) {
+            let reg = self.st.registry();
+            reg.release("a");
+            let shell = || crate::registry::Relaunch {
+                elevated: false,
+                profile_id: if self.wsl { "wsl-ubuntu" } else { "test" }.into(),
+                agent: None,
+                cwd: "C:/work".into(),
+                mode: None,
+                name: "A".into(),
+                preset: None,
+            };
+            reg.open_panel("a", shell(), "C:/work".into(), 7, || None);
+            self.run(&["s1 UserPromptSubmit", "s1 PreToolUse:queued", "s1 PostToolUse:queued"])
+                .await;
+            reg.adopt("a", shell(), "C:/work".into(), 7, || None);
+            assert_eq!(row_of(&self.st).harness, None);
+        }
+
+        /// Runs `steps`: `reads claude` is what the watcher reads in front, and any other a hook of a session, whose first
+        /// letter says the harness: `s1` and `s2` are Codex CLI's, `c1` Claude Code's, `g1` Antigravity's.
+        async fn run(&self, steps: &[&str]) {
+            for step in steps {
+                match step.split_once(' ').unwrap() {
+                    ("reads", "wsl.exe") => watcher_reads(&self.st, Some("wsl.exe"), None),
+                    ("reads", agent) => watcher_sees(&self.st, Some(agent)),
+                    (session, name) => self.hook(session, name).await,
+                }
+            }
+        }
+
+        async fn hook(&self, session: &str, name: &str) {
+            use tower::ServiceExt;
+            let agent = match &session[..1] {
+                "c" => "claude",
+                "g" => "antigravity",
+                _ => "codex",
+            };
+            let (name, queued) = name.split_once(':').map_or((name, false), |(name, _)| (name, true));
+            let tool = if queued { "request_user_input_async" } else { "Bash" };
+            let body = json!({
+                "hook_event_name": name, "session_id": session, "source": "startup", "cwd": "C:/work",
+                "tool_name": tool, "tool_input": {"command": "npm test"}, "tool_use_id": tool, "stop_hook_active": false,
+                "last_assistant_message": "Done.", "background_tasks": [], "conversationId": session,
+                "rootConversationId": session, "invocationNum": 0, "fullyIdle": true, "stepIdx": 2, "error": "",
+                "terminationReason": "NO_TOOL_CALL",
+                "toolCall": {"name": "run_command", "args": {"CommandLine": "npm test"}},
+            });
+            let role = if name == "PermissionRequest" {
+                "permission"
+            } else {
+                "event"
+            };
+            let request = axum::http::Request::builder()
+                .method("POST")
+                .uri("/v1/hook")
+                .header(axum::http::header::HOST, "127.0.0.1:5555")
+                .header(axum::http::header::AUTHORIZATION, "Bearer test-token")
+                .header("x-stackade-role", role)
+                .header("x-stackade-agent", agent)
+                .header("x-stackade-tab", "a")
+                .header("x-stackade-version", "0.0.0")
+                .header("x-stackade-generation", "7")
+                .body(axum::body::Body::from(serde_json::to_vec(&body).unwrap()))
+                .unwrap();
+            let res = self.app.clone().oneshot(request).await.unwrap();
+            assert_eq!(res.status(), StatusCode::NO_CONTENT);
+        }
+
+        /// Whether the question stands: the row and the guard on StackADE's typing say the same of it.
+        fn asks(&self, why: &str) -> bool {
+            let shown = live_of(&self.st) == Some(LiveState::NeedsQuestion);
+            assert_eq!(
+                self.st.registry().awaits_answer("a"),
+                shown,
+                "{why}: the guard and the row"
+            );
+            shown
+        }
+    }
+
+    /// #797: `wsl` typed in a PowerShell Sidebar Shell, and Codex CLI in it. Once the shell is a tab the watcher reads only
+    /// `wsl.exe` there, so nothing names Codex CLI, and its own word ends the question all the same.
+    #[tokio::test]
+    async fn a_moved_question_ends_where_the_watcher_reads_only_wsl() {
+        let tab = Moved::new(false).await;
+        for over in ["UserPromptSubmit", "Stop", "Interrupt", "SessionEnd"] {
+            tab.again().await;
+            tab.run(&["reads wsl.exe", "s1 PreToolUse"]).await;
+            assert!(tab.asks(over), "{over}: moved");
+            tab.hook("s1", over).await;
+            assert!(!tab.asks(over), "{over}");
+            let row = row_of(&tab.st);
+            assert_eq!(row.harness, None, "{over}: the row takes no other report of it");
+            assert_eq!(row.live.unwrap().state, LiveState::Working, "{over}: as it was moved");
+        }
+    }
+
+    /// #797: a WSL Sidebar Shell that marks no prompt. The first hook after the move is the end of a Codex CLI that quit,
+    /// which names no harness.
+    #[tokio::test]
+    async fn a_moved_question_ends_with_a_codex_that_quits_in_a_wsl_shell() {
+        let tab = Moved::new(true).await;
+        assert!(tab.asks("moved"));
+        tab.hook("s1", "SessionEnd").await;
+        assert!(!tab.asks("it quit"));
+        assert_eq!(row_of(&tab.st).harness, None);
+    }
+
+    /// Each state of the row a queued question was moved to, as what makes it: hooks of other sessions, or `reads` and the
+    /// harness the watcher reads. In a WSL tab hooks name the harness; in the others only the watcher does.
+    const MOVED_ROWS: [(bool, &[&str]); 16] = [
+        (false, &[]),
+        (false, &["reads claude"]),
+        (false, &["reads codex"]),
+        (false, &["c1 SessionStart", "c1 UserPromptSubmit"]),
+        (false, &["c1 SessionStart", "c1 SessionEnd"]),
+        (false, &["s2 SessionStart", "s2 UserPromptSubmit"]),
+        (false, &["reads codex", "s2 SessionStart", "s2 UserPromptSubmit"]),
+        (false, &["reads codex", "s2 SessionStart", "s2 SessionEnd"]),
+        (true, &[]),
+        // Named by an event that is no start, so nothing took the question's place.
+        (true, &["c1 PreToolUse"]),
+        (true, &["c1 SessionStart", "c1 UserPromptSubmit"]),
+        // Named, and dropped again.
+        (true, &["c1 PreToolUse", "c1 SessionEnd"]),
+        (
+            true,
+            &["c1 SessionStart", "c1 UserPromptSubmit", "c1 Stop", "c1 SessionEnd"],
+        ),
+        // Antigravity says no end, so the row goes on naming it.
+        (true, &["g1 PreInvocation", "g1 Stop"]),
+        (true, &["s2 SessionStart", "s2 UserPromptSubmit"]),
+        (
+            true,
+            &["s2 SessionStart", "s2 UserPromptSubmit", "s2 Stop", "s2 SessionEnd"],
+        ),
+    ];
+
+    /// #797: whatever harness the moved row names, or named and dropped, and whichever session it follows, the session that
+    /// asked ends its question, straight away or after it said that its turn goes on.
+    #[tokio::test]
+    async fn a_moved_question_ends_with_its_own_session_whatever_the_row_names() {
+        let tabs = [Moved::new(false).await, Moved::new(true).await];
+        for (wsl, steps) in MOVED_ROWS {
+            let tab = &tabs[usize::from(wsl)];
+            for over in ["UserPromptSubmit", "Stop", "Interrupt", "SessionStart", "SessionEnd"] {
+                for speaks in [true, false] {
+                    let why = format!("WSL: {wsl}, {steps:?}, speaks: {speaks}, {over}");
+                    tab.again().await;
+                    tab.run(steps).await;
+                    if speaks {
+                        tab.hook("s1", "PostToolUse").await;
+                        assert!(tab.asks(&why), "{why}: it goes on");
+                    }
+                    tab.hook("s1", over).await;
+                    assert!(!tab.asks(&why), "{why}");
+                    tab.hook("s1", "PreToolUse").await;
+                    assert!(!tab.asks(&why), "{why}: for good");
+                }
+            }
+        }
+    }
+
+    /// #797: nothing that another session sends ends it, the first one's own next word aside, in each of those rows: a
+    /// session that started hides it, and it is back.
+    #[tokio::test]
+    async fn no_other_sessions_event_ends_a_moved_question() {
+        let tabs = [Moved::new(false).await, Moved::new(true).await];
+        for (wsl, steps) in MOVED_ROWS {
+            let tab = &tabs[usize::from(wsl)];
+            for other in ["s2", "c1", "g1"] {
+                for name in ["PreToolUse", "Stop", "Interrupt", "SessionEnd"] {
+                    let why = format!("WSL: {wsl}, {steps:?}, {other} {name}");
+                    tab.again().await;
+                    tab.run(steps).await;
+                    tab.hook("s1", "PostToolUse").await;
+                    tab.hook(other, name).await;
+                    // Also where that one had the row, and its status went with it.
+                    assert!(tab.asks(&why), "{why}");
+                    tab.hook("s1", "PostToolUse").await;
+                    assert!(tab.asks(&why), "{why}: its turn goes on");
+                }
+            }
+        }
+    }
+
+    /// #797: the asking turn's permission request brings a hidden question back also where the row takes no request of it,
+    /// and the row then says the question at once.
+    #[tokio::test]
+    async fn a_moved_question_is_back_with_a_request_the_row_doesnt_take() {
+        for first in ["reads wsl.exe", "reads claude"] {
+            let tab = Moved::new(false).await;
+            tab.run(&[first, "s2 SessionStart"]).await;
+            assert!(!tab.asks(first), "{first}: hidden");
+            tab.hook("s1", "PermissionRequest").await;
+            assert!(tab.asks(first), "{first}");
+        }
+    }
+
+    /// #797: Codex CLI reports that the turn failed, which no hook says, on a row that names another harness: the question
+    /// is off the row at once, and off the guard with the next key, as on a row of its own. The other's report says nothing.
+    #[tokio::test]
+    async fn a_moved_question_is_over_once_its_harness_reports_so_whatever_the_row_names() {
+        for (wsl, steps) in MOVED_ROWS {
+            let tab = Moved::new(wsl).await;
+            tab.run(steps).await;
+            tab.hook("s1", "PostToolUse").await;
+            for (app, over) in [("claude-code", false), ("antigravity", false), ("codex", true)] {
+                let why = format!("WSL: {wsl}, {steps:?}, {app}");
+                // The last key is known by its millisecond.
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                for state in [crate::pty::ReportedState::Working, crate::pty::ReportedState::Error] {
+                    let report = crate::pty::StatusReport {
+                        state,
+                        kind: None,
+                        id: None,
+                        app: Some(app.into()),
+                    };
+                    tab.st.registry().status_reported("a", 7, report);
+                }
+                let shown = live_of(&tab.st) == Some(LiveState::NeedsQuestion);
+                assert_eq!(!shown, over, "{why}");
+                assert!(tab.st.registry().awaits_answer("a"), "{why}: a report opens nothing");
+                tab.st.registry().note_typed("a", crate::registry::Typed::Text);
+                assert_eq!(!tab.st.registry().awaits_answer("a"), over, "{why}");
+            }
+        }
+    }
+
+    /// #797: a Restart ends it with the process it was asked in, whose late hooks bring nothing back.
+    #[tokio::test]
+    async fn a_moved_question_goes_with_a_restart() {
+        for wsl in [false, true] {
+            let tab = Moved::new(wsl).await;
+            tab.st.registry().begin_restart("a", None).unwrap();
+            assert!(!tab.st.registry().awaits_answer("a"), "{wsl}");
+            tab.run(&["s1 PostToolUse", "s1 PreToolUse:queued"]).await;
+            assert!(!tab.asks("the old process"), "{wsl}");
         }
     }
 

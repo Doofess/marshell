@@ -146,21 +146,23 @@ impl Entry {
     pub(super) fn hear(&mut self, report: StatusReport, now_ms: u64) {
         let harness = self.reporting_harness().map(String::from);
         let before = self.reports.standing(harness.as_deref());
-        // Nothing names the harness of the shell panel's shell, but a question it queued says whose that is.
-        let speaks = harness.clone().or_else(|| self.asked.queued_by().map(String::from));
-        let root_before = self.reports.root(speaks.as_deref());
+        let root_before = self.reports.root(harness.as_deref());
+        // A question that a harness queued is over by that one's word, whatever harness the row names, if any.
+        let asker = self.asked.queued_by().map(String::from);
+        let asker_before = self.reports.root(asker.as_deref());
         self.reports.take(report, harness.as_deref(), now_ms);
         if self.reporter_ended() {
             return;
         }
-        let root = self.reports.root(speaks.as_deref());
-        let goes_on = matches!(root, Some((_, ReportedState::Working | ReportedState::Blocked)));
-        if root != root_before && !goes_on {
+        let asker_now = self.reports.root(asker.as_deref());
+        let goes_on = matches!(asker_now, Some((_, ReportedState::Working | ReportedState::Blocked)));
+        if asker_now != asker_before && !goes_on {
             self.asked.turn_reported_over(now_ms);
         }
         if harness.is_none() {
             return;
         }
+        let root = self.reports.root(harness.as_deref());
         // With live status off a report changes nothing on the row; the guard reads the records themselves.
         if self.reports_off() {
             return;
@@ -432,7 +434,7 @@ impl Entry {
         let mut known: Vec<u64> = self.asked.said_at().collect();
         known.extend(self.hooked.as_ref().filter(|live| waits(live)).map(|l| l.since_ms));
         self.joined.over.retain(|at| known.contains(at));
-        let mut live = self.hooked.clone();
+        let mut live = self.hooked.clone().or_else(|| self.asked.queued_alone());
         if let Some(live) = &mut live {
             if let Some(at) = wait {
                 self.reports.says(at).put_on(live);

@@ -1089,6 +1089,8 @@ impl Entry {
         if self.displacing_session.as_ref().is_some_and(|s| s.agent == agent) {
             self.displacing_session = None;
         }
+        let had_status = self.hooked.is_some();
+        let anothers = self.asked.take_anothers(agent, session_id);
         let cleared = self.foreground_from_hooks
             && self.info.foreground.as_ref().and_then(|f| f.agent.as_deref()) == Some(agent)
             && self.drop_hook_agent();
@@ -1109,6 +1111,9 @@ impl Entry {
         if self.harness_session.as_ref().is_some_and(|s| s.agent == agent) {
             self.harness_session = None;
             changed |= self.follow_dir();
+        }
+        if let Some(queued) = anothers {
+            changed |= self.still_queued(queued, had_status);
         }
         (cleared, changed)
     }

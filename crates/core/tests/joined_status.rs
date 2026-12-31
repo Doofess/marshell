@@ -1411,6 +1411,36 @@ async fn a_queued_question_is_back_once_the_turn_a_nested_session_ran_in_goes_on
     }
 }
 
+/// The asking turn's own permission request is its word too: the question is back behind that prompt, and shows once it is
+/// answered. A subagent's request says nothing of the turn, nor does another session's.
+#[tokio::test]
+async fn a_queued_question_is_back_behind_the_next_permission_its_turn_asks_for() {
+    for (asks, back) in [
+        ("PermissionRequest", true),
+        ("PermissionRequest:sub", false),
+        ("s2 PermissionRequest", false),
+    ] {
+        let mut tab = Tab::open("codex").await;
+        tab.run(&["SessionStart", "UserPromptSubmit", "PreToolUse:queued", "PreToolUse"])
+            .await;
+        let asked = tab.live();
+        tab.run(&["s2 SessionStart", "s2 UserPromptSubmit"]).await;
+        assert!(!tab.closed(), "{asks}");
+        tab.run(&[asks]).await;
+        if !asks.starts_with("s2") {
+            assert_eq!(tab.live().state, LiveState::NeedsPermission, "{asks}");
+        }
+        tab.run(&["key Enter"]).await;
+        assert_eq!(tab.closed(), back, "{asks}");
+        assert_eq!(tab.live().state == LiveState::NeedsQuestion, back, "{asks}");
+        if back {
+            assert_eq!(tab.live(), asked, "{asks}");
+            assert_eq!(tab.told(), (2, 0), "{asks}: the question was told before");
+            assert!(tab.reminds(), "{asks}");
+        }
+    }
+}
+
 /// The turn's own prompt keeps its rules beside another session: nothing of that one opens it.
 #[tokio::test]
 async fn another_session_ends_no_request_of_the_first_one() {
@@ -1437,9 +1467,9 @@ async fn another_session_ends_no_request_of_the_first_one() {
 }
 
 /// Codex CLI asks in the Sidebar Shell, where the watcher can't always see it (WSL), and the person moves that shell to a
-/// tab: the question it queued goes with it, with its time, and is told as a permission is.
+/// tab: the question it queued goes with it, with its time, and is told once.
 #[test]
-fn a_wait_of_the_sidebar_shell_goes_with_it_to_its_tab() {
+fn a_queued_question_of_the_sidebar_shell_goes_with_it_to_its_tab() {
     let shell = || Relaunch {
         elevated: false,
         profile_id: "wsl".into(),
@@ -1458,60 +1488,50 @@ fn a_wait_of_the_sidebar_shell_goes_with_it_to_its_tab() {
         session: Some("s1"),
         ..Reporter::from("a")
     };
-    for (asks, says) in [
-        (
-            "PermissionRequest",
-            (LiveState::NeedsPermission, "Wants to Run Command".to_string()),
-        ),
-        ("PreToolUse:queued", has_a_question()),
-    ] {
-        let reg = Registry::new();
-        let mut clock = Instant::now();
-        let mut engine = Engine::starting_at(clock - Duration::from_secs(600));
-        engine.set_view(away(), clock - Duration::from_secs(600));
-        let mut looks = || {
-            clock += Duration::from_secs(4);
-            let (rows, waits) = reg.snapshot_to_tell();
-            let settings = NotifySettings::default();
-            let none = (HashSet::new(), HashMap::new());
-            engine.observe(&rows, &waits, &[], &none.0, &none.1, &settings, NOON, clock)
-        };
-        looks();
-        reg.open_panel("a", shell(), "C:/work".into(), 7, || None);
-        for step in ["UserPromptSubmit", asks] {
-            let body = event("codex", step);
-            reg.question_followed(by, &body);
-            reg.update_live_event(by, &body, step == "UserPromptSubmit", |prev| {
-                fold_event(prev, &body, now_ms())
-            });
-        }
-        assert!(looks().is_empty(), "{asks}: the Sidebar Shell has no row");
-        std::thread::sleep(Duration::from_millis(5));
-        let moved_ms = now_ms();
-        reg.adopt("a", shell(), "C:/work".into(), 7, || None);
-        let live = reg.row("a").unwrap().live.expect("a live status");
-        assert_eq!((live.state, live.phrase), says, "{asks}");
-        assert!(live.since_ms < moved_ms, "{asks}: it waits since it was asked");
-        assert!(reg.awaits_answer("a"), "{asks}");
-        assert_eq!(reg.type_unless_asking("a", || ()), None, "{asks}");
-        let told = looks();
-        assert_eq!(told.len(), 1, "{asks}");
-        assert_eq!(told[0].banner.as_ref().unwrap().body, says.1);
-        assert!(looks().is_empty(), "{asks}: told once");
-        // Its first hook in the tab names the harness there, and the next message ends the question.
-        if asks == "PreToolUse:queued" {
-            let turn = HarnessReport::Turn {
-                agent: "codex",
-                session_id: Some("s1"),
-                dir: None,
-                starts: true,
-            };
-            reg.report_harness(by, turn);
-            assert!(reg.awaits_answer("a"));
-            reg.question_followed(by, &event("codex", "UserPromptSubmit"));
-            assert!(!reg.awaits_answer("a"));
-        }
+    let reg = Registry::new();
+    let mut clock = Instant::now();
+    let mut engine = Engine::starting_at(clock - Duration::from_secs(600));
+    engine.set_view(away(), clock - Duration::from_secs(600));
+    let mut looks = || {
+        clock += Duration::from_secs(4);
+        let (rows, waits) = reg.snapshot_to_tell();
+        let settings = NotifySettings::default();
+        let none = (HashSet::new(), HashMap::new());
+        engine.observe(&rows, &waits, &[], &none.0, &none.1, &settings, NOON, clock)
+    };
+    looks();
+    reg.open_panel("a", shell(), "C:/work".into(), 7, || None);
+    for step in ["UserPromptSubmit", "PreToolUse:queued"] {
+        let body = event("codex", step);
+        reg.question_followed(by, &body);
+        reg.update_live_event(by, &body, step == "UserPromptSubmit", |prev| {
+            fold_event(prev, &body, now_ms())
+        });
     }
+    assert!(looks().is_empty(), "the Sidebar Shell has no row");
+    std::thread::sleep(Duration::from_millis(5));
+    let moved_ms = now_ms();
+    reg.adopt("a", shell(), "C:/work".into(), 7, || None);
+    let live = reg.row("a").unwrap().live.expect("a live status");
+    assert_eq!((live.state, live.phrase), has_a_question());
+    assert!(live.since_ms < moved_ms, "it waits since it was asked");
+    assert!(reg.awaits_answer("a"));
+    assert_eq!(reg.type_unless_asking("a", || ()), None);
+    let told = looks();
+    assert_eq!(told.len(), 1);
+    assert_eq!(told[0].banner.as_ref().unwrap().body, "Has a Question");
+    assert!(looks().is_empty(), "told once");
+    // Its first hook in the tab names the harness there, and the next message ends the question.
+    let turn = HarnessReport::Turn {
+        agent: "codex",
+        session_id: Some("s1"),
+        dir: None,
+        starts: true,
+    };
+    reg.report_harness(by, turn);
+    assert!(reg.awaits_answer("a"));
+    reg.question_followed(by, &event("codex", "UserPromptSubmit"));
+    assert!(!reg.awaits_answer("a"));
 }
 
 /// No subagent's queued question is recorded, so its event says no more than any other tool's.
