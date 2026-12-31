@@ -9,6 +9,7 @@
 
 use crate::agents::common::str_at;
 use serde_json::Value;
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 /// What a row says of a turn that left a plan in the panel.
 pub const PLAN_TO_START: &str = "Has a Plan to Start";
@@ -139,6 +140,19 @@ pub(super) fn is_kept_as_a_plan(input: &Value) -> bool {
         file.parts.as_slice(),
         [.., plans, drafts, name] if plans == "plans" && drafts.ends_with("-drafts") && name == "plan-for-review.md"
     )
+}
+
+/// What stands for tool input `input` where it is kept to know its call again and is about a plan's file, whose text is kept
+/// nowhere: a fingerprint of the whole input, in whichever order its fields come. None for every other input. From the
+/// input alone, so a call's request and its result, whose events differ beside it, have the same one.
+pub fn plan_fingerprint(input: &Value) -> Option<String> {
+    is_kept_as_a_plan(input).then(|| {
+        let mut input = input.clone();
+        input.sort_all_objects();
+        let mut hasher = DefaultHasher::new();
+        input.to_string().hash(&mut hasher);
+        format!("plan {:x}", hasher.finish())
+    })
 }
 
 /// An absolute path in its parts, with the root as the first. A Windows path takes both separators and any case.

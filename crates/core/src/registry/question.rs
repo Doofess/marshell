@@ -14,6 +14,7 @@
 use super::joined::waits;
 use super::program_status::now_ms;
 use super::{Entry, Registry, Reporter, State, ViewSource};
+use crate::agents::claude::panel::plan_fingerprint;
 use crate::agents::claude::status::is_question_tool;
 use crate::agents::common::{WORKING, blank};
 use serde_json::Value;
@@ -186,6 +187,8 @@ impl Questions {
 pub(super) struct Asked {
     /// The call it asks about.
     tool: Value,
+    /// Of a call that writes the plan of Claude Code's side panel only a fingerprint, since that plan's text is kept nowhere
+    /// (#798). `ran_as` works out the same one.
     input: Value,
     /// The subagent that asks; null for the session itself.
     agent: Value,
@@ -225,9 +228,10 @@ impl Said {
 
 impl Asked {
     fn of(request: &Value) -> Self {
+        let input = &request["tool_input"];
         Self {
             tool: request["tool_name"].clone(),
-            input: request["tool_input"].clone(),
+            input: plan_fingerprint(input).map_or_else(|| input.clone(), Value::from),
             agent: request["agent_id"].clone(),
             said: None,
             keyed: false,
@@ -292,6 +296,9 @@ impl Asked {
     fn ran_as(&self, input: &Value) -> bool {
         if self.is_question() {
             return true;
+        }
+        if let Some(ran) = plan_fingerprint(input) {
+            return self.input == ran;
         }
         match (input.as_object(), self.input.as_object()) {
             (Some(ran), Some(asked)) => ran.iter().all(|(key, value)| asked.get(key) == Some(value)),
@@ -1119,6 +1126,77 @@ mod tests {
         assert!(reg.awaits_answer("a"), "the first still waits");
         reg.question_followed("a", &ran("npm test"));
         assert!(!reg.awaits_answer("a"));
+    }
+
+    /// #798: a person's own "ask" rule has Claude Code ask before it writes the plan of its side panel. What is kept of that
+    /// request has none of the plan's text, and it still ends with its own call alone: another change of the same plan ends
+    /// nothing. A request about any other file is kept as it came.
+    #[test]
+    fn a_request_to_write_the_panels_plan_keeps_no_text_of_it_and_ends_with_its_own_call() {
+        use crate::agents::claude::status::fold_event;
+        macro_rules! ran {
+            ($name:literal) => {
+                serde_json::from_str::<Value>(include_str!(concat!(
+                    "../../tests/fixtures/claude/2.1.358/PostToolUse-panel",
+                    $name,
+                    ".json"
+                )))
+                .unwrap()
+            };
+        }
+        // A request's input is its call's, as recorded, in whichever order its fields come.
+        let asks = |ran: &Value| {
+            let input: serde_json::Map<_, _> = ran["tool_input"]
+                .as_object()
+                .unwrap()
+                .clone()
+                .into_iter()
+                .rev()
+                .collect();
+            json!({
+                "hook_event_name": "PermissionRequest", "session_id": ran["session_id"],
+                "transcript_path": ran["transcript_path"], "tool_name": ran["tool_name"], "tool_input": input,
+            })
+        };
+        let (written, edit, ticks) = (ran!(""), ran!("-edit"), ran!("-ticks"));
+        for (own, others) in [
+            (&written, [&edit, &ticks]),
+            (&edit, [&written, &ticks]),
+            (&ticks, [&written, &edit]),
+        ] {
+            let reg = launched("claude");
+            reg.process_started("a", reg.generation("a").unwrap());
+            // With its reports heard, the request is kept for its prompt's report too (`Joined::queue`).
+            let works = StatusReport {
+                state: ReportedState::Working,
+                kind: None,
+                id: None,
+                app: Some("claude-code".into()),
+            };
+            reg.status_reported("a", reg.generation("a").unwrap(), works);
+            let request = asks(own);
+            reg.question_asked("a", &request);
+            reg.update_live_event("a", &request, false, |prev| fold_event(prev, &request, 1_000));
+            let kept = |reg: &Registry| {
+                let state = reg.state.lock().unwrap();
+                format!("{:?} {:?}", state.open[0].asked, state.open[0].joined)
+            };
+            assert!(own["tool_input"].to_string().contains("stand-in step"));
+            assert!(!kept(&reg).contains("stand-in step"), "{}", kept(&reg));
+            for other in others {
+                reg.question_followed("a", other);
+                assert!(reg.awaits_answer("a"), "{own} ended by {other}");
+            }
+            // What the row says of it is noted on the request that is kept, so it goes on saying it.
+            reg.update_live_event("a", others[0], false, |prev| fold_event(prev, others[0], 2_000));
+            assert_eq!(reg.row("a").unwrap().live.unwrap().state, LiveState::NeedsPermission);
+            reg.question_followed("a", own);
+            reg.update_live_event("a", own, false, |prev| fold_event(prev, own, 3_000));
+            assert!(!reg.awaits_answer("a"), "{own}");
+            assert_eq!(reg.row("a").unwrap().live.unwrap().state, LiveState::Working);
+        }
+        let file = ran!("-file");
+        assert_eq!(Asked::of(&asks(&file)).input, file["tool_input"]);
     }
 
     /// A key typed in the terminal is the answer, and a new process has no question.
