@@ -441,11 +441,6 @@ pub struct LiveStatus {
     pub five_hour_resets_at: Option<u64>,
     pub seven_day_pct: Option<u8>,
     pub subagents: u32,
-    /// How many subagents have stopped since this status began (a new process starts it again at 0). The core
-    /// only: the notifier tells a finished subagent from the main turn's Stop clearing the set. Never sent.
-    #[serde(skip)]
-    #[ts(skip)]
-    pub subagents_finished: u32,
     /// The Done that `state` says came from background work (a subagent, a command, a scheduled prompt), not from a turn
     /// the person started. Only ever true of a Done. The core only, for the notifier, and never sent.
     #[serde(skip)]
@@ -2722,8 +2717,6 @@ pub struct NotifySettings {
     pub needs_you: NotifyChannel,
     pub done: NotifyChannel,
     pub error: NotifyChannel,
-    /// True when a subagent finishing plays a sound.
-    pub subagent_sound: bool,
     pub quiet_hours: QuietHours,
     /// True when OSC 9, OSC 777 and bells from sessions without hooks raise a banner and sound.
     pub terminal_alerts: bool,
@@ -2736,7 +2729,6 @@ impl Default for NotifySettings {
             needs_you: on,
             done: on,
             error: on,
-            subagent_sound: false,
             quiet_hours: QuietHours::default(),
             terminal_alerts: true,
         }
@@ -3003,7 +2995,6 @@ mod tests {
     fn notify_settings_and_ui_view_round_trip() {
         let mut n = NotifySettings::default();
         n.done.sound = false;
-        n.subagent_sound = true;
         n.quiet_hours.enabled = true;
         let json = serde_json::to_string(&n).unwrap();
         assert_eq!(serde_json::from_str::<NotifySettings>(&json).unwrap(), n);
@@ -3153,7 +3144,7 @@ mod tests {
                 v["live"] = serde_json::json!({
                     "state": l, "phrase": "", "since_ms": 0, "recap": null, "model": null, "effort": null,
                     "context_pct": null, "five_hour_pct": null, "five_hour_resets_at": null,
-                    "seven_day_pct": null, "subagents": 0, "subagents_finished": 0,
+                    "seven_day_pct": null, "subagents": 0,
                 });
             }
             let mut info: SessionInfo = serde_json::from_value(v).unwrap();

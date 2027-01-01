@@ -7,7 +7,6 @@ const DEFAULTS: NotifySettings = {
   needs_you: { banner: true, sound: true },
   done: { banner: true, sound: true },
   error: { banner: true, sound: true },
-  subagent_sound: false,
   quiet_hours: { enabled: false, start: "22:00", end: "08:00" },
   terminal_alerts: true,
 };
@@ -41,11 +40,11 @@ describe("NotificationsView", () => {
     // The other groups promise nothing about a harness.
     for (const name of ["Needs you", "Error"]) expect(group(view(), name)).not.toContain("recognised harness");
   });
-  it("gives Subagent done one Sound switch, off by default, with its help", () => {
-    const g = group(view(), "Subagent done");
-    expect(switchLabels(g)).toEqual(["Sound"]);
-    expect(g).not.toContain('checked=""');
-    expect(g).toContain("A short sound when a subagent finishes.");
+  it("has no subagent group, and keeps the other groups and their switches in order", () => {
+    const h = view();
+    expect(h.toLowerCase()).not.toContain("subagent");
+    expect([...h.matchAll(/<section[^>]*aria-label="([^"]*)"/g)].map((m) => m[1])).toEqual(["Needs you", "Done and stopped", "Error", "Terminal programs", "Quiet hours", "Close button"]);
+    expect(switchLabels(h)).toEqual(["Banner", "Sound", "Banner", "Sound", "Banner", "Sound", "Alerts from terminal programs (bell, OSC 9, OSC 777)", "Quiet hours", "Keep StackADE running in the tray when I close the window"]);
   });
   it("shows each switch in its saved state", () => {
     const h = view({ ...DEFAULTS, done: { banner: false, sound: true } });
@@ -58,7 +57,7 @@ describe("NotificationsView", () => {
     expect(g).toContain('<h3 class="notifications-dialog__name">Terminal programs</h3>');
     expect(g).toMatch(/<input[^>]*role="switch"[^>]*checked=""/);
     expect(g).toContain("Off: the row still changes, with no banner or sound.");
-    expect(h.indexOf('aria-label="Terminal programs"')).toBeGreaterThan(h.indexOf('aria-label="Subagent done"'));
+    expect(h.indexOf('aria-label="Terminal programs"')).toBeGreaterThan(h.indexOf('aria-label="Error"'));
     expect(h.indexOf('aria-label="Terminal programs"')).toBeLessThan(h.indexOf('aria-label="Quiet hours"'));
     expect(group(view({ ...DEFAULTS, terminal_alerts: false }), "Terminal programs")).not.toContain('checked=""');
   });

@@ -96,13 +96,12 @@ pub fn flash(app: &tauri::AppHandle) {
 }
 
 /// Windows' own sound for each kind, so each follows the user's sound scheme and volume (3d decision 9) and
-/// they differ: in the default Windows 11 scheme these are five different files.
+/// they differ: in the default Windows 11 scheme these are four different files.
 pub fn sound_alias(kind: SoundKind) -> &'static str {
     match kind {
         SoundKind::NeedsYou => "Notification.Default",
         SoundKind::Escalation => "Notification.Reminder",
         SoundKind::Done => "Notification.Mail",
-        SoundKind::SubagentDone => "Notification.IM",
         SoundKind::Error => "SystemHand",
     }
 }
@@ -138,7 +137,7 @@ fn wide(s: &str) -> Vec<u16> {
 pub fn play_sound(kind: SoundKind) {
     use windows_sys::Win32::Media::Audio::{PlaySoundW, SND_ALIAS, SND_ASYNC, SND_NODEFAULT};
     // Kept for the life of the process: with SND_ASYNC the call returns before the sound ends. One per kind.
-    static ALIASES: [std::sync::OnceLock<Vec<u16>>; 5] = [const { std::sync::OnceLock::new() }; 5];
+    static ALIASES: [std::sync::OnceLock<Vec<u16>>; 4] = [const { std::sync::OnceLock::new() }; 4];
     let name = sound_alias(kind);
     let alias = ALIASES[kind as usize].get_or_init(|| wide(name));
     // SAFETY: `alias` is a NUL-terminated UTF-16 string that is never freed.
@@ -167,7 +166,6 @@ mod tests {
         assert_eq!(sound_alias(SoundKind::NeedsYou), "Notification.Default");
         assert_eq!(sound_alias(SoundKind::Escalation), "Notification.Reminder");
         assert_eq!(sound_alias(SoundKind::Done), "Notification.Mail");
-        assert_eq!(sound_alias(SoundKind::SubagentDone), "Notification.IM");
         assert_eq!(sound_alias(SoundKind::Error), "SystemHand");
     }
 

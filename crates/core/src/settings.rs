@@ -477,7 +477,7 @@ fn repair(a: &mut Appearance) -> Vec<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use stackade_protocol::api::{BrowserSettings, CookieRule, ImportedTheme, TerminalColors};
+    use stackade_protocol::api::{BrowserSettings, CookieRule, ImportedTheme, NotifyChannel, TerminalColors};
     #[test]
     fn files_settings_default_to_the_reference_choices() {
         let home = tempfile::tempdir().unwrap();
@@ -1149,7 +1149,35 @@ mod tests {
         assert_eq!(load(home.path()).notifications, NotifySettings::default());
         let mut s = Settings::default();
         s.notifications.done.banner = false;
-        s.notifications.subagent_sound = true;
+        save(home.path(), &s).unwrap();
+        assert_eq!(load(home.path()), s);
+    }
+
+    /// #472: a file saved while there was a switch for subagent sounds loads as before, and nothing else in it is lost.
+    #[test]
+    fn a_file_with_the_old_subagent_sound_switch_loses_nothing() {
+        let home = tempfile::tempdir().unwrap();
+        let file = crate::paths::settings_file(home.path());
+        std::fs::write(
+            &file,
+            r#"{"version":1,"appearance":{},"onboarded":true,"notifications":{"needs_you":{"banner":false,"sound":true},"done":{"banner":true,"sound":false},"error":{"banner":false,"sound":false},"subagent_sound":true,"quiet_hours":{"enabled":true,"start":"23:00","end":"07:00"},"terminal_alerts":false}}"#,
+        )
+        .unwrap();
+        let s = load(home.path());
+        let channel = |banner, sound| NotifyChannel { banner, sound };
+        let expected = NotifySettings {
+            needs_you: channel(false, true),
+            done: channel(true, false),
+            error: channel(false, false),
+            quiet_hours: QuietHours {
+                enabled: true,
+                start: "23:00".into(),
+                end: "07:00".into(),
+            },
+            terminal_alerts: false,
+        };
+        assert_eq!(s.notifications, expected);
+        assert!(s.onboarded);
         save(home.path(), &s).unwrap();
         assert_eq!(load(home.path()), s);
     }

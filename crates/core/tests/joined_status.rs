@@ -3040,7 +3040,8 @@ async fn a_subagents_permission_of_antigravity_shows_no_done_before_its_turn_is_
         }
         tab.run(&["rec Stop", "> done"]).await;
         assert_eq!(tab.live().state, LiveState::Done, "{after_an_esc}");
-        assert_eq!((tab.told(), tab.unread()), ((1, 1), 1), "{after_an_esc}");
+        // Background work brought it: unread, and not told (#472).
+        assert_eq!((tab.told(), tab.unread()), ((1, 0), 1), "{after_an_esc}");
     }
 }
 
@@ -3052,7 +3053,7 @@ async fn a_subagents_wait_of_antigravity_ends_by_its_reports_alone() {
     let twice = vec!["> working", "> blocked permission", "later", "> idle"];
     let after_a_no = vec!["> idle", "> blocked permission", "later", "> idle"];
     for (end, state, told, unread) in [
-        (vec!["> working", "> done"], LiveState::Done, (1, 1), 1),
+        (vec!["> working", "> done"], LiveState::Done, (1, 0), 1),
         (vec!["> done"], LiveState::Done, (1, 1), 1),
         (vec!["> working", "> idle"], LiveState::Idle, (1, 0), 0),
         (vec!["> idle"], LiveState::Done, (1, 1), 1),
@@ -3073,7 +3074,8 @@ async fn a_subagents_wait_of_antigravity_ends_by_its_reports_alone() {
             assert_eq!(tab.says(), needs_permission(), "{why}");
             tab.run(&["settled"]).await.run(&end).await;
             assert_eq!(tab.live().state, state, "{why}");
-            // The Done that a no gives the row is the parent's own, told as ever. After a yes it is the subagent's.
+            // The Done that a no gives the row is the parent's own, told as ever. After a yes it is the subagent's, and
+            // isn't told (#472).
             let woken = end == ["> working", "> done"];
             assert_eq!(tab.live().woken, woken, "{why}");
             assert_eq!((tab.told(), tab.unread()), (told, unread), "{why}");
@@ -3081,12 +3083,12 @@ async fn a_subagents_wait_of_antigravity_ends_by_its_reports_alone() {
     }
     // After a yes the subagent's work ended in a Done of its own, and that one is what a later no brings back.
     let and_a_yes = vec!["> blocked permission", "later", "> working"];
-    for (between, told) in [(vec![], (2, 1)), (and_a_yes, (3, 1))] {
+    for (between, told) in [(vec![], (2, 0)), (and_a_yes, (3, 0))] {
         let mut tab = Tab::open("antigravity").await;
         tab.plays("1.6.7/subagent-permission").run(&SUBAGENT_RUNS).await;
         tab.run(&["> blocked permission", "later", "> working", "> done"]).await;
         let done = tab.live();
-        assert_eq!((done.state, tab.told(), tab.unread()), (LiveState::Done, (1, 1), 1));
+        assert_eq!((done.state, tab.told(), tab.unread()), (LiveState::Done, (1, 0), 1));
         tab.run(&between).await;
         tab.run(&["> blocked permission", "later", "> idle"]).await;
         assert_eq!(tab.live(), done, "{between:?}");
@@ -3101,18 +3103,18 @@ async fn a_subagents_wait_of_antigravity_ends_by_its_reports_alone() {
     tab.run(&["> done"]).await;
     let done = tab.live();
     assert_eq!((done.state, done.woken), (LiveState::Done, true));
-    assert_eq!((tab.told(), tab.unread()), ((0, 1), 1));
-    // It asks later than that, and once more after a yes: the no brings back the Done that was told and counted.
+    assert_eq!((tab.told(), tab.unread()), ((0, 0), 1));
+    // It asks later than that, and once more after a yes: the no brings back the Done that was handled and counted.
     tab.run(&["> blocked permission", "later"]).await;
     assert_eq!(tab.says(), needs_permission());
     tab.run(&["> idle"]).await;
     assert_eq!(tab.live(), done);
-    assert_eq!((tab.told(), tab.unread()), ((1, 1), 1));
+    assert_eq!((tab.told(), tab.unread()), ((1, 0), 1));
     tab.run(&["> blocked permission", "later", "> working"]).await;
     assert_eq!(tab.says(), waiting_for_subagents());
     tab.run(&["> blocked permission", "later", "> idle"]).await;
     assert_eq!(tab.live(), done);
-    assert_eq!((tab.told(), tab.unread()), ((3, 1), 1));
+    assert_eq!((tab.told(), tab.unread()), ((3, 0), 1));
 }
 
 /// What the recorded subagent and its parent do from that `Stop` to the end of both.
@@ -3152,14 +3154,15 @@ async fn antigravity_is_done_once_its_subagent_is() {
         tab.run(&end).await.run(&["settled"]).await;
         let live = tab.live();
         assert_eq!((live.state, live.woken), (LiveState::Done, true), "{why}");
-        assert_eq!((tab.told(), tab.unread()), ((0, 1), 1), "{why}");
-        // The next turn is the person's again.
+        assert_eq!((tab.told(), tab.unread()), ((0, 0), 1), "{why}");
+        // The next turn is the person's again, and told.
         let conversation = tab.conversation.clone();
         tab.sends(&conversation, "PreInvocation").await;
         assert_eq!((tab.says(), tab.live().woken), (thinking(), false), "{why}");
         tab.sends(&conversation, "Stop").await;
         let live = tab.live();
         assert_eq!((live.state, live.woken), (LiveState::Done, false), "{why}");
+        assert_eq!(tab.told(), (0, 1), "{why}");
     }
     // One that says nothing of what still works, or that failed, ends as before.
     for (key, value, state) in [
@@ -3206,7 +3209,7 @@ async fn antigravity_is_done_beside_a_command_that_still_runs() {
     }
     let [persons, woken] = [false, true].map(|woken| (LiveState::Done, woken));
     assert_eq!(done, [persons, woken, woken, persons]);
-    assert_eq!(tab.told().1, 4);
+    assert_eq!(tab.told().1, 2, "the person's alone (#472)");
 
     // A subagent that has ended is none that works, with the command it left or the parent's own.
     let mut tab = Tab::open("antigravity").await;
@@ -3340,10 +3343,11 @@ async fn a_wait_for_antigravitys_subagent_ends_a_while_after_the_last_one() {
         };
         let done = tab.live();
         assert_eq!((done.state, done.woken), (LiveState::Done, woken), "{why}");
-        assert_eq!((tab.told(), tab.unread()), ((0, 1), 1), "{why}");
+        let told = usize::from(!woken);
+        assert_eq!((tab.told(), tab.unread()), ((0, told), 1), "{why}");
         // The report of it is no second one.
         tab.run(&["> done"]).await;
-        assert_eq!((tab.live(), tab.told().1), (done, 1), "{why}");
+        assert_eq!((tab.live(), tab.told().1), (done, told), "{why}");
     }
     // Woken in time, its turn ends as ever.
     let mut tab = Tab::open("antigravity").await;
