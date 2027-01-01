@@ -570,6 +570,7 @@ impl AppState {
             window_focused: false,
             visible_tabs: Vec::new(),
             main_tab: None,
+            selected_tab: None,
         });
         let window_hidden: Arc<AtomicBool> = Arc::default();
         // A turn that finishes on a tab on screen is seen at once: the app reports a view only when it changes.

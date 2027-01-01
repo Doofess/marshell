@@ -209,6 +209,7 @@ async fn a_folder_trust_question_is_told_once_and_nothing_is_typed_until_it_is_a
         window_focused: false,
         visible_tabs: Vec::new(),
         main_tab: None,
+        selected_tab: None,
     };
     let view = Some(serde_json::to_value(&away).unwrap());
     assert_eq!(call(&app, "PUT", "/v1/ui/view", view).await.0, StatusCode::NO_CONTENT);

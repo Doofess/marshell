@@ -1458,8 +1458,8 @@ struct State {
     closed: VecDeque<Entry>,
     /// The tab the main area drew at the last view report (`UiView::main_tab`), for Mark unread's hold.
     main_tab: Option<String>,
-    /// The last tab the main area drew, which stays the selected one while something covers it (Settings, History, a side
-    /// pane) and `main_tab` is None (#800). The window tells no "nothing is selected" apart from that.
+    /// The selected tab, for a command's end (#800): as the window last said it (`UiView::selected_tab`), or by a window
+    /// that doesn't say, the last tab the main area drew, which stays it while something covers that area.
     selected_tab: Option<String>,
     /// The shell panel's shell while it is not on the list (`open_panel`): its agent's reports fold here and its turns
     /// count, but it is no row. `adopt` moves it into `open`.
@@ -1560,6 +1560,7 @@ impl Registry {
             window_focused: false,
             visible_tabs: Vec::new(),
             main_tab: None,
+            selected_tab: None,
         });
         Self {
             state: Mutex::new(state),
@@ -2884,20 +2885,21 @@ impl Registry {
     /// Applies a view report, already counted unfocused and empty for a hidden window (`AppState::effective_view`), in
     /// one critical section: its main-area tab moves each Mark unread hold on, then each tab it shows
     /// (`turns::on_screen`) has its finished turns seen, unless still held, and its attention cleared. What a tab says of
-    /// its command's end is over once the main area draws it, seen or not (`registry::command_end`). The shell panel's
+    /// its command's end is over once it is the selected one, seen or not (`registry::command_end`). The shell panel's
     /// shell is seen as a row is, when the report lists it. Broadcasts once, only on a change.
     pub fn apply_view(&self, view: &UiView) {
         let mut guard = self.state.lock().unwrap();
         let state = &mut *guard;
         state.main_tab = view.main_tab.clone();
-        if view.main_tab.is_some() {
-            state.selected_tab = view.main_tab.clone();
+        let selected = view.selected_tab.as_ref().or(view.main_tab.as_ref());
+        if selected.is_some() {
+            state.selected_tab = selected.cloned();
         }
         let mut changed = false;
         for entry in state.open.iter_mut().chain(state.panel.iter_mut()) {
             let on_main = view.main_tab.as_deref() == Some(entry.info.tab_id.as_str());
             entry.turn_state.follow_main(on_main);
-            if on_main {
+            if selected == Some(&entry.info.tab_id) {
                 changed |= entry.end_over();
             }
             if !turns::on_screen(view, &entry.info.tab_id) {
@@ -5964,6 +5966,7 @@ mod tests {
             window_focused: false,
             visible_tabs: Vec::new(),
             main_tab: None,
+            selected_tab: None,
         }
     }
 
@@ -5978,6 +5981,7 @@ mod tests {
             window_focused: true,
             visible_tabs: vec!["a".into()],
             main_tab: None,
+            selected_tab: None,
         };
         reg.mark("a", Mark::Notify(Some("Build done".into())), &seen);
         reg.mark("a", Mark::Bell, &seen);
@@ -5992,11 +5996,13 @@ mod tests {
                 window_focused: false,
                 visible_tabs: vec!["a".into()],
                 main_tab: None,
+                selected_tab: None,
             },
             UiView {
                 window_focused: true,
                 visible_tabs: vec!["b".into()],
                 main_tab: None,
+                selected_tab: None,
             },
             away(),
         ];
@@ -6033,6 +6039,7 @@ mod tests {
             window_focused: true,
             visible_tabs: vec!["a".into()],
             main_tab: None,
+            selected_tab: None,
         });
         assert!(row(&reg, "a").attention.is_some());
         // An unknown tab is ignored.
@@ -6304,6 +6311,7 @@ mod tests {
             window_focused: true,
             visible_tabs: vec!["a".into()],
             main_tab: None,
+            selected_tab: None,
         });
         assert_eq!(row(&reg, "a").attention, None);
         assert!(row(&reg, "b").attention.is_some());
@@ -6318,6 +6326,7 @@ mod tests {
             window_focused: false,
             visible_tabs: vec!["a".into()],
             main_tab: None,
+            selected_tab: None,
         });
         assert!(row(&reg, "a").attention.is_some());
     }

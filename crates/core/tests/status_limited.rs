@@ -865,6 +865,7 @@ async fn the_late_events_of_a_harness_that_was_quit_dont_limit_the_next_one() {
         window_focused: false,
         visible_tabs: Vec::new(),
         main_tab: None,
+        selected_tab: None,
     };
     for (agent, version, _) in NEWER {
         for late in [
@@ -914,6 +915,7 @@ async fn a_sentence_a_new_conversation_took_off_comes_back_with_its_next_unreada
         window_focused: false,
         visible_tabs: Vec::new(),
         main_tab: None,
+        selected_tab: None,
     };
     for (agent, version, note) in NEWER {
         let home = tempfile::tempdir().unwrap();
@@ -999,6 +1001,7 @@ async fn a_harness_started_afresh_in_a_shell_starts_unmarked() {
         window_focused: false,
         visible_tabs: Vec::new(),
         main_tab: None,
+        selected_tab: None,
     };
     for agent in AGENTS {
         let home = tempfile::tempdir().unwrap();

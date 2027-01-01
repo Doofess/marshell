@@ -2749,6 +2749,11 @@ pub struct UiView {
     /// covers the main area. An app from before it sends none.
     #[serde(default)]
     pub main_tab: Option<String>,
+    /// The selected terminal, also while a hiding view covers the main area, where `main_tab` is None (#800): what a
+    /// command's end goes by, and nothing else. An app that doesn't say sends none, and `main_tab` then stands for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub selected_tab: Option<String>,
 }
 
 /// A file the core found for the user to import from (the core only reads it).
@@ -3005,8 +3010,13 @@ mod tests {
             window_focused: true,
             visible_tabs: vec!["a".into(), "b".into()],
             main_tab: None,
+            selected_tab: None,
         };
         let json = serde_json::to_string(&view).unwrap();
+        assert_eq!(
+            json,
+            r#"{"window_focused":true,"visible_tabs":["a","b"],"main_tab":null}"#
+        );
         assert_eq!(serde_json::from_str::<UiView>(&json).unwrap(), view);
     }
 

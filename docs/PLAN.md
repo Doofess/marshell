@@ -233,6 +233,9 @@ Stories are fed by `fake-agent` scenario scripts, so the same 5-agent run drives
     - The shell must mark a command's start and its end. An empty Enter, a prompt drawn again and Command Prompt, which marks no start, say nothing. Nor do the shell's own exit, a Restart, or a harness that ends.
     - A command that still runs as the Sidebar Shell becomes a tab counts as that tab's.
     - A call from the running command keeps its own words until that command ends. One that nobody saw is told as before, with its reminder, and the row says it again once "Command Finished" is over.
+    - Known limit: a status left by a harness that ended in the Sidebar Shell stays on the tab that the shell becomes, and the row shows it in place of "Command Finished", as it always did in place of a bell.
+    - Known limit: a command in which a harness ran for a part (a script with `claude -p`) ends without a word. StackADE can't tell that end from the harness's own exit without a guess.
+    - Known limit: a harness that quits before StackADE has read its name, and a recognised one in a WSL tab, count as a command.
 - **Colour** (2026-12-26, #395). Each of the six shells has its own colour, taken from its logo: PowerShell's blue, Command Prompt's neutral ink, Git's red-orange for Git Bash (turned towards crimson), Bash's green (turned towards teal), Zsh's orange, and the penguin's gold for WSL. A colour is moved from its logo's only as far as the rules need: it holds AA like the vendor colours, stays ΔE ≥ 15 from the status colours, and the accent still follows the focused terminal. The unnamed shell is the neutral grey.
 - **No prompt line.** It is a plain terminal, so the terminal itself is where you type. A plain terminal has no StackADE prompt line: no full line under its terminal, which takes those rows back.
 

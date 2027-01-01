@@ -168,6 +168,7 @@ mod tests {
             window_focused: focused,
             visible_tabs: drawn.iter().map(|tab| tab.to_string()).collect(),
             main_tab: main.map(Into::into),
+            selected_tab: None,
         }
     }
 
@@ -515,8 +516,24 @@ mod tests {
             }
         }
         // Known by its own reports alone: in a WSL tab with no hooks set up there.
-        let reg = left();
-        marks(&reg, &[Mark::Executed]);
+        for read in [None, Some("wsl")] {
+            let reg = left();
+            marks(&reg, &[Mark::Executed]);
+            codex_reports(&reg);
+            // The watcher sees no harness there.
+            match read {
+                Some(program) => in_front(&reg, program, None),
+                None => nothing_in_front(&reg),
+            }
+            marks(&reg, &[FINISHED]);
+            assert_eq!(says(&reg), None, "{read:?}");
+            marks(&reg, &[Mark::Executed, FINISHED]);
+            assert_eq!(says(&reg), end(), "{read:?}");
+        }
+    }
+
+    /// Codex CLI says in its output that it is idle.
+    fn codex_reports(reg: &Registry) {
         let report = crate::pty::StatusReport {
             state: crate::pty::ReportedState::Idle,
             kind: None,
@@ -524,9 +541,21 @@ mod tests {
             app: Some("codex".into()),
         };
         reg.status_reported("a", reg.generation("a").unwrap(), report);
-        marks(&reg, &[FINISHED]);
+    }
+
+    /// `ssh` is a command of this PC's shell, whatever runs on the other machine: a harness there that reported before the
+    /// watcher saw the `ssh` doesn't keep its end quiet.
+    #[test]
+    fn an_ssh_that_ends_says_so_whatever_ran_on_the_other_machine() {
+        let reg = left();
+        let generation = reg.generation("a").unwrap();
+        marks(&reg, &[Mark::Executed]);
+        codex_reports(&reg);
+        let argv = ["ssh".to_string(), "box".to_string()];
+        reg.ssh_seen("a", generation, 7, &argv, None, Some(Instant::now()));
+        codex_reports(&reg);
         assert_eq!(says(&reg), None);
-        marks(&reg, &[Mark::Executed, FINISHED]);
+        marks(&reg, &[FINISHED]);
         assert_eq!(says(&reg), end());
     }
 
@@ -552,9 +581,11 @@ mod tests {
         }
     }
 
-    /// What a harness said in the Sidebar Shell, and left there without a word of its end, keeps no later command quiet.
+    /// What a harness said in the Sidebar Shell, and left there without a word of its end, stays on the tab the shell
+    /// becomes. The row's attention still gets a later command's end. Only that is checked here: the window shows the
+    /// status that was left, and not the attention beside it, a known limit (`docs/PLAN.md`, "Plain terminals").
     #[test]
-    fn a_status_left_from_the_sidebar_shell_keeps_no_later_command_quiet() {
+    fn a_status_left_from_the_sidebar_shell_keeps_no_end_from_the_rows_attention() {
         let reg = Registry::new();
         reg.open_panel("a", relaunch(None), "C:/work".into(), 7, || None);
         reg.mark("a", Mark::Executed, &on("b"));

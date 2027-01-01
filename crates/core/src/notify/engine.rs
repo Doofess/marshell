@@ -234,6 +234,7 @@ impl Engine {
                 window_focused: false,
                 visible_tabs: Vec::new(),
                 main_tab: None,
+                selected_tab: None,
             },
             tabs: HashMap::new(),
             windows: HashMap::new(),
@@ -1018,6 +1019,7 @@ mod tests {
                     window_focused: focused,
                     visible_tabs: tabs.iter().map(|t| t.to_string()).collect(),
                     main_tab: None,
+                    selected_tab: None,
                 },
                 now,
             );
@@ -2053,6 +2055,7 @@ mod tests {
                 window_focused: focused,
                 visible_tabs: Vec::new(),
                 main_tab: Some("t1".into()),
+                selected_tab: None,
             },
             now,
         );

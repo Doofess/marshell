@@ -523,6 +523,7 @@ async fn a_conversation_whose_harness_left_its_shell_opens_outside() {
             window_focused: false,
             visible_tabs: Vec::new(),
             main_tab: None,
+            selected_tab: None,
         };
         st.registry().mark(&tab, mark, &away);
     };
