@@ -1,6 +1,9 @@
+import { useEffect, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { GlyphKind } from "../../components/StatusGlyph/glyphs";
 import { mountHook } from "../../test/hooks";
+import type { Layer } from "../notifications/onScreen";
+import type { PaneMode } from "../window/paneLayout";
 import type { RowModel } from "../sidebar/types";
 import { useHeededDones } from "./heededDones";
 
@@ -32,24 +35,44 @@ function stubWindow(focused = true) {
   };
 }
 
-function mount(first: RowModel[], selected: string | undefined) {
+/** What the window draws, as far as the hook reads it. */
+type Drawn = { mainView: "sessions" | "history"; layers: Layer[]; paneMode: PaneMode };
+const TERMINAL: Drawn = { mainView: "sessions", layers: [], paneMode: "hidden" };
+
+/**
+ * `coversAt` says which tabs have an expanded pane. As in the window, the pane's mode is told by an effect, so it reaches
+ * the hook one render after what set it.
+ */
+function mount(first: RowModel[], selected: string | undefined, coversAt: (id: string | undefined, drawn: Drawn) => PaneMode = (_, drawn) => drawn.paneMode) {
   let rows = first;
   let id = selected;
-  const h = mountHook(() => useHeededDones(rows, id));
+  let drawn = TERMINAL;
+  const h = mountHook(() => {
+    const [paneMode, setPaneMode] = useState<PaneMode>("hidden");
+    const mode = coversAt(id, drawn);
+    useEffect(() => setPaneMode(mode), [mode]);
+    return useHeededDones(rows, { ...drawn, paneMode, selected: id ?? null }, "pane");
+  });
+  const read = () => h.flush().map((r) => r.heeded === true);
   return {
-    heeded: () => h.flush().map((r) => r.heeded === true),
+    heeded: read,
     next(list: RowModel[], select: string | undefined = id) {
       rows = list;
       id = select;
       h.rerender();
-      return h.flush().map((r) => r.heeded === true);
+      return read();
+    },
+    draw(next: Partial<Drawn>) {
+      drawn = { ...TERMINAL, ...next };
+      h.rerender();
+      return read();
     },
     unmount: h.unmount,
   };
 }
 
 // The owner's rule of 2027-01-01 (#801): selecting the tab, with StackADE in front, ends the pulse of its Done.
-describe("useHeededDones: an unseen Done the person has clicked", () => {
+describe("useHeededDones: an unread Done the person has clicked", () => {
   const two = (status: GlyphKind, extra: Partial<RowModel> = {}) => [row(status, extra), row("idle", { id: "two" })];
 
   it("flags the Done of the selected tab, in the render that shows it, and keeps it flagged when another is selected", () => {
@@ -106,6 +129,15 @@ describe("useHeededDones: an unseen Done the person has clicked", () => {
     h.unmount();
   });
 
+  // The core counts from nothing again after Resume: a Done that reaches the old number was never clicked.
+  it.each([[undefined], [1]])("forgets the click once the count falls (to %s), so the same number later calls again", (fallen) => {
+    stubWindow();
+    const h = mount(two("done-unseen", { finished: 2 }), "one");
+    expect(h.next(two("idle", { finished: fallen }), "two")).toEqual([false, false]);
+    expect(h.next(two("done-unseen", { finished: 2 }))).toEqual([false, false]);
+    h.unmount();
+  });
+
   it("stays flagged after a wait that finished no turn", () => {
     stubWindow();
     const h = mount(two("done-unseen"), "one");
@@ -117,8 +149,63 @@ describe("useHeededDones: an unseen Done the person has clicked", () => {
   it("returns the rows it was given while no Done is flagged", () => {
     stubWindow();
     const rows = two("working");
-    const h = mountHook(() => useHeededDones(rows, "one"));
+    const h = mountHook(() => useHeededDones(rows, { ...TERMINAL, selected: "one" }, "pane"));
     expect(h.current).toBe(rows);
+    h.unmount();
+  });
+
+  // The lead's ruling from "until you click it": behind a cover the person hasn't looked at it.
+  it.each<[string, Partial<Drawn>]>([
+    ["Settings", { layers: ["settings"] }],
+    ["the Departures board", { layers: ["departures"] }],
+    ["the Review sheet", { layers: ["review"] }],
+    ["History", { mainView: "history" }],
+    ["a side pane over the terminal", { paneMode: "cover" }],
+  ])("does not flag a Done under %s, and flags it once the terminal shows again", (_, cover) => {
+    stubWindow();
+    const h = mount(two("working"), "one");
+    h.draw(cover);
+    expect(h.next(two("done-unseen", { finished: 2 }))).toEqual([false, false]);
+    expect(h.draw({})).toEqual([true, false]);
+    h.unmount();
+  });
+
+  it("waits for the window too when the cover goes while StackADE is behind", () => {
+    const window = stubWindow();
+    const h = mount(two("working"), "one");
+    h.draw({ layers: ["settings"] });
+    h.next(two("done-unseen", { finished: 2 }));
+    window.blur();
+    expect(h.draw({})).toEqual([false, false]);
+    window.focus();
+    expect(h.heeded()).toEqual([true, false]);
+    h.unmount();
+  });
+
+  it("flags a Done under what leaves the terminal drawn: the palette, a dialog, a pane beside it", () => {
+    stubWindow();
+    const h = mount(two("working"), "one");
+    h.draw({ layers: ["palette", "dialog"], paneMode: "beside" });
+    expect(h.next(two("done-unseen", { finished: 2 }))).toEqual([true, false]);
+    h.unmount();
+  });
+
+  // The pane's mode is a render late: neither a tab whose pane is expanded nor History closing over a pane that covers
+  // may count in the render before the mode arrives.
+  it("does not flag the Done of a tab that is selected under its own expanded pane", () => {
+    stubWindow();
+    const h = mount(two("done-unseen"), "two", (id) => (id === "one" ? "cover" : "beside"));
+    expect(h.next(two("done-unseen"), "one")).toEqual([false, false]);
+    h.unmount();
+  });
+
+  it("does not flag a Done when History closes onto a pane that covers the terminal", () => {
+    stubWindow();
+    // History hides the pane, and closing it brings the pane back over the terminal.
+    const h = mount(two("working"), "one", (_, drawn) => (drawn.mainView === "history" ? "hidden" : "cover"));
+    h.draw({ mainView: "history" });
+    h.next(two("done-unseen", { finished: 2 }));
+    expect(h.draw({})).toEqual([false, false]);
     h.unmount();
   });
 });

@@ -10,7 +10,7 @@ import { filterCommands, filterSessions, highlight, sessionDetail, type Hit, typ
 import { emptyBox } from "./paletteList";
 import { rankFiles, splitPath, type FileHit } from "../preview/quickOpen";
 import type { PaletteSession } from "./fixtures";
-import { drawnStatus, nameAndStatus, namedStatus, spokenLabel } from "../sidebar/labels";
+import { drawnStatus, nameAndStatus, namedStatus, plainWait, spokenLabel } from "../sidebar/labels";
 import { listFailed } from "../files/filesWait";
 import "./Palette.css";
 
@@ -88,7 +88,7 @@ function SessionOption({ hit, id, active, os, onRun }: OptionProps & { hit: Sess
       id={id}
       role="option"
       {...selectedProps(active, "selected", "palette__opt")}
-      aria-label={nameAndStatus(`Go to ${spokenLabel(s)}, ${detail}`, namedStatus({ agent: s.kind, status: s.status, note: s.note }), s.commandEnded)}
+      aria-label={nameAndStatus(`Go to ${spokenLabel(s)}, ${detail}`, namedStatus({ agent: s.kind, status: s.status, note: s.note }), plainWait(s))}
       data-kind="session"
       data-active={active || undefined}
       onClick={() => onRun?.(`session:${s.id}`)}

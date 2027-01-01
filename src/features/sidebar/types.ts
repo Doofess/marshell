@@ -59,6 +59,8 @@ export type RowModel = {
    * calls it a question (#801): its name says "Needs you" and its glyph is the check.
    */
   commandEnded?: boolean;
+  /** Needs-you only: the harness waits for the person to sign in. Neither a question nor a permission: the padlock, and "Needs you" in its name. */
+  signIn?: boolean;
   /** Done or ended: time since. */
   ageMs?: number;
   /** Undefined hides the ring. */
@@ -66,7 +68,7 @@ export type RowModel = {
   muted?: boolean;
   /** Its unread check came from Mark unread, not from a cycle finishing: the glyph does not draw it in. */
   marked?: boolean;
-  /** An unseen Done the person has clicked: it was selected with StackADE in front, so it neither tints nor pulses (#801). The check and the dot stay. */
+  /** An unread Done the person has clicked: it was selected with StackADE in front and its terminal not covered, so it neither tints nor pulses (#801). The check and the dot stay. */
   heeded?: boolean;
   elevated?: boolean;
   mode?: Mode;

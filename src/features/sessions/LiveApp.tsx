@@ -664,8 +664,6 @@ export function LiveApp() {
   }, [plan?.until]);
   const footer = useMemo(() => (plan ? { planPct: plan.pct, fiveHourPct: plan.pct } : null), [plan]);
   const taskRows = useMemo(() => markTasks(nameAgents(rows, infos, catalog?.agents), infos, tasks), [rows, infos, tasks, catalog]);
-  // The Done of a tab the person clicked stops calling, before the flash reads whether a row calls.
-  const sidebarRows = useRowFlash(useHeededDones(taskRows, focusedId));
   // While the list is unknown the palette keeps Review for the session in focus, so choosing it can load the list again.
   const focusedIsTask = reviewTarget(infos, focusedId, tasks).kind !== "none";
   // The selected session's repo scripts, read again whenever the selection changes or its tab moves (never on a timer).
@@ -890,6 +888,8 @@ export function LiveApp() {
   const layers: Layer[] = [...(overlay === null ? [] : [overlay]), ...(launcherOpen ? ["launcher" as const] : []), ...(review === null ? [] : ["review" as const]), ...(onboarding ? ["onboarding" as const] : [])];
   const viewFacts: Omit<OnScreenFacts, "windowFocused"> = { mainView, layers, paneMode, selected: focusedId || null, selectedAtLastLine, panel: panelTab?.tabId ?? null, panelAtLastLine };
   terminalsHiddenRef.current = mainAreaHidden(viewFacts);
+  // The Done of a tab the person clicked stops calling, before the flash reads whether a row calls.
+  const sidebarRows = useRowFlash(useHeededDones(taskRows, viewFacts, `${owner.key}|${view.pane.open}|${stack.expanded}`));
   const shownTerminal = selectedOnScreen({ ...viewFacts, windowFocused: true });
   const shownTerminalRef = useRef(shownTerminal);
   shownTerminalRef.current = shownTerminal;

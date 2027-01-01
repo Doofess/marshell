@@ -2,7 +2,7 @@ import { StatusGlyph } from "../../components/StatusGlyph/StatusGlyph";
 import { headline } from "../approval/headline";
 import type { ApprovalRequest } from "../approval/types";
 import { formatAge } from "../sidebar/format";
-import { drawnStatus, spokenLabel, terminalLabel } from "../sidebar/labels";
+import { drawnStatus, plainWait, spokenLabel, terminalLabel } from "../sidebar/labels";
 
 /** A waiting request that is not the target: a 36 px one-liner, naming its terminal "billing · pwsh" as the card does (a screen reader also hears a repeated name's place). */
 export function LaneRow({ request, onJump }: { request: ApprovalRequest; onJump?: (request: ApprovalRequest) => void }) {
@@ -13,7 +13,7 @@ export function LaneRow({ request, onJump }: { request: ApprovalRequest; onJump?
   // A command's end asks nothing (#801): its own words, the check and "Needs you", never a "?".
   const what = (terminalPermission || commandEnded) && detail.kind === "question" ? detail.question || "Needs permission" : headline(detail);
   return (
-    <button type="button" className="lane-row" aria-label={`${spokenLabel(request.session)} ${what} ${formatAge(request.waitingMs)}. ${commandEnded ? "Needs you" : isQuestion ? "Has a question" : "Needs permission"}.`} data-agent={request.session.agent} onClick={() => onJump?.(request)}>
+    <button type="button" className="lane-row" aria-label={`${spokenLabel(request.session)} ${what} ${formatAge(request.waitingMs)}. ${plainWait(request) ? "Needs you" : isQuestion ? "Has a question" : "Needs permission"}.`} data-agent={request.session.agent} onClick={() => onJump?.(request)}>
       <StatusGlyph kind={drawnStatus(isQuestion ? "needs-question" : "needs-permission", commandEnded)} />
       <span className="lane-row__name" dir="auto">
         {terminalLabel(request.session)}
