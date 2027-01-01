@@ -3,6 +3,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { SCENARIO_FOOTER, SCENARIO_REQUESTS, SCENARIO_ROWS } from "./scenario";
 import { laneLayout, pending } from "../lane/laneLayout";
+import { laneEntries } from "../approval/fromCore";
+import { APPROVALS } from "../approval/fixtures";
 import { FIXTURES } from "../sidebar/fixtures";
 import { shellLayout } from "./shellLayout";
 import { Sidebar, ROW_HEIGHT } from "./Sidebar";
@@ -45,6 +47,29 @@ describe("Sidebar", () => {
   });
   it("sets its own width", () => {
     expect(html({ width: 300 })).toContain("inline-size:300px");
+  });
+});
+
+// #802: a wait shows once, in its row. Nothing holds a request today, so every live wait is one its terminal asks itself.
+describe("Sidebar: a wait draws nothing above the list", () => {
+  const waits = laneEntries([], SCENARIO_ROWS, 0);
+  const many = Array.from({ length: 12 }, (_, i) => ({ ...waits[0]!, id: `terminal-${i}`, tab: `t${i}` }));
+
+  it("puts the list first, with no line for either waiting terminal", () => {
+    expect(waits.length).toBe(2);
+    const h = html({ requests: waits });
+    expect(h).not.toContain('class="lane"');
+    expect(h).not.toContain("lane-row");
+    expect(h).toMatch(/^<aside[^>]*><div class="sidebar__list"/);
+  });
+  it("takes no room for them, so the shell panel keeps its height", () => {
+    const shellH = (requests: typeof waits) => /--shell-h:(\d+)px/.exec(html({ requests, height: 480, shell: {} }))![1];
+    expect(shellH(many)).toBe(shellH([]));
+  });
+  it("still shows a held request's card, and no line for the terminal that has waited longer", () => {
+    const h = html({ requests: [{ ...waits[0]!, waitingMs: 600_000 }, APPROVALS.safeBash] });
+    expect((h.match(/class="approve-card"/g) ?? []).length).toBe(1);
+    expect(h).not.toContain("lane-row");
   });
 });
 

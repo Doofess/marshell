@@ -5,6 +5,7 @@ import { WORDMARK } from "../../components/Logo/wordmarkPath";
 import { BrandButton, MainWindow } from "./MainWindow";
 import { COMPOSER, SIDEBAR, STATUS_BAR_HEIGHT } from "./layout";
 import { SCENARIO_REQUESTS, SCENARIO_ROWS } from "./scenario";
+import { laneEntries } from "../approval/fromCore";
 import { windowTitle } from "./windowTitle";
 import type { SessionInfo } from "../../generated/SessionInfo";
 import { offersModeChange } from "../sessions/resumeState";
@@ -39,6 +40,17 @@ describe("MainWindow: default", () => {
   it("shows the lane, with the oldest request expanded", () => {
     expect(h).toContain('aria-label="Needs you"');
     expect(h).toContain("Which AWS region");
+  });
+  // #802: the lines go, the count stays.
+  it("draws no line for terminals that ask in their own terminals, and counts them as before", () => {
+    const requests = laneEntries([], SCENARIO_ROWS, 0);
+    for (const layout of ["sidebar", "rail", "focus"] as const) {
+      const out = html({ requests, ...(layout === "sidebar" ? {} : { layout, sidebarPref: layout }) });
+      expect(out, layout).not.toContain("lane-row");
+      expect(out, layout).not.toContain('class="lane"');
+    }
+    expect(html({ requests, layout: "rail" })).toContain('aria-label="2 need you"');
+    expect(html({ requests, layout: "focus", sidebarPref: "focus" })).toContain("2 need you");
   });
   it("has Windows window controls and a palette button in the bar", () => {
     for (const s of ["Minimize", "Maximize", "Close", "Command palette"]) expect(h, s).toContain(`aria-label="${s}"`);

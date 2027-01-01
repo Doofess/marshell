@@ -105,11 +105,6 @@ describe("layout (review focus 3): the lane never scrolls", () => {
     expect(l.hiddenCount).toBe(12 - l.visible);
     expect(l.clipped).toBe(true);
   });
-  it("keeps no room for a card when no card can be targeted: sessions asking in their own terminals are one-liners", () => {
-    expect(laneLayout(2, 740, false)).toEqual({ height: 2 * LANE.collapsed, clipped: false, hiddenCount: 0, expanded: false, visible: 2 });
-    const l = laneLayout(12, 400, false);
-    expect(l).toEqual({ height: 4 * LANE.collapsed, clipped: true, hiddenCount: 8, expanded: false, visible: 4 });
-  });
   it("shows nothing for nonsense heights", () => {
     for (const h of [0, Number.NaN, -5]) {
       const l = laneLayout(3, h);

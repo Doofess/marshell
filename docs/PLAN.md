@@ -131,10 +131,10 @@ Stories are fed by `fake-agent` scenario scripts, so the same 5-agent run drives
 | Window controls | Windows: 46×40 controls at the right. Linux: native decorations plus a 36 px header. |
 | Sidebar | Default 288 px, minimum 200, maximum 400, rail 52, focus mode 0. Drag the edge to resize; double-click resets. The top bar's sidebar toggle (or the "sidebar" palette command) folds it to the rail. |
 | Sidebar footer | 40 px: the Menu button, plan ring and 5h % (corrected on 2026-12-25 by #571: the Doctor was removed, with its footer count and menu item). The Menu button opens Settings (a submenu of its six sections), History and Departures; Ctrl+Shift+M (⌘E on macOS) opens it from the main window outside a text box, as every app key but Ctrl+Shift+Y does, and at the window's bottom left when no button is shown. |
-| Needs-you lane | It has **no header** (slice 6aa-1 decision 12): with nothing waiting it draws nothing, and while a request waits its card and one-liners sit at the top of the sidebar. The rest of the lane ends in 6aa-3. |
-| Lane cards | Accordion: only the targeted card (oldest waiting) is expanded, at about 250 px (measured: 246 for a question, 255 for a command with its Always and terminal links). The others are 36 px one-liners. |
-| Lane height | At most 40% of sidebar height, in whole rows, and it **never scrolls**: it shows the targeted card and as many 36 px one-liners as fit. A request it leaves out is reached by its row and Ctrl+Shift+N (slice 6aa-1 decision 14). If even one 256 px card does not fit in 40% (a sidebar under about 640 px tall), it shows one-liners only. |
-| Sidebar list and rail | The **terminal list scrolls** (the sidebar list and the rail list), with **no visible scrollbar**: wheel, touch and keys, and a soft fade at an edge only while more rows continue that way. Everything else in the main window never scrolls, the lane included. |
+| Needs-you lane | It has **no header** (slice 6aa-1 decision 12) and **a wait draws nothing in it**: a terminal that asks in its own terminal shows once, in its row, in the sidebar and in the folded rail, and no line sits above the list (2027-01-01, #802). It draws a held request's card alone, and nothing has held one since #715; the card's code goes with the rest of the lane in #238. |
+| Lane cards | Accordion: only the targeted card (oldest waiting) is expanded, at about 250 px (measured: 246 for a question, 255 for a command with its Always and terminal links). The other held requests are 36 px one-liners. |
+| Lane height | At most 40% of sidebar height, in whole rows, and it **never scrolls**: it shows the targeted card and as many 36 px one-liners as fit. A request it leaves out is reached by its row and Ctrl+Shift+N (slice 6aa-1 decision 14). If even one 256 px card does not fit in 40% (a sidebar under about 640 px tall), it shows one-liners only. Held requests alone take that height: a wait moves nothing in the sidebar (2027-01-01, #802). |
+| Sidebar list and rail | The **terminal list scrolls** (the sidebar list and the rail list), with **no visible scrollbar**: wheel, touch and keys, and a soft fade at an edge only while more rows continue that way. Everything else in the main window never scrolls, the lane included. Ctrl+Shift+N scrolls the row of the terminal it goes to into view, clear of the fade, in the list and the rail (2027-01-01, #802). |
 | Sidebar Shell | A plain shell (PowerShell on Windows, zsh on macOS, bash on Linux) in the expanded sidebar between the list and the footer, for running manual commands. It is not tied to any agent: no vendor colour, no prompt line, typing there never reaches a terminal. Header 32 px with the running shell's profile name ("Sidebar Shell" until it is known) and no folder, "Move <name> to the list" (it turns the shell into a terminal in the list and selects it) and hide/show; body 30% of the sidebar (120 to 280 px), a real terminal about 34 columns wide. It folds to its header by itself when the list would be left with under two rows, and the user's choice to hide it always wins. Ctrl+Shift+S (Cmd+S) shows or focuses it. Not in the rail, focus mode or below 960 px. |
 | Right drawer | Default 360 px, minimum 300, maximum 560. It pushes the terminal, and overlays instead when the terminal would drop below 720 px. |
 | Main area | **One terminal on screen at a time:** the selected terminal's (any number can run; the others keep running behind it). Split view was removed in slice 6q-1, and the side pane takes its place (the next row). Terminal text is **never** dimmed. The app window's own title in the OS title bar and taskbar follows the selected terminal ("billing — StackADE", or "StackADE" when none is selected). The window has **one** screen-reader live region, for the selected terminal (empty on first render, announces only a change, never a repeat). |
@@ -211,7 +211,7 @@ Stories are fed by `fake-agent` scenario scripts, so the same 5-agent run drives
     - In a WSL shell Antigravity's first message also drops the `working` it reported just before. So where its first turn ends with a plan to review, or its subagent asks after that turn, the row says Done for a moment first and can be told as such.
     - In such a shell that marks no prompt, a harness that ended without a word keeps the row's name until the next one says that it starts. Claude Code and Codex CLI do so only when they are killed. Antigravity has no end hook, so every normal quit of it does, and one started again with `--conversation` sends no start either. A file printed meanwhile can raise a wait under that name, and a question that a killed Codex CLI had queued stays until the next harness there starts or gets a message.
 
-**Hover-freeze rule.** While the pointer is inside the sidebar, lane height changes are deferred until the pointer leaves, with a 3 s cap. Meanwhile a "1 new" chip appears in the lane header. (The lane has no header since slice 6aa-1, and the chip was never built.)
+**Hover-freeze rule.** While the pointer is inside the sidebar, lane height changes are deferred until the pointer leaves, with a 3 s cap. Meanwhile a "1 new" chip appears in the lane header. (The lane has no header since slice 6aa-1, and neither the deferral nor the chip was built. Since 2027-01-01, #802, a wait changes no height, so the rule has nothing to defer.)
 
 ### Terminal ids and plain terminals
 
@@ -296,7 +296,7 @@ Content, top to bottom:
 5. **Actions:** `Deny  N`, then `Allow once  Y` as the primary, at the right on every OS. Below them is a text button that **spells out the exact rule** it would add: "Always allow `Bash(npm test:*)` in this project  A". Then "Answer in terminal  T".
 
 **Keyboard safety:**
-- The card is reachable only by deliberate focus: Ctrl+Shift+N (Cmd+N), a click, or Tab inside the lane. Terminal keystrokes can never reach it.
+- The card is reachable only by deliberate focus: Ctrl+Shift+N (Cmd+N), a click, or Tab inside the lane. Terminal keystrokes can never reach it. A terminal that asks in its own terminal has no card and no line: Ctrl+Shift+N goes to its tab (2027-01-01, #802).
 - **Enter never allows.**
 - Buttons stay inert for 500 ms after the card gains focus or its content changes. A pointer press that focuses a card already armed is not a new focus, so it answers (amended 2026-11-04, slice 6m decision 5).
 - There is **no global approve shortcut**.
@@ -360,9 +360,9 @@ Decided 2026-10-15: **StackADE sets the mode**, the same five for every agent CL
 - Enter launches. The terminal appears **in under 100 ms** showing "Starting Claude Code in my-app…" and never waits for the process.
 
 **5 parallel agents (glance → jump → act):**
-- **Glance:** the taskbar badge reads "2", and the lane reads "Needs you · 2".
-- **Jump:** Ctrl+Shift+N focuses the oldest card.
-- **Act:** Y. The next card auto-targets but does **not** take focus, so pressing Ctrl+Shift+N again is a conscious choice.
+- **Glance:** the taskbar badge reads "2", and the two waiting rows pulse.
+- **Jump:** Ctrl+Shift+N goes to the terminal that has waited longest and brings its row into view (2027-01-01, #802).
+- **Act:** answer in the terminal. Pressing Ctrl+Shift+N again is a conscious choice.
 - Space opens Peek on any row, as does the **Peek** item of the row's right-click menu (shown with the hint Space, after Rename), reached by keyboard through the Menu key or Shift+F10. Esc closes it and returns you to your terminal; a click outside closes it too and leaves focus where the click put it. A hover opens nothing. The item is hidden, and Space does nothing, on a terminal whose screen can't be read (an ended one, which has no process). Running it from the keyboard keeps focus on the row until Peek shows, and Peek takes focus then. Its text is plain, without colours, at Peek's own size, in the terminal's font family (Appearance's font, else Windows Terminal's, else the bundled one).
 
 **Doctor fix and undo:** (Superseded on 2026-12-25 by #571: the Doctor was removed, and this flow with it.)
@@ -440,7 +440,7 @@ Pause all looping animation when the window is hidden.
 - Full sentences (announcements, help text, dialog messages) in sentence case, with the subject first. A row phrase inside a sentence takes sentence case too, a name keeping its capitals: "Stopped: sign-in failed."
 - Titles, buttons and row phrases in Title Case. Short words stay lowercase unless first: a, an, the, and, or, for, to, of, in, on, at, with ("Waiting for You", "Searching the Web").
 - Text the harness writes itself (a recap, a stop reason) is shown as it is, never recased.
-- A row phrase names the tool, never the command or the file: "Running Bash", "Editing File". The side pane and the permission lane show the detail.
+- A row phrase names the tool, never the command or the file: "Running Bash", "Editing File". The side pane and the permission lane show the detail. (Since 2027-01-01, #802, the sidebar draws no line for a terminal's own wait, so its detail shows in the terminal and in Departures.)
 - Use the agent's name, not "the AI".
 - Use concrete numbers.
 - Say what changes and where to undo it.
@@ -469,7 +469,7 @@ Pause all looping animation when the window is hidden.
 |---|---|
 | Accidental approval | Focus-gated card, 500 ms arming delay, Enter never allows, hold-to-allow for risky requests, no global approve key |
 | Focus stealing | Only user input moves focus. Banners never raise the window. Focus returns after acting from the lane. |
-| Sidebar jitter | Fixed order, permanent lane header, hover-freeze, rows never resize on hover |
+| Sidebar jitter | Fixed order, nothing above the list for a wait (2027-01-01, #802), rows never resize on hover |
 | Notification fatigue | Suppressed when focused, 3 s batching, a single escalation, subagent sounds off by default, "done" banners only for terminals in the background for more than 30 s |
 | Terminal key conflicts | Ctrl+Shift layer; Ctrl+C copies only when something is highlighted; Ctrl+V pastes and is the one key a program always goes without on Windows and Linux (§7) |
 | Stale or false status | Show the age of every recap. Use the limited-status glyph rather than guessing "idle". |
@@ -788,7 +788,7 @@ Tray mouse events are not emitted on Linux, so on Linux the tray is menu-only.
 - Shift+F10 or the Menu key opens the focused terminal row's menu, as in Windows Explorer. In it, typing P reaches Peek first and Pause second, since Peek is harmless and Pause isn't.
 - Ctrl+Space on a focused terminal row, and Ctrl+click (Cmd+click on macOS), select it like Enter or a click (slice 6q-1 decision 1).
 - The cheat sheet shows the real bindings per OS, and all bindings are rebindable. Under "In the terminal" it also lists **Copy** (Ctrl+C, ⌘C on macOS) and **Paste** (Ctrl+V, ⌘V), which only say what those keys do in a terminal: they are no commands, have no palette entry and can't be rebound (the owner's decision of 2026-12-31, #794).
-- **The needs-you lane is ordered oldest-waiting first** (a deviation from the brief's "newest first"), so waiting is first-in, first-out; Ctrl+Shift+N follows that order.
+- **What needs you is ordered oldest-waiting first** (a deviation from the brief's "newest first"), so waiting is first-in, first-out; Ctrl+Shift+N follows that order. The lane that showed the order draws no wait since 2027-01-01 (#802).
 
 ### Keyboard navigation and shortcuts
 
@@ -1489,7 +1489,7 @@ Decisions from the 2026-10-10 coverage audit (`docs/superpowers/plan-coverage-au
      12. **No approve cards for Copilot; Copilot asks in its own terminal.** This replaces decisions 4 and 5.
          - Why: `permissionRequest` fires before Copilot's own rules, with the same body, for requests Copilot then allows by itself. That covers `echo`, `git status`, `Get-Content`, and anything under `--allow-all-tools`, `/allow-all` or a "don't ask again". A card would ask about calls Copilot never asks about.
          - StackADE installs no `permissionRequest` entry.
-         - A Copilot row shows Needs permission from the `notification` hook's `permission_prompt`, which fires only when Copilot's own dialog shows. The lane shows its one-liner for a session asking in its own terminal.
+         - A Copilot row shows Needs permission from the `notification` hook's `permission_prompt`, which fires only when Copilot's own dialog shows. The lane shows its one-liner for a session asking in its own terminal. (Since 2027-01-01, #802, its row alone says it.)
          - The consent card's approve switch is off, with the reason: "Copilot CLI asks in its own terminal. Its hook can't tell which requests Copilot would allow by itself."
      13. **`stade uninstall` keeps `~/.stackade/bin` while Copilot's hooks file may remain.**
          - Why: a `preToolUse` entry whose exe is missing makes Copilot refuse every tool call, even under `--allow-all-tools`.
@@ -2605,7 +2605,7 @@ Decisions from the 2026-10-10 coverage audit (`docs/superpowers/plan-coverage-au
       18. **The approve cards go, and nothing outside the CLI answers a request.** Asked where the lane's cards would go, the user chose to "remove the approve card feature entirely. users attend to requests through the cli normally".
           - A banner says what the terminal needs and opens that terminal. Its Allow and Deny buttons go.
           - Departures' Y and N open the terminal instead of a card.
-          - The cards leave in 6aa-2b, together with the modes and the permission hook (decision 20), so no request is ever held with nothing to answer it. The lane itself leaves in 6aa-3; until then its rows open their terminals. (2026-12-27, #715: no request is held any more, so no card is ever drawn; the card's own code goes in a later piece of #238.)
+          - The cards leave in 6aa-2b, together with the modes and the permission hook (decision 20), so no request is ever held with nothing to answer it. The lane itself leaves in 6aa-3; until then its rows open their terminals. (Since 2027-01-01, #802, it draws no such row.) (2026-12-27, #715: no request is held any more, so no card is ever drawn; the card's own code goes in a later piece of #238.)
       19. **Home is a project too.** A terminal in the user's home folder belongs to a "Home" project, shown with the folder icon, and a drive root becomes a project of its own, so every terminal always has a project. A terminal that starts below Home or a drive root, in no repository and no other open project, opens a project of its own. A repository rooted at Home or a drive root doesn't count here (see the rulings below). As everywhere (decision 6), the project a terminal belongs to is set when it starts and changes only when it enters an open repository. A Home terminal that goes to `C:\notes\drafts` stays in Home. The Projects list doesn't follow the launcher's recent-folders exclusions (`projects::record`), and the recent folders stay as they are.
       20. **StackADE's permission modes and its permission hook go too** (asked during the review of PR #226). Asked what happens to the modes once the cards are gone, the user chose to remove them with the hook. Each CLI runs with its own permission settings: StackADE no longer starts a CLI in its strictest mode, holds a request, or allows one for a mode, and the Guard rail goes. A hook that only reports a wait, holding and answering nothing, may take its place for a CLI that has no other way to report one (6aa-2b's plan decides). (2026-12-27, #715: the permission hook is such a hook now. It reports Claude Code's and Codex CLI's wait and is answered at once with nothing; Antigravity's status line reports its own.)
           - Status still comes from each CLI's other hooks. Before the hook goes, 6aa-2b's plan records, for each of the five CLIs, which hook or event still reports that it waits at its own permission prompt. Where none does, that CLI's terminals don't show Needs you for a permission prompt, so the project count and the banners lose that signal for it, and the UI says so.
@@ -2675,7 +2675,7 @@ Decisions from the 2026-10-10 coverage audit (`docs/superpowers/plan-coverage-au
       9. **Ctrl+Shift+1–9 do nothing from 6aa-1 until 6aa-3** gives them to projects. The keystroke reaches the terminal's program.
       10. **The Sidebar Shell's "Open pwsh as a session" becomes "Move pwsh to the list".**
       11. **The command groups are "Terminals" and "In the terminal"** (the 6aa block's "Settled for 6aa-1"). The first build had one "Terminal" group.
-      12. **The needs-you bar's header goes in 6aa-1** (asked during the live check, pointing at the "All clear" bar). With nothing waiting, nothing sits above the list. While the permission hook still holds a request, its approve card and one-liners show at the top of the list with no header, and 6aa-2b removes them with the hook. The rest of the lane still ends in 6aa-3.
+      12. **The needs-you bar's header goes in 6aa-1** (asked during the live check, pointing at the "All clear" bar). With nothing waiting, nothing sits above the list. While the permission hook still holds a request, its approve card and one-liners show at the top of the list with no header, and 6aa-2b removes them with the hook. The rest of the lane still ends in 6aa-3. (Since 2027-01-01, #802, no one-liner shows for a wait.)
       13. **The waiting count gets no place of its own before 6aa-3's project rows** ("Needs you · 2" goes with the header). Until then each waiting terminal's row says so, and the tray and the banners count.
       14. **A waiting terminal is reached with Ctrl+Shift+N and its row,** with no separate list: the header's "+N more" goes with it.
       15. **The status bar and the terminal header draw the name alone,** "pwsh", and a screen reader hears "billing · pwsh" (asked at the pre-merge review, 2026-11-29). Away from its row a terminal is named "project · name" in what is heard; on screen these two keep the name.

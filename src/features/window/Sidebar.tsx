@@ -2,7 +2,7 @@ import { ContextMenu, type MenuItem } from "../../components/ContextMenu/Context
 import { ContextRing } from "../../components/ContextRing/ContextRing";
 import type { ApprovalRequest } from "../approval/types";
 import { Lane } from "../lane/Lane";
-import { laneLayout, nextWaiting, pending } from "../lane/laneLayout";
+import { held, laneLayout, pending } from "../lane/laneLayout";
 import { SessionRow, type RowDrag } from "../sidebar/SessionRow";
 import { dragOver, dragStarted, dropOrder, edgeAt, rowIdAt, type DragState } from "../sidebar/reorder";
 import { inRenameBox, menuStillValid, sameMenuItems } from "../sidebar/rowMenu";
@@ -252,7 +252,8 @@ export function Sidebar({
       rename={r.id === renamingId && onRename && onRenameCancel ? { onCommit: (name) => onRename(r.id, name), onCancel: onRenameCancel } : undefined}
     />
   );
-  const lane = laneLayout(pending(requests).length, height, nextWaiting(requests)?.kind === "card");
+  // The lane takes room for what it draws alone, so a wait its row says moves nothing below it (#802).
+  const lane = laneLayout(pending(held(requests)).length, height);
   const panel = shell ? shellLayout(height, lane.height, shell.collapsed, ROW_HEIGHT, shell.forceOpen) : null;
   const style = { inlineSize: width, ...(panel ? { "--shell-h": `${panel.height}px` } : {}), ...(footer || onOpenMenu ? {} : { "--footer-h": "0px" }) } as CSSProperties;
   return (

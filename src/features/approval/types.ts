@@ -36,7 +36,7 @@ export type ApprovalRequest = {
   elevated?: boolean;
   /** The session's tab, so the card can jump to it and the badge can tell muted sessions. */
   tab: string;
-  /** A session needing you with no held request (the CLI asks in its own terminal): a one-liner that jumps to the session, never the full card. */
+  /** A session needing you with no held request (the CLI asks in its own terminal): said by its row and never a card. Departures alone draws it as a one-liner. */
   terminalOnly?: boolean;
   /** What a terminal-only entry's session waits for, from its row's status; its `detail` carries only the row's phrase. */
   asks?: "permission" | "question";
