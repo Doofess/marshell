@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { needsYou } from "../sidebar/pulse";
 import type { RowModel, RowStatus } from "../sidebar/types";
 
 export const FLASH_MS = 600;
@@ -84,5 +85,6 @@ export function useRowFlash(rows: RowModel[]): RowModel[] {
   }, []);
 
   // Memoised so the sidebar keeps the same rows between renders while nothing changes.
-  return useMemo(() => rows.map((row) => ({ ...row, flash: !row.muted && flashing.has(row.id) })), [rows, flashing]);
+  // A row that now waits drops a flash still running: the flash's tint is 24%, and a waiting row never passes 12% (#801).
+  return useMemo(() => rows.map((row) => ({ ...row, flash: !row.muted && !needsYou(row.status) && flashing.has(row.id) })), [rows, flashing]);
 }

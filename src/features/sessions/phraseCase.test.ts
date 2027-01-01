@@ -28,6 +28,8 @@ describe("inSentence: a row phrase inside a sentence takes sentence case, a name
     expect(inSentence("Waiting for You in the Terminal · Status Limited")).toBe("Waiting for you in the terminal · status limited");
     // Their words are lowercased only there: a server's or a program's name keeps its capitals.
     expect(inSentence("Wants to Use Terminal Review")).toBe("Wants to use Terminal Review");
+    // A program's own message in other capitals is its own words.
+    expect(inSentence("NEEDS PERMISSION")).toBe("NEEDS PERMISSION");
   });
   it("keeps a name's capitals", () => {
     expect(inSentence("Running Bash")).toBe("Running Bash");

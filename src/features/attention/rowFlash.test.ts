@@ -113,6 +113,19 @@ describe("useRowFlash", () => {
     h.unmount();
   });
 
+  // #801: the flash is a 24% tint (held under reduced motion), and a waiting row never passes 12%.
+  it.each<GlyphKind>(["needs-permission", "needs-question"])("drops a flash still running when the row turns %s", (status) => {
+    frames();
+    let rows = [row("working")];
+    const h = mountHook(() => useRowFlash(rows));
+    rows = [row("done-unseen")];
+    h.rerender();
+    expect(h.current[0]!.flash).toBe(true);
+    rows = [row(status)];
+    expect(h.rerender()[0]!.flash).toBeFalsy();
+    h.unmount();
+  });
+
   it("keeps independent expiry times through unrelated snapshots", () => {
     frames();
     let rows = [row("working"), row("working", { id: "two" })];
