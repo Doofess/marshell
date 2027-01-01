@@ -27,7 +27,7 @@ use super::reported_end::End;
 use super::{Entry, Registry, Reporter, ViewSource, turns};
 use crate::agents::antigravity;
 use crate::agents::claude::turns::{Prompt, Turns};
-use crate::agents::common::{WAITING_PHRASE, WORKING, blank, fingerprint};
+use crate::agents::common::{TurnEnd, WAITING_PHRASE, WORKING, blank, fingerprint};
 use crate::pty::{BlockedKind, ReportedState, StatusReport};
 use serde_json::Value;
 use stackade_protocol::api::{Attention, LiveState, LiveStatus, SessionState, SessionsSnapshot};
@@ -69,8 +69,8 @@ pub(super) struct Joined {
     /// How the turn ends, where only the harness's reports say it (#799).
     pub(super) end: End,
     /// Who started Claude Code's turns (#813).
-    turns: Turns,
-    /// What Antigravity's last `Stop` left at work (#813).
+    pub(super) turns: Turns,
+    /// What Antigravity has at work, and what its last `Stop` left there (#813).
     pub(super) agy_turns: antigravity::turns::Turns,
 }
 
@@ -258,6 +258,7 @@ impl Entry {
             if root != Some(ReportedState::Error) {
                 self.joined.end.resumed = false;
             }
+            self.joined.agy_turns.over();
             self.put_under(finished);
         } else if waiting.is_some() {
             let stays = |under: &Said| {
@@ -408,6 +409,7 @@ impl Entry {
             message_came: false,
         });
         if in_turn {
+            self.joined.agy_turns.over();
             self.put_under(said(LiveState::Idle, "", now_ms));
         }
     }
@@ -626,26 +628,26 @@ pub struct ReportedWaits {
 }
 
 impl Registry {
-    /// Hook event `body` arrived at `now_ms`, which had `prompt`, the person's words or the harness's own. True for a main
-    /// `Stop` whose turn background work brought (#813, `claude::turns`, `antigravity::turns`). Call it for each event, in
-    /// the order they came: before the fold, which waits for the harness's version. Of the prompt no text is kept.
-    pub fn brought_by_background_work(
-        &self,
-        by: Reporter<'_>,
-        body: &Value,
-        prompt: Option<&str>,
-        now_ms: u64,
-    ) -> bool {
+    /// Hook event `body` arrived at `now_ms`, which had `prompt`, the person's words or the harness's own. What it says of
+    /// the turn that it ends, where it is a main `Stop` (#813, `claude::turns`, `antigravity::turns`). Call it for each
+    /// event, in the order they came: before the fold, which waits for the harness's version. Of the prompt no text is kept.
+    pub fn turn_end(&self, by: Reporter<'_>, body: &Value, prompt: Option<&str>, now_ms: u64) -> TurnEnd {
         let mut state = self.state.lock().unwrap();
-        let Some(entry) = state.folding_mut(by) else {
-            return false;
-        };
         match by.agent {
-            Some("claude") => entry.joined.turns.hear(body, prompt.map(Prompt::of), now_ms),
-            Some("antigravity") => entry.joined.agy_turns.hear(body, prompt.map(fingerprint)),
+            Some("claude") => state.folding_mut(by).map(|entry| TurnEnd {
+                woken: entry.joined.turns.hear(body, prompt.map(Prompt::of), now_ms),
+                ..TurnEnd::default()
+            }),
+            Some("antigravity") => {
+                // A subagent's events are of a conversation below the tab's, and count here as the tab's own do.
+                let session = antigravity::turns::main_conversation(body).or(by.session);
+                let entry = state.folding_mut(Reporter { session, ..by });
+                entry.map(|entry| entry.joined.agy_turns.hear(body, prompt.map(fingerprint)))
+            }
             // Codex CLI starts no turn by itself but for its `/goal`, which is the person's.
-            _ => false,
+            _ => None,
         }
+        .unwrap_or_default()
     }
 
     /// The rows as the notifier looks at them, and what it needs beside them. Read in one step: the words of a hook that

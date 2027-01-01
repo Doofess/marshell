@@ -8,21 +8,21 @@
 //!   report says how the turn ended, or for `AppState::done_settle`, and the wait shows in its place. Whatever else ends the
 //!   hold (a message, another conversation, live status off, the harness gone) counts and tells that Done as if it had never
 //!   been held.
-//! - A `Stop` that comes while a subagent or a command still works (`fullyIdle: false`) is no Done (#813): the row waits for
-//!   the one that says all of it is over. Where that one never comes, a report ends the wait: `done` and `error` as what they
-//!   say, `idle` as cut short, or after a subagent's permission as the Done of the turn in front. So do a message, another
-//!   conversation, live status off and the harness's exit, with no Done. No timer does: a command may run for an hour.
+//! - A `Stop` that comes while a subagent still works is no Done (#813, `antigravity::turns`): the row waits for the turn
+//!   that it wakes. Where that one never comes, a report ends the wait: `done` and `error` as what they say, `idle` as cut
+//!   short, or after a subagent's permission as the Done of the turn in front. So do a message, another conversation, live
+//!   status off and the harness's exit, with no Done. No timer does. Beside a command alone a `Stop` is Done.
 //! - `working` after a wait that followed a `Stop` means that it goes on, though its hook comes later or, for a subagent,
 //!   never.
 //!
-//! A version that reports nothing holds nothing: its `Stop` reads Done at once where nothing is left at work. None of this
+//! A version that reports nothing holds nothing: its `Stop` reads Done at once where no subagent is left at work. None of this
 //! says that a wait is over: the guard on StackADE's own typing goes by the report itself (`Entry::reports_a_wait`).
 
 use super::joined::{HOOK_COMES_LATE, said};
 use super::program_status::now_ms;
 use super::question::Said;
 use super::{Entry, Registry, Reporter, ViewSource, turns};
-use crate::agents::antigravity::status::{PLAN_TO_REVIEW, asks_for_review, reviewing, still_works};
+use crate::agents::antigravity::status::{PLAN_TO_REVIEW, asks_for_review, reviewing};
 use crate::agents::common::{WAITING_PHRASE, blank};
 use crate::pty::ReportedState;
 use serde_json::Value;
@@ -36,7 +36,7 @@ pub(super) struct End {
     asks: Option<bool>,
     /// The last status line said that a review shows.
     reviewing: bool,
-    /// The turn's `Stop` said that something it started still works.
+    /// The turn's `Stop` left a subagent at work.
     works_on: bool,
     /// The turn's Done is held (`Entry::holds_end`), and whether the person saw the tab as it came.
     held: Option<bool>,
@@ -196,26 +196,27 @@ impl Entry {
         }
         if moves_the_turn(body) {
             end.resumed = false;
-            end.works_on = event_of(body) == "Stop" && still_works(body);
+            end.works_on = false;
         }
         if let Some(asks) = asks_for_review(body) {
             end.asks = Some(asks || end.asks == Some(true));
         }
     }
 
-    /// Whether `next`, what event `body` folded to, is a Done that is held until the harness reports how the turn ended. One
-    /// that leaves something at work is no Done: what ends it may be a report alone, or a no to its subagent's permission,
-    /// which gives the row a Done of this moment.
+    /// Whether `next`, what event `body` folded to, is a Done that is held until the harness reports how the turn ended. A
+    /// `Stop` that leaves a subagent at work folds to none (`antigravity::turns`): what ends it may be a report alone, or a no
+    /// to the subagent's permission, which gives the row a Done of this moment.
     pub(super) fn holds_end(&mut self, body: &Value, next: &LiveStatus, view: &ViewSource) -> bool {
         if event_of(body) != "Stop" || !self.reports_its_ends() {
             return false;
         }
         let end = &mut self.joined.end;
-        if end.works_on && next.state == LiveState::Working {
+        if next.state == LiveState::Working {
+            end.works_on = true;
             end.resumed = true;
             end.uncounted = true;
-            let done = said(LiveState::Done, "Done", now_ms());
-            self.joined.finished = Some(Said { woken: true, ..done });
+            // The parent's own end, whoever its turn was brought by: nothing told it yet.
+            self.joined.finished = Some(said(LiveState::Done, "Done", now_ms()));
             return false;
         }
         let held = next.state == LiveState::Done
@@ -294,6 +295,7 @@ impl Entry {
 
     fn ends_as(&mut self, end: Said) {
         self.joined.end.resumed = false;
+        self.joined.agy_turns.over();
         if let Some(live) = &mut self.hooked {
             // The one a no to a later wait gives the row again, in place of the `Stop`'s. It is counted as it shows.
             if self.joined.finished.is_some() {

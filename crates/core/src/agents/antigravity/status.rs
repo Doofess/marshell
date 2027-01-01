@@ -4,7 +4,7 @@
 //! it from its `--event` flag. A body's `lastUserInput` and a status line's `email` and `conversation_title` are
 //! personal: `strip_personal` takes them out at the door, and nothing here reads or copies any of them.
 
-use crate::agents::common::{DETAIL_MAX, Needed, NeededFields, WAITING_PHRASE, WORKING, blank};
+use crate::agents::common::{DETAIL_MAX, Needed, NeededFields, TurnEnd, WAITING_PHRASE, WORKING, blank};
 use serde_json::Value;
 use stackade_protocol::api::{LiveState, LiveStatus};
 
@@ -76,6 +76,11 @@ fn tool_detail(body: &Value) -> Option<String> {
 /// `prev` may be None for all of them. A `PreToolUse` comes for every call, asked about or not, so it never says that agy
 /// asks: the status line does (`confirmation_pending`).
 pub fn fold_event(prev: Option<&LiveStatus>, body: &Value, now_ms: u64) -> Option<LiveStatus> {
+    fold_event_with(prev, body, TurnEnd::default(), now_ms)
+}
+
+/// `fold_event`, where the events before a `Stop` said what it ends (`turns`).
+pub fn fold_event_with(prev: Option<&LiveStatus>, body: &Value, end: TurnEnd, now_ms: u64) -> Option<LiveStatus> {
     let mut next = prev.cloned().unwrap_or_else(|| blank(now_ms));
     // The detail goes with the tool phrase it belongs to: kept while that phrase is, gone with it.
     let kept = next.detail.clone();
@@ -91,8 +96,8 @@ pub fn fold_event(prev: Option<&LiveStatus>, body: &Value, now_ms: u64) -> Optio
             next.recap = None;
             match str_at(body, "/error") {
                 Some(error) => (LiveState::Error, first_line(error, 120), None),
-                // The one that says that all of it is over comes later (#813).
-                None if still_works(body) => (LiveState::Working, WAITING_PHRASE.to_string(), None),
+                // The parent's own end comes once they are done (#813).
+                None if end.subagents_work => (LiveState::Working, WAITING_PHRASE.to_string(), None),
                 None => (LiveState::Done, "Done".to_string(), None),
             }
         }
@@ -101,8 +106,7 @@ pub fn fold_event(prev: Option<&LiveStatus>, body: &Value, now_ms: u64) -> Optio
     if prev.is_some() && state != next.state {
         next.since_ms = now_ms;
     }
-    // Of a `Stop`'s own, `turns` says it.
-    next.woken = false;
+    next.woken = end.woken && state == LiveState::Done;
     next.state = state;
     next.phrase = phrase;
     next.detail = detail;
@@ -152,7 +156,7 @@ pub fn asks_for_review(body: &Value) -> Option<bool> {
 }
 
 /// Whether a `Stop` ended only the turn in front, while something it started still works: a subagent, or a command in the
-/// background. A version that doesn't tell has ended all of it.
+/// background. Which one it is `turns` says. A version that doesn't tell has ended all of it.
 pub fn still_works(body: &Value) -> bool {
     body.get("fullyIdle").and_then(Value::as_bool) == Some(false)
 }

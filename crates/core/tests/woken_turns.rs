@@ -26,12 +26,17 @@ struct Tab {
 
 impl Tab {
     fn open() -> Self {
+        Self::holding(SETTLE)
+    }
+
+    /// Where a Done is held for `hold`.
+    fn holding(hold: Duration) -> Self {
         let home = tempfile::tempdir().unwrap().keep();
         let shell = common::family_profile("shell", vec!["none".into()], ShellFamily::Posix);
         let st = AppState::new("test-token".into(), PORT, vec![], home.clone(), vec![shell])
             .with_claude_version(Some("2.1.358".into()))
             .with_claude_compact_paths(home.join("user"), Vec::new())
-            .with_done_settle(SETTLE)
+            .with_done_settle(hold)
             .with_subagent_wait(SUBAGENT_WAIT);
         let claude = Relaunch {
             elevated: false,
@@ -193,13 +198,16 @@ async fn a_done_is_woken_where_a_scheduled_prompt_that_was_due_started_its_turn(
     let one_shot = recorded("Stop-one-shot-scheduled", 2);
     let once = [vec![asked.clone(), one_shot.clone()], woken_by("scheduled", 3).to_vec()].concat();
     check("a one-shot", &once, &[PERSONS, WOKEN]).await;
-    let again = [
-        vec![recorded("Stop-one-shot-scheduled", 3)],
-        woken_by("scheduled", 4).to_vec(),
-    ]
-    .concat();
-    let recurring = [&once[..3], &again].concat();
+    // What the `Stop` of its turn lists: one that comes again has its next time.
+    let then_lists = |due: u64| {
+        let mut stop = recorded("Stop-one-shot-scheduled", 3);
+        stop["session_crons"][0]["next_fire_at"] = json!(due);
+        [&once[..3], &[stop], &woken_by("scheduled", 4)].concat()
+    };
+    let due = one_shot["session_crons"][0]["next_fire_at"].as_u64().unwrap();
+    let recurring = then_lists(due + 60_000);
     check("one that comes again", &recurring, &[PERSONS, WOKEN, WOKEN]).await;
+    check("one that fired", &then_lists(due), &[PERSONS, WOKEN, PERSONS]).await;
     let wakeup = [
         vec![asked.clone(), recorded("Stop-loop-scheduled", 2)],
         woken_by("loop-wakeup", 3).to_vec(),
@@ -223,12 +231,23 @@ async fn a_done_is_woken_where_a_scheduled_prompt_that_was_due_started_its_turn(
     let no_time = crons(&|cron| cron["next_fire_at"] = Value::Null);
     check("no time", &no_time, &[PERSONS, PERSONS]).await;
     let none = [
-        vec![asked, without(one_shot, "session_crons")],
+        vec![asked, without(one_shot.clone(), "session_crons")],
         woken_by("scheduled", 3).to_vec(),
     ];
     check("no list", &none.concat(), &[PERSONS, PERSONS]).await;
     let typed_into = [&once[..3], &typed(3)].concat();
     check("a message typed into it", &typed_into, &[PERSONS, PERSONS]).await;
+
+    // It fires once. The same words later are a message, also where its turn had no `Stop` to list what is left.
+    let failed = json!({
+        "hook_event_name": "StopFailure", "session_id": one_shot["session_id"], "prompt_id": once[2]["prompt_id"],
+        "error": "rate_limit",
+    });
+    for cut_short in [recorded("Interrupt-woken", 3), failed] {
+        let why = format!("typed after {}", cut_short["hook_event_name"]);
+        let typed_again = [&once[..3], &[cut_short], &woken_by("scheduled", 4)].concat();
+        check(&why, &typed_again, &[PERSONS, PERSONS]).await;
+    }
 }
 
 /// The turns a background subagent brings: each `Stop` while one runs gives no Done, and the last one's is woken.
@@ -350,6 +369,105 @@ async fn a_message_typed_into_a_woken_turn_makes_its_done_the_persons() {
         recorded("Stop-woken-last", 4),
     ];
     check("Esc while it waited", &esc, &[PERSONS]).await;
+}
+
+/// A subagent's end that Claude Code says nothing after: StackADE ends the wait itself.
+fn subagent_ends(stop: &Value) -> Value {
+    json!({
+        "hook_event_name": "SubagentStop", "session_id": stop["session_id"],
+        "agent_id": stop["background_tasks"][0]["id"],
+    })
+}
+
+/// More than one message may wait behind a turn. Each runs as a turn of its own with no prompt's event, and the Done of each
+/// is the person's, whichever of the turns hands over to a subagent and whoever ends that wait.
+#[tokio::test]
+async fn each_message_that_waited_behind_a_turn_has_the_persons_done() {
+    let behind = |stop: &str| {
+        let message = recorded("UserPromptSubmit-typed", 3);
+        let start = recorded("UserPromptSubmit-woken-subagent", 3);
+        [start, message.clone(), message, recorded(stop, 3)]
+    };
+    let hands_over = recorded("Stop-typed-subagent-runs", 8);
+    let last = recorded("Stop-woken-last", 9);
+    for (stop, first) in [("Stop-woken-subagent-runs", None), ("Stop-woken-last", PERSONS)] {
+        let turns = [&behind(stop)[..], &[hands_over.clone(), last.clone()]].concat();
+        check(stop, &turns, &[first, None, PERSONS]).await;
+    }
+
+    let woken = behind("Stop-woken-subagent-runs");
+    let one_ran = [&woken[..], &[hands_over]].concat();
+    let none_waits = [&one_ran[..], &[recorded("Stop-typed-subagent-runs", 9)]].concat();
+    for (case, turns, done) in [
+        ("both wait", woken.to_vec(), PERSONS),
+        ("one waits", one_ran, PERSONS),
+        ("none does", none_waits, WOKEN),
+    ] {
+        let tab = Tab::open();
+        tab.ends(&turns).await;
+        tab.sends(&subagent_ends(turns.last().unwrap())).await;
+        tab.st.registry().settle_subagent_wait("a");
+        let live = tab.live();
+        assert_eq!((live.state, Some(live.woken)), (LiveState::Done, done), "{case}");
+    }
+}
+
+/// A Done is held for a moment, and background work may start the next turn inside it. The person's own never showed then,
+/// so the one that follows is theirs.
+#[tokio::test]
+async fn a_done_of_the_persons_that_background_work_cut_off_goes_to_the_next_one() {
+    /// Longer than any run: each Done shows where the test says so, and no timer does it.
+    const HOLD: Duration = Duration::from_secs(3600);
+    async fn shown(tab: &Tab, bodies: &[Value]) -> Option<bool> {
+        for body in bodies {
+            tab.sends(body).await;
+        }
+        tab.st.registry().settle_done("a");
+        let live = tab.live();
+        (live.state == LiveState::Done).then_some(live.woken)
+    }
+    let chained = || {
+        let wakes = recorded("UserPromptSubmit-woken-subagent", 3);
+        [wakes, recorded("Stop-woken-subagent-runs", 3)]
+    };
+
+    let tab = Tab::holding(HOLD);
+    let cut_off = [typed(2), woken_by("woken-shell", 3)].concat();
+    assert_eq!(shown(&tab, &cut_off).await, PERSONS, "the one that follows");
+    assert_eq!(shown(&tab, &woken_by("woken-shell", 4)).await, WOKEN, "and no other");
+    let again = [typed(5), woken_by("woken-shell", 6), woken_by("woken-shell", 7)].concat();
+    assert_eq!(shown(&tab, &again).await, PERSONS, "that one cut off too");
+    let woken = [woken_by("woken-shell", 8), woken_by("woken-shell", 9)].concat();
+    assert_eq!(shown(&tab, &woken).await, WOKEN, "a woken one cut off");
+
+    let tab = Tab::holding(HOLD);
+    assert_eq!(shown(&tab, &[typed(2), chained()].concat()).await, None);
+    assert_eq!(
+        shown(&tab, &woken_by("woken-subagent", 4)).await,
+        PERSONS,
+        "over a wait"
+    );
+    let tab = Tab::holding(HOLD);
+    let waits = chained();
+    assert_eq!(shown(&tab, &[typed(2), waits.clone()].concat()).await, None);
+    tab.sends(&subagent_ends(&waits[1])).await;
+    tab.st.registry().settle_subagent_wait("a");
+    let live = tab.live();
+    assert_eq!(
+        (live.state, live.woken),
+        (LiveState::Done, false),
+        "StackADE's own end of it"
+    );
+
+    // A message has a Done of its own.
+    let tab = Tab::holding(HOLD);
+    let message = [typed(2), hands_over(3)].concat();
+    assert_eq!(shown(&tab, &message).await, None);
+    assert_eq!(
+        shown(&tab, &woken_by("woken-subagent", 4)).await,
+        WOKEN,
+        "a message inside the hold"
+    );
 }
 
 /// What gives no Done is as it was, and what can't be told is the person's.

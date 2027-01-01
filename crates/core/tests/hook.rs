@@ -209,29 +209,6 @@ async fn the_hook_log_keeps_no_text_of_the_panels_plan() {
     assert_eq!(got[5]["body"]["tool_input"]["content"], "a\n");
 }
 
-/// #813: a `Stop` lists the prompts Claude Code will send itself, and they are the person's words as a message's are.
-#[tokio::test]
-async fn the_hook_log_keeps_no_text_of_a_scheduled_prompt() {
-    let app = app();
-    for name in ["UserPromptSubmit-scheduled", "Stop-one-shot-scheduled"] {
-        let file = format!(
-            "{}/tests/fixtures/claude/2.1.358/{name}.json",
-            env!("CARGO_MANIFEST_DIR")
-        );
-        let mut body: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).expect(&file)).unwrap();
-        // Claude's reply repeats the words, which the row's recap is made of.
-        body["last_assistant_message"] = "Scheduled.".into();
-        assert!(body.to_string().contains("reply only tick"), "{name}");
-        let req = hook(Some("event"), Some("claude"), None, body.to_string().into_bytes());
-        assert_eq!(status(&app, req).await, StatusCode::NO_CONTENT);
-    }
-    let got = events(&app, None).await;
-    let all = serde_json::to_string(&got).unwrap();
-    assert!(!all.contains("reply only tick"), "{all}");
-    let cron = &got[1]["body"]["session_crons"][0];
-    assert_eq!(cron["next_fire_at"], 1_798_836_600_000_u64);
-}
-
 /// #359 and #360: an older StackADE's hooks for Copilot CLI and Qwen Code, recognised harnesses now, still call the
 /// bridge. Their bodies change nothing and are kept nowhere, so the prompts they carry never reach the hook log.
 #[tokio::test]

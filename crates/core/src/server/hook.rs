@@ -1,7 +1,7 @@
 use super::AppState;
 use crate::agents::claude::compact;
 use crate::agents::claude::status::{fold_event_with, fold_statusline_with_window, mode_of};
-use crate::agents::common::{Gate, NeededFields, readable};
+use crate::agents::common::{Gate, NeededFields, TurnEnd, readable};
 use crate::agents::{antigravity, codex};
 use crate::history::recorder::schedule_copy;
 use crate::hooks::log::HookEventRecord;
@@ -104,12 +104,9 @@ pub async fn post(
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0);
     let mut kept = json.clone();
-    // A plan is the person's as a prompt is; its path says all that is needed (#798, #799). So is a scheduled prompt (#813).
+    // A plan is the person's as a prompt is; its path says all that is needed (#798, #799).
     match agent.as_str() {
-        "claude" => {
-            crate::agents::claude::panel::strip_plan_text(&mut kept);
-            crate::agents::claude::turns::strip_scheduled_prompts(&mut kept);
-        }
+        "claude" => crate::agents::claude::panel::strip_plan_text(&mut kept),
         "antigravity" => crate::agents::antigravity::strip_plan_text(&mut kept),
         _ => {}
     }
@@ -199,13 +196,13 @@ pub async fn post(
     {
         return Ok(StatusCode::NO_CONTENT.into_response());
     }
-    // Who started the turn this event is of (#813), noted here, where the events are still in the order they came. Of the
-    // prompt only what tells that is kept.
-    let woken = matches!(role, HookRole::Event | HookRole::Permission)
-        && tab.as_deref().is_some_and(|tab| {
-            let registry = st.registry();
-            registry.brought_by_background_work(by(tab), &json, prompt.as_deref(), at_ms)
-        });
+    // Who started the turn this event is of, and what it leaves at work (#813), noted here, where the events are still in the
+    // order they came. Of the prompt only what tells that is kept.
+    let end = tab
+        .as_deref()
+        .filter(|_| matches!(role, HookRole::Event | HookRole::Permission))
+        .map(|tab| st.registry().turn_end(by(tab), &json, prompt.as_deref(), at_ms))
+        .unwrap_or_default();
     // An HTML file the agent's file tool wrote opens in the tab's side pane. It runs on its own and is not awaited, so
     // the answer and its time are as they were; it sits outside the status fold, so the live-status switch doesn't
     // reach it. Only the session the row follows opens one (`Registry::folds_live`): not a run in the background of the
@@ -262,7 +259,7 @@ pub async fn post(
     let fold = async {
         if let Some(tab) = tab.as_deref() {
             if !left {
-                fold_live_with(&st, &agent, role, by(tab), &json, at_ms, woken).await;
+                fold_live_with(&st, &agent, role, by(tab), &json, at_ms, end).await;
             }
             if role == HookRole::Event && st.registry().is_open(tab) {
                 record_history_of(&st, &agent, tab, &json, at_ms, generation).await;
@@ -601,11 +598,10 @@ async fn record_history_of(
 /// line.
 #[cfg(test)]
 async fn fold_live(st: &AppState, agent: &str, role: HookRole, tab: &str, body: &serde_json::Value, at_ms: u64) {
-    fold_live_with(st, agent, role, tab.into(), body, at_ms, false).await;
+    fold_live_with(st, agent, role, tab.into(), body, at_ms, TurnEnd::default()).await;
 }
 
-/// `fold_live`, for the call of the tab's process `by` names. `woken`: it is the `Stop` of a turn that background work
-/// brought (`Registry::brought_by_background_work`).
+/// `fold_live`, for the call of the tab's process `by` names. `end`: what `Registry::turn_end` said of it.
 async fn fold_live_with(
     st: &AppState,
     agent: &str,
@@ -613,7 +609,7 @@ async fn fold_live_with(
     by: Reporter<'_>,
     body: &serde_json::Value,
     at_ms: u64,
-    woken: bool,
+    end: TurnEnd,
 ) {
     let tab = by.tab_id;
     if !matches!(role, HookRole::Event | HookRole::Permission | HookRole::Statusline)
@@ -719,9 +715,7 @@ async fn fold_live_with(
                 st.registry().agent_prompt(by, false);
                 st.registry().end_before(by, body);
                 st.registry().update_live_event(by, body, message, |prev| {
-                    let next = antigravity::status::fold_event(prev, body, at_ms)?;
-                    let woken = woken && next.state == LiveState::Done;
-                    Some(LiveStatus { woken, ..next })
+                    antigravity::status::fold_event_with(prev, body, end, at_ms)
                 });
                 // Held until its report says how the turn ended (`registry::reported_end`), and no longer than this.
                 if is_stop(body)
@@ -764,6 +758,7 @@ async fn fold_live_with(
                 st.registry().update_live_event(by, body, message, |prev| {
                     match fold_event_with(prev, body, at_ms, server.as_deref()) {
                         Some(next) if is_stop(body) && next.state == LiveState::Done => {
+                            let woken = end.woken;
                             done = Some(LiveStatus { woken, ..next });
                             None
                         }
@@ -1584,10 +1579,10 @@ mod tests {
             };
             let by = process(old);
             for name in ["SessionStart", "UserPromptSubmit", "PreInvocation", "Stop"] {
-                fold_live_with(&st, agent, HookRole::Event, by, &body(name), 10, false).await;
+                fold_live_with(&st, agent, HookRole::Event, by, &body(name), 10, TurnEnd::default()).await;
             }
             let line = json!({"session_id": "s1", "cwd": "C:/work/old", "tool_confirmation_pending": true});
-            fold_live_with(&st, agent, HookRole::Statusline, by, &line, 20, false).await;
+            fold_live_with(&st, agent, HookRole::Statusline, by, &line, 20, TurnEnd::default()).await;
             st.registry().settle_done("a");
             let report = HarnessReport::Started {
                 agent,
@@ -1607,7 +1602,16 @@ mod tests {
             assert_eq!(after.current_dir, before.current_dir, "{agent}");
             // The new process's own call still writes.
             for name in ["UserPromptSubmit", "PreInvocation"] {
-                fold_live_with(&st, agent, HookRole::Event, process(new), &body(name), 30, false).await;
+                fold_live_with(
+                    &st,
+                    agent,
+                    HookRole::Event,
+                    process(new),
+                    &body(name),
+                    30,
+                    TurnEnd::default(),
+                )
+                .await;
             }
             assert_eq!(live_of(&st), Some(LiveState::Working), "{agent}: the new process");
         }
@@ -1628,7 +1632,7 @@ mod tests {
     /// Folds Claude Code's hook events `bodies` from `by`, in order, as the route does.
     async fn fold_all(st: &AppState, by: Reporter<'_>, bodies: &[serde_json::Value]) {
         for body in bodies {
-            fold_live_with(st, "claude", HookRole::Event, by, body, 10, false).await;
+            fold_live_with(st, "claude", HookRole::Event, by, body, 10, TurnEnd::default()).await;
         }
     }
 

@@ -402,6 +402,16 @@ pub(crate) fn fingerprint(text: &str) -> u64 {
     hasher.finish()
 }
 
+/// What the events of a harness say of the turn that its `Stop` ended, beside that event's own word (#813,
+/// `claude::turns`, `antigravity::turns`). Nothing for any other event.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TurnEnd {
+    /// Background work brought its Done (`LiveStatus::woken`).
+    pub woken: bool,
+    /// Antigravity only: a subagent still works, so it is no Done yet.
+    pub subagents_work: bool,
+}
+
 /// The status a session has before anything is known.
 pub(crate) fn blank(now_ms: u64) -> LiveStatus {
     LiveStatus {

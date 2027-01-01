@@ -6,10 +6,12 @@
 //! - **The turn's own first prompt says who started it,** by its `prompt_id`, which the turn's `Stop` has too. The last
 //!   prompt seen doesn't: a notification that arrives inside a typed turn has that turn's id.
 //! - **A scheduled prompt has the words it was given,** and nothing that marks it: the `Stop` before it listed them, with
-//!   the time they were due.
+//!   the time they were due. It fires once, and the same words again are a message.
 //! - **A message typed into a woken turn makes it the person's,** who waits for an answer. One that no tool call took in
-//!   runs next, as a turn with an id of its own and no prompt's event.
+//!   runs next, as a turn with an id of its own and no prompt's event. Several may wait.
 //! - **After a `Stop` that left a subagent at work,** the Done to come is the subagent's, unless a message came since.
+//! - **A Done of the person's that never showed is owed:** it is held for a moment (`Registry::hold_done`), and background
+//!   work may start the next turn in it. The next Done is theirs then.
 //!
 //! Whatever isn't known to be background work is the person's: a Done told once too often is the smaller mistake.
 
@@ -41,15 +43,6 @@ impl Prompt {
     }
 }
 
-/// Takes the text of the prompts that `Stop` event `body` lists as scheduled out of it, so nothing that is logged has it:
-/// it is the person's as a message's is. When each is due stays.
-pub fn strip_scheduled_prompts(body: &mut Value) {
-    let crons = body.get_mut("session_crons").and_then(Value::as_array_mut);
-    for cron in crons.into_iter().flatten().filter_map(Value::as_object_mut) {
-        cron.remove("prompt");
-    }
-}
-
 /// Who started a turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Start {
@@ -62,6 +55,8 @@ enum Start {
 struct Scheduled {
     words: u64,
     due_ms: u64,
+    /// It was sent. The same words again are a message, whatever a later list says of this time.
+    fired: bool,
 }
 
 /// The turns of the session a tab follows, as far as they say who started the next one that ends.
@@ -73,11 +68,43 @@ pub struct Turns {
     scheduled: Vec<Scheduled>,
     /// The last `Stop` left a subagent at work, and the person has sent nothing since.
     handed_over: bool,
-    /// A message came while a turn ran: a turn with no prompt's event is that one's.
-    behind: bool,
+    /// How many messages came while a turn ran: as many turns with no prompt's event are theirs. One that the turn took in
+    /// counts too, which nothing tells, until a message that waited behind none.
+    behind: usize,
+    /// The person has sent a message since the last `Stop`.
+    messaged: bool,
+    /// A Done of the person's own turn went before it showed: the next one is told in its place.
+    owed: bool,
+}
+
+/// Whether event `body` starts a session. A compaction goes on with the one it is in.
+fn starts_session(body: &Value) -> bool {
+    str_at(body, "/hook_event_name") == Some("SessionStart") && body["source"] != "compact"
 }
 
 impl Turns {
+    /// Event `body` took a Done of the person's own turn off before it showed. Call it once the event was heard. A message of
+    /// theirs gets its own Done, and another session owes nothing.
+    pub fn done_dropped(&mut self, body: &Value) {
+        self.owed |= !self.messaged && !starts_session(body);
+    }
+
+    /// Whether the Done that the row gets now, which the turns say background work brought if `woken`, still is that once
+    /// one of the person's is owed.
+    pub fn done_comes(&mut self, woken: bool) -> bool {
+        !std::mem::take(&mut self.owed) && woken
+    }
+
+    /// `done_comes`, for the Done StackADE sets itself when the last subagent has ended and nothing came after it.
+    pub fn wait_ends(&mut self) -> bool {
+        self.done_comes(self.only_subagents_left())
+    }
+
+    /// Whether what the last `Stop` left is a subagent's alone: no message came since, and none waits.
+    fn only_subagents_left(&self) -> bool {
+        self.handed_over && self.behind == 0
+    }
+
     /// Folds in hook event `body`, which came at `now_ms` and whose prompt is `prompt`. True for a main `Stop` whose turn
     /// background work started.
     pub fn hear(&mut self, body: &Value, prompt: Option<Prompt>, now_ms: u64) -> bool {
@@ -87,8 +114,7 @@ impl Turns {
         }
         let session = str_at(body, "/session_id");
         let event = str_at(body, "/hook_event_name");
-        let starts = event == Some("SessionStart") && body["source"] != "compact";
-        if starts || self.session.as_deref() != session {
+        if starts_session(body) || self.session.as_deref() != session {
             *self = Self {
                 session: session.map(String::from),
                 ..Self::default()
@@ -106,21 +132,27 @@ impl Turns {
 
     fn prompted(&mut self, turn: Option<&str>, prompt: Option<Prompt>, now_ms: u64) {
         let first = self.start_of(turn).is_none();
-        let is_due = |prompt: Prompt| {
-            let mut due = self.scheduled.iter().filter(|next| next.due_ms <= now_ms);
-            due.any(|next| next.words == prompt.words)
-        };
+        let scheduled = prompt.is_some_and(|prompt| self.fires(prompt, now_ms));
         if prompt.is_some_and(|prompt| prompt.notification) {
             if first {
                 self.note(turn, Start::Background);
             }
-        } else if first && prompt.is_some_and(is_due) {
+        } else if first && scheduled {
             self.note(turn, Start::Background);
         } else {
             self.note(turn, Start::Person);
             self.handed_over = false;
-            self.behind = !first;
+            self.behind = if first { 0 } else { self.behind + 1 };
+            self.messaged = true;
+            self.owed = false;
         }
+    }
+
+    /// Whether `prompt` has the words of a scheduled one that is due, which is used up then.
+    fn fires(&mut self, prompt: Prompt, now_ms: u64) -> bool {
+        let is_it = |next: &&mut Scheduled| !next.fired && next.due_ms <= now_ms && next.words == prompt.words;
+        let due = self.scheduled.iter_mut().find(is_it);
+        due.map(|next| next.fired = true).is_some()
     }
 
     /// An event of `turn`, which may be the first of it: a message that waited behind another turn has no prompt's event.
@@ -128,7 +160,8 @@ impl Turns {
         if self.start_of(turn).is_some() {
             return;
         }
-        if std::mem::take(&mut self.behind) {
+        if self.behind > 0 {
+            self.behind -= 1;
             self.handed_over = false;
         }
         if !self.handed_over {
@@ -138,15 +171,16 @@ impl Turns {
 
     fn stopped(&mut self, turn: Option<&str>, body: &Value) -> bool {
         self.runs(turn);
-        let woken = self.start_of(turn) == Some(Start::Background) || (self.handed_over && !self.behind);
+        let woken = self.start_of(turn) == Some(Start::Background) || self.only_subagents_left();
         self.handed_over = running_subagents(body).next().is_some();
-        self.behind &= self.handed_over;
+        self.messaged = false;
         let crons = body.get("session_crons").and_then(Value::as_array);
         let scheduled = |cron: &Value| {
-            Some(Scheduled {
-                words: fingerprint(cron.get("prompt")?.as_str()?),
-                due_ms: cron.get("next_fire_at")?.as_u64()?,
-            })
+            let words = fingerprint(cron.get("prompt")?.as_str()?);
+            let due_ms = cron.get("next_fire_at")?.as_u64()?;
+            let is_it = |last: &&Scheduled| last.words == words && last.due_ms == due_ms;
+            let fired = self.scheduled.iter().filter(is_it).any(|last| last.fired);
+            Some(Scheduled { words, due_ms, fired })
         };
         self.scheduled = crons.into_iter().flatten().filter_map(scheduled).collect();
         woken
