@@ -5,11 +5,7 @@ import type { QuietHours } from "./QuietHours";
 /**
  * The notification settings.
  */
-export type NotifySettings = { needs_you: NotifyChannel, done: NotifyChannel, error: NotifyChannel, 
-/**
- * True when a subagent finishing plays a sound.
- */
-subagent_sound: boolean, quiet_hours: QuietHours, 
+export type NotifySettings = { needs_you: NotifyChannel, done: NotifyChannel, error: NotifyChannel, quiet_hours: QuietHours, 
 /**
  * True when OSC 9, OSC 777 and bells from sessions without hooks raise a banner and sound.
  */
