@@ -1,6 +1,6 @@
 //! Folds Claude Code's hook events and status line into a session's live status.
 
-use crate::agents::common::{DETAIL_MAX, Needed, NeededFields, WORKING, blank, is_mcp_tool, wants};
+use crate::agents::common::{DETAIL_MAX, Needed, NeededFields, WAITING_PHRASE, WORKING, blank, is_mcp_tool, wants};
 use serde_json::Value;
 use stackade_protocol::api::{LiveState, LiveStatus, Recap, SessionMode};
 
@@ -33,9 +33,6 @@ pub const NEEDED: NeededFields = &[
 
 /// The session an event came from.
 const SESSION: Needed = Needed::Value("/session_id");
-
-/// The main turn has stopped while background subagents are still running.
-pub const WAITING_PHRASE: &str = "Waiting for Subagents";
 
 /// A ring's colour band.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

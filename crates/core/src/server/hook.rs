@@ -1645,7 +1645,7 @@ mod tests {
     /// process's timer ends the wait.
     #[tokio::test(start_paused = true)]
     async fn the_old_processs_subagent_timer_leaves_the_new_ones_wait() {
-        use crate::agents::claude::status::WAITING_PHRASE;
+        use crate::agents::common::WAITING_PHRASE;
         const WAIT: Duration = Duration::from_millis(1_000);
         let home = tempfile::tempdir().unwrap();
         let st = returned_to_shell(home.path(), "claude").with_subagent_wait(WAIT);

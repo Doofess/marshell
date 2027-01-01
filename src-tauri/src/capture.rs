@@ -224,8 +224,8 @@ impl Copies {
     ) -> Result<(), String> {
         {
             let mut newest = self.newest();
-            // Guard: a number counts only while its write can still be under way. A page that was loaded again counts
-            // its copies from the start, and would else be overtaken by the last one for good.
+            // Guard: a number counts only while its write can still be under way. A page counts its copies from the time
+            // it was loaded, so one loaded again after the clock was set back would else stay overtaken by the last one.
             if !newest.is_some_and(|(later, asked)| later > order && asked.elapsed() < limit) {
                 *newest = Some((order, Instant::now()));
             }
@@ -914,8 +914,8 @@ mod tests {
         assert_eq!(*written.lock().unwrap(), [1, 3]);
     }
 
-    /// A page that was loaded again counts its copies from the start: the last number isn't held against it for longer
-    /// than a write can last.
+    /// A page that was loaded again after the clock was set back counts its copies from a lower number: the last one isn't
+    /// held against it for longer than a write can last.
     #[test]
     fn a_copys_number_is_forgotten_after_the_limit() {
         const SHORT: Duration = Duration::from_millis(50);

@@ -16,6 +16,7 @@ mod unreadable;
 
 pub(crate) use conversations::KEPT as CONVERSATIONS_KEPT;
 pub use joined::ReportedWaits;
+pub(crate) use program_status::now_ms;
 pub use question::Typed;
 pub use ssh::SshWatch;
 
@@ -353,6 +354,9 @@ pub struct Entry {
     /// The row's attention is an agent's own prompt that its status line reported (`agent_prompt`). Looking at the
     /// tab does not clear it. Not serialized.
     agent_prompt: bool,
+    /// When a call last came (`note_attention`), which the row's attention, by its first one's time, doesn't say. For the
+    /// notifier (`ReportedWaits::called`). Not serialized.
+    called_ms: Option<u64>,
     /// The permission requests StackADE passed on, each until its question is over, and what was typed since
     /// (`registry::question`). The harness leaving and a new process take them all. Not serialized.
     asked: question::Questions,
@@ -581,6 +585,7 @@ impl Entry {
             harness_exited: false,
             reopened: false,
             agent_prompt: false,
+            called_ms: None,
             asked: Default::default(),
             reports: Default::default(),
             listen_pending: Vec::new(),
@@ -1312,7 +1317,8 @@ impl Entry {
     }
 
     /// Sets attention, or keeps the one already set: a flood of bells is one attention, from its first
-    /// signal. A later message fills in a missing one. True when the row changed.
+    /// signal. A later message fills in a missing one. True when the row changed: a later call alone is none, so a flood
+    /// broadcasts nothing, and the notifier reads its time on its next tick (`called_ms`).
     ///
     /// Never on a row that runs a recognised harness: it gets no "needs you" (AGENTS.md, Working rules), and its row and
     /// the tray show none, so the notifier, which reads only this, must not raise one either. Every writer of
@@ -1323,6 +1329,8 @@ impl Entry {
         if self.runs_recognised() {
             return false;
         }
+        let since_ms = now_ms();
+        self.called_ms = Some(since_ms);
         let end_over = self.end_over();
         match &mut self.info.attention {
             Some(attention) => {
@@ -1334,9 +1342,6 @@ impl Entry {
                 }
             }
             None => {
-                let since_ms = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.as_millis() as u64);
                 self.info.attention = Some(Attention {
                     message,
                     since_ms,
@@ -2053,6 +2058,7 @@ impl Registry {
                 harness_exited: false,
                 reopened: false,
                 agent_prompt: false,
+                called_ms: None,
                 asked: Default::default(),
                 reports: Default::default(),
                 listen_pending: Vec::new(),
@@ -3305,7 +3311,8 @@ impl Registry {
     /// Broadcasts only when the live status changes. A report of a process the tab no longer runs changes nothing
     /// (`Reporter`).
     pub fn follow_subagent_wait<'a>(&self, by: impl Into<Reporter<'a>>, body: &serde_json::Value) {
-        use crate::agents::claude::status::{WAITING_PHRASE, running_subagents};
+        use crate::agents::claude::status::running_subagents;
+        use crate::agents::common::WAITING_PHRASE;
 
         let mut state = self.state.lock().unwrap();
         if let Some(entry) = state.status_mut(by.into())
@@ -5791,7 +5798,7 @@ mod tests {
     /// under the own agent's harness and name.
     #[test]
     fn an_own_agent_running_claude_codes_program_counts_and_waits_for_its_subagents_and_holds_its_done() {
-        use crate::agents::claude::status::WAITING_PHRASE;
+        use crate::agents::common::WAITING_PHRASE;
         let reg = Registry::new();
         own_agent_row(&reg, "claude");
         let by = report_of("claude");
@@ -6419,7 +6426,7 @@ mod tests {
 
     #[test]
     fn a_subagents_tool_events_keep_the_wait() {
-        use crate::agents::claude::status::WAITING_PHRASE;
+        use crate::agents::common::WAITING_PHRASE;
         let reg = Registry::new();
         reg.reserve("a", relaunch("A"));
         stop_with_running_subagent(&reg);
@@ -6464,7 +6471,7 @@ mod tests {
     // The wait's phrase names no tool, so a subagent's command does not stay behind it as the row's detail.
     #[test]
     fn the_wait_and_its_end_carry_no_tools_detail() {
-        use crate::agents::claude::status::WAITING_PHRASE;
+        use crate::agents::common::WAITING_PHRASE;
         let reg = Registry::new();
         reg.reserve("a", relaunch("A"));
         stop_with_running_subagent(&reg);
