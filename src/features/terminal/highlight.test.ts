@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { inspect } from "node:util";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { Endpoint } from "../../generated/Endpoint";
 import { osOfPlatform } from "../../lib/keymap";
 import { trackHighlight } from "./highlight";
@@ -226,6 +227,23 @@ describe("who writes the copy", () => {
     const t = await both("windows");
     expect(t.tell.mock.calls).toEqual([["Couldn't copy."], ["Couldn't copy."]]);
     expect(t.term.getSelection()).toBe("some");
+  });
+
+  it("never logs the text, of a copy that works or of one the app refuses, whose reason isn't logged either", async () => {
+    const methods = (Object.keys(console) as (keyof Console)[]).filter((name) => typeof console[name] === "function");
+    expect(methods).toEqual(expect.arrayContaining(["log", "info", "debug", "warn", "error", "trace", "dir", "table"]));
+    const spies = methods.map((name) => vi.spyOn(console, name as "log").mockImplementation(() => {}));
+    onTestFinished(() => spies.forEach((spy) => spy.mockRestore()));
+    const t = await terminal("hunter2 words", { on: true });
+    t.drag(at(0), at(7));
+    await settled();
+    written.mockRejectedValue(new Error("hunter2"));
+    t.drag(at(0), at(7));
+    await settled();
+    expect(copied()).toEqual(["hunter2", "hunter2"]);
+    expect(t.tell.mock.calls).toEqual([["Couldn't copy."]]);
+    // As the console would print each argument, an object's fields and an error's message too.
+    expect(inspect(spies.map((spy) => spy.mock.calls), { depth: null })).not.toContain("hunter2");
   });
 });
 
