@@ -269,6 +269,9 @@ pub enum Start {
     Process,
     /// An earlier conversation runs again under its own id (Claude Code's `--resume` and `-c`, Codex's `resume`).
     Resumed,
+    /// The conversation goes on in the process it runs in, after a compaction, which Claude Code and Codex also make by
+    /// themselves: read as `Conversation`, but that it drops nothing the harness reported.
+    Compacted,
 }
 
 /// What a CLI's status fold made of one report, for `update_live_turn`.
@@ -2696,11 +2699,13 @@ impl Registry {
                 let ended = entry.conversation_starts(agent, session_id, start, watched);
                 let ran = entry.harness_runs(agent, session_id, dir, watched) | ended | unmarked;
                 // Where hooks alone name the harness, one that was killed keeps the name until this start: what was printed
-                // since was not this one.
-                let in_front = entry.foreground_from_hooks
+                // since was not this one. Guard: not at a compaction, which comes by itself while a subagent's prompt is open.
+                // The wait would be told again with its hook's later time, and its reported end would find no record.
+                let another = start != Start::Compacted
+                    && entry.foreground_from_hooks
                     && entry.reporting_harness() == Some(agent)
                     && !entry.runs_below(agent, session_id);
-                ran | (in_front && entry.reported_before_a_hook())
+                ran | (another && entry.reported_before_a_hook())
             }
             HarnessReport::Running { agent, session_id, dir } => entry.harness_runs(agent, session_id, dir, watched),
             HarnessReport::Ended { agent, session_id } => entry.harness_ended(agent, session_id).1,

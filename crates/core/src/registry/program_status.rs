@@ -5,7 +5,7 @@
 //!
 //! - It comes from the process the tab runs now: a report of one a Restart replaced is none, and what was reported before
 //!   the harness that the watcher reads in front started goes (`Registry::reports_before`), and so does what came before a
-//!   hook named the harness or said that it started (`Entry::reported_before_a_hook`).
+//!   hook named the harness or said that it started, but for a compaction (`Entry::reported_before_a_hook`).
 //! - It is of a supported harness, by the exact name that one gives itself (`agents::of_status_app`), and counts only while
 //!   the row names that harness (`Entry::reporting_harness`). Until the row names one it is kept, and shows nothing.
 //! - In a tab with an `ssh` in front, and at the shell's prompt, nobody's is taken.
@@ -383,8 +383,8 @@ impl Entry {
         self.show_status()
     }
 
-    /// A hook names the harness, or says that it started: whatever was reported before (a printed file, another harness)
-    /// wasn't it. No recorded harness runs a hook while the question it starts with, a folder to trust, is open, so none of
+    /// A hook names the harness, or says that it started (never `Start::Compacted`, which is the same process going on):
+    /// whatever was reported before (a printed file, another harness) wasn't it. No recorded harness runs a hook while the question it starts with, a folder to trust, is open, so none of
     /// its own waits goes (`docs/research/2026-12-31-*-waits.md`). Antigravity's status line does run on its first screens
     /// (#799): where the watcher has read it in the tab, that line names nothing and drops nothing (`mark_hook`), and
     /// anywhere else the question it starts with stays hidden. True when the row changed.
