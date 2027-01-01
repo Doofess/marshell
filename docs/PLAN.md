@@ -296,7 +296,7 @@ Content, top to bottom:
 5. **Actions:** `Deny  N`, then `Allow once  Y` as the primary, at the right on every OS. Below them is a text button that **spells out the exact rule** it would add: "Always allow `Bash(npm test:*)` in this project  A". Then "Answer in terminal  T".
 
 **Keyboard safety:**
-- The card is reachable only by deliberate focus: Ctrl+Shift+N (Cmd+N), a click, or Tab inside the lane. Terminal keystrokes can never reach it.
+- The card is reachable only by deliberate focus: Ctrl+Shift+N (Cmd+N), a click, or Tab inside the lane. Terminal keystrokes can never reach it. A terminal that asks in its own terminal has no card and no line: Ctrl+Shift+N goes to its tab (2027-01-01, #802).
 - **Enter never allows.**
 - Buttons stay inert for 500 ms after the card gains focus or its content changes. A pointer press that focuses a card already armed is not a new focus, so it answers (amended 2026-11-04, slice 6m decision 5).
 - There is **no global approve shortcut**.

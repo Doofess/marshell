@@ -83,7 +83,7 @@ function liveRow(live: LiveStatus, stuck: SessionInfo["stuck"], now: number): Pi
   return {
     status: reason !== null ? "stuck" : GLYPH[live.state],
     phrase: reason ?? (live.state === "done" && live.recap !== null ? `${live.phrase} · ${live.recap.text}` : live.phrase),
-    // What the phrase leaves out (a command's first line, or a file): the row doesn't draw it, the permission lane does.
+    // What the phrase leaves out (a command's first line, or a file): the row doesn't draw it, a wait's one-liner in Departures does.
     ...(live.detail === undefined ? {} : { detail: live.detail }),
     ...(live.state === "needs_permission" || live.state === "needs_question" ? { waitingMs: since } : {}),
     ...(live.state === "done" ? { ageMs: since } : {}),
