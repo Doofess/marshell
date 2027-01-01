@@ -25,7 +25,7 @@ export function NotificationsStep({ permission, os }: { permission: Notification
       {permission === "granted" && <p className="notify-step__state">Allowed. A banner never takes focus from what you are typing in.</p>}
       {permission === "denied" && (
         <p className="notify-step__state" data-problem="">
-          {word === "your desktop" ? "Your desktop is" : `${word} is`} blocking notifications for StackADE. Turn them on in {SETTINGS_PATH[os]}; the badge and the lane still work.
+          {word === "your desktop" ? "Your desktop is" : `${word} is`} blocking notifications for StackADE. Turn them on in {SETTINGS_PATH[os]}; the badge and the sidebar still work.
         </p>
       )}
       <ul className="notify-step__sounds" aria-label="Sounds">

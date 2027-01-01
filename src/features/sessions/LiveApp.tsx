@@ -49,6 +49,7 @@ import { cancelsCloseBar, commandShortcut, sessionShortcut, waitsForPalette, typ
 import { popupHoldsKeys } from "../../lib/focusGuard";
 import { nextUnread, nextWaiting } from "../lane/laneLayout";
 import { focusPendingCard } from "../approval/focusPendingCard";
+import { goToNextWaiting, revealRow } from "./waiting";
 import { commandById, MOVED_COMMANDS, osOfPlatform, shortcutLabel } from "../../lib/keymap";
 import { paletteSessions } from "../palette/sessions";
 import { LiveHistory } from "../history/LiveHistory";
@@ -575,8 +576,6 @@ export function LiveApp() {
   );
   const requestsRef = useRef(requests);
   requestsRef.current = requests;
-  const jumpToRequestRef = useRef(jumpToRequest);
-  jumpToRequestRef.current = jumpToRequest;
   const restoreFocus = useCallback(() => void setTimeout(() => actions.focusTerminal(), 0), [actions]);
   const liveCard = (r: ApprovalRequest, inDrawer = false) => (
     <LiveCard key={r.id + (inDrawer ? "-drawer" : "")} request={r} inDrawer={inDrawer} onAnswer={answerRequest} onJump={jumpToRequest} onExpand={(x) => setDrawerId(x.id)} onRestoreFocus={restoreFocus} />
@@ -2199,17 +2198,20 @@ export function LiveApp() {
           sendNav([{ type: "select-none" }]);
           return true;
         // Focus only, never an answer: the lane's target card, or the same card in the drawer when the lane is not on screen (focus
-        // mode, the rail). A session that asks in its own terminal is gone to instead.
+        // mode, the rail). A session that asks in its own terminal is gone to instead, and its row is brought into view.
         case "nextWaiting": {
-          const next = nextWaiting(requestsRef.current);
-          if (next === null) announce("Nothing needs you");
-          else if (next.kind === "terminal") jumpToRequestRef.current(next.request);
-          else {
-            if (!focusPendingCard(document, "lane")) {
-              setDrawerId(next.request.id);
+          goToNextWaiting(requestsRef.current, {
+            announce,
+            select: pick,
+            settle: (then) => void setTimeout(then, 0),
+            focus: () => actions.focusTerminal(),
+            reveal: (tab) => revealRow(document, tab),
+            card: (request) => {
+              if (focusPendingCard(document, "lane")) return;
+              setDrawerId(request.id);
               setTimeout(() => focusPendingCard(document, "drawer"), 0);
-            }
-          }
+            },
+          });
           return true;
         }
         // The oldest unread terminal of the list, never the one the core counts seen (drawn at its last line, nothing over it): selected, given the keyboard, then scrolled to its last line.
