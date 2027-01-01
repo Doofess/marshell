@@ -5,6 +5,7 @@ pub mod clock;
 pub mod copy;
 pub mod engine;
 
+use crate::registry::now_ms;
 use serde::Serialize;
 use std::sync::Arc;
 
@@ -75,7 +76,7 @@ pub fn spawn(state: crate::server::AppState, sink: NotifySink) -> tokio::task::J
             registry.borrow_and_update();
             let (snapshot, waits) = state.registry().snapshot_to_tell();
             let minute = clock::local_minute_of_day();
-            let wall_ms = clock::epoch_ms();
+            let wall_ms = now_ms();
             for request in poll(&state, &mut engine, &snapshot, &waits, minute, now, wall_ms) {
                 sink(request);
             }
@@ -305,6 +306,66 @@ mod tests {
         let told = look(LiveState::Done, 80_000, 80);
         assert_eq!(told.len(), 1);
         assert_eq!(told[0].sound, Some(SoundKind::Done));
+    }
+
+    /// #810: a command that called while the window was in front, and calls again once it is left, is told then: once, with
+    /// its one reminder. Its row keeps the first call's time, also where "Command Finished" took its place in between.
+    #[test]
+    fn a_call_that_comes_again_after_the_window_is_left_is_told_once() {
+        use crate::pty::Mark;
+        for (why, between) in [("it runs on", vec![]), ("it ended", vec![Mark::Finished(Some(0))])] {
+            let home = tempfile::tempdir().unwrap();
+            let state = AppState::new("t".into(), 1, vec![], home.path().into(), vec![]);
+            let reg = state.registry();
+            reg.reserve("sh", launched("sh", None));
+            let mark = |mark: Mark| {
+                // Later than the last look by the clock that dates the calls.
+                std::thread::sleep(Duration::from_millis(5));
+                reg.mark("sh", mark, &state.effective_view());
+            };
+            let view = |window_focused| UiView {
+                window_focused,
+                visible_tabs: vec!["other".into()],
+                main_tab: Some("other".into()),
+                selected_tab: None,
+            };
+            let start = Instant::now();
+            let mut engine = engine::Engine::starting_at(start);
+            let mut look = |secs| {
+                let (rows, waits) = reg.snapshot_to_tell();
+                let now = start + Duration::from_secs(secs);
+                super::poll(&state, &mut engine, &rows, &waits, 720, now, now_ms())
+            };
+            let since = || reg.row("sh").unwrap().attention.map(|a| a.since_ms);
+            state.report_view(view(true));
+            mark(Mark::Executed);
+            assert!(look(0).is_empty());
+            mark(Mark::Bell);
+            let first = since();
+            assert!(first.is_some());
+            assert!(look(1).is_empty(), "{why}: in front");
+            for other in between {
+                mark(other);
+            }
+            state.report_view(view(false));
+            assert!(look(2).is_empty(), "{why}: leaving");
+            mark(Mark::Notify(Some("Approve?".into())));
+            let told = look(3);
+            assert_eq!(told.len(), 1, "{why}: {told:?}");
+            assert_eq!(told[0].sound, Some(SoundKind::NeedsYou));
+            assert_eq!(told[0].banner.as_ref().unwrap().body, "Approve?");
+            assert_eq!(since(), first, "{why}: the row's time");
+            for secs in [4, 10, 40] {
+                mark(Mark::Notify(None));
+                assert!(look(secs).is_empty(), "{why}: rings at {secs}");
+            }
+            let reminder = look(63);
+            assert_eq!(reminder.len(), 1, "{why}");
+            assert_eq!(reminder[0].sound, Some(SoundKind::Escalation));
+            mark(Mark::Notify(None));
+            assert!(look(64).is_empty());
+            assert!(look(200).is_empty(), "{why}: one reminder");
+        }
     }
 
     #[test]

@@ -314,7 +314,8 @@ impl Reports {
     }
 }
 
-pub(super) fn now_ms() -> u64 {
+/// Milliseconds since the Unix epoch, by the clock that dates the rows.
+pub(crate) fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64)

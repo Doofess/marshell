@@ -84,6 +84,17 @@ struct Wait {
     rids: HashSet<String>,
     /// Since when it is held back for its hook's words (`WORDS_COME_LATE`). None once it is told.
     held: Option<Instant>,
+    /// It wasn't told, as the window was in front. Another call of its terminal program after that still is (#810).
+    dropped: bool,
+    /// When that program last called, as of the last look (`ReportedWaits::called`).
+    called_ms: Option<u64>,
+}
+
+impl Wait {
+    /// Whether `entry` is of this wait.
+    fn is_of(&self, entry: &Entry) -> bool {
+        self.terminal == entry.terminal && self.since_ms == entry.since_ms
+    }
 }
 
 struct Tab {
@@ -160,7 +171,7 @@ impl Tab {
                 muted,
             },
             again: false,
-            dated: true,
+            came_ms: Some(since_ms),
         })
     }
 
@@ -191,9 +202,9 @@ struct Event {
     entry: Entry,
     /// It was told before and shows again: it only gets its reminder.
     again: bool,
-    /// The entry's time is when it came. Where not, it came as the engine saw it: a stop, a finished subagent, another
-    /// request on a wait.
-    dated: bool,
+    /// When it came: the entry's time, or the last call's of a terminal program that called again. None where it came as
+    /// the engine saw it: a stop, a finished subagent, another request on a wait.
+    came_ms: Option<u64>,
 }
 
 /// Events of one category since the first went out, until the window ends.
@@ -321,6 +332,7 @@ impl Engine {
                 again: waits.again.contains(&info.tab_id),
                 plan: waits.plans.get(&info.tab_id).copied(),
                 call: waits.calls.get(&info.tab_id),
+                called_ms: waits.called.get(&info.tab_id).copied(),
                 terminal_alerts: settings.terminal_alerts,
                 seeding,
                 now,
@@ -360,12 +372,17 @@ impl Engine {
     /// With the window in front, tabs in view count as seen at `now`. Whatever was waiting to be told is not told once the
     /// person has been in the window, whichever tab it showed (#810): no reminder, no banner of what was collected, and
     /// no stop for a harness that left the front and whose prompt isn't back yet. The whole batch window goes, since
-    /// `flush` takes its first entry as told already.
+    /// `flush` takes its first entry as told already, and the waits after it count as not told (`Wait::dropped`).
     fn note_seen(&mut self, now: Instant) {
         if !self.view.window_focused {
             return;
         }
         self.escalations.clear();
+        if let Some(window) = self.windows.remove(&Cat::NeedsYou) {
+            for entry in window.entries.iter().skip(1) {
+                self.drop_in_front(entry);
+            }
+        }
         self.windows.clear();
         for tab in self.tabs.values_mut() {
             tab.pending_stop = false;
@@ -374,6 +391,14 @@ impl Engine {
             if let Some(tab) = self.tabs.get_mut(id) {
                 tab.last_seen = Some(now);
             }
+        }
+    }
+
+    /// `entry`'s wait isn't told, as the window is or was in front (`Wait::dropped`).
+    fn drop_in_front(&mut self, entry: &Entry) {
+        let wait = self.tabs.get_mut(&entry.who.tab_id).and_then(|tab| tab.wait.as_mut());
+        if let Some(wait) = wait.filter(|wait| wait.is_of(entry)) {
+            wait.dropped = true;
         }
     }
 
@@ -426,7 +451,7 @@ impl Engine {
             cat,
             entry,
             again,
-            dated,
+            came_ms,
         } = event;
         let channel = channel_of(settings, cat);
         if entry.muted || (entry.terminal && !settings.terminal_alerts) || !(channel.banner || channel.sound) {
@@ -434,8 +459,11 @@ impl Engine {
         }
         // Nothing that came with the window in front is told, then or once it is left (the owner, #810), also where the
         // engine only sees it now.
-        let came_in_front = dated && self.front_ms.is_some_and(|front| entry.since_ms <= front);
+        let came_in_front = came_ms.is_some_and(|came| self.front_ms.is_some_and(|front| came <= front));
         if self.view.window_focused || came_in_front {
+            if cat == Cat::NeedsYou && !again {
+                self.drop_in_front(&entry);
+            }
             return;
         }
         if cat == Cat::NeedsYou {
@@ -526,10 +554,7 @@ impl Engine {
             return false;
         };
         match cat {
-            Cat::NeedsYou => tab
-                .wait
-                .as_ref()
-                .is_some_and(|w| w.terminal == entry.terminal && w.since_ms == entry.since_ms),
+            Cat::NeedsYou => tab.wait.as_ref().is_some_and(|wait| wait.is_of(entry)),
             Cat::Done => live.state == LiveState::Done && live.since_ms == entry.since_ms,
             Cat::Error => live.state == LiveState::Error && live.since_ms == entry.since_ms,
             Cat::Subagent | Cat::Stopped => false,
@@ -654,7 +679,7 @@ fn follow_recognised(tab: &mut Tab, info: &SessionInfo, launched_exited: bool, s
                 muted: tab.muted,
             },
             again: false,
-            dated: false,
+            came_ms: None,
         });
     }
 }
@@ -668,6 +693,8 @@ struct Look<'a> {
     plan: Option<u64>,
     /// The call that nobody saw behind the end of the command that the row says (`ReportedWaits::calls`).
     call: Option<&'a Attention>,
+    /// When a terminal program last called in the row.
+    called_ms: Option<u64>,
     /// Terminal programs' alerts are told.
     terminal_alerts: bool,
     seeding: bool,
@@ -780,7 +807,7 @@ fn follow(tab: &mut Tab, info: &SessionInfo, holds: &[PermissionView], look: &Lo
                 cat: Cat::Subagent,
                 entry: entry(false),
                 again: false,
-                dated: false,
+                came_ms: None,
             });
         }
     }
@@ -804,6 +831,8 @@ fn follow(tab: &mut Tab, info: &SessionInfo, holds: &[PermissionView], look: &Lo
                     rids: HashSet::new(),
                     // A wait found at the first look was told in a run before this one.
                     held: (!seeding && !again).then_some(look.now),
+                    dropped: false,
+                    called_ms: None,
                 });
             }
             let wait = tab.wait.as_mut().expect("the wait was just set");
@@ -819,12 +848,18 @@ fn follow(tab: &mut Tab, info: &SessionInfo, holds: &[PermissionView], look: &Lo
             let told = wait.held.take_if(|since| !look.wordless || due(since)).is_some();
             // A plan that an Esc took off the row for a moment has its reminder already, or had it.
             let back = again && tab.closed == Some(row_ms);
-            if told || second || (again && !back && !seeding) {
+            // The program called again on a wait that wasn't told, as the window was in front: it is told as a first call would
+            // be. Guard: only such a wait, and once, or a program that calls every few seconds would notify as often.
+            let called_ms = look.called_ms.filter(|_| terminal);
+            let called = std::mem::replace(&mut wait.called_ms, called_ms) != called_ms;
+            let retold = called && std::mem::take(&mut wait.dropped);
+            if told || second || retold || (again && !back && !seeding) {
+                let came_ms = status.since_ms.max(called_ms.unwrap_or(0));
                 events.push(Event {
                     cat: Cat::NeedsYou,
                     entry: entry(risky),
                     again: again && !second,
-                    dated: told || again,
+                    came_ms: (told || again || retold).then_some(came_ms),
                 });
             }
             // A bell that isn't told (its switch is off) can still turn out to be the harness's own wait.
@@ -847,7 +882,7 @@ fn follow(tab: &mut Tab, info: &SessionInfo, holds: &[PermissionView], look: &Lo
                     cat: Cat::Done,
                     entry: entry(false),
                     again: false,
-                    dated: true,
+                    came_ms: Some(status.since_ms),
                 });
             }
         }
@@ -858,7 +893,7 @@ fn follow(tab: &mut Tab, info: &SessionInfo, holds: &[PermissionView], look: &Lo
                     cat: Cat::Error,
                     entry: entry(false),
                     again: false,
-                    dated: true,
+                    came_ms: Some(status.since_ms),
                 });
             }
         }
@@ -2168,6 +2203,67 @@ mod tests {
         let req = only(h.obs(3.0, vec![question(3, 5), question(5, 6), question(7, 7)], &[]));
         assert_eq!(banner(&req).title, "s7 needs you");
         assert!(h.tick(4.5).is_empty());
+    }
+
+    /// Tab 1's terminal program, which called first at `first`, calls again at `again`.
+    fn calls_again(h: &mut H, secs: f64, first: u64, again: u64) -> Vec<NotifyRequest> {
+        h.waits.called.insert("t1".into(), again);
+        h.obs(secs, vec![attention(1, first, None), idle(2)], &[])
+    }
+
+    /// #810: a wait that was told isn't told again by its program's next call, also after a visit to the window, which drops
+    /// its reminder for good.
+    #[test]
+    fn a_told_wait_says_nothing_when_its_program_calls_again_after_a_visit() {
+        let mut h = H::new();
+        h.obs(0.0, vec![row(1, None), idle(2)], &[]);
+        assert_eq!(calls_again(&mut h, 1.0, 1_000, 1_000).len(), 1);
+        assert!(calls_again(&mut h, 5.0, 1_000, 5_000).is_empty());
+        h.view(10.0, true, &["t2"]);
+        h.leave(11.0, 11_000);
+        for secs in [12, 20, 90] {
+            assert!(calls_again(&mut h, secs as f64, 1_000, secs * 1_000).is_empty());
+            assert!(h.tick(secs as f64).is_empty());
+        }
+    }
+
+    /// #810: a wait that was collected for a banner which a visit dropped wasn't told, so its program's next call is. The
+    /// one that the batch began with was.
+    #[test]
+    fn a_call_after_a_visit_that_dropped_its_batch_is_told() {
+        for first_in_batch in [false, true] {
+            let mut h = H::new();
+            h.obs(0.0, vec![row(1, None), idle(2)], &[]);
+            if !first_in_batch {
+                assert_eq!(h.obs(1.0, vec![row(1, None), question(2, 900)], &[]).len(), 1);
+            }
+            let told = calls_again(&mut h, 1.5, 1_500, 1_500).len();
+            assert_eq!(told, usize::from(first_in_batch));
+            h.view(2.0, true, &["t2"]);
+            h.leave(2.5, 2_500);
+            // The call before the visit isn't told after it.
+            assert!(calls_again(&mut h, 3.0, 1_500, 2_400).is_empty());
+            let told = calls_again(&mut h, 4.0, 1_500, 4_000).len();
+            assert_eq!(told, usize::from(!first_in_batch));
+            assert!(calls_again(&mut h, 9.0, 1_500, 9_000).is_empty());
+        }
+    }
+
+    /// #810: another call on a wait that wasn't told follows the rules of a first one: none on a muted tab, nor later for
+    /// a call that came while it was.
+    #[test]
+    fn another_call_on_a_muted_tab_is_not_told_then_or_later() {
+        let mut h = H::new();
+        h.obs(0.0, vec![row(1, None)], &[]);
+        h.view(0.5, true, &[]);
+        assert!(h.obs(1.0, vec![attention(1, 1_000, None)], &[]).is_empty());
+        h.leave(2.0, 2_000);
+        h.waits.called.insert("t1".into(), 3_000);
+        let mut muted = attention(1, 1_000, None);
+        muted.muted = true;
+        assert!(h.obs(3.0, vec![muted], &[]).is_empty());
+        assert!(h.obs(4.0, vec![attention(1, 1_000, None)], &[]).is_empty());
+        assert!(h.tick(70.0).is_empty());
     }
 
     /// #810: a wait that came with the window in front and is only told after it was left, as it is held for its hook's

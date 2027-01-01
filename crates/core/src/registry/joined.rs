@@ -25,8 +25,7 @@ use super::program_status::Standing;
 use super::question::{Asked, Said};
 use super::reported_end::End;
 use super::{Entry, Registry, ViewSource, turns};
-use crate::agents::claude::status::WAITING_PHRASE;
-use crate::agents::common::{WORKING, blank};
+use crate::agents::common::{WAITING_PHRASE, WORKING, blank};
 use crate::pty::{BlockedKind, ReportedState, StatusReport};
 use serde_json::Value;
 use stackade_protocol::api::{Attention, LiveState, LiveStatus, SessionState, SessionsSnapshot};
@@ -620,6 +619,8 @@ pub struct ReportedWaits {
     pub passed: HashMap<String, u64>,
     /// The call that nobody saw in each row that says that its command ended (`Attention::ended`).
     pub calls: HashMap<String, Attention>,
+    /// When a terminal program last called in each row (`Entry::called_ms`), also one whose call is over by now.
+    pub called: HashMap<String, u64>,
 }
 
 impl Registry {
@@ -652,6 +653,10 @@ impl Registry {
             calls: {
                 let call = |entry: &Entry| Some((entry.info.tab_id.clone(), entry.call_behind_the_end()?.clone()));
                 state.open.iter().filter_map(call).collect()
+            },
+            called: {
+                let called = |entry: &Entry| Some((entry.info.tab_id.clone(), entry.called_ms?));
+                state.open.iter().filter_map(called).collect()
             },
         };
         (state.snapshot(), waits)
