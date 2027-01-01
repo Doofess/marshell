@@ -9,6 +9,7 @@ import { selectsByCtrlSpace } from "./rowPick";
 import { formatAge, formatUsage, modeCaution, subagentsText } from "./format";
 import { rowLabel, rowTitle, UNREAD_TOOLTIP } from "./labels";
 import { calls, needsYou, pulses } from "./pulse";
+import { pulseRef } from "./pulseClock";
 import { splitForMiddle } from "./truncate";
 import type { Density, RowModel } from "./types";
 import "./SessionRow.css";
@@ -83,8 +84,11 @@ export function SessionRow({
   const reviewable = Boolean(row.task && onReview && !rename);
   const settable = Boolean(row.setupLink && onSetup && !rename);
 
+  const pulsing = pulses(row, selectedTab);
+
   return (
     <div
+      ref={pulsing ? pulseRef : undefined}
       className="session-row"
       role="option"
       aria-selected={selected}
@@ -99,7 +103,7 @@ export function SessionRow({
       data-status={row.status}
       data-calls={calls(row) || undefined}
       data-blocked={blocked(row)}
-      data-pulse={pulses(row, selectedTab) || undefined}
+      data-pulse={pulsing || undefined}
       data-unread={row.unread || undefined}
       data-ended={row.status === "ended" || undefined}
       data-muted={row.muted || undefined}

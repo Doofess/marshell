@@ -19,17 +19,19 @@
   0%, 100% { opacity: 1; }
   40% { opacity: 0.35; }
 }
-/* A row that calls the person breathes between a faint tint and the steady one (#801). Only one colour moves, so it costs no
-   layout: the row's and the rail item's fill, and the rail's unread dot's gap, read it. Not inherited, or every frame would
-   restyle all that is inside a pulsing row; Rail.css hands it down to the dot alone. */
+/* A row that calls the person breathes between a faint tint and the steady one (#801). pulseClock.ts writes where in the breath
+   it is; only one colour moves, and the row's and the rail item's fill, and the rail's unread dot's gap, read it. Neither is
+   inherited, or every paint would restyle all that is inside a pulsing row; Rail.css hands the colour down to the dot alone.
+   Where nothing writes the place it is 1, the steady tint. */
+@property --pulse-at {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 1;
+}
 @property --wait-fill {
   syntax: "<color>";
   inherits: false;
   initial-value: transparent;
-}
-@keyframes wait-pulse {
-  0%, 100% { --wait-fill: var(--pulse-low); }
-  50% { --wait-fill: var(--pulse-high); }
 }
 /* No "to" frame: the flash fades into whatever background the row has (needs-you tint, selection, none). */
 @keyframes row-flash {
@@ -185,13 +187,13 @@
   }
 }
 
-/* The pulse (#801), after the flash so that a flash still running gives way to it. The fill is painted as a shallow gradient
-   because the engine dithers one: a flat 8-bit colour has a handful of levels between 3% and 12%, and stepping through them
-   shows. The gradient's other end is the same colour a little fainter, so nothing passes the fill. It is opaque, since a
-   translucent colour is rounded twice and its channels go back and forth. Not in forced colors, which would keep a gradient. */
+/* The pulse (#801). The fill is painted as a shallow gradient because the engine dithers one: a flat 8-bit colour has a
+   handful of levels between 3% and 12%, and stepping through them shows. The gradient's other end is the same colour a little
+   fainter, so nothing passes the fill. It is opaque, since a translucent colour is rounded twice and its channels go back and
+   forth. Not in forced colors, which would keep a gradient. */
 @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
   :root:not([data-motion="reduce"]) :is(.session-row, .rail__item)[data-pulse] {
-    animation: wait-pulse var(--dur-needs-you) ease-in-out infinite;
+    --wait-fill: color-mix(in srgb, var(--pulse-high) calc(var(--pulse-at) * 100%), var(--pulse-low));
     background-image: var(--hover-wash, none), linear-gradient(to right, color-mix(in srgb, var(--wait-fill) 96%, var(--bg-frame)), var(--wait-fill));
   }
 }

@@ -47,7 +47,7 @@ describe("Rail.css a waiting item's pulse (#801)", () => {
     expect(rule(css, ".rail__item[data-calls]")).toMatch(/--wait-fill:\s*var\(--signal-tint\)/);
     expect(rule(css, ".rail__item[data-calls]")).toMatch(/background-color:\s*var\(--wait-fill\)/);
     // The pulse itself is the row's (SessionRow.css.test.ts): one rule names both.
-    expect(motion).toMatch(/:is\(\.session-row, \.rail__item\)\[data-pulse\] \{\s*animation: wait-pulse/);
+    expect(motion).toMatch(/:is\(\.session-row, \.rail__item\)\[data-pulse\] \{\s*--wait-fill: /);
     // Its registration is beside the keyframes, which the sidebar's rows need with the rail folded away or not.
     expect(css).not.toContain("@property --wait-fill");
   });

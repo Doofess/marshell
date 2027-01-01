@@ -35,7 +35,6 @@ describe("SessionRow.css (final review)", () => {
 describe("SessionRow.css (a waiting row's pulse, #801)", () => {
   const motion = readFileSync(new URL("../../styles/motion.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
   const tokens = readFileSync(new URL("../../styles/tokens.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
-  const keyframes = (name: string) => new RegExp(`@keyframes ${name} \\{([\\s\\S]*?)\\n\\}`).exec(motion)?.[1] ?? "";
 
   // The owner's hand test of 2027-01-01: 3 s was too slow, 2 s was tried and accepted.
   it("takes 2 s a breath, and keeps the length and the strength in one token each, the strength below the 12% the fill never passes", () => {
@@ -48,27 +47,27 @@ describe("SessionRow.css (a waiting row's pulse, #801)", () => {
     expect(rule(".session-row")).toMatch(/--pulse-low:\s*color-mix\(in srgb, var\(--signal\) var\(--pulse-faint\), var\(--bg-frame\)\)/);
     expect(rule(".session-row")).toMatch(/--pulse-high:\s*color-mix\(in srgb, var\(--signal\) 12%, var\(--bg-frame\)\)/);
   });
-  it("moves only a colour, between those two", () => {
-    // Not inherited: an inherited one would restyle everything inside every pulsing row, every frame.
+  // The clock (pulseClock.ts) writes the place in the breath; only the colour moves. At rest the place is the top, the steady tint.
+  it("moves only a colour, between those two, by the place in the breath the clock writes", () => {
+    // Not inherited: an inherited one would restyle everything inside every pulsing row, at every paint.
+    expect(motion).toMatch(/@property --pulse-at \{\s*syntax: "<number>";\s*inherits: false;\s*initial-value: 1;/);
     expect(motion).toMatch(/@property --wait-fill \{\s*syntax: "<color>";\s*inherits: false;\s*initial-value: transparent;/);
-    const frames = keyframes("wait-pulse");
-    const declared = [...frames.matchAll(/([\w-]+)\s*:\s*([^;]+);/g)].map((m) => `${m[1]}: ${m[2]}`);
-    expect(declared.sort()).toEqual(["--wait-fill: var(--pulse-high)", "--wait-fill: var(--pulse-low)"]);
+    expect(motion).toMatch(/\[data-pulse\] \{\s*--wait-fill: color-mix\(in srgb, var\(--pulse-high\) calc\(var\(--pulse-at\) \* 100%\), var\(--pulse-low\)\);/);
+    // A CSS animation would paint every frame of the display.
+    expect(motion).not.toMatch(/wait-pulse/);
   });
   // One flat 8-bit colour has only a handful of levels between 3% and 12%. A gradient is dithered by the engine, so the
   // colour in between two levels shows as a mix of both; its other end is the fill's own colour a little fainter.
   it("paints the colour as a shallow gradient, never stronger than the fill, under the hover wash", () => {
     expect(motion).toMatch(
-      /\[data-pulse\] \{\s*animation: wait-pulse var\(--dur-needs-you\) ease-in-out infinite;\s*background-image: var\(--hover-wash, none\), linear-gradient\(to right, color-mix\(in srgb, var\(--wait-fill\) 96%, var\(--bg-frame\)\), var\(--wait-fill\)\);/,
+      /\[data-pulse\] \{\s*--wait-fill: [^;]+;\s*background-image: var\(--hover-wash, none\), linear-gradient\(to right, color-mix\(in srgb, var\(--wait-fill\) 96%, var\(--bg-frame\)\), var\(--wait-fill\)\);/,
     );
     expect(rule(".session-row:hover")).toMatch(/--hover-wash:\s*linear-gradient\(var\(--hover\), var\(--hover\)\)/);
     expect(rule(".session-row:hover")).toMatch(/background-image:\s*var\(--hover-wash\)/);
   });
-  it("runs on a pulsing row for as long as it is one, after the one-time flash so it wins, and not in forced colors, which keep a gradient", () => {
-    const gate = /@media \(prefers-reduced-motion: no-preference\) and \(forced-colors: none\) \{\s*:root:not\(\[data-motion="reduce"\]\) :is\(\.session-row, \.rail__item\)\[data-pulse\]/;
-    expect(motion).toMatch(gate);
-    expect(motion.search(gate)).toBeGreaterThan(motion.indexOf("animation: row-flash var"));
-    expect(motion.match(/wait-pulse var/g)).toHaveLength(1);
+  it("paints on a pulsing row alone, and not under reduced motion or forced colors, which would keep a gradient", () => {
+    expect(motion).toMatch(/@media \(prefers-reduced-motion: no-preference\) and \(forced-colors: none\) \{\s*:root:not\(\[data-motion="reduce"\]\) :is\(\.session-row, \.rail__item\)\[data-pulse\]/);
+    expect(motion.match(/\[data-pulse\]/g)).toHaveLength(1);
   });
   it("leaves the steady 12% tint where nothing pulses: reduced motion, a muted tab, a selected shell tab", () => {
     expect(rule(".session-row[data-blocked]")).toContain("background-color: var(--signal-tint)");

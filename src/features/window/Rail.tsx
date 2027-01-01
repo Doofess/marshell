@@ -6,6 +6,7 @@ import { MenuIcon } from "./MenuIcon";
 import { selectsByCtrlSpace } from "../sidebar/rowPick";
 import { rowLabel } from "../sidebar/labels";
 import { calls, needsYou as waiting, pulses } from "../sidebar/pulse";
+import { pulseRef } from "../sidebar/pulseClock";
 import type { RowModel } from "../sidebar/types";
 import { selectedProps } from "../../components/a11y/SelectedMark";
 import "./Rail.css";
@@ -52,6 +53,7 @@ export function Rail({
           {rows.map((r) => (
             <button
               key={r.id}
+              ref={pulses(r, r.id === selectedId) ? pulseRef : undefined}
               type="button"
               {...selectedProps(
                 r.id === selectedId &&

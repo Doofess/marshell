@@ -25,6 +25,13 @@ describe("attentionFlashes", () => {
   it.each<GlyphKind>(["needs-permission", "needs-question", "done-unseen"])("does not flash working → %s", (status) => {
     expect(attentionFlashes(new Map([["one", "working"]]), [row(status)])).toEqual([]);
   });
+  // A turn that ends in a terminal selected, in front and scrolled up is unseen but clicked: nothing pulses, so it flashes.
+  it("flashes working → an unseen Done the person has already clicked, and not the click itself", () => {
+    const clicked = row("done-unseen", { heeded: true, finished: 2 });
+    expect(attentionFlashes(new Map([["one", "working"]]), [clicked], new Map([["one", 1]]))).toEqual(["one"]);
+    expect(attentionFlashes(new Map([["one", "done-unseen"]]), [clicked], new Map([["one", 2]]))).toEqual([]);
+    expect(attentionFlashes(new Map([["one", "done-seen"]]), [clicked], new Map([["one", 1]]))).toEqual(["one"]);
+  });
   it.each<[GlyphKind, GlyphKind]>([
     ["working", "idle"], ["idle", "working"], ["needs-permission", "needs-permission"], ["done-unseen", "done-seen"],
     // Mark unread turns a read check into an unread one with no turn finishing: a mark, not news.

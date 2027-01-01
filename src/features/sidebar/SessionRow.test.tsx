@@ -1,7 +1,9 @@
 import { readFileSync } from "node:fs";
+import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { FIXTURES } from "./fixtures";
+import { pulseRef } from "./pulseClock";
 import { SessionRow } from "./SessionRow";
 import type { RowModel } from "./types";
 
@@ -262,7 +264,7 @@ describe("SessionRow (a row that needs the person, #801)", () => {
   });
 
   // The owner's decision of 2027-01-01: a finished turn nobody has looked at calls as a wait does, until the tab is selected.
-  // Whether it is seen is the core's word (`done-unseen` or `done-seen`), so a selected tab that finished behind another window pulses.
+  // A selected tab that finished behind another window pulses until the window is in front (`heeded`, useHeededDones).
   const done = find("done-unseen");
   const drawnRow = (row: RowModel) => renderToStaticMarkup(<SessionRow row={row} density="comfortable" />);
   it("a Done nobody has seen pulses, on the selected tab too, and stops once it is seen", () => {
@@ -281,6 +283,19 @@ describe("SessionRow (a row that needs the person, #801)", () => {
     expect(pulses({ ...done, marked: true })).toBe(false);
     expect(drawnRow({ ...done, marked: true })).not.toContain("data-calls");
   });
+  it("a Done the person has clicked neither pulses nor tints, and keeps its check and unread mark, muted or not", () => {
+    for (const muted of [false, true]) {
+      const row = { ...done, heeded: true, unread: true, muted };
+      expect(pulses(row)).toBe(false);
+      expect(drawnRow(row)).not.toContain("data-calls");
+      expect(cluster(drawnRow(row))).toContain('data-kind="done-unseen"');
+      expect(drawnRow(row)).toContain("session-row__unread");
+    }
+  });
+  it("a wait is not ended by a click: it calls with the flag of an earlier Done", () => {
+    expect(pulses({ ...session, heeded: true }, { selected: true, selectedTab: true })).toBe(true);
+    expect(drawnRow({ ...session, heeded: true })).toContain("data-calls");
+  });
   it("keeps a Done row's words, check, time and unread mark, and does not call it blocked", () => {
     const h = drawnRow({ ...done, unread: true });
     expect(h).not.toContain("data-blocked");
@@ -288,6 +303,12 @@ describe("SessionRow (a row that needs the person, #801)", () => {
     expect(h).toContain("session-row__time");
     expect(h).toContain("session-row__unread");
     expect(drawn(h)).toContain(done.phrase);
+  });
+  it("hands a pulsing row to the pulse's clock, and no other", () => {
+    const refOf = (row: RowModel) => (SessionRow({ row, density: "comfortable" }) as ReactElement<{ ref?: unknown }>).props.ref;
+    expect(refOf(session)).toBe(pulseRef);
+    expect(refOf(done)).toBe(pulseRef);
+    for (const row of [find("done-seen"), { ...done, muted: true }, { ...done, heeded: true }]) expect(refOf(row)).toBeUndefined();
   });
   it("no other state pulses", () => {
     for (const row of FIXTURES.filter((f) => f.status !== "needs-permission" && f.status !== "needs-question" && f.status !== "done-unseen")) expect(pulses(row), row.id).toBe(false);

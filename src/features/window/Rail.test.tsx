@@ -1,6 +1,8 @@
+import { isValidElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { FIXTURES } from "../sidebar/fixtures";
+import { pulseRef } from "../sidebar/pulseClock";
 import type { RowModel } from "../sidebar/types";
 import { Rail } from "./Rail";
 
@@ -23,6 +25,19 @@ describe("Rail", () => {
     expect(item).toContain("data-calls");
     expect(item).toContain("data-pulse");
     expect(h.slice(h.indexOf("rail__badge"), h.indexOf("rail__item"))).toContain("status-glyph");
+  });
+  it("hands a pulsing item to the pulse's clock, and no other", () => {
+    const found: unknown[] = [];
+    const walk = (node: unknown) => {
+      if (Array.isArray(node)) node.forEach(walk);
+      else if (isValidElement<{ children?: unknown; ref?: unknown; className?: string }>(node)) {
+        if (node.type === "button" && node.props.className?.includes("rail__item")) found.push(node.props.ref);
+        walk(node.props.children);
+      }
+    };
+    walk(Rail({ rows, needsYou: 1 }));
+    // A wait, a working tab and an unseen Done.
+    expect(found).toEqual([pulseRef, undefined, pulseRef]);
   });
   // The owner's decision of 2027-01-01: the folded sidebar's item pulses for a Done nobody has seen, as the row does.
   it("pulses an unseen Done and keeps its check, and neither tints nor pulses one the person marked unread", () => {
