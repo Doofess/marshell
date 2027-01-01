@@ -47,7 +47,7 @@
 
 /*
  * Blocked rows (needs you, error) stand out from the rest with a stronger tint and the reason line in full-contrast
- * text. A row that calls the person (data-calls: it needs them, or its Done is unseen) takes the same tint and pulses it
+ * text. A row that calls the person (data-calls: it needs them, or its Done is unread) takes the same tint and pulses it
  * (motion.css); the steady tint here is what reduced motion, a muted tab and a selected shell tab keep. A Done's words keep
  * their colour. Colour is never the only cue: the phrase says it too (an error and a Done have their glyphs).
  */

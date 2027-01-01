@@ -292,7 +292,7 @@ for (const [state, wash] of Object.entries(rowStates)) {
       });
       // A Done nobody has seen takes the same fill, and its words keep their colour.
       place({
-        name: `an unseen Done row tinted by ${signal}, ${state}${at}`,
+        name: `an unread Done row tinted by ${signal}, ${state}${at}`,
         under: ["--bg-frame", fill, ...wash],
         from: from(".session-row[data-calls]"),
         env: set,
@@ -301,14 +301,14 @@ for (const [state, wash] of Object.entries(rowStates)) {
     }
 }
 
-// An unseen Done's check now lies on its row's tint (#801), a glyph beside its word: 3:1 on every signal and fill of a row at
+// An unread Done's check now lies on its row's tint (#801), a glyph beside its word: 3:1 on every signal and fill of a row at
 // rest. Under the pointer or selected, the tint takes some vendors' colours below it (claude in light: 2.99 and 2.84), where an
 // error row's glyph already is; the check's colour is #809's.
-describe("an unseen Done's check on its tinted row", () => {
+describe("an unread Done's check on its tinted row", () => {
   for (const look of LOOKS)
     it(`is at least 3:1 at rest (${look.name})`, () => {
       const low: string[] = [];
-      for (const p of places.filter((p) => p.name.startsWith("an unseen Done row") && p.name.includes(", at rest"))) {
+      for (const p of places.filter((p) => p.name.startsWith("an unread Done row") && p.name.includes(", at rest"))) {
         const check = paint("var(--agent-signal, var(--ok))", env(p), look).color;
         const ratio = contrast(check, background(p, look));
         if (ratio < 3) low.push(`${p.name}: ${ratio.toFixed(2)}`);

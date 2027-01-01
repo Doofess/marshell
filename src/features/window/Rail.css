@@ -161,7 +161,7 @@
   --wait-fill: inherit;
   box-shadow: 0 0 0 2px var(--gap-selected), 0 0 0 2px var(--gap-hover), 0 0 0 2px var(--wait-fill), 0 0 0 2px var(--rail-gap);
 }
-/* A tab that calls the person (it needs them, or its Done is unseen): the steady tint, which reduced motion, a muted tab and
+/* A tab that calls the person (it needs them, or its Done is unread): the steady tint, which reduced motion, a muted tab and
    a selected shell tab keep. */
 .rail__item[data-calls] {
   --wait-fill: var(--signal-tint);

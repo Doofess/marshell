@@ -2,8 +2,8 @@ import { useEffect, useRef } from "react";
 import type { Endpoint } from "../../generated/Endpoint";
 import { ui, type ViewReport } from "../../lib/api/ui";
 import { windowFocused } from "../browser/pageFocus";
-import { subscribePages } from "../browser/pageStore";
 import { onScreenReport, type OnScreenFacts } from "./onScreen";
+import { watchFocus } from "./watchFocus";
 
 const MIN_GAP_MS = 200;
 
@@ -141,13 +141,9 @@ export function useViewReport(endpoint: Endpoint | null | undefined, facts: Omit
     // The core applies a view only on hearing one, so a focus gain sends even a report equal to the last (a window shown again from the tray).
     const gained = () => r.update(now(), true);
     report();
-    window.addEventListener("focus", gained);
-    window.addEventListener("blur", report);
-    const stopPages = subscribePages(report);
+    const stop = watchFocus(gained, report);
     return () => {
-      window.removeEventListener("focus", gained);
-      window.removeEventListener("blur", report);
-      stopPages();
+      stop();
       r.stop();
       reporter.current = null;
     };

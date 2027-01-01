@@ -42,6 +42,8 @@ export type ApprovalRequest = {
   asks?: "permission" | "question";
   /** A terminal-only entry for a shell command that ended (#800): nothing was asked (#801). */
   commandEnded?: boolean;
+  /** A terminal-only entry for a sign-in: neither a question nor a permission (`RowModel.signIn`). */
+  signIn?: boolean;
   /** An answer is on its way: the card is inert. */
   busy?: boolean;
   /** One-shot: the receipt is leaving (140 ms). */

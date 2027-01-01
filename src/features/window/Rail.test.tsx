@@ -36,11 +36,11 @@ describe("Rail", () => {
       }
     };
     walk(Rail({ rows, needsYou: 1 }));
-    // A wait, a working tab and an unseen Done.
+    // A wait, a working tab and an unread Done.
     expect(found).toEqual([pulseRef, undefined, pulseRef]);
   });
   // The owner's decision of 2027-01-01: the folded sidebar's item pulses for a Done nobody has seen, as the row does.
-  it("pulses an unseen Done and keeps its check, and neither tints nor pulses one the person marked unread", () => {
+  it("pulses an unread Done and keeps its check, and neither tints nor pulses one the person marked unread", () => {
     const done = rows[2]!;
     const item = (row: RowModel) => renderToStaticMarkup(<Rail rows={[row]} needsYou={0} selectedId={row.id} />).match(/<button[^>]*rail__item[\s\S]*?<\/button>/)![0];
     expect(item(done)).toContain("data-calls");

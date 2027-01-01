@@ -14,7 +14,7 @@ import "./Rail.css";
 /**
  * The 52 px rail: the brand stripe, the vendor mark and a small status glyph per session, with a needs-you badge stack on top.
  * The marks are pictures the button's name already says, so they are hidden from it. A working session shows its vendor
- * mark moving instead of a glyph, as in the full rows, and a waiting one's item pulses instead, as an unseen Done's does beside its
+ * mark moving instead of a glyph, as in the full rows, and a waiting one's item pulses instead, as an unread Done's does beside its
  * check (#801). The list scrolls (wheel, touch, keys) with no scrollbar drawn. The Menu button is pinned under the list, outside the Sessions nav. The palette and sidebar buttons live in the top bar, so they stay put when the rail is shown.
  */
 export function Rail({
