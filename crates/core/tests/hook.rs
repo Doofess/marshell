@@ -1297,6 +1297,7 @@ async fn a_non_wsl_shell_tab_is_marked_by_hooks_only_until_the_watcher_reads_it(
         window_focused: false,
         visible_tabs: Vec::new(),
         main_tab: None,
+        selected_tab: None,
     };
     st.registry().mark(&tab, stackade_core::pty::Mark::Executed, &away);
     post_fixture(&app, "event", &tab, "UserPromptSubmit").await;
@@ -1349,6 +1350,7 @@ async fn a_late_event_after_the_prompt_mark_does_not_mark_the_row_again() {
         window_focused: false,
         visible_tabs: Vec::new(),
         main_tab: None,
+        selected_tab: None,
     };
     st.registry().mark(&tab, stackade_core::pty::Mark::Executed, &away);
     st.registry().mark(&tab, stackade_core::pty::Mark::PromptStart, &away);

@@ -234,6 +234,7 @@ impl Engine {
                 window_focused: false,
                 visible_tabs: Vec::new(),
                 main_tab: None,
+                selected_tab: None,
             },
             tabs: HashMap::new(),
             windows: HashMap::new(),
@@ -293,6 +294,7 @@ impl Engine {
                 wordless: waits.wordless.contains(&info.tab_id),
                 again: waits.again.contains(&info.tab_id),
                 plan: waits.plans.get(&info.tab_id).copied(),
+                call: waits.calls.get(&info.tab_id),
                 terminal_alerts: settings.terminal_alerts,
                 seeding,
                 now,
@@ -616,12 +618,14 @@ fn follow_recognised(tab: &mut Tab, info: &SessionInfo, launched_exited: bool, s
 }
 
 /// What `follow` needs beside a row.
-struct Look {
+struct Look<'a> {
     launched_exited: bool,
     wordless: bool,
     again: bool,
     /// The row's Done is an end that waited as a plan to start, since then.
     plan: Option<u64>,
+    /// The call that nobody saw behind the end of the command that the row says (`ReportedWaits::calls`).
+    call: Option<&'a Attention>,
     /// Terminal programs' alerts are told.
     terminal_alerts: bool,
     seeding: bool,
@@ -637,10 +641,15 @@ fn follow(tab: &mut Tab, info: &SessionInfo, holds: &[PermissionView], look: &Lo
         ..
     } = *look;
     follow_recognised(tab, info, launched_exited, seeding, events);
+    // That a command ended is the row's to say and never told (the owner, #800). The call behind it is told as ever.
+    let attention = match &info.attention {
+        Some(attention) if attention.ended => look.call,
+        attention => attention.as_ref(),
+    };
     // The harness's own prompt (`Attention::limited`, which its status line alone reports) waits beside the live status
     // its hooks keep, unless that already says Needs you. A terminal program's bell beside a live status says nothing
     // here: Claude Code and Codex CLI tell their wait in the status, and one prompt is one notification.
-    let prompt = info.attention.as_ref().filter(|attention| {
+    let prompt = attention.filter(|attention| {
         attention.limited
             && info
                 .live
@@ -662,7 +671,7 @@ fn follow(tab: &mut Tab, info: &SessionInfo, holds: &[PermissionView], look: &Lo
         let told = |w: &Wait| w.terminal && w.row_ms == since_ms;
         terminal_alerts && tab.wait.as_ref().is_some_and(told)
     };
-    let (mut status, terminal) = match (&info.state, &info.live, &info.attention) {
+    let (mut status, terminal) = match (&info.state, &info.live, attention) {
         (SessionState::Running, Some(status), _) => match prompt {
             Some(prompt) => (waits(prompt, prompt.since_ms, status.subagents_finished), false),
             None => (
@@ -922,6 +931,7 @@ mod tests {
             since_ms,
             limited: false,
             asked_for: None,
+            ended: false,
         });
         info
     }
@@ -1009,6 +1019,7 @@ mod tests {
                     window_focused: focused,
                     visible_tabs: tabs.iter().map(|t| t.to_string()).collect(),
                     main_tab: None,
+                    selected_tab: None,
                 },
                 now,
             );
@@ -1157,6 +1168,71 @@ mod tests {
         assert!(h.tick(200.0).is_empty());
     }
 
+    /// A shell row that says that its command ended (#800).
+    fn ended(number: u32, since_ms: u64) -> SessionInfo {
+        let mut info = attention(number, since_ms, Some("Command Finished"));
+        info.attention.as_mut().unwrap().ended = true;
+        info
+    }
+
+    #[test]
+    fn a_commands_end_makes_no_banner_sound_flash_or_reminder() {
+        let mut h = H::new();
+        h.obs(0.0, vec![row(1, None), row(2, None)], &[]);
+        assert!(h.obs(30.0, vec![ended(1, 5), row(2, None)], &[]).is_empty());
+        assert!(h.tick(34.0).is_empty());
+        assert!(h.tick(120.0).is_empty());
+        // Nor does it join another tab's banner.
+        assert_eq!(
+            only(h.obs(130.0, vec![ended(1, 5), attention(2, 6, None)], &[]))
+                .banner
+                .unwrap()
+                .title,
+            "s2 needs you"
+        );
+        assert!(h.obs(131.0, vec![ended(1, 7), attention(2, 6, None)], &[]).is_empty());
+        assert!(h.tick(134.0).is_empty());
+        // Its row calls after it: that is told.
+        assert_eq!(
+            h.obs(140.0, vec![attention(1, 8, None), attention(2, 6, None)], &[])
+                .len(),
+            1
+        );
+    }
+
+    /// The call that a command made before it ended is told as it was before #800: once, though the end took its place on
+    /// the row before the notifier looked, with its reminder until somebody sees it.
+    #[test]
+    fn a_call_behind_a_commands_end_is_told_as_ever() {
+        for looked_between in [true, false] {
+            let mut h = H::new();
+            h.obs(0.0, vec![row(1, None)], &[]);
+            let call = attention(1, 5, Some("Approval needed"));
+            let mut told = Vec::new();
+            if looked_between {
+                told.extend(h.obs(1.0, vec![call.clone()], &[]));
+            }
+            h.waits.calls.insert("t1".into(), call.attention.clone().unwrap());
+            told.extend(h.obs(1.2, vec![ended(1, 9)], &[]));
+            let req = only(told);
+            assert_eq!(banner(&req).body, "Approval needed", "looked between: {looked_between}");
+            assert!(req.flash && req.sound.is_some());
+            assert!(h.tick(4.5).is_empty());
+            // The next command starts, and the row says the call again.
+            h.waits.calls.clear();
+            assert!(h.obs(20.0, vec![call.clone()], &[]).is_empty());
+            h.waits.calls.insert("t1".into(), call.attention.unwrap());
+            assert!(h.obs(21.0, vec![ended(1, 15)], &[]).is_empty());
+            assert_eq!(only(h.tick(62.0)).sound, Some(SoundKind::Escalation));
+        }
+        // Seen beside the selected tab, it leaves no reminder.
+        let mut h = H::new();
+        h.obs(0.0, vec![row(1, None)], &[]);
+        assert_eq!(h.obs(1.0, vec![attention(1, 5, None)], &[]).len(), 1);
+        assert!(h.obs(2.0, vec![ended(1, 9)], &[]).is_empty());
+        assert!(h.tick(70.0).is_empty());
+    }
+
     #[test]
     fn attention_without_message_says_wants_your_attention() {
         let mut h = H::new();
@@ -1300,6 +1376,7 @@ mod tests {
             since_ms,
             limited: true,
             asked_for: None,
+            ended: false,
         });
         row
     }
@@ -1978,6 +2055,7 @@ mod tests {
                 window_focused: focused,
                 visible_tabs: Vec::new(),
                 main_tab: Some("t1".into()),
+                selected_tab: None,
             },
             now,
         );

@@ -329,6 +329,7 @@ impl State {
         }
         match report.ran() {
             Some((agent, id, starts)) => {
+                panel.command_end.harness_runs();
                 if resumes {
                     // As in a tab no watcher reads: no reading of the panel comes to confirm it.
                     panel.resumes(agent, id, false);
@@ -361,6 +362,8 @@ impl State {
         let Some(panel) = self.panel_by_mut(by) else {
             return;
         };
+        // It has no row to say it in: only what runs is kept, for the tab the shell may become (`Registry::adopt`).
+        panel.command_ends(mark);
         match mark {
             Mark::Executed => {
                 panel.drop_reports();
@@ -519,6 +522,7 @@ mod tests {
             window_focused: false,
             visible_tabs: Vec::new(),
             main_tab: None,
+            selected_tab: None,
         };
         reg.mark("a", mark, &view);
     }

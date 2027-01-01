@@ -292,6 +292,7 @@ mod tests {
             window_focused: true,
             visible_tabs: vec!["t1".into()],
             main_tab: None,
+            selected_tab: None,
         };
         let attention = || state.registry().snapshot().sessions[0].attention.clone();
         state
@@ -326,6 +327,7 @@ mod tests {
             window_focused: true,
             visible_tabs: Vec::new(),
             main_tab: Some("t1".into()),
+            selected_tab: None,
         };
         let attention = || state.registry().snapshot().sessions[0].attention.clone();
         state.report_view(covered.clone());
@@ -354,6 +356,7 @@ mod tests {
             window_focused: true,
             visible_tabs: vec!["t1".into()],
             main_tab: None,
+            selected_tab: None,
         };
         state.report_view(view.clone());
         let start = Instant::now();

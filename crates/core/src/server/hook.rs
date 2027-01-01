@@ -1717,6 +1717,7 @@ mod tests {
             window_focused: false,
             visible_tabs: Vec::new(),
             main_tab: None,
+            selected_tab: None,
         };
         st.registry().mark("a", mark, &view);
     }
@@ -1922,6 +1923,13 @@ mod tests {
         use crate::pty::Mark;
         let home = tempfile::tempdir().unwrap();
         let st = settling_shell_tab(home.path());
+        // The selected tab, where a command that ends says nothing itself (#800).
+        st.report_view(stackade_protocol::api::UiView {
+            window_focused: false,
+            visible_tabs: Vec::new(),
+            main_tab: Some("a".into()),
+            selected_tab: None,
+        });
         shell_mark(&st, Mark::Executed);
         shell_mark(&st, Mark::Finished(Some(0)));
         let before = row_of(&st);

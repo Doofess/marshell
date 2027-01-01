@@ -125,6 +125,7 @@ mod tests {
                 window_focused: false,
                 visible_tabs: Vec::new(),
                 main_tab: None,
+                selected_tab: None,
             };
             self.reg.mark("a", mark, &view);
         }

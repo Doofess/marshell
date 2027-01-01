@@ -22,4 +22,9 @@ limited?: boolean,
  * Set when it is the harness's own wait, which it reports in its output (OSC 7501, #795): what it asks for.
  * `message` then holds StackADE's words for that, never the harness's.
  */
-asked_for?: AskedFor, };
+asked_for?: AskedFor, 
+/**
+ * True when no program called: a command ended in a shell tab that wasn't the selected one (#800). `message` then holds
+ * StackADE's words for that, and no banner or sound tells it.
+ */
+ended?: boolean, };

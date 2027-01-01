@@ -309,6 +309,7 @@ impl Reports {
             since_ms: wait.since_ms,
             limited: false,
             asked_for: Some(asked_for),
+            ended: false,
         }
     }
 }
@@ -548,6 +549,7 @@ mod tests {
             window_focused: false,
             visible_tabs: Vec::new(),
             main_tab: None,
+            selected_tab: None,
         };
         reg.mark("a", mark, &away);
     }
@@ -1063,6 +1065,7 @@ mod tests {
             window_focused: true,
             visible_tabs: vec!["a".into()],
             main_tab: None,
+            selected_tab: None,
         };
         reg.apply_view(&view);
         reg.clear_attention_seen(&view);
