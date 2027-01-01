@@ -10,6 +10,7 @@ mod common;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use serde_json::{Value, json};
+use stackade_core::agents::identify::VersionCache;
 use stackade_core::notify::{self, NotifyRequest, NotifySink};
 use stackade_core::server::{AppState, router};
 use stackade_protocol::api::{Profile, ShellFamily, UiView};
@@ -111,7 +112,18 @@ fn state_of(home: &Path, shell: Profile) -> AppState {
         vec![shell],
     )
     .with_agent_check(|_| true)
+    .with_agent_path(|command| (command == "grok").then(grok_stand_in))
+    .with_agent_versions(VersionCache::with_reader(|_| Some("grok 1.2.3 (abc1234)\n".into())))
     .with_codex_version(None)
+}
+
+/// A recognised harness is looked for by its file, which `with_agent_check` doesn't answer for. Nothing runs this one; it is
+/// there for the time it was written, which the version cache reads.
+fn grok_stand_in() -> PathBuf {
+    let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join("program-status-grok-stackade-test.exe");
+    static WRITTEN: std::sync::Once = std::sync::Once::new();
+    WRITTEN.call_once(|| std::fs::write(&file, "").unwrap());
+    file
 }
 
 async fn call(app: &axum::Router, method: &str, path: &str, body: Option<Value>) -> (StatusCode, Value) {

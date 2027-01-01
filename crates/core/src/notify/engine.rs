@@ -94,6 +94,8 @@ struct Tab {
     /// The times of the last waits that were told, as their rows had them (`MAX_TOLD`). With requests open beside each
     /// other, one that was told shows again once another one's prompt is over (`registry::joined`).
     told: Vec<u64>,
+    /// `ReportedWaits::closed` at the last look: as that wait is back, it goes on with the reminder it had.
+    closed: Option<u64>,
     done_since: Option<u64>,
     error_since: Option<u64>,
     /// `ReportedWaits::passed` at the last look.
@@ -127,6 +129,7 @@ impl Tab {
             live: None,
             wait: None,
             told: Vec::new(),
+            closed: None,
             done_since: None,
             error_since: None,
             passed: None,
@@ -202,6 +205,14 @@ struct Escalation {
     terminal: bool,
     since_ms: u64,
     risky: bool,
+}
+
+impl Escalation {
+    /// Whether the wait it reminds of is the one `tab` has now.
+    fn is_of(&self, tab: &Tab) -> bool {
+        let wait = tab.wait.as_ref();
+        wait.is_some_and(|w| w.terminal == self.terminal && w.since_ms == self.since_ms)
+    }
 }
 
 pub struct Engine {
@@ -300,13 +311,13 @@ impl Engine {
                 now,
             };
             follow(tab, info, holds, &look, &mut events);
+            tab.closed = waits.closed.get(&info.tab_id).copied();
         }
-        // A wait that ended, or was replaced by another, has nothing left to remind about.
+        // A wait that ended, or was replaced by another, has nothing left to remind about, unless it may be back.
         let tabs = &self.tabs;
         self.escalations.retain(|id, e| {
-            tabs.get(id)
-                .and_then(|t| t.wait.as_ref())
-                .is_some_and(|w| w.terminal == e.terminal && w.since_ms == e.since_ms)
+            let tab = tabs.get(id);
+            tab.is_some_and(|tab| e.is_of(tab) || (!e.terminal && tab.closed == Some(e.since_ms)))
         });
         let mut out = Vec::new();
         // Windows that ended before these events started are over; these start new ones.
@@ -503,6 +514,8 @@ impl Engine {
             .escalations
             .iter()
             .filter(|(_, e)| now.saturating_duration_since(e.armed) >= ESCALATE_AFTER)
+            // One that may be back says nothing until it is.
+            .filter(|(id, e)| self.tabs.get(*id).is_none_or(|tab| e.is_of(tab)))
             .map(|(id, _)| id.clone())
             .collect();
         due.sort();
@@ -774,7 +787,9 @@ fn follow(tab: &mut Tab, info: &SessionInfo, holds: &[PermissionView], look: &Lo
             // A new wait is told once it has its hook's words, or none came in time.
             let due = |since: &mut Instant| look.now.saturating_duration_since(*since) >= WORDS_COME_LATE;
             let told = wait.held.take_if(|since| !look.wordless || due(since)).is_some();
-            if told || second || (again && !seeding) {
+            // A plan that an Esc took off the row for a moment has its reminder already, or had it.
+            let back = again && tab.closed == Some(row_ms);
+            if told || second || (again && !back && !seeding) {
                 events.push(Event {
                     cat: Cat::NeedsYou,
                     entry: entry(risky),
