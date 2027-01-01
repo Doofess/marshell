@@ -12,10 +12,12 @@
 | --- | --- | --- |
 | Hooks review, launched tab not on screen | pass | "Hooks Need Review" 5 s after Start, one banner, one reminder at 60 s ("for you to review its hooks"). "Trust all and continue" ends it: the row says Idle. |
 | Folder trust, `codex` typed in PowerShell, tab not on screen | pass | "Asks to Trust This Folder", one banner, one reminder at 60 s ("for you to trust this folder"). Enter ends it at once. |
-| Folder trust, launched, tab not on screen | pass | Same words about 2 s after Start, one banner. Enter ends it. |
+| Folder trust, launched, tab not on screen | pass | Same words about 2 s after Start, one banner. Enter ends it. The one-minute reminder was not waited for here. |
 | A command (Manual mode) | pass | "Wants to Run Command", one banner, one reminder at 60 s ("to run a command"). Enter ends it: Working, then Done with one Done banner. |
 | A blocking question (Plan mode, `request_user_input`) | pass | "Has a Question", one banner, one reminder at 60 s ("for an answer"). Enter on the option ends it; Done. |
 | A queued question (`request_user_input_async`) | pass | "Has a Question" while the turn runs, one banner, one reminder at 60 s. The answer (Shift+Left, Enter) ends it; the row goes back to Thinking. |
+
+The folder-trust question showed before any hook of that session, so the status query was answered through the bundled ConPTY (inferred: the bytes were not captured).
 
 A waiting row's spoken name for a question, a folder to trust and hooks to review is "Needs you: question".
 
@@ -36,7 +38,7 @@ Each copy was pasted into another tab: Codex's into Git Bash and PowerShell, Pow
 | Where | Setting off (default) | Setting on |
 | --- | --- | --- |
 | Git Bash, `sleep` running | pass: letting go copies nothing; Ctrl+C copies, clears the highlight, and the command goes on | pass: letting go copies; Ctrl+C copies too, the command goes on; right-click pastes |
-| PowerShell tab, `Start-Sleep` running | pass: the same | pass: the same |
+| PowerShell tab, `Start-Sleep` running | pass: letting go copies nothing; Ctrl+C copies and the command goes on (whether the highlight cleared was not looked at) | pass: letting go and Ctrl+C both copy, the command goes on |
 | Codex composer (Codex reads the mouse) | pass: a plain drag highlights, letting go copies nothing, Ctrl+C copies, the draft stays | pass: Shift+drag copies on release and with Ctrl+C; right-click pastes |
 
 The drags, clicks and right-click were synthesized mouse events in the webview; the keys went through CDP.
@@ -46,6 +48,7 @@ The drags, clicks and right-click were synthesized mouse events in the webview; 
 ## Left to the lead
 
 - Highlighting, right-click and Ctrl+C with a real mouse and keyboard.
+- The copy after a drag held for several seconds (#792).
 - Pasting into another program's window.
 - The banners' look and a click on one.
 
@@ -60,8 +63,8 @@ The drags, clicks and right-click were synthesized mouse events in the webview; 
 - **A yes (`y`) to a subagent whose parent's turn had ended:** the row went back to "Done · ok" and said so for the 40 s the command ran, then "Thinking" from the command's end, still so 70 s later, until the next turn. No banner after the ask's. This is the limit `docs/PLAN.md` names (no `SubagentStop`).
 - **Two subagents asking at once:** Codex shows one prompt, and the next when it is answered. Two banners came 4 s apart, and **one** one-minute reminder. The row kept "Wants to Run Command" after the first answer and left it after the second; it then said "Working" while the parent waited, as Codex did.
 - **A queued question from a subagent:** not reproduced. The subagent's transcript shows no question (it wrote to its parent and said "done"), and the row raised none.
-- **Not covered:** a queued question followed by a switch to another agent's thread; `codex exec` from a turn; hook bodies whole (no logging hook was added to Codex); a failed turn.
+- **Not covered:** a queued question followed by a switch to another agent's thread; `codex exec` from a turn (its question, its `SessionEnd`); hook bodies whole (no logging hook was added to Codex); a failed turn.
 
 ## Seen beside the check
 
-- **An idle Codex tab said "Working" for about 2 s once a minute** (every 61 s, from its launch at 12:53 until the app stopped): the launched tab that never had a turn, whose row reads "Status Limited". It raised no banner. The tab with turns did not do it. Cause not looked into; not compared with `main`.
+- **An idle Codex tab said "Working" for about 2 s once a minute** (every 61 s, from its launch at 12:53 to the last reading at 13:35:36): the launched tab that never had a turn, whose row reads "Status Limited". It raised no banner. The tab with turns did not do it. Cause not looked into; not compared with `main`.
