@@ -1205,10 +1205,15 @@ impl Entry {
         }
     }
 
+    /// Whether the row waits for subagents, and the last one has ended: Claude Code's, or Antigravity's (#813).
     fn awaits_subagents_end(&self) -> bool {
-        self.info.state == SessionState::Running
-            && self.waiting
-            && self.running.is_empty()
+        let none_works = if self.reports_its_ends() {
+            self.awaits_its_parents_end()
+        } else {
+            self.waiting && self.running.is_empty()
+        };
+        none_works
+            && self.info.state == SessionState::Running
             && self
                 .hooked
                 .as_ref()
@@ -1304,7 +1309,7 @@ impl Entry {
             .map(|d| d.as_millis() as u64);
         self.last_input_ms = now_ms;
         if typed == Typed::Answer {
-            self.joined.agy_turns.message_sent();
+            self.enter_typed();
         }
         // By what the row shows, before the key answers anything there.
         let dismissed = typed == Typed::Esc && self.plan_dismissed();
@@ -2880,7 +2885,7 @@ impl Registry {
                     Typed::Esc => {
                         panel.plan_dismissed();
                     }
-                    Typed::Answer => panel.joined.agy_turns.message_sent(),
+                    Typed::Answer => panel.enter_typed(),
                     _ => {}
                 }
             }
@@ -3389,15 +3394,18 @@ impl Registry {
         let mut state = self.state.lock().unwrap();
         if let Some(entry) = state.reported_by_mut(by.into())
             && entry.awaits_subagents_end()
-            && let Some(live) = entry.hooked.as_mut()
         {
-            live.state = LiveState::Done;
-            live.phrase = "Done".to_string();
-            live.detail = None;
-            live.woken = entry.joined.turns.wait_ends();
-            live.since_ms = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_millis() as u64);
+            if entry.reports_its_ends() {
+                entry.parent_isnt_woken();
+            } else if let Some(live) = entry.hooked.as_mut() {
+                live.state = LiveState::Done;
+                live.phrase = "Done".to_string();
+                live.detail = None;
+                live.woken = entry.joined.turns.wait_ends();
+                live.since_ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_millis() as u64);
+            }
             entry.show_and_count(false, &view);
             entry.waiting = false;
             entry.pending_done = None;

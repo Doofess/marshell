@@ -2,10 +2,12 @@
 //! says so, but not which (`status::still_works`).
 //!
 //! - **A subagent** has hook events of its own, in a conversation below the tab's: the row waits for one that has started and
-//!   not ended. A command has none and may run for good (a dev server), so beside one alone the turn is Done.
-//! - **The Done after such a `Stop`** is that of background work, unless the person has sent a message since. What the work
-//!   wakes starts like a message does, with `invocationNum` 0 and the words of the last one (`lastUserInput`). So an Enter
-//!   typed in the tab counts as a message, whatever it was for, and so do other words.
+//!   not ended, and for a while after the last one's end, as for Claude Code (`Registry::settle_subagent_wait`). A command has
+//!   none and may run for good (a dev server), so beside one alone the turn is Done.
+//! - **The Done after such a `Stop`** is that of background work, unless the person has sent a message since its turn began.
+//!   What the work wakes starts like a message does, with `invocationNum` 0 and the words of the last one
+//!   (`lastUserInput`). So an Enter typed in the tab counts as a message, whatever it was for, and so do other words.
+//! - **A message forgets the subagents,** since one may be gone with no `Stop`.
 //!
 //! Whatever isn't known is the person's Done: one told too often is the smaller mistake.
 
@@ -17,16 +19,15 @@ use serde_json::Value;
 #[derive(Debug, Default)]
 pub struct Turns {
     conversation: Option<String>,
-    left: Option<Left>,
-    /// The conversations of the subagents that have started and not ended.
-    subagents: Vec<String>,
-}
-
-/// The last `Stop` left something at work, and no message came since.
-#[derive(Debug)]
-struct Left {
-    /// The last message, as `common::fingerprint` has it. None where the body had none.
+    /// The last message, as `common::fingerprint` has it. None where no body had one.
     words: Option<u64>,
+    /// The last `Stop` left something at work, and no message came since its turn began.
+    left: bool,
+    /// Enter was typed since the turn's first hook, which comes after the one that sent its message.
+    typed: bool,
+    /// The conversations of the subagents that have started and not ended, as far as is known since the last message: one that
+    /// the person said no to may send no `Stop`.
+    subagents: Vec<String>,
 }
 
 impl Turns {
@@ -47,14 +48,20 @@ impl Turns {
             return TurnEnd::default();
         }
         if words.is_some() {
-            self.left.take_if(|left| left.words.is_some() && left.words != words);
+            if self.words.is_some() && self.words != words {
+                self.over();
+            }
+            self.words = words;
+        }
+        if event == Some("PreInvocation") && body["invocationNum"] == 0 {
+            self.typed = false;
         }
         if event != Some("Stop") {
             return TurnEnd::default();
         }
-        let woken = self.left.is_some();
-        self.left = still_works(body).then_some(Left { words });
-        if self.left.is_none() {
+        let woken = self.left;
+        self.left = still_works(body) && !std::mem::take(&mut self.typed);
+        if !still_works(body) {
             self.subagents.clear();
         }
         TurnEnd {
@@ -63,13 +70,13 @@ impl Turns {
         }
     }
 
-    /// The rest of its events come late (`registry::reported_end`) or right before one of these.
+    /// Its `PostInvocation` isn't read: it comes late (`registry::reported_end`), so maybe after its `Stop`.
     fn subagent_did(&mut self, id: Option<&str>, event: Option<&str>) {
         let Some(id) = id else {
             return;
         };
         match event {
-            Some("SessionStart" | "PreInvocation" | "PreToolUse")
+            Some("SessionStart" | "PreInvocation" | "PreToolUse" | "PostToolUse")
                 if !self.subagents.iter().any(|known| known == id) =>
             {
                 self.subagents.push(id.to_string());
@@ -79,22 +86,32 @@ impl Turns {
         }
     }
 
-    /// The person typed Enter in the tab.
-    pub fn message_sent(&mut self) {
-        self.left = None;
+    /// The person typed Enter in the tab. `asked`: while Antigravity asked something there, so it may be the answer, and the
+    /// subagent that asked works on.
+    pub fn enter_typed(&mut self, asked: bool) {
+        self.left = false;
+        self.typed = true;
+        if !asked {
+            self.subagents.clear();
+        }
     }
 
-    /// Antigravity's own report ended what the last `Stop` left, or the turn that it woke. A subagent that works on all the
-    /// same says so with its next event.
+    /// What the last `Stop` left is over, or the turn that it woke: by Antigravity's own report, or since the person sent a
+    /// message. A subagent that works on all the same says so with its next event.
     pub fn over(&mut self) {
-        self.left = None;
+        self.left = false;
         self.subagents.clear();
     }
 
-    /// Whether what the last `Stop` left at work goes on, with no message since: the end that a report alone tells of is
-    /// that work's.
+    /// Whether no subagent is known to work.
+    pub fn none_works(&self) -> bool {
+        self.subagents.is_empty()
+    }
+
+    /// Whether what the last `Stop` left at work goes on, with no message since: an end that no `Stop` tells of is that
+    /// work's.
     pub fn left_at_work(&self) -> bool {
-        self.left.is_some()
+        self.left
     }
 }
 

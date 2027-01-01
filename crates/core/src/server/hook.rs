@@ -260,6 +260,11 @@ pub async fn post(
         if let Some(tab) = tab.as_deref() {
             if !left {
                 fold_live_with(&st, &agent, role, by(tab), &json, at_ms, end).await;
+                // A subagent's own end folds into nothing, and may come before its parent's `Stop` is folded, so each of the
+                // two asks.
+                if agent == "antigravity" && role == HookRole::Event && is_stop(&json) {
+                    end_wait_later(&st, by(tab));
+                }
             }
             if role == HookRole::Event && st.registry().is_open(tab) {
                 record_history_of(&st, &agent, tab, &json, at_ms, generation).await;
@@ -778,21 +783,7 @@ async fn fold_live_with(
                         st.registry().update_live_event(by, body, false, |_| Some(done));
                     }
                 }
-                if st.registry().awaits_subagents_end(by) {
-                    let st = st.clone();
-                    let tab = tab.to_string();
-                    // As the Done's timer: only the wait of the process that armed it.
-                    let generation = by.generation;
-                    tokio::spawn(async move {
-                        tokio::time::sleep(st.subagent_wait()).await;
-                        st.registry().settle_subagent_wait(Reporter {
-                            tab_id: &tab,
-                            generation,
-                            agent: None,
-                            session: None,
-                        });
-                    });
-                }
+                end_wait_later(st, by);
                 if let Some(mode) = mode_of(body) {
                     st.registry().set_live_mode(by, agent, mode);
                 }
@@ -800,6 +791,27 @@ async fn fold_live_with(
             st.registry().set_status_note(by, None);
         }
     }
+}
+
+/// Where the row of `by`'s tab waits for subagents and the last one has ended, ends that wait once `subagent_wait` has
+/// passed with nothing after it (`Registry::settle_subagent_wait`).
+fn end_wait_later(st: &AppState, by: Reporter<'_>) {
+    if !st.registry().awaits_subagents_end(by) {
+        return;
+    }
+    let st = st.clone();
+    let tab = by.tab_id.to_string();
+    // As the Done's timer: only the wait of the process that armed it.
+    let generation = by.generation;
+    tokio::spawn(async move {
+        tokio::time::sleep(st.subagent_wait()).await;
+        st.registry().settle_subagent_wait(Reporter {
+            tab_id: &tab,
+            generation,
+            agent: None,
+            session: None,
+        });
+    });
 }
 
 /// Shows the Done held in `by`'s tab once `done_settle` has passed, if it is still held. `held_ms`: only the one of that
