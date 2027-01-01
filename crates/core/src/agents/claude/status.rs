@@ -313,6 +313,8 @@ pub fn fold_event_with(
     if prev.is_some() && (state != next.state || asks_again) {
         next.since_ms = now_ms;
     }
+    // A notification keeps the Done it finds. Of a `Stop`'s own, `claude::turns` says it.
+    next.woken &= state == LiveState::Done && str_at(body, "/hook_event_name") == Some("Notification");
     next.state = state;
     next.phrase = phrase;
     next.detail = detail;

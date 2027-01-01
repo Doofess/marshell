@@ -4,7 +4,7 @@
 //! it from its `--event` flag. A body's `lastUserInput` and a status line's `email` and `conversation_title` are
 //! personal: `strip_personal` takes them out at the door, and nothing here reads or copies any of them.
 
-use crate::agents::common::{DETAIL_MAX, Needed, NeededFields, WORKING, blank};
+use crate::agents::common::{DETAIL_MAX, Needed, NeededFields, TurnEnd, WAITING_PHRASE, WORKING, blank};
 use serde_json::Value;
 use stackade_protocol::api::{LiveState, LiveStatus};
 
@@ -13,7 +13,8 @@ use stackade_protocol::api::{LiveState, LiveStatus};
 /// Left out: a `Stop`'s `error`, though each recording has it (`""` in a good one) and it alone tells a failed turn.
 /// Antigravity's own hook docs, inside its binary, say "Present if stopped due to error" (as #690's review read them), so
 /// a version that keeps to them would lose its status at the first good turn; a `Stop` without it reads as a good one. `terminationReason` is needed in
-/// its place, which nothing reads: every recording has it, and a `Stop` without it is not the event StackADE knows.
+/// its place, which nothing reads: every recording has it, and a `Stop` without it is not the event StackADE knows. Its
+/// `fullyIdle` is left out too: without it a `Stop` reads Done, as before #813.
 pub const NEEDED: NeededFields = &[
     ("SessionStart", &[SESSION]),
     ("PreInvocation", &[SESSION]),
@@ -75,6 +76,11 @@ fn tool_detail(body: &Value) -> Option<String> {
 /// `prev` may be None for all of them. A `PreToolUse` comes for every call, asked about or not, so it never says that agy
 /// asks: the status line does (`confirmation_pending`).
 pub fn fold_event(prev: Option<&LiveStatus>, body: &Value, now_ms: u64) -> Option<LiveStatus> {
+    fold_event_with(prev, body, TurnEnd::default(), now_ms)
+}
+
+/// `fold_event`, where the events before a `Stop` said what it ends (`turns`).
+pub fn fold_event_with(prev: Option<&LiveStatus>, body: &Value, end: TurnEnd, now_ms: u64) -> Option<LiveStatus> {
     let mut next = prev.cloned().unwrap_or_else(|| blank(now_ms));
     // The detail goes with the tool phrase it belongs to: kept while that phrase is, gone with it.
     let kept = next.detail.clone();
@@ -90,6 +96,8 @@ pub fn fold_event(prev: Option<&LiveStatus>, body: &Value, now_ms: u64) -> Optio
             next.recap = None;
             match str_at(body, "/error") {
                 Some(error) => (LiveState::Error, first_line(error, 120), None),
+                // The parent's own end comes once they are done (#813).
+                None if end.subagents_work => (LiveState::Working, WAITING_PHRASE.to_string(), None),
                 None => (LiveState::Done, "Done".to_string(), None),
             }
         }
@@ -98,6 +106,7 @@ pub fn fold_event(prev: Option<&LiveStatus>, body: &Value, now_ms: u64) -> Optio
     if prev.is_some() && state != next.state {
         next.since_ms = now_ms;
     }
+    next.woken = end.woken && state == LiveState::Done;
     next.state = state;
     next.phrase = phrase;
     next.detail = detail;
@@ -146,8 +155,8 @@ pub fn asks_for_review(body: &Value) -> Option<bool> {
     Some(artifact.get("RequestFeedback").and_then(Value::as_bool) == Some(true))
 }
 
-/// Whether a `Stop` ended only the turn in front, while something it started still works: a subagent, in the one recording
-/// that says so. A version that doesn't tell has ended all of it.
+/// Whether a `Stop` ended only the turn in front, while something it started still works: a subagent, or a command in the
+/// background. Which one it is `turns` says. A version that doesn't tell has ended all of it.
 pub fn still_works(body: &Value) -> bool {
     body.get("fullyIdle").and_then(Value::as_bool) == Some(false)
 }

@@ -286,6 +286,7 @@ impl Reports {
             phrase: wait.words().0.to_string(),
             detail: None,
             since_ms: 0,
+            woken: false,
         });
         Said {
             since_ms: wait.since_ms,

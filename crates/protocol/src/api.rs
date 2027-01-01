@@ -446,6 +446,11 @@ pub struct LiveStatus {
     #[serde(skip)]
     #[ts(skip)]
     pub subagents_finished: u32,
+    /// The Done that `state` says came from background work (a subagent, a command, a scheduled prompt), not from a turn
+    /// the person started. Only ever true of a Done. The core only, for the notifier, and never sent.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub woken: bool,
 }
 
 /// A row's output activity when its hooks say nothing.

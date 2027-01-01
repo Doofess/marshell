@@ -2298,6 +2298,25 @@ async fn esc_closes_a_plan_whatever_claude_code_reports() {
     }
 }
 
+/// #813: a plan that a turn left which background work started waits like any other, and the Done behind it stays woken.
+#[tokio::test]
+async fn a_plan_left_by_a_woken_turn_waits_all_the_same() {
+    for (prompt, woken) in [("<task-notification>\n</task-notification>", true), ("go", false)] {
+        let mut tab = Tab::open("claude").await;
+        let mut first = beside_the_panel("UserPromptSubmit", "panel", "s1");
+        first["prompt"] = json!(prompt);
+        first["prompt_id"] = json!("p1");
+        tab.messages = 1;
+        tab.run(&["> working"]).await.post("event", first).await;
+        tab.run(&["PostToolUse:panel", "Stop:panel", "> done", "settled"]).await;
+        assert_eq!((tab.says(), tab.live().woken), (has_a_plan(), false), "{prompt}");
+        assert_eq!(tab.told(), (1, 0), "{prompt}");
+        tab.run(&["key Esc"]).await;
+        let live = tab.live();
+        assert_eq!((live.state, live.woken), (LiveState::Done, woken), "{prompt}");
+    }
+}
+
 /// #798: an Esc that cut the turn's end short leaves the panel open, and Claude Code's `idle` right after it says so, also
 /// where the row said the plan already (another `Stop` hook still runs, or the PC is busy). It is the same wait, told once.
 #[tokio::test]
@@ -3054,6 +3073,9 @@ async fn a_subagents_wait_of_antigravity_ends_by_its_reports_alone() {
             assert_eq!(tab.says(), needs_permission(), "{why}");
             tab.run(&["settled"]).await.run(&end).await;
             assert_eq!(tab.live().state, state, "{why}");
+            // The Done that a no gives the row is the parent's own, told as ever. After a yes it is the subagent's.
+            let woken = end == ["> working", "> done"];
+            assert_eq!(tab.live().woken, woken, "{why}");
             assert_eq!((tab.told(), tab.unread()), (told, unread), "{why}");
         }
     }
@@ -3070,12 +3092,15 @@ async fn a_subagents_wait_of_antigravity_ends_by_its_reports_alone() {
         assert_eq!(tab.live(), done, "{between:?}");
         assert_eq!((tab.told(), tab.unread()), (told, 1), "{between:?}");
     }
-    // Nothing waits: Done, as before.
+    // Nothing waits, and no hook comes any more: Done once the report says so.
     let mut tab = Tab::open("antigravity").await;
     tab.plays("1.6.7/subagent-permission").run(&SUBAGENT_RUNS).await;
     tab.run(&["settled"]).await;
+    assert_eq!(tab.says(), waiting_for_subagents());
+    assert_eq!((tab.told(), tab.unread()), ((0, 0), 0));
+    tab.run(&["> done"]).await;
     let done = tab.live();
-    assert_eq!(done.state, LiveState::Done);
+    assert_eq!((done.state, done.woken), (LiveState::Done, true));
     assert_eq!((tab.told(), tab.unread()), ((0, 1), 1));
     // It asks later than that, and once more after a yes: the no brings back the Done that was told and counted.
     tab.run(&["> blocked permission", "later"]).await;
@@ -3088,6 +3113,462 @@ async fn a_subagents_wait_of_antigravity_ends_by_its_reports_alone() {
     tab.run(&["> blocked permission", "later", "> idle"]).await;
     assert_eq!(tab.live(), done);
     assert_eq!((tab.told(), tab.unread()), ((3, 1), 1));
+}
+
+/// What the recorded subagent and its parent do from that `Stop` to the end of both.
+const SUBAGENT_ENDS: [&str; 12] = [
+    "rec PostToolUse",
+    "rec PostInvocation",
+    "rec PreInvocation",
+    "rec PreToolUse",
+    "rec PostToolUse",
+    "rec PreInvocation",
+    "rec PostInvocation",
+    "rec PreInvocation",
+    "rec PostInvocation",
+    "rec Stop",
+    "rec PostInvocation",
+    "rec Stop",
+];
+
+/// #813 (#806): a `Stop` while a subagent works, as recorded, is no Done: one comes, at the real end, and background work
+/// brought it. With the report of the end before that `Stop`, after it, and in a version that reports nothing.
+#[tokio::test]
+async fn antigravity_is_done_once_its_subagent_is() {
+    for (reports, end) in [
+        (true, vec!["rec Stop", "> done"]),
+        (true, vec!["> done", "rec Stop"]),
+        (false, vec!["rec Stop"]),
+    ] {
+        let why = format!("{reports} {end:?}");
+        let mut tab = Tab::open("antigravity").await;
+        let from = usize::from(!reports);
+        tab.plays("1.6.7/subagent-permission").run(&SUBAGENT_RUNS[from..]).await;
+        tab.run(&["settled"]).await;
+        assert_eq!(tab.says(), waiting_for_subagents(), "{why}");
+        tab.run(&SUBAGENT_ENDS[..11]).await;
+        assert_eq!(tab.live().state, LiveState::Working, "{why}");
+        assert_eq!((tab.told(), tab.unread()), ((0, 0), 0), "{why}");
+        tab.run(&end).await.run(&["settled"]).await;
+        let live = tab.live();
+        assert_eq!((live.state, live.woken), (LiveState::Done, true), "{why}");
+        assert_eq!((tab.told(), tab.unread()), ((0, 1), 1), "{why}");
+        // The next turn is the person's again.
+        let conversation = tab.conversation.clone();
+        tab.sends(&conversation, "PreInvocation").await;
+        assert_eq!((tab.says(), tab.live().woken), (thinking(), false), "{why}");
+        tab.sends(&conversation, "Stop").await;
+        let live = tab.live();
+        assert_eq!((live.state, live.woken), (LiveState::Done, false), "{why}");
+    }
+    // One that says nothing of what still works, or that failed, ends as before.
+    for (key, value, state) in [
+        ("fullyIdle", Value::Null, LiveState::Done),
+        ("error", json!("quota"), LiveState::Error),
+    ] {
+        let mut tab = Tab::open("antigravity").await;
+        tab.plays("1.6.7/subagent-permission").run(&SUBAGENT_RUNS[..11]).await;
+        let mut stop = tab.case.pop_front().unwrap();
+        stop[key] = value;
+        tab.post("event", stop).await;
+        let live = tab.live();
+        assert_eq!((live.state, live.woken), (state, false), "{key}");
+    }
+}
+
+/// Antigravity's next turn, whose `Stop` is `stop` with `all_over` in it. A message's starts like one that background work
+/// woke, and each has the words of the last message.
+async fn next_turn(tab: &mut Tab, stop: &Value, all_over: bool) {
+    let mut start = stop.clone();
+    start["hook_event_name"] = json!("PreInvocation");
+    start["invocationNum"] = json!(0);
+    tab.post("event", start).await;
+    assert_eq!(tab.says(), thinking());
+    let mut stop = stop.clone();
+    stop["fullyIdle"] = json!(all_over);
+    tab.post("event", stop).await;
+    tab.look();
+}
+
+/// #813: a command in the background, a dev server say, may run for good, and `fullyIdle` is false all that time. The row
+/// waits for a subagent alone, whose own events tell of it: beside a command the turn is Done at once, and the person's. A
+/// Done that follows without a message is background work's.
+#[tokio::test]
+async fn antigravity_is_done_beside_a_command_that_still_runs() {
+    let mut tab = Tab::open("antigravity").await;
+    let stop = recorded_case("1.6.6/normal-turn").pop_back().unwrap();
+    tab.run(&["> working"]).await;
+    let mut done = Vec::new();
+    for all_over in [false, false, true, true] {
+        next_turn(&mut tab, &stop, all_over).await;
+        let live = tab.live();
+        done.push((live.state, live.woken));
+    }
+    let [persons, woken] = [false, true].map(|woken| (LiveState::Done, woken));
+    assert_eq!(done, [persons, woken, woken, persons]);
+    assert_eq!(tab.told().1, 4);
+
+    // A subagent that has ended is none that works, with the command it left or the parent's own.
+    let mut tab = Tab::open("antigravity").await;
+    tab.plays("1.6.7/subagent-permission").run(&SUBAGENT_RUNS).await;
+    assert_eq!(tab.says(), waiting_for_subagents());
+    tab.run(&SUBAGENT_ENDS[..11]).await;
+    let mut stop = tab.case.pop_front().unwrap();
+    stop["fullyIdle"] = json!(false);
+    tab.post("event", stop.clone()).await;
+    let live = tab.live();
+    assert_eq!((live.state, live.woken), (LiveState::Done, true));
+    // And so is one that the report of a no ended. Where no report does, the next message has to
+    // (`a_message_forgets_a_subagent_of_antigravity_that_is_gone`).
+    let mut tab = Tab::open("antigravity").await;
+    tab.plays("1.6.7/subagent-permission").run(&SUBAGENT_RUNS).await;
+    tab.run(&["> blocked permission", "later", "> idle", "> working"]).await;
+    next_turn(&mut tab, &stop, false).await;
+    assert_eq!(tab.live().state, LiveState::Done);
+}
+
+/// #813: a report that ends the wait leaves nothing of it. What comes after is a turn of its own, and the person's.
+#[tokio::test]
+async fn nothing_is_left_of_a_wait_for_antigravitys_subagent_that_a_report_ended() {
+    for end in [
+        &["> idle"][..],
+        &["> error"],
+        &["> done"],
+        &["> blocked permission", "later", "> idle"],
+        &["> blocked permission", "later", "> done"],
+    ] {
+        for all_over in [true, false] {
+            let why = format!("{end:?} {all_over}");
+            let mut tab = Tab::open("antigravity").await;
+            tab.plays("1.6.7/subagent-permission").run(&SUBAGENT_RUNS[..11]).await;
+            let stop = tab.case.pop_front().unwrap();
+            tab.post("event", stop.clone()).await;
+            assert_eq!(tab.says(), waiting_for_subagents(), "{why}");
+            tab.run(end).await.run(&["> working"]).await;
+            next_turn(&mut tab, &stop, all_over).await;
+            let live = tab.live();
+            assert_eq!((live.state, live.woken), (LiveState::Done, false), "{why}");
+        }
+    }
+}
+
+/// #813: a subagent may be gone with no `Stop`: the person said no to what it asked, or its hook was lost. Beside a command
+/// that runs for good it takes the Done of no later turn: the next message forgets it, by its Enter or by its words alone.
+/// One that works on all the same is back with its next event.
+#[tokio::test]
+async fn a_message_forgets_a_subagent_of_antigravity_that_is_gone() {
+    for message in ["an Enter", "other words", "none", "an Enter at its prompt"] {
+        for works_on in [false, true] {
+            let why = format!("{message} {works_on}");
+            let mut tab = Tab::open("antigravity").await;
+            tab.plays("1.6.7/subagent-permission").run(&SUBAGENT_RUNS[..11]).await;
+            let mut stop = tab.case.pop_front().unwrap();
+            // Its command is over.
+            let subagents = tab.case[0].clone();
+            assert_eq!(subagents["hookEventName"], "PostToolUse");
+            tab.post("event", stop.clone()).await;
+            tab.run(&["> blocked permission"]).await;
+            if message == "an Enter at its prompt" {
+                // An answer, as far as anything tells.
+                tab.run(&["key Enter"]).await;
+            }
+            tab.run(&["> working"]).await;
+            assert_eq!(tab.says(), waiting_for_subagents(), "{why}");
+            match message {
+                "an Enter" => drop(tab.run(&["key Enter"]).await),
+                "other words" => stop["lastUserInput"] = json!("And the tests?"),
+                _ => {}
+            }
+            let mut start = stop.clone();
+            start["hook_event_name"] = json!("PreInvocation");
+            start["invocationNum"] = json!(0);
+            tab.post("event", start).await;
+            if works_on {
+                tab.post("event", subagents).await;
+            }
+            tab.post("event", stop).await;
+            let forgotten = matches!(message, "an Enter" | "other words") && !works_on;
+            let live = tab.live();
+            if forgotten {
+                assert_eq!((live.state, live.woken), (LiveState::Done, false), "{why}");
+            } else {
+                assert_eq!(tab.says(), waiting_for_subagents(), "{why}");
+            }
+        }
+    }
+}
+
+/// #813: the last subagent has ended, and its parent isn't woken. As for Claude Code, StackADE ends the wait after a while.
+/// That Done is the subagent's, unless the person sent a message since.
+#[tokio::test]
+async fn a_wait_for_antigravitys_subagent_ends_a_while_after_the_last_one() {
+    async fn goes_on(tab: &mut Tab) {
+        // Well past the time that wait has here.
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        tab.look();
+    }
+    for (keys, another, woken) in [
+        (&[][..], false, Some(true)),
+        (&["key Enter"], false, Some(false)),
+        (&[], true, None),
+    ] {
+        let why = format!("{keys:?} {another}");
+        let mut tab = Tab::open("antigravity").await;
+        tab.plays("1.6.7/subagent-permission").run(&SUBAGENT_RUNS).await;
+        let parents = tab.conversation.clone();
+        let ends = |body: &&Value| body["hookEventName"] == "Stop" && body["conversationId"] != json!(parents);
+        let mut ended = tab.case.iter().find(ends).expect("the subagent's end").clone();
+        if another {
+            let mut other = ended.clone();
+            other["conversationId"] = json!("00000000-0000-4000-8000-000000000009");
+            other["hook_event_name"] = json!("SessionStart");
+            tab.post("event", other).await;
+        }
+        goes_on(&mut tab).await;
+        assert_eq!(tab.says(), waiting_for_subagents(), "{why}: it works");
+        tab.run(keys).await;
+        tab.post("event", ended.clone()).await;
+        goes_on(&mut tab).await;
+        let Some(woken) = woken else {
+            assert_eq!(tab.says(), waiting_for_subagents(), "{why}");
+            // The other one's end is the last.
+            ended["conversationId"] = json!("00000000-0000-4000-8000-000000000009");
+            tab.post("event", ended).await;
+            goes_on(&mut tab).await;
+            assert_eq!(tab.live().state, LiveState::Done, "{why}");
+            continue;
+        };
+        let done = tab.live();
+        assert_eq!((done.state, done.woken), (LiveState::Done, woken), "{why}");
+        assert_eq!((tab.told(), tab.unread()), ((0, 1), 1), "{why}");
+        // The report of it is no second one.
+        tab.run(&["> done"]).await;
+        assert_eq!((tab.live(), tab.told().1), (done, 1), "{why}");
+    }
+    // Woken in time, its turn ends as ever.
+    let mut tab = Tab::open("antigravity").await;
+    tab.plays("1.6.7/subagent-permission").run(&SUBAGENT_RUNS).await;
+    tab.run(&SUBAGENT_ENDS[..11]).await;
+    goes_on(&mut tab).await;
+    assert_eq!(tab.live().state, LiveState::Working);
+    // It is woken after that Done, which said nothing of a message.
+    let mut tab = Tab::open("antigravity").await;
+    tab.plays("1.6.7/subagent-permission").run(&SUBAGENT_RUNS).await;
+    let stop = tab.case.back().unwrap().clone();
+    let parents = tab.conversation.clone();
+    let ends = |body: &&Value| body["hookEventName"] == "Stop" && body["conversationId"] != json!(parents);
+    let ended = tab.case.iter().find(ends).unwrap().clone();
+    tab.post("event", ended).await;
+    goes_on(&mut tab).await;
+    next_turn(&mut tab, &stop, true).await;
+    let live = tab.live();
+    assert_eq!((live.state, live.woken), (LiveState::Done, true));
+}
+
+/// #813: an Enter typed in the tab since the `Stop`, or in the turn that it ended, is a message, also one with the words of
+/// the last. The one that sent that turn comes before its first hook, and another key sends nothing.
+#[tokio::test]
+async fn an_enter_since_antigravitys_turn_began_makes_the_next_done_the_persons() {
+    for (in_turn, after, woken) in [
+        (None, "key Enter", false),
+        (None, "key y", true),
+        (None, "key Esc", true),
+        (Some("key Enter"), "key y", false),
+        (Some("key y"), "key y", true),
+    ] {
+        for waits in [true, false] {
+            let why = format!("{in_turn:?} {after} {waits}");
+            let mut tab = Tab::open("antigravity").await;
+            tab.plays("1.6.7/subagent-permission");
+            let mut stop = tab.case[10].clone();
+            tab.run(&["key Enter"]).await;
+            if waits {
+                tab.run(&SUBAGENT_RUNS[..3]).await;
+                tab.run(in_turn.as_slice()).await;
+                tab.run(&SUBAGENT_RUNS[3..11]).await;
+            } else {
+                // The same with a command alone.
+                tab.case.clear();
+                stop["conversationId"] = json!(CONVERSATION);
+                stop["rootConversationId"] = json!(CONVERSATION);
+                let mut start = stop.clone();
+                start["hook_event_name"] = json!("PreInvocation");
+                start["invocationNum"] = json!(0);
+                tab.run(&["> working"]).await.post("event", start).await;
+                tab.run(in_turn.as_slice()).await;
+            }
+            tab.post("event", stop.clone()).await;
+            let state = if waits { LiveState::Working } else { LiveState::Done };
+            assert_eq!(tab.live().state, state, "{why}");
+            tab.run(&[after]).await;
+            next_turn(&mut tab, &stop, true).await;
+            let live = tab.live();
+            assert_eq!((live.state, live.woken), (LiveState::Done, woken), "{why}");
+        }
+    }
+}
+
+/// The same in the Sidebar Shell, which is no row and whose harness no key answers, but may become one.
+#[test]
+fn an_enter_in_the_sidebar_shell_makes_antigravitys_next_done_the_persons() {
+    let shell = Relaunch {
+        elevated: false,
+        profile_id: "sleeper".into(),
+        agent: None,
+        cwd: "C:/work".into(),
+        mode: None,
+        name: "sleeper".into(),
+        preset: None,
+    };
+    let mut stop = recorded_case("1.6.6/normal-turn").pop_back().unwrap();
+    stop["fullyIdle"] = json!(false);
+    let by = Reporter {
+        agent: Some("antigravity"),
+        session: Some(CONVERSATION),
+        ..Reporter::from("a")
+    };
+    let reg = Registry::new();
+    reg.open_panel("a", shell, "C:/work".into(), 7, || None);
+    let ends = || reg.turn_end(by, &stop, None, 1).woken;
+    assert_eq!((ends(), ends()), (false, true));
+    reg.note_typed("a", Typed::Answer);
+    assert!(!ends());
+}
+
+/// #813: a message the person sent while the subagent worked makes the Done that follows theirs, however it is told. Its
+/// words tell one that no Enter in the tab sent.
+#[tokio::test]
+async fn antigravitys_done_is_the_persons_after_a_message_of_theirs() {
+    for (words, all_over, woken) in [
+        ("And the tests?", true, false),
+        // Its turn ended while the subagent worked on, whose end comes after.
+        ("And the tests?", false, true),
+        ("", true, true),
+    ] {
+        let why = format!("{words} {all_over}");
+        let mut tab = Tab::open("antigravity").await;
+        tab.plays("1.6.7/subagent-permission").run(&SUBAGENT_RUNS[..11]).await;
+        let left = tab.case.pop_front().unwrap();
+        let of_the_next = |mut body: Value| {
+            if !words.is_empty() {
+                body["lastUserInput"] = json!(words);
+            }
+            body
+        };
+        let mut start = of_the_next(left.clone());
+        start["hook_event_name"] = json!("PreInvocation");
+        start["invocationNum"] = json!(0);
+        let mut stop = of_the_next(left.clone());
+        stop["fullyIdle"] = json!(all_over);
+        tab.post("event", left).await;
+        tab.post("event", start).await;
+        assert_eq!(tab.says(), thinking(), "{why}");
+        // The subagent's tool is over, and it goes on.
+        let goes_on = tab.case.pop_front().unwrap();
+        tab.post("event", goes_on).await;
+        tab.post("event", stop).await;
+        tab.run(&["> done"]).await;
+        let live = tab.live();
+        assert_eq!((live.state, live.woken), (LiveState::Done, woken), "{why}");
+    }
+}
+
+/// #813: a held Done that something took off the row before it showed says by itself whether background work brought it, for
+/// the notifier, which tells it by its time.
+#[tokio::test]
+async fn a_held_done_that_passed_says_whether_it_was_woken() {
+    let plan = recorded_case("1.6.6/plan-rejected");
+    let is_plan = |body: &&Value| {
+        body["hookEventName"] == "PostToolUse"
+            && body["toolCall"]["args"]["ArtifactMetadata"]["RequestFeedback"] == true
+    };
+    let plan = plan.iter().find(is_plan).expect("the plan's write");
+    for ends in ["a message", "live status off"] {
+        for woken in [true, false] {
+            let mut tab = Tab::typed("antigravity").await;
+            tab.plays("1.6.7/subagent-permission").run(&SUBAGENT_RUNS).await;
+            if woken {
+                tab.run(&SUBAGENT_ENDS[..11]).await;
+            } else {
+                let conversation = tab.conversation.clone();
+                tab.case.drain(..11);
+                tab.sends(&conversation, "Stop").await;
+                tab.sends(&conversation, "PreInvocation").await;
+            }
+            let mut wrote = plan.clone();
+            wrote["conversationId"] = json!(tab.conversation);
+            wrote["rootConversationId"] = json!(tab.conversation);
+            wrote["lastUserInput"] = tab.case[0]["lastUserInput"].clone();
+            tab.post("event", wrote).await;
+            tab.run(&["rec Stop"]).await;
+            assert_eq!(tab.live().state, LiveState::Working, "{ends} {woken}: held");
+            ends_by(&mut tab, ends).await;
+            let (_, waits) = tab.st.registry().snapshot_to_tell();
+            assert!(waits.passed.contains_key(&tab.id), "{ends} {woken}");
+            assert_eq!(waits.passed_woken.contains(&tab.id), woken, "{ends} {woken}");
+        }
+    }
+}
+
+/// #813: nothing of the message is kept to tell it by.
+#[tokio::test]
+async fn the_hook_log_keeps_no_text_of_antigravitys_messages() {
+    let mut tab = Tab::open("antigravity").await;
+    tab.plays("1.6.7/subagent-permission");
+    let words = tab.case[0]["lastUserInput"].as_str().unwrap().to_string();
+    tab.run(&SUBAGENT_RUNS).await.run(&SUBAGENT_ENDS).await;
+    let kept = serde_json::to_string(&tab.st.hook_log().recent(Some(&tab.id))).unwrap();
+    assert!(!words.is_empty() && !kept.contains(&words));
+    let row = serde_json::to_string(&tab.row()).unwrap();
+    assert!(tab.live().woken && !row.contains("woken"), "{row}");
+}
+
+/// #813: where the real end never comes, the next message, another conversation, live status off and the end of Antigravity
+/// each take the wait off the row, and none of them is a Done. (Its own reports: the test above.)
+#[tokio::test]
+async fn a_wait_for_antigravitys_subagent_ends_without_its_end() {
+    for ends in [
+        "a message",
+        "a new conversation",
+        "live status off",
+        "an event it can't read",
+        "the harness's exit",
+        "the process's exit",
+        "a Restart",
+    ] {
+        let mut tab = Tab::typed("antigravity").await;
+        tab.plays("1.6.7/subagent-permission").run(&SUBAGENT_RUNS).await;
+        assert_eq!(tab.says(), waiting_for_subagents(), "{ends}");
+        ends_by(&mut tab, ends).await;
+        tab.run(&["settled", "later"]).await;
+        let live = tab.row().live;
+        let says = live.as_ref().map(|live| (live.state, live.phrase.as_str()));
+        assert_ne!(says, Some((LiveState::Working, "Waiting for Subagents")), "{ends}");
+        assert!(live.is_none_or(|live| live.state != LiveState::Done), "{ends}");
+        assert_eq!((tab.told(), tab.unread()), ((0, 0), 0), "{ends}");
+    }
+}
+
+/// Has `ends`, something other than the harness's report, end what the row of `tab`, a `Tab::typed` of Antigravity, says.
+async fn ends_by(tab: &mut Tab, ends: &str) {
+    let (id, conversation) = (tab.id.clone(), tab.conversation.clone());
+    let generation = tab.row().generation.unwrap();
+    let by = Reporter {
+        tab_id: &id,
+        generation: Some(generation),
+        agent: Some("antigravity"),
+        session: Some(&conversation),
+    };
+    let registry = tab.st.registry();
+    match ends {
+        "a message" => tab.sends(&conversation, "PreInvocation").await,
+        "a new conversation" => tab.sends(OTHER, "SessionStart").await,
+        "live status off" => registry.set_status_off(by, "off".into()),
+        "an event it can't read" => assert!(registry.set_unreadable(by, "unreadable")),
+        "the harness's exit" => registry.mark(&id, Mark::Finished(Some(0)), &away()),
+        "the process's exit" => registry.mark_exited(&id, generation, 0),
+        _ => drop(registry.begin_restart(&id, None).unwrap()),
+    }
 }
 
 /// The review of #799: the hook log keeps nothing of a plan's text, as it keeps none of Claude Code's (#798), whether or not
@@ -3145,54 +3626,31 @@ async fn the_hook_log_keeps_no_text_of_antigravitys_plan() {
 /// same, as one that was never held.
 #[tokio::test]
 async fn a_held_done_is_counted_and_told_whatever_ends_it() {
-    let holds = [
-        ("1.6.6/plan-rejected", &PLANS[..]),
-        ("1.6.7/subagent-permission", &SUBAGENT_RUNS[..11]),
-    ];
-    for (case, steps) in holds {
-        for ends in [
-            "a message",
-            "a new conversation",
-            "live status off",
-            "an event it can't read",
-            "the harness's exit",
-            "the process's exit",
-            "a Restart",
-        ] {
-            let why = format!("{case}: {ends}");
-            let mut tab = Tab::typed("antigravity").await;
-            tab.plays(case).run(steps).await.run(&["rec Stop"]).await;
-            assert_eq!((tab.live().state, tab.unread()), (LiveState::Working, 0), "{why}");
-            let (id, conversation) = (tab.id.clone(), tab.conversation.clone());
-            let generation = tab.row().generation.unwrap();
-            let title = format!("{} is done", tab.row().name);
-            let by = Reporter {
-                tab_id: &id,
-                generation: Some(generation),
-                agent: Some("antigravity"),
-                session: Some(&conversation),
-            };
-            let registry = tab.st.registry();
-            match ends {
-                "a message" => tab.sends(&conversation, "PreInvocation").await,
-                "a new conversation" => tab.sends(OTHER, "SessionStart").await,
-                "live status off" => registry.set_status_off(by, "off".into()),
-                "an event it can't read" => assert!(registry.set_unreadable(by, "unreadable")),
-                "the harness's exit" => registry.mark(&id, Mark::Finished(Some(0)), &away()),
-                "the process's exit" => registry.mark_exited(&id, generation, 0),
-                _ => drop(registry.begin_restart(&id, None).unwrap()),
-            }
-            tab.look();
-            assert_eq!(tab.told(), (0, 1), "{why}");
-            // In the name the row had then, though it may be the shell's again by now.
-            let banner = tab.told.last().and_then(|told| told.banner.as_ref()).expect(&why);
-            assert_eq!((&banner.title, banner.body.as_str()), (&title, "Done"), "{why}");
-            // A new process has no turns.
-            let unread = u32::from(ends != "a Restart");
-            assert_eq!(tab.unread(), unread, "{why}");
-            tab.run(&["settled", "later"]).await;
-            assert_eq!((tab.told(), tab.unread()), ((0, 1), unread), "{why}: once");
-        }
+    for why in [
+        "a message",
+        "a new conversation",
+        "live status off",
+        "an event it can't read",
+        "the harness's exit",
+        "the process's exit",
+        "a Restart",
+    ] {
+        let mut tab = Tab::typed("antigravity").await;
+        tab.plays("1.6.6/plan-rejected").run(&PLANS).await;
+        tab.run(&["rec Stop"]).await;
+        assert_eq!((tab.live().state, tab.unread()), (LiveState::Working, 0), "{why}");
+        let title = format!("{} is done", tab.row().name);
+        ends_by(&mut tab, why).await;
+        tab.look();
+        assert_eq!(tab.told(), (0, 1), "{why}");
+        // In the name the row had then, though it may be the shell's again by now.
+        let banner = tab.told.last().and_then(|told| told.banner.as_ref()).expect(why);
+        assert_eq!((&banner.title, banner.body.as_str()), (&title, "Done"), "{why}");
+        // A new process has no turns.
+        let unread = u32::from(why != "a Restart");
+        assert_eq!(tab.unread(), unread, "{why}");
+        tab.run(&["settled", "later"]).await;
+        assert_eq!((tab.told(), tab.unread()), ((0, 1), unread), "{why}: once");
     }
     // In a tab launched as Antigravity a new conversation keeps the old one's status until its first turn.
     let mut tab = Tab::open("antigravity").await;
@@ -3211,14 +3669,19 @@ async fn a_held_done_is_counted_and_told_whatever_ends_it() {
 #[tokio::test]
 async fn a_held_done_waits_its_own_time() {
     let mut tab = Tab::open("antigravity").await;
-    tab.plays("1.6.7/subagent-permission").run(&SUBAGENT_RUNS).await;
+    tab.plays("1.6.6/plan-rejected");
+    let is_plan = |body: &&Value| {
+        body["hookEventName"] == "PostToolUse"
+            && body["toolCall"]["args"]["ArtifactMetadata"]["RequestFeedback"] == true
+    };
+    let plan = tab.case.iter().find(is_plan).expect("the plan's write").clone();
+    tab.run(&PLANS).await;
+    let stop = tab.case[0].clone();
+    tab.run(&["rec Stop"]).await;
     let conversation = tab.conversation.clone();
     tokio::time::sleep(settle("antigravity") * 3 / 5).await;
     tab.sends(&conversation, "PreInvocation").await;
-    let mut stop = event("antigravity", "Stop");
-    stop["conversationId"] = json!(conversation);
-    stop["rootConversationId"] = json!(conversation);
-    stop["fullyIdle"] = json!(false);
+    tab.post("event", plan).await;
     let held = Instant::now();
     tab.post("event", stop).await;
     while tab.live().state != LiveState::Done {

@@ -331,6 +331,8 @@ pub struct Entry {
     /// When the last held Done began that something took off the row before it showed (`registry::reported_end`): the
     /// notifier tells it by this. A new process keeps it. Not serialized.
     passed_done: Option<u64>,
+    /// Whether background work brought that one (`LiveStatus::woken`). Not serialized.
+    passed_woken: bool,
     /// A `SessionStart`, or any later main-agent hook event but `SessionEnd`, has landed for the current process (a
     /// new process clears it). Claude Code runs its hooks only after its folder-trust dialog is answered. Not
     /// serialized.
@@ -579,6 +581,7 @@ impl Entry {
             waiting: false,
             pending_done: None,
             passed_done: None,
+            passed_woken: false,
             session_started: false,
             stuck: StuckTracker::default(),
             last_input: None,
@@ -1202,10 +1205,15 @@ impl Entry {
         }
     }
 
+    /// Whether the row waits for subagents, and the last one has ended: Claude Code's, or Antigravity's (#813).
     fn awaits_subagents_end(&self) -> bool {
-        self.info.state == SessionState::Running
-            && self.waiting
-            && self.running.is_empty()
+        let none_works = if self.reports_its_ends() {
+            self.awaits_its_parents_end()
+        } else {
+            self.waiting && self.running.is_empty()
+        };
+        none_works
+            && self.info.state == SessionState::Running
             && self
                 .hooked
                 .as_ref()
@@ -1300,6 +1308,9 @@ impl Entry {
             .ok()
             .map(|d| d.as_millis() as u64);
         self.last_input_ms = now_ms;
+        if typed == Typed::Answer {
+            self.enter_typed();
+        }
         // By what the row shows, before the key answers anything there.
         let dismissed = typed == Typed::Esc && self.plan_dismissed();
         let answered = self.answered_by(typed, now_ms.unwrap_or(0)) | dismissed;
@@ -1426,6 +1437,7 @@ impl Entry {
             live.phrase = done.phrase;
             live.detail = done.detail;
             live.since_ms = done.since_ms;
+            live.woken = done.woken;
             if done.recap.is_some() {
                 live.recap = done.recap;
             }
@@ -2052,6 +2064,7 @@ impl Registry {
                 waiting: false,
                 pending_done: None,
                 passed_done: None,
+                passed_woken: false,
                 session_started: false,
                 stuck: StuckTracker::default(),
                 last_input: None,
@@ -2865,11 +2878,16 @@ impl Registry {
     pub fn note_typed(&self, tab_id: &str, typed: Typed) {
         let mut state = self.state.lock().unwrap();
         let Some(entry) = state.open.iter_mut().find(|e| e.info.tab_id == tab_id) else {
-            // The shell panel's shell is no row, so its keys answer nothing, but it takes a plan to the row it may become.
-            if let Some(panel) = state.panel.as_mut().filter(|e| e.info.tab_id == tab_id)
-                && typed == Typed::Esc
-            {
-                panel.plan_dismissed();
+            // The shell panel's shell is no row, so its keys answer nothing, but it takes a plan to the row it may become, and
+            // who its next Done is of.
+            if let Some(panel) = state.panel.as_mut().filter(|e| e.info.tab_id == tab_id) {
+                match typed {
+                    Typed::Esc => {
+                        panel.plan_dismissed();
+                    }
+                    Typed::Answer => panel.enter_typed(),
+                    _ => {}
+                }
             }
             return;
         };
@@ -3325,7 +3343,9 @@ impl Registry {
             && matches!(entry.reporting_harness(), None | Some("claude"))
         {
             // Every hook event is newer than a held Done; a Stop holds its own after this runs.
-            entry.pending_done = None;
+            if entry.pending_done.take().is_some_and(|done| !done.woken) {
+                entry.joined.turns.done_dropped(body);
+            }
             if body.get("agent_id").is_none() {
                 let event = body.get("hook_event_name").and_then(serde_json::Value::as_str);
                 // Every event but `SessionEnd` comes after the folder-trust dialog: one from a Claude that loaded the
@@ -3374,14 +3394,18 @@ impl Registry {
         let mut state = self.state.lock().unwrap();
         if let Some(entry) = state.reported_by_mut(by.into())
             && entry.awaits_subagents_end()
-            && let Some(live) = entry.hooked.as_mut()
         {
-            live.state = LiveState::Done;
-            live.phrase = "Done".to_string();
-            live.detail = None;
-            live.since_ms = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_millis() as u64);
+            if entry.reports_its_ends() {
+                entry.parent_isnt_woken();
+            } else if let Some(live) = entry.hooked.as_mut() {
+                live.state = LiveState::Done;
+                live.phrase = "Done".to_string();
+                live.detail = None;
+                live.woken = entry.joined.turns.wait_ends();
+                live.since_ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_millis() as u64);
+            }
             entry.show_and_count(false, &view);
             entry.waiting = false;
             entry.pending_done = None;
@@ -3397,13 +3421,14 @@ impl Registry {
     /// session the tab follows; returns true when held. The next
     /// hook event for the tab (`follow_subagent_wait` sees them all), the end of a subagent wait or a
     /// process change drops it. A status line update does not. A Stop of a process the tab no longer runs holds nothing
-    /// (`Reporter`).
-    pub fn hold_done<'a>(&self, by: impl Into<Reporter<'a>>, done: LiveStatus) -> bool {
+    /// (`Reporter`). One held in place of a Done of the person's that was dropped so is the person's (#813).
+    pub fn hold_done<'a>(&self, by: impl Into<Reporter<'a>>, mut done: LiveStatus) -> bool {
         let mut state = self.state.lock().unwrap();
         if let Some(entry) = state.status_mut(by.into())
             && entry.info.state == SessionState::Running
             && matches!(entry.reporting_harness(), None | Some("claude"))
         {
+            done.woken = entry.joined.turns.done_comes(done.woken);
             entry.pending_done = Some(done);
             return true;
         }
@@ -5918,6 +5943,7 @@ mod tests {
             seven_day_pct: None,
             subagents: 0,
             subagents_finished: 0,
+            woken: false,
         }
     }
 

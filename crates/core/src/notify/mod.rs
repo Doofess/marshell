@@ -194,6 +194,7 @@ mod tests {
                     seven_day_pct: None,
                     subagents: 0,
                     subagents_finished: 0,
+                    woken: false,
                 }),
                 preset: None,
                 ports: Vec::new(),
