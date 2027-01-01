@@ -38,35 +38,42 @@ function stubWindow(focused = true) {
 /** What the window draws, as far as the hook reads it. */
 type Drawn = { mainView: "sessions" | "history"; layers: Layer[]; paneMode: PaneMode };
 const TERMINAL: Drawn = { mainView: "sessions", layers: [], paneMode: "hidden" };
+const SHUT = { owner: "one", open: false, expanded: null as string | null };
 
 /**
  * `coversAt` says which tabs have an expanded pane. As in the window, the pane's mode is told by an effect, so it reaches
  * the hook one render after what set it.
  */
-function mount(first: RowModel[], selected: string | undefined, coversAt: (id: string | undefined, drawn: Drawn) => PaneMode = (_, drawn) => drawn.paneMode) {
+function mount(first: RowModel[], selected: string | undefined, coversAt: (id: string | undefined, drawn: Drawn) => PaneMode = (_, drawn) => drawn.paneMode, up = true) {
   let rows = first;
   let id = selected;
   let drawn = TERMINAL;
-  let pane = "pane";
+  let pane = SHUT;
   const h = mountHook(() => {
     const [paneMode, setPaneMode] = useState<PaneMode>("hidden");
-    const mode = coversAt(id, drawn);
+    const mode = up ? coversAt(id, drawn) : "hidden";
     useEffect(() => setPaneMode(mode), [mode]);
-    return useHeededDones(rows, { ...drawn, paneMode, selected: id ?? null }, pane);
+    return useHeededDones(rows, up ? { ...drawn, paneMode, selected: id ?? null, pane } : null);
   });
-  const read = () => h.flush().map((r) => r.heeded === true);
+  const read = () => h.flush().rows.map((r) => r.heeded === true);
   return {
     heeded: read,
+    /** The person's step to a tab, as `pick` takes it. */
+    heed(tab: string) {
+      h.current.heed(tab);
+      return read();
+    },
     next(list: RowModel[], select: string | undefined = id) {
       rows = list;
       id = select;
       h.rerender();
       return read();
     },
-    /** The rows and what of the pane changed, in one render. */
-    arrive(list: RowModel[], nextPane: string) {
+    /** The rows and what of the pane changed, in one render, with the window drawn by then. */
+    arrive(list: RowModel[], nextPane: Partial<typeof SHUT> = {}) {
       rows = list;
-      pane = nextPane;
+      pane = { ...pane, ...nextPane };
+      up = true;
       h.rerender();
       return read();
     },
@@ -157,8 +164,8 @@ describe("useHeededDones: an unread Done the person has clicked", () => {
   it("returns the rows it was given while no Done is flagged", () => {
     stubWindow();
     const rows = two("working");
-    const h = mountHook(() => useHeededDones(rows, { ...TERMINAL, selected: "one" }, "pane"));
-    expect(h.current).toBe(rows);
+    const h = mountHook(() => useHeededDones(rows, { ...TERMINAL, selected: "one", pane: SHUT }));
+    expect(h.current.rows).toBe(rows);
     h.unmount();
   });
 
@@ -199,21 +206,50 @@ describe("useHeededDones: an unread Done the person has clicked", () => {
   });
 
   // The pane's mode is a render late: neither a tab whose pane is expanded nor History closing over a pane that covers
-  // may count in the render before the mode arrives.
-  it("does not flag the Done of a tab that is selected under its own expanded pane", () => {
+  // may count in the render before the mode arrives. The selection here moves with no step of the person's.
+  it("does not flag the Done of a tab that comes to be selected under its own expanded pane", () => {
     stubWindow();
     const h = mount(two("done-unseen"), "two", (id) => (id === "one" ? "cover" : "beside"));
     expect(h.next(two("done-unseen"), "one")).toEqual([false, false]);
     h.unmount();
   });
 
-  // The window is drawn only once the sessions have loaded, so no mode has been told before the first rows.
-  it("does not flag a Done that arrives with the window, whose saved pane covers the terminal", () => {
+  // After a reload the list can come before the saved layout: its first tab stands in, and no window is drawn to look at.
+  it("counts nothing before the window is drawn, not even a step", () => {
     stubWindow();
-    let drawnYet = false;
-    const h = mount([], "one", () => (drawnYet ? "cover" : "hidden"));
-    drawnYet = true;
-    expect(h.arrive(two("done-unseen"), "drawn")).toEqual([false, false]);
+    const h = mount(two("done-unseen"), "one", () => "cover", false);
+    expect(h.heeded()).toEqual([false, false]);
+    expect(h.heed("one")).toEqual([false, false]);
+    // Drawn, with the saved pane over the terminal: its mode is still a render away.
+    expect(h.arrive(two("done-unseen"))).toEqual([false, false]);
+    h.unmount();
+  });
+
+  it("does not flag a Done that arrives as the pane is expanded over the terminal", () => {
+    stubWindow();
+    let expanded = false;
+    const h = mount(two("working"), "one", () => (expanded ? "cover" : "beside"));
+    expanded = true;
+    expect(h.arrive(two("done-unseen", { finished: 2 }), { open: true, expanded: "files" })).toEqual([false, false]);
+    h.unmount();
+  });
+
+  // The owner's "until you click it": a step of the person's to the tab is the click, whatever lies over its terminal.
+  it("flags the Done the person goes to under its cover, though it was selected already, and the next one calls again", () => {
+    stubWindow();
+    const h = mount(two("done-unseen"), "one", () => "cover");
+    expect(h.heeded()).toEqual([false, false]);
+    expect(h.heed("one")).toEqual([true, false]);
+    expect(h.next(two("done-unseen", { finished: 2 }))).toEqual([false, false]);
+    expect(h.heed("one")).toEqual([true, false]);
+    h.unmount();
+  });
+
+  // A banner or a tray entry is clicked while another window is in front.
+  it("flags the Done the person goes to before StackADE is in front", () => {
+    stubWindow(false);
+    const h = mount(two("done-unseen"), "two");
+    expect(h.heed("one")).toEqual([true, false]);
     h.unmount();
   });
 

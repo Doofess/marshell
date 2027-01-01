@@ -311,10 +311,13 @@ export function LiveApp() {
   const [menu, setMenu] = useState<MenuState>(null);
   const mainViewRef = useRef(mainView);
   mainViewRef.current = mainView;
+  // Set further down, by what holds the Dones the person has clicked.
+  const heedRef = useRef<(id: string) => void>(() => {});
   const pick = useCallback(
     (id: string) => {
       setMainView("sessions");
       setLinkHeld(false);
+      heedRef.current(id);
       selectRef.current(id);
       dispatch({ type: "select", tabId: id });
     },
@@ -889,8 +892,10 @@ export function LiveApp() {
   const viewFacts: Omit<OnScreenFacts, "windowFocused"> = { mainView, layers, paneMode, selected: focusedId || null, selectedAtLastLine, panel: panelTab?.tabId ?? null, panelAtLastLine };
   terminalsHiddenRef.current = mainAreaHidden(viewFacts);
   // The Done of a tab the person clicked stops calling, before the flash reads whether a row calls.
-  // The window is drawn only once all of `endpoint`, `settled` and `loaded` are in, and it is what tells the pane's mode.
-  const sidebarRows = useRowFlash(useHeededDones(taskRows, viewFacts, `${Boolean(endpoint && settled && loaded)}|${owner.key}|${view.pane.open}|${stack.expanded}`));
+  // The window is drawn only once all of `endpoint`, `settled` and `loaded` are in: before that nothing was there to click.
+  const heeding = useHeededDones(taskRows, endpoint && settled && loaded ? { ...viewFacts, pane: { owner: owner.key, open: view.pane.open, expanded: stack.expanded } } : null);
+  heedRef.current = heeding.heed;
+  const sidebarRows = useRowFlash(heeding.rows);
   const shownTerminal = selectedOnScreen({ ...viewFacts, windowFocused: true });
   const shownTerminalRef = useRef(shownTerminal);
   shownTerminalRef.current = shownTerminal;
@@ -1897,6 +1902,8 @@ export function LiveApp() {
   const applyNav = (effect: NavEffect) => {
     switch (effect.type) {
       case "select-pane": {
+        // Released on the row of the tab on screen: the person's step to it (#801), though nothing is there to pick.
+        if (effect.from === "row" && focusedId !== undefined) heedRef.current(focusedId);
         // The key was pressed inside the side pane: leaving it may hide it. An expanded panel covers the terminal, so a release on
         // the terminal puts it back wherever the keyboard was, and one on the session's own row keeps it and goes into it. A session
         // picked in the sidebar otherwise goes straight to its terminal.
