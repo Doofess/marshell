@@ -1,7 +1,23 @@
+import { invoke } from "@tauri-apps/api/core";
 import type { Terminal } from "@xterm/xterm";
+import type { Endpoint } from "../../generated/Endpoint";
 
 /** The left button in `MouseEvent.button`. */
 const LEFT = 0;
+
+/**
+ * The next copy's number, one count for every terminal of the window and the Sidebar Shell. The app drops a copy that a higher number has
+ * overtaken. It starts at the time, so a page that was loaded again counts on from above the last one's.
+ */
+let nextCopy = Date.now();
+
+/**
+ * On Windows the app writes it: the browser's own write never settles once the button was held for some seconds (#792). The app has no
+ * such command elsewhere. Guard: the text is never logged, since it can be a password, and both callers keep an empty one from here, which
+ * would empty the clipboard.
+ */
+const toClipboard = (text: string, platform: Endpoint["platform"]): Promise<void> =>
+  platform === "windows" ? invoke<void>("write_clipboard_text", { text, order: nextCopy++ }) : navigator.clipboard.writeText(text);
 
 export type Highlight = {
   /** Copies what is highlighted and clears it: false, and nothing done, with no highlight. */
@@ -18,6 +34,7 @@ export type Highlight = {
  */
 export function trackHighlight(
   term: Pick<Terminal, "hasSelection" | "getSelection" | "clearSelection" | "onSelectionChange" | "textarea">,
+  platform: Endpoint["platform"],
   element: HTMLElement,
   on: () => boolean,
   tell: (text: string) => void,
@@ -33,8 +50,9 @@ export function trackHighlight(
   };
   const text = () => taken ?? term.getSelection();
   const write = () =>
-    navigator.clipboard.writeText(text()).then(
+    toClipboard(text(), platform).then(
       () => live,
+      // Guard: these words alone, whatever reason the app or the browser gives (#792).
       () => {
         if (live) tell("Couldn't copy.");
         return false;
