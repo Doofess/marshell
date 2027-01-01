@@ -305,3 +305,28 @@ describe.each([
     SLOW_MS,
   );
 });
+
+// The owner's "until you click it" (#801): the row of the tab already selected, under a side pane that covers its terminal.
+describe("a click on the tab that is already selected", () => {
+  const done = tab("a", {
+    turns: { finished: 1, seen: 0, oldest_unread_ms: 1 },
+    live: { state: "done", phrase: "", since_ms: 1, recap: null, model: null, effort: null, context_pct: null, five_hour_pct: null, five_hour_resets_at: null, seven_day_pct: null, subagents: 0 },
+  });
+  const heeded = () => seen.window!.rows!.find((r) => r.id === "a")!.heeded === true;
+
+  it(
+    "ends its Done's pulse",
+    () =>
+      withWindow([tab("a"), tab("b")], async () => {
+        doc.visibilityState = "visible";
+        await select("a");
+        seen.window!.onPaneMode!("cover");
+        await settle();
+        await frame(done, tab("b"));
+        expect(heeded()).toBe(false);
+        await select("a");
+        expect(heeded()).toBe(true);
+      }),
+    SLOW_MS,
+  );
+});
