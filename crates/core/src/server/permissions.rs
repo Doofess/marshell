@@ -62,6 +62,7 @@ pub(super) fn decide(st: &AppState, rid: &str, decision: PermissionDecision) -> 
                     next.since_ms = now_ms();
                 }
                 next.state = LiveState::Working;
+                next.woken = false;
                 next.phrase = "Thinking".to_string();
                 next.detail = None;
                 Some(next)

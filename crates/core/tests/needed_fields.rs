@@ -177,6 +177,7 @@ fn status_of(agent: &str, body: &Value) -> String {
         seven_day_pct: None,
         subagents: 0,
         subagents_finished: 0,
+        woken: false,
     };
     let befores = [
         None,

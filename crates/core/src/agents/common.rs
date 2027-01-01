@@ -5,6 +5,7 @@ use serde_json::Value;
 use stackade_protocol::api::{LiveState, LiveStatus};
 use stackade_protocol::hook::{DiffKind, DiffLine, PermissionDetail};
 use std::fmt;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 
 /// The edit that deletes a status line chain file with a hook removal. It is there only when the file exists
@@ -394,6 +395,13 @@ pub(crate) fn wants(phrase: &str) -> String {
         .unwrap_or_else(|| "Wants to Use a Tool".to_string())
 }
 
+/// What the core keeps of a person's message, never its text: enough to tell it from another one while the app runs.
+pub(crate) fn fingerprint(text: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
+}
+
 /// The status a session has before anything is known.
 pub(crate) fn blank(now_ms: u64) -> LiveStatus {
     LiveStatus {
@@ -410,6 +418,7 @@ pub(crate) fn blank(now_ms: u64) -> LiveStatus {
         seven_day_pct: None,
         subagents: 0,
         subagents_finished: 0,
+        woken: false,
     }
 }
 

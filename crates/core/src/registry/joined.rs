@@ -24,8 +24,10 @@ use super::plan::Plan;
 use super::program_status::Standing;
 use super::question::{Asked, Said};
 use super::reported_end::End;
-use super::{Entry, Registry, ViewSource, turns};
-use crate::agents::common::{WAITING_PHRASE, WORKING, blank};
+use super::{Entry, Registry, Reporter, ViewSource, turns};
+use crate::agents::antigravity;
+use crate::agents::claude::turns::{Prompt, Turns};
+use crate::agents::common::{WAITING_PHRASE, WORKING, blank, fingerprint};
 use crate::pty::{BlockedKind, ReportedState, StatusReport};
 use serde_json::Value;
 use stackade_protocol::api::{Attention, LiveState, LiveStatus, SessionState, SessionsSnapshot};
@@ -66,6 +68,10 @@ pub(super) struct Joined {
     pub(super) plan: Plan,
     /// How the turn ends, where only the harness's reports say it (#799).
     pub(super) end: End,
+    /// Who started Claude Code's turns (#813).
+    turns: Turns,
+    /// What Antigravity's last `Stop` left at work (#813).
+    pub(super) agy_turns: antigravity::turns::Turns,
 }
 
 #[derive(Debug)]
@@ -97,6 +103,7 @@ pub(super) fn said(state: LiveState, phrase: &str, since_ms: u64) -> Said {
         phrase: phrase.to_string(),
         detail: None,
         since_ms,
+        woken: false,
     }
 }
 
@@ -133,13 +140,6 @@ impl Joined {
     pub(super) fn message_starts(&mut self) {
         self.interrupted = None;
         self.message = true;
-    }
-
-    /// A subagent's wait took the place of `done`, its parent's finished turn, before the row said it: a no gives it to the
-    /// row, and only then is it counted.
-    pub(super) fn finished_until_a_no(&mut self, done: &LiveStatus) {
-        self.finished = Some(Said::of(done));
-        self.end.uncounted = true;
     }
 
     /// The session's own turn is over, or a new one starts: its own prompts are gone, and a subagent's may still show.
@@ -245,7 +245,7 @@ impl Entry {
             .map(|live| live.since_ms);
         self.joined.over.extend(waiting);
         // A subagent asked after its parent's turn had ended, and nothing says that another one works: the row says that
-        // turn again, which was told and counted, but for one of Antigravity whose Done was held until that wait.
+        // turn again, which was told and counted, but for one of Antigravity whose `Stop` was no Done until now.
         let rests = matches!(
             root,
             Some(ReportedState::Done | ReportedState::Error | ReportedState::Idle)
@@ -617,6 +617,8 @@ pub struct ReportedWaits {
     /// The time of each row's last finished turn that no look saw as Done, since something else took its place at once
     /// (`Entry::passed_done`).
     pub passed: HashMap<String, u64>,
+    /// The rows whose turn in `passed` background work brought (`LiveStatus::woken`).
+    pub passed_woken: HashSet<String>,
     /// The call that nobody saw in each row that says that its command ended (`Attention::ended`).
     pub calls: HashMap<String, Attention>,
     /// When a terminal program last called in each row (`Entry::called_ms`), also one whose call is over by now.
@@ -624,6 +626,28 @@ pub struct ReportedWaits {
 }
 
 impl Registry {
+    /// Hook event `body` arrived at `now_ms`, which had `prompt`, the person's words or the harness's own. True for a main
+    /// `Stop` whose turn background work brought (#813, `claude::turns`, `antigravity::turns`). Call it for each event, in
+    /// the order they came: before the fold, which waits for the harness's version. Of the prompt no text is kept.
+    pub fn brought_by_background_work(
+        &self,
+        by: Reporter<'_>,
+        body: &Value,
+        prompt: Option<&str>,
+        now_ms: u64,
+    ) -> bool {
+        let mut state = self.state.lock().unwrap();
+        let Some(entry) = state.folding_mut(by) else {
+            return false;
+        };
+        match by.agent {
+            Some("claude") => entry.joined.turns.hear(body, prompt.map(Prompt::of), now_ms),
+            Some("antigravity") => entry.joined.agy_turns.hear(body, prompt.map(fingerprint)),
+            // Codex CLI starts no turn by itself but for its `/goal`, which is the person's.
+            _ => false,
+        }
+    }
+
     /// The rows as the notifier looks at them, and what it needs beside them. Read in one step: the words of a hook that
     /// came between two would be missed.
     pub fn snapshot_to_tell(&self) -> (SessionsSnapshot, ReportedWaits) {
@@ -650,6 +674,7 @@ impl Registry {
                 let passed = |entry: &Entry| Some((entry.info.tab_id.clone(), entry.passed_done?));
                 state.open.iter().filter_map(passed).collect()
             },
+            passed_woken: tabs(&|entry| entry.passed_woken),
             calls: {
                 let call = |entry: &Entry| Some((entry.info.tab_id.clone(), entry.call_behind_the_end()?.clone()));
                 state.open.iter().filter_map(call).collect()

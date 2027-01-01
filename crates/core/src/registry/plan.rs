@@ -200,6 +200,7 @@ impl Plan {
             phrase: PLAN_TO_START.to_string(),
             detail: None,
             since_ms,
+            woken: false,
         };
         says.put_on(live);
     }

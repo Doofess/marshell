@@ -4,16 +4,22 @@
 //!   message's `working` it also ends the turn by which StackADE tells the next conversation of the tab from one that runs
 //!   inside a turn (`Entry::conversation_starts`, `Cut`). Without that, what `/clear` or `/resume` starts after an Esc was
 //!   taken for the latter, and the row stood still through the whole conversation.
-//! - It asks for a review of its plan right after the turn's `Stop`, and a `Stop` comes while a subagent still works, which
-//!   may ask next. So the Done of such a `Stop` is held until the report says how the turn ended, or for
-//!   `AppState::done_settle`, and the wait shows in its place. Whatever else ends the hold (a message, another
-//!   conversation, live status off, the harness gone) counts and tells that Done as if it had never been held.
-//! - `working` after such a wait means that it goes on, though its hook comes later or, for a subagent, never.
+//! - It asks for a review of its plan right after the turn's `Stop`. So the Done of a turn that wrote one is held until the
+//!   report says how the turn ended, or for `AppState::done_settle`, and the wait shows in its place. Whatever else ends the
+//!   hold (a message, another conversation, live status off, the harness gone) counts and tells that Done as if it had never
+//!   been held.
+//! - A `Stop` that comes while a subagent or a command still works (`fullyIdle: false`) is no Done (#813): the row waits for
+//!   the one that says all of it is over. Where that one never comes, a report ends the wait: `done` and `error` as what they
+//!   say, `idle` as cut short, or after a subagent's permission as the Done of the turn in front. So do a message, another
+//!   conversation, live status off and the harness's exit, with no Done. No timer does: a command may run for an hour.
+//! - `working` after a wait that followed a `Stop` means that it goes on, though its hook comes later or, for a subagent,
+//!   never.
 //!
-//! A version that reports nothing holds nothing: its `Stop` reads Done at once. None of this says that a wait is over: the
-//! guard on StackADE's own typing goes by the report itself (`Entry::reports_a_wait`).
+//! A version that reports nothing holds nothing: its `Stop` reads Done at once where nothing is left at work. None of this
+//! says that a wait is over: the guard on StackADE's own typing goes by the report itself (`Entry::reports_a_wait`).
 
 use super::joined::{HOOK_COMES_LATE, said};
+use super::program_status::now_ms;
 use super::question::Said;
 use super::{Entry, Registry, Reporter, ViewSource, turns};
 use crate::agents::antigravity::status::{PLAN_TO_REVIEW, asks_for_review, reviewing, still_works};
@@ -34,7 +40,7 @@ pub(super) struct End {
     works_on: bool,
     /// The turn's Done is held (`Entry::holds_end`), and whether the person saw the tab as it came.
     held: Option<bool>,
-    /// The Done that a subagent's wait took the place of (`Joined::finished`) is still to be counted.
+    /// The Done that a no to a subagent's permission gives the row (`Joined::finished`) is still to be counted.
     pub(super) uncounted: bool,
     /// The row says Working by the reports alone, since the turn's `Stop`.
     pub(super) resumed: bool,
@@ -197,31 +203,30 @@ impl Entry {
         }
     }
 
-    /// Whether `next`, the Done that event `body` folded to, is held until the harness reports how the turn ended. One that
-    /// is no end, since a subagent of it already asks, reads Working.
-    pub(super) fn holds_end(&mut self, body: &Value, next: &mut LiveStatus, view: &ViewSource) -> bool {
-        let done = event_of(body) == "Stop" && next.state == LiveState::Done;
-        if !(done && self.reports_its_ends() && self.hears_reports()) {
+    /// Whether `next`, what event `body` folded to, is a Done that is held until the harness reports how the turn ended. One
+    /// that leaves something at work is no Done: what ends it may be a report alone, or a no to its subagent's permission,
+    /// which gives the row a Done of this moment.
+    pub(super) fn holds_end(&mut self, body: &Value, next: &LiveStatus, view: &ViewSource) -> bool {
+        if event_of(body) != "Stop" || !self.reports_its_ends() {
             return false;
         }
-        let end = &self.joined.end;
-        let (works_on, may_wait) = (end.works_on, end.works_on || end.asks.is_some());
-        match self.root_state() {
-            Some(ReportedState::Working) if may_wait => {
-                self.pending_done = Some(next.clone());
-                self.joined.end.held = Some(turns::on_screen(&view(), &self.info.tab_id));
-                true
-            }
-            Some(ReportedState::Blocked) if works_on => {
-                self.joined.finished_until_a_no(next);
-                self.joined.end.resumed = true;
-                let working = self.hooked.as_ref().filter(|live| live.state == LiveState::Working);
-                let since_ms = working.map_or(next.since_ms, |live| live.since_ms);
-                said(LiveState::Working, WAITING_PHRASE, since_ms).put_on(next);
-                false
-            }
-            _ => false,
+        let end = &mut self.joined.end;
+        if end.works_on && next.state == LiveState::Working {
+            end.resumed = true;
+            end.uncounted = true;
+            let done = said(LiveState::Done, "Done", now_ms());
+            self.joined.finished = Some(Said { woken: true, ..done });
+            return false;
         }
+        let held = next.state == LiveState::Done
+            && end.asks.is_some()
+            && self.hears_reports()
+            && self.root_state() == Some(ReportedState::Working);
+        if held {
+            self.pending_done = Some(next.clone());
+            self.joined.end.held = Some(turns::on_screen(&view(), &self.info.tab_id));
+        }
+        held
     }
 
     /// What the row says goes, and a held Done with it. One of Antigravity's is a turn that finished: it is counted here and
@@ -233,6 +238,7 @@ impl Entry {
         if let Some(on_screen) = self.joined.end.held.take() {
             self.turn_state.count(&mut self.info.turns, done.since_ms, on_screen);
             self.passed_done = Some(done.since_ms);
+            self.passed_woken = done.woken;
         }
     }
 
@@ -242,21 +248,9 @@ impl Entry {
             return;
         }
         let state = self.root_state();
-        let works_on = self.joined.end.works_on;
         if self.pending_done.is_some() {
-            match state {
-                Some(ReportedState::Working) => {}
-                Some(ReportedState::Blocked) if works_on => {
-                    if let Some(done) = self.pending_done.take() {
-                        self.joined.finished_until_a_no(&done);
-                    }
-                    self.goes_on(now_ms);
-                }
-                // Cut short while its subagent worked: `turn_left` says so.
-                Some(ReportedState::Idle) if works_on => self.pending_done = None,
-                _ => {
-                    self.settle_held();
-                }
+            if state != Some(ReportedState::Working) {
+                self.settle_held();
             }
             return;
         }
@@ -269,7 +263,11 @@ impl Entry {
             Some(ReportedState::Error) if self.joined.end.resumed => {
                 self.ends_as(said(LiveState::Error, "Error", now_ms));
             }
-            _ if self.joined.end.resumed => self.ends_as(said(LiveState::Done, "Done", now_ms)),
+            _ if self.joined.end.resumed => {
+                let woken = self.joined.agy_turns.left_at_work();
+                let done = said(LiveState::Done, "Done", now_ms);
+                self.ends_as(Said { woken, ..done });
+            }
             _ => {}
         }
     }
@@ -349,10 +347,11 @@ impl Registry {
         if let Some(entry) = state.status_mut(by.into())
             && entry.reports_its_ends()
             && moves_the_turn(body)
-            && let Some(held_ms) = entry.pending_done.as_ref().map(|done| done.since_ms)
+            && let Some((held_ms, woken)) = entry.pending_done.as_ref().map(|done| (done.since_ms, done.woken))
             && entry.settle_held()
         {
             entry.passed_done = Some(held_ms);
+            entry.passed_woken = woken;
             entry.show_and_count(false, &view);
             self.tx.send_replace(state.snapshot());
         }

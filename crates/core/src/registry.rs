@@ -331,6 +331,8 @@ pub struct Entry {
     /// When the last held Done began that something took off the row before it showed (`registry::reported_end`): the
     /// notifier tells it by this. A new process keeps it. Not serialized.
     passed_done: Option<u64>,
+    /// Whether background work brought that one (`LiveStatus::woken`). Not serialized.
+    passed_woken: bool,
     /// A `SessionStart`, or any later main-agent hook event but `SessionEnd`, has landed for the current process (a
     /// new process clears it). Claude Code runs its hooks only after its folder-trust dialog is answered. Not
     /// serialized.
@@ -579,6 +581,7 @@ impl Entry {
             waiting: false,
             pending_done: None,
             passed_done: None,
+            passed_woken: false,
             session_started: false,
             stuck: StuckTracker::default(),
             last_input: None,
@@ -1426,6 +1429,7 @@ impl Entry {
             live.phrase = done.phrase;
             live.detail = done.detail;
             live.since_ms = done.since_ms;
+            live.woken = done.woken;
             if done.recap.is_some() {
                 live.recap = done.recap;
             }
@@ -2052,6 +2056,7 @@ impl Registry {
                 waiting: false,
                 pending_done: None,
                 passed_done: None,
+                passed_woken: false,
                 session_started: false,
                 stuck: StuckTracker::default(),
                 last_input: None,
@@ -3379,6 +3384,8 @@ impl Registry {
             live.state = LiveState::Done;
             live.phrase = "Done".to_string();
             live.detail = None;
+            // The person's turn had ended before.
+            live.woken = true;
             live.since_ms = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_millis() as u64);
@@ -5918,6 +5925,7 @@ mod tests {
             seven_day_pct: None,
             subagents: 0,
             subagents_finished: 0,
+            woken: false,
         }
     }
 
