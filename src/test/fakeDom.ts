@@ -11,7 +11,7 @@ export class FakeNode {
   nodeValue: string | null = null;
   namespaceURI = "http://www.w3.org/1999/xhtml";
   private attributes = new Map<string, string>();
-  style: Record<string, unknown> = { setProperty() {}, removeProperty() {} };
+  style: Record<string, unknown> = { setProperty() {}, removeProperty() {}, getPropertyValue: () => "" };
   dataset: Record<string, string> = {};
   classList = { add() {}, remove() {}, toggle() {}, contains: () => false };
   value = "";
@@ -149,6 +149,9 @@ export function installFakeDom(): any {
   const view = {
     getComputedStyle: () => ({ direction: "ltr", getPropertyValue: () => "" }),
     matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+    ResizeObserver: Observer,
+    MutationObserver: Observer,
+    IntersectionObserver: Observer,
   };
   const win: any = {
     ...timers,
@@ -174,8 +177,6 @@ export function installFakeDom(): any {
     Element: FakeNode,
     HTMLElement: FakeNode,
     HTMLIFrameElement: win.HTMLIFrameElement,
-    ResizeObserver: Observer,
-    MutationObserver: Observer,
     localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
   };
   for (const [name, value] of Object.entries(globals)) vi.stubGlobal(name, value);

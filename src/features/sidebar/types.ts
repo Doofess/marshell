@@ -66,6 +66,8 @@ export type RowModel = {
   muted?: boolean;
   /** Its unread check came from Mark unread, not from a cycle finishing: the glyph does not draw it in. */
   marked?: boolean;
+  /** An unseen Done the person has clicked: it was selected with StackADE in front, so it neither tints nor pulses (#801). The check and the dot stay. */
+  heeded?: boolean;
   elevated?: boolean;
   mode?: Mode;
   model?: string;

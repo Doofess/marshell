@@ -1,6 +1,8 @@
+import { isValidElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { FIXTURES } from "../sidebar/fixtures";
+import { pulseRef } from "../sidebar/pulseClock";
 import type { RowModel } from "../sidebar/types";
 import { Rail } from "./Rail";
 
@@ -20,9 +22,36 @@ describe("Rail", () => {
     const h = renderToStaticMarkup(<Rail rows={[{ ...rows[0]!, status }]} needsYou={1} />);
     const [item] = h.match(/<button[^>]*rail__item[\s\S]*?<\/button>/g)!;
     expect(item).not.toContain("status-glyph");
-    expect(item).toContain("data-needs-you");
+    expect(item).toContain("data-calls");
     expect(item).toContain("data-pulse");
     expect(h.slice(h.indexOf("rail__badge"), h.indexOf("rail__item"))).toContain("status-glyph");
+  });
+  it("hands a pulsing item to the pulse's clock, and no other", () => {
+    const found: unknown[] = [];
+    const walk = (node: unknown) => {
+      if (Array.isArray(node)) node.forEach(walk);
+      else if (isValidElement<{ children?: unknown; ref?: unknown; className?: string }>(node)) {
+        if (node.type === "button" && node.props.className?.includes("rail__item")) found.push(node.props.ref);
+        walk(node.props.children);
+      }
+    };
+    walk(Rail({ rows, needsYou: 1 }));
+    // A wait, a working tab and an unseen Done.
+    expect(found).toEqual([pulseRef, undefined, pulseRef]);
+  });
+  // The owner's decision of 2027-01-01: the folded sidebar's item pulses for a Done nobody has seen, as the row does.
+  it("pulses an unseen Done and keeps its check, and neither tints nor pulses one the person marked unread", () => {
+    const done = rows[2]!;
+    const item = (row: RowModel) => renderToStaticMarkup(<Rail rows={[row]} needsYou={0} selectedId={row.id} />).match(/<button[^>]*rail__item[\s\S]*?<\/button>/)![0];
+    expect(item(done)).toContain("data-calls");
+    expect(item(done)).toContain("data-pulse");
+    expect(item(done)).toContain('data-kind="done-unseen"');
+    expect(item({ ...done, muted: true })).toContain("data-calls");
+    expect(item({ ...done, muted: true })).not.toContain("data-pulse");
+    for (const row of [{ ...done, marked: true }, { ...done, status: "done-seen" as const }]) {
+      expect(item(row)).not.toContain("data-calls");
+      expect(item(row)).not.toContain("data-pulse");
+    }
   });
   it("pulses an item as the row does: a session tab always, a shell tab only while it isn't the selected one, a muted tab never", () => {
     const pulses = (row: RowModel, props: { selectedId?: string; visibleIds?: string[] } = {}) =>
