@@ -14,11 +14,15 @@ const row = (status: GlyphKind, extra: Partial<RowModel> = {}): RowModel => ({
 
 describe("attentionFlashes", () => {
   it("does not flash the first snapshot", () => {
-    expect(attentionFlashes(null, [row("needs-permission")])).toEqual([]);
+    expect(attentionFlashes(null, [row("error")])).toEqual([]);
   });
   // A turn ending while the terminal is on screen is done-seen, and one ending off screen is done-unseen: both are Done and flash.
-  it.each<GlyphKind>(["needs-permission", "needs-question", "done-unseen", "done-seen", "error"])("flashes working → %s", (status) => {
+  it.each<GlyphKind>(["done-unseen", "done-seen", "error"])("flashes working → %s", (status) => {
     expect(attentionFlashes(new Map([["one", "working"]]), [row(status)])).toEqual(["one"]);
+  });
+  // #801: a wait pulses for as long as it lasts, which takes the place of the one flash. A shell command's end (#800) is one too.
+  it.each<GlyphKind>(["needs-permission", "needs-question"])("does not flash working → %s", (status) => {
+    expect(attentionFlashes(new Map([["one", "working"]]), [row(status)])).toEqual([]);
   });
   it.each<[GlyphKind, GlyphKind]>([
     ["working", "idle"], ["idle", "working"], ["needs-permission", "needs-permission"], ["done-unseen", "done-seen"],
@@ -37,14 +41,14 @@ describe("attentionFlashes", () => {
   it("flashes a Done that finished another cycle and kept its check", () => {
     expect(attentionFlashes(new Map([["one", "done-unseen"]]), [row("done-unseen", { finished: 3 })], new Map([["one", 2]]))).toEqual(["one"]);
   });
-  it("skips a muted row entering needs-permission", () => {
-    expect(attentionFlashes(new Map([["one", "working"]]), [row("needs-permission", { muted: true })])).toEqual([]);
+  it("skips a muted row entering error", () => {
+    expect(attentionFlashes(new Map([["one", "working"]]), [row("error", { muted: true })])).toEqual([]);
   });
   it("skips a new row", () => {
-    expect(attentionFlashes(new Map([["other", "working"]]), [row("needs-permission")])).toEqual([]);
+    expect(attentionFlashes(new Map([["other", "working"]]), [row("error")])).toEqual([]);
   });
   it("does not flash ten rows restored together", () => {
-    const rows = Array.from({ length: 10 }, (_, i) => row("needs-permission", { id: String(i) }));
+    const rows = Array.from({ length: 10 }, (_, i) => row("error", { id: String(i) }));
     expect(attentionFlashes(new Map(), rows)).toEqual([]);
   });
 });
@@ -61,7 +65,7 @@ describe("useRowFlash", () => {
     let rows = [row("working")];
     const h = mountHook(() => useRowFlash(rows));
     expect(h.current[0]!.flash).toBeFalsy();
-    rows = [row("needs-permission")];
+    rows = [row("error")];
     h.rerender();
     expect(h.current[0]!.flash).toBe(true);
     expect(rows[0]!.flash).toBeUndefined();
@@ -87,16 +91,16 @@ describe("useRowFlash", () => {
     h.unmount();
   });
 
-  it("restarts a flash next frame when a row needs you again within 600 ms", () => {
+  it("restarts a flash next frame when a row finishes again within 600 ms", () => {
     frames();
     let rows = [row("working")];
     const h = mountHook(() => useRowFlash(rows));
-    rows = [row("needs-permission")];
+    rows = [row("done-unseen")];
     h.rerender();
     vi.advanceTimersByTime(200);
     rows = [row("working")];
     h.rerender();
-    rows = [row("needs-question")];
+    rows = [row("error")];
     expect(h.rerender()[0]!.flash).toBeFalsy();
     vi.advanceTimersByTime(16);
     expect(h.flush()[0]!.flash).toBe(true);
@@ -131,7 +135,7 @@ describe("useRowFlash", () => {
     const h = mountHook(() => useRowFlash(rows));
     rows = [row("error"), row("error", { id: "two" })];
     h.rerender();
-    rows = [row("needs-permission"), row("error", { id: "two" })];
+    rows = [row("done-unseen"), row("error", { id: "two" })];
     h.rerender();
     h.unmount();
     expect(vi.getTimerCount()).toBe(0);

@@ -1,6 +1,5 @@
 import { shouldAnnounce, type AnnounceKind, type AnnounceMode } from "../../components/a11y/announce-policy";
-import { GLYPHS } from "../../components/StatusGlyph/glyphs";
-import { spokenLabel } from "../sidebar/labels";
+import { spokenLabel, statusLabel } from "../sidebar/labels";
 import { inSentence } from "../sessions/phraseCase";
 import type { RowModel } from "../sidebar/types";
 
@@ -30,7 +29,8 @@ export function kindOf(status: RowModel["status"]): AnnounceKind {
 export function sessionAnnouncement(row: RowModel | null): string {
   if (!row) return "";
   if (row.status === "needs-permission") return `${row.name} is waiting for your approval`;
-  if (row.status === "needs-question") return `${row.name} has a question`;
+  // A command's end is no question (#801): it is said in the row's own words, "Command Finished".
+  if (row.status === "needs-question") return row.commandEnded ? `${row.name}, ${inSentence(row.phrase)}` : `${row.name} has a question`;
   if (row.status === "error") return `${row.name} has stopped`;
   if (row.status === "ended") return `${row.name} has ended`;
   return "";
@@ -41,7 +41,8 @@ function placedNeed(row: RowModel): string {
   const needs = sessionAnnouncement(row);
   if (!needs) return "";
   // A repeated name is read with its place, then the need: "billing · pwsh, 2 of 3, is waiting for your approval".
-  if (row.twin) return `${spokenLabel(row)},${needs.slice(row.name.length)}`;
+  const rest = needs.slice(row.name.length);
+  if (row.twin) return `${spokenLabel(row)}${rest.startsWith(",") ? "" : ","}${rest}`;
   // The need already names the terminal; the project goes in front of it when there is one.
   return row.project ? `${row.project} · ${needs}` : needs;
 }
@@ -57,7 +58,8 @@ export function switchAnnouncement(row: RowModel | null): string {
  * arrival says the phrase; an ordinary switch says what `switchAnnouncement` does.
  */
 export function arrivalAnnouncement(row: RowModel): string {
-  const phrase = inSentence(row.phrase).replace(/`/g, "");
+  // A command's end is already said with its phrase (#801).
+  const phrase = row.commandEnded ? "" : inSentence(row.phrase).replace(/`/g, "");
   return phrase ? `${switchAnnouncement(row)}. ${phrase}` : switchAnnouncement(row);
 }
 
@@ -66,7 +68,7 @@ export function statusSentence(row: RowModel | null): string {
   if (!row) return "No terminal selected";
   // A recognised harness has no status to read: its name and phrase only.
   const phrase = inSentence(row.phrase);
-  return row.status === "none" ? `${spokenLabel(row)}. ${phrase}`.trim() : `${spokenLabel(row)}: ${GLYPHS[row.status].label}. ${phrase}`;
+  return row.status === "none" ? `${spokenLabel(row)}. ${phrase}`.trim() : `${spokenLabel(row)}: ${statusLabel(row.status, row.commandEnded)}. ${phrase}`;
 }
 
 /** A request can arrive in a session that is not the focused one; when the count of sessions that need you rises, say so. */

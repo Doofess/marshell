@@ -72,6 +72,7 @@ export function laneEntries(views: PermissionView[], rows: RowModel[], now: numb
       state: { phase: "pending" },
       terminalOnly: true,
       asks: row.status === "needs-permission" ? "permission" : "question",
+      ...(row.commandEnded ? { commandEnded: true } : {}),
     });
   }
   // Array.sort is stable, so equal waits keep the core's order.

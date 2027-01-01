@@ -19,6 +19,17 @@
   0%, 100% { opacity: 1; }
   40% { opacity: 0.35; }
 }
+/* A row that needs the person breathes between a faint tint and the steady one, until the wait ends (#801). Only the colour
+   moves, so it costs no layout. */
+@keyframes wait-pulse {
+  0%, 100% { background-color: var(--pulse-low); }
+  50% { background-color: var(--signal-tint); }
+}
+/* The folded sidebar's item breathes the same way, through the one colour its fill and its unread dot's gap read. */
+@keyframes rail-pulse {
+  0%, 100% { --wait-fill: var(--pulse-low); }
+  50% { --wait-fill: var(--signal-tint); }
+}
 /* No "to" frame: the flash fades into whatever background the row has (needs-you tint, selection, none). */
 @keyframes row-flash {
   from { background-color: var(--signal-flash); }
@@ -155,6 +166,13 @@
   }
   :root:not([data-motion="reduce"]) .session-row[data-flash] {
     animation: row-flash var(--dur-flash) var(--ease-out) 1;
+  }
+  /* After the flash, so a Done still flashing when a wait starts gives way to the pulse, which never passes 12%. */
+  :root:not([data-motion="reduce"]) .session-row[data-pulse] {
+    animation: wait-pulse var(--dur-needs-you) ease-in-out infinite;
+  }
+  :root:not([data-motion="reduce"]) .rail__item[data-pulse] {
+    animation: rail-pulse var(--dur-needs-you) ease-in-out infinite;
   }
   /* A muted session's badge does not bounce (docs/PLAN.md "Sidebar rows"). */
   :root:not([data-motion="reduce"]) .session-row[data-muted] .status-glyph {

@@ -31,6 +31,43 @@ describe("SessionRow.css (final review)", () => {
   });
 });
 
+// #801: a waiting row's fill pulses between a faint tint and the blocked rows' 12%, and no higher.
+describe("SessionRow.css (a waiting row's pulse, #801)", () => {
+  const motion = readFileSync(new URL("../../styles/motion.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const tokens = readFileSync(new URL("../../styles/tokens.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const keyframes = (name: string) => new RegExp(`@keyframes ${name} \\{([\\s\\S]*?)\\n\\}`).exec(motion)?.[1] ?? "";
+
+  it("keeps the length and the strength in one token each, the strength below the 12% the fill never passes", () => {
+    expect(tokens.match(/--dur-needs-you:\s*[\d.]+s;/g)).toHaveLength(1);
+    expect(Number(/--pulse-faint:\s*([\d.]+)%;/.exec(tokens)?.[1])).toBeLessThan(12);
+    expect(rule(".session-row")).toMatch(/--pulse-low:\s*color-mix\(in oklch, var\(--signal\) var\(--pulse-faint\), transparent\)/);
+  });
+  it("moves only the fill, between the faint tint and the steady one", () => {
+    const frames = keyframes("wait-pulse");
+    const declared = [...frames.matchAll(/([\w-]+)\s*:\s*([^;]+);/g)].map((m) => `${m[1]}: ${m[2]}`);
+    expect(declared.sort()).toEqual(["background-color: var(--pulse-low)", "background-color: var(--signal-tint)"]);
+  });
+  it("runs on a pulsing row for as long as it is one, in the token's length, after the one-time flash so it wins", () => {
+    expect(motion).toMatch(/:root:not\(\[data-motion="reduce"\]\) \.session-row\[data-pulse\] \{\s*animation: wait-pulse var\(--dur-needs-you\) ease-in-out infinite;/);
+    expect(motion.indexOf(".session-row[data-pulse]")).toBeGreaterThan(motion.indexOf("animation: row-flash var"));
+  });
+  it("leaves the steady 12% tint where nothing pulses: reduced motion, a muted tab, a selected shell tab", () => {
+    expect(rule(".session-row[data-blocked]")).toContain("background-color: var(--signal-tint)");
+    const reduced = motion.slice(motion.indexOf("@media (prefers-reduced-motion: reduce)"));
+    expect(reduced).not.toContain("data-pulse");
+  });
+  it("draws a steady bar in a system colour at the start of a waiting row in forced colors, needing no background", () => {
+    const fc = css.slice(css.indexOf("@media (forced-colors: active)"));
+    const selector = ".session-row[data-needs-you] .session-row__stripe {";
+    const i = fc.indexOf(selector);
+    expect(i).toBeGreaterThan(-1);
+    const bar = fc.slice(i, fc.indexOf("}", i));
+    expect(bar).toMatch(/border-inline-start:\s*6px solid CanvasText/);
+    expect(bar).not.toContain("background");
+    expect(bar).not.toContain("animation");
+  });
+});
+
 describe("SessionRow.css (blocked rows)", () => {
   it("adds no second edge line: the brand stripe is the only mark at the edge", () => {
     expect(css).not.toContain("::before");

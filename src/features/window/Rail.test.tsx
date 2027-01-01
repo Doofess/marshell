@@ -12,8 +12,30 @@ describe("Rail", () => {
     const items = h.match(/<button[^>]*rail__item[\s\S]*?<\/button>/g)!;
     expect(items.length).toBe(3);
     for (const item of items) expect(item).toMatch(/class="agent-mark"[^>]*width="20"/);
-    expect(items[0]).toMatch(/class="status-glyph"[^>]*width="12"/);
+    expect(items[2]).toMatch(/class="status-glyph"[^>]*width="12"/);
     expect(h).not.toContain("data-mono");
+  });
+  // #801: a waiting tab's item pulses instead of wearing a small badge; the count at the top stays.
+  it.each<RowModel["status"]>(["needs-permission", "needs-question"])("draws no small badge on a %s item, and keeps the count at the top", (status) => {
+    const h = renderToStaticMarkup(<Rail rows={[{ ...rows[0]!, status }]} needsYou={1} />);
+    const [item] = h.match(/<button[^>]*rail__item[\s\S]*?<\/button>/g)!;
+    expect(item).not.toContain("status-glyph");
+    expect(item).toContain("data-needs-you");
+    expect(item).toContain("data-pulse");
+    expect(h.slice(h.indexOf("rail__badge"), h.indexOf("rail__item"))).toContain("status-glyph");
+  });
+  it("pulses an item as the row does: a session tab always, a shell tab only while it isn't the selected one, a muted tab never", () => {
+    const pulses = (row: RowModel, props: { selectedId?: string; visibleIds?: string[] } = {}) =>
+      renderToStaticMarkup(<Rail rows={[row]} needsYou={0} {...props} />).includes("data-pulse");
+    const session = rows[0]!;
+    const shell: RowModel = { ...session, agent: "powershell" };
+    expect(pulses(session, { selectedId: session.id })).toBe(true);
+    expect(pulses(shell, { selectedId: "other" })).toBe(true);
+    expect(pulses(shell, { selectedId: shell.id })).toBe(false);
+    // Under History no item is on screen, and the tab is still the selected one.
+    expect(pulses(shell, { selectedId: shell.id, visibleIds: [] })).toBe(false);
+    expect(pulses({ ...session, muted: true })).toBe(false);
+    expect(pulses(rows[1]!)).toBe(false);
   });
   it("labels each button with the same text the row has", () => {
     const h = renderToStaticMarkup(<Rail rows={rows} needsYou={1} />);

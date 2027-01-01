@@ -84,7 +84,13 @@ describe("laneEntries", () => {
     expect(entries).toHaveLength(2);
     expect(entries[1]).toMatchObject({ tab: "terminal", terminalOnly: true, detail: { kind: "question", question: "Build done", options: [] } });
     expect(needsYouCount(entries)).toBe(baseline + 1);
-    expect(attentionFlashes(new Map([[before.id, before.status]]), [attention])).toEqual(["terminal"]);
+    // A wait pulses for as long as it lasts and plays no one-time flash (#801).
+    expect(attentionFlashes(new Map([[before.id, before.status]]), [attention])).toEqual([]);
+  });
+  it("carries a command's end to its entry, and nothing to a program's call (#801)", () => {
+    const entry = (ended: boolean) => laneEntries([], [toRow(info({ attention: { message: "Command Finished", since_ms: NOW, ...(ended ? { ended: true } : {}) } }), [], undefined, NOW)], NOW)[0]!;
+    expect(entry(true)).toMatchObject({ commandEnded: true });
+    expect(entry(false)).not.toHaveProperty("commandEnded");
   });
   it("a row asking in its own terminal shows its phrase and what the phrase leaves out, and the phrase alone when there is none", () => {
     const asking = (patch: Partial<NonNullable<SessionInfo["live"]>>) =>

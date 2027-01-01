@@ -3,10 +3,11 @@ import type { RowModel, RowStatus } from "../sidebar/types";
 
 export const FLASH_MS = 600;
 
-const ATTENTION: ReadonlySet<RowStatus> = new Set(["needs-permission", "needs-question", "done-unseen", "done-seen", "error"]);
+// A wait isn't here: its row pulses for as long as it lasts (#801).
+const ATTENTION: ReadonlySet<RowStatus> = new Set(["done-unseen", "done-seen", "error"]);
 
 /**
- * The rows whose status just changed into one that wants the user's eye. A turn that ends while its terminal is seen reads done-seen
+ * The rows whose status just changed into Done or an error, which want the user's eye once. A turn that ends while its terminal is seen reads done-seen
  * and one that ends unseen reads done-unseen: both are Done. A move between the two is the person looking, or Mark unread, unless
  * the core's count of finished turns (`finished`, per row in `prevFinished`) went up: the sessions stream keeps only the latest
  * value, so a cycle can run between two snapshots and show as Done to Done. A rise is news, with the status the same or not.

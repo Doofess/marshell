@@ -126,6 +126,13 @@ describe("Palette: open terminals, found by their text", () => {
     for (const r of rows) expect(r).not.toContain("Ctrl+Shift+");
     expect(withSessions("", "mac").match(/data-kind="session"[\s\S]*?<\/li>/)![0]).not.toContain("palette__kbd");
   });
+  it("draws no question mark and says no question for a command's end (#801)", () => {
+    const h = renderToStaticMarkup(<Palette view={{ query: "", activeIndex: 0 }} sessions={[{ id: "s", name: "pwsh", project: "my-app", kind: "powershell", status: "needs-question", commandEnded: true }]} os="windows" />);
+    const row = h.match(/data-kind="session"[\s\S]*?<\/li>/)![0];
+    expect(row).toContain('data-kind="done-seen"');
+    expect(row).not.toMatch(/question/i);
+    expect(h).toMatch(/aria-label="Go to [^"]*, Needs you"/);
+  });
   it("marks a muted terminal's glyph, so its check does not play its draw here either", () => {
     const rows = (sessions: typeof PALETTE_SESSIONS) =>
       [...renderToStaticMarkup(<Palette view={{ query: "", activeIndex: 0 }} sessions={sessions} os="windows" />).matchAll(/<svg class="status-glyph"[^>]*>/g)].map((m) => m[0]);

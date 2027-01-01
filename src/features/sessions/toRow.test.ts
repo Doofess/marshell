@@ -63,6 +63,14 @@ describe("which rows are a plain shell at its prompt, so their name says no Idle
 });
 
 describe("toRow", () => {
+  // #801: a shell command's end (#800) is Needs you, and nothing asked: the row says so, so no page calls it a question.
+  it("marks a command's end, and no program's call", () => {
+    const ended = toRow(info({ attention: { message: "Command Finished", since_ms: 1000, ended: true } }), PROFILES);
+    expect(ended).toMatchObject({ status: "needs-question", phrase: "Command Finished", commandEnded: true });
+    expect(toRow(info({ attention: { message: "Build done", since_ms: 1000 } }), PROFILES)).not.toHaveProperty("commandEnded");
+    expect(rowLabel(ended)).toContain("Needs you.");
+    expect(rowLabel(ended)).not.toMatch(/question/i);
+  });
   it("attention on a plain shell is needs-question with its message", () => {
     for (const patch of [{}, { command: { kind: "running" } }, { command: { kind: "prompt", last_exit: 2 } }, { foreground: { program: "docker", command_line: "docker build .", agent: null } }] satisfies Partial<SessionInfo>[]) {
       const row = toRow(info({ ...patch, attention: { message: "Build done", since_ms: 1000 } }), PROFILES);

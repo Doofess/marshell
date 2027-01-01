@@ -160,6 +160,10 @@
   /* Vendor-mark loops while a session works (motion.css). */
   --dur-loop: 2s;
   --dur-loop-slow: 3.2s;
+  /* A row that needs the person (#801): one breath of its pulse, and the share of its colour at the faint end. The other end is
+     the 12% tint, which it never passes. */
+  --dur-needs-you: 3s;
+  --pulse-faint: 3%;
 
   /* Kept for existing components. */
   --dur-fast: 120ms;

@@ -225,7 +225,7 @@ function rowOf(info: SessionInfo, profiles: Profile[], setup: Partial<Record<Hoo
     const message = info.attention.message ?? "Wants Your Attention";
     // `limited` says the agent's own prompt raised this. The row's status is limited only where it has no live one.
     if (info.attention.limited === true && info.live === null) return { ...base, status: "needs-question", phrase: `${message} · ${LIMITED_NOTE}`, note: LIMITED_NOTE };
-    return { ...base, status: "needs-question", phrase: message };
+    return { ...base, status: "needs-question", phrase: message, ...(info.attention.ended ? { commandEnded: true } : {}) };
   }
   if (launched && harness !== null) {
     if (info.live !== null) return { ...base, ...liveRow(info.live, info.stuck, now) };

@@ -8,14 +8,13 @@ import { inRenameBox, keyboardAnchor, opensRowMenu } from "./rowMenu";
 import { selectsByCtrlSpace } from "./rowPick";
 import { formatAge, formatUsage, modeCaution, subagentsText } from "./format";
 import { rowLabel, rowTitle, UNREAD_TOOLTIP } from "./labels";
+import { needsYou, pulses } from "./pulse";
 import { splitForMiddle } from "./truncate";
 import type { Density, RowModel } from "./types";
 import "./SessionRow.css";
 
-const NEEDS_YOU = new Set(["needs-permission", "needs-question"]);
-
 /** Sessions that cannot continue without the user stand out from the rest of the list. */
-const blocked = (status: string) => (NEEDS_YOU.has(status) ? "needs-you" : status === "error" ? "error" : undefined);
+const blocked = (row: RowModel) => (needsYou(row.status) ? "needs-you" : row.status === "error" ? "error" : undefined);
 
 /** What a row needs to be dragged to a new place in the list (pointer events, so native file drop can be on). Left out, the row is not a drag source or a drop place. */
 export type RowDrag = {
@@ -39,6 +38,7 @@ export function SessionRow({
   row,
   density,
   selected = false,
+  selectedTab = selected,
   focused = false,
   tabStop = false,
   drag,
@@ -52,6 +52,8 @@ export function SessionRow({
   row: RowModel;
   density: Density;
   selected?: boolean;
+  /** The row of the selected tab, which it stays while History covers it and no row is marked `selected`. */
+  selectedTab?: boolean;
   /** The row of the session on screen. In forced colours its outline is solid; otherwise it looks like any selected row (#425). */
   focused?: boolean;
   tabStop?: boolean;
@@ -74,7 +76,9 @@ export function SessionRow({
   // The second line carries the count in a comfortable row; an expanded one shows it on its meta line instead.
   const lineSubagents = density !== "expanded" && row.subagents !== undefined;
   const hasMeta = Boolean(row.model || row.effort || row.mode === "plan" || caution || row.subagents !== undefined);
-  const time = row.waitingMs ?? (row.status === "done-unseen" || row.status === "done-seen" || row.status === "ended" ? row.ageMs : undefined);
+  // A waiting row shows no badge and no wait time: its fill pulses and its text says what is asked (#801).
+  const waits = needsYou(row.status);
+  const time = row.status === "done-unseen" || row.status === "done-seen" || row.status === "ended" ? row.ageMs : undefined;
   const branch = row.branch ? splitForMiddle(row.branch) : null;
   const reviewable = Boolean(row.task && onReview && !rename);
   const settable = Boolean(row.setupLink && onSetup && !rename);
@@ -93,8 +97,9 @@ export function SessionRow({
       data-agent={row.agent}
       data-nav-row={row.id}
       data-status={row.status}
-      data-needs-you={NEEDS_YOU.has(row.status) || undefined}
-      data-blocked={blocked(row.status)}
+      data-needs-you={waits || undefined}
+      data-blocked={blocked(row)}
+      data-pulse={pulses(row, selectedTab) || undefined}
       data-unread={row.unread || undefined}
       data-ended={row.status === "ended" || undefined}
       data-muted={row.muted || undefined}
@@ -176,7 +181,7 @@ export function SessionRow({
           {caution && <AuxGlyph kind="caution" label={caution} />}
           {row.muted && <AuxGlyph kind="muted" />}
           {/* A working session shows as its vendor mark moving, so it needs no glyph. */}
-          {row.status !== "working" && drawsGlyph(row.status) && <StatusGlyph kind={row.status} muted={row.muted} marked={row.marked} />}
+          {!waits && row.status !== "working" && drawsGlyph(row.status) && <StatusGlyph kind={row.status} muted={row.muted} marked={row.marked} />}
           {time !== undefined && <> <span className="session-row__time">{formatAge(time)}</span></>}
           <ContextRing pct={row.contextPct} />
         </span>

@@ -26,6 +26,12 @@ describe("AllSessionsMenu", () => {
     for (const g of glyphs(twenty.map((r) => ({ ...r, marked: true })))) expect(g).toContain("data-marked");
     for (const g of glyphs(twenty)) expect(g).not.toContain("data-marked");
   });
+  it("draws no question mark and says no question for a command's end (#801)", () => {
+    const h = html({ rows: [{ ...FIXTURES[0]!, status: "needs-question", phrase: "Command Finished", agent: "powershell", commandEnded: true }] });
+    expect(h).toContain('data-kind="done-seen"');
+    expect(h).not.toMatch(/question/i);
+    expect(h).toMatch(/aria-label="[^"]*Command finished\. PowerShell, Needs you\."/);
+  });
   it("takes its own title, and counts what it holds", () => {
     const h = html({ title: "Needs you" });
     expect(h).toContain('aria-label="Needs you"');
