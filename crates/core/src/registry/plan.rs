@@ -184,16 +184,17 @@ impl Entry {
     }
 
     /// Esc was typed: it closes the panel, with no event, where that waits. In a turn it cuts that short, and the panel
-    /// stays. Behind another wait it is that one's answer. True when the row changed.
+    /// stays; so it does after the `Stop` while the harness still reports that it works, also where the row says the wait
+    /// already. Behind another wait it is that one's answer. True when the row changed.
     pub(super) fn plan_dismissed(&mut self) -> bool {
-        // The `Stop` came, and the row doesn't say so yet. The harness reports the end right after it.
-        let ends = self.pending_done.is_some()
-            && !self.info.live.as_ref().is_some_and(waits)
-            && !matches!(
-                self.reports.root(self.reporting_harness()),
-                Some((_, ReportedState::Working))
-            );
-        if !(self.joined.plan.shows() || ends) || !matches!(self.joined.plan.left, Left::Plan { .. }) {
+        // The harness reports the end right after the `Stop`, but for another `Stop` hook that still runs, or a busy PC.
+        let works = matches!(
+            self.reports.root(self.reporting_harness()),
+            Some((_, ReportedState::Working))
+        );
+        // The `Stop` came, and the row doesn't say so yet.
+        let ends = self.pending_done.is_some() && !self.info.live.as_ref().is_some_and(waits);
+        if works || !(self.joined.plan.shows() || ends) || !matches!(self.joined.plan.left, Left::Plan { .. }) {
             return false;
         }
         self.joined.plan.left = Left::Over;

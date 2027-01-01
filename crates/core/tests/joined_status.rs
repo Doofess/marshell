@@ -2118,11 +2118,20 @@ async fn a_plan_waits_only_where_its_turn_is_over_and_its_panel_open() {
     tab.run(&WROTE_THE_PLAN).await;
     tab.run(&["Stop:panel", "> done", "key Esc", "settled"]).await;
     assert_eq!(tab.live().state, LiveState::Done);
-    // An Esc that cuts the end short leaves it open: its report comes after the key.
-    let mut tab = Tab::open("claude").await;
-    tab.run(&WROTE_THE_PLAN).await;
-    tab.run(&["Stop:panel", "key Esc", "> idle", "settled"]).await;
-    assert_eq!(tab.says(), has_a_plan());
+    // An Esc that cuts the end short leaves it open: its report comes after the key, whether the row says the plan by then
+    // (another `Stop` hook still runs, or the PC is busy) or not yet.
+    for steps in [
+        &["Stop:panel", "key Esc", "> idle", "settled"][..],
+        &["Stop:panel", "settled", "key Esc", "> idle"],
+    ] {
+        let mut tab = Tab::open("claude").await;
+        tab.run(&WROTE_THE_PLAN).await.run(steps).await;
+        assert_eq!(tab.says(), has_a_plan(), "{steps:?}");
+        assert_eq!(tab.told(), (1, 0), "{steps:?}");
+        // The next one closes it.
+        tab.run(&["key Esc"]).await;
+        assert_eq!(tab.live().state, LiveState::Done, "{steps:?}");
+    }
     // Closed by a second Esc, before a late `Stop`; and a message cut short before its hook came. Neither is told as Done.
     for steps in [
         &["key Esc", "> idle", "key Esc", "Stop:panel", "settled"][..],
