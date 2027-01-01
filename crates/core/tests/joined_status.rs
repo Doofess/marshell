@@ -284,14 +284,31 @@ struct Tab {
 
 impl Tab {
     async fn open(agent: &'static str) -> Self {
+        let (st, app) = Self::core(agent);
         let body = json!({"cols": 80, "rows": 24, "profile_id": "sleeper", "agent": agent});
-        Self::opened(agent, body).await
+        let post = Request::builder().method("POST").uri("/v1/sessions");
+        let (status, info) = call(&app, post, &body).await;
+        assert_eq!(status, StatusCode::OK, "{info}");
+        let id = info["tab_id"].as_str().unwrap().into();
+        Self::watched(agent, st, app, id)
     }
 
-    /// A shell tab whose command runs, in which the watcher has read `agent`.
+    /// A shell tab whose command runs, in which the watcher has read `agent`. It has no process: the watcher would look at
+    /// that one about a second later, find no `agent` in front and take it off the row.
     async fn typed(agent: &'static str) -> Self {
-        let body = json!({"cols": 80, "rows": 24, "profile_id": "sleeper"});
-        let tab = Self::opened(agent, body).await;
+        let (st, app) = Self::core(agent);
+        let shell = Relaunch {
+            elevated: false,
+            profile_id: "sleeper".into(),
+            agent: None,
+            cwd: "C:/work".into(),
+            mode: None,
+            name: "sleeper".into(),
+            preset: None,
+        };
+        let generation = st.registry().reserve("typed", shell);
+        st.registry().process_started("typed", generation);
+        let tab = Self::watched(agent, st, app, "typed".into());
         let registry = tab.st.registry();
         registry.mark(&tab.id, Mark::Executed, &away());
         let foreground = Foreground {
@@ -303,19 +320,20 @@ impl Tab {
         tab
     }
 
-    async fn opened(agent: &'static str, body: Value) -> Self {
+    fn core(agent: &str) -> (AppState, axum::Router) {
         let st = state(agent);
-        let app = router(st.clone());
-        let post = Request::builder().method("POST").uri("/v1/sessions");
-        let (status, info) = call(&app, post, &body).await;
-        assert_eq!(status, StatusCode::OK, "{info}");
+        (st.clone(), router(st))
+    }
+
+    /// Tab `id` of `st`, from here on with the notifier.
+    fn watched(agent: &'static str, st: AppState, app: axum::Router, id: String) -> Self {
         let clock = Instant::now();
         let mut engine = Engine::starting_at(clock - Duration::from_secs(600));
         engine.set_view(away(), clock - Duration::from_secs(600));
         let mut tab = Self {
             st,
             app,
-            id: info["tab_id"].as_str().unwrap().into(),
+            id,
             agent,
             engine,
             clock,
@@ -983,8 +1001,12 @@ async fn a_done_reported_before_the_stop_waits_for_it() {
     ] {
         let mut tab = Tab::open("claude").await;
         tab.run(&turn("claude")).await.run(&["PostToolUse"]).await;
+        let sent = Instant::now();
         tab.run(&steps[..1]).await;
-        assert_eq!(tab.live().state, LiveState::Working, "{steps:?}");
+        let state = tab.live().state;
+        // Working until the hold of a `Stop` is over, which it may be by now on a busy PC. A `done` alone never ends the turn.
+        let held = steps[0] == "> done" || sent.elapsed() < settle("claude");
+        assert!(state == LiveState::Working || !held, "{steps:?}: {state:?}");
         tab.run(&steps[1..]).await;
         assert_eq!(tab.live().state, LiveState::Done, "{steps:?}");
         assert_eq!((tab.told(), tab.unread()), ((0, 1), 1), "{steps:?}");
