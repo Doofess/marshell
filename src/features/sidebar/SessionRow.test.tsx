@@ -260,8 +260,37 @@ describe("SessionRow (a row that needs the person, #801)", () => {
     expect(pulses({ ...session, muted: true })).toBe(false);
     expect(pulses({ ...shell, muted: true })).toBe(false);
   });
+
+  // The owner's decision of 2027-01-01: a finished turn nobody has looked at calls as a wait does, until the tab is selected.
+  // Whether it is seen is the core's word (`done-unseen` or `done-seen`), so a selected tab that finished behind another window pulses.
+  const done = find("done-unseen");
+  const drawnRow = (row: RowModel) => renderToStaticMarkup(<SessionRow row={row} density="comfortable" />);
+  it("a Done nobody has seen pulses, on the selected tab too, and stops once it is seen", () => {
+    expect(pulses(done)).toBe(true);
+    expect(pulses(done, { selected: true, selectedTab: true })).toBe(true);
+    expect(pulses(find("done-seen"))).toBe(false);
+    expect(drawnRow(done)).toContain("data-calls");
+    expect(drawnRow(session)).toContain("data-calls");
+    expect(drawnRow(find("done-seen"))).not.toContain("data-calls");
+  });
+  it("a muted Done keeps the steady tint and does not pulse", () => {
+    expect(pulses({ ...done, muted: true })).toBe(false);
+    expect(drawnRow({ ...done, muted: true })).toContain("data-calls");
+  });
+  it("a tab the person marked unread is a mark, not news: no pulse and no tint", () => {
+    expect(pulses({ ...done, marked: true })).toBe(false);
+    expect(drawnRow({ ...done, marked: true })).not.toContain("data-calls");
+  });
+  it("keeps a Done row's words, check, time and unread mark, and does not call it blocked", () => {
+    const h = drawnRow({ ...done, unread: true });
+    expect(h).not.toContain("data-blocked");
+    expect(cluster(h)).toContain('data-kind="done-unseen"');
+    expect(h).toContain("session-row__time");
+    expect(h).toContain("session-row__unread");
+    expect(drawn(h)).toContain(done.phrase);
+  });
   it("no other state pulses", () => {
-    for (const row of FIXTURES.filter((f) => f.status !== "needs-permission" && f.status !== "needs-question")) expect(pulses(row), row.id).toBe(false);
+    for (const row of FIXTURES.filter((f) => f.status !== "needs-permission" && f.status !== "needs-question" && f.status !== "done-unseen")) expect(pulses(row), row.id).toBe(false);
   });
 });
 

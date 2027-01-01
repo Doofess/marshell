@@ -8,7 +8,7 @@ import { inRenameBox, keyboardAnchor, opensRowMenu } from "./rowMenu";
 import { selectsByCtrlSpace } from "./rowPick";
 import { formatAge, formatUsage, modeCaution, subagentsText } from "./format";
 import { rowLabel, rowTitle, UNREAD_TOOLTIP } from "./labels";
-import { needsYou, pulses } from "./pulse";
+import { calls, needsYou, pulses } from "./pulse";
 import { splitForMiddle } from "./truncate";
 import type { Density, RowModel } from "./types";
 import "./SessionRow.css";
@@ -97,7 +97,7 @@ export function SessionRow({
       data-agent={row.agent}
       data-nav-row={row.id}
       data-status={row.status}
-      data-needs-you={waits || undefined}
+      data-calls={calls(row) || undefined}
       data-blocked={blocked(row)}
       data-pulse={pulses(row, selectedTab) || undefined}
       data-unread={row.unread || undefined}

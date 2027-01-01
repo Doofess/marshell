@@ -61,6 +61,12 @@ describe("useMarkedRows: a check that is unread because the person marked it, no
     expect(run([row("done-seen")], [row("done-unseen")], [row("working")], [row("done-unseen")])).toEqual([undefined, true, undefined, undefined]);
   });
 
+  // A subagent may ask after the turn: nothing finished, and the Done that comes back is the one the person marked (#801).
+  it("keeps the mark across a wait that finishes no turn, while the row stays unread", () => {
+    const at = (status: GlyphKind) => row(status, { finished: 2, unread: true });
+    expect(run([row("done-seen", { finished: 2 })], [at("done-unseen")], [at("needs-question")], [at("done-unseen")]).at(-1)).toBe(true);
+  });
+
   it("marks again when the person looks and marks it unread once more", () => {
     expect(run([row("done-seen")], [row("done-unseen")], [row("done-seen")], [row("done-unseen")])).toEqual([undefined, true, undefined, true]);
   });

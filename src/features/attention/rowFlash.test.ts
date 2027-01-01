@@ -16,12 +16,13 @@ describe("attentionFlashes", () => {
   it("does not flash the first snapshot", () => {
     expect(attentionFlashes(null, [row("error")])).toEqual([]);
   });
-  // A turn ending while the terminal is on screen is done-seen, and one ending off screen is done-unseen: both are Done and flash.
-  it.each<GlyphKind>(["done-unseen", "done-seen", "error"])("flashes working → %s", (status) => {
+  // A turn ending while the terminal is seen is done-seen: it flashes once, as an error does.
+  it.each<GlyphKind>(["done-seen", "error"])("flashes working → %s", (status) => {
     expect(attentionFlashes(new Map([["one", "working"]]), [row(status)])).toEqual(["one"]);
   });
-  // #801: a wait pulses for as long as it lasts, which takes the place of the one flash. A shell command's end (#800) is one too.
-  it.each<GlyphKind>(["needs-permission", "needs-question"])("does not flash working → %s", (status) => {
+  // #801: a wait pulses for as long as it lasts, and a Done nobody has seen until they select it, which takes the place of the
+  // one flash. A shell command's end (#800) is a wait here too.
+  it.each<GlyphKind>(["needs-permission", "needs-question", "done-unseen"])("does not flash working → %s", (status) => {
     expect(attentionFlashes(new Map([["one", "working"]]), [row(status)])).toEqual([]);
   });
   it.each<[GlyphKind, GlyphKind]>([
@@ -31,15 +32,19 @@ describe("attentionFlashes", () => {
   ])("does not flash %s → %s", (from, to) => {
     expect(attentionFlashes(new Map([["one", from]]), [row(to)])).toEqual([]);
   });
-  // The sessions stream keeps only the latest value: a cycle that ran off screen can leave one Done check turning into the other.
-  it.each<[GlyphKind, GlyphKind]>([["done-seen", "done-unseen"], ["done-unseen", "done-seen"]])("flashes %s → %s when a cycle finished in between (finished went up)", (from, to) => {
-    expect(attentionFlashes(new Map([["one", from]]), [row(to, { finished: 3 })], new Map([["one", 2]]))).toEqual(["one"]);
+  // The sessions stream keeps only the latest value: a cycle that ran seen can leave an unread check turning into a read one.
+  it("flashes done-unseen → done-seen when a cycle finished in between (finished went up)", () => {
+    expect(attentionFlashes(new Map([["one", "done-unseen"]]), [row("done-seen", { finished: 3 })], new Map([["one", 2]]))).toEqual(["one"]);
   });
   it.each<[GlyphKind, GlyphKind]>([["done-seen", "done-unseen"], ["done-unseen", "done-seen"]])("does not flash %s → %s when finished stayed the same", (from, to) => {
     expect(attentionFlashes(new Map([["one", from]]), [row(to, { finished: 2 })], new Map([["one", 2]]))).toEqual([]);
   });
-  it("flashes a Done that finished another cycle and kept its check", () => {
-    expect(attentionFlashes(new Map([["one", "done-unseen"]]), [row("done-unseen", { finished: 3 })], new Map([["one", 2]]))).toEqual(["one"]);
+  it("flashes a read Done that finished another cycle and kept its check", () => {
+    expect(attentionFlashes(new Map([["one", "done-seen"]]), [row("done-seen", { finished: 3 })], new Map([["one", 2]]))).toEqual(["one"]);
+  });
+  // One that ran off screen pulses instead, whatever the row read before.
+  it.each<GlyphKind>(["done-seen", "done-unseen"])("does not flash %s → done-unseen with a cycle finished in between", (from) => {
+    expect(attentionFlashes(new Map([["one", from]]), [row("done-unseen", { finished: 3 })], new Map([["one", 2]]))).toEqual([]);
   });
   it("skips a muted row entering error", () => {
     expect(attentionFlashes(new Map([["one", "working"]]), [row("error", { muted: true })])).toEqual([]);
@@ -76,17 +81,15 @@ describe("useRowFlash", () => {
     h.unmount();
   });
 
-  it("flashes a read Done that turns unread with a cycle finished in between, and not one that was only marked", () => {
+  it("flashes a read Done that finished again while seen, and not one that was only marked unread", () => {
     frames();
     let rows = [row("done-seen", { finished: 1 })];
     const h = mountHook(() => useRowFlash(rows));
-    rows = [row("done-unseen", { finished: 2 })];
+    rows = [row("done-seen", { finished: 2 })];
     h.rerender();
     expect(h.current[0]!.flash).toBe(true);
     vi.advanceTimersByTime(600);
-    rows = [row("done-seen", { finished: 2 })];
-    h.rerender();
-    rows = [row("done-unseen", { finished: 2 })];
+    rows = [row("done-unseen", { finished: 2, marked: true })];
     expect(h.rerender()[0]!.flash).toBeFalsy();
     h.unmount();
   });
@@ -95,7 +98,7 @@ describe("useRowFlash", () => {
     frames();
     let rows = [row("working")];
     const h = mountHook(() => useRowFlash(rows));
-    rows = [row("done-unseen")];
+    rows = [row("done-seen")];
     h.rerender();
     vi.advanceTimersByTime(200);
     rows = [row("working")];
@@ -113,12 +116,12 @@ describe("useRowFlash", () => {
     h.unmount();
   });
 
-  // #801: the flash is a 24% tint (held under reduced motion), and a waiting row never passes 12%.
-  it.each<GlyphKind>(["needs-permission", "needs-question"])("drops a flash still running when the row turns %s", (status) => {
+  // #801: the flash is a 24% tint (held under reduced motion), and a calling row never passes 12%.
+  it.each<GlyphKind>(["needs-permission", "needs-question", "done-unseen"])("drops a flash still running when the row turns %s", (status) => {
     frames();
     let rows = [row("working")];
     const h = mountHook(() => useRowFlash(rows));
-    rows = [row("done-unseen")];
+    rows = [row("done-seen")];
     h.rerender();
     expect(h.current[0]!.flash).toBe(true);
     rows = [row(status)];
@@ -133,7 +136,7 @@ describe("useRowFlash", () => {
     rows = [row("error"), row("working", { id: "two" })];
     h.rerender();
     vi.advanceTimersByTime(200);
-    rows = [row("error"), row("done-unseen", { id: "two" })];
+    rows = [row("error"), row("done-seen", { id: "two" })];
     h.rerender();
     vi.advanceTimersByTime(400);
     expect(h.flush().map((r) => !!r.flash)).toEqual([false, true]);
@@ -148,7 +151,7 @@ describe("useRowFlash", () => {
     const h = mountHook(() => useRowFlash(rows));
     rows = [row("error"), row("error", { id: "two" })];
     h.rerender();
-    rows = [row("done-unseen"), row("error", { id: "two" })];
+    rows = [row("done-seen"), row("error", { id: "two" })];
     h.rerender();
     h.unmount();
     expect(vi.getTimerCount()).toBe(0);

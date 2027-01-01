@@ -19,16 +19,17 @@
   0%, 100% { opacity: 1; }
   40% { opacity: 0.35; }
 }
-/* A row that needs the person breathes between a faint tint and the steady one, until the wait ends (#801). Only the colour
-   moves, so it costs no layout. */
-@keyframes wait-pulse {
-  0%, 100% { background-color: var(--pulse-low); }
-  50% { background-color: var(--signal-tint); }
+/* A row that calls the person breathes between a faint tint and the steady one (#801). Only one colour moves, so it costs no
+   layout: the row's and the rail item's fill, and the rail's unread dot's gap, read it. Not inherited, or every frame would
+   restyle all that is inside a pulsing row; Rail.css hands it down to the dot alone. */
+@property --wait-fill {
+  syntax: "<color>";
+  inherits: false;
+  initial-value: transparent;
 }
-/* The folded sidebar's item breathes the same way, through the one colour its fill and its unread dot's gap read. */
-@keyframes rail-pulse {
+@keyframes wait-pulse {
   0%, 100% { --wait-fill: var(--pulse-low); }
-  50% { --wait-fill: var(--signal-tint); }
+  50% { --wait-fill: var(--pulse-high); }
 }
 /* No "to" frame: the flash fades into whatever background the row has (needs-you tint, selection, none). */
 @keyframes row-flash {
@@ -167,13 +168,6 @@
   :root:not([data-motion="reduce"]) .session-row[data-flash] {
     animation: row-flash var(--dur-flash) var(--ease-out) 1;
   }
-  /* After the flash, so a Done still flashing when a wait starts gives way to the pulse, which never passes 12%. */
-  :root:not([data-motion="reduce"]) .session-row[data-pulse] {
-    animation: wait-pulse var(--dur-needs-you) ease-in-out infinite;
-  }
-  :root:not([data-motion="reduce"]) .rail__item[data-pulse] {
-    animation: rail-pulse var(--dur-needs-you) ease-in-out infinite;
-  }
   /* A muted session's badge does not bounce (docs/PLAN.md "Sidebar rows"). */
   :root:not([data-motion="reduce"]) .session-row[data-muted] .status-glyph {
     animation: none;
@@ -188,6 +182,17 @@
   :root:not([data-motion="reduce"]) .status-glyph[data-marked][data-kind="done-unseen"] .g-check {
     stroke-dasharray: none;
     animation: none;
+  }
+}
+
+/* The pulse (#801), after the flash so that a flash still running gives way to it. The fill is painted as a shallow gradient
+   because the engine dithers one: a flat 8-bit colour has a handful of levels between 3% and 12%, and stepping through them
+   shows. The gradient's other end is the same colour a little fainter, so nothing passes the fill. It is opaque, since a
+   translucent colour is rounded twice and its channels go back and forth. Not in forced colors, which would keep a gradient. */
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  :root:not([data-motion="reduce"]) :is(.session-row, .rail__item)[data-pulse] {
+    animation: wait-pulse var(--dur-needs-you) ease-in-out infinite;
+    background-image: var(--hover-wash, none), linear-gradient(to right, color-mix(in srgb, var(--wait-fill) 96%, var(--bg-frame)), var(--wait-fill));
   }
 }
 
