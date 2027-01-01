@@ -1,27 +1,28 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { needsYou } from "../sidebar/pulse";
+import { calls } from "../sidebar/pulse";
 import type { RowModel, RowStatus } from "../sidebar/types";
 
 export const FLASH_MS = 600;
 
-// A wait isn't here: its row pulses for as long as it lasts (#801).
-const ATTENTION: ReadonlySet<RowStatus> = new Set(["done-unseen", "done-seen", "error"]);
+// A wait isn't here, and a row that calls (pulse.ts) never flashes: it pulses until it is answered or clicked (#801).
+const ATTENTION: ReadonlySet<RowStatus> = new Set(["done-seen", "done-unseen", "error"]);
 
 /**
- * The rows whose status just changed into Done or an error, which want the user's eye once. A turn that ends while its terminal is seen reads done-seen
- * and one that ends unseen reads done-unseen: both are Done. A move between the two is the person looking, or Mark unread, unless
- * the core's count of finished turns (`finished`, per row in `prevFinished`) went up: the sessions stream keeps only the latest
- * value, so a cycle can run between two snapshots and show as Done to Done. A rise is news, with the status the same or not.
+ * The rows whose status just changed into a Done or an error that does not pulse, which want the user's eye once. A turn that ends
+ * while its terminal is seen reads done-seen; one that ends unseen reads done-unseen and pulses instead, unless the person has
+ * clicked it already. A move from unseen to seen is the person looking, unless the core's count of finished turns (`finished`,
+ * per row in `prevFinished`) went up: the sessions stream keeps only the latest value, so a cycle can run between two snapshots
+ * and show as Done to Done. A rise is news, with the status the same or not.
  */
 export function attentionFlashes(prev: ReadonlyMap<string, RowStatus> | null, rows: RowModel[], prevFinished: ReadonlyMap<string, number> = new Map()): string[] {
   if (prev === null) return [];
   return rows.filter((row) => {
     const was = prev.get(row.id);
-    if (row.muted || was === undefined || !ATTENTION.has(row.status)) return false;
+    if (row.muted || was === undefined || !ATTENTION.has(row.status) || calls(row)) return false;
     const done = (kind: RowStatus) => kind === "done-seen" || kind === "done-unseen";
     const cycled = done(row.status) && done(was) && (row.finished ?? 0) > (prevFinished.get(row.id) ?? 0);
     if (was === row.status) return cycled;
-    // Between the two Done checks nothing finished unless the count rose: the person looked (unseen to seen) or marked it unread (seen to unseen).
+    // Between the two Done checks nothing finished unless the count rose: the person looked (unseen to seen).
     return cycled || !(done(was) && done(row.status));
   }).map((row) => row.id);
 }
@@ -85,6 +86,6 @@ export function useRowFlash(rows: RowModel[]): RowModel[] {
   }, []);
 
   // Memoised so the sidebar keeps the same rows between renders while nothing changes.
-  // A row that now waits drops a flash still running: the flash's tint is 24%, and a waiting row never passes 12% (#801).
-  return useMemo(() => rows.map((row) => ({ ...row, flash: !row.muted && !needsYou(row.status) && flashing.has(row.id) })), [rows, flashing]);
+  // A row that now calls drops a flash still running: the flash's tint is 24%, and a calling row never passes 12% (#801).
+  return useMemo(() => rows.map((row) => ({ ...row, flash: !row.muted && !calls(row) && flashing.has(row.id) })), [rows, flashing]);
 }

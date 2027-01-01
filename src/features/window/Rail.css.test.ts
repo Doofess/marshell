@@ -40,22 +40,30 @@ describe("Rail.css a waiting item's pulse (#801)", () => {
   const motion = read("../../styles/motion.css").replace(/\/\*[\s\S]*?\*\//g, "");
   const fc = css.slice(css.indexOf("@media (forced-colors: active)"));
 
-  it("is filled with one colour of its own, steady at the row's 12%, which the pulse moves", () => {
-    expect(css).toMatch(/@property --wait-fill \{\s*syntax: "<color>";\s*inherits: true;\s*initial-value: transparent;/);
+  it("is filled with one colour of its own, steady at the row's 12%, which the row's pulse moves", () => {
     expect(rule(css, ".rail__item")).toMatch(/--signal-tint:\s*color-mix\(in oklch, var\(--signal\) 12%, transparent\)/);
-    expect(rule(css, ".rail__item")).toMatch(/--pulse-low:\s*color-mix\(in oklch, var\(--signal\) var\(--pulse-faint\), transparent\)/);
-    expect(rule(css, ".rail__item[data-needs-you]")).toMatch(/--wait-fill:\s*var\(--signal-tint\)/);
-    expect(rule(css, ".rail__item[data-needs-you]")).toMatch(/background-color:\s*var\(--wait-fill\)/);
-    const frames = /@keyframes rail-pulse \{([\s\S]*?)\n\}/.exec(motion)?.[1] ?? "";
-    expect([...frames.matchAll(/([\w-]+)\s*:\s*([^;]+);/g)].map((m) => `${m[1]}: ${m[2]}`).sort()).toEqual(["--wait-fill: var(--pulse-low)", "--wait-fill: var(--signal-tint)"]);
-    expect(motion).toMatch(/:root:not\(\[data-motion="reduce"\]\) \.rail__item\[data-pulse\] \{\s*animation: rail-pulse var\(--dur-needs-you\) ease-in-out infinite;/);
+    expect(rule(css, ".rail__item")).toMatch(/--pulse-low:\s*color-mix\(in srgb, var\(--signal\) var\(--pulse-faint\), var\(--bg-frame\)\)/);
+    expect(rule(css, ".rail__item")).toMatch(/--pulse-high:\s*color-mix\(in srgb, var\(--signal\) 12%, var\(--bg-frame\)\)/);
+    expect(rule(css, ".rail__item[data-calls]")).toMatch(/--wait-fill:\s*var\(--signal-tint\)/);
+    expect(rule(css, ".rail__item[data-calls]")).toMatch(/background-color:\s*var\(--wait-fill\)/);
+    // The pulse itself is the row's (SessionRow.css.test.ts): one rule names both.
+    expect(motion).toMatch(/:is\(\.session-row, \.rail__item\)\[data-pulse\] \{\s*--wait-fill: /);
+    // Its registration is beside the keyframes, which the sidebar's rows need with the rail folded away or not.
+    expect(css).not.toContain("@property --wait-fill");
+  });
+  it("hands the fill on to the unread dot alone, whose gap reads it", () => {
+    expect(rule(css, ".rail__dot")).toMatch(/--wait-fill:\s*inherit;/);
+    expect(rule(css, ".rail__mark")).toMatch(/--wait-fill:\s*inherit;/);
+  });
+  it("keeps the hover wash on top of the pulsing fill", () => {
+    expect(rule(css, ".rail__item:hover")).toMatch(/--hover-wash:\s*linear-gradient\(var\(--hover\), var\(--hover\)\)/);
   });
   it("keeps its colour under the pointer, with the hover fill over it", () => {
-    expect(rule(css, ".rail__item[data-needs-you]:hover")).toMatch(/background:\s*linear-gradient\(var\(--hover\), var\(--hover\)\) var\(--wait-fill\)/);
-    expect(css.indexOf(".rail__item[data-needs-you]:hover")).toBeGreaterThan(css.indexOf(".rail__item:hover {"));
+    expect(rule(css, ".rail__item[data-calls]:hover")).toMatch(/background:\s*linear-gradient\(var\(--hover\), var\(--hover\)\) var\(--wait-fill\)/);
+    expect(css.indexOf(".rail__item[data-calls]:hover")).toBeGreaterThan(css.indexOf(".rail__item:hover {"));
   });
   it("draws a steady bar in a system colour at the item's start in forced colors", () => {
-    const bar = rule(fc, ".rail__item[data-needs-you] .rail__stripe");
+    const bar = rule(fc, ".rail__item[data-calls] .rail__stripe");
     expect(bar).toMatch(/border-inline-start:\s*6px solid CanvasText/);
     expect(bar).not.toContain("background");
   });

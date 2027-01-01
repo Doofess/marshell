@@ -128,6 +128,7 @@ import { listen } from "@tauri-apps/api/event";
 import { homeDir } from "@tauri-apps/api/path";
 import { needsYouCount } from "../attention/attention";
 import { useAttention } from "../attention/useAttention";
+import { useHeededDones } from "../attention/heededDones";
 import { useMarkedRows } from "../attention/markedRows";
 import { useRowFlash } from "../attention/rowFlash";
 import { notify } from "../../lib/api/notify";
@@ -663,7 +664,8 @@ export function LiveApp() {
   }, [plan?.until]);
   const footer = useMemo(() => (plan ? { planPct: plan.pct, fiveHourPct: plan.pct } : null), [plan]);
   const taskRows = useMemo(() => markTasks(nameAgents(rows, infos, catalog?.agents), infos, tasks), [rows, infos, tasks, catalog]);
-  const sidebarRows = useRowFlash(taskRows);
+  // The Done of a tab the person clicked stops calling, before the flash reads whether a row calls.
+  const sidebarRows = useRowFlash(useHeededDones(taskRows, focusedId));
   // While the list is unknown the palette keeps Review for the session in focus, so choosing it can load the list again.
   const focusedIsTask = reviewTarget(infos, focusedId, tasks).kind !== "none";
   // The selected session's repo scripts, read again whenever the selection changes or its tab moves (never on a timer).
