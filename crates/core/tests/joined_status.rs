@@ -32,12 +32,17 @@ fn state(hold: Duration) -> AppState {
     let home = tempfile::tempdir().unwrap().keep();
     let user_home = home.join("user");
     let sleeps = vec![env!("CARGO_BIN_EXE_fake-agent").into(), "sleep".into()];
+    // No tab of it has a process.
+    let wsl = vec!["wsl.exe".into(), "-d".into(), "Ubuntu".into()];
     let st = AppState::new(
         TOKEN.into(),
         PORT,
         vec!["http://tauri.localhost".into()],
         home,
-        vec![common::family_profile("sleeper", sleeps, ShellFamily::Posix)],
+        vec![
+            common::family_profile("sleeper", sleeps, ShellFamily::Posix),
+            common::family_profile("wsl", wsl, ShellFamily::Wsl),
+        ],
     )
     .with_agent_check(|_| true)
     .with_context_budget(Duration::from_secs(30))
@@ -303,10 +308,29 @@ impl Tab {
     /// A shell tab whose command runs, in which the watcher has read `agent`. It has no process: the watcher would look at
     /// that one about a second later, find no `agent` in front and take it off the row.
     async fn typed(agent: &'static str) -> Self {
-        let (st, app) = Self::core(settle(agent));
+        let tab = Self::shell(agent, "sleeper", Self::core(settle(agent)));
+        let foreground = Foreground {
+            program: "front".into(),
+            command_line: None,
+            agent: Some(agent.into()),
+        };
+        let generation = tab.row().generation.unwrap();
+        tab.st.registry().set_foreground(&tab.id, generation, Some(foreground));
+        tab
+    }
+
+    /// As `typed`, in a WSL shell, whose processes the watcher can't read: the harness's hooks alone name it.
+    async fn in_wsl(agent: &'static str) -> Self {
+        let version = if agent == "claude" { "2.1.302" } else { "0.174.0" };
+        let st = state(settle(agent)).with_wsl_version(Some(version.into()));
+        Self::shell(agent, "wsl", (st.clone(), router(st)))
+    }
+
+    /// A tab of the shell `profile`, whose command runs.
+    fn shell(agent: &'static str, profile: &str, (st, app): (AppState, axum::Router)) -> Self {
         let shell = Relaunch {
             elevated: false,
-            profile_id: "sleeper".into(),
+            profile_id: profile.into(),
             agent: None,
             cwd: "C:/work".into(),
             mode: None,
@@ -316,14 +340,7 @@ impl Tab {
         let generation = st.registry().reserve("typed", shell);
         st.registry().process_started("typed", generation);
         let tab = Self::watched(agent, settle(agent), st, app, "typed".into());
-        let registry = tab.st.registry();
-        registry.mark(&tab.id, Mark::Executed, &away());
-        let foreground = Foreground {
-            program: "front".into(),
-            command_line: None,
-            agent: Some(agent.into()),
-        };
-        registry.set_foreground(&tab.id, tab.row().generation.unwrap(), Some(foreground));
+        tab.st.registry().mark(&tab.id, Mark::Executed, &away());
         tab
     }
 
@@ -1512,6 +1529,68 @@ async fn a_compaction_keeps_a_queued_question_and_a_new_session_drops_it() {
         tab.post("event", start).await;
         assert_eq!(tab.closed(), stays, "{source}");
         assert_eq!(tab.live().state == LiveState::NeedsQuestion, stays, "{source}");
+    }
+}
+
+/// Claude Code and Codex CLI compact by themselves in the middle of a session, also while a prompt is open, and send a
+/// `SessionStart` for it. In a tab where hooks alone name the harness that is no start of another process either: the wait
+/// keeps its time and words, is told once, and its reported end takes it off the row, as where the watcher names it.
+#[tokio::test]
+async fn a_compaction_leaves_an_open_wait_as_it_is_where_hooks_alone_name_the_harness() {
+    for agent in ["claude", "codex"] {
+        for (waits, dones, hook_told) in [
+            (vec!["> blocked permission", "PermissionRequest"], 0, true),
+            (vec!["PermissionRequest", "> blocked permission"], 0, true),
+            (vec!["> blocked permission"], 0, false),
+            // A background subagent's, after its parent's turn.
+            (
+                vec![
+                    "Stop",
+                    "> done",
+                    "settled",
+                    "> blocked permission",
+                    "PermissionRequest:sub",
+                ],
+                1,
+                true,
+            ),
+        ] {
+            let mut ends = Vec::new();
+            for in_wsl in [true, false] {
+                let why = format!("{agent} {waits:?}, in wsl: {in_wsl}");
+                let mut tab = if in_wsl {
+                    Tab::in_wsl(agent).await
+                } else {
+                    Tab::typed(agent).await
+                };
+                tab.run(&["SessionStart", "> working", "UserPromptSubmit", "PreToolUse"])
+                    .await
+                    .run(&waits)
+                    .await;
+                let asks = tab.live();
+                assert_eq!(asks.state, LiveState::NeedsPermission, "{why}");
+                tab.run(&["SessionStart:compact"]).await;
+                assert_eq!(tab.told(), (1, dones), "{why}");
+                assert_eq!(tab.live(), asks, "{why}");
+                assert!(tab.closed(), "{why}");
+                tab.run(&["> working"]).await;
+                assert_ne!(tab.live().state, LiveState::NeedsPermission, "{why}: its end");
+                // No report opens the guard for a wait that a hook told of.
+                assert_eq!(tab.closed(), hook_told, "{why}: its end");
+                assert_eq!(tab.told(), (1, dones), "{why}: its end");
+                assert!(!tab.reminds(), "{why}: its end");
+                ends.push((tab.says(), tab.row().attention));
+            }
+            assert_eq!(ends[0], ends[1], "{agent} {waits:?}");
+        }
+        // Any other start may be another process's, with what was printed since the last one was killed.
+        for source in ["startup", "resume", "clear", "fork"] {
+            let mut tab = Tab::in_wsl(agent).await;
+            tab.run(&["SessionStart", "> blocked permission"]).await;
+            assert!(tab.closed(), "{agent} {source}");
+            tab.run(&[&format!("SessionStart:{source}")]).await;
+            assert!(!tab.closed(), "{agent} {source}");
+        }
     }
 }
 

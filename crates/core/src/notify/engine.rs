@@ -234,8 +234,9 @@ pub struct Engine {
     started: Instant,
     seeded: bool,
     view: UiView,
-    /// When the window was last seen in front, in epoch milliseconds as the rows' times are (`note_front`).
-    front_ms: Option<u64>,
+    /// When the window was last seen in front: in epoch milliseconds, as the rows' times are, and on the clock that nobody
+    /// sets (`note_front`).
+    front: Option<(u64, Instant)>,
     tabs: HashMap<String, Tab>,
     windows: HashMap<Cat, Window>,
     last_sound: HashMap<Cat, Instant>,
@@ -264,7 +265,7 @@ impl Engine {
                 main_tab: None,
                 selected_tab: None,
             },
-            front_ms: None,
+            front: None,
             tabs: HashMap::new(),
             windows: HashMap::new(),
             last_sound: HashMap::new(),
@@ -279,11 +280,20 @@ impl Engine {
         self.note_seen(now);
     }
 
-    /// Records that the window, if the view has it in front, was so at `wall_ms` by the clock that dates the rows. Some
-    /// of what came by then the engine only sees later: a wait held for its words, or a Done the registry held back.
-    pub fn note_front(&mut self, wall_ms: u64) {
+    /// Records that the window, if the view has it in front, was so at `now`, which is `wall_ms` by the clock that dates the
+    /// rows. Some of what came by then the engine only sees later: a wait held for its words, or a Done the registry held
+    /// back. Call it at each look, in front or not.
+    ///
+    /// Guard: that clock reads earlier than the window was in front only once it was set back. Until it caught up,
+    /// everything new would count as from then and say nothing, so that time is put as long ago as it was. Otherwise it
+    /// stays as read, to the millisecond, also when the clock is set forward.
+    pub fn note_front(&mut self, wall_ms: u64, now: Instant) {
         if self.view.window_focused {
-            self.front_ms = Some(wall_ms);
+            self.front = Some((wall_ms, now));
+        } else if let Some((front_ms, at)) = &mut self.front
+            && wall_ms < *front_ms
+        {
+            *front_ms = wall_ms.saturating_sub(now.saturating_duration_since(*at).as_millis() as u64);
         }
     }
 
@@ -459,7 +469,7 @@ impl Engine {
         }
         // Nothing that came with the window in front is told, then or once it is left (the owner, #810), also where the
         // engine only sees it now.
-        let came_in_front = came_ms.is_some_and(|came| self.front_ms.is_some_and(|front| came <= front));
+        let came_in_front = came_ms.is_some_and(|came| self.front.is_some_and(|(front_ms, _)| came <= front_ms));
         if self.view.window_focused || came_in_front {
             if cat == Cat::NeedsYou && !again {
                 self.drop_in_front(&entry);
@@ -1098,7 +1108,8 @@ mod tests {
         /// Leaves the window, which was in front, at `secs`: `wall_ms` by the clock that dates the rows, as the
         /// notifier records it (`poll`).
         fn leave(&mut self, secs: f64, wall_ms: u64) {
-            self.e.note_front(wall_ms);
+            let now = self.at(secs);
+            self.e.note_front(wall_ms, now);
             self.view(secs, false, &[]);
         }
 

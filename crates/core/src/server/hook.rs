@@ -316,6 +316,7 @@ fn harness_report<'a>(agent: &'a str, role: HookRole, json: &'a serde_json::Valu
             // Antigravity's says nothing, and its `--conversation` sends no start at all.
             let start = match (agent, text("source")) {
                 ("claude" | "codex", Some("resume")) => Start::Resumed,
+                ("claude" | "codex", Some("compact")) => Start::Compacted,
                 ("claude", Some("startup")) => Start::Process,
                 _ => Start::Conversation,
             };
