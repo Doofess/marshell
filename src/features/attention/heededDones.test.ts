@@ -47,11 +47,12 @@ function mount(first: RowModel[], selected: string | undefined, coversAt: (id: s
   let rows = first;
   let id = selected;
   let drawn = TERMINAL;
+  let pane = "pane";
   const h = mountHook(() => {
     const [paneMode, setPaneMode] = useState<PaneMode>("hidden");
     const mode = coversAt(id, drawn);
     useEffect(() => setPaneMode(mode), [mode]);
-    return useHeededDones(rows, { ...drawn, paneMode, selected: id ?? null }, "pane");
+    return useHeededDones(rows, { ...drawn, paneMode, selected: id ?? null }, pane);
   });
   const read = () => h.flush().map((r) => r.heeded === true);
   return {
@@ -59,6 +60,13 @@ function mount(first: RowModel[], selected: string | undefined, coversAt: (id: s
     next(list: RowModel[], select: string | undefined = id) {
       rows = list;
       id = select;
+      h.rerender();
+      return read();
+    },
+    /** The rows and what of the pane changed, in one render. */
+    arrive(list: RowModel[], nextPane: string) {
+      rows = list;
+      pane = nextPane;
       h.rerender();
       return read();
     },
@@ -196,6 +204,16 @@ describe("useHeededDones: an unread Done the person has clicked", () => {
     stubWindow();
     const h = mount(two("done-unseen"), "two", (id) => (id === "one" ? "cover" : "beside"));
     expect(h.next(two("done-unseen"), "one")).toEqual([false, false]);
+    h.unmount();
+  });
+
+  // The window is drawn only once the sessions have loaded, so no mode has been told before the first rows.
+  it("does not flag a Done that arrives with the window, whose saved pane covers the terminal", () => {
+    stubWindow();
+    let drawnYet = false;
+    const h = mount([], "one", () => (drawnYet ? "cover" : "hidden"));
+    drawnYet = true;
+    expect(h.arrive(two("done-unseen"), "drawn")).toEqual([false, false]);
     h.unmount();
   });
 

@@ -889,7 +889,8 @@ export function LiveApp() {
   const viewFacts: Omit<OnScreenFacts, "windowFocused"> = { mainView, layers, paneMode, selected: focusedId || null, selectedAtLastLine, panel: panelTab?.tabId ?? null, panelAtLastLine };
   terminalsHiddenRef.current = mainAreaHidden(viewFacts);
   // The Done of a tab the person clicked stops calling, before the flash reads whether a row calls.
-  const sidebarRows = useRowFlash(useHeededDones(taskRows, viewFacts, `${owner.key}|${view.pane.open}|${stack.expanded}`));
+  // The window is drawn only once all of `endpoint`, `settled` and `loaded` are in, and it is what tells the pane's mode.
+  const sidebarRows = useRowFlash(useHeededDones(taskRows, viewFacts, `${Boolean(endpoint && settled && loaded)}|${owner.key}|${view.pane.open}|${stack.expanded}`));
   const shownTerminal = selectedOnScreen({ ...viewFacts, windowFocused: true });
   const shownTerminalRef = useRef(shownTerminal);
   shownTerminalRef.current = shownTerminal;
