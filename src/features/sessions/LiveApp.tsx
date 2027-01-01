@@ -1902,6 +1902,8 @@ export function LiveApp() {
   const applyNav = (effect: NavEffect) => {
     switch (effect.type) {
       case "select-pane": {
+        // Released on the row of the tab on screen: the person's step to it (#801), though nothing is there to pick.
+        if (effect.from === "row" && focusedId !== undefined) heedRef.current(focusedId);
         // The key was pressed inside the side pane: leaving it may hide it. An expanded panel covers the terminal, so a release on
         // the terminal puts it back wherever the keyboard was, and one on the session's own row keeps it and goes into it. A session
         // picked in the sidebar otherwise goes straight to its terminal.

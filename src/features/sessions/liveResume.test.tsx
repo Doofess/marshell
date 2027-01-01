@@ -4,6 +4,7 @@ import type { SessionInfo } from "../../generated/SessionInfo";
 import type { SessionsSnapshot } from "../../generated/SessionsSnapshot";
 import { installFakeDom } from "../../test/fakeDom";
 import type { MainWindow } from "../window/MainWindow";
+import type { useNavigation } from "./useNavigation";
 
 // The whole window, mounted as `frameBurst.test.tsx` mounts it, with the three places Resume is offered in read from what
 // the window hands them: the bar it draws itself, the row menu's items and the palette's hidden commands (#606).
@@ -17,7 +18,19 @@ const seen = vi.hoisted(() => ({
   madeFor: [] as [string, number | undefined][],
   /** Each tab's terminal's way to say that it reached a later process. */
   reached: new Map<string, ((generation: number) => void) | undefined>(),
+  /** What runs an effect of the Ctrl+Shift cursor, whose keys and layout a node test has no way to make. */
+  nav: undefined as Parameters<typeof useNavigation>[0]["apply"] | undefined,
 }));
+vi.mock("./useNavigation", async () => {
+  const actual = await vi.importActual<typeof import("./useNavigation")>("./useNavigation");
+  return {
+    ...actual,
+    useNavigation: (options: Parameters<typeof actual.useNavigation>[0]) => {
+      seen.nav = options.apply;
+      return actual.useNavigation(options);
+    },
+  };
+});
 vi.mock("../../lib/api/events", () => ({
   EventSocket: class {
     constructor(_endpoint: unknown, sessions: (s: SessionsSnapshot) => void) {
@@ -307,26 +320,33 @@ describe.each([
 });
 
 // The owner's "until you click it" (#801): the row of the tab already selected, under a side pane that covers its terminal.
-describe("a click on the tab that is already selected", () => {
+describe("a step to the tab that is already selected", () => {
   const done = tab("a", {
     turns: { finished: 1, seen: 0, oldest_unread_ms: 1 },
     live: { state: "done", phrase: "", since_ms: 1, recap: null, model: null, effort: null, context_pct: null, five_hour_pct: null, five_hour_resets_at: null, seven_day_pct: null, subagents: 0 },
   });
   const heeded = () => seen.window!.rows!.find((r) => r.id === "a")!.heeded === true;
 
-  it(
-    "ends its Done's pulse",
-    () =>
-      withWindow([tab("a"), tab("b")], async () => {
-        doc.visibilityState = "visible";
+  it.each<[string, () => void]>([
+    ["a click on its row", () => seen.window!.onSelect!("a")],
+    // The tab is on screen, so the release picks nothing.
+    ["Ctrl+Shift released on its row", () => seen.nav!({ type: "select-pane", index: 0, from: "row" })],
+  ])(
+    "ends its Done's pulse: %s",
+    (_, step) => {
+      // In front from the window's first render, so that only the pane keeps the Done from counting on its own.
+      doc.visibilityState = "visible";
+      return withWindow([tab("a"), tab("b")], async () => {
         await select("a");
         seen.window!.onPaneMode!("cover");
         await settle();
         await frame(done, tab("b"));
         expect(heeded()).toBe(false);
-        await select("a");
+        step();
+        await settle();
         expect(heeded()).toBe(true);
-      }),
+      });
+    },
     SLOW_MS,
   );
 });
