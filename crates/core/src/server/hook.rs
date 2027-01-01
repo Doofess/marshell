@@ -2575,8 +2575,12 @@ mod tests {
             terminal_theme: None,
             detected: true,
         };
+        // No harness on Windows itself: the distro's is the one that counts.
         let st = AppState::new("test-token".into(), 5555, vec![], home.into(), vec![profile])
             .with_wsl_version(Some(version.into()))
+            .with_claude_version(None)
+            .with_codex_version(None)
+            .with_agy_version(None)
             .with_claude_compact_paths(home.join("user"), vec![]);
         st.registry().reserve(
             "a",

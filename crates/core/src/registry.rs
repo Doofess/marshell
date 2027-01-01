@@ -3709,6 +3709,13 @@ impl Registry {
             .map(|e| e.spec.profile_id.clone())
     }
 
+    /// The profile the shell panel's shell started with, while `tab_id` is its id. It is no tab (`profile_of_tab`).
+    pub fn profile_of_panel(&self, tab_id: &str) -> Option<String> {
+        let state = self.state.lock().unwrap();
+        let panel = state.panel.as_ref().filter(|e| e.info.tab_id == tab_id)?;
+        Some(panel.spec.profile_id.clone())
+    }
+
     /// The folder the tab started in, whether the tab is open or among the recently closed.
     pub fn cwd_of_tab(&self, tab_id: &str) -> Option<String> {
         let state = self.state.lock().unwrap();
