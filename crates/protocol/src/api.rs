@@ -352,6 +352,11 @@ pub struct Attention {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub asked_for: Option<AskedFor>,
+    /// True when no program called: a command ended in a shell tab that wasn't the selected one (#800). `message` then holds
+    /// StackADE's words for that, and no banner or sound tells it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub ended: bool,
 }
 
 /// What a harness that reports its own waits says it waits for.
@@ -3011,6 +3016,22 @@ mod tests {
         let info = serde_json::from_str::<SessionInfo>(json).unwrap();
         assert_eq!(info.attention, None);
         assert_eq!(info.stuck, None);
+    }
+
+    /// #800: the field that tells a command's end from a call only adds. A call's JSON is what it was.
+    #[test]
+    fn only_a_commands_end_says_ended() {
+        let call = r#"{"message":"Build done","since_ms":5,"limited":false}"#;
+        let mut attention = serde_json::from_str::<Attention>(call).unwrap();
+        assert!(!attention.ended);
+        assert_eq!(
+            serde_json::to_string(&attention).unwrap(),
+            r#"{"message":"Build done","since_ms":5}"#
+        );
+        attention.ended = true;
+        let json = serde_json::to_string(&attention).unwrap();
+        assert_eq!(json, r#"{"message":"Build done","since_ms":5,"ended":true}"#);
+        assert_eq!(serde_json::from_str::<Attention>(&json).unwrap(), attention);
     }
 
     /// A newer `stade` CLI reads the snapshot of an app started before `subfolder` existed.

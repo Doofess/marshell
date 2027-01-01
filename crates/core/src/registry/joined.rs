@@ -613,6 +613,8 @@ pub struct ReportedWaits {
     /// The time of each row's last finished turn that no look saw as Done, since something else took its place at once
     /// (`Entry::passed_done`).
     pub passed: HashMap<String, u64>,
+    /// The call that nobody saw in each row that says that its command ended (`Attention::ended`).
+    pub calls: HashMap<String, Attention>,
 }
 
 impl Registry {
@@ -637,6 +639,10 @@ impl Registry {
             passed: {
                 let passed = |entry: &Entry| Some((entry.info.tab_id.clone(), entry.passed_done?));
                 state.open.iter().filter_map(passed).collect()
+            },
+            calls: {
+                let call = |entry: &Entry| Some((entry.info.tab_id.clone(), entry.call_behind_the_end()?.clone()));
+                state.open.iter().filter_map(call).collect()
             },
         };
         (state.snapshot(), waits)

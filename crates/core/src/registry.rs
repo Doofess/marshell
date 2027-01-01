@@ -2,6 +2,7 @@
 //! The UI never invents any of these; it reads them from `snapshot()` or
 //! follows `subscribe()`.
 
+mod command_end;
 mod conversations;
 mod joined;
 mod plan;
@@ -443,6 +444,9 @@ pub struct Entry {
     /// The background the tab's last shell started with (`set_background`, #344). Saved with the tab as
     /// `terminal_background`.
     background: Option<String>,
+    /// The command that runs in the tab's shell, for the row to say that it ended (`registry::command_end`). A new process
+    /// clears it. Not serialized.
+    command_end: command_end::CommandEnd,
 }
 
 /// What a Resume click found of a directory or a conversation file of a tab that the Resume bar can't read (a WSL
@@ -602,6 +606,7 @@ impl Entry {
             ssh: Default::default(),
             click_found: Default::default(),
             background: None,
+            command_end: Default::default(),
         };
         entry.follow_shell(&current);
         entry.follow_harness();
@@ -683,6 +688,9 @@ impl Entry {
                 self.drop_harness_status();
             }
             self.info.harness = harness;
+            if self.info.harness.is_some() {
+                self.command_end.harness_runs();
+            }
             changed = true;
             if left {
                 self.reporter_left();
@@ -1201,6 +1209,7 @@ impl Entry {
     fn clear_live(&mut self) {
         self.unreadable = None;
         self.clear_agent_status();
+        self.forget_command();
         self.drop_reports();
         self.info.ports.clear();
         self.listen_pending.clear();
@@ -1298,6 +1307,7 @@ impl Entry {
     /// A wait the harness reports itself stays: only its own word ends it (`show_status`).
     fn drop_attention(&mut self) -> bool {
         self.agent_prompt = false;
+        self.call_dropped();
         self.info.attention.take_if(|a| a.asked_for.is_none()).is_some()
     }
 
@@ -1307,18 +1317,20 @@ impl Entry {
     /// Never on a row that runs a recognised harness: it gets no "needs you" (AGENTS.md, Working rules), and its row and
     /// the tray show none, so the notifier, which reads only this, must not raise one either. Every writer of
     /// attention comes through here, a terminal program's signal (`mark`) and an agent's own prompt (`agent_prompt`), but
-    /// a supported harness's own report (`show_status`), beside which a bell says nothing.
+    /// a supported harness's own report (`show_status`), beside which a bell says nothing, and a command's end
+    /// (`tell_end`), whose place a call takes.
     fn note_attention(&mut self, message: Option<String>) -> bool {
         if self.runs_recognised() {
             return false;
         }
+        let end_over = self.end_over();
         match &mut self.info.attention {
             Some(attention) => {
                 if attention.message.is_none() && message.is_some() {
                     attention.message = message;
                     true
                 } else {
-                    false
+                    end_over
                 }
             }
             None => {
@@ -1330,6 +1342,7 @@ impl Entry {
                     since_ms,
                     limited: false,
                     asked_for: None,
+                    ended: false,
                 });
                 true
             }
@@ -1445,6 +1458,9 @@ struct State {
     closed: VecDeque<Entry>,
     /// The tab the main area drew at the last view report (`UiView::main_tab`), for Mark unread's hold.
     main_tab: Option<String>,
+    /// The last tab the main area drew, which stays the selected one while something covers it (Settings, History, a side
+    /// pane) and `main_tab` is None (#800). The window tells no "nothing is selected" apart from that.
+    selected_tab: Option<String>,
     /// The shell panel's shell while it is not on the list (`open_panel`): its agent's reports fold here and its turns
     /// count, but it is no row. `adopt` moves it into `open`.
     panel: Option<Entry>,
@@ -1535,6 +1551,7 @@ impl Registry {
             last_prompt: 0,
             closed: VecDeque::new(),
             main_tab: None,
+            selected_tab: None,
             panel: None,
             status_off: Vec::new(),
         };
@@ -1708,6 +1725,8 @@ impl Registry {
             entry.pending_done = panel.pending_done;
             entry.waiting = panel.waiting;
             entry.running = panel.running;
+            // The command that runs in it ends in the tab, and one that ended was the panel's.
+            entry.command_end = panel.command_end.carried();
             // The row shows it once the watcher names the harness (`follow_harness`).
             entry.unreadable = panel.unreadable;
             entry.reports = panel.reports;
@@ -2058,6 +2077,7 @@ impl Registry {
                 ssh: Default::default(),
                 click_found: Default::default(),
                 background: tab.terminal_background.clone(),
+                command_end: Default::default(),
             };
             // The tab comes back where it was, not where it started.
             entry.follow_shell(tab.current_dir.as_deref().unwrap_or(&tab.cwd));
@@ -2863,23 +2883,29 @@ impl Registry {
 
     /// Applies a view report, already counted unfocused and empty for a hidden window (`AppState::effective_view`), in
     /// one critical section: its main-area tab moves each Mark unread hold on, then each tab it shows
-    /// (`turns::on_screen`) has its finished turns seen, unless still held, and its attention cleared. The shell panel's
+    /// (`turns::on_screen`) has its finished turns seen, unless still held, and its attention cleared. What a tab says of
+    /// its command's end is over once the main area draws it, seen or not (`registry::command_end`). The shell panel's
     /// shell is seen as a row is, when the report lists it. Broadcasts once, only on a change.
     pub fn apply_view(&self, view: &UiView) {
         let mut guard = self.state.lock().unwrap();
         let state = &mut *guard;
         state.main_tab = view.main_tab.clone();
+        if view.main_tab.is_some() {
+            state.selected_tab = view.main_tab.clone();
+        }
         let mut changed = false;
         for entry in state.open.iter_mut().chain(state.panel.iter_mut()) {
-            entry
-                .turn_state
-                .follow_main(view.main_tab.as_deref() == Some(entry.info.tab_id.as_str()));
+            let on_main = view.main_tab.as_deref() == Some(entry.info.tab_id.as_str());
+            entry.turn_state.follow_main(on_main);
+            if on_main {
+                changed |= entry.end_over();
+            }
             if !turns::on_screen(view, &entry.info.tab_id) {
                 continue;
             }
             changed |= entry.turn_state.see(&mut entry.info.turns);
             if !entry.agent_prompt {
-                changed |= entry.drop_attention();
+                changed |= entry.call_seen();
             }
         }
         if changed {
@@ -2948,7 +2974,7 @@ impl Registry {
             .iter_mut()
             .filter(|e| view.visible_tabs.contains(&e.info.tab_id) && !e.agent_prompt)
         {
-            changed |= entry.drop_attention();
+            changed |= entry.call_seen();
         }
         if changed {
             self.tx.send_replace(state.snapshot());
@@ -2958,9 +2984,9 @@ impl Registry {
     /// Folds a shell-integration mark into the tab's command state, and a terminal program's notification
     /// or bell into its attention, unless `view` already shows the tab in a focused window: attention the person
     /// can see is seen. Marks for an exited or unknown tab are ignored, and so is a prompt or command mark (C, D, A) of
-    /// a process the tab no longer runs (`Reporter`). Broadcasts only on a change; each prompt the shell reaches is one
-    /// (#554). A directory report is not folded here: it goes to `report_dir` with the generation of the process that
-    /// sent it.
+    /// a process the tab no longer runs (`Reporter`). A command that ends in a tab that isn't the selected one is said on
+    /// its row (`registry::command_end`). Broadcasts only on a change; each prompt the shell reaches is one (#554). A
+    /// directory report is not folded here: it goes to `report_dir` with the generation of the process that sent it.
     pub fn mark<'a>(&self, by: impl Into<Reporter<'a>>, mark: Mark, view: &UiView) {
         let by = by.into();
         let tab_id = by.tab_id;
@@ -3012,6 +3038,7 @@ impl Registry {
         if !by.sent(entry) {
             return;
         }
+        let ends = entry.command_ends(&mark);
         let (last_exit, number) = match entry.info.command {
             CommandState::Prompt { last_exit, number } => (last_exit, number),
             _ => (None, None),
@@ -3055,6 +3082,15 @@ impl Registry {
         if command_ended || matches!(mark, Mark::Executed) {
             entry.started = Started::Unread;
             entry.resuming = None;
+        }
+        if matches!(mark, Mark::Executed) {
+            cleared |= entry.end_over();
+        }
+        // Whether the tab is the selected one is asked here and not of `view`, which was read before the lock: the tab may
+        // have been selected since, and nothing would end what is told now.
+        if ends && state.selected_tab.as_deref() != Some(tab_id) {
+            entry.tell_end();
+            cleared = true;
         }
         // #554: a shell's prompt hook sends D, then A, so D is where the prompt is reached and takes its number, and the A
         // after it is the same prompt. An A with no D is one drawn again (a PS1 that marks itself, PowerShell's Ctrl+L),

@@ -215,6 +215,11 @@ async fn a_harness_in_the_background_of_a_shell_at_its_prompt_raises_no_notice()
         visible_tabs: Vec::new(),
         main_tab: None,
     };
+    // The selected tab, where a command that ends says nothing itself (#800).
+    st.registry().apply_view(&UiView {
+        main_tab: Some("bg".into()),
+        ..away.clone()
+    });
     st.registry().mark("bg", stackade_core::pty::Mark::Executed, &away);
     st.registry()
         .mark("bg", stackade_core::pty::Mark::Finished(Some(0)), &away);
@@ -247,6 +252,57 @@ async fn a_harness_in_the_background_of_a_shell_at_its_prompt_raises_no_notice()
     assert!(seen.is_empty(), "got {seen:?}");
     assert_eq!(row.live, None);
     assert_eq!(row.attention, None);
+}
+
+/// #800: that a command ended in a shell tab the person left is on its row alone. A bell that the command rang as its last
+/// act is told as it was, though the end took its place on the row before the notifier could look.
+#[tokio::test]
+async fn a_command_that_ends_in_a_shell_tab_tells_nothing_but_the_bell_it_rang() {
+    use stackade_core::pty::Mark;
+    let (app, st, got, notifier) = core();
+    let shell = |name: &str| stackade_core::registry::Relaunch {
+        elevated: false,
+        profile_id: "none".into(),
+        agent: None,
+        cwd: String::new(),
+        mode: None,
+        name: name.into(),
+        preset: None,
+    };
+    st.registry().reserve("sh", shell("sh"));
+    put_view(&app, false).await;
+    // Let the notifier take its first look, which only records.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let away = UiView {
+        window_focused: false,
+        visible_tabs: vec!["t1".into()],
+        main_tab: Some("t1".into()),
+    };
+    let says = || st.registry().row("sh").unwrap().attention.and_then(|a| a.message);
+    let ends = Some("Command Finished".to_string());
+
+    st.registry().mark("sh", Mark::Executed, &away);
+    st.registry().mark("sh", Mark::Finished(Some(1)), &away);
+    st.registry().mark("sh", Mark::PromptStart, &away);
+    assert_eq!(says(), ends);
+    let seen = wait_for(&got, 1, Duration::from_millis(800)).await;
+    assert!(seen.is_empty(), "got {seen:?}");
+
+    for mark in [Mark::Executed, Mark::Bell, Mark::Finished(Some(0)), Mark::PromptStart] {
+        st.registry().mark("sh", mark, &away);
+    }
+    assert_eq!(says(), ends);
+    let seen = wait_for(&got, 1, Duration::from_secs(4)).await;
+    assert_eq!(seen.len(), 1, "got {seen:?}");
+    let banner = seen[0].banner.as_ref().expect("a banner");
+    assert_eq!(
+        (banner.title.as_str(), banner.body.as_str()),
+        ("sh needs you", "Wants your attention")
+    );
+    assert!(seen[0].flash);
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(got.lock().unwrap().len(), 1);
+    notifier.abort();
 }
 
 /// #478, the owner's ruling 6 of 2026-12-10: a second session of the harness in front of the row (Claude Code running

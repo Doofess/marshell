@@ -309,6 +309,7 @@ impl Reports {
             since_ms: wait.since_ms,
             limited: false,
             asked_for: Some(asked_for),
+            ended: false,
         }
     }
 }
