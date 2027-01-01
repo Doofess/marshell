@@ -9,17 +9,17 @@ import { at, CLAUDE, mouseTerminal } from "./mouseFixtures";
 import { holdRightButton } from "./rightButton";
 import { copyKey } from "./terminalKeys";
 
-// Never the real clipboard: the browser's write is a stand-in.
-const written = vi.fn<(text: string) => Promise<void>>();
+// Never the real clipboard: the app's command, which Windows copies through, is a stand-in.
+const written = vi.hoisted(() => vi.fn<(command: string, copy: { text: string }) => Promise<void>>());
+vi.mock("@tauri-apps/api/core", () => ({ invoke: written }));
 beforeEach(() => {
   written.mockReset().mockResolvedValue(undefined);
-  vi.stubGlobal("navigator", { clipboard: { writeText: written } });
   vi.stubGlobal("WheelEvent", { DOM_DELTA_PIXEL: 0, DOM_DELTA_LINE: 1, DOM_DELTA_PAGE: 2 });
 });
 afterEach(() => vi.unstubAllGlobals());
 
 const settled = () => new Promise<void>((done) => setTimeout(done));
-const copied = () => written.mock.calls.flat();
+const copied = () => written.mock.calls.map(([, copy]) => copy.text);
 
 const CTRL_C = { code: "KeyC", key: "c", keyCode: 67, ctrlKey: true };
 const NO_MOUSE = "\x1b[?9l\x1b[?1000l\x1b[?1002l\x1b[?1003l";
@@ -42,7 +42,7 @@ async function terminal(output = `some words${CLAUDE}`, { on = false, platform =
   const links = holdLinkClicks(platform);
   links.attach(t.term, screen);
   holdRightButton(t.term, platform, element, screen);
-  const highlight = trackHighlight(t.term, element, () => setting.on, () => {});
+  const highlight = trackHighlight(t.term, platform, element, () => setting.on, () => {});
   const stop = holdLeftDrag(t.term, platform, element, screen, () => setting.on, links.opens);
   const takes = copyKey("windows", highlight.copy);
   t.term.attachCustomKeyEventHandler((e) => !takes(e));

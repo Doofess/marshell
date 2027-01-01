@@ -305,7 +305,7 @@ export function TerminalView({ endpoint, tabId, generation, elevated = false, pl
     // The right button is StackADE's, for the menu or its own paste: a program that reads the mouse would paste on it as well (rightButton.ts).
     if (screen && term.element) holdRightButton(term, endpoint.platform, term.element, screen);
     // What is highlighted, and every copy of it (highlight.ts).
-    const highlight = trackHighlight(term, term.element ?? el, () => pastesRef.current, (text) => announceRef.current?.(text));
+    const highlight = trackHighlight(term, endpoint.platform, term.element ?? el, () => pastesRef.current, (text) => announceRef.current?.(text));
     // With the setting off a left drag is StackADE's too, in a program that reads the mouse, and the program gets the clicks (leftDrag.ts).
     const stopLeftDrag = screen && term.element && holdLeftDrag(term, endpoint.platform, term.element, screen, () => pastesRef.current, linkClicks.opens);
     const takeCopyKey = copyKey(osOfPlatform(endpoint.platform), highlight.copy);

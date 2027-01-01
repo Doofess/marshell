@@ -1,35 +1,39 @@
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Os } from "../../lib/keymap";
+import type { Endpoint } from "../../generated/Endpoint";
+import { osOfPlatform } from "../../lib/keymap";
 import { trackHighlight } from "./highlight";
 import { at, CLAUDE, mouseTerminal } from "./mouseFixtures";
 import { holdRightButton } from "./rightButton";
 import { copyKey } from "./terminalKeys";
 
-// Never the real clipboard: the browser's write is a stand-in.
-const written = vi.fn<(text: string) => Promise<void>>();
+// Never the real clipboard: the app's command, which Windows copies through, and the browser's write are both stand-ins.
+const written = vi.hoisted(() => vi.fn<(command: string, copy: { text: string; order: number }) => Promise<void>>());
+vi.mock("@tauri-apps/api/core", () => ({ invoke: written }));
+const browserWrote = vi.fn<(text: string) => Promise<void>>();
 beforeEach(() => {
   written.mockReset().mockResolvedValue(undefined);
-  vi.stubGlobal("navigator", { clipboard: { writeText: written } });
+  browserWrote.mockReset().mockResolvedValue(undefined);
+  vi.stubGlobal("navigator", { clipboard: { writeText: browserWrote } });
 });
 afterEach(() => vi.unstubAllGlobals());
 
 const settled = () => new Promise<void>((done) => setTimeout(done));
-const copied = () => written.mock.calls.flat();
+const copied = () => written.mock.calls.map(([, copy]) => copy.text);
 
 /** Ctrl+C as the browser reports it on a US keyboard. */
 const CTRL_C = { code: "KeyC", key: "c", keyCode: 67, ctrlKey: true };
 const SHIFT = { shiftKey: true };
 
 /** A terminal as TerminalView makes one, with the setting off unless `on`, after its program wrote `output`. */
-async function terminal(output = "some words", { on = false, os = "windows" as Os } = {}) {
+async function terminal(output = "some words", { on = false, platform = "windows" as Endpoint["platform"], track = trackHighlight } = {}) {
   const t = await mouseTerminal("");
   const setting = { on };
   const tell = vi.fn<(text: string) => void>();
   const element = t.element as unknown as HTMLElement;
   holdRightButton(t.term, "windows", element, t.screen as unknown as HTMLElement);
-  const highlight = trackHighlight(t.term, element,() => setting.on, tell);
-  const takes = copyKey(os, highlight.copy);
+  const highlight = track(t.term, platform, element, () => setting.on, tell);
+  const takes = copyKey(osOfPlatform(platform), highlight.copy);
   t.term.attachCustomKeyEventHandler((e) => !takes(e));
   await t.write(output);
   /** A key press; true when the browser does nothing of its own on it. */
@@ -110,17 +114,17 @@ describe("Ctrl+C with a highlight", () => {
   });
 
   it("is ⌘C on macOS, where Ctrl+C stays the program's", async () => {
-    const t = await terminal("some words", { os: "mac" });
+    const t = await terminal("some words", { platform: "macos" });
     t.drag(at(0), at(4));
     expect(t.press({ ctrlKey: false, metaKey: true })).toBe(true);
     await settled();
-    expect(copied()).toEqual(["some"]);
+    expect(browserWrote.mock.calls).toEqual([["some"]]);
     expect(t.term.hasSelection()).toBe(false);
     t.letGo();
     t.drag(at(0), at(5));
     t.press();
     expect(t.reports).toEqual(["\x03"]);
-    expect(copied()).toEqual(["some"]);
+    expect(browserWrote.mock.calls).toEqual([["some"]]);
   });
 
   it("keeps the highlight when the copy fails, and says so without the text", async () => {
@@ -168,6 +172,60 @@ describe("Ctrl+C with a highlight", () => {
     t.highlight.stop();
     await settled();
     expect(t.tell).not.toHaveBeenCalled();
+  });
+});
+
+describe("who writes the copy", () => {
+  /** One copy at the button's release, then one with the key, whose browser event is `key`. */
+  const both = async (platform: Endpoint["platform"], key = {}) => {
+    const t = await terminal("some words", { on: true, platform });
+    t.drag(at(0), at(4));
+    await settled();
+    t.press(key);
+    await settled();
+    return t;
+  };
+
+  it("is the app on Windows, at the button's release and for Ctrl+C: the browser's own write never settles after a long hold", async () => {
+    const t = await both("windows");
+    expect(written.mock.calls).toEqual(Array(2).fill(["write_clipboard_text", { text: "some", order: expect.any(Number) }]));
+    expect(browserWrote).not.toHaveBeenCalled();
+    expect(t.term.hasSelection()).toBe(false);
+  });
+
+  it.each([
+    ["macos", { ctrlKey: false, metaKey: true }],
+    ["linux", {}],
+  ] as const)("is the browser on %s, as before", async (platform, key) => {
+    await both(platform, key);
+    expect(browserWrote.mock.calls).toEqual([["some"], ["some"]]);
+    expect(written).not.toHaveBeenCalled();
+  });
+
+  it("gets one number a copy from the whole window, which starts at the time the page was loaded and goes up by one, whichever terminal copies", async () => {
+    vi.resetModules();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(1_700_000_000_000);
+    const { trackHighlight: track } = await import("./highlight");
+    clock.mockRestore();
+    const first = await terminal("some words", { on: true, track });
+    const second = await terminal("some words", { on: true, track });
+    first.drag(at(0), at(4));
+    second.drag(at(5), at(10));
+    second.press();
+    first.press();
+    expect(written.mock.calls.map(([, copy]) => [copy.text, copy.order])).toEqual([
+      ["some", 1_700_000_000_000],
+      ["words", 1_700_000_000_001],
+      ["words", 1_700_000_000_002],
+      ["some", 1_700_000_000_003],
+    ]);
+  });
+
+  it("is told as one text when it fails, never the app's own reason", async () => {
+    written.mockRejectedValue("The clipboard is busy.");
+    const t = await both("windows");
+    expect(t.tell.mock.calls).toEqual([["Couldn't copy."], ["Couldn't copy."]]);
+    expect(t.term.getSelection()).toBe("some");
   });
 });
 
@@ -286,7 +344,7 @@ describe("the menu's Copy", () => {
 describe("TerminalView: the highlight", () => {
   const src = readFileSync(new URL("./TerminalView.tsx", import.meta.url), "utf8");
   it("is followed on xterm's element once xterm listens there, by the setting as it is at each release, and ends with the terminal", () => {
-    expect(src).toMatch(/highlight = trackHighlight\(term, term\.element \?\? el, \(\) => pastesRef\.current, \(text\) => announceRef\.current\?\.\(text\)\)/);
+    expect(src).toMatch(/highlight = trackHighlight\(term, endpoint\.platform, term\.element \?\? el, \(\) => pastesRef\.current, \(text\) => announceRef\.current\?\.\(text\)\)/);
     expect(src.indexOf("trackHighlight(term")).toBeGreaterThan(src.indexOf("term.open(el)"));
     expect(/return \(\) => \{\s*void stopCoreEvents[\s\S]*?term\.dispose\(\);/.exec(src)?.[0]).toContain("highlight.stop();");
   });
