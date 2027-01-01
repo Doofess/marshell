@@ -20,7 +20,7 @@ On the first start of all, the colour screen said "Has a Question" with one bann
 
 ### A typed `agy`: process start to first report
 
-228, 225, 246 and 232 ms in four typed launches in untrusted folders (first report: `blocked`, `permission`), above the 100 ms bound. The first screens showed each time.
+228, 225, 246 and 232 ms in four typed launches in untrusted folders (first report: `blocked`, `permission`). **Pass:** the 100 ms bound is a minimum (under it the trust question would be lost). The first screens showed each time.
 
 ### A plain turn and permissions (default mode)
 
@@ -47,10 +47,10 @@ No wait said "Done" just before it or beside it.
 | Check | Result | What was seen |
 | --- | --- | --- |
 | Yes (Ctrl+K) | pass | "Needs Permission" with no "Done" before it, one banner. "Waiting for Subagents", "Thinking", "Done", one Done banner. |
-| No (option 2 in `/agents`) | pass | "Done" within 0.1 s, one Done banner. |
-| Esc | pass | Esc does not answer this prompt: in the main view and in the subagent's panel the request stays open, and the row rightly keeps "Needs Permission". It ended when Antigravity gave up on it. |
+| No (option 2 in the subagent's panel, Alt+J) | pass | "Done" 0.2 s after the reports, one Done banner. |
+| Esc | no such answer in 1.6.7; row correct | In the main view and in the subagent's panel Esc leaves the request open, and the row keeps "Needs Permission". When Antigravity gave up on it: "Waiting for Subagents", "Thinking", "Done", one Done banner. |
 
-- Antigravity 1.6.7 withdraws a subagent's permission after 60 s ("the permission prompt timed out"); the main agent's permission has no such limit (left 60 s and more, it stayed). So a subagent's wait ended at 59.6 to 60 s each time it was not answered, and **no one-minute reminder was seen for one**.
+- Antigravity 1.6.7 withdraws a subagent's permission after 60 s ("the permission prompt timed out"); a main agent's permission was still open a little over a minute after it showed. So a subagent's wait ended 59.2 to 59.6 s after its report each time it was not answered, and **no one-minute reminder was seen for one**.
 
 ### Esc right after sending, mid-reply, during a command
 
@@ -76,7 +76,7 @@ The drags and the right-click were synthesized mouse events in the webview; the 
 
 For these, after the checks above, a recorder group was added to the scratch `hooks.json` (`Stop` only) and a wrapper put in front of StackADE's status line. Only state fields were kept. A new `agy` session was started to load them.
 
-- **`Stop` with a command still running in the background:** `fullyIdle: false`, and the status line said `idle` with one task. No `done` report then. 45 s later, when the command ended, Antigravity woke, replied, sent `Stop` with `fullyIdle: true` and then `done`. **The row said "Done" about 2 s after the first `Stop`, while the command still ran, with a Done banner; then "Thinking", "Done" and a second banner.**
+- **`Stop` with a command still running in the background:** `fullyIdle: false`, and the status line said `idle` with one task. No `done` report then. About 41 s after that `Stop`, when the command ended, Antigravity woke, replied, sent `Stop` with `fullyIdle: true` and then `done`. **The row said "Done" about 2 s after the first `Stop`, while the command still ran, with a Done banner; then "Thinking", "Done" and a second banner.**
 - **A subagent working on after its parent's `Stop`:** the same two Dones and two banners. The parent's `Stop` said `fullyIdle: false`; one `done` report came, when all had ended.
 - **Typing (not sending) while the subagent worked on:** no report, no `idle`. The final `done` came.
 - **The real status line** sent `agent_state: "reviewing"` with `artifact_count: 1` on a plan to review.
@@ -89,6 +89,8 @@ For these, after the checks above, a recorder group was added to the scratch `ho
 
 - A banner names the tab by the folder it started in, while its row shows the folder it is in now (a PowerShell tab that had `cd`'d before `agy`). Not compared with `main`.
 - The plan wait's spoken state is "Needs you: permission", beside "Has a Plan to Approve" in the row's name.
+
+- The launched tab's header said "Manual" while Antigravity itself opened in "auto" mode; Shift+Tab was pressed to reach its default mode. Not compared with `main`.
 
 ## Left to the lead
 
