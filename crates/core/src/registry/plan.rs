@@ -5,8 +5,9 @@
 //! It is no part of `Entry::hooked`: the turn is over, and the hooks say so. The row alone says the plan's words in the
 //! place of that end (`Entry::show_status`), so the guard on StackADE's own typing is as after any Done, and the turn
 //! counts as the finished one it is. What is kept is the current turn's: the next message, another turn, another session and
-//! whatever drops the harness's status leave nothing of it, and Esc closes the panel. Only which end was shown as the wait
-//! stays past them (`Shown`), so that end isn't told a second time as Done.
+//! whatever drops the harness's status leave nothing of it, and Esc closes the panel, unless the harness's next report says
+//! that it cut the turn's end short (`Left::Closed`). Only which end was shown as the wait stays past them (`Shown`), so that
+//! end isn't told a second time as Done.
 
 use super::Entry;
 use super::joined::waits;
@@ -15,6 +16,7 @@ use crate::agents::claude::panel::{PLAN_TO_START, Turn, Wrote};
 use crate::pty::ReportedState;
 use serde_json::Value;
 use stackade_protocol::api::{LiveState, LiveStatus};
+use std::time::{Duration, Instant};
 
 /// What the current turn wrote, as far as it says whether a plan waits.
 #[derive(Debug, Default)]
@@ -52,9 +54,19 @@ enum Left {
     /// The panel's plan, and nothing after it. `since_ms`: when the wait it is now began, by which it is known: the report
     /// of an interrupt and a late `Stop` are one end.
     Plan { since_ms: Option<u64> },
+    /// Esc was typed `at` while the harness reported that it works, so the panel is closed, unless its next report says that
+    /// the Esc cut the turn's end short (`Plan::reported`). `since_ms`: of the `Plan` it was.
+    Closed { since_ms: Option<u64>, at: Instant },
     /// Another file, or the panel was closed. For the rest of the turn.
     Over,
 }
+
+/// The one harness with such a panel.
+const HARNESS: &str = "claude";
+
+/// How long after an Esc the report may come that it cut the turn's end short: it was recorded after about 80 ms, and a busy
+/// PC takes longer. Past it, the report is of something else.
+const CUT_COMES_LATE: Duration = Duration::from_secs(3);
 
 impl Plan {
     /// Folds in what an event of `turn` says it `wrote`. `turn` is None for a subagent's, which may outlive its turn.
@@ -80,18 +92,30 @@ impl Plan {
             _ => {}
         }
         // A turn that no message started (a line run with `!`), or whose message was missed.
-        if turn.is_some() && turn != self.turn {
+        let own = turn.is_some();
+        if own && turn != self.turn {
             self.turn = turn;
             self.left = Left::Unseen;
         }
         let left = std::mem::take(&mut self.left);
         self.left = match (wrote, left) {
             (_, left @ (Left::Unseen | Left::Over)) => left,
+            // The turn goes on, so its end wasn't cut short.
+            (_, Left::Closed { .. }) if own => Left::Over,
             (Wrote::File, _) => Left::Over,
             (Wrote::Plan, _) => Left::Plan { since_ms: None },
             (Wrote::Unknown, _) => Left::Nothing,
             (_, left) => left,
         };
+    }
+
+    /// The harness reported something. `idle`: that it is idle, itself and right after it worked. As the first report after an
+    /// Esc, and soon after it, that says that the Esc cut the turn's end short and left the panel open.
+    fn reported(&mut self, idle: bool) {
+        if let Left::Closed { since_ms, at } = self.left {
+            let open = idle && at.elapsed() <= CUT_COMES_LATE;
+            self.left = if open { Left::Plan { since_ms } } else { Left::Over };
+        }
     }
 
     /// Nothing is known of a turn any more. The row goes on showing the wait until `Entry::show_status`.
@@ -103,7 +127,7 @@ impl Plan {
     /// Session `session` of `agent` started in the tab, or got a message there. Where it isn't the one whose turn this is,
     /// that one is gone, perhaps without a word, or nothing says that it is not.
     pub(super) fn session_speaks(&mut self, agent: &str, session: Option<&str>) {
-        if agent != "claude" || !self.turn.as_ref().is_some_and(|turn| turn.is_of(session)) {
+        if agent != HARNESS || !self.turn.as_ref().is_some_and(|turn| turn.is_of(session)) {
             self.forget();
         }
     }
@@ -117,6 +141,15 @@ impl Plan {
     pub(super) fn waited_as(&self, live: &LiveStatus) -> Option<u64> {
         let shown = self.shown.as_ref()?;
         (live.state == LiveState::Done && shown.done_ms == Some(live.since_ms)).then_some(shown.wait_ms)
+    }
+
+    /// When the wait began that an Esc closed, while the harness's next report may bring it back. None where the row never
+    /// showed it.
+    pub(super) fn may_be_back(&self) -> Option<u64> {
+        match self.left {
+            Left::Closed { since_ms, .. } => since_ms,
+            _ => None,
+        }
     }
 
     /// Puts what the row says without the wait on `live`, the row's.
@@ -184,21 +217,37 @@ impl Entry {
     }
 
     /// Esc was typed: it closes the panel, with no event, where that waits. In a turn it cuts that short, and the panel
-    /// stays; so it does after the `Stop` while the harness still reports that it works, also where the row says the wait
-    /// already. Behind another wait it is that one's answer. True when the row changed.
+    /// stays. After the `Stop` it may have done either while the harness still reports that it works (another `Stop` hook
+    /// runs, or a command in its background), so the plan is closed then too, and the next report may bring it back
+    /// (`plan_reported`). Behind another wait it is that one's answer. True when the row changed.
     pub(super) fn plan_dismissed(&mut self) -> bool {
-        // The harness reports the end right after the `Stop`, but for another `Stop` hook that still runs, or a busy PC.
-        let works = matches!(
-            self.reports.root(self.reporting_harness()),
-            Some((_, ReportedState::Working))
-        );
         // The `Stop` came, and the row doesn't say so yet.
         let ends = self.pending_done.is_some() && !self.info.live.as_ref().is_some_and(waits);
-        if works || !(self.joined.plan.shows() || ends) || !matches!(self.joined.plan.left, Left::Plan { .. }) {
-            return false;
-        }
-        self.joined.plan.left = Left::Over;
+        let waits = self.joined.plan.shows() || ends;
+        let works = self.planner_says() == Some(ReportedState::Working);
+        let left = &mut self.joined.plan.left;
+        *left = match *left {
+            Left::Plan { since_ms } if waits && works => Left::Closed {
+                since_ms,
+                at: Instant::now(),
+            },
+            Left::Plan { .. } if waits => Left::Over,
+            // A second one: whatever the first did, this one found the panel waiting.
+            Left::Closed { .. } => Left::Over,
+            _ => return false,
+        };
         self.show_status()
+    }
+
+    /// What the harness with the panel last reported of itself. Asked by its own name: the shell panel's shell names none.
+    pub(super) fn planner_says(&self) -> Option<ReportedState> {
+        self.reports.root(Some(HARNESS)).map(|(_, state)| state)
+    }
+
+    /// A report came. `before`: what `planner_says` said until then. One of a subagent leaves that as it was.
+    pub(super) fn plan_reported(&mut self, before: Option<ReportedState>) {
+        let idle = before == Some(ReportedState::Working) && self.planner_says() == Some(ReportedState::Idle);
+        self.joined.plan.reported(idle);
     }
 }
 
@@ -433,20 +482,77 @@ mod tests {
         }
     }
 
+    /// Claude Code's own report in the tab's process `generation`.
+    fn says(reg: &Registry, generation: u64, state: ReportedState) {
+        let report = StatusReport {
+            state,
+            kind: None,
+            id: None,
+            app: Some("claude-code".into()),
+        };
+        reg.status_reported("a", generation, report);
+    }
+
     /// What Claude Code reports once the turn is over, its `done` among it, is no word of the plan.
     #[test]
     fn a_report_after_the_turn_changes_no_plan() {
         let reg = launched();
         let before = reg.row("a").unwrap().live;
         for state in [ReportedState::Done, ReportedState::Idle, ReportedState::Clear] {
-            let report = StatusReport {
-                state,
-                kind: None,
-                id: None,
-                app: Some("claude-code".into()),
-            };
-            reg.status_reported("a", reg.generation("a").unwrap(), report);
+            says(&reg, reg.generation("a").unwrap(), state);
             assert_eq!(reg.row("a").unwrap().live, before, "{state:?}");
+        }
+    }
+
+    /// The `idle` that says that an Esc left the panel open comes soon after it, and with nothing between that made the
+    /// harness's reports say nothing.
+    #[test]
+    fn an_idle_long_after_the_esc_brings_no_plan_back() {
+        type Between = Box<dyn Fn(&Registry, u64)>;
+        let later = |secs| -> Between {
+            Box::new(move |reg, _| {
+                let mut state = reg.state.lock().unwrap();
+                let Left::Closed { at, .. } = &mut state.open[0].joined.plan.left else {
+                    panic!("no plan that may be back");
+                };
+                *at -= Duration::from_secs(secs);
+            })
+        };
+        let off_and_on = |reg: &Registry, _| {
+            reg.live_status_off(&["claude".into()]);
+            reg.live_status_off(&[]);
+        };
+        for (why, between, back) in [
+            ("2 s", later(2), true),
+            ("4 s", later(4), false),
+            ("a full reset", Box::new(|reg, now| reg.status_reset("a", now)), false),
+            ("live status off and on again", Box::new(off_and_on), false),
+        ] {
+            let reg = launched();
+            let generation = reg.generation("a").unwrap();
+            let plan = reg.row("a").unwrap().live;
+            says(&reg, generation, ReportedState::Working);
+            reg.note_typed("a", Typed::Esc);
+            assert_eq!(phrase(&reg).as_deref(), Some("Done"), "{why}");
+            between(&reg, generation);
+            says(&reg, generation, ReportedState::Idle);
+            assert_eq!(waits_for_a_start(&reg), back, "{why}");
+            assert_eq!(reg.row("a").unwrap().live == plan, back, "{why}: since its first time");
+        }
+    }
+
+    /// The Sidebar Shell's row names no harness, and an Esc there does the same.
+    #[test]
+    fn an_esc_in_the_sidebar_shell_leaves_the_plan_by_the_next_report() {
+        for (next, back) in [(ReportedState::Idle, true), (ReportedState::Done, false)] {
+            let reg = Registry::new();
+            reg.open_panel("a", relaunch(None), "/work".into(), 7, || None);
+            says(&reg, 7, ReportedState::Working);
+            leaves_a_plan(&reg, "s1");
+            reg.note_typed("a", Typed::Esc);
+            says(&reg, 7, next);
+            reg.adopt("a", relaunch(None), "/work".into(), 7, || None);
+            assert_eq!(waits_for_a_start(&reg), back, "{next:?}");
         }
     }
 }

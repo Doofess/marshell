@@ -1430,10 +1430,11 @@ impl AppState {
     pub fn wsl_distro_of_tab(&self, tab: &str) -> Option<String> {
         let registry = self.registry();
         // What a harness in the panel's shell reports goes with that shell to its tab, so it is read by that harness's
-        // version, which is the distro's and not the one on Windows, if there is one.
+        // version, which is the distro's and not the one on Windows, if there is one. The panel is asked first: its shell
+        // may become a tab between the two, and a tab's never becomes the panel's.
         let profile_id = registry
-            .profile_of_tab(tab)
-            .or_else(|| registry.profile_of_panel(tab))?;
+            .profile_of_panel(tab)
+            .or_else(|| registry.profile_of_tab(tab))?;
         self.wsl_distro_of(&self.wsl_profile_named(&profile_id)?)
     }
     /// The tab's profile when it is a WSL one, else None. Asks nothing of WSL.

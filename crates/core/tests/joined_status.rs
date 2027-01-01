@@ -27,7 +27,7 @@ fn settle(agent: &str) -> Duration {
     Duration::from_millis(if agent == "antigravity" { 500 } else { 50 })
 }
 
-fn state(agent: &str) -> AppState {
+fn state(hold: Duration) -> AppState {
     common::tie_children_to_test();
     let home = tempfile::tempdir().unwrap().keep();
     let user_home = home.join("user");
@@ -47,7 +47,7 @@ fn state(agent: &str) -> AppState {
     .with_codex_version(Some("0.174.0".into()))
     .with_agy_home(user_home)
     .with_agy_version(Some("1.6.4".into()))
-    .with_done_settle(settle(agent))
+    .with_done_settle(hold)
     .with_subagent_wait(Duration::from_millis(100));
     st.history().set_settle(Duration::from_millis(10));
     st
@@ -271,6 +271,8 @@ struct Tab {
     app: axum::Router,
     id: String,
     agent: &'static str,
+    /// How long a Done is held here.
+    hold: Duration,
     engine: Engine,
     clock: Instant,
     told: Vec<NotifyRequest>,
@@ -284,19 +286,24 @@ struct Tab {
 
 impl Tab {
     async fn open(agent: &'static str) -> Self {
-        let (st, app) = Self::core(agent);
+        Self::holding(agent, settle(agent)).await
+    }
+
+    /// Where a Done is held for `hold`, longer than the steps in it take on a busy PC.
+    async fn holding(agent: &'static str, hold: Duration) -> Self {
+        let (st, app) = Self::core(hold);
         let body = json!({"cols": 80, "rows": 24, "profile_id": "sleeper", "agent": agent});
         let post = Request::builder().method("POST").uri("/v1/sessions");
         let (status, info) = call(&app, post, &body).await;
         assert_eq!(status, StatusCode::OK, "{info}");
         let id = info["tab_id"].as_str().unwrap().into();
-        Self::watched(agent, st, app, id)
+        Self::watched(agent, hold, st, app, id)
     }
 
     /// A shell tab whose command runs, in which the watcher has read `agent`. It has no process: the watcher would look at
     /// that one about a second later, find no `agent` in front and take it off the row.
     async fn typed(agent: &'static str) -> Self {
-        let (st, app) = Self::core(agent);
+        let (st, app) = Self::core(settle(agent));
         let shell = Relaunch {
             elevated: false,
             profile_id: "sleeper".into(),
@@ -308,7 +315,7 @@ impl Tab {
         };
         let generation = st.registry().reserve("typed", shell);
         st.registry().process_started("typed", generation);
-        let tab = Self::watched(agent, st, app, "typed".into());
+        let tab = Self::watched(agent, settle(agent), st, app, "typed".into());
         let registry = tab.st.registry();
         registry.mark(&tab.id, Mark::Executed, &away());
         let foreground = Foreground {
@@ -320,13 +327,13 @@ impl Tab {
         tab
     }
 
-    fn core(agent: &str) -> (AppState, axum::Router) {
-        let st = state(agent);
+    fn core(hold: Duration) -> (AppState, axum::Router) {
+        let st = state(hold);
         (st.clone(), router(st))
     }
 
     /// Tab `id` of `st`, from here on with the notifier.
-    fn watched(agent: &'static str, st: AppState, app: axum::Router, id: String) -> Self {
+    fn watched(agent: &'static str, hold: Duration, st: AppState, app: axum::Router, id: String) -> Self {
         let clock = Instant::now();
         let mut engine = Engine::starting_at(clock - Duration::from_secs(600));
         engine.set_view(away(), clock - Duration::from_secs(600));
@@ -335,6 +342,7 @@ impl Tab {
             app,
             id,
             agent,
+            hold,
             engine,
             clock,
             told: Vec::new(),
@@ -405,7 +413,7 @@ impl Tab {
             } else if *step == "later" {
                 // Only the look below.
             } else if *step == "settled" {
-                tokio::time::sleep(settle(self.agent) + Duration::from_millis(250)).await;
+                tokio::time::sleep(self.hold + Duration::from_millis(250)).await;
             } else {
                 let other = step.strip_prefix("s2 ");
                 let hook = other.unwrap_or(step);
@@ -1006,7 +1014,8 @@ async fn a_done_reported_before_the_stop_waits_for_it() {
         let state = tab.live().state;
         // Working until the hold of a `Stop` is over, which it may be by now on a busy PC. A `done` alone never ends the turn.
         let held = steps[0] == "> done" || sent.elapsed() < settle("claude");
-        assert!(state == LiveState::Working || !held, "{steps:?}: {state:?}");
+        let over = !held && state == LiveState::Done;
+        assert!(state == LiveState::Working || over, "{steps:?}: {state:?}");
         tab.run(&steps[1..]).await;
         assert_eq!(tab.live().state, LiveState::Done, "{steps:?}");
         assert_eq!((tab.told(), tab.unread()), ((0, 1), 1), "{steps:?}");
@@ -2140,20 +2149,6 @@ async fn a_plan_waits_only_where_its_turn_is_over_and_its_panel_open() {
     tab.run(&WROTE_THE_PLAN).await;
     tab.run(&["Stop:panel", "> done", "key Esc", "settled"]).await;
     assert_eq!(tab.live().state, LiveState::Done);
-    // An Esc that cuts the end short leaves it open: its report comes after the key, whether the row says the plan by then
-    // (another `Stop` hook still runs, or the PC is busy) or not yet.
-    for steps in [
-        &["Stop:panel", "key Esc", "> idle", "settled"][..],
-        &["Stop:panel", "settled", "key Esc", "> idle"],
-    ] {
-        let mut tab = Tab::open("claude").await;
-        tab.run(&WROTE_THE_PLAN).await.run(steps).await;
-        assert_eq!(tab.says(), has_a_plan(), "{steps:?}");
-        assert_eq!(tab.told(), (1, 0), "{steps:?}");
-        // The next one closes it.
-        tab.run(&["key Esc"]).await;
-        assert_eq!(tab.live().state, LiveState::Done, "{steps:?}");
-    }
     // Closed by a second Esc, before a late `Stop`; and a message cut short before its hook came. Neither is told as Done.
     for steps in [
         &["key Esc", "> idle", "key Esc", "Stop:panel", "settled"][..],
@@ -2203,6 +2198,119 @@ async fn a_plan_waits_only_where_its_turn_is_over_and_its_panel_open() {
     assert!(!tab.closed());
     assert_eq!(tab.told(), (2, 0));
     assert!(tab.reminds());
+}
+
+/// #798: Esc closes the plan at once, also while Claude Code reports that it works: a command that runs in its background
+/// has it say so, and its `done` may still be on its way.
+#[tokio::test]
+async fn esc_closes_a_plan_whatever_claude_code_reports() {
+    for steps in [
+        &["Stop:panel", "> done", "settled", "> working", "key Esc"][..],
+        &["Stop:panel", "settled", "key Esc", "> done"],
+        &["Stop:panel", "settled", "key Esc", "> done", "> idle"],
+        &["Stop:panel", "settled", "key Esc"],
+    ] {
+        let mut tab = Tab::open("claude").await;
+        tab.run(&WROTE_THE_PLAN).await.run(steps).await;
+        assert_eq!(tab.says(), (LiveState::Done, "Done".into()), "{steps:?}");
+        assert_eq!(tab.told(), (1, 0), "{steps:?}");
+        assert_eq!(tab.unread(), 1, "{steps:?}");
+        assert!(!tab.reminds(), "{steps:?}");
+    }
+}
+
+/// #798: an Esc that cut the turn's end short leaves the panel open, and Claude Code's `idle` right after it says so, also
+/// where the row said the plan already (another `Stop` hook still runs, or the PC is busy). It is the same wait, told once.
+#[tokio::test]
+async fn an_idle_right_after_the_esc_brings_the_plan_back() {
+    // The `Stop` is held until after the report.
+    let mut tab = Tab::holding("claude", Duration::from_secs(2)).await;
+    tab.run(&WROTE_THE_PLAN).await;
+    tab.run(&["Stop:panel", "key Esc", "> idle", "settled"]).await;
+    assert_eq!(tab.says(), has_a_plan());
+    assert_eq!((tab.told(), tab.unread()), ((1, 0), 1));
+    tab.run(&["key Esc"]).await;
+    assert_eq!(tab.says(), (LiveState::Done, "Done".into()));
+    assert_eq!((tab.told(), tab.unread()), ((1, 0), 1));
+    // The row said the plan before the key.
+    let mut tab = Tab::open("claude").await;
+    tab.run(&WROTE_THE_PLAN).await.run(&["Stop:panel", "settled"]).await;
+    let plan = tab.live();
+    tab.run(&["key Esc", "> idle"]).await;
+    assert_eq!(tab.says(), has_a_plan());
+    assert_eq!(tab.live().since_ms, plan.since_ms);
+    assert_eq!((tab.told(), tab.unread()), ((1, 0), 1));
+    tab.run(&["key Esc", "> idle"]).await;
+    assert_eq!(tab.says(), (LiveState::Done, "Done".into()));
+    assert_eq!((tab.told(), tab.unread()), ((1, 0), 1));
+    // A known limit: where the hold ends between the two, a Done may be told first. None is after the plan.
+    let mut tab = Tab::open("claude").await;
+    tab.run(&WROTE_THE_PLAN).await;
+    tab.run(&["Stop:panel", "key Esc", "settled", "> idle"]).await;
+    assert_eq!(tab.says(), has_a_plan());
+    let (plans, dones) = tab.told();
+    assert_eq!(plans, 1);
+    tab.run(&["key Esc"]).await;
+    assert_eq!(tab.says(), (LiveState::Done, "Done".into()));
+    assert_eq!((tab.told(), tab.unread()), ((1, dones), 1));
+}
+
+/// #798: the plan that is back has the one reminder it had from the start.
+#[tokio::test]
+async fn a_plan_that_is_back_after_an_esc_is_reminded_of_once() {
+    for reminded in [false, true] {
+        let mut tab = Tab::open("claude").await;
+        tab.run(&WROTE_THE_PLAN).await.run(&["Stop:panel", "settled"]).await;
+        assert!(!reminded || tab.reminds());
+        tab.run(&["key Esc"]).await;
+        assert!(!tab.reminds(), "none while it is closed");
+        tab.run(&["> idle"]).await;
+        assert_eq!(tab.says(), has_a_plan());
+        assert_eq!(tab.reminds(), !reminded, "reminded before: {reminded}");
+        assert!(!tab.reminds());
+    }
+}
+
+/// #798: only the next report after the Esc, of the harness itself, tells that the plan is still there, and nothing does
+/// once something else ended the wait.
+#[tokio::test]
+async fn nothing_else_brings_a_plan_back_that_esc_closed() {
+    for between in [
+        // A second Esc, and another report.
+        "key Esc",
+        "> done",
+        "> working",
+        "> idle id=agent-1",
+        "> clear id=agent-1",
+        // What ends the wait: a message, a line run with `!`, the turn that goes on, a file a subagent wrote, `/clear`, a
+        // compaction and another session.
+        "UserPromptSubmit:panel",
+        "Stop:panel-shell",
+        "PreToolUse:panel",
+        "PostToolUse:panel",
+        "PostToolUse:panel-file-sub",
+        "SessionEnd:panel-clear",
+        "SessionStart:compact",
+        "s2 SessionStart:startup",
+    ] {
+        for held in [false, true] {
+            let why = format!("{between}, the Stop held: {held}");
+            let mut tab = Tab::open("claude").await;
+            tab.run(&WROTE_THE_PLAN).await.run(&["Stop:panel"]).await;
+            if !held {
+                tab.run(&["settled"]).await;
+            }
+            tab.run(&["key Esc", between, "> idle", "settled"]).await;
+            assert_ne!(tab.says(), has_a_plan(), "{why}");
+        }
+    }
+    // A subagent's `idle`, with no other after it.
+    let mut tab = Tab::open("claude").await;
+    tab.run(&WROTE_THE_PLAN).await;
+    tab.run(&["Stop:panel", "settled", "key Esc", "> idle id=agent-1"])
+        .await;
+    assert_eq!(tab.says(), (LiveState::Done, "Done".into()));
+    assert_eq!(tab.told(), (1, 0));
 }
 
 /// #798: the same events of a turn that failed, and of the other harnesses, say nothing of a plan.

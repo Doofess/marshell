@@ -178,10 +178,12 @@ impl Entry {
         // A question that a harness queued is over by that one's word, whatever harness the row names, if any.
         let asker = self.asked.queued_by().map(String::from);
         let asker_before = self.reports.root(asker.as_deref());
+        let planner_before = self.planner_says();
         self.reports.take(report, harness.as_deref(), now_ms);
         if self.reporter_ended() {
             return;
         }
+        self.plan_reported(planner_before);
         let asker_now = self.reports.root(asker.as_deref());
         let goes_on = matches!(asker_now, Some((_, ReportedState::Working | ReportedState::Blocked)));
         if asker_now != asker_before && !goes_on {
@@ -610,6 +612,9 @@ pub struct ReportedWaits {
     /// The rows whose Done is the end that they showed as a plan to start (#798), or had a wait of Antigravity in place of
     /// (#799), each with the time of that wait (`Plan::waited_as`, `End::waited_as`).
     pub plans: HashMap<String, u64>,
+    /// The plans to start that an Esc took off their rows and the harness's next report may bring back, each with the time
+    /// of its wait (`Plan::may_be_back`).
+    pub closed: HashMap<String, u64>,
     /// The time of each row's last finished turn that no look saw as Done, since something else took its place at once
     /// (`Entry::passed_done`).
     pub passed: HashMap<String, u64>,
@@ -636,6 +641,10 @@ impl Registry {
             wordless: tabs(&|entry| entry.awaits_words()),
             again: tabs(&|entry| entry.shows_again()),
             plans: state.open.iter().filter_map(plan).collect(),
+            closed: {
+                let closed = |entry: &Entry| Some((entry.info.tab_id.clone(), entry.joined.plan.may_be_back()?));
+                state.open.iter().filter_map(closed).collect()
+            },
             passed: {
                 let passed = |entry: &Entry| Some((entry.info.tab_id.clone(), entry.passed_done?));
                 state.open.iter().filter_map(passed).collect()
