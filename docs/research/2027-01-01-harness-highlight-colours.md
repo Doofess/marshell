@@ -2,12 +2,15 @@
 
 - **Date:** 2027-01-01. Feeds a piece after spec #791; nothing is built from it.
 - **Question:** the owner wants a mouse highlight to swap text and background in every harness (as Codex CLI draws it), and one StackADE switch to set each harness's own copy-on-select setting. StackADE steps in only where a harness cannot.
+- **Added the same day (question 6):** with StackADE's switch off, what closes a session, and can Ctrl+C be kept from doing it?
 - **How:** docs, source and shipped bundles. No harness session was started, no config or credential file was opened, nothing was written outside this note. **Nothing here was tried.**
 - **Reads:** *documented* (vendor docs), *source* (public source at a tag), *bundle* (strings or minified code in the shipped program), *inferred*.
 
 ## Answer first
 
 The swapped look everywhere is **not reachable by settings**. Codex, Kimi (fullscreen) and opencode V1 already swap. Claude Code, Copilot, Amp and opencode V2 draw a colour of their own and none of them has a "swap" choice. StackADE's own highlight cannot swap per cell with one colour pair either. The copy switch reaches everyone with a setting except Amp's typing box; opencode V1 takes it only at launch, by environment variable.
+
+**Ctrl+C closing a session** (section 6): only opencode (documented) and, probably, Amp can take the exit off Ctrl+C. Codex is the hard case: at an idle, empty box it quits on the first press, with no warning.
 
 | Harness (version read) | Highlight today | Can it be made to swap? | Copy setting, default on Windows |
 | :- | :- | :- | :- |
@@ -92,25 +95,25 @@ No change found: Qwen Code (docs on `main`: "copied on release", only `ui.mouseT
 
 **The owner's wish:** with StackADE's switch off, Ctrl+C is the copy key and shall not close a harness; its exit command does that. The harness's own setting first.
 
-**Only opencode and Amp have such a setting.** Claude Code, Codex, Antigravity, Kimi and Copilot have none (Kimi and Copilot: none found).
+**A setting that takes the exit off Ctrl+C:** opencode (documented), and Amp (inferred: `amp.quit` set to `null`). Claude Code, Codex and Antigravity have none; for Kimi and Copilot none was found.
 
 | Harness | Other ways out | Ctrl+C closes it when | Setting that takes exit off Ctrl+C |
 | :- | :- | :- | :- |
 | Claude Code | `/exit`, `/quit`; Ctrl+D twice (800 ms) on an empty box | idle: second press (the first clears typed text). Turn running: interrupts | none: reserved |
-| Codex 0.180.0 | `/quit`, `/exit`; Ctrl+D once on an empty box | **first press**: empty box, nothing open, no turn or review running | none: reserved |
-| Antigravity | `/exit`, `/quit`; Ctrl+D on an empty box | idle: two presses. A turn running: the first interrupts | none: cannot be disabled |
+| Codex 0.180.0 | `/quit`, `/exit`; Ctrl+D once on an empty box | **first press**: empty box, no turn or review running, nothing open (or the agents overview). With typed text: the second press, no time window | none: reserved |
+| Antigravity | `/exit`, `/quit`; Ctrl+D twice, empty box | idle: two presses. A turn running: the first interrupts | none: cannot be disabled |
 | Kimi 2.12.0 | `/exit`, `/quit`, `/q`; Ctrl+D twice, empty box | idle: two presses within 1.5 s (the first clears typed text) | none found |
 | Copilot 1.0.129 | `/exit`, `/quit`; Ctrl+D on an empty box | two presses; window not found | none found |
 | Amp | `Ctrl+C Ctrl+E` (archive and quit) | `Ctrl+C Ctrl+C`; window not found | `amp.keymap` |
 | opencode V1, V2 | `/exit`, `/quit`, `/q`; `<leader>q`; Ctrl+D | **first press** on an empty prompt | `app_exit` / `app.exit` |
 
-- **Claude Code** (documented: https://code.claude.com/docs/en/interactive-mode, /keybindings, /commands). The claim still holds: Ctrl+C and Ctrl+D "are reserved and can't be rebound"; only `app:exit`'s other keys move. No setting found in the settings reference. The time window for the second Ctrl+C is not stated (800 ms is stated for Ctrl+D and `app:exit`). In most dialogs two presses close the dialog, and the hint after the first says whether the second closes or exits. `/exit` in an attached background session detaches.
-- **Codex** (source, `rust-v0.180.0`): `DOUBLE_PRESS_QUIT_SHORTCUT_ENABLED = false`. `on_ctrl_c` in `chatwidget/interaction.rs` first lets an open popup, question, warning or history search take the key, then clears typed text; with a turn or review running it interrupts; otherwise it quits at once. `keymap.rs` reserves Ctrl+C as `fixed.interrupt_or_quit` and Ctrl+D as `fixed.quit`. `tui.keymap.chat.interrupt_turn` (default Esc) does not move it. `/quit` while a task runs asks first.
-- **Antigravity** (documented: https://antigravity.google/docs/cli/reference, /docs/cli/using.md; changelog): `cli.exit` (Ctrl+D), `cli.escape` (Ctrl+C) and `cli.enter` "can't be disabled"; since 1.0.11 "the system always intercepts `ctrl+c` to interrupt active operations or exit", however `keybindings.json` maps it. The window, and what it does with typed text or a menu, are not stated.
+- **Claude Code** (documented: https://code.claude.com/docs/en/interactive-mode, /keybindings, /commands). The claim still holds: Ctrl+C and Ctrl+D "are reserved and can't be rebound". With a turn running, typed text stays (earlier note). No setting found in the settings reference. The time window for the second Ctrl+C is not stated (800 ms is stated for Ctrl+D and `app:exit`). In most dialogs two presses close the dialog, and the hint after the first says whether the second closes or exits. `/exit` in an attached background session detaches.
+- **Codex** (source, `rust-v0.180.0`): `DOUBLE_PRESS_QUIT_SHORTCUT_ENABLED = false`. `on_ctrl_c` in `chatwidget/interaction.rs` first lets an open popup, question, warning or history search take the key, then clears typed text; with a turn or review running it interrupts; otherwise it quits at once. With the agents overview open, a Ctrl+C nothing else takes also quits at once. `keymap.rs` reserves Ctrl+C as `fixed.interrupt_or_quit` and Ctrl+D as `fixed.quit`. `tui.keymap.chat.interrupt_turn` (default Esc) does not move it. `/quit` while a task runs asks first.
+- **Antigravity** (documented: https://antigravity.google/docs/cli/reference, /docs/cli/using.md; changelog): `cli.exit` (Ctrl+D), `cli.escape` (Ctrl+C) and `cli.enter` "can't be disabled"; since 1.0.11 "the system always intercepts `ctrl+c` to interrupt active operations or exit", however `keybindings.json` maps it. Ctrl+D takes two presses too (changelog 1.0.1: "`ctrl+d` `ctrl+d`"). The global Ctrl+C and Ctrl+D work during a tool approval (1.6.6). The window, and what Ctrl+C does with typed text, are not stated.
 - **Kimi** (source; `docs/en/reference/keyboard.md`): `editor.onCtrlC` is code, not a binding. While streaming or compacting, it clears typed text, else cancels; idle, the first press clears text and shows "Press Ctrl+C again to exit" for `EXIT_CONFIRM_WINDOW_MS = 1500`. Any other key disarms it. On an approval request it rejects (documented).
-- **Copilot** (documented: "Cancel operation / clear input. Press twice to exit", https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference): `/exit` closes the current session and quits only when it is the last one. A highlight takes Ctrl+C first. Ctrl+D with no text exits (bundle). `sidebar.ctrlCClosesSession` (default off) adds a way to close, it does not remove one. The footer hint's wording and window: not found.
+- **Copilot** (documented: "Cancel operation / clear input. Press twice to exit", https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference): `/exit` closes the current session and quits only when it is the last one. A highlight takes Ctrl+C first. Ctrl+D with no text exits (bundle). `sidebar.ctrlCClosesSession` (default off) adds a way to close, it does not remove one. The footer hint's wording and window: not found. A key that moves the exit: not found (searched the changelog and the config-dir reference for keybinding, keymap, rebind, shortcut; only editor key setup and a `$` shell shortcut).
 - **Amp:** quit is the command `amp.quit`, default `ctrl+c ctrl+c`; `thread.archiveAndQuit` is `ctrl+c ctrl+e` (bundle). The docs say a command set to `null` in `amp.keymap` loses its default (https://ampcode.com/docs/cli/keybindings). So `"amp.keymap": {"amp.quit": null}` takes the exit off Ctrl+C (inferred: the docs do not name the command). `ctrl+c ctrl+n` and `ctrl+c ctrl+e` still start with Ctrl+C. A slash or palette name for quit: not found beyond the command "Quit".
-- **opencode** (source, tags above; documented for the files): `app.exit` defaults to `ctrl+c,ctrl+d,<leader>q` and is active while the prompt is empty or not focused; `prompt.clear` (`input_clear`) is a separate binding on Ctrl+C, and interrupting is Escape. V1: `"keybinds": {"app_exit": "ctrl+d,<leader>q"}` in `~/.config/opencode/tui.json`. V2: `"keybinds": {"app.exit": "ctrl+d,<leader>q"}` in `cli.json`. Copying a highlight and clearing text stay.
+- **opencode** (source, tags above; documented for the files): `app.exit` defaults to `ctrl+c,ctrl+d,<leader>q` and is active while the prompt is empty or not focused; `prompt.clear` (`input_clear`) is a separate binding on Ctrl+C, and interrupting is Escape. So an empty prompt exits on Ctrl+C while a turn runs too (inferred from source). V1: `"keybinds": {"app_exit": "ctrl+d,<leader>q"}` in `tui.json`. V2: `"keybinds": {"app.exit": "ctrl+d,<leader>q"}` in `cli.json`. Copying a highlight and clearing text stay.
 
 ### Where there is no setting: what StackADE could read
 
@@ -120,6 +123,27 @@ All inferred; none tried.
 - **Codex gives no warning.** The sign has to be there before the key: idle, no popup, empty box. StackADE's Codex hooks already give working (`UserPromptSubmit`) and idle (`Stop`, `Interrupt`), but no report says whether the box holds text or a popup is open; that would need the screen. Holding back every Ctrl+C while idle and without a highlight would also lose "clear the typed text" (Ctrl+U or Esc behaviour not checked).
 - **Claude Code** has had an `Interrupt` hook since 2.1.335 (documented, https://code.claude.com/docs/en/hooks#interrupt). StackADE does not install it (`crates/core/src/agents/claude/hooks.rs`, `STATUS_EVENTS`).
 - StackADE's own copy needs no sign: with its highlight up, it can take Ctrl+C itself and send nothing.
+- **A sign that Ctrl+C will copy** (the harness's own highlight; earlier note): Claude Code's footer adds "ctrl+c to copy"; Codex's transcript footer shows "ctrl+c copy · enter copy & follow · esc clear". No such footer is recorded for a highlight in Codex's typing box.
+- **A limit of reading the hint:** a fast second press or key repeat can arrive before the hint is drawn (inferred).
+
+## Not checked
+
+| Open point | Where to look next |
+| :- | :- |
+| Everything above, in a running harness | a live check |
+| 1. Claude Code: that a custom theme's highlight keeps coloured text; whether `selectionBg` can be left unset to get inverse | a live check with a theme file in a test home |
+| 1. Claude Code: that a change of the `theme` key, or `--settings` with `custom:<slug>`, reaches a running or new session | a live check |
+| 2. Copilot: whether a running session takes up a changed `settings.json` | `runtime.node` and `cli-main.js` of the release bundle; a live check |
+| 2. Amp: that the file watch helper watches the settings file; Ctrl+C on a highlight in the typing box; custom themes | `amp.exe` strings; `ampcode.com` docs; a live check |
+| 3. Antigravity: how it draws a mouse highlight; whether `accent` colours it | a live check with a custom scheme |
+| 4. An exact swap drawn by StackADE (decorations over selected cells) | xterm.js `registerDecoration`, `typings/xterm.d.ts` |
+| 5. Cursor CLI: any copy setting | its docs could not be read; the installed program's `--help` |
+| 6. Claude Code: the time window of the second Ctrl+C; the exact hint text in each state | the binary's strings; a live check |
+| 6. Antigravity: the window; Ctrl+C with typed text or a menu open; the hint's full text | changelog 1.0.11 onward; `/docs/settings?tab=cli#keybindings-configuration` |
+| 6. Copilot: the window, the footer hint, Ctrl+C with a dialog open; a key binding setting | `cli-main.js`; docs `/en/copilot/reference/keyboard-shortcuts` |
+| 6. Amp: the chord's window; that `"amp.quit": null` works; a quit command to type | `amp config keymap`; a live check |
+| 6. opencode: that removing `ctrl+c` from `app.exit` holds with a dialog open; the folder of V1's `tui.json` | `packages/tui` dialog bindings; docs `opencode.ai/docs/tui` |
+| 6. Codex: what on screen shows an empty box and no popup; what else clears typed text | `tui/src/bottom_pane/chat_composer` at `rust-v0.180.0` |
 
 ## What this changes in earlier notes
 
