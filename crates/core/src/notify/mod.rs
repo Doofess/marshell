@@ -75,7 +75,8 @@ pub fn spawn(state: crate::server::AppState, sink: NotifySink) -> tokio::task::J
             registry.borrow_and_update();
             let (snapshot, waits) = state.registry().snapshot_to_tell();
             let minute = clock::local_minute_of_day();
-            for request in poll(&state, &mut engine, &snapshot, &waits, minute, now) {
+            let wall_ms = clock::epoch_ms();
+            for request in poll(&state, &mut engine, &snapshot, &waits, minute, now, wall_ms) {
                 sink(request);
             }
         }
@@ -89,9 +90,13 @@ fn poll(
     waits: &crate::registry::ReportedWaits,
     minute: u16,
     now: std::time::Instant,
+    wall_ms: u64,
 ) -> Vec<NotifyRequest> {
     // Check the shell's flag on every tick, even when the webview reports nothing new.
+    // Recorded for the view that held until now too: a look that finds the window left says it was in front until now.
+    engine.note_front(wall_ms);
     engine.set_view(state.effective_view(), now);
+    engine.note_front(wall_ms);
     let holds = state.holds().views();
     let settings = state.notify_settings();
     // A harness launched from the launcher runs in a shell that stays when it exits: only the registry's end mark
@@ -145,7 +150,8 @@ mod tests {
         minute: u16,
         now: Instant,
     ) -> Vec<NotifyRequest> {
-        super::poll(state, engine, snapshot, &Default::default(), minute, now)
+        // These rows' times are small numbers, so the window was in front before any of them.
+        super::poll(state, engine, snapshot, &Default::default(), minute, now, 0)
     }
 
     fn snapshot(state: LiveState, since_ms: u64) -> SessionsSnapshot {
@@ -270,6 +276,35 @@ mod tests {
         assert!(poll(&state, &mut engine, &snap, 720, start + Duration::from_secs(1)).is_empty());
         paused.store(false, Ordering::SeqCst);
         assert!(poll(&state, &mut engine, &snap, 720, start + Duration::from_secs(5)).is_empty());
+    }
+
+    /// #810: the notifier records when the window was in front by the clock that dates the rows, also on the look that
+    /// finds it left. A Stop the registry held back then says nothing when its row reads Done.
+    #[test]
+    fn a_done_dated_while_the_window_was_in_front_says_nothing_after_it_is_left() {
+        let home = tempfile::tempdir().unwrap();
+        let state = AppState::new("t".into(), 1, vec![], home.path().into(), vec![]);
+        let view = |window_focused| UiView {
+            window_focused,
+            visible_tabs: Vec::new(),
+            main_tab: None,
+            selected_tab: None,
+        };
+        let start = Instant::now();
+        let mut engine = engine::Engine::starting_at(start);
+        let mut look = |state_of: LiveState, since_ms: u64, secs: u64| {
+            let rows = snapshot(state_of, since_ms);
+            let now = start + Duration::from_secs(secs);
+            super::poll(&state, &mut engine, &rows, &Default::default(), 720, now, secs * 1_000)
+        };
+        state.report_view(view(true));
+        assert!(look(LiveState::Working, 1, 40).is_empty());
+        state.report_view(view(false));
+        assert!(look(LiveState::Done, 40_500, 42).is_empty());
+        assert!(look(LiveState::Working, 50_000, 50).is_empty());
+        let told = look(LiveState::Done, 80_000, 80);
+        assert_eq!(told.len(), 1);
+        assert_eq!(told[0].sound, Some(SoundKind::Done));
     }
 
     #[test]
