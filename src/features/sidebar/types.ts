@@ -54,6 +54,11 @@ export type RowModel = {
   statusNote?: string;
   /** Needs-you only: how long it has waited. */
   waitingMs?: number;
+  /**
+   * Needs-you only: no program called, a command ended in a shell tab the person left (#800). Nothing asked, so no page
+   * calls it a question (#801): its name says "Needs you" and its glyph is the check.
+   */
+  commandEnded?: boolean;
   /** Done or ended: time since. */
   ageMs?: number;
   /** Undefined hides the ring. */

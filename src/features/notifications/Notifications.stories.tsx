@@ -18,7 +18,7 @@ export const WindowsQuestion: StoryObj = { render: () => <ThemePair label="A que
 export const WindowsError: StoryObj = { render: () => <ThemePair label="An error says why and when it resets">{show("windows", { kind: "error", name: "scratch", project: "playground", detail: "rate limit reached", resetsAt: "3:40 pm" })}</ThemePair> };
 export const WindowsDone: StoryObj = { render: () => <ThemePair label="Done, only for a session that has been in the background for more than 30 seconds">{show("windows", { kind: "done", name: "docs", project: "marketing", detail: "Edited 4 files", backgroundMs: 95_000 })}</ThemePair> };
 export const WindowsBatched: StoryObj = { render: () => <ThemePair label="Three requests within 3 seconds fold into one banner">{<OsBanner os="windows" banner={batchBanner([perm, question, billing], "windows")!} caption />}</ThemePair> };
-export const WindowsEscalation: StoryObj = { render: () => <ThemePair label="Escalation: once, after a wait, with the wait in minutes. Its body no longer shows the command, so it offers only Open, never Allow">{<OsBanner os="windows" banner={escalationBanner({ ...perm, waitedMs: 60_000 }, "windows")} caption />}</ThemePair> };
+export const WindowsEscalation: StoryObj = { render: () => <ThemePair label="Escalation: once, after a wait, with the wait in minutes. Its body no longer shows the command, so it offers only Open, never Allow">{<OsBanner os="windows" banner={escalationBanner({ ...perm, phrase: "Wants to Run Bash", waitedMs: 60_000 }, "windows")} caption />}</ThemePair> };
 export const WindowsLongCommand: StoryObj = {
   render: () => (
     <ThemePair label="A command longer than 160 characters, or on several lines, is not shown and cannot be allowed from a banner: only Open">

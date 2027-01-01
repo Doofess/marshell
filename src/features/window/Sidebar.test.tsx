@@ -206,6 +206,18 @@ describe("Sidebar: grouped by project", () => {
   });
 });
 
+describe("Sidebar: which waiting row pulses (#801)", () => {
+  const shell = { ...FIXTURES.find((f) => f.id === "needs-question")!, id: "sh", agent: "powershell" as const };
+  const row = (h: string) => h.match(/<div class="session-row"[^>]*data-nav-row="sh"[^>]*>/)![0];
+  it("a shell tab's row pulses while another tab is selected", () => {
+    expect(row(html({ rows: [shell], selectedId: "other", visibleIds: ["other"] }))).toContain("data-pulse");
+  });
+  it("stays steady while its tab is selected, History over it or not", () => {
+    expect(row(html({ rows: [shell], selectedId: "sh", visibleIds: ["sh"] }))).not.toContain("data-pulse");
+    expect(row(html({ rows: [shell], selectedId: "sh", visibleIds: [] }))).not.toContain("data-pulse");
+  });
+});
+
 describe("Sidebar: the plan ring from live status", () => {
   it("shows the ring at its level and 5h N% for a known plan use", () => {
     const h = html({ footer: { planPct: 72, fiveHourPct: 72 } });

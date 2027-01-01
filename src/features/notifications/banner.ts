@@ -13,6 +13,8 @@ export type NotifyEvent = {
   /** The folder that tells this terminal from another of the same project and name; the core's `Who::among` decides. */
   folder?: string;
   detail?: string;
+  /** The row's words for a wait, which the reminder names. */
+  phrase?: string;
   risky?: boolean;
   windowFocused?: boolean;
   backgroundMs?: number;
@@ -92,10 +94,46 @@ export function batchBanner(events: NotifyEvent[], os: Os): Banner | null {
   return { ...base(live[0]!), meta: `${k} terminals`, title, body: list(live.map(terminalLabel)), actions: risky ? ["Review"] : ["Open StackADE"] };
 }
 
+/** What the reminder says each of the row's phrases waits for: the core's table (crates/core/src/notify/copy.rs), the one told for real. */
+const WAITS_FOR = new Map([
+  ["Wants to Run Bash", "to run a command"],
+  ["Wants to Run PowerShell", "to run a command"],
+  ["Wants to Run Command", "to run a command"],
+  ["Wants to Run Subagent", "to run a subagent"],
+  ["Wants to Edit File", "to edit a file"],
+  ["Wants to Read File", "to read a file"],
+  ["Wants to Search Files", "to search files"],
+  ["Wants to Search the Web", "to search the web"],
+  ["Wants to Fetch Web Page", "to fetch a web page"],
+  ["Wants to Use a Tool", "to use a tool"],
+  ["Needs Permission", "for permission"],
+  ["Has a Plan to Approve", "for you to approve its plan"],
+  ["Has a Plan to Start", "for you to start its plan"],
+  ["Asks to Trust This Folder", "for you to trust this folder"],
+  ["Hooks Need Review", "for you to review its hooks"],
+  ["Needs Sign-In", "for you to sign in"],
+]);
+const SERVER_MAX = 160;
+
+/** An MCP server's configured name, cut to its first line and to length, and never recased. */
+function fit(text: string): string {
+  const line = text.split(/[\r\n]/)[0]!;
+  const chars = Array.from(line);
+  if (line === text && chars.length <= SERVER_MAX) return line;
+  return `${chars.slice(0, SERVER_MAX - 1).join("")}…`;
+}
+
+/** The end of the reminder's sentence. A question, and any words that aren't StackADE's own, wait for an answer. */
+function waitsFor(phrase: string): string {
+  const known = WAITS_FOR.get(phrase);
+  if (known !== undefined) return known;
+  return phrase.startsWith("Wants to Use ") ? `to use ${fit(phrase.slice("Wants to Use ".length))}` : "for an answer";
+}
+
 /** The one escalation, after a wait: how many minutes the session has been waiting. */
 export function escalationBanner(e: NotifyEvent, os: Os): Banner {
   const min = Math.max(1, Math.round((e.waitedMs ?? 60_000) / 60_000));
-  const what = e.kind === "needs-question" ? "for an answer" : "to run a command";
+  const what = waitsFor(e.phrase ?? "");
   const first = bannerFor({ ...e, windowFocused: false }, os) ?? { ...base(e), title: `${e.name} needs you`, actions: ["Open"], body: "" };
   // The body no longer shows the command, so the only things to offer are the ones that never decide it.
   return { ...first, body: `${e.name} has waited ${min} min ${what}`, actions: e.risky ? ["Review"] : ["Open"] };

@@ -87,11 +87,12 @@ function paint(value: string, env: Env, look: Look): Paint {
     if (fallback) return paint(fallback, env, look);
     throw new Error(`nothing sets ${name}`);
   }
-  const mix = /^color-mix\(in oklch, (var\(.+?\)) (\d+)%, (transparent|var\(.+\))\)$/.exec(v);
+  const mix = /^color-mix\(in oklch, (var\(.+?\)) (\d+%|var\(--[\w-]+\)), (transparent|var\(.+\))\)$/.exec(v);
   if (mix) {
     const [, a, share, b] = mix;
     const first = paint(a!, env, look).color;
-    const s = Number(share) / 100;
+    // A share may be a token of its own (the faint end of a waiting row's pulse).
+    const s = Number((look.washes[share!.slice(4, -1)] ?? share!).replace("%", "")) / 100;
     if (b === "transparent") return { color: first, alpha: s };
     // The second colour may be a wash itself: the browser mixes premultiplied, so its alpha weighs it.
     const second = paint(b!, env, look);
@@ -270,14 +271,19 @@ for (const [state, wash] of Object.entries(rowStates)) {
     text: { "whole row": row(".session-row[data-ended]") },
   });
   for (const [signal, set] of Object.entries(signals))
-    place({
-      name: `a blocked sidebar row tinted by ${signal}, ${state}`,
-      under: ["--bg-frame", row(".session-row[data-blocked]"), ...wash],
-      // In the sheet's order: the blocked rule comes after the selected one.
-      from: [row(".session-row", ...(selected ? ['.session-row[aria-selected="true"]'] : []), ".session-row[data-blocked]")],
-      env: set,
-      text: { ...rowText, reason: row(".session-row[data-blocked] .session-row__phrase") },
-    });
+    // A waiting row pulses (#801) between the blocked tint and a fainter one: both ends are measured.
+    for (const [end, fill] of [
+      ["", row(".session-row[data-blocked]")],
+      [" at the faint end of its pulse", { file: "features/sidebar/SessionRow.css", at: [".session-row"], prop: "--pulse-low" } as Ref],
+    ] as const)
+      place({
+        name: `a blocked sidebar row tinted by ${signal}, ${state}${end}`,
+        under: ["--bg-frame", fill, ...wash],
+        // In the sheet's order: the blocked rule comes after the selected one.
+        from: [row(".session-row", ...(selected ? ['.session-row[aria-selected="true"]'] : []), ".session-row[data-blocked]")],
+        env: set,
+        text: { ...rowText, reason: row(".session-row[data-blocked] .session-row__phrase") },
+      });
 }
 
 // ---------------------------------------------------------------- History, Settings, dialogs

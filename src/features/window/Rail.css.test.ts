@@ -34,6 +34,33 @@ describe.each([
   });
 });
 
+// #801: a waiting tab's item pulses as its row does.
+describe("Rail.css a waiting item's pulse (#801)", () => {
+  const css = read("./Rail.css");
+  const motion = read("../../styles/motion.css").replace(/\/\*[\s\S]*?\*\//g, "");
+  const fc = css.slice(css.indexOf("@media (forced-colors: active)"));
+
+  it("is filled with one colour of its own, steady at the row's 12%, which the pulse moves", () => {
+    expect(css).toMatch(/@property --wait-fill \{\s*syntax: "<color>";\s*inherits: true;\s*initial-value: transparent;/);
+    expect(rule(css, ".rail__item")).toMatch(/--signal-tint:\s*color-mix\(in oklch, var\(--signal\) 12%, transparent\)/);
+    expect(rule(css, ".rail__item")).toMatch(/--pulse-low:\s*color-mix\(in oklch, var\(--signal\) var\(--pulse-faint\), transparent\)/);
+    expect(rule(css, ".rail__item[data-needs-you]")).toMatch(/--wait-fill:\s*var\(--signal-tint\)/);
+    expect(rule(css, ".rail__item[data-needs-you]")).toMatch(/background-color:\s*var\(--wait-fill\)/);
+    const frames = /@keyframes rail-pulse \{([\s\S]*?)\n\}/.exec(motion)?.[1] ?? "";
+    expect([...frames.matchAll(/([\w-]+)\s*:\s*([^;]+);/g)].map((m) => `${m[1]}: ${m[2]}`).sort()).toEqual(["--wait-fill: var(--pulse-low)", "--wait-fill: var(--signal-tint)"]);
+    expect(motion).toMatch(/:root:not\(\[data-motion="reduce"\]\) \.rail__item\[data-pulse\] \{\s*animation: rail-pulse var\(--dur-needs-you\) ease-in-out infinite;/);
+  });
+  it("keeps its colour under the pointer, with the hover fill over it", () => {
+    expect(rule(css, ".rail__item[data-needs-you]:hover")).toMatch(/background:\s*linear-gradient\(var\(--hover\), var\(--hover\)\) var\(--wait-fill\)/);
+    expect(css.indexOf(".rail__item[data-needs-you]:hover")).toBeGreaterThan(css.indexOf(".rail__item:hover {"));
+  });
+  it("draws a steady bar in a system colour at the item's start in forced colors", () => {
+    const bar = rule(fc, ".rail__item[data-needs-you] .rail__stripe");
+    expect(bar).toMatch(/border-inline-start:\s*6px solid CanvasText/);
+    expect(bar).not.toContain("background");
+  });
+});
+
 describe("Rail.css unread dot", () => {
   const css = read("./Rail.css");
   it("is a small round dot pinned to the mark's corner, in a logical inset", () => {
@@ -46,9 +73,10 @@ describe("Rail.css unread dot", () => {
   it("sits in a cut-out gap of the rail's own surface, so it never touches a vendor mark's colour", () => {
     const surface = /background:\s*(var\(--[\w-]+\))/.exec(rule(css, ".rail"))?.[1];
     expect(surface).toBeDefined();
-    // Three layers, the top one first: the selected fill, the hover fill, then the rail's surface. A state turns its own layer on.
+    // Four layers, the top one first: the selected fill, the hover fill, a waiting item's colour (#801), then the rail's
+    // surface. A state turns its own layer on.
     expect(rule(css, ".rail__dot")).toMatch(
-      /box-shadow:\s*0 0 0 [\d.]+px var\(--gap-selected\),\s*0 0 0 [\d.]+px var\(--gap-hover\),\s*0 0 0 [\d.]+px var\(--rail-gap\)/,
+      /box-shadow:\s*0 0 0 [\d.]+px var\(--gap-selected\),\s*0 0 0 [\d.]+px var\(--gap-hover\),\s*0 0 0 [\d.]+px var\(--wait-fill\),\s*0 0 0 [\d.]+px var\(--rail-gap\)/,
     );
     const item = rule(css, ".rail__item");
     expect(item).toContain(`--rail-gap: ${surface}`);

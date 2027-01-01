@@ -233,6 +233,7 @@ export function Sidebar({
       density="comfortable"
       // With visible ids, a session that is not on screen (the store's choice standing in when none is) is not marked.
       selected={visibleIds ? visibleIds.includes(r.id) : r.id === selectedId}
+      selectedTab={r.id === selectedId}
       focused={visibleIds ? visibleIds.includes(r.id) && r.id === selectedId : false}
       tabStop={r.id === tabStop}
       drag={dragFor(r.id)}

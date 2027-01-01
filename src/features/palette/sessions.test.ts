@@ -25,6 +25,11 @@ describe("paletteSessions: the sidebar's rows, as the palette lists them", () =>
     expect(noted[0]).toMatchObject({ note: "Status Limited" });
     expect(noted[1]).not.toHaveProperty("note");
   });
+  it("carries a command's end, which is Needs you and no question (#801)", () => {
+    const ended = paletteSessions([{ ...FIXTURES[0]!, status: "needs-question", commandEnded: true }, { ...FIXTURES[1]! }]);
+    expect(ended[0]).toMatchObject({ commandEnded: true });
+    expect(ended[1]).not.toHaveProperty("commandEnded");
+  });
   it("keeps the sidebar's order and carries no number", () => {
     expect(out.map((s) => s.id)).toEqual(FIXTURES.map((r) => r.id));
     for (const s of out) expect(s).not.toHaveProperty("number");

@@ -141,7 +141,7 @@ describe("SessionRow (agent mark and model)", () => {
     expect(html.indexOf("agent-mark")).toBeLessThan(html.indexOf("session-row__name"));
   });
   it("puts the status glyph in the right cluster, before the timer", () => {
-    const row = FIXTURES.find((f) => f.id === "needs-permission")!;
+    const row = FIXTURES.find((f) => f.id === "done-seen")!;
     const html = renderToStaticMarkup(<SessionRow row={row} density="comfortable" />);
     const cluster = html.slice(html.indexOf("session-row__cluster"));
     expect(cluster).toContain('class="status-glyph"');
@@ -207,8 +207,61 @@ describe("SessionRow (working shows as a moving logo)", () => {
     for (const id of ["idle", "needs-permission", "done-unseen", "error", "ended"]) expect(html(id), id).not.toContain("data-working");
   });
   it("keeps the other states' glyph in the cluster", () => {
-    const h = html("needs-permission");
-    expect(h.slice(h.indexOf("session-row__cluster"))).toContain('data-kind="needs-permission"');
+    const h = html("error");
+    expect(h.slice(h.indexOf("session-row__cluster"))).toContain('data-kind="error"');
+  });
+});
+
+// #801: a waiting row pulses instead of showing the padlock, the "?" and the wait time; its text says what is asked.
+describe("SessionRow (a row that needs the person, #801)", () => {
+  const find = (id: string) => FIXTURES.find((f) => f.id === id)!;
+  const cluster = (h: string) => h.slice(h.indexOf("session-row__cluster"), h.indexOf("session-row__phrase"));
+  const drawn = (h: string) => h.slice(h.indexOf(">") + 1).replace(/<[^>]+>/g, "");
+
+  it.each(["needs-permission", "needs-question", "muted-needs-you"])("%s draws no badge and no wait time, and keeps the text", (id) => {
+    const row = find(id);
+    for (const density of ["comfortable", "expanded"] as const) {
+      const h = renderToStaticMarkup(<SessionRow row={row} density={density} />);
+      expect(cluster(h), density).not.toContain("status-glyph");
+      expect(h, density).not.toContain("session-row__time");
+      expect(drawn(h), density).toContain(row.phrase.replace(/'/g, "&#x27;").split("`")[0]!);
+    }
+  });
+  it("still says the wait time in its spoken name, after the drawn text, which the name keeps in one piece (WCAG 2.5.3)", () => {
+    const h = renderToStaticMarkup(<SessionRow row={{ ...find("needs-permission"), waitingMs: 65_000 }} density="comfortable" />);
+    expect(h).toMatch(/aria-label="[^"]*fix\/retry-backoff Sonnet 5\.5 · Wants to run npm test\. Claude Sonnet 5\.5, Needs you: permission, 1m\./);
+  });
+  it("keeps the muted mark on a muted waiting row", () => {
+    expect(cluster(renderToStaticMarkup(<SessionRow row={find("muted-needs-you")} density="comfortable" />))).toContain('data-kind="muted"');
+  });
+  it("keeps the time of a finished row", () => {
+    expect(renderToStaticMarkup(<SessionRow row={find("done-seen")} density="comfortable" />)).toContain("session-row__time");
+  });
+
+  const pulses = (row: RowModel, props: { selected?: boolean; selectedTab?: boolean } = {}) =>
+    renderToStaticMarkup(<SessionRow row={row} density="comfortable" {...props} />).includes("data-pulse");
+  const session = find("needs-permission");
+  const shell: RowModel = { ...find("needs-question"), agent: "powershell" };
+
+  it("a session tab pulses whether it is selected or not", () => {
+    expect(pulses(session)).toBe(true);
+    expect(pulses(session, { selected: true, selectedTab: true })).toBe(true);
+  });
+  it("a shell tab pulses only while it isn't the selected tab", () => {
+    expect(pulses(shell)).toBe(true);
+    expect(pulses(shell, { selected: true })).toBe(false);
+    // The selected tab stays selected while History covers it, when no row is drawn as on screen.
+    expect(pulses(shell, { selected: false, selectedTab: true })).toBe(false);
+  });
+  it("a selected shell tab keeps its steady tint", () => {
+    expect(renderToStaticMarkup(<SessionRow row={shell} density="comfortable" selected />)).toContain('data-blocked="needs-you"');
+  });
+  it("a muted tab does not pulse", () => {
+    expect(pulses({ ...session, muted: true })).toBe(false);
+    expect(pulses({ ...shell, muted: true })).toBe(false);
+  });
+  it("no other state pulses", () => {
+    for (const row of FIXTURES.filter((f) => f.status !== "needs-permission" && f.status !== "needs-question")) expect(pulses(row), row.id).toBe(false);
   });
 });
 
@@ -396,7 +449,8 @@ describe("SessionRow: an idle tab draws no status glyph (#495, ruled 2026-12-11)
     expect(html).toContain("Last command failed (exit 2)");
   });
   it("still draws every other status's glyph", () => {
-    for (const row of FIXTURES.filter((f) => f.status !== "idle" && f.status !== "working" && f.status !== "none"))
+    // A waiting row draws none (#801): its fill says it.
+    for (const row of FIXTURES.filter((f) => f.status !== "idle" && f.status !== "working" && f.status !== "none" && f.status !== "needs-permission" && f.status !== "needs-question"))
       expect(renderToStaticMarkup(<SessionRow row={row} density="comfortable" />), row.id).toContain('class="status-glyph"');
   });
 });

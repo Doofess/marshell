@@ -11,6 +11,21 @@ const COMMON = new Set([
   "Subagents", "Thinking", "Time", "Tool", "Up", "Use", "Using", "Wants", "Waiting", "Web", "Working", "You", "Your",
 ]);
 
+/**
+ * The words of a wait (#801), matched whole and in their own capitals: "Plan", "Folder" or "Terminal" alone could be part
+ * of an MCP server's name or of a program's own message.
+ */
+const WAITS = new Map([
+  ["Has a Plan to Approve", "Has a plan to approve"],
+  ["Has a Plan to Start", "Has a plan to start"],
+  ["Asks to Trust This Folder", "Asks to trust this folder"],
+  ["Hooks Need Review", "Hooks need review"],
+  ["Needs Permission", "Needs permission"],
+  ["Needs Sign-In", "Needs sign-in"],
+  ["Waiting for You in the Terminal", "Waiting for you in the terminal"],
+  ["Command Finished", "Command finished"],
+]);
+
 /** The parts after a " · " that are StackADE's own and not a harness's text (a recap, a note): only these are recased. */
 const OWN_TAILS = new Set(["Status Limited", "Set Up"]);
 
@@ -31,6 +46,6 @@ function lowerCommon(text: string): string {
  */
 export function inSentence(phrase: string): string {
   const [head = "", ...tail] = phrase.split(" · ");
-  const first = head === "Using a Tool" ? "Using a tool" : head.startsWith("Using ") ? head : lowerCommon(head);
+  const first = WAITS.get(head) ?? (head === "Using a Tool" ? "Using a tool" : head.startsWith("Using ") ? head : lowerCommon(head));
   return [first, ...tail.map((part) => (OWN_TAILS.has(part) ? lowerFirst(part).replace(/ ([A-Z])/g, (m) => m.toLowerCase()) : part))].join(" · ");
 }

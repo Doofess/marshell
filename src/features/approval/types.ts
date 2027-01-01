@@ -40,6 +40,8 @@ export type ApprovalRequest = {
   terminalOnly?: boolean;
   /** What a terminal-only entry's session waits for, from its row's status; its `detail` carries only the row's phrase. */
   asks?: "permission" | "question";
+  /** A terminal-only entry for a shell command that ended (#800): nothing was asked (#801). */
+  commandEnded?: boolean;
   /** An answer is on its way: the card is inert. */
   busy?: boolean;
   /** One-shot: the receipt is leaving (140 ms). */

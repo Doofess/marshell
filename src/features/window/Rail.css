@@ -101,7 +101,17 @@
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
+/* A waiting item's colour (#801): the fill and the unread dot's gap both read it, and the pulse moves it (motion.css). */
+@property --wait-fill {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
 .rail__item {
+  --signal: var(--agent-signal, var(--accent));
+  --signal-tint: color-mix(in oklch, var(--signal) 12%, transparent);
+  --pulse-low: color-mix(in oklch, var(--signal) var(--pulse-faint), transparent);
+  --wait-fill: transparent;
   position: relative;
   display: grid;
   align-content: center;
@@ -148,8 +158,13 @@
   block-size: 7px;
   border-radius: 50%;
   background: var(--text-1);
-  /* The top layer first, as the item paints them: the selected fill over the hover fill over the rail. */
-  box-shadow: 0 0 0 2px var(--gap-selected), 0 0 0 2px var(--gap-hover), 0 0 0 2px var(--rail-gap);
+  /* The top layer first, as the item paints them: the selected fill over the hover fill over a waiting item's colour over the rail. */
+  box-shadow: 0 0 0 2px var(--gap-selected), 0 0 0 2px var(--gap-hover), 0 0 0 2px var(--wait-fill), 0 0 0 2px var(--rail-gap);
+}
+/* A tab that needs the person: the steady tint, which reduced motion, a muted tab and a selected shell tab keep. */
+.rail__item[data-needs-you] {
+  --wait-fill: var(--signal-tint);
+  background-color: var(--wait-fill);
 }
 .rail__item[aria-current="true"] {
   --gap-selected: var(--selected);
@@ -187,6 +202,9 @@
     --gap-hover: var(--hover);
     background: var(--hover);
   }
+  .rail__item[data-needs-you]:hover {
+    background: linear-gradient(var(--hover), var(--hover)) var(--wait-fill);
+  }
 }
 
 @media (forced-colors: active) {
@@ -201,6 +219,11 @@
     forced-color-adjust: none;
     background: CanvasText;
     box-shadow: 0 0 0 2px Canvas;
+  }
+  /* A waiting item's steady bar, as on its row: a border, wider than the focus and selected outlines that lie over it. */
+  .rail__item[data-needs-you] .rail__stripe {
+    inline-size: 0;
+    border-inline-start: 6px solid CanvasText;
   }
   /* The selected item is told apart by an inset fill, which High Contrast drops, so it takes a system-colour outline like a selected row. */
   .rail__item[data-visible] {

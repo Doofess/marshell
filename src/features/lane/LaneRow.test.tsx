@@ -16,6 +16,16 @@ describe("LaneRow", () => {
     expect(drawn(h)).not.toContain(" of 3");
     expect(label(h)).toContain("Run a command");
   });
+  // #801: a command's end asks nothing, so its line draws no "?" and says none.
+  it("says a command's end in its own words, with no question mark", () => {
+    const ended: ApprovalRequest = { ...twin, terminalOnly: true, asks: "question", commandEnded: true, detail: { kind: "question", question: "Command Finished", options: [] } };
+    const h = renderToStaticMarkup(<LaneRow request={ended} />);
+    expect(h).not.toContain('data-kind="needs-question"');
+    expect(h).not.toContain('data-kind="needs-permission"');
+    expect(drawn(h)).toContain("Command Finished");
+    expect(label(h)).toMatch(/Command Finished .*\. Needs you\.$/);
+    expect(h).not.toMatch(/has a question/i);
+  });
   it("reads a terminal with no project by its name alone", () => {
     const h = renderToStaticMarkup(<LaneRow request={{ ...twin, session: { ...twin.session, project: undefined, twin: undefined } }} />);
     expect(label(h).startsWith("pwsh ")).toBe(true);
